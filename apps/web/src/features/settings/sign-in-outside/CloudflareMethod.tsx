@@ -2,6 +2,7 @@ import {
 	CF_METHOD_RIGHT_ALLOWS,
 	CF_METHOD_RIGHT_LINE,
 	type CfMethodStatus,
+	cfSecretDoubt,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -25,7 +26,7 @@ import {
 	useApplications,
 	useFate,
 } from "./method-fate";
-import { CLOUDFLARE_FORM, HELD_WARNING } from "./model";
+import { CLOUDFLARE_FORM, dropsAdded, HELD_WARNING } from "./model";
 import { type Outside, outsideKey } from "./queries";
 
 const takeOver = (held: boolean) => (held ? { takeOver: true } : {});
@@ -222,13 +223,63 @@ function RemoveDialog({
 	);
 }
 
+/** What neod loses track of, and what becomes of a new secret Cloudflare has not confirmed. */
+function ForgetDialog({
+	method,
+	name,
+	forget,
+	onClose,
+}: {
+	method: CfMethodStatus;
+	name: string | null;
+	forget: () => Promise<void>;
+	onClose: () => void;
+}) {
+	return (
+		<Ask
+			title="Let neod forget the login method?"
+			icon="alert-triangle"
+			tone="bad"
+			action="Forget it"
+			onClose={onClose}
+			go={forget}
+		>
+			<p className="so-p">
+				{method.state === "unknown" ? "neod could not read Cloudflare. " : ""}
+				Cloudflare is not changed, so the login method may stay there. neod can
+				no longer change or remove it.
+			</p>
+			<p className="so-p">
+				It also stops keeping {name ?? "the sign-in page’s name"} for it: delete
+				the login method at Cloudflare before that name is used for anything
+				else.
+			</p>
+			{method.unsure ? (
+				<p className="so-p">
+					neod does not know which secret Cloudflare has. It keeps only the old
+					one, so signing in may fail: make a new secret afterwards and put it
+					into Cloudflare by hand.
+				</p>
+			) : method.waiting ? (
+				<p className="so-p">
+					The new secret that Cloudflare does not have is thrown away; the one
+					in use stays. If that one may be known to somebody else, make another
+					one afterwards and put it into Cloudflare by hand.
+				</p>
+			) : null}
+		</Ask>
+	);
+}
+
 /** A window, so that what Cloudflare refuses can be read whole. */
 function RepairDialog({
 	held,
+	added,
 	repair,
 	onClose,
 }: {
 	held: boolean;
+	added: string[];
 	repair: () => Promise<void>;
 	onClose: () => void;
 }) {
@@ -247,6 +298,7 @@ function RepairDialog({
 				neod puts its values and this app’s secret into the login method at
 				Cloudflare.
 			</p>
+			{added.length ? <p className="so-p">{dropsAdded(added)}</p> : null}
 			{held ? (
 				<Checkbox
 					label="Point it at this neod"
@@ -316,7 +368,18 @@ function notices(method: CfMethodStatus): Said[] {
 			"Made on another server",
 			"This is a copy of its database, or the server was set up anew. neod changes nothing at Cloudflare until you say so.",
 		);
-	if (method.waiting)
+	if (method.unsure)
+		said.push({
+			kind: "error",
+			title: "New secret not confirmed",
+			text: (
+				<>
+					{cfSecretDoubt(method.unsure)} If the old one may be known to somebody
+					else, remove the app.
+				</>
+			),
+		});
+	else if (method.waiting)
 		said.push({
 			kind: "error",
 			title: "Cloudflare does not have the new secret yet",
@@ -327,6 +390,11 @@ function notices(method: CfMethodStatus): Said[] {
 				</>
 			),
 		});
+	if (method.byNeod && method.state === "by-hand")
+		warn(
+			"neod cannot tell whether it made this one",
+			"It asked Cloudflare for a login method and did not hear back, and the one there differs. Delete it at Cloudflare, or let neod forget it.",
+		);
 	if (method.orphan)
 		warn(
 			"The app it was made for is removed",
@@ -378,7 +446,8 @@ function line(method: CfMethodStatus): string | null {
 		case "ready":
 			return `Set up by neod, as “${method.name}”. A secret changed by hand at Cloudflare cannot be seen from here: Repair puts neod’s back.`;
 		case "by-hand":
-			return "Set up by hand. neod leaves it as it is.";
+			// where neod asked for one itself, a notice says that it cannot tell
+			return method.byNeod ? null : "Set up by hand. neod leaves it as it is.";
 		default:
 			return null;
 	}
@@ -388,15 +457,20 @@ export function CloudflareMethod({
 	status,
 	method,
 	retryRead,
+	leftOver,
 }: {
 	status: Outside;
 	method: CfMethodStatus;
 	retryRead: () => void;
+	/** The sign-in is switched off and its page is down: what is left can only be taken away. */
+	leftOver?: boolean;
 }) {
 	const client = useQueryClient();
 	const retry = useRetryAfterConfirm();
 	const toast = useToast();
-	const [asking, setAsking] = useState<"set-up" | "remove" | "repair">();
+	const [asking, setAsking] = useState<
+		"set-up" | "remove" | "repair" | "forget"
+	>();
 	const [busy, setBusy] = useState(false);
 	const close = () => setAsking(undefined);
 	const done = async (text: string) => {
@@ -414,6 +488,7 @@ export function CloudflareMethod({
 			{
 				summary: [
 					"neod puts its values and this app’s secret back into the login method at Cloudflare.",
+					...(method.added.length ? [dropsAdded(method.added)] : []),
 				],
 			},
 		);
@@ -435,9 +510,13 @@ export function CloudflareMethod({
 
 	const canSetUp =
 		!orphan &&
+		!leftOver &&
 		(state === "not-set-up" || state === "gone" || state === "unfinished");
 	const canRepair =
-		byNeod && !orphan && (state === "ready" || state === "changed");
+		byNeod &&
+		!orphan &&
+		!leftOver &&
+		(state === "ready" || state === "changed");
 	const canRemove =
 		byNeod &&
 		(state === "ready" || state === "changed" || state === "unfinished");
@@ -446,7 +525,13 @@ export function CloudflareMethod({
 		(held ||
 			state === "gone" ||
 			state === "not-ours" ||
-			state === "other-account");
+			state === "other-account" ||
+			state === "by-hand" ||
+			state === "unknown");
+	const forget = async () => {
+		await trpcClient.signInProvider.cloudflareForget.mutate();
+		await done("neod forgot it. Cloudflare is as it was.");
+	};
 	const app = status.apps.find((a) => a.id === method.app);
 	const text = line(method);
 
@@ -502,10 +587,10 @@ export function CloudflareMethod({
 							size="sm"
 							disabled={busy}
 							onClick={() =>
-								void act("Not forgotten", async () => {
-									await trpcClient.signInProvider.cloudflareForget.mutate();
-									await done("neod forgot it. Cloudflare is as it was.");
-								})
+								// what is gone there loses nothing by being forgotten; anything else is said first
+								state === "gone" && !method.waiting
+									? void act("Not forgotten", forget)
+									: setAsking("forget")
 							}
 						>
 							Let neod forget it
@@ -558,7 +643,20 @@ export function CloudflareMethod({
 				/>
 			) : null}
 			{asking === "repair" ? (
-				<RepairDialog held={held} onClose={close} repair={repair} />
+				<RepairDialog
+					held={held}
+					added={method.added}
+					onClose={close}
+					repair={repair}
+				/>
+			) : null}
+			{asking === "forget" ? (
+				<ForgetDialog
+					method={method}
+					name={status.name}
+					onClose={close}
+					forget={forget}
+				/>
 			) : null}
 		</Card>
 	);

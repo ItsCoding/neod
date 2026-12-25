@@ -454,18 +454,31 @@ export function KeyDialog({
 
 export function TakeDownDialog({
 	apps,
+	name,
+	cloudflare,
 	method,
 	takeDown,
 	onClose,
 }: {
 	apps: number;
+	/** The page's public name. */
+	name: string;
+	/** There is an app for Cloudflare. */
+	cloudflare: boolean;
 	/** The login method neod made at Cloudflare, when there is one: whether to remove it too. */
 	method?: CfMethodStatus;
 	takeDown: (fate: Fate) => Promise<void>;
 	onClose: () => void;
 }) {
-	const [too, setToo] = useState(false);
+	const [chosen, setToo] = useState<boolean>();
 	const fate = useFate(method);
+	// ticked where neod can remove it
+	const too =
+		chosen ??
+		(!!method &&
+			!method.held &&
+			method.state !== "unknown" &&
+			method.state !== "by-hand");
 	return (
 		<Ask
 			title="Take the sign-in page down?"
@@ -485,6 +498,17 @@ export function TakeDownDialog({
 			</p>
 			{method ? (
 				<MethodFate {...fate} held={!!method.held} too={too} setToo={setToo} />
+			) : null}
+			{method && method.state !== "gone" && (fate.stays || !too) ? (
+				<p className="so-p">
+					neod keeps {name} while the login method stands.
+				</p>
+			) : null}
+			{cloudflare && !method ? (
+				<p className="so-p">
+					Remove the login method at Cloudflare before you take this page down,
+					or before you use its name for something else.
+				</p>
 			) : null}
 		</Ask>
 	);

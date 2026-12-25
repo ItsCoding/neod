@@ -6,6 +6,7 @@ import {
 	CF_SHORT_LIST,
 	type CfApplications,
 	type CfMethodStatus,
+	cfSecretDoubt,
 } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -480,8 +481,9 @@ describe("Cloudflare’s login method", () => {
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
-	it("asks the same when the sign-in page is taken down, and keeps it unless told", async () => {
+	it("asks the same when the sign-in page is taken down, with the box ticked", async () => {
 		method = at();
+		critical(mocks.remove, { removed: true, reason: null });
 		const { user } = show();
 		await (await card()).findByText(/Set up by neod/);
 		await press(user, "Take down");
@@ -489,10 +491,180 @@ describe("Cloudflare’s login method", () => {
 		const too = await within(dialog).findByRole("checkbox", {
 			name: /login method at Cloudflare too/,
 		});
-		expect((too as HTMLInputElement).checked).toBe(false);
+		expect((too as HTMLInputElement).checked).toBe(true);
+		await ready(dialog, "Take down");
+		await press(user, "Take down", dialog);
+		await password(user);
+		await waitFor(() => expect(mocks.unpublish).toHaveBeenCalled());
+		expect(mocks.remove).toHaveBeenLastCalledWith({ orKeep: true });
+	});
+
+	it("keeps it where the box is unticked, and says that the name stays taken", async () => {
+		method = at();
+		const { user } = show();
+		await (await card()).findByText(/Set up by neod/);
+		await press(user, "Take down");
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			await within(dialog).findByRole("checkbox", {
+				name: /login method at Cloudflare too/,
+			}),
+		);
+		expect(
+			within(dialog).getByText(/neod keeps signin\.example\.com while the login method stands/),
+		).toBeTruthy();
 		await press(user, "Take down", dialog);
 		await waitFor(() => expect(mocks.unpublish).toHaveBeenCalled());
 		expect(mocks.remove).not.toHaveBeenCalled();
+	});
+
+	it("does not tick the box where neod holds back", async () => {
+		method = at({ held: "restore" });
+		const { user } = show();
+		await (await card()).findByText("neod was restored");
+		await press(user, "Take down");
+		const dialog = await screen.findByRole("dialog");
+		const too = await within(dialog).findByRole("checkbox", {
+			name: /login method at Cloudflare too/,
+		});
+		expect((too as HTMLInputElement).checked).toBe(false);
+	});
+
+	it("says what to do first for one made by hand", async () => {
+		method = none({ state: "by-hand" });
+		const { user } = show();
+		await (await card()).findByText(/Set up by hand/);
+		await press(user, "Take down");
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText(
+				"Remove the login method at Cloudflare before you take this page down, or before you use its name for something else.",
+			),
+		).toBeTruthy();
+	});
+
+	it("shows the card where the page is down and neod's login method is left", async () => {
+		mocks.features.mockResolvedValue(["gateway", "app-login"]);
+		mocks.status.mockResolvedValue({ ...status, name: null });
+		method = at();
+		critical(mocks.remove, { removed: true, reason: null });
+		const { user } = renderAt("/settings", () => <LeftPublic />);
+		const inside = await card();
+		expect(inside.queryByRole("button", { name: "Repair" })).toBeNull();
+		await user.click(
+			await inside.findByRole("button", { name: "Remove from Cloudflare" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await ready(dialog, "Remove from Cloudflare");
+		await press(user, "Remove from Cloudflare", dialog);
+		await password(user);
+		await waitFor(() => expect(mocks.remove).toHaveBeenCalled());
+	});
+
+	const DOUBT = "New secret not confirmed";
+
+	it.each([
+		["both", /neod accepts the old and the new secret/],
+		["old", /may fail until you press Repair/],
+	] as const)(
+		"says that it does not know which secret is there (%s)",
+		async (unsure, said) => {
+			method = at({ waiting: true, unsure });
+			show();
+			const inside = await card();
+			expect(await inside.findByText(DOUBT)).toBeTruthy();
+			expect(inside.getByText(said)).toBeTruthy();
+			expect(inside.getByRole("button", { name: "Repair" })).toBeTruthy();
+			expect(inside.queryByText(/The old one stays in use/)).toBeNull();
+		},
+	);
+
+	it("does not say that Cloudflare has a new secret it did not confirm", async () => {
+		method = at();
+		critical(mocks.clientNewSecret, {
+			secret: null,
+			applied: false,
+			problem: cfSecretDoubt("both"),
+		});
+		const { user } = show();
+		await (await card()).findByText(/Set up by neod/);
+		await press(user, "New secret for Cloudflare Access");
+		await password(user);
+		expect(
+			await screen.findByText("Cloudflare has not confirmed the new secret"),
+		).toBeTruthy();
+	});
+
+	it.each([
+		["nothing waits", {}, /can no longer change or remove it/],
+		["a secret waits", { waiting: true }, /is thrown away/],
+		[
+			"neod is unsure",
+			{ waiting: true, unsure: "both" },
+			/signing in may fail/,
+		],
+	] as const)(
+		"asks before it forgets where it cannot read Cloudflare and %s",
+		async (_name, over, said) => {
+			method = at({ state: "unknown", problem: "No key.", ...over });
+			const { user } = show();
+			await user.click(
+				await (await card()).findByRole("button", {
+					name: "Let neod forget it",
+				}),
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Let neod forget the login method?",
+			});
+			expect(within(dialog).getByText(said)).toBeTruthy();
+			expect(mocks.forget).not.toHaveBeenCalled();
+			await press(user, "Forget it", dialog);
+			await waitFor(() => expect(mocks.forget).toHaveBeenCalled());
+		},
+	);
+
+	it("says so and offers to forget where it cannot tell whether it made the one there", async () => {
+		method = at({ state: "by-hand" });
+		show();
+		const inside = await card();
+		expect(
+			await inside.findByText("neod cannot tell whether it made this one"),
+		).toBeTruthy();
+		expect(inside.queryByText(/Set up by hand/)).toBeNull();
+		expect(
+			inside.getByRole("button", { name: "Let neod forget it" }),
+		).toBeTruthy();
+	});
+
+	it("names what was added at Cloudflare before a Repair drops it", async () => {
+		method = at({ added: ["SCIM", "directory_id"] });
+		const { user } = show();
+		await user.click(
+			await (await card()).findByRole("button", { name: "Repair" }),
+		);
+		expect(
+			within(await screen.findByRole("dialog")).getByText(
+				/drops what was added there: SCIM, directory_id/,
+			),
+		).toBeTruthy();
+	});
+
+	it("names it before a new secret too", async () => {
+		method = at({ added: ["SCIM"] });
+		critical(mocks.clientNewSecret, {
+			secret: null,
+			applied: true,
+			problem: null,
+		});
+		const { user } = show();
+		await (await card()).findByText(/Set up by neod/);
+		await press(user, "New secret for Cloudflare Access");
+		const dialog = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		expect(
+			within(dialog).getByText(/drops what was added there: SCIM/),
+		).toBeTruthy();
 	});
 
 	it("gives a new secret to Cloudflare without showing one", async () => {

@@ -39,6 +39,7 @@ import {
 } from "./dialogs";
 import {
 	CLOUDFLARE_FORM,
+	dropsAdded,
 	OUTSIDE_SUB,
 	outsideOn,
 	removable,
@@ -163,6 +164,9 @@ function Loaded({ status }: { status: Outside }) {
 						made?.app === app.id
 							? "neod makes a new secret and gives it to Cloudflare. The old one stops working once Cloudflare has the new one."
 							: "neod makes a new secret. The old one stops working at once, so the app needs the new one.",
+						...(made?.app === app.id && made.added.length
+							? [dropsAdded(made.added)]
+							: []),
 					],
 				},
 			);
@@ -172,7 +176,7 @@ function Loaded({ status }: { status: Outside }) {
 			else if (answer.applied)
 				toast("Cloudflare has the new secret", { kind: "success" });
 			else
-				toast("Cloudflare does not have the new secret yet", {
+				toast("Cloudflare has not confirmed the new secret", {
 					kind: "error",
 					sub: answer.problem ?? undefined,
 				});
@@ -667,6 +671,8 @@ function Loaded({ status }: { status: Outside }) {
 			{asking?.what === "down" ? (
 				<TakeDownDialog
 					apps={status.apps.length}
+					name={status.name as string}
+					cloudflare={hasCloudflare}
 					method={made}
 					onClose={close}
 					takeDown={async (fate) => {

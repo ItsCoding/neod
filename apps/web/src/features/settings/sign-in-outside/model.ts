@@ -28,6 +28,10 @@ export const removable = (method: CfMethodStatus | null | undefined) =>
 		? method
 		: undefined;
 
+/** Said before neod writes the login method: what somebody added at Cloudflare does not survive it. Names only. */
+export const dropsAdded = (added: string[]) =>
+	`This drops what was added there: ${added.join(", ")}.`;
+
 /** Said where neod holds back after a restore or on another server, at the box that lets it act. */
 export const HELD_WARNING =
 	"neod holds back: another neod may be using this login method. It stops working there.";

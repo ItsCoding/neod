@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
-import { useSettleMethod } from "./CloudflareMethod";
+import { CloudflareMethod, useSettleMethod } from "./CloudflareMethod";
 import { TakeDownDialog } from "./dialogs";
 import { outsideOn, removable } from "./model";
 import { outsideKey, useCloudflareMethod } from "./queries";
@@ -24,14 +24,24 @@ export function LeftPublic() {
 		queryFn: () => trpcClient.signInProvider.status.query(),
 		enabled: features !== undefined && !outsideOn(features),
 	});
-	const { data: method } = useCloudflareMethod(
+	const { data: method, refetch: reread } = useCloudflareMethod(
 		features !== undefined && !outsideOn(features),
 	);
 	const settle = useSettleMethod();
 	if (features === undefined || outsideOn(features)) return null;
 	const name = status.data?.name ?? status.data?.broken;
 	const made = removable(method);
-	if (!status.data || !name) return null;
+	if (!status.data) return null;
+	// the page is down and neod's login method is still there: here is where it goes away
+	if (!name)
+		return method?.byNeod ? (
+			<CloudflareMethod
+				status={status.data}
+				method={method}
+				retryRead={() => void reread()}
+				leftOver
+			/>
+		) : null;
 	return (
 		<>
 			<Banner
@@ -48,6 +58,8 @@ export function LeftPublic() {
 			{asking ? (
 				<TakeDownDialog
 					apps={status.data.apps.length}
+					name={name}
+					cloudflare={status.data.apps.some((app) => app.cloudflare)}
 					method={made}
 					onClose={() => setAsking(false)}
 					takeDown={async (fate) => {
