@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { NOTES_DB_TEMPLATES, notesDbTemplate } from "./notes-db-api.js";
+import { dbReminderColumn } from "./notes-db-reminder.js";
 import { parseDbSchema } from "./notes-db-types.js";
 
 const ids = () => {
@@ -29,6 +30,16 @@ describe("database templates", () => {
 			["To do", "todo", undefined, undefined],
 			["All", "table", undefined, undefined],
 		]);
+	});
+
+	test("the to-do list comes with a reminder column that has the role", () => {
+		const schema = notesDbTemplate("todo", ids());
+		expect(schema.columns.map((c) => [c.name, c.type])).toEqual([
+			["Done", "checkbox"],
+			["Due", "date"],
+			["Reminder", "reminder"],
+		]);
+		expect(dbReminderColumn(schema)?.name).toBe("Reminder");
 	});
 
 	test("the board's done role is its Done choice", () => {

@@ -88,11 +88,16 @@ export function notesDbTemplate(
 		case "todo": {
 			const done = column("Done", "checkbox");
 			const due = column("Due", "date");
+			const reminder = column("Reminder", "reminder");
 			return {
 				titleName: "Name",
-				columns: [done, due],
+				columns: [done, due, reminder],
 				views: [{ ...table("To do"), kind: "todo" }, table("All")],
-				roles: { done: { column: done.id }, due: { column: due.id } },
+				roles: {
+					done: { column: done.id },
+					due: { column: due.id },
+					reminder: { column: reminder.id },
+				},
 			};
 		}
 		case "board": {
