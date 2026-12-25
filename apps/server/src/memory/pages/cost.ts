@@ -1,11 +1,15 @@
-import { and, eq, gte, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
 import {
 	batchCostMicros,
 	monthStart,
 	type Usage,
 } from "../../assistant/usage.js";
 import type { Db } from "../../db/open.js";
-import { memoryRun, memoryRunRequest } from "../../db/schema.js";
+import {
+	assistantUsage,
+	memoryRun,
+	memoryRunRequest,
+} from "../../db/schema.js";
 import type { PageRequest } from "./prompt.js";
 
 // Pages have their own monthly limit. A request is sent only if what was spent on pages this month, what the requests still
@@ -55,6 +59,35 @@ export function pagesBudget(deps: {
 		deps.usage.sourceMonthMicros("pages") -
 		out
 	);
+}
+
+/** What pages cost this month and the month before, and when the count starts again. Months as Anthropic counts them: UTC. */
+export function pagesSpend(
+	db: Db,
+	now: number,
+): { thisMonth: number; lastMonth: number; resetsAt: number } {
+	const start = monthStart(now);
+	const date = new Date(start);
+	const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+	const between = (from: number, to: number) =>
+		db
+			.select({
+				total: sql<number>`coalesce(sum(${assistantUsage.costMicros}), 0)`,
+			})
+			.from(assistantUsage)
+			.where(
+				and(
+					eq(assistantUsage.source, "pages"),
+					gte(assistantUsage.createdAt, from),
+					lt(assistantUsage.createdAt, to),
+				),
+			)
+			.get()?.total ?? 0;
+	return {
+		thisMonth: between(start, next),
+		lastMonth: between(monthStart(start - 1), start),
+		resetsAt: next,
+	};
 }
 
 /** In the order given; one that is too dear waits, a cheaper one after it may still go. */

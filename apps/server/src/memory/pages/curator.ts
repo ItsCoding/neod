@@ -4,6 +4,7 @@ import type {
 	MemoryFact,
 	MemoryPageSettings,
 	MemoryRun,
+	MemoryRunNow,
 	MemoryRunReason,
 } from "@neo/shared";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -52,8 +53,18 @@ const Failing = z.record(
 	z.strictObject({ n: z.number().int(), day: z.string() }),
 );
 
-export type RunNow =
-	"started" | "busy" | "off" | "no-key" | "limit" | "nothing";
+export type RunNow = MemoryRunNow;
+
+/** The nights, the newest first, without what names a batch at Anthropic. */
+export function readRuns(db: Db, limit: number): MemoryRun[] {
+	return db
+		.select()
+		.from(memoryRun)
+		.orderBy(desc(memoryRun.startedAt), sql`rowid desc`)
+		.limit(limit)
+		.all()
+		.map(({ batchId: _, batchRemovedAt: __, ...run }) => run);
+}
 
 export interface CuratorDeps {
 	db: Db;
@@ -787,17 +798,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 				return begin();
 			}),
 
-		last() {
-			const row = db
-				.select()
-				.from(memoryRun)
-				.orderBy(desc(memoryRun.startedAt), sql`rowid desc`)
-				.limit(1)
-				.get();
-			if (!row) return null;
-			const { batchId: _, batchRemovedAt: __, ...run } = row;
-			return run;
-		},
+		last: () => readRuns(db, 1)[0] ?? null,
 
 		stop: () =>
 			serial(async () => {

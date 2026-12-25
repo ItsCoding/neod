@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import { setImmediate as breathe } from "node:timers/promises";
-import type { MemoryFact, MemoryKeepMonths } from "@neo/shared";
+import type { MemoryFact, MemoryKeepMonths, MemoryPage } from "@neo/shared";
 import { asc, gt } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { writeAudit } from "../auth/audit.js";
@@ -56,6 +56,11 @@ export function createExport(deps: {
 	activity?: Pick<Activity, "exportLines">;
 	/** The facts with their history; what waits of "Only facts" sessions is no part of an export. */
 	facts?: Pick<Facts, "list">;
+	/** Memory's written pages; absent while Notes is off. */
+	pages?: {
+		rows(): { id: string }[];
+		read(id: string): MemoryPage | null;
+	};
 }): MemoryExport {
 	const { db, raw, places, clock } = deps;
 	const tickets = new Tickets<true>({ clock });
@@ -198,6 +203,22 @@ export function createExport(deps: {
 						name: "memory/facts.json",
 						mtime: now,
 						body: json({ version: 1, facts: everyFact(deps.facts) }),
+					};
+				const written = deps.pages;
+				if (written)
+					yield {
+						name: "memory/pages.json",
+						mtime: now,
+						// neod's paragraphs; what the owner wrote on a page is a note
+						body: json({
+							version: 1,
+							pages: written.rows().flatMap((row) => {
+								const page = written.read(row.id);
+								if (!page) return [];
+								const { flags: _, removed: __, version: ___, ...kept } = page;
+								return [kept];
+							}),
+						}),
 					};
 				for (const session of sessions)
 					yield {

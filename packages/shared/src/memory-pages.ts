@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { ClockTime } from "./backups.js";
 import { MemoryId } from "./memory.js";
-import { MemoryFactLevel } from "./memory-facts.js";
+import { MemoryFact, MemoryFactLevel } from "./memory-facts.js";
 
 /** Characters are code points, as for a fact. */
 export const MEMORY_PARAGRAPH_MAX = 600;
@@ -105,9 +105,55 @@ export const MemoryPageSummary = z.strictObject({
 	project: MemoryId.nullable(),
 	title: z.string().nullable(),
 	paragraphs: Count,
+	/** How many facts stand behind its paragraphs. */
+	sources: Count,
+	/** What there is to look at on it: disagreements and items of the weekly check. */
+	open: Count,
 	changedAt: At.nullable(),
 });
 export type MemoryPageSummary = z.infer<typeof MemoryPageSummary>;
+
+/** A page that a page links to, or that links to it. */
+export const MemoryPageLink = z.strictObject({
+	id: MemoryId,
+	noteId: z.string(),
+	title: z.string().nullable(),
+	/** It links here. */
+	incoming: z.boolean(),
+});
+export type MemoryPageLink = z.infer<typeof MemoryPageLink>;
+
+/** A page as the app shows it, with what is behind it. */
+export const MemoryPageView = MemoryPage.extend({
+	/** Every fact a paragraph or a disagreement names. */
+	sources: z.array(MemoryFact),
+	linked: z.array(MemoryPageLink),
+});
+export type MemoryPageView = z.infer<typeof MemoryPageView>;
+
+/** One wording a paragraph of a page has had. */
+export const MemoryPageChange = z.strictObject({
+	paragraph: MemoryId,
+	n: Count,
+	at: At,
+	writtenBy: MemoryPageWriter,
+	level: MemoryFactLevel,
+	text: z.string(),
+	/** The wording before this one; null: the paragraph was new. */
+	before: z.string().nullable(),
+	/** This wording is the one on the page. */
+	current: z.boolean(),
+});
+export type MemoryPageChange = z.infer<typeof MemoryPageChange>;
+
+/** The notes of the Memory section: the folder itself, its two folders and the owner's rules. */
+export const MemorySectionIds = z.strictObject({
+	root: z.string(),
+	projects: z.string(),
+	topics: z.string(),
+	rules: z.string(),
+});
+export type MemorySectionIds = z.infer<typeof MemorySectionIds>;
 
 export const MemoryRunState = z.enum([
 	"collecting",
@@ -141,6 +187,32 @@ export const MemoryRun = z.strictObject({
 	reason: MemoryRunReason.nullable(),
 });
 export type MemoryRun = z.infer<typeof MemoryRun>;
+
+/** What "Write now" did. */
+export const MemoryRunNow = z.enum([
+	"started",
+	"busy",
+	"off",
+	"no-key",
+	"limit",
+	"nothing",
+]);
+export type MemoryRunNow = z.infer<typeof MemoryRunNow>;
+
+export const MemoryWritingStatus = z.strictObject({
+	/** Notes are on and there is something to send with. */
+	available: z.boolean(),
+	/** The Assistant has a key. */
+	keyed: z.boolean(),
+	last: MemoryRun.nullable(),
+	/** Counted from Anthropic's own numbers. */
+	spentMicros: Count,
+	lastMonthMicros: Count,
+	limitMicros: Count,
+	/** When the month's count starts again. */
+	resetsAt: At,
+});
+export type MemoryWritingStatus = z.infer<typeof MemoryWritingStatus>;
 
 /** The name in the secret store of the key a project's paragraphs are sealed with. */
 export const memoryPageKeyName = (project: string) => `memory/pages/${project}`;

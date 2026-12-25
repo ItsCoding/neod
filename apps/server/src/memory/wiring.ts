@@ -74,6 +74,7 @@ import { createMemoryMachines, type MemoryMachines } from "./machines.js";
 import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
+import { createMemoryMap } from "./pages/map.js";
 import {
 	createMemoryPages,
 	type MemoryPages,
@@ -236,6 +237,7 @@ export interface Memory {
 	draw: { model: DrawModel; queue: DrawQueue };
 	/** Memory's pages in Notes; absent while Notes is off. */
 	pages?: MemoryPages;
+	map: ReturnType<typeof createMemoryMap>;
 	/** The Assistant's corrections and deletions, each after a click. */
 	changes: MemoryChanges;
 	/** What the screens ask about facts and drawing. */
@@ -580,6 +582,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keepMonths: keep.months,
 		activity,
 		facts,
+		pages: pages && {
+			rows: pages.pages.rows,
+			read: pages.section.read,
+		},
 	});
 	const views = createViews({
 		db,
@@ -811,6 +817,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 	return {
 		devices,
 		pages,
+		// without Notes there are no pages, and the rest of the map stands
+		map: createMemoryMap({
+			db,
+			facts,
+			pages: pages?.pages ?? { rows: () => [], paragraphs: () => [] },
+			note: (noteId) => pages?.section.note(noteId) ?? null,
+			clock,
+		}),
 		weekAnswer,
 		machines: createMemoryMachines({
 			db,

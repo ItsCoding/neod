@@ -57,6 +57,10 @@ import {
 	criticalStep,
 	router,
 } from "../trpc.js";
+import { memoryPagesRoutes } from "./memory-pages.js";
+
+// what `memory-pages.ts` builds its calls with: the same gate, the same audit
+export type { audit, memoryOf, panelOnly };
 
 // The Memory app's calls. Everything here is the owner's: a token session is refused before anything else. What opens more
 // (a computer's view, receiving), exports or deletes for good asks for the password. No call puts a conversation's text into
@@ -644,6 +648,8 @@ export const memoryRouter = router({
 	storage,
 	facts,
 	draw,
+	// pages, their writing and the map
+	...memoryPagesRoutes({ owner: panelOnly, memoryOf, audit }),
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */
 		get: panelOnly

@@ -13,7 +13,12 @@ import {
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { textOfSlate } from "../../assistant/tools/notes-text.js";
 import type { Db } from "../../db/open.js";
-import { memoryFlag, memoryProject, setting } from "../../db/schema.js";
+import {
+	memoryCheckItem,
+	memoryFlag,
+	memoryProject,
+	setting,
+} from "../../db/schema.js";
 import type { NotesService } from "../../notes/events.js";
 import { planDoc } from "./doc.js";
 import { liveNote, readBlocks } from "./notes-doc.js";
@@ -260,6 +265,11 @@ export function createSection(deps: {
 
 		list(filter) {
 			const found = pages.paragraphs({});
+			const items = db
+				.select({ ref: memoryCheckItem.ref })
+				.from(memoryCheckItem)
+				.where(isNull(memoryCheckItem.dismissedAt))
+				.all();
 			const listed = pages.rows().flatMap((row) => {
 				const now = note(row.noteId);
 				const its = found.filter((p) => p.page === row.id);
@@ -278,6 +288,12 @@ export function createSection(deps: {
 						project: row.project,
 						title: now.title,
 						paragraphs: its.length,
+						sources: new Set(its.flatMap((p) => p.facts)).size,
+						open:
+							flagsOf(row.id).length +
+							items.filter(
+								(i) => i.ref === row.id || its.some((p) => p.id === i.ref),
+							).length,
 						changedAt: its.length
 							? Math.max(...its.map((p) => p.changedAt))
 							: null,

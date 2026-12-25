@@ -15,7 +15,8 @@ import { createPageRemoval, type PageRemoval } from "./remove.js";
 import { createSection, type Section } from "./section.js";
 import { readPageSettings } from "./settings.js";
 import { createPages, type Pages } from "./store.js";
-import { createDocEditor } from "./sync.js";
+import { createDocEditor, syncPage } from "./sync.js";
+import { createPageViews, type PageViews } from "./view.js";
 
 // Memory's pages in Notes, put together: the paragraphs, the notes that show them and the run that writes them.
 
@@ -55,10 +56,16 @@ export interface MemoryPagesDeps {
 export interface MemoryPages {
 	pages: Pages;
 	section: Section;
+	/** What the owner's screens read. */
+	views: PageViews;
 	/** Absent where nothing can be sent. */
 	curator?: Curator;
 	/** What goes of the pages with what is deleted. */
 	removal: PageRemoval;
+	/** Brings the note of a page in step with its paragraphs. */
+	sync(page: string): void;
+	/** Whether there is a key to send with. */
+	keyed(): boolean;
 	attention(): AttentionItem[];
 	/** Carries out what was noted, brings the notes in step and starts the minute's timer. */
 	start(): void;
@@ -117,8 +124,16 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 	return {
 		pages,
 		section,
+		views: createPageViews({
+			section,
+			pages,
+			facts,
+			store: deps.notes.store,
+		}),
 		curator,
 		removal,
+		sync: (page) => syncPage({ pages, store: deps.notes.store, editor }, page),
+		keyed: () => Boolean(send?.apiKey()),
 		attention: () => curator?.attention() ?? [],
 		start() {
 			void removal
