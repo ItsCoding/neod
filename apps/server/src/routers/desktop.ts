@@ -3,6 +3,7 @@ import {
 	DesktopAppCheckInput,
 	DesktopAppCheckResult,
 	DesktopAppCreateInput,
+	DesktopAppDeleteInput,
 	DesktopAppIdInput,
 	DesktopAppUpdateInput,
 	DesktopPrefs,
@@ -38,12 +39,7 @@ import {
 	together,
 } from "../gateway/routes.js";
 import { onNotLive } from "../gateway/service.js";
-import {
-	allowOpening,
-	authedProcedure,
-	isPanelSession,
-	router,
-} from "../trpc.js";
+import { allowOpening, authedProcedure, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
 import { Ok } from "./stub.js";
 import { gateVsCodeTicket } from "./vscode.js";
@@ -228,20 +224,15 @@ export const desktopRouter = router({
 			}),
 
 		/** Removes the app and, first, its route. */
+		/** An app with sign-in takes the owner's step (`widen` and the password). */
 		delete: authedProcedure
-			.input(DesktopAppIdInput)
+			.input(DesktopAppDeleteInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				const apps = appsOf(ctx);
-				const existing = apps.get(input.id);
-				// No password: deleting stays possible. But once it is gone, nothing is left to ask for one when the same app
-				// is added again without sign-in.
-				if (existing.route?.auth === "login" && !isPanelSession(ctx))
-					throw new NeoError(
-						"FORBIDDEN",
-						`${existing.title} has sign-in with neod, so only you, signed in to the panel, can delete it. No password is asked, and added again in the panel it starts without a sign-in.`,
-					);
-				const removed = await apps.delete(input.id);
+				const removed = await apps.delete(input.id, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				audit(
 					ctx,
 					removed.route

@@ -701,10 +701,23 @@ export class DesktopApps {
 	}
 
 	/** Deletes the route first (so the name stops answering), then the row. */
-	async delete(id: string): Promise<DesktopApp> {
+	async delete(
+		id: string,
+		{ allow }: { allow?: AllowOpening } = {},
+	): Promise<DesktopApp> {
 		const existing = this.get(id);
 		const row = this.rowOf(id);
 		this.requireGatewayForRoute(row);
+		// nothing would be left to ask when the same app is added again: the step is taken now, as for a machine's address
+		if (existing.route?.auth === "login")
+			assertOpeningAllowed(
+				{
+					what: `${existing.route.label} asks for sign-in with neod, and the same app added again would start without it`,
+					label: existing.route.label,
+					instead: "leave it as it is",
+				},
+				allow,
+			);
 		if (row.routeId)
 			await this.d.gateway?.removeRoute({ kind: "app", id: existing.id });
 		this.d.db.delete(desktopApp).where(eq(desktopApp.id, id)).run();

@@ -121,6 +121,12 @@ export type DesktopAppUpdateInput = z.infer<typeof DesktopAppUpdateInput>;
 export const DesktopAppIdInput = z.strictObject({ id: DesktopAppId });
 export type DesktopAppIdInput = z.infer<typeof DesktopAppIdInput>;
 
+export const DesktopAppDeleteInput = z.strictObject({
+	id: DesktopAppId,
+	/** The owner's step for an app with sign-in: see `network.gateway.route.set`. */
+	widen: z.boolean().optional(),
+});
+
 export const DesktopAppCheckInput = z.strictObject({ url: DesktopAppUrl });
 export type DesktopAppCheckInput = z.infer<typeof DesktopAppCheckInput>;
 

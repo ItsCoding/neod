@@ -1906,18 +1906,29 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
 	});
 
-	test("deleting it takes the panel session and no password", async () => {
+	test("deleting it takes the owner's step: `widen` and the password", async () => {
 		const app = await made();
 		for (const over of [
 			{ assistant: { chatId: "c1" } },
 			{ apiToken: { id: "t1", scope: "control" } },
 		])
 			await expect(
-				caller(true, over as never).desktop.apps.delete({ id: app.id }),
-			).rejects.toThrow(/signed in to the panel.*starts without a sign-in/s);
-		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+				caller(true, over as never).desktop.apps.delete({
+					id: app.id,
+					widen: true,
+				}),
+			).rejects.toSatisfy(isCode("FORBIDDEN"));
+		await expect(caller().desktop.apps.delete({ id: app.id })).rejects.toThrow(
+			/added again would start without it.*widen: true/s,
+		);
 		confirmed = false;
-		await caller().desktop.apps.delete({ id: app.id });
+		await expect(
+			caller().desktop.apps.delete({ id: app.id, widen: true }),
+		).rejects.toThrow(/password/i);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+		confirmed = true;
+		await caller().desktop.apps.delete({ id: app.id, widen: true });
+		expect(confirmed).toBe(false);
 		expect(appRoutes()).toEqual([]);
 	});
 

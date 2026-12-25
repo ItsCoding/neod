@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { useWidening } from "@/features/app-access/widening";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -92,6 +93,7 @@ function OpenDialog({
 }: Props & { state: AppDialogState }) {
 	const client = useQueryClient();
 	const toast = useToast();
+	const widening = useWidening();
 	switch (state.kind) {
 		case "add":
 		case "edit":
@@ -147,10 +149,12 @@ function OpenDialog({
 					danger
 					onConfirm={async () => {
 						try {
-							if (entry.custom)
-								await trpcClient.desktop.apps.delete.mutate({
-									id: entry.custom.id,
-								});
+							const id = entry.custom?.id;
+							// an app with sign-in takes the password: the server says why
+							if (id !== undefined)
+								await widening((extra) =>
+									trpcClient.desktop.apps.delete.mutate({ id, ...extra }),
+								);
 							onPrefs(withoutRefs(prefs, new Set([entry.ref])));
 							await Promise.all([
 								client.invalidateQueries({ queryKey: customAppsKey }),
@@ -158,6 +162,7 @@ function OpenDialog({
 							]);
 							toast(`${entry.title} deleted`, { kind: "success" });
 						} catch (cause) {
+							if (cause instanceof ConfirmCancelledError) return;
 							toast("The app was not deleted", {
 								kind: "error",
 								sub: messageOf(cause),

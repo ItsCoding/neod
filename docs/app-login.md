@@ -69,9 +69,8 @@ sign-in on while it stands. These calls take `widen: true` and your password too
 make them. Removing a virtual machine's web address that has the sign-in asks the same way, and its guests
 lose it. Another such opening by a machine's web address has no password step: there neod refuses and says what to do first.
 
-Deleting a custom app that has sign-in takes you, signed in to the panel: an API token and the Assistant are refused. No
-password is asked, and the same app added again in the panel starts without a sign-in. Deleting a whole stack or machine
-works as before.
+Deleting a custom app that has sign-in asks the same way, because the same app added again starts without a sign-in; its
+guests lose it. Deleting a whole stack or machine works as before.
 
 With the feature switched off again, addresses with sign-in are closed to the neod desktop too; only
 `network.gateway.route.set` or the command line bring them back. Before going back to an earlier release, switch them to
