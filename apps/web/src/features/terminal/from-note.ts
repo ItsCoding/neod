@@ -12,7 +12,14 @@ export type FromNote = {
 /** A line older than this is no longer put: the page may say something else by now. */
 export const FROM_NOTE_MS = 10 * 60_000;
 
-type Waiting = FromNote & { at: number; claimed?: boolean };
+/** `put`: typed once. `late`: it waited too long. */
+export type FromNoteOutcome = "put" | "late";
+type Waiting = FromNote & {
+	at: number;
+	claimed?: boolean;
+	/** What became of it, kept for its session however often the screen changes. */
+	outcome?: FromNoteOutcome;
+};
 const waiting = new Map<string, Waiting>();
 const listeners = new Set<() => void>();
 const tell = () => {
@@ -46,6 +53,16 @@ export function takeFromNote(sessionId: string): Waiting | null {
 	const found = waitingFor(sessionId);
 	if (waiting.delete(sessionId)) tell();
 	return found;
+}
+
+export function setFromNoteOutcome(
+	sessionId: string,
+	outcome: FromNoteOutcome,
+): void {
+	const found = waiting.get(sessionId);
+	if (!found) return;
+	waiting.set(sessionId, { ...found, outcome });
+	tell();
 }
 
 /** A terminal of this window shows what waits for it. */

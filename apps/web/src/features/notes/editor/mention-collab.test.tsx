@@ -184,4 +184,29 @@ describe("a card changed on two devices", () => {
 		);
 		same(first, second, server);
 	});
+
+	it.each(["first", "second"])(
+		"never mixes the kind of one choice with the id of the other (%s changes the kind)",
+		async (who) => {
+			const { server, first, second } = await two(page);
+			const [changes, keeps] =
+				who === "first" ? [first, second] : [second, first];
+			await atOnce(server, () => {
+				const card = (e: PlateEditor) => e.children[1] as never;
+				setCard(changes, card(changes), "machine", "m-2", "build");
+				setCard(keeps, card(keeps), "stack", "stack-2", "immich");
+			});
+			await settle();
+			const made = stored(server)[1] as Node & {
+				kind: string;
+				ref: string;
+			};
+			expect([made.kind, made.ref, words(made).replaceAll("|", "")]).toEqual(
+				made.ref === "m-2"
+					? ["machine", "m-2", "build"]
+					: ["stack", "stack-2", "immich"],
+			);
+			same(first, second, server);
+		},
+	);
 });

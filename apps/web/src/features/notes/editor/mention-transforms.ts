@@ -91,8 +91,20 @@ export function setCard(
 	const child = at.concat(0);
 	const old = NodeApi.string(element);
 	editor.tf.withoutNormalizing(() => {
-		// `name` says which of two names is the right one when two devices changed the card (mention-kit).
-		editor.tf.setNodes({ kind, ref, name } as Partial<TElement>, { at });
+		// All three are written, also what does not change: when two devices choose at once, the same one then wins every
+		// one of them, so the kind of one choice never goes with the id of the other. `name` also says which of the two
+		// names is the right one (mention-kit).
+		const had = element as TElement & {
+			kind?: unknown;
+			ref?: unknown;
+			name?: unknown;
+		};
+		editor.tf.apply({
+			type: "set_node",
+			path: at,
+			properties: { kind: had.kind, ref: had.ref, name: had.name },
+			newProperties: { kind, ref, name },
+		} as never);
 		// The name is the text of a box that is not typed into, so it is written as operations.
 		if (old)
 			editor.tf.apply({

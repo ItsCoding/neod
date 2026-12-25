@@ -180,8 +180,14 @@ test("a line of a code block is typed by the button at the terminal only, and no
 	await expect(rows.filter({ hasText: /\S/ }).first()).toBeVisible();
 	await page.waitForTimeout(1500);
 	await expect(rows.filter({ hasText: "echo not-run-yet" })).toHaveCount(0);
+	// an Enter held down since before the click repeats into the terminal, and runs nothing that was put
+	await page.locator(".xterm-helper-textarea").focus();
+	await page.keyboard.down("Enter");
 	await bar.getByRole("button", { name: "Put it at the prompt" }).click();
 	await expect(bar).toContainText("neod did not run it");
+	await page.keyboard.down("Enter");
+	await page.keyboard.down("Enter");
+	await page.keyboard.up("Enter");
 	await expect(rows.filter({ hasText: "echo not-run-yet" })).toHaveCount(1);
 	// no line of its own: the command has not been run
 	await expect(rows.filter({ hasText: /^not-run-yet\s*$/ })).toHaveCount(0);
@@ -397,6 +403,8 @@ test("by keyboard alone: mention, open its card, the card block and To terminal"
 
 	// the cursor steps onto the mention, Enter opens its card, Enter again presses Open
 	await page.keyboard.press("ArrowLeft");
+	// the editor hears of a moved cursor a moment later
+	await page.waitForTimeout(500);
 	await page.keyboard.press("Enter");
 	const open = page.getByRole("dialog").getByRole("button", { name: "Open" });
 	await expect(open).toBeFocused();
@@ -462,7 +470,15 @@ test("by keyboard alone: mention, open its card, the card block and To terminal"
 	await expect(typed).toHaveCount(0);
 	await page.keyboard.up("Enter");
 	await expect(typed).toHaveCount(1);
-	await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+	// a second Enter right away, held: nothing runs, also not by what a held key repeats once it is let into the terminal
+	await page.keyboard.down("Enter");
+	await page.waitForTimeout(900);
+	await page.keyboard.down("Enter");
+	await expect(bar.getByRole("button", { name: /^Put it/ })).toBeFocused();
+	await page.keyboard.up("Enter");
+	const input = page.locator(".xterm-helper-textarea");
+	await expect(input).toBeFocused();
+	await expect(typed).toHaveCount(1);
 	// put once, and not run
 	await expect(rows.filter({ hasText: /^keys\s*$/ })).toHaveCount(0);
 });

@@ -1,31 +1,108 @@
 // A line from a note, shown below the terminal. The owner sees what stands at the terminal and puts it there with the
 // button. neod does not look at what runs there and types nothing by itself.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import {
 	claimFromNote,
 	FROM_NOTE_MS,
 	type FromNote,
+	type FromNoteOutcome,
+	setFromNoteOutcome,
 	subscribeFromNote,
 	takeFromNote,
 	waitingFor,
 } from "./from-note";
 
-/**
- * A double click or a second Enter within this is one; only then does the terminal get the keyboard after a key, so that
- * no press can both put the line and run it.
- */
+/** A double click or a second Enter within this is one; after a key the terminal gets the keyboard no sooner. */
 const SETTLE_MS = 600;
 
-/** `put`: typed once. `late`: it waited too long. `ready`: the button types it. */
-type State = "ready" | "put" | "late" | "mirror" | "offline" | "ended";
+/** A key that makes a shell run the line at its prompt. */
+const runs = (event: KeyboardEvent) =>
+	event.key === "Enter" ||
+	(event.ctrlKey && ["j", "m", "o"].includes(event.key.toLowerCase()));
+
+/**
+ * No key that was pressed before a line was put may run it: after `arm`, the repeats of such a key are swallowed, until
+ * it is pressed anew somewhere else than on the button. The keyboard goes to the terminal only when no Enter is down.
+ */
+function useHeldKeys(focus: () => void) {
+	const button = useRef<HTMLButtonElement>(null);
+	const armed = useRef(false);
+	const enterDown = useRef(false);
+	const wanted = useRef(false);
+	const later = useRef<ReturnType<typeof setTimeout>>(undefined);
+	const give = useRef(focus);
+	give.current = focus;
+	const handOver = useRef(() => {
+		if (!wanted.current || enterDown.current) return;
+		wanted.current = false;
+		give.current();
+	});
+
+	useEffect(() => {
+		const down = (event: KeyboardEvent) => {
+			if (event.key === "Enter") enterDown.current = true;
+			if (!armed.current || !runs(event)) return;
+			const onButton = event.target === button.current;
+			if (!event.repeat) {
+				// Ctrl+Shift+Enter only leads to the button
+				if (!onButton && !event.shiftKey) armed.current = false;
+			} else if (!onButton) {
+				event.preventDefault();
+				event.stopPropagation();
+			}
+		};
+		const released = () => {
+			enterDown.current = false;
+			handOver.current();
+		};
+		const up = (event: KeyboardEvent) => {
+			if (event.key === "Enter") released();
+		};
+		window.addEventListener("keydown", down, true);
+		window.addEventListener("keyup", up, true);
+		// a key let go elsewhere is not heard of
+		window.addEventListener("blur", released);
+		return () => {
+			window.removeEventListener("keydown", down, true);
+			window.removeEventListener("keyup", up, true);
+			window.removeEventListener("blur", released);
+			clearTimeout(later.current);
+		};
+	}, []);
+
+	return {
+		button,
+		arm: () => {
+			armed.current = true;
+		},
+		/** `byKey`: a moment later, once the key is up. */
+		toTerminal: (byKey: boolean) => {
+			clearTimeout(later.current);
+			wanted.current = false;
+			if (!byKey) return give.current();
+			later.current = setTimeout(() => {
+				wanted.current = true;
+				handOver.current();
+			}, SETTLE_MS);
+		},
+	};
+}
+
+/** `ready`: the button types it. */
+type State = "ready" | FromNoteOutcome | "mirror" | "offline" | "ended";
 
 export type FromNoteState = {
 	/** What is shown below the terminal. */
 	shown: { from: FromNote; state: State } | null;
 	/** Types the line; `byKey`: the keyboard goes to the terminal a moment later, not at once. */
 	put: (byKey: boolean) => void;
+	/** Gives the terminal the keyboard. */
+	focus: () => void;
+	button: React.RefObject<HTMLButtonElement | null>;
+	/** A press that began so soon after a put is the same press. */
+	justPut: () => boolean;
 	close: () => void;
 	/** The owner's own input: once Enter is pressed the hint has said its part. */
 	typed: (bytes: Uint8Array) => void;
@@ -45,48 +122,41 @@ export function useFromNote(
 	const from = useSyncExternalStore(subscribeFromNote, () =>
 		waitingFor(sessionId),
 	);
-	const [done, setDone] = useState<{
-		from: FromNote;
-		state: "put" | "late";
-	} | null>(null);
 	const last = useRef(0);
-	const later = useRef<ReturnType<typeof setTimeout>>(undefined);
+	const keys = useHeldKeys(terminal.focus);
 	useEffect(() => {
 		if (from) claimFromNote(sessionId);
 	}, [from, sessionId]);
-	// not the keyboard of a page that was left
-	useEffect(() => () => clearTimeout(later.current), []);
-
 	const state: State = terminal.ended
 		? "ended"
 		: terminal.mirror
 			? "mirror"
 			: !terminal.interactive
 				? "offline"
-				: from && done?.from === from
-					? done.state
-					: "ready";
+				: (from?.outcome ?? "ready");
+	const justPut = () => Date.now() - last.current < SETTLE_MS;
 
 	return {
 		shown: from && { from, state },
 		put: (byKey) => {
+			if (!from || !terminal.interactive || justPut()) return;
 			const now = Date.now();
-			if (!from || !terminal.interactive || now - last.current < SETTLE_MS)
-				return;
 			last.current = now;
 			if (now - from.at > FROM_NOTE_MS) {
-				setDone({ from, state: "late" });
+				setFromNoteOutcome(sessionId, "late");
 				return;
 			}
+			keys.arm();
 			terminal.paste(from.line);
-			setDone({ from, state: "put" });
-			clearTimeout(later.current);
-			if (byKey) later.current = setTimeout(terminal.focus, SETTLE_MS);
-			else terminal.focus();
+			setFromNoteOutcome(sessionId, "put");
+			keys.toTerminal(byKey);
 		},
+		focus: terminal.focus,
+		button: keys.button,
+		justPut,
 		close: () => void takeFromNote(sessionId),
 		typed: (bytes) => {
-			if (from && done?.from === from && bytes.includes(13))
+			if (from?.outcome === "put" && bytes.includes(13))
 				takeFromNote(sessionId);
 		},
 	};
@@ -106,7 +176,7 @@ const TEXT: Record<State, string> = {
 export function FromNoteBar({ note }: { note: FromNoteState }) {
 	const go = useGo();
 	const bar = useRef<HTMLDivElement>(null);
-	const button = useRef<HTMLButtonElement>(null);
+	const { button } = note;
 	/** An Enter pressed on the button: only its release puts the line, so a held key types nothing into the terminal. */
 	const down = useRef(false);
 	const shown = note.shown;
@@ -124,7 +194,7 @@ export function FromNoteBar({ note }: { note: FromNoteState }) {
 		};
 		around.addEventListener("keydown", lead, true);
 		return () => around.removeEventListener("keydown", lead, true);
-	}, [offered]);
+	}, [offered, button]);
 
 	if (!shown) return null;
 	const { from, state } = shown;
@@ -145,9 +215,16 @@ export function FromNoteBar({ note }: { note: FromNoteState }) {
 					// a click leaves the keyboard where it is
 					onClick={() => note.put(false)}
 					onKeyDown={(event) => {
+						if (event.key === "Escape") {
+							event.preventDefault();
+							event.stopPropagation();
+							note.focus();
+							return;
+						}
 						if (event.key !== "Enter") return;
 						event.preventDefault();
-						if (!event.repeat && !event.ctrlKey) down.current = true;
+						if (!event.repeat && !event.ctrlKey && !note.justPut())
+							down.current = true;
 					}}
 					onKeyUp={(event) => {
 						if (event.key !== "Enter" || !down.current) return;
