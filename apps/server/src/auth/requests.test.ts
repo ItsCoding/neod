@@ -447,6 +447,32 @@ describe("one answer only", () => {
 		});
 	});
 
+	test("while a device's approval is being decided, no other process can answer", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-requests-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const server = setup(join(dir, "neo.db"));
+		const other = setup(join(dir, "neo.db"));
+		other.db.$client.pragma("busy_timeout = 0");
+		const me = server.approver();
+		const asked = server.ask(1);
+		let tried = false;
+		// the confirmation is looked at after the request was read and before it is answered
+		const given = server.confirmation();
+		given.held = () => {
+			tried = true;
+			expect(() =>
+				other.db.$client
+					.prepare("update login_request set state = 'refused' where id = ?")
+					.run(asked.id),
+			).toThrow(/locked/);
+			return true;
+		};
+		expect(server.approve(asked.id, asked.code, me, given)).toEqual({
+			outcome: "approved",
+		});
+		expect(tried).toBe(true);
+	});
+
 	test("a new password ends what waits and what was approved but not picked up", () => {
 		const t = setup();
 		const me = t.approver();
