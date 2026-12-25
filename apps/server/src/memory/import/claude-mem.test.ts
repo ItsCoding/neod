@@ -9,6 +9,7 @@ import {
 	type MemoryDeleteSize,
 	memoryNoteKeyName,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	AT,
@@ -20,6 +21,7 @@ import {
 	memoryImported,
 	memoryProject,
 	memorySession,
+	setting,
 } from "../../db/schema.js";
 
 // `POST /api/memory/device/import` in the running app: what a computer's claude-mem brings, only where the owner said so,
@@ -90,7 +92,7 @@ async function computer({
 	const heard = async () =>
 		(await folder.hello()).json() as {
 			projects: { yesAt?: number }[];
-			claudeMem?: { names: string[] };
+			claudeMem?: { names: string[]; run: number };
 			claudeMemNames?: boolean;
 		};
 	const post = (body: unknown) => app.post("import", body, made.token);
@@ -201,15 +203,39 @@ describe("who is asked to import", () => {
 		});
 		expect(refused.status).not.toBe(200);
 		await laptop.start();
-		expect((await laptop.heard()).claudeMem).toEqual({ names: [], run: 1 });
-		expect((await laptop.found()).json()).toEqual({
-			wanted: { names: [], run: 1 },
-		});
+		const first = (await laptop.heard()).claudeMem;
+		expect(first).toEqual({ names: [], run: expect.any(Number) });
+		expect((await laptop.found()).json()).toEqual({ wanted: first });
 		// started anew, the computer is to look at everything again
 		await laptop.start();
-		expect((await laptop.heard()).claudeMem).toEqual({ names: [], run: 2 });
+		expect((await laptop.heard()).claudeMem?.run).toBeGreaterThan(
+			first?.run as number,
+		);
 		expect((await laptop.send(all)).json()).toEqual(counted({ stored: 3 }));
 		expect(rows()).toHaveLength(3);
+	});
+
+	test("after a restore, a start has a number the computer has not had", async () => {
+		const laptop = await computer();
+		await laptop.found();
+		const state = () =>
+			app.h.db
+				.select()
+				.from(setting)
+				.where(eq(setting.key, "memory.claudemem"))
+				.get()?.value;
+		const before = state();
+		await laptop.start();
+		const had = (await laptop.heard()).claudeMem?.run as number;
+		// the backup is from before that start; the computer still knows its number
+		app.h.db
+			.update(setting)
+			.set({ value: before })
+			.where(eq(setting.key, "memory.claudemem"))
+			.run();
+		app.h.clock.now += 1000;
+		await laptop.start();
+		expect((await laptop.heard()).claudeMem?.run).toBeGreaterThan(had);
 	});
 
 	test("a computer that never said what it has cannot be switched on", async () => {
@@ -316,7 +342,7 @@ describe("only what the owner said Yes to", () => {
 		await laptop.start([{ name: "old-pump", project }]);
 		expect((await laptop.heard()).claudeMem).toEqual({
 			names: ["old-pump"],
-			run: 2,
+			run: expect.any(Number),
 		});
 		expect((await byName()).json()).toEqual(counted({ stored: 2 }));
 		expect(rows().map((row) => row.projectId)).toEqual([project, project]);
@@ -331,7 +357,7 @@ describe("only what the owner said Yes to", () => {
 		expect((await laptop.heard()).claudeMem).toEqual({
 			names: [],
 			skip: [laptop.folder.localId],
-			run: 2,
+			run: expect.any(Number),
 		});
 		expect((await laptop.send(all)).json()).toEqual({
 			stop: true,

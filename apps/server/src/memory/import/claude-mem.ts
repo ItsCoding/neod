@@ -39,7 +39,7 @@ const Computer = z.object({
 	names: z.record(z.string(), MemoryId),
 	/** Folders answered Yes that the owner unticked. */
 	skip: z.array(z.string()).default([]),
-	/** How many times the owner started the import. */
+	/** Which start of the import is in force: a number no earlier one had. */
 	run: z.number().int().default(0),
 	/** The owner asked for the names of the projects without a folder. */
 	showNames: z.boolean().default(false),
@@ -342,7 +342,8 @@ export function createClaudeMemImport(deps: {
 				on: true,
 				names: Object.fromEntries(names.map((n) => [n.name, n.project])),
 				skip,
-				run: computer(device).run + 1,
+				// the time, so that after a restore no start has a number the computer already had
+				run: Math.max(computer(device).run + 1, clock()),
 				progress: null,
 			});
 		},
