@@ -165,8 +165,11 @@ interface Inst {
 	reconnects: number;
 	/** A saved server's shared connection, held from the start until VS Code is stopped there. */
 	hold: ServerHold | null;
-	/** The forward that is being opened, so that a press and a pause do not open two. */
-	opening: Promise<void> | null;
+	/**
+	 * The try for a new forward that is under way. A press and the end of a pause share it, so that there is one forward and
+	 * at most one armed pause: a second forward for the same socket would end the first.
+	 */
+	retry: Promise<void> | null;
 	abort: AbortController;
 	job: Promise<void> | null;
 	lastActiveAt: number;
@@ -291,10 +294,8 @@ export class VsCodeService {
 		if (this.#timer) clearInterval(this.#timer);
 		this.#timer = undefined;
 		for (const inst of this.#insts.values()) {
-			inst.cancelReconnect?.();
-			inst.cancelReconnect = null;
 			inst.abort.abort();
-			inst.tunnel?.close();
+			this.#disconnect(inst);
 			inst.hold?.release();
 			inst.hold = null;
 		}
@@ -382,8 +383,10 @@ export class VsCodeService {
 				current.state === "running")
 		) {
 			// cut off and waiting out a pause: the owner's press does not wait for its end
-			if (machine.server && current.state === "running" && !current.tunnel)
-				await this.#reopen(current);
+			if (machine.server && current.state === "running" && !current.tunnel) {
+				await this.#retry(current);
+				current.reconnects = 0;
+			}
 			return this.#view(machine, current);
 		}
 		if (current) this.#forget(current);
@@ -633,7 +636,7 @@ export class VsCodeService {
 			cancelReconnect: null,
 			reconnects: 0,
 			hold: null,
-			opening: null,
+			retry: null,
 			abort: new AbortController(),
 			job: null,
 			lastActiveAt: this.#d.clock(),
@@ -646,12 +649,20 @@ export class VsCodeService {
 		return inst;
 	}
 
-	/** Drops a record and what it holds (the tunnel); the route and the process are `#teardown`'s. */
-	#forget(inst: Inst): void {
+	/** Ends neod's side of the forward: the armed pause and the forward itself, whose end then asks for nothing. */
+	#disconnect(inst: Inst): void {
 		inst.cancelReconnect?.();
 		inst.cancelReconnect = null;
-		inst.tunnel?.close();
+		const tunnel = inst.tunnel;
 		inst.tunnel = null;
+		tunnel?.close();
+	}
+
+	/** Drops a record and what it holds (the tunnel); the route and the process are `#teardown`'s. */
+	#forget(inst: Inst): void {
+		// whatever is still under way for it (a try for a forward, a start) opens and arms nothing any more
+		inst.abort.abort();
+		this.#disconnect(inst);
 		inst.hold?.release();
 		inst.hold = null;
 		if (this.#insts.get(inst.machine.ownerId) === inst)
@@ -687,12 +698,13 @@ export class VsCodeService {
 	 * of that one connection. A sign-in is never cut; a stop only stops waiting for it.
 	 */
 	async #connect(inst: Inst): Promise<void> {
-		inst.hold ??= this.#holdOf(inst.machine);
-		if (!inst.hold) return;
 		const { signal } = inst.abort;
 		const stopped = () =>
 			new NeoError("CONFLICT", "VS Code server was stopped");
+		// before a hold is taken: nobody would let go of one for a record that was dropped
 		if (signal.aborted) throw stopped();
+		inst.hold ??= this.#holdOf(inst.machine);
+		if (!inst.hold) return;
 		let leave = () => {};
 		try {
 			await Promise.race([
@@ -709,18 +721,21 @@ export class VsCodeService {
 			this.#d.answered?.(inst.machine.target);
 	}
 
-	/** The owner's press on a running server without a forward: signs in and opens it now, instead of at the next try. */
-	async #reopen(inst: Inst): Promise<void> {
+	/**
+	 * One try for a new forward to a running server: signs in to a saved one and opens it. The owner's press asks for it
+	 * now, instead of at the end of the pause. When it leaves no forward, the next pause starts.
+	 */
+	#retry(inst: Inst): Promise<void> {
 		inst.cancelReconnect?.();
 		inst.cancelReconnect = null;
-		try {
+		inst.retry ??= (async () => {
 			await this.#connect(inst);
 			await this.#openTunnel(inst);
-			inst.reconnects = 0;
-		} catch (error) {
+		})().finally(() => {
+			inst.retry = null;
 			this.#reconnect(inst);
-			throw error;
-		}
+		});
+		return inst.retry;
 	}
 
 	async #run(
@@ -899,20 +914,17 @@ export class VsCodeService {
 		inst.message = null;
 		inst.since = this.#d.clock();
 		inst.lastActiveAt = this.#d.clock();
+		// the forward may have ended while the route was being made
+		this.#reconnect(inst);
 	}
 
 	/**
 	 * The forward from the host's socket to the machine's (ssh to the session's login user, the host included). The host
 	 * socket is made 0660 in the reserved directory: only neo and the gateway's account can open it.
 	 */
-	#openTunnel(inst: Inst): Promise<void> {
-		inst.opening ??= this.#openForward(inst).finally(() => {
-			inst.opening = null;
-		});
-		return inst.opening;
-	}
-
-	async #openForward(inst: Inst): Promise<void> {
+	async #openTunnel(inst: Inst): Promise<void> {
+		// one that stands is never replaced
+		if (inst.tunnel) return;
 		const { machine } = inst;
 		const driver = this.#d.driver();
 		if (
@@ -957,14 +969,17 @@ export class VsCodeService {
 						.split("\n")[0]
 						?.replace(CONTROL_CHARS, " ")
 						.slice(0, 200) || null;
-			if (inst.state === "running" || inst.state === "starting")
-				this.#reconnect(inst);
+			this.#reconnect(inst);
 		});
 	}
 
-	/** The tunnel dropped (the machine rebooted, the network blinked): opens it again, slowly backing off. */
+	/**
+	 * The tunnel dropped (the machine rebooted, the network blinked): opens it again, slowly backing off. Asks for nothing
+	 * while a forward stands, a try is under way or a pause is armed already.
+	 */
 	#reconnect(inst: Inst): void {
-		if (inst.state === "stopping" || inst.abort.signal.aborted) return;
+		if (inst.state !== "running" || inst.abort.signal.aborted) return;
+		if (inst.tunnel || inst.retry || inst.cancelReconnect) return;
 		const wait =
 			RECONNECT_MS[Math.min(inst.reconnects, RECONNECT_MS.length - 1)] ??
 			30_000;
@@ -988,14 +1003,13 @@ export class VsCodeService {
 				this.#reconnect(inst);
 				return;
 			}
-			this.#openTunnel(inst).then(
+			this.#retry(inst).then(
 				() => {
 					if (!server) inst.reconnects = 0;
 				},
 				(error) => {
 					// a saved server that is away or refuses is nothing to log
 					if (!(server && error instanceof NeoError)) this.#d.onError?.(error);
-					this.#reconnect(inst);
 				},
 			);
 		}, wait);
@@ -1045,10 +1059,7 @@ export class VsCodeService {
 		const aborted = inst.abort.signal.aborted;
 		if (!(error instanceof NeoError)) this.#d.onError?.(error);
 		// What was started stays no longer than the failure: no process without a route, no tunnel without a user.
-		inst.cancelReconnect?.();
-		inst.cancelReconnect = null;
-		inst.tunnel?.close();
-		inst.tunnel = null;
+		this.#disconnect(inst);
 		inst.localSocket = null;
 		inst.remoteSocket = null;
 		if (aborted) return; // `stop` is cleaning up
