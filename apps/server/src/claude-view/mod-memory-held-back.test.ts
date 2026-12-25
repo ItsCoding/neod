@@ -78,14 +78,17 @@ const echo = (call: ModelCall) =>
 			: { asked: "Asked.", done: "Seen.", learned: "", next: "" },
 	);
 
+const holdOf = (answer: "no" | "facts" | "blocked") =>
+	answer === "blocked" ? { answer } : { answer, at: EARLIER };
+
 /** A computer answered Yes, with notes, which neod holds back from the start where `held` is given. */
-async function open(held?: "no" | "facts") {
+async function open(held?: "no" | "facts" | "blocked") {
 	const pc = computer();
 	pc.replies = ["Yes", "No, only from now on"];
 	const neod = new Neod();
 	neod.notes = true;
 	neod.drawing = true;
-	if (held) neod.heldBack = { answer: held, at: EARLIER };
+	if (held) neod.heldBack = holdOf(held);
 	pc.model = echo;
 	const start = async (options: Record<string, unknown> = OPTIONS) => {
 		const claude = claudeCode(pc, neod, options);
@@ -114,7 +117,12 @@ async function open(held?: "no" | "facts") {
 const delivered = (neod: Neod) =>
 	neod.paths().filter((p) => ["rows", "notes", "activity"].includes(p));
 const lines = (pc: Computer) =>
-	pc.logs.filter((line) => line.includes("Memory, Computers"));
+	pc.logs.filter((line) => line.includes("neod holds"));
+const WORDS = {
+	no: ["said No", "Memory, Computers"],
+	facts: ["said Only facts", "Memory, Computers"],
+	blocked: ["No on all computers", "Memory, Projects"],
+};
 const answerOf = (pc: Computer) =>
 	Object.values(
 		JSON.parse(pc.store.get("projects")?.value ?? "{}") as Record<
@@ -133,8 +141,8 @@ const noted = (neod: Neod) =>
 		.map((n) => n.text)
 		.join(" ");
 
-describe.each(["no", "facts"] as const)(
-	"held back by an earlier %s",
+describe.each(["no", "facts", "blocked"] as const)(
+	"held back: %s",
 	(answer) => {
 		it("keeps the Yes, sends and writes nothing, and says it once", async () => {
 			const s = await open(answer);
@@ -143,9 +151,8 @@ describe.each(["no", "facts"] as const)(
 			expect(delivered(s.neod)).toEqual([]);
 			expect(s.pc.modelCalls).toEqual([]);
 			expect(lines(s.pc)).toHaveLength(1);
-			expect(lines(s.pc)[0]).toContain(
-				answer === "no" ? "said No" : "said Only facts",
-			);
+			for (const words of WORDS[answer])
+				expect(lines(s.pc)[0]).toContain(words);
 			expect(answerOf(s.pc)).toMatchObject({ answer: "yes" });
 			expect(answerOf(s.pc)?.closed).toBeUndefined();
 			expect(s.neod.refused).toEqual([]);
@@ -161,10 +168,13 @@ describe.each(["no", "facts"] as const)(
 			const hellos = s.neod.paths().slice(from);
 			expect(new Set(hellos)).toEqual(new Set(["hello"]));
 			expect(hellos.length).toBeLessThanOrEqual(5);
-			s.neod.heldBack = undefined;
+			s.neod.release();
 			await pass(s.pc, 20 * MINUTE);
-			expect(JSON.stringify(s.neod.all())).toContain("B_MARK1");
-			expect(noted(s.neod)).toContain("B_MARK1");
+			await s.turn("B_MARK2");
+			expect(JSON.stringify(s.neod.all())).toContain("B_MARK2");
+			expect(noted(s.neod)).toContain("B_MARK2");
+			// what was written while it was held stays on the computer
+			expect(s.neod.bytes()).not.toContain("B_MARK1");
 			expect(s.pc.asked).toHaveLength(asked);
 		});
 
@@ -231,10 +241,21 @@ describe.each([
 		await pass(pc, 2 * MINUTE);
 		expect(delivered(neod)).not.toContain("notes");
 		expect(JSON.stringify(neod.all())).not.toContain("H_MARK1");
-		neod.heldBack = undefined;
+		neod.release();
 		await pass(pc, 20 * MINUTE);
-		expect(JSON.stringify(neod.all())).toContain("H_MARK1");
-		expect(noted(neod)).toContain("H_MARK1");
+		await after.turnStart();
+		append(
+			pc,
+			CURRENT,
+			work(pc, "H_MARK2")
+				.map((r) => `${JSON.stringify(r)}\n`)
+				.join(""),
+		);
+		await after.turn("answer");
+		await pass(pc, 2 * MINUTE);
+		expect(JSON.stringify(neod.all())).toContain("H_MARK2");
+		expect(noted(neod)).toContain("H_MARK2");
+		expect(neod.bytes()).not.toContain("H_MARK1");
 		expect(answerOf(pc)).toMatchObject({ answer: "yes" });
 		expect(neod.refused).toEqual([]);
 	});
@@ -261,10 +282,13 @@ describe("held back while the session runs", () => {
 				.slice(from)
 				.filter((p) => p !== "hello"),
 		).toEqual([]);
-		s.neod.heldBack = undefined;
+		s.neod.release();
 		await pass(s.pc, 20 * MINUTE);
-		expect(JSON.stringify(s.neod.all())).toContain("D_MARK2");
-		expect(JSON.stringify(s.neod.all())).toContain("D_MARK3");
+		await s.turn("D_MARK4");
+		expect(JSON.stringify(s.neod.all())).toContain("D_MARK4");
+		// written before the hold was known, too: the Yes began anew after it
+		expect(JSON.stringify(s.neod.all())).not.toContain("D_MARK2");
+		expect(s.neod.bytes()).not.toContain("D_MARK3");
 	});
 
 	it("changes nothing in Agent files, and asks nobody", async () => {

@@ -335,16 +335,18 @@ export function grantOf(
 }
 
 /**
- * Whether a Yes or "Only facts" is in effect here (not just chosen) and neod's last answer says the same. Not while an
- * earlier No of the computer holds it back: then nothing of the project is handed over at all.
+ * Whether a Yes or "Only facts" is in effect here (not just chosen) and neod's last answer says the same. Not while a No
+ * of the computer or a block holds it back: then nothing of the project is handed over at all.
  */
 export function tellsNow(
 	project: Project,
 	server: HelloProject | undefined,
 	now: number,
 ): boolean {
+	const held = server?.heldBack?.answer;
 	return (
-		server?.heldBack?.answer !== "no" &&
+		held !== "no" &&
+		held !== "blocked" &&
 		!project.pending &&
 		!isHeld(project, now) &&
 		tells(project.answer) &&
@@ -484,10 +486,26 @@ function heard(raw: unknown): HelloProject | null {
 /** What a reply says holds this connection back: what the computer said over another one. */
 function heldIn(raw: unknown): Pick<HelloProject, "heldBack"> {
 	const held = (raw ?? {}) as { answer?: unknown; at?: unknown };
+	if (held.answer === "blocked") return { heldBack: { answer: held.answer } };
 	return (held.answer === "no" || held.answer === "facts") &&
 		typeof held.at === "number"
 		? { heldBack: { answer: held.answer, at: held.at } }
 		: {};
+}
+
+/** Why neod holds a project back, and where the owner changes that. */
+function heldWords(held: NonNullable<HelloProject["heldBack"]>): string[] {
+	if (held.answer === "blocked")
+		return [
+			"a project of this computer is under No on all computers",
+			"until you lift that in neod: Memory, Projects",
+		];
+	const day = new Date(held.at ?? 0);
+	const said = held.answer === "no" ? "No" : "Only facts";
+	return [
+		`this computer said ${said} on ${day.getDate()} ${MONTHS[day.getMonth()]} over another connection`,
+		"until you confirm in neod: Memory, Computers",
+	];
 }
 
 /** How long it is before neod is asked again while it holds a project back and nothing else happens. */
@@ -527,10 +545,9 @@ async function tellHeld($: Api, rt: Runtime): Promise<void> {
 			if (!held || !tells(project.answer)) delete project.heldTold;
 			else if (!project.heldTold && rt.interactive) {
 				project.heldTold = true;
-				const day = new Date(held.at);
-				const said = held.answer === "no" ? "No" : "Only facts";
+				const [why, until] = heldWords(held);
 				lines.push(
-					`neod memory: neod holds ${project.name} back, because this computer said ${said} on ${day.getDate()} ${MONTHS[day.getMonth()]} over another connection. No conversation of it is sent and no notes are written until you confirm in neod: Memory, Computers.`,
+					`neod memory: neod holds ${project.name} back, because ${why}. No conversation of it is sent and no notes are written ${until}.`,
 				);
 			}
 		}
