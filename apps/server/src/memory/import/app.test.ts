@@ -102,7 +102,7 @@ async function remove(what: object) {
 	await app.run("memory.storage.delete", what);
 }
 
-const nothing = { deleted: 0, old: 0, empty: 0, blocked: 0 };
+const nothing = { deleted: 0, old: 0, empty: 0, blocked: 0, tooLarge: 0 };
 
 describe("an import", () => {
 	test("is looked through, then stored in a project of its own, and can be read", async () => {

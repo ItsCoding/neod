@@ -132,6 +132,7 @@ describe("a ChatGPT export", () => {
 			lastAt: (SECOND + 600) * 1000,
 			attachments: 1,
 			empty: 1,
+			tooLarge: 0,
 			otherVersions: 1,
 			otherParts: 2,
 		});
@@ -418,18 +419,77 @@ describe("hostile and broken files", () => {
 		expect(message.length).toBeLessThanOrEqual(300);
 		expect(message).not.toMatch(/\/etc|passwd|list files|\.\.\//);
 	});
+});
 
-	test("one chat larger than the limit is refused, not held in memory", async () => {
+describe("a chat over a limit", () => {
+	const limits = { chars: 1000, depth: 4, containers: 20 };
+	const list = async (text: string, size = 7) => {
 		const chunks = async function* () {
-			yield Buffer.from('[{"a":"');
-			for (let i = 0; i < 100; i++) yield Buffer.alloc(1000, "x");
-			yield Buffer.from('"}]');
+			const bytes = Buffer.from(text);
+			for (let at = 0; at < bytes.length; at += size)
+				yield bytes.subarray(at, at + size);
 		};
-		await expect(
-			(async () => {
-				for await (const _ of listElements(chunks(), 10_000));
-			})(),
-		).rejects.toThrow("too large");
+		const found: unknown[] = [];
+		for await (const element of listElements(chunks(), limits))
+			found.push(element === null ? null : JSON.parse(element));
+		return found;
+	};
+	const long = { a: "x".repeat(2000) };
+	const deep = { a: [[[[1]]]] };
+	const many = { a: Array.from({ length: 30 }, () => ({})) };
+
+	test.each([
+		["too long", long],
+		["nested too deeply", deep],
+		["of too many objects", many],
+	])("%s is passed over, the others are read", async (_, big) => {
+		expect(await list(JSON.stringify([{ n: 1 }, big, { n: 2 }, big]))).toEqual([
+			{ n: 1 },
+			null,
+			{ n: 2 },
+			null,
+		]);
+	});
+
+	test("at the limit is read; braces in a text do not count", async () => {
+		const fits = { a: [[[1]]], b: "{[{[{[{[{[{[".repeat(20) };
+		expect(await list(JSON.stringify([fits]))).toEqual([fits]);
+	});
+
+	test("that is cut off still refuses the file", async () => {
+		await expect(list(`[${JSON.stringify(long).slice(0, -1)}`)).rejects.toThrow(
+			"cut off",
+		);
+	});
+
+	/** An export whose chats are `chats`, written as texts. */
+	const raw = (...chats: string[]) =>
+		buildZip([
+			{
+				name: "conversations.json",
+				data: Buffer.from(`[${chats.join(",")}]`),
+				method: 8,
+			},
+		]);
+	const good = JSON.stringify(chatgptChat("good", two));
+	const extra = (value: string) =>
+		`${JSON.stringify(chatgptChat("big", two)).slice(0, -1)},"x":${value}}`;
+	const bigs = [
+		["too deep", extra(`${"[".repeat(200)}${"]".repeat(200)}`)],
+		["too many objects", extra(`[${"{},".repeat(600_000)}{}]`)],
+		["too long", extra(`"${"y".repeat(17 * 1024 * 1024)}"`)],
+	];
+
+	test.each(bigs)("%s is left out and counted", async (_, big) => {
+		const zip = raw(good, big as string, good);
+		expect(await preview(zip)).toMatchObject({ chats: 2, tooLarge: 1 });
+		expect(await chats(zip)).toHaveLength(2);
+	});
+
+	test("alone refuses the file, and says why", async () => {
+		expect(await refusal(raw(bigs[0]?.[1] as string))).toBe(
+			"Every chat in this export is too large to import. Nothing was imported.",
+		);
 	});
 });
 
@@ -446,6 +506,22 @@ describe("a refusal", () => {
 	});
 });
 
+describe("progress", () => {
+	test("is said by the bytes read, also with few chats", async () => {
+		const zip = exportZip(
+			Array.from({ length: 10 }, (_, i) =>
+				chatgptChat(`c${i}`, [{ id: `m${i}`, text: "word ".repeat(40_000) }]),
+			),
+		);
+		const said = (await read(zip)).flatMap((event) =>
+			event.type === "progress" ? [event.percent] : [],
+		);
+		expect(said.length).toBeGreaterThan(5);
+		expect(said).toEqual([...new Set(said)].sort((a, b) => a - b));
+		expect(said.at(-1)).toBe(100);
+	});
+});
+
 describe("the list of chats", () => {
 	const elements = async (text: string, size: number) => {
 		const chunks = async function* () {
@@ -454,8 +530,12 @@ describe("the list of chats", () => {
 				yield bytes.subarray(at, at + size);
 		};
 		const found: unknown[] = [];
-		for await (const element of listElements(chunks(), 1_000_000))
-			found.push(JSON.parse(element));
+		for await (const element of listElements(chunks(), {
+			chars: 1_000_000,
+			depth: 100,
+			containers: 1000,
+		}))
+			found.push(JSON.parse(element as string));
 		return found;
 	};
 	const value = [
@@ -552,7 +632,8 @@ describe.skipIf(!existsSync(built))("in its own thread", () => {
 		const zip = exportZip([
 			chatgptChat(
 				"c",
-				Array.from({ length: 120_000 }, (_, i) => ({ id: `m${i}` })),
+				// under the limits of a chat, far over the thread's heap here
+				Array.from({ length: 50_000 }, (_, i) => ({ id: `m${i}` })),
 			),
 		]);
 		// in a process of its own: a heap limit given to the test run would override the thread's

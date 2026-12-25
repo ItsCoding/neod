@@ -1,13 +1,15 @@
 import { Worker } from "node:worker_threads";
 import { type ReadEvent, type ReadRequest, readExport } from "./read.js";
 
-// How neod reads an export: in a thread with a heap of its own, so that a file made to use all memory ends the thread and not
-// neod. From the sources (tests, no built files) it runs in the process.
+// How neod reads an export: in a thread with a heap of its own. What one chat may hold is bounded before it is parsed
+// (`read.ts`), which keeps the peak far below this heap; the heap is the second net, and a thread that reaches it ends the
+// reading of that file and nothing else. It is no process of its own: its memory counts as neod's. From the sources (tests,
+// no built files) it runs in the process.
 
 export type ExportReader = (request: ReadRequest) => AsyncGenerator<ReadEvent>;
 
-/** The most a reading thread may hold; one chat of the largest size fits. */
-const HEAP_MB = 768;
+/** The most a reading thread may hold: with what neod needs beside it, under 700 MB more than neod's own. */
+const HEAP_MB = 512;
 
 export function threadReader(
 	file = new URL("./worker.js", import.meta.url),

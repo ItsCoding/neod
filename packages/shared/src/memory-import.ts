@@ -297,6 +297,8 @@ export const MemoryImportPreview = z.strictObject({
 	attachments: Number_,
 	/** Chats with no message to import. */
 	empty: Number_,
+	/** Chats too large to read; they are left out. */
+	tooLarge: Number_,
 	/** Messages of earlier versions of a chat (edited or answered again); only the version shown last is imported. */
 	otherVersions: Number_,
 	/** Tool calls, tool results and reasoning. They are left out. */
@@ -325,6 +327,8 @@ export const MemoryImportReport = z.strictObject({
 		empty: Number_,
 		/** In a project that is blocked. */
 		blocked: Number_,
+		/** Too large to read. */
+		tooLarge: Number_,
 	}),
 	/** When the import ended. */
 	at: Number_,

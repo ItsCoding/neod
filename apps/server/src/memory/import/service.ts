@@ -327,7 +327,13 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			unchanged: 0,
 			messages: 0,
 			attachments: preview.attachments,
-			left: { deleted: 0, old: 0, empty: 0, blocked: 0 },
+			left: {
+				deleted: 0,
+				old: 0,
+				empty: 0,
+				blocked: 0,
+				tooLarge: preview.tooLarge,
+			},
 			at: 0,
 		};
 		current.report = report;

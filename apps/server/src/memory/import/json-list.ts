@@ -1,15 +1,25 @@
 import { Refused } from "./chat.js";
 
 // Splits a JSON list of objects into the text of each object as the bytes arrive, so that a file of gigabytes is read with one
-// chat in memory at a time. It checks the list around them; each object is checked by `JSON.parse` afterwards.
+// chat in memory at a time. It checks the list around them; each object is checked by `JSON.parse` afterwards. What one object
+// would take as parsed values is bounded here, before it is parsed: its length, how deeply it nests and how many objects and
+// lists it holds. An object over a limit is passed over and said as one that was left out.
 
 const NOT_UTF8 =
 	"This file holds text that is not UTF-8. Nothing was imported.";
 const NOT_A_LIST =
 	"The conversations in this file are not a list neod can read. Nothing was imported.";
 const CUT_OFF = "This file is cut off. Nothing was imported.";
-const TOO_LARGE =
-	"A chat in this file is too large to read. Nothing was imported.";
+
+/** The most one object of the list may hold. */
+export interface ElementLimits {
+	/** Characters. */
+	chars: number;
+	/** Objects and lists inside one another, itself counted. */
+	depth: number;
+	/** Objects and lists in all. */
+	containers: number;
+}
 
 /** Where the list is: before `[`, before the first object, inside one, after one, after a comma, after `]`. */
 type State = "start" | "first" | "inside" | "after-item" | "next" | "end";
@@ -18,10 +28,11 @@ const STRING_STOP = /["\\]/g;
 const STOP = /["{}[\]]/g;
 const NOT_SPACE = /[^ \t\r\n]/g;
 
+/** The text of each object, or null for one that is over a limit. */
 export async function* listElements(
 	chunks: AsyncIterable<Buffer>,
-	maxChars: number,
-): AsyncGenerator<string> {
+	limits: ElementLimits,
+): AsyncGenerator<string | null> {
 	const decoder = new TextDecoder("utf-8", { fatal: true });
 	const decode = (chunk?: Buffer) => {
 		try {
@@ -36,8 +47,11 @@ export async function* listElements(
 	let escaped = false;
 	let parts: string[] = [];
 	let held = 0;
+	let containers = 0;
+	/** Over a limit: nothing of the object is kept, only its end is looked for. */
+	let over = false;
 
-	function* scan(text: string): Generator<string> {
+	function* scan(text: string): Generator<string | null> {
 		let at = 0;
 		while (at < text.length) {
 			if (state !== "inside") {
@@ -77,16 +91,23 @@ export async function* listElements(
 				const c = found[0];
 				if (c === "\\") escaped = true;
 				else if (c === '"') inString = !inString;
-				else if (c === "{" || c === "[") depth++;
-				else if (--depth === 0) done = true;
+				else if (c === "{" || c === "[") {
+					depth++;
+					containers++;
+					if (depth > limits.depth || containers > limits.containers)
+						over = true;
+				} else if (--depth === 0) done = true;
 			}
-			parts.push(text.slice(from, at));
 			held += at - from;
-			if (held > maxChars) throw new Refused(TOO_LARGE);
+			if (held > limits.chars) over = true;
+			if (over) parts = [];
+			else parts.push(text.slice(from, at));
 			if (done) {
-				const element = parts.join("");
+				const element = over ? null : parts.join("");
 				parts = [];
 				held = 0;
+				containers = 0;
+				over = false;
 				state = "after-item";
 				yield element;
 			}

@@ -13,7 +13,7 @@ import { type Chat, Refused } from "./chat.js";
 import { readChatgpt } from "./chatgpt.js";
 import { readClaudeWeb } from "./claude-web.js";
 import { openExport } from "./export-zip.js";
-import { listElements } from "./json-list.js";
+import { type ElementLimits, listElements } from "./json-list.js";
 
 // Reads a staged export: a first time to check all of it and count (`check`), a second time to hand out its chats (`import`).
 // So a file that is wrong anywhere is refused before anything is stored. It runs in a worker (`reader.ts`).
@@ -41,12 +41,17 @@ export type ReadEvent =
 	| { type: "done"; preview: MemoryImportPreview }
 	| { type: "refused"; message: string };
 
-/** The most characters of one chat in the file. */
-const CHAT_MAX = 64 * 1024 ** 2;
+/**
+ * The most one chat of the file may hold; a larger one is left out and counted. A real chat nests about eight deep and has
+ * some ten objects for a message.
+ */
+export const CHAT_LIMITS: ElementLimits = {
+	chars: 16 * 1024 ** 2,
+	depth: 100,
+	containers: 500_000,
+};
 const CHATS_MAX = 100_000;
 const MESSAGES_MAX = 2_000_000;
-/** In a check, how often progress is said. */
-const EVERY = 200;
 
 const TOO_MANY =
 	"This export holds more chats than neod takes at once. Nothing was imported.";
@@ -112,10 +117,12 @@ export async function* readExport(
 				lastAt: 0,
 				attachments: 0,
 				empty: 0,
+				tooLarge: 0,
 				otherVersions: 0,
 				otherParts: 0,
 			};
 			let seen = 0;
+			let said = 0;
 			for (const entry of zip.entries) {
 				const counted = async function* () {
 					for await (const chunk of zip.stream(entry)) {
@@ -123,7 +130,12 @@ export async function* readExport(
 						yield chunk;
 					}
 				};
-				for await (const element of listElements(counted(), CHAT_MAX)) {
+				for await (const element of listElements(counted(), CHAT_LIMITS)) {
+					if (++seen > CHATS_MAX) throw new Refused(TOO_MANY);
+					if (element === null) {
+						preview.tooLarge++;
+						continue;
+					}
 					let value: unknown;
 					try {
 						value = JSON.parse(element);
@@ -136,7 +148,6 @@ export async function* readExport(
 					if (source && found !== source) throw new Refused(UNKNOWN);
 					source = found;
 					const chat = READERS[found](value);
-					if (++seen > CHATS_MAX) throw new Refused(TOO_MANY);
 					preview.messages += chat.messages.length;
 					if (preview.messages > MESSAGES_MAX) throw new Refused(TOO_MANY);
 					if (request.mode === "import") {
@@ -157,13 +168,18 @@ export async function* readExport(
 						preview.firstAt = Math.min(preview.firstAt, at);
 						preview.lastAt = Math.max(preview.lastAt, at);
 					}
-					if (seen % EVERY === 0)
-						yield { type: "progress", percent: percent() };
+					// by the bytes read: a few large chats say how far it is as well as many small ones
+					if (percent() > said) {
+						said = percent();
+						yield { type: "progress", percent: said };
+					}
 				}
 			}
 			if (!source || (request.mode === "check" && preview.chats === 0))
 				throw new Refused(
-					"This export holds no chat with a message. Nothing was imported.",
+					preview.tooLarge > 0
+						? "Every chat in this export is too large to import. Nothing was imported."
+						: "This export holds no chat with a message. Nothing was imported.",
 				);
 			yield {
 				type: "done",
