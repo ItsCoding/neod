@@ -3092,6 +3092,66 @@ export const memoryAgentRight = sqliteTable("memory_agent_right", {
 	allowed: integer("allowed", { mode: "boolean" }).notNull(),
 });
 
+/**
+ * A running note (0154): written by a model about one session. `sealed` holds its title, text and files, sealed with the
+ * project's note key. `noteId`: the id its maker gave it, taken once per computer.
+ */
+export const memoryRunningNote = sqliteTable(
+	"memory_running_note",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		sessionId: text("session_id")
+			.notNull()
+			.references(() => memorySession.id, { onDelete: "cascade" }),
+		/** The computer whose session it is. */
+		deviceId: text("device_id").notNull(),
+		madeBy: text("made_by").$type<"computer" | "neod">().notNull(),
+		noteId: text("note_id").notNull(),
+		/** `MemoryNoteKind`. */
+		kind: text("kind").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		firstNumber: integer("first_number"),
+		lastNumber: integer("last_number"),
+		at: integer("at").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_running_note_device_note_unique").on(
+			table.deviceId,
+			table.noteId,
+		),
+		index("memory_running_note_session_idx").on(table.sessionId),
+		index("memory_running_note_project_idx").on(table.projectId, table.at),
+	],
+);
+
+/** The summary of one session (0154), replaced when the session goes on; `sealed`: asked, done, learned, next. */
+export const memoryRunningSummary = sqliteTable(
+	"memory_running_summary",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		sessionId: text("session_id")
+			.notNull()
+			.references(() => memorySession.id, { onDelete: "cascade" }),
+		deviceId: text("device_id").notNull(),
+		madeBy: text("made_by").$type<"computer" | "neod">().notNull(),
+		noteId: text("note_id").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		at: integer("at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_running_summary_session_unique").on(table.sessionId),
+		index("memory_running_summary_project_idx").on(table.projectId, table.at),
+	],
+);
+
 // Drive health and disk use (migration 0100, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
 // a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
 // the columns of its writer.
