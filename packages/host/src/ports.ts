@@ -48,7 +48,10 @@ import type {
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
-import type { ServerFacts } from "./remote/server-key-install.js";
+import type {
+	KeyForwardingOutcome,
+	ServerFacts,
+} from "./remote/server-key-install.js";
 import type {
 	HostKeyProbe,
 	ServerAuthReport,
@@ -524,6 +527,8 @@ export interface SshServerKeyInstall {
 	publicKeyLine: string;
 	/** `neod-<id>`: how neod finds its line again. */
 	comment: string;
+	/** "VS Code" is on for the server: the line also allows port forwarding. */
+	forwarding?: true;
 	report?: ServerReportHandler;
 	/** Fires when whoever asked went away: a call that waits for another sign-in leaves. */
 	signal?: AbortSignal;
@@ -555,6 +560,13 @@ export interface SshServerDriver {
 		comment: string,
 		report?: ServerReportHandler,
 	): Promise<"removed" | "absent">;
+	/** Whether neod's line there allows port forwarding ("VS Code" of a server). Only that line's options change. */
+	keyForwarding(
+		endpoint: ServerEndpoint,
+		comment: string,
+		forwarding: boolean,
+		report?: ServerReportHandler,
+	): Promise<KeyForwardingOutcome>;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */

@@ -5,6 +5,7 @@ import {
 	installServerKey,
 	removeServerKey,
 	type ServerTestDeps,
+	setServerKeyForwarding,
 	testServer,
 } from "./server-key-install.js";
 import { probeServerHostKey, type ServerAuthReport } from "./server-ssh.js";
@@ -34,5 +35,7 @@ export function createRealSshServers(
 		signInChanged: (server) => (options.gates ?? loginGates).drop(server),
 		removeKey: (endpoint, comment, report) =>
 			removeServerKey(endpoint, comment, deps(report)),
+		keyForwarding: (endpoint, comment, forwarding, report) =>
+			setServerKeyForwarding(endpoint, comment, forwarding, deps(report)),
 	};
 }
