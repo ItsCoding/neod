@@ -367,8 +367,9 @@ describe("the Yes itself", () => {
 		await goOn();
 		const question = pc.asked.at(-1)?.question ?? "";
 		expect(question).toContain("Send the older sessions too?");
+		expect(question).toContain("This is everything written before your Yes.");
 		expect(question).toContain(
-			"This is everything written before your Yes, also while the answer was No or Only facts.",
+			"This includes what was written while you had said No.",
 		);
 		await after(300_000);
 		expect(sent()).toContain("DURING");

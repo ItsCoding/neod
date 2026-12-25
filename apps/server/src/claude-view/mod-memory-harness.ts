@@ -50,6 +50,8 @@ export class Neod {
 			older: boolean | null;
 			revision: number;
 			yesAt?: number;
+			/** A No held here once: said with the answer. */
+			saidNo?: true;
 		}
 	>();
 	/** neod's clock: the computer's, once one is attached. */
@@ -62,9 +64,11 @@ export class Neod {
 
 	/** The hold ends, as neod does it: every Yes it held starts anew. */
 	release() {
+		const no = this.heldBack !== undefined && this.heldBack.answer !== "facts";
 		this.heldBack = undefined;
 		for (const project of this.answers.values()) {
 			if (project.answer !== "yes" && project.answer !== "facts") continue;
+			if (no) project.saidNo = true;
 			project.yesAt = Math.max(this.clock(), (project.yesAt ?? -1) + 1);
 			project.older = null;
 			project.revision++;

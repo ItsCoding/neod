@@ -76,11 +76,13 @@ app, per computer.
   clock. A No or Only facts said after it, at any of the connections or in neod, ends the click at once, also where it only
   repeats an answer already given; where the two are of the same moment, the No holds. It is refused for a removed
   connection.
-- **What was written while a connection of the computer said No never leaves it**, and under Only facts no conversation,
-  note or file. Whatever ends a hold (the click, a new answer in neod for the older connection, that connection's own Yes,
-  taking back that the two are one computer, a block that is lifted, its project being deleted) starts the held
-  connection's Yes anew. The computer goes on by itself, without a new question, at its next contact or within a quarter of
-  an hour, and sends what is written from then on. Older sessions that were still to be sent are not sent either.
+- **What was written while a connection of the computer said No never leaves it, unless you later say Yes to its older
+  conversations**; under Only facts the same holds for conversations, notes and files. Whatever ends a hold (the click, a
+  new answer in neod for the older connection, that connection's own Yes, taking back that the two are one computer, a
+  block that is lifted, its project being deleted) starts the held connection's Yes anew. The computer goes on by itself,
+  at its next contact or within a quarter of an hour, and sends what is written from then on. Older sessions that were
+  still to be sent are not sent either. At its next start the plugin asks about the older sessions again, and after a No
+  the question says that they include what was written then.
 - **No on all computers** holds the computer's other connections too: where a folder that is no repository has its own
   project on a new connection, that one is held back with these words, not turned into a No, and no click counts it. Lift
   the block in Memory, Projects. On the screens its line has a link to that project (or to Projects), and no
@@ -470,8 +472,10 @@ can be excepted.
   Many of these verbs are nouns too, but any word after one may as well be its object ("delete backups"). So such a verb,
   at either place, counts whatever follows it. The only exception is a short fixed list of names ("download button",
   "upload form", "merge conflicts", "install scripts", "email field", "run time", "reset token", "delete dialog" and their
-  like), and only where the line goes on about the name ("merge conflicts resolved", "download button works now"); a few of
-  them also pass named second, after "and", with nothing behind them ("fixed the login and install scripts"), and so does
+  like), and only where the line goes on about the name ("merge conflicts resolved", "download button works now"). Behind
+  a word like "changed" or "added", which also reads as "the ones that were", only the end of the clause or a few closing
+  words may follow ("now", "again", "by half", "after …"). A few names also pass second, after "and", with nothing behind
+  them ("added a stylesheet and email field"; "install scripts" only as "the login and install scripts"), and so does
   "upload and download work again".
 
   That is all these two checks do. A comma starts no clause, another verb or another wording behind the first word passes,
@@ -823,6 +827,8 @@ them. The same holds for both places:
   and Only facts again by itself, and neod takes the stricter. One that is gone, or that you do not add again, cannot: for
   what it sent, only what the list outside the backup still has holds. Under Projects you see each computer's answer and can
   change it. Home says so for two weeks after a restore, and the line leads to Computers.
+- **A computer connected more than once sends from the restore on.** A hold may have begun and ended since the backup, so
+  there every Yes and Only facts starts at the restore. A computer of one connection goes on as before.
 - **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
   conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.
   **No** leaves the files as they are and takes conversations without a file out of the lists. Until you answer, nothing is

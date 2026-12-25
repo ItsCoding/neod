@@ -244,6 +244,8 @@ export function createProjects(deps: {
 				? { yesAt: entry.yesAt }
 				: {}),
 			...(held && { heldBack: held }),
+			// only the question that follows a Yes reads it
+			...(entry.wasNo && sends(entry.answer) && { saidNo: true as const }),
 		};
 	};
 
@@ -517,8 +519,8 @@ export function createProjects(deps: {
 	 * A block that ended after the database was saved: what was written while it lasted stays on the computer, so a Yes
 	 * older than the end of the block starts there.
 	 */
-	function startAnew(projectId: string, at: number) {
-		for (const entry of entriesIn(projectId)) {
+	function startAnew(entries: Entry[], at: number) {
+		for (const entry of entries) {
 			if (!sends(entry.answer) || (entry.yesAt ?? 0) >= at) continue;
 			db.update(memoryAnswer)
 				.set({ yesAt: at, older: null, revision: entry.revision + 1 })
@@ -1022,8 +1024,17 @@ export function createProjects(deps: {
 					for (const id of ids) {
 						if (!projectOf(id)) continue;
 						if (d.kind === "blocked") block(id, true, false);
-						else startAnew(id, d.at);
+						else startAnew(entriesIn(id), d.at);
 					}
+					// and the folder on every other connection of those computers, which the block held too
+					if (d.kind === "unblocked")
+						for (const { device, folder } of held.get(d.project) ?? [])
+							startAnew(
+								[...connectionsOf(db, device)].flatMap(
+									(other) => entryOf(other, folder) ?? [],
+								),
+								d.at,
+							);
 				}
 				settleHolds(db, clock());
 			});

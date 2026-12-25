@@ -1,4 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { cp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -32,15 +34,53 @@ const LONG = "Page the list of plants, twenty at a time, newest first. ".repeat(
 );
 
 let dir: string;
+let dataKey: Buffer;
 let app: MemoryApp;
+const memoryDir = () => join(dir, "memory");
+const restoredDir = () => `${memoryDir()}-restored`;
+const boot = (startAt?: number) =>
+	startMemoryApp(memoryDir(), {
+		dbPath: join(dir, "neo.db"),
+		...(startAt !== undefined && { startAt }),
+		appDeps: { dataKey, memory: { dir: memoryDir() } },
+	});
+const stop = async () => {
+	await app.h.close();
+	app.h.db.$client.close();
+};
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-gap-"));
-	app = await startMemoryApp(join(dir, "memory"));
+	dataKey = randomBytes(32);
+	app = await boot();
 });
 afterEach(async () => {
-	await app.h.close();
+	await stop();
 	rmSync(dir, { recursive: true, force: true });
 });
+
+/** A backup of neod as it is now: the database, and the folder of the conversations. */
+async function backup() {
+	const db = app.h.db.$client.serialize();
+	const files = join(dir, "snapshot");
+	await cp(memoryDir(), files, { recursive: true });
+	return { db, files };
+}
+
+/** neod starts over the older database, later than everything before. */
+async function restore(copy: Awaited<ReturnType<typeof backup>>, at: number) {
+	await stop();
+	const path = join(dir, "neo.db");
+	await rm(`${path}-wal`, { force: true });
+	await rm(`${path}-shm`, { force: true });
+	await writeFile(path, copy.db);
+	await cp(copy.files, restoredDir(), { recursive: true });
+	app = await boot(at);
+	await expect
+		.poll(() => (existsSync(restoredDir()) ? readdirSync(restoredDir()) : []), {
+			timeout: 20_000,
+		})
+		.toEqual([]);
+}
 
 const echo = (call: ModelCall) =>
 	answered(
@@ -315,6 +355,40 @@ describe.each(["no", "facts"] as const)("a %s after the Yes", (earlier) => {
 				});
 			},
 		);
+	});
+});
+
+describe("a restore of a backup from before the hold", () => {
+	test("keeps what was written under a block that was lifted again while the computer was silent", async () => {
+		const w = await world();
+		await w.folder.answer("yes");
+		const other = await w.projectOf(w.older.device);
+		const block = (blocked: boolean) =>
+			app.run("memory.projects.block", { project: other, blocked });
+		await w.say("BEFORE_MARK1");
+		expect(w.taken()).toContain("BEFORE_MARK1");
+		const copy = await backup();
+		w.tick();
+		await block(true);
+		w.tick();
+		await w.say("HELD_MARK1");
+		await w.say("HELD_MARK2", false);
+		w.tick();
+		// the computer hears nothing of the end
+		await block(false);
+		w.tick();
+		const from = w.delivered.length;
+		await restore(copy, w.pc.now + MINUTE);
+		w.tick();
+		await w.idle(20 * MINUTE);
+		await w.say("AFTER_MARK1");
+		expect(w.taken()).toContain("AFTER_MARK1");
+		expect(
+			w.delivered
+				.slice(from)
+				.map((d) => d.body)
+				.join("\n"),
+		).not.toContain("HELD_MARK");
 	});
 });
 

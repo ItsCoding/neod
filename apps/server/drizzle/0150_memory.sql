@@ -38,6 +38,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device
 -- `app_at`: when the owner last answered in neod. A No the computer only remembers from before that does not beat it.
 -- `held_by`: how much the computer's other connections held this Yes or "Only facts" back when that was last looked at
 -- (2 to facts, 3 all). When it holds back less, the Yes starts anew: what was written meanwhile stays on the computer.
+-- `was_no`: a No held here once, its own or one over another connection: the question about older sessions says so.
 CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
@@ -53,7 +54,8 @@ CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`held` text,
 	`taken_at` integer,
 	`app_at` integer,
-	`held_by` integer
+	`held_by` integer,
+	`was_no` integer
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_answer_device_local_unique` ON `memory_answer` (`device_id`, `local_id`);

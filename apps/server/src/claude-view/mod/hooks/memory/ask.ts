@@ -166,7 +166,14 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 				[
 					`There ${count === 1 ? "is 1 older session" : `are ${count} older sessions`} of this project on this computer.`,
 					`${span(Math.min(...times), Math.max(...times))} · ${size < 1_000_000 ? "less than 1" : Math.round(size / 1_000_000)} MB`,
-					"This is everything written before your Yes, also while the answer was No or Only facts.",
+					...(project.wasNo
+						? [
+								"This is everything written before your Yes.",
+								"This includes what was written while you had said No.",
+							]
+						: [
+								"This is everything written before your Yes, also while the answer was No or Only facts.",
+							]),
 					...(floor > 0
 						? [
 								`A folder came to this project on ${span(floor, floor)}: what was written there before is not among them and stays here.`,

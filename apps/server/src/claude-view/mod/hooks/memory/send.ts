@@ -479,6 +479,7 @@ function heard(raw: unknown): HelloProject | null {
 				now: p.now,
 				...(typeof p.yesAt === "number" ? { yesAt: p.yesAt } : {}),
 				...heldIn(p.heldBack),
+				...(p.saidNo === true ? { saidNo: true } : {}),
 			}
 		: null;
 }
@@ -890,6 +891,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 				server.yesAt !== project.yesAt
 			)
 				restart(project, server, now);
+			if (server.saidNo) project.wasNo = true;
 			project.heard = { at: asked, offset: now - server.now };
 			const told = list.find((p) => p.localId === project.localId);
 			project.toldLarge = told?.tooLarge;
@@ -920,6 +922,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 			mine.pending = false;
 			mine.described = tells(answer);
 			mine.revision = stored.revision;
+			if (stored.saidNo) mine.wasNo = true;
 			if (
 				tells(stored.answer) &&
 				stored.answer === answer &&

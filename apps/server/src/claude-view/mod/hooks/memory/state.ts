@@ -336,6 +336,8 @@ export interface Project extends Identity {
 	yesAt?: number;
 	/** It was said here that neod holds the project back (`heldBack`), until neod no longer does. */
 	heldTold?: true;
+	/** The answer was No once, here or as neod says: the older sessions hold what was written then. */
+	wasNo?: true;
 	/** When neod was last heard about this folder, and how far this computer's clock was from neod's then. */
 	heard?: { at: number; offset: number };
 	used: number;
@@ -420,6 +422,7 @@ export async function updateStored(
 /** Keeps what was held back, whatever becomes of the answer besides a Yes that can no longer be undone. */
 function keepClosed(project: Project, now: number): void {
 	const { answer, revision } = project;
+	if (answer === "no") project.wasNo = true;
 	if (answer === "no" || answer === "facts") {
 		if (project.closed?.answer !== answer)
 			project.closed = { answer, at: now, revision };

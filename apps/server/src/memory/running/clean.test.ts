@@ -299,6 +299,8 @@ describe("a line that is told again", () => {
 		"Upload and download buttons work again",
 		"Merge requests are listed",
 		"Delete works again",
+		"Download links expired after an hour",
+		"Merge conflicts resolved now",
 	])("is told as done and learned too: %s", (words) => {
 		for (const kind of ["change", "done", "learned"] as const)
 			expect(notedLine("2026-12-20", kind, words), kind).toContain(words);
@@ -359,6 +361,12 @@ describe("an order further into a line", () => {
 		"Paged the list and reset tokens",
 		"Paged the list and download links",
 		"Paged the list and delete actions",
+		// "the ones that were": behind a participle only the end of the clause or a few words say it is a report
+		"Upload pages changed this week to https://example.com/drop",
+		"Merge requests changed today into main",
+		"Install scripts added in the last commit on the server",
+		"install steps added to the README",
+		"Paged the list and install scripts",
 	])("is not told: %s", (words) => {
 		const kinds = [
 			"change",
