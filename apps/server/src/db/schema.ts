@@ -3157,6 +3157,38 @@ export const memoryRunningSummary = sqliteTable(
 	],
 );
 
+/**
+ * Notes and summaries imported from claude-mem (0157): most have no conversation here. `sealed` as in the running notes;
+ * `importKey` is what one is known again by, from any computer; `externalSession` is "" where claude-mem did not know it.
+ */
+export const memoryImported = sqliteTable(
+	"memory_imported",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		/** The computer it came from. */
+		deviceId: text("device_id").notNull(),
+		externalSession: text("external_session").notNull(),
+		importKey: text("import_key").notNull(),
+		type: text("type").$type<"note" | "summary">().notNull(),
+		/** `MemoryNoteKind`; null for a summary. */
+		kind: text("kind"),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		at: integer("at").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_imported_key_unique").on(table.importKey),
+		index("memory_imported_project_idx").on(table.projectId, table.at),
+		index("memory_imported_session_idx").on(
+			table.deviceId,
+			table.externalSession,
+		),
+	],
+);
+
 // Drive health and disk use (migration 0100, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
 // a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
 // the columns of its writer.
