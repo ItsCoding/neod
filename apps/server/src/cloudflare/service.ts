@@ -32,6 +32,7 @@ import {
 	assertPublicNameRemovable,
 	type PublicState,
 } from "../app-login/public-rules.js";
+import { assertNotTheMethodsName } from "../app-login/public/cf-method.js";
 import {
 	planTellApp,
 	renewedAudience,
@@ -1227,6 +1228,9 @@ export class CloudflareService {
 		const hostname = d.guard.assertPublicName(
 			`${a.label}.${this.requireNames().base}`,
 		);
+		// the sign-in itself may come back to it: it is what the method was made for
+		if (a.kind !== "signin")
+			await assertNotTheMethodsName(this.o.db, d.access, hostname);
 		if (a.policy.mode === "access" && !s.teamDomain)
 			throw new NeoError(
 				"FORBIDDEN",
@@ -2034,6 +2038,12 @@ export class CloudflareService {
 				} catch (error) {
 					return fail(error);
 				}
+				// checked before the old name goes: `addRow` would refuse it only afterwards
+				await assertNotTheMethodsName(
+					this.o.db,
+					d.access,
+					`${input.label}.${this.requireNames().base}`,
+				);
 				await this.dropRow(d, existing);
 			}
 			const view = await this.addRow({

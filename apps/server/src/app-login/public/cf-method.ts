@@ -65,6 +65,8 @@ const Stored = z.object({
 	name: z.string(),
 	/** The public name of the sign-in the entry points at. */
 	host: z.string(),
+	/** Names neod asked the entry to point at and got no clear answer about: it may point at one of them. */
+	maybeAt: z.array(z.string()).default([]),
 	/** The server it was made on (a hash of its machine ID): a copy of the database is another one. */
 	machine: z.string(),
 	afterRestore: z.boolean().default(false),
@@ -309,17 +311,21 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			idpId: id,
 			host: deps.host() ?? made.host,
 			machine: deps.machine(),
+			maybeAt: [],
 			afterRestore: false,
 			problem: null,
 		};
 		const secret = clients.secrets.latest(made.clientId);
 		// marked first: a neod that stops during the call does not know either
 		const began = clients.secrets.sending(made.clientId);
+		const moves = next.host !== made.host;
+		if (moves) save({ ...made, maybeAt: [...made.maybeAt, next.host] });
 		try {
 			await replaceEntry(d, id, body(next, secret));
 		} catch (error) {
 			if (surelyNot(error)) {
 				if (began) clients.secrets.refused(made.clientId);
+				if (moves) save(made);
 				throw error;
 			}
 			const unsure = clients.secrets.unsure(made.clientId);
@@ -519,6 +525,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 					name: plain(`neod ${deps.serverName()}`),
 					host,
 					machine: deps.machine(),
+					maybeAt: [],
 					afterRestore: false,
 					problem: null,
 				};
@@ -756,6 +763,39 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		remove,
 		forget,
 	};
+}
+
+/** Whether the entry of the note is seen to be gone. Anything unclear is no. */
+async function seenGone(d: AccessDeps, made: Stored): Promise<boolean> {
+	// another account than the note's cannot be looked into
+	if (made.accountId !== d.accountId) return false;
+	try {
+		if (made.idpId !== null) return (await getEntry(d, made.idpId)) === null;
+		return !(await listEntries(d)).some((e) => e.clientId === made.clientId);
+	} catch {
+		return false;
+	}
+}
+
+/** neod keeps this name while the login method stands: asking for `hostname` is refused then. */
+export async function assertNotTheMethodsName(
+	db: Db,
+	d: AccessDeps,
+	hostname: string,
+): Promise<void> {
+	const row = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, CF_METHOD_KEY))
+		.get();
+	const made = Stored.safeParse(row?.value);
+	if (!made.success) return;
+	if (![made.data.host, ...made.data.maybeAt].includes(hostname)) return;
+	if (await seenGone(d, made.data)) return;
+	throw new NeoError(
+		"CONFLICT",
+		`neod keeps ${hostname} while its login method “${made.data.name}” at Cloudflare stands. Remove the login method from Cloudflare first (Sign-in from outside), or choose another name.`,
+	);
 }
 
 /** Whether neod made a login method at Cloudflare that holds this app's secret. */

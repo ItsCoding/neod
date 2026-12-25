@@ -1255,3 +1255,98 @@ describe("what the owner added at Cloudflare", () => {
 		expect((await calls().cloudflareMethod())?.added).toEqual([]);
 	});
 });
+
+// neod keeps this name while the login method stands.
+describe("the name neod keeps for the login method", () => {
+	const REMOVE = "Remove the login method from Cloudflare first";
+	beforeEach(async () => {
+		await cloudflare.createTunnel("neo-host");
+	});
+
+	test("is not given to anything else while the method stands", async () => {
+		await made();
+		await expect(cloudflare.publishDrop("signin")).rejects.toThrow(REMOVE);
+		expect(cloudflare.dropHostname()).toBeNull();
+		// another name is as free as before, and the sign-in itself may come back
+		await expect(cloudflare.publishDrop("drop")).resolves.toContain("drop.");
+		await expect(cloudflare.publishSignIn("signin")).resolves.toBe(HOST);
+	});
+
+	test("is free once the method is removed here", async () => {
+		await made();
+		await sure().cloudflareRemove({});
+		await expect(cloudflare.publishDrop("signin")).resolves.toBe(HOST);
+	});
+
+	test("is free once it is seen to be gone at Cloudflare", async () => {
+		await made();
+		fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
+		await expect(cloudflare.publishDrop("signin")).resolves.toBe(HOST);
+	});
+
+	test("is held while neod cannot see whether it is gone", async () => {
+		await made();
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "GET",
+				path: "/identity_providers",
+			})),
+		);
+		await expect(cloudflare.publishDrop("signin")).rejects.toThrow(REMOVE);
+	});
+
+	test("is held for a note of another account, which neod cannot see into", async () => {
+		await made();
+		patchRecord({ accountId: "f".repeat(32) });
+		await expect(cloudflare.publishDrop("signin")).rejects.toThrow(REMOVE);
+	});
+
+	test("both names are held after a move whose answer was lost", async () => {
+		await made();
+		host = "moved.example.test";
+		fake.failAfter.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "PUT",
+				path: "/identity_providers",
+			})),
+		);
+		await expect(sure().cloudflareRepair({})).rejects.toThrow();
+		await expect(cloudflare.publishDrop("signin")).rejects.toThrow(REMOVE);
+		await expect(cloudflare.publishDrop("moved")).rejects.toThrow(REMOVE);
+	});
+
+	test("a move Cloudflare refused holds only the old name", async () => {
+		await made();
+		host = "moved.example.test";
+		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = false;
+		await expect(sure().cloudflareRepair({})).rejects.toThrow();
+		await expect(cloudflare.publishDrop("moved")).resolves.toContain("moved.");
+	});
+});
+
+describe("the panel's public name and the login method's", () => {
+	test("moving it there is refused before the old name is taken away", async () => {
+		await cloudflare.accessDefaults({
+			teamDomain: fake.team,
+			sessionDuration: "24h",
+			defaultEmails: ["sam@example.com"],
+		});
+		await cloudflare.createTunnel("neo-host");
+		const panel = (label: string) =>
+			cloudflare.panel({
+				enabled: true,
+				label,
+				zone: NAMES.base,
+				emails: ["sam@example.com"],
+				idpIds: [otherIds[0] as string],
+			});
+		await panel("front");
+		await made();
+		await expect(panel("signin")).rejects.toThrow(
+			"Remove the login method from Cloudflare first",
+		);
+		expect((await cloudflare.status()).panel.hostname).toBe(
+			`front.${NAMES.base}`,
+		);
+	});
+});
