@@ -548,11 +548,9 @@ function plainOf(value: string): string | null {
 		if (d >= 0) bytes.push(((c & 3) << 6) | d);
 	}
 	try {
-		const text = new TextDecoder("utf-8", { fatal: true }).decode(
-			new Uint8Array(bytes),
-		);
-		// (any other value gives signs nobody types)
-		return /[^\P{C}\n\r\t]/u.test(text) ? null : text.trim();
+		const text = new TextDecoder().decode(new Uint8Array(bytes));
+		// (any other value gives signs nobody types, or bytes that are no text)
+		return /[^\P{C}\n\r\t]|\uFFFD/u.test(text) ? null : text.trim();
 	} catch {
 		return null;
 	}
