@@ -162,6 +162,26 @@ describe("placing names", () => {
 		expect(placed?.plate).toBe(false);
 	});
 
+	test("a name too wide even then is cut to a few characters", () => {
+		const [placed] = placeLabels(
+			[{ ...wanted("p", 100, 150, 80), text: "a-rather-long-project-name" }],
+			[
+				dot("l", 62, 165),
+				dot("m", 138, 165),
+				dot("n", 62, 135),
+				dot("o", 138, 135),
+				dot("r", 114, 150),
+				dot("s", 86, 150),
+			],
+			[],
+			size,
+			measure,
+			44,
+		);
+		expect(placed?.text).toBe("a-rat…");
+		expect(placed?.plate).toBe(false);
+	});
+
 	test("no more names than asked for", () => {
 		const names = Array.from({ length: 10 }, (_, i) =>
 			wanted(`n${i}`, 100, 20 + i * 27),

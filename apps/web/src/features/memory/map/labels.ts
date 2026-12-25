@@ -61,8 +61,8 @@ export function short(text: string, limit: number): string {
 
 /** No name is wider: emoji and wide scripts take more room a character. */
 const WIDEST = 240;
-/** The shorter form of an important name that found no place. */
-const SHORT = 12;
+/** The shorter forms of an important name that found no place, tried in turn. */
+const SHORTER = [12, 6] as const;
 
 const CELL = 64;
 
@@ -155,8 +155,11 @@ export function placeLabels(
 				(s) => within(s.box) && !texts.hits(s.box) && !solid.hits(s.box, id),
 			);
 		// a project's or a bubble's name is worth a shorter form before it is left out
-		const found =
-			free(spots) ?? (strong ? free(tried(short(whole, SHORT))) : undefined);
+		let found = free(spots);
+		for (const limit of strong ? SHORTER : []) {
+			if (found) break;
+			found = free(tried(short(whole, limit)));
+		}
 		const spot =
 			found ??
 			(rank >= 99
