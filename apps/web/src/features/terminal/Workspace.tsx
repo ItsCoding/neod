@@ -185,7 +185,10 @@ const AWAY_STATES: readonly TerminalSocket["state"][] = [
 type Away = {
 	/** The computer's name. */
 	where: string;
-	/** "Wait for it" was chosen: a line at the top instead of the card. */
+	/**
+	 * A line at the top instead of the card: "Wait for it" was chosen, or the terminal is still connected and may be typed
+	 * in (one listing that failed says nothing about it).
+	 */
 	small: boolean;
 	wait(): void;
 };
@@ -1502,7 +1505,11 @@ export function Workspace({
 						unlisted={unlisted}
 						away={
 							away
-								? { where, small: waits, wait: () => setWaits(true) }
+								? {
+										where,
+										small: waits || (socket.state === "live" && !socket.lost),
+										wait: () => setWaits(true),
+									}
 								: undefined
 						}
 						cameBack={cameBack}

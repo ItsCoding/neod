@@ -605,7 +605,7 @@ test.describe("the Terminal in the native shell", () => {
 			},
 		});
 
-		/** Opens a session on it, waits for the card and closes the session from there; returns the page's address before. */
+		/** Opens a session on it, waits for the line and closes the session from there; returns the page's address before. */
 		async function closeFromCard(page: Page): Promise<string> {
 			await gotoApp(page, "/terminal/sessions");
 			await newSession(page, "alpha");
@@ -615,18 +615,19 @@ test.describe("the Terminal in the native shell", () => {
 			await dialog.getByRole("button", { name: "Create session" }).click();
 			await connected(page);
 			const address = page.url();
-			// neod asks every 30 s
-			const card = page.getByRole("alertdialog", {
-				name: "stuck-vm does not answer",
-			});
-			await expect(card).toBeVisible({ timeout: 45_000 });
-			await card.getByRole("button", { name: "Close session" }).click();
+			// neod asks every 30 s. The terminal is still connected: a line says it, and no card covers what is typed.
+			const line = page
+				.getByRole("status")
+				.filter({ hasText: "Waiting for stuck-vm…" });
+			await expect(line).toBeVisible({ timeout: 45_000 });
+			await expect(page.getByRole("alertdialog")).toHaveCount(0);
+			await line.getByRole("button", { name: "Close session" }).click();
 			await expect(page).not.toHaveURL(address);
-			await expect(card).toHaveCount(0);
+			await expect(line).toHaveCount(0);
 			return address;
 		}
 
-		test("the card offers Close session, and the tab is gone", async ({
+		test("the line offers Close session, and the tab is gone", async ({
 			page,
 			server,
 		}) => {
@@ -637,7 +638,7 @@ test.describe("the Terminal in the native shell", () => {
 			await expect(barTabs(page).first()).toContainText("alpha");
 		});
 
-		test("on the phone the card offers Close session, and the session is gone", async ({
+		test("on the phone the line offers Close session, and the session is gone", async ({
 			page,
 			server,
 		}) => {

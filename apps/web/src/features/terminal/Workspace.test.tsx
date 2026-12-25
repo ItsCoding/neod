@@ -3856,8 +3856,24 @@ describe("a computer that does not answer", () => {
 		return { router, socket };
 	}
 
-	it("shows the card at once, with the connection still up", async () => {
+	/** As `open`, and then the line to the computer breaks. */
+	async function openBroken() {
+		const opened = await open();
+		act(() => opened.socket.serverSend({ t: "lost" }));
+		return opened;
+	}
+	const line = () => screen.findByText("Waiting for vm-web…");
+
+	it("puts no card over a terminal that is still connected, only the line with Close session", async () => {
 		await open();
+		await line();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(screen.getByRole("button", { name: "Close session" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Wait for it" })).toBeNull();
+	});
+
+	it("shows the card at once when the line to it is broken too", async () => {
+		await openBroken();
 		const shown = await card();
 		expect(shown.textContent).toContain(
 			"It may be asleep or switched off. The session continues if it comes back.",
@@ -3870,12 +3886,13 @@ describe("a computer that does not answer", () => {
 	});
 
 	it("Wait for it leaves a line at the top; the answer takes it away", async () => {
-		await open();
+		const { socket } = await openBroken();
 		await card();
 		await press("Wait for it");
 		expect(screen.queryByRole("alertdialog")).toBeNull();
 		expect(screen.getByText("Waiting for vm-web…")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Close session" })).toBeTruthy();
+		act(() => socket.serverSend(hello()));
 		listNow(onVm());
 		await waitFor(() =>
 			expect(screen.queryByText("Waiting for vm-web…")).toBeNull(),
@@ -3883,11 +3900,12 @@ describe("a computer that does not answer", () => {
 		expect(screen.queryByRole("alertdialog")).toBeNull();
 		// the next time it is the card again
 		listNow(onVm({ answering: silent }));
+		act(() => socket.serverSend({ t: "lost" }));
 		expect(await card()).toBeTruthy();
 	});
 
 	it("Close session takes it off the list and closes the tab, without a second question", async () => {
-		const { router } = await open();
+		const { router } = await openBroken();
 		await card();
 		await press("Close session");
 		await waitFor(() =>
@@ -3900,7 +3918,7 @@ describe("a computer that does not answer", () => {
 	});
 
 	it("back with the session gone: says so, with a new session there or Close", async () => {
-		await open();
+		await openBroken();
 		await card();
 		listNow(onVm({ state: "ended" }));
 		const gone = await screen.findByRole("alertdialog", {
@@ -3952,7 +3970,7 @@ describe("a computer that does not answer", () => {
 
 	it("the close question of a silent computer has three buttons; Close session closes the tab without a kill", async () => {
 		const { router } = await open();
-		await card();
+		await line();
 		await press("Close build");
 		const dialog = await screen.findByRole("dialog");
 		expect(footer(dialog)).toEqual(silentButtons);
