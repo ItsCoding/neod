@@ -174,7 +174,8 @@ The Assistant may also switch a sign-in **on** for an address, where that lets n
 loosen its rules or tell an app who signed in. In a conversation these are the tools `app_list`, `app_request` and
 `app_signin_on`.
 
-The calls are `network.gateway.assistant.*`; the screens for them come later.
+The calls are `network.gateway.assistant.*`. In the panel, the chat asks under the Assistant's request and shows the running
+leave, and "Access to apps" in the Assistant's settings lists them ([In the panel](#in-the-panel)).
 
 ## What the app is told
 
@@ -196,7 +197,7 @@ Other headers arrive as they were sent, with one rule of Caddy, the web server t
 header whose name holds `_` or `.`. All of this is about the headers of a request: never take who somebody is from a
 trailer.
 
-Nothing in the screens of neod sets your e-mail address yet. On the server:
+Set your e-mail address under Settings > Guests, or on the server:
 
 ```
 sudo neo app-login owner --email sam@example.com --name "Sam"
