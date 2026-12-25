@@ -8,6 +8,7 @@ import {
 	type DbSort,
 	type DbView,
 	dayOfInstant,
+	dbReminderColumn,
 	timeOfInstant,
 } from "@neo/shared";
 import clsx from "clsx";
@@ -34,6 +35,7 @@ import type { CellContext } from "../CellValue";
 import { focusSoon } from "../focus-soon";
 import { newDbId } from "../ids";
 import { MiniMonth } from "../MiniMonth";
+import { ReminderSigns, reminderSignWords } from "../ReminderSigns";
 import type { DbSnapshot, DbStore } from "../store";
 import { calendarPlace } from "./calendar-focus";
 import {
@@ -436,6 +438,9 @@ export function CalendarView(props: CalendarViewProps) {
 		const date = dateOf(entry, column.id);
 		return date?.time ? timeOfInstant(Number(date.start), db.timeZone) : "";
 	};
+	const reminderColumn = dbReminderColumn(context.schema);
+	const ruleOf = (entry: DbEntry) =>
+		reminderColumn ? entry.values[reminderColumn.id] : undefined;
 	const openButton = (entry: DbEntry) => (
 		<button
 			aria-label={`Open ${nameOf(entry)}`}
@@ -446,6 +451,7 @@ export function CalendarView(props: CalendarViewProps) {
 		>
 			{timeOf(entry) ? <i>{timeOf(entry)}</i> : null}
 			<span>{nameOf(entry)}</span>
+			<ReminderSigns value={ruleOf(entry)} />
 		</button>
 	);
 	const line = (entry: DbEntry, action = `Move ${nameOf(entry)} to…`) => {
@@ -498,7 +504,12 @@ export function CalendarView(props: CalendarViewProps) {
 			(item.first === item.last
 				? shortDay(item.first)
 				: `${shortDay(item.first)} to ${shortDay(item.last)}`);
-		return [days, timeOf(entry), locked ? "" : "Shift and F10 moves it"]
+		return [
+			days,
+			timeOf(entry),
+			...reminderSignWords(ruleOf(entry)),
+			locked ? "" : "Shift and F10 moves it",
+		]
 			.filter(Boolean)
 			.join(", ");
 	};
@@ -608,6 +619,7 @@ export function CalendarView(props: CalendarViewProps) {
 						>
 							{timeOf(p.entry) ? <i>{timeOf(p.entry)} </i> : null}
 							{nameOf(p.entry)}
+							<ReminderSigns value={ruleOf(p.entry)} />
 						</button>
 					);
 				})}

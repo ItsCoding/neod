@@ -90,6 +90,7 @@ async function mount(
 		columns?: DbSchema["columns"];
 		entries?: DbEntry[];
 		rangeLimit?: number;
+		roles?: DbSchema["roles"];
 	} = {},
 ) {
 	sort = null;
@@ -98,7 +99,7 @@ async function mount(
 			titleName: "Name",
 			columns: options.columns ?? columns,
 			views: options.views ?? [calendar, table],
-			roles: {},
+			roles: options.roles ?? {},
 		},
 		options.entries ?? house(),
 	);
@@ -212,6 +213,31 @@ describe("a calendar", () => {
 			(await screen.findByRole("dialog", { name: "Entry in Jobs" }))
 				.textContent,
 		).toContain("Tap");
+	});
+
+	it("shows the bell and the repeat sign of a to-do, also to a screen reader", async () => {
+		await mount({
+			columns: [
+				...columns,
+				{ id: "remindaaaaaa", name: "Reminder", type: "reminder" },
+			],
+			roles: { reminder: { column: "remindaaaaaa" } },
+			entries: [
+				fakeEntry("Plants", {
+					[DUE]: { start: "2026-12-24" },
+					remindaaaaaa: {
+						remind: { before: 0 },
+						repeat: { every: "day", from: "due" },
+					},
+				}),
+			],
+		});
+		const plants = await screen.findByRole("button", { name: "Open Plants" });
+		expect(plants.querySelector('[aria-label="Reminder"]')).toBeTruthy();
+		expect(plants.querySelector('[aria-label="Repeats daily"]')).toBeTruthy();
+		expect(plants.getAttribute("aria-description")).toContain(
+			"Reminder, Repeats daily",
+		);
 	});
 
 	it("goes on, back and to today, and shows a week", async () => {
