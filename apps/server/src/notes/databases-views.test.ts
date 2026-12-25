@@ -915,7 +915,7 @@ describe("fromList", () => {
 		const before = counts(t);
 		// The second page cannot be saved.
 		t.db.$client.exec(
-			`create trigger full before insert on note_update
+			`create trigger full before insert on note_snapshot
 				when (select count(*) from note_snapshot) >= 1
 				begin select raise(abort, 'the disk is full'); end`,
 		);
@@ -930,6 +930,39 @@ describe("fromList", () => {
 		expect(await contentOf(t, entries[2]?.pageId as string)).toEqual([
 			blocks[1],
 		]);
+	});
+
+	test("many pages are made in slices that let others work, and still all at once", async () => {
+		const t = await setup();
+		const items = Array.from({ length: 200 }, (_, i) => ({
+			title: `${i}`,
+			done: false,
+			content: [blocks[1]],
+		}));
+		const sent = request({ items });
+		/** What another request would have found each time it got its turn. */
+		const seen: number[] = [];
+		let done = false;
+		const other = () => {
+			if (done) return;
+			seen.push(t.count("note"));
+			setImmediate(other);
+		};
+		setImmediate(other);
+		const [first, second] = await Promise.all([
+			t.dbs.fromList(sent),
+			t.dbs.fromList(sent),
+		]);
+		done = true;
+		expect(seen.length).toBeGreaterThan(5);
+		expect(new Set(seen)).toEqual(new Set([0]));
+		// Sent twice at once it is made once.
+		expect(second).toEqual(first);
+		expect(t.count("note_database")).toBe(1);
+		const { entries } = await t.list(first.id);
+		const page = entries[0]?.pageId as string;
+		expect(await contentOf(t, page)).toEqual([blocks[1]]);
+		expect(await t.found("secret detail")).toContain(page);
 	});
 
 	test("changes something", () => {

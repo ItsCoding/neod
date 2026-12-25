@@ -202,9 +202,9 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		fromList: authedProcedure
 			.input(NotesDbFromListInput)
-			.mutation(({ ctx, input }) => {
-				const { databases, events, live } = of(ctx);
-				const done = databases.fromList(input, device(ctx), live);
+			.mutation(async ({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const done = await databases.fromList(input, device(ctx));
 				for (const action of done.audit) audit(ctx, action, done.answer.id);
 				if (done.made.length > 0) events.emit({ kind: "tree", ids: done.made });
 				return done.answer;
