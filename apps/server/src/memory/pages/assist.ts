@@ -10,6 +10,7 @@ import {
 	type MemoryFact,
 	memoryTextHash,
 	NeoError,
+	paragraphLevel,
 	shownChange,
 } from "@neo/shared";
 import { eq, inArray } from "drizzle-orm";
@@ -335,7 +336,7 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 						n: i + 1,
 						id: f.id,
 						// "You said" only for what the owner confirmed (the store reads it so too)
-						level: f.level === "said" ? "seen" : f.level,
+						level: paragraphLevel(f.level),
 						state: f.state,
 					})),
 					paragraphs: numbered,
