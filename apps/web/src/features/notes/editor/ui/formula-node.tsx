@@ -15,7 +15,7 @@ import {
 	PopoverAnchor,
 	PopoverContent,
 } from "@/features/notes/editor/ui/popover";
-import { sourceOf, writeSource } from "../drawn-transforms";
+import { sideOf, sourceOf, writeSource } from "../drawn-transforms";
 import { MAX_FORMULA, renderFormula } from "../formula";
 import { useSeen } from "../use-drawn";
 import "./drawn.css";
@@ -97,6 +97,24 @@ function SourceField({
 	);
 }
 
+/** A formula that a comparison shows in both its forms. */
+function Side({ tex, display }: { tex: string; display: boolean }) {
+	const [target, fault] = useDrawnFormula(tex, display);
+	return (
+		<>
+			<span aria-hidden={fault ? true : undefined} ref={target} />
+			{fault ? (
+				<span className="nt-math-fault">
+					<code>{tex}</code> <span>{fault}</span>
+				</span>
+			) : null}
+			{!tex && !fault ? (
+				<span className="text-muted-foreground">Empty formula</span>
+			) : null}
+		</>
+	);
+}
+
 function Formula(props: PlateElementProps & { display: boolean }) {
 	const { display, ...rest } = props;
 	const element = rest.element as TElement;
@@ -104,7 +122,9 @@ function Formula(props: PlateElementProps & { display: boolean }) {
 	const readOnly = useReadOnly();
 	const selected = useSelected();
 	const tex = sourceOf(element);
-	const [target, fault] = useDrawnFormula(tex, display);
+	// Only a comparison of versions has two of them.
+	const before = sideOf(element, "added");
+	const after = sideOf(element, "removed");
 	const [open, setOpen] = useState(false);
 	// A formula that was just made has no text and gets the cursor: its field opens by itself.
 	const fresh = useRef(!tex);
@@ -119,19 +139,19 @@ function Formula(props: PlateElementProps & { display: boolean }) {
 	};
 
 	const Tag = display ? "div" : "span";
-	const shown = (
-		<>
-			<span aria-hidden={fault ? true : undefined} ref={target} />
-			{fault ? (
-				<span className="nt-math-fault">
-					<code>{tex}</code> <span>{fault}</span>
-				</span>
-			) : null}
-			{!tex && !fault ? (
-				<span className="text-muted-foreground">Empty formula</span>
-			) : null}
-		</>
-	);
+	const shown =
+		before && after && before !== after ? (
+			<>
+				<del>
+					<Side display={display} tex={before} />
+				</del>
+				<ins>
+					<Side display={display} tex={after} />
+				</ins>
+			</>
+		) : (
+			<Side display={display} tex={after || before} />
+		);
 
 	return (
 		<PlateElement

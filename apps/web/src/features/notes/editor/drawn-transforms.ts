@@ -3,6 +3,7 @@
 // - a formula is an element without editable text whose text is its source, so that everything that reads a page reads it,
 // - a diagram is a code block in the language "mermaid",
 // - tabs are `tabs` > `tab` > a `tab_title` (its text is the name) and the blocks of the tab.
+import { DIFF_KEY } from "@neo/shared";
 import {
 	ElementApi,
 	KEYS,
@@ -118,6 +119,19 @@ export function insertInlineFormula(editor: SlateEditor, tex = "") {
 		} as TElement,
 		{ select: true },
 	);
+}
+
+/**
+ * The text of an element in one of the two pages of a comparison of versions: what the other one added or removed is left
+ * out. In a page nothing is marked, and it is simply its text.
+ */
+export function sideOf(node: unknown, without: "added" | "removed"): string {
+	const { text: own, children } = node as {
+		text?: string;
+		children?: unknown[];
+	};
+	if ((node as Record<string, unknown>)[DIFF_KEY] === without) return "";
+	return own ?? (children ?? []).map((c) => sideOf(c, without)).join("");
 }
 
 /** The source of a formula, or the name of a tab. */

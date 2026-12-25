@@ -37,6 +37,7 @@ import {
 	moveTab,
 	removeTab,
 	renameTab,
+	sideOf,
 	tabName,
 } from "../drawn-transforms";
 import { useShowsAll } from "../use-drawn";
@@ -302,14 +303,22 @@ export function TabElement(props: PlateElementProps) {
 /** The name of a tab stands in the bar; in the page it is only shown where all tabs are. */
 export function TabTitleElement(props: PlateElementProps) {
 	const shown = useContext(Shown);
-	const element = props.element as TElement;
+	const before = sideOf(props.element, "added");
+	const after = sideOf(props.element, "removed");
 	return (
 		<PlateElement {...props}>
 			<div
 				className={shown === null ? "nt-tab-heading" : "nt-folded"}
 				contentEditable={false}
 			>
-				{element.children.map((child) => (child as { text?: string }).text)}
+				{before && after && before !== after ? (
+					<>
+						<del>{before}</del>
+						<ins>{after}</ins>
+					</>
+				) : (
+					after || before
+				)}
 			</div>
 			{props.children}
 		</PlateElement>

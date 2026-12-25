@@ -1,6 +1,7 @@
 // A code block in the language "mermaid": its text on the left, the drawing on the right. The drawing is a picture from a
 // blob address, so that nothing in it can act; the text stays the thing that is stored and edited.
-import { NodeApi, PathApi, type TElement } from "platejs";
+import { DIFF_KEY } from "@neo/shared";
+import { PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
@@ -10,6 +11,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import { type Drawing, drawDiagram } from "../diagram-draw";
+import { sideOf } from "../drawn-transforms";
 import { useAppliedTheme, useSeen, useShowsAll } from "../use-drawn";
 import "./drawn.css";
 
@@ -112,7 +114,15 @@ export function DiagramElement({
 		[element],
 	);
 	const textHidden = only && !holdsCursor && !showsAll;
-	const text = element.children.map((line) => NodeApi.string(line)).join("\n");
+	// The page as it is; a comparison of versions draws the newer of its two, or what was removed.
+	const linesOf = (without: "added" | "removed") =>
+		element.children
+			.filter((line) => (line as Record<string, unknown>)[DIFF_KEY] !== without)
+			.map((line) => sideOf(line, without))
+			.join("\n");
+	const text = linesOf("removed").trim()
+		? linesOf("removed")
+		: linesOf("added");
 
 	return (
 		<PlateElement {...props} className="notes-code py-1.5">

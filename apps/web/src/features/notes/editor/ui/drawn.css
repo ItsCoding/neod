@@ -85,6 +85,22 @@ button.nt-math:hover {
 	font-size: 0.8em;
 }
 
+/* a comparison of versions: the old and the new form, told apart by more than colour */
+.nt-math del,
+.nt-tab-heading del {
+	margin-right: 8px;
+	text-decoration: line-through;
+	background: var(--bad-pill);
+}
+.nt-math del .katex {
+	text-decoration: line-through;
+}
+.nt-math ins,
+.nt-tab-heading ins {
+	text-decoration: underline;
+	background: var(--ok-soft);
+}
+
 /* ---- diagrams ---- */
 .nt-diagram {
 	overflow: hidden;
