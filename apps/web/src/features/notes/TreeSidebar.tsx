@@ -13,7 +13,7 @@ import {
 } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Menu, type MenuItem } from "@/components/ui/menu";
-import { buildTree, dropIndex, flatten, type Row } from "./tree";
+import { buildTree, dropIndex, flatten, iconOfNote, type Row } from "./tree";
 
 export type TreeActions = {
 	onOpen(id: string): void;
@@ -350,7 +350,7 @@ export function TreeSidebar({
 								/>
 							) : null}
 						</span>
-						<Icon name={isFolder ? "folder" : "file-text"} size="sm" />
+						<Icon name={iconOfNote(node)} size="sm" />
 						<span className="nt-title truncate">{node.title}</span>
 						{node.tags.length > 0 ? (
 							<span className="nt-tagcount" title={node.tags.join(", ")}>

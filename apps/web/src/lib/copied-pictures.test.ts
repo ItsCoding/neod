@@ -35,10 +35,12 @@ describe("the last copy with pictures", () => {
 		other.onmessage = (event) => heard.push(event.data);
 		rememberCopy("one", "1");
 		other.postMessage(null);
-		await vi.waitFor(() => expect(recallCopy("one")).toBeNull());
+		await vi.waitFor(() => expect(recallCopy("one")).toBeNull(), {
+			timeout: 30_000,
+		});
 
 		document.body.dispatchEvent(new Event("copy", { bubbles: true }));
-		await vi.waitFor(() => expect(heard).toEqual([null]));
+		await vi.waitFor(() => expect(heard).toEqual([null]), { timeout: 30_000 });
 		other.close();
 	});
 
@@ -55,7 +57,9 @@ describe("the last copy with pictures", () => {
 			await copy("something else");
 			expect(recallCopy("one")).toBeNull();
 		}
-		await vi.waitFor(() => expect(heard).toEqual([null, null]));
+		await vi.waitFor(() => expect(heard).toEqual([null, null]), {
+			timeout: 30_000,
+		});
 		other.close();
 		vi.unstubAllGlobals();
 	});

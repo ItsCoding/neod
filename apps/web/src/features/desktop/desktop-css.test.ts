@@ -47,3 +47,9 @@ describe("the launcher's palette tiles", () => {
 		);
 	});
 });
+
+describe("the window's body", () => {
+	it("draws no focus ring: it is where the keys go when nothing in it has them, not a control", () => {
+		expect(declarations(".wm-body:focus-visible")).toMatch(/outline:\s*none;/);
+	});
+});

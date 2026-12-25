@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import { createHost } from "@neo/host";
 import {
 	type FeatureId,
+	NOTES_ACCESS_MESSAGE,
 	NOTES_CLOSE,
 	NOTES_YJS_CONTENT_KEY,
 	type NotesLimits,
@@ -1659,6 +1660,39 @@ describe("the network access policy", () => {
 		expect(contentOf(env, page.id)).toBe("");
 		// The socket stays: it still receives what others change.
 		expect(a.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	test("the client is told that its changes are dropped, and at a later question that they are taken again", async () => {
+		const env = environment();
+		policyWith(env, "view");
+		const { cookie } = await signIn(env);
+		const { port } = await start(env);
+		const page = env.store.create({ parentId: null, kind: "page", title: "P" });
+		const a = connect(port, cookie, page.id);
+		const told: number[] = [];
+		a.ws.on("message", (data: Buffer) => {
+			const decoder = decoding.createDecoder(new Uint8Array(data));
+			if (decoding.readVarUint(decoder) === NOTES_ACCESS_MESSAGE)
+				told.push(decoding.readVarUint(decoder));
+		});
+		await a.synced;
+		a.type("x");
+		await vi.waitFor(() => expect(told).toContain(0));
+		policyWith(env, "full");
+		const question = () => {
+			const encoder = encoding.createEncoder();
+			encoding.writeVarUint(encoder, MESSAGE_SYNC);
+			syncProtocol.writeSyncStep1(encoder, a.doc);
+			a.ws.send(encoding.toUint8Array(encoder));
+		};
+		// The server answers a question at most once a second, and keeps the policy's answer as long.
+		await vi.waitFor(
+			() => {
+				question();
+				expect(told.at(-1)).toBe(1);
+			},
+			{ timeout: 5_000, interval: 1_200 },
+		);
 	});
 
 	test("hidden: the upgrade is a 403", async () => {

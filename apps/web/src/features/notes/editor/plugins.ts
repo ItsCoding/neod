@@ -6,24 +6,41 @@ import { TrailingBlockPlugin } from "platejs";
 import { AutoformatKit } from "@/features/notes/editor/plugins/autoformat-kit";
 import { BasicBlocksKit } from "@/features/notes/editor/plugins/basic-blocks-kit";
 import { BasicMarksKit } from "@/features/notes/editor/plugins/basic-marks-kit";
+import { BlockIdKit } from "@/features/notes/editor/plugins/block-id-kit";
 import { BlockMenuKit } from "@/features/notes/editor/plugins/block-menu-kit";
 import { BlockPlaceholderKit } from "@/features/notes/editor/plugins/block-placeholder-kit";
 import { CalloutKit } from "@/features/notes/editor/plugins/callout-kit";
 import { CodeBlockKit } from "@/features/notes/editor/plugins/code-block-kit";
 import { ColumnKit } from "@/features/notes/editor/plugins/column-kit";
 import { CursorOverlayKit } from "@/features/notes/editor/plugins/cursor-overlay-kit";
+import {
+	DatabaseKit,
+	DatabasePlugin,
+} from "@/features/notes/editor/plugins/database-kit";
 import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
 import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
+import {
+	LaterFirstKit,
+	LaterKit,
+	LaterLastKit,
+} from "@/features/notes/editor/plugins/later-kit";
 import { LinkKit } from "@/features/notes/editor/plugins/link-kit";
 import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
+import { DatabaseCard } from "@/features/notes/editor/ui/database-card";
 
 export const NotesEditorKit = [
+	// Elements of a later version. `LaterFirstKit` stays first and `LaterLastKit` last: see there.
+	...LaterFirstKit,
+	...LaterKit,
+	// An id per block (block selection and dragging go by it)
+	...BlockIdKit,
+
 	// Elements
 	...BasicBlocksKit,
 	...CodeBlockKit,
@@ -33,6 +50,7 @@ export const NotesEditorKit = [
 	...CalloutKit,
 	...ColumnKit,
 	...LinkKit,
+	...DatabaseKit,
 
 	// Marks
 	...BasicMarksKit,
@@ -53,4 +71,23 @@ export const NotesEditorKit = [
 	...BlockPlaceholderKit,
 	...FixedToolbarKit,
 	...FloatingToolbarKit,
+
+	...LaterLastKit,
 ];
+
+/** What writes or offers to write; the rest only draws. */
+const WRITING = new Set<string>([
+	"fixed-toolbar",
+	"floating-toolbar",
+	TrailingBlockPlugin.key,
+]);
+
+/** The kit of a page that is only looked at (a kept version). */
+export const NotesViewKit = NotesEditorKit.filter(
+	(plugin) => !WRITING.has(plugin.key),
+).map((plugin) =>
+	// A version shows a database block by its name alone: no live data.
+	plugin.key === DatabasePlugin.key
+		? DatabasePlugin.withComponent(DatabaseCard)
+		: plugin,
+);

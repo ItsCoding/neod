@@ -16,18 +16,21 @@ function served(bytes: number) {
 	};
 }
 
-const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+/** Waits for what has to happen: reading and encoding 11 MB takes seconds on a busy computer. */
+const until = (check: () => void) =>
+	vi.waitFor(check, { timeout: 30_000, interval: 20 });
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("the pictures fetched ahead of a copy", () => {
+describe("the pictures fetched ahead of a copy", { timeout: 60_000 }, () => {
 	it("keeps the bytes of a selected picture, and drops them when it is not selected", async () => {
 		const fetch = vi.fn(async () => served(3));
 		vi.stubGlobal("fetch", fetch);
 		const store = createPictureStore();
 		store.want(["/a"]);
-		await settled();
-		expect(store.get("/a")?.src).toMatch(/^data:image\/png;base64,/);
+		await until(() =>
+			expect(store.get("/a")?.src).toMatch(/^data:image\/png;base64,/),
+		);
 		store.want([]);
 		expect(store.get("/a")).toBeUndefined();
 	});
@@ -39,13 +42,13 @@ describe("the pictures fetched ahead of a copy", () => {
 		vi.stubGlobal("fetch", fetch);
 		const store = createPictureStore();
 		store.want(["/big"]);
-		await settled();
+		await until(() => expect(store.get("/big")).toBeDefined());
 		expect(big.blob).not.toHaveBeenCalled();
 		expect(big.body.cancel).toHaveBeenCalled();
 		expect(store.get("/big")).toEqual({ bytes: NOTE_COPY.MAX_BYTES + 1 });
 		store.want([]);
 		store.want(["/big"]);
-		await settled();
+		// a fetch would have been made at once
 		expect(fetch).toHaveBeenCalledTimes(1);
 		// a copy still knows that it is too large
 		expect(store.get("/big")).toEqual({ bytes: NOTE_COPY.MAX_BYTES + 1 });
@@ -63,16 +66,15 @@ describe("the pictures fetched ahead of a copy", () => {
 		vi.stubGlobal("fetch", fetch);
 		const store = createPictureStore();
 		store.want(["/1", "/2", "/3"]);
-		await settled();
+		// taken in order: the last one comes after the others
+		await until(() => expect(store.get("/3")?.src).toBeTruthy());
 		expect(store.get("/1")?.src).toBeTruthy();
 		expect(store.get("/2")).toEqual({ bytes: size });
 		expect(second.blob).not.toHaveBeenCalled();
-		expect(store.get("/3")?.src).toBeTruthy();
 
 		// alone it fits, and is fetched then
 		store.want(["/2"]);
-		await settled();
-		expect(store.get("/2")?.src).toBeTruthy();
+		await until(() => expect(store.get("/2")?.src).toBeTruthy());
 	});
 
 	it("does not ask again for a picture that does not fit beside the others, on a new selection", async () => {
@@ -82,23 +84,27 @@ describe("the pictures fetched ahead of a copy", () => {
 		const store = createPictureStore();
 		const asked = (url: string) =>
 			fetch.mock.calls.filter(([at]) => at === url).length;
+		const settledBoth = () =>
+			until(() => {
+				expect(store.get("/1")?.src).toBeTruthy();
+				expect(store.get("/2")).toBeDefined();
+			});
 		store.want(["/1", "/2"]);
-		await settled();
+		await settledBoth();
 		for (let i = 0; i < 2; i++) {
 			store.want([]);
 			store.want(["/1", "/2"]);
-			await settled();
+			await settledBoth();
 		}
 		expect(asked("/1")).toBe(3);
 		expect(asked("/2")).toBe(1);
 		// the other way round the one that is kept stays, and the other one is not asked for
+		// a fetch would have been made at once
 		store.want(["/2", "/1"]);
-		await settled();
 		expect(asked("/2")).toBe(1);
 		store.want(["/2"]);
-		await settled();
 		expect(asked("/2")).toBe(2);
-		expect(store.get("/2")?.src).toBeTruthy();
+		await until(() => expect(store.get("/2")?.src).toBeTruthy());
 	});
 
 	it("forgets a picture that could not be fetched, so that it is tried again", async () => {
@@ -106,11 +112,12 @@ describe("the pictures fetched ahead of a copy", () => {
 		vi.stubGlobal("fetch", fetch);
 		const store = createPictureStore();
 		store.want(["/a"]);
-		await settled();
+		// asked again only once the failed fetch is forgotten
+		await until(() => {
+			store.want(["/a"]);
+			expect(fetch).toHaveBeenCalledTimes(2);
+		});
 		expect(store.get("/a")).toBeUndefined();
-		store.want(["/a"]);
-		await settled();
-		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 });
 

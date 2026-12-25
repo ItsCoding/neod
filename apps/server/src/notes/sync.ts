@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import {
 	NeoError,
+	NOTES_ACCESS_MESSAGE,
 	NOTES_CLOSE,
 	NOTES_LIMITS,
 	NOTES_YJS_CONTENT_KEY,
@@ -22,6 +23,8 @@ import type { RefusalAudit } from "../terminal/ws.js";
 import type { NotesEvents, NotesLive } from "./events.js";
 import { backfillTextIndex } from "./index-backfill.js";
 import type { NotesStore } from "./store.js";
+import { createVersionKeeper, type PageKeeper } from "./version-keeper.js";
+import type { NoteVersions } from "./versions.js";
 
 // `GET /ws/notes/:id`: the Yjs sync of one page, in the message format of y-websocket (a client that speaks it, such as
 // y-websocket's own provider, works unchanged): every message starts with a varuint type, 0 sync (y-protocols/sync),
@@ -53,6 +56,8 @@ export interface NotesSyncDeps {
 	auth: Auth;
 	store: NotesStore;
 	events: NotesEvents;
+	/** Where versions of pages are kept. Absent: none are (tests of the sync alone). */
+	versions?: NoteVersions;
 	policy: PanelPolicy;
 	/** Audit of refused upgrades: `notes.refused <reason>`. */
 	audit: RefusalAudit;
@@ -198,6 +203,8 @@ interface OpenDoc {
 	docBytes: number;
 	/** An update could not be saved: this document is dropped and reloaded from the store. */
 	failed: boolean;
+	/** Keeps the page as it was before a change (see `version-keeper.ts`). */
+	kept: PageKeeper | undefined;
 }
 
 /** How long after the last update the text of a page is stored for the search (it does not wait for a snapshot). */
@@ -240,6 +247,13 @@ export function registerNotesSync(
 			{ name: error instanceof Error ? error.name : "unknown" },
 			what,
 		);
+	const keeper =
+		deps.versions &&
+		createVersionKeeper({
+			versions: deps.versions,
+			store,
+			onError: (what, error) => logError(error, what),
+		});
 
 	/** A page that can be edited: it exists, is a page and is not in the trash. */
 	const livePage = (id: string): boolean => {
@@ -344,22 +358,34 @@ export function registerNotesSync(
 		}
 	};
 
-	/** The bytes `change` would add to the page, measured on a copy of it (nothing is saved or relayed). */
-	const sizeOfChange = (
+	/**
+	 * The Yjs client id the server's own changes of a page were last made with, and how far it had counted then. Every id
+	 * a page has seen stays in it for good, so it is used again, but only while the document counts exactly as far: then
+	 * it holds everything ever made with that id, and nothing can get the same number twice. Else (a change that was not
+	 * saved after all, another database) a new one is drawn.
+	 */
+	const writers = new Map<string, { client: number; clock: number }>();
+
+	/** What `change` does to the page, made on a copy of it (nothing is saved or relayed): one update, or none. */
+	const updateOfChange = (
 		open: OpenDoc,
 		change: (content: Y.XmlText) => void,
-	): number => {
+	): { update: Uint8Array | undefined; client: number } => {
 		const scratch = new Y.Doc();
 		try {
 			Y.applyUpdate(scratch, Y.encodeStateAsUpdate(open.doc));
-			let added = 0;
-			scratch.on("update", (update: Uint8Array) => {
-				added += update.byteLength;
+			// Set after the page is in: Yjs gives up an id that an update from elsewhere counts for.
+			const writer = writers.get(open.id);
+			if (writer && Y.getState(scratch.store, writer.client) === writer.clock)
+				scratch.clientID = writer.client;
+			let update: Uint8Array | undefined;
+			scratch.on("update", (made: Uint8Array) => {
+				update = made;
 			});
 			scratch.transact(() =>
 				change(scratch.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
 			);
-			return added;
+			return { update, client: scratch.clientID };
 		} finally {
 			scratch.destroy();
 		}
@@ -422,11 +448,14 @@ export function registerNotesSync(
 			updatesSinceSnapshot: saved.updates.length,
 			docBytes: bytes,
 			failed: false,
+			kept: keeper?.page(id, doc),
 		};
 
 		// Saved first, then relayed: a device never sees an edit the server could lose.
 		doc.on("update", (update: Uint8Array, origin: unknown) => {
 			if (open.failed) return;
+			// What was there is kept before the change is saved.
+			open.kept?.changed(update);
 			try {
 				open.lastSeq = store.appendUpdate(id, update);
 			} catch (error) {
@@ -566,17 +595,19 @@ export function registerNotesSync(
 	);
 
 	const live: NotesLive = {
-		edit(id, author, change) {
+		edit(id, author, change, restore) {
 			if (!deps.enabled || !livePage(id))
 				throw new NeoError("NOT_FOUND", "No such page");
 			const open = openDoc(id);
 			try {
 				// Far below the limit: the caller bounds what it adds, this only stops a page that is already close to it.
-				if (open.failed || open.docBytes > limits.maxDocBytes / 2)
+				// A restore brings back what the page had, so it only has to fit (below).
+				if (open.failed || (!restore && open.docBytes > limits.maxDocBytes / 2))
 					throw new NeoError("INVALID", "That page is too big to change here");
-				// The result is judged too: the change runs once on a copy, and what it would add must fit under the limit. The
-				// page is then left as it was. Like the socket, fold first when only the not yet folded updates make it too big.
-				const added = sizeOfChange(open, change);
+				// The result is judged too: the change runs once, on a copy, and what it adds must fit under the limit before it
+				// is applied to the page. Like the socket, fold first when only the not yet folded updates make it too big.
+				const { update: made, client } = updateOfChange(open, change);
+				const added = made?.byteLength ?? 0;
 				if (
 					open.docBytes + added > limits.maxDocBytes &&
 					open.updatesSinceSnapshot > 0
@@ -584,7 +615,7 @@ export function registerNotesSync(
 					compact(open);
 				if (open.docBytes + added > limits.maxDocBytes)
 					throw new NeoError("INVALID", "That page is too big to change here");
-				if (open.conns.size > 0) {
+				if (author && open.conns.size > 0) {
 					open.awareness.setLocalState({ data: author });
 					clearTimeout(presence.get(id));
 					const timer = setTimeout(() => {
@@ -594,16 +625,31 @@ export function registerNotesSync(
 					timer.unref();
 					presence.set(id, timer);
 				}
-				open.doc.transact(
-					() => change(open.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
-					LIVE_ORIGIN,
+				const content = open.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
+				// Throws when the safety copy cannot be saved: then nothing is changed.
+				restore?.before(
+					content,
+					open.kept?.last() ?? {
+						at: store.get(id)?.updatedAt ?? 0,
+						device: "",
+					},
 				);
+				open.kept?.before(
+					restore
+						? { kind: "restore", device: restore.device }
+						: { kind: "ai", device: "assistant" },
+				);
+				if (made) Y.applyUpdate(open.doc, made, LIVE_ORIGIN);
 				if (open.failed) {
 					// Not saved: the memory differs from the store, as in `onSync`. Everybody reconnects and syncs from the store.
 					dropAll(open, 1011, "could not save");
 					release(open, false);
 					throw new Error("the page could not be saved");
 				}
+				writers.set(id, {
+					client,
+					clock: Y.getState(open.doc.store, client),
+				});
 				// The text for the search goes with the snapshot taken here.
 				compact(open);
 			} finally {
@@ -729,6 +775,16 @@ export function registerNotesSync(
 			return editAnswer;
 		};
 
+		/** Whether this client was last told that its changes are dropped. */
+		let toldNo = false;
+		const tellAccess = (may: boolean) => {
+			toldNo = !may;
+			const encoder = encoding.createEncoder();
+			encoding.writeVarUint(encoder, NOTES_ACCESS_MESSAGE);
+			encoding.writeVarUint(encoder, may ? 1 : 0);
+			send(conn, encoding.toUint8Array(encoder));
+		};
+
 		const onSync = (decoder: decoding.Decoder) => {
 			const type = decoding.readVarUint(decoder);
 			if (type === syncProtocol.messageYjsSyncStep1) {
@@ -747,6 +803,9 @@ export function registerNotesSync(
 						);
 					}),
 				);
+				// A question is also how a client learns that its changes are taken again.
+				const may = mayEdit();
+				if (!may || toldNo) tellAccess(may);
 				return;
 			}
 			if (
@@ -768,6 +827,8 @@ export function registerNotesSync(
 				} catch (error) {
 					logError(error, "notes audit failed");
 				}
+				// Said, so that the page does not go on looking as if the text had arrived.
+				tellAccess(false);
 				return;
 			}
 			// The size counts the snapshot plus the updates since, which overstates a page that has been edited a lot (deleted text
@@ -783,6 +844,11 @@ export function registerNotesSync(
 			}
 			let pending = false;
 			try {
+				doc.kept?.before({
+					kind: "device",
+					device: session.deviceId,
+					update,
+				});
 				Y.applyUpdate(doc.doc, update, conn);
 			} finally {
 				// Also when the apply throws (a delete section that does not decode comes after the structs were integrated and the

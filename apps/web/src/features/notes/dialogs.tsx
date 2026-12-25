@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
+import { useUnsaved } from "./db/kept";
 import { moveTargets, pathLabel } from "./tree";
 
 /** Asks for the title of a new folder or page, or the new title of an existing one. */
@@ -14,8 +15,13 @@ export function TitleDialog({
 	submitLabel,
 	onSubmit,
 	onClose,
+	label = "Title",
+	maxLength = 200,
 }: {
 	title: string;
+	/** The field's label. */
+	label?: string;
+	maxLength?: number;
 	initial?: string;
 	submitLabel: string;
 	onSubmit: (title: string) => Promise<unknown>;
@@ -34,6 +40,7 @@ export function TitleDialog({
 		input.current?.focus();
 		input.current?.select();
 	}, []);
+	useUnsaved(() => value !== initial);
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
@@ -76,7 +83,7 @@ export function TitleDialog({
 		>
 			<form id="nt-title-form" onSubmit={submit}>
 				<Field
-					label="Title"
+					label={label}
 					htmlFor="nt-title-input"
 					error={error ?? (value === "" ? undefined : (problem ?? undefined))}
 				>
@@ -85,7 +92,7 @@ export function TitleDialog({
 						id="nt-title-input"
 						ref={input}
 						value={value}
-						maxLength={200}
+						maxLength={maxLength}
 						onChange={(event) => setValue(event.target.value)}
 						invalid={Boolean(error)}
 					/>

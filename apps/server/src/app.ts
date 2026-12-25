@@ -277,6 +277,7 @@ import { createNetflows } from "./netflows/wiring.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
 import { notesBackupAttention } from "./notes/attention.js";
 import { createNotesBindControl } from "./notes/bind.js";
+import { createNoteDatabases } from "./notes/databases.js";
 import {
 	createNotesEvents,
 	type NotesLive,
@@ -294,6 +295,7 @@ import {
 } from "./notes/storage.js";
 import { createNotesStore } from "./notes/store.js";
 import { registerNotesSync } from "./notes/sync.js";
+import { createNoteVersions } from "./notes/versions.js";
 import {
 	followNotes,
 	rebindWhenMounted,
@@ -2748,11 +2750,25 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 				})
 			: undefined);
+	const noteVersions =
+		notesBase.versions ??
+		createNoteVersions({ db: deps.db, clock: deps.clock });
 	const notes: NotesService = {
 		...notesBase,
 		files: notesFiles,
 		nas: notesBase.nas ?? nasStorage,
 		bind: notesBind,
+		versions: noteVersions,
+		databases:
+			notesBase.databases ??
+			createNoteDatabases({
+				db: deps.db,
+				clock: deps.clock,
+				store: notesBase.store,
+				events: notesBase.events,
+				versions: noteVersions,
+				onError: (what, error) => failed(what)(error),
+			}),
 	};
 	if (notesOn && notesFiles) {
 		// The chosen share cannot be unmounted or removed while the notes keep their files on it.
@@ -2785,13 +2801,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			notesBackupAttention(notesFiles.backup, deps.clock()),
 		);
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
+		// Page versions follow the page backup into the storage.
+		app.addHook("onReady", async () => notesFiles.copies?.start());
+		app.addHook("onClose", async () => notesFiles.copies?.stop());
+		// Databases have their own copy in the same storage.
+		app.addHook("onReady", async () => notesFiles.databaseCopies?.start());
+		app.addHook("onClose", async () => notesFiles.databaseCopies?.stop());
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),
 			// the records of deleted notes are kept 30 days
-			also: () =>
-				void notes.store.pruneDeleted(deps.clock() - 30 * 24 * 3_600_000),
+			also: () => {
+				void notes.versions
+					?.thin()
+					.catch(failed("the old versions of pages could not be removed"));
+				void notes.databases
+					?.housekeeping()
+					.catch(failed("the history of the databases could not be tidied"));
+				notes.store.pruneDeleted(deps.clock() - 30 * 24 * 3_600_000);
+			},
 		});
 		app.addHook("onClose", async () => {
+			notes.databases?.stop();
 			unfollow();
 			sweeper.stop();
 			await stopBackup(notesFiles.backup);
@@ -4135,6 +4165,21 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const own = error.statusCode;
 		const status =
 			typeof own === "number" && own >= 400 && own <= 599 ? own : 500;
+		// A change of a database that is over the body limit never reaches tRPC: it is answered as tRPC would, so that the
+		// page can say what happened and keeps what was typed.
+		if (
+			status === 413 &&
+			request.url.startsWith("/trpc/") &&
+			request.url.split("?", 1)[0]?.includes("notes.db.")
+		)
+			return reply.code(413).send({
+				error: {
+					message:
+						"This change is too large to send at once, so nothing was changed. Make it in smaller steps.",
+					code: -32013,
+					data: { code: "PAYLOAD_TOO_LARGE", httpStatus: 413 },
+				},
+			});
 		if (status < 500) {
 			return reply.code(status).send({
 				statusCode: status,
@@ -4392,6 +4437,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		networkOf: networkOfRequest,
 		store: notes.store,
 		events: notes.events,
+		versions: notes.versions,
 		policy,
 		audit: notesRefusals,
 		enabled: notesOn,

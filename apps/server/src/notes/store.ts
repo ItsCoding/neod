@@ -8,17 +8,32 @@ import {
 	NoteTitle,
 	normaliseTag,
 } from "@neo/shared";
-import { and, asc, eq, inArray, isNull, lt, lte, ne, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	lte,
+	ne,
+	sql,
+} from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	note,
+	noteDatabase,
 	noteDeleted,
+	noteEntry,
 	noteSnapshot,
 	noteTag,
 	noteUpdate,
 	noteView,
 	setting,
 } from "../db/schema.js";
+import { databasesInCopies } from "./database-copy-names.js";
+import { namedInCopies } from "./version-copy-names.js";
 
 /** Folders inside folders: a note at the top level is level 1. */
 export const MAX_DEPTH = 32;
@@ -79,7 +94,14 @@ export interface NotesStore {
 	/** Sets one page's width and remembers it for new pages. The note itself (and its date) is not touched. */
 	setWidth(id: string, fullWidth: boolean): NoteNode;
 	/** Words that must all be found in the title, the tags or the text; `tag` narrows to notes that have it. Trash is left out. */
-	search(query: string, tag?: string): NoteNode[];
+	search(
+		query: string,
+		tag?: string,
+		/** Further notes that hold a word, beside title, tags and text. */
+		alsoHolds?: (term: string) => ReadonlySet<string> | undefined,
+	): NoteNode[];
+	/** A page below a database, for one of its entries (`create` only puts notes into folders). */
+	createEntryPage(databaseId: string, title: string): NoteNode;
 	/** Appends one Yjs update; refuses one longer than `maxBytes`. Returns its seq, which only grows per note. */
 	appendUpdate(id: string, bytes: Uint8Array, maxBytes?: number): number;
 	loadDoc(id: string): NoteDocState;
@@ -115,7 +137,13 @@ export function createNotesStore(
 	/** A query runner: the database or a transaction of it. */
 	type Q = Db | Tx;
 
-	const toNode = (row: Row, tags: string[], fullWidth: boolean): NoteNode => ({
+	const toNode = (
+		row: Row,
+		tags: string[],
+		fullWidth: boolean,
+		database: boolean,
+		entryOf: string | undefined,
+	): NoteNode => ({
 		id: row.id,
 		parentId: row.parentId,
 		kind: row.kind,
@@ -126,11 +154,38 @@ export function createNotesStore(
 		updatedAt: row.updatedAt,
 		trashedAt: row.trashedAt,
 		fullWidth,
+		...(database ? { database: true as const } : {}),
+		// Only while the page is where the entry's page belongs: moved elsewhere it is a page like any other.
+		...(entryOf !== undefined && entryOf === row.parentId ? { entryOf } : {}),
 	});
 
 	const widthOf = (q: Q, id: string): boolean =>
 		q.select().from(noteView).where(eq(noteView.noteId, id)).get()?.fullWidth ??
 		false;
+
+	const entryOfPage = (q: Q, id: string): string | undefined =>
+		q
+			.select({ databaseId: noteEntry.databaseId })
+			.from(noteEntry)
+			.where(eq(noteEntry.pageId, id))
+			.get()?.databaseId;
+
+	const isDatabase = (q: Q, id: string): boolean =>
+		q
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get() !== undefined;
+
+	/** The row with everything that lies in other tables. */
+	const fullNode = (q: Q, row: Row): NoteNode =>
+		toNode(
+			row,
+			tagsOf(q, row.id),
+			widthOf(q, row.id),
+			isDatabase(q, row.id),
+			entryOfPage(q, row.id),
+		);
 
 	const tagsOf = (q: Q, id: string): string[] =>
 		q
@@ -144,7 +199,7 @@ export function createNotesStore(
 	const nodeOf = (q: Q, id: string): NoteNode => {
 		const row = q.select().from(note).where(eq(note.id, id)).get();
 		if (!row) return fail("NOT_FOUND", "No such note");
-		return toNode(row, tagsOf(q, id), widthOf(q, id));
+		return fullNode(q, row);
 	};
 
 	/** The text as the search reads it: cut to the limit, lower case. */
@@ -269,8 +324,29 @@ export function createNotesStore(
 				.all()
 				.map((v) => v.noteId),
 		);
+		const databases = new Set(
+			db
+				.select({ id: noteDatabase.noteId })
+				.from(noteDatabase)
+				.all()
+				.map((d) => d.id),
+		);
+		const entries = new Map(
+			db
+				.select({ pageId: noteEntry.pageId, databaseId: noteEntry.databaseId })
+				.from(noteEntry)
+				.where(isNotNull(noteEntry.pageId))
+				.all()
+				.map((e) => [e.pageId, e.databaseId]),
+		);
 		return rows.map((row) =>
-			toNode(row, byNote.get(row.id) ?? [], wide.has(row.id)),
+			toNode(
+				row,
+				byNote.get(row.id) ?? [],
+				wide.has(row.id),
+				databases.has(row.id),
+				entries.get(row.id),
+			),
 		);
 	};
 
@@ -279,7 +355,7 @@ export function createNotesStore(
 
 		get(id) {
 			const row = db.select().from(note).where(eq(note.id, id)).get();
-			return row ? toNode(row, tagsOf(db, id), widthOf(db, id)) : undefined;
+			return row ? fullNode(db, row) : undefined;
 		},
 
 		create(input) {
@@ -310,6 +386,27 @@ export function createNotesStore(
 					.get();
 				if (input.kind === "page" && last?.value === true)
 					tx.insert(noteView).values({ noteId: id, fullWidth: true }).run();
+				return nodeOf(tx, id);
+			});
+		},
+
+		createEntryPage(databaseId, title) {
+			const clean = validTitle(title);
+			return db.transaction((tx) => {
+				liveRow(tx, databaseId);
+				const now = clock();
+				const id = newId();
+				tx.insert(note)
+					.values({
+						id,
+						parentId: databaseId,
+						kind: "page",
+						title: clean,
+						sort: nextSort(tx, databaseId),
+						createdAt: now,
+						updatedAt: now,
+					})
+					.run();
 				return nodeOf(tx, id);
 			});
 		},
@@ -386,6 +483,16 @@ export function createNotesStore(
 					const parent = anyRow(tx, parentId);
 					// Its folder is still in the trash: it comes back at the top level.
 					if (parent.trashedAt !== null) parentId = null;
+					// The page of an entry that is gone: under its database nobody would find it.
+					else if (
+						parent.kind === "page" &&
+						!tx
+							.select({ id: noteEntry.id })
+							.from(noteEntry)
+							.where(eq(noteEntry.pageId, id))
+							.get()
+					)
+						parentId = null;
 				}
 				const ids = subtree(tx, id, trashedAt);
 				for (const part of chunks(ids))
@@ -437,10 +544,23 @@ export function createNotesStore(
 		},
 
 		pruneDeleted(before) {
-			return db
-				.delete(noteDeleted)
+			// Not a page whose versions, or a database whose copy, a storage still has (a share that has been away).
+			const listed = new Set([
+				...namedInCopies(db).pages,
+				...databasesInCopies(db),
+			]);
+			const forgotten = db
+				.select({ id: noteDeleted.id })
+				.from(noteDeleted)
 				.where(lt(noteDeleted.deletedAt, before))
-				.run().changes;
+				.all()
+				.map((row) => row.id)
+				.filter((id) => !listed.has(id));
+			for (let i = 0; i < forgotten.length; i += 400)
+				db.delete(noteDeleted)
+					.where(inArray(noteDeleted.id, forgotten.slice(i, i + 400)))
+					.run();
+			return forgotten.length;
 		},
 
 		setTags(id, tags) {
@@ -480,7 +600,7 @@ export function createNotesStore(
 			});
 		},
 
-		search(query, tag) {
+		search(query, tag, alsoHolds) {
 			const terms = [
 				...new Set(query.toLowerCase().split(/\s+/).filter(Boolean)),
 			].slice(0, MAX_TERMS);
@@ -490,13 +610,14 @@ export function createNotesStore(
 			// The text lives in SQL (lowercased); `instr` compares literally, so `%` and `_` mean themselves.
 			const inText = terms.map(
 				(term) =>
-					new Set(
-						db
+					new Set([
+						...db
 							.all<{ id: string }>(
 								sql`select id from note where trashed_at is null and instr(plain_text, ${term}) > 0`,
 							)
 							.map((r) => r.id),
-					),
+						...(alsoHolds?.(term) ?? []),
+					]),
 			);
 			const hits: { node: NoteNode; inTitle: number }[] = [];
 			for (const node of live) {

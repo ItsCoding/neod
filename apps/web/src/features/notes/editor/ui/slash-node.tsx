@@ -4,6 +4,7 @@ import {
 	ChevronRightIcon,
 	Code2,
 	Columns3Icon,
+	DatabaseIcon,
 	FileUpIcon,
 	Heading1Icon,
 	Heading2Icon,
@@ -17,12 +18,14 @@ import {
 	Quote,
 	Square,
 	Table,
+	TablePropertiesIcon,
 } from "lucide-react";
 import { KEYS, type TComboboxInputElement } from "platejs";
 import type { PlateEditor, PlateElementProps } from "platejs/react";
 import { PlateElement } from "platejs/react";
 import type * as React from "react";
 
+import { askForDatabase } from "@/features/notes/editor/plugins/database-kit";
 import { insertBlock } from "@/features/notes/editor/transforms";
 
 import {
@@ -151,6 +154,27 @@ const groups: Group[] = [
 				label: "Embed",
 				value: KEYS.mediaEmbed,
 			}),
+		],
+	},
+	{
+		group: "Database",
+		items: [
+			{
+				focusEditor: false,
+				icon: <TablePropertiesIcon />,
+				keywords: ["database", "table", "board", "show"],
+				label: "Show a database",
+				value: "action_show_database",
+				onSelect: (editor) => askForDatabase(editor, "choose"),
+			},
+			{
+				focusEditor: false,
+				icon: <DatabaseIcon />,
+				keywords: ["database", "table", "board"],
+				label: "New database",
+				value: "action_new_database",
+				onSelect: (editor) => askForDatabase(editor, "new"),
+			},
 		],
 	},
 	{

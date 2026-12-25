@@ -112,7 +112,9 @@ Backups › neod › Restore:
   then restores the backup into staging; then the root helper stops neod, swaps the data in (the replaced data is kept in the same
   `neo-before-<date>` folder), starts neod and checks that it answers. The page reconnects after the restart and asks you to sign
   in ([Signing in after a restore](#signing-in-after-a-restore)); the result shows in Backups › Timeline. It refuses while other
-  jobs are running, because neod stops for a moment.
+  jobs are running, because neod stops for a moment. Close or reload every neod
+  tab before you restore: a tab left open sends its Notes page again to the older neod (if that happened, the page's
+  Version history still has the restored text).
 
 The swap replaces the project folders of the stacks, which their containers use directly, so neod stops every running stack before
 the swap and starts them again (`up`, from the folders that are there then) once neod is back, also when the swap was undone. A
