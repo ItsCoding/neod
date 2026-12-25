@@ -61,6 +61,7 @@ export * from "./memory-diff.js";
 export * from "./memory-facts.js";
 export * from "./memory-forecast.js";
 export { withoutSecretOutputs } from "./memory-outputs.js";
+export * from "./memory-pages.js";
 export * from "./memory-quote.js";
 export {
 	FOLLOWED as FOLLOWED_PROGRAMS,

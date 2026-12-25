@@ -1,0 +1,220 @@
+// Memory's pages: short text neod writes from the facts, shown in Notes, with the facts behind every paragraph. Shared by the
+// server and the app.
+
+import { z } from "zod";
+import { ClockTime } from "./backups.js";
+import { MemoryId } from "./memory.js";
+import { MemoryFactLevel } from "./memory-facts.js";
+
+/** Characters are code points, as for a fact. */
+export const MEMORY_PARAGRAPH_MAX = 600;
+export const MEMORY_PAGE_TITLE_MAX = 80;
+export const MEMORY_RULES_MAX = 4000;
+export const MEMORY_PARAGRAPHS_PER_ANSWER = 12;
+export const MEMORY_NEW_PAGES_PER_ANSWER = 3;
+export const MEMORY_PARAGRAPH_LINKS = 8;
+/** The map draws every item up to so many, then bubbles. */
+export const MEMORY_MAP_DOTS = 700;
+/** The void element of a page's note that stands for one of neod's paragraphs. */
+export const MEMORY_PARAGRAPH_ELEMENT = "memory_paragraph";
+
+export const MemoryPageSettings = z.strictObject({
+	on: z.boolean().default(false),
+	/** When the night's run starts, on the server's clock. */
+	at: ClockTime.default("02:00"),
+	model: z
+		.enum(["claude-sonnet-5-5", "claude-haiku-5-5"])
+		.default("claude-sonnet-5-5"),
+	/** Dollars a month for pages, apart from every other limit. */
+	limitUsd: z.number().min(0).max(1000).default(5),
+	/** Also send the owner's own paragraphs, to find where they disagree with a fact. */
+	checkMine: z.boolean().default(true),
+});
+export type MemoryPageSettings = z.infer<typeof MemoryPageSettings>;
+
+const At = z.number().int().nonnegative();
+const Count = z.number().int().nonnegative();
+const chars = (max: number) =>
+	z.string().refine((value) => [...value].length <= max, "Too long");
+
+export const MemoryParagraph = z.strictObject({
+	id: MemoryId,
+	page: MemoryId,
+	project: MemoryId,
+	text: chars(MEMORY_PARAGRAPH_MAX).refine((text) => text !== "", "Empty"),
+	/** Other Memory pages. There are no other links. */
+	links: z.array(MemoryId).max(MEMORY_PARAGRAPH_LINKS),
+	/** The weakest of its facts. */
+	level: MemoryFactLevel,
+	/** One of its facts has been replaced. */
+	outdated: z.boolean(),
+	facts: z.array(MemoryId).min(1),
+	changedAt: At,
+});
+export type MemoryParagraph = z.infer<typeof MemoryParagraph>;
+
+/**
+ * Who wrote a paragraph's text. `run`: the night's run. `assistant`: the owner's Assistant, after the owner confirmed the
+ * change on a card (nothing writes this yet).
+ */
+export const MemoryPageWriter = z.enum(["run", "assistant"]);
+export type MemoryPageWriter = z.infer<typeof MemoryPageWriter>;
+
+export const MemoryPageKind = z.enum(["project", "topic"]);
+export type MemoryPageKind = z.infer<typeof MemoryPageKind>;
+
+/** The owner's paragraph, known by the hash of its text, disagrees with a fact. */
+export const MemoryFlag = z.strictObject({
+	id: MemoryId,
+	page: MemoryId,
+	textHash: z.string(),
+	fact: MemoryId,
+	foundAt: At,
+});
+export type MemoryFlag = z.infer<typeof MemoryFlag>;
+
+export const MemoryPage = z.strictObject({
+	id: MemoryId,
+	noteId: z.string(),
+	kind: MemoryPageKind,
+	project: MemoryId.nullable(),
+	/** The note's title; null: none. */
+	title: z.string().nullable(),
+	paragraphs: z.array(MemoryParagraph),
+	flags: z.array(MemoryFlag),
+	/** Taken out by the owner, read from the document. */
+	removed: z.array(MemoryId),
+	writtenAt: At.nullable(),
+	/** Counts up with every change, so that a change can be bound to what was shown. */
+	version: Count,
+});
+export type MemoryPage = z.infer<typeof MemoryPage>;
+
+export const MemoryRunState = z.enum([
+	"collecting",
+	"submitting",
+	"waiting",
+	"applying",
+	"done",
+	"failed",
+	"stopped",
+]);
+export type MemoryRunState = z.infer<typeof MemoryRunState>;
+
+export const MemoryRunReason = z.enum([
+	"no-key",
+	"limit",
+	"expired",
+	"api",
+	"refused",
+	"gone",
+]);
+export type MemoryRunReason = z.infer<typeof MemoryRunReason>;
+
+export const MemoryRun = z.strictObject({
+	id: MemoryId,
+	state: MemoryRunState,
+	startedAt: At,
+	endedAt: At.nullable(),
+	pages: Count,
+	paragraphs: Count,
+	costMicros: Count,
+	reason: MemoryRunReason.nullable(),
+});
+export type MemoryRun = z.infer<typeof MemoryRun>;
+
+/** The name in the secret store of the key a project's paragraphs are sealed with. */
+export const memoryPageKeyName = (project: string) => `memory/pages/${project}`;
+
+const WEAKEST_FIRST: MemoryFactLevel[] = ["guess", "seen", "said", "owner"];
+
+/** The label of a paragraph; without a source it is a guess. */
+export function weakestLevel(
+	levels: readonly MemoryFactLevel[],
+): MemoryFactLevel {
+	return (WEAKEST_FIRST.find((level) => levels.includes(level)) ??
+		WEAKEST_FIRST[0]) as MemoryFactLevel;
+}
+
+// --------------------------------------------------------------------------------------------------------------------- the hash
+
+const primes = (count: number) => {
+	const found: number[] = [];
+	for (let n = 2; found.length < count; n++)
+		if (found.every((p) => n % p !== 0)) found.push(n);
+	return found;
+};
+/** The first 32 bits after the point of a root: where SHA-256 takes its constants from. */
+const fraction = (root: number) => ((root % 1) * 2 ** 32) >>> 0;
+const START = primes(8).map((p) => fraction(Math.sqrt(p)));
+const ROUND = primes(64).map((p) => fraction(Math.cbrt(p)));
+const turn = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+
+/** SHA-256 in hexadecimal. Here because the browser has none that answers at once. */
+function sha256(text: string): string {
+	const bytes = new TextEncoder().encode(text);
+	const size = (((bytes.length + 8) >> 6) + 1) << 6;
+	const data = new DataView(new ArrayBuffer(size));
+	bytes.forEach((byte, i) => {
+		data.setUint8(i, byte);
+	});
+	data.setUint8(bytes.length, 0x80);
+	data.setBigUint64(size - 8, BigInt(bytes.length) * 8n);
+	const hash = [...START];
+	const w = new Uint32Array(64);
+	for (let block = 0; block < size; block += 64) {
+		for (let i = 0; i < 64; i++) {
+			if (i < 16) {
+				w[i] = data.getUint32(block + i * 4);
+				continue;
+			}
+			const a = w[i - 15] as number;
+			const b = w[i - 2] as number;
+			w[i] =
+				(w[i - 16] as number) +
+				(turn(a, 7) ^ turn(a, 18) ^ (a >>> 3)) +
+				(w[i - 7] as number) +
+				(turn(b, 17) ^ turn(b, 19) ^ (b >>> 10));
+		}
+		let [a, b, c, d, e, f, g, h] = hash as [
+			number,
+			number,
+			number,
+			number,
+			number,
+			number,
+			number,
+			number,
+		];
+		for (let i = 0; i < 64; i++) {
+			const one =
+				(h +
+					(turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) +
+					((e & f) ^ (~e & g)) +
+					(ROUND[i] as number) +
+					(w[i] as number)) >>>
+				0;
+			const two =
+				((turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) +
+					((a & b) ^ (a & c) ^ (b & c))) >>>
+				0;
+			h = g;
+			g = f;
+			f = e;
+			e = (d + one) >>> 0;
+			d = c;
+			c = b;
+			b = a;
+			a = (one + two) >>> 0;
+		}
+		[a, b, c, d, e, f, g, h].forEach((value, i) => {
+			hash[i] = ((hash[i] as number) + value) >>> 0;
+		});
+	}
+	return hash.map((value) => value.toString(16).padStart(8, "0")).join("");
+}
+
+/** What a text is known again by: not by double spaces or by how its letters are composed. */
+export function memoryTextHash(text: string): string {
+	return sha256(text.normalize("NFC").replace(/\s+/g, " ").trim());
+}

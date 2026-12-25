@@ -10,6 +10,10 @@ import type {
 	MemoryFactLevel,
 	MemoryFactOrigin,
 	MemoryFactState,
+	MemoryPageKind,
+	MemoryPageWriter,
+	MemoryRunReason,
+	MemoryRunState,
 	Network,
 	PasswordRefusal,
 	RunStep,
@@ -3193,3 +3197,205 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	/** The counting's own state, parsed again when it is loaded. */
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });
+
+// Memory: pages (0156). A paragraph's text is only in the `sealed` columns; a page's title is its note's.
+export const memoryPage = sqliteTable(
+	"memory_page",
+	{
+		id: text("id").primaryKey(),
+		noteId: text("note_id").notNull(),
+		kind: text("kind").$type<MemoryPageKind>().notNull(),
+		/** Set: the page of that project. No reference: the removal needs the row to move or delete its note. */
+		projectId: text("project_id"),
+		/** The project whose run made a topic page. */
+		madeBy: text("made_by"),
+		rev: integer("rev").notNull().default(0),
+		createdAt: integer("created_at").notNull(),
+		goneAt: integer("gone_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_page_note_unique").on(table.noteId),
+		uniqueIndex("memory_page_project_unique")
+			.on(table.projectId)
+			.where(sql`kind = 'project'`),
+	],
+);
+
+const paragraphRef = () =>
+	text("paragraph_id")
+		.notNull()
+		.references(() => memoryParagraph.id, { onDelete: "cascade" });
+const pageRef = () =>
+	text("page_id")
+		.notNull()
+		.references(() => memoryPage.id, { onDelete: "cascade" });
+const ofProject = () =>
+	text("project_id")
+		.notNull()
+		.references(() => memoryProject.id, { onDelete: "cascade" });
+
+export const memoryParagraph = sqliteTable(
+	"memory_paragraph",
+	{
+		id: text("id").primaryKey(),
+		pageId: pageRef(),
+		projectId: ofProject(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		level: text("level").$type<MemoryFactLevel>().notNull(),
+		writtenBy: text("written_by")
+			.$type<MemoryPageWriter>()
+			.notNull()
+			.default("run"),
+		version: integer("version").notNull().default(1),
+		runId: text("run_id"),
+		createdAt: integer("created_at").notNull(),
+		changedAt: integer("changed_at").notNull(),
+		/** When its reference was first seen in the page's note. */
+		insertedAt: integer("inserted_at"),
+	},
+	(table) => [
+		index("memory_paragraph_page_idx").on(table.pageId),
+		index("memory_paragraph_project_idx").on(table.projectId),
+	],
+);
+
+export const memoryParagraphVersion = sqliteTable(
+	"memory_paragraph_version",
+	{
+		paragraphId: paragraphRef(),
+		n: integer("n").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		level: text("level").$type<MemoryFactLevel>().notNull(),
+		writtenBy: text("written_by")
+			.$type<MemoryPageWriter>()
+			.notNull()
+			.default("run"),
+		runId: text("run_id"),
+		at: integer("at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.paragraphId, table.n] })],
+);
+
+export const memoryParagraphFact = sqliteTable(
+	"memory_paragraph_fact",
+	{
+		paragraphId: paragraphRef(),
+		version: integer("version").notNull(),
+		n: integer("n").notNull(),
+		/** No reference: a missing fact hides the paragraph. */
+		factId: text("fact_id").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.paragraphId, table.version, table.n] }),
+		index("memory_paragraph_fact_fact_idx").on(table.factId),
+	],
+);
+
+export const memoryRun = sqliteTable("memory_run", {
+	id: text("id").primaryKey(),
+	state: text("state").$type<MemoryRunState>().notNull(),
+	startedAt: integer("started_at").notNull(),
+	endedAt: integer("ended_at"),
+	pages: integer("pages").notNull().default(0),
+	paragraphs: integer("paragraphs").notNull().default(0),
+	costMicros: integer("cost_micros").notNull().default(0),
+	reason: text("reason").$type<MemoryRunReason>(),
+	batchId: text("batch_id"),
+	batchRemovedAt: integer("batch_removed_at"),
+});
+
+export const memoryRunRequest = sqliteTable(
+	"memory_run_request",
+	{
+		customId: text("custom_id").primaryKey(),
+		runId: text("run_id")
+			.notNull()
+			.references(() => memoryRun.id, { onDelete: "cascade" }),
+		kind: text("kind").$type<"write" | "check">().notNull(),
+		projectId: ofProject(),
+		pageId: text("page_id"),
+		model: text("model").notNull(),
+		worstMicros: integer("worst_micros").notNull(),
+		cursorAt: integer("cursor_at"),
+		cursorFact: text("cursor_fact"),
+		appliedAt: integer("applied_at"),
+	},
+	(table) => [
+		index("memory_run_request_run_idx").on(table.runId),
+		index("memory_run_request_project_idx").on(table.projectId),
+	],
+);
+
+export const memoryRunSource = sqliteTable(
+	"memory_run_source",
+	{
+		customId: text("custom_id")
+			.notNull()
+			.references(() => memoryRunRequest.customId, { onDelete: "cascade" }),
+		kind: text("kind").$type<"fact" | "paragraph" | "page">().notNull(),
+		n: integer("n").notNull(),
+		ref: text("ref").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.customId, table.kind, table.n] })],
+);
+
+export const memoryPageCursor = sqliteTable("memory_page_cursor", {
+	projectId: text("project_id")
+		.primaryKey()
+		.references(() => memoryProject.id, { onDelete: "cascade" }),
+	at: integer("at").notNull(),
+	factId: text("fact_id").notNull(),
+});
+
+export const memoryFlag = sqliteTable(
+	"memory_flag",
+	{
+		id: text("id").primaryKey(),
+		pageId: pageRef(),
+		projectId: ofProject(),
+		textHash: text("text_hash").notNull(),
+		factId: text("fact_id").notNull(),
+		foundAt: integer("found_at").notNull(),
+		rightAt: integer("right_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_flag_unique").on(
+			table.pageId,
+			table.textHash,
+			table.factId,
+		),
+	],
+);
+
+export const memoryCheckItem = sqliteTable(
+	"memory_check_item",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").notNull(),
+		ref: text("ref").notNull(),
+		ref2: text("ref2").notNull().default(""),
+		foundAt: integer("found_at").notNull(),
+		dismissedAt: integer("dismissed_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_check_item_unique").on(
+			table.kind,
+			table.ref,
+			table.ref2,
+		),
+	],
+);
+
+export const memoryMapPlace = sqliteTable(
+	"memory_map_place",
+	{
+		kind: text("kind")
+			.$type<"project" | "page" | "fact" | "conversation" | "group">()
+			.notNull(),
+		ref: text("ref").notNull(),
+		projectId: memoryProjectRef(),
+		x: real("x").notNull(),
+		y: real("y").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.kind, table.ref] })],
+);
