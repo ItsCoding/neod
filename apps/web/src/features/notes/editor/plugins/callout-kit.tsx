@@ -1,5 +1,5 @@
 import { CalloutPlugin } from "@platejs/callout/react";
 
-import { CalloutElement } from "@/features/notes/editor/ui/callout-node";
+import { BoxElement } from "@/features/notes/editor/ui/box-node";
 
-export const CalloutKit = [CalloutPlugin.withComponent(CalloutElement)];
+export const CalloutKit = [CalloutPlugin.withComponent(BoxElement)];
