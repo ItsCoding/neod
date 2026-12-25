@@ -157,14 +157,18 @@ describe("the pass key", () => {
 		const dialog = await ask(user);
 		expect(mocks.rotate).not.toHaveBeenCalled();
 		expect(
-			within(dialog).getByText(/Apps fetch the new key by themselves/),
+			within(dialog).getByText(
+				"Change the pass key? An app that fetches the list gets the new key by itself; it starts to sign in an hour. If you gave an app a copy of the list, give it the new one. Until an app has the new list it still accepts the old key.",
+			),
 		).toBeTruthy();
 		await user.click(
 			within(dialog).getByRole("button", { name: "Change key" }),
 		);
 		await confirmWithPassword(user);
 		expect(
-			await screen.findByText(/New key made\. It signs from /),
+			await screen.findByText(
+				/New key made\. It signs from .+\. A copy of the list has to be given again\./,
+			),
 		).toBeTruthy();
 		expect(mocks.rotate).toHaveBeenLastCalledWith({ immediately: false });
 	});
@@ -176,6 +180,12 @@ describe("the pass key", () => {
 			name: /Change at once/,
 		}) as HTMLInputElement;
 		expect(tick.checked).toBe(false);
+		// at once too: a copied list goes on holding the old key
+		expect(
+			within(dialog).getByText(
+				"Use this if the old key may have leaked. An app with a copied list still accepts the old key until you give it the new one. An app may refuse you for a few minutes.",
+			),
+		).toBeTruthy();
 		await user.click(tick);
 		await user.click(
 			within(dialog).getByRole("button", { name: "Change key" }),

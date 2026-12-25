@@ -53,7 +53,8 @@ export function KeyCard() {
 			</Button>
 			{signsFrom === undefined ? null : (
 				<p className="gs-text" role="status">
-					New key made. It signs from {formatShortDateTime(signsFrom)}.
+					New key made. It signs from {formatShortDateTime(signsFrom)}. A copy
+					of the list has to be given again.
 				</p>
 			)}
 			<Dialog
@@ -79,12 +80,14 @@ export function KeyCard() {
 			>
 				<div className="stack-16">
 					<p className="gs-text">
-						Change the pass key? Apps fetch the new key by themselves; it starts
-						to sign in an hour.
+						Change the pass key? An app that fetches the list gets the new key
+						by itself; it starts to sign in an hour. If you gave an app a copy
+						of the list, give it the new one. Until an app has the new list it
+						still accepts the old key.
 					</p>
 					<Checkbox
 						label="Change at once"
-						desc="Use this if the old key may have leaked. An app may refuse you for a few minutes."
+						desc="Use this if the old key may have leaked. An app with a copied list still accepts the old key until you give it the new one. An app may refuse you for a few minutes."
 						checked={atOnce}
 						onChange={(e) => setAtOnce(e.target.checked)}
 					/>
