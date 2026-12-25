@@ -1,6 +1,7 @@
 // One device turns a check list into a to-do list while another types into the same page, in every order the seeds find:
 // before the question, while the database is made, after its answer, around undo and redo. What the first device hears
-// from the server arrives late. Fixed seeds: a failure names its seed and repeats. More of them: `NEO_TURN_SEEDS=2000`.
+// from the server arrives late, also when it undoes or redoes. The other device also removes or moves the block of the
+// database and types under it. Fixed seeds: a failure names its seed and repeats. More of them: `NEO_TURN_SEEDS=2000`.
 //
 // The one order left out is the one nothing can cover: the other device types into the list after the server has
 // answered the last question and before the first device's change reaches it (milliseconds in use). Such text is
@@ -138,7 +139,14 @@ const todo = (id: string, text: string) => ({
 	children: [{ text }],
 });
 
-const seen = { replaced: 0, refused: 0, undone: 0, redone: 0 };
+const seen = {
+	replaced: 0,
+	refused: 0,
+	undone: 0,
+	moved: 0,
+	removed: 0,
+	under: 0,
+};
 
 async function run(seed: number) {
 	const rnd = random(seed);
@@ -149,7 +157,10 @@ async function run(seed: number) {
 		todo("a", "[a]"),
 		todo("b", "[b]"),
 		todo("c", "[c]"),
-		{ type: "p", id: "end", children: [{ text: "[end]" }] },
+		// every other time the page ends with the list
+		...(seed % 2
+			? [{ type: "p", id: "end", children: [{ text: "[end]" }] }]
+			: []),
 	]);
 	const link = slow(server);
 	const a = await join(link.createSocket);
@@ -178,7 +189,6 @@ async function run(seed: number) {
 				return answer;
 			},
 			discardList: (input) => db.discardList(input),
-			returnList: (input) => db.returnList(input),
 		},
 		noteId: "abcdefghij12",
 		noteTitle: "Garden",
@@ -192,16 +202,54 @@ async function run(seed: number) {
 
 	const log: string[] = [];
 	/** Every piece of text the other device has typed and not deleted itself. */
-	const typed = new Set(["[top]", "[a]", "[b]", "[c]", "[end]"]);
+	const typed = new Set(["[top]", "[a]", "[b]", "[c]"]);
+	if (seed % 2) typed.add("[end]");
+	/** Databases whose block the other device removed or moved. */
+	const touched = new Set<string>();
 	let count = 0;
 	const token = () => `[${++count}]`;
 	const textOf = (editor: PlateEditor, i: number) => editor.api.string([i]);
 	const blocks = (editor: PlateEditor) =>
 		editor.children as (TElement & { listStyleType?: string })[];
 
+	/** What the other device does with the block of a database. */
+	const otherWithBlock = (at: number) => {
+		const { editor } = b;
+		const id = (blocks(editor)[at] as { databaseId?: string }).databaseId ?? "";
+		const choice = rnd.below(4);
+		log.push(`B block ${choice} ${at}`);
+		if (choice === 0) {
+			touched.add(id);
+			seen.removed += 1;
+			editor.tf.removeNodes({ at: [at] });
+		} else if (choice === 1) {
+			touched.add(id);
+			seen.moved += 1;
+			editor.tf.moveNodes({
+				at: [at],
+				to: [rnd.below(blocks(editor).length)],
+			});
+		} else {
+			const text = token();
+			typed.add(text);
+			seen.under += 1;
+			const below = blocks(editor)[at + 1];
+			if (choice === 2 && below?.type === "p")
+				editor.tf.insertText(text, { at: editor.api.end([at + 1]) });
+			else
+				editor.tf.insertNodes(
+					{ type: "p", children: [{ text }] } as TElement,
+					{ at: [at + 1] },
+				);
+		}
+		(editor as unknown as { flushLocalChanges(): void }).flushLocalChanges();
+	};
+
 	/** Something the other device does. */
 	const other = () => {
 		const { editor } = b;
+		const block = blocks(editor).findIndex((n) => n.type === "database");
+		if (block >= 0 && rnd.chance(0.7)) return otherWithBlock(block);
 		const items = blocks(editor).flatMap((block, i) =>
 			block.listStyleType === "todo" ? [i] : [],
 		);
@@ -260,16 +308,19 @@ async function run(seed: number) {
 			);
 		} else if (!turning) {
 			const redo = choice === 11;
-			// what this device undoes or redoes, it does with what it has heard
-			if (link.answering) return;
-			link.all();
+			// (with whatever has not arrived yet still on its way)
 			log.push(`A ${redo ? "redo" : "undo"}`);
 			const before = blocks(a.editor).filter((n) => n.type === "database");
 			if (redo) a.editor.redo();
 			else a.editor.undo();
 			const after = blocks(a.editor).filter((n) => n.type === "database");
 			if (after.length < before.length) seen.undone += 1;
-			if (after.length > before.length) seen.redone += 1;
+			// redo never turns the list again
+			if (redo)
+				expect({ seed, blocks: after.length }).toEqual({
+					seed,
+					blocks: before.length,
+				});
 		}
 		await settle();
 	};
@@ -293,16 +344,22 @@ async function run(seed: number) {
 		lost: [],
 		log: [],
 	});
-	// a database that stayed out of the trash is in the page, or was changed by nobody's doing
+	// A database that is not in the trash is in the page, and one in the page is not in the trash, unless the other device
+	// removed or moved its block.
 	const shown = readPage(content)
 		.filter((block) => block.type === "database")
-		.map((block) => block.databaseId);
+		.map((block) => block.databaseId as string);
 	const live = [...db.lists.values()]
 		.filter((l) => !l.trashed)
 		.map((l) => l.id);
-	expect({ seed, live: live.sort() }).toEqual({
+	const astray = [
+		...live.filter((id) => !shown.includes(id)),
+		...shown.filter((id) => !live.includes(id)),
+	].filter((id) => !touched.has(id));
+	expect({ seed, astray, log: astray.length ? log : [] }).toEqual({
 		seed,
-		live: (shown as string[]).sort(),
+		astray: [],
+		log: [],
 	});
 	a.close();
 	b.close();
@@ -315,6 +372,8 @@ describe("turning a list while another device types", () => {
 		expect(seen.replaced).toBeGreaterThan(5);
 		expect(seen.refused).toBeGreaterThan(5);
 		expect(seen.undone).toBeGreaterThan(3);
-		expect(seen.redone).toBeGreaterThan(1);
+		expect(seen.moved).toBeGreaterThan(1);
+		expect(seen.removed).toBeGreaterThan(1);
+		expect(seen.under).toBeGreaterThan(3);
 	});
 });

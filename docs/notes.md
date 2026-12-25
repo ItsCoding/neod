@@ -227,7 +227,7 @@ A line that holds more than a title can (bold and other formatting, links, lines
 
 The page changes only after the database has been made. Nothing changes, and a message says why, when you are offline, the page is in the Trash, neod does not answer (try again: it does not make a second list), the list was changed while the database was being made (the new database then goes to the Trash), the list is in a table or in columns, it has nothing in it, or it has more than 1,000 items. A view-only page has no such menu entry. Before the lines go, neod keeps a version of the page.
 
-**Undo** (in the message, or Ctrl+Z) brings the lines back as they were and puts the database into the Trash, unless it or a page of its entries was changed since: then it stays. Redo does the turn again, unless the lines were changed in between.
+**Undo** (in the message, or Ctrl+Z) brings the lines back as they were and puts the database into the Trash, unless it or a page of its entries was changed since, or another device has moved its block so that it is still in the page: then it stays, and a message says so. Redo never turns the list again (that would delete lines another device may have typed into): choose **Turn into to-do list** once more. If the list stood at the end of the page, the empty line made below it stays. If two people turn the same list at the same moment, it is made into two lists.
 
 What another device types into the list in the last moment, after neod has answered this one and before the change reaches it, is deleted with the lines, as when a line is deleted while somebody types in it.
 

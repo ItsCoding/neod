@@ -23,7 +23,6 @@ export type TurnDeps = {
 	api: {
 		fromList(input: NotesDbFromListInput): Promise<NotesDbFromListResult>;
 		discardList(input: NotesDbDiscardListInput): Promise<{ trashed: boolean }>;
-		returnList(input: { id: string }): Promise<{ stamp: string }>;
 	};
 	noteId: string;
 	noteTitle: string;
@@ -143,15 +142,8 @@ type Turn = {
 	databaseId: string;
 	title: string;
 	stamp: string;
-	/** The lines as they were, their number and the first of them: to find them again after an undo. */
-	lines: string;
-	count: number;
-	firstLine: string;
-	/** The entry of the redo list that does the turn again. */
-	redoItem?: unknown;
-	trashed: boolean;
-	/** Calls of the server, one after the other. */
-	chain: Promise<void>;
+	/** The entry of the undo list that is this turn. */
+	step: unknown;
 };
 
 const turns = new WeakMap<PlateEditor, { list: Turn[]; deps: TurnDeps }>();
@@ -161,48 +153,32 @@ const hasBlock = (editor: PlateEditor, databaseId: string) =>
 		(node) => node.type === DATABASE_BLOCK && node.databaseId === databaseId,
 	);
 
-/** Whether the lines of a turn are in the page as they were. */
-function linesAreThere(editor: PlateEditor, turn: Turn) {
-	const blocks = blocksOf(editor);
-	const at = blocks.findIndex((b) => written(b) === turn.firstLine);
-	return at >= 0 && written(blocks.slice(at, at + turn.count)) === turn.lines;
-}
-
-function undone(deps: TurnDeps, turn: Turn) {
-	turn.chain = turn.chain.then(async () => {
-		try {
-			const { trashed } = await deps.api.discardList({
-				id: turn.databaseId,
-				stamp: turn.stamp,
-			});
-			turn.trashed = trashed;
-			if (!trashed)
-				deps.notify(
-					`The list is back. The to-do list “${turn.title}” was changed since, so it was kept.`,
-					"info",
-				);
-		} catch {
+/** After the undo of a turn: its database goes to the trash, unless the page still shows it or it was changed. */
+async function undone(editor: PlateEditor, deps: TurnDeps, turn: Turn) {
+	// another device moved the block: what the undo takes away is no longer the block that is there
+	if (hasBlock(editor, turn.databaseId)) {
+		deps.notify(
+			`The list is back. The to-do list “${turn.title}” is still in the page, so it was kept.`,
+			"info",
+		);
+		return;
+	}
+	try {
+		const { trashed } = await deps.api.discardList({
+			id: turn.databaseId,
+			stamp: turn.stamp,
+		});
+		if (!trashed)
 			deps.notify(
-				`The list is back. The to-do list “${turn.title}” could not be moved to the trash: delete it in the list of notes.`,
-				"error",
+				`The list is back. The to-do list “${turn.title}” was changed since, so it was kept.`,
+				"info",
 			);
-		}
-	});
-}
-
-function redone(deps: TurnDeps, turn: Turn) {
-	turn.chain = turn.chain.then(async () => {
-		if (!turn.trashed) return;
-		try {
-			turn.stamp = (await deps.api.returnList({ id: turn.databaseId })).stamp;
-			turn.trashed = false;
-		} catch {
-			deps.notify(
-				`The to-do list “${turn.title}” could not be taken out of the trash: restore it there.`,
-				"error",
-			);
-		}
-	});
+	} catch {
+		deps.notify(
+			`The list is back. The to-do list “${turn.title}” could not be moved to the trash: delete it in the list of notes.`,
+			"error",
+		);
+	}
 }
 
 /** Watches the undo list of the editor, once. */
@@ -215,40 +191,20 @@ function watch(editor: PlateEditor, undoList: UndoList, deps: TurnDeps) {
 	const watched = { list: [] as Turn[], deps };
 	turns.set(editor, watched);
 	const undo = undoList.undo.bind(undoList);
-	const redo = undoList.redo.bind(undoList);
-	const present = () =>
-		watched.list.filter((turn) => hasBlock(editor, turn.databaseId));
-
+	// A turn is never done again: redo would delete its lines with whatever another device has typed into them, which
+	// this device may not even have heard of. So the undo of a turn takes its own entry off the redo list, and only that.
 	undoList.undo = () => {
-		const before = present();
+		const entries = undoList.redoStack.length;
 		const result = undo();
-		for (const turn of before)
-			if (!hasBlock(editor, turn.databaseId)) {
-				turn.redoItem = undoList.redoStack.at(-1);
-				undone(watched.deps, turn);
+		const turn = watched.list.find((t) => !undoList.undoStack.includes(t.step));
+		if (turn) {
+			watched.list.splice(watched.list.indexOf(turn), 1);
+			// (an entry that had nothing left to undo is dropped by Yjs, which goes on to the one before)
+			if (result === turn.step) {
+				if (undoList.redoStack.length > entries) undoList.redoStack.pop();
+				void undone(editor, watched.deps, turn);
 			}
-		return result;
-	};
-	undoList.redo = () => {
-		// Doing a turn again deletes its lines: not when something is in them that its database does not have. Yjs can
-		// reach it past other steps in one call, so it is taken off the list before anything is done again.
-		for (const turn of watched.list) {
-			const at = undoList.redoStack.indexOf(turn.redoItem);
-			if (at < 0 || hasBlock(editor, turn.databaseId)) continue;
-			if (linesAreThere(editor, turn)) continue;
-			// with it, what would only be done again after it
-			undoList.redoStack.splice(0, at + 1);
-			watched.deps.notify(
-				"The list was changed since, so it was not turned into a to-do list again.",
-				"info",
-			);
 		}
-		const gone = watched.list.filter(
-			(turn) => !hasBlock(editor, turn.databaseId),
-		);
-		const result = redo();
-		for (const turn of gone)
-			if (hasBlock(editor, turn.databaseId)) redone(watched.deps, turn);
 		return result;
 	};
 	return watched;
@@ -394,26 +350,23 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 		const watched = watch(editor, undoList, deps);
 		// Its own step of the undo: nothing typed just before or after goes with it.
 		undoList.stopCapturing();
+		lineBelow(editor, still, undoList);
 		replace(editor, still, answer);
 		flush(editor);
 		undoList.stopCapturing();
-		const item = undoList.undoStack.at(-1);
+		const step = undoList.undoStack.at(-1);
 		watched.list.push({
 			databaseId: answer.id,
 			title: list.title,
 			stamp: answer.stamp,
-			lines: sent,
-			count: lines.length,
-			firstLine: written(lines[0]),
-			trashed: false,
-			chain: Promise.resolve(),
+			step,
 		});
 		notify(`Made the to-do list “${list.title}”`, "success", {
 			label: "Undo",
 			onClick: () => {
 				// what was typed a moment ago is a step of its own by now
 				flush(editor);
-				if (undoList.undoStack.at(-1) === item) editor.undo();
+				if (undoList.undoStack.at(-1) === step) editor.undo();
 				else
 					notify(
 						"Something was changed since. Use Undo (Ctrl+Z) until the list is back.",
@@ -424,6 +377,21 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 	} finally {
 		for (const ref of refs) ref.unref();
 	}
+}
+
+/**
+ * An empty line after the list, where the page ends with it. No undo takes it away: what somebody types into it, on any
+ * device, would go with it.
+ */
+function lineBelow(editor: PlateEditor, list: CheckList, undoList: UndoList) {
+	if (editor.api.node([list.to])) return;
+	const steps = undoList.undoStack.length;
+	editor.tf.insertNodes(editor.api.create.block({ type: "p" }), {
+		at: [list.to],
+	});
+	flush(editor);
+	if (undoList.undoStack.length > steps) undoList.undoStack.pop();
+	undoList.stopCapturing();
 }
 
 /** The block takes the place of the lines. */
@@ -446,10 +414,6 @@ function replace(
 		);
 		for (let n = list.from; n < list.to; n++)
 			editor.tf.removeNodes({ at: [list.from + 1] });
-		if (!editor.api.node([list.from + 1]))
-			editor.tf.insertNodes(editor.api.create.block({ type: "p" }), {
-				at: [list.from + 1],
-			});
 	});
 	const start = editor.api.start([list.from + 1]);
 	if (start) editor.tf.select(start);

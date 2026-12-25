@@ -227,18 +227,6 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return { trashed: ids.length > 0 };
 			}),
 
-		returnList: authedProcedure
-			.input(NotesDbIdInput)
-			.mutation(({ ctx, input }) => {
-				const { databases, events } = of(ctx);
-				const { ids, stamp } = databases.returnList(input.id);
-				if (ids.length > 0) {
-					audit(ctx, "restore", input.id);
-					events.emit({ kind: "restored", ids });
-				}
-				return { stamp };
-			}),
-
 		// A value of a cell: no audit line, as for any other.
 		tick: authedProcedure
 			.input(NotesDbTickInput)

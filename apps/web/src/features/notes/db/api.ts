@@ -56,7 +56,6 @@ export type NotesDbApi = {
 	/** A to-do list out of a check list, and what takes it back and brings it back again. */
 	fromList(input: NotesDbFromListInput): Promise<NotesDbFromListResult>;
 	discardList(input: NotesDbDiscardListInput): Promise<{ trashed: boolean }>;
-	returnList(input: NotesDbIdInput): Promise<{ stamp: string }>;
 	get(input: NotesDbIdInput): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
 	/** One entry, also a deleted one. */
@@ -92,7 +91,6 @@ export const trpcNotesDbApi: NotesDbApi = {
 	create: (input) => trpcClient.notes.db.create.mutate(input),
 	fromList: (input) => trpcClient.notes.db.fromList.mutate(input),
 	discardList: (input) => trpcClient.notes.db.discardList.mutate(input),
-	returnList: (input) => trpcClient.notes.db.returnList.mutate(input),
 	get: (input) => trpcClient.notes.db.get.query(input),
 	entries: (input) => trpcClient.notes.db.entries.query(input),
 	entry: (input) => trpcClient.notes.db.entry.query(input),

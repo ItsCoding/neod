@@ -192,7 +192,7 @@ describe("discardList", () => {
 			}),
 		);
 
-	test("puts a database nobody touched into the trash, and returnList brings it back", async () => {
+	test("puts a database nobody touched into the trash", async () => {
 		const t = await setup();
 		const made = await make(t);
 		// looking at it is no change
@@ -201,12 +201,6 @@ describe("discardList", () => {
 			{ trashed: true },
 		);
 		expect(trashed(t, made.id)).toBe(true);
-		const back = await t.dbs.returnList({ id: made.id });
-		expect(trashed(t, made.id)).toBe(false);
-		expect((await t.list(made.id)).entries).toHaveLength(2);
-		expect(await t.dbs.discardList({ id: made.id, stamp: back.stamp })).toEqual(
-			{ trashed: true },
-		);
 	});
 
 	const changes: [string, (t: T, id: string) => Promise<unknown>][] = [

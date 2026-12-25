@@ -172,8 +172,6 @@ export interface NoteDatabases {
 	}>;
 	/** Puts an untouched database of `fromList` into the trash; the ids that went there, none when it was kept. */
 	discardList(input: NotesDbDiscardListInput): string[];
-	/** Out of the trash again (a redo). */
-	returnList(id: string): { ids: string[]; stamp: string };
 	/** What is due over all to-do lists. */
 	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
 	/** The entries of a calendar. */
@@ -1538,17 +1536,6 @@ export function createNoteDatabases(deps: {
 			return stampOf(input.id) === input.stamp ? store.trash(input.id) : [];
 		})();
 
-	const returnList: NoteDatabases["returnList"] = (id) =>
-		client.transaction(() => {
-			const node = store.get(id);
-			if (!node?.database)
-				return fail("NOT_FOUND", "That database is not there any more");
-			if (deletingOf(store).has(id))
-				fail("CONFLICT", "That database is being deleted");
-			const ids = node.trashedAt === null ? [] : store.restore(id);
-			return { ids, stamp: stampOf(id) };
-		})();
-
 	// All or nothing: one transaction around the database, its entries and the text of their pages.
 	const fromList: NoteDatabases["fromList"] = async (input, device) => {
 		const commandId = `${FROM_LIST}${input.commandId}`;
@@ -2030,7 +2017,6 @@ export function createNoteDatabases(deps: {
 		quickAdd,
 		fromList,
 		discardList,
-		returnList,
 		todos: (input) => dueLists.todos(input.days ?? NOTES_DB_WEEK_DAYS),
 		openPage,
 		exists,

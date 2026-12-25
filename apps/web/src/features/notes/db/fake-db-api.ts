@@ -285,14 +285,6 @@ export class FakeNotesDbApi implements NotesDbApi {
 		return { trashed: untouched };
 	}
 
-	async returnList({ id }: { id: string }) {
-		this.record("returnList", { id });
-		const list = this.listOf(id);
-		list.trashed = false;
-		list.stamp = `${list.stamp}+`;
-		return { stamp: list.stamp };
-	}
-
 	async create(input: NotesDbCreateInput): Promise<NoteNode> {
 		this.record("create", input);
 		this.state = dbState(notesDbTemplate(input.template, fakeId), []);

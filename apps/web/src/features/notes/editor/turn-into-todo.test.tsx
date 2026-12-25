@@ -429,17 +429,35 @@ describe("undo and redo of a turn", () => {
 	const redo = (page: Page) => act(async () => page.editor.redo());
 	const list = (page: Page) => [...page.db.lists.values()][0];
 
-	it("brings the list back exactly and puts the database into the trash, and redo takes it out", async () => {
+	/** Redo never turns: what is on the page and in the trash stays so. */
+	async function redoLeavesTheList(page: Page) {
+		await redo(page);
+		await redo(page);
+		expect(types(page)).not.toContain("database");
+		expect(page.stored().filter((b) => b.type === "database")).toEqual([]);
+	}
+
+	it("brings the list back exactly and puts the database into the trash, and redo does not turn it again", async () => {
 		const page = await turned();
 		await undo(page);
 		expect(page.stored()).toEqual(PAGE);
 		await waitFor(() => expect(list(page)?.trashed).toBe(true));
-		await redo(page);
-		expect(types(page)).toEqual(["h2", "database", "p"]);
-		await waitFor(() => expect(list(page)?.trashed).toBe(false));
+		await redoLeavesTheList(page);
+		expect(page.stored()).toEqual(PAGE);
+		expect(list(page)?.trashed).toBe(true);
+	});
+
+	it("still redoes what was done after the turn and undone before it", async () => {
+		const page = await turned();
+		act(() => {
+			page.editor.tf.insertText("!", { at: page.editor.api.end([2]) });
+		});
+		await undo(page);
 		await undo(page);
 		expect(page.stored()).toEqual(PAGE);
-		await waitFor(() => expect(list(page)?.trashed).toBe(true));
+		await redo(page);
+		expect(lines(page)).toContain("After the list!");
+		await redoLeavesTheList(page);
 	});
 
 	it("is a step of its own: what was typed just before stays", async () => {
@@ -463,19 +481,50 @@ describe("undo and redo of a turn", () => {
 		expect(page.stored()).toEqual(PAGE);
 		await saidOnce(page, /was changed since, so it was kept/);
 		expect(list(page)?.trashed).toBe(false);
-		await redo(page);
-		expect(types(page)).toContain("database");
-		expect(page.db.called("returnList")).toEqual([]);
+		await redoLeavesTheList(page);
 	});
 
-	it("does not take the list again when something was typed into it after the undo", async () => {
+	it("keeps the database when another device moved its block, so that the undo cannot take it", async () => {
 		const page = await turned();
+		const delta = page.content.toDelta() as { insert: Y.XmlText }[];
+		const block = delta[1]?.insert as Y.XmlText;
+		const moved = { ...block.getAttributes(), children: [{ text: "" }] };
+		act(() => {
+			page.content.doc?.transact(() => {
+				page.content.delete(1, 1);
+				page.content.insertEmbed(1, blockOf(moved));
+			});
+		});
 		await undo(page);
-		page.elsewhere(2, " tonight");
+		expect(types(page)).toContain("database");
+		expect(lines(page)).toContain("Wrap the fig");
+		await saidOnce(page, /is still in the page, so it was kept/);
+		expect(page.db.called("discardList")).toEqual([]);
 		await redo(page);
-		expect(types(page)).not.toContain("database");
-		expect(lines(page)).toContain("Wrap the fig tonight");
-		await saidOnce(page, /changed since, so it was not turned/);
+		expect(types(page).filter((t) => t === "database")).toHaveLength(1);
+	});
+
+	it("leaves the line below the block, with what another device typed into it", async () => {
+		const page = await open(PAGE.slice(0, 4));
+		await fromMenu(page, "Wrap the fig");
+		await made(page);
+		await waitFor(() => expect(page.stored()).toHaveLength(3));
+		page.elsewhere(2, "Buy more fleece");
+		await undo(page);
+		expect(lines(page)).toContain("Buy more fleece");
+		expect(lines(page)).toContain("Wrap the fig");
+	});
+
+	it("never takes the line it made below the block away again", async () => {
+		const page = await open(PAGE.slice(0, 4));
+		await fromMenu(page, "Wrap the fig");
+		await made(page);
+		await waitFor(() => expect(page.stored()).toHaveLength(3));
+		page.elsewhere(2, "Buy more fleece");
+		await undo(page);
+		await undo(page);
+		expect(lines(page)).toContain("Buy more fleece");
+		expect(lines(page)).toContain("Wrap the fig");
 	});
 
 	it("does not reach the list by redoing something that was done before it", async () => {
