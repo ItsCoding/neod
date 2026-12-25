@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
 import { computer, conversation, DAY, NOW, project, row } from "./fixtures";
+import { resetSearch, setSearch } from "./search-store";
 import { type Api, makeApi, renderMemory } from "./test-utils";
 
 const api = vi.hoisted(() => ({}) as Api);
@@ -163,5 +164,58 @@ describe("a conversation with notes", () => {
 		renderMemory("/memory/c/s-1");
 		expect(await screen.findByText("The notes cannot be read")).toBeTruthy();
 		expect(screen.getByText("End of the conversation")).toBeTruthy();
+	});
+});
+
+describe("notes in the search", () => {
+	beforeEach(() => {
+		resetSearch();
+		api.memory.overview.query.mockResolvedValue({
+			sessions: 1,
+			projects: 1,
+			computers: 1,
+			bytes: 1,
+			oldestAt: null,
+			waiting: [],
+			keepOrDelete: [],
+		});
+		api.memory.receiving.state.query.mockResolvedValue({
+			open: true,
+			reason: null,
+		});
+		api.memory.search.mutate.mockResolvedValue({
+			conversations: [],
+			rebuilding: false,
+			notes: [
+				note(),
+				note({
+					id: "n-9",
+					session: null,
+					first: null,
+					imported: "claude-mem",
+					title: "An imported total",
+				}),
+			],
+			summaries: [summary()],
+			notesTotal: 30,
+		});
+	});
+
+	test("notes and summaries are found, each leading to its place", async () => {
+		setSearch({ q: "total" });
+		renderMemory("/memory");
+		expect(await screen.findByText("3 notes")).toBeTruthy();
+		expect(
+			screen.getByText("In all: 30 notes. The best are shown."),
+		).toBeTruthy();
+		expect(screen.queryByText("Nothing found")).toBeNull();
+		const hit = screen.getAllByText("Note · Problem")[0]?.closest("a");
+		expect(hit?.getAttribute("href")).toBe("/memory/c/s-1/2");
+		expect(
+			screen.getByText("Note · Summary").closest("a")?.getAttribute("href"),
+		).toBe("/memory/c/s-1");
+		// an imported one without a conversation here is not a link
+		expect(screen.getByText("From claude-mem").closest("a")).toBeNull();
+		expect(document.querySelector(".mm-hits img")).toBeNull();
 	});
 });

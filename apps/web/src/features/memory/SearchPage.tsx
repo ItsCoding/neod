@@ -24,6 +24,7 @@ import {
 	TIME_OPTIONS,
 	type TimeFilter,
 } from "./model";
+import { NoteHits } from "./NoteHits";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
 import { SearchExtras } from "./SearchExtras";
 import { SafeText, visible } from "./safe-text";
@@ -93,6 +94,7 @@ function FilterChips() {
 				options={[
 					["", "All kinds"],
 					["fact", "Facts"],
+					["note", "Notes"],
 					...Object.entries(KINDS).map(([v, k]): [string, string] => [
 						v,
 						k.label,
@@ -102,7 +104,10 @@ function FilterChips() {
 				onPick={(kind) =>
 					set({
 						kind:
-							kind === "fact" || kind === "chat" || kind === ""
+							kind === "fact" ||
+							kind === "note" ||
+							kind === "chat" ||
+							kind === ""
 								? kind
 								: MemoryKind.parse(kind),
 					})
@@ -225,6 +230,9 @@ function Results() {
 
 	const facts = results.facts ?? [];
 	const chats = results.chats ?? [];
+	const notes = results.notes ?? [];
+	const summaries = results.summaries ?? [];
+	const noted = notes.length + summaries.length;
 	const words = asked.split(/\s+/).filter(Boolean);
 	// what none of the words stands in is kept apart: it is only the nearest neod has
 	const half = (near: boolean) => ({
@@ -245,7 +253,7 @@ function Results() {
 		</>
 	);
 
-	if (conversations.length + facts.length + chats.length === 0)
+	if (conversations.length + facts.length + chats.length + noted === 0)
 		return (
 			<>
 				{note}
@@ -271,6 +279,7 @@ function Results() {
 		[results.total, conversations.length, "conversation"],
 		[results.factsTotal, facts.length, "fact"],
 		[results.chatsTotal, chats.length, "Assistant chat"],
+		[results.notesTotal, noted, "note"],
 	]
 		.filter(([total, shown]) => Number(total ?? 0) > Number(shown))
 		.map(([total, , word]) => plural(Number(total), String(word)));
@@ -284,6 +293,12 @@ function Results() {
 					In all: {unshown.join(", ")}. The best are shown.
 				</p>
 			) : null}
+			<NoteHits
+				notes={notes}
+				summaries={summaries}
+				projects={projects}
+				words={words}
+			/>
 			{listed(exact)}
 			{anyNear ? (
 				<>

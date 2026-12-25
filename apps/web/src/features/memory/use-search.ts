@@ -68,6 +68,10 @@ export function useSearchResults() {
 		/** All hits there are, of which the page may hold only the best. */
 		total: first?.total,
 		factsTotal: first?.factsTotal,
+		/** Running notes and summaries, with the first page as the facts are. */
+		notes: first?.notes,
+		summaries: first?.summaries,
+		notesTotal: first?.notesTotal,
 		chatsTotal: first?.chatsTotal,
 		rebuilding: query.data?.pages.some((p) => p.rebuilding) ?? false,
 		meaning: query.data?.pages[0]?.meaning,

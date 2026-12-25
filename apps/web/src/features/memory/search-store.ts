@@ -9,8 +9,8 @@ export type Filters = {
 	project: string;
 	device: string;
 	days: TimeFilter;
-	/** "fact" and "chat": only those, once neod searches them. */
-	kind: MemoryKind | "fact" | "chat" | "";
+	/** "fact", "note" and "chat": only those. */
+	kind: MemoryKind | "fact" | "note" | "chat" | "";
 };
 
 export type SearchState = {
