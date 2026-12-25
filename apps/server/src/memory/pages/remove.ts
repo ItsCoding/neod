@@ -420,6 +420,14 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 		}
 	}
 
+	/** One deletion at a time: a note goes in several steps. */
+	let tail: Promise<unknown> = Promise.resolve();
+	const alone = (task: () => Promise<void>): Promise<void> => {
+		const run = tail.then(task);
+		tail = run.catch(() => {});
+		return run;
+	};
+
 	return {
 		size(projects) {
 			const size = { paragraphs: 0, pages: 0, mine: 0, taken: 0 };
@@ -463,32 +471,35 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 		async remove(projects) {
 			if (projects.length === 0) return;
 			await deps.curator?.without(projects);
-			const choices = noted();
-			for (const project of projects) {
-				const choice = choices.get(project);
-				if (choice) await attempt(choice.last, choice.count);
-				// deleted with no choice noted: the owner's words stay
-				else
-					try {
-						await removeOne({
-							kind: "pages",
-							project,
-							keepMine: true,
-							takenToo: false,
-							taken: [],
-							at: clock(),
-						});
-					} catch (error) {
-						log("memory: the pages of a deletion are still to go", error);
-					}
-			}
+			await alone(async () => {
+				const choices = noted();
+				for (const project of projects) {
+					const choice = choices.get(project);
+					if (choice) await attempt(choice.last, choice.count);
+					// deleted with no choice noted: the owner's words stay
+					else
+						try {
+							await removeOne({
+								kind: "pages",
+								project,
+								keepMine: true,
+								takenToo: false,
+								taken: [],
+								at: clock(),
+							});
+						} catch (error) {
+							log("memory: the pages of a deletion are still to go", error);
+						}
+				}
+			});
 		},
 
 		reconcile,
 
-		async replay() {
-			for (const { last, count } of noted().values())
-				await attempt(last, count);
-		},
+		replay: () =>
+			alone(async () => {
+				for (const { last, count } of noted().values())
+					await attempt(last, count);
+			}),
 	};
 }

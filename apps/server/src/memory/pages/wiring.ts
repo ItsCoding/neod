@@ -105,6 +105,10 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		log,
 	});
 	let timer: ReturnType<typeof setInterval> | undefined;
+	const failed = (error: unknown) =>
+		log?.("memory: the pages could not be looked after", {
+			code: (error as Error).name,
+		});
 	/** What was noted and not carried out goes first, then the night's run. */
 	const turn = async () => {
 		await removal.replay();
@@ -117,12 +121,15 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		removal,
 		attention: () => curator?.attention() ?? [],
 		start() {
-			void removal.replay().then(() => {
-				removal.reconcile();
-				curator?.sync();
-			});
+			void removal
+				.replay()
+				.then(() => {
+					removal.reconcile();
+					curator?.sync();
+				})
+				.catch(failed);
 			clearInterval(timer);
-			timer = setInterval(() => void turn(), EVERY_MS);
+			timer = setInterval(() => void turn().catch(failed), EVERY_MS);
 			timer.unref();
 		},
 		stop() {

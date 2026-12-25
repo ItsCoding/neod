@@ -12,6 +12,7 @@ import {
 	memoryRunSource,
 } from "../../db/schema.js";
 import { createNotesEvents } from "../../notes/events.js";
+import type { NotesFilesService } from "../../notes/status.js";
 import { createNotesStore } from "../../notes/store.js";
 import { canonicalContent, createNoteVersions } from "../../notes/versions.js";
 import type { Decision } from "../decisions.js";
@@ -30,8 +31,10 @@ let versions: ReturnType<typeof createNoteVersions>;
 let removal: ReturnType<typeof createPageRemoval>;
 let list: Decision[];
 let without: string[][];
+let logged: string[];
 
 beforeEach(async () => {
+	logged = [];
 	h = await makePages();
 	h.project("p1", "garden-planner");
 	h.project("p2", "recipe-site");
@@ -48,7 +51,17 @@ beforeEach(async () => {
 	removal = createPageRemoval({
 		db: h.db,
 		pages: h.pages,
-		notes: { store, events },
+		notes: {
+			store,
+			events,
+			// a storage for attachments, so that deleting a note takes a moment as on a server
+			files: {
+				attachments: {
+					activeUploads: () => 0,
+					purgeNote: async () => {},
+				},
+			} as unknown as NotesFilesService,
+		},
 		editor: createDocEditor({ store, live: () => undefined }),
 		curator: {
 			without: async (projects) => void without.push(projects),
@@ -58,6 +71,7 @@ beforeEach(async () => {
 			read: () => ({ decisions: list, damaged: false, missing: false }),
 		},
 		clock: h.clock,
+		log: (message) => void logged.push(message),
 	});
 });
 afterEach(async () => {
@@ -294,6 +308,15 @@ describe("forgetting a project", () => {
 		await removal.replay();
 		expect(rows().map((r) => r.id)).toEqual([id]);
 		expect(referencesIn(blocks(next))).toEqual([id]);
+	});
+
+	test("the listener and the minute's replay at once do it once, one after the other", async () => {
+		const own = projectPage("p1");
+		write(own, "p1", "It plans beds.");
+		list.push(...removal.records(["p1"], {}));
+		await Promise.all([removal.remove(["p1"]), removal.replay()]);
+		expect(logged).toEqual([]);
+		expect(node(own)).toBeUndefined();
 	});
 
 	test("cut off half way, it is finished at the next start", async () => {
