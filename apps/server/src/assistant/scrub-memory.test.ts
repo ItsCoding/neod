@@ -1,5 +1,5 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { fencedMemory } from "@neo/shared";
+import { fencedMemory, type MemoryEntry } from "@neo/shared";
 import { generateText, jsonSchema, tool } from "ai";
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
@@ -7,6 +7,7 @@ import { startFakeAnthropic } from "../../../../tests/support/fake-anthropic/ser
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { assistantMessage } from "../db/schema.js";
+import { NOTE_WHO, noteHead, noteLine, noteRef } from "./memory.js";
 import { toModelMessages } from "./messages.js";
 import { MEMORY_REMOVED, scrubFacts, scrubMemory } from "./scrub-memory.js";
 import { createStore, type StoredMessage } from "./store.js";
@@ -149,6 +150,53 @@ test("a deleted fact leaves the memory tools' results and notes of every chat", 
 	expect(JSON.stringify(parts[2])).toContain("stays");
 	// nothing left to take
 	expect(scrubFacts(s.db, [{ id: F1, noteId: NOTE }])).toBe(0);
+});
+
+test("every line the writers can make for a note is found again", () => {
+	// every way `noteLine` can be asked for a line
+	const ways = [true, false].flatMap((manual) =>
+		[true, false].map((unconfirmed) => ({ manual, unconfirmed })),
+	);
+	const made = ways.map(({ manual, unconfirmed }, i) => {
+		const id = `${i}`.repeat(8);
+		const entry: MemoryEntry = {
+			id: `${id}-0000-4000-8000-000000000000`,
+			text: `${MARKER} [memory x]\nsecond line\u2028third`,
+			manual,
+			createdAt: 1,
+			sourceChatId: null,
+			sourceTitle: null,
+		};
+		return { id, noteId: entry.id, line: noteLine(entry, unconfirmed) };
+	});
+	// a new form of the line needs a way here that writes it
+	expect(
+		new Set(
+			made.map(({ id, line }) => line.slice(3 + id.length).split(")")[0]),
+		),
+	).toEqual(new Set(Object.values(NOTE_WHO)));
+	for (const { id, noteId, line } of made) {
+		const s = setup();
+		const remembered = call(
+			"memory_remember",
+			"c1",
+			{ text: MARKER },
+			`Remembered ${noteRef(noteId)}.`,
+		);
+		const one = chat(s, [[remembered]]);
+		s.store.appendMany(one, null, [
+			{
+				role: "user",
+				content: [said(`${noteHead("abc")}\nMemory: notes.\n\n${line}`)],
+				status: "complete",
+			},
+		]);
+		expect(scrubFacts(s.db, [{ id: F1, noteId }]), line).toBe(2);
+		const left = JSON.stringify(contents(s, one));
+		expect(left, line).not.toContain(MARKER);
+		expect(left, line).not.toContain("second line");
+		expect(left, id).toContain("(removed from Memory)");
+	}
 });
 
 test("only parts of that project change, and the reasoning from there on goes", () => {

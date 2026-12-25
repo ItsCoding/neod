@@ -18,6 +18,7 @@ import {
 	createMemory,
 	MEMORY_LIMITS,
 	type Memory as Notes,
+	noteRef,
 	SHORT_ID,
 } from "../memory.js";
 import { markedText } from "../pasted.js";
@@ -224,8 +225,8 @@ export const memoryTools: ToolModule = (registry, deps) => {
 					});
 					return {
 						text: created
-							? `Remembered (${entry.id.slice(0, SHORT_ID)}).`
-							: `Already remembered (${entry.id.slice(0, SHORT_ID)}).`,
+							? `Remembered ${noteRef(entry.id)}.`
+							: `Already remembered ${noteRef(entry.id)}.`,
 					};
 				} catch (error) {
 					return refusal(error);

@@ -257,15 +257,62 @@ const words = (text: string): Set<string> =>
 /** What a line of the note costs, in tokens. */
 const tokensOf = (text: string) => Math.ceil(text.length / 4);
 
+// What a chat keeps of a note is found again by these same parts, so that deleting the note can take it out of every chat.
+
+/** Who a line of the note says it is from. */
+export const NOTE_WHO = {
+	agent: "",
+	owner: ", from the owner",
+	unconfirmed: ", not confirmed",
+} as const;
+
+/** How a note of the Assistant's names itself at its start. */
+export const noteHead = (tag: string) => `[memory ${tag}]`;
+const NOTE_HEAD = /(?:^|\n)\[memory /;
+
+/** How a note is named where the Assistant is told of it. */
+export const noteRef = (id: string) => `(${id.slice(0, SHORT_ID)})`;
+
+const lineStart = (short: string, who: string) => `- (${short}${who}) `;
+
 /** The entry as the note shows it: one line, brackets turned into parentheses so no entry can imitate a note's tag. */
 export function noteLine(entry: MemoryEntry, unconfirmed = false): string {
 	const text = oneLine(entry.text).replaceAll("[", "(").replaceAll("]", ")");
 	const who = unconfirmed
-		? ", not confirmed"
+		? NOTE_WHO.unconfirmed
 		: entry.manual
-			? ", from the owner"
-			: "";
-	return `- (${entry.id.slice(0, SHORT_ID)}${who}) ${text}`;
+			? NOTE_WHO.owner
+			: NOTE_WHO.agent;
+	return `${lineStart(entry.id.slice(0, SHORT_ID), who)}${text}`;
+}
+
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * `text` with what the lines of these notes held replaced by `instead`; `text` itself where it holds no memory note or
+ * no such line.
+ */
+export function withoutNoteLines(
+	text: string,
+	ids: string[],
+	instead: string,
+): string {
+	// the note may follow another one (the date) in the same part
+	if (ids.length === 0 || !NOTE_HEAD.test(text)) return text;
+	// how each line can start, and what stays of it: the id, and no word of whose it was
+	const starts = new Map(
+		ids.flatMap((id) => {
+			const short = id.slice(0, SHORT_ID);
+			return Object.values(NOTE_WHO).map(
+				(who) =>
+					[lineStart(short, who), lineStart(short, NOTE_WHO.agent)] as const,
+			);
+		}),
+	);
+	return text.replace(
+		new RegExp(`^(${[...starts.keys()].map(literal).join("|")}).*$`, "gm"),
+		(_, start: string) => `${starts.get(start)}${instead}`,
+	);
 }
 
 /**
@@ -344,13 +391,13 @@ export function memoryProvider(memory: Memory): ContextProvider {
 					);
 		if (last === tag) return undefined;
 		if (shown.length === 0)
-			return "[memory none]\nThe memory is empty now. Earlier memory notes of this chat no longer hold.";
+			return `${noteHead("none")}\nThe memory is empty now. Earlier memory notes of this chat no longer hold.`;
 		const count =
 			shown.length === total
 				? `${total} entries`
 				: `${shown.length} of ${total} entries, the newest and the ones that match the owner's message`;
 		return [
-			`[memory ${tag}]`,
+			noteHead(tag),
 			MEMORY_LEAD,
 			`This note replaces earlier memory notes of this chat (${count}).`,
 			"",

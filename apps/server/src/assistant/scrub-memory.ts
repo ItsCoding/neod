@@ -2,6 +2,7 @@ import { memoryProjectsOf } from "@neo/shared";
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { assistantMessage } from "../db/schema.js";
+import { noteRef, withoutNoteLines } from "./memory.js";
 
 // What a memory tool gave the Assistant stays in its chat: a copy of Memory. When a project's data or a fact is deleted,
 // that copy goes too. The call and its result stay, because the API wants one for the other; only what they held is
@@ -107,37 +108,34 @@ export function scrubMemory(db: Db, projects: string[]): number {
 }
 
 /**
- * The same for single facts: every memory call that names one of them, and their line in the Assistant's context notes
- * (by the note they had, shown with its first eight characters).
+ * The same for single facts: every memory call that names one of them or the note it was, and their line in the
+ * Assistant's context notes (as `noteLine` wrote it).
  */
 export function scrubFacts(
 	db: Db,
 	facts: { id: string; noteId: string | null }[],
 ): number {
 	if (facts.length === 0) return 0;
-	const ids = facts.map((fact) => fact.id);
-	const notes = facts.flatMap((fact) =>
-		fact.noteId ? [fact.noteId.slice(0, 8)] : [],
+	const notes = facts.flatMap((fact) => (fact.noteId ? [fact.noteId] : []));
+	const marks = [
+		...facts.map((fact) => fact.id),
+		// a call that only named the note, as "Remembered (…)" does
+		...notes.map(noteRef),
+	];
+	return scrub(
+		db,
+		['"tool-memory_', ...(notes.length > 0 ? ["[memory "] : [])],
+		(part) => {
+			if (part.type === "text") {
+				const text = String(part.text);
+				const next = withoutNoteLines(text, notes, MEMORY_REMOVED);
+				return next === text ? undefined : { ...part, text: next };
+			}
+			if (!isMemoryCall(part) || isRemovedMemory(part)) return undefined;
+			const held = JSON.stringify([part.input, part.output, part.errorText]);
+			return marks.some((mark) => held.includes(mark))
+				? withoutContent(part)
+				: undefined;
+		},
 	);
-	const line =
-		notes.length > 0
-			? new RegExp(
-					`^- \\((${notes.join("|")})(?:, from the owner)?\\) (?!\\(removed from Memory\\)$).*$`,
-					"gm",
-				)
-			: undefined;
-	return scrub(db, ['"tool-memory_', ...(line ? ["[memory "] : [])], (part) => {
-		if (part.type === "text" && line) {
-			const text = String(part.text);
-			// the note may follow another one (the date) in the same part
-			if (!/(?:^|\n)\[memory /.test(text)) return undefined;
-			const next = text.replace(line, `- ($1) ${MEMORY_REMOVED}`);
-			return next === text ? undefined : { ...part, text: next };
-		}
-		if (!isMemoryCall(part) || isRemovedMemory(part)) return undefined;
-		const held = JSON.stringify([part.input, part.output, part.errorText]);
-		return ids.some((id) => held.includes(id))
-			? withoutContent(part)
-			: undefined;
-	});
 }
