@@ -238,7 +238,12 @@ export class ClaudeNotifier {
 
 	#push(kind: Kind, o: Observation, turnMs?: number): void {
 		const { notify } = this.#deps;
-		const event = `claude.${kind}` as const;
+		// a saved server has no approvals that would say "needs you": a dialog there is that push, or the "waits for you" one
+		const needsYou =
+			kind === "waiting" &&
+			isServerTarget(o.target) &&
+			notify.eventOn("claude.approval");
+		const event = needsYou ? "claude.approval" : (`claude.${kind}` as const);
 		if (!notify.eventOn(event) || notify.deviceCount() <= 0) return;
 		if (this.#deps.watched(o.target, o.terminalId)) return;
 		if (
@@ -272,9 +277,10 @@ export class ClaudeNotifier {
 			void notify
 				.send(
 					{
+						// (by its key it stays in the budget of the other Claude pushes, never in the approvals' one)
 						key: `claude.${kind}:${o.terminalId}`,
 						kind: event,
-						title: text.title,
+						title: needsYou ? "Claude Code needs you" : text.title,
 						body: text.body,
 						href: `/terminal/${o.terminalId}${view}`,
 					},

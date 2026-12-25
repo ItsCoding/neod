@@ -181,6 +181,11 @@ export class ClaudeServers {
 		return this.#listeners.has(target) ? "on" : "away";
 	}
 
+	/** Whether any server is switched on. */
+	anyOn(): boolean {
+		return Object.values(this.#read()).includes("on");
+	}
+
 	/** What the owner calls the server. */
 	nameOf(target: string): string | undefined {
 		return isServerTarget(target)

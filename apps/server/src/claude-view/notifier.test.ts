@@ -478,6 +478,47 @@ describe("pushes of saved servers", () => {
 		]);
 	});
 
+	it("a dialog there is the push by either switch: needs you, else waits for you", () => {
+		const said = (on: string[]) => {
+			const time = fakeTime();
+			const sent: Array<{ key: string; kind: string; title: string }> = [];
+			const notifier = new ClaudeNotifier({
+				notify: {
+					send: (async (message: (typeof sent)[number]) => {
+						sent.push(message);
+					}) as never,
+					eventOn: (event) => on.includes(event),
+					deviceCount: () => 1,
+				},
+				watched: () => false,
+				clock: time.now,
+				timers: time.timers,
+			});
+			const o: Observation = {
+				...server("srv-0000000a"),
+				terminalId: "abcdefghij",
+				claudeSession: "s1",
+				state: "busy",
+				at: 0,
+			};
+			notifier.observe(o);
+			notifier.observe({ ...o, state: "waiting", at: 1 });
+			time.run(20_000);
+			return sent;
+		};
+		expect(said(["claude.approval"])).toMatchObject([
+			{
+				key: "claude.waiting:abcdefghij",
+				kind: "claude.approval",
+				title: "Claude Code needs you",
+			},
+		]);
+		expect(said(["claude.waiting"])).toMatchObject([
+			{ kind: "claude.waiting", title: "Claude Code waits for you" },
+		]);
+		expect(said(["claude.finished"])).toEqual([]);
+	});
+
 	it("gives every server its own share of the hour, so one cannot use up the others'", () => {
 		const { notifier: n, sent, obs } = setup();
 		const turns = (target: string, count: number) => {

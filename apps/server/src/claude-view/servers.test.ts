@@ -512,7 +512,7 @@ describe("state and push from a saved server", () => {
 		await vi.waitFor(() => expect(t.sent).toHaveLength(1));
 		expect(t.scripts.live()[0]?.said()).toContain(`a ${n} ok`);
 		expect(t.sent[0]).toMatchObject({
-			title: "Claude Code waits for you",
+			title: "Claude Code needs you",
 			body: "work on web-02 shows a permission prompt.",
 			href: `/terminal/${TERMINAL}`,
 		});
