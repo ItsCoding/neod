@@ -9,6 +9,7 @@ import { errorText, neoCode } from "@/lib/errors";
 import { formatDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { ConversationFacts } from "./ConversationFacts";
+import { ConversationNotes } from "./ConversationNotes";
 import { MemoryFrame } from "./MemoryFrame";
 import {
 	type ConversationItem,
@@ -21,7 +22,13 @@ import {
 	parseChange,
 	readNames,
 } from "./model";
-import { memoryKeys, useFacts, useNames, useProjects } from "./queries";
+import {
+	memoryKeys,
+	useConversationNotes,
+	useFacts,
+	useNames,
+	useProjects,
+} from "./queries";
 import { SafeText, visible, wordMarks } from "./safe-text";
 import { useSearch } from "./search-store";
 import { useTimelineState } from "./timeline-store";
@@ -293,25 +300,36 @@ export function ConversationPage({
 	].filter(Boolean);
 
 	const list = useRef<HTMLDivElement>(null);
-	const scrolled = useRef(false);
+	// the address whose row was last scrolled to: a note or a match further on is another
+	const scrolled = useRef<number | null>(null);
 	// where the first row stood before earlier ones were put above it
 	const kept = useRef<{ number: string; top: number } | null>(null);
 	const first = rows[0]?.number;
 	// the facts stand above the conversation: they are there before it is scrolled to its found row
 	const factsDue = useFacts({ session }).isLoading;
+	const notes = useConversationNotes(session);
+	const notesDue = notes.isLoading;
+	const noted = Boolean(notes.data?.summary || notes.data?.notes.length);
 
-	useEffect(() => {
-		if (factsDue || scrolled.current || first === undefined || !list.current)
-			return;
-		scrolled.current = true;
-		const found = list.current.querySelector<HTMLElement>(".is-found");
+	/** Scrolls to the marked row; false while it is not there. */
+	const toFound = () => {
+		const found = list.current?.querySelector<HTMLElement>(".is-found");
 		const box = found && scroller(found);
-		if (found && box)
-			box.scrollTop +=
-				found.getBoundingClientRect().top -
-				box.getBoundingClientRect().top -
-				ABOVE;
-	}, [first, factsDue]);
+		if (!found || !box) return false;
+		box.scrollTop +=
+			found.getBoundingClientRect().top -
+			box.getBoundingClientRect().top -
+			ABOVE;
+		return true;
+	};
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: toFound reads the list as it stands then
+	useEffect(() => {
+		if (factsDue || notesDue || scrolled.current === at) return;
+		if (first === undefined || !list.current) return;
+		scrolled.current = at;
+		toFound();
+	}, [first, factsDue, notesDue, at]);
 
 	useLayoutEffect(() => {
 		const before = kept.current;
@@ -426,7 +444,13 @@ export function ConversationPage({
 					)}
 				</div>
 			) : null}
+			<ConversationNotes
+				session={session}
+				startedAt={head.startedAt}
+				onJump={(row) => row === at && toFound()}
+			/>
 			<ConversationFacts session={session} />
+			{noted ? <h2 className="mm-h3">Conversation</h2> : null}
 			<div className="mm-conv" ref={list}>
 				{query.hasPreviousPage ? (
 					<div className="mm-next">
