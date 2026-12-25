@@ -1,5 +1,5 @@
 // On a phone the toolbar is one row that scrolls, with everything in it.
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalNoteEditor } from "./Editor";
 import { installEditorDom } from "./test-dom";
@@ -25,5 +25,23 @@ describe("the toolbar on a phone", () => {
 			expect(row.contains(screen.getByRole("button", { name }))).toBe(true);
 		}
 		expect(screen.queryByRole("button", { name: "More tools" })).toBeNull();
+	});
+});
+
+describe("the names of the lists", () => {
+	it("are those of the / menu in the toolbar too", async () => {
+		render(<LocalNoteEditor />);
+		for (const name of ["Check list", "Fold-out"])
+			expect(await screen.findByRole("button", { name })).toBeTruthy();
+		fireEvent.pointerDown(
+			screen.getByRole("button", { name: "Turn into" }),
+			new MouseEvent("pointerdown", { bubbles: true }),
+		);
+		const menu = await screen.findByRole("menu");
+		for (const name of ["Check list", "Fold-out"])
+			expect(
+				within(menu).getByRole("menuitemradio", { name }),
+			).toBeTruthy();
+		expect(menu.textContent).not.toMatch(/Toggle|To-do list/);
 	});
 });

@@ -268,7 +268,7 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 					{entries ? (
 						<p className="max-w-60 px-2 pt-1 pb-1.5 text-muted-foreground text-xs">
 							{entries === 1
-								? "“To-do list” makes a database with this line."
+								? "“Turn into to-do list” makes a database with this line."
 								: `Makes a database with these ${entries} lines.`}{" "}
 							Due dates can then be set.
 						</p>

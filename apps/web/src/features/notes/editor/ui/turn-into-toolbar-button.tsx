@@ -92,13 +92,13 @@ export const turnIntoItems = [
 	{
 		icon: <SquareIcon />,
 		keywords: ["checklist", "task", "checkbox", "[]"],
-		label: "To-do list",
+		label: "Check list",
 		value: KEYS.listTodo,
 	},
 	{
 		icon: <ChevronRightIcon />,
 		keywords: ["collapsible", "expandable"],
-		label: "Toggle list",
+		label: "Fold-out",
 		value: KEYS.toggle,
 	},
 	{
