@@ -162,6 +162,34 @@ export function sideOf(node: unknown, without: "added" | "removed"): string {
 export const sourceOf = (element: unknown): string =>
 	NodeApi.string(element as TElement);
 
+/** Where a sign as it is seen begins or ends: never between the two halves of one. */
+function signsOf(text: string): Set<number> {
+	const at = new Set([text.length]);
+	for (const { index } of new Intl.Segmenter().segment(text)) at.add(index);
+	return at;
+}
+
+/** How much the two texts share at their start and at their end, in whole signs. */
+function differing(now: string, next: string) {
+	let start = 0;
+	while (start < now.length && now[start] === next[start]) start++;
+	const signs = [signsOf(now), signsOf(next)] as const;
+	while (start > 0 && !signs.every((at) => at.has(start))) start--;
+	let end = 0;
+	while (
+		end < now.length - start &&
+		end < next.length - start &&
+		now[now.length - 1 - end] === next[next.length - 1 - end]
+	)
+		end++;
+	while (
+		end > 0 &&
+		!(signs[0].has(now.length - end) && signs[1].has(next.length - end))
+	)
+		end--;
+	return { start, end };
+}
+
 /**
  * Writes the text of an element without editable text. Only what differs is replaced, so that two devices that write at
  * the same time merge as they do in ordinary text.
@@ -174,15 +202,7 @@ export function writeSource(
 	const path = editor.api.findPath(element);
 	if (!path) return;
 	const now = sourceOf(element);
-	let start = 0;
-	while (start < now.length && now[start] === next[start]) start++;
-	let end = 0;
-	while (
-		end < now.length - start &&
-		end < next.length - start &&
-		now[now.length - 1 - end] === next[next.length - 1 - end]
-	)
-		end++;
+	const { start, end } = differing(now, next);
 	const at = [...path, 0];
 	const removed = now.slice(start, now.length - end);
 	const added = next.slice(start, next.length - end);

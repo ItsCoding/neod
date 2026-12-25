@@ -15,7 +15,7 @@ import {
 	tab,
 	tabs,
 } from "./drawn-fixture";
-import { removeTab, writeSource } from "./drawn-transforms";
+import { removeTab, renameTab, writeSource } from "./drawn-transforms";
 import { NoteEditor } from "./Editor";
 import { findMatches, replaceAll } from "./find";
 import { installEditorDom } from "./test-dom";
@@ -303,4 +303,35 @@ it("two devices each delete one of two tabs: the page stands and can be typed in
 	const third = await device(server);
 	expect(words(third.children.at(-1) as Node)).toContain("after");
 	await act(async () => third.tf.insertText("!", { at: third.api.end([]) }));
+});
+
+describe("signs of two units in a name or a formula", () => {
+	it.each([
+		["two faces that share their first half", "a😀b", "a😁b", ["😀", "😁"]],
+		["two flags", "🇩🇪", "🇩🇰", ["🇩🇪", "🇩🇰"]],
+		["joined faces", "x👨‍👩‍👧y", "x👨‍👩‍👦y", ["👨‍👩‍👧", "👨‍👩‍👦"]],
+		["a letter more", "aaa", "aaaa", ["", "a"]],
+		["a letter in the middle", "ac", "abc", ["", "b"]],
+	])("%s is cut at whole signs for every device", async (_, from, to, cut) => {
+		const { server, first, second } = await two([tabs(tab(from, p(t("x"))))]);
+		const operations: { type: string; text?: string }[] = [];
+		const { apply } = first.tf;
+		first.tf.apply = (operation) => {
+			if (operation.type.endsWith("_text")) operations.push(operation as never);
+			apply(operation);
+		};
+		const [tabsElement] = first.children as never as [{ children: never[] }];
+		await act(async () =>
+			renameTab(first, tabsElement.children[0] as never, to),
+		);
+		await settle();
+		const named = (nodes: unknown) =>
+			words((nodes as Node[])[0]?.children?.[0]?.children?.[0] as Node);
+		expect(named(stored(server))).toBe(to);
+		expect(named(second.children)).toBe(to);
+		expect([
+			operations.find((o) => o.type === "remove_text")?.text ?? "",
+			operations.find((o) => o.type === "insert_text")?.text ?? "",
+		]).toEqual(cut);
+	});
 });
