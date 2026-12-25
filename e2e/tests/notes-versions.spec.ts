@@ -36,7 +36,10 @@ async function start(page: Page, server: MockServer, title: string) {
 	await page.getByRole("button", { name: "New page" }).first().click();
 	const dialog = page.getByRole("dialog", { name: "New page" });
 	await dialog.getByLabel("Title").fill(title);
+	const from = page.url();
 	await dialog.getByRole("button", { name: "Create" }).click();
+	// Not the page that was open before: the new one comes a moment later.
+	await expect(page).not.toHaveURL(from);
 	await expect(editor(page)).toBeVisible();
 	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
 	const id = new URL(page.url()).pathname.split("/").pop() ?? "";

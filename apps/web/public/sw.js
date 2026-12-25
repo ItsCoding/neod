@@ -110,6 +110,10 @@ function notificationOf(data) {
 		options: {
 			body: clipText(message.body, 300),
 			tag: clipText(message.tag, 100) || undefined,
+			// A second reminder of the same to-do takes the first one's place, and is heard like it.
+			renotify: clipText(message.tag, 100).startsWith("notes.reminder:")
+				? true
+				: undefined,
 			icon: "/icons/icon-192.png",
 			data: { href: safeTarget(message.href, self.location.origin) },
 		},

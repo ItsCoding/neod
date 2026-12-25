@@ -42,6 +42,8 @@ export interface DbState {
 	schema: DbSchema;
 	entries: EntryMap<DbEntry>;
 	stats: DbStats;
+	/** The server's zone, for the dates that a change of type writes as text. */
+	timeZone?: string;
 }
 
 /** What one entry counts towards the size of its database. */
@@ -387,7 +389,7 @@ function withEntry(
 			refuse("limit", "This entry is full (64 KB).");
 	}
 	return {
-		schema: state.schema,
+		...state,
 		entries: next ? state.entries.set(next) : state.entries.delete(id),
 		stats: {
 			live: state.stats.live - live(old) + live(next),
@@ -478,7 +480,7 @@ function retype(
 	for (const entry of state.entries.values()) {
 		const old = entry.values[from.id];
 		if (old === undefined) continue;
-		const converted = convertValue(from, to, old).value;
+		const converted = convertValue(from, to, old, state.timeZone).value;
 		if (converted === undefined) continue;
 		const next = change(entry, converted);
 		if (next) changed.push(next);

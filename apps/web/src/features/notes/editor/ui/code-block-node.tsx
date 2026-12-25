@@ -28,6 +28,11 @@ import {
 } from "@/features/notes/editor/ui/popover";
 import { clipboardWritten } from "@/lib/copied-pictures";
 import { cn } from "@/lib/utils";
+import { useInNotes, usePages } from "../../mentions/scope";
+import { ToTerminal } from "../../to-terminal/ToTerminal";
+import { useNoteEditorEnv } from "../context";
+import { DIAGRAM_LANG } from "../drawn-transforms";
+import { DiagramElement } from "./diagram-node";
 
 type CodeBlockElementProps = PlateElementProps<TCodeBlockElement> & {
 	showLanguageLabel?: boolean;
@@ -127,7 +132,11 @@ const allCodeBlockLanguages: { label: string; value: string }[] = [
 
 // Only the languages the highlighter knows (lowlight's common set keeps the editor chunk small).
 const codeBlockLanguages = allCodeBlockLanguages.filter(
-	({ value }) => value === "auto" || value === "plaintext" || value in common,
+	({ value }) =>
+		value === "auto" ||
+		value === "plaintext" ||
+		value === DIAGRAM_LANG ||
+		value in common,
 );
 
 function getCodeBlockLanguageLabel(lang?: string | null) {
@@ -146,6 +155,26 @@ export function CodeBlockElement({
 	...props
 }: CodeBlockElementProps) {
 	const { editor, element } = props;
+
+	if (element.lang === DIAGRAM_LANG)
+		return (
+			<DiagramElement
+				{...props}
+				tools={
+					<>
+						<CodeBlockCombobox showLanguageLabel={showLanguageLabel} />
+						<CopyButton
+							className="size-6"
+							size="icon"
+							value={() =>
+								element.children.map((line) => NodeApi.string(line)).join("\n")
+							}
+							variant="ghost"
+						/>
+					</>
+				}
+			/>
+		);
 
 	return (
 		<PlateElement className="notes-code py-1" {...props}>
@@ -172,6 +201,8 @@ export function CodeBlockElement({
 
 					<CodeBlockCombobox showLanguageLabel={showLanguageLabel} />
 
+					<TerminalButton />
+
 					<CopyButton
 						className="size-6 gap-1 text-muted-foreground text-xs"
 						size="icon"
@@ -181,6 +212,26 @@ export function CodeBlockElement({
 				</div>
 			</div>
 		</PlateElement>
+	);
+}
+
+/** Languages whose lines are typed at a prompt, and blocks that name none. */
+const PROMPT_LANGS = new Set(["", "auto", "plaintext", "bash", "shell"]);
+
+function TerminalButton() {
+	const element = useElement<TCodeBlockElement>();
+	const inNotes = useInNotes();
+	const { noteId } = useNoteEditorEnv();
+	const pages = usePages();
+	if (!inNotes || !PROMPT_LANGS.has(element.lang ?? "")) return null;
+	return (
+		<ToTerminal
+			code={() =>
+				element.children.map((line) => NodeApi.string(line)).join("\n")
+			}
+			noteId={noteId}
+			page={(noteId && pages?.get(noteId)?.title) || "a note"}
+		/>
 	);
 }
 

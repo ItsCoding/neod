@@ -56,6 +56,8 @@ export type EntryPanelProps = {
 	/** The wide view, which takes the whole window. */
 	full: boolean;
 	panelRef: RefObject<HTMLDivElement | null>;
+	/** The editor of a column that stands in the panel itself; null for one that opens from its value. */
+	inline?(column: DbColumn, entry: DbEntry): ReactNode;
 	/** An editor of a value is open on top of the panel. */
 	editing: boolean;
 	onFull(full: boolean): void;
@@ -89,6 +91,7 @@ export function EntryPanel({
 	editing,
 	onFull,
 	onField,
+	inline,
 	onToggle,
 	onPrevious,
 	onNext,
@@ -191,6 +194,8 @@ export function EntryPanel({
 		) : (
 			<CellValue column={column} context={context} entry={of} />
 		);
+		const own = !deleted && (editable || notice) ? inline?.(column, of) : null;
+		if (own) return <div className="db-field-v is-inline">{own}</div>;
 		if (column.type === "checkbox")
 			return (
 				<div className="db-field-v">

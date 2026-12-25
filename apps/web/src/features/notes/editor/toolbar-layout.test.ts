@@ -9,7 +9,6 @@ const widths = {
 	link: 76,
 	media: 108,
 	indent: 76,
-	more: 44,
 	highlight: 44,
 };
 const total = Object.values(widths).reduce((a, b) => a + b, 0);
@@ -22,10 +21,10 @@ describe("the fixed toolbar's layout (P-93)", () => {
 	});
 
 	it("moves the last groups into the menu when the window is narrower than the toolbar", () => {
-		// 1040 px of window is about 800 px of toolbar: Outdent and Indent, More and Highlight were off the edge
+		// 1040 px of window is about 800 px of toolbar: Outdent and Indent and Highlight were off the edge
 		const { compact, hidden } = layoutFor(800, widths);
 		expect(compact).toBe(false);
-		expect([...hidden]).toEqual(["indent", "more", "highlight"]);
+		expect([...hidden]).toEqual(["indent", "highlight"]);
 	});
 
 	it("keeps room for the menu button itself", () => {

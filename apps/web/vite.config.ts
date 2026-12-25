@@ -30,6 +30,13 @@ export default defineConfig({
 	resolve: {
 		alias: { "@": `${import.meta.dirname}/src` },
 	},
+	// The worker that draws diagrams loads each kind of diagram when one is asked for.
+	worker: { format: "es" },
+	build: {
+		// A font written into a stylesheet as `data:` is refused by `font-src 'self'` (KaTeX has some very small ones).
+		assetsInlineLimit: (file) =>
+			/\.(woff2?|ttf)$/.test(file) ? false : undefined,
+	},
 	server: {
 		// Dev only: forward the tRPC HTTP and WebSocket endpoint, the other WebSocket endpoints (`/ws`) and the plain HTTP
 		// routes (file upload and download) to the local neo server.

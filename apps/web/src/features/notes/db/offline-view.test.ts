@@ -106,7 +106,7 @@ it("keeps only the last few answers", () => {
 		page: { total: 0, next: null, sums: {} },
 		sumsFor: {},
 	};
-	for (let i = 0; i < 40; i++) read.remember(ask(`s${i}`), 1, answer, 5);
+	for (let i = 0; i < 40; i++) read.remember(ask(`s${i}`), 1, answer);
 	const kept = (search: string) =>
 		read.answer(ask(search), 1, schema, { timeZone: "UTC", now: 0 });
 	expect(kept("s39")).not.toBeNull();

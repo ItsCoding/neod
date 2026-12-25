@@ -651,3 +651,25 @@ describe("reconcile", () => {
 		expect(r.mails).toHaveLength(22);
 	});
 });
+
+describe("the reminders of Notes", () => {
+	test("have a count of their own, are never held back here and take nothing from backups", async () => {
+		const r = rig();
+		await r.service.vapidPublicKey();
+		r.service.subscribe(sub(1));
+		const reminder = (n: number): NotifyEvent => ({
+			key: `notes.reminder:d:e${n}`,
+			kind: "notes.reminder",
+			title: "Call",
+			body: "Due now · To-dos",
+			href: "/notes/d?entry=e",
+		});
+		for (let n = 0; n < 40; n++)
+			expect((await r.service.send(reminder(n), { only: "push" })).held).toBe(
+				0,
+			);
+		expect(r.service.notesSentSince(r.now.t - HOUR)).toBe(40);
+		expect(r.service.notesSentSince(r.now.t + 1)).toBe(0);
+		expect((await r.service.send(failed("a"))).delivered).toBe(1);
+	});
+});

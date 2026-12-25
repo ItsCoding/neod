@@ -8,10 +8,17 @@ import {
 	type DbEntry,
 	type DbSchema,
 	DbThingValue,
+	dayOfInstant,
+	dbDone,
+	dbDueColumn,
+	dbReminderColumn,
+	instantOf,
+	isDone,
 	type NoteNode,
 	noteFileUrl,
 	sameJson,
 	TITLE_COLUMN,
+	timeOfInstant,
 } from "@neo/shared";
 import clsx from "clsx";
 import {
@@ -24,6 +31,7 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { deviceTimeZone } from "@/lib/format";
 import { useKeepMounted } from "@/lib/window";
 import { ThingCard } from "../things/react";
 import { statusThing } from "../things/source";
@@ -39,9 +47,9 @@ import {
 	useUnsaved,
 } from "./kept";
 import { MiniMonth } from "./MiniMonth";
-import { dayOfInstant, timeOfInstant } from "./model";
 import { plainError } from "./plain-error";
 import { NotSaved, Refused } from "./Refused";
+import { ReminderEditor } from "./ReminderEditor";
 import { useSayUnsaved } from "./say-unsaved";
 import { ThingPicker } from "./ThingPicker";
 import { checkTyped } from "./typed";
@@ -61,9 +69,15 @@ export type EditorProps = {
 	entry: DbEntry;
 	column: DbColumn;
 	pages: readonly NoteNode[];
+	/** The server's day and zone; its name, for who is in another zone. */
 	today: string;
-	/** Saves a value (undefined: empty). False when it could not be done, which was said. */
-	save(value: unknown): boolean;
+	timeZone: string;
+	serverName: string | undefined;
+	/**
+	 * Saves a value (undefined: empty). False when it could not be done, which was said. With `refused`, what neod says
+	 * against it later comes there, and saying it is then the editor's.
+	 */
+	save(value: unknown, refused?: (message: string) => void): boolean;
 	/** Changes of the choices, alone or with the value of the cell. */
 	change(commands: DbCommand[]): boolean;
 	/** Nothing can be changed just now; the popup says why. */
@@ -81,8 +95,23 @@ export type EditorProps = {
 	notify(message: string): void;
 	/** The value now, for a save that ends later. */
 	current(): unknown;
+	/** The page goes elsewhere: the popup and the panel under it close first. */
+	away(): void;
+	/** Makes a column the one neod reminds and repeats by. */
+	take(column: string): void;
+	now(): number;
 	/** For what a column says about others: a status follows thing columns. */
 	schema: DbSchema;
+};
+
+/** The name of a zone as this browser writes it: "Asia/Calcutta" and "Asia/Kolkata" are one. */
+const canonicalZone = (timeZone: string): string => {
+	try {
+		return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions()
+			.timeZone;
+	} catch {
+		return timeZone;
+	}
 };
 
 const labelOf = (column: DbColumn, entry: DbEntry) =>
@@ -417,10 +446,6 @@ function ChoiceEditor(props: EditorProps) {
 	);
 }
 
-/** The instant of a plain day at a time of day, in this device's time zone. */
-const instant = (day: string, time: string): number =>
-	new Date(`${day}T${time}:00`).getTime();
-
 /**
  * A time, saved when it is left or with Enter, and only if it was typed here: one that another device sets shows as soon
  * as the field is not being used.
@@ -431,21 +456,25 @@ function TimeInput({
 	typed,
 	onType,
 	save,
+	unsaved,
 }: {
 	label: string;
 	value: string;
 	/** Typed here and not saved; undefined: nothing. */
 	typed: string | undefined;
 	onType(value: string | undefined): void;
-	/** `asked`: Enter, not just leaving the field. */
-	save(asked: boolean): void;
+	/** `asked`: Enter, not just leaving the field. False: what was typed is not saved, which the editor says. */
+	save(asked: boolean): boolean;
+	/** What was typed was not taken: it stays, however often the field is left. */
+	unsaved: boolean;
 }) {
 	const [used, setUsed] = useState(false);
 	/** What the field showed when it was taken up. */
 	const [before, setBefore] = useState(value);
 	const commit = (asked: boolean) => {
-		if (typed === before) onType(undefined);
-		else save(asked);
+		if (typed === before && !unsaved) onType(undefined);
+		// The field keeps what was saved, though it still has the keyboard; not what was not taken.
+		else if (save(asked) && typed !== undefined) setBefore(typed);
 	};
 	return (
 		<input
@@ -470,6 +499,7 @@ function TimeInput({
 }
 
 const END_BEFORE = "The end is before the start.";
+const NO_TIME = "Type a time, or switch “With a time” off.";
 
 type Times = { start?: string; end?: string };
 
@@ -477,6 +507,8 @@ function DateEditor({
 	entry,
 	column,
 	today,
+	timeZone,
+	serverName,
 	save,
 	close,
 	leave,
@@ -489,13 +521,30 @@ function DateEditor({
 	const date = asDate(rawCell(entry, column));
 	const [target, setTarget] = useState<"start" | "end">("start");
 	const dayOf = (v: string | number | undefined) =>
-		v === undefined ? undefined : typeof v === "string" ? v : dayOfInstant(v);
+		v === undefined
+			? undefined
+			: typeof v === "string"
+				? v
+				: dayOfInstant(v, timeZone);
 	const start = dayOf(date?.start);
 	const end = dayOf(date?.end);
 	const timeOf = (which: "start" | "end") => {
 		const v = date?.[which];
-		return typeof v === "number" ? timeOfInstant(v) : "09:00";
+		return typeof v === "number" ? timeOfInstant(v, timeZone) : "09:00";
 	};
+	/**
+	 * The instant of a day and time on the server's clock. A day and time that did not change keep their instant: in the
+	 * hour that is there twice, it may be the second one.
+	 */
+	const instant = (which: "start" | "end", day: string, time: string) => {
+		const was = date?.[which];
+		return typeof was === "number" &&
+			dayOfInstant(was, timeZone) === day &&
+			timeOfInstant(was, timeZone) === time
+			? was
+			: instantOf(day, time, timeZone);
+	};
+	const elsewhere = canonicalZone(deviceTimeZone()) !== canonicalZone(timeZone);
 
 	/** Typed times that are not saved. At once, not with the next draw: leaving a field and the popup both save. */
 	const [kept] = useState(() => {
@@ -508,6 +557,14 @@ function DateEditor({
 	const timeFields = useRef<HTMLDivElement>(null);
 	const [, redraw] = useState(0);
 	const [problem, setProblem] = useState<string | null>(null);
+	/** False once the editor has gone: an answer of neod that comes then finds no field. */
+	const alive = useRef(true);
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+		};
+	}, []);
 
 	/** Puts days and times together; an end before the start (the start was moved past it) moves along. */
 	const build = (
@@ -521,25 +578,43 @@ function DateEditor({
 				start: days.start,
 				...(days.end === undefined ? {} : { end: days.end }),
 			};
-		const from = instant(days.start, times.start);
+		const from = instant("start", days.start, times.start);
 		if (days.end === undefined) return { time: true, start: from };
 		return {
 			time: true,
 			start: from,
-			end: Math.max(from, instant(days.end, times.end)),
+			end: Math.max(from, instant("end", days.end, times.end)),
 		};
 	};
 	const times = date?.time
 		? { start: timeOf("start"), end: timeOf("end") }
 		: null;
 
-	// The times that were kept have no field any more.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: said once, when the editor opens
+	/** A typed time that is not what is saved. */
+	const unsaved = () =>
+		(["start", "end"] as const).some((which) => {
+			const value = typed.current[which];
+			return value !== undefined && value !== times?.[which];
+		});
+
+	// What was typed has no field any more: another window took the time or the end away.
+	const timed = times !== null;
+	const ends = end !== undefined;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: said when a field goes, or is gone as the editor opens
 	useEffect(() => {
-		if (!kept || times) return;
-		discard();
-		say.lost(keptOf.what, "The date has no time any more.");
-	}, []);
+		const { start: from, end: to } = typed.current;
+		if (timed ? ends || to === undefined : (from ?? to) === undefined) return;
+		if (timed) typed.current = { start: from };
+		else typed.current = {};
+		if (typed.current.start === undefined) forgetTyped(keptKey);
+		setProblem(null);
+		say.lost(
+			keptOf.what,
+			timed
+				? "The date has no end any more."
+				: "The date has no time any more.",
+		);
+	}, [timed, ends]);
 
 	const pick = (day: string) => {
 		let from = start ?? day;
@@ -548,7 +623,7 @@ function DateEditor({
 			to = day;
 			if (
 				times
-					? instant(day, times.end) < instant(from, times.start)
+					? instant("end", day, times.end) < instant("start", from, times.start)
 					: day < from
 			) {
 				setProblem(END_BEFORE);
@@ -558,7 +633,8 @@ function DateEditor({
 			from = day;
 			if (to !== undefined && to < day) to = day;
 		}
-		setProblem(null);
+		// A time that was not taken keeps its reason.
+		if (!unsaved()) setProblem(null);
 		const more = times !== null || to !== undefined;
 		if (save(build({ start: from, end: to }, times)) && !more) close();
 	};
@@ -575,6 +651,18 @@ function DateEditor({
 		forgetTyped(keptKey);
 		redraw((n) => n + 1);
 	};
+	/** neod did not take these times: they are back in their fields, or kept for the next time the editor is open. */
+	const refused = (sent: Times, was: string, message: string) => {
+		if (alive.current) {
+			found.current = false;
+			typed.current = { ...sent, ...typed.current };
+			setProblem(message);
+			redraw((n) => n + 1);
+			return;
+		}
+		keepTyped(keptKey, { ...keptOf, text: JSON.stringify(sent), was });
+		say.refused(keptOf.what, message);
+	};
 	/** Saves what was typed into the times. False when it cannot be, which is said. */
 	const commit = (asked: boolean): boolean => {
 		if (!start || !times) return true;
@@ -584,6 +672,13 @@ function DateEditor({
 			const value = typed.current[which];
 			return value && /^\d\d:\d\d$/.test(value) ? value : undefined;
 		};
+		if (
+			typed.current.start === "" ||
+			(typed.current.end === "" && end !== undefined)
+		) {
+			setProblem(NO_TIME);
+			return false;
+		}
 		const next = {
 			start: read("start") ?? times.start,
 			end: read("end") ?? times.end,
@@ -595,12 +690,25 @@ function DateEditor({
 		if (
 			read("end") &&
 			end !== undefined &&
-			instant(end, next.end) < instant(start, next.start)
+			instant("end", end, next.end) < instant("start", start, next.start)
 		) {
 			setProblem(END_BEFORE);
 			return false;
 		}
-		if (blocked || !save(build({ start, end }, next))) return false;
+		const sent = { ...typed.current };
+		const was = JSON.stringify(times);
+		if (blocked) {
+			setProblem("This cannot be saved now.");
+			return false;
+		}
+		const taken = save(build({ start, end }, next), (message) =>
+			refused(sent, was, message),
+		);
+		if (!taken) {
+			setProblem("This could not be saved.");
+			return false;
+		}
+		setProblem(null);
 		discard();
 		return true;
 	};
@@ -612,11 +720,6 @@ function DateEditor({
 				?.querySelector<HTMLElement>('[aria-label="End time"]')
 				?.focus(),
 	};
-	const unsaved = () =>
-		(["start", "end"] as const).some((which) => {
-			const value = typed.current[which];
-			return value !== undefined && value !== times?.[which];
-		});
 	useUnsaved(unsaved);
 	useOnGone(() => {
 		if (found.current || !times || !unsaved() || commit(false)) return;
@@ -655,7 +758,7 @@ function DateEditor({
 				value={target === "end" && end !== undefined ? end : start}
 			/>
 			{problem ? (
-				typed.current.end === undefined ? (
+				typed.current.start === undefined && typed.current.end === undefined ? (
 					<p className="err db-note" role="alert">
 						{problem}
 					</p>
@@ -670,6 +773,11 @@ function DateEditor({
 						/>
 					</div>
 				)
+			) : null}
+			{elsewhere ? (
+				<p className="dim t11 db-note">
+					Times are those of {serverName ?? "the server"} ({timeZone}).
+				</p>
 			) : null}
 			{kept && found.current && times ? (
 				<div className="db-edit">
@@ -696,6 +804,7 @@ function DateEditor({
 						onType={(value) => onType("start", value)}
 						save={commit}
 						typed={typed.current.start}
+						unsaved={problem !== null}
 						value={timeOf("start")}
 					/>
 					{end !== undefined ? (
@@ -704,6 +813,7 @@ function DateEditor({
 							onType={(value) => onType("end", value)}
 							save={commit}
 							typed={typed.current.end}
+							unsaved={problem !== null}
 							value={timeOf("end")}
 						/>
 					) : null}
@@ -716,15 +826,18 @@ function DateEditor({
 						checked={date?.time === true}
 						onChange={(event) => {
 							const from = start ?? today;
-							if (!event.target.checked) discard();
-							save(
+							const on = event.target.checked;
+							const taken = save(
 								build(
 									{ start: from, end },
-									event.target.checked
-										? { start: "09:00", end: "10:00" }
-										: null,
+									on ? { start: "09:00", end: "10:00" } : null,
 								),
 							);
+							// Without a time there is nothing typed into one any more.
+							if (taken && !on) {
+								discard();
+								setProblem(null);
+							}
 						}}
 						type="checkbox"
 					/>
@@ -741,7 +854,12 @@ function DateEditor({
 							const on = event.target.checked;
 							if (!on) setTarget("start");
 							else setTarget("end");
-							save(build({ start: from, end: on ? from : undefined }, times));
+							const taken = save(
+								build({ start: from, end: on ? from : undefined }, times),
+							);
+							if (!taken) return;
+							if (!on) typed.current = { start: typed.current.start };
+							if (!unsaved()) setProblem(null);
 						}}
 						type="checkbox"
 					/>
@@ -904,6 +1022,25 @@ function StatusCard({ entry, column, schema }: EditorProps) {
 	);
 }
 
+/** The reminder column's editor, with what the entry's other cells say about it. */
+function ReminderCell(props: EditorProps) {
+	const { entry, column, schema } = props;
+	const due = dbDueColumn(schema);
+	const done = dbDone(schema);
+	return (
+		<div className="db-edit">
+			<ReminderEditor
+				{...props}
+				done={done.ok && isDone(done, entry)}
+				due={due ? asDate(entry.values[due.id]) : null}
+				ruling={dbReminderColumn(schema)?.id === column.id}
+				take={() => props.take(column.id)}
+				value={rawCell(entry, column)}
+			/>
+		</div>
+	);
+}
+
 export function CellEditor(props: EditorProps) {
 	switch (props.column.type) {
 		case "thing": {
@@ -925,6 +1062,8 @@ export function CellEditor(props: EditorProps) {
 			return <DateEditor {...props} />;
 		case "file":
 			return <FileEditor {...props} />;
+		case "reminder":
+			return <ReminderCell {...props} />;
 		case "page":
 			return <PageEditor {...props} />;
 		default:

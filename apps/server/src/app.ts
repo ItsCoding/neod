@@ -278,11 +278,13 @@ import { registerNotesFiles } from "./notes/attachments-route.js";
 import { notesBackupAttention } from "./notes/attention.js";
 import { createNotesBindControl } from "./notes/bind.js";
 import { createNoteDatabases } from "./notes/databases.js";
+import { createReminders } from "./notes/db-reminders.js";
 import {
 	createNotesEvents,
 	type NotesLive,
 	type NotesService,
 } from "./notes/events.js";
+import { createMentionIndex } from "./notes/mentions.js";
 import {
 	createNoteContentSource,
 	createNoteTreeReader,
@@ -2753,12 +2755,25 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const noteVersions =
 		notesBase.versions ??
 		createNoteVersions({ db: deps.db, clock: deps.clock });
+	const reminders =
+		notesBase.reminders ??
+		createReminders({
+			db: deps.db,
+			clock: deps.clock,
+			notify,
+			events: notesBase.events,
+			...(deps.db.$client.memory
+				? {}
+				: { markFile: join(dirname(deps.db.$client.name), "reminders.mark") }),
+			onError: (what, error) => failed(what)(error),
+		});
 	const notes: NotesService = {
 		...notesBase,
 		files: notesFiles,
 		nas: notesBase.nas ?? nasStorage,
 		bind: notesBind,
 		versions: noteVersions,
+		reminders,
 		databases:
 			notesBase.databases ??
 			createNoteDatabases({
@@ -2767,9 +2782,30 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				store: notesBase.store,
 				events: notesBase.events,
 				versions: noteVersions,
+				files: notesFiles?.attachments,
+				reminders,
+				onError: (what, error) => failed(what)(error),
+			}),
+		mentions:
+			notesBase.mentions ??
+			createMentionIndex({
+				db: deps.db,
+				store: notesBase.store,
+				events: notesBase.events,
 				onError: (what, error) => failed(what)(error),
 			}),
 	};
+	if (notesOn) {
+		app.addHook("onReady", async () => notes.mentions?.start());
+		app.addHook("onClose", async () => notes.mentions?.stop());
+		// Beside the start, not in its way.
+		app.addHook("onReady", async () => {
+			void reminders
+				.start()
+				.catch(failed("the reminders could not be started"));
+		});
+		app.addHook("onClose", async () => reminders.stop());
+	}
 	if (notesOn && notesFiles) {
 		// The chosen share cannot be unmounted or removed while the notes keep their files on it.
 		nasStorage.registerUser(notesShareUser(deps.db));

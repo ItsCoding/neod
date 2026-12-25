@@ -3077,6 +3077,48 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });
 
+/** Which page names what (0144). Made from the content of the pages (`notes/mentions.ts`), so it can be made again. */
+export const noteMention = sqliteTable(
+	"note_mention",
+	{
+		noteId: text("note_id")
+			.notNull()
+			.references(() => note.id, { onDelete: "cascade" }),
+		kind: text("kind").notNull(),
+		ref: text("ref").notNull(),
+		snippet: text("snippet").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.noteId, table.kind, table.ref] }),
+		index("note_mention_ref_idx").on(table.kind, table.ref),
+	],
+);
+
+export const noteMentionPage = sqliteTable("note_mention_page", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	seq: integer("seq").notNull(),
+});
+
+/** The rows of the scheduler (schedule/store.ts): one per kind and key, claimed before its thing is done. */
+export const scheduleItem = sqliteTable(
+	"schedule_item",
+	{
+		kind: text("kind").notNull(),
+		key: text("key").notNull(),
+		at: integer("at").notNull(),
+		/** JSON, ids only. */
+		payload: text("payload").notNull(),
+		claimedAt: integer("claimed_at"),
+		result: text("result"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.kind, table.key] }),
+		index("schedule_item_open_idx").on(table.at).where(sql`claimed_at IS NULL`),
+	],
+);
+
 // The sign-in for apps from outside (migration 0131, feature `app-login.provider`). Storage kind: neod, part of the encrypted
 // self backup.
 

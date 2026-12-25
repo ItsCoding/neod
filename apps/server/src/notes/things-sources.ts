@@ -5,6 +5,7 @@ import {
 	type Container,
 	type Machine,
 	type NasMount,
+	type NotesThingFact,
 	type NotesThingState,
 	SELF_THING_ID,
 	type SshServerView,
@@ -105,6 +106,56 @@ const thing = (
 	href: string | null,
 ): PartThing => ({ id, name, state, word, href });
 
+const GIB = 1024;
+const gb = (mib: number) => `${Math.round((mib / GIB) * 10) / 10} GB`;
+
+function machineFacts(m: Machine): NotesThingFact[] {
+	if (m.state !== "running" || m.offline)
+		return [{ label: "Memory", value: gb(m.memoryMiB) }];
+	const facts: NotesThingFact[] = [];
+	if (typeof m.cpuPercent === "number")
+		facts.push({ label: "Processor", value: `${Math.round(m.cpuPercent)} %` });
+	facts.push({
+		label: "Memory",
+		value:
+			typeof m.memoryUsedMiB === "number"
+				? `${gb(m.memoryUsedMiB).replace(" GB", "")} of ${gb(m.memoryMiB)}`
+				: gb(m.memoryMiB),
+	});
+	if (typeof m.startedAt === "number")
+		facts.push({ label: "Running since", at: m.startedAt });
+	return facts;
+}
+
+/** `stats` are never run for Notes, so a stack's card says what its containers do, not what they use. */
+function stackFacts(s: Stack): NotesThingFact[] {
+	const facts: NotesThingFact[] = [];
+	if (s.containers)
+		facts.push({
+			label: "Containers",
+			value: `${s.containers.up} of ${s.containers.total}`,
+		});
+	if (s.restarts10m > 0)
+		facts.push({
+			label: "Restarts in 10 minutes",
+			value: String(s.restarts10m),
+		});
+	if (s.lastDeploy) facts.push({ label: "Last deploy", at: s.lastDeploy.at });
+	return facts;
+}
+
+function backupFacts(i: BackupItemView): NotesThingFact[] {
+	const facts: NotesThingFact[] = [];
+	if (i.newest) {
+		facts.push({ label: "Last good", at: i.newest.at });
+		if (i.newest.bytes !== null)
+			facts.push({ label: "Size", value: gb(i.newest.bytes / (GIB * GIB)) });
+	}
+	if (typeof i.nextRunAt === "number")
+		facts.push({ label: "Next", at: i.nextRunAt });
+	return facts;
+}
+
 type Containers = Awaited<ReturnType<HostDrivers["docker"]["containers"]>>;
 
 /**
@@ -160,16 +211,15 @@ export function thingParts(
 		if (!machines.loaded) throw new Error("the machines are not read yet");
 		return [
 			self,
-			...machines
-				.list()
-				.map((m) =>
-					thing(
-						m.id,
-						m.name,
-						m.offline ? ["unknown", "Its computer is away"] : MACHINE[m.state],
-						machineHref(m.name),
-					),
+			...machines.list().map((m) => ({
+				...thing(
+					m.id,
+					m.name,
+					m.offline ? ["unknown", "Its computer is away"] : MACHINE[m.state],
+					machineHref(m.name),
 				),
+				facts: machineFacts(m),
+			})),
 		];
 	};
 
@@ -195,7 +245,8 @@ export function thingParts(
 			);
 			return rows.map((r) => {
 				const s = states.get(r.id);
-				return named(
+				const facts = s ? { facts: stackFacts(s) } : {};
+				const made = named(
 					r.id,
 					r.name,
 					!s
@@ -206,6 +257,7 @@ export function thingParts(
 								: ["stopped", "Asleep"]
 							: STACK[s.state],
 				);
+				return { ...made, ...facts };
 			});
 		};
 
@@ -228,16 +280,15 @@ export function thingParts(
 	const backups = services.backupItems;
 	if (backups)
 		parts.backup = async () =>
-			backups
-				.list()
-				.map((i) =>
-					thing(
-						i.id,
-						i.name,
-						i.running ? ["running", "Running now"] : BACKUP[i.state],
-						`/backups/item/${encodeURIComponent(i.id)}`,
-					),
-				);
+			backups.list().map((i) => ({
+				...thing(
+					i.id,
+					i.name,
+					i.running ? ["running", "Running now"] : BACKUP[i.state],
+					`/backups/item/${encodeURIComponent(i.id)}`,
+				),
+				facts: backupFacts(i),
+			}));
 
 	const servers = services.sshServers;
 	if (servers)

@@ -1,6 +1,7 @@
 import {
 	NOTES_THINGS_LIMITS,
 	type NotesThing,
+	type NotesThingFact,
 	type NotesThingRef,
 	type NotesThingState,
 	type NotesThingsFound,
@@ -19,6 +20,7 @@ export interface PartThing {
 	state: NotesThingState;
 	word: string;
 	href: string | null;
+	facts?: NotesThingFact[];
 }
 
 /** Each part reads its whole list. A kind without a part is not there on this server. */

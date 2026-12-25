@@ -102,6 +102,14 @@ export interface NotesStore {
 	): NoteNode[];
 	/** A page below a database, for one of its entries (`create` only puts notes into folders). */
 	createEntryPage(databaseId: string, title: string): NoteNode;
+	/**
+	 * As `createEntryPage` for many new pages at once, each with its content already in its stored form. Returns their ids.
+	 * For a new list of up to a thousand: a few statements a page, so that the transaction around it stays short.
+	 */
+	createEntryPages(
+		databaseId: string,
+		pages: readonly { title: string; bytes: Uint8Array; text: string }[],
+	): string[];
 	/** Appends one Yjs update; refuses one longer than `maxBytes`. Returns its seq, which only grows per note. */
 	appendUpdate(id: string, bytes: Uint8Array, maxBytes?: number): number;
 	loadDoc(id: string): NoteDocState;
@@ -390,6 +398,39 @@ export function createNotesStore(
 			});
 		},
 
+		createEntryPages(databaseId, pages) {
+			const insertNote = db.$client.prepare(
+				`insert into note (id, parent_id, kind, title, sort, created_at, updated_at, plain_text)
+					values (?, ?, 'page', ?, ?, ?, ?, ?)`,
+			);
+			// As if its one update had been folded into the snapshot.
+			const insertSnapshot = db.$client.prepare(
+				"insert into note_snapshot (note_id, bytes, up_to_seq) values (?, ?, 1)",
+			);
+			return db.transaction((tx) => {
+				liveRow(tx, databaseId);
+				const now = clock();
+				const first =
+					tx.get<{ s: number }>(
+						sql`select coalesce(max(sort) + 1, 0) as s from note where parent_id = ${databaseId} and trashed_at is null`,
+					)?.s ?? 0;
+				return pages.map((page, i) => {
+					const id = newId();
+					insertNote.run(
+						id,
+						databaseId,
+						validTitle(page.title),
+						first + i,
+						now,
+						now,
+						searchText(page.text),
+					);
+					insertSnapshot.run(id, Buffer.from(page.bytes));
+					return id;
+				});
+			});
+		},
+
 		createEntryPage(databaseId, title) {
 			const clean = validTitle(title);
 			return db.transaction((tx) => {
@@ -402,7 +443,11 @@ export function createNotesStore(
 						parentId: databaseId,
 						kind: "page",
 						title: clean,
-						sort: nextSort(tx, databaseId),
+						// Asked of the table: reading all the pages before for each of 1,000 new ones takes seconds.
+						sort:
+							tx.get<{ s: number }>(
+								sql`select coalesce(max(sort) + 1, 0) as s from note where parent_id = ${databaseId} and trashed_at is null`,
+							)?.s ?? 0,
 						createdAt: now,
 						updatedAt: now,
 					})

@@ -3,6 +3,7 @@ import {
 	NOTIFICATION_EVENTS,
 	NOTIFY_APPROVAL_KEY_PREFIX,
 	NOTIFY_CLAUDE_KEY_PREFIX,
+	NOTIFY_NOTES_KEY_PREFIX,
 	type NotificationChannel,
 	type NotificationEvent,
 	type NotificationEventSwitches,
@@ -239,10 +240,10 @@ export class NotifyStore {
 		channel: NotificationChannel,
 		since: number,
 		/**
-		 * `approval`: only the approval pushes; `claude`: the other Claude pushes; `other`: everything that is neither; unset: all
-		 * (the three budgets are kept apart).
+		 * `approval`: only the approval pushes; `claude`: the other Claude pushes; `notes`: the reminders; `other`: everything that
+		 * is none of these; unset: all (the budgets are kept apart).
 		 */
-		budget?: "approval" | "claude" | "other",
+		budget?: "approval" | "claude" | "notes" | "other",
 	): number {
 		const row = this.db
 			.select({
@@ -268,14 +269,25 @@ export class NotifyStore {
 										`${NOTIFY_APPROVAL_KEY_PREFIX}%`,
 									),
 								]
-							: budget === "other"
+							: budget === "notes"
 								? [
-										notLike(
+										like(
 											notificationLog.eventKey,
-											`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
+											`${NOTIFY_NOTES_KEY_PREFIX}%`,
 										),
 									]
-								: []),
+								: budget === "other"
+									? [
+											notLike(
+												notificationLog.eventKey,
+												`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
+											),
+											notLike(
+												notificationLog.eventKey,
+												`${NOTIFY_NOTES_KEY_PREFIX}%`,
+											),
+										]
+									: []),
 				),
 			)
 			.get();

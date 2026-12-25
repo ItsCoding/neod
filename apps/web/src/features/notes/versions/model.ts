@@ -1,10 +1,16 @@
 // What the version screens work out from the server's answers: labels, groups and the content a viewer gets. Pure.
-import type {
-	NotesVersionsSettings,
-	NoteVersionInfo,
-	NoteVersionReason,
+import {
+	addDays,
+	type NotesVersionsSettings,
+	type NoteVersionInfo,
+	type NoteVersionReason,
 } from "@neo/shared";
-import { formatDate, formatShortDate, formatTime } from "@/lib/format";
+import {
+	calendarDay,
+	formatDate,
+	formatShortDate,
+	formatTime,
+} from "@/lib/format";
 
 const REASONS: Record<NoteVersionReason, string | null> = {
 	edit: null,
@@ -15,37 +21,46 @@ const REASONS: Record<NoteVersionReason, string | null> = {
 
 type Day = "today" | "yesterday" | "older";
 
-function dayOf(at: number, now: number): Day {
-	const day = new Date(at).toDateString();
-	const before = new Date(now);
-	if (day === before.toDateString()) return "today";
-	before.setDate(before.getDate() - 1);
-	return day === before.toDateString() ? "yesterday" : "older";
+/** `timeZone`: the server's, for the history of a database; without it, the device's. */
+function dayOf(at: number, now: number, timeZone?: string): Day {
+	const day = calendarDay(at, timeZone);
+	const today = calendarDay(now, timeZone);
+	if (day === today) return "today";
+	return day === addDays(today, -1) ? "yesterday" : "older";
 }
 
 /** "18 Dec", with the year when it is not this one. */
-const dateOf = (at: number, now: number) =>
-	new Date(at).getFullYear() === new Date(now).getFullYear()
-		? formatShortDate(at)
-		: formatDate(at);
+const dateOf = (at: number, now: number, timeZone?: string) =>
+	calendarDay(at, timeZone).slice(0, 4) ===
+	calendarDay(now, timeZone).slice(0, 4)
+		? formatShortDate(at, timeZone)
+		: formatDate(at, timeZone);
 
 const DAY_NAMES = { today: "today", yesterday: "yesterday" };
 
 /** "Today 13:40", "Yesterday 21:30", "12 Dec 13:40": one version, said on its own. */
-export function versionWhen(at: number, now: number): string {
-	const day = dayOf(at, now);
+export function versionWhen(
+	at: number,
+	now: number,
+	timeZone?: string,
+): string {
+	const day = dayOf(at, now, timeZone);
 	const date =
 		day === "older"
-			? dateOf(at, now)
+			? dateOf(at, now, timeZone)
 			: DAY_NAMES[day].replace(/^./, (c) => c.toUpperCase());
-	return `${date} ${formatTime(at)}`;
+	return `${date} ${formatTime(at, timeZone)}`;
 }
 
 /** The same inside a sentence: "today, 13:40", "12 Dec, 13:40". */
-export function versionWhenInText(at: number, now: number): string {
-	const day = dayOf(at, now);
-	const date = day === "older" ? dateOf(at, now) : DAY_NAMES[day];
-	return `${date}, ${formatTime(at)}`;
+export function versionWhenInText(
+	at: number,
+	now: number,
+	timeZone?: string,
+): string {
+	const day = dayOf(at, now, timeZone);
+	const date = day === "older" ? dateOf(at, now, timeZone) : DAY_NAMES[day];
+	return `${date}, ${formatTime(at, timeZone)}`;
 }
 
 export const reasonText = (reason: NoteVersionReason) => REASONS[reason];

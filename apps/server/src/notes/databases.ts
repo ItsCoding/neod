@@ -1,8 +1,11 @@
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	applyAll,
+	boardGroups,
+	compareOwnOrder,
 	convertValue,
+	type DbColumn,
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
@@ -10,51 +13,98 @@ import {
 	type DbSchema,
 	type DbState,
 	type DbStats,
+	dayCounter,
+	dayOfInstant,
+	dbDone,
+	dbDueColumn,
+	dbReminderColumn,
 	dbState,
+	entriesInRange,
 	entriesNeeded,
 	entryBytes,
+	groupDue,
 	groupEntries,
+	isBlankPage,
+	isDone,
+	isPageContent,
+	isTooDeepForVersion,
+	type JsonValue,
 	LONG_SORT_KEY,
 	NeoError,
+	NOTES_DB_NEW_LIST,
+	NOTES_DB_WEEK_DAYS,
+	NOTES_LIMITS,
+	NOTES_TOO_DEEP,
+	NOTES_YJS_CONTENT_KEY,
 	type NoteNode,
 	type NotesDbApplied,
 	type NotesDbApplyInput,
 	type NotesDbCreateInput,
 	type NotesDbDeletedInput,
 	type NotesDbDeletedPage,
+	type NotesDbDiscardListInput,
 	type NotesDbEntriesInput,
 	type NotesDbEntryChange,
 	type NotesDbEntryOfPage,
 	type NotesDbEvent,
+	type NotesDbFromListInput,
+	type NotesDbFromListResult,
 	type NotesDbInfo,
 	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbQuickAdded,
+	type NotesDbQuickAddInput,
+	type NotesDbRange,
+	type NotesDbRangeInput,
+	type NotesDbRepeated,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
+	type NotesDbTemplate,
+	type NotesDbTickInput,
+	type NotesDbTodos,
+	type NotesDbTodosInput,
 	type NotesDbTypePlan,
 	type NotesDbVersionContent,
 	type NotesDbVersionReason,
+	noteFileUrl,
 	notesDbTemplate,
+	orderBetween,
+	pageOfGroups,
+	pageOfList,
 	parseDbCommands,
 	planTypeChange,
 	queryEntries,
 	sameJson,
 	searchable,
 	shortenSorts,
+	spanOf,
 	sumColumn,
 	valueText,
 } from "@neo/shared";
+import { slateNodesToInsertDelta } from "@slate-yjs/core";
 import { and, eq, inArray, lt } from "drizzle-orm";
+import * as Y from "yjs";
 import type { Db } from "../db/open.js";
 import {
 	note,
 	noteDatabase,
 	noteDatabaseRequest,
 	noteEntry,
+	setting,
 } from "../db/schema.js";
+import type { Attachments, FileCopies } from "./attachments.js";
+import { attachmentIdsOf } from "./backup-format.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
+import type { Reminders } from "./db-reminders.js";
+import { makeRepeats } from "./db-repeat.js";
+import {
+	createDbTodos,
+	LAST_LIST_KEY,
+	todoLists,
+	usualList,
+} from "./db-todos.js";
 import {
 	createDbVersions,
 	type StoredDbVersion,
@@ -65,7 +115,12 @@ import type { NotesChange, NotesEvents } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
 import { storedJson, undamaged } from "./stored.js";
-import { createNoteVersions, type NoteVersions } from "./versions.js";
+import { plainTextOf } from "./sync.js";
+import {
+	canonicalContent,
+	createNoteVersions,
+	type NoteVersions,
+} from "./versions.js";
 
 // Notes databases on the server. A database is a `note` page plus a row in `note_database`; its entries are rows of their own.
 // What a command does is decided by the shared pure functions; this stores the result, all of a request or none of it, and
@@ -83,6 +138,13 @@ const KEPT_EVENTS = 100;
 const KEPT_ENTRIES = 1_000;
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
+/**
+ * In front of the command ids of requests whose database the device does not name: no device can send a colon.
+ */
+const QUICK = "q:";
+const FROM_LIST = "f:";
+/** So many pages of a new list are made before others get their turn. */
+const PAGES_AT_ONCE = 20;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const newId = (): string =>
@@ -103,10 +165,34 @@ export interface NoteDatabases {
 	create(input: NotesDbCreateInput, device: string): NoteNode;
 	get(id: string): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): NotesDbPage;
+	/** `made`: the list this request made, to tell the tree about. */
+	quickAdd(
+		input: NotesDbQuickAddInput,
+		device: string,
+	): { answer: NotesDbQuickAdded; audit: string[]; made: string | null };
+	/** A new to-do list out of a check list; `made`: the database and the pages, to tell the tree about. */
+	fromList(
+		input: NotesDbFromListInput,
+		device: string,
+	): Promise<{
+		answer: NotesDbFromListResult;
+		audit: string[];
+		made: string[];
+	}>;
+	/** `listener` hears of every change of a database or of the tree, not of the text of a page. */
+	onChange(listener: () => void): () => void;
+	/** Puts an untouched database of `fromList` into the trash; the ids that went there, none when it was kept. */
+	discardList(input: NotesDbDiscardListInput): string[];
+	/** What is due over all to-do lists. */
+	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
+	/** The entries of a calendar. */
+	range(input: NotesDbRangeInput): NotesDbRange;
 	/** Also a deleted one. */
 	entry(id: string, entryId: string): DbEntry;
 	apply(input: NotesDbApplyInput, device: string): NotesDbDone;
 	planType(input: NotesDbPlanTypeInput): NotesDbTypePlan;
+	/** Does what ticking means in that list. */
+	tick(input: NotesDbTickInput, device: string): NotesDbApplied;
 	/** The page of an entry, made (or brought back from the trash) if need be. */
 	openPage(
 		id: string,
@@ -218,6 +304,7 @@ function hiddenValues(
 	before: DbSchema,
 	after: DbSchema,
 	entries: Iterable<DbEntry>,
+	timeZone: string,
 ): number {
 	const now = new Map(after.columns.map((c) => [c.id, c]));
 	const had = new Set(before.columns.map((c) => c.id));
@@ -241,7 +328,7 @@ function hiddenValues(
 			const value = entry.values[column.id];
 			if (value === undefined) continue;
 			const carried = added.some((to) => {
-				const same = convertValue(column, to, value);
+				const same = convertValue(column, to, value, timeZone);
 				return (
 					!same.lost &&
 					same.value !== undefined &&
@@ -276,6 +363,20 @@ interface EntryRow {
 	deleted_at: number | null;
 	page_id: string | null;
 }
+
+/** More changed entries than this, and the reminders look at the whole database. */
+const FOLLOW_EACH = 100;
+
+/** What of a schema decides which entries remind, and when. */
+const remindingOf = (schema: DbSchema): string => {
+	const done = dbDone(schema);
+	return [
+		done.ok ? done.column.id : "",
+		done.ok ? (done.option ?? "") : "",
+		dbDueColumn(schema)?.id,
+		dbReminderColumn(schema)?.id,
+	].join(" ");
+};
 
 const fail = (code: NeoError["code"], message: string): never => {
 	throw new NeoError(code, message);
@@ -324,25 +425,110 @@ function fromDevice(
 	});
 }
 
+/** The text in a caption: leaves, and what they are wrapped in (a link). */
+function wordsOf(nodes: unknown): string {
+	if (!Array.isArray(nodes)) return "";
+	return nodes
+		.map((node: { text?: unknown; children?: unknown }) =>
+			typeof node?.text === "string" ? node.text : wordsOf(node?.children),
+		)
+		.join("");
+}
+
+/** The blocks that show a file, with words in the place of one that is not there any more. */
+function saidMissing(
+	node: unknown,
+	url: string,
+	name: string | undefined,
+): unknown {
+	const { type, children, indent, ...more } = node as {
+		type?: string;
+		url?: string;
+		name?: string;
+		indent?: number;
+		children?: unknown[];
+	};
+	if (more.url === url && FILE_BLOCKS.has(type ?? "")) {
+		const called = name ?? more.name;
+		// What somebody wrote under it goes into the line: the line is all that is left of the block.
+		const under = wordsOf((node as { caption?: unknown }).caption).trim();
+		return {
+			type: "p",
+			...(indent ? { indent } : {}),
+			children: [
+				{
+					text: `A file was missing here${called ? `: ${called}` : ""}${under ? ` (${under})` : ""}`,
+				},
+			],
+		};
+	}
+	return children
+		? {
+				...(node as object),
+				children: children.map((child) => saidMissing(child, url, name)),
+			}
+		: node;
+}
+
+const FILE_BLOCKS = new Set(["img", "file", "video", "audio", "media_embed"]);
+
 export function createNoteDatabases(deps: {
 	db: Db;
 	clock: () => number;
 	store: NotesStore;
 	events: NotesEvents;
-	/** Its settings say how often the columns are kept, and for how long. */
-	versions?: Pick<NoteVersions, "settings">;
+	/**
+	 * Its settings say how often the columns are kept, and for how long; a page a list is taken out of gets a version.
+	 */
+	versions?: Pick<NoteVersions, "settings" | "save" | "lastEdit">;
+	/** The files of pages: a list that becomes a database takes copies of those its items show. */
+	files?: Pick<Attachments, "prepareCopies">;
 	onError?: (what: string, error: unknown) => void;
+	/** The server's zone: it says which day is today, the same for lists, calendar and Today. */
+	timeZone?: string;
+	/** Told of every change of entries, inside its transaction. */
+	reminders?: Pick<Reminders, "follow">;
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
-	const settingsOf = deps.versions ?? createNoteVersions({ db, clock });
+	const timeZone =
+		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const versions = deps.versions ?? createNoteVersions({ db, clock });
 	const changeLists = createDbChanges({ db, clock });
 	const kept = createDbVersions({
 		db,
 		clock,
-		settings: () => settingsOf.settings(),
+		settings: () => versions.settings(),
 	});
 	const client = db.$client;
+	const dueLists = createDbTodos({ db, clock, timeZone });
 	const cache = new Map<string, Loaded>();
+
+	/** What the pure functions need beside the entries: the zone, the moment, and the titles of pages when one is asked. */
+	const contextOf = (zone: string, now: number): DbContext => {
+		let titles: Map<string, string> | undefined;
+		return {
+			timeZone: zone,
+			now,
+			pageTitle: (pageId) => {
+				titles ??= new Map(
+					(
+						client
+							.prepare(
+								"select id, title from note where kind = 'page' and trashed_at is null",
+							)
+							.all() as { id: string; title: string }[]
+					).map((n) => [n.id, n.title]),
+				);
+				return titles.get(pageId);
+			},
+		};
+	};
+
+	const viewOf = (schema: DbSchema, id: string | undefined) =>
+		id === undefined
+			? undefined
+			: (schema.views.find((v) => v.id === id) ??
+				fail("CONFLICT", "This view was deleted."));
 
 	const row = (id: string) =>
 		undamaged("database", id, () =>
@@ -442,14 +628,16 @@ export function createNoteDatabases(deps: {
 	};
 
 	/** The entries named, or all, as the commands see them. */
-	const stateOf = (loaded: Loaded, needed: string[] | "all"): DbState =>
-		dbState(
+	const stateOf = (loaded: Loaded, needed: string[] | "all"): DbState => ({
+		...dbState(
 			loaded.schema,
 			needed === "all"
 				? [...loaded.entries.values()]
 				: needed.flatMap((id) => loaded.entries.get(id) ?? []),
 			loaded.stats,
-		);
+		),
+		timeZone,
+	});
 
 	/** Whether this page can be the page of that entry. */
 	const freePage = (databaseId: string, pageId: string, entryId: string) =>
@@ -535,6 +723,12 @@ export function createNoteDatabases(deps: {
 	/** Whether a watched database's own page had text, as of its last change. */
 	const texted = new Map<string, boolean>();
 
+	/** Who only wants to know that something of some database, or of the tree, is different. */
+	const anyListeners = new Set<() => void>();
+	const tellChanged = () => {
+		for (const listener of [...anyListeners]) listener();
+	};
+
 	const publish = (id: string, event: NotesDbEvent) => {
 		if ("reset" in event) recent.delete(id);
 		else {
@@ -548,6 +742,7 @@ export function createNoteDatabases(deps: {
 			recent.set(id, kept);
 		}
 		for (const listener of [...(listeners.get(id) ?? [])]) listener(event);
+		tellChanged();
 	};
 
 	const changedEvent = (
@@ -705,6 +900,8 @@ export function createNoteDatabases(deps: {
 	};
 
 	const follow = (change: NotesChange) => {
+		// A name, a place, the trash: the lists may be others. The text of a page is not.
+		if (change.kind !== "content") tellChanged();
 		if (change.kind === "content")
 			for (const id of change.ids) {
 				// A failed read says nothing: the next change of the page tries again.
@@ -862,11 +1059,21 @@ export function createNoteDatabases(deps: {
 		commandId: string,
 		commands: DbCommand[],
 		device: string,
-		{ undo = false, restore = false },
+		{
+			undo = false,
+			restore = false,
+			/** False: the change is a line of its own in the history, and no typing goes into it. */
+			typing = true,
+			/** Entries to send back also when no command names them. */
+			also = [] as string[],
+			/** True: the pages of the entries that are added already are as their entries say. */
+			pagesAsMade = false,
+		},
 	): NotesDbDone => {
 		const now = clock();
 		const loaded = load(id);
-		const needed = entriesNeeded(commands);
+		const wanted = entriesNeeded(commands);
+		const needed = wanted === "all" ? wanted : [...wanted, ...also];
 		const done = applyAll(stateOf(loaded, needed), commands, { undo });
 		if (!done.ok)
 			return fail(
@@ -877,6 +1084,27 @@ export function createNoteDatabases(deps: {
 			);
 		let { state, inverses } = done;
 		const { touched } = done;
+		// A tick of something that repeats makes the next one, as part of this change. An undo or redo names it itself.
+		let repeated: NotesDbRepeated[] = [];
+		if (!undo && !restore) {
+			const made = makeRepeats({
+				databaseId: id,
+				commands,
+				before: loaded.entries,
+				beforeDone: dbDone(loaded.schema),
+				state,
+				touched: touched.entries,
+				now,
+				timeZone,
+			});
+			repeated = made.repeated;
+			state = made.state;
+			inverses = [...made.inverses, ...inverses];
+			touched.entries = [
+				...new Set([...touched.entries, ...made.touched.entries]),
+			];
+			touched.changes.push(...made.touched.changes);
+		}
 		let renumbered: DbRenumbered | undefined;
 		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
 		const grown = touched.entries.some((entryId) => {
@@ -929,6 +1157,7 @@ export function createNoteDatabases(deps: {
 			skipped: done.skipped,
 			entries,
 			gone,
+			...(repeated.length ? { repeated } : {}),
 			...(touched.schema ? { schema: state.schema } : {}),
 			...(tooMany ? { reload: true as const } : {}),
 			...(renumbered ? { renumbered } : {}),
@@ -968,6 +1197,7 @@ export function createNoteDatabases(deps: {
 				loaded.schema,
 				state.schema,
 				[...loaded.entries.values()].map((e) => state.entries.get(e.id) ?? e),
+				timeZone,
 			);
 			if (hidden > 0) answer = { ...answer, hidden };
 		}
@@ -981,6 +1211,7 @@ export function createNoteDatabases(deps: {
 			} as NotesDbRestored;
 
 		const removed = touched.entries.filter((e) => !state.entries.has(e));
+		const toTick = dbDone(state.schema);
 		const pages = client.transaction(() => {
 			// An entry that is gone takes its list along.
 			changeLists.forget(id, removed);
@@ -989,7 +1220,10 @@ export function createNoteDatabases(deps: {
 				id,
 				touched.changes.filter((c) => !gone.has(c.entry)),
 				device,
-				!undo,
+				typing && !undo,
+				toTick.ok
+					? { column: toTick.column.id, value: toTick.option ?? true }
+					: undefined,
 			);
 			for (const entryId of touched.entries) {
 				const entry = state.entries.get(entryId);
@@ -1040,17 +1274,7 @@ export function createNoteDatabases(deps: {
 					.where(eq(noteDatabase.noteId, id))
 					.run();
 			forgetRequests();
-			// The answers remembered so far may hold values of it. Their ids stay, so that nothing is done twice.
-			if (forGood.size > 0)
-				db.update(noteDatabaseRequest)
-					.set({ result: Buffer.alloc(0) })
-					.where(
-						and(
-							eq(noteDatabaseRequest.databaseId, id),
-							eq(noteDatabaseRequest.holdsValues, true),
-						),
-					)
-					.run();
+			if (forGood.size > 0) forgetValues(id);
 			db.insert(noteDatabaseRequest)
 				.values({
 					databaseId: id,
@@ -1067,7 +1291,17 @@ export function createNoteDatabases(deps: {
 					),
 				})
 				.run();
-			return followPages(id, changes, forGood);
+			if (changed)
+				deps.reminders?.follow(
+					id,
+					// Another done, due or reminder column says anew which entries remind.
+					(touched.schema &&
+						remindingOf(loaded.schema) !== remindingOf(state.schema)) ||
+						touched.entries.length > FOLLOW_EACH
+						? "all"
+						: touched.entries,
+				);
+			return followPages(id, pagesAsMade ? [] : changes, forGood);
 		})();
 
 		// Only after the tables have it.
@@ -1086,7 +1320,8 @@ export function createNoteDatabases(deps: {
 					? { reset: true }
 					: {
 							rev,
-							commandId,
+							// As the device sent it, so that it knows its own change.
+							commandId: commandId.replace(/^[qf]:/, ""),
 							device,
 							...(touched.schema ? { schema: state.schema } : {}),
 							entries,
@@ -1096,6 +1331,454 @@ export function createNoteDatabases(deps: {
 			);
 		for (const change of pages.emit) events.emit(change);
 		return { answer, audit: [...actions], purgePages: pages.purgePages };
+	};
+
+	/** The choice an entry had before it was ticked, if the history says so and the choice is still there. */
+	const choiceBefore = (
+		id: string,
+		entryId: string,
+		done: { column: DbColumn; option?: string },
+	): string | null => {
+		const last = changeLists
+			.list(id, entryId)
+			.find((c) => c.field === done.column.id);
+		if (last?.after !== done.option) return null;
+		const before = last?.before;
+		return typeof before === "string" &&
+			done.column.options?.some((o) => o.id === before)
+			? before
+			: null;
+	};
+
+	const tick: NoteDatabases["tick"] = (input, device) => {
+		const { id, entryId, commandId } = input;
+		row(id);
+		const before = replayed(id, commandId);
+		if (before) return before;
+		writable(id);
+		const loaded = load(id);
+		const done = dbDone(loaded.schema);
+		if (!done.ok) return fail("CONFLICT", done.message);
+		const entry =
+			loaded.entries.get(entryId) ??
+			fail("NOT_FOUND", "This entry is not there any more.");
+		if (entry.deletedAt !== null) fail("CONFLICT", "This entry was deleted.");
+		if (isDone(done, entry) === input.done)
+			return commit(id, commandId, [], device, { also: [entryId] }).answer;
+		const value = input.done
+			? (done.option ?? true)
+			: done.option === undefined
+				? false
+				: choiceBefore(id, entryId, done);
+		return commit(
+			id,
+			commandId,
+			[{ op: "entry.set", entry: entryId, column: done.column.id, value }],
+			device,
+			{ typing: false },
+		).answer;
+	};
+
+	/** A remembered request of a database, found without naming the database. */
+	const requested = <T>(commandId: string): T | undefined => {
+		const done = db
+			.select({
+				result: noteDatabaseRequest.result,
+				at: noteDatabaseRequest.at,
+			})
+			.from(noteDatabaseRequest)
+			.where(eq(noteDatabaseRequest.commandId, commandId))
+			.get();
+		if (!done?.result.length || done.at < clock() - REQUEST_KEPT_MS)
+			return undefined;
+		return storedJson<T>(
+			gunzipSync(done.result).toString("utf8"),
+			"answer to a request",
+			commandId,
+		);
+	};
+
+	const rememberAnswer = (id: string, commandId: string, answer: unknown) =>
+		db
+			.update(noteDatabaseRequest)
+			.set({ result: gzipSync(JSON.stringify(answer), { level: 1 }) })
+			.where(
+				and(
+					eq(noteDatabaseRequest.databaseId, id),
+					eq(noteDatabaseRequest.commandId, commandId),
+				),
+			)
+			.run();
+
+	/**
+	 * Entries of a database were deleted for good: nothing remembered may hold their values. A request that must still not be
+	 * done twice stays, without them.
+	 */
+	const forgetValues = (id: string) => {
+		const rows = db
+			.select({ commandId: noteDatabaseRequest.commandId })
+			.from(noteDatabaseRequest)
+			.where(
+				and(
+					eq(noteDatabaseRequest.databaseId, id),
+					eq(noteDatabaseRequest.holdsValues, true),
+				),
+			)
+			.all();
+		for (const { commandId } of rows) {
+			// Only ids.
+			if (commandId.startsWith(FROM_LIST)) continue;
+			const quick = commandId.startsWith(QUICK)
+				? requested<NotesDbQuickAdded>(commandId)
+				: undefined;
+			if (quick)
+				rememberAnswer(id, commandId, { ...quick, entries: [], inverses: [] });
+			// Its id stays, so that nothing is done twice.
+			else
+				db.update(noteDatabaseRequest)
+					.set({ result: Buffer.alloc(0) })
+					.where(
+						and(
+							eq(noteDatabaseRequest.databaseId, id),
+							eq(noteDatabaseRequest.commandId, commandId),
+						),
+					)
+					.run();
+		}
+	};
+
+	/** A new database from a template, as a page in the tree. Inside a transaction of the caller. */
+	const insertDatabase = (
+		parentId: string | null,
+		title: string,
+		template: NotesDbTemplate,
+		device: string,
+	) => {
+		const node = store.create({ parentId, kind: "page", title });
+		const now = clock();
+		const schema = notesDbTemplate(template, newId);
+		db.insert(noteDatabase)
+			.values({
+				noteId: node.id,
+				schema,
+				schemaAt: now,
+				schemaDevice: device,
+				updatedAt: now,
+			})
+			.run();
+		return { node, schema };
+	};
+
+	/** A sort key after every entry there is. */
+	const lastSort = (loaded: Loaded): string | null => {
+		let last: string | null = null;
+		for (const e of loaded.entries.values())
+			if (last === null || e.sort > last) last = e.sort;
+		return last;
+	};
+
+	// All in one go, without waiting anywhere: two devices adding at once make one new list, not two.
+	const quickAdd: NoteDatabases["quickAdd"] = (input, device) => {
+		const commandId = `${QUICK}${input.commandId}`;
+		const before = requested<NotesDbQuickAdded>(commandId);
+		if (before) return { answer: before, audit: [], made: null };
+		let id = input.id ?? usualList(db, todoLists(db))?.id;
+		let made: string | null = null;
+		try {
+			return client.transaction(() => {
+				if (id === undefined) {
+					id = insertDatabase(null, NOTES_DB_NEW_LIST, "todo", device).node.id;
+					made = id;
+				}
+				row(id);
+				writable(id);
+				const loaded = load(id);
+				const due = input.due ? dbDueColumn(loaded.schema) : null;
+				if (input.due && !due)
+					fail("CONFLICT", "This list has no due date. Choose one first.");
+				const entry: DbEntry = {
+					id: newId(),
+					title: input.title,
+					values: due ? { [due.id]: input.due as JsonValue } : {},
+					sort: orderBetween(lastSort(loaded), null),
+					createdAt: clock(),
+					deletedAt: null,
+					pageId: null,
+				};
+				const done = commit(
+					id,
+					commandId,
+					[{ op: "entry.add", entry }],
+					device,
+					{},
+				);
+				const answer: NotesDbQuickAdded = {
+					...done.answer,
+					databaseId: id,
+					list: store.get(id)?.title ?? "",
+					entryId: entry.id,
+					newList: made !== null,
+				};
+				rememberAnswer(id, commandId, answer);
+				if (input.id === undefined || todoLists(db).some((l) => l.id === id))
+					db.insert(setting)
+						.values({ key: LAST_LIST_KEY, value: id, updatedAt: clock() })
+						.onConflictDoUpdate({
+							target: setting.key,
+							set: { value: id, updatedAt: clock() },
+						})
+						.run();
+				return {
+					answer,
+					audit: [...(made ? ["create"] : []), ...done.audit],
+					made,
+				};
+			})();
+		} catch (error) {
+			// What is in memory may be ahead of the tables.
+			if (id !== undefined) cache.delete(id);
+			throw error;
+		}
+	};
+
+	/**
+	 * The stored form of the pages, made before anything is written: it is the slow part, so it lets others work between
+	 * two slices of it. Nothing of it is in the database yet.
+	 */
+	const pagesOf = async (items: NotesDbFromListInput["items"]) => {
+		const made = new Map<number, { bytes: Uint8Array; text: string }>();
+		for (const [i, { content }] of items.entries()) {
+			if (!content) continue;
+			if (made.size % PAGES_AT_ONCE === 0)
+				await new Promise((resolve) => setImmediate(resolve));
+			const doc = new Y.Doc();
+			doc
+				.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)
+				.applyDelta(slateNodesToInsertDelta(content as never) as never);
+			const bytes = Y.encodeStateAsUpdate(doc);
+			if (bytes.byteLength > NOTES_LIMITS.maxDocBytes)
+				fail("INVALID", "A page of this list is too big.");
+			made.set(i, { bytes, text: plainTextOf(doc) });
+			doc.destroy();
+		}
+		return made;
+	};
+
+	/** The answer to the same request before, while its database is still there and nobody has changed it. */
+	const fromListBefore = (
+		commandId: string,
+	): NotesDbFromListResult | undefined => {
+		const sent = requested<NotesDbFromListResult>(commandId);
+		if (!sent) return undefined;
+		const node = store.get(sent.id);
+		// A changed one is somebody's by now: the lines may not be what it holds, so they get a list of their own.
+		if (node && node.trashedAt === null && stampOf(sent.id) === sent.stamp)
+			return sent;
+		db.delete(noteDatabaseRequest)
+			.where(eq(noteDatabaseRequest.commandId, commandId))
+			.run();
+		return undefined;
+	};
+
+	const livePage = (id: string) => {
+		const node = store.get(id);
+		if (node?.kind !== "page")
+			return fail("NOT_FOUND", "That page is not there any more");
+		if (node.trashedAt !== null)
+			return fail("CONFLICT", "This page is in the trash. Restore it first.");
+		return node;
+	};
+
+	/** The folder a page is in, past the database it may be an entry's page of. */
+	const folderOf = (page: { parentId: string | null }): string | null => {
+		for (let at = page.parentId; at !== null; ) {
+			const node = store.get(at);
+			if (!node) return null;
+			if (node.kind === "folder") return node.id;
+			at = node.parentId;
+		}
+		return null;
+	};
+
+	/** The page as a version would keep it; null when there is no page to keep. */
+	const pageAsItIs = async (id: string | undefined) => {
+		if (id === undefined) return null;
+		const node = livePage(id);
+		const content = await createNoteContentSource(store).slateJson(id);
+		if (content === null || isBlankPage(content)) return null;
+		if (isTooDeepForVersion(content)) fail("INVALID", NOTES_TOO_DEEP);
+		const last = versions.lastEdit(id);
+		return {
+			at: last?.at ?? node.updatedAt,
+			device: last?.device ?? "",
+			json: canonicalContent(content),
+		};
+	};
+
+	/** Changes with everything somebody does to a database or a page of its entries; not with looking at it. */
+	const stampOf = (id: string): string => {
+		const pages = client
+			.prepare(
+				`select n.id, n.title, n.parent_id, n.updated_at, n.trashed_at is not null as gone,
+					(select max(u.seq) from note_update u where u.note_id = n.id) as edit,
+					(select s.up_to_seq from note_snapshot s where s.note_id = n.id) as folded,
+					(select group_concat(t.tag) from note_tag t where t.note_id = n.id) as tags
+					from note n where n.id = ? or n.parent_id = ? order by n.id`,
+			)
+			.all(id, id);
+		const rev = client
+			.prepare("select rev from note_database where note_id = ?")
+			.pluck()
+			.get(id);
+		return createHash("sha256")
+			.update(JSON.stringify([rev, pages]))
+			.digest("base64url");
+	};
+
+	const discardList: NoteDatabases["discardList"] = (input) =>
+		client.transaction(() => {
+			const node = store.get(input.id);
+			if (!node?.database || node.trashedAt !== null) return [];
+			return stampOf(input.id) === input.stamp ? store.trash(input.id) : [];
+		})();
+
+	// All or nothing: one transaction around the database, its entries and the text of their pages.
+	const fromList: NoteDatabases["fromList"] = async (input, device) => {
+		const commandId = `${FROM_LIST}${input.commandId}`;
+		const sent = fromListBefore(commandId);
+		if (sent) return { answer: sent, audit: [], made: [] };
+		for (const { content } of input.items)
+			if (content && !isPageContent(content))
+				fail("INVALID", "The content of an item cannot be a page.");
+		if (input.source !== undefined) livePage(input.source);
+		let id: string | undefined;
+		let copies: FileCopies | undefined;
+		try {
+			// Each page that shows a file gets a copy of its own: the old page's end then takes nothing from it.
+			const shown = input.items.map(({ content }) =>
+				content && input.source !== undefined ? attachmentIdsOf(content) : [],
+			);
+			const wanted = shown.flat();
+			if (wanted.length > 0) {
+				if (!deps.files) throw new Error("there is no storage for files");
+				copies = await deps.files.prepareCopies(wanted);
+			}
+			let at = 0;
+			/** For each copy, the item whose page gets it. */
+			const owner: number[] = [];
+			const items = input.items.map((item, i) => {
+				const ids = shown[i] as string[];
+				if (ids.length === 0) return item;
+				let content = item.content as unknown[];
+				for (const old of ids) {
+					const copy = copies?.ids[at];
+					const name = copies?.names[at];
+					owner[at++] = i;
+					content = copy
+						? (JSON.parse(
+								JSON.stringify(content).replaceAll(
+									noteFileUrl(old),
+									noteFileUrl(copy),
+								),
+							) as unknown[])
+						: content.map((node) => saidMissing(node, noteFileUrl(old), name));
+				}
+				return { ...item, content };
+			});
+			const written = await pagesOf(items);
+			const kept = await pageAsItIs(input.source);
+			// From here on in one go. The same request may have been done while the pages were made.
+			const before = fromListBefore(commandId);
+			if (before) {
+				await copies?.discard();
+				return { answer: before, audit: [], made: [] };
+			}
+			const made = client.transaction(() => {
+				let parentId = input.parentId;
+				if (input.source !== undefined) {
+					parentId = folderOf(livePage(input.source));
+					if (kept !== null)
+						versions.save({
+							noteId: input.source,
+							reason: "deletion",
+							...kept,
+						});
+				}
+				const { node, schema } = insertDatabase(
+					parentId,
+					input.title,
+					"todo",
+					device,
+				);
+				id = node.id;
+				const done = dbDone(schema);
+				if (!done.ok) throw new Error("the to-do template has no done");
+				const withPage = input.items.flatMap(({ title }, i) => {
+					const page = written.get(i);
+					return page ? [{ i, title, ...page }] : [];
+				});
+				const pages = store.createEntryPages(node.id, withPage);
+				const pageOf = new Map(
+					withPage.map((p, n) => [p.i, pages[n] as string]),
+				);
+				owner.forEach((item, n) => {
+					copies?.insert(n, pageOf.get(item) as string);
+				});
+				let sort: string | null = null;
+				const commands = input.items.map((item, i): DbCommand => {
+					sort = orderBetween(sort, null);
+					return {
+						op: "entry.add",
+						entry: {
+							id: newId(),
+							title: item.title,
+							values: item.done
+								? { [done.column.id]: done.option ?? true }
+								: {},
+							sort,
+							createdAt: clock(),
+							deletedAt: null,
+							pageId: pageOf.get(i) ?? null,
+						},
+					};
+				});
+				// Their pages were made just above, live and named as the entry: nothing of them has to follow.
+				const added = commit(node.id, commandId, commands, device, {
+					pagesAsMade: true,
+				});
+				const answer: NotesDbFromListResult = {
+					id: node.id,
+					viewId: schema.views[0]?.id as string,
+					rev: added.answer.rev,
+					stamp: stampOf(node.id),
+				};
+				rememberAnswer(node.id, commandId, answer);
+				return {
+					answer,
+					audit: ["create", ...added.audit],
+					made: [node.id, ...pages],
+					pages,
+				};
+			})();
+			const { pages, ...result } = made;
+			if (pages.length > 0) events.emit({ kind: "content", ids: pages });
+			return result;
+		} catch (error) {
+			if (id !== undefined) cache.delete(id);
+			await copies?.discard();
+			if (error instanceof NeoError) throw error;
+			// Its words may hold some of the text: only the kind of error is said.
+			deps.onError?.(
+				"a list was not turned into a database",
+				new Error((error as Error).name),
+			);
+			return fail(
+				"UNAVAILABLE",
+				"The list could not be turned into a database, so nothing was made.",
+			);
+		} finally {
+			copies?.release();
+		}
 	};
 
 	const forgetRequests = () => {
@@ -1243,7 +1926,7 @@ export function createNoteDatabases(deps: {
 				r.id,
 			);
 			for (const column of schema.columns) {
-				const text = valueText(column, values[column.id]);
+				const text = valueText(column, values[column.id], timeZone);
 				if (text) parts.push(text);
 			}
 		}
@@ -1295,21 +1978,12 @@ export function createNoteDatabases(deps: {
 
 		create(input, device) {
 			return client.transaction(() => {
-				const node = store.create({
-					parentId: input.parentId,
-					kind: "page",
-					title: input.title,
-				});
-				const now = clock();
-				db.insert(noteDatabase)
-					.values({
-						noteId: node.id,
-						schema: notesDbTemplate(input.template, newId),
-						schemaAt: now,
-						schemaDevice: device,
-						updatedAt: now,
-					})
-					.run();
+				const { node } = insertDatabase(
+					input.parentId,
+					input.title,
+					input.template,
+					device,
+				);
 				return { ...node, database: true as const };
 			})();
 		},
@@ -1324,34 +1998,20 @@ export function createNoteDatabases(deps: {
 				schema,
 				stats,
 				hasText: blocks !== null && holdsText(blocks),
+				timeZone,
 			};
 		},
 
 		entries(input) {
 			const loaded = load(input.id);
 			const { schema } = loaded;
-			const view =
-				input.view === undefined
-					? undefined
-					: (schema.views.find((v) => v.id === input.view) ??
-						fail("CONFLICT", "This view was deleted."));
-			let titles: Map<string, string> | undefined;
-			const context: DbContext = {
-				timeZone: input.timeZone,
-				now: clock(),
-				pageTitle: (pageId) => {
-					titles ??= new Map(
-						(
-							client
-								.prepare(
-									"select id, title from note where kind = 'page' and trashed_at is null",
-								)
-								.all() as { id: string; title: string }[]
-						).map((n) => [n.id, n.title]),
-					);
-					return titles.get(pageId);
-				},
-			};
+			const view = viewOf(schema, input.view);
+			const groupBy =
+				input.group ?? (view?.kind === "todo" ? "due" : view?.groupBy);
+			const now = clock();
+			// Days are counted where the server is, whatever the screen that asks says.
+			const today = dayOfInstant(now, timeZone);
+			const context = contextOf(timeZone, now);
 			const filter = input.filter ?? view?.filter;
 			const sorts = input.sorts ?? view?.sorts;
 			const matching = queryEntries(
@@ -1370,25 +2030,50 @@ export function createNoteDatabases(deps: {
 				const sum = sumColumn(schema, matching, column, fn);
 				if (sum !== null) sums[column] = sum;
 			}
-			const groupBy = input.group ?? view?.groupBy;
-			let groups = groupBy
-				? groupEntries(schema, matching, groupBy, context)
-				: undefined;
+			let groups =
+				groupBy === "due"
+					? groupDue(schema, matching, { timeZone, now, today })
+					: groupBy
+						? groupEntries(schema, matching, groupBy, context)
+						: undefined;
+			if (groups && groupBy && view?.kind === "board")
+				groups = boardGroups(schema, groups, groupBy);
 			if (groups && view?.hideEmptyGroups)
 				groups = groups.filter((g) => g.entries.length > 0);
+			const limit = input.limit ?? 100;
+			const answer = {
+				rev: loaded.rev,
+				total: matching.length,
+				sums,
+				...(groupBy === "due" ? { day: today, timeZone, now } : {}),
+			};
+			if (
+				groups &&
+				(input.perGroup !== undefined || input.groupKey !== undefined)
+			)
+				return {
+					...answer,
+					next: null,
+					...pageOfGroups(groups, {
+						limit,
+						...(input.cursor ? { cursor: input.cursor } : {}),
+						...(input.perGroup === undefined
+							? {}
+							: { perGroup: input.perGroup }),
+						...(input.closed ? { closed: input.closed } : {}),
+						...(input.groupKey === undefined
+							? {}
+							: { groupKey: input.groupKey }),
+					}),
+				};
 			const list = groups
 				? groups.flatMap((g, i) =>
 						g.entries.map((entry) => ({ entry, key: `${i}:${entry.id}` })),
 					)
 				: matching.map((entry) => ({ entry, key: entry.id }));
-			const from = input.cursor ? startAfter(input.cursor, list) : 0;
-			const to = Math.min(from + (input.limit ?? 100), list.length);
 			return {
-				rev: loaded.rev,
-				entries: list.slice(from, to).map((item) => item.entry),
-				total: matching.length,
-				next: to < list.length ? cursorAt(to, list) : null,
-				sums,
+				...answer,
+				...pageOfList(list, input.cursor, limit),
 				...(groups
 					? {
 							groups: groups.map((g) => ({
@@ -1401,6 +2086,53 @@ export function createNoteDatabases(deps: {
 			};
 		},
 
+		range(input) {
+			const loaded = load(input.id);
+			const { schema } = loaded;
+			const view = viewOf(schema, input.view);
+			const column = schema.columns.find((c) => c.id === input.column);
+			if (!column) fail("CONFLICT", "This column was deleted.");
+			else if (column.type !== "date")
+				fail("CONFLICT", "This column holds no dates.");
+			const now = clock();
+			const matching = queryEntries(
+				schema,
+				loaded.entries.values(),
+				{
+					filter: input.filter ?? view?.filter,
+					...(input.extra ? { extra: input.extra } : {}),
+					...(input.search ? { search: input.search } : {}),
+				},
+				contextOf(timeZone, now),
+			);
+			const dayOf = dayCounter(timeZone);
+			const without = input.without
+				? matching
+						.filter(
+							(e) =>
+								e.deletedAt === null && !spanOf(e.values[input.column], dayOf),
+						)
+						.sort(compareOwnOrder)
+						.slice(0, input.without)
+				: undefined;
+			const found = entriesInRange(matching, input.column, {
+				from: input.from,
+				to: input.to,
+				timeZone,
+			});
+			const limit = input.limit ?? 500;
+			return {
+				rev: loaded.rev,
+				entries: found.entries.slice(0, limit),
+				more: found.entries.length > limit,
+				undated: found.undated,
+				...(without ? { without } : {}),
+				now,
+				day: dayOfInstant(now, timeZone),
+				timeZone,
+			};
+		},
+
 		entry(id, entryId) {
 			return (
 				load(id).entries.get(entryId) ??
@@ -1409,6 +2141,11 @@ export function createNoteDatabases(deps: {
 		},
 
 		apply,
+		tick,
+		quickAdd,
+		fromList,
+		discardList,
+		todos: (input) => dueLists.todos(input.days ?? NOTES_DB_WEEK_DAYS),
 		openPage,
 		exists,
 		entryByPage(pageId) {
@@ -1421,6 +2158,11 @@ export function createNoteDatabases(deps: {
 		},
 		history,
 		housekeeping,
+
+		onChange(listener) {
+			anyListeners.add(listener);
+			return () => void anyListeners.delete(listener);
+		},
 
 		watch(id, rev, listener) {
 			const current = row(id).rev;
@@ -1463,6 +2205,7 @@ export function createNoteDatabases(deps: {
 			stopped = true;
 			unfollow();
 			listeners.clear();
+			anyListeners.clear();
 		},
 
 		planType(input) {
@@ -1494,43 +2237,4 @@ function newestDeletion(
 ): number {
 	const by = (b.deletedAt ?? 0) - (a.deletedAt ?? 0);
 	return by || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-}
-
-/**
- * A cursor names the last few entries of the page before and where the next one began: an entry that was added, deleted or
- * moved between two pages then neither hides one nor shows one twice.
- */
-const ANCHORS = 3;
-
-function cursorAt(start: number, list: readonly { key: string }[]): string {
-	const last = list.slice(Math.max(0, start - ANCHORS), start);
-	return [start, ...last.map((item) => item.key)].join(",");
-}
-
-function startAfter(cursor: string, list: readonly { key: string }[]): number {
-	const [first, ...anchors] = cursor.split(",");
-	const start = Number(first);
-	if (!Number.isInteger(start) || start < 0)
-		return fail("INVALID", "Bad cursor");
-	const wanted = new Set(anchors);
-	const at = new Map<string, number>();
-	for (const [i, item] of list.entries())
-		if (wanted.has(item.key)) at.set(item.key, i);
-	const found = anchors.flatMap((key, i) => {
-		const now = at.get(key);
-		return now === undefined
-			? []
-			: [{ now, moved: now - (start - anchors.length + i) }];
-	});
-	if (found.length === 0) return Math.min(start, list.length);
-	// How far the entries there have moved: the middle one of three, of two the smaller one. An anchor that moved much
-	// further than that was moved itself and says nothing.
-	const shifts = found.map((f) => f.moved).sort((a, b) => a - b);
-	const usual = (
-		shifts.length === 3
-			? shifts[1]
-			: shifts.sort((a, b) => Math.abs(a) - Math.abs(b))[0]
-	) as number;
-	const last = found.filter((f) => Math.abs(f.moved - usual) <= 1).at(-1);
-	return (last as { now: number }).now + 1;
 }

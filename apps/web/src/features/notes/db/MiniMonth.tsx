@@ -1,8 +1,10 @@
+import { addDays } from "@neo/shared";
 import clsx from "clsx";
 import { type KeyboardEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { dayOfInstant } from "./model";
+import { firstDayOfWeek } from "./views/calendar-model";
 
+/** From Monday. */
 const WEEK = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const MONTHS = [
 	"January",
@@ -19,16 +21,12 @@ const MONTHS = [
 	"December",
 ];
 
-const addDays = (day: string, count: number): string => {
-	const d = new Date(`${day}T12:00:00`);
-	d.setDate(d.getDate() + count);
-	return dayOfInstant(d.getTime());
-};
+// Plain days only, reckoned in UTC: the zone of the device has no say.
+const noonOf = (day: string) => new Date(`${day}T12:00:00Z`);
 
 const addMonths = (day: string, count: number): string => {
 	const [y = 0, m = 1] = day.split("-").map(Number);
-	const d = new Date(y, m - 1 + count, 1, 12);
-	return dayOfInstant(d.getTime());
+	return new Date(Date.UTC(y, m - 1 + count, 1)).toISOString().slice(0, 10);
 };
 
 const spoken = (day: string) => {
@@ -39,14 +37,15 @@ const spoken = (day: string) => {
 /** The same day of another month, or its last one. */
 const sameDay = (day: string, months: number): string => {
 	const [y = 0, m = 1, d = 1] = day.split("-").map(Number);
-	const last = new Date(y, m + months, 0, 12).getDate();
-	return dayOfInstant(
-		new Date(y, m - 1 + months, Math.min(d, last), 12).getTime(),
-	);
+	const last = new Date(Date.UTC(y, m + months, 0)).getUTCDate();
+	return new Date(Date.UTC(y, m - 1 + months, Math.min(d, last)))
+		.toISOString()
+		.slice(0, 10);
 };
 
-/** Monday is 0. */
-const weekday = (day: string) => (new Date(`${day}T12:00:00`).getDay() + 6) % 7;
+/** 0 is the day a week starts with, as the calendar has it. */
+const weekday = (day: string) =>
+	(noonOf(day).getUTCDay() + 7 - (firstDayOfWeek(navigator.language) % 7)) % 7;
 
 /**
  * A month to pick a day from, as a grid: one tab stop, the arrows move by days and weeks, Home and End to the ends of
@@ -62,9 +61,11 @@ export function MiniMonth({
 	onPick(day: string): void;
 }) {
 	const [focus, setFocus] = useState(value ?? today);
+	const from = firstDayOfWeek(navigator.language) - 1;
+	const headings = [...WEEK.slice(from), ...WEEK.slice(0, from)];
 	const month = focus.slice(0, 7);
-	const first = new Date(`${month}-01T12:00:00`);
-	const start = addDays(`${month}-01`, -((first.getDay() + 6) % 7));
+	const first = noonOf(`${month}-01`);
+	const start = addDays(`${month}-01`, -weekday(`${month}-01`));
 	const days = Array.from({ length: 42 }, (_, i) => addDays(start, i));
 
 	const move = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -99,7 +100,7 @@ export function MiniMonth({
 					size="sm"
 					variant="ghost"
 				/>
-				<b>{`${MONTHS[first.getMonth()]} ${first.getFullYear()}`}</b>
+				<b>{`${MONTHS[first.getUTCMonth()]} ${first.getUTCFullYear()}`}</b>
 				<Button
 					aria-label="Next month"
 					icon="chevron-right"
@@ -111,7 +112,7 @@ export function MiniMonth({
 			</div>
 			{/* biome-ignore lint/a11y/useSemanticElements: a grid of buttons, not a table of data */}
 			<div
-				aria-label={`${MONTHS[first.getMonth()]} ${first.getFullYear()}`}
+				aria-label={`${MONTHS[first.getUTCMonth()]} ${first.getUTCFullYear()}`}
 				className="db-days"
 				onKeyDown={move}
 				role="grid"
@@ -120,7 +121,7 @@ export function MiniMonth({
 				{/* biome-ignore lint/a11y/useSemanticElements: see above */}
 				{/* biome-ignore lint/a11y/useFocusableInteractive: the days inside take the focus */}
 				<div className="db-week" role="row">
-					{WEEK.map((d) => (
+					{headings.map((d) => (
 						// biome-ignore lint/a11y/useSemanticElements: see above
 						// biome-ignore lint/a11y/useFocusableInteractive: a heading, not a stop
 						<span className="db-dow" key={d} role="columnheader">

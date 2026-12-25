@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import {
 	NeoError,
 	NoteNode,
@@ -5,13 +6,20 @@ import {
 	NotesDbByPageInput,
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
+	NotesDbDiscardListInput,
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
 	type NotesDbEvent,
+	NotesDbFromListInput,
 	NotesDbIdInput,
 	NotesDbKeepVersionInput,
 	NotesDbPlanTypeInput,
+	NotesDbQuickAddInput,
+	NotesDbRangeInput,
+	NotesDbReminderTimeInput,
 	NotesDbRestoreVersionInput,
+	NotesDbTickInput,
+	NotesDbTodosInput,
 	type NotesDbVersionContent,
 	type NotesDbVersionInfo,
 	NotesDbVersionInput,
@@ -19,6 +27,7 @@ import {
 } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { LookStore } from "../look/store.js";
 import type { StoredDbVersion } from "../notes/db-versions.js";
 import { deleteNoteForever } from "../notes/delete-note.js";
 import type { NotesService } from "../notes/events.js";
@@ -26,6 +35,8 @@ import { authedProcedure, router, sessionActive } from "../trpc.js";
 
 /** More unsent events than this and the device reads anew. */
 const QUEUED_MAX = 50;
+/** Changes within this time after a first one are said with it: the to-dos are read once. */
+const BURST_MS = 250;
 
 // `notes.db.*`: Notes databases. Reading needs view on Notes, everything else change (the access map goes by query and
 // mutation). The audit gets the id of the database, never a title, a column or a value.
@@ -43,6 +54,11 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		const notes = of(ctx);
 		await notes.databases.warm(id);
 		return notes;
+	};
+	const reminders = (ctx: Context) => {
+		const found = notesOf(ctx).reminders;
+		if (!found) throw new NeoError("UNAVAILABLE", "Reminders are not set up");
+		return found;
 	};
 	const device = (ctx: Context) =>
 		(ctx.session as { deviceId: string }).deviceId;
@@ -135,15 +151,72 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		get: authedProcedure
 			.input(NotesDbIdInput)
-			.query(async ({ ctx, input }) =>
-				(await warmed(ctx, input.id)).databases.get(input.id),
-			),
+			.query(async ({ ctx, input }) => ({
+				...(await (await warmed(ctx, input.id)).databases.get(input.id)),
+				// What the owner named this server, as `host.info` says it.
+				serverName: new LookStore(ctx.deps.db).local().name ?? hostname(),
+			})),
 
 		entries: authedProcedure
 			.input(NotesDbEntriesInput)
 			.query(async ({ ctx, input }) =>
 				(await warmed(ctx, input.id)).databases.entries(input),
 			),
+
+		todos: authedProcedure
+			.input(NotesDbTodosInput)
+			.query(({ ctx, input }) => of(ctx).databases.todos(input)),
+
+		reminders: authedProcedure.query(({ ctx }) => reminders(ctx).status()),
+
+		setReminderTime: authedProcedure
+			.input(NotesDbReminderTimeInput)
+			.mutation(({ ctx, input }) => {
+				const status = reminders(ctx).setDayTime(input.time);
+				audit(ctx, "reminderTime", "notes");
+				return status;
+			}),
+
+		// A word, without a value: the to-dos may be others now. Also once at the start, for what a device missed.
+		todosChanged: authedProcedure.subscription(async function* ({
+			ctx,
+			signal,
+		}) {
+			const { databases } = of(ctx);
+			let changed = true;
+			let wake = () => {};
+			const stop = databases.onChange(() => {
+				changed = true;
+				wake();
+			});
+			const abort = () => wake();
+			signal?.addEventListener("abort", abort);
+			try {
+				let burst = 0;
+				while (!signal?.aborted) {
+					if (!changed) {
+						await new Promise<void>((resolve) => {
+							wake = resolve;
+						});
+						continue;
+					}
+					if (burst) await new Promise((resolve) => setTimeout(resolve, burst));
+					burst = BURST_MS;
+					changed = false;
+					// The context was built when the socket opened: a revoked or expired session must not keep receiving.
+					if (!ctx.session || !sessionActive(ctx, ctx.session))
+						throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					yield {};
+				}
+			} finally {
+				signal?.removeEventListener("abort", abort);
+				stop();
+			}
+		}),
+
+		range: authedProcedure
+			.input(NotesDbRangeInput)
+			.query(({ ctx, input }) => of(ctx).databases.range(input)),
 
 		entry: authedProcedure
 			.input(NotesDbEntryInput)
@@ -175,6 +248,44 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				}
 				return pagesKept > 0 ? { ...done.answer, pagesKept } : done.answer;
 			}),
+
+		quickAdd: authedProcedure
+			.input(NotesDbQuickAddInput)
+			.mutation(({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const done = databases.quickAdd(input, device(ctx));
+				for (const action of done.audit)
+					audit(ctx, action, done.answer.databaseId);
+				if (done.made) events.emit({ kind: "tree", ids: [done.made] });
+				return done.answer;
+			}),
+
+		fromList: authedProcedure
+			.input(NotesDbFromListInput)
+			.mutation(async ({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const done = await databases.fromList(input, device(ctx));
+				for (const action of done.audit) audit(ctx, action, done.answer.id);
+				if (done.made.length > 0) events.emit({ kind: "tree", ids: done.made });
+				return done.answer;
+			}),
+
+		discardList: authedProcedure
+			.input(NotesDbDiscardListInput)
+			.mutation(({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const ids = databases.discardList(input);
+				if (ids.length > 0) {
+					audit(ctx, "trash", input.id);
+					events.emit({ kind: "trashed", ids });
+				}
+				return { trashed: ids.length > 0 };
+			}),
+
+		// A value of a cell: no audit line, as for any other.
+		tick: authedProcedure
+			.input(NotesDbTickInput)
+			.mutation(({ ctx, input }) => of(ctx).databases.tick(input, device(ctx))),
 
 		openPage: authedProcedure
 			.input(NotesDbEntryInput)

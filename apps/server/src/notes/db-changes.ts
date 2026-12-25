@@ -33,13 +33,15 @@ interface What {
 export interface DbChanges {
 	/**
 	 * Writes changes into the lists; moving an entry is none. With `typing`, a change of a value goes into the line of the
-	 * same field by the same device when that began less than ten minutes ago. Called inside the change's transaction.
+	 * same field by the same device when that began less than ten minutes ago. A step to `done` starts a line of its own:
+	 * what stands before it is what unticking gives back. Called inside the change's transaction.
 	 */
 	record(
 		databaseId: string,
 		changes: readonly DbFieldChange[],
 		device: string,
 		typing: boolean,
+		done?: { column: string; value: JsonValue },
 	): void;
 	/** Removes the lists of entries that are gone. */
 	forget(databaseId: string, entryIds: readonly string[]): void;
@@ -82,11 +84,12 @@ export function createDbChanges(deps: {
 	);
 
 	return {
-		record(databaseId, changes, device, typing) {
+		record(databaseId, changes, device, typing, done) {
 			const now = clock();
 			for (const { entry, field, before, after } of changes) {
 				if (field === "sort" || sameJson(before, after)) continue;
-				if (typing && field !== "entry" && field !== "deleted") {
+				const toDone = field === done?.column && after === done.value;
+				if (typing && !toDone && field !== "entry" && field !== "deleted") {
 					const last = latest.get(databaseId, entry, field) as
 						| { seq: number; device: string; what: string }
 						| undefined;
@@ -109,7 +112,12 @@ export function createDbChanges(deps: {
 					}
 				}
 				// A line that is not from typing never takes more typing into itself.
-				const what: What = { field, before, after, since: typing ? now : 0 };
+				const what: What = {
+					field,
+					before,
+					after,
+					since: typing && !toDone ? now : 0,
+				};
 				const { lastInsertRowid } = add.run(
 					databaseId,
 					entry,

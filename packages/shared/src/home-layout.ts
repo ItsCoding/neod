@@ -31,6 +31,7 @@ export const GALLERY_TILE_KINDS = [
 	"sessions",
 	"tailscale",
 	"notes",
+	"today",
 	"drop",
 	"assistant",
 	"quick-actions",

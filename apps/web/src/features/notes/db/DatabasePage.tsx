@@ -1,11 +1,19 @@
 // The page of a database below its title: the views, the table and the editor of the cell that is open.
 import {
+	asDate,
 	type DbColumn,
 	type DbCommand,
+	type DbEntry,
 	type DbFilter,
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	dayOfInstant,
+	dbDone,
+	dbDueColumn,
+	dbReminderColumn,
+	isDone,
+	type JsonValue,
 	NOTES_DB_LIMITS,
 	type NoteNode,
 	orderBetween,
@@ -39,6 +47,7 @@ import { CellEditor, type EditorGuard } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
 import { ChangesList } from "./ChangesList";
+import { ChoicesPanel } from "./ChoicesPanel";
 import { type ColumnMode, ColumnPanel } from "./ColumnPanel";
 import {
 	addColumn,
@@ -57,7 +66,6 @@ import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
 import { forgetTyped, keptIn, whyGone } from "./kept";
 import {
-	dayOfInstant,
 	OFFERED_TYPES,
 	orderedColumns,
 	sumChoices,
@@ -69,12 +77,24 @@ import { OwnText } from "./OwnText";
 import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
+import { ReminderEditor } from "./ReminderEditor";
+import { repeatedWords } from "./repeated";
 import { sayLost } from "./say-unsaved";
+import type { DbSnapshot } from "./store";
 import { PART } from "./store";
 import { TypeChangeDialog } from "./TypeChangeDialog";
 import type { Leave } from "./typed-name";
 import { useDbStore } from "./useDbStore";
 import { ViewPanel } from "./ViewPanel";
+import { BoardView } from "./views/BoardView";
+import { boardColumn, statusColumn } from "./views/board-model";
+import { CalendarView } from "./views/CalendarView";
+import { calendarPlace } from "./views/calendar-focus";
+import { firstDayOf } from "./views/calendar-model";
+import { GroupChooser } from "./views/GroupChooser";
+import { stepOrder } from "./views/step-order";
+import { TodoView } from "./views/TodoView";
+import { reminderCommands } from "./views/todo-model";
 import "./db.css";
 
 const NEW_TITLE = "New entry";
@@ -99,6 +119,9 @@ type Popup = { anchor: HTMLElement } & (
 	| { kind: "view"; view: DbView; mode: "menu" | "rename" }
 	| { kind: "row"; entry: string; title: string }
 	| { kind: "sum"; column: string; before: DbSchema }
+	/** The column of a board: of this view, or of a new one. */
+	| { kind: "group"; view: string | null }
+	| { kind: "choices"; column: string; option: string }
 );
 
 /** The entry in the panel. */
@@ -112,6 +135,8 @@ type Panel = {
 	from?: string;
 	/** Opened by an address, which then names whatever the panel shows. */
 	follows?: boolean;
+	/** Opened by an address that names this entry; gone once the panel goes elsewhere. */
+	link?: string;
 };
 
 /** A cell of the table, or the same value in the panel. */
@@ -144,6 +169,8 @@ export function DatabasePage({
 	linked,
 	onLinkedClose,
 	onLinkedMove,
+	linkedEntry,
+	onEntryLinkEnd,
 	onTreeChanged,
 	trashedPages = NO_PAGES,
 	createSocket,
@@ -165,6 +192,10 @@ export function DatabasePage({
 	now?: () => number;
 	/** An entry's page named by the address: its entry is opened in the panel. */
 	linked?: { pageId: string; title: string };
+	/** An entry named by the address: it is opened in the panel. */
+	linkedEntry?: string;
+	/** The panel closed or shows another entry: the address names it no more. */
+	onEntryLinkEnd?: () => void;
 	/** The panel that the address opened was closed. */
 	onLinkedClose?: () => void;
 	/** The panel shows another entry: the address names its page, if it can. False when it names the database. */
@@ -251,8 +282,9 @@ export function DatabasePage({
 						},
 					},
 				),
-			onSaved: (commands) => {
-				let message = words.current.get(commands);
+			onSaved: (commands, repeated) => {
+				const next = repeatedWords(repeated, store.getSnapshot().timeZone);
+				let message = next ?? words.current.get(commands);
 				const added = commands.find((c) => c.op === "entry.add");
 				const set = commands.find((c) => c.op === "entry.set");
 				// The page of an entry carries its title, and goes to the trash with it.
@@ -265,8 +297,8 @@ export function DatabasePage({
 					)
 				)
 					treeChanged.current?.();
-				if (added) message = "Entry added";
-				else if (set) {
+				if (added && !next) message = "Entry added";
+				else if (set && !message) {
 					const title =
 						store.getSnapshot().entry(set.entry)?.title ?? "the entry";
 					// A very long title would cover half a phone.
@@ -290,7 +322,8 @@ export function DatabasePage({
 		onLive?.(db.online ? "synced" : "offline");
 	}, [db.online, onLive]);
 
-	const today = dayOfInstant(now());
+	// The server's day, by its clock.
+	const today = dayOfInstant(now() + db.skew, db.timeZone);
 	const view = db.schema?.views.find((v) => v.id === db.viewId);
 	const desktop = useIsDesktop();
 	const columns = useMemo(
@@ -308,9 +341,10 @@ export function DatabasePage({
 			db.schema && {
 				schema: db.schema,
 				today,
+				timeZone: db.timeZone,
 				pageTitle: (page: string) => pages.find((p) => p.id === page)?.title,
 			},
-		[db.schema, today, pages],
+		[db.schema, today, db.timeZone, pages],
 	);
 
 	const cellElement = useCallback(
@@ -341,6 +375,13 @@ export function DatabasePage({
 		(column: string) => cellElement({ entry: "", column }),
 		[cellElement],
 	);
+	// A line of a to-do list that moves to another group is drawn anew: its editor goes with it.
+	useLayoutEffect(() => {
+		if (!editing || !anchor || anchor.isConnected) return;
+		const now = editedElement(editing);
+		if (now) setAnchor(now);
+	});
+
 	// A column that is gone or hidden has no header: the popup stays by the database.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: looked for again when the columns or the view change
 	useLayoutEffect(() => {
@@ -350,6 +391,8 @@ export function DatabasePage({
 	/** A header's focus back, after the popup or dialog has gone; the database's, if the column has. */
 	const toHead = (column: string) =>
 		focusSoon(() => headElement(column) ?? root.current);
+	/** What the "+" of the views opens once its menu has closed. */
+	const afterAdd = useRef<(() => void) | null>(null);
 	/** Set when a type was picked from the "+", whose menu then leaves the focus to the new column's name. */
 	const adding = useRef(false);
 
@@ -450,6 +493,82 @@ export function DatabasePage({
 		store.setQuery({ viewId: id });
 		place?.onView?.(id);
 	};
+	/** Makes this view, or a new one, a board grouped by a column; `added` is made with it. */
+	const groupBy = (at: string | null, column: string, added?: DbColumn) => {
+		if (!db.schema) return;
+		const commands: DbCommand[] = added
+			? [{ op: "column.add", column: added }]
+			: [];
+		if (at !== null) {
+			commands.push({
+				op: "view.change",
+				view: at,
+				patch: { kind: "board", groupBy: column, collapsed: null },
+			});
+			const name =
+				added?.name ?? db.schema.columns.find((c) => c.id === column)?.name;
+			const was = db.schema.views.find((v) => v.id === at)?.kind;
+			change(
+				commands,
+				was === "board" ? `Grouped by ${name}` : "The view is a board",
+			);
+			return;
+		}
+		const id = newDbId();
+		const name = newViewName(db.schema.views, "Board");
+		commands.push({
+			op: "view.add",
+			view: { id, name, kind: "board", groupBy: column },
+		});
+		if (change(commands, "View added")) showView(id);
+	};
+	const groupByStatus = (at: string | null) => {
+		if (!db.schema) return;
+		const column = statusColumn(db.schema, newDbId);
+		groupBy(at, column.id, column);
+	};
+	/** A table or a to-do list groups by nothing of its own. Filter, sorts and widths are the view's and stay. */
+	const changeKind = (at: string, kind: "table" | "todo" | "calendar") => {
+		closePopup();
+		change(
+			[
+				{
+					op: "view.change",
+					view: at,
+					patch: {
+						kind,
+						groupBy: null,
+						collapsed: null,
+						hideEmptyGroups: null,
+					},
+				},
+			],
+			`The view is a ${kind === "todo" ? "to-do list" : kind}`,
+		);
+	};
+	/** Without the columns it needs the list asks for them itself. */
+	const addTodo = () => {
+		if (!db.schema) return;
+		const id = newDbId();
+		const name = newViewName(db.schema.views, "To do");
+		const view: DbView = { id, name, kind: "todo" };
+		if (change([{ op: "view.add", view }], "View added")) showView(id);
+	};
+	/** Without a date column the calendar asks for one itself. */
+	const addCalendar = () => {
+		if (!db.schema) return;
+		const id = newDbId();
+		const name = newViewName(db.schema.views, "Calendar");
+		const view: DbView = { id, name, kind: "calendar" };
+		if (change([{ op: "view.add", view }], "View added")) showView(id);
+	};
+	/** After a menu or popup has closed, at the button of the views. */
+	const askGroup = (at: string | null) =>
+		setTimeout(() => {
+			const anchor = viewButton.current ?? root.current;
+			if (anchor) openPopup({ kind: "group", anchor, view: at });
+		}, 0);
+
 	const addView = () => {
 		if (!db.schema) return;
 		const id = newDbId();
@@ -538,33 +657,68 @@ export function DatabasePage({
 		setPanel({ entry, gone: false, ...next });
 	};
 
+	const takeForReminders = (column: string) =>
+		change(
+			[{ op: "role.set", role: "reminder", value: { column } }],
+			"Reminders now go by this column",
+		);
+
+	// On a phone the next screen would lie under the panel.
+	const leaveForElsewhere = () => {
+		setEditing(null);
+		closePanel(false);
+	};
+
 	/** The title cell of a row, or else the database. */
 	const toRow = (opener: CellRef | null, row: number) =>
 		focusSoon(() => {
 			const rows = store.getSnapshot().rows;
 			const at = rows[Math.min(row, rows.length - 1)];
+			const entry = opener && store.getSnapshot().entry(opener.entry);
 			const cell =
 				(opener && cellElement(opener)) ??
+				calendarPlace(
+					root.current,
+					opener?.entry,
+					entry && view?.dateBy
+						? firstDayOf(entry, view.dateBy, db.timeZone)
+						: undefined,
+				) ??
 				(at && cellElement({ entry: at.id, column: TITLE_COLUMN }));
 			return cell ?? root.current;
 		});
 
-	const closePanel = () => {
+	const closePanel = (back = true) => {
 		const at = panel;
 		if (!settle()) return;
 		setPanel(null);
 		setWide(false);
 		store.pin(null);
 		if (at?.follows) onLinkedClose?.();
-		toRow(at?.opener ?? null, 0);
+		if (back) toRow(at?.opener ?? null, 0);
 	};
 
-	const rowOfPanel = db.rows.findIndex((e) => e.id === panel?.entry);
+	/** Where the panel's entry stands among what next and previous go through. */
+	const stepsAt = (now: DbSnapshot) =>
+		panel?.entry && now.schema && context
+			? stepOrder({
+					store,
+					db: now,
+					schema: now.schema,
+					view,
+					sorts,
+					context,
+					entry: panel.entry,
+				})
+			: undefined;
+	const steps = stepsAt(db);
 	const step = async (by: 1 | -1) => {
 		// Before the address names another entry.
-		if (!panel || rowOfPanel < 0 || !settle()) return;
-		if (rowOfPanel + by >= db.rows.length) await store.loadMore();
-		const next = store.getSnapshot().rows[rowOfPanel + by];
+		if (!panel || !steps || steps.at < 0 || !settle()) return;
+		if (by === 1) await steps.more?.();
+		const now = stepsAt(store.getSnapshot());
+		if (!now || now.at < 0) return;
+		const next = now.list[now.at + by];
 		if (!next) return;
 		const { opener, follows } = panel;
 		const named = follows && onLinkedMove?.(next.pageId) && next.pageId;
@@ -582,7 +736,10 @@ export function DatabasePage({
 		setWide(false);
 		if (follows) onLinkedClose?.();
 		// The row is gone: the one that takes its place.
-		toRow(null, rowOfPanel);
+		toRow(
+			null,
+			db.rows.findIndex((e) => e.id === entry),
+		);
 	};
 
 	const shown = useRef(panel);
@@ -632,6 +789,38 @@ export function DatabasePage({
 		};
 	}, [linkedPage, ready, store, toast]);
 
+	// An address that names an entry opens it; leaving that address closes what it opened.
+	const followed = useRef<string | null>(null);
+	const settleNow = useRef(settle);
+	settleNow.current = settle;
+	useEffect(() => {
+		if (!linkedEntry) {
+			followed.current = null;
+			setPanel((now) => (now?.link ? null : now));
+			return;
+		}
+		if (!ready || !settleNow.current()) return;
+		followed.current = linkedEntry;
+		const none = { opener: null, link: linkedEntry };
+		setPanel({ ...none, entry: null, gone: false });
+		store.pin(linkedEntry);
+		void store.show(linkedEntry).then((there) => {
+			// Only while the panel still waits for it.
+			setPanel((now) =>
+				now?.link === linkedEntry
+					? { ...none, entry: there ? linkedEntry : null, gone: !there }
+					: now,
+			);
+		});
+	}, [linkedEntry, ready, store]);
+	const endLink = useRef(onEntryLinkEnd);
+	endLink.current = onEntryLinkEnd;
+	useEffect(() => {
+		if (!followed.current || panel?.link === followed.current) return;
+		followed.current = null;
+		endLink.current?.();
+	}, [panel]);
+
 	const setWaiting = useCallback((entry: string, waiting: boolean) => {
 		setPending((now) => {
 			if (now.includes(entry) === waiting) return now;
@@ -663,20 +852,32 @@ export function DatabasePage({
 				toast,
 				typed.what,
 				why,
-				typed.type === "date" ? undefined : typed.text,
+				typed.type === "date" || typed.type === "reminder"
+					? undefined
+					: typed.text,
 			);
 		}
 	}, [db, id, store, toast]);
 
-	const set = (ref: CellRef, value: unknown) =>
-		store.send([
-			{
-				op: "entry.set",
-				entry: ref.entry,
-				column: ref.column,
-				value: value ?? null,
-			},
-		]);
+	const set = (
+		ref: CellRef,
+		value: unknown,
+		refused?: (message: string) => void,
+	) =>
+		store.send(
+			[
+				{
+					op: "entry.set",
+					entry: ref.entry,
+					column: ref.column,
+					value: value ?? null,
+				},
+			],
+			refused &&
+				((result) => {
+					if (!result.ok) refused(result.message);
+				}),
+		);
 
 	// The panel went to another entry, or away, by the address: the editor of its field goes too, and keeps what was typed.
 	const panelEntry = panel?.entry ?? null;
@@ -684,8 +885,11 @@ export function DatabasePage({
 		setEditing((now) => (now?.panel && now.entry !== panelEntry ? null : now));
 	}, [panelEntry]);
 
-	const addEntry = () => {
-		if (!settle()) return;
+	/** A new entry with the values that keep it in what is shown, and these over them. */
+	const newEntry = (
+		title: string,
+		values: Record<string, JsonValue> = {},
+	): string | null => {
 		const last = db.rows.reduce<string | null>(
 			(max, e) => (max === null || e.sort > max ? e.sort : max),
 			null,
@@ -696,17 +900,19 @@ export function DatabasePage({
 				op: "entry.add",
 				entry: {
 					id: entryId,
-					title: NEW_TITLE,
+					title,
 					values: db.schema
 						? {
-								...prefill(db.schema, filter, today),
+								...prefill(db.schema, filter, db.due?.day ?? today),
 								// What the place shows is what the new entry has to be.
-								...prefill(db.schema, place?.extra, today),
+								...prefill(db.schema, place?.extra, db.due?.day ?? today),
+								...values,
 							}
 						: {},
 					// With entries not read yet, or filtered out, the last key is not known: one by the clock comes after all.
 					sort:
 						db.hasMore ||
+						view?.kind === "calendar" ||
 						filter?.conditions.length ||
 						place?.extra?.conditions.length ||
 						db.query.search
@@ -718,9 +924,48 @@ export function DatabasePage({
 				},
 			},
 		]);
-		if (!added) return;
+		if (!added) return null;
 		store.hold(entryId);
-		open({ entry: entryId, column: TITLE_COLUMN });
+		return entryId;
+	};
+
+	const addEntry = () => {
+		// A calendar adds on a day.
+		if (view?.kind === "calendar") {
+			const add = root.current?.querySelector<HTMLElement>("[data-cal-new]");
+			if (add) add.click();
+			else toast("Choose a date column first.", { kind: "info" });
+			return;
+		}
+		if (view?.kind === "board" && db.schema) {
+			if (boardColumn(db.schema, view).problem) {
+				toast("Choose a column to group by first.", { kind: "info" });
+				return;
+			}
+		}
+		// A to-do list has its own line for this.
+		if (view?.kind === "todo") {
+			const at = root.current?.querySelector<HTMLElement>(
+				"[data-todo-new], [data-todo-open]",
+			);
+			if (!at) toast("Choose the columns of the list first.", { kind: "info" });
+			else if (at.matches("[data-todo-open]")) at.click();
+			else at.focus();
+			return;
+		}
+		if (!settle()) return;
+		const entryId = newEntry(NEW_TITLE);
+		if (entryId) open({ entry: entryId, column: TITLE_COLUMN });
+	};
+
+	const tick = (entry: DbEntry, done: boolean) => {
+		const commands = store.tick(entry.id, done);
+		if (!commands) return;
+		// Its "Undo" would take back this tick, not what it names.
+		saved.current?.dismiss();
+		const title =
+			entry.title.length > 60 ? `${entry.title.slice(0, 60)}…` : entry.title;
+		words.current.set(commands, `${done ? "Done" : "Not done"}: ${title}`);
 	};
 
 	/** Whether the text of an entry's page had the keyboard last: its undo is then the one that is meant. */
@@ -735,6 +980,20 @@ export function DatabasePage({
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		// The text answers the key itself, from wherever it is (editor/undo-stays-outside.ts).
 		if (event.target === panelRef.current && inText.current) return;
+		// N: the line of a to-do list.
+		if (
+			event.key.toLowerCase() === "n" &&
+			view?.kind === "todo" &&
+			!(event.ctrlKey || event.metaKey || event.altKey) &&
+			!(event.target as HTMLElement).matches(
+				"textarea, select, input:not([type=checkbox]), [contenteditable=true] *, [contenteditable=true]",
+			) &&
+			event.currentTarget.contains(event.target as Node)
+		) {
+			event.preventDefault();
+			addEntry();
+			return;
+		}
 		if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
 		// A text field has its own undo.
 		const target = event.target as HTMLElement;
@@ -841,6 +1100,59 @@ export function DatabasePage({
 	const filtered = onlyHere || (filter?.conditions.length ?? 0) > 0;
 	const nothing = none && !empty && (filtered || db.query.search !== "");
 	const full = (db.stats?.live ?? 0) >= NOTES_DB_LIMITS.entries;
+	const todo = view?.kind === "todo";
+
+	/** What is said when there is nothing to show, below the table or the board. */
+	const states = (
+		<>
+			{empty ? (
+				<Empty
+					actions={
+						locked ? undefined : (
+							<Button icon="plus" onClick={addEntry} variant="primary">
+								New entry
+							</Button>
+						)
+					}
+					icon="table"
+					text={`An entry is one ${view?.kind === "board" ? "card" : "line"} here, with a page of its own behind it.`}
+					title="No entries yet"
+				/>
+			) : null}
+			{db.unread ? (
+				<Empty
+					icon="table"
+					text="They are shown when the connection is back."
+					title="The entries of this view cannot be read without a connection"
+				/>
+			) : null}
+			{nothing ? (
+				<Empty
+					actions={
+						<>
+							{filtered ? (
+								<Button
+									disabled={!db.online}
+									onClick={() =>
+										onlyHere && place
+											? place.onExtra?.(undefined)
+											: setFilter(undefined)
+									}
+								>
+									Clear the filter
+								</Button>
+							) : null}
+							{db.query.search ? (
+								<Button onClick={closeSearch}>Clear the search</Button>
+							) : null}
+						</>
+					}
+					icon="search"
+					title="Nothing matches"
+				/>
+			) : null}
+		</>
+	);
 
 	const popupContent = () => {
 		if (!popup) return null;
@@ -906,6 +1218,96 @@ export function DatabasePage({
 						change([{ op: "view.change", view: seenView.id, patch: { name } }])
 					}
 					view={seenView}
+					more={[
+						...(seenView.kind === "todo" && !dbReminderColumn(schema)
+							? [
+									{
+										icon: "bell" as const,
+										label: "Add reminders and repeats",
+										onClick: () => {
+											closePopup();
+											change(
+												reminderCommands(schema, newDbId),
+												"Reminders and repeats added",
+											);
+										},
+									},
+								]
+							: []),
+						...(seenView.kind === "board"
+							? [
+									{
+										icon: "layers" as const,
+										label: "Group by…",
+										onClick: () => {
+											setPopup(null);
+											askGroup(seenView.id);
+										},
+									},
+									{
+										icon: seenView.hideEmptyGroups
+											? ("eye" as const)
+											: ("eye-off" as const),
+										label: seenView.hideEmptyGroups
+											? "Show empty groups"
+											: "Hide empty groups",
+										onClick: () => {
+											closePopup();
+											change([
+												{
+													op: "view.change",
+													view: seenView.id,
+													patch: {
+														hideEmptyGroups: seenView.hideEmptyGroups
+															? null
+															: true,
+													},
+												},
+											]);
+										},
+									},
+								]
+							: []),
+						...(seenView.kind === "table"
+							? []
+							: [
+									{
+										icon: "table" as const,
+										label: "Change to table",
+										onClick: () => changeKind(seenView.id, "table"),
+									},
+								]),
+						...(seenView.kind === "board"
+							? []
+							: [
+									{
+										icon: "kanban" as const,
+										label: "Change to board…",
+										onClick: () => {
+											setPopup(null);
+											askGroup(seenView.id);
+										},
+									},
+								]),
+						...(seenView.kind === "calendar"
+							? []
+							: [
+									{
+										icon: "calendar" as const,
+										label: "Change to calendar",
+										onClick: () => changeKind(seenView.id, "calendar"),
+									},
+								]),
+						...(seenView.kind === "todo"
+							? []
+							: [
+									{
+										icon: "list-todo" as const,
+										label: "Change to to-do list",
+										onClick: () => changeKind(seenView.id, "todo"),
+									},
+								]),
+					]}
 				/>
 			);
 		}
@@ -926,6 +1328,54 @@ export function DatabasePage({
 					of={db.rows.length}
 					title={popup.title}
 				/>
+			);
+		}
+		if (popup.kind === "group") {
+			const to = popup.view;
+			const at = views.find((v) => v.id === to);
+			const choose = (act: () => void) => {
+				closePopup();
+				act();
+			};
+			return (
+				<>
+					<div className="menu-h">Group the board by</div>
+					<GroupChooser
+						blocked={
+							popup.view !== null && !at
+								? "This view was deleted meanwhile."
+								: offline
+						}
+						current={at?.groupBy}
+						onColumn={(column) => choose(() => groupBy(to, column))}
+						onStatus={() => choose(() => groupByStatus(to))}
+						schema={schema}
+					/>
+				</>
+			);
+		}
+		if (popup.kind === "choices") {
+			const column = schema.columns.find((c) => c.id === popup.column);
+			const why = column ? offline : "This column was deleted meanwhile.";
+			return (
+				<>
+					{why ? (
+						<p className="err db-note" role="alert">
+							{why}
+						</p>
+					) : null}
+					{column ? (
+						<ChoicesPanel
+							blocked={why !== null}
+							change={changeColumns}
+							column={column}
+							databaseId={id}
+							leave={popupLeave}
+							onDone={closePopup}
+							start={popup.option}
+						/>
+					) : null}
+				</>
 			);
 		}
 		const column = lastSeen(schema, popup);
@@ -1030,15 +1480,58 @@ export function DatabasePage({
 								>
 									<Icon name="more-horizontal" size="sm" />
 								</button>
-								<button
-									aria-label="Add a view"
-									className="db-viewbtn"
-									disabled={views.length >= 20}
-									onClick={addView}
-									type="button"
-								>
-									<Icon name="plus" size="sm" />
-								</button>
+								<Menu
+									items={[
+										{ heading: "New view (20 at most)" },
+										{
+											label: "Table",
+											icon: "table",
+											onSelect: () => {
+												afterAdd.current = addView;
+											},
+										},
+										{
+											label: "Board",
+											icon: "kanban",
+											onSelect: () => {
+												afterAdd.current = () => askGroup(null);
+											},
+										},
+										{
+											label: "Calendar",
+											icon: "calendar",
+											onSelect: () => {
+												afterAdd.current = addCalendar;
+											},
+										},
+										{
+											label: "To-do list",
+											icon: "list-todo",
+											onSelect: () => {
+												afterAdd.current = addTodo;
+											},
+										},
+									]}
+									onCloseAutoFocus={(event) => {
+										const next = afterAdd.current;
+										afterAdd.current = null;
+										if (!next) return;
+										// What opens now keeps the keyboard.
+										event.preventDefault();
+										setTimeout(next, 0);
+									}}
+									label="Add a view"
+									trigger={
+										<button
+											aria-label="Add a view"
+											className="db-viewbtn"
+											disabled={views.length >= 20}
+											type="button"
+										>
+											<Icon name="plus" size="sm" />
+										</button>
+									}
+								/>
 							</>
 						)}
 					</div>
@@ -1063,23 +1556,26 @@ export function DatabasePage({
 						>
 							Filter
 						</Button>
-						<Button
-							aria-haspopup="dialog"
-							className={sorts?.length ? "db-on" : undefined}
-							disabled={!view}
-							icon="arrows-up-down"
-							onClick={(event) =>
-								view &&
-								openPopup({
-									kind: "sort",
-									anchor: event.currentTarget,
-									view: view.id,
-								})
-							}
-							size="sm"
-						>
-							Sort
-						</Button>
+						{/* A to-do list is ordered by its dates. */}
+						{todo ? null : (
+							<Button
+								aria-haspopup="dialog"
+								className={sorts?.length ? "db-on" : undefined}
+								disabled={!view}
+								icon="arrows-up-down"
+								onClick={(event) =>
+									view &&
+									openPopup({
+										kind: "sort",
+										anchor: event.currentTarget,
+										view: view.id,
+									})
+								}
+								size="sm"
+							>
+								Sort
+							</Button>
+						)}
 						{locked || !view ? null : (
 							<Menu
 								align="end"
@@ -1121,7 +1617,7 @@ export function DatabasePage({
 							size="sm"
 							variant="primary"
 						>
-							{desktop ? "New entry" : "New"}
+							{desktop && !todo ? "New entry" : "New"}
 						</Button>
 					</div>
 				</div>
@@ -1165,7 +1661,7 @@ export function DatabasePage({
 					onFilter={db.online ? setFilter : undefined}
 					onSorts={db.online ? setSorts : undefined}
 					schema={schema}
-					sorts={sorts ?? []}
+					sorts={todo ? [] : (sorts ?? [])}
 				/>
 			)}
 			{full && !locked ? (
@@ -1178,164 +1674,243 @@ export function DatabasePage({
 					</Banner>
 				</div>
 			) : null}
-			{view && view.kind !== "table" ? (
+			{view &&
+			view.kind !== "table" &&
+			view.kind !== "board" &&
+			view.kind !== "calendar" &&
+			!todo ? (
 				<p className="db-kind">This view is shown here as a table.</p>
 			) : null}
-			<div className="db-scroll scroll-thin">
-				<DbTable
-					addColumn={
-						locked ? null : (
-							<Menu
-								items={[
-									{ heading: "New column (50 at most)" },
-									...OFFERED_TYPES.map((type) => ({
-										label: typeInfo(type).label,
-										icon: typeInfo(type).icon,
-										// After the menu has closed, so that it does not take the focus from the name.
-										onSelect: () => {
-											adding.current = true;
-											setTimeout(() => newColumn(type), 0);
-										},
-									})),
-									{
-										node: (
-											<p className="dim t11 db-note db-things-note">
-												A neod thing is a machine, stack, container, share,
-												backup or saved server.
-											</p>
-										),
-									},
-								]}
-								label="New column"
-								onCloseAutoFocus={(event) => {
-									if (adding.current) event.preventDefault();
-									adding.current = false;
-								}}
-								trigger={
-									<button
-										aria-label="Add a column"
-										className="db-addcol"
-										disabled={schema.columns.length >= 50}
-										type="button"
-									>
-										<Icon name="plus" size="sm" />
-									</button>
-								}
-							/>
-						)
-					}
-					onColumn={(id) => openColumn(id)}
+			{view?.kind === "calendar" ? (
+				<CalendarView
+					change={change}
+					context={context}
+					db={db}
+					full={full}
+					key={view.id}
+					locked={locked}
+					narrowed={filtered || db.query.search !== ""}
+					onAdd={(day) => {
+						const column = view.dateBy;
+						const made =
+							column &&
+							newEntry(NEW_TITLE, { [column]: { time: false, start: day } });
+						// Not `showEntry`: neod does not know the entry yet, and is not asked for it.
+						if (!made || !settle()) return;
+						store.pin(made);
+						setPanel({
+							entry: made,
+							gone: false,
+							opener: { entry: made, column: TITLE_COLUMN },
+						});
+					}}
 					onLeave={place?.onLeave}
-					onWidth={(id, width) => changeView(widthPatch(view, id, width))}
-					openColumn={menu?.column}
-					addRow={
-						locked || full || empty ? null : (
-							<button className="db-addbtn" onClick={addEntry} type="button">
-								+ New entry
-							</button>
-						)
+					onOpen={(entry) =>
+						showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
 					}
+					readOnly={readOnly}
+					sorts={sorts}
+					store={store}
+					view={view}
+				/>
+			) : view?.kind === "board" ? (
+				<BoardView
+					change={change}
 					columns={columns}
 					context={context}
-					foot={foot}
-					keep={[editing?.entry, panel?.entry].filter((e): e is string => !!e)}
-					onFoot={
-						locked
-							? undefined
-							: (column, anchor) =>
-									openPopup({ kind: "sum", anchor, column, before: schema })
+					db={db}
+					editing={editing?.entry}
+					filters={[filter, place?.extra]}
+					full={full}
+					locked={locked}
+					now={now}
+					onChoices={(column, option, anchor) =>
+						openPopup({ kind: "choices", anchor, column, option })
 					}
-					onMove={locked ? undefined : moveEntry}
-					onRow={
-						locked
-							? undefined
-							: (id, anchor) =>
-									openPopup({
-										kind: "row",
-										anchor,
-										entry: id,
-										title: db.entry(id)?.title ?? "",
-									})
+					onColumn={(column) => groupBy(view.id, column)}
+					onLeave={place?.onLeave}
+					onOpen={(entry) =>
+						showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
 					}
-					name={name}
-					onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
-					titleOpens={!desktop}
-					onClear={(ref) => set(ref, undefined)}
-					onEdit={open}
-					onToggle={(ref) => {
-						const at = db.entry(ref.entry)?.values[ref.column];
-						set(ref, at === true ? undefined : true);
-					}}
-					readOnly={locked}
-					rows={db.rows}
-					total={db.total}
-				/>
-				{empty ? (
-					<Empty
-						actions={
-							locked ? undefined : (
-								<Button icon="plus" onClick={addEntry} variant="primary">
-									New entry
-								</Button>
+					onStatus={() => groupByStatus(view.id)}
+					onTitle={(entry) => open({ entry, column: TITLE_COLUMN })}
+					sorts={sorts}
+					store={store}
+					view={view}
+				>
+					{states}
+				</BoardView>
+			) : todo && !db.unread ? (
+				<div className="db-scroll scroll-thin">
+					<TodoView
+						block={place !== undefined}
+						columns={columns}
+						context={context}
+						due={db.due}
+						full={full}
+						loadingGroups={db.loadingGroups}
+						locked={locked}
+						online={db.online}
+						narrowed={filtered || db.query.search !== ""}
+						onAdd={(title, date) => {
+							const due = dbDueColumn(schema)?.id;
+							return (
+								newEntry(
+									title,
+									date && due ? { [due]: { time: false, start: date } } : {},
+								) !== null
+							);
+						}}
+						onClearFilter={
+							filtered && db.online
+								? () =>
+										onlyHere && place
+											? place.onExtra?.(undefined)
+											: setFilter(undefined)
+								: undefined
+						}
+						onClearSearch={db.query.search ? closeSearch : undefined}
+						onClock={() => store.clockTick()}
+						onDate={(entry, column) => open({ entry, column })}
+						onDelete={(entry) =>
+							change(
+								[{ op: "entry.delete", entry: entry.id, at: now() }],
+								"Entry deleted",
 							)
 						}
-						icon="table"
-						text="An entry is one line here, with a page of its own behind it."
-						title="No entries yet"
-					/>
-				) : null}
-				{db.unread ? (
-					<Empty
-						icon="table"
-						text="They are shown when the connection is back."
-						title="The entries of this view cannot be read without a connection"
-					/>
-				) : null}
-				{nothing ? (
-					<Empty
-						actions={
-							<>
-								{filtered ? (
-									<Button
-										disabled={!db.online}
-										onClick={() =>
-											onlyHere && place
-												? place.onExtra?.(undefined)
-												: setFilter(undefined)
-										}
-									>
-										Clear the filter
-									</Button>
-								) : null}
-								{db.query.search ? (
-									<Button onClick={closeSearch}>Clear the search</Button>
-								) : null}
-							</>
+						onDoneOpen={(isOpen) => store.setDoneOpen(isOpen)}
+						onGroup={(key) => void store.loadDueGroup(key)}
+						onLeave={place?.onLeave}
+						onMove={(entry, sort) =>
+							change([{ op: "entry.move", entry, sort }])
 						}
-						icon="search"
-						title="Nothing matches"
+						onOpen={(entry) =>
+							showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
+						}
+						onRoles={(commands) => change(commands, "To-do list set up")}
+						onTick={tick}
+						readOnly={readOnly}
+						say={(message) => toast(message, { kind: "info" })}
+						schema={schema}
 					/>
-				) : null}
-				<p className="sr-only" role="status">
-					{menu ? "" : said}
-				</p>
-				{db.hasMore ? (
-					<div className="db-more">
-						<span>
-							Showing {db.rows.length.toLocaleString("en-GB")} of{" "}
-							{db.total.toLocaleString("en-GB")}
-						</span>
-						<Button
-							loading={db.loadingMore}
-							onClick={() => void store.loadMore()}
-							size="sm"
-						>
-							{`Load ${PART} more`}
-						</Button>
-						<span>Search looks through all of them.</span>
-					</div>
-				) : null}
-			</div>
+					<p className="sr-only" role="status">
+						{menu ? "" : said}
+					</p>
+				</div>
+			) : (
+				<div className="db-scroll scroll-thin">
+					<DbTable
+						addColumn={
+							locked ? null : (
+								<Menu
+									items={[
+										{ heading: "New column (50 at most)" },
+										...OFFERED_TYPES.map((type) => ({
+											label: typeInfo(type).label,
+											icon: typeInfo(type).icon,
+											// After the menu has closed, so that it does not take the focus from the name.
+											onSelect: () => {
+												adding.current = true;
+												setTimeout(() => newColumn(type), 0);
+											},
+										})),
+										{
+											node: (
+												<p className="dim t11 db-note db-things-note">
+													A neod thing is a machine, stack, container, share,
+													backup or saved server.
+												</p>
+											),
+										},
+									]}
+									label="New column"
+									onCloseAutoFocus={(event) => {
+										if (adding.current) event.preventDefault();
+										adding.current = false;
+									}}
+									trigger={
+										<button
+											aria-label="Add a column"
+											className="db-addcol"
+											disabled={schema.columns.length >= 50}
+											type="button"
+										>
+											<Icon name="plus" size="sm" />
+										</button>
+									}
+								/>
+							)
+						}
+						onColumn={(id) => openColumn(id)}
+						onLeave={place?.onLeave}
+						onWidth={(id, width) => changeView(widthPatch(view, id, width))}
+						openColumn={menu?.column}
+						addRow={
+							locked || full || empty ? null : (
+								<button className="db-addbtn" onClick={addEntry} type="button">
+									+ New entry
+								</button>
+							)
+						}
+						columns={columns}
+						context={context}
+						foot={foot}
+						keep={[editing?.entry, panel?.entry].filter(
+							(e): e is string => !!e,
+						)}
+						onFoot={
+							locked
+								? undefined
+								: (column, anchor) =>
+										openPopup({ kind: "sum", anchor, column, before: schema })
+						}
+						onMove={locked ? undefined : moveEntry}
+						onRow={
+							locked
+								? undefined
+								: (id, anchor) =>
+										openPopup({
+											kind: "row",
+											anchor,
+											entry: id,
+											title: db.entry(id)?.title ?? "",
+										})
+						}
+						name={name}
+						onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
+						titleOpens={!desktop}
+						onClear={(ref) => set(ref, undefined)}
+						onEdit={open}
+						onToggle={(ref) => {
+							const at = db.entry(ref.entry)?.values[ref.column];
+							set(ref, at === true ? undefined : true);
+						}}
+						readOnly={locked}
+						rows={db.rows}
+						total={db.total}
+					/>
+					{states}
+					<p className="sr-only" role="status">
+						{menu ? "" : said}
+					</p>
+					{db.hasMore ? (
+						<div className="db-more">
+							<span>
+								Showing {db.rows.length.toLocaleString("en-GB")} of{" "}
+								{db.total.toLocaleString("en-GB")}
+							</span>
+							<Button
+								loading={db.loadingMore}
+								onClick={() => void store.loadMore()}
+								size="sm"
+							>
+								{`Load ${PART} more`}
+							</Button>
+							<span>Search looks through all of them.</span>
+						</div>
+					) : null}
+				</div>
+			)}
 			{place ? null : (
 				<OwnText
 					createSocket={createSocket}
@@ -1369,7 +1944,10 @@ export function DatabasePage({
 						</div>
 					) : null}
 					<CellEditor
+						away={leaveForElsewhere}
 						blocked={cellNotice !== null || locked}
+						now={now}
+						take={takeForReminders}
 						schema={schema}
 						change={changeColumns}
 						close={() => close(true)}
@@ -1391,8 +1969,12 @@ export function DatabasePage({
 						lost={!!(cellGone || entryGone)}
 						notify={(message) => toast(message, { kind: "error" })}
 						pages={pages}
-						save={(value) => (entryGone ? false : set(editing, value))}
+						save={(value, refused) =>
+							entryGone ? false : set(editing, value, refused)
+						}
 						today={today}
+						timeZone={db.timeZone}
+						serverName={db.serverName}
 						upload={(file) => store.upload(file)}
 					/>
 				</CellPopup>
@@ -1409,18 +1991,53 @@ export function DatabasePage({
 					locked={locked}
 					name={name}
 					notice={db.online ? null : OFFLINE}
-					onClose={closePanel}
+					onClose={() => closePanel()}
 					onDelete={deleteEntry}
 					onField={(column) => {
 						if (panel?.entry) open({ entry: panel.entry, column, panel: true });
 					}}
 					onFull={setWide}
 					onNext={
-						rowOfPanel >= 0 && (rowOfPanel < db.rows.length - 1 || db.hasMore)
+						steps &&
+						steps.at >= 0 &&
+						(steps.at < steps.list.length - 1 || steps.more)
 							? () => void step(1)
 							: undefined
 					}
-					onPrevious={rowOfPanel > 0 ? () => void step(-1) : undefined}
+					onPrevious={steps && steps.at > 0 ? () => void step(-1) : undefined}
+					inline={(column, of) => {
+						if (column.type !== "reminder" || readOnly) return null;
+						const due = dbDueColumn(schema);
+						const done = dbDone(schema);
+						const ref = { entry: of.id, column: column.id };
+						return (
+							<ReminderEditor
+								away={leaveForElsewhere}
+								blocked={!db.online}
+								now={now}
+								take={() => takeForReminders(column.id)}
+								column={column}
+								done={done.ok && isDone(done, of)}
+								due={due ? asDate(of.values[due.id]) : null}
+								entry={of}
+								key={`${of.id}:${column.id}`}
+								keptKey={`${id}:${cellKey(ref)}`}
+								keptOf={{
+									databaseId: id,
+									what: `${column.name} of ${of.title}`,
+									entry: of.id,
+									column: column.id,
+									type: column.type,
+								}}
+								lost={db.gone(of.id) || of.deletedAt !== null}
+								ruling={dbReminderColumn(schema)?.id === column.id}
+								save={(value, refused) => set(ref, value, refused)}
+								timeZone={db.timeZone}
+								today={today}
+								value={of.values[column.id]}
+							/>
+						);
+					}}
 					changes={(of) => (
 						<ChangesList
 							context={context}
@@ -1473,7 +2090,13 @@ export function DatabasePage({
 										online={db.online}
 										deleted={of.deletedAt !== null}
 										entryId={of.id}
-										notify={(message, kind) => toast(message, { kind })}
+										notify={(message, kind, action) =>
+											toast(message, {
+												kind,
+												...(action ? { action, duration: 10_000 } : {}),
+											})
+										}
+										title={of.title}
 										onPagesChanged={() => treeChanged.current?.()}
 										onPending={(waiting) => setWaiting(of.id, waiting)}
 										openPage={() => store.openPage(of.id)}
@@ -1585,6 +2208,7 @@ export function DatabasePage({
 				<HistoryDialog
 					name={name}
 					now={now()}
+					timeZone={db.timeZone}
 					onBringBack={async (entryId) => {
 						// The change is made to an entry that is at hand.
 						if (await store.show(entryId))
@@ -1622,17 +2246,21 @@ export function DatabasePage({
 							? popup.anchor
 							: (root.current as HTMLElement)
 					}
-					key={`${popup.kind}:${"view" in popup ? (typeof popup.view === "string" ? popup.view : popup.view.id) : ""}`}
+					key={`${popup.kind}:${"view" in popup ? (typeof popup.view === "string" ? popup.view : (popup.view?.id ?? "new")) : ""}`}
 					label={
 						popup.kind === "filter"
 							? "Filter"
 							: popup.kind === "sort"
 								? "Sort"
-								: popup.kind === "view"
-									? `View ${popup.view.name}`
-									: popup.kind === "row"
-										? `Move ${popup.title}`
-										: "Below the column"
+								: popup.kind === "group"
+									? "Group by"
+									: popup.kind === "choices"
+										? `Choices of ${schema.columns.find((c) => c.id === popup.column)?.name ?? "a column"}`
+										: popup.kind === "view"
+											? `View ${popup.view.name}`
+											: popup.kind === "row"
+												? `Move ${popup.title}`
+												: "Below the column"
 					}
 					onDismiss={(reason) => {
 						// A filter has nothing to give up: Escape keeps what was typed, as a click does.

@@ -112,3 +112,23 @@ describe("the feed of neod's things", () => {
 		expect(asked.map((a) => a.length)).toEqual([100, 30]);
 	});
 });
+
+it("cuts long ids into requests an address can hold", async () => {
+	vi.useFakeTimers();
+	const sizes: number[] = [];
+	const status = vi.fn(async ({ refs }: { refs: { id: string }[] }) => {
+		sizes.push(encodeURIComponent(JSON.stringify({ refs })).length);
+		return { things: refs.map((ref) => ({ kind: "machine", ...ref })) };
+	});
+	const feed = createThingFeed({ status } as never, () => 0);
+	for (let i = 0; i < 100; i++)
+		feed.watch({ kind: "machine", id: `${i}-${"é".repeat(190)}` });
+	feed.setActive(true);
+	await vi.advanceTimersByTimeAsync(100);
+	expect(Math.max(...sizes)).toBeLessThan(8000);
+	expect(
+		status.mock.calls.reduce((n, [input]) => n + input.refs.length, 0),
+	).toBe(100);
+	feed.setActive(false);
+	vi.useRealTimers();
+});

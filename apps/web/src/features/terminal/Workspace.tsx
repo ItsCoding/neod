@@ -47,6 +47,7 @@ import {
 	whereOf,
 } from "./close-ask";
 import { currentDevice } from "./device";
+import { FromNoteBar, type FromNoteState, useFromNote } from "./FromNoteBar";
 import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
 import { HistoryViewer } from "./HistoryViewer";
@@ -587,6 +588,8 @@ export function Workspace({
 	const termRef = useRef<XtermHandle | null>(null);
 	const socketRef = useRef<TerminalSocket | null>(null);
 	const [size, setSize] = useState(FALLBACK_SIZE);
+	// A line from a note, offered below the terminal (FromNoteBar).
+	const fromNoteRef = useRef<FromNoteState | null>(null);
 	// Sticky Ctrl/Alt of the phone key bar; the next typed character takes them too.
 	const [mods, setMods] = useState(NO_MODIFIERS);
 	const modsRef = useRef(mods);
@@ -614,6 +617,7 @@ export function Workspace({
 			scheme: resolveScheme(first.scheme, firstTheme),
 			renderer: firstRenderer,
 			onInput: (bytes) => {
+				fromNoteRef.current?.typed(bytes);
 				const armed = modsRef.current;
 				// One typed character takes the armed modifiers and clears them; paste and escape sequences do not.
 				if ((armed.ctrl || armed.alt) && bytes.length === 1) {
@@ -681,7 +685,9 @@ export function Workspace({
 
 	const io = useMemo(
 		() => ({
-			onData: (bytes: Uint8Array) => termRef.current?.write(bytes),
+			onData: (bytes: Uint8Array) => {
+				termRef.current?.write(bytes);
+			},
 			onReset: () => termRef.current?.reset(),
 			getSize: () => termRef.current?.size() ?? FALLBACK_SIZE,
 			onClipboard: (entry: ClipboardEntry, info: { controller: boolean }) =>
@@ -767,6 +773,21 @@ export function Workspace({
 		socket.state,
 	);
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
+	const fromNote = useFromNote(sessionId, {
+		interactive,
+		mirror: socket.state === "live" && socket.role === "mirror",
+		ended: socket.state === "ended",
+		paste: (line) => {
+			// An armed Ctrl or Alt of the key bar must not take a character of it.
+			modsRef.current = NO_MODIFIERS;
+			setMods(NO_MODIFIERS);
+			termRef.current?.paste(line);
+		},
+		focus: () => {
+			if (!chatShownRef.current) termRef.current?.focus();
+		},
+	});
+	fromNoteRef.current = fromNote;
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
 	const windowFocusedRef = useRef(win?.focused);
@@ -1540,6 +1561,7 @@ export function Workspace({
 					) : null}
 				</div>
 			</div>
+			<FromNoteBar note={fromNote} />
 			{server?.kept && !chat ? <KeptNote server={server} /> : null}
 			{isDesktop ? (
 				<StatusBar

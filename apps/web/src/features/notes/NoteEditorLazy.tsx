@@ -13,12 +13,16 @@ const NoteEditor = lazy(() =>
 export type LazyNoteEditorProps = {
 	noteId: string;
 	notify: NoteEditorEnv["notify"];
+	/** The note's name. */
+	title?: string;
 	onState?: (state: CollabState) => void;
 	/** For the status line, which also says when something typed is not confirmed. */
 	onLive?: (state: LiveState) => void;
 	onPeers?: (peers: Peer[]) => void;
 	/** Told how to read the page as it is now, once it is there; null when it is closed. */
 	onPage?: (page: PageNow | null) => void;
+	/** Opens the page's earlier versions: offered when the page cannot be shown. */
+	onHistory?: () => void;
 	/** The name this device shows to the others (default: the one remembered in this browser). */
 	label?: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
