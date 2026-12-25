@@ -53,13 +53,12 @@ function Recheck({ app, onClose }: { app: DesktopApp; onClose: () => void }) {
 					client.invalidateQueries({ queryKey: servicesKey }),
 				]);
 			} catch (cause) {
-				toast("The address was not changed", {
-					kind: "error",
-					sub:
-						cause instanceof ConfirmCancelledError
-							? "Confirm your password to re-check it."
-							: messageOf(cause),
-				});
+				// the owner's own cancel is no error
+				if (!(cause instanceof ConfirmCancelledError))
+					toast("The address was not changed", {
+						kind: "error",
+						sub: messageOf(cause),
+					});
 			} finally {
 				onClose();
 			}

@@ -10,6 +10,7 @@ import { signInListKey, useAppLogin } from "@/features/app-access/queries";
 import { SignInPanel } from "@/features/app-access/SignInPanel";
 import { useSignInDraft } from "@/features/app-access/useSignInDraft";
 import { useWidening } from "@/features/app-access/widening";
+import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { refreshPublishing } from "@/features/docker/tunnel";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
@@ -211,6 +212,8 @@ export function InternalNameDialog({
 			void queryClient.invalidateQueries({ queryKey: signInListKey });
 			onOpenChange(false);
 		} catch (cause) {
+			// the owner's own cancel is no error: the dialog stays as it was
+			if (cause instanceof ConfirmCancelledError) return;
 			setError(messageOf(cause, "The name could not be saved."));
 			setTab("address");
 		} finally {

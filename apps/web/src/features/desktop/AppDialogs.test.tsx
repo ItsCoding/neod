@@ -1,10 +1,11 @@
 import { type DesktopApp, defaultDesktopPrefs } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { confirmRequiredError } from "@/test/errors";
 import { AppDialogs } from "./AppDialogs";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -12,6 +13,7 @@ vi.setConfig({ testTimeout: 20_000 });
 const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
 	update: vi.fn(),
+	recheck: vi.fn(),
 	sources: vi.fn(),
 	totp: vi.fn(),
 }));
@@ -20,7 +22,10 @@ vi.mock("@/lib/trpc", () => ({
 		features: { list: { query: mocks.features } },
 		totp: { status: { query: mocks.totp } },
 		desktop: {
-			apps: { update: { mutate: mocks.update } },
+			apps: {
+				update: { mutate: mocks.update },
+				recheck: { mutate: mocks.recheck },
+			},
 			sources: { list: { query: mocks.sources } },
 		},
 	},
@@ -121,5 +126,36 @@ describe("AppDialogs: where a custom app starts is a preference of its ref", () 
 		await userEvent.click(await screen.findByRole("button", { name: "Save" }));
 		await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
 		expect(onPrefs).not.toHaveBeenCalled();
+	});
+});
+
+describe("AppDialogs: Re-check address", () => {
+	it("a cancelled password shows no error", async () => {
+		mocks.recheck.mockRejectedValue(confirmRequiredError());
+		const onClose = vi.fn();
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<ToastProvider>
+					<ConfirmProvider>
+						<AppDialogs
+							state={{ kind: "recheck", entry: { custom: ROUTED } as never }}
+							onClose={onClose}
+							prefs={defaultDesktopPrefs()}
+							onPrefs={vi.fn()}
+							url={{
+								zone: "lab.example.test",
+								panelOrigins: [],
+								routes: [],
+							}}
+							pin={vi.fn()}
+						/>
+					</ConfirmProvider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(screen.queryByText("The address was not changed")).toBeNull();
 	});
 });

@@ -370,6 +370,26 @@ describe("InternalNameDialog", () => {
 		expect(onOpenChange).not.toHaveBeenCalled();
 	});
 
+	it("a cancelled password for the address itself shows no error", async () => {
+		mocks.update.mockRejectedValue(confirmRequiredError());
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog({ edit: existing(), desktop: true });
+		const dialog = await screen.findByRole("dialog");
+		await user.clear(within(dialog).getByLabelText("Name"));
+		await user.type(within(dialog).getByLabelText("Name"), "webapp-new");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		const confirm = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(confirm.isConnected).toBe(false));
+		expect(dialog.textContent).not.toContain("cancelled");
+		expect(within(dialog).queryByRole("alert")).toBeNull();
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
 	it("with app-login, a new name keeps the switch and says when sign-in can be chosen", async () => {
 		mocks.features.mockResolvedValue(["app-login", "gateway"]);
 		renderDialog({ desktop: true });

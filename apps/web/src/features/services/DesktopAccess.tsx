@@ -63,11 +63,8 @@ function DesktopSwitch({ routeId, scope }: { routeId: string; scope: string }) {
 				}),
 			);
 		} catch (cause) {
-			if (cause instanceof ConfirmCancelledError) {
-				setError(
-					"Confirm your password to make this app open to everyone who can reach it. It stays desktop-only until you do.",
-				);
-			} else {
+			// the owner's own cancel is no error: the switch still shows what is stored
+			if (!(cause instanceof ConfirmCancelledError)) {
 				setError(messageOf(cause));
 				// Stored but not live: the app is still open, and the switch shows what is stored.
 				if (auth === "neo") {

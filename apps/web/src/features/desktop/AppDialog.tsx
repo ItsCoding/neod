@@ -100,11 +100,8 @@ function Candidates() {
 				client.invalidateQueries({ queryKey: candidatesKey }),
 			]);
 		} catch (cause) {
-			setError(
-				cause instanceof ConfirmCancelledError
-					? "Confirm your password to make this service available."
-					: messageOf(cause),
-			);
+			// the owner's own cancel is no error
+			if (!(cause instanceof ConfirmCancelledError)) setError(messageOf(cause));
 		} finally {
 			setBusy(null);
 		}
@@ -272,11 +269,8 @@ export function AppDialog({
 			setChecked({ url: trimmed, result: found });
 		} catch (cause) {
 			setChecked(null);
-			setError(
-				cause instanceof ConfirmCancelledError
-					? "Confirm your password to check this address."
-					: messageOf(cause),
-			);
+			// the owner's own cancel is no error
+			if (!(cause instanceof ConfirmCancelledError)) setError(messageOf(cause));
 		} finally {
 			setChecking(false);
 		}
@@ -325,11 +319,8 @@ export function AppDialog({
 			onSaved(saved, pin, wantsRoute ? openIn : "window");
 			onClose();
 		} catch (cause) {
-			setError(
-				cause instanceof ConfirmCancelledError
-					? "Confirm your password to route this address through neod."
-					: messageOf(cause),
-			);
+			// the owner's own cancel is no error
+			if (!(cause instanceof ConfirmCancelledError)) setError(messageOf(cause));
 		} finally {
 			setSaving(false);
 		}
@@ -337,9 +328,6 @@ export function AppDialog({
 
 	const blocked = problem();
 	const needsCheck = wantsRoute && !verified;
-	/** This save would take the address away, or point it somewhere else. */
-	const movesRoute =
-		Boolean(app?.route) && (!wantsRoute || trimmed !== app?.url);
 	return (
 		<Dialog
 			open
@@ -569,13 +557,6 @@ export function AppDialog({
 					<Banner kind="error" title="Not saved">
 						{error}
 					</Banner>
-				) : null}
-				{/* the server does not take an address off its sign-in by the way; the way on is on this dialog */}
-				{error && signInStored?.auth === "login" && movesRoute ? (
-					<p className="muted">
-						To do that, first choose “No sign-in at neod” under Sign-in
-						settings.
-					</p>
 				) : null}
 				{app === null && serviceFeatures ? <Candidates /> : null}
 			</div>

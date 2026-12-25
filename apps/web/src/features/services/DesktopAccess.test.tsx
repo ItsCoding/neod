@@ -216,14 +216,18 @@ describe("DesktopAccess", () => {
 		);
 	});
 
-	it("cancelling the confirm dialog leaves it desktop-only and says so plainly", async () => {
+	it("cancelling the confirm dialog leaves it desktop-only and shows no error", async () => {
 		stored = "neo";
 		mocks.setAuth.mockReset().mockImplementation(besideSignIn);
 		renderAccess();
 		fireEvent.click(await toggle());
 		await screen.findByRole("dialog", { name: "Confirm it's you" });
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-		await screen.findByText(/It stays desktop-only until you do/);
+		await vi.waitFor(async () =>
+			expect(((await toggle()) as HTMLInputElement).disabled).toBe(false),
+		);
+		expect(screen.queryByText(/Confirm your password to/)).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
 		expect(mocks.setAuth).toHaveBeenCalledTimes(1);
 		expect(((await toggle()) as HTMLInputElement).checked).toBe(true);
 	});

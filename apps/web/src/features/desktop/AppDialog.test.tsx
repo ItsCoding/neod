@@ -437,7 +437,7 @@ describe("Add app: routing a device through neod", () => {
 		expect(await screen.findByText(/Routes to/)).toBeTruthy();
 	});
 
-	it("cancelling the confirm dialog says why nothing happened", async () => {
+	it("cancelling the confirm dialog shows no error", async () => {
 		const user = userEvent.setup();
 		renderDialog();
 		await fillDevice(user);
@@ -445,9 +445,18 @@ describe("Add app: routing a device through neod", () => {
 		await user.click(primary("Check address"));
 		await screen.findByRole("dialog", { name: "Confirm it's you" });
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-		expect(
-			await screen.findByText(/Confirm your password to check this address/),
-		).toBeTruthy();
+		await vi.waitFor(() =>
+			expect(
+				screen.queryByRole("dialog", { name: "Confirm it's you" }),
+			).toBeNull(),
+		);
+		await vi.waitFor(() =>
+			expect((primary("Check address") as HTMLButtonElement).disabled).toBe(
+				false,
+			),
+		);
+		expect(screen.queryByText(/Confirm your password to/)).toBeNull();
+		expect(screen.queryByText("Not saved")).toBeNull();
 		expect(mocks.check).toHaveBeenCalledTimes(1);
 	});
 
@@ -468,6 +477,28 @@ describe("Add app: routing a device through neod", () => {
 });
 
 describe("Add app: stacks that could get an address", () => {
+	it("a cancelled password for 'Make available' shows no error", async () => {
+		const user = userEvent.setup();
+		mocks.sources.mockResolvedValue({
+			publicNames: [],
+			direct: [],
+			candidates: [{ stack: "media_server", service: "web", port: 8096 }],
+		});
+		mocks.addInternal.mockRejectedValue(confirmRequiredError());
+		renderDialog();
+		const make = async () =>
+			screen.getByRole("button", {
+				name: "Make available in the desktop",
+			}) as HTMLButtonElement;
+		await screen.findByText("From your stacks");
+		await user.click(await make());
+		await screen.findByRole("dialog", { name: "Confirm it's you" });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await vi.waitFor(async () => expect((await make()).disabled).toBe(false));
+		expect(screen.queryByText(/Confirm your password to/)).toBeNull();
+		expect(document.body.textContent).not.toContain("cancelled");
+	});
+
 	it("lists them and 'Make available' publishes with auth neod (the confirm step applies)", async () => {
 		const user = userEvent.setup();
 		mocks.sources.mockResolvedValue({
@@ -786,13 +817,40 @@ describe("Edit app: sign-in for apps (app-login)", () => {
 		expect(mocks.update).not.toHaveBeenCalled();
 	});
 
-	it("says how to get on when the server will not open the address from here", async () => {
+	it("a removal the sign-in asks the password for: cancelled, it shows no error and advises nothing", async () => {
+		const user = userEvent.setup();
+		mocks.update.mockImplementation(async (input) => {
+			if (!input.widen)
+				throw trpcError(
+					"nas asks for sign-in with neod, and an address made after this change would be open. Send widen: true (your password is asked), or open nas itself first with `sudo neo gateway route-auth nas none` on the server.",
+					"INVALID",
+				);
+			return routed;
+		});
+		renderDialog({ app: routed });
+		await user.click(
+			await screen.findByRole("radio", { name: /Open in a browser tab/ }),
+		);
+		await user.click(primary("Save"));
+		await screen.findByRole("dialog", { name: "Confirm it's you" });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await vi.waitFor(() =>
+			expect(
+				screen.queryByRole("dialog", { name: "Confirm it's you" }),
+			).toBeNull(),
+		);
+		// the refusal has arrived at the dialog by now
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(screen.queryByText("Not saved")).toBeNull();
+		expect(document.body.textContent).not.toContain("Send widen");
+		expect(document.body.textContent).not.toContain("No sign-in at neod");
+		expect(mocks.update).toHaveBeenCalledOnce();
+	});
+
+	it("an address that is not reached is reported without advice to open the app", async () => {
 		const user = userEvent.setup();
 		mocks.update.mockRejectedValue(
-			trpcError(
-				"nas asks for sign-in with neod, and an address made after this change would be open.",
-				"BAD_REQUEST",
-			),
+			trpcError("192.168.1.50 does not answer.", "BAD_REQUEST"),
 		);
 		renderDialog({ app: routed });
 		await user.click(
@@ -800,10 +858,9 @@ describe("Edit app: sign-in for apps (app-login)", () => {
 		);
 		await user.click(primary("Save"));
 		expect(
-			await screen.findByText(
-				"To do that, first choose “No sign-in at neod” under Sign-in settings.",
-			),
+			await screen.findByText("192.168.1.50 does not answer."),
 		).toBeTruthy();
+		expect(document.body.textContent).not.toContain("No sign-in at neod");
 	});
 
 	it("keeps the choice for a new app and for an app without the feature", async () => {
