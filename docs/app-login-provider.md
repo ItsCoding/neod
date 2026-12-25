@@ -81,13 +81,15 @@ What the page says and what you can do:
 - **A new secret** (**New secret** beside the app) goes to Cloudflare at once. The old one stays in use until Cloudflare
   has the new one; if Cloudflare refuses, the page and the overview say so and **Repair** tries again. If the old secret
   may be known to somebody else and Cloudflare cannot be reached, remove the app: that ends it at once. On the server,
-  `provider client secret` refuses such an app.
+  `provider client secret` refuses such an app. Where the login method is gone, or has another app ID, **New secret**
+  says so and changes nothing.
 - **New secret not confirmed**: an answer got lost, or neod stopped on the way, so Cloudflare may have either one. For
   24 hours neod accepts both for this app (it made both, and the new one went to Cloudflare only); after that only the
-  old one. **Repair** sends the new one again, and after a clear answer only one is right. Until then there is no
-  further new secret.
-- **Let neod forget it** changes nothing at Cloudflare. It asks first: a new secret Cloudflare has not confirmed is
-  thrown away, and the sign-in page's name is free afterwards: remove the login method at Cloudflare first.
+  old one, and the new one is thrown away. Within the day **Repair** sends the new one again, after it the old one.
+  After a clear answer only one is right. Until then there is no further new secret.
+- **Let neod forget it** changes nothing at Cloudflare. It asks first, with your password or passkey: a new secret
+  Cloudflare has not confirmed is thrown away, and the sign-in page's name is free afterwards: remove the login method
+  at Cloudflare first.
 - **Remove from Cloudflare** is refused while an Access application names **only** this login method: left without one,
   it may accept every method. neod names those applications; choose another method for each at Cloudflare first (for
   neod's own names, in Settings > Cloudflare). It is refused too when neod cannot read every application. neod says
