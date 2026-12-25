@@ -3209,6 +3209,8 @@ export const memoryPage = sqliteTable(
 		projectId: text("project_id"),
 		/** The project whose run made a topic page. */
 		madeBy: text("made_by"),
+		/** The hash of the title neod gave the note: a title that no longer has it is the owner's. */
+		titleHash: text("title_hash"),
 		rev: integer("rev").notNull().default(0),
 		createdAt: integer("created_at").notNull(),
 		goneAt: integer("gone_at"),

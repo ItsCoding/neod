@@ -2,7 +2,8 @@
 -- `sealed` with the key `memory/pages/<project>` of the secret store, a page's title is its note's, a flag holds a hash.
 -- A page is a note (`note_id`); `project_id` set: the page of that project, else a topic page, `made_by` the project whose
 -- run made it. No reference from a page to its project: when the project goes, its note is moved or deleted first, and that
--- needs the row. `rev` counts up with every change. `gone_at`: the note was deleted for good, and is not made again.
+-- needs the row. `title_hash`: the hash of the title neod gave the note, to know a title the owner changed. `rev` counts up
+-- with every change. `gone_at`: the note was deleted for good, and is not made again.
 -- A paragraph shows while every fact of its current `version` holds; `written_by`: `run`, or `assistant`. Older versions
 -- are kept in `memory_paragraph_version`, the facts of every version in `memory_paragraph_fact`. No reference to a fact:
 -- a missing one hides the paragraph.
@@ -12,6 +13,7 @@ CREATE TABLE IF NOT EXISTS `memory_page` (
 	`kind` text NOT NULL,
 	`project_id` text,
 	`made_by` text,
+	`title_hash` text,
 	`rev` integer DEFAULT 0 NOT NULL,
 	`created_at` integer NOT NULL,
 	`gone_at` integer
