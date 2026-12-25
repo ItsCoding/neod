@@ -54,7 +54,9 @@ async function indexed(page: Page) {
 function searches(page: Page) {
 	const asked: { url: string; body: string }[] = [];
 	page.on("request", (request) => {
-		if (request.url().includes("/trpc/memory.search"))
+		// calls made at the same moment go as one request, `/trpc/memory.warm,memory.search`
+		const { pathname } = new URL(request.url());
+		if (pathname.replace("/trpc/", "").split(",").includes("memory.search"))
 			asked.push({ url: request.url(), body: request.postData() ?? "" });
 	});
 	return asked;
@@ -204,7 +206,7 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 			output: 40_000,
 			cacheRead: 900_000,
 			cacheWrite: 10_000,
-			costTotal: 3,
+			cost: 3,
 		},
 		{
 			type: "limit",
@@ -218,6 +220,7 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 			type: "commit",
 			at,
 			sha: "a".repeat(40),
+			author: "0123456789abcdef",
 			branch: "main",
 			added: 12,
 			removed: 3,
