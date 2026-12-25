@@ -11,10 +11,13 @@ import type { PageRequest } from "./prompt.js";
 // Pages have their own monthly limit. A request is sent only if what was spent on pages this month, what the requests still
 // out can cost at worst and what the new one can cost at worst stay within it.
 
-/** A token is at least three characters, and the answer is full. */
+/**
+ * What goes in counts a token for every byte of UTF-8, which no text exceeds (Chinese, emoji or code are far from three
+ * characters a token), and the answer is full.
+ */
 export const worstCaseMicros = (model: string, params: PageRequest): number =>
 	batchCostMicros(model, {
-		inputTokens: Math.ceil(JSON.stringify(params).length / 3),
+		inputTokens: Buffer.byteLength(JSON.stringify(params)),
 		outputTokens: params.max_tokens,
 		cacheWriteTokens: 0,
 		cacheReadTokens: 0,

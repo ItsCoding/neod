@@ -70,13 +70,22 @@ const request = (chars: number): PageRequest => ({
 });
 
 describe("the worst a request can cost", () => {
-	test("a token for three characters in, a full answer out, at half price", () => {
+	test("a token for every byte in, a full answer out, at half price", () => {
 		const params = request(30_000);
 		const chars = JSON.stringify(params).length;
 		// $1 and $5 a million tokens in a batch
 		expect(worstCaseMicros("claude-sonnet-5-5", params)).toBe(
-			Math.ceil(chars / 3) + 8000 * 5,
+			chars + 8000 * 5,
 		);
+	});
+
+	test("text outside Latin counts by its bytes of UTF-8, not by its characters", () => {
+		const params = request(0);
+		const [message] = params.messages;
+		if (!message) throw new Error("no message");
+		const ascii = worstCaseMicros("claude-sonnet-5-5", params);
+		message.content = "水".repeat(1000);
+		expect(worstCaseMicros("claude-sonnet-5-5", params)).toBe(ascii + 3000);
 	});
 
 	test("an unknown model is refused", () => {
