@@ -18,6 +18,7 @@ import {
 	DatabasePlugin,
 } from "@/features/notes/editor/plugins/database-kit";
 import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
+import { DrawnKit } from "@/features/notes/editor/plugins/drawn-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
 import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
@@ -49,6 +50,7 @@ export const NotesEditorKit = [
 	...MediaKit,
 	...CalloutKit,
 	...ColumnKit,
+	...DrawnKit,
 	...LinkKit,
 	...DatabaseKit,
 

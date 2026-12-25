@@ -6,12 +6,19 @@ import {
 	KEYS,
 } from "platejs";
 
+/** Between "$$" and "$$" a formula is being typed: its signs stay as they are. */
+const typesAFormula = (editor: SlateEditor) => {
+	const at = editor.selection?.anchor;
+	const leaf = at && editor.api.node<{ text: string }>(at.path)?.[0].text;
+	return (leaf?.slice(0, at?.offset).split("$$").length ?? 1) % 2 === 0;
+};
+
 const isTextSubstitutionBlocked = (editor: SlateEditor) =>
 	editor.api.some({
 		match: {
 			type: [editor.getType(KEYS.codeBlock)],
 		},
-	});
+	}) || typesAFormula(editor);
 
 const createAutoformatTextSubstitutionRule = ({
 	patterns,

@@ -1,0 +1,185 @@
+// Drawn things on two devices: typing at the same place, deleting while the other types, undo in one step.
+import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
+import { act, render, waitFor } from "@testing-library/react";
+import { createPlatePlugin, type PlateEditor } from "platejs/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import {
+	box,
+	fill,
+	formula,
+	type Node,
+	p,
+	readYjs,
+	t,
+	tab,
+	tabs,
+} from "./drawn-fixture";
+import { removeTab, writeSource } from "./drawn-transforms";
+import { NoteEditor } from "./Editor";
+import { installEditorDom } from "./test-dom";
+import { FakeNotesServer } from "./test-socket";
+import { insertBlock } from "./transforms";
+
+const captured: { editors: PlateEditor[] } = { editors: [] };
+
+vi.mock("./plugins", async (original) => {
+	const actual = await original<typeof import("./plugins")>();
+	const Capture = createPlatePlugin({
+		key: "drawnCapture",
+		useHooks: ({ editor }) => {
+			const seen = editor as unknown as PlateEditor;
+			if (!captured.editors.includes(seen)) captured.editors.push(seen);
+		},
+	});
+	return { NotesEditorKit: [...actual.NotesEditorKit, Capture] };
+});
+
+const settle = () => act(() => new Promise((done) => setTimeout(done, 100)));
+const views: (() => void)[] = [];
+
+async function device(server: FakeNotesServer) {
+	const before = captured.editors.length;
+	const view = render(
+		<NoteEditor createSocket={server.createSocket} noteId="fixturenote1" />,
+	);
+	views.push(view.unmount);
+	await waitFor(() =>
+		expect(captured.editors[before]?.children.length).toBeTruthy(),
+	);
+	await settle();
+	return captured.editors[before] as PlateEditor;
+}
+
+const stored = (server: FakeNotesServer) =>
+	readYjs(server.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
+
+async function two(blocks: Node[]) {
+	const server = new FakeNotesServer();
+	fill(server.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText), blocks);
+	return { server, first: await device(server), second: await device(server) };
+}
+
+/** Both do their part before either hears of the other. */
+async function atOnce(server: FakeNotesServer, edits: () => void) {
+	const held: Parameters<FakeNotesServer["receive"]>[] = [];
+	const hold = vi
+		.spyOn(server, "receive")
+		.mockImplementation((...message) => void held.push(message));
+	await act(async () => edits());
+	await settle();
+	hold.mockRestore();
+	await act(async () => {
+		for (const message of held) server.receive(...message);
+	});
+	await settle();
+}
+
+const words = (node: Node): string =>
+	node.text ?? (node.children ?? []).map(words).join("|");
+const same = (a: PlateEditor, b: PlateEditor, server: FakeNotesServer) => {
+	const read = (nodes: unknown) =>
+		(nodes as Node[]).map(words).join("\n").replace(/\|\|+/g, "|");
+	expect(read(a.children)).toBe(read(stored(server)));
+	expect(read(b.children)).toBe(read(stored(server)));
+};
+
+const page = [
+	tabs(tab("one", p(t("shared words"))), tab("two", p(t("more")))),
+	formula("ab"),
+	p(t("end")),
+];
+
+beforeEach(() => {
+	installEditorDom();
+	vi.stubGlobal("IntersectionObserver", undefined);
+});
+afterEach(() => {
+	for (const unmount of views.splice(0)) unmount();
+	captured.editors = [];
+});
+
+describe("drawn things on two devices", () => {
+	it("merge what is typed into one tab, one formula and one name", async () => {
+		const { server, first, second } = await two(page);
+		await atOnce(server, () => {
+			first.tf.insertText("1", { at: { path: [0, 0, 1, 0], offset: 0 } });
+			second.tf.insertText("2", { at: { path: [0, 0, 1, 0], offset: 12 } });
+			writeSource(first, first.children[1] as never, "xab");
+			writeSource(second, second.children[1] as never, "aby");
+			writeSource(
+				first,
+				(first.children[0] as never as Node).children?.[0]
+					?.children?.[0] as never,
+				"build one",
+			);
+			writeSource(
+				second,
+				(second.children[0] as never as Node).children?.[0]
+					?.children?.[0] as never,
+				"one-vm",
+			);
+		});
+		const content = stored(server);
+		expect(words(content[1] as Node)).toBe("xaby");
+		expect(words(content[0] as Node)).toBe(
+			"build one-vm|1shared words2|two|more",
+		);
+		same(first, second, server);
+	});
+
+	it("stay alike when one deletes a tab the other types in, and it is one undo", async () => {
+		const { server, first, second } = await two(page);
+		await atOnce(server, () => {
+			removeTab(first, first.children[0] as never, 0);
+			second.tf.insertText("typed ", {
+				at: { path: [0, 0, 1, 0], offset: 0 },
+			});
+		});
+		expect(words(stored(server)[0] as Node)).toBe("two|more");
+		same(first, second, server);
+		await act(async () => first.tf.undo());
+		await settle();
+		expect(words(stored(server)[0] as Node)).toMatch(/^one\|.*\|two\|more$/);
+		expect(words(stored(server)[0] as Node)).toContain("shared words");
+		same(first, second, server);
+	});
+
+	it.each(["action_box_tip", "action_tabs", "equation", "action_diagram"])(
+		"is put in and taken back as one step: %s",
+		async (type) => {
+			const { server, first } = await two([
+				p(t("start")),
+				p(t("")),
+				p(t("end")),
+			]);
+			await act(async () => {
+				first.tf.select({ path: [1, 0], offset: 0 });
+				insertBlock(first, type);
+			});
+			await settle();
+			expect(stored(server)).toHaveLength(3);
+			expect(stored(server)[1]?.type).not.toBe("p");
+			await act(async () => first.tf.undo());
+			await settle();
+			expect(stored(server).map((n) => [n.type, words(n)])).toEqual([
+				["p", "start"],
+				["p", ""],
+				["p", "end"],
+			]);
+		},
+	);
+
+	it("keep the ids of their blocks", async () => {
+		const { server, first } = await two([
+			box("note", "a", { id: "boxid00001" }),
+			formula("x"),
+			p(t("end")),
+		]);
+		await act(async () => {
+			first.tf.insertText("b", { at: { path: [0, 0], offset: 1 } });
+		});
+		await settle();
+		expect(stored(server)[0]?.id).toBe("boxid00001");
+	});
+});

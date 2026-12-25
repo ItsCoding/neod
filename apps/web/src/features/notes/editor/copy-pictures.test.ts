@@ -1,6 +1,11 @@
 import { NOTE_COPY } from "@neo/shared";
 import { describe, expect, it } from "vitest";
-import { buildCopy, hasOwnPicture, type PictureBytes } from "./copy-pictures";
+import {
+	buildCopy,
+	hasOwnPicture,
+	needsOwnCopy,
+	type PictureBytes,
+} from "./copy-pictures";
 
 const url = (n: number) => `/api/notes/files/${String(n).padStart(12, "0")}`;
 const img = (n: number, more: object = {}) => ({
@@ -280,5 +285,56 @@ describe("buildCopy", () => {
 		expect(parse(made.html).querySelector("img")).toBeNull();
 		expect(made.notLoaded).toBe(1);
 		expect(made.text).toBe("a\n[Image: picture]");
+	});
+});
+
+describe("drawn things, copied to other programs", () => {
+	const t = (text: string) => ({ text });
+	const fragment = [
+		{ type: "callout", variant: "warning", children: [t("hot pot")] },
+		{
+			type: "p",
+			children: [
+				t("days "),
+				{ type: "inline_equation", children: [t("a<b")] },
+				t(" left"),
+			],
+		},
+		{ type: "equation", children: [t("x^2")] },
+		{
+			type: "tabs",
+			children: [
+				{
+					type: "tab",
+					children: [
+						{ type: "tab_title", children: [t("build-vm")] },
+						p("updates"),
+					],
+				},
+			],
+		},
+	];
+
+	it("is asked for when there is a formula or tabs, not for text alone", () => {
+		expect(needsOwnCopy([p("a")])).toBe(false);
+		for (const node of fragment.slice(1))
+			expect(needsOwnCopy([node])).toBe(true);
+	});
+
+	it("gives the source of a formula and every tab with its name, as text and HTML", () => {
+		const made = buildCopy(fragment, "ENC", () => null);
+		expect(made.text).toBe(
+			"Warning\nhot pot\ndays $a<b$ left\n$$x^2$$\nbuild-vm\nupdates",
+		);
+		const doc = parse(made.html);
+		expect([...doc.querySelectorAll("code")].map((c) => c.textContent)).toEqual(
+			["$a<b$", "$$x^2$$"],
+		);
+		expect(doc.querySelector("b")?.textContent).toBe("Warning");
+		expect(
+			[...doc.querySelectorAll("strong")].map((s) => s.textContent),
+		).toEqual(["build-vm"]);
+		// text as text, never as markup
+		expect(made.html).toContain("a&lt;b");
 	});
 });

@@ -130,7 +130,14 @@ describe("pages written before the upgrade, in the editor", () => {
 		expect(kit.length).toBeGreaterThan(20);
 		const used = kindsOf(fixture.pages.blocks?.content ?? []);
 		// Elements of the upgrade itself cannot be on a page written before it.
-		const newer = ["database"];
+		const newer = [
+			"database",
+			"equation",
+			"inline_equation",
+			"tabs",
+			"tab",
+			"tab_title",
+		];
 		expect(
 			kit.filter((type) => !used.has(type) && !newer.includes(type)),
 		).toEqual([]);

@@ -17,6 +17,7 @@ import {
 } from "platejs";
 import type { PlateEditor } from "platejs/react";
 import { DATABASE_BLOCK } from "./database-element";
+import { DRAWN_BOXES, drawnBlockMap } from "./drawn-transforms";
 
 const ACTION_THREE_COLUMNS = "action_three_columns";
 
@@ -54,6 +55,9 @@ const insertBlockMap: Record<
 		insertMedia(editor, { select: true, type: KEYS.mediaEmbed }),
 	[KEYS.table]: (editor) =>
 		editor.getTransforms(TablePlugin).insert.table({}, { select: true }),
+	...drawnBlockMap,
+	action_two_columns: (editor) =>
+		insertColumnGroup(editor, { columns: 2, select: true }),
 };
 
 const insertInlineMap: Record<
@@ -139,6 +143,7 @@ export const setBlockType = (
 	// A database, or a box of a later version, keeps its type and its place.
 	const isLaterBox = (path: Path) => {
 		const node = editor.api.node<TElement>(path)?.[0];
+		if (node && DRAWN_BOXES.has(node.type)) return true;
 		return (
 			!!node &&
 			editor.api.isVoid(node) &&

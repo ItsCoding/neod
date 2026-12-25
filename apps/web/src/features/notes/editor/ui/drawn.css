@@ -1,0 +1,224 @@
+/* Boxes, formulas, diagrams and tabs. Imported after Tailwind, so the sizes that matter are here. */
+
+.nt-folded {
+	display: none;
+}
+
+/* ---- boxes: a colour per kind, the same words and symbols in both themes ---- */
+.nt-box,
+.nt-box-choice {
+	--box: var(--accent);
+}
+[data-box="tip"].nt-box,
+[data-box="tip"].nt-box-choice {
+	--box: #b18cff;
+}
+[data-box="warning"].nt-box,
+[data-box="warning"].nt-box-choice {
+	--box: var(--warn);
+}
+[data-box="danger"].nt-box,
+[data-box="danger"].nt-box-choice {
+	--box: var(--bad);
+}
+[data-box="success"].nt-box,
+[data-box="success"].nt-box-choice {
+	--box: var(--ok);
+}
+html[data-theme="light"] [data-box="tip"].nt-box,
+html[data-theme="light"] [data-box="tip"].nt-box-choice {
+	--box: #6b3fc4;
+}
+.nt-box {
+	border: 1px solid color-mix(in srgb, var(--box) 40%, transparent);
+	background: color-mix(in srgb, var(--box) 10%, transparent);
+}
+.nt-box .nt-box-symbol,
+.nt-box .nt-box-head,
+.nt-box-choice svg {
+	color: var(--box);
+}
+/* the words of the title stay readable on the tint in both themes */
+.nt-box .nt-box-head {
+	color: color-mix(in srgb, var(--box) 70%, var(--fg));
+}
+
+/* ---- formulas: what a formula draws stays in its own space, whatever it asks for ---- */
+.nt-math {
+	position: relative;
+	border-radius: 4px;
+	text-align: inherit;
+	color: inherit;
+}
+.nt-math.is-inline {
+	display: inline-block;
+	max-width: 100%;
+	padding: 0 2px;
+	overflow: clip;
+	overflow-clip-margin: 3px;
+	vertical-align: baseline;
+}
+.nt-math.is-block {
+	display: block;
+	width: 100%;
+	margin: 6px 0;
+	padding: 6px 8px;
+	overflow: auto hidden;
+	contain: paint;
+	text-align: center;
+}
+.nt-math.is-block .katex-display {
+	margin: 0;
+}
+button.nt-math:hover {
+	background: var(--hover);
+}
+.nt-math.is-selected {
+	outline: 2px solid var(--accent);
+}
+.nt-math-fault code {
+	font-family: var(--font-mono);
+	font-size: 0.9em;
+}
+.nt-math-fault span {
+	color: var(--bad);
+	font-size: 0.8em;
+}
+
+/* a comparison of versions: the old and the new form, told apart by more than colour */
+.nt-math del,
+.nt-tab-heading del {
+	margin-right: 8px;
+	text-decoration: line-through;
+	background: var(--bad-pill);
+}
+.nt-math del .katex {
+	text-decoration: line-through;
+}
+.nt-math ins,
+.nt-tab-heading ins {
+	text-decoration: underline;
+	background: var(--ok-soft);
+}
+
+/* ---- diagrams ---- */
+.nt-diagram {
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md, 8px);
+}
+.nt-diagram-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font-size: 12px;
+	user-select: none;
+}
+.nt-diagram-body {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+}
+.nt-diagram-body.is-only {
+	grid-template-columns: minmax(0, 1fr);
+}
+.nt-diagram-text {
+	min-height: 160px;
+	overflow: auto;
+	padding: 10px 12px;
+	border-right: 1px solid var(--line);
+	background: var(--surface);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	line-height: 1.7;
+	tab-size: 2;
+}
+.nt-diagram-draw {
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	min-width: 0;
+	padding: 12px;
+	font-size: 13px;
+	user-select: none;
+}
+.nt-diagram-draw img {
+	display: block;
+	max-width: 100%;
+	max-height: 70vh;
+	height: auto;
+}
+.nt-diagram-fault b {
+	color: var(--bad);
+}
+
+/* ---- tabs ---- */
+.nt-tabs {
+	border: 1px solid var(--line);
+}
+.nt-tabs-bar {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 6px 0 2px;
+	border-bottom: 1px solid var(--line);
+}
+.nt-tabs-list {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.nt-tab {
+	flex: none;
+	max-width: 16rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 7px 12px;
+	border-bottom: 2px solid transparent;
+	color: var(--fg-2);
+	font-size: 13.5px;
+}
+.nt-tab[aria-selected="true"] {
+	border-bottom-color: var(--accent);
+	color: var(--fg);
+	font-weight: 600;
+}
+.nt-tab-name {
+	width: 10rem;
+	margin: 3px 4px;
+	padding: 3px 6px;
+	border: 1px solid var(--accent);
+	border-radius: 6px;
+	background: var(--bg);
+	color: var(--fg);
+	font-size: 13.5px;
+}
+.nt-tabs-body {
+	padding: 4px 12px;
+}
+.nt-tab-heading {
+	margin-top: 4px;
+	font-weight: 600;
+	user-select: none;
+}
+
+@media (max-width: 700px), (pointer: coarse) and (max-width: 900px) {
+	.nt-diagram-body {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.nt-diagram-text {
+		min-height: 0;
+		border-right: 0;
+		border-bottom: 1px solid var(--line);
+	}
+	.nt-tab {
+		min-height: 44px;
+	}
+}
