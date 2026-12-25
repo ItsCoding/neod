@@ -236,9 +236,6 @@
 }
 
 /* ---- the screen ---- */
-.mm-page.mm-wide {
-	max-width: 1400px;
-}
 .mm-page.mm-fill {
 	max-width: none;
 	display: flex;
@@ -466,17 +463,22 @@
 	display: none;
 }
 
-/* ---- beside a search ---- */
+/* ---- beside a search: the screen does not scroll as a whole, its two columns do ---- */
 .mm-split {
+	flex: 1;
+	min-height: 360px;
 	display: grid;
 	grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
 	gap: 14px;
-	align-items: start;
 }
-.mm-split > .mm-graph {
-	position: sticky;
-	top: 0;
-	height: min(72vh, 640px);
+.mm-results {
+	/* what is placed inside, hidden words too, stays inside its scrolling */
+	position: relative;
+	min-height: 0;
+	overflow-y: auto;
+	padding-right: 4px;
+	scrollbar-width: thin;
 }
 .mm-split [data-map-selected] {
 	background: var(--accent-soft);
@@ -501,15 +503,22 @@
 	height: calc(100dvh - 330px);
 }
 
-/* a narrow window: the results over the graph */
+/* a narrow window: the graph over the results, and the page scrolls */
 @container app (max-width: 900px) {
+	.mm-page.mm-fill:has(.mm-split) {
+		height: auto;
+	}
 	.mm-split {
+		flex: none;
 		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: auto;
 	}
 	.mm-split > .mm-graph {
-		position: relative;
 		order: -1;
 		height: 360px;
+	}
+	.mm-results {
+		overflow: visible;
 	}
 }
 

@@ -268,7 +268,7 @@ export function SearchGraph({
 
 	return (
 		<div className="mm-split">
-			<div ref={box} onClickCapture={pick}>
+			<div className="mm-results" ref={box} onClickCapture={pick}>
 				{children}
 			</div>
 			<SearchMap useMap={useMap} found={found} phone={false} />

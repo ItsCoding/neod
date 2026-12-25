@@ -45,7 +45,6 @@ export function MemoryFrame({
 	phoneAction,
 	narrow,
 	fill,
-	wide,
 	children,
 }: {
 	section: MemorySection;
@@ -61,10 +60,8 @@ export function MemoryFrame({
 	primary?: ReactNode;
 	phoneAction?: ScreenAction;
 	narrow?: boolean;
-	/** The page takes the whole height and width of its window: the map. */
+	/** The page takes the whole height and width of its window: the map, and a search with the graph beside it. */
 	fill?: boolean;
-	/** The page takes the whole width: a search with the graph beside it. */
-	wide?: boolean;
 	children: ReactNode;
 }) {
 	const host = useAppHost();
@@ -84,14 +81,7 @@ export function MemoryFrame({
 	);
 	const ownTabs = host === null || (host.kind === "window" && !host.wide);
 	return (
-		<div
-			className={clsx(
-				"mm-page",
-				narrow && "mm-narrow",
-				fill && "mm-fill",
-				wide && "mm-wide",
-			)}
-		>
+		<div className={clsx("mm-page", narrow && "mm-narrow", fill && "mm-fill")}>
 			{ownTabs && root ? (
 				<RootTabs
 					nav={memoryNav}

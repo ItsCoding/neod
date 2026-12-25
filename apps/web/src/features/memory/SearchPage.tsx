@@ -467,7 +467,7 @@ export function SearchPage() {
 			section="search"
 			title="Search"
 			narrow={!useMap || phone || graphHidden}
-			wide={!!useMap && !phone && !graphHidden}
+			fill={!!useMap && !phone && !graphHidden}
 		>
 			<label className="mm-search">
 				<Icon name="search" />
