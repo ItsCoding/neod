@@ -37,7 +37,7 @@ test("on the phone both halves of the Chat | Terminal switch can be tapped", asy
 	await page.goto("/terminal/new?target=vm-web");
 	const sheet = page.getByRole("dialog", { name: "New terminal session" });
 	await sheet.getByLabel("Session name").fill("claude");
-	await sheet.getByRole("button", { name: "Create session" }).click();
+	await sheet.getByRole("button", { name: "Start session" }).click();
 	await expect(page.locator(".trm-pstat")).toContainText(
 		/Controller|Connected/,
 	);

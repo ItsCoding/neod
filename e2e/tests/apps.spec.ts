@@ -191,7 +191,9 @@ test.describe("a shell in a container", () => {
 		await expect(dialog.getByText("jellyfin", { exact: true })).toBeVisible();
 		await dialog.getByText("jellyfin", { exact: true }).click();
 		await expect(dialog.getByLabel("Start command")).toHaveCount(0);
-		await dialog.getByRole("button", { name: "Create session" }).click();
+		await dialog
+			.getByRole("button", { name: /^(Create|Start) session$/ })
+			.click();
 		await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 	});
 });

@@ -84,7 +84,9 @@ for (const theme of ["dark", "light"] as const) {
 			.click();
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
 		await dialog.getByLabel("Session name").fill("shots");
-		await dialog.getByRole("button", { name: "Create session" }).click();
+		await dialog
+			.getByRole("button", { name: /^(Create|Start) session$/ })
+			.click();
 		await expect(page.locator(".trm-status, .trm-pstat")).toContainText(
 			/Controller|Connected/,
 		);

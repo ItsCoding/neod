@@ -45,7 +45,9 @@ async function newSession(page: Page, name: string) {
 		.click();
 	const dialog = page.getByRole("dialog", { name: "New terminal session" });
 	await dialog.getByLabel("Session name").fill(name);
-	await dialog.getByRole("button", { name: "Create session" }).click();
+	await dialog
+		.getByRole("button", { name: /^(Create|Start) session$/ })
+		.click();
 	await connected(page);
 }
 
