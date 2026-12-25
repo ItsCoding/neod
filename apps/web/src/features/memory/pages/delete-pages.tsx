@@ -33,6 +33,9 @@ export function PagesLine({ counts }: { counts: PageCounts }) {
 			<span>
 				{plural(counts.paragraphs, "paragraph")} neod wrote, on{" "}
 				{plural(counts.pages ?? 0, "page")} in Notes
+				{counts.taken && counts.taken <= counts.paragraphs
+					? ` (${counts.taken} of them you took over)`
+					: ""}
 			</span>
 		</li>
 	);

@@ -32,6 +32,8 @@ describe("the delete dialog and the pages", () => {
 	test("says what goes, and what a kept page becomes", () => {
 		deleting();
 		expect(text()).toContain("12 paragraphs neod wrote, on 3 pages in Notes");
+		// neod's count holds those the owner took over, which stay unless ticked: the line says so
+		expect(text()).toContain("(4 of them you took over)");
 		expect(text()).toContain(
 			"2 pages you wrote on: each becomes an ordinary note outside Memory, with only your text.",
 		);
