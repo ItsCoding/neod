@@ -22,6 +22,7 @@ export type MemorySection =
 	| "timeline"
 	| "usage"
 	| "facts"
+	| "map"
 	| "projects"
 	| "computers"
 	| "files"
@@ -42,6 +43,7 @@ export function MemoryFrame({
 	primary,
 	phoneAction,
 	narrow,
+	fill,
 	children,
 }: {
 	section: MemorySection;
@@ -57,6 +59,8 @@ export function MemoryFrame({
 	primary?: ReactNode;
 	phoneAction?: ScreenAction;
 	narrow?: boolean;
+	/** The page takes the whole height and width of its window: the map. */
+	fill?: boolean;
 	children: ReactNode;
 }) {
 	const host = useAppHost();
@@ -76,7 +80,11 @@ export function MemoryFrame({
 	);
 	const ownTabs = host === null || (host.kind === "window" && !host.wide);
 	return (
-		<div className={narrow ? "mm-page mm-narrow" : "mm-page"}>
+		<div
+			className={
+				narrow ? "mm-page mm-narrow" : fill ? "mm-page mm-fill" : "mm-page"
+			}
+		>
 			{ownTabs && root ? (
 				<RootTabs
 					nav={memoryNav}
