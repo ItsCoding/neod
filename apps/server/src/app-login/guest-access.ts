@@ -127,13 +127,15 @@ export function endAccess(
 	kind: RouteOwner["kind"],
 	ref: string,
 	slot?: string,
+	/** neod's clock: the end of what a guest had open is noted with it. */
+	clock: () => number = Date.now,
 ): void {
 	const theirs = and(
 		eq(appAccess.ownerKind, kind),
 		eq(appAccess.ownerRef, ref),
 		...(slot === undefined ? [] : [eq(appAccess.ownerSlot, slot)]),
 	);
-	const records = createRecords(db, Date.now);
+	const records = createRecords(db, clock);
 	const had = db
 		.selectDistinct({ personId: appAccess.personId })
 		.from(appAccess)

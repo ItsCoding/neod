@@ -199,6 +199,7 @@ export function renewClient(
 	kind: RouteOwner["kind"],
 	ref: string,
 	slot?: string,
+	clock?: () => number,
 ): () => void {
 	const rename = (from: string, to: string) =>
 		db.transaction((tx) => {
@@ -206,7 +207,7 @@ export function renewClient(
 			tx.update(appClient).set({ id: to }).where(eq(appClient.id, from)).run();
 		});
 	const made = db.transaction(() => {
-		endAccess(db, kind, ref, slot);
+		endAccess(db, kind, ref, slot, clock);
 		const rows = db
 			.select({ id: appClient.id })
 			.from(appClient)

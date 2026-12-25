@@ -129,7 +129,6 @@ function cookiesOf(header: string | undefined): Array<[string, string]> {
 const setCookie = (name: string, value: string, maxAge: number) =>
 	`${name}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
 
-/** The app a call to `/token` is made for, if it says so in a way the provider would read. */
 /** The secret a call to the token address presents, however it presents it. */
 function secretOf(request: FastifyRequest): string | undefined {
 	const { authorization } = request.raw.headers;
@@ -149,6 +148,7 @@ function secretOf(request: FastifyRequest): string | undefined {
 	}
 }
 
+/** The app a call to `/token` is made for, if it says so in a way the provider would read. */
 function clientIdOf(request: FastifyRequest): string | undefined {
 	const { authorization } = request.raw.headers;
 	if (authorization === undefined)

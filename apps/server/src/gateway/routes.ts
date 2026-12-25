@@ -374,7 +374,7 @@ export class RouteStore {
 					!("port" in input.upstream) ||
 					was.data.port !== input.upstream.port);
 			if (input.elsewhere || otherPort)
-				renewClient(this.db, input.owner.kind, ref, slot);
+				renewClient(this.db, input.owner.kind, ref, slot, this.clock);
 			if (existing.label !== input.label)
 				nameClient(this.db, input.owner, input.label);
 			this.db
@@ -509,7 +509,13 @@ export class RouteStore {
 		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
 		// What comes under this owner next is another address. A stack's route also goes while its name is switched off.
 		if (owner.kind === "machine" || owner.kind === "app")
-			renewClient(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
+			renewClient(
+				this.db,
+				owner.kind,
+				ownerRefOf(owner),
+				ownerSlotOf(owner),
+				this.clock,
+			);
 		const result = this.db
 			.delete(gatewayRoute)
 			.where(
@@ -531,7 +537,8 @@ export class RouteStore {
 	#removeAll(kind: RouteOwner["kind"], ref: string): number {
 		endLeaves(this.db, this.clock(), kind, ref);
 		forgetPortsWord(this.db, kind, ref);
-		if (kind === "machine") renewClient(this.db, kind, ref);
+		if (kind === "machine")
+			renewClient(this.db, kind, ref, undefined, this.clock);
 		return this.db
 			.delete(gatewayRoute)
 			.where(
