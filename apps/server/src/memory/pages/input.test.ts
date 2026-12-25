@@ -536,6 +536,24 @@ describe("paragraphs that are not read any more", () => {
 		]);
 	});
 
+	test("a hidden one on a page in the trash is left there", () => {
+		const page = own("p1");
+		const bad = h.fact("p1", "zzmarker bad");
+		const good = h.fact("p1", "The pond is filled in May");
+		const id = h.paragraph(page.id, "p1", "Both.", [bad, good]);
+		const read = must().next;
+		h.now.value += 1;
+		h.facts.markWrong([bad.id]);
+		notes.delete(page.noteId);
+		expect(collect(read)).toBeNull();
+		notes.set(page.noteId, "p1");
+		expect(must(read).input.forget).toEqual([id]);
+		// deleted for good, its facts have another page to go to
+		h.pages.gone(page.id);
+		notes.delete(page.noteId);
+		expect(must(read).input.facts.map((f) => f.id)).toEqual([good.id]);
+	});
+
 	test("facts given again never take the place of new ones", () => {
 		const page = own("p1");
 		const read = (i: number) => {

@@ -136,7 +136,7 @@ export interface CollectDeps {
 	/** `mayWriteFrom`. */
 	allowedFrom(project: string, device: string): boolean;
 	facts: Pick<Facts, "get" | "changed">;
-	pages: Pick<Pages, "own" | "rows" | "paragraphs" | "unshown">;
+	pages: Pick<Pages, "own" | "page" | "rows" | "paragraphs" | "unshown">;
 	/** The note of a page; null: it is in the trash or deleted, and not written. */
 	note(noteId: string): { title: string } | null;
 	/** The owner's "Rules for writing", as text. */
@@ -327,9 +327,12 @@ export function collectWrite(
 			if (given === 0 && item.facts.length > 0) return [];
 			return [{ id: item.id, given }];
 		});
+	/** Its page is in the trash: left as it is, so that taking the page back brings it back. */
+	const away = (item: UnshownParagraph) =>
+		!numberOf.has(item.page) && pages.page(item.page)?.goneAt === null;
 	// what disappeared from a page is news by itself; what the owner took stays theirs, and is left alone
 	const forget = offerAgain(
-		unshown.filter((p) => !p.dropped && !took.has(p.id)),
+		unshown.filter((p) => !p.dropped && !took.has(p.id) && !away(p)),
 	);
 	for (const item of forget) news += item.given;
 
@@ -368,7 +371,9 @@ export function collectWrite(
 	}
 	if (news === 0) return null;
 	// last, in what room is left: they start no run and hold back nothing new
-	const again = offerAgain(unshown.filter((p) => p.dropped && !took.has(p.id)));
+	const again = offerAgain(
+		unshown.filter((p) => p.dropped && !took.has(p.id) && !away(p)),
+	);
 
 	return {
 		input: {
