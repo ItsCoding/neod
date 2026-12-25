@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import type {
 	MemoryConversationNotes,
 	MemoryProjectSummary,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	AT,
@@ -14,7 +15,11 @@ import {
 	message,
 	startMemoryApp,
 } from "../../test/memory-app.js";
-import { memoryImported } from "../db/schema.js";
+import { memoryFact, memoryImported } from "../db/schema.js";
+import { SecretStore } from "../secrets/store.js";
+import { createFacts } from "./facts/store.js";
+import { createFactKeys, createPageKeys } from "./keys.js";
+import { createPages } from "./pages/store.js";
 
 // The owner's rule for a later answer, at every door through which neod gives something to Claude Code: once a computer's
 // answer for a project is No, nothing that came from it goes to any computer; "Only facts" gives its facts and no words of
@@ -23,9 +28,18 @@ import { memoryImported } from "../db/schema.js";
 
 let dir: string;
 let app: MemoryApp;
+let dataKey: Buffer;
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-later-no-"));
-	app = await startMemoryApp(join(dir, "memory"));
+	dataKey = randomBytes(32);
+	app = await startMemoryApp(join(dir, "memory"), {
+		features: ["home", "memory", "gateway", "notes"],
+		appDeps: {
+			dataKey,
+			memory: { dir: join(dir, "memory") },
+			notes: { dir: join(dir, "notes") },
+		},
+	});
 });
 afterEach(async () => {
 	await app.h.close();
@@ -50,6 +64,8 @@ const WORDS = [
 ];
 /** What always goes: typed in neod, and what the asking computer gave itself. */
 const ALWAYS = ["HAZELOWNER", "IVYROW", "JUNIPERFACT"];
+/** A paragraph of a page, written from a fact of the first computer: pages are the owner's, whatever it says. */
+const PAGE = "NUTMEGPAGE";
 
 async function call(
 	token: string,
@@ -78,6 +94,46 @@ async function call(
 		result: { content: { text: string }[]; isError: boolean };
 	};
 	return result.content[0]?.text ?? "";
+}
+
+/** A paragraph neod wrote on the project's page, from a fact the first computer gave. */
+function writePage(project: string) {
+	const db = app.h.db;
+	const clock = () => app.h.clock.now;
+	const secrets = new SecretStore(db, dataKey, clock);
+	const facts = createFacts({ db, keys: createFactKeys(secrets), clock });
+	const pages = createPages({
+		db,
+		keys: createPageKeys(secrets),
+		facts,
+		clock,
+	});
+	const page = pages.add({
+		noteId: "a-page-note",
+		kind: "project",
+		project,
+		madeBy: null,
+	});
+	const source = db
+		.select({ id: memoryFact.id })
+		.from(memoryFact)
+		.where(eq(memoryFact.projectId, project))
+		.all()[0];
+	pages.apply(
+		[
+			{
+				type: "add",
+				page: page.id,
+				project,
+				text: `heron ${PAGE}`,
+				links: [],
+				facts: [source?.id as string],
+				level: "seen",
+			},
+		],
+		"a-run",
+	);
+	expect(pages.paragraphs({ project })).toHaveLength(1);
 }
 
 /**
@@ -233,6 +289,7 @@ async function world() {
 		"memory.projects.list",
 	);
 	const id = project?.id as string;
+	writePage(id);
 	await app.run("memory.facts.add", {
 		project: id,
 		kind: "decision",
@@ -328,6 +385,7 @@ describe("what a computer is given of another one", () => {
 		]);
 		expect(told).toContain("In these words:");
 		expect(told).toContain("From the conversation at");
+		expect(told).not.toContain(PAGE);
 	});
 
 	test("once it says Only facts: its facts, and no word of its conversations", async () => {
@@ -335,7 +393,7 @@ describe("what a computer is given of another one", () => {
 		await answer("facts");
 		const given = await doors();
 		for (const [door, text] of Object.entries(given)) {
-			expect(found(text, WORDS), door).toEqual([]);
+			expect(found(text, [...WORDS, PAGE]), door).toEqual([]);
 			expect(text, door).not.toContain("In these words:");
 			expect(text, door).not.toContain("From the conversation at");
 		}
@@ -350,7 +408,7 @@ describe("what a computer is given of another one", () => {
 		await answer("no");
 		const given = await doors();
 		for (const [door, text] of Object.entries(given))
-			expect(found(text, [...FACTS, ...WORDS]), door).toEqual([]);
+			expect(found(text, [...FACTS, ...WORDS, PAGE]), door).toEqual([]);
 		expect(found(all(given), ALWAYS)).toEqual(ALWAYS);
 	});
 

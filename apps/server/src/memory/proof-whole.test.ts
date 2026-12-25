@@ -1,0 +1,776 @@
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
+import {
+	fencedMemory,
+	type MemoryDeleteSize,
+	type MemoryImportStatus,
+	MemoryPageSettings,
+	type MemoryProjectSummary,
+	type MemoryStorage,
+} from "@neo/shared";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { TEST_KEY } from "../../test/assistant-app.js";
+import {
+	AT,
+	type MemoryApp,
+	message,
+	startMemoryApp,
+} from "../../test/memory-app.js";
+import { createStore } from "../assistant/store.js";
+import { createUsage } from "../assistant/usage.js";
+import { memorySession, noteVersion } from "../db/schema.js";
+import { createLocalExecutor } from "../files/executor.js";
+import { FilesService } from "../files/service.js";
+import { buildZip } from "../files/zip-test-support.js";
+import { createNotesEvents } from "../notes/events.js";
+import { createNotesStore } from "../notes/store.js";
+import { canonicalContent, createNoteVersions } from "../notes/versions.js";
+import { SecretStore } from "../secrets/store.js";
+import { createAgentFiles } from "./agent-files/store.js";
+import { createPending } from "./draw/pending.js";
+import { createFacts } from "./facts/store.js";
+import { chatgptChat, json } from "./import/test-support.js";
+import { engine, engineBuilt } from "./index/engine.js";
+import { createFactKeys, createPageKeys } from "./keys.js";
+import { memoryDirs } from "./location.js";
+import { createBatches } from "./pages/batches.js";
+import { createCurator } from "./pages/curator.js";
+import { mayWrite, mayWriteFrom } from "./pages/input.js";
+import { createSection } from "./pages/section.js";
+import { writePageSettings } from "./pages/settings.js";
+import { createPages } from "./pages/store.js";
+import { createDocEditor } from "./pages/sync.js";
+import { appendBlocks } from "./pages/test-notes.js";
+import { bytesBelow, filesBelow } from "./test-support.js";
+
+// THE PROOF over all of Memory: one project with something of every kind from one computer (conversations, running notes and a
+// summary, what claude-mem and ChatGPT brought, facts and what waits, pages and a paragraph the owner took over, reported work,
+// a file for Agent files, a copy in a chat, a batch at Anthropic), beside a project that stays. Then each way of deleting:
+// what the question before it counts, what is left in the database, the search index, the note documents, the kept versions,
+// the copies of the notes and the folders, what a batch still holds, and whether an older backup brings anything back.
+
+/** One marker per kind. Each is long and plain, so it would be found even in pieces of it. */
+const M = {
+	message: "MARKERmessage7qzheron",
+	output: "MARKERoutput7qzcurlew",
+	title: "MARKERtitle7qzavocet",
+	noteText: "MARKERrntext7qzlinnet",
+	asked: "MARKERrnasked7qztwite",
+	claudeMem: "MARKERcmtext7qzbittern",
+	claudeMemAsked: "MARKERcmasked7qzdotterel",
+	chat: "MARKERimported7qzrail",
+	chatTitle: "MARKERchatname7qzteal",
+	fact: "MARKERfact7qzsanderling",
+	waiting: "MARKERwaiting7qzruff",
+	tool: "MARKERtool7qzgodwit",
+	paragraph: "MARKERparagraph7qzlapwing",
+	topic: "MARKERtopic7qzgoldfinch",
+	taken: "MARKERtaken7qznuthatch",
+	subject: "MARKERsubject7qzibis",
+	timelineNote: "MARKERnote7qzdipper",
+	shared: "MARKERshared7qzsmew",
+};
+type Marker = keyof typeof M;
+const ALL = Object.keys(M) as Marker[];
+const KEPT = "MARKERkeeps7qzwren";
+
+/** Days before the tests' now: older than the three months the deletion by age asks for, younger than the keep time. */
+const OLD = 200;
+const DAY = 86_400_000;
+
+let dir: string;
+let dbPath: string;
+let logs: string[];
+let app: MemoryApp;
+let dataKey: Buffer;
+
+const homeFiles = () => {
+	mkdirSync(join(dir, "files", "home", "user"), { recursive: true });
+	return new FilesService({
+		user: "user",
+		maxUploadBytes: 8 * 1024 * 1024,
+		executor: createLocalExecutor({
+			root: join(dir, "files"),
+			home: "/home/user",
+			user: "user",
+		}),
+	});
+};
+
+const boot = () =>
+	startMemoryApp(join(dir, "memory"), {
+		dbPath,
+		logs,
+		features: ["home", "memory", "gateway", "notes"],
+		appDeps: {
+			dataKey,
+			files: homeFiles(),
+			memory: {
+				dir: join(dir, "memory"),
+				...(engineBuilt ? { store: engine } : {}),
+			},
+			notes: { dir: join(dir, "notes") },
+		},
+	});
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "neo-memory-whole-"));
+	dbPath = join(dir, "neo.db");
+	logs = [];
+	dataKey = randomBytes(32);
+	app = await boot();
+});
+afterEach(async () => {
+	await stop();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+/** The server and its database, so that the file is whole and nobody writes to it. */
+async function stop() {
+	await app.h.close();
+	app.h.db.$client.close();
+}
+
+/** A start looks at every note, and stopping writes what the copies wait for: after two the copies show the database. */
+async function restart() {
+	for (let i = 0; i < 2; i += 1) {
+		await stop();
+		app = await boot();
+	}
+}
+
+const unpacked = (bytes: Buffer) =>
+	bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes;
+const read = async (path: string) =>
+	existsSync(path) ? (await readFile(path)).toString("latin1") : "";
+const textBelow = async (root: string) =>
+	(
+		await Promise.all(
+			(
+				await filesBelow(root)
+			).map(async (name) =>
+				unpacked(await readFile(join(root, name))).toString("latin1"),
+			),
+		)
+	).join("\n");
+
+function tables(): string {
+	const client = app.h.db.$client;
+	const names = client
+		.prepare("select name from sqlite_master where type = 'table'")
+		.pluck()
+		.all() as string[];
+	return names
+		.map((name) =>
+			JSON.stringify(client.prepare(`select * from "${name}"`).all(), (_, v) =>
+				v?.type === "Buffer" ? Buffer.from(v.data).toString("latin1") : v,
+			),
+		)
+		.join("\n");
+}
+
+/** Everywhere something could be left, by place. `copies` false: before the copy writer has had its turn. */
+async function places(): Promise<Record<string, string>> {
+	const notes = join(dir, "notes");
+	const folders = memoryDirs(join(dir, "memory"));
+	return {
+		"the tables": tables(),
+		"the database file": await read(dbPath),
+		"the write-ahead log": await read(`${dbPath}-wal`),
+		"the kept versions": app.h.db
+			.select()
+			.from(noteVersion)
+			.all()
+			.map((row) => gunzipSync(row.content).toString("latin1"))
+			.join("\n"),
+		"the copies of the notes": await textBelow(notes),
+		"the names of the copies": (await filesBelow(notes)).join("\n"),
+		"the search index": (await bytesBelow(folders.index)).toString("latin1"),
+		"the Memory folders": (
+			await Promise.all(
+				Object.entries(folders)
+					.filter(([kind]) => kind !== "index")
+					.map(async ([, path]) => (await bytesBelow(path)).toString("latin1")),
+			)
+		).join("\n"),
+		"the home folder": await textBelow(join(dir, "files")),
+		// what is sealed cannot be searched for: the export is all that neod can still read of it
+		"the export": await exported(),
+		"the logs": logs.join("\n"),
+	};
+}
+
+/** The kinds still readable anywhere, and where, for the message of a failure. */
+async function left(): Promise<Partial<Record<Marker, string[]>>> {
+	const found: Partial<Record<Marker, string[]>> = {};
+	for (const [place, content] of Object.entries(await places())) {
+		const lower = content.toLowerCase();
+		for (const what of ALL)
+			if (lower.includes(M[what].toLowerCase()))
+				found[what] = [...(found[what] ?? []), place];
+	}
+	return found;
+}
+const kindsLeft = async () => Object.keys(await left()).sort();
+
+const indexed = () =>
+	expect
+		.poll(
+			async () => {
+				const { index } = await app.get<MemoryStorage>("memory.storage.get");
+				return (
+					index.paused === null && index.rowsLeft + index.meaningLeft === 0
+				);
+			},
+			{ timeout: 30_000 },
+		)
+		.toBe(true);
+
+/** The page run over the app's database, with the app's fake. */
+function parts() {
+	const db = app.h.db;
+	const clock = () => app.h.clock.now;
+	const secrets = new SecretStore(db, dataKey, clock);
+	const facts = createFacts({ db, keys: createFactKeys(secrets), clock });
+	const pages = createPages({
+		db,
+		keys: createPageKeys(secrets),
+		facts,
+		clock,
+	});
+	const store = createNotesStore(db, { clock });
+	const section = createSection({
+		db,
+		notes: { store, events: createNotesEvents() },
+		pages,
+	});
+	const curator = createCurator({
+		db,
+		clock,
+		batches: createBatches({
+			apiKey: () => TEST_KEY,
+			baseURL: `${app.h.fake.url}/v1`,
+		}),
+		keyed: () => true,
+		ready: () => true,
+		settings: () => MemoryPageSettings.parse({ on: true }),
+		usage: createUsage(db, clock),
+		section,
+		pages,
+		facts,
+		store,
+		editor: createDocEditor({ store, live: () => undefined }),
+		allowed: (project) => mayWrite(db, project),
+		allowedFrom: (project, device) => mayWriteFrom(db, project, device),
+		serverZone: "UTC",
+	});
+	return { db, clock, secrets, facts, pages, store, section, curator };
+}
+
+/** One project of the laptop with everything, and one of the tower that stays. */
+async function seed() {
+	const laptop = await app.computer("laptop");
+	const tower = await app.computer("tower");
+	const folder = laptop.folder("marked");
+	await folder.answer("yes");
+	await folder.send(
+		"ext-1",
+		[
+			message("u1", M.message, OLD),
+			{
+				...message("u2", "make release", OLD),
+				kind: "command" as const,
+				output: M.output,
+			},
+		],
+		M.title,
+	);
+	const other = tower.folder("keeps");
+	await other.answer("yes");
+	await other.send("ext-2", [message("k1", `a row, ${KEPT}`)], "stays");
+	const list = await app.get<MemoryProjectSummary[]>("memory.projects.list");
+	const project = list.find((p) => p.name === "marked")?.id as string;
+	const kept = list.find((p) => p.name === "keeps")?.id as string;
+
+	const yesAt = async () =>
+		((await folder.hello()).json() as { projects: { yesAt?: number }[] })
+			.projects[0]?.yesAt;
+
+	// running notes
+	await app.confirm();
+	await app.run("memory.runningNotes.set", { who: "computer" });
+	const noted = await app.post(
+		"notes",
+		{
+			v: 1,
+			localId: folder.localId,
+			session: "ext-1",
+			yesAt: await yesAt(),
+			notes: [
+				{
+					id: randomUUID(),
+					at: AT - OLD * DAY,
+					kind: "found",
+					title: "A note",
+					text: M.noteText,
+					files: ["src/pump.ts"],
+					first: "u1",
+				},
+			],
+			summary: {
+				id: randomUUID(),
+				at: AT - OLD * DAY,
+				asked: M.asked,
+				done: "done",
+				learned: "",
+				next: "",
+			},
+		},
+		laptop.token,
+	);
+	expect(noted.json()).toEqual({ stored: 2, known: 0, refused: 0 });
+
+	// what claude-mem brought: with a conversation here and without one
+	const bring = (body: unknown) => app.post("import", body, laptop.token);
+	await bring({
+		v: 1,
+		found: {
+			total: 2,
+			folders: [{ localId: folder.localId, notes: 2 }],
+			unfiled: 0,
+		},
+	});
+	await app.confirm();
+	await app.run("memory.imports.claudeMem.start", {
+		device: laptop.device,
+		names: [],
+	});
+	const brought = await bring({
+		v: 1,
+		localId: folder.localId,
+		yesAt: await yesAt(),
+		progress: { done: 2, total: 2, leftKind: 0, leftEmpty: 0 },
+		notes: [
+			{
+				hash: "h1",
+				session: "gone-long-ago",
+				at: AT - OLD * DAY,
+				kind: "found",
+				title: "An imported note",
+				text: M.claudeMem,
+				files: [],
+			},
+		],
+		summaries: [
+			{
+				of: "mem-1",
+				created: AT - OLD * DAY,
+				session: "ext-1",
+				at: AT - OLD * DAY,
+				asked: M.claudeMemAsked,
+				done: "done",
+				learned: "",
+				next: "",
+			},
+		],
+	});
+	expect(brought.json()).toMatchObject({ stored: 2 });
+
+	// a web chat of ChatGPT, into the same project
+	const status = () => app.get<MemoryImportStatus>("memory.imports.status");
+	const uploaded = await app.h.app.inject({
+		method: "PUT",
+		url: "/api/memory/import",
+		headers: { ...app.session.headers(), "content-type": "application/zip" },
+		payload: buildZip([
+			{
+				name: "conversations.json",
+				data: json([
+					chatgptChat("c1", [{ id: "a", text: M.chat }], {
+						title: M.chatTitle,
+					}),
+				]),
+			},
+		]),
+	});
+	expect(uploaded.statusCode, uploaded.body).toBe(200);
+	await expect.poll(async () => (await status()).state).toBe("ready");
+	await app.run("memory.imports.start", {
+		id: (await status()).id,
+		project,
+	});
+	await expect.poll(async () => (await status()).state).toBe("done");
+
+	// facts of the conversation, what waits to be drawn, and a copy in a chat of the Assistant
+	const { db, clock, secrets, facts, pages, store, section, curator } = parts();
+	const [session] = db
+		.select()
+		.from(memorySession)
+		.all()
+		.filter((s) => s.projectId === project && s.externalId === "ext-1");
+	const source = {
+		type: "session" as const,
+		session: session?.id as string,
+		number: 1,
+		device: laptop.device,
+		stored: true,
+	};
+	const fact = (text: string, of = project, from = source) => {
+		const made = facts.add({
+			project: of,
+			kind: "decision",
+			level: "seen",
+			origin: "session",
+			source: from,
+			text,
+			happenedAt: AT - OLD * DAY,
+		}).fact;
+		if (!made) throw new Error("not taken");
+		return made;
+	};
+	const one = fact(`The pump uses ${M.fact}.`);
+	const [keptSession] = db
+		.select()
+		.from(memorySession)
+		.all()
+		.filter((s) => s.projectId === kept);
+	const stays = fact(`The other one is ${KEPT}.`, kept, {
+		...source,
+		session: keptSession?.id as string,
+		device: tower.device,
+	});
+	await createPending({
+		db,
+		keys: createFactKeys(secrets),
+		dir: memoryDirs(join(dir, "memory")).pending,
+		// they came in as long ago as the rest
+		clock: () => clock() - OLD * DAY,
+	}).append(
+		{ project, device: laptop.device, external: "waits", interactive: true },
+		[message("w1", M.waiting, OLD)],
+	);
+	const chats = createStore(db);
+	const chat = chats.createChat({
+		model: "claude-sonnet-5-5",
+		level: "normal",
+	});
+	chats.appendMany(chat.id, null, [
+		{
+			role: "assistant",
+			status: "complete",
+			content: [
+				{
+					type: "tool-memory_search",
+					toolCallId: "c1",
+					toolName: "memory_search",
+					state: "output-available",
+					input: { query: "pump" },
+					output: { text: fencedMemory("t4g", [project], [M.tool]) },
+				},
+			],
+		},
+	]);
+
+	// reported work, a note of the owner on the timeline, a shared file
+	const reported = await app.post(
+		"activity",
+		{
+			v: 1,
+			localId: folder.localId,
+			session: "ext-1",
+			yesAt: await yesAt(),
+			events: [
+				{
+					type: "usage",
+					key: "t1:main:0",
+					at: AT - OLD * DAY,
+					model: "claude-opus-5-6",
+					agent: false,
+					input: 1,
+					output: 2,
+					cacheRead: 3,
+					cacheWrite: 4,
+				},
+				{
+					type: "commit",
+					at: AT - OLD * DAY,
+					sha: "c".repeat(40),
+					author: "0123456789abcdef",
+					nth: 0,
+					branch: "main",
+					added: 1,
+					removed: 0,
+					files: 1,
+					subject: M.subject,
+					byClaude: false,
+				},
+			],
+		},
+		laptop.token,
+	);
+	expect(reported.json().stored).toBe(2);
+	await app.run("memory.timeline.noteAdd", {
+		project,
+		at: AT,
+		text: M.timelineNote,
+	});
+	await createAgentFiles({ db, files: homeFiles(), clock }).write(
+		"pump.md",
+		M.shared,
+		{ by: "computer", device: laptop.device, project },
+		false,
+	);
+
+	// pages: a paragraph on the project's page and on a topic page, one the owner took over, and a batch that is out
+	writePageSettings(db, MemoryPageSettings.parse({ on: true }), clock());
+	const answer = (paragraphs: object[]) => [
+		{
+			content: [
+				{
+					type: "text" as const,
+					text: JSON.stringify({ paragraphs, drop: [], titles: [] }),
+				},
+			],
+		},
+	];
+	const paragraph = (
+		page: number | null,
+		newPage: string | null,
+		text: string,
+	) => ({
+		page,
+		newPage,
+		replaces: null,
+		text,
+		sources: [1],
+		links: [],
+	});
+	app.h.fake.script(
+		answer([
+			paragraph(null, M.topic, "About the pump on a topic page."),
+			paragraph(0, null, M.paragraph),
+		]),
+		{ match: M.fact },
+	);
+	app.h.fake.script([{ content: [{ type: "text", text: "{}" }] }], {
+		match: "The other one is",
+	});
+	expect(await curator.runNow()).toBe("started");
+	app.h.clock.now += 5 * 60_000;
+	await curator.tick();
+	const onTopic = pages
+		.paragraphs({ project })
+		.find((p) => p.text.startsWith("About the pump"));
+	const topic = onTopic && pages.page(onTopic.page);
+	if (!onTopic || !topic) throw new Error("no topic page");
+	// the other project writes there too
+	section.apply(
+		[
+			{
+				type: "add",
+				page: topic.id,
+				project: kept,
+				text: `Also on this page: ${KEPT}.`,
+				links: [],
+				facts: [stays.id],
+				level: "seen",
+			},
+		],
+		"x",
+	);
+	const taken = [
+		{ type: "p", from: onTopic.id, children: [{ text: M.taken }] },
+	];
+	appendBlocks(store, topic.noteId, taken);
+	createNoteVersions({ db, clock }).save({
+		noteId: topic.noteId,
+		at: clock(),
+		device: "",
+		reason: "edit",
+		name: "mine",
+		json: canonicalContent(taken),
+	});
+	app.h.fake.batches.behave("stays");
+	fact(`And ${M.fact} again, after ${one.id}.`);
+	expect(await curator.runNow()).toBe("started");
+
+	await indexed();
+	return { project, kept, laptop, tower };
+}
+
+const batchesLeft = () =>
+	app.h.fake.batches.list().filter((batch) => !batch.deleted);
+
+/** The batch ends and neod's look after it takes it away at Anthropic. */
+async function batchesGo() {
+	app.h.fake.batches.behave("ends");
+	const { curator } = parts();
+	await expect
+		.poll(
+			async () => {
+				app.h.clock.now += 60_000;
+				await curator.tick();
+				return batchesLeft().length;
+			},
+			{ timeout: 20_000 },
+		)
+		.toBe(0);
+}
+
+async function exported(): Promise<string> {
+	await app.confirm();
+	const { url } = await app.run<{ url: string }>("memory.storage.export");
+	const sent = await app.h.app.inject({
+		method: "GET",
+		url,
+		headers: app.session.headers(),
+	});
+	expect(sent.statusCode, sent.body.slice(0, 200)).toBe(200);
+	const file = join(dir, "export.zip");
+	const out = join(dir, "export");
+	await rm(out, { recursive: true, force: true });
+	await writeFile(file, sent.rawPayload);
+	await mkdir(out, { recursive: true });
+	await promisify(execFile)("/usr/bin/unzip", ["-q", "-o", file, "-d", out]);
+	return textBelow(out);
+}
+
+interface Way {
+	/** What the owner deletes; `forget` takes the whole project and the paragraphs taken over from it. */
+	delete(ids: { project: string; laptop: string }): {
+		by: string;
+		[key: string]: unknown;
+	};
+	forget?: true;
+	/** What is left of the markers: what this way does not delete. */
+	stays: Marker[];
+}
+
+const WAYS: Record<string, Way> = {
+	"forgetting the project": {
+		delete: ({ project }) => ({ by: "project", project }),
+		forget: true,
+		stays: [],
+	},
+	"deleting everything": {
+		delete: () => ({ by: "everything", keepMine: false, takenToo: true }),
+		stays: [],
+	},
+	"deleting by computer": {
+		delete: ({ laptop }) => ({ by: "device", device: laptop }),
+		// the web chat is of no computer; the owner's own words stay
+		stays: ["chat", "chatTitle", "taken", "timelineNote", "topic"],
+	},
+	"deleting by age": {
+		delete: () => ({ by: "age", months: 3 }),
+		// reported work and shared files are not deleted by age; the owner's own words stay
+		stays: ["shared", "subject", "taken", "timelineNote", "topic"],
+	},
+};
+
+test.each(Object.keys(WAYS))(
+	"%s leaves nothing of what goes, anywhere, and an older backup does not bring it back",
+	async (name) => {
+		const way = WAYS[name] as Way;
+		const { project, kept, laptop } = await seed();
+		// (no restart yet: the fake that holds the batch goes with its app)
+		// all of it is there (what waits to be drawn is sealed, and no part of an export), and the export holds every
+		// kind of Memory
+		expect(await kindsLeft()).toEqual(
+			ALL.filter((kind) => kind !== "waiting").sort(),
+		);
+		const waiting = memoryDirs(join(dir, "memory")).pending;
+		expect(await filesBelow(waiting)).toHaveLength(1);
+		expect(JSON.stringify(batchesLeft())).toContain(M.fact);
+		const zip = await exported();
+		for (const what of [
+			"message",
+			"output",
+			"title",
+			"noteText",
+			"asked",
+			"claudeMem",
+			"claudeMemAsked",
+			"chat",
+			"chatTitle",
+			"fact",
+			"paragraph",
+			"subject",
+			"timelineNote",
+		] as const)
+			expect(zip, what).toContain(M[what]);
+
+		// a backup of neod as it is now: the database, and the folder of the conversations
+		const backup = app.h.db.$client.serialize();
+		const files = join(dir, "snapshot");
+		await cp(join(dir, "memory"), files, { recursive: true });
+
+		const what = way.delete({ project, laptop: laptop.device });
+		const size = await app.get<MemoryDeleteSize>(
+			"memory.storage.deleteSize",
+			what,
+		);
+		// the question counts all that has a number: conversations, facts, notes and summaries, and pages
+		expect(size.sessions).toBeGreaterThan(0);
+		expect(size.facts).toBeGreaterThan(0);
+		expect(size.notes).toBeGreaterThan(0);
+		expect(size.summaries).toBeGreaterThan(0);
+		if (way.forget || what.by === "everything") {
+			expect(size.paragraphs).toBeGreaterThan(0);
+			expect(size.pages).toBeGreaterThan(0);
+			expect(size.taken).toBeGreaterThan(0);
+		}
+		await app.confirm();
+		if (way.forget) {
+			await app.run("memory.projects.forget", {
+				project,
+				keepMine: false,
+				takenToo: true,
+			});
+		} else {
+			expect(await app.run("memory.storage.delete", what)).toEqual(size);
+		}
+		await batchesGo();
+		await restart();
+
+		const check = async () => {
+			expect(await left(), name).toEqual(
+				Object.fromEntries(way.stays.map((s) => [s, expect.any(Array)])),
+			);
+			expect(batchesLeft()).toEqual([]);
+			expect(await filesBelow(waiting)).toEqual([]);
+			// what was not deleted is still there
+			const list = await app.get<MemoryProjectSummary[]>(
+				"memory.projects.list",
+			);
+			if (what.by !== "everything")
+				expect(list.map((p) => p.id)).toContain(kept);
+			if (way.forget) expect(list.map((p) => p.id)).not.toContain(project);
+		};
+		await check();
+
+		// the older backup is put back: the noted deletion holds
+		await stop();
+		await rm(`${dbPath}-wal`, { force: true });
+		await rm(`${dbPath}-shm`, { force: true });
+		await writeFile(dbPath, backup);
+		await cp(files, `${join(dir, "memory")}-restored`, { recursive: true });
+		app = await boot();
+		await expect
+			.poll(async () => await filesBelow(`${join(dir, "memory")}-restored`), {
+				timeout: 30_000,
+			})
+			.toEqual([]);
+		await indexed();
+		await restart();
+		await restart();
+		await check();
+	},
+	240_000,
+);
