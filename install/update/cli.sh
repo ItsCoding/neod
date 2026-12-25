@@ -92,7 +92,7 @@ cmd_rollback() {
 	UPDATE_RESTORE_DB=false
 	if [ "$with_db" = with-db ]; then
 		UPDATE_RESTORE_DB=true
-		echo "Putting the database copy back signs everybody out, ends API tokens and switches guests off."
+		echo "Putting the database copy back signs everybody out, ends API tokens and switches guests off. Each browser then has to be approved again here, on the server."
 	fi
 	update_status "$run_id" rollback starting - "$release" -
 	systemd-run --no-ask-password --quiet --unit=neo-update "--description=neod rollback to $release" --collect --no-block \

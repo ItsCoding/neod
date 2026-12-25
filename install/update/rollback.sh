@@ -8,9 +8,11 @@
 # the only way back to a release with fewer migrations than the database has: migrations only go forward. The data written
 # since the update is lost with it; neo kept a copy of it (pre-rollback-<version>.db) before the helper was asked.
 #
-# The copy holds sign-ins of its own time, so everybody is signed out in the restored file before the release moves: by the
-# running release's command, as neo. When that fails, the database stays as it was and so does the release; only the undo of
-# an update goes on, because the release that stayed down must not stay.
+# A copy holds sign-ins of its own time. In a rollback the owner asked for, everybody is signed out in the restored file before
+# the release moves: by the command of an installed release, as neo, one release after the other until one has done it. When
+# none does, the database stays as it was and so does the release.
+# The automatic undo of an update signs nobody out: the copy it takes is the one stage 40 made minutes before, in the same run.
+# When there is no copy of this run, the undo is as strict as a rollback that was asked for.
 #
 # Nothing here is chosen by a client: the helper checked that <release> is an installed release folder other than the running one
 # and that the copy exists; this script checks the same again, as root, before it stops anything.
@@ -21,7 +23,7 @@
 # A fourth argument `--auto` is the undo of an update that did not stay up (run.sh and recover.sh): the status of the run is then
 # written by the caller, not here, and `with-db` takes the newest copy stage 40 made with neod stopped
 # (backup-pre-upgrade/<time>-<release>/, restored through the neo user like the other copy) before the online
-# `pre-update-<release>.db`. `--boot` is `--auto` at boot, before neo.service starts (recover.sh): neod is neither stopped nor
+# `pre-update-<release>.db`: first of all the one of this run. `--boot` is `--auto` at boot, before neo.service starts (recover.sh): neod is neither stopped nor
 # started nor waited for, because the unit that runs this one is ordered before it. `--boot-again` is `--boot` for a
 # rollback the owner asked for, run again by recover.sh.
 set -u
@@ -32,8 +34,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 AUTO=0
 BOOT=0
-# whether a failure to sign out stops the rollback: not in the undo of an update
-STRICT=1
+# whether the owner asked for this rollback (also when it is run again at boot); the undo of an update nobody asked for
+ASKED=1
 
 fail() {
 	update_say "$1"
@@ -41,16 +43,39 @@ fail() {
 	return "${2:-1}"
 }
 
-# newest_upgrade_copy: the newest folder `backup-pre-upgrade/<UTC time>-<release>` of stage 40 that holds a regular neo.db.
-newest_upgrade_copy() {
-	local root="$NEO_UPDATE_STATE/backup-pre-upgrade" dir best=""
-	[ -d "$root" ] && [ ! -L "$root" ] || return 1
+# upgrade_copies: the folders `backup-pre-upgrade/<UTC time>-<release>` of stage 40 that hold a regular neo.db, oldest name first.
+upgrade_copies() {
+	local root="$NEO_UPDATE_STATE/backup-pre-upgrade" dir
+	[ -d "$root" ] && [ ! -L "$root" ] || return 0
 	for dir in "$root"/*; do
 		[[ "${dir##*/}" =~ ^[0-9]{8}T[0-9]{6}Z-(.+)$ ]] || continue
 		[ "${BASH_REMATCH[1]}" = "$RELEASE" ] || continue
 		[ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$dir/neo.db" ] && [ ! -L "$dir/neo.db" ] || continue
-		best="$dir"
+		printf '%s\n' "$dir"
 	done
+}
+
+newest_upgrade_copy() {
+	local best
+	best="$(upgrade_copies | tail -n 1)"
+	[ -n "$best" ] || return 1
+	printf '%s' "$best"
+}
+
+# own_upgrade_copy: the copy stage 40 made in the run that is being undone. run.sh writes status.json when the run starts, so
+# that copy is newer than the file, and it is not newer than now: one from a time the clock was ahead is not this run's. A
+# run.sh of an earlier release writes the same file, so this holds for the update that brings this script.
+own_upgrade_copy() {
+	local status="$NEO_UPDATE_ROOT/status.json" now="$NEO_UPDATE_ROOT/.now" dir best=""
+	update_root_owned "$status" f || return 1
+	[ "$(update_json_field "$status" runId)" = "$RUN_ID" ] && [ "$(update_json_field "$status" kind)" = update ] || return 1
+	rm -f "$now"
+	: >"$now" || return 1
+	while IFS= read -r dir; do
+		[ -n "$dir" ] && [ "$dir/neo.db" -nt "$status" ] && [ ! "$dir/neo.db" -nt "$now" ] || continue
+		if [ -z "$best" ] || [ "$dir/neo.db" -nt "$best/neo.db" ]; then best="$dir"; fi
+	done < <(upgrade_copies)
+	rm -f "$now"
 	[ -n "$best" ] || return 1
 	printf '%s' "$best"
 }
@@ -64,12 +89,21 @@ restore_file() {
 	fi
 }
 
-# The database as it is now, with its -wal and -shm, waits beside under this name until the restored one is signed out.
+# The database as it is now, with its -wal and -shm, waits beside under a name with the run's id until the restored one is in
+# place and, where that is due, signed out. The id is what tells a run that is run again from a new one.
 KEPT=.before-rollback
 
-# set_aside <database>: a database that is already aside (a run that was interrupted) is left as it is.
+# set_aside <database>: what this run already put aside before it was interrupted stays as it is, because what is at
+# <database> by now may be the restored copy. Only what had not been moved yet goes after it.
 set_aside() {
 	local suffix
+	if [ -e "$1$KEPT" ]; then
+		[ ! -e "$1" ] || return 0
+		for suffix in -wal -shm; do
+			if [ -e "$1$suffix" ]; then mv -f -T "$1$suffix" "$1$suffix$KEPT" || return 1; fi
+		done
+		return 0
+	fi
 	[ -e "$1" ] || return 0
 	rm -f "$1-wal$KEPT" "$1-shm$KEPT"
 	mv -f -T "$1" "$1$KEPT" || return 1
@@ -86,15 +120,18 @@ put_back() {
 	done
 }
 
-# sign_out <database>: asks the running release; one from before this command (exit 2) leaves it to another installed one.
+# sign_out <database>: the running release first, then the other installed ones, until one has done it. A release from before
+# the command, or one that cannot start any more, leaves it to the next.
 sign_out() {
-	local release result running
+	local release running i releases
 	running="$NEO_UPDATE_OPT/$(readlink "$NEO_UPDATE_OPT/current" 2>/dev/null)"
-	for release in "$NEO_UPDATE_OPT/current" "$NEO_UPDATE_OPT"/releases/*; do
+	releases=("$NEO_UPDATE_OPT"/releases/*)
+	releases+=("$NEO_UPDATE_OPT/current")
+	for ((i = ${#releases[@]} - 1; i >= 0; i--)); do
+		release="${releases[i]}"
 		if [ "$release" = "$running" ] || [ ! -x "$release/node/bin/node" ]; then continue; fi
-		runuser -u "$NEO_UPDATE_USER" -- "$release/node/bin/node" "$release/app/dist/cli/neo.js" signin sign-out-database "$1"
-		result=$?
-		[ "$result" -eq 2 ] || return "$result"
+		runuser -u "$NEO_UPDATE_USER" -- "$release/node/bin/node" "$release/app/dist/cli/neo.js" signin sign-out-database "$1" && return 0
+		update_say "release ${release##*/} could not sign the database copy out"
 	done
 	return 1
 }
@@ -136,17 +173,17 @@ start_neo() {
 main() {
 	RUN_ID="${1:-}"
 	RELEASE="${2:-unknown}"
-	local mode="${3:-}" target active copy db upgrade_copy="" file
+	local mode="${3:-}" target active copy db upgrade_copy="" file sign_out_due=1 signed=0
 	case "${4:-}" in
 	'') ;;
 	--auto)
 		AUTO=1
-		STRICT=0
+		ASKED=0
 		;;
 	--boot)
 		AUTO=1
 		BOOT=1
-		STRICT=0
+		ASKED=0
 		;;
 	--boot-again)
 		AUTO=1
@@ -162,6 +199,7 @@ main() {
 		echo "neo-update: the run id is not a run id" >&2
 		return 2
 	}
+	KEPT="$KEPT-$RUN_ID"
 	if ! [[ "$RELEASE" =~ $NEO_UPDATE_VERSION_RE ]] || { [ "$mode" != with-db ] && [ "$mode" != no-db ]; }; then
 		RELEASE=unknown
 		fail "bad arguments; nothing was changed" 2
@@ -201,7 +239,14 @@ main() {
 	fi
 	if [ "$mode" = with-db ]; then
 		# The undo of an update prefers the copy stage 40 made with neod stopped: it holds the last write before the update.
-		if [ "$AUTO" -eq 1 ]; then upgrade_copy="$(newest_upgrade_copy || true)"; fi
+		if [ "$AUTO" -eq 1 ]; then
+			if upgrade_copy="$(own_upgrade_copy)"; then
+				# made minutes ago in the run that is undone: it brings back nothing that ended since
+				[ "$ASKED" -eq 1 ] || sign_out_due=0
+			else
+				upgrade_copy="$(newest_upgrade_copy || true)"
+			fi
+		fi
 		if [ -z "$upgrade_copy" ] && { [ -L "$copy" ] || [ ! -f "$copy" ]; }; then
 			fail "there is no database copy for $RELEASE; nothing was changed" 3
 			return 3
@@ -243,15 +288,17 @@ main() {
 			fail "the database copy could not be restored; the release was not changed" 4
 			return 4
 		fi
-		update_say "signing everybody out in the restored database"
-		if ! sign_out "$db"; then
-			if [ "$STRICT" -eq 1 ]; then
+		if [ "$sign_out_due" -eq 1 ]; then
+			update_say "signing everybody out in the restored database"
+			if ! sign_out "$db"; then
 				put_back "$db"
 				if [ "$BOOT" -eq 0 ]; then start_neo; fi
 				fail "the sign-ins of the database copy could not be ended; nothing was changed" 4
 				return 4
 			fi
-			update_say "the sign-ins of the database copy could not be ended: end them in neod (Settings, Sign-in security)"
+			signed=1
+			# the caller of the undo writes the status, and says this in it
+			if [ "$ASKED" -eq 0 ]; then update_note_signed_out "$RUN_ID"; fi
 		fi
 		rm -f "$db$KEPT" "$db-wal$KEPT" "$db-shm$KEPT"
 	fi
@@ -274,6 +321,8 @@ main() {
 		# the database copy was put back before the switch: this is not "nothing changed"
 		local ran="${active#releases/}" newer said
 		said="The release could not be switched: $ran still runs, but its database is already the copy from before the update to $RELEASE."
+		# said in the log only: the status has no room beside the path of what was saved
+		[ "$signed" -eq 0 ] || update_say "everybody is signed out in it: approve each browser again on this server"
 		# neod saves the database it is about to replace (a rollback started in the panel); a next rollback writes over that file
 		newer="$NEO_UPDATE_STATE/backups/pre-rollback-$ran.db"
 		if [ "$AUTO" -eq 0 ] && [ -f "$newer" ] && [ "$newer" -nt "$copy" ]; then

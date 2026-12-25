@@ -573,6 +573,7 @@ describe("neo update (install/update/cli.sh and install/bin/neo)", () => {
 		expect(r.stdout + r.stderr).toContain(
 			"signs everybody out, ends API tokens and switches guests off",
 		);
+		expect(r.stdout).toContain("approved again here, on the server");
 		expect(calls().find((c) => c.startsWith("systemd-run"))).toContain(
 			` ${OLD} with-db`,
 		);
