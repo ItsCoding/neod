@@ -23,9 +23,9 @@ export const LEVEL_LABELS: Record<Level, string> = {
 
 const NEW_DEVICE_LABELS: Record<NewDevices, string> = {
 	"device-button": "Devices, button or command",
-	button: "Button or CLI",
+	button: "Button or command",
 	"device-cli": "Devices or command",
-	cli: "CLI only",
+	cli: "Command only",
 	none: "Not allowed",
 };
 
@@ -58,7 +58,7 @@ export function changesOf(stored: Draft, form: Draft): string[] {
 			);
 		if (a.newDevices !== b.newDevices)
 			out.push(
-				`New devices on ${where}: ${NEW_DEVICE_LABELS[a.newDevices]} → ${NEW_DEVICE_LABELS[b.newDevices]}`,
+				`New browsers on ${where}: ${NEW_DEVICE_LABELS[a.newDevices]} → ${NEW_DEVICE_LABELS[b.newDevices]}`,
 			);
 		if (a.passkeyOnly !== b.passkeyOnly)
 			out.push(

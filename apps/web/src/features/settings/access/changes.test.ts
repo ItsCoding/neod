@@ -27,7 +27,7 @@ describe("changesOf", () => {
 		expect(lines).toContain(
 			`May sign in from Internet: ${PRESET.signin.internet.allowed ? "on" : "off"} → ${PRESET.signin.internet.allowed ? "off" : "on"}`,
 		);
-		expect(lines.some((l) => l.startsWith("New devices on Tailscale:"))).toBe(
+		expect(lines.some((l) => l.startsWith("New browsers on Tailscale:"))).toBe(
 			true,
 		);
 		expect(lines.some((l) => l.includes("stays open"))).toBe(true);

@@ -46,13 +46,31 @@ export const signInValid = (rules: SignInRules) =>
 		return !problems.idle && !problems.max;
 	});
 
-const NEW_DEVICES: { value: NewDevices; label: string }[] = [
-	{ value: "device-button", label: "Devices, button or command" },
-	{ value: "button", label: "Button or CLI" },
-	{ value: "device-cli", label: "Devices or command" },
-	{ value: "cli", label: "CLI only" },
-	{ value: "none", label: "Not allowed" },
+const NEW_DEVICES: { value: NewDevices; label: string; hint: string }[] = [
+	{
+		value: "device-button",
+		label: "Devices, button or command",
+		hint: "Also from your devices.",
+	},
+	{ value: "button", label: "Button or command", hint: "At the server only." },
+	{
+		value: "device-cli",
+		label: "Devices or command",
+		hint: "Your devices, or the command.",
+	},
+	{
+		value: "cli",
+		label: "Command only",
+		hint: "Only the command on the server.",
+	},
+	{
+		value: "none",
+		label: "Not allowed",
+		hint: "Only approved browsers get in.",
+	},
 ];
+const hintOf = (value: NewDevices) =>
+	NEW_DEVICES.find((option) => option.value === value)?.hint;
 
 /** What the block needs of the passkeys: whether one works for the RP ID, which RP ID, and whether the account switched passwordless on. */
 export interface PasskeyFacts {
@@ -146,21 +164,25 @@ export function SignInBlock({
 					),
 			)}
 			{row(
-				"New devices",
-				`How a browser the ${HOST_NOUN} does not know yet is approved.`,
+				"New browsers",
+				`Who can approve a browser the ${HOST_NOUN} does not know yet. Devices are the ones you have approved.`,
 				(net) => (
-					<Select
-						aria-label={`New devices on ${NETWORK_LABELS[net]}`}
-						value={rules[net].newDevices}
-						disabled={disabled}
-						options={NEW_DEVICES.map((option) => ({
-							...option,
-							disabled: net === "lan" && option.value === "none",
-						}))}
-						onChange={(event) =>
-							set(net, { newDevices: event.target.value as NewDevices })
-						}
-					/>
+					<div className="acc-num">
+						<Select
+							aria-label={`New browsers on ${NETWORK_LABELS[net]}`}
+							value={rules[net].newDevices}
+							disabled={disabled}
+							options={NEW_DEVICES.map(({ value, label }) => ({
+								value,
+								label,
+								disabled: net === "lan" && value === "none",
+							}))}
+							onChange={(event) =>
+								set(net, { newDevices: event.target.value as NewDevices })
+							}
+						/>
+						<small>{hintOf(rules[net].newDevices)}</small>
+					</div>
 				),
 			)}
 			{row(
