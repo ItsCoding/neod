@@ -85,6 +85,8 @@ describe("migration 0059_signin", () => {
 			"last_seen_at",
 			"last_network",
 			"revoked_at",
+			// 0159
+			"approved_by",
 		]);
 		expect(columns(db, "login_approval")).toEqual([
 			"id",

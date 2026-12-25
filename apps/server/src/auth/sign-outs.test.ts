@@ -52,6 +52,10 @@ function seeded(): string {
 		insert into login_approval (id, challenge_hash, ip_hash, device_name, network, via, created_at, expires_at)
 			values (1, 'c', 'i', 'Tablet', 'lan', 'button', 1, 2);
 		insert into login_approval_mark (id, code, contested) values (1, 'k7m2qx', 0);
+		insert into login_request (id, challenge_hash, ip_hash, ip, device_name, network, via, method, code, state, created_at, expires_at, taken_at)
+			values ('r1', 'c1', 'i', '192.168.1.5', 'Tablet', 'lan', 'button', 'password', 'k7m2qx', 'waiting', 1, 2, null),
+				('r2', 'c2', 'i', '192.168.1.6', 'Phone', 'lan', 'button', 'password', '', 'approved', 1, 2, null),
+				('r3', 'c3', 'i', '192.168.1.7', 'Laptop', 'lan', 'button', 'password', '', 'refused', 1, 2, null);
 		insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
 			select 'g1', 'g', 'login', id, 'live', 'r', 'app.example.com', 's', 'lan', 1, 2, 1 from app_person where kind = 'owner';
 		insert into signin_failure (key, failures, last_at) values ('network:lan', 12, 1);
@@ -114,6 +118,9 @@ const STILL_GOOD: Record<string, string> = {
 	app_pass_key: "select count(*) as n from app_pass_key",
 	login_approval: "select count(*) as n from login_approval",
 	login_approval_mark: "select count(*) as n from login_approval_mark",
+	// an answered request stays in the list; a waiting one and an approval not yet picked up do not come back
+	login_request:
+		"select count(*) as n from login_request where state = 'waiting' or (state = 'approved' and taken_at is null)",
 	login_device:
 		"select count(*) as n from login_device where revoked_at is null",
 	oidc_key: "select count(*) as n from oidc_key",
