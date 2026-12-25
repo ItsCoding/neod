@@ -72,6 +72,16 @@ describe("what the module may register", () => {
 		);
 	});
 
+	test("the description of custom_app_remove says where an app with sign-in is deleted", () => {
+		const description =
+			registryOf(settingsTools)
+				.tools()
+				.find((t) => t.name === "custom_app_remove")?.description ?? "";
+		expect(description).toMatch(
+			/asks for sign-in with neod is deleted by the owner in the panel, with the password/,
+		);
+	});
+
 	test("a name outside the allowed list fails this test (nothing for network, storage, gateway, Cloudflare account, updates, backups, SSH, TOTP or tokens)", () => {
 		const registry = registryOf(settingsTools);
 		const forbidden =

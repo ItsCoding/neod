@@ -888,7 +888,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 	registry.registerTool({
 		name: "custom_app_remove",
 		description:
-			"Remove a custom app from the owner's desktop, and its route through neod if it has one.",
+			"Remove a custom app from the owner's desktop, and its route through neod if it has one. An app whose address asks for sign-in with neod is deleted by the owner in the panel, with the password: this tool is refused there.",
 		risk: "safe",
 		input: z.strictObject({ id: z.string().regex(/^[a-z0-9]{12}$/) }),
 		async execute(input, ctx): Promise<ToolResult> {
