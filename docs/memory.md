@@ -67,7 +67,9 @@ app, per computer.
   can be taken back, which brings back exactly what held before; one by the id cannot. Two installations with the same id (a
   copied home folder) hold back together. The screens for the link and for "count the answer of now" are not there yet. What
   was sent before is found by the project, or by the random number the plugin keeps for the folder: where you deleted the
-  plugin's store, a No cannot find a folder that is no repository.
+  plugin's store, a No cannot find a folder that is no repository. The same holds on arrival for what any of them sends from
+  then on: after a No, neod takes no conversation, note, reported work, thing to remember or shared file of that project,
+  stores none of it, and tells the plugin to stop. After Only facts it takes what that answer covers.
 - **A computer remembers its No and Only facts** and says them again, by the folder's random number alone (no name): all of
   them at the first contact after it was connected, and those of the folders it names at every contact after that. neod takes
   the stricter of what it has and what the computer says, unless you have decided something newer in neod, which the computer
@@ -718,8 +720,9 @@ ask for your password.
   these tools. What a page read put into a chat goes when its project's data is deleted.
 - **What you take off stays off.** Remove one of neod's paragraphs from a page, take it over with **Edit**, have the
   Assistant remove it, or delete it in the page's history: neod remembers that for good. The facts behind it are not written
-  on that page again until something about such a fact changes, and never while your own paragraph made from it is there.
-  **Show again** is the way back.
+  on that page again while they say the same: that a fact is said again, seen again or confirmed does not bring it back.
+  A fact whose words change may be written again, though never while your own paragraph made from it is there. **Show
+  again** is the way back.
 - **What a night takes out** is listed in the page's history with its date and can be brought back there. A night that would
   take out more than half of a project's paragraphs, and at least four, takes none out; the weekly check's list says so.
 - **A paragraph neod wrote**, at night or in a chat, says **You said** only where you confirmed every fact it rests on. A
@@ -728,7 +731,9 @@ ask for your password.
   the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
   asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,
   shows it at the sentence while the sentence still reads so and the fact still holds, and does not ask again once you say
-  your sentence is right. Code blocks and tables are not sent; secrets are removed first.
+  your sentence is right. Code blocks and tables are not sent; secrets are removed first. A paragraph you took over from
+  neod goes only while its project may be sent and every computer behind the facts it was made from still says Yes or Only
+  facts there; where neod can no longer tell, it stays home.
 - **The search** of Memory finds neod's paragraphs too, for you and your Assistant: one hit for each page. A computer's
   search, an API token and a guest never get them.
 - **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and
@@ -736,6 +741,9 @@ ask for your password.
   a page without a link, a paragraph whose conversations are no longer kept. The same list holds what a night held back.
 - Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
   single fact that is deleted takes its paragraphs' text the same way.
+- **A topic page's title goes with what it was drawn from.** Where a deletion (of a project, by computer, by age, of a
+  conversation or a fact) leaves a topic page with nothing of neod's and nothing of yours, the page goes. Where your own
+  lines keep it, a title neod gave it becomes "Untitled topic", also on a page in the trash. A title you gave stays.
 - **What you wrote stays.** The project's page becomes a note of yours, outside Memory, where you had written on it, unless
   you choose not to keep that. A paragraph you took over with **Edit** is yours and stays, unless you choose to delete
   those too; then they also leave the kept versions of the pages.

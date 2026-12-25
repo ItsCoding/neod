@@ -81,6 +81,10 @@ const M = {
 	tool: "MARKERtool7qzgodwit",
 	paragraph: "MARKERparagraph7qzlapwing",
 	topic: "MARKERtopic7qzgoldfinch",
+	/** A title neod gave a page that nothing but what goes is on. */
+	loneTopic: "MARKERlonetopic7qzpipit",
+	/** A title neod gave a page that the owner also wrote on: the page stays, the title does not. */
+	ownedTopic: "MARKERownedtopic7qzserin",
 	taken: "MARKERtaken7qznuthatch",
 	subject: "MARKERsubject7qzibis",
 	timelineNote: "MARKERnote7qzdipper",
@@ -585,6 +589,8 @@ async function seed() {
 			paragraph(null, M.topic, "About the pump on a topic page."),
 			paragraph(0, null, M.paragraph),
 			paragraph(0, null, "The owner takes this one off."),
+			paragraph(null, M.loneTopic, "About the valve on a page of its own."),
+			paragraph(null, M.ownedTopic, "About the tank on a page of its own."),
 		]),
 		{ match: M.fact },
 	);
@@ -632,6 +638,14 @@ async function seed() {
 		name: "mine",
 		json: canonicalContent(taken),
 	});
+	const owned = pages
+		.paragraphs({ project })
+		.find((p) => p.text.startsWith("About the tank"));
+	const tank = owned && pages.page(owned.page);
+	if (!tank) throw new Error("no page for the owner's own line");
+	appendBlocks(store, tank.noteId, [
+		{ type: "p", children: [{ text: "My own line, of no source." }] },
+	]);
 	app.h.fake.batches.behave("stays");
 	fact(`And ${M.fact} again, after ${one.id}.`);
 	expect(await curator.runNow()).toBe("started");

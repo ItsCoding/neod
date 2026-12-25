@@ -149,6 +149,8 @@ export interface CollectDeps {
 	rules(): string;
 	/** The time zone of the owner's page: a fact's day is named in it. */
 	zone?: string;
+	/** A change stamped later than this is not read yet: its place would hide what comes before it. */
+	now?: number;
 }
 
 const titled = (title: string) =>
@@ -252,14 +254,16 @@ export function collectWrite(
 
 	const removed: string[] = [];
 	let removedSize = 0;
-	// also what is off the page for good, hidden or dropped by now; the newest first, should they not all fit
-	const off = new Map(
-		[
-			...written.filter((p) => took.has(p.id)),
-			...pages.takenOff({ project }),
-		].map((p) => [p.id, p] as const),
-	);
-	for (const paragraph of [...off.values()].filter(mayGo).reverse()) {
+	// Also what is off the page for good, hidden or dropped by now. The newest removed first, should they not all fit: what
+	// the notes show and nobody has noted yet, then what was noted, the last one first.
+	const noted = pages.takenOff({ project }).reverse();
+	const off = [
+		...written.filter(
+			(p) => took.has(p.id) && !noted.some((other) => other.id === p.id),
+		),
+		...noted,
+	];
+	for (const paragraph of off.filter(mayGo)) {
 		const text = outgoing(paragraph.text);
 		removedSize += removedLine(text).length + 1;
 		if (removedSize > REMOVED_CHARS) break;
@@ -382,6 +386,10 @@ export function collectWrite(
 		);
 		more = found.length === READ;
 		for (const { id, fact, at } of found) {
+			if (at > (deps.now ?? at)) {
+				more = false;
+				break;
+			}
 			const tells =
 				fact !== null &&
 				!heldBack(fact) &&

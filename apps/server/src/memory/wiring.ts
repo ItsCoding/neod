@@ -927,7 +927,9 @@ export function createMemory(deps: MemoryDeps): Memory {
 		map: createMemoryMap({
 			db,
 			facts,
-			pages: pages?.pages ?? { rows: () => [], paragraphs: () => [] },
+			pages: pages
+				? { rows: pages.pages.rows, paragraphs: pages.section.shown }
+				: { rows: () => [], paragraphs: () => [] },
 			note: (noteId) => pages?.section.note(noteId) ?? null,
 			clock,
 		}),

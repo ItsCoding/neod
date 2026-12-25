@@ -70,7 +70,7 @@ export interface PageAssist {
 export interface PageAssistDeps {
 	db: Db;
 	pages: Pages;
-	section: Pick<Section, "apply" | "note" | "ids" | "match" | "told">;
+	section: Pick<Section, "apply" | "note" | "ids" | "match" | "told" | "shown">;
 	facts: Pick<Facts, "get">;
 	notes: Pick<NotesService, "store" | "events">;
 	sync(page: string): void;
@@ -336,7 +336,7 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 				)
 			)
 				refuse(
-					"The owner took that off this page: it is not written there again until the fact changes",
+					"The owner took that off this page: it is not written there again while the fact says the same",
 				);
 			if (old && old.project !== project)
 				refuse("A paragraph rests on facts of one project: its own");
@@ -514,8 +514,8 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 		const { row, title } = live(id);
 		const linked = [
 			...new Set(
-				pages
-					.paragraphs({})
+				section
+					.shown()
 					.filter((p) => p.page !== id && p.links.includes(id))
 					.map((p) => p.page),
 			),

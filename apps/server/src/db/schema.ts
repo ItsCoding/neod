@@ -3838,8 +3838,8 @@ export const memoryParagraphOrigin = sqliteTable(
 
 /**
  * A paragraph the owner took off a page or took over, with each fact it rested on. Kept when the paragraph is gone, so
- * that those facts are not written on that page again until something about them changes (`mark`, a hash of the fact as
- * it was), and never while the owner's own paragraph made from it stands there (`standing`).
+ * that those facts are not written on that page again while they say the same (`mark`, a hash of the fact's words), and
+ * never while the owner's own paragraph made from it stands there (`standing`).
  */
 export const memoryParagraphOff = sqliteTable(
 	"memory_paragraph_off",

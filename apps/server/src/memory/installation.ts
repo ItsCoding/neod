@@ -125,6 +125,22 @@ export function saidByComputer(db: Db, project: string, device: string): Given {
 	return most === 3 ? "nothing" : most === 2 ? "facts" : "all";
 }
 
+/**
+ * The answer that counts for what a connection sends now: its own `own`, held back by what its computer says over any
+ * connection. What the owner lets count instead ("lift") counts here too; nothing gives more than `own`.
+ */
+export function answerInForce(
+	db: Db,
+	project: string,
+	device: string,
+	own: MemoryAnswer | null,
+): MemoryAnswer | null {
+	if (own !== "yes" && own !== "facts") return own;
+	const said = saidByComputer(db, project, device);
+	if (said === "nothing") return "no";
+	return said === "facts" ? "facts" : own;
+}
+
 /** `device`'s own answers for the project, with what the owner said counts in their place. */
 export function answersFor(db: Db, project: string, device: string) {
 	return saying(db, project, device)

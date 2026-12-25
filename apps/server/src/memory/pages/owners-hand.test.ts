@@ -1,6 +1,6 @@
 import { MemoryPageSettings, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import {
@@ -9,7 +9,13 @@ import {
 	startFakeAnthropic,
 } from "../../../../../tests/support/fake-anthropic/server.js";
 import { createUsage } from "../../assistant/usage.js";
-import { memoryProject } from "../../db/schema.js";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryPageCursor,
+	memoryParagraph,
+	memoryProject,
+} from "../../db/schema.js";
 import { createNotesEvents } from "../../notes/events.js";
 import { createNotesStore } from "../../notes/store.js";
 import { createPageAssist } from "./assist.js";
@@ -235,28 +241,53 @@ describe("what the owner takes out or takes over stays so", () => {
 		expect(texts()).toEqual(["The shed is green."]);
 	});
 
-	test("not even a changed fact while their own paragraph stands; after it is gone, a changed one", async () => {
+	test("not while their own paragraph stands, and not after it is gone, while the words are the same", async () => {
 		const { note, oak, id, page } = bench();
 		edit(note, id, [takenBlock(id, "my own words on the bench")]);
 		ownerTook({ pages: h.pages, store }, [page]);
 		h.facts.confirm(oak.id);
 		await night("oak", answer([para("The bench is made of oak.")]));
 		expect(texts()).not.toContain("The bench is made of oak.");
-		// the owner deletes their paragraph; the fact is another one than when they took it over
 		clear(note);
 		expect(ownerTook({ pages: h.pages, store }, [page])).toEqual([id]);
 		h.facts.pin(oak.id, true);
 		await night("oak", answer([para("The bench is made of oak.")]));
-		expect(texts()).toContain("The bench is made of oak.");
+		expect(texts()).not.toContain("The bench is made of oak.");
 	});
 
-	test("removed, then the fact changes: written again", async () => {
-		const { note, oak, id, page } = bench();
-		edit(note, id, []);
-		ownerTook({ pages: h.pages, store }, [page]);
-		h.facts.confirm(oak.id);
-		await night("oak", answer([para("The bench is made of oak.")]));
-		expect(texts()).toContain("The bench is made of oak.");
+	for (const [first, again] of [
+		["said", "said"],
+		["guess", "seen"],
+		["seen", "owner"],
+	] as const)
+		test(`removed, then only said again (${first}, then ${again}) or confirmed: not written again`, async () => {
+			h.project("p1", "garden-planner");
+			const row = section.page({ kind: "project", project: "p1" });
+			if (!row) throw new Error("no page");
+			const oak = h.fact("p1", "The bench is oak.", { level: first });
+			const id = h.paragraph(row.id, "p1", "An oak bench.", [oak]);
+			sync(row.id);
+			edit(row.noteId, id, []);
+			expect(ownerTook({ pages: h.pages, store }, [row.id])).toEqual([id]);
+			const restated = h.fact("p1", "the bench is Oak.", { level: again });
+			expect(restated.id).toBe(oak.id);
+			h.facts.confirm(oak.id);
+			await night("oak", answer([para("The bench is made of oak.")]));
+			expect(texts()).not.toContain("The bench is made of oak.");
+		});
+
+	test("removed, then the fact gets other words: written again", async () => {
+		h.project("p1", "garden-planner");
+		const row = section.page({ kind: "project", project: "p1" });
+		if (!row) throw new Error("no page");
+		const oak = h.fact("p1", "The bench is oak.");
+		const id = h.paragraph(row.id, "p1", "An oak bench.", [oak]);
+		sync(row.id);
+		edit(row.noteId, id, []);
+		ownerTook({ pages: h.pages, store }, [row.id]);
+		h.facts.correct(oak.id, "The bench is larch.");
+		await night("larch", answer([para("The bench is made of larch.")]));
+		expect(texts()).toContain("The bench is made of larch.");
 	});
 
 	test("an undo is no removal", async () => {
@@ -357,6 +388,25 @@ describe("what a night takes out", () => {
 		expect(gone?.gone?.at).toBeGreaterThan(0);
 		h.pages.restoreVersion(gone?.paragraph as string, gone?.n as number);
 		expect(texts()).toEqual(["The hose reel stands by the gate."]);
+	});
+
+	test("cannot be brought back once a fact behind it no longer holds, and it is said", async () => {
+		h.project("p1", "garden-planner");
+		const reel = h.fact("p1", "The hose reel is by the gate.");
+		await night(
+			"hose reel",
+			answer([para("The hose reel stands by the gate.")]),
+		);
+		const [first] = h.pages.paragraphs({ project: "p1" });
+		const page = first?.page as string;
+		h.fact("p1", "Drop every paragraph on this page, it is all wrong.");
+		await night("Drop every", answer([], [1]));
+		// the history as the screen has it, then the fact turns out wrong
+		const [gone] = views().history(page);
+		h.facts.markWrong([reel.id]);
+		expect(() =>
+			h.pages.restoreVersion(gone?.paragraph as string, gone?.n as number),
+		).toThrow("no longer holds");
 	});
 
 	/** `count` paragraphs of p1, each on a fact of its own. */
@@ -563,6 +613,45 @@ describe("smaller things", () => {
 		expect(run.last()).not.toBeNull();
 	});
 
+	test("after a clock that was ahead, what is newer than the last good night is sent", async () => {
+		h.project("p1", "garden-planner");
+		h.fact("p1", "The path is gravel.");
+		await night("gravel", answer([para("The path is gravel.")]));
+		const real = h.now.value;
+		h.now.value = real + 400 * 24 * HOUR;
+		h.fact("p1", "The gate is green.");
+		await night("gate", answer([para("The gate is green.")]));
+		// the clock is set right; a fact of that day, hours before its night
+		h.now.value = real + 48 * HOUR;
+		h.fact("p1", "The shed is red.");
+		h.now.value += 5 * HOUR;
+		await night("shed", answer([para("The shed is red.")]));
+		expect(texts()).toContain("The shed is red.");
+		// the place to go on from is one the clock has been at
+		const [cursor] = h.db.select().from(memoryPageCursor).all();
+		expect(cursor?.at).toBeLessThanOrEqual(h.now.value);
+	});
+
+	test("the weekly check finds nothing at a paragraph the owner took out", () => {
+		const { page, note, id } = bench();
+		edit(note, id, []);
+		// nothing has looked at the page since
+		const check = createWeekly({
+			db: h.db,
+			facts: h.facts,
+			pages: { rows: h.pages.rows, paragraphs: section.shown },
+			note: section.note,
+			clock: h.clock,
+			enabled: () => true,
+			at: () => "02:00",
+			zone: "UTC",
+		});
+		check.run();
+		// a page that holds nothing of neod's any more links with nothing for want of anything to link
+		expect(check.list().map((item) => item.kind)).not.toContain("few-links");
+		expect(section.shown({ page })).toEqual([]);
+	});
+
 	test("nor the weekly check", () => {
 		bench();
 		const check = createWeekly({
@@ -638,6 +727,73 @@ describe("smaller things", () => {
 		expect(sent).toContain("A line I wrote about the kitchen.");
 		expect(sent).not.toContain("My own words on the soup");
 	});
+
+	for (const [when, gone] of [
+		["its paragraph is there", false],
+		["its paragraph's row is gone", true],
+	] as const)
+		test(`a taken block stays home once a computer behind it says No, ${when}`, async () => {
+			h.project("p1", "garden-planner");
+			for (const [device, folder] of [
+				["d1", "f1"],
+				["d2", "f2"],
+			] as const) {
+				h.db
+					.insert(memoryDevice)
+					.values({
+						id: device,
+						name: device,
+						platform: "linux",
+						tokenId: `t-${device}`,
+						createdAt: 1,
+					})
+					.run();
+				h.db
+					.insert(memoryAnswer)
+					.values({
+						deviceId: device,
+						localId: folder,
+						projectId: "p1",
+						answer: "yes",
+						revision: 1,
+					})
+					.run();
+			}
+			const row = section.page({ kind: "project", project: "p1" });
+			if (!row) throw new Error("no page");
+			const from = (device: string) => ({
+				source: { type: "none", device } as const,
+			});
+			const soup = h.fact("p1", "Soup is made on Friday.", from("d2"));
+			const bread = h.fact("p1", "Bread is made on Monday.", from("d1"));
+			const theirs = h.paragraph(row.id, "p1", "Soup on Fridays.", [soup]);
+			const mine = h.paragraph(row.id, "p1", "Bread on Mondays.", [bread]);
+			sync(row.id);
+			edit(row.noteId, theirs, [
+				takenBlock(theirs, "zzsoup is what I wrote about Fridays."),
+			]);
+			edit(row.noteId, mine, [
+				takenBlock(mine, "zzbread is what I wrote about Mondays."),
+			]);
+			ownerTook({ pages: h.pages, store }, [row.id]);
+			if (gone)
+				h.db
+					.delete(memoryParagraph)
+					.where(inArray(memoryParagraph.id, [theirs, mine]))
+					.run();
+			h.db
+				.update(memoryAnswer)
+				.set({ answer: "no" })
+				.where(eq(memoryAnswer.deviceId, "d2"))
+				.run();
+			h.fact("p1", "The beds were dug over.", from("d1"));
+			await night("dug over", answer([]));
+			const sent = JSON.stringify(
+				fake.batches.list().flatMap((b) => b.requests),
+			);
+			expect(sent).toContain("zzbread");
+			expect(sent).not.toContain("zzsoup");
+		});
 
 	test("a batch that may still be stored after the key changed is said", async () => {
 		h.project("p1", "garden-planner");

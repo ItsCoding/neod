@@ -126,7 +126,7 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 	const weekly = createWeekly({
 		db,
 		facts,
-		pages,
+		pages: { rows: pages.rows, paragraphs: section.shown },
 		note: section.note,
 		clock,
 		enabled: () => readPageSettings(db).on,
