@@ -339,6 +339,18 @@ describe("only what the owner said Yes to", () => {
 		await expect.poll(searched).toContain("walnut");
 	});
 
+	test("a project that holds only imported notes is not merged away when its folder turns out to be a repository", async () => {
+		await computer({ name: "desktop", remote: true });
+		const laptop = await importing();
+		await laptop.send({ notes: [note({ session: undefined })] });
+		const project = rows()[0]?.projectId;
+		await laptop.folder.answer("yes", {
+			repository: "https://git.example.com/user/pump",
+			folder: "~/git/pump",
+		});
+		expect(rows().map((row) => row.projectId)).toEqual([project]);
+	});
+
 	test("two deliveries of the same at once take it once", async () => {
 		const laptop = await importing();
 		const replies = await Promise.all([laptop.send(all), laptop.send(all)]);

@@ -146,7 +146,7 @@ export function createProjects(deps: {
 			eq(memoryAnswer.localId, entry.localId),
 		);
 	/** Conversations, or what was imported into the project. */
-	const hasSessions = (projectId: string, deviceId?: string) =>
+	const hasSessions = (projectId: string, deviceId?: string): boolean =>
 		db
 			.select({ id: memorySession.id })
 			.from(memorySession)
