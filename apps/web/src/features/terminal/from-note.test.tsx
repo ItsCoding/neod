@@ -183,4 +183,110 @@ describe("a line from a note", () => {
 		render(<Terminal id="e" interactive={false} mirror />);
 		expect(dropUnclaimed("e")).toBe(false);
 	});
+
+	it("is remembered as put by each terminal for itself", async () => {
+		putForTerminal("a", from);
+		putForTerminal("b", { ...from, line: "date" });
+		const view = render(<Terminal id="a" />);
+		fireEvent.click(button());
+		await run(1000);
+		view.rerender(<Terminal id="b" />);
+		expect(button().textContent).toBe("Put it at the prompt");
+		fireEvent.click(button());
+		view.rerender(<Terminal id="a" />);
+		expect(button().textContent).toBe("Put it again");
+		// and also after its page was left
+		view.unmount();
+		render(<Terminal id="a" />);
+		expect(button().textContent).toBe("Put it again");
+	});
+
+	const terminal = () => screen.getByLabelText("Terminal");
+	const enter = (on: Element, repeat = false) =>
+		fireEvent.keyDown(on, { key: "Enter", repeat });
+	const lead = () =>
+		fireEvent.keyDown(terminal(), {
+			key: "Enter",
+			ctrlKey: true,
+			shiftKey: true,
+		});
+
+	it("never gives the terminal the keyboard while an Enter is still down", async () => {
+		putForTerminal("a", from);
+		render(<Terminal id="a" />);
+		lead();
+		enter(button());
+		fireEvent.keyUp(button(), { key: "Enter" });
+		await run(300);
+		// a second Enter, and it is held
+		enter(button());
+		await run(2000);
+		expect(focus).not.toHaveBeenCalled();
+		fireEvent.keyUp(document.body, { key: "Enter" });
+		expect(focus).toHaveBeenCalledOnce();
+		expect(paste).toHaveBeenCalledTimes(1);
+	});
+
+	it("takes a press that began right after the put for the same one, however long it is held", async () => {
+		putForTerminal("a", from);
+		render(<Terminal id="a" />);
+		lead();
+		enter(button());
+		fireEvent.keyUp(button(), { key: "Enter" });
+		await run(300);
+		enter(button());
+		await run(2000);
+		fireEvent.keyUp(button(), { key: "Enter" });
+		expect(paste).toHaveBeenCalledTimes(1);
+	});
+
+	it("goes to the terminal when the window loses the keyboard with the key down", async () => {
+		putForTerminal("a", from);
+		render(<Terminal id="a" />);
+		lead();
+		enter(button());
+		fireEvent.keyUp(button(), { key: "Enter" });
+		enter(button());
+		await run(1000);
+		fireEvent.blur(window);
+		expect(focus).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		["Enter", {}],
+		["m", { ctrlKey: true }],
+		["j", { ctrlKey: true }],
+		["o", { ctrlKey: true }],
+	])(
+		"lets no held %s reach the terminal that began before the line was put",
+		(key, more) => {
+			putForTerminal("a", from);
+			render(<Terminal id="a" />);
+			const heard = vi.fn();
+			terminal().addEventListener("keydown", heard);
+			const held = () =>
+				fireEvent.keyDown(terminal(), { key, ...more, repeat: true });
+			// before anything is put a held key is the owner's own business
+			expect(held()).toBe(true);
+			fireEvent.click(button());
+			heard.mockClear();
+			expect(held()).toBe(false);
+			expect(heard).not.toHaveBeenCalled();
+			// also when the bar is closed meanwhile
+			fireEvent.click(screen.getByRole("button", { name: "Close" }));
+			expect(held()).toBe(false);
+			// a new press is meant, and so is holding that one
+			expect(fireEvent.keyDown(terminal(), { key, ...more })).toBe(true);
+			expect(held()).toBe(true);
+		},
+	);
+
+	it("gives the terminal the keyboard with Escape on the button, and types nothing", () => {
+		putForTerminal("a", from);
+		render(<Terminal id="a" />);
+		lead();
+		fireEvent.keyDown(button(), { key: "Escape" });
+		expect(focus).toHaveBeenCalledOnce();
+		expect(paste).not.toHaveBeenCalled();
+	});
 });
