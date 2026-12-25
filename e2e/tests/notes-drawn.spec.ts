@@ -338,3 +338,28 @@ test("a formula or a diagram nested hundreds deep is said, and the page stays us
 	await page.keyboard.type("still here");
 	await expect(editor(page)).toContainText("still here");
 });
+
+test("a kind of diagram that was never loaded waits for the connection", async ({
+	page,
+	context,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Kinds");
+	await slash(page, "Diagram");
+	const drawn = page.getByRole("img", { name: /^Diagram \(/ });
+	await expect(drawn).toBeVisible();
+
+	await context.setOffline(true);
+	await editor(page).locator("pre").first().click();
+	await page.keyboard.press("ControlOrMeta+a");
+	await page.keyboard.insertText(
+		"mindmap\n  root((beans))\n    sow\n    water",
+	);
+	const fault = editor(page).locator(".nt-diagram-fault");
+	await expect(fault).toContainText("has not been loaded on this device");
+
+	await context.setOffline(false);
+	await expect(drawn).toHaveAccessibleName(/mindmap/, { timeout: 15_000 });
+});

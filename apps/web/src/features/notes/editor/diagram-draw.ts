@@ -93,6 +93,8 @@ type Answer = {
 	width?: number;
 	error?: string;
 	line?: number;
+	/** A part of the worker could not be fetched. */
+	notLoaded?: boolean;
 };
 
 export function createDrawer(start: () => Worker) {
@@ -143,6 +145,12 @@ export function createDrawer(start: () => Worker) {
 					}
 					if (data.id !== id) return;
 					ready = true;
+					if (data.notLoaded) {
+						// The browser keeps a failed fetch for as long as the worker lives.
+						end();
+						done({ ok: false, reason: NOT_LOADED });
+						return;
+					}
 					const svg = data.svg ? cleanSvg(data.svg) : "";
 					if (svg) done({ ok: true, svg, width: data.width ?? 0 });
 					else

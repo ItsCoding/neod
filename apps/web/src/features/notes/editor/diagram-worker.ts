@@ -35,6 +35,15 @@ scope.onmessage = async ({ data: { id, text, theme } }) => {
 		const said = String(fault.shortMessage ?? fault.message ?? "")
 			.split("\n")[0]
 			?.slice(0, 200);
+		// A kind of diagram is a part of its own, fetched when first drawn (each browser words the failure its way).
+		if (
+			/dynamically imported module|module script failed/i.test(
+				String(fault.message),
+			)
+		) {
+			scope.postMessage({ id, notLoaded: true });
+			return;
+		}
 		scope.postMessage({
 			id,
 			error: said || "The drawing could not be made.",
