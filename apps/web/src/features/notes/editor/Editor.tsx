@@ -262,8 +262,10 @@ function CollabPlate({
 					YjsPlugin,
 					"_providers",
 				)[0] as unknown as NotesProvider | undefined;
-				if (!provider || provider.isDestroyed) return "left";
-				const caught = await provider.catchUp();
+				if (!provider) return "left";
+				const caught = provider.isDestroyed ? false : await provider.catchUp();
+				// (a page in the trash is closed by the app too: say which of the two it was)
+				if (provider.state === "gone") return "gone";
 				if (provider.isDestroyed) return "left";
 				return caught ? "ok" : "offline";
 			},

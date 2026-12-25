@@ -1,4 +1,6 @@
 // "Turn into to-do list" in a page that is open against a server: what stands in the page after each order of events.
+
+import { NOTES_CLOSE } from "@neo/shared";
 import { BlockSelectionPlugin } from "@platejs/selection/react";
 import {
 	act,
@@ -236,7 +238,7 @@ describe("turning a check list into a to-do list", () => {
 		[
 			"no answer comes",
 			new Error("fetch failed"),
-			/No answer from neod\. Nothing on this page was changed\. Try again/,
+			/No answer from neod\. Nothing on this page was changed\. A to-do list “Before the frost” may be in your notes already\. Try again/,
 		],
 	])(
 		"leaves the page as it was when %s, and trying again makes one database",
@@ -377,9 +379,23 @@ describe("turning a check list into a to-do list", () => {
 		await held.answer();
 		await saidOnce(
 			page,
-			/connection was lost, so nothing on this page was changed/,
+			/connection was lost, so nothing on this page was changed\. The to-do list “Before the frost” is in your notes already/,
 		);
 		expect(types(page)).not.toContain("database");
+	});
+
+	it("says that the page went to the trash while the database was made", async () => {
+		const page = await open();
+		const held = hold(page);
+		await fromMenu(page, "Wrap the fig");
+		await held.asked();
+		act(() => page.server.dropAll(NOTES_CLOSE.GONE));
+		await held.answer();
+		await saidOnce(
+			page,
+			/page went to the trash .* The new to-do list went into the trash/,
+		);
+		expect([...page.db.lists.values()][0]?.trashed).toBe(true);
 	});
 
 	it("says that a list too large for one request is too large", async () => {

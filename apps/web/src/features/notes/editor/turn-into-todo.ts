@@ -14,8 +14,8 @@ import type { PlateEditor } from "platejs/react";
 import { type CheckList, collectCheckList, type ListBlock } from "./check-list";
 import { DATABASE_BLOCK } from "./database-element";
 
-/** `ok`: in step with the server. `offline`: no answer from it. `left`: the page was closed. */
-export type CaughtUp = "ok" | "offline" | "left";
+/** `ok`: in step with the server. `offline`: no answer from it. `left`: the page was closed. `gone`: it is in the trash. */
+export type CaughtUp = "ok" | "offline" | "left" | "gone";
 
 export type ToastAction = { label: string; onClick: () => void };
 
@@ -153,9 +153,9 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 	});
 }
 
-const AGAIN = "Try again: it will not make a second list.";
+const AGAIN = "Try again: it makes no second one unless that one was changed.";
 
-function failure(error: unknown): string {
+function failure(error: unknown, title: string): string {
 	const data = (error as { data?: unknown } | null)?.data;
 	// a failed check of the request reads as a piece of program
 	if (data && (error as Error).message.startsWith("["))
@@ -163,7 +163,7 @@ function failure(error: unknown): string {
 	// what neod itself said; anything else did not come from it
 	return data
 		? `${(error as Error).message} Nothing on this page was changed.`
-		: `No answer from neod. Nothing on this page was changed. ${AGAIN}`;
+		: `No answer from neod. Nothing on this page was changed. A to-do list “${title}” may be in your notes already. ${AGAIN}`;
 }
 
 // --- undo and redo ----------------------------------------------------------------------------------------------------
@@ -276,9 +276,12 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 		flush(editor);
 		const picked = idsOf(blocksOf(editor).slice(target.first, target.last + 1));
 		const selected = target.selected ?? target.last !== target.first;
-		if ((await deps.catchUp()) !== "ok") {
+		const ready = await deps.catchUp();
+		if (ready !== "ok") {
 			notify(
-				"There is no connection to neod, so nothing was changed. Try again when this page is online.",
+				ready === "gone"
+					? "This page is in the trash, so nothing was changed."
+					: "There is no connection to neod, so nothing was changed. Try again when this page is online.",
 				"error",
 			);
 			return;
@@ -332,14 +335,14 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 		} catch (error) {
 			// neod refused: it made nothing, so there is nothing to ask for again
 			if ((error as { data?: unknown }).data) unanswered.delete(key);
-			notify(failure(error), "error");
+			notify(failure(error, list.title), "error");
 			return;
 		}
 
 		const caught = await deps.catchUp();
 		if (caught === "offline") {
 			notify(
-				`The connection was lost, so nothing on this page was changed. ${AGAIN}`,
+				`The connection was lost, so nothing on this page was changed. The to-do list “${list.title}” is in your notes already. ${AGAIN}`,
 				"error",
 			);
 			return;
@@ -355,11 +358,12 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 				return `The new to-do list “${list.title}” could not be moved to the trash: delete it in the list of notes.`;
 			}
 		};
-		if (caught === "left") {
-			notify(
-				`The page was closed before the to-do list was ready, so it was not changed. ${await discard()}`,
-				"info",
-			);
+		if (caught === "left" || caught === "gone") {
+			const why =
+				caught === "gone"
+					? "This page went to the trash while the to-do list was made"
+					: "The page was closed before the to-do list was ready";
+			notify(`${why}, so it was not changed. ${await discard()}`, "info");
 			return;
 		}
 		flush(editor);
