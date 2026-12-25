@@ -5,6 +5,7 @@ import {
 	test,
 } from "../fixtures/mock-server.ts";
 import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
+import { bothHalvesTappable } from "../fixtures/view-switch.ts";
 
 // Answering a dialog of Claude Code on a saved server, against the mock host's pretend computer: its Claude Code asks one
 // permission dialog a moment after the session was switched on (`packages/host/src/mock/claude-server-approvals.ts`).
@@ -68,6 +69,15 @@ async function sessionOnServer(page: Page): Promise<string> {
 test.beforeEach(async ({ page, server }) => {
 	await pinDomTerminalRenderer(page.context());
 	await firstRunSetup(page, server);
+});
+
+test("on the phone both halves of the Chat | Terminal switch can be tapped", async ({
+	page,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "the phone header is the phone's");
+	await page.goto(await sessionOnServer(page));
+	await bothHalvesTappable(page);
 });
 
 test("a dialog of Claude on a saved server is answered from the chat", async ({
