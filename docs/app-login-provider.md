@@ -79,8 +79,12 @@ What the page says and what you can do:
   has the new one; if that fails, the page and the overview say so and **Repair** tries again. If the old secret may be
   known to somebody else and Cloudflare cannot be reached, remove the app: that ends it at once. On the server,
   `provider client secret` refuses such an app.
-- **Removing** the app, or taking the sign-in page down, asks whether to remove the login method too. **Remove from
-  Cloudflare** first names the applications that sign people in with it: look at how they let people in afterwards.
+- **Remove from Cloudflare** is refused while an Access application names **only** this login method: left without one,
+  it may accept every method. neod names those applications; choose another method for each at Cloudflare first (for
+  neod's own names, in Settings > Cloudflare). It is refused too when neod cannot read every application.
+- **Removing** the app, or taking the sign-in page down, asks whether to remove the login method too. Where one of those
+  two reasons stands, neod removes its own side and leaves the login method at Cloudflare: nobody can sign in through it
+  then. Remove it later, here or at Cloudflare.
 - **After a restore, and on another server** (a copy of the database), neod changes nothing at Cloudflare until you say
   so: **Repair** with the box ticked points the login method at this neod, **Let neod forget it** leaves it as it is.
 
