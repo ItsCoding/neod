@@ -3,7 +3,9 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import {
+	claimFromNote,
 	type FromNote,
+	SHELLS,
 	subscribeFromNote,
 	takeFromNote,
 	waitingFor,
@@ -15,9 +17,13 @@ const QUIET_MS = 500;
 const GIVE_UP_MS = 10_000;
 const TICK_MS = 100;
 
+/** Why a line that arrived was not typed. */
+type Refused = "busy" | "unchecked" | "unseen" | "lost" | { program: string };
+type Outcome = "put" | Refused;
+
 export type FromNoteState = {
 	/** What is shown below the terminal. */
-	shown: { from: FromNote; state: "put" | "waits" | "busy" } | null;
+	shown: { from: FromNote; state: Outcome | "waits" } | null;
 	close: () => void;
 	/** The owner's own input: once Enter is pressed the hint has said its part. */
 	typed: (bytes: Uint8Array) => void;
@@ -31,6 +37,8 @@ export function useFromNote(
 		mirror: boolean;
 		ended: boolean;
 		lastOutput: () => number;
+		/** What runs in the session now; null when neod cannot see it. */
+		program: () => Promise<string | null>;
 		paste: (line: string) => void;
 	},
 ): FromNoteState {
@@ -40,14 +48,15 @@ export function useFromNote(
 	const [done, setDone] = useState<{
 		sessionId: string;
 		from: FromNote;
-		state: "put" | "busy";
+		state: Outcome;
 	} | null>(null);
-	const current = useRef(terminal);
-	current.current = terminal;
+	const current = useRef({ ...terminal, session: sessionId });
+	current.current = { ...terminal, session: sessionId };
 	const { interactive, ended } = terminal;
 
 	useEffect(() => {
 		if (!pending) return;
+		claimFromNote(sessionId);
 		if (ended) {
 			takeFromNote(sessionId);
 			return;
@@ -62,8 +71,22 @@ export function useFromNote(
 			clearInterval(timer);
 			const from = takeFromNote(sessionId);
 			if (!from) return;
-			if (!late) current.current.paste(from.line);
-			setDone({ sessionId, from, state: late ? "busy" : "put" });
+			const say = (state: Outcome) => setDone({ sessionId, from, state });
+			if (late) return say("busy");
+			// What runs there is asked again: it may have changed since the terminal was chosen.
+			current.current
+				.program()
+				.then((runs) => {
+					const there = current.current;
+					if (there.session !== sessionId || !there.interactive)
+						return say("lost");
+					if (runs === null) {
+						if (!from.unseen) return say("unseen");
+					} else if (!SHELLS.test(runs)) return say({ program: runs });
+					there.paste(from.line);
+					say("put");
+				})
+				.catch(() => say("unchecked"));
 		}, TICK_MS);
 		return () => clearInterval(timer);
 	}, [pending, interactive, ended, sessionId]);
@@ -92,12 +115,21 @@ export function FromNoteBar({ note }: { note: FromNoteState }) {
 	const { shown } = note;
 	if (!shown) return null;
 	const { from, state } = shown;
+	const notPut = `The line from “${from.page}” was not put here:`;
 	const text =
 		state === "put"
 			? `Press Enter to run · Put here from “${from.page}”. neod did not run it.`
 			: state === "waits"
 				? `Take over to have the line from “${from.page}” put here.`
-				: `The line from “${from.page}” was not put here: the terminal is busy.`;
+				: state === "busy"
+					? `${notPut} the terminal is busy.`
+					: state === "lost"
+						? `${notPut} control of the terminal was lost.`
+						: state === "unchecked"
+							? `${notPut} neod could not check what runs there.`
+							: state === "unseen"
+								? `${notPut} neod cannot see what runs there.`
+								: `${notPut} this terminal runs ${state.program}.`;
 	return (
 		<div className="trm-from-note" role="status">
 			<span>{text}</span>

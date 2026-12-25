@@ -780,6 +780,10 @@ export function Workspace({
 		mirror: socket.state === "live" && socket.role === "mirror",
 		ended: socket.state === "ended",
 		lastOutput: () => lastOutputRef.current,
+		program: async () =>
+			(await trpcClient.terminal.sessions.list.query()).find(
+				(s) => s.id === sessionId,
+			)?.paneCommand ?? null,
 		paste: (line) => {
 			// An armed Ctrl or Alt of the key bar must not take a character of it.
 			modsRef.current = NO_MODIFIERS;

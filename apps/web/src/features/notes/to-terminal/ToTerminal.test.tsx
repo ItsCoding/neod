@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { takeFromNote } from "../../terminal/from-note";
 import { NotesApiContext, trpcNotesApi } from "../queries";
@@ -7,6 +13,8 @@ import type { NotesTerminalApi } from "./api";
 import { ToTerminal } from "./ToTerminal";
 
 const go = vi.fn();
+const toast = vi.fn();
+vi.mock("@/components/ui/toast", () => ({ useToast: () => toast }));
 vi.mock("@/components/shell/nav", () => ({ useGo: () => go }));
 beforeEach(() => go.mockClear());
 
@@ -88,4 +96,34 @@ it("is not there without the Terminal", async () => {
 	show("ls", { available });
 	await waitFor(() => expect(available).toHaveBeenCalled());
 	expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("says where it cannot see what runs, and remembers that the owner chose it", async () => {
+	show("ls", {
+		sessions: async () => [session("srv", null)],
+		targets: async () => [{ id: "c1", label: "web", kind: "container" }],
+	});
+	await open();
+	const unknown = await screen.findByRole("button", { name: /s srv/ });
+	expect(unknown.textContent).toContain("neod cannot see what runs there");
+	expect(
+		(await screen.findByRole("button", { name: /web/ })).textContent,
+	).toContain("neod cannot see what runs there");
+	fireEvent.click(unknown);
+	expect(takeFromNote("srv")?.unseen).toBe(true);
+});
+
+it("says that nothing was put there when no terminal here takes it", async () => {
+	show("ls");
+	await open();
+	const choice = await screen.findByRole("button", { name: /s one/ });
+	vi.useFakeTimers();
+	fireEvent.click(choice);
+	await act(() => vi.advanceTimersByTimeAsync(9000));
+	vi.useRealTimers();
+	expect(toast).toHaveBeenCalledWith(
+		"Nothing was put into the terminal",
+		expect.objectContaining({ sub: "ls" }),
+	);
+	expect(takeFromNote("one")).toBeNull();
 });

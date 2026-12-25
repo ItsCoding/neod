@@ -7,12 +7,17 @@ export type FromNote = {
 	/** The title of the page, and its id for the way back (null: unknown). */
 	page: string;
 	noteId: string | null;
+	/** The owner chose a terminal of which neod cannot see what runs there. */
+	unseen?: boolean;
 };
+
+/** Programs that read a line at a prompt. Anything else may take single letters as commands of its own. */
+export const SHELLS = /^-?(a|ba|c|da|fi|k|mk|pdk|tc|z)?sh$/;
 
 /** A line older than this is no longer what the owner is waiting for. */
 export const FROM_NOTE_MS = 60_000;
 
-const waiting = new Map<string, FromNote & { at: number }>();
+const waiting = new Map<string, FromNote & { at: number; claimed?: boolean }>();
 const listeners = new Set<() => void>();
 
 /** Exactly one line that types as it is: no break, no control character, nothing that is not seen. */
@@ -45,4 +50,21 @@ export function takeFromNote(sessionId: string): FromNote | null {
 	const found = waitingFor(sessionId);
 	waiting.delete(sessionId);
 	return found;
+}
+
+/** A terminal of this window has seen what waits for it. */
+export function claimFromNote(sessionId: string): void {
+	const found = waiting.get(sessionId);
+	if (found) found.claimed = true;
+}
+
+/**
+ * Takes away what no terminal of this window asked for (it opened in another window, or not at all), so that it is not
+ * typed by surprise later. True when there was such a line.
+ */
+export function dropUnclaimed(sessionId: string): boolean {
+	const found = waiting.get(sessionId);
+	if (!found || found.claimed) return false;
+	waiting.delete(sessionId);
+	return true;
 }
