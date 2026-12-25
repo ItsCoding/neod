@@ -22,7 +22,11 @@ function FactHit({
 	words: string[];
 }) {
 	return (
-		<a className="mm-hit" href={`/memory/facts/${fact.id}`}>
+		<a
+			className="mm-hit"
+			data-map-id={fact.id}
+			href={`/memory/facts/${fact.id}`}
+		>
 			<div className="mm-hit-h">
 				<span className="mm-kind">
 					<Icon name="diamond" size="sm" />

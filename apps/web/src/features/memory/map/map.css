@@ -229,6 +229,9 @@
 }
 
 /* ---- the screen ---- */
+.mm-page.mm-wide {
+	max-width: 1400px;
+}
 .mm-page.mm-fill {
 	max-width: none;
 	display: flex;
