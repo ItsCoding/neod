@@ -284,6 +284,8 @@ export type ApprovalView = {
 	canGrantWeb: boolean;
 	/** The change the server composed for the card, line by line, while the question is open. It stands in place of the input. */
 	change?: string[] | null;
+	/** What the change is called on the card; "The change" without it. */
+	heading?: string;
 	/** The output of a host shell command, once it ran. */
 	output: string | null;
 	/** The failure sentence of a call that failed. */
@@ -380,6 +382,7 @@ export function approvalView(
 		web: gate ? { reason: asString(record?.reason) ?? "", queries } : null,
 		canGrantWeb: gate && status === "wait" && level === "normal",
 		change: info?.card?.change ?? null,
+		...(info?.card?.heading && { heading: info.card.heading }),
 		machine,
 		risk,
 		canGrant: status === "wait" && risk === "control" && machine !== null,

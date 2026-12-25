@@ -107,6 +107,8 @@ export interface ApprovalCardData {
 	lines: { label: string; text: string }[];
 	/** The change of a text, line by line (`shownChange`), shown below the lines. It is not part of the one-line summary. */
 	change?: string[];
+	/** What stands over the change; "The change" where none is given. */
+	heading?: string;
 }
 
 /** A tool as the registry takes it. `I` is the parsed input. */

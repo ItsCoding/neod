@@ -161,9 +161,7 @@ export function ApprovalCard({
 						</ul>
 					) : null}
 				</div>
-			) : view.change ? (
-				<ApprovalChange lines={view.change} />
-			) : fileCall ? (
+			) : view.change ? null : fileCall ? (
 				<ApprovalDetails call={fileCall} />
 			) : rollbackCall ? (
 				<RollbackApproval call={rollbackCall} waiting={waiting && !stale} />
@@ -175,6 +173,13 @@ export function ApprovalCard({
 					</div>
 					<pre className="asst-cmd">{view.details}</pre>
 				</div>
+			) : null}
+			{/* below neod's lines too: a card that has both must not hide what changes */}
+			{view.change && !shell && !view.web ? (
+				<ApprovalChange
+					lines={view.change}
+					{...(view.heading && { heading: view.heading })}
+				/>
 			) : null}
 			{view.failure ? (
 				<div className="asst-ap-n is-bad">{view.failure}</div>
