@@ -271,6 +271,7 @@ function hiddenValues(
 	before: DbSchema,
 	after: DbSchema,
 	entries: Iterable<DbEntry>,
+	timeZone: string,
 ): number {
 	const now = new Map(after.columns.map((c) => [c.id, c]));
 	const had = new Set(before.columns.map((c) => c.id));
@@ -294,7 +295,7 @@ function hiddenValues(
 			const value = entry.values[column.id];
 			if (value === undefined) continue;
 			const carried = added.some((to) => {
-				const same = convertValue(column, to, value);
+				const same = convertValue(column, to, value, timeZone);
 				return (
 					!same.lost &&
 					same.value !== undefined &&
@@ -527,14 +528,16 @@ export function createNoteDatabases(deps: {
 	};
 
 	/** The entries named, or all, as the commands see them. */
-	const stateOf = (loaded: Loaded, needed: string[] | "all"): DbState =>
-		dbState(
+	const stateOf = (loaded: Loaded, needed: string[] | "all"): DbState => ({
+		...dbState(
 			loaded.schema,
 			needed === "all"
 				? [...loaded.entries.values()]
 				: needed.flatMap((id) => loaded.entries.get(id) ?? []),
 			loaded.stats,
-		);
+		),
+		timeZone,
+	});
 
 	/** Whether this page can be the page of that entry. */
 	const freePage = (databaseId: string, pageId: string, entryId: string) =>
@@ -1061,6 +1064,7 @@ export function createNoteDatabases(deps: {
 				loaded.schema,
 				state.schema,
 				[...loaded.entries.values()].map((e) => state.entries.get(e.id) ?? e),
+				timeZone,
 			);
 			if (hidden > 0) answer = { ...answer, hidden };
 		}
@@ -1631,7 +1635,7 @@ export function createNoteDatabases(deps: {
 				r.id,
 			);
 			for (const column of schema.columns) {
-				const text = valueText(column, values[column.id]);
+				const text = valueText(column, values[column.id], timeZone);
 				if (text) parts.push(text);
 			}
 		}
@@ -1703,6 +1707,7 @@ export function createNoteDatabases(deps: {
 				schema,
 				stats,
 				hasText: blocks !== null && holdsText(blocks),
+				timeZone,
 			};
 		},
 
@@ -1712,11 +1717,10 @@ export function createNoteDatabases(deps: {
 			const view = viewOf(schema, input.view);
 			const groupBy =
 				input.group ?? (view?.kind === "todo" ? "due" : view?.groupBy);
-			/** A to-do list counts its days where the server is. */
-			const zone = groupBy === "due" ? timeZone : input.timeZone;
 			const now = clock();
-			const today = dayOfInstant(now, zone);
-			const context = contextOf(zone, now);
+			// Days are counted where the server is, whatever the screen that asks says.
+			const today = dayOfInstant(now, timeZone);
+			const context = contextOf(timeZone, now);
 			const filter = input.filter ?? view?.filter;
 			const sorts = input.sorts ?? view?.sorts;
 			const matching = queryEntries(
@@ -1737,7 +1741,7 @@ export function createNoteDatabases(deps: {
 			}
 			let groups =
 				groupBy === "due"
-					? groupDue(schema, matching, { timeZone: zone, now, today })
+					? groupDue(schema, matching, { timeZone, now, today })
 					: groupBy
 						? groupEntries(schema, matching, groupBy, context)
 						: undefined;
@@ -1750,7 +1754,7 @@ export function createNoteDatabases(deps: {
 				rev: loaded.rev,
 				total: matching.length,
 				sums,
-				...(groupBy === "due" ? { day: today, timeZone: zone, now } : {}),
+				...(groupBy === "due" ? { day: today, timeZone, now } : {}),
 			};
 			if (
 				groups &&

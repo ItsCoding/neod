@@ -193,7 +193,7 @@ export const NotesDbEntriesInput = z.object({
 	/** `next` of the page before, or of the group. */
 	cursor: z.string().max(100).optional(),
 	limit: z.number().int().min(1).max(100).default(100),
-	/** IANA name of the device's zone: says which day an instant is on. */
+	/** The zone of `NotesDbInfo`. Not looked at: the server counts days in its own. */
 	timeZone: z.string().max(64),
 });
 export type NotesDbEntriesInput = z.input<typeof NotesDbEntriesInput>;
@@ -359,6 +359,10 @@ export interface NotesDbInfo {
 	stats: DbStats;
 	/** Somebody wrote into the database's own page (with an older neod): show it below the table. */
 	hasText: boolean;
+	/** The server's zone: every day and time of a database is shown, typed and counted in it. */
+	timeZone: string;
+	/** What the server is called on screen. */
+	serverName?: string;
 }
 
 export interface NotesDbGroupInfo {

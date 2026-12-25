@@ -72,6 +72,7 @@ describe("dates as text, in the server's zone", () => {
 		sort: "a",
 		createdAt: 0,
 		deletedAt: null,
+		pageId: null,
 	};
 	const state = {
 		...dbState(schema, [entry]),

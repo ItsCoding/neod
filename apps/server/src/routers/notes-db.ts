@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import {
 	NeoError,
 	NoteNode,
@@ -24,6 +25,7 @@ import {
 } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { LookStore } from "../look/store.js";
 import type { StoredDbVersion } from "../notes/db-versions.js";
 import { deleteNoteForever } from "../notes/delete-note.js";
 import type { NotesService } from "../notes/events.js";
@@ -140,9 +142,11 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		get: authedProcedure
 			.input(NotesDbIdInput)
-			.query(async ({ ctx, input }) =>
-				(await warmed(ctx, input.id)).databases.get(input.id),
-			),
+			.query(async ({ ctx, input }) => ({
+				...(await (await warmed(ctx, input.id)).databases.get(input.id)),
+				// What the owner named this server, as `host.info` says it.
+				serverName: new LookStore(ctx.deps.db).local().name ?? hostname(),
+			})),
 
 		entries: authedProcedure
 			.input(NotesDbEntriesInput)
