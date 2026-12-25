@@ -125,10 +125,43 @@ tmux is back and the server has been tested again. The list offers no Attach for
 menu takes one off the list. The tag is on those
 sessions only: the shells neod holds on the same server work and do not carry it.
 
+## Claude Code on a server
+
+neod can tell you what a Claude Code on a saved server is doing. It is off for every server until you switch it on in the
+server's details (**Claude Code**), and switching asks for your password (and code). There is no chat view, and nothing can be
+sent to Claude or approved from neod: you answer in the terminal.
+
+- **What you need on the server:** `claude` for the server's user, `perl` and `tmux`, and sessions kept in tmux (not "keep
+  sessions in neod"). neod checks and says what is missing. `jq` should be there too; without it neod learns less of each event.
+- **Switching on** installs neod's plugin for that user (`claude-view.md`, "Install the plugin") over the normal ssh
+  connection. When neod has a newer plugin the section offers **Update**; neod never installs without your click.
+- **While a session runs there**, neod keeps one more ssh connection that runs a small Perl program. It listens on a socket only
+  that user can open (`~/.local/state/neo/claude/events.sock`) and passes on what the plugin's hooks say. neod's key stays as
+  limited as it is: no forwarding, no other key, no new permission. The program ends with the connection.
+- **When the connection is down** (a server that sleeps), the hooks keep the events in a file there and neod reads them when it
+  is back. A server that is away is not an error and sends you no message. neod tries again with growing pauses, up to 10
+  minutes. It does not try at all while the sign-in is refused or the host key changed.
+- **What you see:** "Claude is working", "Claude needs you" or "Claude is finished" on the session. The messages to your devices
+  are those of Settings > Notifications: "needs you" for a permission dialog or a question that stayed open for 20 seconds
+  ("waits for you" when only that switch is on), "finished" and "stopped with an error". They name the session and the server,
+  never a command or a text, and open the session's terminal. They share the 10 an hour of the other Claude Code messages, and
+  one server can send at most 5 of them.
+- **Switching off** stops the listener and removes the plugin and `~/.local/state/neo/claude` from the server. When the server
+  cannot be reached, it is off in neod at once, and the section says that the plugin may still be there, with a button to remove
+  it. **Removing a server from neod does not remove the plugin from it: switch off first.**
+
+neod hears only Claude Code running in its own terminal sessions. What the server says is not trusted: it can speak only for the
+sessions that run on it.
+
+If the same account is also this computer or one of neod's machines, do not switch it on as a saved server too: both would want
+the same socket, and switching off would remove the plugin for both.
+
 ## What neod leaves on a server
 
 - the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in),
 - `~/.config/neo/tmux.conf` and a tmux socket,
+- with "Claude Code" switched on: neod's plugin in that user's Claude Code settings, `~/.config/neo/claude-marketplace`,
+  `~/.local/state/neo/claude`, and, only while a session runs, the listening program,
 - files you pasted into a session, in `~/.neo/uploads`; those older than a day go at the next paste,
 - what you save or upload there over files. A `.neo-save-*.part` or `.neo-upload-*.part` file can stay when the connection was lost during a save or an upload and neod was restarted before it connected to that account again, when neod was killed, or when the server did not let it be removed in time. You can delete such a file by hand.
 
@@ -139,7 +172,10 @@ server; when that does not work, neod says which line to remove.
 
 - The Assistant and API tokens have no access to saved servers, and no tool of theirs takes one.
 - Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP and the Files app shows them (`docs/files-browser.md`, "Files on a saved server").
-- "Open in VS Code", the Claude chat view and its plugin are not offered for a session on a saved server.
+- "Open in VS Code" is not offered for a session on a saved server.
+- Nor is the Claude chat view: no reading of the conversation, no sending of messages, no answering or arming of approvals, no
+  bridge into Claude Code. The plugin's approval hook does nothing there, and Claude asks in the terminal as without neod. Only
+  the state and the messages of "Claude Code on a server" come from it.
 
 Saved servers follow the "Terminals and consoles" row of the network access rules, and the terminal's transport rule. Adding or
 removing a server, trusting a changed host key, putting the key on it and everything about its password ask for your password and
