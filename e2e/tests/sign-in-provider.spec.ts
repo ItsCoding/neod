@@ -4,6 +4,7 @@ import {
 	DOCKER_FEATURES,
 	expect,
 	FAKE_CLOUDFLARE_TOKEN,
+	fakeCloudflareOfWorker,
 	type MockServer,
 	test,
 } from "../fixtures/mock-server.ts";
@@ -136,4 +137,89 @@ test("the sign-in page goes online, gets an app and a guest, and comes down agai
 	});
 	await down.getByRole("button", { name: "Take down" }).click();
 	await expect(page.getByText("Not on the Internet")).toBeVisible();
+});
+
+test("neod sets up its login method at Cloudflare, keeps it, and takes it away", async ({
+	page,
+	server,
+}) => {
+	const fake = await fakeCloudflareOfWorker();
+	// an application that accepts every login method: the owner is told before
+	fake.apps.set("open-app", {
+		id: "open-app",
+		aud: "open-app",
+		name: "Team wiki",
+		domain: "wiki.example.test",
+		type: "self_hosted",
+		session_duration: "24h",
+		allowed_idps: [],
+		policies: [],
+	});
+	const others = JSON.stringify(fake.idps);
+	const mine = () =>
+		fake.idps.filter((i) => i.type === "oidc" && i.name.startsWith("neod "));
+
+	await firstRunSetupWithNames(page, server, FAKE_CLOUDFLARE_TOKEN);
+	await tunnel(page);
+	inDb(server, (db) => {
+		db.prepare("update app_person set email = ? where kind = 'owner'").run(
+			"user@example.com",
+		);
+	});
+	await gotoApp(page, "/settings/sign-in-outside");
+	await page.getByRole("button", { name: "Put it online" }).press("Enter");
+	await page.getByLabel("Name").press("Enter");
+	await givePassword(
+		page,
+		`The sign-in page can be reached from the Internet at https://${HOST}.`,
+	);
+
+	await page.getByRole("button", { name: "Add Cloudflare" }).click();
+	await page.getByLabel("Team name").fill(fake.team);
+	await page.getByRole("button", { name: "Continue" }).click();
+	await givePassword(page, "Cloudflare Access may ask neod who somebody is.");
+	await page.getByRole("button", { name: "Done" }).click();
+
+	// by keyboard: the button, the box, the button, the password
+	await page
+		.getByRole("button", { name: "Set it up at Cloudflare" })
+		.press("Enter");
+	const setUp = page.getByRole("dialog", { name: "Set it up at Cloudflare" });
+	await expect(setUp.getByText("Team wiki")).toBeVisible();
+	await setUp.getByLabel("They may accept it").press("Space");
+	await setUp.getByRole("button", { name: "Set it up" }).press("Enter");
+	await givePassword(page, /neod adds a login method/);
+	await expect(page.getByText(/Set up by neod/)).toBeVisible();
+	expect(mine()).toHaveLength(1);
+
+	const first = mine()[0]?.config?.client_secret;
+	await page
+		.getByRole("button", { name: "New secret for Cloudflare Access" })
+		.click();
+	await givePassword(page, /gives it to Cloudflare/);
+	await expect(page.getByText("Cloudflare has the new secret")).toBeVisible();
+	expect(mine()[0]?.config?.client_secret).not.toBe(first);
+
+	const entry = mine()[0];
+	if (entry) entry.config = { ...entry.config, pkce_enabled: false };
+	await page.reload();
+	await expect(page.getByText(/PKCE\. Repair puts/)).toBeVisible();
+	await page.getByRole("button", { name: "Repair" }).click();
+	await givePassword(page, /puts its values/);
+	await expect(page.getByText(/Set up by neod/)).toBeVisible();
+	expect(mine()[0]?.config?.pkce_enabled).toBe(true);
+
+	await page
+		.getByRole("button", { name: "Remove Cloudflare Access", exact: true })
+		.click();
+	const removing = page.getByRole("dialog", {
+		name: "Remove Cloudflare Access?",
+	});
+	await expect(
+		removing.getByLabel("Remove the login method at Cloudflare too"),
+	).toBeChecked();
+	await removing.getByRole("button", { name: "Remove" }).click();
+	await givePassword(page, /removes its login method/);
+	await expect(page.getByText("Nothing uses it yet.")).toBeVisible();
+	expect(JSON.stringify(fake.idps)).toBe(others);
 });
