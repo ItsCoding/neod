@@ -1169,7 +1169,8 @@ export function guardedEndpoint(
 export const EXPIRED_PASSWORD =
 	/password change required|password has expired/i;
 const TOO_MANY = /Too many authentication failures/i;
-const DENIED = /^\S+@\S+: Permission denied \(/;
+// `user@host: ` with one place to split it (the first `@` after the first character): the server chooses much of these lines
+const DENIED = /^\S[^\s@]*@\S+: Permission denied \(/;
 
 /**
  * What an ssh that was run as the login check says about the gates. A gate opens only for a hop whose ssh left its mark,

@@ -529,15 +529,15 @@ describe("TabStrip colours", () => {
 		expect(tab("beta").querySelector(".trm-dot")).not.toBeNull();
 	});
 
-	it("is as before without a colour: no mark, and the dot also for a silent target", () => {
+	it("without a colour has no border, and a silent target still has the triangle for its dot", () => {
 		renderStrip({
 			sessions: [session({ id: A, name: "alpha", answering: silent })],
 			tabs: [A],
 		});
 		expect(chip("alpha").hasAttribute("data-colour")).toBe(false);
 		expect(chip("alpha").getAttribute("style") ?? "").toBe("");
-		expect(tab("alpha").querySelector(".trm-silent")).toBeNull();
-		expect(tab("alpha").querySelector(".trm-dot")).not.toBeNull();
+		expect(tab("alpha").querySelector(".trm-silent")).not.toBeNull();
+		expect(tab("alpha").querySelector(".trm-dot")).toBeNull();
 	});
 
 	it("draws the border all round, 2 px and tinted on the open tab, and the focus ring outside it", () => {

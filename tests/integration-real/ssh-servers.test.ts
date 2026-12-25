@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import {
 	afterAll,
@@ -13,8 +13,12 @@ import {
 	expect,
 	it,
 } from "vitest";
+import { ClaudeServers } from "../../apps/server/src/claude-view/servers.js";
+import { runMigrations } from "../../apps/server/src/db/migrate.js";
+import { openDb } from "../../apps/server/src/db/open.js";
 import { FilesService } from "../../apps/server/src/files/service.js";
 import { createSftpExecutor } from "../../apps/server/src/files/sftp-executor.js";
+import type { SshServerRow } from "../../apps/server/src/ssh-servers/store.js";
 import {
 	ACCESS_SCRIPT,
 	ENROL_SCRIPT,
@@ -39,6 +43,7 @@ import {
 	serverSshArgs,
 } from "../../packages/host/src/remote/server-ssh.js";
 import { parseHostKey } from "../../packages/host/src/remote/ssh.js";
+import { STUB } from "./claude-plugin-common.js";
 import {
 	container,
 	releaseTarball,
@@ -77,6 +82,17 @@ const exec = runSsh;
 const SAVED = "pw-PLANTED-7f3a9c";
 const JUMP_SAVED = "pw-JUMP-PLANTED-41b2";
 const JUMP_ACCOUNT = "neodjump";
+
+const CLAUDE_SESSION = "11111111-1111-4111-8111-111111111111";
+/** A stand-in for a running Claude Code: it writes the registry file, then runs neod's hook for each event name typed to it. */
+const FAKE_SESSION = `mkdir -p "$HOME/.claude/sessions"
+printf '{"pid":%s,"sessionId":"${CLAUDE_SESSION}","cwd":"%s","startedAt":1,"status":"idle"}' "$$" "$HOME" >"$HOME/.claude/sessions/$$.json"
+echo fake-claude-up
+while read -r event; do
+	printf '{"session_id":"${CLAUDE_SESSION}","hook_event_name":"%s"}' "$event" | sh "$HOME/.config/neo/claude-marketplace/neo/hooks/neo-event.sh"
+	echo "said-$event"
+done
+`;
 
 const keyOf = (pub: string): string => {
 	const [type = "", blob = ""] = pub.trim().split(/\s+/);
@@ -1051,6 +1067,121 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				await kept.driver.drain?.();
 			} finally {
 				runSecond(["mv", "/usr/bin/tmux.off", "/usr/bin/tmux"]);
+			}
+		});
+
+		it("Claude Code there: the listener brings the state, and what is said during a cut arrives from the spool", async () => {
+			const home = `/home/${LOGIN_USER}`;
+			const as = { user: LOGIN_USER };
+			const put = (path: string, content: string) => {
+				runSecond(["mkdir", "-p", dirname(path)], as);
+				runSecond(["tee", path], { ...as, input: content });
+				runSecond(["chmod", "755", path], as);
+			};
+			put(`${home}/.local/bin/claude`, STUB);
+			put(`${home}/fake-session.sh`, FAKE_SESSION);
+			const socketUsers = () =>
+				runSecond(["pgrep", "-f", "state/neo/claude/events.sock"]);
+
+			const { driver } = driverFor("tmux");
+			await driver.ensure({ id: ID, target: TARGET });
+			const attached = await driver.attach(ID, {
+				target: TARGET,
+				mode: "control",
+				cols: 100,
+				rows: 30,
+			});
+			const terminal = watch(attached);
+			await terminal.until("$");
+
+			const db = openDb(":memory:");
+			runMigrations(db);
+			const row = {
+				id: TARGET,
+				name: "web-02",
+				user: LOGIN_USER,
+				address: "127.0.0.1",
+				port: Number(SECOND_SSH_PORT),
+				hostKey: serverHostKey,
+				keep: "tmux",
+				signIn: "key",
+				jumpId: null,
+				passwordEpoch: 0,
+				lastOk: true,
+				lastText: null,
+			} as unknown as SshServerRow;
+			const who = { actor: "owner1", ip: "192.168.1.10" };
+			const claude = new ClaudeServers({
+				db,
+				clock: Date.now,
+				store: { get: (id) => (id === TARGET ? row : undefined) },
+				// only asked whether it refuses; the driver gets its endpoint from the resolver
+				connections: { endpoint: () => ({}) as never },
+				driver: () => driver,
+				sessions: () => [{ id: ID, target: TARGET, state: "running" }],
+				// a wait long enough to look at the spool before the listener is back
+				limits: { reconnectMs: [8_000] },
+			});
+			const becomes = (state: string) =>
+				waitFor(
+					async () => (await claude.state(TARGET, ID)) === state,
+					() => `the session to be ${state}`,
+					90_000,
+				);
+			const listening = (status: "on" | "away") =>
+				waitFor(
+					() => claude.status(TARGET) === status,
+					() => `the listener to be ${status}`,
+					60_000,
+				);
+			try {
+				await claude.enable(TARGET, who);
+				claude.start();
+				await listening("on");
+				attached.write("sh ~/fake-session.sh\n");
+				await terminal.until("fake-claude-up");
+				await becomes("idle");
+				attached.write("PermissionRequest\n");
+				await terminal.until("said-PermissionRequest");
+				await becomes("waiting");
+
+				// the connection of the listener is cut: what Claude says then is kept in a file there
+				runSecond([
+					"pkill",
+					"-u",
+					LOGIN_USER,
+					"-f",
+					"state/neo/claude/events.sock",
+				]);
+				await listening("away");
+				attached.write("Stop\n");
+				await terminal.until("said-Stop");
+				expect(
+					runSecond(["cat", `${home}/.local/state/neo/claude/events.jsonl`])
+						.out,
+				).toContain('"event":"Stop"');
+				await listening("on");
+				await becomes("idle");
+
+				// off: no process of neod's and no folder of neod's stay there
+				expect((await claude.disable(TARGET, who)).left).toBe(false);
+				await waitFor(
+					() => socketUsers().status !== 0,
+					() => `no listener left: ${socketUsers().out}`,
+				);
+				expect(
+					runSecond(["test", "-e", `${home}/.local/state/neo/claude`]).status,
+				).not.toBe(0);
+				attached.write("\x04");
+			} finally {
+				await claude.stop();
+				db.$client.close();
+				// the cases after this one meet the account as it was
+				await driver.kill(ID, TARGET);
+				runSecond(
+					["rm", "-f", `${home}/.local/bin/claude`, `${home}/fake-session.sh`],
+					as,
+				);
 			}
 		});
 

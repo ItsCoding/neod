@@ -1,4 +1,5 @@
 import type { SshServerView } from "@neo/shared";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { useRefreshServers } from "./queries";
+import { serversKey, useRefreshServers } from "./queries";
 import { namesList } from "./words";
 
 /** Removes a saved server; a jump host that others go through is not removed. */
@@ -32,6 +33,15 @@ export function RemoveServerDialog({
 	const behind = servers
 		.filter((s) => server.usedAsJumpBy.includes(s.id))
 		.map((s) => s.name);
+	// removing a server takes nothing of the "Claude Code" plugin off it. The switch alone says so: no look at the server, which
+	// would sign in to it and hold the sentence back while it sleeps
+	const claude = useQuery({
+		queryKey: [...serversKey, "claude", server.id, "switch"],
+		queryFn: () =>
+			trpcClient.sshServers.claude.query({ id: server.id, look: false }),
+		enabled: behind.length === 0,
+		retry: false,
+	});
 
 	const remove = async () => {
 		setBusy(true);
@@ -100,6 +110,12 @@ export function RemoveServerDialog({
 						Sessions neod keeps itself end. Sessions kept in tmux on{" "}
 						{server.name} keep running there; neod no longer lists them.
 					</p>
+					{claude.data?.on || claude.data?.left ? (
+						<p>
+							neod's Claude Code plugin stays on {server.name} for the user “
+							{server.user}”: removing the server does not take it off.
+						</p>
+					) : null}
 					{server.signIn.kind === "key" ? (
 						<Checkbox
 							label={`Also remove neod's key from ${server.name}`}

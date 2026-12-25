@@ -63,6 +63,11 @@ export interface NotifyLoopDeps {
 	}>;
 	/** A machine (vm target); containers and unknown targets are not. */
 	isMachine(target: string): Promise<boolean>;
+	/**
+	 * A saved server: `on` is looked at like a machine, `away` (asleep, or not listened to yet) is skipped and keeps what is
+	 * known, `off` (its switch) is forgotten. Undefined for every other target.
+	 */
+	server?(target: string): "on" | "away" | "off" | undefined;
 	/** Push is set up and a Claude switch is on: without it nothing is looked at. */
 	enabled(): boolean;
 	read: (options: ClaudeReadOptions) => Promise<ClaudeReadResult | null>;
@@ -282,7 +287,19 @@ export class NotifyLoop {
 			if (!byTarget.has(target)) this.#release(target);
 		for (const target of byTarget.keys()) {
 			if (this.#stopped) return;
-			if (target !== "host" && !(await this.#deps.isMachine(target))) continue;
+			const server = this.#deps.server?.(target);
+			if (server === "off") {
+				this.#leave(target);
+				this.#release(target);
+				continue;
+			}
+			if (server === "away") continue;
+			if (
+				server === undefined &&
+				target !== "host" &&
+				!(await this.#deps.isMachine(target))
+			)
+				continue;
 			if (this.#stopped) return;
 			const now = this.#clock();
 			if (now < (this.#nextLook.get(target) ?? 0)) continue;
@@ -473,6 +490,8 @@ export class NotifyLoop {
 		terminalId: string;
 		claudeSession: string;
 	}): Promise<boolean> {
+		// switched off for this saved server while the prompt stood: no push any more
+		if (this.#deps.server?.(o.target) === "off") return false;
 		const asked = this.#clock();
 		await this.#refresh(o.target);
 		const entry = this.#mapped.get(o.target)?.get(o.terminalId);

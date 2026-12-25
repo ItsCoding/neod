@@ -590,6 +590,35 @@ describe("a target that is slow or does not answer", () => {
 		},
 	);
 
+	it("Forget… while a kill that was left still hangs: no toast says later that it was not killed", async () => {
+		const running = { ...ON_VM, controller: null };
+		mocks.list.mockResolvedValue([running]);
+		let fail: (error: Error) => void = () => {};
+		mocks.kill.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		renderPage();
+		await screen.findByText("remote work");
+		await pickFromRow("remote work", "Kill session…");
+		const asked = within(await screen.findByRole("dialog"));
+		await userEvent.click(asked.getByRole("button", { name: "Kill session" }));
+		await userEvent.click(asked.getByRole("button", { name: "Cancel" }));
+		pushSessions([
+			{ ...running, answering: { state: "silent", retrySeconds: 30 } },
+		]);
+		await pickFromRow("remote work", "Forget…");
+		await userEvent.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Forget session",
+			}),
+		);
+		expect(await screen.findByText(/^Forgot /)).toBeTruthy();
+		await act(async () => fail(new Error("still no answer")));
+		expect(screen.queryByText(/was not killed/)).toBeNull();
+	});
+
 	it.each(["available", "unreachable"] as const)(
 		"%s and only not answering: the row is opened as usual, Forget… waits in its menu",
 		async (state) => {

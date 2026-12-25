@@ -19,6 +19,7 @@ import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useKeepMounted } from "@/lib/window";
+import { ClaudeSection } from "./ClaudeSection";
 import { HostKeySection } from "./HostKeySection";
 import { useRefreshServers } from "./queries";
 import { RemoveServerDialog } from "./RemoveServerDialog";
@@ -213,6 +214,7 @@ export function ServerDetails({
 				server={server}
 				met={met}
 			/>
+			<ClaudeSection server={server} />
 			<form id="srv-edit" className="srv-sec" onSubmit={save} noValidate>
 				<h3>Server</h3>
 				{failure ? (

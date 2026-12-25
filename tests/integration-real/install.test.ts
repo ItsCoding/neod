@@ -70,10 +70,15 @@ const without = (list: string, names: string[]) =>
 		.split(",")
 		.filter((name) => !names.includes(name))
 		.join(",");
-// An owner's own list stays as it is, with one name added: every host has `desktop` (stage 20, the shell keeps its settings in it),
-// so a list without it gets `,desktop` at its end and nothing else changes (not desktop.services: that stays the owner's choice).
-const withDesktop = (list: string) =>
-	`,${list},`.includes(",desktop,") ? list : `${list ? `${list},` : ""}desktop`;
+// An owner's own list on a host without NEO_FEATURES_OFFERED (the tests delete both lines) keeps its names and order and gets
+// at most two names at its end: `desktop`, which every host has (stage 20, the shell keeps its settings in it), and
+// `terminal.servers`, the one name such a host was not offered yet (not desktop.services: that stays the owner's choice).
+const upgraded = (list: string) =>
+	["desktop", "terminal.servers"].reduce(
+		(all, name) =>
+			`,${all},`.includes(`,${name},`) ? all : `${all ? `${all},` : ""}${name}`,
+		list,
+	);
 const SETUP_URL = /http:\/\/\S+\/setup\?token=([A-Za-z0-9_-]+)/;
 
 const mainPid = () =>
@@ -275,6 +280,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			"NEO_PORT=8080",
 			"NEO_BIND=0.0.0.0",
 			`NEO_FEATURES=${DEFAULT_FEATURES}`,
+			`NEO_FEATURES_OFFERED=${DEFAULT_FEATURES}`,
 			// Needed before the first start: main.ts refuses NEO_HOST=real without it.
 			"NEO_LOGIN_USER=user",
 			"NEO_WEB_DIST=/opt/neo/current/web",
@@ -472,7 +478,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		setFeatures("home,terminal,settings");
 		let r = install(`${remote}/a`);
@@ -486,7 +492,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+			expect(features()).toBe(`NEO_FEATURES=${upgraded(mine)}`);
 		}
 		// Leave the default behind for the tests after this one, in the file and in the running server: an install that adds
 		// `desktop` to an owner's list restarts neo, one that changes nothing does not, so the server may still run the last list.
@@ -517,7 +523,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		setFeatures(TWOC_FEATURES);
 		let r = install(`${remote}/a`);
@@ -533,7 +539,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+			expect(features()).toBe(`NEO_FEATURES=${upgraded(mine)}`);
 		}
 		setFeatures(DEFAULT_FEATURES);
 	}, 900_000);
@@ -542,7 +548,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		setFeatures(PHASE3_FEATURES);
 		let r = install(`${remote}/a`);
@@ -558,7 +564,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+			expect(features()).toBe(`NEO_FEATURES=${upgraded(mine)}`);
 		}
 		// The server accepts the new default (a feature it does not know would stop it).
 		setFeatures(PHASE3_FEATURES);
@@ -572,7 +578,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		setFeatures(ASSISTANT_FEATURES);
 		let r = install(`${remote}/a`);
@@ -587,7 +593,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+			expect(features()).toBe(`NEO_FEATURES=${upgraded(mine)}`);
 		}
 		// What that era wrote with --no-nas is migrated by the same flag.
 		setFeatures(without(ASSISTANT_FEATURES, NAS_FEATURES));
@@ -605,7 +611,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		setFeatures(PHASE2_FEATURES);
 		let r = install(`${remote}/a`);
@@ -620,7 +626,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+			expect(features()).toBe(`NEO_FEATURES=${upgraded(mine)}`);
 		}
 		setFeatures(DEFAULT_FEATURES);
 	}, 900_000);
@@ -629,7 +635,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		for (const [flags, left] of [
 			[["--skip-gateway"], without(DEFAULT_FEATURES, GATEWAY_FEATURES)],
@@ -658,7 +664,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		// What a 2c install with --no-nas wrote is its default without the NAS names: the same flag now gives the 3.N default without them.
 		setFeatures(without(TWOC_FEATURES, NAS_FEATURES));
@@ -709,13 +715,13 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
 			sh(
-				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+				`sed -i '/^NEO_FEATURES/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
 			);
 		for (const mine of ["home,docker", "terminal", "home,", "settings,home"]) {
 			setFeatures(mine);
 			const r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+			expect(features()).toBe(`NEO_FEATURES=${upgraded(mine)}`);
 		}
 		setFeatures("home");
 		const pid = mainPid();
