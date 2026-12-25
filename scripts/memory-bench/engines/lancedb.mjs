@@ -122,7 +122,8 @@ export const openHere = async (dir, dims) => {
 		query
 			.nearestTo(vector)
 			.distanceType(LANCEDB.distanceType)
-			.refineFactor(LANCEDB.refineFactor);
+			.refineFactor(LANCEDB.refineFactor)
+			.nprobes(LANCEDB.nprobes);
 	const words = (query, text) =>
 		query.fullTextSearch(new lancedb.MatchQuery(text, "text"));
 

@@ -8,13 +8,15 @@ export const HYBRID = { candidates: 40, rrfK: 60 };
 export const LANCEDB = {
 	// docs.lancedb.com/indexing/vector-index: with frequent filters IVF_PQ or IVF_RQ (HNSW has uneven times when filtering), and
 	// IVF_PQ is the more accurate one for small vectors. Partitions are left to the default (8192 rows each).
-	// Vectors have length 1, so the dot product is their cosine.
-	distanceType: "dot",
+	// Set by measuring, not by the documentation: the default found 7 % of the exact top 10 on our data, these settings 99 %
+	// (`distanceType`, `refineFactor` and `nprobes`).
+	distanceType: "cosine",
 	// "Larger values produce better recall and slower search"; 8 numbers per sub-vector is one the SIMD code is made for.
 	dimsPerSubVector: 8,
-	// The quantised codes pick 10 × k, the full vectors on disk rank them (the value the documentation's example uses).
-	refineFactor: 10,
-	// `nprobes` is left unset: "leave the probe settings unset and configure them only when recall is insufficient".
+	// The quantised codes pick 30 × k, the full vectors on disk rank them.
+	refineFactor: 30,
+	// How many partitions a search looks into.
+	nprobes: 100,
 	// PQ with 8 bits learns 256 centres, so it needs as many rows.
 	minRowsForVectorIndex: 256,
 	// Scalar indexes for the filtered columns: bitmap for a few different values, B-tree for many.
