@@ -49,6 +49,7 @@ import {
 	type NotesDbQuickAddInput,
 	type NotesDbRange,
 	type NotesDbRangeInput,
+	type NotesDbRepeated,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTemplate,
@@ -84,6 +85,7 @@ import {
 } from "../db/schema.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
+import { makeRepeats } from "./db-repeat.js";
 import { createDbTodos, todoLists } from "./db-todos.js";
 import {
 	createDbVersions,
@@ -984,6 +986,27 @@ export function createNoteDatabases(deps: {
 			);
 		let { state, inverses } = done;
 		const { touched } = done;
+		// A tick of something that repeats makes the next one, as part of this change. An undo or redo names it itself.
+		let repeated: NotesDbRepeated[] = [];
+		if (!undo && !restore) {
+			const made = makeRepeats({
+				databaseId: id,
+				commands,
+				before: loaded.entries,
+				beforeDone: dbDone(loaded.schema),
+				state,
+				touched: touched.entries,
+				now,
+				timeZone,
+			});
+			repeated = made.repeated;
+			state = made.state;
+			inverses = [...made.inverses, ...inverses];
+			touched.entries = [
+				...new Set([...touched.entries, ...made.touched.entries]),
+			];
+			touched.changes.push(...made.touched.changes);
+		}
 		let renumbered: DbRenumbered | undefined;
 		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
 		const grown = touched.entries.some((entryId) => {
@@ -1036,6 +1059,7 @@ export function createNoteDatabases(deps: {
 			skipped: done.skipped,
 			entries,
 			gone,
+			...(repeated.length ? { repeated } : {}),
 			...(touched.schema ? { schema: state.schema } : {}),
 			...(tooMany ? { reload: true as const } : {}),
 			...(renumbered ? { renumbered } : {}),
