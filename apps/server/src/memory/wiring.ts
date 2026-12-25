@@ -732,6 +732,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
 		clock,
 		zone: activityViews.zone,
+		notes: running,
 	});
 	const search =
 		client && indexer

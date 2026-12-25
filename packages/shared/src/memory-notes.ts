@@ -150,7 +150,8 @@ export type NotesReply = z.infer<typeof NotesReply>;
 /**
  * Paused: `plan` (a limit of the plan is nearly used up), `limited` (too many requests), `busy` (the service is
  * overloaded), `failing` (calls failed twice), `away` (neod could not be reached). Stopped for a session: `refused` (the
- * sign-in may not), `model` (the model is not to be had).
+ * sign-in may not), `model` (the model is not to be had), `agents` (no more notes of helper agents in that session: it
+ * has had its twenty).
  */
 export const MEMORY_NOTE_WHY = [
 	"plan",
@@ -160,6 +161,7 @@ export const MEMORY_NOTE_WHY = [
 	"away",
 	"refused",
 	"model",
+	"agents",
 ] as const;
 export const MemoryNoteWhy = z.enum(MEMORY_NOTE_WHY);
 export type MemoryNoteWhy = z.infer<typeof MemoryNoteWhy>;

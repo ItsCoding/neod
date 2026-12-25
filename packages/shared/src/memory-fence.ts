@@ -39,10 +39,17 @@ export function fencedMemory(
 	].join("\n");
 }
 
+/** The first line of `fencedMemory`'s block, and its notice as the second: the header, or null. */
+const headerOf = (text: string) => {
+	const [first = "", second] = text.split(/\r?\n/, 2);
+	return second === NOTICE ? HEADER.exec(first) : null;
+};
+
+/** Whether a text begins with a block of `fencedMemory`. */
+export const beginsWithMemory = (text: string): boolean =>
+	headerOf(text) !== null;
+
 /** The projects `fencedMemory` named; [] for anything that is not its block from the first line on. */
 export function memoryProjectsOf(output: string): string[] {
-	const [first = "", second] = output.split("\n", 2);
-	const header = HEADER.exec(first);
-	if (!header || second !== NOTICE) return [];
-	return (header[1] as string).split(" ").filter(Boolean);
+	return (headerOf(output)?.[1] ?? "").split(" ").filter(Boolean);
 }

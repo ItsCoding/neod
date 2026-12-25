@@ -120,6 +120,8 @@ export interface RunningNotes {
 		project: string,
 		may: (device: string) => boolean,
 	): { summaries: MemoryRunningSummary[]; notes: MemoryNote[] };
+	/** Of these ids of a computer's own notes and summaries, those the owner deleted. */
+	deleted(device: string, ids: string[]): string[];
 	/** What there is, without a word of it. */
 	refs(): { notes: NoteRef[]; summaries: NoteRef[] };
 	/** Every note and summary, for the export. */
@@ -462,6 +464,8 @@ export function createRunningNotes(deps: {
 				),
 			};
 		},
+		deleted: (device, ids) =>
+			ids.filter((id) => deps.deleted.goneNote(device, id)),
 		refs() {
 			return {
 				notes: db

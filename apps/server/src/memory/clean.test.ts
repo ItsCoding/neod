@@ -249,12 +249,28 @@ describe("neod's own notes in a conversation", () => {
 				block,
 				`\n${block}\n\n${block}\n`,
 				block.replaceAll("\n", "\r\n"),
-				// cut off: its end is not there
-				block.slice(0, -20),
+				// of the projects' own notes, which name no project of neod
+				fencedMemory("a1", [], ["MARKERnote"]),
 			])
 				expect(await kept(base({ kind, text }))).toEqual([]);
 		},
 	);
+
+	test("a first line that looks like theirs takes nothing with it", async () => {
+		for (const text of [
+			// no notice as the second line
+			'<neod-memory tag="a" projects="p1">\nMARKERreal work\n</neod-memory>',
+			'<neod-memory tag="a" projects="p1">\nMARKERreal work',
+			// no end
+			block.slice(0, -20),
+		])
+			expect((await kept(base({ text })))[0]?.text).toBe(text);
+		// after a whole block, what only looks like the next one stays
+		const rest = '<neod-memory tag="a" projects="p1">\nMARKERrest';
+		expect((await kept(base({ text: `${block}\n${rest}` })))[0]?.text).toBe(
+			rest,
+		);
+	});
 
 	test("leave what follows them, and the other rows of the delivery", async () => {
 		const rows = await cleanRows(
