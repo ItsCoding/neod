@@ -155,6 +155,9 @@ database of the backup, the restore stops and nothing changes.
 - The same holds for what neod keeps for other things: the tokens of machines for the Claude view, webhook secrets, the keys for
   other boxes, open box adoptions and Drop rooms are those of the backup. Remove once more what you had removed, and give a
   machine or a webhook changed since then its new value again.
+- So are the further addresses the panel answers to (`neo gateway also-at`) and the addresses marked as another neod
+  ([desktop-view.md](desktop-view.md)). Take away once more what you had taken away: `sudo neo gateway also-at off <url>`,
+  `sudo neo gateway other-neod <label> off`.
 - If the backup asks for a passkey only (or is passwordless) and you have no passkey it knows, `sudo neo passkey only-off` turns
   password and code on. If you have changed your authenticator since the backup, `sudo neo disable-2fa` removes the second
   factor and you set it up anew.
