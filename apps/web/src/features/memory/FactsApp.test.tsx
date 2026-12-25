@@ -120,6 +120,57 @@ describe("the list of facts", () => {
 		);
 	});
 
+	test("a row tells a sentence nobody confirmed from a confirmed one", async () => {
+		api.memory.facts.list.query.mockImplementation(
+			(filter: { doubt?: boolean }) =>
+				Promise.resolve(
+					filter.doubt
+						? list([])
+						: list([
+								fact({ id: "f-said", text: "The hose is green." }),
+								fact({
+									id: "f-mine",
+									text: "The shed is north.",
+									level: "owner",
+								}),
+							]),
+				),
+		);
+		renderMemory("/memory/facts");
+		const said = await screen.findByRole("link", { name: /hose is green/ });
+		expect(within(said).getByText("You said")).toBeTruthy();
+		expect(
+			within(said).getByText(
+				"Claude gets this as background until you confirm it",
+			),
+		).toBeTruthy();
+		const mine = screen.getByRole("link", { name: /shed is north/ });
+		expect(within(mine).getByText("You said")).toBeTruthy();
+		expect(mine.textContent).not.toContain("background");
+	});
+
+	test("two that speak against each other stand there with their dates", async () => {
+		api.memory.facts.list.query.mockResolvedValue(
+			list([
+				fact({
+					id: "f-new",
+					text: "Deploy by hand.",
+					doubt: "contradicts",
+					contradicts: "f-old",
+					against: {
+						text: "Deploy with the script.",
+						happenedAt: NOW - 3 * DAY,
+					},
+				}),
+			]),
+		);
+		renderMemory("/memory/facts");
+		expect(await text("For you to look at")).toBeTruthy();
+		expect(
+			screen.getByText(/against: “Deploy with the script\.”/),
+		).toBeTruthy();
+	});
+
 	test("without facts it says how one gets in", async () => {
 		api.memory.facts.list.query.mockResolvedValue(list([]));
 		renderMemory("/memory/facts");
@@ -244,7 +295,7 @@ describe("one fact", () => {
 
 	test("shows what it replaced and when, and where it comes from", async () => {
 		open();
-		expect(await text(/Claude is told this/)).toBeTruthy();
+		expect(await text(/as background until you confirm it/)).toBeTruthy();
 		expect(screen.getByText("neod should own that host.")).toBeTruthy();
 		expect(screen.getByText(/Caddy and hosts/)).toBeTruthy();
 		expect(
@@ -294,9 +345,27 @@ describe("one fact", () => {
 		expect(await text("Saved as yours")).toBeTruthy();
 	});
 
-	test("what you said or neod guessed has no confirm button", async () => {
+	test("what neod guessed has no confirm button, and neither has what you wrote", async () => {
 		open(fact({ level: "guess", quote: null }), []);
 		expect(await text(/marked as a guess/)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "It is true" })).toBeNull();
+	});
+
+	test("what you said but never confirmed is background until you say it is true", async () => {
+		api.memory.facts.confirm.mutate.mockResolvedValue(undefined);
+		open(fact(), []);
+		expect(
+			await text("Claude gets this as background until you confirm it."),
+		).toBeTruthy();
+		await click("It is true");
+		await waitFor(() =>
+			expect(api.memory.facts.confirm.mutate).toHaveBeenCalledWith({
+				id: "f-hosts",
+			}),
+		);
+		cleanup();
+		open(fact({ level: "owner" }), []);
+		expect(await text(/Claude is told this/)).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "It is true" })).toBeNull();
 	});
 
@@ -387,7 +456,9 @@ describe("one fact", () => {
 			"What you or the Assistant wrote in a chat stays there.",
 		);
 		expect(box).toContain("Put in other words later, it can come back.");
-		expect(box).toContain("The fact it replaced counts again.");
+		expect(box).toContain(
+			"What it replaced stays in the history, as replaced.",
+		);
 	});
 
 	test("an only-facts source has no quote and no link", async () => {

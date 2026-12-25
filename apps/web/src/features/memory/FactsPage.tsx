@@ -13,12 +13,14 @@ import { useFactChange } from "./fact-actions";
 import { FactLink } from "./fact-parts";
 import type { FactFilter, FactRow, HowSure } from "./facts-api";
 import {
+	BACKGROUND_LINE,
 	doubtOf,
 	doubtText,
 	factCount,
 	howSure,
 	KINDS,
 	LEVELS,
+	toldAtStart,
 } from "./facts-model";
 import {
 	type FactsView,
@@ -93,7 +95,9 @@ function ToLookAt({
 						<p className="t12 dim">
 							{visible(projectName(fact.project))} ·{" "}
 							{formatDate(fact.happenedAt)} · {LEVELS[howSure(fact)].label}.
-							Claude is not told this at the start.
+							{toldAtStart(fact)
+								? `${BACKGROUND_LINE}.`
+								: "Claude is not told this at the start."}
 						</p>
 						<div className="row g8 wrap-f mt8">
 							<Button

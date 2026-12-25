@@ -52,9 +52,16 @@ describe("how sure", () => {
 	});
 
 	test("the sentence under a fact says why", () => {
-		expect(tellLine(fact())).toContain("Claude is told this");
+		expect(tellLine(fact({ level: "owner" }))).toContain("Claude is told this");
+		expect(tellLine(fact())).toBe(
+			"Claude gets this as background until you confirm it.",
+		);
+		expect(levelWhy(fact())).toContain("You have not confirmed it");
 		expect(tellLine(fact({ state: "wrong" }))).toContain("in the history");
 		expect(tellLine(fact({ project: null }))).toContain("no project");
+		expect(tellLine(fact({ project: null, origin: "assistant" }))).toContain(
+			"not confirmed",
+		);
 		expect(tellLine(fact({ level: "guess" }))).toContain("marked as a guess");
 		expect(tellLine(fact({ level: "said", doubt: "permission" }))).toContain(
 			"reads like a permission",
@@ -62,7 +69,12 @@ describe("how sure", () => {
 		expect(toldAtStart(fact({ level: "said", doubt: "permission" }))).toBe(
 			false,
 		);
-		expect(tellLine(fact({ title: "Tabs" }))).toContain("your sentence");
+		expect(tellLine(fact({ level: "owner", title: "Tabs" }))).toContain(
+			"your sentence",
+		);
+		expect(tellLine(fact({ title: "Tabs" }))).toBe(
+			"Claude gets your sentence, not this title, as background until you confirm it.",
+		);
 		// only what somebody wrote is in the Assistant's list
 		const loose = { project: null };
 		expect(tellLine(fact({ ...loose, origin: "app" }))).toContain(

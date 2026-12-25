@@ -2,7 +2,14 @@ import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { formatShortDate } from "@/lib/format";
 import type { FactRow } from "./facts-api";
-import { howSure, KINDS, LEVELS, sourceShort } from "./facts-model";
+import {
+	BACKGROUND_LINE,
+	howSure,
+	KINDS,
+	LEVELS,
+	sourceShort,
+	unconfirmed,
+} from "./facts-model";
 import { visible } from "./safe-text";
 
 // The pieces of a fact that several screens show. A fact's text is only ever a text node: no markup, no link of its words.
@@ -68,6 +75,10 @@ export function FactLink({
 				<span className="mf-tags">
 					<FactTags fact={fact} />
 				</span>
+				{meta && unconfirmed(fact) ? (
+					// "You said" alone does not say whether it was ever confirmed
+					<span className="mf-meta">{BACKGROUND_LINE}</span>
+				) : null}
 			</div>
 			<div className="lrow-trail">
 				<Icon name="chevron-right" size="sm" />

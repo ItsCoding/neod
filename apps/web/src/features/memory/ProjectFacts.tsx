@@ -162,9 +162,10 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 					<>
 						<p className="mm-p">
 							Claude Code gets this text when a session starts in this project.
-							Only what you said; guesses never. A computer that may not see
-							what the others sent gets only its own part. At most about one
-							page.
+							First what you confirmed. Then sentences you said in earlier
+							conversations and never confirmed, which Claude gets as background
+							only; guesses never. A computer that may not see what the others
+							sent gets only its own part. At most about one page.
 						</p>
 						<pre className="mf-told">{visible(text)}</pre>
 					</>

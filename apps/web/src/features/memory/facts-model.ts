@@ -8,6 +8,7 @@ import type { BadgeKind } from "@/components/ui/badge";
 import { formatDate, formatTime } from "@/lib/format";
 import type { FactRow, HowSure } from "./facts-api";
 import { plural } from "./model";
+import { visible } from "./safe-text";
 
 // What the facts screens work out from a fact. No React here.
 
@@ -38,7 +39,8 @@ export function levelWhy(fact: FactRow): string {
 		return fact.origin === "command"
 			? "You typed this yourself."
 			: "You wrote or confirmed this in neod.";
-	if (fact.level === "said") return "neod took this from your own words.";
+	if (fact.level === "said")
+		return "neod took this from your own words. You have not confirmed it.";
 	return fact.level === "seen"
 		? "neod found the sentence, but could not take it as your own words."
 		: "neod worked it out. No sentence says it.";
@@ -50,14 +52,28 @@ export const toldAtStart = (fact: FactRow) =>
 	fact.doubt !== "permission" &&
 	fact.project !== null;
 
+/** A sentence of the owner's that they never confirmed: a model gets it as background only. */
+export const unconfirmed = (fact: FactRow) =>
+	fact.state === "current" &&
+	fact.level === "said" &&
+	fact.doubt !== "permission";
+
+export const BACKGROUND_LINE =
+	"Claude gets this as background until you confirm it";
+
 /** Who writes a fact of no project that is also in the Assistant's list. */
 const LISTED = new Set(["app", "assistant", "claude", "command", "note"]);
 
 export function tellLine(fact: FactRow): string {
-	if (toldAtStart(fact))
+	if (toldAtStart(fact)) {
+		if (unconfirmed(fact))
+			return fact.title
+				? "Claude gets your sentence, not this title, as background until you confirm it."
+				: `${BACKGROUND_LINE}.`;
 		return fact.title
 			? "Claude is told your sentence, not this title, at the start of a session in this project."
 			: "Claude is told this at the start of a session in this project.";
+	}
 	if (fact.state !== "current")
 		return "Claude is not told this. Search can still find it in the history.";
 	if (fact.doubt === "permission")
@@ -65,7 +81,9 @@ export function tellLine(fact: FactRow): string {
 	if (fact.project === null)
 		return `It belongs to no project, so Claude Code is not told this. ${
 			LISTED.has(fact.origin)
-				? "The Assistant knows it."
+				? unconfirmed(fact)
+					? "The Assistant knows it, as not confirmed."
+					: "The Assistant knows it."
 				: "The Assistant finds it when it searches Memory."
 		}`;
 	if (fact.level === "seen")
@@ -103,9 +121,14 @@ export function doubtOf(fact: FactRow): "contradicts" | "permission" | null {
 export function doubtText(fact: FactRow): string {
 	if (doubtOf(fact) === "permission")
 		return "It reads like a permission. Claude is not told it until you confirm it.";
-	return !memoryFactTold(fact.level)
-		? "It says the opposite of something you wrote. Nothing you said supports it."
-		: "It says the opposite of something you wrote.";
+	const other = fact.against
+		? ` It is against: “${visible(fact.against.text)}” (${formatDate(fact.against.happenedAt)}).`
+		: "";
+	return `${
+		memoryFactTold(fact.level)
+			? "It says the opposite of an older sentence of yours. Both stand until you choose."
+			: "It says the opposite of something you said or wrote. Nothing you said supports it."
+	}${other}`;
 }
 
 /** The chain around `fact`, the newest first. */

@@ -250,9 +250,6 @@ export function FactPage({ id }: { id: string }) {
 		fact.project === null
 			? "No project"
 			: (projects?.find((p) => p.id === fact.project)?.name ?? "A project");
-	const other = fact.contradicts
-		? history.find((f) => f.id === fact.contradicts)
-		: undefined;
 	const ids = { ids: [fact.id] };
 	const markWrong = () =>
 		void run(() => trpcClient.memory.facts.wrong.mutate(ids), {
@@ -269,12 +266,14 @@ export function FactPage({ id }: { id: string }) {
 		void run(() => trpcClient.memory.facts.confirm.mutate({ id: fact.id }), {
 			title: "Saved as yours",
 			sub: fact.contradicts
-				? "What you wrote before is in the history."
-				: "It counts as “You said”.",
+				? "The one it spoke against is in the history."
+				: "Claude is told it at the start as yours.",
 		});
-	// seen only: the sentence above the buttons asks for this; a doubted one has it in its banner
+	// what nobody confirmed: the sentence above the buttons asks for this; a doubted one has it in its banner
 	const unconfirmed =
-		fact.state === "current" && fact.level === "seen" && !doubtOf(fact);
+		fact.state === "current" &&
+		(fact.level === "seen" || fact.level === "said") &&
+		!doubtOf(fact);
 	const action = (
 		label: string,
 		onClick: () => void,
@@ -297,7 +296,6 @@ export function FactPage({ id }: { id: string }) {
 				<div className="mm-gap">
 					<Banner kind="warn" title="Is this right?">
 						{doubtText(fact)}
-						{other ? ` You wrote: “${visible(other.text)}”.` : ""}
 						<span className="row g8 wrap-f mt8">
 							{action("It is wrong", markWrong, { variant: "primary" })}
 							{action("It is true", confirm)}
@@ -306,7 +304,7 @@ export function FactPage({ id }: { id: string }) {
 									className="btn btn-sm btn-ghost"
 									href={`/memory/facts/${fact.contradicts}`}
 								>
-									See what you wrote
+									See the other one
 								</a>
 							) : null}
 						</span>

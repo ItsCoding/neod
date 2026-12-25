@@ -69,6 +69,35 @@ describe("what the Assistant just remembered", () => {
 		);
 	});
 
+	test("says that a sentence is not confirmed, and Undo brings back exactly what was there", async () => {
+		api.memory.facts.get.query.mockResolvedValue({
+			fact: fact({ text: "The NAS sleeps at night.", replaces: "f-old" }),
+			history: [
+				fact({ id: "f-old", text: "The NAS never sleeps.", state: "replaced" }),
+			],
+		});
+		api.memory.facts.restore.mutate.mockResolvedValue(undefined);
+		api.memory.facts.delete.mutate.mockResolvedValue(undefined);
+		show(<RememberedCard id="f-hosts" fallback={<p>tool line</p>} />);
+		expect(
+			await screen.findByText(
+				"Claude gets this as background until you confirm it.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText("In place of “The NAS never sleeps.”"),
+		).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+		await waitFor(() =>
+			expect(api.memory.facts.delete.mutate).toHaveBeenCalledWith({
+				ids: ["f-hosts"],
+			}),
+		);
+		expect(api.memory.facts.restore.mutate).toHaveBeenCalledWith({
+			id: "f-old",
+		});
+	});
+
 	// the plain line stood there until the fact was read, and longer when that call shared its batch with a slow one
 	test("is the card while the fact is still being read, never the plain line first", () => {
 		api.memory.facts.get.query.mockReturnValue(new Promise(() => {}));

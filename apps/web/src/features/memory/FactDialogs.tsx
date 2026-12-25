@@ -395,7 +395,9 @@ export function DeleteFactDialog({
 				{drawn ? "The conversation stays. " : ""}
 				neod does not take the same words again by itself. Put in other words
 				later, it can come back.
-				{fact.replaces ? " The fact it replaced counts again." : ""}
+				{fact.replaces
+					? " What it replaced stays in the history, as replaced."
+					: ""}
 			</p>
 			<p className="mm-p">
 				Older encrypted backups still contain it until those backups expire.

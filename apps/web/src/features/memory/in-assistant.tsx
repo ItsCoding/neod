@@ -7,6 +7,7 @@ import { trpcClient } from "@/lib/trpc";
 import { BannerLink } from "./draw-state";
 import { useFactChange } from "./fact-actions";
 import { LevelBadge } from "./fact-parts";
+import { BACKGROUND_LINE, unconfirmed } from "./facts-model";
 import { useFact } from "./queries";
 import { visible } from "./safe-text";
 import "./memory.css";
@@ -47,6 +48,7 @@ export function RememberedCard({
 	const query = useFact(id);
 	const { busy, run } = useFactChange();
 	const fact = query.data?.fact;
+	const replaced = query.data?.history.find((f) => f.id === fact?.replaces);
 	// the tool said it made the fact: the card stands at once, and gives way only when neod has no such fact
 	if (query.error) return <>{fallback}</>;
 	return (
@@ -55,6 +57,14 @@ export function RememberedCard({
 			<div>
 				<b>Remembered in Memory</b> {fact ? <LevelBadge fact={fact} /> : null}
 				{fact ? <p dir="auto">“{visible(fact.text)}”</p> : null}
+				{fact && unconfirmed(fact) ? (
+					<p className="t12 dim">{BACKGROUND_LINE}.</p>
+				) : null}
+				{replaced ? (
+					<p className="t12 dim" dir="auto">
+						In place of “{visible(replaced.text)}”
+					</p>
+				) : null}
 				<div className="row g8 wrap-f">
 					<a className="btn btn-sm" href={`/memory/facts/${id}`}>
 						Open
@@ -64,7 +74,13 @@ export function RememberedCard({
 						disabled={busy}
 						onClick={() =>
 							void run(
-								() => trpcClient.memory.facts.delete.mutate({ ids: [id] }),
+								async () => {
+									// what it took the place of stands again, then it goes: exactly what was there
+									const back = fact?.replaces;
+									if (back)
+										await trpcClient.memory.facts.restore.mutate({ id: back });
+									await trpcClient.memory.facts.delete.mutate({ ids: [id] });
+								},
 								{
 									title: "Undone",
 									sub: "neod forgot it again.",
