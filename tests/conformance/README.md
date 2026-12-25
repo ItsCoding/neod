@@ -30,11 +30,13 @@ why. A run that shows something not listed fails, and so does a listed thing tha
 - A `POST` to the authorization address is not taken: the sign-in answers `GET` only there, so the plan's check of a `POST`
   request is expected to fail (`oidcc-ensure-post-request-succeeds`: the browser gets a 404).
 
-## Not measured yet
+## Measured
 
-The workflow has not run. Unverified until it has: whether the suite takes the throwaway certificate (and whether
-`CONFORMANCE_SERVER_MTLS` must be set), whether its browser finishes the one-button page, and how long a run takes. Write the
-first run's time here.
+On GitHub's `ubuntu-latest` (2026-12-25): the suite takes the throwaway certificate (`CONFORMANCE_SERVER_MTLS` is not
+needed), and its browser finishes the one-button page. A run takes about 3 minutes, under 1 minute of it for the two plans
+(36 test modules).
+
+The warnings and skips the suite reports are not in the two lists yet, so a run still ends as failed.
 
 ## By hand
 
