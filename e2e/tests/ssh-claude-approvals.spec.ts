@@ -42,16 +42,26 @@ async function sessionOnServer(page: Page): Promise<string> {
 	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 	const session = new URL(page.url()).pathname;
 
-	await page.goto("/terminal/servers");
-	await page.getByRole("button", { name: "web-02", exact: true }).click();
-	const section = dialog(page, "web-02").getByRole("region", {
-		name: "Claude Code",
-	});
-	await section.getByRole("switch", { name: "Claude Code" }).click();
+	const openDetails = async () => {
+		await page.goto("/terminal/servers");
+		await page
+			.locator(".srv-item")
+			.getByRole("button", { name: "web-02", exact: true })
+			.click();
+		return dialog(page, "web-02").getByRole("region", { name: "Claude Code" });
+	};
+	const section = await openDetails();
+	await section.locator(".switch").click();
 	await confirm(page, "Install neod's Claude Code plugin on web-02");
-	await expect(section.getByText("neod hears from web-02.")).toBeVisible({
-		timeout: 20_000,
-	});
+	await expect(
+		section.getByRole("switch", { name: "Claude Code" }),
+	).toBeChecked();
+	// a session runs there: neod's listener is up within a moment
+	await expect(async () => {
+		await expect(
+			(await openDetails()).getByText("neod hears from web-02."),
+		).toBeVisible({ timeout: 2_000 });
+	}).toPass({ timeout: 30_000 });
 	return session;
 }
 
