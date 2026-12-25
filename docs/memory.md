@@ -389,7 +389,9 @@ for a day is said, so that an empty day is not taken for a day without work, and
 A session without a stored conversation (Only facts, or a deleted one) is shown with its numbers only.
 
 **"What did I do last week?"** is a button on the timeline. neod counts itself; a model writes a few sentences, each with the
-entries it rests on, from that week's session titles, commit messages, pull request titles, facts and notes. It is asked only
+entries it rests on, from that week's session titles, commit messages, pull request titles, facts and notes. A fact you never
+confirmed is marked so for the model, and one that reads like a permission is left out until you confirm it. On the timeline a
+fact links to its page, and one you never confirmed says so. It is asked only
 when you press the button, needs the Assistant's key, counts against Memory's monthly limit, and is off while **Draw facts**
 is off or its own switch is (Storage and settings). Without it neod lists what happened. Nothing of the answer is kept, and it
 can be wrong: check the sources.
