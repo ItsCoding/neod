@@ -62,7 +62,10 @@ app, per computer.
   never gives anything more: the new connection sees nothing of the old one and gets none of its permissions, an earlier No
   on what was sent then stays, and a removed access stays removed. Two installations with the same id (a copied home folder)
   hold back together. What was sent before is found by the project, or by the random number the plugin keeps for the folder:
-  where you deleted the plugin's store, a No cannot find a folder that is no repository.
+  where you deleted the plugin's store, a No cannot find a folder that is no repository. While the earlier connection still
+  lives, the same holds for what it sends from then on: after a No, neod takes no conversation, note, reported work, thing to
+  remember or shared file of that project from it, stores none of it, and tells its plugin to stop. After Only facts it takes
+  what that answer covers. A later Yes of the computer lifts this.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,

@@ -22,6 +22,7 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
+import { answerInForce } from "./installation.js";
 
 // Projects and the owner's answers. A folder of a computer (its random id) belongs to one project; the answer counts per
 // computer and project. A project blocked in the app ("No on all computers") answers No to every computer, and so does every
@@ -193,7 +194,11 @@ export function createProjects(deps: {
 	const view = (deviceId: string, localId: string): AnswerReply => {
 		const entry = entryOf(deviceId, localId) as Entry;
 		const blocked = projectOf(entry.projectId)?.blocked === true;
-		const take = !blocked && entry.answer === "facts" && deps.takesFacts?.();
+		const take =
+			!blocked &&
+			entry.answer === "facts" &&
+			deps.takesFacts?.() &&
+			answerInForce(db, entry.projectId, deviceId, "facts") === "facts";
 		return {
 			localId,
 			answer: blocked ? "no" : entry.answer,
@@ -510,9 +515,10 @@ export function createProjects(deps: {
 
 		approved(deviceId, localId) {
 			const entry = entryOf(deviceId, localId);
-			if (entry?.answer !== "yes" && entry?.answer !== "facts") return;
+			if (!entry) return;
 			const project = projectOf(entry.projectId);
 			if (project?.blocked !== false) return;
+			if (!sends(answerInForce(db, project.id, deviceId, entry.answer))) return;
 			return { id: project.id, name: project.name };
 		},
 
@@ -521,7 +527,8 @@ export function createProjects(deps: {
 			if (!entry) return { allowed: false, answer: null };
 			if (projectOf(entry.projectId)?.blocked !== false)
 				return { allowed: false, answer: "no" };
-			const { answer, projectId, yesAt } = entry;
+			const { projectId, yesAt } = entry;
+			const answer = answerInForce(db, projectId, deviceId, entry.answer);
 			if (answer === "yes")
 				return { allowed: true, projectId, store: "keep", yesAt };
 			return answer === "facts" && deps.takesFacts?.()

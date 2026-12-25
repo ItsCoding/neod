@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { MemoryAnswer } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { memoryAnswer, memoryDevice, memoryProject } from "../db/schema.js";
@@ -34,6 +35,22 @@ export function link(db: Db, device: string, hash: string): void {
 }
 
 const STRICT = { yes: 0, facts: 1, no: 2 } as const;
+
+/**
+ * The answer that counts for what a connection sends now: its own `own`, held back by what its computer said since over any
+ * connection. A later Yes there gives it back; nothing there gives more than `own`.
+ */
+export function answerInForce(
+	db: Db,
+	project: string,
+	device: string,
+	own: MemoryAnswer | null,
+): MemoryAnswer | null {
+	if (own !== "yes" && own !== "facts") return own;
+	const said = saidByComputer(db, project, device);
+	if (said === "nothing") return "no";
+	return said === "facts" ? "facts" : own;
+}
 
 /**
  * What the computer that `device` is a connection of holds back of what `device` sent into `project`, by all its
