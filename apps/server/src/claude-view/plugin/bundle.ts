@@ -29,6 +29,9 @@ export const MOD_BUNDLE_PATH = "neo/hooks/register.ts";
 export const SHARED_COPIES = [
 	"memory-code.ts",
 	"memory-diff.ts",
+	"memory-fence.ts",
+	"memory-gives.ts",
+	"memory-note-clean.ts",
 	"memory-outputs.ts",
 	"memory-quote.ts",
 	"memory-reach.ts",
@@ -47,6 +50,8 @@ const MEMORY_FILES = [
 	"folders.ts",
 	"gate.ts",
 	"memory.ts",
+	"note-store.ts",
+	"notes.ts",
 	...SHARED_COPIES,
 	"question.ts",
 	"rows.ts",

@@ -80,6 +80,17 @@ export interface Api {
 			cost?: { usd: number; hasUnknownPrice?: true };
 		}>;
 		identity: () => Promise<{ accountId?: string }>;
+		append: (row: {
+			message: { type: "user"; content: { type: "text"; text: string }[] };
+		}) => Promise<unknown>;
+	};
+	model: {
+		complete: (request: Record<string, unknown>) => Promise<{
+			isAnswered: boolean;
+			text?: string;
+			reason?: string;
+			status?: number | null;
+		}>;
 	};
 	process: {
 		run(

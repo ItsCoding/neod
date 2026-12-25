@@ -9,6 +9,7 @@ import {
 	type MemoryAnswer,
 	MemoryCountsRequest,
 	type MemoryRow,
+	NotesRequest,
 	RememberRequest,
 	RowsRequest,
 	SummaryRequest,
@@ -60,8 +61,16 @@ export class Neod {
 	onRows: (() => void | Promise<void>) | undefined;
 	/** neod can draw facts now: only then is an Only facts folder taken. */
 	drawing = false;
-	/** What `summary` tells an approved folder. */
+	/** What `summary` tells an approved folder, and the running notes of it. */
 	summary = "";
+	recent = "";
+	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
+	notes = false;
+	/** The note deliveries that arrived, and what neod keeps of them by id. */
+	noted: NotesRequest[] = [];
+	keptNotes = new Map<string, unknown>();
+	/** What `notes` answers instead of keeping: a reply, or a status. */
+	notesReply: Record<string, unknown> | number | undefined;
 	/** What `remember` answers. */
 	outcome: "added" | "known" | "contradiction" | "secret" | "deleted" = "added";
 	/** A `summary` is not answered until the test says so. */
@@ -176,6 +185,7 @@ export class Neod {
 				answer: AnswerRequest,
 				rows: RowsRequest,
 				summary: SummaryRequest,
+				notes: NotesRequest,
 				remember: RememberRequest,
 				activity: MemoryActivityRequest,
 				counts: MemoryCountsRequest,
@@ -201,6 +211,8 @@ export class Neod {
 				this.refused.push(`${path}: ${parsed.error?.message}`);
 				return { status: 400, ok: false, text: "" };
 			}
+			if (path === "notes" && typeof this.notesReply === "number")
+				return { status: this.notesReply, ok: false, text: "" };
 			const taken = await this.take(path as string, parsed.data);
 			return {
 				status: taken === null ? 503 : 200,
@@ -233,9 +245,31 @@ export class Neod {
 				.map(([localId]) => this.view(localId));
 			return {
 				...(this.countNo ? { countNo: true } : {}),
+				...(this.notes ? { runningNotes: true } : {}),
 				projects: named.map((localId) => this.view(localId)),
 				...(others.length > 0 ? { others } : {}),
 			};
+		}
+		if (path === "notes") {
+			const sent = data as NotesRequest;
+			this.noted.push(sent);
+			if (typeof this.notesReply === "object") return this.notesReply;
+			const project = this.project(sent.localId);
+			if (project.answer !== "yes")
+				return { stop: true, answer: project.answer };
+			if (sent.yesAt !== project.yesAt) return null;
+			let stored = 0;
+			let known = 0;
+			for (const item of [
+				...(sent.notes ?? []),
+				...(sent.summary ? [sent.summary] : []),
+			])
+				if (this.keptNotes.has(item.id)) known++;
+				else {
+					this.keptNotes.set(item.id, item);
+					stored++;
+				}
+			return { stored, known, refused: 0 };
 		}
 		if (path === "counts") {
 			const sent = data as MemoryCountsRequest;
@@ -270,7 +304,11 @@ export class Neod {
 			if (path === "summary") {
 				await this.slow;
 				return approved
-					? { text: this.summary, project: "p-garden" }
+					? {
+							text: this.summary,
+							project: "p-garden",
+							...(this.recent ? { notes: this.recent } : {}),
+						}
 					: { text: "" };
 			}
 			return approved
@@ -364,7 +402,57 @@ export interface Computer {
 				cwd: string,
 		  ) => { exitCode: number; stdout: string; isStdoutTruncated?: boolean })
 		| undefined;
+	/** The requests `$.model.complete` got, and what it answers; an error: it throws. */
+	modelCalls: ModelCall[];
+	model: (call: ModelCall) => unknown;
+	/** The rows `$.session.append` added. */
+	appended: { message: { type: string; content: { text: string }[] } }[];
 }
+
+export interface ModelCall {
+	model: string;
+	system: string;
+	prompt: string;
+	schema: { properties: Record<string, unknown> };
+	maxTokens: number;
+	timeoutMs: number;
+}
+
+export const USAGE = {
+	input_tokens: 100,
+	output_tokens: 20,
+	cache_read_input_tokens: 0,
+	cache_creation_input_tokens: 0,
+};
+
+/** An answer of the model, as `$.model.complete` gives it. */
+export const answered = (value: unknown) => ({
+	isAnswered: true,
+	text: JSON.stringify(value),
+	usage: USAGE,
+});
+/** A call that failed, with the status of the API. */
+export const failedWith = (status: number | null) => ({
+	isAnswered: false,
+	reason: "api-error",
+	status,
+	error: "server_error",
+	usage: USAGE,
+});
+
+/** A note or a summary, by what the call asks for. */
+const usual = (call: ModelCall) =>
+	answered(
+		"worth" in call.schema.properties
+			? {
+					worth: true,
+					kind: "change",
+					title: "Paged the list",
+					text: "The list is paged now.",
+					files: [],
+				}
+			: { asked: "Page the list", done: "Paged it", learned: "", next: "" },
+	);
 
 export function computer(): Computer {
 	return {
@@ -396,6 +484,9 @@ export function computer(): Computer {
 		accountId: undefined,
 		ran: [],
 		git: undefined,
+		modelCalls: [],
+		model: usual,
+		appended: [],
 	};
 }
 
@@ -591,6 +682,18 @@ export function claudeCode(
 				pc.redactions++;
 				return text.replaceAll("ENGINE-ONLY-SECRET", "[REDACTED]");
 			},
+			append: async (args: Computer["appended"][number]) => {
+				pc.appended.push(args);
+				return { isAppended: true };
+			},
+		},
+		model: {
+			complete: async (call: ModelCall) => {
+				pc.modelCalls.push(call);
+				const reply = await pc.model(call);
+				if (reply instanceof Error) throw reply;
+				return reply;
+			},
 		},
 		ui: {
 			ask: async (question: string, opts: { options: string[] }) => {
@@ -718,9 +821,41 @@ export function claudeCode(
 			await settle();
 		},
 		/** A turn ended: the mod sends what is new. */
-		turn: async () => {
-			await emit("turn.complete", { turnId: "t" });
+		turn: async (reason = "answer") => {
+			await emit("turn.complete", { turnId: "t", reason });
 			await pass(pc, 2_000);
+		},
+		/** A turn of the conversation begins. */
+		turnStart: async () => {
+			await emit("turn.start", { turnId: "t" });
+			await settle();
+		},
+		/** A subagent's run is over. */
+		agent: async (agentId: string, status = "completed") => {
+			await emit("agent.report", {
+				agentId,
+				status,
+				subagentType: "general",
+				text: "done",
+			});
+			await pass(pc, 2_000);
+		},
+		/** Claude Code shortens the conversation; `result`: what it got of it. */
+		compact: async (
+			e: Record<string, unknown> = {},
+			result: unknown = { messages: [] },
+		) => {
+			const given = await emit(
+				"session.compact",
+				{ trigger: "manual", messages: [], ...e },
+				result,
+			);
+			await settle();
+			return given;
+		},
+		end: async (reason = "prompt_input_exit") => {
+			await emit("session.end", { reason });
+			await settle();
 		},
 		command: async () => {
 			const result = await emit("command.run", {

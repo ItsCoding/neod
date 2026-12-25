@@ -14,6 +14,16 @@ import {
 	updatePlaces,
 } from "./folders.js";
 import type { MemoryAnswer } from "./memory.js";
+import {
+	agentEnded,
+	cancelPause,
+	compacted,
+	noteDue,
+	sessionEnded,
+	summaryLater,
+	turnEnded,
+	turnStarted,
+} from "./notes.js";
 import { choose } from "./question.js";
 import { logFiles } from "./rows.js";
 import {
@@ -47,6 +57,8 @@ import { startContext } from "./summary.js";
 import { callTool, offerTools, rememberCommand } from "./tools.js";
 
 const SEND_AFTER_TURN_MS = 2_000;
+/** A compaction waits no longer than this for what is added to it. */
+const COMPACT_MS = 2_000;
 
 const ANSWERS = [
 	{
@@ -597,6 +609,13 @@ async function atMost($: Api, work: Promise<unknown>, ms: number) {
 	timer?.cancel();
 }
 
+/** What runs after each sending: the note that is due, if one is. */
+function noteAfterSending($: Api, rt: Runtime): void {
+	rt.noting.sent = () => {
+		void noteDue($, rt);
+	};
+}
+
 async function boot(
 	$: Api,
 	rt: Runtime,
@@ -605,6 +624,7 @@ async function boot(
 ): Promise<void> {
 	try {
 		rt.interactive = interactive;
+		noteAfterSending($, rt);
 		// Claude Code may not know yet which data rules apply
 		if (!(await mayLeave($))) {
 			// often a moment at first; where it never says so, a quiet look once a minute
@@ -617,6 +637,8 @@ async function boot(
 		const localId = await record($, rt, interactive);
 		rt.booted = true;
 		if (!localId || !interactive) return await send($, rt);
+		// the summary of a session that was not written when it ended is written now
+		rt.noting.atStart = true;
 		// the app may have the answer already
 		await atMost($, sync($, rt), 3_000);
 		const project = (await loadProjects($))[localId];
@@ -703,6 +725,7 @@ export function registerMemory(on: On, options: unknown): void {
 			if (rt.booted && e.agentId === undefined) {
 				rt.turn = e.turnId;
 				void watch($, rt, rt.turn);
+				await turnStarted($, rt).catch(() => {});
 			}
 			return next(e);
 		},
@@ -712,10 +735,11 @@ export function registerMemory(on: On, options: unknown): void {
 	on(
 		"turn.complete",
 		{ turnId: /(?:)/ },
-		async ($, e: { agentId?: string }, next) => {
+		async ($, e: { agentId?: string; reason?: string }, next) => {
 			if (rt.booted && e.agentId === undefined) {
 				rt.turn = undefined;
 				void watch($, rt, undefined);
+				await turnEnded($, rt, e.reason).catch(() => {});
 			}
 			if (rt.booted && rt.failures === 0)
 				await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
@@ -724,6 +748,59 @@ export function registerMemory(on: On, options: unknown): void {
 			return next(e);
 		},
 	);
+
+	// a subagent's run is written of once, from its own file
+	on(
+		"agent.report",
+		{ agentId: /(?:)/ },
+		async ($, e: { agentId: string; status?: string }, next) => {
+			if (rt.booted)
+				try {
+					await agentEnded($, rt, e.agentId, e.status);
+					if (rt.failures === 0) await later($, rt, SEND_AFTER_TURN_MS);
+				} catch {
+					// never anything Claude Code would notice
+				}
+			return next(e);
+		},
+	);
+
+	// after a compaction of the conversation, Claude gets again what it was told and this session's notes. From what the
+	// computer holds, inside the hook (a row added later comes a request late), and never for long
+	on(
+		"session.compact",
+		{ trigger: /(?:)/ },
+		async ($, e: { trigger?: string; agentId?: string }, next) => {
+			cancelPause(rt);
+			const result = (await next(e)) as { skip?: unknown } | undefined;
+			try {
+				if (
+					rt.booted &&
+					e.agentId === undefined &&
+					e.trigger !== "precompute" &&
+					result?.skip === undefined
+				) {
+					let waiting = true;
+					await atMost(
+						$,
+						compacted($, rt, () => waiting),
+						COMPACT_MS,
+					);
+					waiting = false;
+				}
+				// never before a compaction; a pause after it is a pause again
+				if (rt.booted && rt.turn === undefined) summaryLater($, rt);
+			} catch {
+				// the compaction is Claude Code's: it is never refused or changed here
+			}
+			return result;
+		},
+	);
+
+	on("session.end", { reason: /(?:)/ }, async ($, e, next) => {
+		if (rt.booted) await sessionEnded($, rt).catch(() => {});
+		return next(e);
+	});
 
 	on(
 		"prompt.submit",

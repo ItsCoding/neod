@@ -394,7 +394,7 @@ export const KINDS = {
 		// a message typed while Claude was working
 		told: ["queued_command"],
 		nothing:
-			"date file edited_text_file hook_success hook_additional_context compact_file_reference plan_mode todo_reminder".split(
+			"date file edited_text_file hook_success hook_additional_context compact_file_reference plan_mode todo_reminder plugin_note".split(
 				" ",
 			),
 	},

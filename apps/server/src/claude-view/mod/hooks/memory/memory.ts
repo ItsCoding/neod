@@ -17,6 +17,37 @@ export interface MemoryRow {
 	typed?: true;
 }
 
+/** One note as this computer writes it (packages/shared/src/memory-notes.ts). */
+export interface MemoryNoteInput {
+	id: string;
+	at: number;
+	kind: "change" | "found" | "decision" | "problem" | "how-it-works";
+	title: string;
+	text: string;
+	files?: string[];
+	agent?: string;
+	first?: string;
+	last?: string;
+}
+
+export interface MemorySummaryInput {
+	id: string;
+	at: number;
+	asked: string;
+	done: string;
+	learned: string;
+	next: string;
+}
+
+export interface NotesRequest {
+	v: 1;
+	localId: string;
+	session: string;
+	yesAt?: number;
+	notes?: MemoryNoteInput[];
+	summary?: MemorySummaryInput;
+}
+
 export interface HelloRequest {
 	v: 1;
 	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];

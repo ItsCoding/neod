@@ -385,8 +385,8 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 ## Running notes
 
 Short notes of what happened in a session, and one summary of it (asked, done, learned, next). **A model writes them**: a note
-is not your word and not a fact, it may be wrong, and it says so wherever a model reads it. neod can already take, keep,
-search and delete them; the screens and the part of the plugin that writes them are not there yet.
+is not your word and not a fact, it may be wrong, and it says so wherever a model reads it. The screens for them are not
+there yet.
 
 One setting for all computers, off at first: nobody writes, **the computer** writes while you work, or **neod** writes after
 a session, in the same call that draws the facts (so "Draw facts" has to be on, and the same monthly limit holds). A computer
@@ -400,6 +400,24 @@ can be excepted.
   conversation, computer, age and project. One you delete yourself does not come back, not from a restore either.
 - `memory_search` finds them and `memory_read` opens them (`note:<id>`, `summary:<id>`), for a computer under the same rule
   as facts: its own conversations, and the projects you let it see.
+
+**On a computer** (the setting "while you work"), the plugin asks Claude Code's small model, through your own sign-in, so
+your Claude plan pays, or your API key where Claude Code runs with one. It asks:
+
+- only about rows neod already has, so what left the computer past its secret filter is all the model is given, and the
+  answer goes through that filter again;
+- after a turn that used a tool and ended with an answer, once a subagent has finished, and for the summary after five
+  minutes without a turn (else at the next start of the project). At most one call a minute for each project of a computer,
+  and no turn waits for it;
+- never in `claude -p`, not for a turn you stopped, not for less than 400 characters;
+- not while neod is away or the plan is at 90 percent; after "too many requests" or an overloaded service it pauses, and
+  when the model is not to be had it stops for that session.
+
+**At its start** a session is told the facts as before, then the last three sessions of the project and the titles of its
+newest twenty notes, together at most 8,000 characters. **After a compaction** the computer gives Claude again the facts
+it was told and this session's summary and notes, from what it holds, and says so in one line ("neod gave Claude 4 notes
+of this session again"). Neither is read back as part of the conversation. That added text stays in Claude Code's own
+transcript on the computer, where deleting in neod does not reach it.
 
 ## Timeline
 

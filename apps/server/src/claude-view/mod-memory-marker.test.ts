@@ -6,6 +6,8 @@
 
 import { describe, expect, it } from "vitest";
 import {
+	answered,
+	append,
 	claudeCode,
 	computer,
 	Neod,
@@ -347,23 +349,58 @@ describe.each([
 			const file = `${pc.dir}/${SESSION}.jsonl`;
 			write(pc, file, "");
 			const neod = new Neod();
+			// running notes too, with the worst a model could do: give back what it was given
+			neod.notes = true;
+			pc.model = (call) =>
+				answered(
+					"worth" in call.schema.properties
+						? {
+								worth: true,
+								kind: "found",
+								title: "t",
+								text: call.prompt.slice(-600),
+							}
+						: {
+								asked: call.prompt.slice(-300),
+								done: call.prompt.slice(10, 300),
+								learned: "",
+								next: "",
+							},
+				);
 			const claude = claudeCode(pc, neod);
 			await claude.start();
 			await claude.turn();
 			await pass(pc, 120_000);
 			pc.now = at + ROWS + 1_000;
-			write(
-				pc,
-				file,
-				rows.map((r) => `${JSON.stringify(r)}\n`).join(""),
-				pc.now,
-			);
-			for (let n = 0; n < 12; n++) {
+			// in parts, a turn after each: every part is written of
+			const parts = 20;
+			for (let n = 0; n < parts; n++) {
+				const from = Math.floor((rows.length * n) / parts);
+				const to = Math.floor((rows.length * (n + 1)) / parts);
+				append(
+					pc,
+					file,
+					rows
+						.slice(from, to)
+						.map((r) => `${JSON.stringify(r)}\n`)
+						.join(""),
+				);
+				await claude.turn();
+				await pass(pc, 600_000);
+			}
+			for (let n = 0; n < 6; n++) {
 				await claude.turn();
 				await pass(pc, 600_000);
 			}
 
 			expect(neod.refused).toEqual([]);
+			expect(pc.modelCalls.length).toBeGreaterThan(20);
+			expect(neod.noted.flatMap((r) => r.notes ?? []).length).toBeGreaterThan(
+				10,
+			);
+			expect(
+				pc.modelCalls.map((c) => c.prompt).filter((p) => /MARK/.test(p)),
+			).toEqual([]);
 			const got = neod.all();
 			const leaked = got
 				.map((r) => `${r.text} >> ${r.file ?? ""} >> ${r.output ?? ""}`)
