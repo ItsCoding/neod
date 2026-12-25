@@ -13,8 +13,8 @@ const namer = (id: string, title: string): NotesNamer => ({
 	updatedAt: 1,
 });
 
-function show(found: NotesNamer[]) {
-	const naming = vi.fn(async () => found);
+function show(pages: NotesNamer[], reading = false) {
+	const naming = vi.fn(async () => ({ pages, reading }));
 	const open = vi.fn();
 	const view = render(
 		<QueryClientProvider client={new QueryClient()}>
@@ -44,4 +44,9 @@ it("is not there when nothing names the page", async () => {
 	const { naming, view } = show([]);
 	await waitFor(() => expect(naming).toHaveBeenCalled());
 	expect(view.container.textContent).toBe("");
+});
+
+it("says that the pages are still being read", async () => {
+	show([], true);
+	expect(await screen.findByText(/still being read/)).toBeTruthy();
 });

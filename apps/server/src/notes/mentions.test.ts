@@ -192,3 +192,17 @@ describe("the index of what pages name", () => {
 		expect(index.naming("page", a)).toEqual([]);
 	});
 });
+
+describe("the first reading after a start", () => {
+	it("is said to be going on until every page was read", async () => {
+		const { index, page, write } = world();
+		write(page("A"), line("on ", mention("machine", UUID, "build-vm")));
+		index.start();
+		expect(index.reading()).toBe(true);
+		await index.flush();
+		expect(index.reading()).toBe(false);
+		write(page("B"), line("on ", mention("machine", UUID, "build-vm")));
+		expect(index.reading()).toBe(false);
+		await index.flush();
+	});
+});
