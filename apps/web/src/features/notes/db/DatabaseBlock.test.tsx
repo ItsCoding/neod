@@ -438,9 +438,7 @@ describe("the database block in a note", () => {
 		};
 		await enter();
 		await userEvent.keyboard("{Escape}");
-		await waitFor(() =>
-			expect(selected()).toEqual([editor.children[1]?.id]),
-		);
+		await waitFor(() => expect(selected()).toEqual([editor.children[1]?.id]));
 		await enter();
 		// Down, week by week, and past the last one out of the block.
 		for (let i = 0; i < 6; i++) {
