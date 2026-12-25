@@ -14,6 +14,7 @@ import {
 	message,
 	startMemoryApp,
 } from "../../test/memory-app.js";
+import { memoryImported } from "../db/schema.js";
 
 // The owner's rule for a later answer, at every door through which neod gives something to Claude Code: once a computer's
 // answer for a project is No, nothing that came from it goes to any computer; "Only facts" gives its facts and no words of
@@ -42,6 +43,10 @@ const WORDS = [
 	"ELMNOTE",
 	"FIRSUMMARY",
 	"GINKGOCOMMIT",
+	// imported from claude-mem
+	"KELPIMPORT",
+	"LARCHSUMMARY",
+	"MAPLEIMPORT",
 ];
 /** What always goes: typed in neod, and what the asking computer gave itself. */
 const ALWAYS = ["HAZELOWNER", "IVYROW", "JUNIPERFACT"];
@@ -130,6 +135,50 @@ async function world() {
 			learned: "",
 			next: "",
 		},
+	});
+	// and what it brought of claude-mem: a note of that conversation, a note and a summary of none neod holds
+	await post("import", {
+		v: 1,
+		found: {
+			total: 2,
+			folders: [{ localId: from.localId, notes: 2 }],
+			unfiled: 0,
+		},
+	});
+	await app.confirm();
+	await app.run("memory.imports.claudeMem.start", {
+		device: laptop.device,
+		names: [],
+	});
+	const brought = (hash: string, word: string, session?: string) => ({
+		hash,
+		session,
+		at: AT - 1000,
+		kind: "found",
+		title: `heron ${word}`,
+		text: `heron ${word} text`,
+		files: [],
+	});
+	await post("import", {
+		v: 1,
+		localId: from.localId,
+		yesAt: about.yesAt,
+		progress: { done: 2, total: 2, leftKind: 0, leftEmpty: 0 },
+		notes: [
+			brought("h-1", "KELPIMPORT", "ext-from"),
+			brought("h-2", "MAPLEIMPORT"),
+		],
+		summaries: [
+			{
+				of: "mem-1",
+				created: AT - 1000,
+				at: AT - 1000,
+				asked: "heron LARCHSUMMARY",
+				done: "",
+				learned: "",
+				next: "",
+			},
+		],
 	});
 	await post("activity", {
 		...about,
@@ -220,6 +269,12 @@ async function world() {
 		{ address: `note:${notes.notes[0]?.id}` },
 		{ address: `summary:${notes.summary?.id}` },
 		{ address: `${session}#1` },
+		// each imported note and summary by its own address
+		...app.h.db
+			.select({ id: memoryImported.id, type: memoryImported.type })
+			.from(memoryImported)
+			.all()
+			.map((row) => ({ address: `${row.type}:${row.id}` })),
 	];
 	const answer = (to_: MemoryAnswer) =>
 		app.run("memory.projects.setAnswer", {
@@ -308,9 +363,12 @@ describe("what a computer is given of another one", () => {
 			await app.get("memory.facts.get", { id: fact("BIRCHSAID") }),
 			await app.get("memory.runningNotes.conversation", { session }),
 			await app.get("memory.projects.get", { project: id }),
+			await app.run("memory.search", { q: "heron" }),
 		]);
-		expect(
-			found(read, [...FACTS, "DOGWOODTITLE", "ELMNOTE", "FIRSUMMARY"]),
-		).toHaveLength(5);
+		const hers = [
+			...FACTS,
+			...WORDS.filter((word) => word !== "GINKGOCOMMIT" && word !== "CEDARROW"),
+		];
+		expect(found(read, hers)).toEqual(hers);
 	});
 });
