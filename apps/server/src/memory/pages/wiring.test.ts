@@ -1,5 +1,7 @@
 import { MemoryPageSettings } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { memoryCheckItem, memoryProject } from "../../db/schema.js";
 import { createNotesEvents } from "../../notes/events.js";
 import { createNotesStore } from "../../notes/store.js";
 import { writePageSettings } from "./settings.js";
@@ -47,6 +49,36 @@ describe("the pages' parts", () => {
 		expect(parts.attention()).toEqual([]);
 		parts.stop();
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("what names a gone fact or project leaves the check's list", async () => {
+		h.project("p1");
+		const item = (ref: string) => ({
+			id: ref,
+			kind: "not-confirmed" as const,
+			ref,
+			foundAt: 1,
+		});
+		const list = () =>
+			h.db
+				.select()
+				.from(memoryCheckItem)
+				.all()
+				.map((r) => r.ref);
+		const parts = make();
+		const kept = h.fact("p1", "Kept.");
+		const gone = h.fact("p1", "Gone.");
+		h.db
+			.insert(memoryCheckItem)
+			.values([item(kept.id), item(gone.id)])
+			.run();
+		h.facts.delete([gone.id]);
+		parts.removal.reconcile([gone.id]);
+		expect(list()).toEqual([kept.id]);
+		// the project goes: its facts with its row, and the listeners are told once more
+		h.db.delete(memoryProject).where(eq(memoryProject.id, "p1")).run();
+		await parts.removal.remove(["p1"]);
+		expect(list()).toEqual([]);
 	});
 
 	test("the run looks every minute while the server runs", async () => {

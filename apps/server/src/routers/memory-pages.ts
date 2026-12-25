@@ -1,4 +1,5 @@
 import {
+	MemoryCheckItem,
 	MemoryId,
 	MemoryMap,
 	MemoryMapFilter,
@@ -155,6 +156,19 @@ export function memoryPagesRoutes({ owner, memoryOf, audit }: Gate) {
 				memoryOf(ctx);
 				return readRuns(ctx.deps.db, RUNS);
 			}),
+		}),
+
+		check: router({
+			list: owner
+				.output(z.array(MemoryCheckItem))
+				.query(({ ctx }) => partsOf(ctx)?.weekly.list() ?? []),
+			dismiss: owner
+				.input(z.strictObject({ id: MemoryId }))
+				.mutation(({ ctx, input }) => {
+					if (!partsOf(ctx)?.weekly.dismiss(input.id))
+						throw new NeoError("NOT_FOUND", "No such item");
+					audit(ctx, "memory.check.dismiss", input.id);
+				}),
 		}),
 
 		// the input holds ids and flags only, so it may travel in an address

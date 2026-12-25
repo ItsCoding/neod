@@ -436,6 +436,15 @@ describe("writing", () => {
 	});
 });
 
+describe("the check's list", () => {
+	test("is empty at first, and only what is there can be dismissed", async () => {
+		expect(await app.get("memory.check.list")).toEqual([]);
+		await expect(
+			app.run("memory.check.dismiss", { id: "nothing" }),
+		).rejects.toThrow("NOT_FOUND");
+	});
+});
+
 describe("the map", () => {
 	test("projects, pages with their note, facts with their date and whether wrong", async () => {
 		const shed = project("shed");

@@ -66,6 +66,8 @@ export interface PageRemovalDeps {
 	keys: Pick<ProjectKeys, "remove">;
 	decisions: Pick<DecisionLog, "read">;
 	clock: () => number;
+	/** Run after something went: takes out what else named it (the weekly check's list). */
+	tidy?: () => void;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -413,6 +415,15 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 		}
 	}
 
+	/** What else named what is gone now. */
+	const tidy = () => {
+		try {
+			deps.tidy?.();
+		} catch (error) {
+			log("memory: the check's list could not be tidied", error);
+		}
+	};
+
 	function reconcile(facts?: string[]): void {
 		try {
 			for (const page of pages.forgetFacts(facts)) {
@@ -424,6 +435,7 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 						log("memory: an empty page could not be deleted", error),
 					);
 			}
+			tidy();
 			db.$client.pragma("wal_checkpoint(TRUNCATE)");
 		} catch (error) {
 			log("memory: a deleted fact could not be taken off the pages", error);
@@ -510,6 +522,8 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 							log("memory: the pages of a deletion are still to go", error);
 						}
 				}
+				// told again after the project's end: what named its facts goes then
+				tidy();
 			});
 		},
 

@@ -146,6 +146,40 @@ export const MemoryPageChange = z.strictObject({
 });
 export type MemoryPageChange = z.infer<typeof MemoryPageChange>;
 
+/**
+ * What there is to look at: the owner's sentence against a newer fact (found by the night's run), and what the weekly
+ * check finds by looking, without a model.
+ */
+export const MemoryCheckKind = z.enum([
+	"page-vs-own",
+	"facts-disagree",
+	"not-confirmed",
+	"few-links",
+	"source-gone",
+]);
+export type MemoryCheckKind = z.infer<typeof MemoryCheckKind>;
+
+export const MemoryCheckItem = z.strictObject({
+	id: MemoryId,
+	kind: MemoryCheckKind,
+	foundAt: At,
+	/** The page it is about, where there is one. */
+	page: z
+		.strictObject({
+			id: MemoryId,
+			noteId: z.string(),
+			title: z.string().nullable(),
+		})
+		.nullable(),
+	/** The facts it names, the newer one first. */
+	facts: z.array(MemoryFact),
+	/** neod's paragraph it is about. */
+	paragraph: z.strictObject({ id: MemoryId, text: z.string() }).nullable(),
+	/** The owner's paragraph it is about, found in the note by the hash of its text. */
+	textHash: z.string().nullable(),
+});
+export type MemoryCheckItem = z.infer<typeof MemoryCheckItem>;
+
 /** The notes of the Memory section: the folder itself, its two folders and the owner's rules. */
 export const MemorySectionIds = z.strictObject({
 	root: z.string(),

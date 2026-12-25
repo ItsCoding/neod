@@ -17,6 +17,7 @@ import { readPageSettings } from "./settings.js";
 import { createPages, type Pages } from "./store.js";
 import { createDocEditor, syncPage } from "./sync.js";
 import { createPageViews, type PageViews } from "./view.js";
+import { createWeekly, type Weekly } from "./weekly.js";
 
 // Memory's pages in Notes, put together: the paragraphs, the notes that show them and the run that writes them.
 
@@ -33,7 +34,7 @@ export interface MemoryPagesDeps {
 	db: Db;
 	clock: () => number;
 	secrets: Pick<SecretStore, "get" | "put" | "delete">;
-	facts: Pick<Facts, "get" | "changed">;
+	facts: Pick<Facts, "get" | "changed" | "list">;
 	notes: PageNotes;
 	/** The Assistant's key and cost meter. Absent: nothing is ever sent. */
 	send?: {
@@ -60,6 +61,8 @@ export interface MemoryPages {
 	views: PageViews;
 	/** Absent where nothing can be sent. */
 	curator?: Curator;
+	/** The weekly check and its list. */
+	weekly: Weekly;
 	/** What goes of the pages with what is deleted. */
 	removal: PageRemoval;
 	/** Brings the note of a page in step with its paragraphs. */
@@ -100,6 +103,15 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 			zone: deps.zone,
 			log,
 		});
+	const weekly = createWeekly({
+		db,
+		facts,
+		pages,
+		note: section.note,
+		clock,
+		enabled: () => readPageSettings(db).on,
+		at: () => readPageSettings(db).at,
+	});
 	const removal = createPageRemoval({
 		db,
 		pages,
@@ -109,6 +121,7 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		keys,
 		decisions: deps.decisions,
 		clock,
+		tidy: weekly.prune,
 		log,
 	});
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -116,9 +129,10 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		log?.("memory: the pages could not be looked after", {
 			code: (error as Error).name,
 		});
-	/** What was noted and not carried out goes first, then the night's run. */
+	/** What was noted and not carried out goes first, then the week's check and the night's run. */
 	const turn = async () => {
 		await removal.replay();
+		weekly.tick();
 		await curator?.tick();
 	};
 	return {
@@ -131,6 +145,7 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 			store: deps.notes.store,
 		}),
 		curator,
+		weekly,
 		removal,
 		sync: (page) => syncPage({ pages, store: deps.notes.store, editor }, page),
 		keyed: () => Boolean(send?.apiKey()),
