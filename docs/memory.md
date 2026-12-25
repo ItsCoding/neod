@@ -1,8 +1,9 @@
 # Memory
 
 With the feature `memory`, neod keeps the Claude Code conversations of the projects you allow, from all your computers, in one
-place, and can draw short facts from them. The Memory app shows both. The feature is off unless you switch it on; while it is
-off, neod has no Memory app, no routes for computers and stores nothing for it.
+place, and can draw short facts from them. It shows what happened on a timeline and how much of your Claude limits you have
+used, and has a folder the Assistant and your computers can share files in. The feature is off unless you switch it on; while
+it is off, neod has no Memory app, no routes for computers and stores nothing for it.
 
 ## Where it stands
 
@@ -10,6 +11,7 @@ off, neod has no Memory app, no routes for computers and stores nothing for it.
 - What is stored can be searched, by words and by meaning ([Searching](#searching)).
 - neod draws facts from conversations once you switch **Draw facts** on ([Facts](#facts)). That sends text to Anthropic.
 - "Only facts" folders send only while neod can draw facts.
+- The [timeline](#timeline), [usage](#usage-and-limits) and [Agent files](#agent-files) are filled by what your computers report.
 - neod's backup holds the stored conversations, sealed, beside its database (`docs/backups-disaster-recovery.md`).
 
 ## Computers
@@ -19,8 +21,9 @@ needs, what the command changes, and how to update and remove it.
 
 Each computer has its own access. **Remove access** ends it at once; what it already sent stays.
 
-A computer only sends: it cannot search or read what neod keeps yet. Under Computers you can already choose which other
-projects a computer may read once it can (this asks for your password); until then the choice does nothing.
+A computer also reads: Claude Code there gets tools that search what neod keeps, look at the timeline and, where you allow
+it, use [Agent files](#agent-files). It reads the projects it sends itself; under Computers you can choose which other
+projects it may read besides (this asks for your password).
 
 **A project that several computers send is not open to all of them.** Computers land in one project when they name the same
 repository address, and any connected computer can name any address. So in such a project a computer sees only what it sent
@@ -34,7 +37,7 @@ Claude Code asks once per project on each computer: **Yes**, **Only facts**, **N
 app, per computer.
 
 - **Before an answer** neod learns the folder's (or repository's) name and a random number, nothing else: no path, no address,
-  no count.
+  no count. Once neod has your No, the computer names that folder no more.
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
 - A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
   was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was
@@ -42,7 +45,9 @@ app, per computer.
   sends less.
 - Older sessions of the folder are a separate question, asked on the computer, and asked again after every new Yes. Yes there
   sends everything written before, also from a time when the answer was No or Only facts.
-- **No** sends nothing. **No on all computers** stops every computer for that project, also ones that are added later.
+- **No** sends no conversation and nothing with a name. What it does send, while neod counts such folders, is
+  [token sums without a name](#tokens-of-folders-answered-no). **No on all computers** stops every computer for that project,
+  also ones that are added later.
 - Changing a Yes to something else stops sending at once. neod then asks whether to **keep or delete** what that computer sent;
   until you answer, it is kept.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
@@ -86,10 +91,24 @@ Only from projects with a Yes:
 - file changes (the old and new text),
 - the **names** of files that were only read.
 
+And about the work there, numbers and a few lines:
+
+- the tokens of each request and the model, and the session's cost as Claude Code estimates it,
+- the percentages of your Claude limits and when they reset, with the account only as a hash,
+- your commits since the Yes, at most of the last 30 days: the message's first line, the branch, how many lines and files
+  changed. No file name and no file content. Only commits whose committer is the repository's `user.email`,
+- the pull requests Claude Code made or changed: number, what happened, address.
+
+A folder answered **Only facts** sends the numbers without any of the texts: no commit message, no branch, no address. It
+sends nothing at all, numbers included, before **Draw facts** is on. The same secrets are cut from these texts as from a
+conversation, on the computer and again on neod. What was written or committed before the answer stays where it is, and
+what waits for a folder that is gone or has become another one waits or is dropped as messages are.
+
 ## What is never sent
 
 - Claude's thinking, pictures, the contents of attached files.
-- Anything written while there was no Yes (see above), and anything from a folder without one.
+- Anything written while there was no Yes (see above), and anything from a folder without one, but for
+  [the token sums of folders answered No](#tokens-of-folders-answered-no).
 - Rows of a kind the plugin does not know.
 
 ### One row, one project
@@ -303,6 +322,57 @@ vectors already made about 10 minutes.
 
 The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.
 
+## Timeline
+
+What happened over all computers, newest first: sessions, commits, pull requests, facts, and notes you write yourself. Days
+and weeks are counted in your browser's time zone; in the settings a day can end at 04:00. A computer that was not heard from
+for a day is said, so that an empty day is not taken for a day without work, and what arrives late is marked.
+
+A session without a stored conversation (Only facts, or a deleted one) is shown with its numbers only.
+
+**"What did I do last week?"** is a button on the timeline. neod counts itself; a model writes a few sentences, each with the
+entries it rests on, from that week's session titles, commit messages, pull request titles, facts and notes. It is asked only
+when you press the button, needs the Assistant's key, counts against Memory's monthly limit, and is off while **Draw facts**
+is off or its own switch is (Storage and settings). Without it neod lists what happened. Nothing of the answer is kept, and it
+can be wrong: check the sources.
+
+### Pull requests from GitHub
+
+Off until you switch it on. neod then asks `api.github.com` about the pull requests of the GitHub repositories of projects
+you answered **Yes**, with the token of a stack made from that repository, or with a key of your own: a fine-grained personal
+access token with the one permission **Pull requests: read**, for the repositories you choose (one key per account or
+organisation). Only pull requests the key's account opened or a computer saw are kept. Their titles and states are for you
+and the Assistant; a computer is never told them.
+
+## Usage and limits
+
+Claude Code tells your computers two percentages (the 5 hour and the weekly window) and when they reset, for a Claude
+subscription only, after the first answer of a session. neod shows the last reading with its time, and tokens by project,
+computer, model and day.
+
+**Estimated by neod**, and marked so: whether a window will run out before it resets, each computer's, project's and model's
+part of a limit (the percentage split by what the tokens would cost), and the cost. **Not seen:** Claude on the web and phone
+and folders that send nothing (inside the percentages only), background requests of Claude Code, a limit of a single model,
+and limit resets (only the drop shows).
+
+A line under Attention on Home can say that a limit is expected to run out, or is over 80 or 90 %. There is no push message.
+
+### Tokens of folders answered No
+
+While **Count tokens of folders you answered No** is on (it is, unless you switch it off), such a folder sends sums per hour
+and model, and nothing else: no folder, name, path, session or content. It does show neod when a computer was used. Switching
+it off works at once; neod then offers to delete what was counted. Folders you have not answered send nothing.
+
+## Agent files
+
+`~/Agent files` of your login user: an ordinary folder you, the Assistant and Claude Code on your computers put text files
+into for each other. **Every agent you let use it can read all of it.** The Assistant may while its switch is on, a computer
+only after you allowed it (Memory, Computers; this asks for your password). Agents write UTF-8 text of at most 1 MiB a file,
+with known secrets removed; the folder holds at most 500 files and 200 MiB. What an agent or the Memory app deletes waits in
+`~/Agent files/.trash` for 30 days. The Memory page shows the files as plain text and who wrote each.
+
+The folder is **yours**, not part of neod's own backup: the page says whether one of your folder backups holds it.
+
 ## Where it is stored
 
 - On neod's own disk, `/var/lib/neo/memory/`, sealed with one key per project. The keys are in neod's secret store.
@@ -369,6 +439,10 @@ ask for your password.
   Deleting by computer or by age, and the keep time, remove only the files of what goes.
 - **Forget project** removes everything about it: conversations, name, folder, answers and a "No on all computers". The
   computers ask again the next time it is opened.
+- **What computers reported goes with the same words, but for an age.** Deleting a project takes its tokens, commits, pull
+  requests and notes off the timeline and out of usage, and the files of Agent files its computers wrote for it, also those in
+  the trash. Deleting by computer takes what that computer reported and wrote. Token sums of folders answered No have their own
+  delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
   and the key is gone).
 
@@ -412,9 +486,11 @@ with it. Their files stay where they are, sealed, and are not shown. A restore n
 
 ## Who is called
 
-Computers send to your neod only, at its private name over HTTPS. Memory makes two calls outside: the download of the search
-model from `huggingface.co` (below), which sends nothing of yours, and, only while **Draw facts** is on, the calls to
-`api.anthropic.com` described under [Facts](#facts), which send conversation text.
+Computers send to your neod only, at its private name over HTTPS. Memory calls outside: the download of the search model
+from `huggingface.co` (below), which sends nothing of yours; only while **Draw facts** is on, the calls to
+`api.anthropic.com` described under [Facts](#facts), which send conversation text, and the
+[answer about last week](#timeline), which sends that week's titles and lines; and, only while you switch it on,
+[GitHub](#pull-requests-from-github).
 
 ## The search model
 
