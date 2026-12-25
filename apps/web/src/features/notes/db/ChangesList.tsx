@@ -67,7 +67,7 @@ function Value({
 	switch (column.type) {
 		case "date": {
 			const date = asDate(value);
-			return date ? dateLabel(date, context.today) : empty;
+			return date ? dateLabel(date, context.today, context.timeZone) : empty;
 		}
 		case "choice":
 		case "choices": {
@@ -270,7 +270,7 @@ export function ChangesList({
 					canPutBack(schema, entry, column, change);
 				return (
 					<li key={change.seq}>
-						<time>{versionWhen(change.at, now)}</time>
+						<time>{versionWhen(change.at, now, context.timeZone)}</time>
 						<div className="db-log-what">
 							<span>{what(change)}</span>
 							{change.device ? <small>{change.device}</small> : null}

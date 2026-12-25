@@ -7,16 +7,12 @@ import {
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	dayOfInstant,
 	isKnownColumnType,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import type { IconName } from "@/components/icons";
-import {
-	formatDate,
-	formatShortDate,
-	formatTime,
-	zoneParts,
-} from "@/lib/format";
+import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 
 /** A column as the table shows it; the title is one too. */
 export type ShownColumn = DbColumn & { width: number; isTitle: boolean };
@@ -111,20 +107,6 @@ export const isEditableType = (type: string) =>
 
 // --- dates -------------------------------------------------------------------------------------------------------------
 
-const DAY_MINUTES = 24 * 60;
-const pad = (n: number) => String(n).padStart(2, "0");
-
-/** The plain day of an instant, in this device's time zone. */
-export function dayOfInstant(at: number): string {
-	return new Date(at + zoneParts(at).offsetMs).toISOString().slice(0, 10);
-}
-
-/** "09:05", as a time field wants it. */
-export function timeOfInstant(at: number): string {
-	const minutes = zoneParts(at).minutes % DAY_MINUTES;
-	return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
-}
-
 /** A plain day, written without the year when it is this one. */
 function dayLabel(day: string, today: string): string {
 	// Noon, so that no time zone moves it to another day.
@@ -134,11 +116,16 @@ function dayLabel(day: string, today: string): string {
 		: formatDate(at);
 }
 
-export function dateLabel(date: DbDateValue, today: string): string {
+/** `today` and `timeZone` are the server's. */
+export function dateLabel(
+	date: DbDateValue,
+	today: string,
+	timeZone: string,
+): string {
 	const one = (value: string | number) =>
 		typeof value === "string"
 			? dayLabel(value, today)
-			: `${dayLabel(dayOfInstant(value), today)} ${formatTime(value)}`;
+			: `${dayLabel(dayOfInstant(value, timeZone), today)} ${formatTime(value, timeZone)}`;
 	return date.end === undefined
 		? one(date.start)
 		: `${one(date.start)} – ${one(date.end)}`;
@@ -147,9 +134,10 @@ export function dateLabel(date: DbDateValue, today: string): string {
 export function dateTone(
 	date: DbDateValue,
 	today: string,
+	timeZone: string,
 ): "late" | "today" | "" {
 	const day = (value: string | number) =>
-		typeof value === "string" ? value : dayOfInstant(value);
+		typeof value === "string" ? value : dayOfInstant(value, timeZone);
 	const first = day(date.start);
 	const last = day(date.end ?? date.start);
 	if (last < today) return "late";

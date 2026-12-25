@@ -8,10 +8,13 @@ import {
 	type DbEntry,
 	type DbSchema,
 	DbThingValue,
+	dayOfInstant,
+	instantOf,
 	type NoteNode,
 	noteFileUrl,
 	sameJson,
 	TITLE_COLUMN,
+	timeOfInstant,
 } from "@neo/shared";
 import clsx from "clsx";
 import {
@@ -24,6 +27,7 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { deviceTimeZone } from "@/lib/format";
 import { useKeepMounted } from "@/lib/window";
 import { ThingCard } from "../things/react";
 import { statusThing } from "../things/source";
@@ -39,7 +43,6 @@ import {
 	useUnsaved,
 } from "./kept";
 import { MiniMonth } from "./MiniMonth";
-import { dayOfInstant, timeOfInstant } from "./model";
 import { plainError } from "./plain-error";
 import { NotSaved, Refused } from "./Refused";
 import { useSayUnsaved } from "./say-unsaved";
@@ -61,7 +64,10 @@ export type EditorProps = {
 	entry: DbEntry;
 	column: DbColumn;
 	pages: readonly NoteNode[];
+	/** The server's day and zone; its name, for who is in another zone. */
 	today: string;
+	timeZone: string;
+	serverName: string | undefined;
 	/** Saves a value (undefined: empty). False when it could not be done, which was said. */
 	save(value: unknown): boolean;
 	/** Changes of the choices, alone or with the value of the cell. */
@@ -83,6 +89,16 @@ export type EditorProps = {
 	current(): unknown;
 	/** For what a column says about others: a status follows thing columns. */
 	schema: DbSchema;
+};
+
+/** The name of a zone as this browser writes it: "Asia/Calcutta" and "Asia/Kolkata" are one. */
+const canonicalZone = (timeZone: string): string => {
+	try {
+		return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions()
+			.timeZone;
+	} catch {
+		return timeZone;
+	}
 };
 
 const labelOf = (column: DbColumn, entry: DbEntry) =>
@@ -417,10 +433,6 @@ function ChoiceEditor(props: EditorProps) {
 	);
 }
 
-/** The instant of a plain day at a time of day, in this device's time zone. */
-const instant = (day: string, time: string): number =>
-	new Date(`${day}T${time}:00`).getTime();
-
 /**
  * A time, saved when it is left or with Enter, and only if it was typed here: one that another device sets shows as soon
  * as the field is not being used.
@@ -477,6 +489,8 @@ function DateEditor({
 	entry,
 	column,
 	today,
+	timeZone,
+	serverName,
 	save,
 	close,
 	leave,
@@ -489,13 +503,30 @@ function DateEditor({
 	const date = asDate(rawCell(entry, column));
 	const [target, setTarget] = useState<"start" | "end">("start");
 	const dayOf = (v: string | number | undefined) =>
-		v === undefined ? undefined : typeof v === "string" ? v : dayOfInstant(v);
+		v === undefined
+			? undefined
+			: typeof v === "string"
+				? v
+				: dayOfInstant(v, timeZone);
 	const start = dayOf(date?.start);
 	const end = dayOf(date?.end);
 	const timeOf = (which: "start" | "end") => {
 		const v = date?.[which];
-		return typeof v === "number" ? timeOfInstant(v) : "09:00";
+		return typeof v === "number" ? timeOfInstant(v, timeZone) : "09:00";
 	};
+	/**
+	 * The instant of a day and time on the server's clock. A day and time that did not change keep their instant: in the
+	 * hour that is there twice, it may be the second one.
+	 */
+	const instant = (which: "start" | "end", day: string, time: string) => {
+		const was = date?.[which];
+		return typeof was === "number" &&
+			dayOfInstant(was, timeZone) === day &&
+			timeOfInstant(was, timeZone) === time
+			? was
+			: instantOf(day, time, timeZone);
+	};
+	const elsewhere = canonicalZone(deviceTimeZone()) !== canonicalZone(timeZone);
 
 	/** Typed times that are not saved. At once, not with the next draw: leaving a field and the popup both save. */
 	const [kept] = useState(() => {
@@ -521,12 +552,12 @@ function DateEditor({
 				start: days.start,
 				...(days.end === undefined ? {} : { end: days.end }),
 			};
-		const from = instant(days.start, times.start);
+		const from = instant("start", days.start, times.start);
 		if (days.end === undefined) return { time: true, start: from };
 		return {
 			time: true,
 			start: from,
-			end: Math.max(from, instant(days.end, times.end)),
+			end: Math.max(from, instant("end", days.end, times.end)),
 		};
 	};
 	const times = date?.time
@@ -548,7 +579,7 @@ function DateEditor({
 			to = day;
 			if (
 				times
-					? instant(day, times.end) < instant(from, times.start)
+					? instant("end", day, times.end) < instant("start", from, times.start)
 					: day < from
 			) {
 				setProblem(END_BEFORE);
@@ -595,7 +626,7 @@ function DateEditor({
 		if (
 			read("end") &&
 			end !== undefined &&
-			instant(end, next.end) < instant(start, next.start)
+			instant("end", end, next.end) < instant("start", start, next.start)
 		) {
 			setProblem(END_BEFORE);
 			return false;
@@ -670,6 +701,11 @@ function DateEditor({
 						/>
 					</div>
 				)
+			) : null}
+			{elsewhere ? (
+				<p className="dim t11 db-note">
+					Times are those of {serverName ?? "the server"} ({timeZone}).
+				</p>
 			) : null}
 			{kept && found.current && times ? (
 				<div className="db-edit">

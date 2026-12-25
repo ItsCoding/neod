@@ -89,6 +89,10 @@ export type DbSnapshot = {
 	loadingMore: boolean;
 	sums: Record<string, number>;
 	groups: NotesDbGroupInfo[] | undefined;
+	/** The server's zone and name, and how far its clock is ahead of this device's. */
+	timeZone: string;
+	serverName: string | undefined;
+	skew: number;
 	/** A board: what neod counted and read of each group. */
 	board: BoardRead | undefined;
 	/** The groups of a board whose next cards are on their way. */
@@ -202,7 +206,7 @@ export class DbStore {
 	/** A to-do list: what the server said about its groups. */
 	private server: DueServer | null = null;
 	private doneOpen = false;
-	/** The server's time zone and how far its clock is ahead: kept for answers worked out without it. */
+	/** The server's time zone, in which every day is counted, and how far its clock is ahead. */
 	private zone: string | undefined;
 	private skew = 0;
 	private fresh = new Set<string>();
@@ -335,7 +339,7 @@ export class DbStore {
 			search: search.trim() || undefined,
 			cursor,
 			limit: PART,
-			timeZone: this.options.timeZone ?? deviceTimeZone(),
+			timeZone: this.timeZone(),
 		};
 	}
 
@@ -354,7 +358,7 @@ export class DbStore {
 			this.info.rev,
 			this.info.schema,
 			{
-				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				timeZone: this.timeZone(),
 				now: this.now(),
 			},
 		);
@@ -389,6 +393,7 @@ export class DbStore {
 		}
 		try {
 			const info = await this.api.get({ id: this.id });
+			this.zone = info.timeZone;
 			const viewId = this.viewId(info.schema);
 			const sumsFor = info.schema.views.find((v) => v.id === viewId)?.sums;
 			const want = this.list.length;
@@ -664,10 +669,15 @@ export class DbStore {
 				search: this.query.search.trim() || undefined,
 			},
 			{
-				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				timeZone: this.timeZone(),
 				now: this.now(),
 			},
 		);
+	}
+
+	/** Until neod has said its zone nothing with a day in it is drawn, and nothing asked that needs it. */
+	private timeZone(): string {
+		return this.zone ?? this.options.timeZone ?? deviceTimeZone();
 	}
 
 	private now(): number {
@@ -1343,7 +1353,7 @@ export class DbStore {
 				search: this.query.search.trim() || undefined,
 			},
 			{
-				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				timeZone: this.timeZone(),
 				now: this.now(),
 			},
 		);
@@ -1381,7 +1391,7 @@ export class DbStore {
 						),
 						doneOpen: this.doneOpen,
 						now: this.now() + (this.server ? 0 : this.skew),
-						timeZone: this.zone ?? this.options.timeZone ?? deviceTimeZone(),
+						timeZone: this.timeZone(),
 					})
 				: null;
 		// As they stand on the screen, for next and previous.
@@ -1411,6 +1421,9 @@ export class DbStore {
 			loadingMore: this.loadingMore,
 			sums: here?.sums ?? this.sums(schema),
 			groups: this.page.groups,
+			timeZone: this.timeZone(),
+			serverName: this.info?.serverName,
+			skew: this.skew,
 			board: this.page.board,
 			loadingGroups: this.loadingGroups,
 			entry: (id) => all.find((e) => e.id === id) ?? extras.get(id),

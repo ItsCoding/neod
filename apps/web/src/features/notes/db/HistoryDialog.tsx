@@ -63,6 +63,7 @@ export function HistoryDialog({
 	saving,
 	store,
 	now,
+	timeZone,
 	restored,
 	stillDeleted,
 	onBringBack,
@@ -82,6 +83,7 @@ export function HistoryDialog({
 	saving: boolean;
 	store: DbStore;
 	now: number;
+	timeZone: string;
 	/** Columns and views were restored: what a toast of before offered to undo is past. */
 	restored(): void;
 	/** False for an entry that this device just brought back. */
@@ -147,6 +149,7 @@ export function HistoryDialog({
 							id={store.id}
 							locked={locked}
 							now={now}
+							timeZone={timeZone}
 							onBringBack={onBringBack}
 							onPurge={onPurge}
 							online={online}
@@ -158,6 +161,7 @@ export function HistoryDialog({
 							id={store.id}
 							locked={locked}
 							now={now}
+							timeZone={timeZone}
 							onClose={onClose}
 							onName={(versionId) => setKeeping({ versionId })}
 							online={online}
@@ -201,6 +205,7 @@ function VersionRows({
 	saving,
 	store,
 	now,
+	timeZone,
 	restored,
 	reread,
 	onName,
@@ -214,6 +219,7 @@ function VersionRows({
 	saving: boolean;
 	store: DbStore;
 	now: number;
+	timeZone: string;
 	restored(): void;
 	reread(): Promise<void>;
 	onName(versionId: string): void;
@@ -263,7 +269,7 @@ function VersionRows({
 		onClose();
 		// The message and its Undo outlive this dialog: they use nothing of it.
 		toast(
-			`Restored the columns and views of ${versionWhenInText(version.at, now)}`,
+			`Restored the columns and views of ${versionWhenInText(version.at, now, timeZone)}`,
 			{ kind: "success", duration: 15_000, action: undo(answer) },
 		);
 	};
@@ -307,6 +313,7 @@ function VersionRows({
 						key={version.id}
 						locked={locked}
 						now={now}
+						timeZone={timeZone}
 						onName={() => onName(version.id)}
 						onRestore={() =>
 							setAsking({ version, commandId: crypto.randomUUID() })
@@ -330,7 +337,9 @@ function VersionRows({
 					<>
 						The columns and views go back to how they were{" "}
 						<strong>
-							{asking ? versionWhenInText(asking.version.at, now) : ""}
+							{asking
+								? versionWhenInText(asking.version.at, now, timeZone)
+								: ""}
 						</strong>
 						. A column that comes back brings the values that are still kept for
 						it. A column added or changed in type since then leaves; what is in
@@ -356,6 +365,7 @@ function VersionRow({
 	locked,
 	disabled,
 	now,
+	timeZone,
 	onRestore,
 	onName,
 	onUnname,
@@ -367,6 +377,7 @@ function VersionRow({
 	locked: boolean;
 	disabled: boolean;
 	now: number;
+	timeZone: string;
 	onRestore(): void;
 	onName(): void;
 	onUnname(): void;
@@ -383,7 +394,7 @@ function VersionRow({
 	const changes = content.data
 		? notesDbSchemaChanges(content.data.schema, schema)
 		: null;
-	const when = versionWhen(version.at, now);
+	const when = versionWhen(version.at, now, timeZone);
 	return (
 		<li>
 			<time>{when}</time>
@@ -471,6 +482,7 @@ function DeletedList({
 	online,
 	locked,
 	now,
+	timeZone,
 	stillDeleted,
 	onBringBack,
 	onPurge,
@@ -480,6 +492,7 @@ function DeletedList({
 	online: boolean;
 	locked: boolean;
 	now: number;
+	timeZone: string;
 	stillDeleted(entryId: string): boolean;
 	onBringBack(entryId: string): void;
 	/** Deletes the entry for good. */
@@ -543,7 +556,7 @@ function DeletedList({
 							<time>
 								{entry.deletedAt === null
 									? ""
-									: versionWhen(entry.deletedAt, now)}
+									: versionWhen(entry.deletedAt, now, timeZone)}
 							</time>
 							<div className="db-log-what">
 								<span className="db-log-title">{entry.title}</span>

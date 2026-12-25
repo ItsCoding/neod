@@ -19,12 +19,7 @@ import {
 	plainDay,
 	spanOf,
 } from "@neo/shared";
-import {
-	formatDate,
-	formatTime,
-	formatWeekdayDate,
-	zoneParts,
-} from "@/lib/format";
+import { formatDate, formatTime, formatWeekdayDate } from "@/lib/format";
 
 export const GROUP_LABELS: Record<DbDueGroup, string> = {
 	overdue: "Overdue",
@@ -234,37 +229,6 @@ export function dueWords(
 	if (timed && (at as number) < now) return { text, tone: "late" };
 	return { text, tone: days === 0 ? "today" : "" };
 }
-
-/** Another day for a date, keeping its time of day (in the server's zone) and how long it lasts. */
-export function moveToDay(
-	value: DbDateValue | undefined,
-	day: string,
-	timeZone: string,
-): DbDateValue {
-	if (!value) return { time: false, start: day };
-	const last = value.end ?? value.start;
-	const lastDay =
-		typeof last === "number" ? dayOfInstant(last, timeZone) : (last as string);
-	const by = plainDay(day) - plainDay(lastDay);
-	const shift = (at: string | number): string | number => {
-		if (typeof at !== "number")
-			return new Date((plainDay(at) + by) * 86_400_000)
-				.toISOString()
-				.slice(0, 10);
-		const moved = at + by * 86_400_000;
-		// Over a change of summer time the same clock time is another number of hours away.
-		const off = clockMinutes(at, timeZone) - clockMinutes(moved, timeZone);
-		return moved + (((off + 2160) % 1440) - 720) * 60_000;
-	};
-	return {
-		...value,
-		start: shift(value.start),
-		...(value.end === undefined ? {} : { end: shift(value.end) }),
-	} as DbDateValue;
-}
-
-const clockMinutes = (at: number, timeZone: string) =>
-	zoneParts(at, timeZone).minutes % 1440;
 
 // --- choosing "due" and "done" -----------------------------------------------------------------------------------------
 

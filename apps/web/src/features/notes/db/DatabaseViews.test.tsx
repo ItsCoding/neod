@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
-import { deviceTimeZone } from "@/lib/format";
 import { mockViewport } from "@/test/media";
 import { FakeNotesApi } from "../fake-api";
 import { NotesApiContext } from "../queries";
@@ -178,9 +177,9 @@ describe("filtering", () => {
 		await shows("Tiles", "Apple tree", "Boiler");
 	});
 
-	it("tells the server the time zone of this device", async () => {
+	it("asks in the server's time zone", async () => {
 		await mount();
-		expect(asked()?.timeZone).toBe(deviceTimeZone());
+		expect(asked()?.timeZone).toBe(api.zone);
 	});
 
 	it("keeps an entry that no longer matches while it is being edited", async () => {

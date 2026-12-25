@@ -28,7 +28,6 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { Menu } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
-import { deviceTimeZone } from "@/lib/format";
 import { statusThing } from "../../things/source";
 import { arrows } from "../CellEditor";
 import { CellPopup } from "../CellPopup";
@@ -223,7 +222,7 @@ export function BoardView(props: BoardViewProps) {
 						rows: db.rows,
 						read: db.board,
 						sorts,
-						ctx: { ...context, timeZone: deviceTimeZone(), now: Date.now() },
+						ctx: { ...context, now: Date.now() },
 						hideEmpty: view.hideEmptyGroups,
 					})
 				: [],

@@ -20,6 +20,8 @@ export type CellContext = {
 	schema: DbSchema;
 	/** Today as a plain day. */
 	today: string;
+	/** The server's zone: times are shown in it. */
+	timeZone: string;
 	pageTitle(id: string): string | undefined;
 };
 
@@ -81,11 +83,11 @@ export const CellValue = memo(function CellValue({
 			const due = context.schema.roles.due?.column === column.id;
 			const tone =
 				due && !isDone(context.schema, entry)
-					? dateTone(date, context.today)
+					? dateTone(date, context.today, context.timeZone)
 					: "";
 			return (
 				<span className={clsx("truncate", tone && `db-${tone}`)}>
-					{dateLabel(date, context.today)}
+					{dateLabel(date, context.today, context.timeZone)}
 				</span>
 			);
 		}

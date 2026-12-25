@@ -7,6 +7,7 @@ import {
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	dayOfInstant,
 	dbDueColumn,
 	type JsonValue,
 	NOTES_DB_LIMITS,
@@ -61,7 +62,6 @@ import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
 import { forgetTyped, keptIn, whyGone } from "./kept";
 import {
-	dayOfInstant,
 	OFFERED_TYPES,
 	orderedColumns,
 	sumChoices,
@@ -301,7 +301,8 @@ export function DatabasePage({
 		onLive?.(db.online ? "synced" : "offline");
 	}, [db.online, onLive]);
 
-	const today = dayOfInstant(now());
+	// The server's day, by its clock.
+	const today = dayOfInstant(now() + db.skew, db.timeZone);
 	const view = db.schema?.views.find((v) => v.id === db.viewId);
 	const desktop = useIsDesktop();
 	const columns = useMemo(
@@ -319,9 +320,10 @@ export function DatabasePage({
 			db.schema && {
 				schema: db.schema,
 				today,
+				timeZone: db.timeZone,
 				pageTitle: (page: string) => pages.find((p) => p.id === page)?.title,
 			},
-		[db.schema, today, pages],
+		[db.schema, today, db.timeZone, pages],
 	);
 
 	const cellElement = useCallback(
@@ -1763,6 +1765,8 @@ export function DatabasePage({
 						pages={pages}
 						save={(value) => (entryGone ? false : set(editing, value))}
 						today={today}
+						timeZone={db.timeZone}
+						serverName={db.serverName}
 						upload={(file) => store.upload(file)}
 					/>
 				</CellPopup>
@@ -1955,6 +1959,7 @@ export function DatabasePage({
 				<HistoryDialog
 					name={name}
 					now={now()}
+					timeZone={db.timeZone}
 					onBringBack={async (entryId) => {
 						// The change is made to an entry that is at hand.
 						if (await store.show(entryId))

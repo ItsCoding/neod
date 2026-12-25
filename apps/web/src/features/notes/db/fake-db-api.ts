@@ -80,8 +80,8 @@ export class FakeNotesDbApi implements NotesDbApi {
 	holding: Promise<void> | null = null;
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
-	/** The server's time zone, by which a to-do list counts its days. */
-	zone = "UTC";
+	/** The server's time zone, in which days are counted; by default that of the device. */
+	zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	hasText = false;
 	/** The database that `entryByPage` names; by default the one that was read. */
 	databaseId = "";
@@ -270,6 +270,8 @@ export class FakeNotesDbApi implements NotesDbApi {
 			schema: this.state.schema,
 			stats: { ...this.state.stats },
 			hasText: this.hasText,
+			timeZone: this.zone,
+			serverName: "neo-host",
 		};
 	}
 
@@ -285,7 +287,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 				extra: input.extra,
 				search: input.search,
 			},
-			{ timeZone: input.timeZone, now: Date.now() },
+			{ timeZone: this.zone, now: Date.now() },
 		);
 		if (
 			input.group === "due" ||
@@ -333,7 +335,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 			view?.groupBy &&
 			(input.perGroup !== undefined || input.groupKey !== undefined)
 		) {
-			const context = { timeZone: input.timeZone, now: Date.now() };
+			const context = { timeZone: this.zone, now: Date.now() };
 			let groups = groupEntries(this.schema, all, view.groupBy, context);
 			if (view.kind === "board")
 				groups = boardGroups(this.schema, groups, view.groupBy);

@@ -8,7 +8,6 @@ import {
 	dueWords,
 	guessRoles,
 	missingWords,
-	moveToDay,
 	NEW,
 	roleCommands,
 	sameDue,
@@ -176,28 +175,6 @@ describe("the words of a date", () => {
 		// 23:30 UTC is the next day in Berlin.
 		expect(words(at("2027-01-15T23:30:00Z")).text).toBe(
 			`${weekday("2027-01-16")}, ${time("2027-01-15T23:30:00Z")}`,
-		);
-	});
-});
-
-describe("another day for a date", () => {
-	it("keeps the time of day over a change of summer time, and the length", () => {
-		// 09:00 in Berlin in winter, moved past 28 March.
-		expect(
-			moveToDay(at("2027-03-27T08:00:00Z"), "2027-03-29", "Europe/Berlin"),
-		).toEqual(at("2027-03-29T07:00:00Z"));
-		expect(
-			moveToDay(at("2027-03-29T07:00:00Z"), "2027-03-27", "Europe/Berlin"),
-		).toEqual(at("2027-03-27T08:00:00Z"));
-		expect(
-			moveToDay(
-				{ time: false, start: "2027-01-01", end: "2027-01-03" },
-				"2027-01-10",
-				"UTC",
-			),
-		).toEqual({ time: false, start: "2027-01-08", end: "2027-01-10" });
-		expect(moveToDay(undefined, "2027-01-10", "UTC")).toEqual(
-			day("2027-01-10"),
 		);
 	});
 });
