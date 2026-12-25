@@ -11,6 +11,7 @@ import {
 	type MemoryDeleteSize,
 	type MemoryImportStatus,
 	MemoryPageSettings,
+	type MemoryProjectDetail,
 	type MemoryProjectSummary,
 	type MemoryStorage,
 } from "@neo/shared";
@@ -32,7 +33,11 @@ import {
 	memoryImportedDraw,
 	memoryImportedFact,
 	memoryLift,
+	memoryPage,
+	memoryParagraph,
 	memoryParagraphOff,
+	memoryRunningNote,
+	memoryRunningSummary,
 	memorySame,
 	memorySession,
 	noteVersion,
@@ -90,6 +95,9 @@ const M = {
 	/** A title neod gave a page that the owner also wrote on: the page stays, the title does not. */
 	ownedTopic: "MARKERownedtopic7qzserin",
 	taken: "MARKERtaken7qznuthatch",
+	/** The owner's own lines: on the project's page, and on a topic page. */
+	ownLine: "MARKERownline7qzbunting",
+	tankLine: "MARKERtankline7qzpochard",
 	subject: "MARKERsubject7qzibis",
 	timelineNote: "MARKERnote7qzdipper",
 	shared: "MARKERshared7qzsmew",
@@ -701,7 +709,15 @@ async function seed() {
 	const tank = owned && pages.page(owned.page);
 	if (!tank) throw new Error("no page for the owner's own line");
 	appendBlocks(store, tank.noteId, [
-		{ type: "p", children: [{ text: "My own line, of no source." }] },
+		{ type: "p", children: [{ text: M.tankLine }] },
+	]);
+	const onOwn = pages
+		.paragraphs({ project })
+		.find((p) => p.text === M.paragraph);
+	const own = onOwn && pages.page(onOwn.page);
+	if (own?.project !== project) throw new Error("no page of the project");
+	appendBlocks(store, own.noteId, [
+		{ type: "p", children: [{ text: M.ownLine }] },
 	]);
 	app.h.fake.batches.behave("stays");
 	fact(`And ${M.fact} again, after ${one.id}.`);
@@ -776,38 +792,108 @@ async function exported(): Promise<string> {
 	return textBelow(out);
 }
 
+/** The two boxes of a dialog that takes a whole project or everything, as they start. */
+const AS_OFFERED = { keepMine: true, takenToo: false };
+/** Both changed: nothing of the owner's about the project is to stay. */
+const ALL_OF_IT = { keepMine: false, takenToo: true };
+
 interface Way {
-	/** What the owner deletes; `forget` takes the whole project and the paragraphs taken over from it. */
+	/** What the owner deletes. */
 	delete(ids: { project: string; laptop: string }): {
 		by: string;
 		[key: string]: unknown;
 	};
-	forget?: true;
+	/** "Forget project" instead, with these boxes. */
+	forget?: { keepMine: boolean; takenToo: boolean };
 	/** What is left of the markers: what this way does not delete. */
 	stays: Marker[];
 }
 
 const WAYS: Record<string, Way> = {
-	"forgetting the project": {
+	// lines the owner typed on a topic page stay in every way: that page is about more than one project
+	"forgetting the project, the boxes as offered": {
 		delete: ({ project }) => ({ by: "project", project }),
-		forget: true,
-		stays: [],
+		forget: AS_OFFERED,
+		stays: ["ownLine", "taken", "tankLine"],
+	},
+	"forgetting the project, all of it": {
+		delete: ({ project }) => ({ by: "project", project }),
+		forget: ALL_OF_IT,
+		stays: ["tankLine"],
+	},
+	"deleting the project's data, the boxes as offered": {
+		delete: ({ project }) => ({ by: "project", project, ...AS_OFFERED }),
+		stays: ["ownLine", "taken", "tankLine"],
 	},
 	"deleting everything": {
-		delete: () => ({ by: "everything", keepMine: false, takenToo: true }),
-		stays: [],
+		delete: () => ({ by: "everything", ...ALL_OF_IT }),
+		stays: ["tankLine"],
 	},
 	"deleting by computer": {
 		delete: ({ laptop }) => ({ by: "device", device: laptop }),
 		// the web chat is of no computer; the owner's own words stay
-		stays: ["chat", "chatTitle", "taken", "timelineNote", "topic"],
+		stays: [
+			"chat",
+			"chatTitle",
+			"ownLine",
+			"taken",
+			"tankLine",
+			"timelineNote",
+			"topic",
+		],
 	},
 	"deleting by age": {
 		delete: () => ({ by: "age", months: 3 }),
 		// reported work and shared files are not deleted by age; the owner's own words stay
-		stays: ["shared", "subject", "taken", "timelineNote", "topic"],
+		stays: [
+			"ownLine",
+			"shared",
+			"subject",
+			"taken",
+			"tankLine",
+			"timelineNote",
+			"topic",
+		],
 	},
 };
+
+/** What there is of each thing the dialogs give a number for. */
+function counted() {
+	const db = app.h.db;
+	const sessions = db.select().from(memorySession).all();
+	const imported = db.select().from(memoryImported).all();
+	return {
+		sessions: sessions.filter((s) => s.rows > 0).length,
+		bytes: sessions.reduce((sum, s) => sum + s.bytes, 0),
+		facts: db.select().from(memoryFact).all().length,
+		notes:
+			db.select().from(memoryRunningNote).all().length +
+			imported.filter((row) => row.type === "note").length,
+		summaries:
+			db.select().from(memoryRunningSummary).all().length +
+			imported.filter((row) => row.type === "summary").length,
+		paragraphs: db.select().from(memoryParagraph).all().length,
+	};
+}
+
+/** The pages a project's deletion reaches: its own, and those with a paragraph of it. */
+function pagesOf(project?: string): string[] {
+	const db = app.h.db;
+	const paragraphs = db
+		.select()
+		.from(memoryParagraph)
+		.all()
+		.filter((p) => project === undefined || p.projectId === project);
+	const own = db
+		.select()
+		.from(memoryPage)
+		.all()
+		.filter((p) => p.kind === "project")
+		.filter((p) => project === undefined || p.projectId === project);
+	return [
+		...new Set([...paragraphs.map((p) => p.pageId), ...own.map((p) => p.id)]),
+	];
+}
 
 test.each(Object.keys(WAYS))(
 	"%s leaves nothing of what goes, anywhere, and an older backup does not bring it back",
@@ -861,20 +947,59 @@ test.each(Object.keys(WAYS))(
 		expect(size.facts).toBeGreaterThan(0);
 		expect(size.notes).toBeGreaterThan(0);
 		expect(size.summaries).toBeGreaterThan(0);
-		if (way.forget || what.by === "everything") {
-			expect(size.paragraphs).toBeGreaterThan(0);
-			expect(size.pages).toBeGreaterThan(0);
-			expect(size.taken).toBeGreaterThan(0);
+		// a project's dialog takes its conversations and bytes from the project's computers
+		if (what.by === "project") {
+			const { computers } = await app.get<MemoryProjectDetail>(
+				"memory.projects.get",
+				{ project },
+			);
+			expect({
+				sessions: computers.reduce((n, c) => n + c.sessions, 0),
+				bytes: computers.reduce((n, c) => n + c.bytes, 0),
+			}).toEqual({ sessions: size.sessions, bytes: size.bytes });
 		}
+		const whole = what.by === "project" || what.by === "everything";
+		const before = counted();
+		const pagesGoing = pagesOf(what.by === "everything" ? undefined : project);
 		await app.confirm();
 		if (way.forget) {
-			await app.run("memory.projects.forget", {
-				project,
-				keepMine: false,
-				takenToo: true,
-			});
+			await app.run("memory.projects.forget", { project, ...way.forget });
 		} else {
 			expect(await app.run("memory.storage.delete", what)).toEqual(size);
+		}
+		// what the question said is what went
+		const after = counted();
+		expect({
+			sessions: before.sessions - after.sessions,
+			bytes: before.bytes - after.bytes,
+			facts: before.facts - after.facts,
+			notes: before.notes - after.notes,
+			summaries: before.summaries - after.summaries,
+		}).toEqual({
+			sessions: size.sessions,
+			bytes: size.bytes,
+			facts: size.facts,
+			notes: size.notes,
+			summaries: size.summaries,
+		});
+		if (whole) {
+			expect({
+				paragraphs: before.paragraphs - after.paragraphs,
+				pages: pagesGoing.length,
+				// one page of the project with the owner's line, and one paragraph they took over
+				mine: 1,
+				taken: 1,
+			}).toEqual({
+				paragraphs: size.paragraphs,
+				pages: size.pages,
+				mine: size.mine,
+				taken: size.taken,
+			});
+			expect(
+				pagesOf(what.by === "everything" ? undefined : project).filter((page) =>
+					pagesGoing.includes(page),
+				),
+			).toEqual([]);
 		}
 		await batchesGo();
 		await restart();
@@ -893,7 +1018,7 @@ test.each(Object.keys(WAYS))(
 					.map((f) => f.id),
 			);
 			expect(takenOff().filter((r) => !facts.has(r.factId))).toEqual([]);
-			if (way.forget || what.by === "everything")
+			if (whole)
 				expect(takenOff().filter((r) => r.projectId === project)).toEqual([]);
 			// the links of connections hold ids only; what was said of an answer goes with it
 			expect(looseLifts()).toEqual([]);
