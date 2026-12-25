@@ -628,21 +628,17 @@ describe.skipIf(!existsSync(built))("in its own thread", () => {
 		expect(events.map((e) => e.type)).toEqual(["refused"]);
 	}, 30_000);
 
-	test("a thread that runs out of memory fails, and neod goes on", () => {
-		const zip = exportZip([
-			chatgptChat(
-				"c",
-				// under the limits of a chat, far over the thread's heap here
-				Array.from({ length: 50_000 }, (_, i) => ({ id: `m${i}` })),
-			),
-		]);
+	/** What a thread with a heap of `heap` MB says of an export: its last event, or why it failed. */
+	const inChild = (zip: Buffer, heap: number) => {
 		// in a process of its own: a heap limit given to the test run would override the thread's
 		const script = `
 			const { threadReader } = await import(${JSON.stringify(new URL("./reader.js", built).href)});
-			const read = threadReader(new URL(${JSON.stringify(built.href)}), 16);
+			const read = threadReader(new URL(${JSON.stringify(built.href)}), ${heap});
+			let last;
 			try {
-				for await (const event of read(${JSON.stringify({ path: stage(zip), mode: "import", now: NOW })}));
-				console.log("read all of it");
+				for await (const event of read(${JSON.stringify({ path: stage(zip), mode: "import", now: NOW })}))
+					last = event;
+				console.log(last.type === "refused" ? last.message : "read all of it");
 			} catch (error) {
 				console.log("failed: " + error.message);
 			}
@@ -652,7 +648,63 @@ describe.skipIf(!existsSync(built))("in its own thread", () => {
 			["--input-type=module", "-e", script],
 			{ env: {}, encoding: "utf8" },
 		);
-		expect(child.stdout.trim()).toBe("failed: ERR_WORKER_OUT_OF_MEMORY");
 		expect(child.status).toBe(0);
+		return child.stdout.trim();
+	};
+	const claudeExport = (messages: string) =>
+		buildZip([
+			{
+				name: "conversations.json",
+				data: Buffer.from(
+					`[{"uuid":"c","created_at":"2026-01-01T00:00:00Z","chat_messages":[${messages}]}]`,
+				),
+				method: 8,
+			},
+		]);
+
+	test("a thread that runs out of memory fails, and neod goes on", () => {
+		// under the limits of a chat, far over the thread's heap here
+		const message = (i: number) =>
+			JSON.stringify({
+				uuid: `m${i}`,
+				sender: "human",
+				created_at: "2026-01-01T00:00:00Z",
+				text: `message ${i}`,
+			});
+		const zip = claudeExport(
+			Array.from({ length: 100_000 }, (_, i) => message(i)).join(","),
+		);
+		expect(inChild(zip, 16)).toBe("failed: ERR_WORKER_OUT_OF_MEMORY");
 	}, 60_000);
+
+	// a list checked as a whole keeps a complaint for every wrong entry, many times the size of the file
+	test.each([
+		["messages", "uuid", claudeExport(`${"{},".repeat(200_000)}{}`)],
+		[
+			"blocks of a message",
+			"content",
+			claudeExport(
+				`{"uuid":"m","sender":"human","created_at":"2026-01-01T00:00:00Z","content":[${"1,".repeat(1_000_000)}1]}`,
+			),
+		],
+		[
+			"messages of a tree",
+			"mapping",
+			buildZip([
+				{
+					name: "conversations.json",
+					data: Buffer.from(
+						`[{"id":"c","create_time":1,"mapping":{${Array.from({ length: 300_000 }, (_, i) => `"k${i}":1`).join(",")}}}]`,
+					),
+					method: 8,
+				},
+			]),
+		],
+	])(
+		"wrong %s are refused at the first",
+		(_, field, zip) => {
+			expect(inChild(zip, 96)).toContain(`no readable "${field}"`);
+		},
+		60_000,
+	);
 });

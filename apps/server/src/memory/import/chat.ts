@@ -56,11 +56,16 @@ const FIELDS = new Set(
 		.split(" "),
 );
 
-/** A chat checked against what is read of it; more fields may be there. */
+/**
+ * A chat, or one entry of a list in it (`of`: the field of the list), checked against what is read of it; more fields may
+ * be there. A list is checked entry by entry, never as a whole: the validator keeps a complaint for every wrong entry, many
+ * times the size of the file, and the first one says all there is to say.
+ */
 export function checked<T>(
 	source: MemoryChatSource,
 	schema: z.ZodType<T>,
 	value: unknown,
+	of = "chat",
 ): T {
 	const result = schema.safeParse(value);
 	if (result.success) return result.data;
@@ -70,5 +75,5 @@ export function checked<T>(
 			(part): part is string => typeof part === "string" && FIELDS.has(part),
 		)
 		.at(-1);
-	throw missing(source, field ?? "chat");
+	throw missing(source, field ?? of);
 }

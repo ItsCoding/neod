@@ -37,13 +37,13 @@ const Conversation = z.looseObject({
 	create_time: z.number().nullish(),
 	update_time: z.number().nullish(),
 	current_node: z.string().nullish(),
-	mapping: z.record(
-		z.string(),
-		z.looseObject({
-			parent: z.string().nullish(),
-			message: Message.nullish(),
-		}),
-	),
+	// checked node by node (`checked`)
+	mapping: z.record(z.string(), z.unknown()),
+});
+
+const Node = z.looseObject({
+	parent: z.string().nullish(),
+	message: Message.nullish(),
 });
 
 /** Content types that are what a person typed or read. */
@@ -93,8 +93,13 @@ export function readChatgpt(value: unknown): Chat {
 	if (!id) throw missing("chatgpt", "id");
 	const created = chat.create_time ?? chat.update_time;
 	if (created == null) throw missing("chatgpt", "create_time");
-	const { mapping } = chat;
-	const nodes = Object.entries(mapping);
+	const mapping = new Map(
+		Object.entries(chat.mapping).map(([key, node]) => [
+			key,
+			checked("chatgpt", Node, node, "mapping"),
+		]),
+	);
+	const nodes = [...mapping];
 	if (chat.current_node == null && nodes.some(([, node]) => node.message))
 		throw missing("chatgpt", "current_node");
 
@@ -102,7 +107,7 @@ export function readChatgpt(value: unknown): Chat {
 	const path: string[] = [];
 	const on = new Set<string>();
 	for (let at = chat.current_node ?? null; at !== null; ) {
-		const node = Object.hasOwn(mapping, at) ? mapping[at] : undefined;
+		const node = mapping.get(at);
 		if (!node || on.has(at))
 			throw new Refused(
 				"The messages of a chat in this ChatGPT export do not fit together. Nothing was imported.",
@@ -118,7 +123,7 @@ export function readChatgpt(value: unknown): Chat {
 	let otherParts = 0;
 	let last = Math.round(created * 1000);
 	for (const key of path) {
-		const message = mapping[key]?.message;
+		const message = mapping.get(key)?.message;
 		if (!message) continue;
 		if (!shown(message)) {
 			if (working(message)) otherParts++;
