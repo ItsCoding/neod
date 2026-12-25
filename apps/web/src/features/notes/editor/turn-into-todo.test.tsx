@@ -618,6 +618,17 @@ describe("undo and redo of a turn", () => {
 		expect(page.stored()).toEqual(PAGE);
 	});
 
+	it("says so when the page was left, and keeps the database", async () => {
+		const page = await turned();
+		const action = page.said.find((s) => s.action?.label === "Undo")?.action;
+		page.view.unmount();
+		await act(async () => action?.onClick());
+		await saidOnce(page, /page was closed since/i);
+		expect(page.db.called("discardList")).toEqual([]);
+		expect(list(page)?.trashed).toBe(false);
+		expect(page.stored()).toHaveLength(3);
+	});
+
 	it("says when the database could not be moved to the trash", async () => {
 		const page = await turned();
 		page.db.failNext.set("discardList", new Error("fetch failed"));

@@ -16,6 +16,7 @@ export function useTurnIntoTodo() {
 		noteId,
 		title = "",
 		catchUp = async () => "offline" as const,
+		left,
 		notify,
 	} = useNoteEditorEnv();
 
@@ -38,10 +39,11 @@ export function useTurnIntoTodo() {
 				noteId,
 				noteTitle: title,
 				catchUp,
+				left,
 				notify,
 			});
 		},
-		[editor, api, noteId, title, catchUp, notify],
+		[editor, api, noteId, title, catchUp, left, notify],
 	);
 
 	return { count, run };

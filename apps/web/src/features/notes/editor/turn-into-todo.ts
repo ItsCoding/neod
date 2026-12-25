@@ -27,6 +27,8 @@ export type TurnDeps = {
 	noteId: string;
 	noteTitle: string;
 	catchUp(): Promise<CaughtUp>;
+	/** Whether the page was closed since: its editor then has nothing to undo any more. */
+	left?(): boolean;
 	notify(
 		message: string,
 		kind: "error" | "info" | "success",
@@ -403,6 +405,13 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 		notify(`Made the to-do list “${list.title}”`, "success", {
 			label: "Undo",
 			onClick: () => {
+				if (deps.left?.()) {
+					notify(
+						"The page was closed since, so this cannot be undone here. The lines are in its version history.",
+						"info",
+					);
+					return;
+				}
 				// what was typed a moment ago is a step of its own by now
 				flush(editor);
 				if (undoList.undoStack.at(-1) === step) editor.undo();

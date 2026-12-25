@@ -16,6 +16,8 @@ export type NoteEditorEnv = {
 	title?: string;
 	/** Brings the page in step with the server. */
 	catchUp?: () => Promise<CaughtUp>;
+	/** Whether the page was closed since. */
+	left?: () => boolean;
 };
 
 export const NoteEditorContext = createContext<NoteEditorEnv>({

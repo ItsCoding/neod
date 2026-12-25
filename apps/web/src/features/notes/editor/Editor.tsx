@@ -129,8 +129,9 @@ export function LocalNoteEditor({
 			notify: env?.notify ?? (() => {}),
 			title: env?.title ?? "",
 			catchUp: env?.catchUp ?? (async () => "offline"),
+			left: env?.left,
 		}),
-		[env?.noteId, env?.notify, env?.title, env?.catchUp],
+		[env?.noteId, env?.notify, env?.title, env?.catchUp, env?.left],
 	);
 	return (
 		<NoteEditorContext.Provider value={context}>
@@ -257,6 +258,13 @@ function CollabPlate({
 	const context = useMemo<NoteEditorEnv>(
 		() => ({
 			...env,
+			left: () => {
+				const provider = editor.getOption(
+					YjsPlugin,
+					"_providers",
+				)[0] as unknown as NotesProvider | undefined;
+				return !provider || provider.isDestroyed;
+			},
 			catchUp: async () => {
 				const provider = editor.getOption(
 					YjsPlugin,
