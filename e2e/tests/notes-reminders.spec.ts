@@ -11,7 +11,13 @@ import { firstRunSetup } from "../fixtures/session.ts";
 // Reminders and repeats on the mock host: set in the panel, sent as a push message to a fake push service (which decrypts it
 // as a browser would), opened by its address, and the next one made by ticking. On the desktop and on the phone.
 
-const ZONE = "Europe/Berlin";
+// Late in the evening another zone: the time two minutes from now, which the spec types, has to be on today's date.
+const hourInBerlin = new Intl.DateTimeFormat("en-GB", {
+	timeZone: "Europe/Berlin",
+	hour: "2-digit",
+	hourCycle: "h23",
+}).format(new Date());
+const ZONE = hourInBerlin === "23" ? "Asia/Tokyo" : "Europe/Berlin";
 
 const test = base.extend<{
 	fake: { push: FakePush; browser: BrowserKeys };
