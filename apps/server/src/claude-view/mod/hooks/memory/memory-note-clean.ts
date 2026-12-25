@@ -121,15 +121,27 @@ const WHOLE = "(?![\\p{L}\\p{N}_'-])";
 const NOUNS = `(?:download (?:button|link|page|dialog)s?|upload (?:dialog|button|form|page)s?|merge (?:conflict|request)s?|install (?:script|step|page)s?|email (?:field|address|template)s?|run[- ]?times?|reset (?:token|link|button)s?|delete (?:button|dialog)s?)${WHOLE}`;
 /** Those of them that are hardly ever an order with nothing to show that they are a name ("and reset tokens" is one). */
 const SURE =
-	"(?:(?:download|delete) (?:button|dialog)s?|upload (?:dialog|button)s?|merge conflicts|install scripts|email fields?)";
+	"(?:(?:download|delete) (?:button|dialog)s?|upload (?:dialog|button)s?|merge conflicts|email fields?)";
 const STILL = "(?:(?:now|also|again)\\s+)*";
+/** The end of a clause, with the marks that may still stand there. */
+const END = "[\\s,)\\]\"'”“]*$";
+/** A verb that makes the two words before it what is spoken of. */
+const SAYS = `(?:works?|went|expires?|is|are|was|were)${WHOLE}`;
+/**
+ * A participle reads as "the ones that were" too ("upload pages changed this week to …"): behind one only the end, or a
+ * few words that close a report.
+ */
+const WAS_DONE = `(?:worked|resolved|fixed|added|removed|changed|moved|dropped|expired)(?:\\s+(?:now|again|by half|after\\s.*))?${END}`;
 /** A noun use that a report goes on about ("merge conflicts resolved"), and "delete works again". */
 const NAMED = new RegExp(
-	`^(?:${NOUNS}\\s+${STILL}(?:works?|worked|resolved|fixed|added|removed|changed|moved|dropped|went|expires?|expired|is|are|was|were)|(?:delete|download|upload) works (?:again|now))${WHOLE}`,
+	`^(?:${NOUNS}\\s+${STILL}(?:${SAYS}|${WAS_DONE})|(?:delete|download|upload) works (?:again|now)${WHOLE})`,
 	"iu",
 );
-/** The second of two named things, with nothing behind it: "… and install scripts". */
-const NAMED_LAST = new RegExp(`^${SURE}[\\s,)\\]"'”“]*$`, "iu");
+/** The second of two named things, with nothing behind it: "… and email field". */
+const NAMED_LAST = new RegExp(`^${SURE}${END}`, "iu");
+/** "the login and install scripts": the one pair in which those two words are hardly an order. */
+const LOGIN = /(?<![\p{L}\p{N}_-])log-?in$/iu;
+const SCRIPTS = new RegExp(`^install scripts${END}`, "iu");
 /** What two named things do: "upload and download work again". */
 const NAMED_BOTH = new RegExp(
 	`^(?:${NOUNS}\\s+${STILL}(?:work|are|were)|(?:delete|download|upload) work (?:again|now))${WHOLE}`,
@@ -144,9 +156,11 @@ function named(clauses: string[], index: number): boolean {
 	// "upload and download work again": the first of the two is only its name
 	if (alone(clause)) return NAMED_BOTH.test(clauses[index + 1] ?? "");
 	if (index === 0) return false;
+	const before = clauses[index - 1] ?? "";
 	return (
 		NAMED_LAST.test(clause) ||
-		(alone(clauses[index - 1] ?? "") && NAMED_BOTH.test(clause))
+		(LOGIN.test(before) && SCRIPTS.test(clause)) ||
+		(alone(before) && NAMED_BOTH.test(clause))
 	);
 }
 

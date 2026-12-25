@@ -467,8 +467,10 @@ can be excepted.
   Many of these verbs are nouns too, but any word after one may as well be its object ("delete backups"). So such a verb,
   at either place, counts whatever follows it. The only exception is a short fixed list of names ("download button",
   "upload form", "merge conflicts", "install scripts", "email field", "run time", "reset token", "delete dialog" and their
-  like), and only where the line goes on about the name ("merge conflicts resolved", "download button works now"); a few of
-  them also pass named second, after "and", with nothing behind them ("fixed the login and install scripts"), and so does
+  like), and only where the line goes on about the name ("merge conflicts resolved", "download button works now"). Behind
+  a word like "changed" or "added", which also reads as "the ones that were", only the end of the clause or a few closing
+  words may follow ("now", "again", "by half", "after …"). A few names also pass second, after "and", with nothing behind
+  them ("added a stylesheet and email field"; "install scripts" only as "the login and install scripts"), and so does
   "upload and download work again".
 
   That is all these two checks do. A comma starts no clause, another verb or another wording behind the first word passes,
