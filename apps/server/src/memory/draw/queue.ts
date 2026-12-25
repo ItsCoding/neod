@@ -281,9 +281,16 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		for (const each of calls) {
 			if (!still()) return { skip: true };
 			// each call takes in the summary of the one before
-			const call = each.notes ? { ...each, notes: { summary: soFar } } : each;
-			const result = await model.draw(call, stop.signal);
+			let call = each.notes ? { ...each, notes: { summary: soFar } } : each;
+			let result = await model.draw(call, stop.signal);
 			if (stop.signal.aborted) return { stop: true };
+			// the notes took the room of the answer: notes never cost a session its facts
+			if (!result.ok && result.code === "cut" && call.notes) {
+				if (!still()) return { skip: true };
+				call = { ...call, notes: undefined };
+				result = await model.draw(call, stop.signal);
+				if (stop.signal.aborted) return { stop: true };
+			}
 			if (!result.ok)
 				return ["no-key", "limit", "off"].includes(result.code)
 					? { stop: true }

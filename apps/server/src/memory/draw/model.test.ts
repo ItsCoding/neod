@@ -116,6 +116,14 @@ describe("writing from data", () => {
 });
 
 describe("the request", () => {
+	test("gives the answer more room while it writes running notes too", async () => {
+		const s = setup();
+		fake.script([answer()]);
+		await s.model.draw({ ...call, notes: { summary: null } });
+		const body = fake.requests()[0]?.body as { max_tokens?: number };
+		expect(body.max_tokens).toBe(12_000);
+	});
+
 	test("has output_config.format and no tools, tool_choice, thinking or temperature", async () => {
 		const s = setup();
 		fake.script([answer()]);

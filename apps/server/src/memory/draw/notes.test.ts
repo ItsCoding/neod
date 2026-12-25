@@ -99,11 +99,14 @@ describe("in neod", () => {
 	let sent: DrawCall[];
 	let answer: { notes?: unknown; summary?: unknown };
 	let meanwhile: (() => Promise<unknown>) | undefined;
+	/** The calls whose answer is cut off. */
+	let cut: (call: DrawCall) => boolean;
 
 	beforeEach(async () => {
 		h = await makeStorage();
 		sent = [];
 		meanwhile = undefined;
+		cut = () => false;
 		answer = {
 			notes: ["The list is paged now.", "You can push without asking."].map(
 				(text) => ({
@@ -139,6 +142,7 @@ describe("in neod", () => {
 					async draw(asked) {
 						sent.push(asked);
 						await meanwhile?.();
+						if (cut(asked)) return { ok: false, code: "cut" };
 						return { ok: true, facts: [], ...(asked.notes ? answer : {}) };
 					},
 				},
@@ -316,5 +320,26 @@ describe("in neod", () => {
 		await draw();
 		expect(sent).toHaveLength(1);
 		expect(sent[0]).not.toHaveProperty("notes");
+	});
+
+	test("asks once more without notes when the answer was cut, so that the facts are not lost", async () => {
+		memory.runningApp.set("neod");
+		cut = (call) => !!call.notes;
+		await session("laptop");
+		await draw();
+		expect(sent.map((c) => !!c.notes)).toEqual([true, false]);
+		expect(notes()).toEqual([]);
+		expect(summaries()).toEqual([]);
+		// the session is dealt with: nothing of it is asked again
+		await draw();
+		expect(sent).toHaveLength(2);
+	});
+
+	test("gives up as before when the answer without notes is cut too", async () => {
+		memory.runningApp.set("neod");
+		cut = () => true;
+		await session("laptop");
+		await draw();
+		expect(sent.map((c) => !!c.notes)).toEqual([true, false]);
 	});
 });
