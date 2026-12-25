@@ -599,12 +599,7 @@ function Cards({
 						icon="trash"
 						disabled={
 							!what ||
-							!(
-								size?.sessions ||
-								size?.facts ||
-								size?.notes ||
-								size?.summaries
-							)
+							!(size?.sessions || size?.facts || size?.notes || size?.summaries)
 						}
 						onClick={askDelete}
 					>
