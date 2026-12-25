@@ -76,6 +76,18 @@ export const memoryNav: AppNav = {
 			href: "/memory/storage",
 			icon: "hard-drive",
 		},
+		{
+			id: "check",
+			label: "Weekly check",
+			href: "/memory/check",
+			icon: "check-circle",
+		},
+		{
+			id: "writing",
+			label: "Page writing",
+			href: "/memory/writing",
+			icon: "sliders",
+		},
 	],
 	useCounts: useMemoryCounts,
 	useDots: useMemoryDots,

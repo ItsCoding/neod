@@ -5,7 +5,9 @@ import { AppSidebar } from "@/features/native/AppSidebar";
 import { lookSince } from "./facts-store";
 import { mapSource } from "./map/source";
 import { waits } from "./model";
+import { useSection } from "./pages/queries";
 import { useComputers, useNewFacts, useProjects } from "./queries";
+import { useCheckList } from "./writing-queries";
 
 export function MemorySidebar() {
 	const go = useGo();
@@ -14,6 +16,9 @@ export function MemorySidebar() {
 	const computers = useComputers().data;
 	const [since] = useState(() => lookSince(Date.now()));
 	const fresh = useNewFacts(since);
+	const toCheck = useCheckList().data?.length;
+	// the folder "Memory" of Notes, which lists all pages; there once Notes is on
+	const root = useSection(true).data?.root;
 	return (
 		<AppSidebar
 			app="memory"
@@ -53,6 +58,35 @@ export function MemorySidebar() {
 									},
 								]
 							: []),
+					],
+				},
+				{
+					id: "pages",
+					title: "Pages",
+					items: [
+						...(root
+							? [
+									{
+										id: "notes-pages",
+										label: "Pages in Notes",
+										href: `/notes/${root}`,
+										icon: "file-text" as const,
+									},
+								]
+							: []),
+						{
+							id: "check",
+							label: "Weekly check",
+							href: "/memory/check",
+							icon: "check-circle",
+							...(toCheck ? { count: toCheck } : {}),
+						},
+						{
+							id: "writing",
+							label: "Page writing",
+							href: "/memory/writing",
+							icon: "sliders",
+						},
 					],
 				},
 				{

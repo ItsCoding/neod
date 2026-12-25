@@ -34,6 +34,11 @@ const Storage = lazyRouteComponent(
 );
 const Facts = lazyRouteComponent(() => import("./FactsPage"), "FactsPage");
 const Fact = lazyRouteComponent(() => import("./FactPage"), "FactPage");
+const Writing = lazyRouteComponent(
+	() => import("./WritingPage"),
+	"WritingPage",
+);
+const Check = lazyRouteComponent(() => import("./CheckPage"), "CheckPage");
 const MemoryMapScreen = lazyRouteComponent(
 	() => import("./map/MapPage"),
 	"MapPage",
@@ -91,6 +96,8 @@ export const memoryPages: AnyPageDef[] = [
 	}),
 	// shown as an entry only once neod serves the map
 	page("/memory/map", "Map", () => <MemoryMapScreen />),
+	page("/memory/writing", "Page writing", () => <Writing />),
+	page("/memory/check", "Weekly check", () => <Check />),
 	page("/memory/projects", "Projects", () => <Projects />),
 	definePage({
 		path: "/memory/projects/$id",
