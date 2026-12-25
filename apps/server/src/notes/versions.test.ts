@@ -364,6 +364,31 @@ describe("what is kept", () => {
 		);
 	});
 
+	test("a line that somebody wrote into while its removal was not taken is kept first, though the removing device has seen it since", async () => {
+		const env = await setup();
+		const id = env.seed([p("title"), p("shopping"), p("end")]);
+		const desk = await env.app.open(id);
+		const phone = await env.app.open(id);
+		await vi.waitFor(() => expect(texts(shown(phone))[1]).toBe("shopping"));
+		await phone.cut();
+		phone.content.delete(1, 1);
+		const line = block(desk, 1);
+		line.insert(line.length, ": bread");
+		await env.until(id, (c) => expect(texts(c)[1]).toBe("shopping: bread"));
+		const kept = await env.list(id);
+		// the phone hears of it while its removal waits: in a line it has removed
+		Y.applyUpdate(phone.doc, Y.encodeStateAsUpdate(desk.doc));
+		env.later(1);
+		await env.app.open(id, phone.doc);
+		await env.until(id, (c) => expect(c).toHaveLength(2));
+		const list = await env.list(id);
+		expect(list).toHaveLength(kept.length + 1);
+		expect(list[0]?.reason).toBe("deletion");
+		expect(texts((await env.contentsOf(id))[0] as [])[1]).toBe(
+			"shopping: bread",
+		);
+	});
+
 	test("a line that goes as the removing device saw it keeps nothing more", async () => {
 		const env = await setup();
 		const id = env.seed([p("title"), p("shopping"), p("end")]);

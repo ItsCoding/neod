@@ -848,6 +848,7 @@ export function registerNotesSync(
 					kind: "device",
 					device: session.deviceId,
 					update,
+					first: type === syncProtocol.messageYjsSyncStep2,
 				});
 				Y.applyUpdate(doc.doc, update, conn);
 			} finally {
