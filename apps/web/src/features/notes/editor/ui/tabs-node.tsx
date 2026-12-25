@@ -12,7 +12,6 @@ import {
 	PlateElement,
 	type PlateElementProps,
 	useEditorRef,
-	useEditorSelector,
 	usePath,
 	usePluginOption,
 	useReadOnly,
@@ -45,6 +44,7 @@ import {
 } from "../drawn-transforms";
 import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
+import { useHoldsCursor } from "../use-holds-cursor";
 import { Broken } from "./guard";
 import "./drawn.css";
 
@@ -53,6 +53,8 @@ const DRAGGED = "application/x-neo-tab";
 
 /** Which tab is shown; null: all of them. */
 const Shown = createContext<number | null>(null);
+/** Told by a tab that the cursor came into it. */
+const CursorIn = createContext<(index: number) => void>(() => {});
 
 export function TabsElement(props: PlateElementProps) {
 	const editor = useEditorRef();
@@ -101,22 +103,6 @@ export function TabsElement(props: PlateElementProps) {
 		setRenaming(null);
 	};
 
-	// The tab the cursor is in is the one that is shown (an undo, a search, the arrow keys).
-	const cursorTab = useEditorSelector(
-		(e) => {
-			const at = e.api.findPath(element);
-			const cursor = e.selection?.anchor.path;
-			return at && cursor && PathApi.isAncestor(at, cursor)
-				? (cursor[at.length] ?? -1)
-				: -1;
-		},
-		[element],
-	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the cursor moves to another tab
-	useEffect(() => {
-		if (cursorTab >= 0 && cursorTab !== active) show(cursorTab);
-	}, [cursorTab]);
-
 	// Gone to from the list of headings or the search.
 	const revealed = usePluginOption(RevealPlugin, "open");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only when something new is gone to
@@ -141,7 +127,15 @@ export function TabsElement(props: PlateElementProps) {
 		bar.current?.querySelectorAll<HTMLElement>('[role="tab"]')[index]?.focus();
 	const choose = (index: number) => {
 		// A cursor in the tab that goes out of sight would bring it back.
-		if (cursorTab >= 0 && cursorTab !== index) editor.tf.deselect();
+		const at = editor.api.findPath(element);
+		const cursor = editor.selection?.anchor.path;
+		if (
+			at &&
+			cursor &&
+			PathApi.isAncestor(at, cursor) &&
+			cursor[at.length] !== index
+		)
+			editor.tf.deselect();
 		show(index);
 	};
 	const move = (from: number, to: number) => {
@@ -344,9 +338,16 @@ export function TabsElement(props: PlateElementProps) {
 					)}
 				</div>
 			)}
-			<Shown.Provider value={showsAll ? null : active}>
-				<div className="nt-tabs-body">{props.children}</div>
-			</Shown.Provider>
+			<CursorIn.Provider
+				// The tab the cursor is in is the one that is shown (an undo, a search, the arrow keys).
+				value={(index) => {
+					if (index !== active) show(index);
+				}}
+			>
+				<Shown.Provider value={showsAll ? null : active}>
+					<div className="nt-tabs-body">{props.children}</div>
+				</Shown.Provider>
+			</CursorIn.Provider>
 			<Dialog
 				onOpenChange={(open) => {
 					if (!open) setAsking(null);
@@ -402,6 +403,12 @@ export function TabElement(props: PlateElementProps) {
 	const shown = useContext(Shown);
 	const path = usePath();
 	const hidden = shown !== null && path.at(-1) !== shown;
+	const holdsCursor = useHoldsCursor(props.element as TElement);
+	const cursorIn = useContext(CursorIn);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the cursor comes into this tab
+	useEffect(() => {
+		if (holdsCursor) cursorIn(path.at(-1) as number);
+	}, [holdsCursor]);
 	return (
 		<PlateElement {...props} className={hidden ? "nt-folded" : "nt-tab-panel"}>
 			{props.children}
