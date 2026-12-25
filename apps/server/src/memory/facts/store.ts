@@ -16,6 +16,7 @@ import {
 	type MemoryFactOrigin,
 	type MemoryFactSource,
 	type MemoryFactState,
+	memoryFactTold,
 	memoryLine,
 	NeoError,
 	removeSecrets,
@@ -151,7 +152,13 @@ export interface FactsDeps {
 
 type Row = typeof memoryFact.$inferSelect;
 
-const RANK: Record<MemoryFactLevel, number> = { guess: 0, said: 1, owner: 2 };
+/** What may replace what: a sentence seen in a conversation is trusted no more than a guess. */
+const RANK: Record<MemoryFactLevel, number> = {
+	guess: 0,
+	seen: 0,
+	said: 1,
+	owner: 2,
+};
 /**
  * A fact the owner wrote in neod or asked it to remember: with the `/neo-remember` command, or in typed words that a
  * memory tool took down (a tool's fact without them is a guess). It outlives the conversations it came from.
@@ -159,12 +166,15 @@ const RANK: Record<MemoryFactLevel, number> = { guess: 0, said: 1, owner: 2 };
 const askedFor = (fact: { origin: MemoryFactOrigin; level: MemoryFactLevel }) =>
 	fact.origin === "app" ||
 	fact.origin === "command" ||
-	(fact.origin === "assistant" && fact.level !== "guess");
+	(fact.origin === "assistant" && memoryFactTold(fact.level));
 /** `askedFor` as a condition on the rows. A moved note stays too: it is the owner's list. */
 export const factAskedFor = () =>
 	or(
 		inArray(memoryFact.origin, ["app", "command", "note"]),
-		and(eq(memoryFact.origin, "assistant"), ne(memoryFact.level, "guess")),
+		and(
+			eq(memoryFact.origin, "assistant"),
+			inArray(memoryFact.level, ["owner", "said"]),
+		),
 	) as SQL;
 /** Facts that neod drew itself, from a session or a chat. */
 const DRAWN = new Set<MemoryFactOrigin>(["session", "chat"]);
@@ -407,6 +417,9 @@ export function createFacts(deps: FactsDeps): Facts {
 		);
 		if (secret) return { outcome: "secret", id: null };
 		const quote = keepsQuote ? said : null;
+		// noted now, also where the quote is not kept or goes later
+		const level: MemoryFactLevel =
+			input.level === "guess" && said !== null ? "seen" : input.level;
 
 		const key = keys.ensure(input.project);
 		const hash = hashOf(key, text);
@@ -443,19 +456,23 @@ export function createFacts(deps: FactsDeps): Facts {
 		const may =
 			!!target &&
 			!(DRAWN.has(input.origin) && written(input.project, target.origin)) &&
-			RANK[input.level] >= RANK[target.level] &&
+			RANK[level] >= RANK[target.level] &&
 			input.happenedAt >= target.happenedAt;
 
 		const id = known?.id ?? newId();
 		if (known) {
 			// trusted more now, or asked for now what was only noticed before
-			const asked = askedFor(input) && !askedFor(known);
+			const asked =
+				askedFor({ origin: input.origin, level }) && !askedFor(known);
 			const keeps =
 				DRAWN.has(input.origin) && written(input.project, known.origin);
-			if (!keeps && (RANK[input.level] > RANK[known.level] || asked)) {
+			// a guess that now has its sentence is more than it was, though trusted the same
+			const better =
+				RANK[level] > RANK[known.level] ||
+				(level === "seen" && known.level === "guess");
+			if (!keeps && (better || asked)) {
 				set(id, {
-					level:
-						RANK[input.level] > RANK[known.level] ? input.level : known.level,
+					level: better ? level : known.level,
 					origin: input.origin,
 					...columnsOf(input.source),
 					sealed: seal(key, id, { text, quote }),
@@ -469,7 +486,7 @@ export function createFacts(deps: FactsDeps): Facts {
 					id,
 					projectId: input.project,
 					kind: input.kind,
-					level: input.level,
+					level,
 					state: "current",
 					origin: input.origin,
 					sealed: seal(key, id, { text, quote }),

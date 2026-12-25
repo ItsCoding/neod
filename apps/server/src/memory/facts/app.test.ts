@@ -59,15 +59,20 @@ async function folder(answer: "yes" | "facts", name = "shed") {
 	return { computer, work, project };
 }
 
-/** Writes facts as drawing and the tools do, past the app. */
-function write(input: Partial<FactInput> & { text: string }) {
+/** A fact store over the app's database, past the app. */
+function factStore() {
 	const clock = () => app.h.clock.now;
 	const secrets = new SecretStore(app.h.db, dataKey, clock);
-	const facts = createFacts({
+	return createFacts({
 		db: app.h.db,
 		keys: createFactKeys(secrets),
 		clock,
 	});
+}
+
+/** Writes facts as drawing and the tools do. */
+function write(input: Partial<FactInput> & { text: string }) {
+	const facts = factStore();
 	return facts.add({
 		project: null,
 		kind: "fact",
@@ -216,6 +221,28 @@ describe("the facts", () => {
 		expect([one.total, two.total]).toEqual([6, 6]);
 		expect(two.cursor).toBeUndefined();
 		expect(new Set([...one.facts, ...two.facts].map((f) => f.id)).size).toBe(6);
+	});
+
+	test("a fact seen in a conversation stays that after its quote is gone", async () => {
+		const { project } = await folder("yes");
+		const fact = write({
+			text: "The roof is new",
+			quote: "we replaced the roof",
+			project,
+			source: {
+				type: "session",
+				session: "s-roof",
+				number: 1,
+				device: "d-roof",
+				stored: true,
+			},
+		});
+		expect(fact.level).toBe("seen");
+		factStore().unquote(["s-roof"]);
+		expect((await list({ how: "guess" })).total).toBe(0);
+		expect((await list({ how: "seen" })).facts).toMatchObject([
+			{ id: fact.id, level: "seen", quote: null },
+		]);
 	});
 
 	test("It is true makes it the owner's and replaces what it spoke against", async () => {

@@ -3,6 +3,7 @@ import {
 	MEMORY_SUMMARY_MAX,
 	type MemoryFact,
 	type MemoryFactKind,
+	memoryFactTold,
 } from "@neo/shared";
 import type { Facts } from "./facts/store.js";
 
@@ -42,7 +43,7 @@ export function summaryFor(
 			limit: 200,
 		});
 		trusted.push(
-			...page.facts.filter((fact) => fact.level !== "guess" && may(fact)),
+			...page.facts.filter((fact) => memoryFactTold(fact.level) && may(fact)),
 		);
 		cursor = page.cursor;
 	} while (cursor);

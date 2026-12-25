@@ -116,7 +116,7 @@ describe("what is stored", () => {
 			kind: "decision",
 			text: "Deploy with make release",
 			quote: "we deploy with make release",
-			level: "guess",
+			level: "seen",
 			state: "current",
 			origin: "session",
 			pinned: false,

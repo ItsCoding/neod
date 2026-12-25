@@ -22,9 +22,16 @@ export const MemoryFactKind = z.enum([
 	"fact",
 ]);
 export type MemoryFactKind = z.infer<typeof MemoryFactKind>;
-/** How far a fact is trusted. Set by neod's code, never by a model or by a request. */
-export const MemoryFactLevel = z.enum(["owner", "said", "guess"]);
+/**
+ * How far a fact is trusted. Set by neod's code, never by a model or by a request, and stored: it does not change when the
+ * quote goes. `seen`: a sentence in a conversation says it, but not one the owner typed; trusted no more than a guess.
+ */
+export const MemoryFactLevel = z.enum(["owner", "said", "seen", "guess"]);
 export type MemoryFactLevel = z.infer<typeof MemoryFactLevel>;
+
+/** Whether a fact counts as the owner's: only such a one is told at a session's start and speaks against another. */
+export const memoryFactTold = (level: MemoryFactLevel): boolean =>
+	level === "owner" || level === "said";
 export const MemoryFactState = z.enum(["current", "replaced", "wrong"]);
 export type MemoryFactState = z.infer<typeof MemoryFactState>;
 /** The way a fact came in. */

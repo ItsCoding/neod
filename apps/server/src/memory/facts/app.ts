@@ -5,6 +5,7 @@ import {
 	type MemoryFact,
 	type MemoryFactKind,
 	type MemoryFactState,
+	memoryFactTold,
 	NeoError,
 } from "@neo/shared";
 import { eq, inArray, max } from "drizzle-orm";
@@ -30,7 +31,7 @@ import type { Facts } from "./store.js";
 // What the screens of the panel ask about facts and drawing. It adds what only the screens need (why the owner should look
 // at a fact, what conversation it comes from) and keeps the rest to the store and the queue.
 
-/** How sure, as the screens say it. "seen" is a guess with a sentence it comes from. */
+/** How sure, as the screens say it: the fact's level, with what the owner wrote counted as said. */
 export type HowSure = "said" | "seen" | "guess";
 
 export type FactRow = MemoryFact & {
@@ -134,9 +135,9 @@ export function createFactsApp(deps: FactsAppDeps) {
 		const against = fact.contradicts
 			? facts.get(fact.contradicts)?.fact
 			: undefined;
-		if (against?.state === "current" && against.level !== "guess")
+		if (against?.state === "current" && memoryFactTold(against.level))
 			return "contradicts";
-		return fact.level === "guess" && PERMISSION.test(fact.text)
+		return !memoryFactTold(fact.level) && PERMISSION.test(fact.text)
 			? "permission"
 			: null;
 	}
@@ -162,9 +163,8 @@ export function createFactsApp(deps: FactsAppDeps) {
 		const matches = (fact: MemoryFact) =>
 			(filter.how === undefined ||
 				(filter.how === "said"
-					? fact.level !== "guess"
-					: fact.level === "guess" &&
-						(filter.how === "seen") === (fact.quote !== null))) &&
+					? memoryFactTold(fact.level)
+					: fact.level === filter.how)) &&
 			(!filter.doubt || doubtOf(fact) !== null);
 		const found: MemoryFact[] = [];
 		let cursor: string | undefined;

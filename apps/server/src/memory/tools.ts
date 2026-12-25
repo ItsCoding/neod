@@ -129,6 +129,7 @@ const cut = (text: string, max: number) => {
 const TRUST = {
 	owner: "from the owner",
 	said: "said by the owner",
+	seen: "seen in a conversation",
 	guess: "guess",
 } as const;
 
