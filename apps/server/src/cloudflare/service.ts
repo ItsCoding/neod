@@ -22,6 +22,7 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import { assertNotTheMethodsName } from "../app-login/public/cf-method.js";
 import {
 	createAccessAudiences,
 	publicAudience,
@@ -32,7 +33,6 @@ import {
 	assertPublicNameRemovable,
 	type PublicState,
 } from "../app-login/public-rules.js";
-import { assertNotTheMethodsName } from "../app-login/public/cf-method.js";
 import {
 	planTellApp,
 	renewedAudience,
