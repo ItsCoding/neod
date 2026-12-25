@@ -20,6 +20,15 @@ export interface KnownFact {
 export interface DrawCall {
 	rows: DrawRow[];
 	known: KnownFact[];
+	/** Present when neod writes the running notes too: the summary of the session so far. */
+	notes?: {
+		summary: {
+			asked: string;
+			done: string;
+			learned: string;
+			next: string;
+		} | null;
+	};
 }
 
 /** One fact as the model answered it: nothing in it is trusted yet. */

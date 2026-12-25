@@ -631,6 +631,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		model: drawModel,
 		clock,
 		pending,
+		running,
 		open,
 		deleted: () => deletedOf(decisions),
 		log,

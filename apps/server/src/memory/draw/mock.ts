@@ -37,6 +37,24 @@ export const createMockDrawModel = (
 				row: row.number,
 				replaces: null,
 			}));
-		return { ok: true, facts };
+		if (!call.notes) return { ok: true, facts };
+		const typed = call.rows.filter((row) => row.who === "owner");
+		const [first] = typed;
+		const cut = (text: string) => [...text].slice(0, 120).join("");
+		return {
+			ok: true,
+			facts,
+			notes: typed.map((row) => ({
+				kind: "decision",
+				title: cut(row.text),
+				text: cut(row.text),
+				files: [],
+				first_row: row.number,
+				last_row: row.number,
+			})),
+			summary: first
+				? { asked: cut(first.text), done: "", learned: "", next: "" }
+				: call.notes.summary,
+		};
 	},
 });
