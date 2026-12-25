@@ -279,10 +279,19 @@ export const MemoryNotesStatus = MemoryNotesSettings.extend({
 });
 export type MemoryNotesStatus = z.infer<typeof MemoryNotesStatus>;
 
-/** The notes of one conversation, as its page shows them: the oldest first. */
+/**
+ * The notes of one conversation, as its page shows them: the oldest first. `notTold`: the lines that are kept and never
+ * told again at a session's start or after a compaction, because they read like an order.
+ */
 export const MemoryConversationNotes = z.strictObject({
-	summary: MemoryRunningSummary.nullable(),
-	notes: z.array(MemoryNote),
+	summary: MemoryRunningSummary.extend({
+		notTold: z.array(z.enum(["asked", "done", "learned", "next"])).optional(),
+	}).nullable(),
+	notes: z.array(
+		MemoryNote.extend({
+			notTold: z.array(z.enum(["title", "text"])).optional(),
+		}),
+	),
 });
 export type MemoryConversationNotes = z.infer<typeof MemoryConversationNotes>;
 
