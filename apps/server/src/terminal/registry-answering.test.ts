@@ -1,11 +1,11 @@
 import type { RemoteSession, TerminalDriver } from "@neo/host";
 import type { TargetAnswer, TerminalTarget } from "@neo/shared";
 import { TerminalSession } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { terminalSession } from "../db/schema.js";
-import { TerminalRegistry } from "./registry.js";
+import { FORGET_WAIT_MS, TerminalRegistry } from "./registry.js";
 
 // What the list says about how the target of a session answers: slow, not at all, or (nothing) as usual.
 
@@ -226,4 +226,49 @@ test("a saved server with a refused sign-in says nothing here: its own words sta
 	const t = rig(SERVER, { blocked: true });
 	await t.round();
 	expect(t.answering()).toBeUndefined();
+});
+
+describe("Forget, and a target that does not answer", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	test.each([
+		["a machine", VM],
+		["a saved server", SERVER],
+	])(
+		"%s that is known not to answer is not asked again",
+		async (_w, target) => {
+			const t = rig(target);
+			t.next.fail = true;
+			await t.round();
+			// a question would never come back
+			t.next.hold = true;
+			await t.registry.remove(ID, { forget: true });
+			expect(t.registry.get(ID)).toBeUndefined();
+		},
+	);
+
+	test("a saved server neod does not sign in to is not asked", async () => {
+		const t = rig(SERVER, { blocked: true });
+		t.next.hold = true;
+		await t.registry.remove(ID, { forget: true });
+		expect(t.registry.get(ID)).toBeUndefined();
+	});
+
+	test("one that says nothing for 3 s counts as not answering", async () => {
+		vi.useFakeTimers();
+		const t = rig(VM);
+		t.next.hold = true;
+		let done = false;
+		const removed = t.registry.remove(ID, { forget: true }).then(() => {
+			done = true;
+		});
+		await vi.advanceTimersByTimeAsync(FORGET_WAIT_MS - 1);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await removed;
+		expect(t.registry.get(ID)).toBeUndefined();
+		t.release();
+	});
 });

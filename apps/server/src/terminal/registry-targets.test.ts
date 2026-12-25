@@ -306,6 +306,28 @@ describe("sessions whose machine or tmux is gone", () => {
 		expect(t.registry.get(s.id)?.state).toBe("running");
 	});
 
+	test("a machine whose listing hangs does not delay the listing of the next", async () => {
+		const t = rig();
+		t.setTargets([
+			{ id: "host", label: "This host", kind: "host" },
+			{ id: "asleep", label: "asleep", kind: "vm", state: "available" },
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
+		]);
+		const list = t.driver.list.bind(t.driver);
+		let release = () => {};
+		t.driver.list = async (target) => {
+			if (target === "asleep")
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			return list(target);
+		};
+		const round = t.registry.reconcile();
+		await vi.waitFor(() => expect(t.calls).toContain("list dev-box"));
+		release();
+		await round;
+	});
+
 	test("forget removes a running session of an unreachable machine without touching it", async () => {
 		const t = rig();
 		const s = await t.registry.create({ target: "dev-box" });
