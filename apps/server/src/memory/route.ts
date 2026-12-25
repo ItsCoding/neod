@@ -291,7 +291,7 @@ export function registerMemoryRoute(
 			deps.facts,
 			project,
 			tag,
-			(fact) => showsFrom(scope, found.id, factDevice(fact)),
+			(fact) => showsFrom(scope, found.id, factDevice(fact), "fact"),
 			zone,
 		);
 		// running notes are of the conversations: for a folder answered Yes only
@@ -393,6 +393,7 @@ export function registerMemoryRoute(
 				deviceScope(db, projects, device.id),
 				found.id,
 				factDevice(made.fact),
+				"fact",
 			);
 		return reply.send({
 			id: hidden ? null : (made.fact?.id ?? null),

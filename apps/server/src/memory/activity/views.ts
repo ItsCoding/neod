@@ -63,10 +63,16 @@ const LIMITS_MS = 42 * DAY;
 export interface ActivityViews {
 	settings(): MemoryTimelineSettings;
 	setSettings(next: MemoryTimelineSettings): void;
-	/** `github: false` leaves out everything GitHub told: what a computer may get. */
+	/**
+	 * `github: false` leaves out everything GitHub told: what a computer may get. `may`: what a computer did counts for a
+	 * pull request's state only where this says so.
+	 */
 	timeline(
 		request: MemoryTimelineRequest,
-		options?: { github?: boolean },
+		options?: {
+			github?: boolean;
+			may?: (project: string, device: string) => boolean;
+		},
 	): MemoryTimeline;
 	/** `back`: 0 the current window of each limit, 1 the one before. */
 	limits(back: number): MemoryLimits;
@@ -276,6 +282,7 @@ export function createActivityViews(deps: {
 	function prEntries(
 		range: ActivityRange,
 		github: boolean,
+		may: (project: string, device: string) => boolean,
 	): MemoryTimelineEntry[] {
 		const groups = new Map<string, StoredPrEvent[]>();
 		for (const event of activity.prs(range)) {
@@ -293,6 +300,7 @@ export function createActivityViews(deps: {
 		// the state is what is known now, not what was known on that day
 		const all = new Map<string, StoredPrEvent[]>();
 		for (const event of activity.prs({ ...EVER, project: range.project })) {
+			if (event.device && !may(event.project, event.device)) continue;
 			const key = JSON.stringify([event.project, event.number]);
 			const known = all.get(key);
 			if (known) known.push(event);
@@ -432,7 +440,10 @@ export function createActivityViews(deps: {
 
 	function timeline(
 		request: MemoryTimelineRequest,
-		{ github = true }: { github?: boolean } = {},
+		{
+			github = true,
+			may = () => true,
+		}: Parameters<ActivityViews["timeline"]>[1] = {},
 	): MemoryTimeline {
 		const { kinds, from, to, project, device } = request;
 		const range = { from, to, project, device };
@@ -442,7 +453,10 @@ export function createActivityViews(deps: {
 			...(wanted("session") ? sessionEntries(range, request.zone) : []),
 			...(git && wanted("commit") ? commitEntries(range) : []),
 			...(prs && wanted("pr")
-				? [...prEntries(range, github), ...(github ? githubEntries(range) : [])]
+				? [
+						...prEntries(range, github, may),
+						...(github ? githubEntries(range) : []),
+					]
 				: []),
 			...(wanted("note") ? noteEntries(range) : []),
 			...(wanted("fact") ? factEntries(range) : []),
