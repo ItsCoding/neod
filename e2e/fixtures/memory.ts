@@ -52,33 +52,30 @@ export async function connectComputer(
 	};
 	let at = Date.now() - 2 * 3_600_000;
 	/** Asks about a folder, as the computer does before an answer: its name only. */
-	const ask = (folder: string) =>
+	const hello = (folder: string) =>
 		send(
 			"hello",
 			{ v: 1, folders: [{ localId: localId(folder), name: folder }] },
 			token,
-		);
-	/** The start of the answer in force: a computer names it with what it sends, so it asks first. */
-	const since = async (folder: string) => {
-		const heard = (await ask(folder)) as { projects: { yesAt?: number }[] };
-		const yesAt = heard.projects[0]?.yesAt;
-		return yesAt === undefined ? {} : { yesAt };
-	};
+		) as Promise<{ projects: { yesAt?: number }[] }>;
 	return {
 		/** What the computer reports about its work: tokens, limits, commits, pull requests. */
-		activity: async (folder: string, session: string, events: unknown[]) =>
-			send(
+		activity: async (folder: string, session: string, events: unknown[]) => {
+			const yesAt = (await hello(folder)).projects[0]?.yesAt;
+			return send(
 				"activity",
 				{
 					v: 1,
 					localId: localId(folder),
 					session,
-					...(await since(folder)),
+					...(yesAt === undefined ? {} : { yesAt }),
 					events,
 				},
 				token,
-			),
-		ask,
+			);
+		},
+		/** Asks about a folder, as the computer does before an answer: its name only. */
+		ask: hello,
 		answer: (
 			folder: string,
 			answer: "yes" | "facts" | "no",
@@ -107,15 +104,17 @@ export async function connectComputer(
 			title: string,
 			rows: FakeRow[],
 			waiting?: number,
-		) =>
-			send(
+		) => {
+			// rows are taken only under the Yes the computer has heard of
+			const yesAt = (await hello(folder)).projects[0]?.yesAt;
+			return send(
 				"rows",
 				{
 					v: 1,
 					localId: localId(folder),
 					session,
 					title,
-					...(await since(folder)),
+					...(yesAt === undefined ? {} : { yesAt }),
 					...(waiting === undefined ? {} : { waiting }),
 					rows: rows.map((row) => {
 						at += 45_000;
@@ -123,6 +122,7 @@ export async function connectComputer(
 					}),
 				},
 				token,
-			),
+			);
+		},
 	};
 }
