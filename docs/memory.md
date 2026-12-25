@@ -105,8 +105,8 @@ And about the work there, numbers and a few lines:
   one instead of adding one. A squash may count the same lines twice: the commits it swallowed stay,
 - the pull requests Claude Code made or changed: number, what happened, address.
 
-What waits for neod is kept on the computer, 2000 reports at most. Where neod was away for longer than that, the oldest are
-left out, and the timeline says how many.
+What waits for neod is kept on the computer, 2000 reports at most. Where more than that wait (neod out of reach for long, or
+asking to be left alone), the oldest are left out, and the timeline says how many.
 
 A folder answered **Only facts** sends the numbers without any of the texts: no commit message, no branch, no address. It
 sends nothing at all, numbers included, before **Draw facts** is on. The same secrets are cut from these texts as from a

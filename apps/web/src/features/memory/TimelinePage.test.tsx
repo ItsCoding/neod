@@ -224,6 +224,11 @@ describe("the timeline", () => {
 		expect(
 			await screen.findByText("laptop could not keep 12 reports"),
 		).toBeTruthy();
+		// why they waited is not known here: neod may have been away, or have said "later"
+		expect(
+			screen.getByText(/More reports waited there than it keeps/),
+		).toBeTruthy();
+		expect(screen.queryByText(/out of reach for so long/)).toBeNull();
 	});
 
 	test("a commit opens the conversation at its place", async () => {
