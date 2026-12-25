@@ -81,6 +81,8 @@ export interface NoteStatusRequest {
 
 export interface HelloRequest {
 	v: 1;
+	/** The random id of this installation (`installationId`). */
+	installation?: string;
 	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];
 }
 

@@ -36,8 +36,8 @@ back stays taken back, also after a restore.
 Claude Code asks once per project on each computer: **Yes**, **Only facts**, **No**, or later. The same can be answered in the
 app, per computer.
 
-- **Before an answer** neod learns the folder's (or repository's) name and a random number, nothing else: no path, no address,
-  no count. Once neod has your No, the computer names that folder no more.
+- **Before an answer** neod learns the folder's (or repository's) name, a random number for it and the random id of the
+  installation, nothing else: no path, no address, no count. Once neod has your No, the computer names that folder no more.
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
 - A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
   was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was

@@ -64,6 +64,7 @@ import {
 	cursorKey,
 	homesOf,
 	inside,
+	installationId,
 	isHeld,
 	loadProjects,
 	mayLeave,
@@ -169,8 +170,10 @@ const helloRequest = (
 		tooLarge?: boolean;
 		waits?: boolean;
 	}[],
+	installation: string | undefined,
 ): HelloRequest => ({
 	v: 1,
+	...(installation ? { installation } : {}),
 	folders: folders
 		.slice(0, FOLDERS_MAX)
 		.map(({ localId, name, tooLarge, waits }) => ({
@@ -668,7 +671,12 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 		return "ok";
 	}
 	const asked = await $.clock.now();
-	const reply = await post($, rt, "hello", helloRequest(list));
+	const reply = await post(
+		$,
+		rt,
+		"hello",
+		helloRequest(list, await installationId($)),
+	);
 	if (reply.why !== "ok") return reply.why;
 	await heardCounts($, reply.data.countNo === true);
 	const { runningNotes, notesFor } = reply.data;

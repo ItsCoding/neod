@@ -387,6 +387,8 @@ export interface Computer {
 	version: string;
 	repo: { root: string; remote: string | null } | null;
 	root: string;
+	/** The folder the session works in now; unset: the one it was opened in. */
+	cwd?: string;
 	/** Where Claude Code keeps the transcripts of the folder it was started in. */
 	dir: string;
 	interactive: boolean;
@@ -633,6 +635,17 @@ export function claudeCode(
 			},
 			exists: async (path: string) =>
 				pc.files.has(real(path)) || isDir(real(path)),
+			// `ifVersion: 0`: only while nothing stands there
+			write: async (
+				path: string,
+				data: string,
+				opts?: { ifVersion?: number },
+			) => {
+				if (opts?.ifVersion === 0 && pc.files.has(real(path)))
+					return { isSet: false, version: 1 };
+				write(pc, real(path), data);
+				return { isSet: true, version: 1 };
+			},
 		},
 		store: {
 			get: async (key: string, opts?: { isVersioned?: boolean }) => {
@@ -692,6 +705,7 @@ export function claudeCode(
 			}),
 			id: async () => session,
 			root: async () => pc.root,
+			cwd: async () => pc.cwd ?? pc.root,
 			usage: async () => ({ rateLimits: pc.rateLimits, cost: pc.cost }),
 			identity: async () => ({ accountId: pc.accountId }),
 			repo: async () => pc.repo,

@@ -39,6 +39,11 @@ export interface Api {
 			realPath?: string;
 		}>;
 		exists: (path: string) => Promise<boolean>;
+		write: (
+			path: string,
+			data: string,
+			options: { ifVersion: number },
+		) => Promise<unknown>;
 	};
 	store: {
 		get(key: string): Promise<unknown>;
@@ -72,6 +77,8 @@ export interface Api {
 		}>;
 		id: () => Promise<string>;
 		root: () => Promise<string>;
+		/** Where the session works now: a `cd` moves it. */
+		cwd: () => Promise<string>;
 		repo: () => Promise<{ root: string; remote: string | null } | null>;
 		version: () => Promise<{ version: string }>;
 		redact: (text: string) => Promise<string>;
@@ -417,6 +424,32 @@ export function randomId(): string {
 		const r = Math.floor(Math.random() * 16);
 		return (c === "x" ? r : (r & 3) | 8).toString(16);
 	});
+}
+
+// ------------------------------------------------------------------------------------------------------ the installation
+
+/**
+ * The random id of this installation, made once and kept in a file of its own, which also the command that connects a
+ * computer writes: by it neod knows the computer again when it is connected anew, so that a later No holds for what it
+ * sent before. Never shown or logged. Undefined where none can be kept.
+ */
+export async function installationId($: Api): Promise<string | undefined> {
+	const home =
+		(await $.env.get("HOME")) ?? (await $.env.get("USERPROFILE")) ?? "";
+	if (!home) return;
+	const path = `${normalPath(home)}/.config/neo/installation`;
+	const kept = async () => {
+		const text = (await $.fs.read(path).catch(() => "")).trim();
+		return /^[0-9a-f]{32}$/.test(text) ? text : undefined;
+	};
+	const have = await kept();
+	if (have) return have;
+	const made = [...crypto.getRandomValues(new Uint8Array(16))]
+		.map((byte) => byte.toString(16).padStart(2, "0"))
+		.join("");
+	// only while nothing stands there: a second session writes no other
+	await $.fs.write(path, made, { ifVersion: 0 }).catch(() => {});
+	return kept();
 }
 
 // --------------------------------------------------------------------------------------------------------------- cursors
