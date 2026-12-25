@@ -149,7 +149,8 @@ describe("updates.apt", () => {
 		expect(runs[0]).toMatchObject({
 			kind: "check",
 			state: "succeeded",
-			summary: "3 updates found (2 security)",
+			// three from `upgrade` and the security kernel it keeps back
+			summary: "4 updates found (3 security)",
 		});
 		const detail = await query(c, "updates.apt.run", { id: runs[0].id });
 		expect(detail.json().result.data.log).toContain("== simulate ==");

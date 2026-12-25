@@ -98,12 +98,18 @@ describe("machines as items", () => {
 		await backupAt("win11-desktop", rig.now.value);
 		const itemId = `vm-${WIN_UUID}`;
 		const runId = items.runs({ itemId, limit: 10 })[0]?.id as string;
+		let target = "in-place";
 		const list = rig.jobs.list.bind(rig.jobs);
 		rig.jobs.list = (filter) =>
 			filter?.kind === "neo.restore" ? ([{}] as never) : list(filter);
-		expect(() =>
-			items.setNote({ id: itemId, runId, note: "x", keep: "forever" }),
-		).toThrow("being restored");
+		rig.jobs.activeParams = (kind) =>
+			kind === "neo.restore" ? [{ id: "j", params: { target } }] : [];
+		const set = () =>
+			items.setNote({ id: itemId, runId, note: "x", keep: "forever" });
+		expect(set).toThrow("being restored");
+		// a restore as a copy replaces nothing: the choice is taken
+		target = "copy";
+		expect(set).not.toThrow();
 	});
 
 	test("lists every machine and neod, in the order of the lists, with derived ids and groups", () => {
@@ -1114,11 +1120,11 @@ describe("stacks and the repository as items", () => {
 		});
 		const restores = () => t.rig.h.jobs.list({ kind: "volume.restore" });
 		await waitFor(() => restores().length >= 1, "the first restore");
-		for (let n = 0; n < 6; n += 1) {
+		// each part starts when the one before has ended: waited for by state, not by a number of rounds
+		await waitFor(async () => {
 			for (const job of restores()) await t.rig.done(job.id);
-			if (t.items.restoreChain(started.chain ?? "").state !== "running") break;
-			await new Promise((r) => setTimeout(r, 20));
-		}
+			return t.items.restoreChain(started.chain ?? "").state !== "running";
+		}, "the chain to end");
 		expect(t.items.restoreChain(started.chain ?? "")).toMatchObject({
 			message: null,
 			state: "succeeded",
@@ -1180,6 +1186,50 @@ describe("stacks and the repository as items", () => {
 				(c) => c.state,
 			),
 		).toEqual(["running"]);
+	});
+
+	// the later parts of a chain would find this out only after the earlier ones were written
+	test("a whole-stack restore with a volume that is on the NAS now is judged before its first step: not in place, a copy only when it fits", async () => {
+		await t.rig.deploy("app", APP_COMPOSE);
+		const { id } = stackItem();
+		await t.items.setEnabled(id, true);
+		const run = await t.items.runNow(id);
+		await t.rig.done(run.jobId);
+		const [point] = await t.items.points(id);
+		const { jobId: down } = await t.rig.h.service.action({
+			name: "app" as never,
+			action: "down",
+			opId: opId(),
+		});
+		await t.rig.h.jobs.ended(down);
+		await waitFor(() => !t.rig.h.service.busyByName().has("app"), "idle");
+		await t.rig.h.host.docker.removeVolume("app_data");
+		await t.rig.h.host.docker.createVolume({
+			name: "app_data",
+			driver: "local",
+			options: {},
+			labels: { "com.docker.compose.project": "app", "dev.neo.nas": "nas" },
+		});
+		t.rig.jobDeps.statfs = () => ({
+			capacityBytes: 2 ** 40,
+			availableBytes: 2 ** 30,
+		});
+		const whole = (where: "copy" | "in-place") =>
+			t.items.restore({
+				itemId: id,
+				pointId: point?.pointId ?? "",
+				what: { kind: "whole" },
+				where,
+				...(where === "in-place" ? { confirm: "app" } : {}),
+			});
+		const before = t.rig.h.jobs.list({ kind: "volume.restore" }).length;
+		await expect(whole("in-place")).rejects.toThrow(
+			"The volume app_data is on the NAS now. Restore it as a copy. The other parts can be restored one by one.",
+		);
+		await expect(whole("copy")).rejects.toThrow(
+			/Not enough free disk space: [\d.]+ GB needed, 1\.0 GB free/,
+		);
+		expect(t.rig.h.jobs.list({ kind: "volume.restore" })).toHaveLength(before);
 	});
 
 	test("run everything backs up what is switched on, one after the other", async () => {

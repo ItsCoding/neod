@@ -20,6 +20,8 @@ makes of it onto `/var/lib/neomemorynas` (`memory.bind.start` / `memory.bind.sto
 moved by the job `memory.move`. Beside the raw folder are `/var/lib/neo/memory-deletions/` (the ids of what was deleted, so a
 restored backup does not bring it back, and in `state.json` where the conversations are and what of a restore is still open),
 `memory-index/` and `memory-model/` (the search index and its model, both can be made again); none of the three is backed up.
+`/var/lib/neo/memory-pending/` holds the sealed text of "Only facts" sessions while it waits for its facts, one day at the
+most; it is kind **neod**, stays on neod's own disk and is **never in a backup**. Facts themselves are rows of the database.
 `/var/lib/neo/memory-restored/` is where a restore leaves the backup's copy of the conversations, until neod has taken what
 is missing from it; it is emptied then and is not backed up either. The installer makes that folder, and neod when it is gone. "Export everything" is made while it is downloaded and leaves no file on neod.
 

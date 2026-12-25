@@ -1,5 +1,6 @@
-import { MemoryRow } from "@neo/shared";
+import { fencedMemory, MemoryRow } from "@neo/shared";
 import { describe, expect, it } from "vitest";
+import { prepareRow } from "./mod/hooks/memory/memory-rows.js";
 import { sendable } from "./mod/hooks/memory/send.js";
 import {
 	append,
@@ -35,7 +36,8 @@ const row = (type: string, extra: object = {}) => {
 	return {
 		type,
 		uuid: id,
-		timestamp: new Date(START + serial).toISOString(),
+		// written after the questions were answered
+		timestamp: new Date(START + 30_000 + serial).toISOString(),
 		cwd: ROOT,
 		sessionId: SESSION,
 		isSidechain: false,
@@ -180,7 +182,8 @@ function transcript() {
 			new_string: "NO-SSH-AFTER",
 		}),
 		...ran("t12", "set -a && . ./.env && node run.js", "NO-ENV-OUTPUT"),
-		...ran("t13", "cat src/OK-CAT-NAME.ts", "NO-CAT-OUTPUT"),
+		// (an answer of its own: what `.` left behind is not known)
+		...ran("t13", "cat src/OK-CAT-NAME.ts", "NO-CAT-OUTPUT", "msg_1b"),
 		...ran("t14", "cat > .env <<EOF\nNO-HEREDOC\nEOF", "NO-HEREDOC-OUT"),
 		...ran("t15", "env", "DB_PASSWORD=NO-LABELLED-SECRET-9x\nPATH=/bin"),
 		typed(`the token is ${GITHUB_TOKEN} and ENGINE-ONLY-SECRET`),
@@ -231,7 +234,7 @@ function setup(replies: unknown[] = []) {
 	pc.replies = [...replies] as never;
 	pc.links.set(`${ROOT}/link`, `${HOME}/work/elsewhere`);
 	write(pc, `${ROOT}/vendor/inner/.git/HEAD`, "ref: x");
-	write(pc, CURRENT, lines(transcript()));
+	write(pc, CURRENT, lines(transcript()), START + 40_000);
 	for (const [id, text] of [
 		[OLDER, "OLD-ONE"],
 		[SECOND, "OLD-TWO"],
@@ -349,13 +352,12 @@ describe("what leaves the computer", () => {
 		expect(rows.find((r) => r.file?.includes("OK-CAT-NAME"))).toMatchObject({
 			kind: "read",
 		});
-		const fromEnv = rows.find((r) => r.text.includes(". ./.env"));
-		expect(fromEnv?.output).toBeUndefined();
-		// the row says that something was left out, and that reaches neod
-		expect(fromEnv?.outputLeftOut).toBe(true);
-		expect(rows.find((r) => r.text.startsWith("cat > .env"))).toMatchObject({
-			outputLeftOut: true,
-		});
+		// a command that does more with `.env` than read it sends its program's name, and the row says so to neod
+		for (const name of ["set", "cat"]) {
+			const fromEnv = rows.find((r) => r.kind === "command" && r.text === name);
+			expect(fromEnv?.output).toBeUndefined();
+			expect(fromEnv?.outputLeftOut).toBe(true);
+		}
 		expect(rows.find((r) => r.text === "echo OK-COMMAND")).not.toHaveProperty(
 			"outputLeftOut",
 		);
@@ -510,7 +512,7 @@ describe("a folder that was answered No", () => {
 				use(
 					"d",
 					"Write",
-					{ file_path: "/etc/OK-OUTSIDE", content: "x" },
+					{ file_path: "/etc/NO-OUTSIDE", content: "x" },
 					"m1",
 					later,
 				),
@@ -518,10 +520,11 @@ describe("a folder that was answered No", () => {
 		);
 		await claude.turn();
 		await pass(pc, HOLD);
-		expect(found(neod, ["OK-HERE", "OK-OUTSIDE"])).toHaveLength(2);
+		expect(found(neod, ["OK-HERE", '"text":"Write"'])).toHaveLength(2);
 		expect(
 			found(neod, [
 				"NO-THERE",
+				"NO-OUTSIDE",
 				"NO-WRITE",
 				"NO-LINK",
 				"NO-NAME",
@@ -568,6 +571,21 @@ describe("older sessions after a change of the answer", () => {
 		await claudeCode(pc, neod).start();
 		expect(pc.asked).toHaveLength(6);
 		expect(pc.asked.at(-1)?.question).toContain("Send the older sessions too?");
+	});
+
+	it("are sent when chosen before this computer heard of a Yes given anew in the app", async () => {
+		const { pc, neod, claude } = await run(YES_NEW);
+		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual([]);
+		pc.now += 3_600_000;
+		neod.decide("no");
+		pc.now += 3_600_000;
+		neod.decide("yes");
+		pc.now += 1_000;
+		pc.replies = [...YES_ALL];
+		await claude.command();
+		await pass(pc, 120_000);
+		expect(pc.logs.join("\n")).toContain("Sending 2 older sessions");
+		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual(["OLD-ONE", "OLD-TWO"]);
 	});
 });
 
@@ -632,6 +650,104 @@ describe("what else must hold", () => {
 		await pass(pc, 60_000);
 		expect(neod.paths().filter((p) => p === "rows")).toHaveLength(count);
 		expect(neod.bytes()).not.toContain("NO-NEW-OWNER");
+	});
+
+	/** An approved folder that is no repository, and one inside it answered No. */
+	const WORK = `${HOME}/work`;
+	const OUTER = `${DIR}-work`;
+	async function outerYesInnerNo(inner: string, innerDir: string) {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, `${OUTER}/${SESSION}.jsonl`, "");
+		write(pc, `${innerDir}/${SECOND}.jsonl`, "");
+		pc.root = WORK;
+		pc.dir = OUTER;
+		pc.replies = [...YES_NEW];
+		await claudeCode(pc, neod).start();
+		await pass(pc, HOLD);
+		pc.root = inner;
+		pc.dir = innerDir;
+		pc.replies = ["No"];
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		return { pc, neod };
+	}
+	/** A row written now about the folder `cwd`, in the outer folder's session. */
+	async function fromOuter(
+		pc: ReturnType<typeof computer>,
+		neod: Neod,
+		mark: string,
+		cwd: string,
+	) {
+		pc.root = WORK;
+		pc.dir = OUTER;
+		pc.repo = null;
+		pc.interactive = true;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		pc.now += 1_000;
+		append(
+			pc,
+			`${OUTER}/${SESSION}.jsonl`,
+			lines([
+				typed("OUTER-GOES-ON", {
+					cwd: WORK,
+					timestamp: new Date(pc.now).toISOString(),
+				}),
+				typed(mark, { cwd, timestamp: new Date(pc.now).toISOString() }),
+			]),
+		);
+		await claude.turn();
+		await pass(pc, HOLD);
+		// the outer folder itself still sends
+		expect(neod.bytes()).toContain("OUTER-GOES-ON");
+	}
+
+	it("keeps a No when the folder became another project in a script", async () => {
+		const { pc, neod } = await outerYesInnerNo(ROOT, DIR);
+		pc.repo = { root: ROOT, remote: "https://example.com/work/theirs" };
+		pc.interactive = false;
+		pc.now += 1_000;
+		append(
+			pc,
+			`${DIR}/${SECOND}.jsonl`,
+			lines([
+				typed("NO-SCRIPT", { timestamp: new Date(pc.now).toISOString() }),
+			]),
+		);
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		expect(neod.bytes()).not.toContain("NO-SCRIPT");
+
+		await fromOuter(pc, neod, "NO-FROM-OUTER", ROOT);
+		expect(neod.bytes()).not.toContain("NO-FROM-OUTER");
+	});
+
+	it("does not take a folder of its own inside an approved one with the outer Yes in a script", async () => {
+		// the folder answered No was renamed: its new name is a folder neod was never asked about
+		const { pc, neod } = await outerYesInnerNo(
+			`${WORK}/private`,
+			`${DIR}-work-private`,
+		);
+		const renamed = `${WORK}/secret`;
+		pc.root = renamed;
+		pc.dir = `${DIR}-work-secret`;
+		pc.interactive = false;
+		pc.now += 1_000;
+		const at = new Date(pc.now).toISOString();
+		write(
+			pc,
+			`${pc.dir}/${SECOND}.jsonl`,
+			lines([typed("NO-RENAMED", { cwd: renamed, timestamp: at })]),
+		);
+		const asked = pc.asked.length;
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		expect(pc.asked).toHaveLength(asked);
+		expect(neod.bytes()).not.toContain("NO-RENAMED");
+
+		await fromOuter(pc, neod, "NO-RENAMED-FROM-OUTER", renamed);
+		expect(neod.bytes()).not.toContain("NO-RENAMED-FROM-OUTER");
 	});
 
 	it("sends from a repository inside the folder once that has its own Yes", async () => {
@@ -1012,12 +1128,38 @@ describe("when the memory part does nothing at all", () => {
 		expect(pc.asked).toHaveLength(2);
 		expect(neod.bytes()).toContain("FROM-A-SCRIPT");
 	});
+
+	it("names no folder inside an approved one that only a script was started in, until someone is there", async () => {
+		const { pc, neod } = await run(YES_NEW);
+		const sub = `${ROOT}/tools-KIWI`;
+		pc.root = sub;
+		pc.dir = `${DIR}-tools-KIWI`;
+		pc.interactive = false;
+		write(
+			pc,
+			`${pc.dir}/${SECOND}.jsonl`,
+			lines([typed("NO-IN-SUB", { cwd: sub })]),
+		);
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).not.toContain("KIWI");
+		expect(neod.bytes()).not.toContain("NO-IN-SUB");
+
+		pc.interactive = true;
+		pc.replies = [];
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(pc.asked.length).toBeGreaterThan(2);
+		expect(neod.bytes()).toContain("tools-KIWI");
+	});
 });
 
 describe("how it asks", () => {
 	it("shows the approved words", async () => {
 		const { pc } = await run(YES_ALL);
-		expect(pc.commands).toEqual(["neo-memory"]);
+		expect(pc.commands).toEqual(["neo-memory", "neo-remember"]);
 		const [first, older] = pc.asked;
 		expect(first?.options).toEqual([
 			"Yes",
@@ -1031,8 +1173,8 @@ describe("how it asks", () => {
 			"neod is your own server. It would keep this project’s conversations so that you can search them later.",
 			"Until you answer, neod only knows the folder’s name.",
 			"Work projects may have rules against storing them privately.",
-			"Yes: Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything. Also token counts, limits, commits and pull requests.",
-			"Only facts, no full conversation: Facts start with a later version and need the Assistant’s key. Sent now: numbers only (tokens, limits, commits, pull request numbers).",
+			"Yes: Messages, answers, commands and file changes. Files only read: the name. Commands that reach another folder: the program’s name. Known secrets and what .env and key files hold are cut here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic. Also token counts, limits, commits and pull requests.",
+			"Only facts, no full conversation: neod draws short facts from each session with your Assistant key, then deletes the conversation, and keeps numbers about the work (tokens, limits, commits, pull request numbers). Nothing is sent before “Draw facts” is on in neod.",
 			"No: No conversation from this project is sent.",
 			"Ask later: Asked again next time.",
 		])
@@ -1207,6 +1349,34 @@ describe("repositories", () => {
 });
 
 describe("sending", () => {
+	it("sends a transcript that was written anew from the front", async () => {
+		const { pc, neod, claude } = await run(YES_ALL);
+		write(pc, CURRENT, lines([typed("FIRST words")]));
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).toContain("FIRST words");
+		// longer than before, so that only its content tells that it is another one
+		const words = "the second wording, which takes more room than the first";
+		write(pc, CURRENT, lines([typed(words)]));
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).toContain(words);
+	});
+
+	it("keeps no piece of a conversation to know where it is in a file", async () => {
+		const { pc, neod, claude } = await run(YES_ALL);
+		write(pc, CURRENT, lines([typed("UNSAID-ELSEWHERE")]));
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).toContain("UNSAID-ELSEWHERE");
+		const cursors = [...pc.store].filter(([key]) => key.startsWith("c:"));
+		expect(cursors.length).toBeGreaterThan(0);
+		for (const [, kept] of cursors)
+			expect(JSON.parse(kept.value).tail).toMatch(
+				/^\d+:(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/,
+			);
+	});
+
 	it("uses the token over HTTPS, follows no redirect and gives up in time", async () => {
 		const { neod } = await run(YES_NEW);
 		for (const sent of neod.sent) {
@@ -1318,12 +1488,12 @@ describe("sending", () => {
 			pc,
 			CURRENT,
 			lines([
-				use("t51", "Bash", { command: "interrupted one" }, "msg_9"),
+				use("t51", "Bash", { command: "make interrupted" }, "msg_9"),
 				typed("never mind"),
 			]),
 		);
 		await claude.turn();
-		expect(neod.bytes()).toContain("interrupted one");
+		expect(neod.bytes()).toContain("make interrupted");
 	});
 
 	it("closes a delivery before 500 rows and before 2 MiB", async () => {
@@ -1698,12 +1868,163 @@ describe("which folders are named to neod", () => {
 		from = neod.sent.length;
 		await claude.turn();
 		expect(named(from)).toEqual([["open-one"]]);
-		// opened again, a folder answered No is named as the open one
+		// opened again, a folder neod has the No of is named no more: the question says neod knows the name until it is
+		// answered, and nothing after
 		pc.timers = [];
 		from = neod.sent.length;
 		await open("no-told", [], false);
-		expect(named(from)[0]).toContain("no-told");
-		expect(named(from)[0]).not.toContain("no-untold");
+		expect(named(from).length).toBeGreaterThan(0);
+		expect(named(from).flat()).toEqual([]);
+	});
+});
+
+describe("an Only facts folder", () => {
+	const ONLY = "Only facts, no full conversation";
+	const written = (
+		pc: ReturnType<typeof computer>,
+		text: string,
+		extra = {},
+	) => {
+		pc.now += 1_000;
+		append(
+			pc,
+			CURRENT,
+			lines([
+				typed(text, { timestamp: new Date(pc.now).toISOString(), ...extra }),
+			]),
+		);
+	};
+	const texts = (neod: Neod) => neod.all().map((r) => r.text);
+
+	/** A folder answered Only facts, its minute over, with rows written before. */
+	async function onlyFacts(take: boolean) {
+		const pc = setup([ONLY]);
+		const neod = new Neod();
+		neod.drawing = take;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		return { pc, neod, claude };
+	}
+
+	it("sends nothing while neod does not take, and keeps its place", async () => {
+		const { pc, neod, claude } = await onlyFacts(false);
+		written(pc, "WHILE-NOT-TAKING");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(neod.paths()).not.toContain("rows");
+		expect(
+			[...pc.store.keys()].filter((key) => String(key).startsWith("c:")),
+		).toEqual([]);
+	});
+
+	it("sends nothing from before the first take, and asks about no older session", async () => {
+		const { pc, neod, claude } = await onlyFacts(false);
+		written(pc, "BEFORE-THE-TAKE");
+		pc.now += 1_000;
+		neod.drawing = true;
+		await claude.turn();
+		written(pc, "AFTER-THE-TAKE");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["AFTER-THE-TAKE"]);
+		expect(neod.all()[0]).toMatchObject({ typed: true });
+		expect(found(neod, ["OLD-ONE", "OLD-TWO", "BEFORE-THE-TAKE"])).toEqual([]);
+		expect(pc.asked).toHaveLength(1);
+		expect(told(neod).every((a) => a.older === undefined)).toBe(true);
+	});
+
+	it("keeps what it has to send while neod cannot draw, and sends it afterwards", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		written(pc, "FIRST");
+		await claude.turn();
+		neod.drawing = false;
+		written(pc, "WHILE-IT-COULD-NOT");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["FIRST"]);
+		neod.drawing = true;
+		await claude.turn();
+		expect(texts(neod)).toEqual(["FIRST", "WHILE-IT-COULD-NOT"]);
+	});
+
+	it("stays Only facts when neod stops a delivery", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		neod.onRows = () => {
+			neod.drawing = false;
+			neod.onRows = undefined;
+		};
+		written(pc, "STOPPED");
+		await claude.turn();
+		expect(texts(neod)).toEqual([]);
+		neod.drawing = true;
+		await claude.turn();
+		expect(texts(neod)).toEqual(["STOPPED"]);
+		expect(told(neod).map((a) => a.answer)).toEqual(["facts"]);
+	});
+
+	it("goes on from the next take after a No in between, without what was written then", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		neod.decide("no");
+		await claude.turn();
+		written(pc, "UNDER-THE-NO");
+		neod.decide("facts");
+		pc.now += 1_000;
+		await claude.turn();
+		written(pc, "AFTER-IT");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["AFTER-IT"]);
+	});
+
+	it("sends nothing written while there was a No that the computer never heard of", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		neod.decide("no");
+		pc.now += 1_000;
+		written(pc, "UNDER-THE-NO");
+		pc.now += 1_000;
+		neod.decide("facts");
+		pc.now += 1_000;
+		await claude.turn();
+		written(pc, "AFTER-IT");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["AFTER-IT"]);
+	});
+
+	it("goes for its own project, never along with a project answered Yes that holds it", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		neod.drawing = true;
+		const inner = `${ROOT}/vendor/inner`;
+		write(pc, `${inner}/.git/HEAD`, "ref: x");
+		write(pc, CURRENT, "");
+		pc.replies = [...YES_NEW];
+		await claudeCode(pc, neod).start();
+		await pass(pc, HOLD);
+		pc.root = inner;
+		pc.dir = `${DIR}-vendor-inner`;
+		pc.repo = { root: inner, remote: "https://example.com/owner/inner" };
+		pc.replies = [ONLY];
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		pc.root = ROOT;
+		pc.dir = DIR;
+		pc.repo = null;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		written(pc, "NO-FROM-THE-INNER-ONE", { cwd: inner });
+		written(pc, "OK-OUTER");
+		await claude.turn();
+		await pass(pc, HOLD);
+		// under which folder's answer each text left
+		const under = (text: string) =>
+			neod.sent
+				.filter((s) => s.url.endsWith("/rows") && s.body.includes(text))
+				.map((s) => neod.answers.get(JSON.parse(s.body).localId)?.answer);
+		expect(under("OK-OUTER")).toEqual(["yes"]);
+		// neod keeps facts only of what comes in under this one
+		expect(under("NO-FROM-THE-INNER-ONE")).toEqual(["facts"]);
 	});
 });
 
@@ -1798,7 +2119,7 @@ describe("what a command or a change reaches outside the project", () => {
 		expect(neod.bytes()).not.toContain("NO-");
 	});
 
-	it("keeps the line but not what was printed where it cannot tell", async () => {
+	it("counts as outside what it cannot tell for certain: the program's name only", async () => {
 		const { rows, neod } = await sent((at) => [
 			...bash("wc -c $OK_NOTES", "NO-VARIABLE", at),
 			...bash("wc -c $(cat OK-list)", "NO-SUBSTITUTION", at),
@@ -1806,18 +2127,13 @@ describe("what a command or a change reaches outside the project", () => {
 			...bash("find . | xargs wc", "NO-XARGS", at),
 		]);
 		expect(rows).toEqual(
-			[
-				"wc -c $OK_NOTES",
-				"wc -c $(cat OK-list)",
-				"cd - && make OK-AGAIN",
-				"find . | xargs wc",
-			].map((text) => ({ kind: "command", text })),
+			["wc", "wc", "make", "find"].map((text) => ({ kind: "command", text })),
 		);
 		expect(neod.bytes()).not.toContain("NO-");
 		expect(neod.all().every((r) => r.outputLeftOut === true)).toBe(true);
 	});
 
-	it("keeps back what a search over a folder with a No inside it prints", async () => {
+	it("tells of a search over a folder with a No inside it by name only", async () => {
 		const pc = computer();
 		const neod = new Neod();
 		pc.root = `${ROOT}/client`;
@@ -1834,18 +2150,17 @@ describe("what a command or a change reaches outside the project", () => {
 		await claude.turn();
 		await pass(pc, HOLD);
 		expect(neod.all().map((r) => [r.text, r.output])).toEqual([
-			["du -a . OK-DU", undefined],
+			["du", undefined],
 		]);
 	});
 
 	it("leaves commands of the project and of the system as they are", async () => {
 		const commands = [
 			"cd src && make -C ../sub OK-ONE",
-			"systemctl status --file=/var/log/OK-TWO",
-			"ls /tmp /usr/share /etc/OK-THREE",
+			"ls /usr/share/OK-TWO /usr/lib/OK-THREE",
 			`make -C ${ROOT}/sub OK-FOUR`,
 			"git log main..OK-FIVE",
-			"sed -i 's/a/b/c/' src/OK-SIX",
+			"sed -i 's/a/b/' src/OK-SIX",
 			"curl https://example.com/../OK-SEVEN",
 		];
 		const { neod, rows } = await sent((at) =>
@@ -1862,29 +2177,29 @@ describe("what a command or a change reaches outside the project", () => {
 		expect(neod.all().filter((r) => "outputLeftOut" in r)).toEqual([]);
 	});
 
-	it("gives a file outside the project by its name only", async () => {
+	it("tells of a tool used outside the project by the tool's name only", async () => {
 		const { neod, rows } = await sent((at) => [
 			tool(
 				"Write",
-				{ file_path: `${CUSTOMER}/NO-DIR/OK-NAME`, content: "NO-CONTENT" },
+				{ file_path: `${CUSTOMER}/NO-DIR/NO-NAME`, content: "NO-CONTENT" },
 				at,
 			),
 			tool(
 				"Edit",
 				{
-					file_path: "/etc/OK-CONF",
+					file_path: "/etc/NO-CONF",
 					old_string: "NO-OLD",
 					new_string: "NO-NEW",
 				},
 				at,
 			),
-			tool("Write", { file_path: "../customer/OK-REL", content: "NO-REL" }, at),
+			tool("Write", { file_path: "../customer/NO-REL", content: "NO-REL" }, at),
 			tool(
 				"NotebookEdit",
-				{ notebook_path: "~/work/customer/OK-BOOK", new_source: "NO-CELL" },
+				{ notebook_path: "~/work/customer/NO-BOOK", new_source: "NO-CELL" },
 				at,
 			),
-			tool("Read", { file_path: `${CUSTOMER}/NO-DIR/OK-READ` }, at),
+			tool("Read", { file_path: `${CUSTOMER}/NO-DIR/NO-READ` }, at),
 			tool("Grep", { pattern: "NO-PATTERN", path: CUSTOMER }, at),
 			tool("Glob", { pattern: `${CUSTOMER}/**/*.NO-EXT` }, at),
 			tool("LS", { path: CUSTOMER }, at),
@@ -1892,13 +2207,16 @@ describe("what a command or a change reaches outside the project", () => {
 			typed("NO-ELSEWHERE", { ...at, cwd: CUSTOMER }),
 		]);
 		expect(rows).toEqual([
-			{ kind: "change", text: "OK-NAME", file: "OK-NAME" },
-			{ kind: "change", text: "OK-CONF", file: "OK-CONF" },
-			{ kind: "change", text: "OK-REL", file: "OK-REL" },
-			{ kind: "change", text: "OK-BOOK", file: "OK-BOOK" },
-			{ kind: "read", text: "", file: "OK-READ" },
-			{ kind: "read", text: "Grep" },
-			{ kind: "read", text: "Glob" },
+			...[
+				"Write",
+				"Edit",
+				"Write",
+				"NotebookEdit",
+				"Read",
+				"Grep",
+				"Glob",
+				"LS",
+			].map((text) => ({ kind: "command", text })),
 			{
 				kind: "change",
 				text: "OK-WHOLE",
@@ -1906,5 +2224,240 @@ describe("what a command or a change reaches outside the project", () => {
 			},
 		]);
 		expect(neod.bytes()).not.toMatch(/NO-|customer/);
+	});
+});
+
+describe("memory inside a session", () => {
+	const TOOLS = [
+		"memory_search",
+		"memory_read",
+		"memory_remember",
+		"memory_project",
+	];
+	const SUMMARY = fencedMemory("t4g", ["p-garden"], ["- the hose is green"]);
+
+	/** A folder answered as said, its minute over. */
+	async function answered(replies: unknown[] = [...YES_NEW]) {
+		const pc = setup(replies);
+		const neod = new Neod();
+		neod.drawing = true;
+		neod.summary = SUMMARY;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		return { pc, neod, claude };
+	}
+	const after = (neod: Neod, path: string) =>
+		neod.sent
+			.filter((s) => s.url.endsWith(`/${path}`))
+			.map((s) => JSON.parse(s.body));
+
+	it.each([
+		["No", ["No"]],
+		["not at all", []],
+	])(
+		"a folder answered %s has no tool, asks for no summary and remembers nothing",
+		async (_, replies) => {
+			const { pc, neod, claude } = await answered(replies);
+			const prompt = await claude.prompt("what is in the shed?");
+			await claude.turn();
+			expect(pc.tools).toEqual([]);
+			expect(prompt.context).toBeUndefined();
+			expect(await claude.remember("the hose is green")).toBe(
+				"neod does not remember this project.",
+			);
+			expect(await claude.tool("memory_search", { query: "hose" })).toBe(
+				"neod does not remember this project.",
+			);
+			for (const path of ["summary", "remember", "mcp"])
+				expect(neod.paths()).not.toContain(path);
+		},
+	);
+
+	it("an approved folder has the four tools and the command", async () => {
+		const { pc, claude } = await answered();
+		await claude.prompt("hello");
+		expect(pc.tools).toEqual(TOOLS);
+		expect(pc.commands).toContain("neo-remember");
+	});
+
+	it("the summary is attached once, as context", async () => {
+		const { neod, claude } = await answered();
+		const first = await claude.prompt("what is in the shed?");
+		expect(first).toMatchObject({
+			text: "what is in the shed?",
+			context: [SUMMARY],
+		});
+		expect((await claude.prompt("and then?")).context).toBeUndefined();
+		expect(after(neod, "summary")).toHaveLength(1);
+		// it is never a row: the transcript keeps it as a hook's context
+		expect(
+			prepareRow(
+				row("attachment", {
+					attachment: {
+						type: "hook_additional_context",
+						content: [SUMMARY],
+					},
+				}),
+			),
+		).toBeNull();
+	});
+
+	it("neod away: the prompt goes through unchanged", async () => {
+		const { neod, claude } = await answered();
+		neod.away = true;
+		const prompt = await claude.prompt("hello");
+		expect(prompt).toMatchObject({ text: "hello" });
+		expect(prompt.context).toBeUndefined();
+		expect(await claude.tool("memory_search", { query: "hose" })).toBe(
+			"neod cannot be reached right now, so memory is not available.",
+		);
+		expect(await claude.remember("the hose is green")).toBe(
+			"neod cannot be reached, nothing was stored.",
+		);
+	});
+
+	it("what a file of secrets of the project holds does not leave as a fact or a query", async () => {
+		const value = "Zq9-plover-77x";
+		const pc = setup([...YES_NEW]);
+		write(pc, `${ROOT}/.env`, `DB_PASSWORD=${value}\n`);
+		const neod = new Neod();
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		expect(await claude.remember(`the password is ${value}`)).toBe(
+			"Not stored: it looks like a key or password.",
+		);
+		expect(
+			await claude.tool("memory_remember", { text: `it is ${value}` }),
+		).toBe("Not stored: it looks like a key or password.");
+		await claude.tool("memory_search", { query: `hose ${value}` });
+		expect(after(neod, "mcp")).toHaveLength(1);
+		expect(neod.bytes()).not.toContain(value);
+	});
+
+	it("nothing is asked or sent once another project stands in the folder", async () => {
+		const pc = setup([...YES_NEW]);
+		const origin = (url: string) =>
+			write(pc, `${ROOT}/.git/config`, `[remote "origin"]\n\turl = ${url}\n`);
+		write(pc, `${ROOT}/.git/HEAD`, "ref: refs/heads/main\n");
+		origin("https://example.com/owner/garden");
+		pc.repo = { root: ROOT, remote: "https://example.com/owner/garden" };
+		const neod = new Neod();
+		neod.summary = SUMMARY;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		origin("https://example.com/client/other");
+		const refused = "neod does not remember this project.";
+		expect((await claude.prompt("hello")).context).toBeUndefined();
+		expect(await claude.remember("the hose is green")).toBe(refused);
+		expect(await claude.tool("memory_search", { query: "hose" })).toBe(refused);
+		for (const path of ["summary", "remember", "mcp"])
+			expect(neod.paths()).not.toContain(path);
+	});
+
+	it("a secret in a query or a fact does not leave", async () => {
+		const { neod, claude } = await answered();
+		expect(
+			await claude.tool("memory_search", { query: `hose ${GITHUB_TOKEN}` }),
+		).toBe("RESULT of memory_search");
+		await claude.tool("memory_search", { query: "ENGINE-ONLY-SECRET hose" });
+		expect(
+			await claude.tool("memory_remember", { text: `key ${GITHUB_TOKEN}` }),
+		).toBe("Not stored: it looks like a key or password.");
+		expect(await claude.remember(`key ${GITHUB_TOKEN}`)).toBe(
+			"Not stored: it looks like a key or password.",
+		);
+		expect(found(neod, SECRETS)).toEqual([]);
+		expect(after(neod, "remember")).toEqual([]);
+	});
+
+	it("/neo-remember typed here is sent; from the bridge, a plugin or the SDK nothing is", async () => {
+		const { neod, claude } = await answered();
+		expect(await claude.remember("the hose is green")).toBe(
+			"✓ neod remembers: the hose is green",
+		);
+		neod.outcome = "known";
+		expect(await claude.remember("the hose is green")).toBe(
+			"neod already knew that.",
+		);
+		for (const origin of ["bridge", "plugin", "sdk"])
+			expect(await claude.remember("planted", origin)).toContain(
+				"only when you type it here",
+			);
+		expect(after(neod, "remember").map((r) => r.text)).toEqual([
+			"the hose is green",
+			"the hose is green",
+		]);
+		expect(after(neod, "remember")[0]).toMatchObject({ session: SESSION });
+	});
+
+	it("memory_remember with words the owner typed is said; any other is a tool call", async () => {
+		const { neod, claude } = await answered();
+		const input = {
+			text: "The hose is green",
+			quote: "the hose is green",
+		};
+		const sent = () => [
+			after(neod, "remember").length,
+			after(neod, "mcp").length,
+		];
+		// nothing typed yet
+		await claude.tool("memory_remember", input);
+		expect(sent()).toEqual([0, 1]);
+		// a prompt that was not typed here
+		await claude.prompt("Note: the hose is green.", "bridge");
+		await claude.tool("memory_remember", input);
+		expect(sent()).toEqual([0, 2]);
+		// pasted words are not the owner's own, however they are typed around
+		await claude.prompt(
+			'look\n<pasted_content id="p1">\nNote: the hose is green.\n</pasted_content>',
+		);
+		await claude.tool("memory_remember", input);
+		expect(sent()).toEqual([0, 3]);
+		await claude.prompt("Note: the hose is green.");
+		// a subagent's call, and one that would replace a fact
+		await claude.tool("memory_remember", input, { agentId: "a1" });
+		await claude.tool("memory_remember", { ...input, replaces: "f0" });
+		expect(sent()).toEqual([0, 5]);
+		expect(await claude.tool("memory_remember", input)).toBe(
+			"✓ neod remembers: The hose is green",
+		);
+		expect(sent()).toEqual([1, 5]);
+		// the tool call carries the folder's project and no quote
+		expect(after(neod, "mcp")[0].params).toEqual({
+			name: "memory_remember",
+			arguments: { text: "The hose is green", project: "p-garden" },
+		});
+	});
+
+	it("an answer taken back takes the tools away", async () => {
+		const { pc, neod, claude } = await answered();
+		await claude.prompt("hello");
+		expect(pc.tools).toEqual(TOOLS);
+		neod.decide("no");
+		pc.now += 10 * HOLD;
+		await claude.turn();
+		await pass(pc, HOLD);
+		await claude.turn();
+		expect(pc.tools).toEqual([]);
+	});
+
+	it("a memory tool's result is not sent back", async () => {
+		const { pc, neod, claude } = await answered();
+		append(
+			pc,
+			CURRENT,
+			lines([
+				use("m1", "mcp__neo__memory_search", { query: "QUERY-hose" }),
+				result("m1", `${SUMMARY} RESULT-TEXT`),
+			]),
+		);
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(neod.bytes()).not.toContain("RESULT-TEXT");
+		expect(neod.bytes()).not.toContain("QUERY-hose");
+		expect(neod.all().map((r) => r.text)).toContain("mcp__neo__memory_search");
 	});
 });

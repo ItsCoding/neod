@@ -241,3 +241,72 @@ describe("delete", () => {
 		expect(readdirSync(join(folder(), ".trash"))).toHaveLength(2);
 	});
 });
+
+describe("erasing what a deletion of Memory's data takes", () => {
+	const laptop = (project: string, device = "laptop") =>
+		({ by: "computer", device, project }) as const;
+	const left = async () => (await files.list()).files.map((f) => f.name).sort();
+	const trashed = () =>
+		existsSync(join(folder(), ".trash"))
+			? readdirSync(join(folder(), ".trash")).map((name) =>
+					name.replace(/^\d+-/, ""),
+				)
+			: [];
+
+	beforeEach(async () => {
+		await files.write("shed.md", "shed", laptop("p-shed"), false);
+		await files.write("shed-old.md", "old", laptop("p-shed"), false);
+		await files.write("shed-tower.md", "t", laptop("p-shed", "tower"), false);
+		await files.write("beds.md", "beds", laptop("p-beds"), false);
+		await files.write("own.md", "own", assistant, false);
+		await files.delete("shed-old.md");
+	});
+
+	test("a project: its files are gone for good, also those in the trash", async () => {
+		await files.erase({ project: "p-shed" });
+		expect(await left()).toEqual(["beds.md", "own.md"]);
+		expect(trashed()).toEqual([]);
+		expect(existsSync(join(folder(), "shed.md"))).toBe(false);
+	});
+
+	test("a project on some computers only", async () => {
+		await files.erase({ project: "p-shed", devices: ["tower"] });
+		expect(await left()).toEqual(["beds.md", "own.md", "shed.md"]);
+		expect(trashed()).toEqual(["shed-old.md"]);
+	});
+
+	test("what one computer wrote", async () => {
+		await files.erase({ device: "laptop" });
+		expect(await left()).toEqual(["own.md", "shed-tower.md"]);
+		expect(trashed()).toEqual([]);
+	});
+
+	test("everything: what computers wrote; what was written on the server stays", async () => {
+		await files.erase("computers");
+		expect(await left()).toEqual(["own.md"]);
+		expect(trashed()).toEqual([]);
+	});
+
+	test("a file that is gone already does not stop it", async () => {
+		rmSync(join(folder(), "shed.md"));
+		await files.erase({ project: "p-shed" });
+		expect(await left()).toEqual(["beds.md", "own.md"]);
+		expect(
+			db.$client
+				.prepare("select name from memory_agent_file order by name")
+				.all(),
+		).toEqual([{ name: "beds.md" }, { name: "own.md" }]);
+	});
+
+	test("the sweep forgets what it removed", async () => {
+		clock += 31 * DAY;
+		await files.sweep();
+		expect(
+			db.$client
+				.prepare(
+					"select count(*) as n from memory_agent_file where name like '.trash/%'",
+				)
+				.get(),
+		).toEqual({ n: 0 });
+	});
+});

@@ -2,6 +2,7 @@ import { MemoryDrawSettings } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeAnthropic,
+	type FakeTurn,
 	startFakeAnthropic,
 } from "../../../../../tests/support/fake-anthropic/server.js";
 import { createUsage } from "../../assistant/usage.js";
@@ -158,6 +159,14 @@ describe("the monthly limit", () => {
 		expect(fake.requests()).toEqual([]);
 	});
 
+	test("says whether all the calls of a session still fit", () => {
+		const s = setup({ limitUsd: 1 });
+		s.spend(800_000);
+		// each call could cost a little over $0.08
+		expect(s.model.affords([call, call])).toBe(true);
+		expect(s.model.affords([call, call, call])).toBe(false);
+	});
+
 	test("counts Memory's own calls only", async () => {
 		const s = setup({ limitUsd: 1 });
 		s.usage.recordMaintenance(
@@ -204,7 +213,7 @@ describe("cost and failures", () => {
 
 	test("a refusal, a cut answer, a schema miss and a 529 each give their code, and what was answered is paid", async () => {
 		const s = setup();
-		const turns = [
+		const turns: [string, FakeTurn][] = [
 			["refused", { ...answer([]), stopReason: "refusal" as const }],
 			[
 				"cut",
@@ -219,7 +228,7 @@ describe("cost and failures", () => {
 				{ ...answer(), content: [{ type: "text" as const, text: "no json" }] },
 			],
 			["invalid", { ...answer(), content: answer("none").content }],
-		] as const;
+		];
 		for (const [code, turn] of turns) {
 			fake.script([turn]);
 			await expect(s.model.draw(call), code).resolves.toEqual({

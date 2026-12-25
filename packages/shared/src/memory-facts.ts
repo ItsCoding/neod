@@ -3,7 +3,14 @@
 
 import { z } from "zod";
 import { ASSISTANT_DEFAULT_MODEL, AssistantModel } from "./assistant.js";
-import { MemoryId } from "./memory.js";
+import {
+	MemoryAnswer,
+	MemoryId,
+	MemoryLocalId,
+	MemorySearchReply,
+	MemoryTitle,
+	Passage,
+} from "./memory.js";
 
 /** What the owner writes, and the Assistant's notes. Characters are code points, as for a note. */
 export const MEMORY_FACT_TEXT_MAX = 2000;
@@ -22,9 +29,16 @@ export const MemoryFactKind = z.enum([
 	"fact",
 ]);
 export type MemoryFactKind = z.infer<typeof MemoryFactKind>;
-/** How far a fact is trusted. Set by neod's code, never by a model or by a request. */
-export const MemoryFactLevel = z.enum(["owner", "said", "guess"]);
+/**
+ * How far a fact is trusted. Set by neod's code, never by a model or by a request, and stored: it does not change when the
+ * quote goes. `seen`: a sentence in a conversation says it, but not one the owner typed; trusted no more than a guess.
+ */
+export const MemoryFactLevel = z.enum(["owner", "said", "seen", "guess"]);
 export type MemoryFactLevel = z.infer<typeof MemoryFactLevel>;
+
+/** Whether a fact counts as the owner's: only such a one is told at a session's start and speaks against another. */
+export const memoryFactTold = (level: MemoryFactLevel): boolean =>
+	level === "owner" || level === "said";
 export const MemoryFactState = z.enum(["current", "replaced", "wrong"]);
 export type MemoryFactState = z.infer<typeof MemoryFactState>;
 /** The way a fact came in. */
@@ -144,3 +158,63 @@ export function memoryProjectsOf(output: string): string[] {
 	if (!header || second !== NOTICE) return [];
 	return (header[1] as string).split(" ").filter(Boolean);
 }
+
+// ------------------------------------------------------------------------------------------------- what a computer asks
+
+/** What a session of this folder is told at its start. */
+export const SummaryRequest = z.strictObject({
+	v: z.literal(1),
+	localId: MemoryLocalId,
+});
+export type SummaryRequest = z.infer<typeof SummaryRequest>;
+
+/** `text` empty: nothing to tell. `project`: given when the folder is answered Yes or Only facts. */
+export const SummaryReply = z.strictObject({
+	text: z.string().max(MEMORY_SUMMARY_MAX),
+	project: MemoryId.optional(),
+});
+export type SummaryReply = z.infer<typeof SummaryReply>;
+
+/** What the owner asked neod to remember with a command in a session of this folder. */
+export const RememberRequest = z.strictObject({
+	v: z.literal(1),
+	localId: MemoryLocalId,
+	session: MemoryId.optional(),
+	text: z.string().min(1).max(MEMORY_FACT_DRAWN_MAX),
+	kind: MemoryFactKind.optional(),
+});
+export type RememberRequest = z.infer<typeof RememberRequest>;
+
+export const RememberReply = z.union([
+	z.strictObject({
+		id: MemoryId.nullable(),
+		outcome: z.enum(["added", "known", "contradiction", "secret"]),
+	}),
+	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+]);
+export type RememberReply = z.infer<typeof RememberReply>;
+
+/** A fact as the app lists it: with why the owner is asked to look at it, and where it comes from. */
+const FoundFact = MemoryFact.extend({
+	doubt: z.enum(["contradicts", "permission"]).nullable(),
+	/** The title of the conversation or chat it comes from; null: it is no longer kept. */
+	sourceTitle: z.string().nullable().optional(),
+});
+
+/** The app's search: the conversations, and for the owner alone the facts and Assistant chats that match. */
+export const MemoryAppSearchReply = MemorySearchReply.extend({
+	facts: z.array(FoundFact).max(10).optional(),
+	chats: z
+		.array(
+			z.strictObject({
+				chat: z.string().min(1),
+				title: MemoryTitle,
+				at: At,
+				best: Passage,
+				more: z.array(Passage).max(20),
+			}),
+		)
+		.max(20)
+		.optional(),
+});
+export type MemoryAppSearchReply = z.infer<typeof MemoryAppSearchReply>;

@@ -18,6 +18,8 @@ export interface PendingApproval {
 	summary: string;
 	/** The input the model gave, exactly (parsed). Only the owner's authenticated watch and `chats.get` carry it to the page. */
 	input: unknown;
+	/** The server's own lines about the call (`ToolDef.card`). */
+	card?: ApprovalRequest["card"];
 }
 
 interface Entry {
@@ -29,6 +31,13 @@ const SUMMARY_INPUT_CHARS = 200;
 
 /** The line of a card: what is asked, on which machine, and the start of the input. Never a secret the tool would not show the owner. */
 export function summaryOf(request: ApprovalRequest): string {
+	// a card the server composed says it all, uncut: the owner allows exactly what stands there
+	const { card } = request;
+	if (card)
+		return [
+			card.title,
+			...card.lines.map((line) => `${line.label}: ${line.text}`),
+		].join(" · ");
 	// the box a call names is on the card even when the input that names it is cut off below
 	const box = (request.input as { box?: unknown } | null | undefined)?.box;
 	const on =
@@ -88,6 +97,7 @@ export function createApprovals(events: ApprovalEvents) {
 				...(request.machine !== undefined && { machine: request.machine }),
 				summary: summaryOf(request),
 				input: request.input,
+				...(request.card && { card: request.card }),
 			};
 			return new Promise<OwnerAnswer>((resolve) => {
 				entries.set(pending.approvalId, { pending, resolve });

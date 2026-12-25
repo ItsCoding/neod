@@ -777,6 +777,11 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	}
 
 	const compose: ComposeRunner = {
+		// nothing here is limited
+		async closedBuildInput() {
+			return null;
+		},
+
 		async config(p, opts) {
 			return readProject(p, opts.interpolate);
 		},

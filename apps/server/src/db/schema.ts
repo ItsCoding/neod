@@ -2673,6 +2673,8 @@ export const memoryAnswer = sqliteTable(
 			.default(false),
 		/** The folder as the app shows it (the home folder as `~`), sent with a Yes. */
 		folder: text("folder"),
+		/** When the Yes in force began; a computer sends nothing written before it. */
+		yesAt: integer("yes_at"),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(

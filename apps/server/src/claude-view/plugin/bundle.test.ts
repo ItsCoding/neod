@@ -14,7 +14,7 @@ const pluginDir = dirname(fileURLToPath(import.meta.url));
 const genPath = join(pluginDir, "bundle.gen.ts");
 
 describe("the embedded bundle", () => {
-	// The mod cannot import a package: the two shared modules it needs are copied beside it, byte for byte.
+	// The mod cannot import a package: the shared modules it needs are copied beside it, byte for byte.
 	it("the mod's copies of the shared modules are the modules", () => {
 		for (const name of SHARED_COPIES) {
 			const source = readFileSync(
@@ -61,9 +61,9 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"35cbcc99fbc89922d55f96e126abbe063566a2edd944146d8b9f6a7f11096164",
+				"b9953deb418811a4f73028910612e268aeba623403b5cc9f2862cab3db759975",
 			"1.5.0":
-				"b1acfd81dc31aa993a420d84da60ae297df287ee46f891e631c968221accfbd8",
+				"19fe237ae070bf3ffe0987c4fee9647b43a172ff4016bd4bad50b6ab5749955d",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -83,13 +83,24 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/activity.ts", 0o644],
 			["neo/hooks/memory/ask.ts", 0o644],
 			["neo/hooks/memory/counts.ts", 0o644],
+			["neo/hooks/memory/folders.ts", 0o644],
+			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
-			["neo/hooks/memory/memory-paths.ts", 0o644],
+			["neo/hooks/memory/memory-code.ts", 0o644],
+			["neo/hooks/memory/memory-outputs.ts", 0o644],
+			["neo/hooks/memory/memory-quote.ts", 0o644],
+			["neo/hooks/memory/memory-reach.ts", 0o644],
 			["neo/hooks/memory/memory-rows.ts", 0o644],
 			["neo/hooks/memory/memory-secrets.ts", 0o644],
+			["neo/hooks/memory/memory-shell.ts", 0o644],
+			["neo/hooks/memory/memory-tools.ts", 0o644],
+			["neo/hooks/memory/memory-values.ts", 0o644],
 			["neo/hooks/memory/rows.ts", 0o644],
+			["neo/hooks/memory/scan.ts", 0o644],
 			["neo/hooks/memory/send.ts", 0o644],
 			["neo/hooks/memory/state.ts", 0o644],
+			["neo/hooks/memory/summary.ts", 0o644],
+			["neo/hooks/memory/tools.ts", 0o644],
 		]);
 		const market = JSON.parse(
 			BUNDLE.files.find((f) => f.path === ".claude-plugin/marketplace.json")
@@ -137,6 +148,14 @@ describe("the embedded bundle", () => {
 					join(folder, `${target}.ts`),
 				);
 		}
+	});
+
+	it("names every environment variable as it is, or Claude Code does not load the mod", () => {
+		const calls = BUNDLE.files
+			.filter((f) => f.path.endsWith(".ts"))
+			.flatMap(({ content }) => content.match(/\$\.env\.\w+\([^,)]*/g) ?? []);
+		expect(calls.length).toBeGreaterThan(3);
+		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
 	it("is version 1.5.0 and carries the mod from its one source, the hooks beside the module", () => {

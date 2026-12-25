@@ -43,8 +43,20 @@ describe("wordsForSearch", () => {
 		expect(wordsForSearch("disk full", true)).toEqual(["disk", "full"]);
 	});
 
-	it("searches only the names of a long question", () => {
-		const words = (q: string) => wordsForSearch(q, true);
+	const namesOnly = { namesOnly: true };
+
+	it("searches every word of a long question as it stands", () => {
+		expect(wordsForSearch("why does neo.service stop", true)).toEqual([
+			"why",
+			"does",
+			"neo",
+			"service",
+			"stop",
+		]);
+	});
+
+	it("searches only the names of a long question, when the rule is on", () => {
+		const words = (q: string) => wordsForSearch(q, true, namesOnly);
 		expect(words("why do I get ECONNREFUSED after the update")).toEqual([
 			"ECONNREFUSED",
 		]);
@@ -78,14 +90,26 @@ describe("wordsForSearch", () => {
 
 	it("may find no name at all", () => {
 		expect(
-			wordsForSearch("why does the machine get so slow at night", true),
+			wordsForSearch(
+				"why does the machine get so slow at night",
+				true,
+				namesOnly,
+			),
 		).toEqual([]);
 		// a capital at the start, abbreviations and apostrophes name nothing
 		expect(
-			wordsForSearch("Wann war z.B. das Backup e.g. so langsam", true),
+			wordsForSearch(
+				"Wann war z.B. das Backup e.g. so langsam",
+				true,
+				namesOnly,
+			),
 		).toEqual([]);
 		expect(
-			wordsForSearch("the users' files and the servers' logs are gone", true),
+			wordsForSearch(
+				"the users' files and the servers' logs are gone",
+				true,
+				namesOnly,
+			),
 		).toEqual([]);
 	});
 
@@ -97,12 +121,6 @@ describe("wordsForSearch", () => {
 
 	it("finds a name behind the 32nd word", () => {
 		const long = `${Array.from({ length: 40 }, (_, i) => `word${"x".repeat(i)}`).join(" ")} ECONNRESET`;
-		expect(wordsForSearch(long, true)).toEqual(["ECONNRESET"]);
-	});
-
-	it("can have the name rule switched off", () => {
-		expect(
-			wordsForSearch("why does neo.service stop", true, { namesOnly: false }),
-		).toEqual(["why", "does", "neo", "service", "stop"]);
+		expect(wordsForSearch(long, true, namesOnly)).toEqual(["ECONNRESET"]);
 	});
 });

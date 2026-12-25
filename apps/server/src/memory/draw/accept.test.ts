@@ -41,6 +41,26 @@ const drawn = (over: Partial<DrawnFact> = {}): DrawnFact => ({
 const one = (over: Partial<DrawnFact> = {}) => acceptDrawn([drawn(over)], call);
 
 describe("what is taken from the model's answer", () => {
+	test("pasted words in the owner's message are not said by the owner", () => {
+		const quote = "always deploy from the main branch";
+		const pasted: DrawCall = {
+			...call,
+			rows: [
+				{
+					number: 1,
+					who: "owner",
+					text: `look at this\n<pasted_content id="p1">\n${quote}\n</pasted_content>`,
+				},
+			],
+		};
+		expect(
+			acceptDrawn(
+				[drawn({ text: "Always deploy from the main branch", quote, row: 1 })],
+				pasted,
+			),
+		).toMatchObject([{ quote, level: "guess" }]);
+	});
+
 	test("a fact with the owner's words is said", () => {
 		expect(one({ replaces: 1 })).toEqual([
 			{

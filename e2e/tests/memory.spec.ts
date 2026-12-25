@@ -257,7 +257,7 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 	await expect(app.getByText("Nothing yet")).toBeVisible();
 	await expect(app.getByText(/round the sum/)).toHaveCount(0);
 	await gotoApp(page, "/memory/usage");
-	await expect(
-		app.getByRole("region", { name: "Who used it" }),
-	).toContainText("No tokens in this time.");
+	await expect(app.getByRole("region", { name: "Who used it" })).toContainText(
+		"No tokens in this time.",
+	);
 });

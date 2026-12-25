@@ -915,6 +915,27 @@ describe("what a failed rsync says", () => {
 		}
 	});
 
+	test("rsync missing is told when zsh or fish is the login shell there", () => {
+		for (const line of [
+			"zsh:1: command not found: rsync",
+			"zsh: command not found: rsync",
+			"fish: Unknown command: rsync",
+			"fish: Unknown command 'rsync'",
+		])
+			expect(
+				describeRsyncFailure(12, [line, ...closed], { elevate: false }),
+			).toBe("rsync is not installed on the server");
+		expect(
+			describeRsyncFailure(
+				12,
+				["zsh:1: command not found: rsyncd", ...closed],
+				{
+					elevate: false,
+				},
+			),
+		).not.toBe("rsync is not installed on the server");
+	});
+
 	test("a shell line about another command is not rsync missing", () => {
 		const said = describeRsyncFailure(
 			12,

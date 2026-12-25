@@ -3,11 +3,13 @@ import {
 	type Computer,
 	claudeCode,
 	computer,
+	DIR,
 	Neod,
 	pass,
 	ROOT,
 	SESSION,
 	START,
+	write,
 } from "./mod-memory-harness.js";
 
 // What a folder answered No reports: token sums per hour and model, and nothing that says which folder. Made-up data only.
@@ -205,5 +207,39 @@ describe("a folder answered No", () => {
 		expect(after).not.toContain("activity");
 		expect(after).not.toContain("rows");
 		expect(total(neod)).toBe(10);
+	});
+
+	it("once neod has the No, the folder is named no more: not by name, not by id", async () => {
+		const { neod, step, turn, claude } = await session(["No"]);
+		const localId = [...neod.answers.keys()][0] as string;
+		const before = neod.sent.length;
+		await step();
+		await turn();
+		await turn();
+		// a later start in the same folder
+		await claude.start();
+		await turn();
+		const after = neod.sent.slice(before);
+		expect(after.map((sent) => sent.url.split("/").at(-1))).toContain("counts");
+		for (const { body } of after) {
+			expect(body).not.toContain(localId);
+			expect(body).not.toContain("garden");
+		}
+	});
+
+	it("a No turned Yes in neod is still heard", async () => {
+		const { pc, neod, turn } = await session(["No"]);
+		write(pc, `${DIR}/${SESSION}.jsonl`, "");
+		neod.decide("yes");
+		await turn();
+		await pass(pc, HOUR);
+		write(
+			pc,
+			`${DIR}/${SESSION}.jsonl`,
+			`${JSON.stringify({ type: "user", uuid: "aaaaaaaa-0000-4000-8000-000000000001", timestamp: new Date(pc.now).toISOString(), cwd: ROOT, origin: { kind: "human" }, message: { role: "user", content: "SAID-AFTER-THE-YES" } })}\n`,
+		);
+		await turn();
+		await pass(pc, HOUR);
+		expect(neod.bytes()).toContain("SAID-AFTER-THE-YES");
 	});
 });

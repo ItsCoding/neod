@@ -19,6 +19,7 @@ import {
 	ROOT,
 	SESSION,
 	START,
+	write,
 } from "./mod-memory-harness.js";
 
 // What the mod reports about the work: tokens, limits, cost, commits and pull requests, and above all what it does not report.
@@ -50,7 +51,8 @@ const logged = (
 	sha: string,
 	subject = SUBJECT,
 	email = EMAIL,
-	at = START + 1000,
+	// after the answer: nothing from before it leaves
+	at = START + 10_000,
 ) =>
 	`\0${sha}\t${at / 1000}\t${email}\trefs/heads/feat/beds\t${subject}\n\n3\t1\tsrc/NAME-beds.ts\n-\t-\tpicture.png\n`;
 
@@ -70,9 +72,14 @@ const usage = (extra: object = {}) => ({
 	...extra,
 });
 
-async function session(replies: string[], change: Partial<Computer> = {}) {
+async function session(
+	replies: string[],
+	change: Partial<Computer> = {},
+	drawing = false,
+) {
 	const pc = Object.assign(computer(), { replies: [...replies] }, change);
 	const neod = new Neod();
+	neod.drawing = drawing;
 	const claude = claudeCode(pc, neod);
 	await claude.start();
 	await pass(pc, 90_000);
@@ -172,7 +179,7 @@ describe("what a folder answered Yes reports", () => {
 		expect(s.of("commit")).toEqual([
 			{
 				type: "commit",
-				at: START + 1000,
+				at: START + 10_000,
 				sha: SHA,
 				branch: "feat/beds",
 				added: 3,
@@ -187,9 +194,19 @@ describe("what a folder answered Yes reports", () => {
 		expect(s.neod.bytes()).not.toContain(EMAIL);
 	});
 
+	it("a commit from before the Yes stays here", async () => {
+		const s = await session(YES, {
+			repo,
+			git: fakeGit(logged(SHA, SUBJECT, EMAIL, START + 1000)),
+		});
+		await s.turn();
+		expect(s.of("commit")).toEqual([]);
+		expect(s.neod.bytes()).not.toContain(SUBJECT);
+	});
+
 	it("a commit Claude made is marked", async () => {
 		const s = await session(YES, { repo, git: fakeGit("") });
-		await s.claude.tool(
+		await s.claude.toolCall(
 			{ tool: "Bash", command: "git commit -m beds" },
 			{
 				result: {
@@ -215,16 +232,14 @@ describe("what a folder answered Yes reports", () => {
 	});
 
 	it("with older sessions allowed, the last 30 days are looked at", async () => {
-		const s = await session(["Yes", "Yes, send these"], {
+		const pc = computer();
+		for (const name of ["older-a", "older-b"])
+			write(pc, `${pc.dir}/${name}.jsonl`, "{}\n", START - 48 * HOUR);
+		const s = await session(["Yes", "Yes, send these 2 sessions"], {
+			files: pc.files,
 			repo,
 			git: fakeGit(logged(SHA, SUBJECT, EMAIL, START - 24 * HOUR)),
 		});
-		// no older session here, so the second question is not asked: the answer is given in neod
-		for (const project of s.neod.answers.values()) {
-			project.older = true;
-			project.revision++;
-		}
-		await s.turn();
 		await s.turn();
 		expect(s.of("commit")).toHaveLength(1);
 	});
@@ -232,7 +247,7 @@ describe("what a folder answered Yes reports", () => {
 	it("a pull request of this repository, and nothing of another", async () => {
 		const s = await session(YES, { repo });
 		const bash = (pr: object) =>
-			s.claude.tool(
+			s.claude.toolCall(
 				{ tool: "Bash", command: "gh pr create" },
 				{ result: { gitOperation: { pr } } },
 			);
@@ -264,7 +279,7 @@ describe("what a folder answered Yes reports", () => {
 			{ result: { gitOperation: { pr: { number: "x" }, commit: {} } } },
 			{ deny: "no" },
 		]) {
-			const answered = await s.claude.tool(
+			const answered = await s.claude.toolCall(
 				{ tool: "Bash", command: "ls" },
 				result,
 			);
@@ -300,9 +315,29 @@ describe("what does not leave", () => {
 		expect(s.pc.ran).toEqual([]);
 	});
 
+	it("an Only facts folder sends nothing before neod draws facts, and notes nothing", async () => {
+		const s = await session(FACTS, {
+			repo,
+			git: fakeGit(logged(SHA)),
+			rateLimits: [{ kind: "five_hour", percentUsed: 40, resetsAt: RESET }],
+		});
+		await s.step();
+		await s.turn();
+		expect(s.neod.paths()).not.toContain("activity");
+		expect(await s.claude.queued()).toBe(0);
+		expect(s.pc.ran).toEqual([]);
+	});
+
 	it("an Only facts folder sends numbers: no subject, no branch, no address", async () => {
-		const s = await session(FACTS, { repo, git: fakeGit(logged(SHA)) });
-		await s.claude.tool(
+		const s = await session(
+			FACTS,
+			{
+				repo,
+				git: fakeGit(logged(SHA, SUBJECT, EMAIL, START + 80_000)),
+			},
+			true,
+		);
+		await s.claude.toolCall(
 			{ tool: "Bash", command: "gh pr create" },
 			{
 				result: {
@@ -345,6 +380,50 @@ describe("what does not leave", () => {
 		});
 		await s.turn();
 		expect(s.pc.ran).toEqual([]);
+	});
+
+	it("what the .env holds is cut from a commit subject and a branch", async () => {
+		const s = await session(YES, { repo, git: fakeGit("") });
+		write(s.pc, `${ROOT}/.env`, "PUMP_TOKEN=s3cr3tPumpValue9x\n");
+		s.pc.git = fakeGit(logged(SHA, "use s3cr3tPumpValue9x for the pump"));
+		await s.turn();
+		expect(s.of("commit")[0]?.subject).toContain("for the pump");
+		expect(s.neod.bytes()).not.toContain("s3cr3tPumpValue9x");
+	});
+
+	it("what waited is not sent once the folder became another project", async () => {
+		const s = await session(YES, { repo, git: fakeGit("") });
+		s.neod.away = true;
+		s.pc.git = fakeGit(logged(SHA));
+		await s.step();
+		await s.turn();
+		expect(await s.claude.queued()).toBeGreaterThan(0);
+		write(
+			s.pc,
+			`${ROOT}/.git/config`,
+			'[remote "origin"]\n\turl = https://github.com/example-user/other-project.git\n',
+		);
+		s.neod.away = false;
+		await pass(s.pc, 3_600_000);
+		await s.turn();
+		expect(s.neod.paths()).not.toContain("activity");
+		expect(await s.claude.queued()).toBe(0);
+	});
+
+	it("what was noted in a folder that is gone waits", async () => {
+		const s = await session(YES, { repo, git: fakeGit("") });
+		s.neod.away = true;
+		s.pc.git = fakeGit(logged(SHA));
+		await s.step();
+		await s.turn();
+		for (const path of [...s.pc.files.keys()])
+			if (path.startsWith(`${ROOT}/`)) s.pc.files.delete(path);
+		s.pc.folders.clear();
+		s.neod.away = false;
+		await pass(s.pc, 3_600_000);
+		await s.turn();
+		expect(s.neod.paths()).not.toContain("activity");
+		expect(await s.claude.queued()).toBeGreaterThan(0);
 	});
 
 	it("what waits is dropped when the answer turns to No", async () => {
@@ -430,8 +509,8 @@ describe("git is run so that a repository starts nothing", () => {
 			PATH: process.env.PATH ?? "",
 			HOME: dir,
 			GIT_CONFIG_NOSYSTEM: "1",
-			GIT_AUTHOR_DATE: new Date(START + 1000).toISOString(),
-			GIT_COMMITTER_DATE: new Date(START + 1000).toISOString(),
+			GIT_AUTHOR_DATE: new Date(START + 10_000).toISOString(),
+			GIT_COMMITTER_DATE: new Date(START + 10_000).toISOString(),
 		};
 		const git = (...args: string[]) =>
 			execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });

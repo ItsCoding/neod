@@ -20,6 +20,10 @@ export type DrawFail =
 
 export interface DrawModel {
 	ready(): "ready" | "no-key" | "limit" | "off";
+	/** Whether there is an API key, switched on or not. */
+	keyed(): boolean;
+	/** Whether all of these calls still fit below the limit: none of them is made for nothing then. */
+	affords(calls: DrawCall[]): boolean;
 	draw(
 		call: DrawCall,
 		signal?: AbortSignal,
@@ -50,6 +54,10 @@ export const worstCaseMicros = (model: string, chars: number) =>
 		cacheReadTokens: 0,
 	});
 
+/** The characters a call sends. */
+export const charsOf = (call: DrawCall) =>
+	DRAW_SYSTEM.length + drawPrompt(call).length;
+
 export function createDrawModel(deps: DrawModelDeps): DrawModel {
 	const { usage, log } = deps;
 	/** One call at a time, so that two cannot pass the limit together. */
@@ -71,7 +79,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		signal?: AbortSignal,
 	): ReturnType<DrawModel["draw"]> {
 		const prompt = drawPrompt(call);
-		const code = blocked(prompt.length + DRAW_SYSTEM.length);
+		const code = blocked(charsOf(call));
 		if (code) return { ok: false, code };
 		const { model } = deps.settings();
 		let tokens: CountedTokens | undefined;
@@ -142,6 +150,18 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		ready() {
 			// room for a whole call: what is taken in must be drawable
 			return blocked(DRAW_CHARS) ?? "ready";
+		},
+		keyed: () => !!deps.apiKey(),
+		affords(calls) {
+			const settings = deps.settings();
+			const worst = calls.reduce(
+				(sum, call) => sum + worstCaseMicros(settings.model, charsOf(call)),
+				0,
+			);
+			return (
+				usage.sourceMonthMicros("memory") + worst <=
+				settings.limitUsd * 1_000_000
+			);
 		},
 		draw(call, signal) {
 			const run = tail.then(() => ask(call, signal));

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import {
 	type AnswerRequest,
+	type HelloReply,
 	MEMORY_BODY_MAX,
 	type MemoryRow,
 } from "@neo/shared";
@@ -12,6 +13,9 @@ import {
 	audit,
 	memoryAnswer,
 	memoryDevice,
+	memoryDraw,
+	memoryFact,
+	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -160,7 +164,16 @@ const rows = (
 	list: unknown[],
 	session = "claude-session-1",
 	extra: Record<string, unknown> = {},
-) => post("rows", { v: 1, localId, session, rows: list, ...extra }, c.token);
+) => {
+	// as the plugin does: it names the Yes it goes by
+	const gate = memory.projects.gate(c.device, localId);
+	const yesAt = gate.allowed ? (gate.yesAt ?? undefined) : undefined;
+	return post(
+		"rows",
+		{ v: 1, localId, session, yesAt, rows: list, ...extra },
+		c.token,
+	);
+};
 
 const sessions = () => h.db.select().from(memorySession).all();
 const stored = async (at = 0) => {
@@ -198,6 +211,31 @@ describe("who is let in", () => {
 			session: "s1",
 			rows: [message("u1")],
 		}),
+		mcp: () => ({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		activity: () => ({
+			v: 1,
+			localId: randomUUID(),
+			session: "s1",
+			events: [
+				{ type: "limit", at: 1, window: "five_hour", percent: 1, account: "" },
+			],
+		}),
+		counts: () => ({
+			v: 1,
+			batch: randomUUID(),
+			hours: [
+				{
+					hour: 0,
+					model: "claude-opus-5-6",
+					input: 1,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+				},
+			],
+		}),
+		summary: () => ({ v: 1, localId: randomUUID() }),
+		remember: () => ({ v: 1, localId: randomUUID(), text: "x" }),
 	};
 	const written = () => [
 		h.db.select().from(memoryProject).all().length,
@@ -266,20 +304,36 @@ describe("who is let in", () => {
 		expect(written()).toEqual(before);
 	});
 
-	test("after five wrong tokens an address pauses", async () => {
+	test("after five wrong tokens further wrong ones pause; a good token from the same address is still served", async () => {
 		const c = await computer();
-		for (let i = 0; i < 5; i++)
+		const removed = await computer("tower");
+		memory.devices.remove(removed.device);
+		for (let i = 0; i < 4; i++)
 			expect(
 				(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
 			).toBe(401);
-		const res = await post("hello", bodies.hello?.(), c.token);
-		expect(res.statusCode).toBe(429);
-		expect(res.json()).toEqual({ error: "later", retryAfter: 900 });
-		expect(res.headers["retry-after"]).toBe("900");
+		// a removed computer behind the same address goes on asking
+		expect(
+			(await post("hello", bodies.hello?.(), removed.token)).statusCode,
+		).toBe(401);
+		for (const token of ["neo_wrong", removed.token, undefined]) {
+			const res = await post("hello", bodies.hello?.(), token);
+			expect(res.statusCode).toBe(429);
+			expect(res.json()).toEqual({ error: "later", retryAfter: 900 });
+			expect(res.headers["retry-after"]).toBe("900");
+		}
+		for (let i = 0; i < 3; i++)
+			expect((await post("hello", bodies.hello?.(), c.token)).statusCode).toBe(
+				200,
+			);
+		// and the good one does not lift the pause of the wrong ones
+		expect(
+			(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
+		).toBe(429);
 		h.now.value += 16 * 60_000;
-		expect((await post("hello", bodies.hello?.(), c.token)).statusCode).toBe(
-			200,
-		);
+		expect(
+			(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
+		).toBe(401);
 	});
 
 	test("a code is good once; after five wrong tries even the right one waits", async () => {
@@ -401,9 +455,51 @@ describe("before and without a Yes", () => {
 			b.token,
 		);
 		expect(res.json()).toEqual({
-			projects: [{ localId, answer: null, older: null, revision: 0 }],
+			projects: [
+				{ localId, answer: null, older: null, revision: 0, now: h.now.value },
+			],
 			countNo: true,
 		});
+	});
+
+	// a folder answered No is named no more, so a change made in the app has to reach its computer without being asked for
+	test("hello tells of this computer's other folders that send, and of no name", async () => {
+		const c = await computer();
+		const sends = await folder(c, "yes");
+		const facts = await folder(c, "facts");
+		const blocked = await folder(c, "yes");
+		await folder(c, "no");
+		await folder(c, "later");
+		await folder(await computer("tower"), "yes");
+		const project = memory.projects.gate(c.device, blocked);
+		if (!project.allowed) throw new Error("not allowed");
+		memory.projects.block(project.projectId, true);
+		const open = randomUUID();
+		const res = await post(
+			"hello",
+			{ v: 1, folders: [{ localId: open, name: "app" }] },
+			c.token,
+		);
+		const reply = res.json() as HelloReply;
+		expect(reply.projects.map((p) => p.localId)).toEqual([open]);
+		expect(reply.others?.map((p) => [p.localId, p.answer]).sort()).toEqual(
+			[
+				[sends, "yes"],
+				[facts, "facts"],
+			].sort(),
+		);
+		expect(res.body).not.toContain('"name"');
+
+		// what was named is not told twice, and with nothing left the field is absent
+		const again = await post(
+			"hello",
+			{
+				v: 1,
+				folders: [sends, facts].map((localId) => ({ localId, name: "app" })),
+			},
+			c.token,
+		);
+		expect(again.json()).not.toHaveProperty("others");
 	});
 
 	test("rows are answered with stop, and neither stored nor logged", async () => {
@@ -424,6 +520,179 @@ describe("before and without a Yes", () => {
 		await nothingStored();
 		expect(h.db.$client.serialize().includes(MARKER)).toBe(false);
 		expect(logged.join("")).not.toContain(MARKER);
+	});
+});
+
+describe("an Only facts folder", () => {
+	/** A second start with something to draw with; the model itself is never asked here. */
+	async function drawing() {
+		const state = { ready: "ready" as "ready" | "no-key" | "limit" | "off" };
+		await app.close();
+		app = await start({
+			draw: {
+				apiKey: () => "test-key",
+				usage: {
+					recordMemory: () => ({ costMicros: 0 }),
+					sourceMonthMicros: () => 0,
+				},
+				model: {
+					ready: () => state.ready,
+					keyed: () => state.ready !== "no-key",
+					affords: () => true,
+					draw: async () => ({ ok: true, facts: [] }),
+				},
+			},
+		});
+		return state;
+	}
+	const waiting = () => h.db.select().from(memoryPending).all();
+
+	test("is refused without a key, over the limit and switched off, and nothing is written", async () => {
+		const state = await drawing();
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		for (const ready of ["no-key", "limit", "off"] as const) {
+			state.ready = ready;
+			const res = await rows(c, localId, [message("u1", MARKER)]);
+			expect(res.json()).toEqual({ stop: true, answer: "facts" });
+		}
+		expect(waiting()).toEqual([]);
+		expect(await filesBelow(`${h.disk}-pending`)).toEqual([]);
+		await nothingStored();
+	});
+
+	test("has its rows wait sealed: no session, no raw file, no index, no export, no log", async () => {
+		await drawing();
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		const seen: string[] = [];
+		memory.onStored((session) => seen.push(session.id));
+		const res = await rows(c, localId, [message("u1", MARKER)], undefined, {
+			title: `title ${MARKER}`,
+		});
+		expect(res.json()).toEqual({ stored: 1, known: 0 });
+		expect((await rows(c, localId, [message("u1", MARKER)])).json()).toEqual({
+			stored: 0,
+			known: 1,
+		});
+		await nothingStored();
+		expect(seen).toEqual([]);
+		expect(h.db.select().from(memoryDraw).all()).toEqual([]);
+		expect(waiting()).toMatchObject([{ rows: 1, deviceId: c.device }]);
+		expect(await filesBelow(`${h.disk}-pending`)).toHaveLength(1);
+		expect((await bytesBelow(h.dir)).toString("latin1")).not.toContain(MARKER);
+		expect(logged.join("\n")).not.toContain(MARKER);
+		const hello = await post(
+			"hello",
+			{ v: 1, folders: [{ localId, name: "app" }] },
+			c.token,
+		);
+		expect(hello.json()).toMatchObject({
+			projects: [{ answer: "facts", take: true }],
+		});
+	});
+
+	test("nothing of it waits once the answer is No", async () => {
+		await drawing();
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		await rows(c, localId, [message("u1", MARKER)]);
+		await post("answer", { v: 1, localId, name: "app", answer: "no" }, c.token);
+		const res = await rows(c, localId, [message("u2", MARKER)]);
+		expect(res.json()).toEqual({ stop: true, answer: "no" });
+		await memory.draw.queue.tick();
+		expect(await filesBelow(`${h.disk}-pending`)).toEqual([]);
+		expect(memory.pending.lost()).toBe(1);
+	});
+});
+
+describe("the summary and remember", () => {
+	const ask = (c: Computer, localId: string) =>
+		post("summary", { v: 1, localId }, c.token);
+	const remember = (
+		c: Computer,
+		localId: string,
+		text: string,
+		extra: Record<string, unknown> = {},
+	) => post("remember", { v: 1, localId, text, ...extra }, c.token);
+	const facts = () => h.db.select().from(memoryFact).all();
+
+	test("a Yes folder keeps what the owner asked for as said, and is told it at the next start", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		await rows(c, localId, [message("u1")], "s1");
+		const empty = (await ask(c, localId)).json();
+		expect(empty.text).toBe("");
+		const project = empty.project as string;
+		const kept = await remember(c, localId, "the hose is in the shed", {
+			session: "s1",
+		});
+		expect(kept.json()).toMatchObject({ outcome: "added" });
+		expect(facts()).toMatchObject([
+			{
+				projectId: project,
+				level: "said",
+				origin: "command",
+				sessionId: sessions()[0]?.id,
+				number: 1,
+				deviceId: c.device,
+			},
+		]);
+		const told = (await ask(c, localId)).json();
+		expect(told).toMatchObject({ project });
+		expect(told.text).toContain("the hose is in the shed");
+		expect(
+			(await remember(c, localId, "The hose is in the shed")).json(),
+		).toMatchObject({ outcome: "known" });
+	});
+
+	test("an Only facts folder too, whether or not neod can draw now", async () => {
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		const kept = await remember(c, localId, "the gate sticks", {
+			kind: "open",
+		});
+		expect(kept.json()).toMatchObject({ outcome: "added" });
+		expect(facts()).toMatchObject([
+			{ kind: "open", level: "said", sessionId: null, deviceId: c.device },
+		]);
+		expect((await ask(c, localId)).json().text).toContain("the gate sticks");
+	});
+
+	test.each(["no", "later", null] as const)(
+		"a folder answered %s: an empty summary, and remember stops",
+		async (answer) => {
+			const c = await computer();
+			const localId = answer === null ? randomUUID() : await folder(c, answer);
+			expect((await ask(c, localId)).json()).toEqual({ text: "" });
+			expect((await remember(c, localId, "not kept")).json()).toEqual({
+				stop: true,
+				answer,
+			});
+			expect(facts()).toEqual([]);
+		},
+	);
+
+	test("a blocked project: the same", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		h.db.update(memoryProject).set({ blocked: true }).run();
+		expect((await ask(c, localId)).json()).toEqual({ text: "" });
+		expect((await remember(c, localId, "not kept")).json()).toEqual({
+			stop: true,
+			answer: "no",
+		});
+		expect(facts()).toEqual([]);
+	});
+
+	test("a key in it stores nothing and says so; nothing of it is logged", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const res = await remember(c, localId, `the token is ${TOKEN}`);
+		expect(res.json()).toEqual({ id: null, outcome: "secret" });
+		expect((await remember(c, localId, "x".repeat(501))).statusCode).toBe(400);
+		expect(facts()).toEqual([]);
+		expect(logged.join("\n")).not.toContain(TOKEN);
 	});
 });
 
@@ -462,6 +731,37 @@ describe("receiving", () => {
 		await rows(c, localId, [], "claude-session-1", { title: "Another" });
 		await rows(c, localId, [], "claude-session-2", { title: "Empty" });
 		expect(sessions().map((s) => s.title)).toEqual(["Another"]);
+	});
+
+	test("a delivery says when the session is due for facts, and whether a person typed in it", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const due = () => h.db.select().from(memoryDraw).all();
+		await rows(c, localId, [message("u1")]);
+		expect(due()).toMatchObject([
+			{ interactive: true, nextAt: h.now.value + 20 * 60_000 },
+		]);
+		h.now.value += 60_000;
+		await rows(c, localId, [message("u2")], undefined, { interactive: false });
+		await rows(c, localId, [message("u3")]);
+		expect(due()).toMatchObject([
+			{ interactive: false, nextAt: h.now.value + 20 * 60_000 },
+		]);
+		// only "no person typed" can be said, never that one did
+		const res = await rows(c, localId, [message("u4")], undefined, {
+			interactive: true,
+		});
+		expect(res.statusCode).toBe(400);
+	});
+
+	test("the mark of a typed row is kept, and a computer cannot say anything else about it", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const list = [{ ...message("u1"), typed: true as const }, message("u2")];
+		await rows(c, localId, list);
+		expect(await stored()).toEqual(list);
+		const res = await rows(c, localId, [{ ...message("u3"), typed: false }]);
+		expect(res.statusCode).toBe(400);
 	});
 
 	test("secrets the computer let through do not reach the disk or the database", async () => {
@@ -915,5 +1215,75 @@ describe("at the start", () => {
 		app = await start();
 		expect(h.db.select().from(memoryProject).all()).toEqual([]);
 		expect(sessions()).toEqual([]);
+	});
+});
+
+describe("a deleted conversation", () => {
+	/** What neod answers to rows it had already: the computer moves on. */
+	const had = (known: number) => ({ stored: 0, known });
+	const gone = async (session: string) => {
+		expect(sessions().map((s) => s.externalId)).not.toContain(session);
+	};
+
+	test("is not taken again, with its old rows or new ones; others still are", async () => {
+		const c = await computer();
+		const site = await folder(c);
+		await rows(c, site, [message("u1")], "deleted-1");
+		const [{ projectId } = { projectId: "" }] = sessions();
+		await memory.removal.delete({ by: "project", project: projectId });
+		await gone("deleted-1");
+
+		const again = await rows(c, site, [message("u1")], "deleted-1");
+		expect(again.statusCode).toBe(200);
+		expect(again.json()).toEqual(had(1));
+		const more = await rows(c, site, [message("u2")], "deleted-1", {
+			title: "back again",
+		});
+		expect(more.json()).toEqual(had(1));
+		const title = await rows(c, site, [], "deleted-1", { title: "back" });
+		expect(title.json()).toEqual(had(0));
+		await nothingStored();
+
+		const other = await rows(c, site, [message("u3")], "kept-1");
+		expect(other.json()).toEqual({ stored: 1, known: 0 });
+	});
+
+	test("stays deleted after a restart, and for a project that was forgotten and answered anew", async () => {
+		const c = await computer();
+		const site = await folder(c);
+		await rows(c, site, [message("u1")], "deleted-1");
+		const [{ projectId } = { projectId: "" }] = sessions();
+		await memory.removal.forget(projectId);
+		await app.close();
+		app = await start();
+
+		const anew = await folder(c);
+		const again = await rows(c, anew, [message("u1")], "deleted-1");
+		expect(again.json()).toEqual(had(1));
+		await nothingStored();
+	});
+
+	test("by age stays deleted too", async () => {
+		const c = await computer();
+		const site = await folder(c);
+		await rows(c, site, [message("u1")], "old-1");
+		await memory.removal.deleteBefore(h.now.value + 1);
+
+		const again = await rows(c, site, [message("u1")], "old-1");
+		expect(again.json()).toEqual(had(1));
+		await nothingStored();
+	});
+
+	test("is one computer's: another computer's conversation of the same id is stored", async () => {
+		const laptop = await computer("laptop");
+		const tower = await computer("tower");
+		const here = await folder(laptop);
+		await rows(laptop, here, [message("u1")], "same-id");
+		await memory.removal.delete({ by: "device", device: laptop.device });
+
+		const there = await folder(tower);
+		const sent = await rows(tower, there, [message("u1")], "same-id");
+		expect(sent.json()).toEqual({ stored: 1, known: 0 });
+		expect(sessions().map((s) => s.deviceId)).toEqual([tower.device]);
 	});
 });

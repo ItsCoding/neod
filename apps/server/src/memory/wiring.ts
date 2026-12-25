@@ -10,8 +10,10 @@ import {
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
+import { scrubMemory } from "../assistant/scrub-memory.js";
+import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
-import { memoryProject } from "../db/schema.js";
+import { assistantChat, memoryProject } from "../db/schema.js";
 import type { FilesService } from "../files/service.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -27,14 +29,26 @@ import {
 } from "./after-restore.js";
 import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
 import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
+import { createMemoryChanges, type MemoryChanges } from "./changes.js";
 import {
 	applyDecisions,
 	createDecisionLog,
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
+import { createIndexDocs } from "./docs.js";
+import { createDrawModel, type DrawModel } from "./draw/model.js";
+import { createPending, type Pending } from "./draw/pending.js";
+import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
+import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
+import { createFactsApp, type FactsApp } from "./facts/app.js";
+import {
+	createNoteMirror,
+	createNotes,
+	type FactNotes,
+} from "./facts/notes.js";
 import { createFacts, type Facts } from "./facts/store.js";
 import { createGithub, type Github } from "./github/sync.js";
 import { createIndexClient } from "./index/client.js";
@@ -55,6 +69,7 @@ import {
 	memoryDirs,
 } from "./location.js";
 import { createMemoryMachines, type MemoryMachines } from "./machines.js";
+import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import {
@@ -68,13 +83,14 @@ import {
 	type RawStore,
 	type RawStoreDeps,
 } from "./raw-store.js";
-import { createRemoval, type Removal } from "./remove.js";
+import { createRemoval, type Drawn, type Removal } from "./remove.js";
 import {
 	type MemoryLimits,
 	type MemoryRouteDeps,
 	registerMemoryRoute,
 } from "./route.js";
 import { createSearch, type Search } from "./search.js";
+import { createMemoryTools, type MemoryTools } from "./tools.js";
 import { createViews, type MemoryViews } from "./views.js";
 
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
@@ -132,7 +148,26 @@ export interface MemoryDeps {
 	files?: FilesService;
 	/** Asks GitHub about pull requests while the owner has it on. Absent: nothing is asked (the mock host). */
 	githubFetch?: typeof fetch;
+	/**
+	 * What drawing facts needs: the Assistant's key and cost meter. Absent: nothing is ever drawn. `model` stands in for the
+	 * API (the mock host, tests).
+	 */
+	draw?: {
+		apiKey(): string | undefined;
+		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros">;
+		baseURL?: string;
+		fetch?: typeof fetch;
+		model?: DrawModel;
+	};
 }
+
+/** Without the parts to draw with. */
+const NO_DRAWING: DrawModel = {
+	ready: () => "off",
+	keyed: () => false,
+	affords: () => false,
+	draw: async () => ({ ok: false, code: "off" }),
+};
 
 /** The free bytes of the disk `path` is on. */
 const freeOn = async (path: string) => {
@@ -165,6 +200,18 @@ export interface Memory {
 	attention: () => AttentionItem[];
 	agentFiles?: AgentFiles;
 	agentRights: AgentRights;
+	/** The Assistant's notes, kept as facts of no project. */
+	notes: FactNotes;
+	/** What the memory tools answer. */
+	tools: MemoryTools;
+	/** Drawing facts from sessions: the model and what waits for it. */
+	draw: { model: DrawModel; queue: DrawQueue };
+	/** The Assistant's corrections and deletions, each after a click. */
+	changes: MemoryChanges;
+	/** What the screens ask about facts and drawing. */
+	factsApp: FactsApp;
+	/** The rows of "Only facts" sessions that wait for their facts. */
+	pending: Pending;
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -273,12 +320,21 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
-	const projects = createProjects({ db, clock, record: note });
+	/** Whether rows of "Only facts" folders are taken: decided once the drawing below is put together. */
+	let takesFacts = () => false;
+	const projects = createProjects({
+		db,
+		clock,
+		record: note,
+		takesFacts: () => takesFacts(),
+	});
+	const factKeys = createFactKeys(deps.secrets);
 	const facts = createFacts({
 		db,
-		keys: createFactKeys(deps.secrets),
+		keys: factKeys,
 		clock,
 		record: (decision) => decisions.record(decision),
+		mirror: createNoteMirror(db),
 		log,
 	});
 	const agentFiles =
@@ -311,6 +367,22 @@ export function createMemory(deps: MemoryDeps): Memory {
 			.from(memoryProject)
 			.where(eq(memoryProject.id, id))
 			.get() !== undefined;
+	/** The Assistant's notes, with their facts behind them. */
+	const notes = createNotes({
+		db,
+		facts,
+		clock,
+		log,
+		// without the secret store no fact can be sealed: the notes then work as before
+		ready() {
+			try {
+				factKeys.ensure(null);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+	});
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
@@ -323,8 +395,51 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			devices,
 			activity,
+			unlink: facts.unlinkSessions,
+			unquote: facts.unquote,
 		});
-	const removal = createRemoval({ db, raw, decisions, clock, activity });
+	const pending = createPending({
+		db,
+		keys: createFactKeys(deps.secrets),
+		dir: dirs.pending,
+		clock,
+		log,
+	});
+	/** What a deletion takes besides the conversations. */
+	const drawn: Drawn = {
+		matching: facts.matching,
+		async remove(what, noted, { whole, touched }) {
+			const of = facts.projectsOf(noted);
+			facts.drop(noted);
+			// now, while the conversations are still there to say what points into them
+			facts.unlink(what);
+			const waiting = pending.removeFor(what);
+			scrubMemory(db, [...new Set([...whole, ...touched, ...of])]);
+			await waiting;
+			// what was drawn while the waiting text went
+			facts.removeFor(what);
+			facts.dropKeys(whole);
+		},
+		aged: facts.unquote,
+		async finish({ facts: noted, projects, sessions, aged }) {
+			facts.drop(noted);
+			facts.unlinkSessions(sessions);
+			facts.unquote(aged);
+			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
+			scrubMemory(db, projects);
+			await Promise.all(waiting);
+			facts.dropKeys(projects);
+		},
+	};
+	const removal = createRemoval({
+		db,
+		raw,
+		decisions,
+		clock,
+		activity,
+		drawn,
+		agentFiles,
+	});
 	restore.follow(removal);
 	// a forgotten project's activity key goes with it
 	removal.onRemove(({ projects }) => {
@@ -357,6 +472,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			places,
 			dirs,
 			model,
+			docs: createIndexDocs({ db, facts }),
 			holds: deps.holds,
 			restoring: () => restore.pending(),
 			// the model is fetched only for a process that runs: a server without the unit downloads nothing
@@ -367,6 +483,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		});
 	// what is deleted leaves the index before its files and rows go
 	if (indexer) removal.onRemove(indexer.remove);
+	// a corrected or deleted fact leaves the index at once
+	if (indexer) facts.onChange(() => indexer.changed());
 	const keep = createKeep({
 		db,
 		clock,
@@ -385,6 +503,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 		keepMonths: keep.months,
 		activity,
+		facts,
 	});
 	const views = createViews({
 		db,
@@ -393,6 +512,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keep,
 		exporter,
 		dirs,
+		tooLarge: projects.tooLarge,
+		waits: projects.waits,
 		index:
 			indexer &&
 			(() => ({
@@ -430,6 +551,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 			failed("memory: not all files could be deleted"),
 		);
 		devices.sync();
+		// after what was decided holds: what the notes table got while Memory was off
+		notes.sync();
 	} catch (error) {
 		applied = false;
 		failed("memory: the list of decisions could not be applied")(error);
@@ -441,6 +564,30 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const listed = () =>
 		applied && (!devices.known() || decisions.state() === "ok");
 	const open = () => listed() && !restore.pending();
+	const drawing = deps.draw;
+	const drawModel: DrawModel = !drawing
+		? NO_DRAWING
+		: (drawing.model ??
+			createDrawModel({
+				apiKey: drawing.apiKey,
+				settings: () => readDrawSettings(db),
+				usage: drawing.usage,
+				baseURL: drawing.baseURL,
+				fetch: drawing.fetch,
+				log,
+			}));
+	const queue = createDrawQueue({
+		db,
+		raw,
+		facts,
+		model: drawModel,
+		clock,
+		pending,
+		open,
+		deleted: () => deletedOf(decisions),
+		log,
+	});
+	takesFacts = () => drawModel.ready() === "ready" && !queue.failing();
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 	let started = false;
@@ -497,7 +644,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 			const now = await taking();
 			// asked beside whatever else holds, once the files are through
 			return restore.keepHeld() && !restore.pending()
-				? { ...now, confirmKeep: { keepMonths: keep.months() } }
+				? {
+						...now,
+						confirmKeep: {
+							keepMonths: keep.months(),
+							...(restore.lost() ? { lost: restore.lost() } : {}),
+						},
+					}
 				: now;
 		},
 		confirm() {
@@ -517,6 +670,44 @@ export function createMemory(deps: MemoryDeps): Memory {
 			void keep.run().catch(failed("memory: old conversations stayed"));
 		},
 	};
+	const factsApp = createFactsApp({
+		db,
+		facts,
+		queue,
+		pending,
+		model: drawModel,
+		monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
+		clock,
+	});
+	const search =
+		client && indexer
+			? createSearch({
+					db,
+					client,
+					going: indexer.going,
+					rebuilding: () => indexer.rebuildPercent() !== null,
+					ready: indexer.ready,
+					docs: {
+						fact(id) {
+							const found = facts.get(id)?.fact;
+							return found && factsApp.row(found);
+						},
+						chat(id) {
+							const found = db
+								.select({
+									title: assistantChat.title,
+									at: assistantChat.updatedAt,
+								})
+								.from(assistantChat)
+								.where(eq(assistantChat.id, id))
+								.get();
+							return found;
+						},
+					},
+				})
+			: undefined;
+	const tools = createMemoryTools({ db, facts, views, search, clock });
+	const changes = createMemoryChanges({ db, facts });
 	return {
 		devices,
 		machines: createMemoryMachines({
@@ -535,6 +726,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		attention: limitAttention(activityViews, clock),
 		agentFiles,
 		agentRights: createAgentRights(db, clock),
+		notes,
+		draw: { model: drawModel, queue },
+		changes,
+		factsApp,
+		pending,
 		places,
 		dirs,
 		decisions,
@@ -542,16 +738,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keep,
 		views,
 		rebuild: indexer?.rebuild,
-		search:
-			client &&
-			indexer &&
-			createSearch({
-				db,
-				client,
-				going: indexer.going,
-				rebuilding: () => indexer.rebuildPercent() !== null,
-				ready: indexer.ready,
-			}),
+		search,
+		tools,
 		export: exporter,
 		restore,
 		async backupSource() {
@@ -599,12 +787,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 				indexer.start();
 			}
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
+			queue.start();
 		},
 		stop() {
 			stopped = true;
 			clearInterval(sweeping);
 			clearInterval(asking);
 			clearTimeout(retry);
+			queue.stop();
 			keep.stop();
 			indexer?.stop();
 			model.stop();
@@ -620,9 +810,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			counts,
 			collect: () => activityViews.settings().collect,
 			raw,
+			facts,
+			pending,
 			open,
+			gone: decisions.gone,
 			limits: deps.limits,
 			log,
+			delivered: queue.delivered,
+			mcp: createMemoryMcp({ db, tools, projects, log }),
 			stored(session) {
 				for (const listener of listeners)
 					try {

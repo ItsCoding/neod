@@ -9,7 +9,13 @@ import {
 import { z } from "zod";
 import { fetchToFile } from "../../iso/download.js";
 import { defineJob } from "../service.js";
-import { boxesOf, leftoverNotes, vmOfJob, whileAway } from "./on-box.js";
+import {
+	boxesOf,
+	leftoverNotes,
+	undoNeeds,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 
 const Params = IsoDownloadInput.extend({
 	/** The staging directory (`NEO_UPLOADS_DIR`); the file is `dl-<jobId>.part` in it. */
@@ -40,6 +46,8 @@ export function createIsoDownloadJob(
 		steps: () => ["Download the file", "Add it to the library"],
 		target: (p) => p.name,
 		boxes: (p) => boxesOf(p),
+		// a stopped download deletes the half-made volume through libvirt
+		stopAfter: (p) => undoNeeds(p),
 		async run(ctx) {
 			const { name, url, dir, maxBytes, allowLan, sha256 } = ctx.params;
 			const vm = vmOfJob(ctx.host, ctx.params.box);

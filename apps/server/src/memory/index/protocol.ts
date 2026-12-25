@@ -1,5 +1,5 @@
 import type { MemoryViewRow } from "@neo/shared";
-import type { Hit, PieceFilter } from "./store.js";
+import type { Hit, PieceFilter, PieceKind } from "./store.js";
 
 // What neod and the index process say to each other: each frame is 4 bytes of length and that much JSON, a request with a
 // number and the reply with the same number.
@@ -13,13 +13,15 @@ export interface SessionRef {
 	device: string;
 }
 
+export type IndexRow = Omit<MemoryViewRow, "kind"> & { kind: PieceKind };
+
 export type WorkerRequest =
 	| { op: "wake" }
 	| {
 			op: "add";
 			to: Generation;
 			session: SessionRef;
-			rows: MemoryViewRow[];
+			rows: IndexRow[];
 			/** The number of the last row the index has once these are in. */
 			upto: number;
 	  }

@@ -51,12 +51,16 @@ async function delivered() {
 		[row("u1", AT - 3 * HOUR), row("u2", AT - HOUR)],
 		"Raise the beds",
 	);
+	const heard = (await folder.hello()).json() as {
+		projects: { yesAt: number }[];
+	};
 	const res = await app.post(
 		"activity",
 		{
 			v: 1,
 			localId: folder.localId,
 			session: "claude-1",
+			yesAt: heard.projects[0]?.yesAt,
 			events: [
 				{
 					type: "usage",

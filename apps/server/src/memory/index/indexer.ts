@@ -10,7 +10,12 @@ import type { RawSession, RawStore } from "../raw-store.js";
 import type { Removing } from "../remove.js";
 import { type IndexClient, IndexDown } from "./client.js";
 import type { ModelState } from "./model.js";
-import type { Generation, WorkerReply, WorkerRequest } from "./protocol.js";
+import type {
+	Generation,
+	IndexRow,
+	WorkerReply,
+	WorkerRequest,
+} from "./protocol.js";
 
 // Brings the stored conversations into the search index, in the background. The queue is not stored of its own: words are
 // due for every session with rows the index has not read (`memory_session.indexed_rows`), vectors for what the index has
@@ -32,7 +37,25 @@ type Reply = WorkerReply & { ok: true };
 type Counts = { meaning: number; unembedded: number };
 const NONE: Counts = { meaning: 0, unembedded: 0 };
 
+/**
+ * What is indexed besides the conversations: each fact and each Assistant chat as one session of its own, in a project no
+ * computer's search holds. `version` rises or falls with every change; the index keeps it, so nothing is sent twice.
+ */
+export interface IndexDocs {
+	list(): IndexDoc[];
+	read(session: string): IndexRow[];
+}
+export interface IndexDoc {
+	session: string;
+	project: string;
+	version: number;
+}
+/** Conversations have random ids; these two beginnings are no such id. */
+const isDoc = (session: string) => /^(?:fact|chat)_/.test(session);
+
 export interface Indexer {
+	/** A fact or a chat changed or went. */
+	changed(): void;
 	start(): void;
 	stop(): void;
 	/** Rows of a session were stored. */
@@ -83,6 +106,7 @@ export function createIndexer(deps: {
 	model: { state(): ModelState };
 	/** A hardware check runs: nothing is imported meanwhile. */
 	holds?: () => boolean;
+	docs?: IndexDocs;
 	/** A restore still puts conversations back: none are imported meanwhile. */
 	restoring?: () => boolean;
 	/** The index process answered and was compared with the database, the first time. */
@@ -114,6 +138,16 @@ export function createIndexer(deps: {
 	const counts: Record<Generation, Counts> = { live: NONE, next: NONE };
 	/** While a rebuild is under way: how far the new index has each session. */
 	let next: Map<string, number> | null = null;
+	/** The facts and chats each generation holds, and what there is, as looked up last. */
+	const inLive = new Map<string, IndexDoc>();
+	const inNext = new Map<string, IndexDoc>();
+	let listed: Map<string, IndexDoc> | undefined;
+	const docs = () => {
+		listed ??= new Map(
+			(deps.docs?.list() ?? []).map((doc) => [doc.session, doc]),
+		);
+		return listed;
+	};
 	const gone = new Set<string>();
 	const failures = new Map<string, number>();
 	const aside = new Set<string>();
@@ -174,6 +208,8 @@ export function createIndexer(deps: {
 	async function drop() {
 		await client.drop();
 		next = null;
+		inLive.clear();
+		inNext.clear();
 		counts.live = NONE;
 		counts.next = NONE;
 		snapshot = null;
@@ -217,8 +253,19 @@ export function createIndexer(deps: {
 		const other = await call({ op: "progress", to: "next" });
 		const now = new Map(sessions().map((s) => [s.id, s]));
 		const entries = [...(live.sessions ?? []), ...(other.sessions ?? [])];
+		for (const [held, has] of [
+			[inLive, live.sessions],
+			[inNext, other.sessions],
+		] as const) {
+			held.clear();
+			for (const { session, project, last } of has ?? [])
+				if (isDoc(session))
+					held.set(session, { session, project, version: last });
+		}
 		const stale = new Map(
 			entries
+				// facts and chats are compared by their number, in every step
+				.filter((entry) => !isDoc(entry.session))
 				.filter((entry) => {
 					const s = now.get(entry.session);
 					return (
@@ -342,6 +389,62 @@ export function createIndexer(deps: {
 		}
 	}
 
+	/** Takes out the facts and chats that changed or went. True: something was. To be run `alone`. */
+	async function forgetOutdated(): Promise<boolean> {
+		const now = docs();
+		const stale = new Map<string, string>();
+		for (const held of [inLive, inNext])
+			for (const { session, project, version } of held.values()) {
+				const is = now.get(session);
+				if (is?.version !== version || is.project !== project)
+					stale.set(session, project);
+			}
+		if (!stale.size) return false;
+		await removeFromIndex(
+			[],
+			[...stale].map(([session, project]) => ({ session, project })),
+		);
+		for (const session of stale.keys()) {
+			inLive.delete(session);
+			inNext.delete(session);
+		}
+		return true;
+	}
+
+	/** Gives the index one fact or chat it does not hold. True: there was one. */
+	async function missing(to: Generation): Promise<boolean> {
+		const held = to === "live" ? inLive : inNext;
+		const doc = [...docs().values()].find(
+			(d) => !held.has(d.session) && !aside.has(d.session),
+		);
+		if (!doc || !deps.docs) return false;
+		const { read } = deps.docs;
+		await alone(async () => {
+			const { session, project, version } = doc;
+			try {
+				const reply = await call({
+					op: "add",
+					to,
+					session: { session, project, device: "neod" },
+					rows: read(session),
+					upto: version,
+				});
+				held.set(session, doc);
+				note(reply, to);
+			} catch (error) {
+				if (
+					error instanceof IndexDown &&
+					["failed", "closed", "too-large"].includes(error.code)
+				) {
+					fail(session, error.code);
+					if (error.code !== "closed") return;
+				}
+				throw error;
+			}
+		});
+		return true;
+	}
+
 	/** True when something was embedded, or may be at once. */
 	async function embed(to: Generation) {
 		const from = clock();
@@ -392,6 +495,8 @@ export function createIndexer(deps: {
 		paused = null;
 		// a process that did not answer is asked again, also when nothing waits for it
 		if (client.down()) note(await call({ op: "progress", to: "live" }), "live");
+		// what was changed or deleted goes first
+		if (await alone(forgetOutdated)) return true;
 		if (deps.restoring?.()) return false;
 		const all = sessions();
 		const open = all.filter((s) => usable(s) && due(s));
@@ -400,14 +505,16 @@ export function createIndexer(deps: {
 			await words("live", behind, behind.indexedRows);
 			return true;
 		}
+		if (await missing("live")) return true;
 		const rebuilt = next;
 		if (rebuilt) {
-			const missing = open.find((s) => s.rows > (rebuilt.get(s.id) ?? 0));
-			if (missing) {
-				await words("next", missing, rebuilt.get(missing.id) ?? 0);
+			const lacking = open.find((s) => s.rows > (rebuilt.get(s.id) ?? 0));
+			if (lacking) {
+				await words("next", lacking, rebuilt.get(lacking.id) ?? 0);
 				return true;
 			}
 		}
+		if (rebuilt && (await missing("next"))) return true;
 		if (deps.model.state().state === "ready") {
 			if (counts.live.unembedded > 0) return alone(() => embed("live"));
 			if (rebuilt && counts.next.unembedded > 0)
@@ -416,7 +523,8 @@ export function createIndexer(deps: {
 		if (
 			rebuilt &&
 			counts.next.unembedded === 0 &&
-			!all.some((s) => usable(s) && s.rows > (rebuilt.get(s.id) ?? 0))
+			!all.some((s) => usable(s) && s.rows > (rebuilt.get(s.id) ?? 0)) &&
+			[...docs().keys()].every((id) => inNext.has(id) || aside.has(id))
 		) {
 			await alone(async () => {
 				// a removal meanwhile may have thrown the index away
@@ -426,6 +534,9 @@ export function createIndexer(deps: {
 				counts.live = counts.next;
 				counts.next = NONE;
 				next = null;
+				inLive.clear();
+				for (const [id, doc] of inNext) inLive.set(id, doc);
+				inNext.clear();
 			});
 			return true;
 		}
@@ -459,6 +570,8 @@ export function createIndexer(deps: {
 		client.down() ||
 		paused !== null ||
 		next !== null ||
+		// a chat grows without a word to the indexer: looked at again after a while
+		deps.docs !== undefined ||
 		counts.live.unembedded > 0 ||
 		sessions().some((s) => usable(s) && s.rows > s.indexedRows);
 
@@ -467,6 +580,7 @@ export function createIndexer(deps: {
 	let timer: NodeJS.Timeout | undefined;
 
 	async function run() {
+		listed = undefined;
 		while (!stopped) {
 			let more: boolean;
 			try {
@@ -546,10 +660,17 @@ export function createIndexer(deps: {
 		stored() {
 			wake();
 		},
+		changed() {
+			listed = undefined;
+			wake();
+		},
 		async remove({ projects, sessions: list }) {
 			// marked at once: the queue leaves them, a search drops them
 			for (const session of list) gone.add(session.id);
 			await alone(async () => {
+				// the facts of what goes are out of the database by now: out of the index before this returns
+				listed = undefined;
+				await forgetOutdated();
 				const deleted = await removeFromIndex(
 					projects,
 					list.map((s) => ({ session: s.id, project: s.projectId })),
@@ -584,6 +705,7 @@ export function createIndexer(deps: {
 				}
 				counts.next = NONE;
 				next = new Map();
+				inNext.clear();
 			});
 			wake();
 		},

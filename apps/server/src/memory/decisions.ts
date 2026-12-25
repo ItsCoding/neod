@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { MemoryDelete, MemoryId } from "@neo/shared";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, not } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
@@ -24,13 +24,14 @@ import {
 import type { Activity } from "./activity/store.js";
 import type { Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
-import { dropFactRows } from "./facts/store.js";
+import { dropFactRows, factAskedFor } from "./facts/store.js";
 import type { Projects } from "./projects.js";
 import type { RawStore } from "./raw-store.js";
 
 // What the owner decided, by id, in a folder no backup holds: what was deleted, every answer taken back from Yes, blocks and
 // their ends, removed computers. A restore brings an older database back; `applyDecisions` at the start makes the stricter
-// of list and database hold again. Ids are never reused, so a record never ends.
+// of list and database hold again. Ids are never reused, so a record never ends. The list also says what a computer may
+// not send again: a deleted conversation, by the id the computer gave it (no text).
 
 const At = z.number().int().nonnegative();
 /** A folder of a computer: the computer and the random id it made. */
@@ -46,6 +47,9 @@ export const Decision = z.discriminatedUnion("kind", [
 		kind: z.literal("session"),
 		project: MemoryId,
 		id: MemoryId,
+		/** The computer, and its own id of the conversation: neod takes nothing of that one from it again. */
+		device: MemoryId.optional(),
+		external: MemoryId.optional(),
 		at: At,
 		facts: z.literal("kept").optional(),
 	}),
@@ -67,6 +71,13 @@ export const Decision = z.discriminatedUnion("kind", [
 		at: At,
 	}),
 	z.object({ kind: z.literal("unblocked"), project: MemoryId, at: At }),
+	/** The owner's OK for a computer to see a project, given or taken back. */
+	z.object({
+		kind: z.enum(["granted", "ungranted"]),
+		project: MemoryId,
+		device: MemoryId,
+		at: At,
+	}),
 	/** A computer's access was removed. */
 	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
 	/** What computers had reported by then was deleted, as `what` names it. */
@@ -90,6 +101,8 @@ export interface DecisionLog {
 	/** What can be read of the list. */
 	read(): { decisions: Decision[]; damaged: boolean; missing: boolean };
 	state(): ListState;
+	/** Whether this computer's conversation of this id was deleted: nothing of it is taken again. */
+	gone(device: string, external: string): boolean;
 	/**
 	 * Writes the list anew with what can be read and a start mark, keeping a damaged one beside it. Throws when it cannot
 	 * be written.
@@ -128,8 +141,17 @@ export function createDecisionLog(
 		return { decisions, damaged, missing: false };
 	};
 
+	/** `<computer> <its id>` of every deleted conversation: asked for with every delivery, so not read from the file. */
+	const deleted = new Set<string>();
+	const remember = (list: Decision[]) => {
+		for (const d of list)
+			if (d.kind === "session" && d.device && d.external)
+				deleted.add(`${d.device} ${d.external}`);
+	};
+
 	const stateOf = (): ListState => {
 		const found = read();
+		remember(found.decisions);
 		if (found.damaged) return "damaged";
 		return found.decisions.some((d) => d.kind === "start") ? "ok" : "missing";
 	};
@@ -151,11 +173,13 @@ export function createDecisionLog(
 	return {
 		read,
 		state: () => state,
+		gone: (device, external) => deleted.has(`${device} ${external}`),
 		record(...list) {
 			try {
 				const text = list.map(line).join("");
 				mkdirSync(dir, { recursive: true, mode: 0o700 });
 				write(path, "a", text);
+				remember(list);
 				return true;
 			} catch (error) {
 				log?.("memory: a decision could not be written down", {
@@ -206,6 +230,10 @@ export function applyDecisions(deps: {
 	projects: Pick<Projects, "enforce">;
 	devices: Pick<Devices, "enforce">;
 	activity?: Pick<Activity, "remove" | "removeCounts">;
+	/** Takes from the facts that stay what points into these sessions. */
+	unlink?: (sessions: string[]) => void;
+	/** Takes the quoted words from what was drawn from sessions the keep time took. */
+	unquote?: (sessions: string[]) => void;
 }): Promise<boolean> {
 	const projects: string[] = [];
 	const sessions: { id: string; projectId: string }[] = [];
@@ -213,21 +241,22 @@ export function applyDecisions(deps: {
 		const facts: string[] = [];
 		for (const decision of deps.decisions)
 			if (decision.kind === "fact") facts.push(decision.id);
+			else if (decision.kind === "session" && decision.facts === "kept")
+				deps.unquote?.([decision.id]);
 			// also what was drawn from a deleted session while its deletion ran
-			else if (decision.kind === "session" && decision.facts !== "kept")
+			else if (decision.kind === "session" && decision.facts !== "kept") {
+				deps.unlink?.([decision.id]);
 				facts.push(
 					...deps.db
 						.select({ id: memoryFact.id })
 						.from(memoryFact)
 						.where(
-							and(
-								eq(memoryFact.sessionId, decision.id),
-								ne(memoryFact.origin, "app"),
-							),
+							and(eq(memoryFact.sessionId, decision.id), not(factAskedFor())),
 						)
 						.all()
 						.map((fact) => fact.id),
 				);
+			}
 		// before the projects: a note goes with its fact
 		dropFactRows(deps.db, facts, (noteId) =>
 			deps.db

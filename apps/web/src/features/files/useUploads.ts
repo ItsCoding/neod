@@ -177,7 +177,7 @@ export function useUploads(options: {
 					return {
 						...item,
 						state: "error",
-						error: `That name cannot be used on ${api.serverName ?? "the host"}`,
+						error: `That name cannot be used on ${api.placeName ?? "the host"}`,
 					};
 				}
 				if (options.maxBytes !== undefined && file.size > options.maxBytes) {

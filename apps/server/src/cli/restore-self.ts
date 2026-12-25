@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRealDocker } from "@neo/host";
+import { createRealDocker, type DockerDriver } from "@neo/host";
 import {
 	DEFAULT_DOCKER_BACKUP_FOLDER,
 	itemTag,
@@ -24,7 +24,6 @@ import {
 } from "@neo/shared";
 import Database from "better-sqlite3";
 import {
-	type ResticSetup,
 	resticFailure,
 	resticRun,
 	resticSnapshots,
@@ -32,6 +31,7 @@ import {
 	SnapshotListError,
 } from "../backups/docker/restic.js";
 import { stampOf } from "../backups/docker/service.js";
+import { restoreConversations } from "../backups/neo-self/conversations-stream.js";
 import {
 	NEO_ENV_FILE,
 	neoSelfPathsFromEnv,
@@ -40,12 +40,14 @@ import {
 	SELF_TREE,
 	stagingBaseOf,
 } from "../backups/neo-self/paths.js";
+import { CONVERSATIONS_NOT_READ } from "../backups/neo-self/restore.js";
 import {
 	BEFORE_PREFIX,
 	type SwapDeps,
 	swapIn,
 } from "../backups/neo-self/swap.js";
 import { realSwapDeps } from "../backups/neo-self/system.js";
+import { wallOptions } from "../stacks/wall-options.js";
 import { backupFolderCandidates } from "../storage/defaults.js";
 
 // `neo backups restore-self`: the way back after a total loss. On a fresh install of neo, as root, it opens the backup repository
@@ -86,7 +88,7 @@ export interface RestoreSelfIo {
 
 export interface RestoreSelfDeps {
 	uid(): number;
-	docker: ResticSetup["docker"];
+	docker: Pick<DockerDriver, "runOnce" | "runOnceStream">;
 	/** Mounts an NFS export read-only on `dir`. */
 	mount(
 		spec: { server: string; export: string; version: string },
@@ -113,7 +115,8 @@ const run = (file: string, args: string[]): Promise<void> =>
 
 export const realRestoreSelfDeps = (): RestoreSelfDeps => ({
 	uid: () => process.getuid?.() ?? -1,
-	docker: createRealDocker(),
+	// started by `neo` with neo.env in its environment (install/bin/neo)
+	docker: createRealDocker(wallOptions(process.env)),
 	mount: (spec, dir) =>
 		run("/usr/bin/mount", [
 			"-t",
@@ -490,7 +493,7 @@ export async function restoreSelf(
 		} else repoDir = source.path as string;
 
 		const cacheDir = join(tmp, "cache");
-		const setup: ResticSetup = {
+		const setup = {
 			docker: deps.docker,
 			image,
 			repoDir,
@@ -583,6 +586,16 @@ export async function restoreSelf(
 			io.err(resticFailure(restored.lines, restored.code));
 			return X.failed;
 		}
+		if (
+			!(await restoreConversations({
+				setup,
+				snapshot: chosen,
+				folder: staged,
+				signal: new AbortController().signal,
+				log: (line) => io.err(line),
+			}))
+		)
+			io.err(`${CONVERSATIONS_NOT_READ}.`);
 		await giveTreeTo(staged, swapDeps.neoUid, swapDeps.neoGid);
 		// the repository is not needed any more
 		if (mounted) {

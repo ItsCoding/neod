@@ -121,6 +121,9 @@ class Cancelled extends Error {
 /** The deploy job did not work: the stack may be half way, so the update is undone. */
 class DeployFailed extends Error {}
 
+/** A job that was waited for long enough: it may still run, and still succeed. */
+class TimedOut extends Error {}
+
 class Unhealthy extends Error {}
 
 /** The running local image cannot be kept for a rollback: the update is left to the owner. */
@@ -291,7 +294,7 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 			const state = await d.wait(jobId, timeoutMs, signal);
 			if (state === "cancelled" || signal.aborted) throw new Cancelled();
 			if (state === "timeout")
-				throw new Error(`${what} did not finish in time`);
+				throw new TimedOut(`${what} did not finish in time`);
 			if (state !== "succeeded") throw new Error(`${what} failed`);
 		};
 		const startAgain = async (): Promise<void> => {
@@ -622,6 +625,8 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 
 		/** Stops the stack, puts the safety copy back, deploys the previous revision and watches it. */
 		async function rollBack(reason: string): Promise<PipelineResult> {
+			/** Where the app is when a restore of the rollback fails. */
+			let left = "";
 			try {
 				await rec.step("Rollback: stop", async (s) => {
 					const { jobId } = await d.stacks.action(name, "stop");
@@ -639,19 +644,30 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					s: { job(jobId: string): void },
 				) => {
 					const label = labelOf(part);
-					const { jobId } = await d.backups.restore({
-						snapshotId: (copy as { snapshotId: string }).snapshotId,
-						stack: name as DockerRestoreInput["stack"],
-						item: part,
-						target: "in-place",
-						confirm: name,
-						opId: crypto.randomUUID(),
-					});
-					s.job(jobId);
-					await waitOk(jobId, RESTORE_MS, `The restore of the ${label}`);
+					try {
+						const { jobId } = await d.backups.restore({
+							snapshotId: (copy as { snapshotId: string }).snapshotId,
+							stack: name as DockerRestoreInput["stack"],
+							item: part,
+							target: "in-place",
+							confirm: name,
+							opId: crypto.randomUUID(),
+						});
+						s.job(jobId);
+						await waitOk(jobId, RESTORE_MS, `The restore of the ${label}`);
+					} catch (error) {
+						// true of this one restore, not of a rollback that is under way: the update has changed things
+						if (error instanceof Error)
+							error.message = error.message.replace(
+								" Nothing was changed.",
+								"",
+							);
+						throw error;
+					}
 				};
 				/** Unnamed volumes the new version has no place for: they wait for the previous one. */
 				const later: Part[] = [];
+				left = ", the app is stopped";
 				for (const part of copy?.items ?? [])
 					await rec.step(
 						`Rollback: restore the ${labelOf(part)}`,
@@ -673,6 +689,10 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 							}
 						},
 					);
+				// said too when a later step fails: those volumes are still without their data then
+				const missing =
+					later.length > 0 ? " and not all of its data is restored" : "";
+				left = `, the app is stopped${missing}`;
 				// The tag of a local image points to the new build: move it back to the one that ran before, or the previous
 				// revision would deploy the new build again.
 				if (pinState.pins.length > 0) {
@@ -694,17 +714,33 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 						await d.localImages.restore(pinState.pins);
 					const started = await d.stacks.rollback(name, previousRev);
 					s.job(started.jobId);
-					await waitOk(started.jobId, DEPLOY_MS, "The rollback deploy");
+					// a deploy that fails half way may have started some of the containers: "stopped" is not said of it
+					try {
+						await waitOk(started.jobId, DEPLOY_MS, "The rollback deploy");
+					} catch (error) {
+						const open =
+							error instanceof Cancelled || error instanceof TimedOut;
+						left = `, the previous version ${open ? "may not be" : "is not"} deployed${missing}`;
+						throw error;
+					}
 					// a job that stopped for the owner ends well, and started nothing
-					if (d.stacks.revision(name, started.rev)?.result === "needs-approval")
+					if (
+						d.stacks.revision(name, started.rev)?.result === "needs-approval"
+					) {
+						left = `, the app is stopped${missing}`;
 						throw new Error(
 							"it waits for your approval on the stack's page: it asks for what was not allowed yet",
 						);
+					}
 				});
+				left = missing
+					? ", the previous version is deployed without all of its data"
+					: "";
 				for (const part of later)
 					await rec.step(`Rollback: restore the ${labelOf(part)}`, (s) =>
 						restorePart(part, s),
 					);
+				left = "";
 				await rec.step("Rollback: watch", async (s) => {
 					const health = await d.watch(name, signal, oneShot);
 					s.detail(health.healthy ? "Healthy" : (health.reason ?? "Unhealthy"));
@@ -718,12 +754,12 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 				return {
 					outcome: "failed",
 					summary:
-						`The update failed (${reason}) and the rollback did not work: ${text}`.slice(
+						`The update failed (${reason}) and the rollback did not work${left}: ${text}`.slice(
 							0,
 							300,
 						),
 					level: "error",
-					hold: `The rollback did not work: ${text}`.slice(0, 300),
+					hold: `The rollback did not work${left}: ${text}`.slice(0, 300),
 				};
 			}
 			return {

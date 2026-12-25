@@ -109,6 +109,8 @@ export const MemoryActivityRequest = z.strictObject({
 	v: z.literal(1),
 	localId: MemoryLocalId,
 	session: MemoryId,
+	/** The `yesAt` the computer goes by, as with rows: reports under another one are not taken. */
+	yesAt: z.number().int().nonnegative().optional(),
 	events: z.array(MemoryActivityEvent).min(1).max(MEMORY_ACTIVITY_MAX),
 });
 export type MemoryActivityRequest = z.infer<typeof MemoryActivityRequest>;

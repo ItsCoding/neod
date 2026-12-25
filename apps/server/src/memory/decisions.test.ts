@@ -11,7 +11,13 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
-import { assistantMemory, memoryProject, memorySession } from "../db/schema.js";
+import {
+	assistantMemory,
+	memoryDevice,
+	memoryGrant,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
 import {
 	applyDecisions,
 	createDecisionLog,
@@ -43,6 +49,12 @@ afterEach(async () => {
 
 const store = () =>
 	createRawStore({ db: h.db, keys: h.keys, places: h.places });
+const replayed = () =>
+	createFacts({
+		db: h.db,
+		keys: createFactKeys(h.secrets),
+		clock: h.clock,
+	});
 const apply = () => {
 	const tokens = createTokenService(h.db, h.clock);
 	return applyDecisions({
@@ -51,6 +63,8 @@ const apply = () => {
 		decisions: createDecisionLog(dir).read().decisions,
 		devices: createDevices({ db: h.db, tokens, clock: h.clock }),
 		projects: createProjects({ db: h.db, clock: h.clock }),
+		unlink: replayed().unlinkSessions,
+		unquote: replayed().unquote,
 	});
 };
 const project = (id: string): Decision => ({ kind: "project", id, at: 1 });
@@ -188,6 +202,51 @@ describe("the list of decisions", () => {
 	});
 });
 
+describe("an OK to see a project in an older database", () => {
+	const grants = () =>
+		h.db
+			.select()
+			.from(memoryGrant)
+			.all()
+			.map((g) => `${g.deviceId} ${g.projectId}`)
+			.sort();
+
+	test("that was taken back goes again; one given again after that stays", async () => {
+		h.session("p1");
+		h.session("p2");
+		for (const id of ["d1", "d2"])
+			h.db
+				.insert(memoryDevice)
+				.values({
+					id,
+					name: id,
+					platform: "linux",
+					tokenId: `tok-${id}`,
+					createdAt: 1,
+				})
+				.onConflictDoNothing()
+				.run();
+		const projects = createProjects({
+			db: h.db,
+			clock: h.clock,
+			record: (decision) => void log.record(decision),
+		});
+		projects.grant("d1", "p2", true);
+		projects.grant("d2", "p2", true);
+		projects.grant("d1", "p2", false);
+		projects.grant("d2", "p2", false);
+		projects.grant("d2", "p2", true);
+		// what a backup from before brings back
+		h.db.insert(memoryGrant).values({ deviceId: "d1", projectId: "p2" }).run();
+		await apply();
+		expect(grants()).toEqual(["d2 p2"]);
+		// and the list alone gives no OK to a database that has none
+		h.db.delete(memoryGrant).run();
+		await apply();
+		expect(grants()).toEqual([]);
+	});
+});
+
 describe("facts in an older database", () => {
 	const facts = () =>
 		createFacts({
@@ -210,13 +269,14 @@ describe("facts in an older database", () => {
 	const add = (
 		text: string,
 		session: string | null,
-		origin: "session" | "app" = "session",
+		origin: "session" | "app" | "command" = "session",
 	) =>
 		facts().add({
 			project: session === null ? null : "p2",
 			kind: "fact",
 			text,
-			level: origin === "app" ? "owner" : "guess",
+			level:
+				origin === "app" ? "owner" : origin === "command" ? "said" : "guess",
 			origin,
 			source:
 				session === null
@@ -257,7 +317,25 @@ describe("facts in an older database", () => {
 		const { a, b, c } = await filled();
 		add("from the deleted one", c.id);
 		add("written in the app", c.id, "app");
+		const asked = add("asked to remember", c.id, "command");
 		add("from the one that aged out", b.id);
+		// drawn with its quoted words, which a restore brings back
+		const quoted = facts().add({
+			project: b.projectId,
+			kind: "fact",
+			text: "quoted from the one that aged out",
+			quote: "the quoted words",
+			level: "said",
+			origin: "session",
+			source: {
+				type: "session",
+				session: b.id,
+				number: 1,
+				device: "d1",
+				stored: true,
+			},
+			happenedAt: 1,
+		}).fact?.id as string;
 		log.record(
 			{ kind: "session", project: c.projectId, id: c.id, at: 2 },
 			{
@@ -271,8 +349,16 @@ describe("facts in an older database", () => {
 		await apply();
 		expect(sessionIds()).toEqual([a.id]);
 		expect(left()).toEqual([
+			"asked to remember",
 			"from the one that aged out",
+			"quoted from the one that aged out",
 			"written in the app",
 		]);
+		expect(facts().get(quoted)?.fact.quote).toBeNull();
+		// it stays, without the place in the conversation that went
+		expect(facts().get(asked)?.fact.source).toEqual({
+			type: "none",
+			device: "d1",
+		});
 	});
 });

@@ -56,13 +56,24 @@ export * from "./memory-activity.js";
 export * from "./memory-agent-files.js";
 export * from "./memory-facts.js";
 export * from "./memory-forecast.js";
+export { withoutSecretOutputs } from "./memory-outputs.js";
 export * from "./memory-quote.js";
+export {
+	FOLLOWED as FOLLOWED_PROGRAMS,
+	programName,
+	touchesSecretFile,
+} from "./memory-reach.js";
+export { KINDS as MEMORY_KINDS, withoutPasteTags } from "./memory-rows.js";
 export {
 	isSecretFile,
 	namesSecretFile,
+	namesSecretPath,
+	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
 export * from "./memory-timeline.js";
+export * from "./memory-tools.js";
+export { blankAssignments } from "./memory-values.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";
 export * from "./neo-update.js";

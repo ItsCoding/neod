@@ -1,0 +1,171 @@
+// Memory inside a session: the four tools and `/neo-remember`. They are there only while the session's folder is answered Yes
+// or Only facts; everything that leaves through them is cleaned of secrets first. What counts as said by the owner is decided
+// by where it came from: the words the owner typed at this terminal, never what a model or a message claims.
+
+import { levelFromQuote } from "./memory-quote.js";
+import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
+import { approvedFolder, passTexts, post, type Runtime } from "./send.js";
+import { type Api, stopped } from "./state.js";
+import { projectOf } from "./summary.js";
+
+/** The longest text `/neo-remember` and `memory_remember` keep. */
+const TEXT_MAX = 500;
+const NOT_REMEMBERED = "neod does not remember this project.";
+const AWAY = "neod cannot be reached right now, so memory is not available.";
+const SECRET = "Not stored: it looks like a key or password.";
+
+/** Puts the tools on the session's list, or takes them off, as the folder's answer says now. */
+export async function offerTools($: Api, rt: Runtime): Promise<void> {
+	const wanted = (await approvedFolder($, rt)) !== undefined;
+	if (wanted === (rt.tools !== undefined)) return;
+	if (!wanted) {
+		const offered = rt.tools ?? [];
+		rt.tools = undefined;
+		for (const tool of await Promise.all(offered)) await tool.dispose();
+		return;
+	}
+	// kept as promises, so that a second look while they are being made does not make them again
+	rt.tools = [
+		$.tool.register({
+			name: "memory_search",
+			description: MEMORY_TOOLS.memory_search.description,
+			inputSchema: MEMORY_TOOLS.memory_search.inputSchema,
+		}),
+		$.tool.register({
+			name: "memory_read",
+			description: MEMORY_TOOLS.memory_read.description,
+			inputSchema: MEMORY_TOOLS.memory_read.inputSchema,
+		}),
+		$.tool.register({
+			name: "memory_remember",
+			description: MEMORY_TOOLS.memory_remember.description,
+			inputSchema: MEMORY_TOOLS.memory_remember.inputSchema,
+		}),
+		$.tool.register({
+			name: "memory_project",
+			description: MEMORY_TOOLS.memory_project.description,
+			inputSchema: MEMORY_TOOLS.memory_project.inputSchema,
+		}),
+	];
+	await Promise.all(rt.tools);
+}
+
+/** Asks neod to keep `text` as said by the owner; the line to show. */
+async function keep(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+	text: string,
+	kind: string | undefined,
+): Promise<string> {
+	const reply = await post($, rt, "remember", {
+		v: 1,
+		localId,
+		session: await $.session.id(),
+		text,
+		...(kind ? { kind } : {}),
+	});
+	if (reply.why !== "ok") return "neod cannot be reached, nothing was stored.";
+	const { stop, outcome } = reply.data;
+	if (stop) return NOT_REMEMBERED;
+	if (outcome === "secret") return SECRET;
+	return outcome === "known"
+		? "neod already knew that."
+		: `✓ neod remembers: ${text}`;
+}
+
+/** `/neo-remember <text>`: only what a person typed at this terminal. */
+export async function rememberCommand(
+	$: Api,
+	rt: Runtime,
+	command: { args?: string; origin?: { kind?: string } },
+): Promise<string> {
+	try {
+		if (command.origin?.kind !== "composer")
+			return "neod memory: /neo-remember works only when you type it here.";
+		const text = (command.args ?? "").trim();
+		if (!text) return "neod memory: /neo-remember <what to remember>";
+		const reason = await stopped($);
+		if (reason) return reason;
+		const localId = await approvedFolder($, rt);
+		if (!localId) return NOT_REMEMBERED;
+		const passed = await passTexts($, rt, [text]);
+		if (!passed) return NOT_REMEMBERED;
+		if (passed[0] !== text) return SECRET;
+		if ([...text].length > TEXT_MAX)
+			return `Not stored: it is longer than ${TEXT_MAX} characters.`;
+		return await keep($, rt, localId, text, undefined);
+	} catch {
+		return "neod cannot be reached, nothing was stored.";
+	}
+}
+
+/** One call of the model's to a memory tool; what it reads as the result. */
+export async function callTool(
+	$: Api,
+	rt: Runtime,
+	name: MemoryToolName,
+	call: Record<string, unknown>,
+): Promise<string> {
+	try {
+		const localId = await approvedFolder($, rt);
+		if (!localId) return NOT_REMEMBERED;
+		// the tool's own arguments and nothing else of the call, each text cleaned
+		const args: Record<string, unknown> = {};
+		const texts: [string, string][] = [];
+		for (const key of Object.keys(MEMORY_TOOLS[name].inputSchema.properties)) {
+			const value = call[key];
+			if (typeof value === "string") texts.push([key, value]);
+			else if (typeof value === "number") args[key] = value;
+		}
+		const passed = await passTexts(
+			$,
+			rt,
+			texts.map(([, value]) => value),
+		);
+		if (!passed) return NOT_REMEMBERED;
+		let secret = false;
+		for (const [at, [key, value]] of texts.entries()) {
+			args[key] = passed[at];
+			secret ||= passed[at] !== value;
+		}
+		if (name === "memory_remember") {
+			if (secret) return SECRET;
+			const { text, quote, replaces, kind } = args as Record<
+				string,
+				string | undefined
+			>;
+			delete args.quote;
+			// said by the owner: the main conversation, and the words stand in what the owner typed last
+			if (
+				text &&
+				!call.agentId &&
+				!replaces &&
+				!args.project &&
+				levelFromQuote({
+					fact: text,
+					quote: quote ?? null,
+					source: rt.typed ?? "",
+					byOwner: rt.typed !== undefined,
+				}) === "said"
+			)
+				return await keep($, rt, localId, text, kind);
+			args.project ??= await projectOf($, rt, localId);
+		}
+		const reply = await post($, rt, "mcp", {
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/call",
+			params: { name, arguments: args },
+		});
+		if (reply.why !== "ok") return AWAY;
+		const content = (reply.data.result as { content?: unknown } | undefined)
+			?.content;
+		const text = Array.isArray(content)
+			? (content[0] as { text?: unknown } | undefined)?.text
+			: undefined;
+		return typeof text === "string" ? text : AWAY;
+	} catch {
+		return AWAY;
+	}
+}

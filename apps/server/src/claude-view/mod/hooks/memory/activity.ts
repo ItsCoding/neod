@@ -49,6 +49,8 @@ export interface Queued {
 	localId: string;
 	/** Claude Code's session id. */
 	session: string;
+	/** The folder it was noted in; it goes by that folder's rules. */
+	cwd: string;
 	event: MemoryActivityEvent;
 }
 
@@ -87,13 +89,16 @@ async function add(
 	$: Api,
 	project: Project,
 	events: MemoryActivityEvent[],
+	from?: string,
 ): Promise<void> {
 	if (events.length === 0) return;
 	const session = await $.session.id();
+	const cwd = from ?? (await $.session.root());
 	const more = events.map((event) => ({
 		id: randomId(),
 		localId: project.localId,
 		session,
+		cwd,
 		event,
 	}));
 	await changeQueue($, (list) => {
@@ -110,14 +115,15 @@ async function add(
 	});
 }
 
-/** The session's project, where its folder is answered Yes or "Only facts". */
+/** The session's project, where its folder is answered Yes, or "Only facts" and neod takes it. */
 async function answered(
 	$: Api,
 	open: string | undefined,
 ): Promise<Project | null> {
 	if (!open) return null;
 	const project = (await loadProjects($))[open];
-	return project?.answer === "yes" || project?.answer === "facts"
+	return project?.answer === "yes" ||
+		(project?.answer === "facts" && project.taking)
 		? project
 		: null;
 }
@@ -297,17 +303,8 @@ async function commits($: Api, project: Project): Promise<void> {
 	if (email === "") return;
 
 	const now = await $.clock.now();
-	const fromKey = `activity.from.${project.localId}`;
-	let from = (await $.store.get(fromKey)) as number | undefined;
-	if (typeof from !== "number") {
-		from = now;
-		await $.store.set(fromKey, from);
-	}
-	const since = project.older === true ? 0 : project.since;
-	const floor = Math.max(
-		now - LOOK_BACK,
-		project.answer === "yes" ? since : from,
-	);
+	// nothing from before the answer in force (0: older sessions are wanted too)
+	const floor = Math.max(now - LOOK_BACK, project.since);
 	const cursorKey = `activity.git.${project.localId}`;
 	const cursor = object(await $.store.get(cursorKey));
 	const sent = strings(cursor.sent);
@@ -366,7 +363,7 @@ async function commits($: Api, project: Project): Promise<void> {
 		});
 		sent.push(mark);
 	}
-	await add($, project, events);
+	await add($, project, events, root);
 	await $.store.set(cursorKey, { at: now, sent: sent.slice(-SHAS_KEPT) });
 }
 

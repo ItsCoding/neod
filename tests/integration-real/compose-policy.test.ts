@@ -5,12 +5,11 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { externalInventory } from "../../apps/server/src/stacks/analyze.js";
 import { refusedPaths, riskFlags } from "../../apps/server/src/stacks/risk.js";
-import { createRealDocker } from "../../packages/host/src/real/docker.js";
 import {
 	cleanupInnerDocker,
-	dockerExec,
-	dockerSpawn,
 	ensureDockerHost,
+	expectWallOn,
+	targetDocker,
 } from "./docker-host.js";
 import { container, skipRealHost } from "./helpers.js";
 
@@ -27,9 +26,10 @@ const HEAD =
 describe.skipIf(skipRealHost)(
 	"compose policy against real Compose output",
 	() => {
-		beforeAll(() => {
+		beforeAll(async () => {
 			ensureDockerHost();
 			cleanupInnerDocker();
+			await expectWallOn();
 		}, 45 * MINUTES);
 		afterAll(() => cleanupInnerDocker(), 5 * MINUTES);
 
@@ -38,8 +38,8 @@ describe.skipIf(skipRealHost)(
 			files: Record<string, string>,
 			opts: { env?: string; compose?: string[] } = {},
 		) {
-			// The project lives where stacks do (/srv/stacks), not under /var/lib/neo where the test fixtures are: the
-			// policy refuses binds there, and the relative paths of the model resolve against this folder.
+			// The project lives where stacks do (/srv/stacks), not where the test fixtures are: the relative paths of the
+			// model resolve against this folder, and the policy judges them there.
 			const dir = `/srv/stacks/${name}`;
 			const local = mkdtempSync(join(tmpdir(), "neo-policy-"));
 			try {
@@ -59,10 +59,7 @@ describe.skipIf(skipRealHost)(
 					dir,
 				]);
 				const project = { directory: dir };
-				const driver = createRealDocker({
-					exec: dockerExec,
-					spawn: dockerSpawn,
-				});
+				const driver = targetDocker();
 				const { model } = await driver.compose.config(
 					{
 						name,
@@ -300,8 +297,7 @@ services:
 			10 * MINUTES,
 		);
 
-		const driverNow = () =>
-			createRealDocker({ exec: dockerExec, spawn: dockerSpawn });
+		const driverNow = () => targetDocker();
 
 		test(
 			"the frozen model (G1-2 C-3): Compose reads its own interpolated output back to the same model",

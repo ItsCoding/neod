@@ -292,7 +292,12 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 	}
 
 	/** Writes the list for the unit: a temporary file next to it (never a link, never an existing file), then a rename. */
-	async function writeList(packages: string[]): Promise<void> {
+	async function writeList(
+		packages: string[],
+		securityKernel: boolean,
+	): Promise<void> {
+		// The first line of a list that may bring a security kernel; never a package name.
+		const lines = securityKernel ? ["+security-kernel", ...packages] : packages;
 		const final = join(logDir, UPGRADE_LIST_FILE);
 		const tmp = join(
 			logDir,
@@ -310,7 +315,7 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 			);
 			// The helper's umask is 0077; the unit's script runs as root, but a readable list is easier to look at.
 			await handle.chmod(0o644);
-			await handle.writeFile(`${packages.join("\n")}\n`);
+			await handle.writeFile(`${lines.join("\n")}\n`);
 			await handle.close();
 			handle = undefined;
 			await rename(tmp, final);
@@ -379,7 +384,7 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 				const parsed = AptUpgradeListArgs.safeParse(args);
 				if (!parsed.success)
 					throw new NeoError("INVALID", "Not a list of package names");
-				const { packages } = parsed.data;
+				const { packages, securityKernel = false } = parsed.data;
 				const listed = await checkedNames();
 				const unknown = packages.find((name) => !listed.has(name));
 				if (unknown !== undefined)
@@ -387,7 +392,7 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 						"INVALID",
 						`${unknown.slice(0, 60)} is not in the last check`,
 					);
-				return start("upgrade-list", () => writeList(packages));
+				return start("upgrade-list", () => writeList(packages, securityKernel));
 			},
 			"apt.needrestart.list": () => start("needrestart"),
 			"apt.needrestart.restart": () => start("restart-services"),

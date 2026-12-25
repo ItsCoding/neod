@@ -34,6 +34,11 @@ import { appRouter } from "../routers/index.js";
 export const MCP_EXCLUDED: readonly string[] = [
 	"memory_remember",
 	"memory_forget",
+	"memory_search",
+	"memory_read",
+	"memory_project",
+	"memory_correct",
+	"memory_delete",
 	"web_access",
 	"computer",
 	"machine_use",

@@ -310,6 +310,30 @@ describe("computers", () => {
 });
 
 describe("storage and settings", () => {
+	test("a project its computer could not look through is named while that is so", async () => {
+		const { code } = await filled();
+		await code.hello({ tooLarge: true });
+		expect((await storage()).tooLarge).toEqual([
+			{ project: "demo", computer: "laptop" },
+		]);
+		await code.answer("no");
+		expect((await storage()).tooLarge).toBeUndefined();
+		await code.answer("yes");
+		await code.hello();
+		expect((await storage()).tooLarge).toBeUndefined();
+	});
+
+	test("a project with rows that wait on their computer is named while that is so", async () => {
+		const { code } = await filled();
+		await code.hello({ waits: true });
+		expect((await storage()).waits).toEqual([
+			{ project: "demo", computer: "laptop" },
+		]);
+		expect((await storage()).tooLarge).toBeUndefined();
+		await code.hello();
+		expect((await storage()).waits).toBeUndefined();
+	});
+
 	test("sizes, the keep time and where it is", async () => {
 		await filled();
 		expect(await storage()).toEqual({
@@ -335,6 +359,7 @@ describe("storage and settings", () => {
 			{
 				sessions: 1,
 				bytes: expect.any(Number),
+				facts: 0,
 			},
 		);
 		const refused = await app.session.mutate("memory.storage.setKeep", {

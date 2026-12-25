@@ -14,11 +14,12 @@ export interface MemoryRow {
 	file?: string;
 	cut?: true;
 	lane?: string;
+	typed?: true;
 }
 
 export interface HelloRequest {
 	v: 1;
-	folders: { localId: string; name: string }[];
+	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];
 }
 
 export interface HelloProject {
@@ -26,6 +27,9 @@ export interface HelloProject {
 	answer: MemoryAnswer | null;
 	older: boolean | null;
 	revision: number;
+	take?: true;
+	now: number;
+	yesAt?: number;
 }
 
 export interface AnswerRequest {
@@ -43,6 +47,7 @@ export interface RowsRequest {
 	localId: string;
 	session: string;
 	title?: string;
+	yesAt?: number;
 	rows: MemoryRow[];
 	waiting?: number;
 }
@@ -116,5 +121,6 @@ export interface ActivityRequest {
 	v: 1;
 	localId: string;
 	session: string;
+	yesAt?: number;
 	events: MemoryActivityEvent[];
 }

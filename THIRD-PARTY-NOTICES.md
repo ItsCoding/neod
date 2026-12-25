@@ -136,6 +136,12 @@ licensed as their packages say (`pnpm licenses list`); this file lists what is c
   simplified.
 - Licence: public domain (Natural Earth's terms of use: no permission is needed, an attribution is welcome).
 
+## SQLite vec1 (the vector index of Memory's search)
+
+- In the release tarball: `app/native/vec1.so`, compiled by `install/release/build-vec1.sh` from `ext/vec1/vec1.c` of the
+  SQLite 3.55.0 source release (https://sqlite.org), unchanged.
+- Licence: public domain ("The author disclaims copyright to this source code", as in the file).
+
 ## Claude Code (the chat view of terminal sessions)
 
 - neod does not contain, download or redistribute Claude Code. The chat view reads the files Claude Code writes in the login

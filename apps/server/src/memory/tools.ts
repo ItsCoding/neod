@@ -1,0 +1,457 @@
+import { randomBytes } from "node:crypto";
+import {
+	fencedMemory,
+	formatAddress,
+	levelFromQuote,
+	type MemoryFact,
+	MemoryFactKind,
+	type MemoryFactSource,
+	type MemoryToolName,
+	type MemoryViewRow,
+	NeoError,
+	parseAddress,
+} from "@neo/shared";
+import { eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../db/open.js";
+import { memoryProject, memorySession } from "../db/schema.js";
+import { type FactOutcome, type Facts, factDevice } from "./facts/store.js";
+import { IndexDown } from "./index/client.js";
+import { wordsForSearch } from "./index/words.js";
+import {
+	type Search,
+	type SearchScope,
+	shownName,
+	showsFrom,
+} from "./search.js";
+import type { MemoryViews } from "./views.js";
+
+// What the four memory tools answer, for the Assistant and for connected computers. The caller says what is in reach; what
+// lies outside it is as unknown as what does not exist. Every answer is one fence that says it is content, and names the
+// projects whose notes stand in it, so that a deletion finds the copies.
+
+const FACTS_FOUND = 10;
+const PER_KIND = 10;
+const CONVERSATIONS = 5;
+const ROWS = 10;
+const ROW_CHARS = 2000;
+const OUTPUT_CHARS = 300;
+const PASSAGE_CHARS = 300;
+/** A conversation that was read ends early above this. */
+const READ_CHARS = 16_000;
+
+/** What a tool may see: a search's scope, and `everywhere`: the facts of no project too. */
+export interface ToolScope extends SearchScope {
+	everywhere: boolean;
+	device?: string;
+}
+
+/** Who keeps a fact. `ownerText`: what the owner typed in the message being answered; only then a quote can say `said`. */
+export interface RememberBy {
+	origin: "assistant" | "session";
+	ownerText?: string;
+	source: MemoryFactSource;
+}
+
+const id = z.string().min(1).max(64);
+const question = z.string().min(1).max(500);
+
+/** What the tools take, as the server checks it; `MEMORY_TOOLS` says the same to a model. */
+export const MEMORY_INPUTS = {
+	memory_search: z.object({
+		query: question,
+		also: question.optional(),
+		project: id.optional(),
+	}),
+	memory_read: z.object({
+		address: z.string().min(3).max(80).optional(),
+		fact: id.optional(),
+		rows: z.number().int().min(1).max(50).optional(),
+	}),
+	memory_remember: z.object({
+		text: z.string().min(1).max(500),
+		kind: MemoryFactKind.optional(),
+		project: id.optional(),
+		quote: z.string().max(200).optional(),
+		replaces: id.optional(),
+	}),
+	memory_project: z.object({ project: id.optional() }),
+} satisfies Record<MemoryToolName, z.ZodType>;
+
+export interface Remembered {
+	id: string | null;
+	outcome: FactOutcome;
+}
+
+export interface MemoryTools {
+	search(
+		input: { query: string; also?: string; project?: string },
+		scope: ToolScope,
+	): Promise<string>;
+	read(
+		input: { address?: string; fact?: string; rows?: number },
+		scope: ToolScope,
+	): Promise<string>;
+	remember(
+		input: {
+			text: string;
+			kind?: MemoryFactKind;
+			project?: string;
+			quote?: string;
+			replaces?: string;
+		},
+		scope: ToolScope,
+		by: RememberBy,
+	): Remembered;
+	project(input: { project?: string }, scope: ToolScope): string;
+}
+
+export interface MemoryToolsDeps {
+	db: Db;
+	facts: Facts;
+	views: Pick<MemoryViews, "conversation">;
+	/** Absent: this server has no search index. */
+	search?: Search;
+	clock: () => number;
+}
+
+const notFound = () => new NeoError("NOT_FOUND", "Not found");
+
+const fence = (projects: Iterable<string>, lines: string[]) =>
+	fencedMemory(randomBytes(6).toString("hex"), [...new Set(projects)], lines);
+
+const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+const cut = (text: string, max: number) => {
+	const chars = [...text];
+	return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
+};
+
+const TRUST = {
+	owner: "from the owner",
+	said: "said by the owner",
+	seen: "seen in a conversation",
+	guess: "guess",
+} as const;
+
+const factLine = (fact: MemoryFact, more: string[] = []) =>
+	`- [${[fact.kind, TRUST[fact.level], day(fact.happenedAt), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
+
+/** The sentence after a fact was kept, or not. */
+export function rememberedText(
+	result: Remembered,
+	project: string | undefined,
+): string {
+	const line = {
+		added: result.id ? `Remembered (fact ${result.id}).` : "Remembered.",
+		known: `neod knew that already (fact ${result.id}).`,
+		contradiction: `Kept (fact ${result.id}), beside a fact it speaks against and cannot replace.`,
+		"refused-wrong": "Not stored: the owner marked this as wrong.",
+		secret: "Not stored: it looks like a key or password.",
+	}[result.outcome];
+	return fence(project ? [project] : [], [line]);
+}
+
+export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
+	const { db, facts, views, search, clock } = deps;
+
+	const reaches = (scope: ToolScope, project: string | null) =>
+		project === null
+			? scope.everywhere
+			: scope.projects === null || scope.projects.includes(project);
+
+	/** A fact of a project in reach; where the scope shows only its computer's, only what that one sent. */
+	const sees = (scope: ToolScope, fact: MemoryFact) =>
+		fact.project === null
+			? scope.everywhere
+			: showsFrom(scope, fact.project, factDevice(fact));
+	const seenFact = (scope: ToolScope, id: string) => {
+		const found = facts.get(id);
+		return found && sees(scope, found.fact) ? found : null;
+	};
+
+	/** The projects in reach, or the one asked for; `everywhere` only when no project is asked for. */
+	const narrowed = (scope: ToolScope, one: string | undefined): ToolScope =>
+		one === undefined
+			? scope
+			: {
+					...scope,
+					projects: reaches(scope, one) ? [one] : [],
+					everywhere: false,
+				};
+
+	const namesOf = (scope: ToolScope, ids: string[] | null = scope.projects) =>
+		new Map(
+			db
+				.select({ id: memoryProject.id, name: memoryProject.name })
+				.from(memoryProject)
+				.where(ids === null ? undefined : inArray(memoryProject.id, ids))
+				.all()
+				.map((p) => [p.id, shownName(scope, p)]),
+		);
+	const named = (names: Map<string, string>, id: string) =>
+		`project "${names.get(id) ?? ""}" (${id})`;
+
+	const current = (scope: ToolScope, kind?: MemoryFactKind): MemoryFact[] => {
+		const all: MemoryFact[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = facts.list({
+				projects: scope.projects,
+				everywhere: scope.everywhere,
+				state: "current",
+				kind,
+				cursor,
+				limit: 200,
+			});
+			all.push(...page.facts.filter((fact) => sees(scope, fact)));
+			cursor = page.cursor;
+		} while (cursor);
+		return all;
+	};
+
+	/** The facts that hold the most of the words, newest first among equals. */
+	function matching(words: string[], scope: ToolScope) {
+		return current(scope)
+			.map((fact) => {
+				const text = `${fact.text} ${fact.quote ?? ""}`.toLowerCase();
+				return { fact, hits: words.filter((w) => text.includes(w)).length };
+			})
+			.filter((found) => found.hits > 0)
+			.sort((a, b) => b.hits - a.hits || b.fact.happenedAt - a.fact.happenedAt)
+			.slice(0, FACTS_FOUND)
+			.map((found) => found.fact);
+	}
+
+	async function conversations(
+		input: { query: string; also?: string },
+		scope: ToolScope,
+		used: Set<string>,
+		names: Map<string, string>,
+	): Promise<string[]> {
+		const unavailable = [
+			"Past conversations cannot be searched right now; facts only.",
+		];
+		if (!search) return unavailable;
+		if (scope.projects?.length === 0) return ["No conversation matches."];
+		try {
+			const reply = await search.search(
+				{ q: input.query, also: input.also },
+				() => ({ projects: scope.projects, own: scope.own }),
+			);
+			if (reply.conversations.length === 0) return ["No conversation matches."];
+			return [
+				"Conversations (memory_read with the address shows more):",
+				...reply.conversations.slice(0, CONVERSATIONS).map((c) => {
+					used.add(c.project);
+					return `- ${day(c.at)} "${c.title}", ${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
+				}),
+			];
+		} catch (error) {
+			if (!(error instanceof IndexDown)) throw error;
+			return unavailable;
+		}
+	}
+
+	/** A stored session the scope reaches. */
+	function sessionIn(id: string, scope: ToolScope) {
+		const found = db
+			.select({
+				project: memorySession.projectId,
+				title: memorySession.title,
+				device: memorySession.deviceId,
+			})
+			.from(memorySession)
+			.where(eq(memorySession.id, id))
+			.get();
+		if (!found || !showsFrom(scope, found.project, found.device))
+			throw notFound();
+		return found;
+	}
+
+	const rowText = (row: MemoryViewRow) =>
+		[
+			`${row.number} ${row.kind}${row.lane ? " (subagent)" : ""}${row.file ? ` ${row.file}` : ""}: ${cut(row.text, ROW_CHARS)}`,
+			...(row.output ? [`  output: ${cut(row.output, OUTPUT_CHARS)}`] : []),
+		].join("\n");
+
+	async function readConversation(
+		address: string,
+		rows: number,
+		scope: ToolScope,
+	): Promise<string> {
+		const at = parseAddress(address);
+		if (!at) throw notFound();
+		const session = sessionIn(at.session, scope);
+		const page = await views.conversation(at.session, at.number);
+		const lines: string[] = [];
+		let chars = 0;
+		let shown = 0;
+		for (const row of page.rows.slice(0, rows)) {
+			const line = rowText(row);
+			if (shown > 0 && chars + line.length > READ_CHARS) break;
+			lines.push(line);
+			chars += line.length;
+			shown += 1;
+		}
+		const next = page.rows[shown]?.number ?? page.next;
+		const names = namesOf(scope, [session.project]);
+		return fence(
+			[session.project],
+			[
+				`Conversation "${session.title}" of ${named(names, session.project)}:`,
+				...lines,
+				...(next ? [`Goes on at ${formatAddress(at.session, next)}.`] : []),
+			],
+		);
+	}
+
+	function readFact(id: string, scope: ToolScope): string {
+		const found = seenFact(scope, id);
+		if (!found) throw notFound();
+		const { fact } = found;
+		const history = found.history.filter((f) => sees(scope, f));
+		const names = namesOf(scope, fact.project ? [fact.project] : []);
+		const { source } = fact;
+		const address =
+			source.type === "session" &&
+			source.stored &&
+			db
+				.select({ id: memorySession.id })
+				.from(memorySession)
+				.where(eq(memorySession.id, source.session))
+				.get()
+				? formatAddress(source.session, source.number)
+				: undefined;
+		const state = (f: MemoryFact) => (f.state === "current" ? [] : [f.state]);
+		return fence(fact.project ? [fact.project] : [], [
+			fact.project ? named(names, fact.project) : "Of no project",
+			factLine(fact, state(fact)),
+			...(fact.quote ? [`In these words: "${fact.quote}"`] : []),
+			...(address ? [`From the conversation at ${address}`] : []),
+			...(fact.contradicts && seenFact(scope, fact.contradicts)
+				? [`Speaks against fact ${fact.contradicts}`]
+				: []),
+			...(history.length > 0
+				? ["Its history:", ...history.map((f) => factLine(f, state(f)))]
+				: []),
+		]);
+	}
+
+	return {
+		async search(input, scope) {
+			const within = narrowed(scope, input.project);
+			const words = [
+				...new Set(
+					[input.query, input.also].flatMap((text) =>
+						text ? wordsForSearch(text, false).map((w) => w.toLowerCase()) : [],
+					),
+				),
+			];
+			const found = matching(words, within);
+			const names = namesOf(within);
+			const used = new Set<string>();
+			const talks = await conversations(input, within, used, names);
+			// asked again: a search takes time, and what was deleted meanwhile does not go out
+			const still = found.filter((fact) => seenFact(within, fact.id));
+			for (const fact of still) if (fact.project) used.add(fact.project);
+			return fence(used, [
+				...(still.length > 0
+					? [
+							"Facts:",
+							...still.map(
+								(fact) =>
+									`${factLine(fact)}${fact.project ? ` (${named(names, fact.project)})` : ""}`,
+							),
+						]
+					: ["No fact matches."]),
+				...talks,
+			]);
+		},
+
+		async read(input, scope) {
+			if ((input.address === undefined) === (input.fact === undefined))
+				throw new NeoError("INVALID", "Give one of address and fact");
+			return input.fact !== undefined
+				? readFact(input.fact, scope)
+				: readConversation(
+						input.address as string,
+						Math.min(input.rows ?? ROWS, 50),
+						scope,
+					);
+		},
+
+		remember(input, scope, by) {
+			const project = input.project ?? null;
+			if (!reaches(scope, project)) throw notFound();
+			if (project !== null && namesOf(scope, [project]).size === 0)
+				throw notFound();
+			const quote = input.quote ?? null;
+			const level = levelFromQuote({
+				fact: input.text,
+				quote,
+				source: by.ownerText ?? "",
+				byOwner: by.ownerText !== undefined,
+			});
+			const made = facts.add({
+				project,
+				kind: input.kind ?? "fact",
+				text: input.text,
+				// only words that were found in what the owner typed are shown as theirs
+				quote: level === "said" ? quote : null,
+				level,
+				origin: by.origin,
+				source: by.source,
+				happenedAt: clock(),
+				// what it cannot see it cannot replace
+				replaces:
+					input.replaces && seenFact(scope, input.replaces)
+						? input.replaces
+						: undefined,
+			});
+			// a fact this computer may not see is not named to it
+			if (made.fact && !sees(scope, made.fact))
+				return { id: null, outcome: "added" };
+			return { id: made.fact?.id ?? null, outcome: made.outcome };
+		},
+
+		project(input, scope) {
+			if (input.project === undefined) {
+				const names = namesOf(scope);
+				if (names.size === 0) return fence([], ["No project has notes yet."]);
+				const count = new Map<string, number>();
+				for (const fact of current({ ...scope, everywhere: false }))
+					if (fact.project)
+						count.set(fact.project, (count.get(fact.project) ?? 0) + 1);
+				return fence(names.keys(), [
+					"Projects:",
+					...[...names].map(
+						([id, name]) => `- ${name} (${id}): ${count.get(id) ?? 0} facts`,
+					),
+				]);
+			}
+			const names = namesOf(scope, [input.project]);
+			if (!reaches(scope, input.project) || names.size === 0) throw notFound();
+			const within = narrowed(scope, input.project);
+			const sections = (
+				[
+					["Open ends", "open"],
+					["Last decisions", "decision"],
+					["Preferences", "preference"],
+					["Lessons", "lesson"],
+				] as const
+			).flatMap(([title, kind]) => {
+				const list = current(within, kind).slice(0, PER_KIND);
+				return list.length > 0
+					? [`${title}:`, ...list.map((f) => factLine(f))]
+					: [];
+			});
+			return fence(
+				[input.project],
+				[
+					`Notes of ${named(names, input.project)}:`,
+					...(sections.length > 0 ? sections : ["Nothing yet."]),
+				],
+			);
+		},
+	};
+}

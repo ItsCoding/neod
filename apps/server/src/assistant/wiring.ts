@@ -6,6 +6,8 @@ import { writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import type { Db } from "../db/open.js";
 import type { FilesGateDeps } from "../files/gate.js";
+import type { MemoryChanges } from "../memory/changes.js";
+import type { MemoryTools } from "../memory/tools.js";
 import type { NotesService } from "../notes/events.js";
 import { appRouter } from "../routers/index.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -14,7 +16,11 @@ import { ATTACHMENT_PROMPT } from "./attachments/model.js";
 import { registerAttachmentRoutes } from "./attachments/routes.js";
 import { ATTACHMENTS_DIR, createAttachments } from "./attachments/store.js";
 import type { ShellGate } from "./gates.js";
-import { createMemory, memoryProvider } from "./memory.js";
+import {
+	createMemory,
+	memoryProvider,
+	type Memory as Notes,
+} from "./memory.js";
 import { ownerOfContext } from "./owner.js";
 import {
 	createRegistry,
@@ -86,6 +92,14 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	vmDriver?: VmToolDeps["driver"];
 	/** Memory's shared folder; given only while Memory is on. */
 	agentFiles?: AgentFilesDeps;
+	/** What the memory tools answer; given only while Memory is on. */
+	memoryTools?: MemoryTools;
+	/** The notes with their facts; given with `memoryTools`. */
+	memoryNotes?: Notes;
+	/** Corrections and deletions of facts; given with `memoryTools`. */
+	memoryChanges?: MemoryChanges;
+	/** See `AssistantDeps.chatRemoved`. */
+	chatRemoved?: (chatId: string) => void;
 	options?: AssistantOptions;
 }
 
@@ -140,6 +154,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 	const service = createService({
 		db,
 		store,
+		...(deps.chatRemoved && { chatRemoved: deps.chatRemoved }),
 		usage,
 		shots,
 		attachments,
@@ -176,6 +191,9 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 		}),
 		...(deps.apps && { apps: deps.apps }),
 		...(deps.agentFiles && { agentFiles: deps.agentFiles }),
+		...(deps.memoryTools && { memoryTools: deps.memoryTools }),
+		...(deps.memoryNotes && { memoryNotes: deps.memoryNotes }),
+		...(deps.memoryChanges && { memoryChanges: deps.memoryChanges }),
 		// The VM tools' own gate is the run's shell gate: every call that types, clicks, runs a command or writes a file goes through it.
 		...(deps.vmDriver && { vm: { driver: deps.vmDriver, shellGate } }),
 	};

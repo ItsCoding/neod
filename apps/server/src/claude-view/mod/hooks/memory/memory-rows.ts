@@ -47,15 +47,62 @@ const HIDDEN = [
 	"user-memory-input",
 	"tool_use_error",
 	"fork-boilerplate",
+	"bash-input",
 	"bash-stdout",
 	"bash-stderr",
+	"command-name",
+	"command-message",
+	"command-args",
+	"command-contents",
+	"persisted-output",
+	"interrupted-output",
+	"partial-response",
+	"previous-conversation",
+	"repl-output",
+	"webhook-payload",
+	"system-note",
+	"mcp-server-note",
+	"mcp-resource-update",
+	"mcp-polling-update",
+	"preview-annotation-context",
+	"launch-selected-element",
+	"tools-used-before-summary",
+	"sandbox_violations",
+	"memory_updates",
+	"memory_listing",
+	"memory_listing_additions",
+	"user_memory_snapshot",
+	"claude_md",
 ];
-const HIDDEN_BLOCK = new RegExp(
-	`<(${HIDDEN.join("|")})(?=[\\s>/])[^>]*>[\\s\\S]*?(?:</\\1>|$)`,
-	"g",
-);
-// A message that starts with a tag like `<some-wrapper>` is one a program wrote.
-const WRAPPER = /^<[a-z]+[-_][a-z0-9_-]*(?=[\s>/])/i;
+// Such a block goes wherever it stands. One without an end takes the rest where it begins a line; within a line somebody wrote the
+// word. Any other tag is what the person typed or pasted, `<pasted_content>` around a paste among them: it stays, so that a
+// reader can tell the paste from the person's own words.
+const HIDDEN_TAG = new RegExp(`<(${HIDDEN.join("|")})(?=[\\s>/])[^>]*>`, "g");
+function withoutHidden(text: string): string {
+	let out = "";
+	let from = 0;
+	/** Names without another end further on, so that a long text is gone through once. */
+	const open = new Set<string>();
+	for (const tag of text.matchAll(HIDDEN_TAG)) {
+		if (tag.index < from) continue;
+		const name = tag[1] as string;
+		const end = open.has(name) ? -1 : text.indexOf(`</${name}>`, tag.index);
+		if (end >= 0) {
+			out += text.slice(from, tag.index);
+			from = end + name.length + 3;
+			continue;
+		}
+		open.add(name);
+		const line = text.lastIndexOf("\n", tag.index - 1) + 1;
+		if (tag.index === 0 || text.slice(line, tag.index).trim() === "")
+			return out + text.slice(from, tag.index);
+	}
+	return out + text.slice(from);
+}
+const PASTE_TAG = /<\/?pasted_content(?=[\s>])[^<>]{0,200}>\n?/g;
+/** A message as it reads without the marks around what was pasted. */
+export const withoutPasteTags = (text: string): string =>
+	text.replace(PASTE_TAG, "").trim();
 const NOT_TYPED = [
 	"[Request interrupted by user",
 	"This session is being continued from a previous conversation",
@@ -68,8 +115,8 @@ function typedText(raw: string): string | null {
 		const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(raw)?.[1];
 		return `${name.trim()} ${args?.trim() ?? ""}`.trim();
 	}
-	const text = raw.replace(HIDDEN_BLOCK, "").trim();
-	if (text === "" || WRAPPER.test(text)) return null;
+	const text = withoutHidden(raw).trim();
+	if (withoutPasteTags(text) === "") return null;
 	return NOT_TYPED.some((start) => text.startsWith(start)) ? null : text;
 }
 
@@ -275,7 +322,7 @@ export function splitRow(row: unknown): unknown[] {
 	}));
 }
 
-type Shape = Pick<MemoryRow, "kind" | "text" | "file" | "output">;
+type Shape = Pick<MemoryRow, "kind" | "text" | "file" | "output" | "typed">;
 const fileName = (value: unknown): string | undefined => {
 	const file = string(value);
 	return file !== "" && file.length <= FILE_MAX ? file : undefined;
@@ -326,6 +373,46 @@ const replaced = (input: Record_): string => {
 		: "";
 };
 
+/**
+ * The kinds of rows, parts, attachments and tools this file knows: `told` ones are taken apart here, of the others nothing is
+ * sent. A kind that is on no list gives nothing, a tool that is on none its name. mod-memory-kinds.test.ts fails when Claude
+ * Code's transcripts hold one that is not here.
+ */
+export const KINDS = {
+	rows: {
+		told: ["user", "assistant", "attachment"],
+		nothing:
+			"system summary progress queue-operation file-history-snapshot custom-title ai-title last-prompt mode permission-mode api-request api-request-shape api-request-route api-request-blob atis-latch tools-used".split(
+				" ",
+			),
+	},
+	parts: {
+		told: ["text", "tool_use", "tool_result"],
+		nothing: ["thinking", "redacted_thinking", "image", "document"],
+	},
+	attachments: {
+		// a message typed while Claude was working
+		told: ["queued_command"],
+		nothing:
+			"date file edited_text_file hook_success hook_additional_context compact_file_reference plan_mode todo_reminder".split(
+				" ",
+			),
+	},
+	tools: {
+		told: "Bash PowerShell Edit MultiEdit Write NotebookEdit Read NotebookRead LS Grep Glob WebFetch WebSearch".split(
+			" ",
+		),
+		nothing:
+			"Task Agent TaskCreate TaskUpdate TaskGet TaskList TaskOutput TaskStop TodoWrite BashOutput KillShell KillBash Monitor SendMessage Skill SlashCommand ToolSearch AskUserQuestion EnterPlanMode ExitPlanMode".split(
+				" ",
+			),
+	},
+} as const satisfies Record<
+	string,
+	{ told: readonly string[]; nothing: readonly string[] }
+>;
+const NOTHING_OF = new Set<string>(KINDS.tools.nothing);
+
 function toolUse(part: Record_, output: string): Shape | null {
 	const name = string(part.name);
 	const input = object(part.input);
@@ -369,7 +456,10 @@ function toolUse(part: Record_, output: string): Shape | null {
 		case "WebSearch":
 			return read(labelled(name, input.query));
 		default:
-			return /^mcp__[A-Za-z0-9_.-]{1,200}$/.test(name) ? read(name) : null;
+			// a server's tool, and one that is new: the name only
+			return NOTHING_OF.has(name) || !/^[A-Za-z][\w.-]{0,199}$/.test(name)
+				? null
+				: read(name);
 	}
 }
 
@@ -394,7 +484,20 @@ function userShape(row: Record_, output: string): Shape | null {
 	const shellMode = BASH_INPUT.exec(raw);
 	if (shellMode) return command(shellMode[1] as string, output);
 	const text = typedText(raw);
-	return text === null ? null : { kind: "message", text };
+	return text === null ? null : message(text, row, origin);
+}
+
+/**
+ * A message, marked as typed only where the transcript says so: `promptSource` typed or queued by a person, or, without one, an
+ * origin that is a person. Never in a session a program drives (`entrypoint` sdk-…), and never because of what the text says.
+ */
+function message(text: string, row: Record_, origin: Record_ | null): Shape {
+	const source = string(row.promptSource);
+	const person = origin?.kind === "human";
+	const typed =
+		!string(row.entrypoint).startsWith("sdk") &&
+		(source === "typed" || ((source === "queued" || source === "") && person));
+	return { kind: "message", text, ...(typed ? { typed: true } : {}) };
 }
 
 // A message typed while Claude was working is kept as an attachment of this one type.
@@ -416,7 +519,13 @@ function queuedShape(row: Record_): Shape | null {
 					.filter(Boolean)
 					.join("\n"),
 	);
-	return text === null ? null : { kind: "message", text };
+	if (text === null) return null;
+	// such an attachment may carry the source in itself instead of an origin
+	return message(
+		text,
+		{ ...row, promptSource: attachment.promptSource ?? row.promptSource },
+		object(attachment.origin),
+	);
 }
 
 function assistantShape(row: Record_, output: string): Shape | null {
@@ -606,10 +715,16 @@ export function plainName(name: string): string {
 	return clean === "" || [".", "..", "~"].includes(clean) ? "folder" : clean;
 }
 
-/** A session's title from its first message: the first line that says something. */
+/** A session's title from its first message: the first line that says something, typed before pasted. */
 export function titleOf(text: string): string {
-	const line = text.split("\n").find((part) => plain(part) !== "") ?? "";
-	return shortened(plain(line), TITLE_MAX);
+	const typed = text.replace(
+		/<pasted_content(?=[\s>])[\s\S]*?(?:<\/pasted_content(?=[\s>])[^<>]*>|$)/g,
+		"\n",
+	);
+	const line = [typed, withoutPasteTags(text)]
+		.flatMap((part) => part.split("\n"))
+		.find((part) => plain(part) !== "");
+	return shortened(plain(line ?? ""), TITLE_MAX);
 }
 
 const SCHEMES = new Set(["https", "http", "ssh", "git", "git+ssh", "ssh+git"]);

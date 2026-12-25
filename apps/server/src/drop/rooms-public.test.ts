@@ -680,6 +680,8 @@ describe("limits", () => {
 		expect(anna.socket.find("error")).toMatchObject({
 			type: "error",
 			for: "post",
+			// the sender gets the refused message back: its box was emptied when it was sent
+			text: "x".repeat(200),
 			reason: "quota",
 			message: "That is more than this room takes",
 		});

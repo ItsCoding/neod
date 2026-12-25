@@ -1,22 +1,42 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmod, cp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	fencedMemory,
 	type MemoryProjectSummary,
 	type MemoryStorage,
+	memoryActivityKeyName,
+	memoryFactKeyName,
 	memoryKeyName,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
+	AT,
 	type MemoryApp,
 	message,
 	startMemoryApp,
 } from "../../test/memory-app.js";
-import { sealedSecret } from "../db/schema.js";
+import { createStore } from "../assistant/store.js";
+import {
+	memoryFact,
+	memorySession,
+	sealedSecret,
+	setting,
+} from "../db/schema.js";
+import { createLocalExecutor } from "../files/executor.js";
+import { FilesService } from "../files/service.js";
+import { SecretStore } from "../secrets/store.js";
+import type { NasStorage } from "../stacks/nas.js";
+import { createAgentFiles } from "./agent-files/store.js";
+import { createPending } from "./draw/pending.js";
+import { createFacts } from "./facts/store.js";
+import { engine, engineBuilt } from "./index/engine.js";
+import { createFactKeys } from "./keys.js";
 import { memoryDirs } from "./location.js";
-import { bytesBelow, filesBelow } from "./test-support.js";
+import { bytesBelow, fakeNas, filesBelow } from "./test-support.js";
 
 // THE PROOF: what is deleted is nowhere any more. Marker texts go in through the real receiving route, the owner deletes
 // through the app's calls, and then every table of the database file, the file's bytes (free pages and write-ahead log),
@@ -51,12 +71,48 @@ let dir: string;
 let dbPath: string;
 let logs: string[];
 let app: MemoryApp;
+/** The share the conversations can be moved to; it is used once a test sets it up. */
+let nas: ReturnType<typeof fakeNas>;
+let dataKey: Buffer;
+
+/** The login user's home, for the shared folder. */
+const homeFiles = () => {
+	mkdirSync(join(dir, "files", "home", "user"), { recursive: true });
+	return new FilesService({
+		user: "user",
+		maxUploadBytes: 8 * 1024 * 1024,
+		executor: createLocalExecutor({
+			root: join(dir, "files"),
+			home: "/home/user",
+			user: "user",
+		}),
+	});
+};
+
+/** neod over this test's database and folders; a second call is a restart. */
+const boot = () =>
+	startMemoryApp(join(dir, "memory"), {
+		dbPath,
+		logs,
+		appDeps: {
+			dataKey,
+			files: homeFiles(),
+			services: { nasStorage: nas as unknown as NasStorage },
+			// with the search database of a real host, so that the proof is about its files
+			memory: {
+				dir: join(dir, "memory"),
+				...(engineBuilt ? { store: engine } : {}),
+			},
+		},
+	});
 
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-proof-"));
 	dbPath = join(dir, "neo.db");
 	logs = [];
-	app = await startMemoryApp(join(dir, "memory"), { dbPath, logs });
+	nas = fakeNas(join(dir, "nas"));
+	dataKey = randomBytes(32);
+	app = await boot();
 });
 afterEach(async () => {
 	await app.h.close();
@@ -103,18 +159,24 @@ function places(extra: Place[] = []): Place[] {
 			name: `the file names of the ${kind} folder`,
 			read: async () => (await filesBelow(path)).join("\n"),
 		})),
+		{ name: "the NAS", read: () => bytesBelow(join(dir, "nas")) },
+		{
+			name: "the file names on the NAS",
+			read: async () => (await filesBelow(join(dir, "nas"))).join("\n"),
+		},
 		{ name: "the logs", read: async () => logs.join("\n") },
 		...extra,
 	];
 }
 
-/** "<marker> in <place>" for every one that is found. */
+/** "<marker> in <place>" for every one that is found, in any way of writing it: a word index holds lower case. */
 async function found(markers: Record<string, string>, extra: Place[] = []) {
 	const hits: string[] = [];
 	for (const place of places(extra)) {
-		const content = await place.read();
+		const content = (await place.read()).toString("latin1").toLowerCase();
 		for (const [what, marker] of Object.entries(markers))
-			if (content.includes(marker)) hits.push(`${what} in ${place.name}`);
+			if (content.includes(marker.toLowerCase()))
+				hits.push(`${what} in ${place.name}`);
 	}
 	return hits;
 }
@@ -138,11 +200,14 @@ async function send() {
 			file: `src/${CONTENT.file}.ts`,
 		},
 	];
-	for (const [computer, session] of [
-		[laptop, "ext-1"],
-		[tower, "ext-9"],
+	const folders = [
+		{ computer: laptop, folder: laptop.folder(NAMES.name) },
+		{ computer: tower, folder: tower.folder(NAMES.name) },
+	] as const;
+	for (const [{ folder }, session] of [
+		[folders[0], "ext-1"],
+		[folders[1], "ext-9"],
 	] as const) {
-		const folder = computer.folder(NAMES.name);
 		const answered = await folder.answer("yes", {
 			repository,
 			folder: `~/code/${NAMES.folder}`,
@@ -160,7 +225,7 @@ async function send() {
 	const project = list.find((p) => p.name === NAMES.name)?.id as string;
 	const kept = list.find((p) => p.name === "keeps")?.id as string;
 	await indexed();
-	return { project, kept, laptop };
+	return { project, kept, laptop, folders };
 }
 
 /** Words and vectors of everything sent are in the search index. */
@@ -251,6 +316,161 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 	).toHaveLength(1);
 }, 60_000);
 
+/** What computers report about their work, a note, and what they put into the shared folder. */
+const WORK = {
+	subject: "MARKERsubject7qzibis",
+	branch: "MARKERbranch7qzteal",
+	note: "MARKERnote7qzrail",
+	shared: "MARKERshared7qzsmew",
+	trashed: "MARKERtrashed7qzruff",
+};
+/** A shared file's name, and the pull request's address. */
+const WORK_NAMES = {
+	file: "MARKERfile7qzwhimbrel.md",
+	trashedFile: "MARKERold7qzgodwit.md",
+	pull: "MARKERpull7qzsanderling",
+};
+
+/** How many rows of the project each table of reported work holds. */
+const workRows = (project: string) =>
+	Object.fromEntries(
+		["usage", "commit", "pr", "pr_seen", "note"].map((table) => [
+			table,
+			app.h.db.$client
+				.prepare(`select count(*) from memory_${table} where project_id = ?`)
+				.pluck()
+				.get(project) as number,
+		]),
+	);
+
+const activityKey = (project: string) =>
+	app.h.db
+		.select()
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, memoryActivityKeyName(project)))
+		.get();
+
+/** The work of both computers in the project and in the one that stays, through the receiving route and the app's calls. */
+async function work(sent: Awaited<ReturnType<typeof send>>) {
+	for (const { computer, folder } of sent.folders) {
+		const heard = (await folder.hello()).json() as {
+			projects: { yesAt?: number }[];
+		};
+		const res = await app.post(
+			"activity",
+			{
+				v: 1,
+				localId: folder.localId,
+				session: "ext-1",
+				yesAt: heard.projects[0]?.yesAt,
+				events: [
+					{
+						type: "usage",
+						key: "t1:main:0",
+						at: AT - 1000,
+						model: "claude-opus-5-6",
+						agent: false,
+						input: 1,
+						output: 2,
+						cacheRead: 3,
+						cacheWrite: 4,
+					},
+					{
+						type: "commit",
+						at: AT - 1000,
+						sha: "c".repeat(40),
+						branch: WORK.branch,
+						added: 1,
+						removed: 0,
+						files: 1,
+						subject: WORK.subject,
+						byClaude: false,
+					},
+					{
+						type: "pr",
+						at: AT - 1000,
+						number: 4,
+						action: "created",
+						url: `https://git.example.com/user/${WORK_NAMES.pull}/pull/4`,
+					},
+				],
+			},
+			computer.token,
+		);
+		// the second computer's commit and pull request are the same ones: known, not stored again
+		expect(res.json().stored).toBeGreaterThanOrEqual(1);
+	}
+	for (const project of [sent.project, sent.kept])
+		await app.run("memory.timeline.noteAdd", {
+			project,
+			at: AT,
+			text: project === sent.project ? WORK.note : "a note that stays",
+		});
+	const shared = createAgentFiles({
+		db: app.h.db,
+		files: homeFiles(),
+		clock: () => app.h.clock.now,
+	});
+	const [first, second] = sent.folders;
+	await shared.write(
+		WORK_NAMES.trashedFile,
+		WORK.trashed,
+		{ by: "computer", device: first.computer.device, project: sent.project },
+		false,
+	);
+	await shared.delete(WORK_NAMES.trashedFile);
+	await shared.write(
+		WORK_NAMES.file,
+		WORK.shared,
+		{ by: "computer", device: second.computer.device, project: sent.project },
+		false,
+	);
+	await shared.write("stays.md", "of no project", { by: "assistant" }, false);
+}
+
+const homeFolder = () => join(dir, "files");
+
+test.each(["delete its data", "forget it"] as const)(
+	"a project's reported work and shared files go when the owner says %s",
+	async (how) => {
+		const sent = await send();
+		await work(sent);
+		const { project, kept } = sent;
+		const home: Place[] = [
+			{ name: "the home folder", read: () => bytesBelow(homeFolder()) },
+			{
+				name: "the file names of the home folder",
+				read: async () => (await filesBelow(homeFolder())).join("\n"),
+			},
+		];
+		expect(
+			await found({ shared: WORK.shared, trashed: WORK.trashed }, home),
+		).toEqual(["shared in the home folder", "trashed in the home folder"]);
+		expect(workRows(project)).toMatchObject({ usage: 2, commit: 1, note: 1 });
+		expect(activityKey(project)).toBeDefined();
+
+		await app.confirm();
+		if (how === "forget it")
+			await app.run("memory.projects.forget", { project });
+		else await app.run("memory.storage.delete", { by: "project", project });
+
+		expect(workRows(project)).toEqual({
+			usage: 0,
+			commit: 0,
+			pr: 0,
+			pr_seen: 0,
+			note: 0,
+		});
+		expect(await found(WORK, home)).toEqual([]);
+		expect(await found(WORK_NAMES, home)).toEqual([]);
+		if (how === "forget it") expect(activityKey(project)).toBeUndefined();
+		// what is of no project, and of the other one, stays
+		expect((await filesBelow(homeFolder())).join()).toContain("stays.md");
+		expect(workRows(kept).note).toBe(1);
+	},
+	60_000,
+);
+
 test("deleting by computer and by age, and forgetting, leave no text in the search index", async () => {
 	const laptop = await app.computer("laptop");
 	const tower = await app.computer("tower");
@@ -290,3 +510,301 @@ test("deleting by computer and by age, and forgetting, leave no text in the sear
 	await app.run("memory.projects.forget", { project: project?.id as string });
 	expect(await inTheIndex(markers)).toEqual([]);
 }, 60_000);
+
+/** What is made of conversations: facts with their history, what waits to be drawn, and a copy in an Assistant chat. */
+const DRAWN = {
+	fact: "MARKERfact7qzsanderling",
+	quote: "MARKERquote7qzturnstone",
+	older: "MARKERolder7qzwhimbrel",
+	waiting: "MARKERwaiting7qzruff",
+	tool: "MARKERtool7qzgodwit",
+	command: "MARKERcommand7qzdunlin",
+	asked: "MARKERasked7qzplover",
+	own: "MARKERown7qzcurlew",
+};
+
+/** Puts one of each into the project, as drawing and the memory tools would. */
+async function draw(project: string, device: string) {
+	const clock = () => AT;
+	const keys = createFactKeys(new SecretStore(app.h.db, dataKey, clock));
+	const facts = createFacts({
+		db: app.h.db,
+		keys,
+		clock,
+		record: () => true,
+		log: () => {},
+	});
+	const [session] = app.h.db
+		.select()
+		.from(memorySession)
+		.where(eq(memorySession.projectId, project))
+		.all();
+	const source = {
+		type: "session" as const,
+		session: session?.id as string,
+		number: 1,
+		device,
+		stored: true,
+	};
+	const fact = {
+		project,
+		kind: "decision" as const,
+		level: "said" as const,
+		origin: "session" as const,
+		source,
+	};
+	const older = facts.add({ ...fact, text: DRAWN.older, happenedAt: AT - 2 });
+	facts.add({
+		...fact,
+		text: DRAWN.fact,
+		quote: DRAWN.quote,
+		happenedAt: AT - 1,
+		replaces: older.fact?.id,
+	});
+	// what the owner asked neod to remember in that conversation, and what they wrote in the app
+	facts.add({
+		...fact,
+		origin: "command",
+		text: DRAWN.command,
+		quote: DRAWN.asked,
+		happenedAt: AT - 1,
+	});
+	facts.add({
+		...fact,
+		level: "owner",
+		origin: "app",
+		source: { type: "none" },
+		text: DRAWN.own,
+		happenedAt: AT,
+	});
+	await createPending({
+		db: app.h.db,
+		keys,
+		dir: memoryDirs(join(dir, "memory")).pending,
+		clock,
+	}).append({ project, device, external: "waits", interactive: true }, [
+		message("w1", DRAWN.waiting),
+	]);
+	const chats = createStore(app.h.db);
+	const chat = chats.createChat({
+		model: "claude-sonnet-5-5",
+		level: "normal",
+	});
+	chats.appendMany(chat.id, null, [
+		{
+			role: "assistant",
+			status: "complete",
+			content: [
+				{
+					type: "tool-memory_search",
+					toolCallId: "c1",
+					toolName: "memory_search",
+					state: "output-available",
+					input: { query: "gate" },
+					output: {
+						text: fencedMemory("t4g", [project], [DRAWN.fact, DRAWN.tool]),
+					},
+				},
+			],
+		},
+	]);
+}
+
+const factsOf = (project: string) =>
+	app.h.db
+		.select()
+		.from(memoryFact)
+		.where(eq(memoryFact.projectId, project))
+		.all();
+const factKey = (project: string) =>
+	app.h.db
+		.select()
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, memoryFactKeyName(project)))
+		.get();
+
+test.each(["delete its data", "forget it"] as const)(
+	"facts, their history, what waits and the copy in a chat go when the owner chooses to %s",
+	async (how) => {
+		const { project, laptop } = await send();
+		await draw(project, laptop.device);
+		const waiting = memoryDirs(join(dir, "memory")).pending;
+		// all of it is there before: sealed where it is kept, readable in the chat
+		expect(factsOf(project)).toHaveLength(4);
+		const sealed = factsOf(project).map((f) => f.sealed);
+		expect(factKey(project)).toBeDefined();
+		expect(await filesBelow(waiting)).toHaveLength(1);
+		expect(await found(DRAWN)).toEqual(
+			expect.arrayContaining(["tool in the tables", "fact in the tables"]),
+		);
+		const key = factKey(project)?.blob as string;
+
+		await app.confirm();
+		if (how === "forget it")
+			await app.run("memory.projects.forget", { project });
+		else await app.run("memory.storage.delete", { by: "project", project });
+
+		expect(await found({ ...CONTENT, ...DRAWN })).toEqual([]);
+		expect(factsOf(project)).toEqual([]);
+		expect(await filesBelow(waiting)).toEqual([]);
+		expect(factKey(project)).toBeUndefined();
+		const database = Buffer.concat(
+			await Promise.all(
+				[dbPath, `${dbPath}-wal`].map(async (path) =>
+					existsSync(path) ? readFile(path) : Buffer.alloc(0),
+				),
+			),
+		);
+		expect(database.includes(key)).toBe(false);
+		for (const bytes of sealed) expect(database.includes(bytes)).toBe(false);
+	},
+	60_000,
+);
+
+const databaseBytes = async () =>
+	Buffer.concat(
+		await Promise.all(
+			[dbPath, `${dbPath}-wal`].map(async (path) =>
+				existsSync(path) ? readFile(path) : Buffer.alloc(0),
+			),
+		),
+	);
+
+test("a computer's deletion keeps what was asked for, without its link and its quote", async () => {
+	const { project, laptop } = await send();
+	await draw(project, laptop.device);
+	const before = factsOf(project);
+	const sealed = new Map(before.map((f) => [f.id, f.sealed]));
+	expect((await databaseBytes()).includes(before[0]?.sealed as Buffer)).toBe(
+		true,
+	);
+
+	await app.confirm();
+	await app.run("memory.storage.delete", {
+		by: "device",
+		device: laptop.device,
+	});
+
+	const left = factsOf(project);
+	expect(left.map((f) => f.origin).sort()).toEqual(["app", "command"]);
+	for (const fact of left)
+		expect(fact).toMatchObject({
+			sessionId: null,
+			number: null,
+			deviceId: null,
+		});
+	expect(factKey(project)).toBeDefined();
+	// the texts that stay can be read; no quote is left in them
+	const list = await app.get<{
+		facts: { text: string; quote: string | null }[];
+	}>("memory.facts.list", { project });
+	expect(list.facts.map((f) => [f.text, f.quote]).sort()).toEqual([
+		[DRAWN.command, null],
+		[DRAWN.own, null],
+	]);
+	const database = await databaseBytes();
+	// what was drawn is gone, and so is the sealed form that still held the quote
+	const command = left.find((f) => f.origin === "command");
+	expect(database.includes(sealed.get(command?.id as string) as Buffer)).toBe(
+		false,
+	);
+	for (const fact of before)
+		if (!left.some((f) => f.id === fact.id))
+			expect(database.includes(fact.sealed)).toBe(false);
+	// the two that stay are searched, so the index may hold their text, and nothing else holds any of it
+	expect(
+		(await found(DRAWN)).filter(
+			(hit) => !/^(command|own) in the index folder$/.test(hit),
+		),
+	).toEqual([]);
+}, 60_000);
+
+/** neod's neo share, as Storage notes it. */
+function setUpShare() {
+	const value = {
+		v: 1,
+		neoShare: "nas1",
+		homeShare: null,
+		labels: {},
+		boxFolders: { local: "box1" },
+	};
+	app.h.db
+		.insert(setting)
+		.values({ key: "storage.layout", value, updatedAt: 1 })
+		.run();
+}
+
+async function moveTo(to: "disk" | "nas") {
+	await app.run("memory.storage.move", { to });
+	await expect
+		.poll(async () => {
+			const { move, settings } =
+				await app.get<MemoryStorage>("memory.storage.get");
+			return move === null && settings.location === to;
+		})
+		.toBe(true);
+}
+
+/**
+ * A move back to neod's disk that could copy everything and remove nothing: the old files stay on the share, and neod
+ * keeps the share noted as a place it still has to clean.
+ */
+async function moveBackLeavingCopies(share: string) {
+	const folders = (await readdir(share, { withFileTypes: true })).filter(
+		(entry) => entry.isDirectory(),
+	);
+	const writable = (mode: number) =>
+		Promise.all(folders.map((f) => chmod(join(share, f.name), mode)));
+	await writable(0o500);
+	await moveTo("disk");
+	await writable(0o700);
+}
+
+test.each([
+	["on the share", async (_share: string) => {}],
+	["left behind on the share by a move", moveBackLeavingCopies],
+])(
+	"deleted while the NAS is away, conversations %s: neod restarts and nothing of them is left there",
+	async (_, arrange) => {
+		const { project, kept } = await send();
+		setUpShare();
+		await moveTo("nas");
+		const share = join(dir, "nas", "nas1", "box1", "memory");
+		const of = async (id: string) =>
+			(await filesBelow(share)).filter((f) => f.startsWith(id));
+		expect(await of(project)).toHaveLength(2);
+		// what a copy cut off and a copy that met something else leave beside a file
+		const [first = "", second = ""] = await of(project);
+		await cp(join(share, first), join(share, `${first}.part`));
+		await writeFile(
+			join(share, `${second}.kept`),
+			await readFile(join(share, second)),
+		);
+		await arrange(share);
+		expect(await of(project)).toHaveLength(4);
+
+		nas.state.gone = true;
+		await app.confirm();
+		await app.run("memory.storage.delete", { by: "project", project });
+		expect(await found(CONTENT)).toEqual([]);
+		expect(sealedKey(project)).toBeUndefined();
+		// the share was away: they are still there, sealed with a key that is gone
+		expect(await of(project)).toHaveLength(4);
+
+		await app.h.close();
+		nas.state.gone = false;
+		app = await boot();
+		await expect.poll(() => of(project), { timeout: 10_000 }).toEqual([]);
+		// what was not deleted has its file where the conversations are now
+		expect(
+			[...(await of(kept)), ...(await filesBelow(join(dir, "memory")))].filter(
+				(f) => f.startsWith(kept) && f.endsWith(".mem"),
+			),
+		).not.toEqual([]);
+
+		await app.confirm();
+		await app.run("memory.projects.forget", { project });
+		expect(await found({ ...CONTENT, ...NAMES })).toEqual([]);
+	},
+	60_000,
+);

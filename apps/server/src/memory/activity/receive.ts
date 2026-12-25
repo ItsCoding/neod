@@ -13,8 +13,10 @@ import type { Projects } from "../projects.js";
 import type { Counts } from "./counts.js";
 import type { Activity } from "./store.js";
 
-// `POST /api/memory/device/activity`, behind the same guards as the conversations' routes. Nothing is stored without a Yes or
-// "Only facts" for the folder; "Only facts" keeps numbers only. Nothing of a body is logged.
+// `POST /api/memory/device/activity`, behind the same guards as the conversations' routes, and through the same gate: nothing
+// is stored without a Yes or "Only facts" (taken only while neod draws facts) for the folder, from a computer that knows when
+// that answer began, about a conversation the owner has not deleted. "Only facts" keeps numbers only. Nothing of a body is
+// logged.
 
 /** Whether the owner collects what an event tells, from this computer. */
 const collected = (
@@ -30,7 +32,9 @@ const collected = (
 
 export function receiveActivity(
 	deps: {
-		projects: Pick<Projects, "activityGate">;
+		projects: Pick<Projects, "gate">;
+		/** Whether the owner deleted this computer's conversation of this id. */
+		gone(device: string, session: string): boolean;
 		activity: Pick<Activity, "add">;
 		collect(): MemoryTimelineSettings["collect"];
 		devices: Pick<Devices, "active" | "seen">;
@@ -49,19 +53,37 @@ export function receiveActivity(
 			.send({ error: "invalid" });
 	const { localId, session, events } = request.data;
 	deps.devices.seen(device.id);
-	const gate = deps.projects.activityGate(device.id, localId);
+	const gate = deps.projects.gate(device.id, localId);
 	if (!gate.allowed)
 		return reply.send({
 			stop: true,
 			answer: gate.answer,
 		} satisfies MemoryActivityReply);
+	// a computer that has not heard of the answer in force may hold what was noted while there was none: it asks first
+	if ((request.data.yesAt ?? null) !== gate.yesAt)
+		return reply
+			.code(503)
+			.header("cache-control", "no-store")
+			.header("retry-after", "5")
+			.send({ error: "later", retryAfter: 5 });
 	if (!deps.devices.active(device.id) || !deps.tokens.isActive(token.id))
 		return reply.code(403).send({ error: "forbidden" });
+	// deleted by the owner: nothing of it is taken again. To the computer neod has it, so it moves on.
+	if (deps.gone(device.id, session))
+		return reply.send({
+			stored: 0,
+			known: events.length,
+		} satisfies MemoryActivityReply);
 	// what is not collected counts as known: the computer drops it from what still waits
 	const collect = deps.collect();
 	const taken = events.filter((event) => collected(event, collect, device.id));
 	const { stored, known } = deps.activity.add(
-		{ device: device.id, project: gate.projectId, session, full: gate.full },
+		{
+			device: device.id,
+			project: gate.projectId,
+			session,
+			full: gate.store === "keep",
+		},
 		taken,
 	);
 	return reply.send({

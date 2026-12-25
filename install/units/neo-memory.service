@@ -33,7 +33,11 @@ BindPaths=/var/lib/neo/memory-index
 BindReadOnlyPaths=/var/lib/neo/memory-model
 # No socket of the host: the user neo may open those of the root helper, Docker and libvirt, this process needs none of them.
 TemporaryFileSystem=/run:ro
-InaccessiblePaths=-/etc/neo -/var/lib/neo-gateway
+# neod's other folders, the two NAS folders neo-helper binds (Notes in clear; Memory's sealed files), the shares themselves,
+# and all of /srv: the stacks with their .env files and, with the state lock, the volume, through which /var/lib/neo and the
+# rest would be reached by another path.
+InaccessiblePaths=-/etc/neo -/var/lib/neo-gateway -/var/lib/neo-caddy -/var/lib/neo-update
+InaccessiblePaths=-/var/lib/neonotesnas -/var/lib/neomemorynas -/mnt/neo -/srv
 
 NoNewPrivileges=yes
 ProtectSystem=strict

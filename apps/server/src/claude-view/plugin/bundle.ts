@@ -27,20 +27,31 @@ export const MOD_BUNDLE_PATH = "neo/hooks/register.ts";
 
 /** Modules of packages/shared the mod needs, kept as copies in `mod/hooks/memory/` (bundle.test.ts holds them equal). */
 export const SHARED_COPIES = [
-	"memory-paths.ts",
+	"memory-code.ts",
+	"memory-outputs.ts",
+	"memory-quote.ts",
+	"memory-reach.ts",
 	"memory-rows.ts",
 	"memory-secrets.ts",
+	"memory-shell.ts",
+	"memory-tools.ts",
+	"memory-values.ts",
 ] as const;
 /** The memory part of the mod, beside `register.ts` as in the source. */
 const MEMORY_FILES = [
 	"activity.ts",
 	"ask.ts",
 	"counts.ts",
+	"folders.ts",
+	"gate.ts",
 	"memory.ts",
 	...SHARED_COPIES,
 	"rows.ts",
+	"scan.ts",
 	"send.ts",
 	"state.ts",
+	"summary.ts",
+	"tools.ts",
 ];
 
 export interface BundleFile {
@@ -65,7 +76,7 @@ export function marketplaceJson(version: string): string {
 				name: PLUGIN_NAME,
 				source: "./neo",
 				description:
-					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session. With neod's memory set up, it sends a project's conversations to your neod only for a project you answered Yes. Before an answer only the folder's name and a random id go there.",
+					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session. With neod's memory set up, it sends a project's conversations to your neod only for a project you answered Yes, and in approved projects Claude can search and keep notes there. Before an answer only the folder's name and a random id go there.",
 				version,
 			},
 		],

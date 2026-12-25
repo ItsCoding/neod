@@ -10,7 +10,7 @@ import {
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
 import { createProjects, MAX_FOLDERS, TooManyFolders } from "./projects.js";
-import { makeStorage, type StorageHarness } from "./test-support.js";
+import { makeStorage, NOW, type StorageHarness } from "./test-support.js";
 
 let h: StorageHarness;
 let projects: ReturnType<typeof createProjects>;
@@ -87,7 +87,7 @@ describe("asking", () => {
 		const localId = randomUUID();
 		const asked = [{ localId, name: "app" }];
 		expect(projects.hello("a", asked)).toEqual([
-			{ localId, answer: null, older: null, revision: 0 },
+			{ localId, answer: null, older: null, revision: 0, now: NOW },
 		]);
 		projects.hello("a", asked);
 		expect(count()).toBe(1);
@@ -104,7 +104,7 @@ describe("asking", () => {
 		projects.hello("a", [{ localId, name: "app" }]);
 		say("a", localId, "yes");
 		expect(projects.hello("b", [{ localId, name: "app" }])).toEqual([
-			{ localId, answer: null, older: null, revision: 0 },
+			{ localId, answer: null, older: null, revision: 0, now: NOW },
 		]);
 		expect(count()).toBe(2);
 	});
@@ -131,7 +131,14 @@ describe("answering", () => {
 			repository: REPO,
 			folder: "~/code/app",
 		});
-		expect(reply).toEqual({ localId, answer: "yes", older: true, revision: 1 });
+		expect(reply).toEqual({
+			localId,
+			answer: "yes",
+			older: true,
+			revision: 1,
+			now: NOW,
+			yesAt: NOW,
+		});
 		expect(say("a", localId, "yes").revision).toBe(1);
 		expect(entry("a", localId)).toMatchObject({
 			folder: "~/code/app",
@@ -143,8 +150,9 @@ describe("answering", () => {
 		expect(say("a", localId, "no")).toEqual({
 			localId,
 			answer: "no",
-			older: true,
+			older: null,
 			revision: 2,
+			now: NOW,
 		});
 		expect(entry("a", localId).folder).toBeNull();
 		// an answer for a folder never asked about is taken too
@@ -166,12 +174,55 @@ describe("answering", () => {
 		expect(projects.gate("a", localId)).toEqual({
 			allowed: true,
 			projectId: entry("a", localId).projectId,
+			store: "keep",
+			// after the "Only facts" above: that one began at NOW, the Yes is another beginning
+			yesAt: NOW + 1,
 		});
 		// one computer's Yes is not another's
 		expect(projects.gate("b", localId)).toEqual({
 			allowed: false,
 			answer: null,
 		});
+	});
+
+	test("Only facts takes rows while neod can draw, and keeps nothing but facts of them", () => {
+		let can = false;
+		const drawing = createProjects({
+			db: h.db,
+			clock: h.clock,
+			takesFacts: () => can,
+		});
+		const localId = folder("a");
+		say("a", localId, "facts");
+		const { projectId } = entry("a", localId);
+		const hello = () =>
+			drawing.hello("a", [{ localId, name: "app" }])[0] as object;
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: false,
+			answer: "facts",
+		});
+		expect(hello()).not.toHaveProperty("take");
+		can = true;
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: true,
+			projectId,
+			store: "facts",
+			yesAt: NOW,
+		});
+		expect(hello()).toMatchObject({
+			answer: "facts",
+			take: true,
+			yesAt: NOW,
+		});
+		// a computer may read the facts of a project it sends
+		expect(drawing.visible("a")).toEqual([projectId]);
+		drawing.block(projectId, true);
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: false,
+			answer: "no",
+		});
+		expect(hello()).not.toHaveProperty("take");
+		expect(drawing.visible("a")).toEqual([]);
 	});
 
 	test("an answer counts for the computer and the project, so for both of its clones", () => {
@@ -219,6 +270,8 @@ describe("one repository, two computers", () => {
 		expect(projects.gate("b", b)).toEqual({
 			allowed: true,
 			projectId: entry("a", a).projectId,
+			store: "keep",
+			yesAt: NOW,
 		});
 	});
 
@@ -326,7 +379,12 @@ describe("one repository, two computers", () => {
 		const two = entry("b", b).projectId;
 		projects.block(two, false);
 		expect(projects.gate("a", a).allowed).toBe(true);
-		expect(projects.gate("b", b)).toEqual({ allowed: true, projectId: one });
+		expect(projects.gate("b", b)).toEqual({
+			allowed: true,
+			projectId: one,
+			store: "keep",
+			yesAt: NOW + 1,
+		});
 		expect(count()).toBe(1);
 	});
 });
@@ -392,7 +450,14 @@ describe("in the Memory app", () => {
 		const id = entry("a", localId).projectId;
 		projects.setAnswer(id, "a", "yes", true);
 		expect(projects.hello("a", [{ localId, name: "app" }])).toEqual([
-			{ localId, answer: "yes", older: true, revision: 1 },
+			{
+				localId,
+				answer: "yes",
+				older: true,
+				revision: 1,
+				now: NOW,
+				yesAt: NOW,
+			},
 		]);
 		expect(entry("a", localId).decidedIn).toBe("app");
 		expect(() => projects.setAnswer(id, "b", "yes")).toThrow();
@@ -423,7 +488,12 @@ describe("in the Memory app", () => {
 		projects.keep(id, "a");
 		expect(entry("a", a).keepPending).toBe(false);
 		projects.block(id, false);
-		expect(projects.gate("b", b)).toEqual({ allowed: true, projectId: id });
+		expect(projects.gate("b", b)).toEqual({
+			allowed: true,
+			projectId: id,
+			store: "keep",
+			yesAt: expect.any(Number),
+		});
 	});
 
 	test("a computer sees the projects it sends, and those allowed to it besides", () => {

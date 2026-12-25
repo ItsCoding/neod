@@ -55,7 +55,10 @@ const io = () => ({
 function deps(over: Partial<RestoreSelfDeps> = {}): RestoreSelfDeps {
 	return {
 		uid: () => uid,
-		docker: { runOnce: restic.runOnce },
+		docker: {
+			runOnce: restic.runOnce,
+			runOnceStream: restic.runOnceStream as never,
+		},
 		mount: async (spec, dir) => {
 			mounts.push({ ...spec, dir });
 		},
@@ -127,6 +130,7 @@ beforeEach(() => {
 		secretKey: at("var", "secret.key"),
 		stagingRoot: at("var", "staging"),
 		restoredRoot: at("var", "restored"),
+		memoryRestoredDir: at("var", "memory-restored"),
 		stacksRoot: at("srv", "stacks"),
 		stacksState: at("var", "stacks"),
 		wallpaperDir: at("var", "wallpaper"),

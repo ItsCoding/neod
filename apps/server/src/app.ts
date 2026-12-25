@@ -241,6 +241,9 @@ import {
 import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
+import { conversationsForBackup } from "./memory/backup-source.js";
+import { createMockDrawModel } from "./memory/draw/mock.js";
+import { readDrawSettings } from "./memory/draw/settings.js";
 import { registerMemoryExport } from "./memory/export.js";
 import { inProcessIndex } from "./memory/index/mock.js";
 import { socketTransport } from "./memory/index/transport.js";
@@ -287,7 +290,7 @@ import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
 import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
-import type { StackBoxes } from "./stacks/boxes.js";
+import { isElsewhere, type StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -301,6 +304,8 @@ import { policyFrom } from "./stacks/risk.js";
 import { finishedOneShot, StackService } from "./stacks/service.js";
 import { StorageGates } from "./stacks/storage-gate.js";
 import type { StackRow } from "./stacks/store.js";
+import { WallNotice } from "./stacks/wall-notice.js";
+import { WALL_REPORT } from "./stacks/wall-report.js";
 import { runStartup } from "./startup.js";
 import { UNLOCK_DNS_DIR } from "./statelock/config.js";
 import {
@@ -373,7 +378,6 @@ export const CONTENT_SECURITY_POLICY = contentSecurityPolicy(null);
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** The routes are registered; the caller listens (or injects). */
 /** Memory's search index: a process of its own behind a socket, or without one in this process. */
 function memoryIndexOf({ memory, clock }: AppDeps) {
 	if (!memory?.dir) return {};
@@ -384,11 +388,16 @@ function memoryIndexOf({ memory, clock }: AppDeps) {
 			}
 		: {
 				index: {
-					transport: inProcessIndex(memoryDirs(memory.dir).index, clock),
+					transport: inProcessIndex(
+						memoryDirs(memory.dir).index,
+						clock,
+						memory.store,
+					),
 				},
 			};
 }
 
+/** The routes are registered; the caller listens (or injects). */
 export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const { config } = deps;
 	const csrf = createCsrf(deps.db, deps.clock());
@@ -997,6 +1006,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		...(deps.services?.attentionSources ?? []),
 	];
 	if (neoUpdate) attentionSources.push(() => neoUpdate.attention());
+	// What Compose may open (docs/stack-files.md): Home says when this server does not limit it, and which stacks it would
+	// stop. Looked at in the background after each start. A host with no Docker of its own (the mock) has nothing to say.
+	if (stacks && !deps.services?.stacks && deps.host.docker.wall) {
+		const service = stacks;
+		const wall = new WallNotice({
+			docker: deps.host.docker,
+			roots: { projects: stackRoots.projects, state: stackRoots.state },
+			stacks: () => service.store.list().filter((row) => !isElsewhere(row)),
+			work: join(tmpdir(), `neo-compose-wall-${process.pid}`),
+			reportFile: process.env.NEO_WALL_REPORT ?? WALL_REPORT,
+			onError: failed("the check of what Compose may open failed"),
+		});
+		attentionSources.push(() => wall.attention());
+		app.addHook("onReady", async () => wall.start());
+		app.addHook("onClose", async () => wall.stop());
+	}
 	let git = deps.services?.git;
 	let cloudflareRef: CloudflareService | undefined = deps.services?.cloudflare;
 	if (stacks && !git && !deps.services?.stacks) {
@@ -1372,6 +1397,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			restic: dockerBackups,
 			clock: deps.clock,
 			zone: hostZone,
+			// Memory's conversations, also while the feature is off (`memory` is made further down, before any backup runs)
+			conversations: deps.memory?.dir
+				? conversationsForBackup(
+						{
+							db: deps.db,
+							clock: deps.clock,
+							dir: deps.memory.dir,
+							nas: nasStorage,
+							bind: deps.memory.nasBind
+								? createMemoryNasBind(deps.host.helper)
+								: undefined,
+							hostname,
+						},
+						() => memory,
+					)
+				: undefined,
 			onError: (what, error) => failed(what)(error),
 		});
 		if (neoSelf) {
@@ -3202,6 +3243,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				: undefined,
 			log: (message, detail) => app.log.warn(detail ?? {}, message),
 			...memoryIndexOf(deps),
+			// facts are drawn with the Assistant's key and counted on its meter
+			draw: {
+				apiKey: deps.assistant?.apiKey ?? keyFromSecrets(secrets),
+				usage: createUsage(deps.db, deps.clock),
+				baseURL: deps.assistant?.baseURL,
+				fetch: deps.assistant?.fetch,
+				model: deps.memory?.mockDraw
+					? createMockDrawModel(() => readDrawSettings(deps.db))
+					: undefined,
+			},
 			holds: hwcheckHolds,
 		},
 	);
@@ -3500,6 +3551,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					agentFiles: { files: memory.agentFiles, rights: memory.agentRights },
 				}),
 				...(machinesOn && { vmDriver: deps.host.vm }),
+				...(memory && {
+					memoryTools: memory.tools,
+					memoryNotes: memory.notes,
+					memoryChanges: memory.changes,
+					chatRemoved: (chat: string) => void memory.facts.removeFor({ chat }),
+				}),
 				options: deps.assistant,
 			})
 		: undefined;

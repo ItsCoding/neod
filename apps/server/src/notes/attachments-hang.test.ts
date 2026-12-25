@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	rmSync,
+	writeFileSync,
 } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -248,6 +249,8 @@ describe("a handle that arrives after its deadline", () => {
 			root: async () => ({ kind: "nas", root, share: "nas" }),
 		});
 		await stored(att);
+		// the clock is read only when there is a file to judge: one that no row names
+		writeFileSync(join(root, "files", `${"a".repeat(32)}.png`), PNG);
 		holdOpens((p) => p.includes("/.tmp/clock-"));
 		await drive(expect(att.sweep()).rejects.toMatchObject({ status: 503 }));
 		const path = (held[0] as Held).path;

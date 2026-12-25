@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import { NeoError } from "@neo/shared";
 import type {
 	ComposeModel,
@@ -10,6 +11,7 @@ import { withAuthConfig } from "./auth-config.js";
 import { DOCKER_TIMEOUTS, type DockerCli } from "./cli.js";
 import { dockerError } from "./errors.js";
 import { parseInspectContainers } from "./parse.js";
+import { projectGrant, upGrant, type WallGrant } from "./wall.js";
 
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const SERVICE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -82,6 +84,23 @@ function warningsOf(stderr: string): string[] {
 		.map((l) => /^level=warning msg="?(.*?)"?$/i.exec(l)?.[1] ?? l);
 }
 
+/** What the builds of a model read on this machine, as `config` renders it: asked about after a build that failed. */
+function buildInputs(model: ComposeModel): string[] {
+	const local = (path: unknown): path is string =>
+		typeof path === "string" && !/:\/\/|^git@/.test(path);
+	return Object.values(model.services).flatMap((service) => {
+		const build = (service as { build?: Record<string, unknown> }).build;
+		const context = build?.context;
+		if (!local(context)) return [];
+		const more = Object.values(build?.additional_contexts ?? {});
+		return [build?.dockerfile, ...more]
+			.filter(local)
+			.map((path) => resolve(context, path))
+			.concat(context)
+			.filter(isAbsolute);
+	});
+}
+
 export function createComposeRunner(
 	cli: DockerCli,
 	options: { tmpDir?: string } = {},
@@ -96,6 +115,8 @@ export function createComposeRunner(
 			signal?: AbortSignal;
 			timeoutMs: number;
 			env?: Record<string, string>;
+			wall: WallGrant;
+			inputs?: () => Promise<string[]>;
 		},
 	) => {
 		const { code, tail } = await cli.stream(args, opts);
@@ -107,6 +128,7 @@ export function createComposeRunner(
 			await cli.run(argv(p, "ps", ["--all", "--quiet"]), {
 				timeoutMs: DOCKER_TIMEOUTS.config,
 				compose: true,
+				wall: projectGrant(p),
 			})
 		)
 			.split("\n")
@@ -120,7 +142,7 @@ export function createComposeRunner(
 		);
 	};
 
-	return {
+	const runner: ComposeRunner = {
 		async config(p, opts) {
 			const r = await cli.raw(
 				argv(p, "config", [
@@ -128,7 +150,7 @@ export function createComposeRunner(
 					"json",
 					...(opts.interpolate ? [] : ["--no-interpolate"]),
 				]),
-				{ timeoutMs: DOCKER_TIMEOUTS.config },
+				{ timeoutMs: DOCKER_TIMEOUTS.config, wall: projectGrant(p) },
 			);
 			if (r.code !== 0)
 				throw dockerError(r.stderr || r.stdout, { compose: true });
@@ -146,11 +168,15 @@ export function createComposeRunner(
 		async mergedText(p) {
 			const r = await cli.raw(
 				argv(p, "config", ["--no-interpolate", "--no-env-resolution"]),
-				{ timeoutMs: DOCKER_TIMEOUTS.config },
+				{ timeoutMs: DOCKER_TIMEOUTS.config, wall: projectGrant(p) },
 			);
 			if (r.code !== 0)
 				throw dockerError(r.stderr || r.stdout, { compose: true });
 			return r.stdout;
+		},
+
+		async closedBuildInput(p, builds, opts) {
+			return cli.closed(upGrant(p, builds), opts?.signal);
 		},
 
 		async up(p, opts) {
@@ -161,6 +187,7 @@ export function createComposeRunner(
 					"--pull",
 					opts.pull,
 					...(opts.build ? ["--build"] : []),
+					...(opts.noBuild ? ["--no-build"] : []),
 					...(opts.wait
 						? [
 								"--wait",
@@ -170,7 +197,16 @@ export function createComposeRunner(
 						: []),
 					...services(opts.services),
 				]),
-				{ ...opts, timeoutMs: DOCKER_TIMEOUTS.long },
+				{
+					...opts,
+					timeoutMs: DOCKER_TIMEOUTS.long,
+					inputs: async () =>
+						buildInputs((await runner.config(p, { interpolate: true })).model),
+					wall: {
+						...upGrant(p, opts.builds),
+						...(opts.build ? { build: "stack" as const } : {}),
+					},
+				},
 			);
 		},
 
@@ -180,7 +216,7 @@ export function createComposeRunner(
 					"--remove-orphans",
 					...(opts.volumes ? ["--volumes"] : []),
 				]),
-				{ ...opts, timeoutMs: DOCKER_TIMEOUTS.compose },
+				{ ...opts, timeoutMs: DOCKER_TIMEOUTS.compose, wall: projectGrant(p) },
 			);
 		},
 
@@ -190,6 +226,7 @@ export function createComposeRunner(
 			return checked(argv(p, verb, services(opts.services)), {
 				...opts,
 				timeoutMs: DOCKER_TIMEOUTS.compose,
+				wall: projectGrant(p),
 			});
 		},
 
@@ -199,8 +236,10 @@ export function createComposeRunner(
 			return withAuthConfig(options.tmpDir, auth ?? [], (configDir) =>
 				checked(argv(p, "pull", services(rest.services)), {
 					...rest,
+					// with logins, the folder of this call is the one Docker settings folder it may open (from its env)
 					...(configDir ? { env: cli.env({}, { configDir }) } : {}),
 					timeoutMs: DOCKER_TIMEOUTS.long,
+					wall: projectGrant(p),
 				}),
 			);
 		},
@@ -242,4 +281,5 @@ export function createComposeRunner(
 			return composeArgv(p, verb).map(shellQuote).join(" ");
 		},
 	};
+	return runner;
 }

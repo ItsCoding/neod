@@ -407,6 +407,46 @@ describe("with the conversations on the NAS", () => {
 		expect(rowOf(again.db, s)?.rows).toBe(1);
 		expect(await texts(again.memory, s)).toEqual([]);
 	});
+
+	test("says how many listed conversations have no content, until it is confirmed", async () => {
+		const { memory, c } = await onNas();
+		const gone = [await c.session("a1"), await c.session("b1")];
+		await c.session("c1");
+		// a conversation that never held a row has no content to lose
+		await c.session();
+		const copy = await backup(memory);
+		for (const s of gone) await rm(fileIn(nasFolder(), s));
+		// the host was lost too: no record of neod's own is left beside the list
+		await rm(listDir(), { recursive: true });
+
+		// the run that was restored did not hold the conversations
+		const again = await restore(copy, { files: false });
+		await again.memory.restore.run();
+		const said = { keepMonths: 12, lost: 2 };
+		expect(await again.memory.receiving.state()).toMatchObject({
+			confirmKeep: said,
+		});
+		expect(await start(again.db).receiving.state()).toMatchObject({
+			confirmKeep: said,
+		});
+		again.memory.receiving.confirmKeep();
+		expect((await again.memory.receiving.state()).confirmKeep).toBeUndefined();
+		expect(
+			(await start(again.db).receiving.state()).confirmKeep,
+		).toBeUndefined();
+	});
+
+	test("says nothing of missing content when the backup put all of it back", async () => {
+		const { memory, c } = await onNas();
+		const s = await c.session("a1");
+		const copy = await backup(memory);
+		await rm(fileIn(nasFolder(), s));
+		const again = await restore(copy);
+		await again.memory.restore.run();
+		expect((await again.memory.receiving.state()).confirmKeep).toEqual({
+			keepMonths: 12,
+		});
+	});
 });
 
 /** A restore on a machine that has lost the list of deletions: one conversation is gone there, one is in its place. */

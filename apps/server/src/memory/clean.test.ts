@@ -27,6 +27,21 @@ const one = async (row: MemoryRow) =>
 	(await cleanRows([row], NOW))[0] as MemoryRow;
 
 describe("the second pass over what a computer sends", () => {
+	test("in what a command printed, a name in capitals loses its value", async () => {
+		const row = await one(
+			base({
+				kind: "command",
+				text: "git log -p",
+				output: "@@ -1 +1 @@\n+INTERNAL_HOST=VALUE\n SIGNING: VALUE",
+			}),
+		);
+		expect(row.output).not.toContain("VALUE");
+		expect(row.output).toContain("INTERNAL_HOST=[secret removed");
+		// words that are not a command's output stay as they are
+		const said = await one(base({ text: "set REGION=VALUE first" }));
+		expect(said.text).toContain("VALUE");
+	});
+
 	test("secrets go from text, output, file, lane, title, name and folder", async () => {
 		const row = await one(
 			base({
@@ -88,7 +103,7 @@ describe("the second pass over what a computer sends", () => {
 		const command = await one(
 			base({ kind: "command", text: "cat .env", output: "KEY=plainvalue" }),
 		);
-		expect(command).toMatchObject({ text: "cat .env" });
+		expect(command).toMatchObject({ text: "cat" });
 		expect(command.output).toBeUndefined();
 		expect(JSON.stringify([change, read, command])).not.toContain("plainvalue");
 	});
@@ -107,6 +122,61 @@ describe("the second pass over what a computer sends", () => {
 		);
 		expect(byFile.outputLeftOut).toBe(true);
 		expect(byFile.output).toBeUndefined();
+	});
+
+	// The same rules again, for a plugin that did not apply them.
+	test("a diff of a secret file goes from any text and output", async () => {
+		const diff =
+			"diff --git a/.env b/.env\n@@ -1 +1 @@\n-A=plainvalue\n+A=othervalue";
+		for (const row of [
+			base({ text: `look\n${diff}` }),
+			base({ kind: "answer", text: diff }),
+			base({ kind: "command", text: "git diff", output: diff }),
+			base({
+				kind: "command",
+				text: "git grep A",
+				output: ".env:A=plainvalue",
+			}),
+			base({ kind: "change", file: "/x/notes.md", text: diff }),
+		]) {
+			const out = await one(row);
+			expect(JSON.stringify(out)).not.toMatch(/plainvalue|othervalue/);
+			expect(JSON.stringify(out)).toContain("[secret removed: secret file]");
+		}
+		const title = cleanTitle(".env:A=plainvalue");
+		expect(title).not.toContain("plainvalue");
+	});
+
+	test("a command that names a secret file keeps its program's name only", async () => {
+		for (const [text, name] of [
+			["sed -i 's/^A=.*/A=plainvalue/' .env", "sed"],
+			[`python3 -c 'open(".env","w").write("A=plainvalue")'`, "python3"],
+			["echo plainvalue | tee -a .env.production", "echo"],
+		] as const) {
+			const out = await one(base({ kind: "command", text, output: "done" }));
+			expect(out).toMatchObject({ text: name, outputLeftOut: true });
+			expect(out.output).toBeUndefined();
+		}
+		// a search in a secret file that came as a read: what was looked for goes
+		const read = await one(
+			base({ kind: "read", file: ".env", text: "grep A=plainvalue .env" }),
+		);
+		expect(read.text).toBe("");
+	});
+
+	test("what prints the environment or a filled-in configuration keeps no output", async () => {
+		for (const text of [
+			"helm template app",
+			"kubectl get pod app -o yaml",
+			"terraform output",
+			"node -e 'console.log(process.env)'",
+		]) {
+			const out = await one(
+				base({ kind: "command", text, output: "A=plainvalue" }),
+			);
+			expect(out).toMatchObject({ text, outputLeftOut: true });
+			expect(out.output).toBeUndefined();
+		}
 	});
 
 	test("the computer's mark holds, and nothing printed is kept beside it", async () => {

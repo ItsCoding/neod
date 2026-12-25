@@ -544,6 +544,8 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		compose: {
 			config: refuse("Apps"),
 			mergedText: refuse("Apps"),
+			// a box builds no image
+			closedBuildInput: async () => null,
 			up: refuse("Apps"),
 			down: refuse("Apps"),
 			action: refuse("Apps"),

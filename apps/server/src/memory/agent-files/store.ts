@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { type FileEntry, NeoError, removeSecrets } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memoryAgentFile } from "../../db/schema.js";
 import { FilesFailure, type FilesService } from "../../files/service.js";
@@ -40,6 +40,12 @@ export type AgentWriter =
 export type AgentRead =
 	{ text: string; next?: number } | { binary: true } | { tooLarge: true };
 
+/** The files of a project (perhaps of some computers only), those one computer wrote, or those any computer wrote. */
+export type AgentErasure =
+	| { project: string; devices?: readonly string[] }
+	| { device: string }
+	| "computers";
+
 export interface AgentFiles {
 	list(): Promise<{ files: AgentFile[]; bytes: number }>;
 	read(name: string, offset?: number): Promise<AgentRead>;
@@ -51,6 +57,8 @@ export interface AgentFiles {
 	): Promise<{ name: string; size: number }>;
 	/** Moves it into the folder's trash. */
 	delete(name: string): Promise<void>;
+	/** Takes these files away for good, also those waiting in the trash: what a deletion of Memory's data takes with it. */
+	erase(what: AgentErasure): Promise<void>;
 	/** Removes what has lain in the trash for 30 days. */
 	sweep(): Promise<void>;
 	/** Where the folder is, for what asks whether a backup holds it. */
@@ -259,8 +267,45 @@ export function createAgentFiles(deps: {
 				const trash = `${await path()}/${TRASH}`;
 				await made(trash);
 				if ((await entry(trash))?.type !== "dir") throw notAFolder();
-				await files.rename(at, `${trash}/${clock()}-${name}`).catch(plain);
+				const moved = `${clock()}-${name}`;
+				await files.rename(at, `${trash}/${moved}`).catch(plain);
+				const row = db
+					.select()
+					.from(memoryAgentFile)
+					.where(eq(memoryAgentFile.name, name))
+					.get();
 				db.delete(memoryAgentFile).where(eq(memoryAgentFile.name, name)).run();
+				// what a computer wrote is still found in the trash, so that a deletion of its data takes it
+				if (row && (row.deviceId !== null || row.projectId !== null))
+					db.insert(memoryAgentFile)
+						.values({ ...row, name: `${TRASH}/${moved}` })
+						.onConflictDoNothing()
+						.run();
+			}),
+
+		erase: (what) =>
+			alone(async () => {
+				const where =
+					what === "computers"
+						? isNotNull(memoryAgentFile.deviceId)
+						: "device" in what
+							? eq(memoryAgentFile.deviceId, what.device)
+							: and(
+									eq(memoryAgentFile.projectId, what.project),
+									what.devices &&
+										inArray(memoryAgentFile.deviceId, [...what.devices]),
+								);
+				const rows = db.select().from(memoryAgentFile).where(where).all();
+				if (rows.length === 0) return;
+				const within = await folder();
+				for (const { name } of rows) {
+					const at = `${within}/${name}`;
+					if (within && (await entry(at))?.type === "file")
+						await files.remove(at, false).catch(plain);
+					db.delete(memoryAgentFile)
+						.where(eq(memoryAgentFile.name, name))
+						.run();
+				}
 			}),
 
 		sweep: () =>
@@ -277,6 +322,9 @@ export function createAgentFiles(deps: {
 					await files
 						.remove(`${trash}/${old.name}`, old.type === "dir")
 						.catch(plain);
+					db.delete(memoryAgentFile)
+						.where(eq(memoryAgentFile.name, `${TRASH}/${old.name}`))
+						.run();
 				}
 			}),
 	};

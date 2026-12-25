@@ -21,16 +21,18 @@ export const wordsOf = (text: string): string[] =>
 export const foldWord = (word: string): string =>
 	word.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-/** The text as SQLite's `unicode61 remove_diacritics 2` cuts it: folded runs of letters and numbers, without `_`. */
+/** The text as the word index cuts it: folded runs of letters and numbers, without `_`. */
 export const tokensOf = (text: string): string[] =>
 	foldWord(text).match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [];
 
 // ---------------------------------------------------------------------------------------------------- which words choose
 //
-// A rule that is not measured yet, so it stands on its own here and can be switched off: in a longer question, asked by
-// meaning too, only the words that name something are searched for as words. Meaning finds what the others ask about.
+// A rule that stands on its own here and is switched off: in a longer question, asked by meaning too, only the words
+// that name something are searched for as words, and meaning finds what the others ask about. Measured with
+// scripts/memory-bench/neod-search.mjs (40 questions, 50,000 pieces) it found 29 of them in the first 10 against 27 with
+// every word for a question in one language, and 30 against 31 asked in both: not enough of a difference to keep it.
 
-const NAMES_ONLY = true;
+const NAMES_ONLY = false;
 /** A question of so many words or fewer is searched with all of them. */
 const SHORT_QUESTION = 3;
 

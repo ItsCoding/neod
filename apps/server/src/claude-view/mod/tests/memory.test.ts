@@ -41,6 +41,8 @@ const TRANSCRIPT =
 		},
 	);
 
+const SUMMARY = `<neod-memory tag="t" projects="p-garden">\nNOTES\n</neod-memory>`;
+
 interface Sent {
 	path: string;
 	body: string;
@@ -104,6 +106,17 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 		};
 	});
 	on("command.register", () => ({ value: undefined }));
+	on("tool.register", (_$: unknown, e: { name: string }) => ({
+		value: { tool: `mcp__neo__${e.name}` },
+	}));
+	// what the engine does with a prompt in the end: it enters with what the hooks put beside it
+	on(
+		"prompt.submit",
+		(_$: unknown, e: { text: string; context?: string[] }) => ({
+			text: e.text,
+			context: e.context,
+		}),
+	);
 	on("command.list", () => ({ value: [] }));
 	on("prompt.read", () => ({ value: { text: "", cursor: 0 } }));
 	on("ui.log", () => ({ value: undefined }));
@@ -132,6 +145,8 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 					answer: request.answer,
 					older: request.older ?? null,
 					revision: 1,
+					now: 1,
+					...(request.answer === "yes" ? { yesAt: 1 } : {}),
 				});
 			const reply =
 				path === "hello"
@@ -143,12 +158,26 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 										answer: null,
 										older: null,
 										revision: 0,
+										now: 1,
 									},
 							),
 						}
 					: path === "answer"
 						? answers.get(request.localId)
-						: { stored: (request.rows ?? request.events).length, known: 0 };
+						: path === "summary"
+							? { text: SUMMARY, project: "p-garden" }
+							: path === "remember"
+								? { id: "f1", outcome: "added" }
+								: path === "mcp"
+									? {
+											jsonrpc: "2.0",
+											id: 1,
+											result: { content: [{ type: "text", text: "FOUND" }] },
+										}
+									: {
+											stored: (request.rows ?? request.events).length,
+											known: 0,
+										};
 			return {
 				value: {
 					status: 200,
@@ -211,6 +240,36 @@ test(
 		await clock.advance(120_000);
 		expect(asked.length).toBe(0);
 		expect(sent.length).toBe(0);
+	},
+);
+
+test(
+	"after a Yes: the summary comes with the first prompt, the tools answer, and only typed commands remember",
+	{ options: OPTIONS },
+	async ($, on) => {
+		const { clock, sent } = setup(on, "Yes");
+		await $.session.start(start);
+		await clock.settle();
+		await clock.advance(70_000);
+		const typed = { wait: false, origin: { kind: "composer" as const } };
+		const first = await $.prompt.submit({ ...typed, text: "hello" });
+		expect(first.context).toContain(SUMMARY);
+		const second = await $.prompt.submit({ ...typed, text: "again" });
+		expect((second.context ?? []).includes(SUMMARY)).toBe(false);
+		const found = await $.tool.call({
+			tool: "mcp__neo__memory_search",
+			query: "hose",
+		});
+		expect(found.result).toBe("FOUND");
+		// a plugin's run is not the owner typing
+		const run = await $.command.run({
+			command: "neo-remember",
+			args: "x",
+			origin: { kind: "sdk" },
+			presentation: { isFullscreen: false, columns: 80 },
+		});
+		expect(run.text).toContain("only when you type it here");
+		expect(sent.map((s) => s.path)).not.toContain("remember");
 	},
 );
 

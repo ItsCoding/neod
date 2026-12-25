@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+	ANONYMOUS_VOLUME,
 	type BackupRunView,
 	bindKeysOfTags,
 	bindSnapshotPath,
@@ -173,6 +174,12 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				folder: null,
 				...pointRun(s.tags),
 				...DumpsService.pointInfo(s.tags),
+				volumes: s.tags
+					.filter((t) => t.startsWith("volume:"))
+					.map((t) => t.slice("volume:".length))
+					.filter((name) => !ANONYMOUS_VOLUME.test(name))
+					.slice(0, 400),
+				projectDir: s.tags.includes("project"),
 				...(bindKeysOfTags(s.tags).length > 0
 					? { binds: bindKeysOfTags(s.tags) }
 					: {}),
@@ -288,6 +295,16 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					copied.map((key) => bindSnapshotPath(key)),
 					d.restoredRoot,
 				);
+			// a volume that has moved to the NAS since: judged here, not when its part comes up
+			await d.docker.assertNasVolumes(
+				row.name,
+				listed.id,
+				listed.tags
+					.filter((t) => t.startsWith("volume:"))
+					.map((t) => t.slice(7)),
+				target,
+				copied.map((key) => bindSnapshotPath(key)),
+			);
 			const steps: (() => Promise<{ jobId: string }>)[] = [
 				...items.map((item) => () => one(item)),
 				...binds.map(bindStep),
@@ -320,9 +337,17 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 			chains.set(id, record);
 			for (const old of [...chains.keys()].slice(0, -MAX_CHAINS))
 				chains.delete(old);
+			let restored = false;
 			const fail = (message: string) => {
 				record.state = "failed";
-				record.message = message.slice(0, 500);
+				// true of one refused part, not of the whole restore once a part before it has written
+				record.message = (
+					restored
+						? message
+								.replace(" Nothing was changed.", "")
+								.replace("; nothing was touched", "")
+						: message
+				).slice(0, 500);
 			};
 			const follow = (jobId: string, rest: (typeof steps)[number][]) => {
 				const unwatch = d.jobs.watch(jobId, (view) => {
@@ -332,6 +357,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 						fail(view.message || "A part of the restore failed");
 						return;
 					}
+					restored = true;
 					const next = rest[0];
 					if (!next) {
 						record.state = "succeeded";

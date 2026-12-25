@@ -334,6 +334,7 @@ describe("a saved server over the HTTP routes", () => {
 		expect(res.statusCode).toBe(403);
 		expect(res.json()).toEqual({
 			error: "Saved servers are not available to API tokens.",
+			code: "NEOD",
 		});
 		expect(openSftp).not.toHaveBeenCalled();
 	});
@@ -344,7 +345,10 @@ describe("a saved server over the HTTP routes", () => {
 			path: "/a.txt",
 		});
 		expect(unknown.statusCode).toBe(404);
-		expect(unknown.json()).toEqual({ error: "There is no such server" });
+		expect(unknown.json()).toEqual({
+			error: "There is no such server",
+			code: "NEOD",
+		});
 		const both = await get("download", {
 			server: id,
 			session: SESSION,
@@ -356,6 +360,7 @@ describe("a saved server over the HTTP routes", () => {
 		expect(untrusted.statusCode).toBe(409);
 		expect(untrusted.json()).toEqual({
 			error: "Trust web-02's host key first (Servers › web-02).",
+			code: "NEOD",
 		});
 		expect(openSftp).not.toHaveBeenCalled();
 	});

@@ -66,7 +66,9 @@ const oneLine = (text: string) => text.replace(/\p{C}+/gu, " ").slice(0, 300);
 async function read(response: Response): Promise<unknown> {
 	const chunks: Uint8Array[] = [];
 	let size = 0;
-	for await (const chunk of response.body ?? []) {
+	// a web stream is one to read piece by piece; not every set of types says so
+	const body = response.body as unknown as AsyncIterable<Uint8Array> | null;
+	for await (const chunk of body ?? []) {
 		size += chunk.byteLength;
 		if (size > MAX_BYTES) return null;
 		chunks.push(chunk);

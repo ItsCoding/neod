@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type MemoryAppSearchReply,
 	type MemoryRow,
 	type MemorySearchReply,
 	type MemorySearchRequest,
@@ -12,6 +13,7 @@ import {
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type MemoryApp, startMemoryApp } from "../../test/memory-app.js";
+import { createStore } from "../assistant/store.js";
 import {
 	audit,
 	memoryAnswer,
@@ -273,10 +275,12 @@ describe("search", () => {
 		// by words only: every word of the question was searched
 		expect(loading.conversations[0]?.best.marks.length).toBeGreaterThan(1);
 		meaning = "on";
-		// by meaning too: a long question without a name searches no word, so none is marked
+		// by meaning too: the words are searched and marked the same way
 		const both = await ask({ q: "why does the reload fail" });
 		expect(both.meaning).toBeUndefined();
-		expect(both.conversations[0]?.best.marks).toEqual([]);
+		expect(both.conversations[0]?.best.marks).toEqual(
+			loading.conversations[0]?.best.marks,
+		);
 		meaning = "off";
 		expect((await ask()).meaning).toBe("off");
 	});
@@ -332,7 +336,9 @@ describe("search", () => {
 			projects().block(closed, true);
 			const scope = deviceScope(h.db, projects(), "dev1");
 			expect(scope.projects?.sort()).toEqual([own, granted].sort());
-			expect(deviceScope(h.db, projects(), "dev9")).toEqual({ projects: [] });
+			// only what it was given shows it what other computers sent
+			expect(scope.own).toEqual({ device: "dev1", projects: [] });
+			expect(deviceScope(h.db, projects(), "dev9").projects).toEqual([]);
 		});
 	});
 });
@@ -409,6 +415,67 @@ describe("search in the app", () => {
 		expect(texts(await search({ q: "nginx", kind: "command" }))).toEqual([
 			"systemctl status nginx",
 		]);
+	});
+
+	it("finds facts and Assistant chats for the owner, and follows what changes", async () => {
+		const laptop = await app.computer("laptop");
+		const demo = laptop.folder("demo");
+		await demo.answer("yes");
+		await demo.send("ext-1", [row("u1", "nginx does not start")]);
+		const [project] = await app.get<{ id: string }[]>("memory.projects.list");
+		const fact = await app.run<{ id: string }>("memory.facts.add", {
+			project: project?.id,
+			kind: "decision",
+			text: "nginx runs behind Caddy",
+		});
+		const chats = createStore(app.h.db, () => app.h.clock.now);
+		const chat = chats.createChat({
+			model: "claude-sonnet-5-5",
+			level: "normal",
+		});
+		chats.appendMany(chat.id, null, [
+			{ role: "user", content: [{ type: "text", text: "is nginx up?" }] },
+		]);
+		// the index looks for what changed when something is stored
+		await demo.send("ext-1", [
+			row("u1", "nginx does not start"),
+			row("u2", "now it does"),
+		]);
+
+		const found = async (more: Partial<MemorySearchRequest> = {}) => {
+			const reply = (await search({
+				q: "nginx",
+				...more,
+			})) as MemoryAppSearchReply;
+			return {
+				conversations: reply.conversations.length,
+				facts: reply.facts?.map((f) => f.text),
+				chats: reply.chats?.map((c) => c.best.text),
+			};
+		};
+		const all = {
+			conversations: 1,
+			facts: ["nginx runs behind Caddy"],
+			chats: ["is nginx up?"],
+		};
+		await expect.poll(() => found()).toEqual(all);
+		expect(await found({ kind: "fact" })).toEqual({
+			...all,
+			conversations: 0,
+			chats: [],
+		});
+		expect(await found({ kind: "chat" })).toEqual({
+			...all,
+			conversations: 0,
+			facts: [],
+		});
+		expect(await found({ device: laptop.device })).toMatchObject({
+			chats: [],
+		});
+
+		await app.run("memory.facts.wrong", { ids: [fact.id] });
+		chats.deleteChat(chat.id);
+		expect(await found()).toEqual({ ...all, facts: [], chats: [] });
 	});
 
 	it("does not return what the keep time's round or the owner deleted", async () => {

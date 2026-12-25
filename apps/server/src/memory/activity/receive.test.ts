@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	ASSISTANT_DEFAULT_MODEL,
 	MEMORY_TIMELINE_DEFAULTS,
 	type MemoryActivityEvent,
 	type MemoryProjectSummary,
@@ -23,7 +24,10 @@ let app: MemoryApp;
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-activity-route-"));
 	logs = [];
-	app = await startMemoryApp(join(dir, "memory"), { logs });
+	app = await startMemoryApp(join(dir, "memory"), {
+		logs,
+		features: ["home", "memory", "gateway", "assistant"],
+	});
 });
 afterEach(async () => {
 	await app.h.close();
@@ -69,20 +73,47 @@ const count = (table: string) =>
 		}
 	).n;
 
-/** A computer with a folder that was answered. */
+/** A computer with a folder that was answered; `send` names the Yes in force, as the mod does. */
 async function answered(answer: string) {
 	const computer = await app.computer("laptop");
 	const folder = computer.folder("garden-planner");
 	if (answer === "waiting") await folder.hello();
 	else await folder.answer(answer);
+	const heard = (await folder.hello()).json() as {
+		projects: { yesAt?: number }[];
+	};
+	const yesAt = heard.projects[0]?.yesAt;
 	const send = (body: object = {}) =>
 		app.post(
 			"activity",
-			{ v: 1, localId: folder.localId, session: "ext-1", events, ...body },
+			{
+				v: 1,
+				localId: folder.localId,
+				session: "ext-1",
+				...(yesAt !== undefined && { yesAt }),
+				events,
+				...body,
+			},
 			computer.token,
 		);
-	return { computer, folder, send };
+	return { computer, folder, send, yesAt };
 }
+
+/** "Draw facts" switched on, as the owner does it: neod takes "Only facts" folders only then. */
+async function drawing() {
+	await app.confirm();
+	await app.run("memory.draw.set", {
+		on: true,
+		model: ASSISTANT_DEFAULT_MODEL,
+		limitUsd: 10,
+		chats: true,
+	});
+}
+
+const nothingStored = () => {
+	for (const table of ["memory_usage", "memory_commit", "memory_limit"])
+		expect(count(table)).toBe(0);
+};
 
 describe("POST /api/memory/device/activity", () => {
 	test("a Yes stores what was reported, once", async () => {
@@ -111,11 +142,54 @@ describe("POST /api/memory/device/activity", () => {
 	);
 
 	test("Only facts stores numbers only", async () => {
+		await drawing();
 		const { send } = await answered("facts");
 		expect((await send()).json()).toEqual({ stored: 3, known: 0 });
 		expect(rows("select sealed from memory_commit")).toEqual([
 			{ sealed: null },
 		]);
+	});
+
+	test("Only facts stores nothing before neod draws facts", async () => {
+		const { send } = await answered("facts");
+		expect((await send()).json()).toEqual({ stop: true, answer: "facts" });
+		nothingStored();
+	});
+
+	// what was noted while there was no Yes must not come in under a later one
+	test.each(["yes", "facts"])(
+		"a %s folder: a computer that names another start than the one in force asks first",
+		async (given) => {
+			await drawing();
+			const { send, yesAt } = await answered(given);
+			expect(yesAt).toBeTypeOf("number");
+			for (const stale of [undefined, (yesAt as number) - 1]) {
+				const res = await send({ yesAt: stale });
+				expect(res.statusCode).toBe(503);
+				expect(res.json()).toEqual({ error: "later", retryAfter: 5 });
+			}
+			nothingStored();
+		},
+	);
+
+	test("nothing of a deleted conversation is taken again", async () => {
+		const { folder, computer, send } = await answered("yes");
+		await folder.send("ext-1", [
+			{
+				uuid: "u1",
+				at: AT - 2000,
+				kind: "message",
+				text: "dig the bed",
+				typed: true,
+			},
+		]);
+		await app.confirm();
+		await app.run("memory.storage.delete", {
+			by: "device",
+			device: computer.device,
+		});
+		expect((await send()).json()).toEqual({ stored: 0, known: 3 });
+		nothingStored();
 	});
 
 	test("a blocked project gets stop", async () => {

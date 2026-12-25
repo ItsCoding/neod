@@ -3,15 +3,18 @@ import {
 	type AnswerReply,
 	type AnswerRequest,
 	type HelloRequest,
+	MEMORY_FOLDERS_MAX,
 	type MemoryAnswer,
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
+	memoryFact,
 	memoryGrant,
+	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -35,21 +38,44 @@ export class TooManyFolders extends Error {
 type Entry = typeof memoryAnswer.$inferSelect;
 type Project = typeof memoryProject.$inferSelect;
 
+/**
+ * `store`: the rows are kept (`keep`), or only until their facts are drawn (`facts`). `yesAt`: when the answer that lets rows
+ * leave began.
+ */
 export type Gate =
-	| { allowed: true; projectId: string }
+	| {
+			allowed: true;
+			projectId: string;
+			store: "keep" | "facts";
+			yesAt: number | null;
+	  }
 	| { allowed: false; answer: MemoryAnswer | null };
+
+/** The answers under which rows of a folder leave its computer: Yes and "Only facts". */
+const sends = (answer: MemoryAnswer | null): boolean =>
+	answer === "yes" || answer === "facts";
 
 export interface Projects {
 	/** The answers for these folders of this computer; an unknown one becomes a waiting project. */
 	hello(deviceId: string, folders: HelloRequest["folders"]): AnswerReply[];
+	/** The folders their computers could not look through, as they last said; forgotten when neod starts and said again. */
+	tooLarge(): { projectId: string; deviceId: string }[];
+	/** The folders of which their computers hold something back, kept in the same way. */
+	waits(): { projectId: string; deviceId: string }[];
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
-	/** Whether what was noted about the work in this folder may be stored: Yes in full, "Only facts" its numbers. */
-	activityGate(
+	/**
+	 * This computer's folders that send and are not among those it named. A folder answered No is named no more by its
+	 * computer, so a change made here reaches it this way.
+	 */
+	others(deviceId: string, named: readonly string[]): AnswerReply[];
+	/**
+	 * The folder's project when it is answered Yes or Only facts and open to computers: what a session of it may be told and
+	 * may be asked to keep, whether or not anything can be drawn now.
+	 */
+	approved(
 		deviceId: string,
 		localId: string,
-	):
-		| { allowed: true; projectId: string; full: boolean }
-		| { allowed: false; answer: MemoryAnswer | null };
+	): { id: string; name: string } | undefined;
 	/** Whether rows of this folder may be stored now. */
 	gate(deviceId: string, localId: string): Gate;
 	/**
@@ -89,6 +115,8 @@ export function createProjects(deps: {
 	clock: () => number;
 	/** Writes a decision to the list beside the database. */
 	record?: (decision: Decision) => void;
+	/** Whether neod can draw facts now: only then is an "Only facts" folder asked for its rows. */
+	takesFacts?: () => boolean;
 }): Projects {
 	const { db, clock } = deps;
 
@@ -129,16 +157,44 @@ export function createProjects(deps: {
 			.limit(1)
 			.get() !== undefined;
 
+	/** Facts or waiting text: what a project has besides conversations. */
+	const hasContent = (projectId: string) =>
+		hasSessions(projectId) ||
+		db
+			.select({ id: memoryFact.id })
+			.from(memoryFact)
+			.where(eq(memoryFact.projectId, projectId))
+			.limit(1)
+			.get() !== undefined ||
+		db
+			.select({ id: memoryPending.id })
+			.from(memoryPending)
+			.where(
+				and(eq(memoryPending.projectId, projectId), gt(memoryPending.rows, 0)),
+			)
+			.limit(1)
+			.get() !== undefined;
+
 	const view = (deviceId: string, localId: string): AnswerReply => {
 		const entry = entryOf(deviceId, localId) as Entry;
 		const blocked = projectOf(entry.projectId)?.blocked === true;
+		const take = !blocked && entry.answer === "facts" && deps.takesFacts?.();
 		return {
 			localId,
 			answer: blocked ? "no" : entry.answer,
-			older: entry.older,
+			older: blocked ? null : entry.older,
 			revision: entry.revision,
+			...(take ? { take: true as const } : {}),
+			now: clock(),
+			...(!blocked && sends(entry.answer) && entry.yesAt !== null
+				? { yesAt: entry.yesAt }
+				: {}),
 		};
 	};
+
+	/** The start of a Yes given (or in force again) now: never the same as the one before. */
+	const beginsNow = (entry: Entry) =>
+		Math.max(clock(), (entry.yesAt ?? -1) + 1);
 
 	const create = (deviceId: string, localId: string, name: string) => {
 		const have = db
@@ -185,16 +241,18 @@ export function createProjects(deps: {
 		const blocked = projectOf(projectId)?.blocked === true;
 		for (const entry of entriesIn(projectId)) {
 			if (entry.deviceId !== deviceId) continue;
-			const changed =
-				entry.answer !== answer ||
-				(older !== undefined && entry.older !== older);
+			const given = sends(answer) && entry.answer !== answer;
+			// wanted older sessions belong to the Yes they were answered under
+			const kept = entry.answer === "yes" ? entry.older : null;
+			const wanted = answer === "yes" ? (older ?? kept) : null;
+			const changed = entry.answer !== answer || entry.older !== wanted;
 			const revision = entry.revision + (changed ? 1 : 0);
 			// what stops sending is written down before it counts
 			if (
 				entry.answer !== answer &&
 				(answer === "no" ||
 					answer === "facts" ||
-					(answer === "later" && entry.answer === "yes"))
+					(answer === "later" && sends(entry.answer)))
 			)
 				deps.record?.({
 					kind: answer,
@@ -215,7 +273,8 @@ export function createProjects(deps: {
 			db.update(memoryAnswer)
 				.set({
 					answer,
-					older: older ?? entry.older,
+					older: wanted,
+					...(given ? { yesAt: beginsNow(entry) } : {}),
 					keepPending,
 					folder: answer === "no" ? null : entry.folder,
 					...(changed ? { revision, decidedAt: clock(), decidedIn: by } : {}),
@@ -230,15 +289,7 @@ export function createProjects(deps: {
 			.set({ projectId: into })
 			.where(eq(memoryAnswer.projectId, from))
 			.run();
-		for (const grant of db
-			.select()
-			.from(memoryGrant)
-			.where(eq(memoryGrant.projectId, from))
-			.all())
-			db.insert(memoryGrant)
-				.values({ deviceId: grant.deviceId, projectId: into })
-				.onConflictDoNothing()
-				.run();
+		// an OK to see `from` is none to see what `into` holds: those of `from` go with it
 		db.delete(memoryProject).where(eq(memoryProject.id, from)).run();
 	}
 
@@ -254,7 +305,7 @@ export function createProjects(deps: {
 		by: "device" | "app",
 	): string {
 		const own = projectOf(projectId) as Project;
-		if (own.blocked || hasSessions(own.id)) return own.id;
+		if (own.blocked || hasContent(own.id)) return own.id;
 		const target = siblings(own).find((other) => {
 			const entries = entriesIn(other.id);
 			return (
@@ -275,6 +326,8 @@ export function createProjects(deps: {
 	function setBlocked(project: Project, blocked: boolean, note: boolean) {
 		if (project.blocked === blocked) return;
 		const entries = entriesIn(project.id);
+		// one moment for the whole change: a Yes that starts anew below is never older than the record of it
+		const at = clock();
 		if (note && blocked)
 			deps.record?.({
 				kind: "blocked",
@@ -283,18 +336,23 @@ export function createProjects(deps: {
 					device: e.deviceId,
 					folder: e.localId,
 				})),
-				at: clock(),
+				at,
 			});
 		db.update(memoryProject)
 			.set({ blocked })
 			.where(eq(memoryProject.id, project.id))
 			.run();
 		for (const entry of entries) {
-			const sending = entry.answer === "yes";
+			const yes = entry.answer === "yes";
 			db.update(memoryAnswer)
 				.set({
 					revision: entry.revision + 1,
-					keepPending: !sending
+					older: null,
+					// a block that ends starts the Yes or "Only facts" anew
+					...(!blocked && sends(entry.answer)
+						? { yesAt: beginsNow(entry) }
+						: {}),
+					keepPending: !yes
 						? entry.keepPending
 						: blocked && hasSessions(project.id, entry.deviceId),
 				})
@@ -303,7 +361,21 @@ export function createProjects(deps: {
 		}
 		// an end of a block never loosens a database, so it may be written after
 		if (note && !blocked)
-			deps.record?.({ kind: "unblocked", project: project.id, at: clock() });
+			deps.record?.({ kind: "unblocked", project: project.id, at });
+	}
+
+	/**
+	 * A block that ended after the database was saved: what was written while it lasted stays on the computer, so a Yes
+	 * older than the end of the block starts there.
+	 */
+	function startAnew(projectId: string, at: number) {
+		for (const entry of entriesIn(projectId)) {
+			if (!sends(entry.answer) || (entry.yesAt ?? 0) >= at) continue;
+			db.update(memoryAnswer)
+				.set({ yesAt: at, older: null, revision: entry.revision + 1 })
+				.where(whereEntry(entry))
+				.run();
+		}
 	}
 
 	/** The project and, if it has a repository, every other project of it. */
@@ -323,13 +395,41 @@ export function createProjects(deps: {
 			}
 	}
 
+	/** What a computer last said of some of its folders. */
+	const noted = () => {
+		const folders = new Map<string, { deviceId: string; localId: string }>();
+		return {
+			note(deviceId: string, localId: string, is: boolean) {
+				const key = `${deviceId} ${localId}`;
+				if (is) folders.set(key, { deviceId, localId });
+				else folders.delete(key);
+			},
+			/** Those with a Yes or "Only facts". */
+			list: () =>
+				[...folders.values()].flatMap(({ deviceId, localId }) => {
+					const entry = entryOf(deviceId, localId);
+					return entry && sends(entry.answer)
+						? [{ projectId: entry.projectId, deviceId }]
+						: [];
+				}),
+		};
+	};
+	const large = noted();
+	const waiting = noted();
+
 	return {
 		hello: (deviceId, folders) =>
 			db.transaction(() => {
-				for (const { localId, name } of folders)
+				for (const { localId, name, tooLarge, waits } of folders) {
 					if (!entryOf(deviceId, localId)) create(deviceId, localId, name);
+					large.note(deviceId, localId, tooLarge === true);
+					waiting.note(deviceId, localId, waits === true);
+				}
 				return folders.map(({ localId }) => view(deviceId, localId));
 			}),
+
+		tooLarge: large.list,
+		waits: waiting.list,
 
 		answer: (deviceId, request) =>
 			db.transaction(() => {
@@ -365,18 +465,30 @@ export function createProjects(deps: {
 				return view(deviceId, localId);
 			}),
 
-		activityGate(deviceId, localId) {
+		others(deviceId, named) {
+			const skip = new Set(named);
+			return db
+				.select()
+				.from(memoryAnswer)
+				.where(eq(memoryAnswer.deviceId, deviceId))
+				.orderBy(desc(memoryAnswer.decidedAt))
+				.all()
+				.filter(
+					(entry) =>
+						!skip.has(entry.localId) &&
+						sends(entry.answer) &&
+						projectOf(entry.projectId)?.blocked === false,
+				)
+				.slice(0, MEMORY_FOLDERS_MAX)
+				.map((entry) => view(deviceId, entry.localId));
+		},
+
+		approved(deviceId, localId) {
 			const entry = entryOf(deviceId, localId);
-			if (!entry) return { allowed: false, answer: null };
-			if (projectOf(entry.projectId)?.blocked !== false)
-				return { allowed: false, answer: "no" };
-			return entry.answer === "yes" || entry.answer === "facts"
-				? {
-						allowed: true,
-						projectId: entry.projectId,
-						full: entry.answer === "yes",
-					}
-				: { allowed: false, answer: entry.answer };
+			if (entry?.answer !== "yes" && entry?.answer !== "facts") return;
+			const project = projectOf(entry.projectId);
+			if (project?.blocked !== false) return;
+			return { id: project.id, name: project.name };
 		},
 
 		gate(deviceId, localId) {
@@ -384,9 +496,12 @@ export function createProjects(deps: {
 			if (!entry) return { allowed: false, answer: null };
 			if (projectOf(entry.projectId)?.blocked !== false)
 				return { allowed: false, answer: "no" };
-			return entry.answer === "yes"
-				? { allowed: true, projectId: entry.projectId }
-				: { allowed: false, answer: entry.answer };
+			const { answer, projectId, yesAt } = entry;
+			if (answer === "yes")
+				return { allowed: true, projectId, store: "keep", yesAt };
+			return answer === "facts" && deps.takesFacts?.()
+				? { allowed: true, projectId, store: "facts", yesAt }
+				: { allowed: false, answer };
 		},
 
 		setAnswer: (projectId, deviceId, answer, older) =>
@@ -443,14 +558,35 @@ export function createProjects(deps: {
 				>();
 				/** The last word on each project: blocked or not. */
 				const blocks = new Map<string, Decision>();
+				/** The last word on each OK to see a project: given or taken back. */
+				const grants = new Map<
+					string,
+					Extract<Decision, { kind: "granted" | "ungranted" }>
+				>();
+				/** The folders each project had when it was blocked. */
+				const held = new Map<string, { device: string; folder: string }[]>();
 				for (const d of decisions) {
 					if (d.kind === "no" || d.kind === "facts" || d.kind === "later") {
 						const key = `${d.device} ${d.folder}`;
 						if ((answers.get(key)?.revision ?? -1) < d.revision)
 							answers.set(key, d);
-					} else if (d.kind === "blocked" || d.kind === "unblocked")
+					} else if (d.kind === "blocked" || d.kind === "unblocked") {
 						blocks.set(d.project, d);
+						if (d.kind === "blocked") held.set(d.project, d.folders);
+					} else if (d.kind === "granted" || d.kind === "ungranted")
+						grants.set(`${d.device} ${d.project}`, d);
 				}
+				// only taken back: an older database never gains an OK from the list
+				for (const d of grants.values())
+					if (d.kind === "ungranted")
+						db.delete(memoryGrant)
+							.where(
+								and(
+									eq(memoryGrant.deviceId, d.device),
+									eq(memoryGrant.projectId, d.project),
+								),
+							)
+							.run();
 				for (const d of answers.values()) {
 					const entry = entryOf(d.device, d.folder);
 					// a database as new as the decision knows it, and what came after it
@@ -458,6 +594,7 @@ export function createProjects(deps: {
 					db.update(memoryAnswer)
 						.set({
 							answer: d.kind,
+							older: null,
 							revision: d.revision,
 							decidedAt: d.at,
 							keepPending:
@@ -471,14 +608,18 @@ export function createProjects(deps: {
 						.run();
 				}
 				for (const d of blocks.values()) {
-					if (d.kind !== "blocked") continue;
+					if (d.kind !== "blocked" && d.kind !== "unblocked") continue;
 					// the project, and wherever its folders sit in this database
 					const ids = new Set([d.project]);
-					for (const { device, folder } of d.folders) {
+					for (const { device, folder } of held.get(d.project) ?? []) {
 						const entry = entryOf(device, folder);
 						if (entry) ids.add(entry.projectId);
 					}
-					for (const id of ids) if (projectOf(id)) block(id, true, false);
+					for (const id of ids) {
+						if (!projectOf(id)) continue;
+						if (d.kind === "blocked") block(id, true, false);
+						else startAnew(id, d.at);
+					}
 				}
 			});
 		},
@@ -499,6 +640,9 @@ export function createProjects(deps: {
 		},
 
 		grant(deviceId, projectId, granted) {
+			const decision = { project: projectId, device: deviceId, at: clock() };
+			// what closes is written down before it counts, what opens afterwards
+			if (!granted) deps.record?.({ kind: "ungranted", ...decision });
 			if (granted)
 				db.insert(memoryGrant)
 					.values({ deviceId, projectId })
@@ -513,6 +657,7 @@ export function createProjects(deps: {
 						),
 					)
 					.run();
+			if (granted) deps.record?.({ kind: "granted", ...decision });
 		},
 
 		visible(deviceId) {
@@ -523,7 +668,7 @@ export function createProjects(deps: {
 				.where(
 					and(
 						eq(memoryAnswer.deviceId, deviceId),
-						eq(memoryAnswer.answer, "yes"),
+						inArray(memoryAnswer.answer, ["yes", "facts"]),
 						eq(memoryProject.blocked, false),
 					),
 				)

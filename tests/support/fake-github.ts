@@ -35,7 +35,10 @@ export function fakeGithub() {
 
 	const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
-		const headers = Object.fromEntries(new Headers(init?.headers).entries());
+		const headers: Record<string, string> = {};
+		new Headers(init?.headers).forEach((value, name) => {
+			headers[name] = value;
+		});
 		asked.push({ url: url.href, headers });
 		const forced = next?.(url);
 		if (forced) return forced;

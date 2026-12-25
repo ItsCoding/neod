@@ -14,11 +14,17 @@ export type NeoErrorCode = z.infer<typeof NeoErrorCode>;
 
 export class NeoError extends Error {
 	readonly code: NeoErrorCode;
+	/**
+	 * neod said no by itself: nothing was tried at another computer. The page does not count it as that computer not
+	 * answering.
+	 */
+	readonly neodOwn: boolean;
 
-	constructor(code: NeoErrorCode, message: string) {
+	constructor(code: NeoErrorCode, message: string, neodOwn = false) {
 		super(message);
 		this.name = "NeoError";
 		this.code = code;
+		this.neodOwn = neodOwn;
 	}
 
 	toJSON(): { name: string; code: NeoErrorCode; message: string } {

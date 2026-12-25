@@ -780,3 +780,69 @@ describe("deleting", () => {
 		expect(await found(index, "nginx")).toEqual(["nginx stays"]);
 	});
 });
+
+describe("facts and chats", () => {
+	/** A fact or a chat as the database has it: its texts, and a number that changes with them. */
+	const items = new Map<
+		string,
+		{ project: string; version: number; texts: string[] }
+	>();
+	const docs = {
+		list: () =>
+			[...items].map(([session, { project, version }]) => ({
+				session,
+				project,
+				version,
+			})),
+		read: (session: string) =>
+			(items.get(session)?.texts ?? []).map((text, i) => ({
+				number: i + 1,
+				uuid: `${session}-${i}`,
+				at: h.now.value,
+				kind: "fact" as const,
+				text,
+			})),
+	};
+	beforeEach(() => {
+		items.clear();
+		items.set("fact_one", {
+			project: "_facts",
+			version: 10,
+			texts: ["nginx runs in the shed"],
+		});
+		items.set("chat_two", {
+			project: "_assistant",
+			version: 3,
+			texts: ["is nginx up?", "nginx is up"],
+		});
+	});
+
+	it("are indexed, kept over a restart and brought back by a rebuild", async () => {
+		const all = ["is nginx up?", "nginx is up", "nginx runs in the shed"];
+		const first = await run({ docs });
+		expect(await found(first.client, "nginx")).toEqual(all);
+		first.indexer.stop();
+		calls.length = 0;
+		const again = await run({ docs, client: first.client });
+		expect(await found(again.client, "nginx")).toEqual(all);
+		// what is there as it is now is not sent again
+		expect(calls.filter((c) => c.op === "add")).toEqual([]);
+		await again.indexer.rebuild();
+		await expect.poll(() => again.indexer.rebuildPercent()).toBeNull();
+		await again.indexer.settled();
+		expect(await found(again.client, "nginx")).toEqual(all);
+	});
+
+	it("follow their changes: what was changed or deleted is out of the index", async () => {
+		const { indexer, client: index } = await run({ docs });
+		items.set("fact_one", {
+			project: "_facts",
+			version: 11,
+			texts: ["nginx runs in the cellar"],
+		});
+		items.delete("chat_two");
+		indexer.changed();
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual(["nginx runs in the cellar"]);
+	});
+});

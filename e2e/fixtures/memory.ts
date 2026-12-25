@@ -51,21 +51,34 @@ export async function connectComputer(
 		return known;
 	};
 	let at = Date.now() - 2 * 3_600_000;
+	/** Asks about a folder, as the computer does before an answer: its name only. */
+	const ask = (folder: string) =>
+		send(
+			"hello",
+			{ v: 1, folders: [{ localId: localId(folder), name: folder }] },
+			token,
+		);
+	/** The start of the answer in force: a computer names it with what it sends, so it asks first. */
+	const since = async (folder: string) => {
+		const heard = (await ask(folder)) as { projects: { yesAt?: number }[] };
+		const yesAt = heard.projects[0]?.yesAt;
+		return yesAt === undefined ? {} : { yesAt };
+	};
 	return {
 		/** What the computer reports about its work: tokens, limits, commits, pull requests. */
-		activity: (folder: string, session: string, events: unknown[]) =>
+		activity: async (folder: string, session: string, events: unknown[]) =>
 			send(
 				"activity",
-				{ v: 1, localId: localId(folder), session, events },
+				{
+					v: 1,
+					localId: localId(folder),
+					session,
+					...(await since(folder)),
+					events,
+				},
 				token,
 			),
-		/** Asks about a folder, as the computer does before an answer: its name only. */
-		ask: (folder: string) =>
-			send(
-				"hello",
-				{ v: 1, folders: [{ localId: localId(folder), name: folder }] },
-				token,
-			),
+		ask,
 		answer: (
 			folder: string,
 			answer: "yes" | "facts" | "no",
@@ -88,7 +101,7 @@ export async function connectComputer(
 				},
 				token,
 			),
-		rows: (
+		rows: async (
 			folder: string,
 			session: string,
 			title: string,
@@ -102,6 +115,7 @@ export async function connectComputer(
 					localId: localId(folder),
 					session,
 					title,
+					...(await since(folder)),
 					...(waiting === undefined ? {} : { waiting }),
 					rows: rows.map((row) => {
 						at += 45_000;

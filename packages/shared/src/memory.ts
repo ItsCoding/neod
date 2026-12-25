@@ -188,6 +188,11 @@ const rowShape = {
 	cut: z.literal(true).optional(),
 	/** Which of several agents of the session wrote it; absent for the main one. */
 	lane: z.string().min(1).max(100).optional(),
+	/**
+	 * A message the computer knows a person typed, from how the transcript records it. Absent: nobody can tell (`claude -p`, an
+	 * SDK program, an older plugin), and nothing of it counts as the owner's word.
+	 */
+	typed: z.literal(true).optional(),
 };
 
 const checkRow = (
@@ -276,11 +281,22 @@ export const ConnectReply = z.strictObject({
 });
 export type ConnectReply = z.infer<typeof ConnectReply>;
 
-/** The folders a computer asks about: a random id and a name each, nothing else. */
+/**
+ * The folders a computer asks about: a random id and a name each, nothing else. `tooLarge`: it could not look through all of the
+ * folder for files of secrets, so it sends no output of its commands. `waits`: rows are held on the computer, because the folder
+ * they were written in is gone, empty or perhaps another one now, or a file that has to be read there cannot be.
+ */
 export const HelloRequest = z.strictObject({
 	v: z.literal(1),
 	folders: z
-		.array(z.strictObject({ localId: MemoryLocalId, name: MemoryName }))
+		.array(
+			z.strictObject({
+				localId: MemoryLocalId,
+				name: MemoryName,
+				tooLarge: z.literal(true).optional(),
+				waits: z.literal(true).optional(),
+			}),
+		)
 		.max(MEMORY_FOLDERS_MAX),
 });
 export type HelloRequest = z.infer<typeof HelloRequest>;
@@ -293,12 +309,26 @@ const HelloProject = z.strictObject({
 	older: z.boolean().nullable(),
 	/** Rises with every change of the answer, so the computer notices one made in the app. */
 	revision: Count,
+	/** "Only facts", and neod can draw now: send. Absent: keep what there is to send. */
+	take: z.literal(true).optional(),
+	/** neod's clock when it said this, to read `yesAt` by. */
+	now: At,
+	/**
+	 * With a Yes: when the Yes in force began, on neod's clock. Another value than before means the Yes was interrupted, also
+	 * where the answer reads the same: nothing written before it is sent.
+	 */
+	yesAt: At.optional(),
 });
 
 export const HelloReply = z.strictObject({
 	projects: z.array(HelloProject).max(MEMORY_FOLDERS_MAX),
 	/** neod counts the tokens of folders answered No from this computer; absent: it does not. */
 	countNo: z.boolean().optional(),
+	/**
+	 * The computer's other folders that neod takes from: a folder answered No is not named again, so this is how it hears of
+	 * an answer changed in neod.
+	 */
+	others: z.array(HelloProject).max(MEMORY_FOLDERS_MAX).optional(),
 });
 export type HelloReply = z.infer<typeof HelloReply>;
 
@@ -335,7 +365,11 @@ export const RowsRequest = z.strictObject({
 	localId: MemoryLocalId,
 	session: MemoryId,
 	title: MemoryTitle.optional(),
+	/** The `yesAt` the computer goes by; rows under another one are not taken. */
+	yesAt: At.optional(),
 	rows: z.array(MemoryRow).max(MEMORY_ROWS_MAX),
+	/** No person types in this session. Once said of a session, it stays. */
+	interactive: z.literal(false).optional(),
 	/** How many rows of approved projects still wait on the computer after this request. */
 	waiting: z.number().int().min(0).max(MEMORY_WAITING_MAX).optional(),
 });
@@ -363,7 +397,8 @@ export const MemorySearchRequest = z.strictObject({
 	device: MemoryId.optional(),
 	since: At.optional(),
 	until: At.optional(),
-	kind: MemoryKind.optional(),
+	/** A kind of row, or only the facts or only the Assistant chats, which the app alone is given. */
+	kind: z.union([MemoryKind, z.enum(["fact", "chat"])]).optional(),
 	/** The `cursor` of the answer before, for the next page. */
 	cursor: z.string().min(1).max(200).optional(),
 });
@@ -538,7 +573,13 @@ export const MemoryReceiving = z.strictObject({
 	/** After a restore without the list of deletions: put back the conversations of the backup? Asked once. */
 	askPutBack: z.literal(true).optional(),
 	/** After a restore: the keep time that came back. Nothing goes by age until the owner confirms it. */
-	confirmKeep: z.strictObject({ keepMonths: MemoryKeepMonths }).optional(),
+	confirmKeep: z
+		.strictObject({
+			keepMonths: MemoryKeepMonths,
+			/** Listed conversations whose content the restore could not bring back. */
+			lost: z.number().int().positive().optional(),
+		})
+		.optional(),
 });
 export type MemoryReceiving = z.infer<typeof MemoryReceiving>;
 
@@ -608,6 +649,14 @@ export const MemoryStorage = z.strictObject({
 	index: MemoryIndexStatus,
 	/** How far the export that is being downloaded is; null: none. */
 	exportPercent: Percent.nullable(),
+	/** Projects a computer said are too large to be looked through for files of secrets; absent: none. */
+	tooLarge: z
+		.array(z.strictObject({ project: MemoryName, computer: MemoryName }))
+		.optional(),
+	/** Projects of which something is held on a computer; absent: none. */
+	waits: z
+		.array(z.strictObject({ project: MemoryName, computer: MemoryName }))
+		.optional(),
 });
 export type MemoryStorage = z.infer<typeof MemoryStorage>;
 
@@ -669,5 +718,6 @@ export type MemoryDelete = z.infer<typeof MemoryDelete>;
 export const MemoryDeleteSize = z.strictObject({
 	sessions: Count,
 	bytes: Count,
+	facts: Count,
 });
 export type MemoryDeleteSize = z.infer<typeof MemoryDeleteSize>;

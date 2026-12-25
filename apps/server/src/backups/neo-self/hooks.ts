@@ -20,14 +20,22 @@ import type { NeoBackupHooks } from "../items/drivers/neo.js";
 import type { ResticPort } from "../items/restic-port.js";
 import type { RunLedger } from "../items/runs.js";
 import { prepareStaging, sweepStaging } from "./backup.js";
-import { type NeoSelfPaths, SELF_TREE, stagingBaseOf } from "./paths.js";
+import {
+	type Conversations,
+	type NeoSelfPaths,
+	SELF_TREE,
+	stagingBaseOf,
+} from "./paths.js";
 import { BEFORE_PREFIX, PRE_RESTORE_COPY } from "./swap.js";
 
 // What the items layer asks of neo's own backup (`NeoBackupHooks`): start a backup, list the restore points, restore (as a copy, or
 // in place), delete a point and verify. The work itself is the two jobs, `neo.backup` and `neo.restore`.
 
-/** A staging folder nobody owns any more is removed after this long (a run does not take a day). */
-const STAGING_MAX_AGE_MS = 24 * 3_600_000;
+/**
+ * A staging folder nobody owns any more (it holds a copy of the database and the vault key) is removed after this long. Asked for
+ * only while no run of neod is going on; one that is being made ready is younger.
+ */
+export const STAGING_MAX_AGE_MS = 3_600_000;
 
 export interface NeoSelfHooksDeps {
 	db: { $client: Database };
@@ -37,6 +45,10 @@ export interface NeoSelfHooksDeps {
 	restic: ResticPort;
 	ledger: RunLedger;
 	paths: NeoSelfPaths;
+	/** See `StagingDeps.conversations`. */
+	conversations?: () => Promise<Conversations | null>;
+	/** Forgets the archives of conversations whose backup is not there any more. */
+	dropArchives: () => Promise<void>;
 	/** The retention of neo's series: the item's own, or the defaults of the neo group. */
 	retention: () => RetentionPolicy;
 }
@@ -78,9 +90,10 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 				STAGING_MAX_AGE_MS,
 			).catch(() => []);
 			const runId = randomUUID();
-			const { staged, sources } = await prepareStaging(runId, {
+			const { staged, ...prepared } = await prepareStaging(runId, {
 				paths: d.paths,
 				db: d.db.$client,
+				conversations: d.conversations,
 			});
 			try {
 				const job = await d.jobs.start("neo.backup", {
@@ -89,7 +102,7 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 					repoDir,
 					image,
 					staged,
-					sources,
+					...prepared,
 					retention: d.retention(),
 					zone: d.zone(),
 					trigger,
@@ -238,6 +251,7 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 
 		async deletePoint(pointId) {
 			await d.restic.forgetOfItem(itemTag(NEO_ITEM_ID), [pointId]);
+			await d.dropArchives();
 		},
 
 		// a backup of neo is checked with the repository
