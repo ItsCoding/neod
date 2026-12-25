@@ -44,6 +44,7 @@ import {
 	inside,
 	isHeld,
 	loadProjects,
+	MONTHS,
 	mayLeave,
 	memoryConfig,
 	newEnough,
@@ -116,11 +117,6 @@ function hold(project: Project): void {
 	};
 }
 
-const MONTHS =
-	"January February March April May June July August September October November December".split(
-		" ",
-	);
-
 function span(from: number, to: number): string {
 	const a = new Date(from);
 	const b = new Date(to);
@@ -133,8 +129,8 @@ function span(from: number, to: number): string {
 /** The second question, after a Yes: the sessions that were there before. Returns how many of them are to be sent. */
 async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 	const project = (await loadProjects($))[localId];
-	// neod may have answered in the meantime (a project blocked for all computers)
-	if (project?.answer !== "yes") return 0;
+	// neod may have answered in the meantime (a project blocked for all computers), or hold this one back
+	if (project?.answer !== "yes" || rt.server.get(localId)?.heldBack) return 0;
 	const current = await $.session.id();
 	const files = [];
 	const places = await loadPlaces($);

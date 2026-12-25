@@ -145,7 +145,10 @@ async function yesProject(
 	localId: string,
 ): Promise<Project | undefined> {
 	const project = await approvedProject($, rt, localId);
-	return project?.answer === "yes" ? project : undefined;
+	// held back: nothing is written that neod would not take
+	return project?.answer === "yes" && !rt.server.get(localId)?.heldBack
+		? project
+		: undefined;
 }
 
 /** What Claude Code says of the limits of the plan; where it says nothing, none is near. */

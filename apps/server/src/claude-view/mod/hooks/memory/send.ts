@@ -80,6 +80,7 @@ import {
 	installationId,
 	isHeld,
 	loadProjects,
+	MONTHS,
 	mayLeave,
 	normalPath,
 	type Project,
@@ -322,20 +323,25 @@ export function grantOf(
 	server: HelloProject | undefined,
 	now: number,
 ): Grant | null {
-	if (!project || !tellsNow(project, server, now)) return null;
+	if (!project || server?.heldBack || !tellsNow(project, server, now))
+		return null;
 	const granting = (store: Grant["store"]) =>
 		({ localId: project.localId, store, yesAt: project.yesAt }) as Grant;
 	if (project.answer === "yes") return granting("keep");
 	return project.taking && server?.take ? granting("facts") : null;
 }
 
-/** Whether a Yes or "Only facts" is in effect here (not just chosen) and neod's last answer says the same. */
+/**
+ * Whether a Yes or "Only facts" is in effect here (not just chosen) and neod's last answer says the same. Not while an
+ * earlier No of the computer holds it back: then nothing of the project is handed over at all.
+ */
 export function tellsNow(
 	project: Project,
 	server: HelloProject | undefined,
 	now: number,
 ): boolean {
 	return (
+		server?.heldBack?.answer !== "no" &&
 		!project.pending &&
 		!isHeld(project, now) &&
 		tells(project.answer) &&
@@ -467,8 +473,66 @@ function heard(raw: unknown): HelloProject | null {
 				...(p.take === true ? { take: true } : {}),
 				now: p.now,
 				...(typeof p.yesAt === "number" ? { yesAt: p.yesAt } : {}),
+				...heldIn(p.heldBack),
 			}
 		: null;
+}
+
+/** What a reply says holds this connection back: what the computer said over another one. */
+function heldIn(raw: unknown): Pick<HelloProject, "heldBack"> {
+	const held = (raw ?? {}) as { answer?: unknown; at?: unknown };
+	return (held.answer === "no" || held.answer === "facts") &&
+		typeof held.at === "number"
+		? { heldBack: { answer: held.answer, at: held.at } }
+		: {};
+}
+
+/** How long it is before neod is asked again while it holds a project back and nothing else happens. */
+const HELD_ASK_MS = 15 * 60_000;
+
+/** A delivery was refused because the project is held back: nothing more of it goes, and nothing here changes. */
+async function holdBack(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+	heldBack: NonNullable<HelloProject["heldBack"]>,
+): Promise<void> {
+	const server = rt.server.get(localId);
+	if (server) rt.server.set(localId, { ...server, heldBack });
+	await tellHeld($, rt);
+	await later($, rt, HELD_ASK_MS);
+}
+
+/**
+ * Says once that neod holds a project back and where that is decided. It is not an answer the person gave here: the answer
+ * stays, and nothing of it is remembered or said to neod again.
+ */
+async function tellHeld($: Api, rt: Runtime): Promise<void> {
+	// nothing is written where there is nothing to say or to forget
+	const due = Object.values(await loadProjects($)).some((project) => {
+		const server = rt.server.get(project.localId);
+		return server && !server.heldBack !== !project.heldTold;
+	});
+	if (!due) return;
+	const lines: string[] = [];
+	await updateProjects($, (all) => {
+		lines.length = 0;
+		for (const project of Object.values(all)) {
+			const server = rt.server.get(project.localId);
+			if (!server) continue;
+			const held = server.heldBack;
+			if (!held || !tells(project.answer)) delete project.heldTold;
+			else if (!project.heldTold && rt.interactive) {
+				project.heldTold = true;
+				const day = new Date(held.at);
+				const said = held.answer === "no" ? "No" : "Only facts";
+				lines.push(
+					`neod memory: neod holds ${project.name} back, because this computer said ${said} on ${day.getDate()} ${MONTHS[day.getMonth()]} over another connection. No conversation of it is sent and no notes are written until you confirm in neod: Memory, Computers.`,
+				);
+			}
+		}
+	});
+	for (const line of lines) $.ui.log(line);
 }
 
 /**
@@ -812,6 +876,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 			project.toldWaits = told?.waits;
 		}
 	});
+	await tellHeld($, rt);
 	for (const project of Object.values(projects)) {
 		const answer = project.answer;
 		const server = rt.server.get(project.localId);
@@ -921,6 +986,12 @@ async function deliver(
 	);
 	if (reply.why !== "ok") return reply.why;
 	if (reply.data.stop === true) {
+		const { heldBack } = heldIn(reply.data.heldBack);
+		// held back is no answer of this computer: the Yes here stays
+		if (heldBack) {
+			await holdBack($, rt, localId, heldBack);
+			return "stop";
+		}
 		const answer = (reply.data.answer ?? null) as MemoryAnswer | null;
 		rt.server.set(localId, {
 			localId,
@@ -1150,6 +1221,8 @@ function importHost(
 			const server = rt.server.get(localId);
 			// asked about once; where neod still says nothing of it, it waits for the next session
 			if (!server) return rt.asked ? "held" : "unheard";
+			// held back: not judged now, and looked at again another time
+			if (server.heldBack) return "held";
 			const grant = grantOf(project, server, now);
 			if (grant?.store !== "keep") return null;
 			let known = looks.get(localId);
@@ -2132,6 +2205,13 @@ async function sendActivity(
 				why = reply.why;
 				break sending;
 			}
+			const { heldBack } =
+				reply.why === "ok" ? heldIn(reply.data.heldBack) : {};
+			// held back: it waits until neod takes it
+			if (heldBack) {
+				await holdBack($, rt, grant.localId, heldBack);
+				break;
+			}
 			// taken, refused for good, or "stop": the next hello says why
 			for (const id of ids.slice(from, from + ACTIVITY_MAX)) done.add(id);
 		}
@@ -2266,7 +2346,10 @@ async function sendNotesOf(
 			return "ok";
 		}
 		if (data.stop === true) {
-			await $.store.delete(key);
+			const { heldBack } = heldIn(data.heldBack);
+			// held back: they wait until neod takes them
+			if (heldBack) await holdBack($, rt, entry.localId, heldBack);
+			else await $.store.delete(key);
 			return "ok";
 		}
 		const sent = new Set(notes.map((note) => note.id));
@@ -2390,6 +2473,9 @@ async function once($: Api, rt: Runtime): Promise<void> {
 		}
 		rt.asked = false;
 		if (imported === "more") return later($, rt, IMPORT_PAUSE_MS);
+		// asked now and then, so that the owner's decision is heard where nothing else happens
+		if ([...rt.server.values()].some((server) => server.heldBack))
+			return later($, rt, HELD_ASK_MS);
 	} finally {
 		await release($, rt.owner);
 		if (away) {
