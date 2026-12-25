@@ -172,7 +172,7 @@ export interface FactsDeps {
 	/** Writes down a deletion before it happens; false: it could not, and nothing is deleted. */
 	record?: (decision: Decision) => boolean;
 	mirror?: NoteMirror;
-	/** After `delete`: takes the copies of these facts that lie elsewhere. */
+	/** After `delete` and `removeFor`: takes the copies of these facts that lie elsewhere. */
 	forgotten?: (facts: { id: string; noteId: string | null }[]) => void;
 	/** Knows a deleted or wrong fact again by a keyed hash of it: no word is kept. */
 	marks?: {
@@ -1240,7 +1240,10 @@ export function createFacts(deps: FactsDeps): Facts {
 			const projects = wholeProjects(what);
 			const ids = matching(what);
 			record(ids);
+			const gone = ids.map((id) => ({ id, noteId: rowOf(id)?.noteId ?? null }));
 			dropRows(ids);
+			// whichever way they go, their copies in chats go too
+			if (gone.length > 0) deps.forgotten?.(gone);
 			unlink(what);
 			dropKeys(projects);
 			return ids;

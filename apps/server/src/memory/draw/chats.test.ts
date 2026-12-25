@@ -1,6 +1,9 @@
 import { MemoryDrawSettings } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { createMemory, noteHead, noteLine } from "../../assistant/memory.js";
+import { scrubFacts } from "../../assistant/scrub-memory.js";
 import { createStore, type NewMessage } from "../../assistant/store.js";
+import { createNoteMirror } from "../facts/notes.js";
 import { createFacts } from "../facts/store.js";
 import { createFactKeys } from "../keys.js";
 import { createRawStore } from "../raw-store.js";
@@ -401,5 +404,55 @@ describe("drawing from a chat", () => {
 		s.facts.removeFor({ chat: id });
 		s.chats.deleteChat(id);
 		expect(s.all()).toMatchObject([{ id: remembered?.id, quote: null }]);
+	});
+
+	test("a deleted chat takes the copies other chats hold of its facts", async () => {
+		const s = setup();
+		// the facts as the server wires them: notes beside them, and copies taken out of chats
+		const facts = createFacts({
+			db: h.db,
+			keys: createFactKeys(h.secrets),
+			clock: h.clock,
+			mirror: createNoteMirror(h.db),
+			forgotten: (gone) => void scrubFacts(h.db, gone),
+		});
+		const from = s.chat(say("The shed key hangs behind the door"));
+		const fact = facts.add({
+			project: null,
+			kind: "fact",
+			text: "zzKEY behind the door",
+			quote: null,
+			level: "seen",
+			// what the Assistant noted on its own: a note too, and it goes with its chat
+			origin: "assistant",
+			source: { type: "chat", chat: from, message: "m1" },
+			happenedAt: NOW,
+		}).fact;
+		const [note] = createMemory(h.db, h.clock).list();
+		if (!fact || !note) throw new Error("no note was made");
+		// another chat was told of it, and looked it up
+		const other = s.chat(
+			say(`${noteHead("abc")}\nMemory: notes.\n\n${noteLine(note, true)}`),
+			{
+				role: "assistant",
+				content: [
+					{
+						type: "tool-memory_search",
+						toolCallId: "c1",
+						state: "output-available",
+						input: { query: "key" },
+						output: { text: `- ${fact.text}, fact ${fact.id}` },
+					},
+				],
+			},
+		);
+		const held = () =>
+			JSON.stringify(
+				s.chats.path(other, s.chats.getChat(other)?.leafId as string),
+			);
+		expect(held()).toContain("zzKEY");
+		facts.removeFor({ chat: from });
+		s.chats.deleteChat(from);
+		expect(held()).not.toContain("zzKEY");
 	});
 });
