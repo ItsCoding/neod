@@ -346,3 +346,27 @@ export function missingWords(schema: DbSchema): string[] {
 	}
 	return words;
 }
+
+/** Gives a list without a column for reminders one: the first that is there, or a new one. */
+export function reminderCommands(
+	schema: DbSchema,
+	newId: () => string,
+): DbCommand[] {
+	const there = reminderChoices(schema)[0]?.id;
+	const id = there ?? newId();
+	return [
+		...(there
+			? []
+			: [
+					{
+						op: "column.add" as const,
+						column: {
+							id,
+							name: freeName(schema, "Reminder"),
+							type: "reminder" as const,
+						},
+					},
+				]),
+		{ op: "role.set", role: "reminder", value: { column: id } },
+	];
+}

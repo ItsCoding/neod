@@ -13,6 +13,7 @@ import {
 	instantOf,
 	type NotesDbReminders,
 	nextOccurrence,
+	remindAt,
 	sameJson,
 	shortDay,
 	timeOfInstant,
@@ -28,6 +29,7 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { isPlainClick, useGo } from "@/components/shell/nav";
+import { Button } from "@/components/ui/button";
 import { useNotesApi } from "../queries";
 import {
 	forgetTyped,
@@ -68,6 +70,9 @@ export type ReminderEditorProps = {
 	lost: boolean;
 	/** The page goes elsewhere: what lies over it, a panel or a sheet, closes first. */
 	away(): void;
+	/** Makes this the column neod reminds and repeats by. */
+	use(): void;
+	now(): number;
 };
 
 /** What the owner types: the day and time of a chosen reminder, and the end of a repeat. */
@@ -88,14 +93,19 @@ function useReminderStatus(): NotesDbReminders | null {
 	const [status, setStatus] = useState<NotesDbReminders | null>(null);
 	useEffect(() => {
 		let gone = false;
-		api.db.reminders().then(
-			(now) => {
-				if (!gone) setStatus(now);
-			},
-			() => {},
-		);
+		const ask = () =>
+			api.db.reminders().then(
+				(now) => {
+					if (!gone) setStatus(now);
+				},
+				() => {},
+			);
+		void ask();
+		// Notifications are switched on in Settings, often in another window.
+		window.addEventListener("focus", ask);
 		return () => {
 			gone = true;
+			window.removeEventListener("focus", ask);
 		};
 	}, [api]);
 	return status;
@@ -142,6 +152,8 @@ export function ReminderEditor({
 	keptOf,
 	lost,
 	away,
+	use,
+	now,
 }: ReminderEditorProps) {
 	const say = useSayUnsaved();
 	const status = useReminderStatus();
@@ -373,18 +385,34 @@ export function ReminderEditor({
 					timeZone,
 				})
 			: null;
+	const moment = (at: number) =>
+		`${shortDay(dayOfInstant(at, timeZone))}, ${timeOfInstant(at, timeZone)}`;
 	const nextWords = () => {
 		if (!occurrence) return "";
 		const at = occurrence.due.end ?? occurrence.due.start;
-		return typeof at === "number"
-			? `${shortDay(dayOfInstant(at, timeZone))}, ${timeOfInstant(at, timeZone)}`
-			: shortDay(at);
+		return typeof at === "number" ? moment(at) : shortDay(at);
 	};
+	/** When the reminder was for, if that is over: neod does not send it any more. */
+	const passed = (() => {
+		if (!ruling || !remind || !due || done) return null;
+		const at = remindAt(due, remind, dayTime, timeZone);
+		const current = now();
+		// So long before a due time still to come is sent at once; a chosen time is not caught up on.
+		if (at > current) return null;
+		if (!("at" in remind) && dueInstant(due, dayTime, timeZone) > current)
+			return null;
+		return at;
+	})();
 	const field = (name: keyof Typed, label: string, type: "date" | "time") => (
 		<input
 			aria-label={label}
 			className="control"
-			onBlur={() => {
+			data-remind-field={type === "date" && name === "until" ? undefined : name}
+			onBlur={(event) => {
+				// The day and time of a chosen reminder are one thing: saved when both are left.
+				const to = (event.relatedTarget as HTMLElement | null)?.dataset
+					.remindField;
+				if (name !== "until" && to && to !== name) return;
 				commit(false);
 			}}
 			onChange={(event) => {
@@ -426,10 +454,15 @@ export function ReminderEditor({
 			ref={root}
 		>
 			{ruling ? null : (
-				<p className="db-remind-note">
-					neod reminds and repeats only by the column chosen for this to-do
-					list.
-				</p>
+				<>
+					<p className="db-remind-note">
+						neod reminds and repeats only by the column chosen for this to-do
+						list.
+					</p>
+					<Button disabled={blocked} onClick={use} size="sm">
+						Use this column for reminders
+					</Button>
+				</>
 			)}
 			<label className="label" htmlFor={`${ids}-remind`}>
 				Remind me
@@ -466,6 +499,12 @@ export function ReminderEditor({
 					this time in Notes settings.
 				</p>
 			) : null}
+			{passed === null ? null : (
+				<p className="db-remind-note is-warn">
+					The time of this reminder ({moment(passed)}) has passed: nothing is
+					sent.
+				</p>
+			)}
 			{remind && status && status.devices === 0 ? (
 				<p className="db-remind-note is-warn">
 					No device gets notifications yet, so this reminder cannot reach you.{" "}

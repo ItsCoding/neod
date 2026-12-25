@@ -48,8 +48,9 @@ const stored = () => api.entryList()[0]?.values[PING];
 async function mount(
 	values: Record<string, unknown> = { [DUE]: { time: true, start: DUE_AT } },
 	views: DbSchema["views"] = schema.views,
+	other: Partial<DbSchema> = {},
 ) {
-	api = new FakeNotesDbApi({ ...schema, views }, [
+	api = new FakeNotesDbApi({ ...schema, views, ...other }, [
 		fakeEntry("Water the plants", values as never, "1"),
 	]);
 	api.zone = ZONE;
@@ -330,5 +331,133 @@ describe("what is said after ticking", () => {
 		api.repeats = [{ entryId: "a", next: null, why }];
 		await click();
 		await screen.findByText(words);
+	});
+});
+
+describe("which column neod goes by", () => {
+	const { reminder: _, ...roles } = schema.roles;
+
+	it("can be this one, from the panel that says it is not", async () => {
+		await mount(undefined, undefined, { roles });
+		const panel = await openPanel();
+		await userEvent.click(
+			within(panel).getByRole("button", {
+				name: "Use this column for reminders",
+			}),
+		);
+		await waitFor(() =>
+			expect(api.state.schema.roles.reminder).toEqual({ column: PING }),
+		);
+		expect(text()).not.toContain("reminds and repeats only by the column");
+	});
+
+	const todo = [{ id: "viewbbbbbbbb", name: "To do", kind: "todo" as const }];
+
+	it("is added from the view of a list that has none, or whose one was deleted", async () => {
+		await mount(undefined, todo, {
+			columns: schema.columns.filter((c) => c.id !== PING),
+		});
+		await userEvent.click(
+			screen.getByRole("button", { name: "View options: To do" }),
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Add reminders and repeats" }),
+		);
+		await waitFor(() => {
+			const column = api.state.schema.columns.find(
+				(c) => c.type === "reminder",
+			);
+			expect(column?.name).toBe("Reminder");
+			expect(api.state.schema.roles.reminder).toEqual({ column: column?.id });
+		});
+	});
+
+	it("takes a column that is there already, and offers nothing once chosen", async () => {
+		await mount(undefined, todo, { roles });
+		await userEvent.click(
+			screen.getByRole("button", { name: "View options: To do" }),
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Add reminders and repeats" }),
+		);
+		await waitFor(() =>
+			expect(api.state.schema.roles.reminder).toEqual({ column: PING }),
+		);
+		expect(api.state.schema.columns).toHaveLength(3);
+		await userEvent.click(
+			screen.getByRole("button", { name: "View options: To do" }),
+		);
+		await screen.findByRole("button", { name: "Rename" });
+		expect(
+			screen.queryByRole("button", { name: "Add reminders and repeats" }),
+		).toBeNull();
+	});
+});
+
+describe("a time that has passed", () => {
+	// Now is Tuesday, 5 January 2027, 12:00.
+	const passed = /has passed: nothing is sent/;
+
+	it("is said for today's date without a time, and for a chosen one", async () => {
+		await mount({
+			[DUE]: { time: false, start: "2027-01-05" },
+			[PING]: { remind: { before: 0 } },
+		});
+		await openPanel();
+		await screen.findByText(passed);
+		expect(text()).toContain(
+			"The time of this reminder (Tue 5 Jan, 09:00) has passed: nothing is sent.",
+		);
+		await userEvent.selectOptions(remind(), "At a time I choose");
+		type("Day of the reminder", "2027-01-04");
+		leave();
+		await waitFor(() => expect(text()).toContain("(Mon 4 Jan, 09:00) has"));
+	});
+
+	it("is not said for one still to come, nor for a time before that is sent at once", async () => {
+		await mount({
+			[DUE]: { time: true, start: at("2027-01-05", "12:30") },
+			[PING]: { remind: { before: 60 } },
+		});
+		await openPanel();
+		expect(text()).not.toMatch(passed);
+	});
+});
+
+describe("the two fields of a chosen time", () => {
+	it("are saved together, when both are left", async () => {
+		await mount({ [PING]: { remind: { at: DUE_AT } } });
+		await openPanel();
+		type("Day of the reminder", "2027-01-09");
+		const time = screen.getByLabelText<HTMLInputElement>(
+			"Time of the reminder",
+		);
+		act(() => time.focus());
+		expect(changes()).toBe(0);
+		fireEvent.change(time, { target: { value: "08:15" } });
+		leave();
+		await waitFor(() =>
+			expect(stored()).toEqual({ remind: { at: at("2027-01-09", "08:15") } }),
+		);
+		expect(changes()).toBe(1);
+	});
+});
+
+describe("whether a message can arrive", () => {
+	it("is asked again when the window comes back to the front", async () => {
+		await mount({
+			[DUE]: { time: true, start: DUE_AT },
+			[PING]: { remind: { before: 0 } },
+		});
+		api.remindersNow = { dayTime: "09:00", devices: 0, on: true };
+		await openPanel();
+		await screen.findByText(/No device gets notifications yet/);
+		api.remindersNow = { dayTime: "09:00", devices: 1, on: true };
+		act(() => {
+			window.dispatchEvent(new Event("focus"));
+		});
+		await waitFor(() =>
+			expect(text()).not.toContain("No device gets notifications yet"),
+		);
 	});
 });

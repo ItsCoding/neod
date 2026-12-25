@@ -8,6 +8,7 @@ import {
 	nextOccurrence,
 	remindAt,
 	reminderText,
+	reminderValueText,
 	remindKey,
 	repeatWords,
 } from "./notes-db-reminder.js";
@@ -438,5 +439,13 @@ describe("a reminder cell", () => {
 			},
 		]);
 		expect(set.ok).toBe(true);
+	});
+});
+
+describe("what a cell says of a chosen time", () => {
+	it("says it as the other places do", () => {
+		expect(
+			reminderValueText({ remind: { at: at("2027-01-07", "08:30") } }, zone),
+		).toBe("Reminder Thu 7 Jan, 08:30");
 	});
 });

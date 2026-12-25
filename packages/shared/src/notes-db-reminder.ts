@@ -7,12 +7,7 @@ import type {
 	DbRepeat,
 	DbSchema,
 } from "./notes-db-types.js";
-import {
-	dayOfInstant,
-	instantOf,
-	isoInZone,
-	timeOfInstant,
-} from "./notes-db-zone.js";
+import { dayOfInstant, instantOf, timeOfInstant } from "./notes-db-zone.js";
 
 // Reminders and repeats of to-dos: the next date of a rule, when to remind, and the words for both. Pure: the zone, the
 // moment and the set time for dates without one are given.
@@ -294,7 +289,7 @@ export function reminderValueText(value: unknown, timeZone = "UTC"): string {
 	if (remind)
 		said.push(
 			"at" in remind
-				? `Reminder ${isoInZone(remind.at, timeZone).slice(0, 16).replace("T", " ")}`
+				? `Reminder ${shortDay(dayOfInstant(remind.at, timeZone))}, ${timeOfInstant(remind.at, timeZone)}`
 				: {
 						0: "At the due time",
 						10: "10 minutes before",
