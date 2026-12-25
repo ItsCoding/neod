@@ -570,6 +570,9 @@ describe("neo update (install/update/cli.sh and install/bin/neo)", () => {
 		writeFileSync(p(`state/backups/pre-update-${OLD}.db`), "copy");
 		const r = cli(["rollback", OLD, "--with-db"]);
 		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout + r.stderr).toContain(
+			"signs everybody out, ends API tokens and switches guests off",
+		);
 		expect(calls().find((c) => c.startsWith("systemd-run"))).toContain(
 			` ${OLD} with-db`,
 		);
