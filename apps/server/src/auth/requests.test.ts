@@ -544,6 +544,55 @@ describe("what a device is shown", () => {
 		expect(t.devices.claimPush(t.ask(8).id)).toBe(true);
 	});
 
+	test("an approval no browser picked up is listed as not used", () => {
+		const t = setup();
+		const me = t.approver();
+		const taken = t.ask(1);
+		t.approve(taken.id, taken.code, me);
+		t.devices.takeApproved(taken.challenge, "192.168.1.1", "lan");
+		const left = t.ask(2);
+		t.approve(left.id, left.code, me);
+		const outcomes = () =>
+			Object.fromEntries(t.devices.history().map((l) => [l.id, l.outcome]));
+		// a moment to pick it up
+		expect(outcomes()).toEqual({
+			[taken.id]: "approved",
+			[left.id]: "approved",
+		});
+		clock.now = T0 + MINUTE;
+		expect(outcomes()).toEqual({
+			[taken.id]: "approved",
+			[left.id]: "unused",
+		});
+	});
+
+	test("an approval dropped before the pick up is listed as not used too", () => {
+		const t = setup();
+		const me = t.approver();
+		const asked = t.ask(1);
+		t.approve(asked.id, asked.code, me);
+		t.devices.endOpen();
+		expect(t.devices.history()[0]?.outcome).toBe("unused");
+	});
+
+	test("browsers that ask and leave again do not push an answer of the owner off the list", () => {
+		const t = setup();
+		const me = t.approver();
+		const asked = t.ask(1);
+		t.refuse(asked.id, me);
+		for (let n = 0; n < 260; n += 1) {
+			clock.now += 1;
+			const other = t.ask(2);
+			t.devices.withdraw(other.challenge, "192.168.1.2", "lan");
+		}
+		const shown = t.devices.history();
+		expect(shown.map((l) => l.id)).toContain(asked.id);
+		expect(
+			shown.filter((l) => l.answeredBy === null).length,
+		).toBeLessThanOrEqual(20);
+		expect(t.row(asked.id)).toBeDefined();
+	});
+
 	test("the list stays short, and keeps what the limits count", () => {
 		const t = setup();
 		const me = t.approver();

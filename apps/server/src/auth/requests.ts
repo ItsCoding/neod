@@ -53,6 +53,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const ANSWERED_SHOWN_MS = 5 * 60 * 1000;
 const HISTORY_KEPT = 200;
 const HISTORY_SHOWN = 50;
+/** Of those shown, at most this many that nobody answered. */
+const UNANSWERED_SHOWN = 20;
 const NAME_MAX = 60;
 
 export type AtServer = "button" | "cli";
@@ -218,6 +220,13 @@ export function createRequests(db: Db, now: () => number): Requests {
 		row.answeredAt !== null &&
 		stillRuns(row.answeredAt + APPROVED_GRACE_MS, t, APPROVED_GRACE_MS);
 
+	/** Approved, and no browser picked it up: too late by now, or dropped before (its approver revoked, a new password). */
+	const unused = (row: Row, t: number) =>
+		row.takenAt === null &&
+		row.answeredVia !== null &&
+		(row.state === "expired" ||
+			(row.state === "approved" && !pickedUpLater(row, t)));
+
 	/** Writes down that the waiting requests past their end ran out. */
 	const sweep = (t: number): void => {
 		const over = db
@@ -370,14 +379,15 @@ export function createRequests(db: Db, now: () => number): Requests {
 		return { room, others: taken.length > 0 };
 	};
 
-	/** The list is short. What the hourly limits count stays for its hour. */
+	/** The list is short. What the hourly limits count stays for its hour, and what somebody answered is counted apart. */
 	const prune = (t: number): void => {
 		db.run(sql`
 			delete from login_request
 			where state != 'waiting'
 				and coalesce(pushed_at, 0) <= ${t - HOUR_MS}
 				and coalesce(wrong_at, 0) <= ${t - HOUR_MS}
-				and id not in (select id from login_request order by created_at desc, rowid desc limit ${HISTORY_KEPT})
+				and id not in (select id from login_request where answered_via is null order by created_at desc, rowid desc limit ${HISTORY_KEPT})
+				and id not in (select id from login_request where answered_via is not null order by created_at desc, rowid desc limit ${HISTORY_KEPT})
 		`);
 	};
 
@@ -719,9 +729,17 @@ export function createRequests(db: Db, now: () => number): Requests {
 
 		history() {
 			swept();
+			const t = now();
 			const names = deviceNames();
+			// What somebody answered and what nobody did are counted apart: whoever knows the password can fill only the second.
+			let answered = 0;
+			let unanswered = 0;
 			return rows()
-				.slice(0, HISTORY_SHOWN)
+				.filter((row) =>
+					row.answeredVia === null
+						? ++unanswered <= UNANSWERED_SHOWN
+						: ++answered <= HISTORY_SHOWN,
+				)
 				.map((row) => ({
 					id: row.id,
 					browser: row.deviceName,
@@ -729,7 +747,7 @@ export function createRequests(db: Db, now: () => number): Requests {
 					address: row.ip,
 					method: row.method,
 					createdAt: row.createdAt,
-					outcome: row.state,
+					outcome: unused(row, t) ? ("unused" as const) : row.state,
 					answeredBy: answeredBy(row, names),
 					answeredAt: row.answeredAt,
 				}));

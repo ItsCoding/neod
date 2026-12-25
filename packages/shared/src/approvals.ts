@@ -54,7 +54,8 @@ export const BrowserApproval = z.strictObject({
 	address: z.string(),
 	method: Method,
 	createdAt: z.number(),
-	outcome: z.union([RequestOutcome, z.literal("waiting")]),
+	/** `unused`: approved, and no browser picked the approval up. */
+	outcome: z.union([RequestOutcome, z.enum(["waiting", "unused"])]),
 	answeredBy: AnsweredBy.nullable(),
 	answeredAt: z.number().nullable(),
 });
