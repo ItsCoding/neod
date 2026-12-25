@@ -145,6 +145,27 @@ describe("what a computer gave", () => {
 		for (const entry of ofComputer(device)) expect(sendable(entry)).toBeNull();
 	});
 
+	test("goes without its words once the computer, connected again, says Only facts", () => {
+		const before = computer("d1", "yes");
+		const after = computer("d2", "facts");
+		h.db.update(memoryDevice).set({ installation: "one machine" }).run();
+		for (const [device, decidedAt] of [
+			[before, 1],
+			[after, 2],
+		] as const)
+			h.db
+				.update(memoryAnswer)
+				.set({ decidedAt })
+				.where(eq(memoryAnswer.deviceId, device))
+				.run();
+		expect(sendable(session(before))).toMatchObject({ title: "" });
+		expect(sendable(commit(before))).toMatchObject({
+			subject: null,
+			branch: null,
+		});
+		expect(sendable(pr(before))).toMatchObject({ title: null, url: null });
+	});
+
 	test("is judged by its own computer alone", () => {
 		computer("d1", "yes");
 		computer("d2", "no");

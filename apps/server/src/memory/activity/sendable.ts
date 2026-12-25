@@ -1,8 +1,9 @@
 import type { MemoryTimelineEntry } from "@neo/shared";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
-import { memoryAnswer, memoryProject } from "../../db/schema.js";
+import { memoryProject } from "../../db/schema.js";
 import { mayWriteFrom } from "../pages/input.js";
+import { givenBy } from "../search.js";
 
 // What of a session, a commit or a pull request may still go to a model: the answer its computer gives now decides, not the
 // one it gave when it sent. Facts have their own check (`mayGo`); notes are the owner's.
@@ -22,19 +23,6 @@ export const isBlocked = (db: Db, project: string): boolean =>
 		.get()?.blocked !== false;
 
 export function createSendable(db: Db): Sendable {
-	const onlyFacts = (project: string, device: string) =>
-		db
-			.select({ answer: memoryAnswer.answer })
-			.from(memoryAnswer)
-			.where(
-				and(
-					eq(memoryAnswer.projectId, project),
-					eq(memoryAnswer.deviceId, device),
-					eq(memoryAnswer.answer, "facts"),
-				),
-			)
-			.get() !== undefined;
-
 	return (entry) => {
 		if (entry.kind === "note" || entry.kind === "fact" || !entry.device)
 			return entry;
@@ -42,7 +30,7 @@ export function createSendable(db: Db): Sendable {
 		if (isBlocked(db, project) || !mayWriteFrom(db, project, device))
 			return null;
 		// which folder an entry came from is not kept: one that says "Only facts" counts for all of the computer's
-		if (!onlyFacts(project, device)) return entry;
+		if (givenBy(db, project, device) !== "facts") return entry;
 		if (entry.kind === "session") return { ...entry, title: "" };
 		if (entry.kind === "commit")
 			return { ...entry, subject: null, branch: null };
