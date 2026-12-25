@@ -12,6 +12,8 @@ export interface FakeRow {
 	file?: string;
 	/** The computer knows a person typed it: only then may a fact from it count as said by the owner. */
 	typed?: true;
+	/** Its id, where a note says which rows it is about. */
+	uuid?: string;
 }
 
 export async function connectComputer(
@@ -19,6 +21,8 @@ export async function connectComputer(
 	command: string,
 	name: string,
 	platform: "linux" | "darwin" = "darwin",
+	/** The random id of an installation: two connections that say the same are one computer. */
+	installation?: string,
 ) {
 	const code = /\/memory\/connect\/([A-Za-z0-9_-]+)/.exec(command)?.[1];
 	expect(code, "the command names a code").toBeTruthy();
@@ -44,6 +48,7 @@ export async function connectComputer(
 		code,
 		name,
 		platform,
+		...(installation ? { installation } : {}),
 	})) as { token: string };
 
 	const folders = new Map<string, string>();
@@ -60,6 +65,37 @@ export async function connectComputer(
 			token,
 		) as Promise<{ projects: { yesAt?: number }[] }>;
 	return {
+		/** Running notes of one session, and its summary, as the plugin delivers them. */
+		notes: async (folder: string, session: string, body: object) => {
+			const yesAt = (await hello(folder)).projects[0]?.yesAt;
+			return send(
+				"notes",
+				{
+					v: 1,
+					localId: localId(folder),
+					session,
+					...(yesAt === undefined ? {} : { yesAt }),
+					...body,
+				},
+				token,
+			);
+		},
+		/** What its note calls took, and why it paused. */
+		noteStatus: (folder: string, calls: object[], pauses: object[] = []) =>
+			send(
+				"note-status",
+				{
+					v: 1,
+					calls: calls.map((call) => ({ localId: localId(folder), ...call })),
+					pauses: pauses.map((pause) => ({
+						localId: localId(folder),
+						...pause,
+					})),
+				},
+				token,
+			),
+		/** What it says of its claude-mem: how much is there, or a piece of the import. */
+		claudeMem: (body: object) => send("import", { v: 1, ...body }, token),
 		/** What the computer reports about its work: tokens, limits, commits, pull requests. */
 		activity: async (folder: string, session: string, events: unknown[]) => {
 			const yesAt = (await hello(folder)).projects[0]?.yesAt;
