@@ -120,7 +120,10 @@ beforeEach(async () => {
 		started.push({ kind, params });
 		return start(kind as never, params as never);
 	}) as typeof rig.h.jobs.start;
-	detach = attachNeoSelfBackup({
+	detach = attach()?.detach;
+});
+const attach = () =>
+	attachNeoSelfBackup({
 		items,
 		db: rig.h.db,
 		jobs: rig.h.jobs,
@@ -129,8 +132,7 @@ beforeEach(async () => {
 		zone: () => rig.zone.value,
 		paths,
 		conversations: () => conversations(),
-	})?.detach;
-});
+	});
 afterEach(async () => {
 	detach?.();
 	items.stop();
@@ -460,6 +462,100 @@ describe("Memory's conversations in neod's backup", () => {
 		return out;
 	};
 	const long = join("p3", `${"x".repeat(60)}`, `${"y".repeat(60)}.mem`);
+
+	test("a share that goes after it was looked at, and leaves an empty folder, gives no archive", async () => {
+		const mark = onShare();
+		const empty = join(base, "empty");
+		mkdirSync(empty);
+		conversations = async () => ({ dir: empty, mark });
+		const { runOnceStream } = rig.restic;
+		const docker = rig.h.host.docker as { runOnceStream: unknown };
+		docker.runOnceStream = (spec: Parameters<typeof runOnceStream>[0]) => {
+			rmSync(mark, { force: true });
+			return runOnceStream(spec);
+		};
+		await backup();
+		items.ledger.settle();
+		expect(archives()).toEqual([]);
+		expect(ofNeod().at(-1)?.tags).not.toContain("conversations:apart");
+		expect(lastRun()).toMatchObject({
+			warnings: 1,
+			error: expect.stringContaining("conversations of Memory are not in"),
+		});
+	});
+
+	describe("the archive of a deleted backup", () => {
+		const newest = async () =>
+			(await items.points(NEO_ITEM_ID)).sort((a, b) => b.at - a.at)[0]
+				?.pointId as string;
+
+		test("goes with that backup, and no other does", async () => {
+			onShare();
+			await backup();
+			write(join(base, "memory", "p2", "s2.mem"), "sealed 2");
+			await backup();
+			expect(archives()).toHaveLength(2);
+			await items.deletePoint(NEO_ITEM_ID, await newest());
+			expect(ofNeod()).toHaveLength(1);
+			expect(archives()).toHaveLength(1);
+			expect(await inArchive()).not.toHaveProperty("p2/s2.mem");
+			await items.deletePoint(NEO_ITEM_ID, await newest());
+			expect(snapshots()).toEqual([]);
+		});
+
+		test("stays while a backup runs, whose own archive has no backup yet", async () => {
+			onShare();
+			await backup();
+			const first = await newest();
+			let during: number | undefined;
+			rig.restic.onBackup = async () => {
+				rig.restic.onBackup = undefined;
+				await items.deletePoint(NEO_ITEM_ID, first);
+				during = archives().length;
+			};
+			await backup();
+			expect(during).toBe(2);
+			// the run itself cleans up at its end
+			expect(ofNeod()).toHaveLength(1);
+			expect(archives()).toHaveLength(1);
+			expect(archives()[0]?.tags).toContain(
+				`of:${ofNeod()[0]
+					?.tags.find((t) => t.startsWith("run:"))
+					?.slice(4)}`,
+			);
+		});
+
+		test("goes within a day where it was left behind and no backup runs any more", async () => {
+			onShare();
+			await backup();
+			const left = ofNeod()[0];
+			rig.restic.repo?.snapshots.splice(snapshots().indexOf(left as never), 1);
+			expect(archives()).toHaveLength(1);
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+			try {
+				detach?.();
+				const attached = attach();
+				detach = attached?.detach;
+				await attached?.onReady();
+				expect(archives()).toHaveLength(1);
+				await vi.advanceTimersByTimeAsync(3_600_000);
+				await vi.waitFor(() => expect(archives()).toEqual([]));
+				// and it is not looked for again before a day has passed
+				const before = rig.restic.calls.length;
+				rig.h.now.value += 3_600_000;
+				await vi.advanceTimersByTimeAsync(3_600_000);
+				await new Promise((done) => setTimeout(done, 50));
+				expect(rig.restic.calls).toHaveLength(before);
+				rig.h.now.value += 86_400_000;
+				await vi.advanceTimersByTimeAsync(3_600_000);
+				await vi.waitFor(() =>
+					expect(rig.restic.calls.length).toBeGreaterThan(before),
+				);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+	});
 
 	test("from a share they go into the repository as neod reads them, and nothing of them is written to neod's disk", async () => {
 		onShare();

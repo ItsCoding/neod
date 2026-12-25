@@ -27,7 +27,8 @@ kept, however old it gets. A restore puts them into `/var/lib/neo/memory-restore
 
 Conversations on the NAS are read by neod itself (a NAS may refuse root) and go straight into the repository, as one archive in a
 snapshot of its own (tag `part:conversations`), which belongs to the backup made in the same run. Nothing of them is written to
-neod's disk. neod restores the two together and removes the archive with its backup.
+neod's disk. neod restores the two together. When a backup is deleted, its archive goes with it; while another backup of neod
+runs, or when the repository does not answer, at the end of the next backup or within a day.
 
 **Not in it:** machines (back them up as their own items), stack volumes (they are backed up with their stacks), NAS content,
 neod Drop files, caches, jobs, uploads and exports. Files that neod keeps outside its own folders are not in it either: the

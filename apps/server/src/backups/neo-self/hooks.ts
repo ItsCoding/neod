@@ -47,6 +47,8 @@ export interface NeoSelfHooksDeps {
 	paths: NeoSelfPaths;
 	/** See `StagingDeps.conversations`. */
 	conversations?: () => Promise<Conversations | null>;
+	/** Forgets the archives of conversations whose backup is not there any more. */
+	dropArchives: () => Promise<void>;
 	/** The retention of neo's series: the item's own, or the defaults of the neo group. */
 	retention: () => RetentionPolicy;
 }
@@ -249,6 +251,7 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 
 		async deletePoint(pointId) {
 			await d.restic.forgetOfItem(itemTag(NEO_ITEM_ID), [pointId]);
+			await d.dropArchives();
 		},
 
 		// a backup of neo is checked with the repository

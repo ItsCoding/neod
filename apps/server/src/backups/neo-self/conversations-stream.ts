@@ -196,11 +196,12 @@ export async function backUpConversations(o: {
 	return "none";
 }
 
-/** Forgets the archives whose backup of neod is not there any more. */
+/** Forgets the archives whose backup of neod is not there any more; not when a backup started meanwhile (`going`). */
 export async function cleanUpConversations(
 	setup: ResticSetup,
 	tag: string,
 	signal: AbortSignal,
+	going: () => boolean = () => false,
 ): Promise<void> {
 	const archives = await resticSnapshots(setup, ["--tag", PART_TAG], {
 		signal,
@@ -215,7 +216,7 @@ export async function cleanUpConversations(
 		),
 	);
 	const drop = archives.filter((a) => !a.tags.some((t) => kept.has(t)));
-	if (drop.length === 0) return;
+	if (drop.length === 0 || going()) return;
 	const done = await resticRun(setup, ["forget", ...drop.map((a) => a.id)], {
 		signal,
 	});
