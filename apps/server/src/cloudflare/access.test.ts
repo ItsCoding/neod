@@ -14,6 +14,7 @@ import {
 	legacyDefault,
 	listIdentityProviders,
 	parseIdentityProviders,
+	readApps,
 } from "./access.js";
 import { createCloudflareClient } from "./client.js";
 import { createGuard } from "./guard.js";
@@ -463,5 +464,63 @@ describe("coverage: Cloudflare's wildcard rules", () => {
 	test("a pattern with absurdly many stars counts as covering, and builds no regular expression", () => {
 		expect(coverage(app("*".repeat(40)), H)).toMatchObject({ wildcard: true });
 		expect(coverage(app(`${"a*".repeat(300)}`), H)).toBeNull();
+	});
+});
+
+// Whether neod may say "these are all of them": removing a login method rests on it.
+describe("reading every Access application", () => {
+	beforeEach(async () => {
+		fake = await startFakeCloudflare({
+			zones: ["example.test"],
+			tokens: { [TOKEN]: {} },
+		});
+	});
+	afterEach(async () => {
+		await fake.close();
+	});
+	const fill = (count: number) => {
+		for (let i = 0; i < count; i++)
+			fake.apps.set(`app-${i}`, {
+				id: `app-${i}`,
+				aud: `aud-${i}`,
+				name: `App ${i}`,
+				domain: `a${i}.example.test`,
+				policies: [],
+			} as never);
+	};
+
+	test("more than a page of them is read to the end", async () => {
+		fill(230);
+		const { apps, complete } = await readApps(deps());
+		expect(apps).toHaveLength(230);
+		expect(complete).toBe(true);
+	});
+
+	test("a server that ignores `page` does not make the first page all of them", async () => {
+		fill(230);
+		fake.ignorePage = true;
+		const { apps, complete } = await readApps(deps());
+		expect(apps).toHaveLength(100);
+		expect(complete).toBe(false);
+	});
+
+	test("an item without an ID leaves the list short", async () => {
+		fill(3);
+		fake.apps.set("odd", { name: "odd", domain: "odd.example.test" } as never);
+		const { apps, complete } = await readApps(deps());
+		expect(apps).toHaveLength(3);
+		expect(complete).toBe(false);
+	});
+
+	test("a second page that fails is an error, not a shorter list", async () => {
+		fill(230);
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "GET",
+				path: "/access/apps",
+				page: "2",
+			})),
+		);
+		await expect(readApps(deps())).rejects.toThrow();
 	});
 });

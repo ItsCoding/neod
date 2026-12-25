@@ -153,8 +153,13 @@ export interface FakeCloudflare {
 	failDelete: Set<string>;
 	/** Record names whose POST answers 500 (a CNAME that cannot be created). */
 	failCreate: Set<string>;
-	/** Make the next requests with this `METHOD path-prefix` answer 500 (consumed one by one). */
-	failNext: Array<{ method: string; path: string }>;
+	/**
+	 * Make the next requests with this `METHOD path-prefix` answer 500 (consumed one by one); with `page`, only those that
+	 * ask for that page.
+	 */
+	failNext: Array<{ method: string; path: string; page?: string }>;
+	/** The list of Access applications answers its first page whatever `page` asks for. */
+	ignorePage: boolean;
 	/** As `failNext`, but the call is carried out first: an answer that got lost on the way back. `then` runs after it. */
 	failAfter: Array<{ method: string; path: string; then?: () => void }>;
 	/** Every record that was ever created, whether or not it was deleted again. */
@@ -267,6 +272,7 @@ export async function startFakeCloudflare(
 	const failDelete = new Set<string>();
 	const failCreate = new Set<string>();
 	const failNext: FakeCloudflare["failNext"] = [];
+	let ignorePage = false;
 	const failAfter: FakeCloudflare["failAfter"] = [];
 	const created: FakeRecord[] = [];
 	const requests: FakeCloudflare["requests"] = [];
@@ -385,7 +391,10 @@ export async function startFakeCloudflare(
 				return res.end(JSON.stringify({ token: issueJwt(input) }));
 			}
 			const failure = failNext.findIndex(
-				(f) => f.method === method && url.pathname.includes(f.path),
+				(f) =>
+					f.method === method &&
+					url.pathname.includes(f.path) &&
+					(f.page === undefined || f.page === url.searchParams.get("page")),
 			);
 			if (failure >= 0) {
 				failNext.splice(failure, 1);
@@ -657,10 +666,15 @@ export async function startFakeCloudflare(
 				if (token.accessEdit === false) return denied();
 				if (sub === "/access/apps" && method === "GET") {
 					const domain = url.searchParams.get("domain");
-					return send(
-						200,
-						[...apps.values()].filter((a) => !domain || a.domain === domain),
+					const found = [...apps.values()].filter(
+						(a) => !domain || a.domain === domain,
 					);
+					const size = Number(url.searchParams.get("per_page") ?? 0);
+					if (!size) return send(200, found);
+					const page = ignorePage
+						? 1
+						: Number(url.searchParams.get("page") ?? 1);
+					return send(200, found.slice((page - 1) * size, page * size));
 				}
 				if (sub === "/access/apps" && method === "POST") {
 					const input = json();
@@ -765,6 +779,12 @@ export async function startFakeCloudflare(
 		failCreate,
 		failNext,
 		failAfter,
+		get ignorePage() {
+			return ignorePage;
+		},
+		set ignorePage(value) {
+			ignorePage = value;
+		},
 		created,
 		requests,
 		rotateKey(keepOld = false) {
