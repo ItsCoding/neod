@@ -1,3 +1,4 @@
+import "@/test/locale-en-gb";
 import { MEMORY_TIMELINE_DEFAULTS, type MemoryGithubStatus } from "@neo/shared";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

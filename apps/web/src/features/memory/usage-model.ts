@@ -4,6 +4,7 @@ import {
 	type MemoryLimit,
 	type MemoryLimitWindow,
 } from "@neo/shared";
+import { calendarDay, calendarWords, zoneParts } from "@/lib/format";
 import { plural } from "./model";
 import { clockText, dayStart } from "./timeline-model";
 
@@ -20,20 +21,20 @@ export const WINDOW_NAMES: Record<MemoryLimitWindow, [string, string]> = {
 };
 
 const isoDay = (at: number) => dayOf(at, 0);
-const format = (at: number, options: Intl.DateTimeFormatOptions) =>
-	new Date(at).toLocaleDateString("en-GB", options);
+const weekdayOf = (at: number, weekday: "short" | "long") =>
+	calendarWords(calendarDay(at), { weekday });
 
 export const stamp = (at: number) =>
-	`${format(at, { weekday: "short" })} ${clockText(at)}`;
+	`${weekdayOf(at, "short")} ${clockText(at)}`;
 export const stampLong = (at: number) =>
-	`${format(at, { weekday: "long" })} ${clockText(at)}`;
+	`${weekdayOf(at, "long")} ${clockText(at)}`;
 
 /** "12:40" today, else "Friday 20:00". */
 export const when = (at: number, now: number) =>
 	isoDay(at) === isoDay(now) ? clockText(at) : stampLong(at);
 
 const partOfDay = (at: number) => {
-	const hour = new Date(at).getHours();
+	const hour = Math.floor(zoneParts(at).minutes / 60);
 	return hour < 5 || hour >= 22
 		? "night"
 		: hour < 12
@@ -47,7 +48,7 @@ function inWords(at: number, now: number): string {
 	const part = partOfDay(at);
 	if (isoDay(at) === isoDay(now))
 		return part === "night" ? "tonight" : `this ${part}`;
-	return `on ${format(at, { weekday: "long" })} ${part}`;
+	return `on ${weekdayOf(at, "long")} ${part}`;
 }
 
 export function left(ms: number): string {

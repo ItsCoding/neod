@@ -1,3 +1,4 @@
+import "@/test/locale-en-gb";
 import {
 	MEMORY_TIMELINE_DEFAULTS,
 	type MemoryTimeline,

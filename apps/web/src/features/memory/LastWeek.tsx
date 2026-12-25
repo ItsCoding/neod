@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
+import { calendarDay } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { plural } from "./model";
 import { openable, visible } from "./safe-text";
@@ -95,8 +96,7 @@ function Said({
 	);
 }
 
-const dayOfSource = (at: number) =>
-	dayMonth(new Date(at).toLocaleDateString("sv"));
+const dayOfSource = (at: number) => dayMonth(calendarDay(at));
 
 const summed = (counts: MemoryWeek["counts"]) =>
 	counts.reduce(

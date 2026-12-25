@@ -16,7 +16,12 @@ import { Field, Select, Switch } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
-import { formatBytes, formatDate } from "@/lib/format";
+import {
+	calendarDay,
+	calendarWords,
+	formatBytes,
+	formatDate,
+} from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import {
 	type ChatUpload,
@@ -40,9 +45,7 @@ const SERVICE: Record<MemoryChatSource, string> = {
 	"claude-web": "claude.ai",
 };
 const month = (at: number) =>
-	new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }).format(
-		at,
-	);
+	calendarWords(calendarDay(at), { month: "long", year: "numeric" });
 
 const Row = ({
 	title,

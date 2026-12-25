@@ -1,4 +1,5 @@
 import type { MemoryTimelineEntry, MemoryTimelineKind } from "@neo/shared";
+import { calendarWords, deviceTimeZone, formatTime } from "@/lib/format";
 import { plural } from "./model";
 
 // Days, weeks and groups of the timeline, in the browser's own time zone. Pure.
@@ -35,27 +36,20 @@ export function dayStart(day: string, dayEnds: number): number {
 	return new Date(year, month - 1, date, dayEnds).getTime();
 }
 
-const part = (day: string, options: Intl.DateTimeFormatOptions) =>
-	new Date(`${day}T12:00:00`).toLocaleDateString("en-GB", options);
-
-export const weekday = (day: string) => part(day, { weekday: "long" });
+export const weekday = (day: string) => calendarWords(day, { weekday: "long" });
 export const shortWeekday = (day: string) =>
-	part(day, { weekday: "short" }).slice(0, 2);
+	calendarWords(day, { weekday: "short" }).slice(0, 2);
 export const dayMonth = (day: string) =>
-	part(day, { day: "numeric", month: "long" });
+	calendarWords(day, { day: "numeric", month: "long" });
 
 export function rangeText(from: string, to: string): string {
 	if (from.slice(0, 7) === to.slice(0, 7))
 		return `${Number(from.slice(8))}–${dayMonth(to)}`;
 	const short = { day: "numeric", month: "short" } as const;
-	return `${part(from, short)} – ${part(to, short)}`;
+	return `${calendarWords(from, short)} – ${calendarWords(to, short)}`;
 }
 
-export const clockText = (at: number) =>
-	new Date(at).toLocaleTimeString("en-GB", {
-		hour: "2-digit",
-		minute: "2-digit",
-	});
+export const clockText = (at: number) => formatTime(at);
 
 export function duration(ms: number): string {
 	const minutes = Math.max(0, Math.round(ms / 60_000));
@@ -77,8 +71,7 @@ export function modelName(id: string): string {
 export const SQUASH_NOTE = "A squash may count the same lines twice.";
 
 /** This browser's time zone, told to neod with what it has to say by day. */
-export const browserZone = (): string =>
-	new Intl.DateTimeFormat().resolvedOptions().timeZone;
+export const browserZone = deviceTimeZone;
 
 export function tokensText(n: number): string {
 	if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)} M`;

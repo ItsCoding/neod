@@ -1,5 +1,6 @@
 import { useId, useRef } from "react";
 import { placeTip, useActiveIndex, useWidth } from "@/components/charts/shared";
+import { calendarWords } from "@/lib/format";
 import { tokensText } from "./timeline-model";
 import type { DayBar } from "./usage-model";
 
@@ -8,12 +9,8 @@ import type { DayBar } from "./usage-model";
 
 const HEIGHT = 210;
 
-export const dayText = (day: string) => {
-	const date = new Date(`${day}T12:00:00`);
-	const part = (options: Intl.DateTimeFormatOptions) =>
-		date.toLocaleDateString("en-GB", options);
-	return `${part({ weekday: "short" })} ${date.getDate()} ${part({ month: "short" })}`;
-};
+export const dayText = (day: string) =>
+	`${calendarWords(day, { weekday: "short" })} ${Number(day.slice(8))} ${calendarWords(day, { month: "short" })}`;
 
 /** The fills of the four series: flat, striped, dotted, barred. */
 function Patterns({ id }: { id: string }) {

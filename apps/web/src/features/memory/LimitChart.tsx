@@ -1,6 +1,7 @@
 import { LIMIT_WINDOW_MS, type MemoryLimit } from "@neo/shared";
 import { useId, useRef } from "react";
 import { placeTip, useActiveIndex, useWidth } from "@/components/charts/shared";
+import { calendarDay, calendarWords } from "@/lib/format";
 import { clockText } from "./timeline-model";
 import { sentence, stamp, WINDOW_NAMES } from "./usage-model";
 
@@ -132,7 +133,7 @@ export function LimitChart({
 		for (let at = first.getTime(); at < s.end; at += 24 * HOUR)
 			ticks.push({
 				at,
-				label: new Date(at).toLocaleDateString("en-GB", { weekday: "short" }),
+				label: calendarWords(calendarDay(at), { weekday: "short" }),
 			});
 	} else
 		for (let i = 0; i <= 5; i++) {

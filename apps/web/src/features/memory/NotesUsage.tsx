@@ -6,7 +6,7 @@ import {
 } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Banner } from "@/components/ui/banner";
-import { formatTime } from "@/lib/format";
+import { calendarDay, calendarWords, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { nameOf, plural } from "./model";
 import { memoryKeys, useComputers, useNames, useNotesStatus } from "./queries";
@@ -34,12 +34,8 @@ const useUsage = (from: string, to: string) =>
 		queryFn: () => trpcClient.memory.runningNotes.usage.query({ from, to }),
 	});
 
-/** "2026-12-25" as a Date at noon, so that no zone moves it to another day. */
-const noon = (day: string) => new Date(`${day}T12:00:00`);
 const dayWords = (at: number) =>
-	new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }).format(
-		at,
-	);
+	calendarWords(calendarDay(at), { day: "numeric", month: "long" });
 
 function pauseLine(pause: MemoryNotePause, computer: string): string {
 	const to = pause.until === null ? "" : ` to ${formatTime(pause.until)}`;
@@ -121,9 +117,7 @@ export function NotesUsageCard({ project }: { project: string }) {
 			.reduce((total, call) => total + call.calls, 0),
 	}));
 	const most = Math.max(1, ...perDay.map((d) => d.calls));
-	const monthName = new Intl.DateTimeFormat("en-GB", { month: "long" }).format(
-		now,
-	);
+	const monthName = calendarWords(calendarDay(now), { month: "long" });
 	const table = rows(
 		usage,
 		computers?.map((c) => c.id) ?? [],
@@ -159,11 +153,7 @@ export function NotesUsageCard({ project }: { project: string }) {
 								aria-hidden="true"
 								style={{ height: `${(d.calls / most) * 64}px` }}
 							/>
-							<span>
-								{new Intl.DateTimeFormat("en-GB", { weekday: "short" }).format(
-									noon(d.day),
-								)}
-							</span>
+							<span>{calendarWords(d.day, { weekday: "short" })}</span>
 						</li>
 					))}
 				</ul>

@@ -2,10 +2,12 @@ import type { ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
+import { calendarDay } from "@/lib/format";
 import { plural } from "./model";
 import { openable, visible } from "./safe-text";
 import {
 	clockText,
+	dayMonth,
 	duration,
 	type Item,
 	modelName,
@@ -374,11 +376,7 @@ export function CommitDialog({
 				<dd className="mono">{commit.sha.slice(0, 7)}</dd>
 				<dt>When</dt>
 				<dd>
-					{new Date(commit.at).toLocaleDateString("en-GB", {
-						day: "numeric",
-						month: "long",
-					})}
-					, {clockText(commit.at)}
+					{dayMonth(calendarDay(commit.at))}, {clockText(commit.at)}
 				</dd>
 				<dt>Changed lines</dt>
 				<dd>

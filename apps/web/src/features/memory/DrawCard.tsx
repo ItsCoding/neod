@@ -11,7 +11,12 @@ import { useToast } from "@/components/ui/toast";
 import { MODELS, modelLabel } from "@/features/assistant/autonomy";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
-import { formatDate, formatTime } from "@/lib/format";
+import {
+	calendarDay,
+	calendarWords,
+	formatDate,
+	formatTime,
+} from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { BannerLink, nextMonth } from "./draw-state";
 import type { DrawStatus } from "./facts-api";
@@ -297,7 +302,7 @@ export function DrawCard() {
 		? LIMITS
 		: [...LIMITS, settings.limitUsd].sort((a, b) => a - b);
 	const spent = status.monthMicros / 1_000_000;
-	const month = new Date().toLocaleDateString("en-GB", { month: "long" });
+	const month = calendarWords(calendarDay(Date.now()), { month: "long" });
 	const older =
 		open?.type === "older"
 			? status.older?.find((o) => o.project === open.project)
