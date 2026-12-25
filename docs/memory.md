@@ -239,6 +239,7 @@ what a fact replaced, with the date.
 
 - **You said** (or you wrote it): neod found the quoted words in a message you typed, and they say most of what the fact says.
 - **Seen in a conversation:** there is a sentence it comes from, but you did not type it (an answer, an output, pasted text).
+  It is trusted no more than a guess, and it stays "seen" also when the quoted sentence is no longer kept.
 - **Guess:** no sentence in the conversation was found for it.
 
 Whether you typed something is decided by how it arrived, never by what it claims about itself. The check of the quote
@@ -264,7 +265,8 @@ In a session, `/neo-remember <text>` keeps one thing for the project. The Assist
 ## Searching
 
 The Memory app searches what your computers sent: messages, answers, commands with what they printed, and file changes; of a
-file that was only read, its name. Filters narrow it to a project, a computer, a time or a kind.
+file that was only read, its name. Filters narrow it to a project, a computer, a time or a kind. It also finds facts (not
+the ones marked wrong) and your Assistant chats; computers are given neither by this search.
 
 - A word is found wherever it stands. A search by meaning also finds what says the same in other words, in German and
   English. Of a very long output, only the beginning and the end are found by meaning; words find all of it.
@@ -292,8 +294,9 @@ them). It sees no other process and none of the sockets under `/run`. neod runs 
 it is missing or cannot start, only search is affected. The app then says that search is not running; `systemctl status
 neo-memory.socket` and `journalctl -u neo-memory` on the server say why. neod tries again, after longer and longer pauses.
 
-The index keeps one file per project. Forgetting a project removes its files; a damaged file costs that project's index
-only, which neod then makes again from the stored conversations. A large project gets a faster index for the search by
+The index keeps one file per project, one for all facts and one for all Assistant chats. Forgetting a project removes its
+files and takes its facts out of the shared one; a damaged file costs that part of the index only, which neod then makes
+again from what it stores. A large project gets a faster index for the search by
 meaning, made in the background. As measured on a test machine with a million pieces (many years of heavy use): a search
 over all projects took about 0.1 s, at worst 0.5 s, the index took about 3.7 GB of disk, and building it again from
 vectors already made about 10 minutes.
@@ -404,6 +407,8 @@ with it. Their files stay where they are, sealed, and are not shown. A restore n
 - A very long message or output is cut, and the app says so.
 - A session resumed on a second computer is stored once; its second part counts as that computer's.
 - Two checkouts of one repository that both have stored conversations stay two projects.
+- A computer can claim any repository's address. It then writes into that project and sees that it is shared, but reads
+  nothing of the others without your OK. It can also learn that one exact sentence was marked wrong there.
 
 ## Who is called
 

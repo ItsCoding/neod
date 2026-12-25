@@ -390,7 +390,8 @@ export const MemorySearchRequest = z.strictObject({
 	device: MemoryId.optional(),
 	since: At.optional(),
 	until: At.optional(),
-	kind: MemoryKind.optional(),
+	/** A kind of row, or only the facts or only the Assistant chats, which the app alone is given. */
+	kind: z.union([MemoryKind, z.enum(["fact", "chat"])]).optional(),
 	/** The `cursor` of the answer before, for the next page. */
 	cursor: z.string().min(1).max(200).optional(),
 });

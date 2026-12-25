@@ -3,7 +3,14 @@
 
 import { z } from "zod";
 import { ASSISTANT_DEFAULT_MODEL, AssistantModel } from "./assistant.js";
-import { MemoryAnswer, MemoryId, MemoryLocalId } from "./memory.js";
+import {
+	MemoryAnswer,
+	MemoryId,
+	MemoryLocalId,
+	MemorySearchReply,
+	MemoryTitle,
+	Passage,
+} from "./memory.js";
 
 /** What the owner writes, and the Assistant's notes. Characters are code points, as for a note. */
 export const MEMORY_FACT_TEXT_MAX = 2000;
@@ -186,3 +193,28 @@ export const RememberReply = z.union([
 	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
 ]);
 export type RememberReply = z.infer<typeof RememberReply>;
+
+/** A fact as the app lists it: with why the owner is asked to look at it, and where it comes from. */
+const FoundFact = MemoryFact.extend({
+	doubt: z.enum(["contradicts", "permission"]).nullable(),
+	/** The title of the conversation or chat it comes from; null: it is no longer kept. */
+	sourceTitle: z.string().nullable().optional(),
+});
+
+/** The app's search: the conversations, and for the owner alone the facts and Assistant chats that match. */
+export const MemoryAppSearchReply = MemorySearchReply.extend({
+	facts: z.array(FoundFact).max(10).optional(),
+	chats: z
+		.array(
+			z.strictObject({
+				chat: z.string().min(1),
+				title: MemoryTitle,
+				at: At,
+				best: Passage,
+				more: z.array(Passage).max(20),
+			}),
+		)
+		.max(20)
+		.optional(),
+});
+export type MemoryAppSearchReply = z.infer<typeof MemoryAppSearchReply>;

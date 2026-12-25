@@ -9,7 +9,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import type { MemoryViewRow } from "@neo/shared";
+import type { MemoryRow } from "@neo/shared";
 import { cutRow } from "./cut.js";
 import type { Embedder } from "./embed.js";
 import { joinHits } from "./join.js";
@@ -311,9 +311,9 @@ export function createWorker(deps: {
 			return [{ session, project, last: known }];
 		const pieces = rows
 			// a row that stands for a lost one holds nothing to find
-			.filter((row: MemoryViewRow) => !row.uuid.startsWith("lost-"))
+			.filter((row) => !row.uuid.startsWith("lost-"))
 			.flatMap((row) =>
-				cutRow(row).map(
+				cutRow(row as MemoryRow).map(
 					(cut): Piece => ({
 						...cut,
 						session,

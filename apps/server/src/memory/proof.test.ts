@@ -534,7 +534,12 @@ test("a computer's deletion keeps what was asked for, without its link and its q
 	for (const fact of before)
 		if (!left.some((f) => f.id === fact.id))
 			expect(database.includes(fact.sealed)).toBe(false);
-	expect(await found(DRAWN)).toEqual([]);
+	// the two that stay are searched, so the index may hold their text, and nothing else holds any of it
+	expect(
+		(await found(DRAWN)).filter(
+			(hit) => !/^(command|own) in the index folder$/.test(hit),
+		),
+	).toEqual([]);
 }, 60_000);
 
 /** neod's neo share, as Storage notes it. */

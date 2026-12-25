@@ -18,6 +18,9 @@ import type { Lang } from "./language.js";
 // `version`), throws the folder away and makes it again from the conversations: words first, then meaning, with the
 // progress the app already shows. Change `version` in the same way when a store's own files change.
 
+/** What a piece is of: a kind of row of a conversation or chat, or a fact. */
+export type PieceKind = MemoryKind | "fact";
+
 export interface PieceKey {
 	session: string;
 	/** The row's number in its session. */
@@ -29,7 +32,7 @@ export interface PieceKey {
 export interface Piece extends PieceKey {
 	project: string;
 	device: string;
-	kind: MemoryKind;
+	kind: PieceKind;
 	at: number;
 	lang: Lang;
 	text: string;
@@ -44,7 +47,7 @@ export interface PieceFilter {
 	/** Both ends belong to the range. */
 	since?: number;
 	until?: number;
-	kind?: MemoryKind;
+	kind?: PieceKind;
 }
 
 export interface Hit extends Piece {

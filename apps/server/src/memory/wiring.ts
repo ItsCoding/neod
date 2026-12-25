@@ -6,11 +6,13 @@ import {
 	type MemoryReceiving,
 	NeoError,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
 import { scrubMemory } from "../assistant/scrub-memory.js";
 import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
+import { assistantChat } from "../db/schema.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
@@ -26,6 +28,7 @@ import {
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
+import { createIndexDocs } from "./docs.js";
 import { createDrawModel, type DrawModel } from "./draw/model.js";
 import { createPending, type Pending } from "./draw/pending.js";
 import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
@@ -394,6 +397,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			places,
 			dirs,
 			model,
+			docs: createIndexDocs({ db, facts }),
 			holds: deps.holds,
 			restoring: () => restore.pending(),
 			// the model is fetched only for a process that runs: a server without the unit downloads nothing
@@ -404,6 +408,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		});
 	// what is deleted leaves the index before its files and rows go
 	if (indexer) removal.onRemove(indexer.remove);
+	// a corrected or deleted fact leaves the index at once
+	if (indexer) facts.onChange(() => indexer.changed());
 	const keep = createKeep({
 		db,
 		clock,
@@ -588,6 +594,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 			void keep.run().catch(failed("memory: old conversations stayed"));
 		},
 	};
+	const factsApp = createFactsApp({
+		db,
+		facts,
+		queue,
+		pending,
+		model: drawModel,
+		monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
+		clock,
+	});
 	const search =
 		client && indexer
 			? createSearch({
@@ -596,6 +611,23 @@ export function createMemory(deps: MemoryDeps): Memory {
 					going: indexer.going,
 					rebuilding: () => indexer.rebuildPercent() !== null,
 					ready: indexer.ready,
+					docs: {
+						fact(id) {
+							const found = facts.get(id)?.fact;
+							return found && factsApp.row(found);
+						},
+						chat(id) {
+							const found = db
+								.select({
+									title: assistantChat.title,
+									at: assistantChat.updatedAt,
+								})
+								.from(assistantChat)
+								.where(eq(assistantChat.id, id))
+								.get();
+							return found;
+						},
+					},
 				})
 			: undefined;
 	const tools = createMemoryTools({ db, facts, views, search, clock });
@@ -614,15 +646,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		notes,
 		draw: { model: drawModel, queue },
 		changes,
-		factsApp: createFactsApp({
-			db,
-			facts,
-			queue,
-			pending,
-			model: drawModel,
-			monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
-			clock,
-		}),
+		factsApp,
 		pending,
 		places,
 		dirs,

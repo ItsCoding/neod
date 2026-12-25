@@ -92,6 +92,19 @@ export function describeStore(kind: StoreKind) {
 			expect(hits[0]?.score).toBeGreaterThan(hits[1]?.score ?? Number.NaN);
 		});
 
+		it("finds a fact's piece and filters it by its kind", async () => {
+			await store.add([
+				piece({ session: "fact_f1", project: "_facts", kind: "fact" }),
+				piece(),
+			]);
+			expect(await found(["service"], { projects: ["_facts"] })).toEqual([
+				"fact_f1/1/0",
+			]);
+			expect(await found(["service"], { ...ALL, kind: "fact" })).toEqual([
+				"fact_f1/1/0",
+			]);
+		});
+
 		it("holds a filter for words and for meaning", async () => {
 			const pieces = [
 				piece({ session: "a" }),

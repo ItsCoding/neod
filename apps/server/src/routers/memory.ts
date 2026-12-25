@@ -1,5 +1,6 @@
 import {
 	JobId,
+	MemoryAppSearchReply,
 	MemoryComputer,
 	MemoryConversation,
 	MemoryDelete,
@@ -16,7 +17,6 @@ import {
 	MemoryProjectDetail,
 	MemoryProjectSummary,
 	MemoryReceiving,
-	MemorySearchReply,
 	MemorySearchRequest,
 	MemorySessionPage,
 	MemoryStorage,
@@ -439,7 +439,7 @@ export const memoryRouter = router({
 	// The question is in no audit entry, and no error says more than that search is not ready or not running.
 	search: panelOnly
 		.input(MemorySearchRequest)
-		.output(MemorySearchReply)
+		.output(MemoryAppSearchReply)
 		.mutation(async ({ ctx, input }) => {
 			const { search } = memoryOf(ctx);
 			const notReady = new NeoError("UNAVAILABLE", "Search is not ready yet");
