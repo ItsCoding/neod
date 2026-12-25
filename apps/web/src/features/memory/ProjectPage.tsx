@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { errorText, neoCode } from "@/lib/errors";
 import { formatShortDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
+import { BlockedWay } from "./ComputerLinks";
 import { ALSO_GOES, DeleteDialog, ForgetDialog, KeepDialog } from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
 import {
@@ -330,7 +331,13 @@ export function ProjectPage({ id }: { id: string }) {
 												<bdi>{name}</bdi>
 											</b>
 											<span className="mm-wrap">{what(part)}</span>
-											{part?.heldBack ? (
+											{part?.heldBack?.answer === "blocked" ? (
+												<span className="mm-wrap mm-held-note">
+													Held back: a project of this computer is under No on
+													all computers, so nothing of this answer is taken
+													until that is lifted. <BlockedWay />
+												</span>
+											) : part?.heldBack ? (
 												<span className="mm-wrap mm-held-note">
 													Held back: the same computer said{" "}
 													{part.heldBack.answer === "no" ? "No" : "Only facts"}{" "}

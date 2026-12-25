@@ -2,6 +2,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
+import { passesAxe } from "./axe-check";
 import { computer, DAY, NOW, project } from "./fixtures";
 import { type Api, makeApi, renderMemory } from "./test-utils";
 
@@ -212,4 +213,75 @@ describe("held back until the owner confirms", () => {
 			screen.queryByRole("button", { name: "Count the answer of now" }),
 		).toBeNull();
 	});
+
+	test("under No on all computers: its own line, no button to count, a way to that project", async () => {
+		api.memory.projects.list.query.mockResolvedValue([
+			project(),
+			project({ id: "p-old", name: "old-shed", blocked: true }),
+		]);
+		api.memory.computers.list.query.mockResolvedValue([
+			computer({ heldBack: [{ project: "p-invoice", answer: "blocked" }] }),
+		]);
+		renderMemory("/memory/computers");
+		const region = await card();
+		await waitFor(() =>
+			expect(region.textContent).toContain(
+				"A project of this computer is under No on all computers, so nothing of its Yes to invoice-tool is taken until that is lifted.",
+			),
+		);
+		expect(
+			(
+				await within(region).findByRole("link", { name: "Open old-shed" })
+			).getAttribute("href"),
+		).toBe("/memory/projects/p-old");
+		expect(
+			within(region).queryByRole("button", {
+				name: "Count the answer of now",
+			}),
+		).toBeNull();
+		expect(region.textContent).not.toContain("1970");
+	});
+
+	test("with several projects under No, the way is the list", async () => {
+		api.memory.projects.list.query.mockResolvedValue([
+			project(),
+			project({ id: "p-old", name: "old-shed", blocked: true }),
+			project({ id: "p-new", name: "new-shed", blocked: true }),
+		]);
+		api.memory.computers.list.query.mockResolvedValue([
+			computer({ heldBack: [{ project: "p-invoice", answer: "blocked" }] }),
+		]);
+		renderMemory("/memory/computers");
+		expect(
+			(
+				await within(await card()).findByRole("link", {
+					name: "Open Projects",
+				})
+			).getAttribute("href"),
+		).toBe("/memory/projects");
+	});
+});
+
+test("passes axe: held lines and the window that counts an answer", async () => {
+	api.memory.projects.list.query.mockResolvedValue([
+		project(),
+		project({ id: "p-old", name: "old-shed", blocked: true }),
+	]);
+	api.memory.computers.list.query.mockResolvedValue([
+		computer({
+			heldBack: [
+				{ project: "p-invoice", answer: "no", at: NOW - 40 * DAY },
+				{ project: "p-club", answer: "blocked" },
+			],
+		}),
+	]);
+	renderMemory("/memory/computers");
+	const region = await card();
+	await within(region).findByRole("link", { name: "Open old-shed" });
+	await passesAxe();
+	await userEvent.click(
+		within(region).getByRole("button", { name: "Count the answer of now" }),
+	);
+	await screen.findByRole("dialog");
+	await passesAxe();
 });

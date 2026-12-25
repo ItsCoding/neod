@@ -20,6 +20,7 @@ import { trpcClient } from "@/lib/trpc";
 import { UNKNOWN_COMPUTER } from "./model";
 import { memoryKeys, useLinks, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { useFocusBack } from "./use-focus-back";
 
 // "The same computer as …" with its undo, and "count the answer of now". Each says before the click what it changes: which
 // computers, which projects, and what Claude Code is given again.
@@ -170,6 +171,22 @@ function Change({
 	);
 }
 
+/**
+ * Where "No on all computers" is lifted: on the project under it, when only one is; else in the list. neod does not say
+ * which project holds a computer back.
+ */
+export function BlockedWay() {
+	const blocked = (useProjects().data ?? []).filter((p) => p.blocked);
+	const [one] = blocked;
+	return blocked.length === 1 && one ? (
+		<a href={`/memory/projects/${one.id}`}>
+			Open <bdi>{visible(one.name)}</bdi>
+		</a>
+	) : (
+		<a href="/memory/projects">Open Projects</a>
+	);
+}
+
 /** One plain line for what is held back, with the button beside it. A removed computer gets none. */
 export function HeldLines({
 	computer,
@@ -181,12 +198,16 @@ export function HeldLines({
 	const links = useLinks().data;
 	const projects = useProjects().data ?? [];
 	const [asked, setAsked] = useState<Held>();
+	useFocusBack(asked !== undefined);
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const held = computer.removedAt === null ? (computer.heldBack ?? []) : [];
 	if (held.length === 0) return null;
 	const name = visible(computer.name);
 	const said = (answer: MemoryHeldBack["answer"]) =>
 		answer === "no" ? "No" : "Only facts";
+	/** The day of the older answer; nothing when neod does not say it. */
+	const dated = (at: number | undefined, before: string) =>
+		at === undefined ? null : `${before}${formatDate(at)}`;
 	/** What this connection itself says of a project. */
 	const own = (project: string) =>
 		projects
@@ -196,19 +217,34 @@ export function HeldLines({
 			: "Yes";
 	return (
 		<div className="mm-held">
-			{held.map((one) => (
-				<div className="mm-held-line" key={one.project}>
-					<Icon name="alert-triangle" size="sm" />
-					<span>
-						The same computer said {said(one.answer)} to{" "}
-						<bdi>{projectName(one.project)}</bdi> over another connection on{" "}
-						{formatDate(one.at)}, so nothing of its {own(one.project)} is taken.
-					</span>
-					<Button size="sm" onClick={() => setAsked(one)}>
-						Count the answer of now
-					</Button>
-				</div>
-			))}
+			{held.map((one) =>
+				// no button: nothing counts while a project of this computer is under No everywhere
+				one.answer === "blocked" ? (
+					<div className="mm-held-line" key={one.project}>
+						<Icon name="alert-triangle" size="sm" />
+						<span>
+							A project of this computer is under No on all computers, so
+							nothing of its {own(one.project)} to{" "}
+							<bdi>{projectName(one.project)}</bdi> is taken until that is
+							lifted.
+						</span>
+						<BlockedWay />
+					</div>
+				) : (
+					<div className="mm-held-line" key={one.project}>
+						<Icon name="alert-triangle" size="sm" />
+						<span>
+							The same computer said {said(one.answer)} to{" "}
+							<bdi>{projectName(one.project)}</bdi> over another connection
+							{dated(one.at, " on ")}, so nothing of its {own(one.project)} is
+							taken.
+						</span>
+						<Button size="sm" onClick={() => setAsked(one)}>
+							Count the answer of now
+						</Button>
+					</div>
+				),
+			)}
 			{asked ? (
 				<Change
 					change={{
@@ -235,8 +271,9 @@ export function HeldLines({
 						{name} says {own(asked.project)} to{" "}
 						<bdi>{projectName(asked.project)}</bdi>. That answer then counts for
 						what its other connections sent there too, in place of the{" "}
-						{said(asked.answer)} of {formatDate(asked.at)}, until this computer
-						says {asked.answer === "facts" ? "“Only facts” or " : ""}No again.
+						{said(asked.answer)}
+						{dated(asked.at, " of ")}, until this computer says{" "}
+						{asked.answer === "facts" ? "“Only facts” or " : ""}No again.
 					</p>
 					<p>
 						{name} goes on by itself at its next contact or within a quarter of
@@ -260,6 +297,8 @@ export function SameComputer({
 	const links = useLinks().data;
 	const [undo, setUndo] = useState<string>();
 	const [naming, setNaming] = useState(false);
+	useFocusBack(undo !== undefined);
+	useFocusBack(naming);
 	const retryAfterConfirm = useRetryAfterConfirm();
 	if (!links) return null;
 	const all = links.computers;
