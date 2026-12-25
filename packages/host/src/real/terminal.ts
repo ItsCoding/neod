@@ -2175,8 +2175,8 @@ export function createRealTerminal(
 			return shared.hold(target);
 		},
 
-		resetServer(target) {
-			shared.reset(target);
+		resetServer(target, resetOptions) {
+			shared.reset(target, resetOptions);
 		},
 
 		async removePaste(target, name) {

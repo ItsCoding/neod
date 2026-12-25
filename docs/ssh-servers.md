@@ -146,16 +146,19 @@ view: you read the conversation, write to Claude, and answer its permission dial
   that user can open (`~/.local/state/neo/claude/events.sock` and `approve.sock`), passes on what the plugin's hooks say, and
   gives the approval hook the answer you gave. Claude Code needs no forwarding, no other key and no new permission of neod's key
   (only the "VS Code" switch allows forwarding). The program ends with the connection.
-- **That connection is shared** (OpenSSH connection multiplexing): the program above and what an open chat reads and types are
-  channels of it, so they sign in once. At most 8 run at once, more wait in line; a server whose `MaxSessions` is very low says
-  so. Its control socket is in neod's private runtime folder on this computer. A process that uses the connection cannot sign in
-  by itself. The connection ends when the last session or the switch goes, when the server's settings change, and with neod.
+- **That connection is shared** (OpenSSH connection multiplexing): the program above, what an open chat reads and types, and
+  "VS Code" (below) use it, so they sign in once. At most 8 programs run over it at once, more wait in line; a server whose
+  `MaxSessions` is very low says so. A dialog that waits and VS Code's forward take none of those places. Its control socket is
+  in neod's private runtime folder on this computer. A process that uses the connection cannot sign in by itself. The
+  connection ends when nothing of the two needs it any more, when the server's settings change, and with neod.
 - **Answering dialogs** is off until you switch it on for a session in its chat (**Answer dialogs from neod**), and needs `jq`
   on the server. While the connection is down nothing can be answered: Claude asks in the terminal there.
 - **When the connection is down** (a server that sleeps), the hooks keep the events in a file there and neod reads them when it
   is back. A server that is away is not an error and sends you no message. neod tries again with growing pauses, up to 10
   minutes. It does not try at all while the sign-in is refused or the host key changed, and while the session list gets no
-  answer from the server it waits for that and then connects at once.
+  answer from the server it waits for that and then connects at once. When you are there yourself (you open the chat, send or
+  answer something, or type in the session), neod tries at once instead of at the end of its pause, at most every 15 seconds;
+  "Open in VS Code" does the same.
 - **For a computer that sleeps, sign in with a key**: with this switched on neod signs in more often, and a saved password
   is marked as refused when the computer falls asleep in the middle of a sign-in.
 - **What you see:** "Claude is working", "Claude needs you" or "Claude is finished" on the session. The messages to your devices
@@ -197,15 +200,18 @@ details (**VS Code**), and switching asks for your password (and code). "On this
   SHA-256) into `~/.local/share/neo/code-server`. It listens on a unix socket only that user can open, never on a TCP port,
   and it stops when nobody has used it for the idle time (Settings > Terminal & Claude Code).
 - **A server that sleeps** is not an error. The editor's page keeps trying and reconnects when the computer is back; neod
-  opens the forward again then. A server that neod has given up on after the idle time with no window open is started again
-  by the button. After a restart of neod while the computer sleeps, open VS Code again.
+  opens the forward again then; pressing "Open in VS Code" opens it at once. A server that neod has given up on after the idle
+  time with no window open is started again by the button. After a restart of neod while the computer sleeps, open VS Code
+  again. From its start until it is stopped, VS Code keeps the shared connection open (above), also with "Claude Code" off.
 - **The page comes from a computer neod does not manage.** It runs on its own name (`code-srv-<id>.<your zone>`), its own
   origin in the browser. It cannot read the panel, its answers or its sign-in: the panel's cookies are bound to the panel's
   name, none of neod's cookies is passed on to the server, and the panel refuses every change and every WebSocket from an
   origin that is not its own. Towards other apps (this host's VS Code too) the gateway refuses its requests and WebSockets
   (it may only send the browser there as a link does). Its window has the frame sandbox of every desktop app.
 - **Switching off** stops VS Code there, removes `~/.local/share/neo/code-server`, `code-server-data` (the editor's settings
-  and the extensions you installed in it) and `code-server-run`, and takes `port-forwarding` off neod's line again. A VS Code
+  and the extensions you installed in it) and `code-server-run`, and takes `port-forwarding` off neod's line again (a
+  connection that "Claude Code" holds open at that moment is not cut: it keeps the permission until it ends, and neod opens no
+  forward over it). A VS Code
   or `code-server` of your own is not touched; `code-server` may leave `~/.local/share/code-server` behind. When the server
   cannot be reached, it is off in neod at once, and the section says what may still be there, with a button to remove it
   later. **Removing the server** does the same first; if the server cannot be reached, the message says what stays.

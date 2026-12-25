@@ -322,6 +322,24 @@ describe("reset and drain", () => {
 		hold.release();
 	});
 
+	test("unlessHeld spares a connection that a holder has, and ends one that only a call has", async () => {
+		const { shared, up } = fixture();
+		const hold = shared.hold(TARGET);
+		const connecting = hold.connect();
+		const master = await up();
+		await connecting;
+		shared.reset(TARGET, { unlessHeld: true });
+		expect(master.killed).toBe(false);
+		hold.release();
+
+		const call = shared.channel(TARGET);
+		const second = await up(1);
+		const line = await call;
+		shared.reset(TARGET, { unlessHeld: true });
+		expect(second.killed).toBe(true);
+		line.release();
+	});
+
 	test("drain ends every master, stops a sign-in and starts nothing more", async () => {
 		const { shared, starts, up, next } = fixture();
 		const one = shared.hold(TARGET);

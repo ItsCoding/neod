@@ -408,11 +408,14 @@ export function createSharedSsh(options: SharedSshOptions) {
 			};
 		},
 
-		/** Ends the connection now (the server's settings or key line changed, or it is gone); holders connect anew. */
-		reset(target: string): void {
+		/**
+		 * Ends the connection now (the server's settings or key line changed, or it is gone); holders connect anew. `unlessHeld`:
+		 * not while somebody holds it.
+		 */
+		reset(target: string, { unlessHeld = false } = {}): void {
 			const entry = entries.get(target);
 			const link = entry?.link;
-			if (!entry || !link) return;
+			if (!entry || !link || (unlessHeld && entry.holds > 0)) return;
 			entry.link = undefined;
 			if (link.up) link.up.master.kill();
 			else link.stale = true;

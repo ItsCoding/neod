@@ -22,7 +22,11 @@ import {
 	router,
 	terminalShellProcedure,
 } from "../trpc.js";
-import type { VsCodeMachine, VsCodeService } from "../vscode/service.js";
+import {
+	refusalOf,
+	type VsCodeMachine,
+	type VsCodeService,
+} from "../vscode/service.js";
 import { readVsCodeSettings, writeVsCodeSettings } from "../vscode/settings.js";
 import { featureOn } from "./machines.js";
 
@@ -91,8 +95,9 @@ function sessionOf(
 /** Why the editor in neo cannot be started now, or null. The desktop opens it, so the desktop's own conditions apply. */
 function inNeoReason(ctx: Context, machine: VsCodeMachine): string | null {
 	const features = ctx.deps.config.features;
-	// a saved server's own reason first: it says where the switch is
-	if (machine.server && machine.unusable) return machine.unusable;
+	// a saved server's own reason first: it says where the switch is. A silent one can still be pressed: that tries it.
+	const refusal = refusalOf(machine);
+	if (machine.server && refusal) return refusal;
 	if (
 		!features.includes("gateway") ||
 		!features.includes("desktop") ||
@@ -104,7 +109,7 @@ function inNeoReason(ctx: Context, machine: VsCodeMachine): string | null {
 		return "Set up the gateway first (Settings > Names & DNS): VS Code in neod is served through it";
 	if (ctx.policy.transportMode() !== "gateway")
 		return "VS Code in neod needs the panel locked to the gateway (Settings > Names & DNS)";
-	return machine.unusable;
+	return refusal;
 }
 
 /**

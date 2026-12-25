@@ -1,5 +1,5 @@
 import { request as httpRequest } from "node:http";
-import type { TerminalDriver, Tunnel } from "@neo/host";
+import type { ServerHold, TerminalDriver, Tunnel } from "@neo/host";
 import { HOST_TMUX_CONF, SOCKET_PATH, VM_TMUX_CONF } from "@neo/host";
 import {
 	type GatewayRoute,
@@ -70,11 +70,22 @@ export interface VsCodeMachine {
 		signIn: "neod-key" | "own-key" | "password";
 		off: boolean;
 		away: boolean;
+		/** `unusable` only because it is silent: what the owner presses tries it all the same. */
+		pressable?: boolean;
 	};
 }
 
+/** Why the owner's press cannot try this machine at all, or null. */
+export const refusalOf = (machine: VsCodeMachine): string | null =>
+	machine.server?.pressable ? null : machine.unusable;
+
 export interface VsCodeDeps {
-	driver: () => Pick<TerminalDriver, "runScript" | "openTunnel" | "paneCwd">;
+	driver: () => Pick<
+		TerminalDriver,
+		"runScript" | "openTunnel" | "paneCwd" | "holdServer"
+	>;
+	/** A saved server that was silent has let neod in: the session list may ask it again now. */
+	answered?: (target: string) => void;
 	/** The gateway, once it is set up; undefined while the feature has none. */
 	gateway: () =>
 		| {
@@ -152,6 +163,10 @@ interface Inst {
 	tunnelNote: string | null;
 	cancelReconnect: (() => void) | null;
 	reconnects: number;
+	/** A saved server's shared connection, held from the start until VS Code is stopped there. */
+	hold: ServerHold | null;
+	/** The forward that is being opened, so that a press and a pause do not open two. */
+	opening: Promise<void> | null;
 	abort: AbortController;
 	job: Promise<void> | null;
 	lastActiveAt: number;
@@ -280,6 +295,8 @@ export class VsCodeService {
 			inst.cancelReconnect = null;
 			inst.abort.abort();
 			inst.tunnel?.close();
+			inst.hold?.release();
+			inst.hold = null;
 		}
 	}
 
@@ -349,7 +366,8 @@ export class VsCodeService {
 	 */
 	async start(target: string, who: VsCodeWho = {}): Promise<VsCodeInstance> {
 		const machine = this.#d.locate(target);
-		if (machine.unusable) throw new NeoError("CONFLICT", machine.unusable);
+		const refusal = refusalOf(machine);
+		if (refusal) throw new NeoError("CONFLICT", refusal);
 		if (!this.#d.gateway())
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -362,8 +380,12 @@ export class VsCodeService {
 				current.state === "starting" ||
 				current.state === "stopping" ||
 				current.state === "running")
-		)
+		) {
+			// cut off and waiting out a pause: the owner's press does not wait for its end
+			if (machine.server && current.state === "running" && !current.tunnel)
+				await this.#reopen(current);
 			return this.#view(machine, current);
+		}
 		if (current) this.#forget(current);
 		const inst = this.#create(machine, "installing");
 		inst.message = `Installing VS Code server, about ${VSCODE.DOWNLOAD_MB} MB`;
@@ -610,6 +632,8 @@ export class VsCodeService {
 			tunnelNote: null,
 			cancelReconnect: null,
 			reconnects: 0,
+			hold: null,
+			opening: null,
 			abort: new AbortController(),
 			job: null,
 			lastActiveAt: this.#d.clock(),
@@ -628,6 +652,8 @@ export class VsCodeService {
 		inst.cancelReconnect = null;
 		inst.tunnel?.close();
 		inst.tunnel = null;
+		inst.hold?.release();
+		inst.hold = null;
 		if (this.#insts.get(inst.machine.ownerId) === inst)
 			this.#insts.delete(inst.machine.ownerId);
 	}
@@ -648,6 +674,53 @@ export class VsCodeService {
 			label: inst.routeId ? vscodeLabel(machine.target) : null,
 			since: inst.since,
 		};
+	}
+
+	/** A hold of a saved server's shared connection; null for a machine, or a driver without one. */
+	#holdOf(machine: VsCodeMachine): ServerHold | null {
+		if (!machine.server) return null;
+		return this.#d.driver().holdServer?.(machine.target) ?? null;
+	}
+
+	/**
+	 * Signs in to a saved server unless its connection is there, and keeps it: everything of its VS Code is then a channel
+	 * of that one connection. A sign-in is never cut; a stop only stops waiting for it.
+	 */
+	async #connect(inst: Inst): Promise<void> {
+		inst.hold ??= this.#holdOf(inst.machine);
+		if (!inst.hold) return;
+		const { signal } = inst.abort;
+		const stopped = () =>
+			new NeoError("CONFLICT", "VS Code server was stopped");
+		if (signal.aborted) throw stopped();
+		let leave = () => {};
+		try {
+			await Promise.race([
+				inst.hold.connect(),
+				new Promise<never>((_resolve, reject) => {
+					leave = () => reject(stopped());
+					signal.addEventListener("abort", leave, { once: true });
+				}),
+			]);
+		} finally {
+			signal.removeEventListener("abort", leave);
+		}
+		if (this.#d.locateOwner(inst.machine.ownerId)?.server?.away)
+			this.#d.answered?.(inst.machine.target);
+	}
+
+	/** The owner's press on a running server without a forward: signs in and opens it now, instead of at the next try. */
+	async #reopen(inst: Inst): Promise<void> {
+		inst.cancelReconnect?.();
+		inst.cancelReconnect = null;
+		try {
+			await this.#connect(inst);
+			await this.#openTunnel(inst);
+			inst.reconnects = 0;
+		} catch (error) {
+			this.#reconnect(inst);
+			throw error;
+		}
 	}
 
 	async #run(
@@ -710,6 +783,9 @@ export class VsCodeService {
 				throw new NeoError("CONFLICT", "VS Code server was stopped");
 		};
 		try {
+			// one sign-in for the whole start: the scripts and the forward are channels of this connection
+			await this.#connect(inst);
+			cancelled();
 			const known = await this.#run(machine, PROBE_SCRIPT, [], {
 				signal: inst.abort.signal,
 			});
@@ -829,7 +905,14 @@ export class VsCodeService {
 	 * The forward from the host's socket to the machine's (ssh to the session's login user, the host included). The host
 	 * socket is made 0660 in the reserved directory: only neo and the gateway's account can open it.
 	 */
-	async #openTunnel(inst: Inst): Promise<void> {
+	#openTunnel(inst: Inst): Promise<void> {
+		inst.opening ??= this.#openForward(inst).finally(() => {
+			inst.opening = null;
+		});
+		return inst.opening;
+	}
+
+	async #openForward(inst: Inst): Promise<void> {
 		const { machine } = inst;
 		const driver = this.#d.driver();
 		if (
@@ -897,8 +980,11 @@ export class VsCodeService {
 			inst.cancelReconnect = null;
 			if (inst.state !== "running" || inst.abort.signal.aborted) return;
 			const server = inst.machine.server;
-			// a silent saved server is not tried: the pauses go on until the session list has it back
-			if (server && this.#d.locateOwner(inst.machine.ownerId)?.server?.away) {
+			const now = server
+				? this.#d.locateOwner(inst.machine.ownerId)
+				: undefined;
+			// a silent saved server, and one whose sign-in is not settled, is not tried: the pauses go on
+			if (now?.server?.away || now?.unusable) {
 				this.#reconnect(inst);
 				return;
 			}
@@ -969,6 +1055,9 @@ export class VsCodeService {
 		await this.#run(machine, STOP_SCRIPT, [], { timeoutMs: 20_000 }).catch(
 			() => undefined,
 		);
+		// only now: without the hold the script above would have signed in once more after a sign-in that failed
+		inst.hold?.release();
+		inst.hold = null;
 		inst.state = "failed";
 		inst.message =
 			error instanceof NeoError
@@ -984,18 +1073,27 @@ export class VsCodeService {
 		stopProcess: boolean,
 	): Promise<string | null> {
 		let note: string | null = null;
-		if (inst) this.#forget(inst);
+		// taken off before `#forget`, which would let it go: the stop script still needs the connection
+		let hold = inst?.hold ?? null;
+		if (inst) {
+			inst.hold = null;
+			this.#forget(inst);
+		}
 		const gateway = this.#d.gateway();
 		await gateway?.removeRoute(owner(machine.ownerId)).catch((error) => {
 			this.#d.onError?.(error);
 		});
 		if (stopProcess) {
+			hold ??= this.#holdOf(machine);
 			try {
+				// a server that can be reached is tried now, not at the end of somebody else's pause
+				await hold?.connect();
 				await this.#run(machine, STOP_SCRIPT, [], { timeoutMs: 30_000 });
 			} catch {
 				note = `Could not reach ${machine.label} to stop the server; it stops itself after ${this.#d.idleMinutes() + 2} minutes without use`;
 			}
 		}
+		hold?.release();
 		this.#discovered.add(machine.ownerId);
 		return note;
 	}
@@ -1011,7 +1109,9 @@ export class VsCodeService {
 		)
 			return Promise.resolve();
 		const work = (async () => {
+			let hold = this.#holdOf(machine);
 			try {
+				await hold?.connect();
 				const answer = await this.#run(machine, PROBE_SCRIPT, [], {
 					timeoutMs: 15_000,
 				});
@@ -1026,12 +1126,16 @@ export class VsCodeService {
 					return;
 				const inst = this.#create(machine, "starting");
 				inst.message = "Connecting to VS Code server";
+				// the server's record keeps the connection from here
+				inst.hold = hold;
+				hold = null;
 				try {
 					await this.#attach(inst, answer.socket);
 				} catch (error) {
 					await this.#fail(inst, error);
 				}
 			} finally {
+				hold?.release();
 				this.#discovered.add(machine.ownerId);
 				this.#discovering.delete(machine.ownerId);
 			}

@@ -508,8 +508,11 @@ export interface TerminalDriver {
 	 * hold, such a call opens the connection for itself and lets it go. An open forward (`openTunnel`) keeps it too.
 	 */
 	holdServer?(target: string): ServerHold;
-	/** Ends the shared connection of a saved server now: its settings or its key line changed, or it is gone. */
-	resetServer?(target: string): void;
+	/**
+	 * Ends the shared connection of a saved server now: its settings or its key line changed, or it is gone. `unlessHeld`: a
+	 * connection that a holder still uses stays (for a change that only takes a right away, so that the others are not cut).
+	 */
+	resetServer?(target: string, options?: { unlessHeld?: boolean }): void;
 }
 
 export interface ServerHold {

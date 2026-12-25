@@ -81,6 +81,10 @@ export const SERVER_EVENT_LIMITS: Partial<EventLimits> = {
 export const SERVER_ROSTER_TTL_MS = 60_000;
 /** How often the switches, the sessions and the servers are compared. */
 export const RECONCILE_MS = 5_000;
+/** A call of an open chat after this long without one is the owner opening it: the page asks every 15 s while it stands. */
+export const OPENED_AFTER_MS = 30_000;
+/** What the owner does there asks for a try of its own at most this often. */
+export const PRESS_EVERY_MS = 15_000;
 /** Of a script's output this much is taken; more ends the call. */
 const OUTPUT_MAX = 1024 * 1024;
 
@@ -116,6 +120,8 @@ export interface ClaudeServersDeps {
 		kept?: boolean;
 		answering?: { state: string };
 	}>;
+	/** A server that was silent has let neod in: the session list may ask it again now. */
+	answered?: (target: string) => void;
 	timers?: Timers;
 	limits?: Partial<EventLimits>;
 	listener?: Partial<ListenerLimits>;
@@ -156,6 +162,11 @@ export class ClaudeServers {
 	readonly #why = new Map<string, string>();
 	/** Held servers that the session list had as silent: they are connected to again as soon as they answer. */
 	readonly #away = new Set<string>();
+	/** When the chat of a server was last asked for, and when the owner last made neod try it. */
+	readonly #looked = new Map<string, number>();
+	readonly #pressed = new Map<string, number>();
+	/** The next try of these may sign in although the session list has them as silent: the owner asked. */
+	readonly #mayTry = new Set<string>();
 	/** How a server was reached, and when, as it last showed a changed host key: nothing is tried again that way. */
 	readonly #changed = new Map<string, { way: string; at: number }>();
 	readonly #checks = new Map<string, SshServerClaudeCheck>();
@@ -307,6 +318,33 @@ export class ClaudeServers {
 		return why
 			? `Not listening: ${why.replace(/\.?$/, ".")} neod tries again.`
 			: `neod is connecting to ${row.name}.`;
+	}
+
+	// ---- the owner is there -----------------------------------------------------------------------------------------------
+
+	/**
+	 * The owner is at this server: `look`, its chat is asked for; `press`, something was done there (sent, answered, typed in
+	 * its terminal). A server that is not listened to is then tried now instead of at the end of its pause, by the rules of
+	 * every sign-in: never one that nothing may be started on. A `look` counts only as the first after a while (the open
+	 * page asks by itself), a `press` at most every `PRESS_EVERY_MS`. The pauses stay as long as they were.
+	 */
+	wake(target: string, kind: "look" | "press"): void {
+		const now = this.#deps.clock();
+		if (kind === "look") {
+			const before = this.#looked.get(target);
+			this.#looked.set(target, now);
+			if (before !== undefined && now - before < OPENED_AFTER_MS) return;
+		}
+		if (this.#listeners.has(target)) return;
+		const row = this.#deps.store.get(target);
+		if (!row || !this.#wanted(row)) return;
+		const pressed = this.#pressed.get(target);
+		if (pressed !== undefined && now - pressed < PRESS_EVERY_MS) return;
+		this.#mayTry.add(target);
+		// false: a try is on its way already, or the hold is not taken yet (`reconcile` tries at once then)
+		if (this.hub.retry(target, { keepPauses: true }))
+			this.#pressed.set(target, now);
+		else this.#mayTry.delete(target);
 	}
 
 	// ---- the chat view ----------------------------------------------------------------------------------------------------
@@ -496,6 +534,9 @@ export class ClaudeServers {
 		this.#checks.delete(id);
 		this.#why.delete(id);
 		this.#away.delete(id);
+		this.#mayTry.delete(id);
+		this.#looked.delete(id);
+		this.#pressed.delete(id);
 	}
 
 	/** A listener runs exactly while its server is on, has a session in tmux and may be asked. */
@@ -564,11 +605,12 @@ export class ClaudeServers {
 	): Promise<Tunnel> {
 		const row = this.#require(target);
 		const way = this.#way(row);
+		const asked = this.#mayTry.delete(target);
 		if (!this.#wanted(row))
 			throw new NeoError("UNAVAILABLE", `${row.name} is not listened to`);
 		try {
 			// the session list asks a silent server by itself; a sign-in to one that sleeps or wakes can cost its saved password
-			if (this.#silent(target)) {
+			if (this.#silent(target) && !asked) {
 				this.#away.add(target);
 				throw new NeoError("UNAVAILABLE", `${row.name} does not answer`);
 			}
@@ -602,6 +644,7 @@ export class ClaudeServers {
 			this.#listeners.set(target, tunnel);
 			this.#why.delete(target);
 			approvals?.follow(target);
+			if (this.#silent(target)) this.#deps.answered?.(target);
 			tunnel.onExit(() => {
 				if (this.#listeners.get(target) === tunnel)
 					this.#listeners.delete(target);

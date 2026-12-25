@@ -16,6 +16,7 @@ import {
 	claudeAudit as audit,
 	checked,
 	claudeProcedure,
+	pressed,
 } from "./claude-procedure.js";
 
 // Answering the dialogs of Claude Code from the chat view. Every call goes through `claudeProcedure` (the terminal's
@@ -55,6 +56,7 @@ export const terminalClaudeApprovalsRouter = router({
 		.input(ClaudeApprovalsArmInput)
 		.mutation(async ({ ctx, input }) => {
 			const target = (await checked(ctx, input.id)).target;
+			pressed(ctx, target);
 			const service = serviceOf(ctx);
 			const plan = await service.prepareArm(target, input.id);
 			await service.commitArm(plan, input.scope);
@@ -71,6 +73,7 @@ export const terminalClaudeApprovalsRouter = router({
 		.input(SessionIdInput)
 		.mutation(async ({ ctx, input }) => {
 			const target = (await checked(ctx, input.id)).target;
+			pressed(ctx, target);
 			const service = serviceOf(ctx);
 			await service.disarm(input.id, "owner");
 			audit(ctx, "claude.approvals.disarm", input.id, { machine: target });
@@ -97,7 +100,7 @@ export const terminalClaudeApprovalsRouter = router({
 	answer: claudeProcedure
 		.input(ClaudeApprovalAnswerInput)
 		.mutation(async ({ ctx, input }) => {
-			await checked(ctx, input.id);
+			pressed(ctx, (await checked(ctx, input.id)).target);
 			const service = serviceOf(ctx);
 			const actor = auditActor(ctx);
 			return service.answer(

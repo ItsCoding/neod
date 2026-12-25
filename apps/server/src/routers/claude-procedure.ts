@@ -14,6 +14,12 @@ export const claudeProcedure = terminalShellProcedure.use(({ ctx, next }) => {
 	return next();
 });
 
+/** The owner pressed something on a session of this target: a saved server that is away is tried now. */
+export const pressed = (ctx: Context, target: string): void => {
+	if (isServerTarget(target))
+		ctx.services?.claudeServers?.wake?.(target, "press");
+};
+
 /** An audit row of the actor: ids, names and enum outcomes only, never what was said. */
 export const claudeAudit = (
 	ctx: Context,
@@ -70,11 +76,12 @@ export async function checked(
 		throw new NeoError("CONFLICT", `session ${id} has ended`);
 	// a saved server has the chat view while its "Claude Code" switch is on, and never for a session neod keeps itself
 	if (isServerTarget(session.target)) {
-		if (
-			!session.kept &&
-			ctx.services?.claudeServers?.chatOn(session.target) === true
-		)
+		const servers = ctx.services?.claudeServers;
+		if (!session.kept && servers?.chatOn(session.target) === true) {
+			// a chat that is opened tries a server that is away now, not at the end of its pause
+			servers.wake?.(session.target, "look");
 			return { service, target: session.target };
+		}
 		if (quiet) return "container";
 		throw new NeoError(
 			"FORBIDDEN",

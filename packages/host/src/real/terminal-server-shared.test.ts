@@ -450,6 +450,107 @@ describe("a forward to a saved server", () => {
 	});
 });
 
+// The chat view's listener (with the approval socket in it, so a dialog that waits takes no channel of its own), its scripts
+// and transcript reads, and VS Code's scripts and forward are all on the one connection. sshd's `MaxSessions` counts shells,
+// commands and subsystems, not forwards.
+describe("everything of a saved server at once on its one connection", () => {
+	const forward = () => ({
+		target: TARGET,
+		localSocket: join(dir, "l"),
+		remoteSocket: "/home/user/.local/state/neo/x.sock",
+		savedServer: true as const,
+	});
+
+	/** Both holders, the listener and an open forward, over one sign-in. */
+	async function allThree() {
+		const f = fixture();
+		const claude = f.driver.holdServer?.(TARGET);
+		const vscode = f.driver.holdServer?.(TARGET);
+		const connecting = Promise.all([claude?.connect(), vscode?.connect()]);
+		const master = await f.listen();
+		await connecting;
+		const listener = await f.driver.spawnServerScript?.({
+			target: TARGET,
+			script: "listen",
+		});
+		const opening = f.driver.openTunnel?.(forward());
+		(await f.next("forward")).child.end(0);
+		const tunnel = await opening;
+		if (!claude || !vscode || !listener || !tunnel) throw new Error("not up");
+		let over = false;
+		tunnel.onExit(() => {
+			over = true;
+		});
+		return {
+			...f,
+			claude,
+			vscode,
+			master,
+			listener,
+			tunnel,
+			tunnelOver: () => over,
+		};
+	}
+
+	const followers = (f: Awaited<ReturnType<typeof allThree>>) =>
+		f.spawned.filter((s) => s.kind === "follower");
+
+	test("the listener and an open VS Code leave seven channels to the chat; a forward takes none", async () => {
+		const f = await allThree();
+		const calls = [
+			...Array.from({ length: 6 }, () => f.driver.runScript?.(script)),
+			f.driver.readClaudeTranscript?.({
+				target: TARGET,
+				path: TRANSCRIPT,
+				from: 0,
+				maxBytes: 10,
+				savedServer: true,
+			}),
+		].map((call) => call?.catch(() => null));
+		await f.next("follower", 7);
+		// one more waits for a place; it is not refused and signs nothing in
+		const eighth = f.driver.runScript?.(script);
+		for (let i = 0; i < 5; i++) await tick();
+		expect(followers(f)).toHaveLength(8);
+		(await f.next("follower", 1)).child.end(0);
+		(await f.next("follower", 8)).child.end(0);
+		await eighth;
+		for (const one of followers(f).slice(2, 8)) one.child.end(0);
+		await Promise.all(calls);
+		expect(f.spawned.filter((s) => s.kind === "master")).toHaveLength(1);
+		expect(followers(f)[0]?.child.over).toBe(false);
+		f.claude.release();
+		f.vscode.release();
+	});
+
+	test("VS Code switched off: the listener and the connection stay", async () => {
+		const f = await allThree();
+		f.tunnel.close();
+		(await f.next("cancel")).child.end(0);
+		f.vscode.release();
+		// its key line was narrowed, while Claude Code holds the server
+		f.driver.resetServer?.(TARGET, { unlessHeld: true });
+		expect(f.master.child.killed).toBe(false);
+		expect(followers(f)[0]?.child.killed).toBe(false);
+		f.listener.kill();
+		f.claude.release();
+		await expect.poll(() => f.master.child.killed).toBe(true);
+	});
+
+	test("Claude Code switched off: VS Code's forward and the connection stay", async () => {
+		const f = await allThree();
+		f.listener.kill();
+		f.claude.release();
+		for (let i = 0; i < 5; i++) await tick();
+		expect(f.master.child.killed).toBe(false);
+		expect(f.tunnelOver()).toBe(false);
+		f.tunnel.close();
+		(await f.next("cancel")).child.end(0);
+		f.vscode.release();
+		await expect.poll(() => f.master.child.killed).toBe(true);
+	});
+});
+
 describe("a stop of neod", () => {
 	test("drain ends the master and leaves no file", async () => {
 		const f = fixture();

@@ -306,15 +306,19 @@ export class EventHub {
 		return this.#links.get(target)?.transport ?? "off";
 	}
 
-	/** A link that waits for its next try makes it now, with the short waits again (switched on, or a session began). */
-	retry(target: string): void {
+	/**
+	 * A link that waits for its next try makes it now, with the short waits again (switched on, or a session began).
+	 * `keepPauses`: the one try only, the waits stay as long as they were. False when no try was waiting.
+	 */
+	retry(target: string, { keepPauses = false } = {}): boolean {
 		const link = this.#links.get(target);
-		if (!link || link.refs === 0 || this.#stopped) return;
-		if (link.timers.reopen === null) return;
+		if (!link || link.refs === 0 || this.#stopped) return false;
+		if (link.timers.reopen === null) return false;
 		this.#timers.clearTimeout(link.timers.reopen);
 		link.timers.reopen = null;
-		link.failures = 0;
+		if (!keepPauses) link.failures = 0;
 		void this.#open(link, link.gen);
+		return true;
 	}
 
 	async stop(): Promise<void> {

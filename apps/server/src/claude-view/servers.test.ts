@@ -212,6 +212,7 @@ async function setup(limits: Partial<typeof FAST> = {}) {
 		kept?: boolean;
 		answering?: { state: string };
 	}> = [];
+	const answered: string[] = [];
 	const claude = new ClaudeServers({
 		db: world.db,
 		clock: () => world.clock.now,
@@ -220,6 +221,7 @@ async function setup(limits: Partial<typeof FAST> = {}) {
 		driver: () => scripts,
 		sessions: () => sessions,
 		limits: { ...FAST, ...limits },
+		answered: (target) => answered.push(target),
 	});
 	cleanup.push(async () => {
 		await claude.stop();
@@ -247,6 +249,7 @@ async function setup(limits: Partial<typeof FAST> = {}) {
 		scripts,
 		sessions,
 		claude,
+		answered,
 		id,
 		session,
 		pluginRows,
@@ -485,6 +488,100 @@ describe("the Claude Code switch of a saved server", () => {
 		delete t.sessions[0]?.answering;
 		await t.listening();
 		expect(t.scripts.count("listen")).toBe(2);
+	});
+
+	describe("when the owner is there", () => {
+		/** Cut off with the session list saying silent: without the owner nothing is tried until that changes. */
+		async function asleep() {
+			// only the owner's doing brings a try into this test
+			const t = await setup({ reconnectMs: [60_000] });
+			await t.claude.enable(t.id, WHO);
+			t.session({ answering: silent });
+			t.claude.reconcile();
+			await t.pause();
+			expect(t.scripts.count("listen")).toBe(0);
+			return t;
+		}
+
+		it("tries a silent server at once when its chat is opened, and has the session list ask again", async () => {
+			const t = await asleep();
+			t.claude.wake(t.id, "look");
+			await vi.waitFor(() => expect(t.claude.status(t.id)).toBe("on"));
+			expect(t.scripts.count("listen")).toBe(1);
+			expect(t.scripts.shared).toContain(`connect ${t.id}`);
+			expect(t.answered).toEqual([t.id]);
+		});
+
+		it("takes a look only as the first after a while: the page that stands open asks by itself", async () => {
+			const t = await asleep();
+			t.scripts.failure = "web-02 did not answer";
+			const tries = () =>
+				t.scripts.shared.filter((s) => s === `connect ${t.id}`).length;
+			t.claude.wake(t.id, "look");
+			await t.pause();
+			expect(tries()).toBe(1);
+			// the page asks again every 15 s
+			for (let i = 0; i < 4; i++) {
+				t.clock.now += 15_000;
+				t.claude.wake(t.id, "look");
+				await t.pause(30);
+			}
+			expect(tries()).toBe(1);
+			// closed and opened again
+			t.clock.now += 40_000;
+			t.claude.wake(t.id, "look");
+			await t.pause();
+			expect(tries()).toBe(2);
+		});
+
+		it("tries for a press at most every 15 s", async () => {
+			const t = await asleep();
+			t.scripts.failure = "web-02 did not answer";
+			const tries = () =>
+				t.scripts.shared.filter((s) => s === `connect ${t.id}`).length;
+			t.claude.wake(t.id, "press");
+			await t.pause();
+			t.clock.now += 5_000;
+			t.claude.wake(t.id, "press");
+			await t.pause();
+			expect(tries()).toBe(1);
+			t.clock.now += 11_000;
+			t.claude.wake(t.id, "press");
+			await t.pause();
+			expect(tries()).toBe(2);
+		});
+
+		it.each([
+			[
+				"a changed host key",
+				{ lastOk: false, lastText: HOST_KEY_CHANGED_WORDS },
+			],
+			["no trusted host key", { hostKey: null }],
+		])(
+			"never tries a server with %s, whatever the owner does",
+			async (_, patch) => {
+				const t = await asleep();
+				t.set(patch);
+				const before = t.scripts.shared.length;
+				t.claude.wake(t.id, "look");
+				t.claude.wake(t.id, "press");
+				await t.pause();
+				expect(t.scripts.count("listen")).toBe(0);
+				expect(
+					t.scripts.shared.slice(before).filter((s) => s.startsWith("connect")),
+				).toEqual([]);
+			},
+		);
+
+		it("does nothing for a server whose switch is off", async () => {
+			const t = await setup();
+			t.session();
+			t.claude.reconcile();
+			t.claude.wake(t.id, "press");
+			await t.pause();
+			expect(t.scripts.calls).toEqual([]);
+			expect(t.scripts.shared).toEqual([]);
+		});
 	});
 
 	it("says the switch without asking the server, when only that is wanted", async () => {

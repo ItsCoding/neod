@@ -44,6 +44,7 @@ function setup() {
 	const instances = new Set<string>();
 	const did: string[] = [];
 	const resets: string[] = [];
+	const resetOptions: unknown[] = [];
 	const sessions: { target: string; answering?: { state: string } }[] = [];
 	const vs = new VsCodeServers({
 		db: t.db,
@@ -51,7 +52,8 @@ function setup() {
 		switches: t.switches,
 		store: t.store,
 		driver: () => ({
-			resetServer: (id) => {
+			resetServer: (id, options) => {
+				resetOptions.push(options);
 				// what had been run there by then
 				resets.push(`${id} after ${scripts.length}`);
 			},
@@ -106,6 +108,7 @@ function setup() {
 		instances,
 		did,
 		resets,
+		resetOptions,
 		sessions,
 		keyCalls,
 		actions,
@@ -285,7 +288,8 @@ describe("switching on", () => {
 		t.sessions.push({ target: id, answering: { state: "silent" } });
 		expect(t.vs.machine(id)).toMatchObject({
 			unusable: "web-02 does not answer at the moment.",
-			server: { away: true, off: false },
+			// the owner's press may still try it
+			server: { away: true, off: false, pressable: true },
 		});
 	});
 });
@@ -417,6 +421,8 @@ describe("the shared connection", () => {
 		await t.vs.disable(id, WHO);
 		// only after what has to run there (the removal) has run
 		expect(t.resets).toEqual([`${id} after 1`, `${id} after 2`]);
+		// a right taken away cuts nobody off: a connection that Claude Code holds stays
+		expect(t.resetOptions).toEqual([undefined, { unlessHeld: true }]);
 	});
 
 	test("stays when no key line was changed", async () => {

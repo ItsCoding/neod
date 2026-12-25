@@ -86,10 +86,11 @@ export class VsCodeServers {
 		if (!row) return undefined;
 		const off = !this.#d.switches.on(id);
 		const away = this.#away(id);
+		const blocked = this.#blocked(row);
 		const { name } = row;
 		const unusable = off
 			? `VS Code is off for ${name}. Switch it on under Servers › ${name} › VS Code.`
-			: this.#blocked(row)
+			: blocked
 				? `neod asks nothing of ${name} until its sign-in is settled (Servers › ${name}).`
 				: away
 					? `${name} does not answer at the moment.`
@@ -111,6 +112,8 @@ export class VsCodeServers {
 							: "neod-key",
 				off,
 				away,
+				// only silent: a press of the owner may try it at once, by the rules of every sign-in
+				...(away && !off && !blocked ? { pressable: true } : {}),
 			},
 		};
 	}
@@ -159,7 +162,7 @@ export class VsCodeServers {
 				on: true,
 				...(shared ? { shared: true } : {}),
 			});
-			this.#reset(id, outcome);
+			this.#reset(id, outcome, true);
 			this.#note(row, outcome, true);
 			this.#audit(who, "vscode.server.enable", row, {
 				outcome: "on",
@@ -286,7 +289,7 @@ export class VsCodeServers {
 		if (row.signIn === "key" || row.keyInstalledAt !== null)
 			try {
 				const outcome = await this.#d.keys().keyForwarding(row, false);
-				this.#reset(row.id, outcome);
+				this.#reset(row.id, outcome, false);
 				this.#note(row, outcome, false);
 			} catch {
 				return false;
@@ -295,11 +298,17 @@ export class VsCodeServers {
 	}
 
 	/**
-	 * sshd reads a key line's options at sign-in: a connection that is open keeps the old ones, so it is ended and the next
-	 * one signs in anew.
+	 * sshd reads a key line's options at sign-in: a connection that is open keeps the old ones. For a new right it is ended
+	 * and the next one signs in anew. A right that was taken away cuts nobody off: a connection that something else holds
+	 * (Claude Code) stays until it ends by itself, and neod opens no forward while the switch is off.
 	 */
-	#reset(id: string, outcome: KeyForwardingOutcome | undefined): void {
-		if (outcome === "changed") this.#d.driver().resetServer?.(id);
+	#reset(
+		id: string,
+		outcome: KeyForwardingOutcome | undefined,
+		on: boolean,
+	): void {
+		if (outcome !== "changed") return;
+		this.#d.driver().resetServer?.(id, on ? undefined : { unlessHeld: true });
 	}
 
 	/** What the owner has to know when neod did not change the key line. */

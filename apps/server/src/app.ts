@@ -2116,6 +2116,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let claudeEventsRef: EventHub | undefined;
 	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*`.
 	let claudeServers: ClaudeServers | undefined;
+	// a saved server that was silent has let neod in (its chat, VS Code): its sessions are asked for again now
+	const serverAnswered = (target: string) => {
+		terminal.askAgain(target);
+		void terminal.look(target).catch(() => {});
+	};
 	const hubOf = (target: string) =>
 		isServerTarget(target) ? claudeServers?.hub : claudeEventsRef;
 	let approvalKey: Buffer | undefined;
@@ -2351,6 +2356,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		};
 		const created = new VsCodeService({
 			driver: () => deps.host.terminal,
+			answered: serverAnswered,
 			gateway: () => gateway,
 			locate: (target) => {
 				if (target === "host") return hostMachine;
@@ -3364,6 +3370,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				driver: () => deps.host.terminal,
 				sessions: () => terminal.list(),
 				...(claudeApprovals ? { approvals: claudeApprovals } : {}),
+				answered: serverAnswered,
 			});
 			claudeServers = created;
 			app.addHook("onReady", async () => created.start());
@@ -4360,6 +4367,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		peerAddress: deps.terminal?.peerAddress,
 		revalidateMs: deps.terminal?.revalidateMs,
 		silentAskMs: deps.terminal?.silentAskMs,
+		// typing into a session of a saved server: its Claude Code is tried now, if it was cut off
+		typed: (target) => claudeServers?.wake(target, "press"),
 	});
 
 	if (notesOn && notesFiles) {

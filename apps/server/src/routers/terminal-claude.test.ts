@@ -604,6 +604,34 @@ describe("terminal.claude", () => {
 		}
 	});
 
+	test("what the owner does on a saved server's session is told to its service, to try an away server now", async () => {
+		const t = await setup(["home", "terminal"], { bridge: true });
+		const id = await hostSession(t);
+		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
+		const wake = vi.fn();
+		Object.assign(t.ctx.services, {
+			claudeServers: {
+				chatOn: () => true,
+				probe: async () => ({ present: false, state: "unreachable" as const }),
+				wake,
+			},
+		});
+		const kinds = () => wake.mock.calls.map(([, kind]) => kind);
+		// opening the page asks for the state
+		await t.caller.terminal.claude.probe({ id });
+		expect(wake.mock.calls).toEqual([["srv-0a1b2c3d", "look"]]);
+		wake.mockClear();
+		await t.caller.terminal.claude
+			.send({ id, kind: "stop", clientId: A })
+			.catch(() => undefined);
+		expect(kinds()).toEqual(["look", "press"]);
+		wake.mockClear();
+		await t.caller.terminal.claude
+			.closeOverlay({ id, sum: "1 1" })
+			.catch(() => undefined);
+		expect(kinds()).toEqual(["look", "press"]);
+	});
+
 	test("a chat that is closed and opened again within five minutes writes one row", async () => {
 		const t = await setup();
 		const id = await hostSession(t);

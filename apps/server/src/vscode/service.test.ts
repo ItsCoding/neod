@@ -117,6 +117,7 @@ let install: (options: RunScriptOptions) => Promise<string> | string;
 let start: (args: string[]) => string;
 let stop: () => string;
 let errors: unknown[];
+let answered: string[];
 let healthy: (socket: string) => boolean;
 let healthChecked: string[];
 let idleMinutes: number;
@@ -155,6 +156,7 @@ beforeEach(() => {
 		return "OK stopped";
 	};
 	errors = [];
+	answered = [];
 	healthy = () => true;
 	healthChecked = [];
 	idleMinutes = 30;
@@ -262,6 +264,7 @@ function make() {
 		idleMinutes: () => idleMinutes,
 		audit: (entry) => audits.push(entry),
 		onError: (error) => errors.push(error),
+		answered: (target) => answered.push(target),
 		socketDir: VSCODE.SOCKET_DIR,
 		health: async (socket) => {
 			healthChecked.push(socket);
@@ -1620,6 +1623,148 @@ describe("a saved server", () => {
 		expect(calls).toEqual([]);
 		expect(tunnels[0]?.closed).toBe(true);
 		expect(routes).toEqual([]);
+	});
+
+	// The shared connection of the driver, as `VsCodeService` sees it: a hold that signs in and is let go.
+	function held() {
+		const made = make();
+		const log: string[] = [];
+		const line = { refuse: null as NeoError | null };
+		Object.assign(made.driver, {
+			holdServer: (target: string) => ({
+				connect: async () => {
+					log.push(`connect ${target}`);
+					if (line.refuse) throw line.refuse;
+				},
+				release: () => {
+					log.push("release");
+				},
+			}),
+		});
+		const runScript = made.driver.runScript.getMockImplementation();
+		made.driver.runScript.mockImplementation(async (o) => {
+			const result = await runScript?.(o);
+			log.push(scriptsRun().at(-1) ?? "");
+			if (!result) throw new Error("no runScript");
+			return result;
+		});
+		return { ...made, log, line };
+	}
+	const running_ = async () => {
+		const made = held();
+		await made.service.start(ID);
+		await settled(made.service, ID, "running");
+		return made;
+	};
+
+	test("a start signs in once, before anything runs, and keeps the connection until the stop", async () => {
+		const { service, log } = await running_();
+		expect(log).toEqual([
+			`connect ${ID}`,
+			"probe",
+			"detect",
+			"install",
+			"start",
+		]);
+		log.length = 0;
+		await service.stop(ID);
+		// the stop script still goes over it
+		expect(log).toEqual([`connect ${ID}`, "stop", "release"]);
+	});
+
+	test("a start that fails lets the connection go, after its clean-up", async () => {
+		start = () => "ERR START the server did not come up";
+		const { service, log } = held();
+		await service.start(ID);
+		await settled(service, ID, "failed");
+		expect(log.slice(-2)).toEqual(["stop", "release"]);
+	});
+
+	test("a sign-in that fails ends the start: nothing is installed and it is not tried again", async () => {
+		const { service, log, line } = held();
+		line.refuse = new NeoError("UNAVAILABLE", "web-02 did not answer in time");
+		await service.start(ID);
+		await settled(service, ID, "failed");
+		expect((await service.status(ID)).message).toBe(
+			"web-02 did not answer in time",
+		);
+		expect(log.filter((l) => l.startsWith("connect"))).toHaveLength(1);
+		expect(log).not.toContain("install");
+		expect(log.at(-1)).toBe("release");
+		expect(errors).toEqual([]);
+	});
+
+	test("cut, and pressed again: the forward is opened now, not at the end of the pause", async () => {
+		const { service, log } = await running_();
+		tunnels[0]?.drop();
+		expect(scheduled).toHaveLength(1);
+		log.length = 0;
+		await service.start(ID);
+		expect(tunnelOpens).toHaveLength(2);
+		expect(log).toEqual([`connect ${ID}`]);
+		expect(scheduled[0]?.cancelled).toBe(true);
+		// nothing to do while it stands
+		await service.start(ID);
+		expect(tunnelOpens).toHaveLength(2);
+	});
+
+	test("cut, pressed, and still away: the press is told, and the pauses go on", async () => {
+		const { service, line } = await running_();
+		tunnels[0]?.drop();
+		line.refuse = new NeoError("UNAVAILABLE", "web-02 did not answer in time");
+		await expect(service.start(ID)).rejects.toThrow("did not answer in time");
+		expect(scheduled).toHaveLength(2);
+		expect(scheduled.at(-1)?.cancelled).toBe(false);
+		expect((await service.status(ID)).state).toBe("running");
+	});
+
+	test("silent, and pressed: it is tried all the same, and the session list is told that it answers", async () => {
+		const { service } = await running_();
+		tunnels[0]?.drop();
+		set(
+			{ away: true, pressable: true },
+			"web-02 does not answer at the moment.",
+		);
+		await service.start(ID);
+		expect(tunnelOpens).toHaveLength(2);
+		expect(answered).toEqual([ID]);
+		// a new start on a silent one runs as well
+		await service.drop(ID);
+		await service.start(ID);
+		await settled(service, ID, "running");
+	});
+
+	test("a sign-in that is not settled: a press is refused and the pauses try nothing", async () => {
+		const { service, log } = await running_();
+		tunnels[0]?.drop();
+		set({}, "neod asks nothing of web-02 until its sign-in is settled.");
+		log.length = 0;
+		scheduled.at(-1)?.fn();
+		await later();
+		await expect(service.start(ID)).rejects.toThrow("asks nothing");
+		expect(log).toEqual([]);
+		expect(tunnelOpens).toHaveLength(1);
+	});
+
+	test("let go, and neod stopping: the connection is let go without asking the server", async () => {
+		const first = await running_();
+		first.log.length = 0;
+		await first.service.drop(ID);
+		expect(first.log).toEqual(["release"]);
+		running = false;
+		const second = await running_();
+		second.log.length = 0;
+		second.service.end();
+		expect(second.log).toEqual(["release"]);
+	});
+
+	test("after a restart a server that still runs is taken over on one sign-in", async () => {
+		await run();
+		probe = () => `RUNNING ${RS} ${CODE_SERVER_VERSION} 10 500`;
+		const { service, log } = held();
+		await service.recover();
+		expect(log).toEqual([`connect ${ID}`, "probe"]);
+		expect((await service.status(ID)).state).toBe("running");
 	});
 
 	test.each([

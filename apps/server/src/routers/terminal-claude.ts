@@ -29,6 +29,7 @@ import {
 	claudeAudit as audit,
 	checked,
 	claudeProcedure,
+	pressed,
 } from "./claude-procedure.js";
 import { terminalClaudeApprovalsRouter } from "./terminal-claude-approvals.js";
 import { terminalClaudePluginRouter } from "./terminal-claude-plugin.js";
@@ -131,6 +132,7 @@ async function sendTargetOf(
 	id: string,
 ): Promise<{ to: SendTarget; machine: string }> {
 	const { service, target } = await checked(ctx, id);
+	pressed(ctx, target);
 	const claudeSession = await service.claudeSessionOf(target, id);
 	return {
 		to: { target, terminalId: id, claudeSession },
@@ -384,6 +386,7 @@ export const terminalClaudeRouter = router({
 		.output(ClaudeCloseResult)
 		.mutation(async ({ ctx, input }) => {
 			const { target } = await checked(ctx, input.id);
+			pressed(ctx, target);
 			const closed = await tmuxOf(ctx).closeOverlay(
 				target,
 				input.id,
