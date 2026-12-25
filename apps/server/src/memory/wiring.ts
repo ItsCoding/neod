@@ -76,6 +76,11 @@ import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import { mayWriteFrom } from "./pages/input.js";
 import {
+	createMemoryPages,
+	type MemoryPages,
+	type PageNotes,
+} from "./pages/wiring.js";
+import {
 	type MemoryPluginDeps,
 	registerMemoryPluginRoute,
 } from "./plugin-route.js";
@@ -157,10 +162,27 @@ export interface MemoryDeps {
 	 */
 	draw?: {
 		apiKey(): string | undefined;
-		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros">;
+		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros"> &
+			/** Without it no page is written: nothing is sent that cannot be counted. */
+			Partial<Pick<Usage, "recordPages">>;
 		baseURL?: string;
 		fetch?: typeof fetch;
 		model?: DrawModel;
+	};
+	/** Where Memory writes its pages. Absent while Notes is off: then there are none. */
+	pageNotes?: PageNotes;
+}
+
+/** What pages are sent with; nothing where the model is a stand-in or their cost cannot be counted. */
+function pageSender(drawing: MemoryDeps["draw"]) {
+	const recordPages = drawing?.usage.recordPages;
+	if (!drawing || drawing.model || !recordPages) return undefined;
+	const { apiKey, usage, baseURL, fetch } = drawing;
+	return {
+		apiKey,
+		baseURL,
+		fetch,
+		usage: { recordPages, sourceMonthMicros: usage.sourceMonthMicros },
 	};
 }
 
@@ -213,6 +235,8 @@ export interface Memory {
 	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** Memory's pages in Notes; absent while Notes is off. */
+	pages?: MemoryPages;
 	/** The Assistant's corrections and deletions, each after a click. */
 	changes: MemoryChanges;
 	/** What the screens ask about facts and drawing. */
@@ -762,8 +786,25 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		model: () => drawModel,
 	});
+	// Pages in Notes, written at night. A stand-in model (the mock host) sends nothing.
+	const pages =
+		deps.pageNotes &&
+		createMemoryPages({
+			db,
+			clock,
+			secrets: deps.secrets,
+			facts,
+			notes: deps.pageNotes,
+			send: pageSender(drawing),
+			ready: () => listed() && !restore.pending(),
+			deleted: (project) => deletedOf(decisions).projects.has(project),
+			zone: activityViews.zone,
+			log,
+		});
+	const limits = limitAttention(activityViews, clock);
 	return {
 		devices,
+		pages,
 		weekAnswer,
 		machines: createMemoryMachines({
 			db,
@@ -779,7 +820,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activityViews,
 		counts,
 		github,
-		attention: limitAttention(activityViews, clock),
+		attention: () => [...limits(), ...(pages?.attention() ?? [])],
 		agentFiles,
 		agentRights,
 		notes,
@@ -844,6 +885,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
 			queue.start();
+			pages?.start();
 		},
 		stop() {
 			stopped = true;
@@ -851,6 +893,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			clearInterval(asking);
 			clearTimeout(retry);
 			queue.stop();
+			pages?.stop();
 			keep.stop();
 			indexer?.stop();
 			model.stop();

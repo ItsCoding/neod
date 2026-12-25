@@ -75,7 +75,7 @@ export interface CuratorDeps {
 	/** `mayWriteFrom`. */
 	allowedFrom(project: string, device: string): boolean;
 	/** The time zone the facts' days are named in. */
-	zone?(): string;
+	zone?(): string | undefined;
 	/** The server's, for the time of the run; tests name one. */
 	serverZone?: string;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
