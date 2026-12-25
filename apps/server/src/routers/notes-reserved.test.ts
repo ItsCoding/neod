@@ -229,6 +229,8 @@ test("no other reader of notes and no route of Notes is left out", () => {
 		"assistant/tools/notes.ts",
 		// Memory's own pages, and what reads a note for them
 		"memory/pages/notes-doc.ts",
+		// hands the store to Memory's section, night run and deletion: they write and clean its own pages
+		"memory/pages/wiring.ts",
 		"routers/home.ts",
 		// the gate itself: which page a version is of
 		"routers/notes-reserved.ts",
