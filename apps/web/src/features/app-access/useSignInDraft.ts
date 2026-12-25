@@ -107,9 +107,14 @@ export function useSignInDraft(id: string | null) {
 	const address = state?.base;
 	const draft = state?.draft ?? BLANK;
 	// who can be chosen
-	const guests = (useGuests(address !== undefined).data ?? []).filter(
-		(g) => g.state !== "removed",
-	);
+	const guestList = useGuests(address !== undefined);
+	const guests = (guestList.data ?? []).filter((g) => g.state !== "removed");
+	/** Why the list is not there; null: it is read, and an empty one means no guests. */
+	const guestsUnread = guestList.data
+		? null
+		: guestList.isError
+			? "The guest list could not be read."
+			: "Loading the guests…";
 	const guestNames = new Map(guests.map((g) => [g.id, g.displayName]));
 
 	const read = () =>
@@ -252,6 +257,7 @@ export function useSignInDraft(id: string | null) {
 		draft,
 		set,
 		guests,
+		guestsUnread,
 		guestNames,
 		dirty: state ? isDirty(state.base, state.draft) : false,
 		needsTick: state ? needsTick(state.base, state.draft) : false,

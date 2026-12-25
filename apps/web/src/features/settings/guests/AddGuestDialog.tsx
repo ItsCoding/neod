@@ -54,7 +54,8 @@ export function AddGuestDialog({
 }) {
 	const queryClient = useQueryClient();
 	const retry = useRetryAfterConfirm();
-	const apps = useAppLines(useGuestApps().data ?? []);
+	const appList = useGuestApps();
+	const apps = useAppLines(appList.data ?? []);
 	const [name, setName] = useState("");
 	const [email, setEmail] = useState("");
 	const [typedShort, setTypedShort] = useState<string>();
@@ -200,7 +201,13 @@ export function AddGuestDialog({
 							))}
 						</div>
 					) : (
-						<p className="help">No app has an address of its own yet.</p>
+						<p className="help">
+							{appList.data
+								? "No app has an address of its own yet."
+								: appList.isError
+									? "The apps could not be read."
+									: "Loading the apps…"}
+						</p>
 					)}
 					<p className="help">
 						Nothing is ticked: a new guest has no apps. VS Code is never for

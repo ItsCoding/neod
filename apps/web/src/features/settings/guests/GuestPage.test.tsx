@@ -270,6 +270,21 @@ describe("GuestPage", () => {
 		expect(document.body.textContent).not.toContain("signed out everywhere");
 	});
 
+	it("does not call an app gone before the list of apps is read", async () => {
+		stored = [guest({ apps: [SPOTIFY], sessions: [] })];
+		mocks.apps.mockReturnValue(new Promise(() => {}));
+		show();
+		expect(
+			await screen.findByRole("button", { name: "Take away …" }),
+		).toBeTruthy();
+		expect(
+			screen.queryByText("An app that no longer has an address"),
+		).toBeNull();
+		expect(
+			screen.queryByText("No “Sign in with neod” on its address yet"),
+		).toBeNull();
+	});
+
 	it("says that an app without sign-in asks none", async () => {
 		show();
 		expect(

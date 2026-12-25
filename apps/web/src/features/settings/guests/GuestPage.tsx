@@ -82,7 +82,8 @@ function Guest({ guest }: { guest: GuestView }) {
 	const toast = useToast();
 	const retry = useRetryAfterConfirm();
 	const queryClient = useQueryClient();
-	const choices = useGuestApps().data ?? [];
+	const appList = useGuestApps();
+	const choices = appList.data ?? [];
 	const addresses = useSignInList()?.addresses ?? [];
 	const [asking, setAsking] = useState<Asking>(null);
 	const [link, setLink] = useState<string>();
@@ -99,7 +100,12 @@ function Guest({ guest }: { guest: GuestView }) {
 			label:
 				choice?.label ??
 				address?.label ??
-				"An app that no longer has an address",
+				// only the list, once read, says that an app is gone
+				(appList.data
+					? "An app that no longer has an address"
+					: appList.isError
+						? "An app"
+						: "…"),
 			host: address?.host ?? "",
 			signsIn: (choice?.auth ?? address?.auth ?? "login") === "login",
 		};

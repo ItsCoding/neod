@@ -234,6 +234,10 @@ function Guests({ sign, onClose }: { sign: SignInDraft; onClose: () => void }) {
 						</div>
 					))}
 				</div>
+			) : sign.guestsUnread ? (
+				<p className="al-note" role="status">
+					{sign.guestsUnread}
+				</p>
 			) : (
 				<p className="al-note">
 					No guests yet. Add them under{" "}
@@ -278,14 +282,21 @@ function NotLive({
 					</Button>
 				}
 			>
-				The gateway did not take the change. Until it does, {address.host} opens
-				as before
-				{address.runs === "none" && address.auth !== "none" ? (
-					<>
-						: <strong>without neod’s sign-in</strong>.
-					</>
+				{address.runs === null ? (
+					// it serves the address not at all, or has taken nothing since neod started: nothing is promised
+					`The gateway did not take the change. neod has not loaded ${address.host} into it, so it can’t say how the address opens right now.`
 				) : (
-					"."
+					<>
+						The gateway did not take the change. Until it does, {address.host}{" "}
+						opens as before
+						{address.runs === "none" && address.auth !== "none" ? (
+							<>
+								: <strong>without neod’s sign-in</strong>.
+							</>
+						) : (
+							"."
+						)}
+					</>
 				)}
 			</Banner>
 		</div>

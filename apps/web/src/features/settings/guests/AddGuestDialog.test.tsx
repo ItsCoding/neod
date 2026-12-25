@@ -88,6 +88,26 @@ describe("AddGuestDialog", () => {
 		expect(within(dialog).getByText(/Nothing is ticked/)).toBeTruthy();
 	});
 
+	it("says there is no app only once the list is read: not while it loads, not when it fails", async () => {
+		const none = "No app has an address of its own yet.";
+		mocks.apps.mockReturnValue(new Promise(() => {}));
+		const view = renderAt("/settings/guests", () => <GuestsPage />);
+		await view.user.click(
+			await screen.findByRole("button", { name: "Add guest" }),
+		);
+		expect(await screen.findByText("Loading the apps…")).toBeTruthy();
+		expect(screen.queryByText(none)).toBeNull();
+		view.unmount();
+
+		mocks.apps.mockRejectedValue(trpcError("No answer", "X"));
+		const again = renderAt("/settings/guests", () => <GuestsPage />);
+		await again.user.click(
+			await screen.findByRole("button", { name: "Add guest" }),
+		);
+		expect(await screen.findByText("The apps could not be read.")).toBeTruthy();
+		expect(screen.queryByText(none)).toBeNull();
+	});
+
 	it("suggests the short name from the name until it is typed", async () => {
 		const { dialog, user } = await openDialog();
 		await user.type(field(dialog, "Name"), "Kim Example");

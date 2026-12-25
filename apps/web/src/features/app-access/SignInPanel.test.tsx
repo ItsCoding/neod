@@ -459,6 +459,31 @@ describe("SignInDialog", () => {
 		expect(screen.queryByText("without neod’s sign-in")).toBeNull();
 	});
 
+	it("does not say an address the gateway has not loaded opens as before", async () => {
+		stored = address({ live: false, runs: null });
+		open();
+		expect(await screen.findByText("Saved but not live yet")).toBeTruthy();
+		const banner = screen.getByText(/The gateway did not take the change/);
+		expect(banner.textContent).toBe(
+			"The gateway did not take the change. neod has not loaded spotify.lab.example.com into it, so it can’t say how the address opens right now.",
+		);
+	});
+
+	it("says no guests only once the list is read: not while it loads, not when it fails", async () => {
+		mocks.guests.mockReturnValue(new Promise(() => {}));
+		const first = open();
+		expect(await screen.findByText("Loading the guests…")).toBeTruthy();
+		expect(screen.queryByText(/No guests yet/)).toBeNull();
+		first.unmount();
+
+		mocks.guests.mockRejectedValue(trpcError("No answer", "X"));
+		open();
+		expect(
+			await screen.findByText("The guest list could not be read."),
+		).toBeTruthy();
+		expect(screen.queryByText(/No guests yet/)).toBeNull();
+	});
+
 	it("applies the stored settings again without sending the draft", async () => {
 		stored = address({ live: false, runs: "none" });
 		const { user } = open();
