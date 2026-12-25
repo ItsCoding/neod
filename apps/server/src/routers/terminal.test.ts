@@ -639,7 +639,9 @@ describe("terminal router", () => {
 				const changed = await other.terminal.settings.set({ bell: true });
 				expect(changed).toMatchObject({ bell: true, templates: [] });
 			}
-			expect((await t.caller.terminal.settings.get()).templates).toEqual([logs]);
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([
+				logs,
+			]);
 		});
 
 		test("are not written over a connection terminals are refused on", async () => {
