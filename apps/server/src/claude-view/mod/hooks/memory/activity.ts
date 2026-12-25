@@ -164,48 +164,56 @@ export async function spent(
 	return cost.hasUnknownPrice && added <= 0 ? undefined : added;
 }
 
+/** The project the session works in now, and the folder in it (`workedIn`): what is noted counts to that one. */
+interface At {
+	localId: string | undefined;
+	from?: string;
+}
+
 export async function stepped(
 	$: Api,
-	rt: { open?: string; spent?: number },
+	rt: { spent?: number },
+	at: At,
 	e: unknown,
 	result: unknown,
 ): Promise<void> {
 	const usage = object(object(result).usage);
 	if (typeof usage.model !== "string") return;
 	const cost = await spent($, rt);
-	const project = await answered($, rt.open);
+	const project = await answered($, at.localId);
 	if (!project) return;
 	const { turnId, index, agentId } = object(e);
-	await add($, project, [
-		{
-			type: "usage",
-			key: `${String(turnId)}:${typeof agentId === "string" ? agentId : "main"}:${count(index)}`.slice(
-				0,
-				200,
-			),
-			at: await $.clock.now(),
-			model: MODEL.test(usage.model) ? usage.model : "other",
-			agent: typeof agentId === "string",
-			input: count(usage.input_tokens),
-			output: count(usage.output_tokens),
-			cacheRead: count(usage.cache_read_input_tokens),
-			cacheWrite: count(usage.cache_creation_input_tokens),
-			...(cost === undefined ? {} : { cost }),
-		},
-	]);
+	await add(
+		$,
+		project,
+		[
+			{
+				type: "usage",
+				key: `${String(turnId)}:${typeof agentId === "string" ? agentId : "main"}:${count(index)}`.slice(
+					0,
+					200,
+				),
+				at: await $.clock.now(),
+				model: MODEL.test(usage.model) ? usage.model : "other",
+				agent: typeof agentId === "string",
+				input: count(usage.input_tokens),
+				output: count(usage.output_tokens),
+				cacheRead: count(usage.cache_read_input_tokens),
+				cacheWrite: count(usage.cache_creation_input_tokens),
+				...(cost === undefined ? {} : { cost }),
+			},
+		],
+		at.from,
+	);
 }
 
 /** What a Bash call did with git and `gh`, where Claude Code says so. */
-export async function ran(
-	$: Api,
-	open: string | undefined,
-	result: unknown,
-): Promise<void> {
+export async function ran($: Api, at: At, result: unknown): Promise<void> {
 	const did = object(object(object(result).result).gitOperation);
 	const commit = object(did.commit);
 	const pr = object(did.pr);
 	if (typeof commit.sha !== "string" && typeof pr.number !== "number") return;
-	const project = await answered($, open);
+	const project = await answered($, at.localId);
 	if (!project) return;
 	if (typeof commit.sha === "string" && /^[0-9a-f]{4,40}$/.test(commit.sha)) {
 		const key = `activity.claude.${project.localId}`;
@@ -238,15 +246,20 @@ export async function ran(
 		if (!known.includes(number as number))
 			await $.store.set(key, [...known, number].slice(-SHAS_KEPT));
 	} else if (!known.includes(number as number)) return;
-	await add($, project, [
-		{
-			type: "pr",
-			at: await $.clock.now(),
-			number: number as number,
-			action: action as MemoryPrAction,
-			...(address && project.answer === "yes" ? { url: address } : {}),
-		},
-	]);
+	await add(
+		$,
+		project,
+		[
+			{
+				type: "pr",
+				at: await $.clock.now(),
+				number: number as number,
+				action: action as MemoryPrAction,
+				...(address && project.answer === "yes" ? { url: address } : {}),
+			},
+		],
+		at.from,
+	);
 }
 
 /** The first 16 hex digits of the SHA-256 of a text. */

@@ -348,6 +348,13 @@ no "always allow" for it, at any level of the chat, and computers and API tokens
 In a session, `/neo-remember <text>` keeps one thing for the project. The Assistant and Claude Code have the tools
 `memory_search`, `memory_read`, `memory_remember` and `memory_project`.
 
+On a computer, "the project" is that of **the folder the session works in at that moment**, not only the one it was opened
+in: what `/neo-remember` and `memory_remember` keep goes there, a file for Agent files is asked about and kept with it, and
+every memory tool needs that folder's Yes or Only facts. Where it has none, also in a repository of its own inside an
+approved folder, nothing is sent and the answer names the folder. A temporary folder counts as the one the session was opened
+in. Tokens, cost and pull requests are counted to the project worked in too; commits are read from the repository the session
+was opened in. The tools are on the list only while the folder the session was opened in is answered Yes or Only facts.
+
 ## Searching
 
 The Memory app searches what your computers sent: messages, answers, commands with what they printed, and file changes; of a

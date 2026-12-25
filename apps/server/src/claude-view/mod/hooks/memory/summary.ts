@@ -14,6 +14,8 @@ const TOLD_MAX = 8_000;
 
 /** What neod tells a session of this folder: "" for what it has not. */
 export interface Told {
+	/** neod's id of the folder's project. */
+	project: string;
 	facts: string;
 	/** The facts of this computer alone. */
 	own: string;
@@ -49,6 +51,7 @@ export async function askNow(
 	if (localId === rt.open) rt.project = { localId, id: project };
 	const facts = fenced(text, SUMMARY_MAX);
 	return {
+		project,
 		facts,
 		own: fenced(own, SUMMARY_MAX),
 		notes: fenced(notes, TOLD_MAX - (facts ? facts.length + 1 : 0)),
@@ -64,8 +67,9 @@ export async function projectOf(
 	rt: Runtime,
 	localId: string,
 ): Promise<string | undefined> {
-	if (rt.project?.localId !== localId) await askNow($, rt, localId);
-	return rt.project?.localId === localId ? rt.project.id : undefined;
+	if (rt.project?.localId === localId) return rt.project.id;
+	const told = await askNow($, rt, localId);
+	return told && told !== "nothing" ? told.project : undefined;
 }
 
 /** The context of the session's first prompt, once; "" when there is none or neod does not answer in time. */

@@ -67,6 +67,8 @@ export class Neod {
 	recent = "";
 	/** The facts `summary` says are this computer's own. */
 	own = "";
+	/** neod's project of a folder, where it is not "p-garden". */
+	ids = new Map<string, string>();
 	/** Ids of notes and summaries the owner deleted in neod. */
 	deleted = new Set<string>();
 	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
@@ -323,7 +325,7 @@ export class Neod {
 				return approved
 					? {
 							text: this.summary,
-							project: "p-garden",
+							project: this.ids.get(localId) ?? "p-garden",
 							...(this.recent ? { notes: this.recent } : {}),
 							...(this.own ? { own: this.own } : {}),
 							...(gone.length > 0 ? { gone } : {}),

@@ -54,6 +54,7 @@ import {
 	secretsNear,
 	type Tree,
 	treeNear,
+	worktreeOf,
 } from "./scan.js";
 import {
 	type Api,
@@ -113,6 +114,8 @@ export interface Runtime {
 	booted: boolean;
 	/** The project of the folder this session works in. */
 	open?: string;
+	/** Another one a memory tool was last called in. */
+	worked?: string;
 	/** The folders this session was found to run in. */
 	here: Set<string>;
 	/** The turn that is going on. */
@@ -613,6 +616,8 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 		if (
 			!silent(project) &&
 			((project.localId === rt.open && !project.quiet) ||
+				// the folder a tool is called from: neod is asked what stands for it
+				(project.localId === rt.worked && approved(project)) ||
 				(project.pending && project.answer === "no") ||
 				// told that something waits, which is over
 				(project.toldWaits && !project.waits) ||
@@ -1031,6 +1036,65 @@ export async function approvedFolder(
 	if (unclear !== undefined || !own.every((root) => roots.includes(root)))
 		return;
 	return localId;
+}
+
+/** Where the session works now, and the project that is. */
+export interface Worked {
+	/** Undefined: nobody was asked about that folder. */
+	localId: string | undefined;
+	/** The folder, where it lies in that project: what is reported from there names it. */
+	from?: string;
+	cwd: string;
+}
+
+/**
+ * The project of the folder the session works in now, by the rule rows go by: the recorded one with the nearest folder
+ * around it, unless a repository of its own lies between, or that folder may have become another project. A temporary
+ * folder is the session's own.
+ */
+export async function workedIn($: Api, rt: Runtime): Promise<Worked> {
+	const cwd = await $.session.cwd();
+	const real = await realPathOf($, cwd);
+	const [best] = Object.values(await loadProjects($))
+		.flatMap((project) =>
+			project.roots
+				.filter((root) => inside(real, root))
+				.map((root) => ({ project, root: normalPath(root) })),
+		)
+		.sort(
+			(a, b) =>
+				b.root.length - a.root.length ||
+				Number(b.project.localId === rt.open) -
+					Number(a.project.localId === rt.open),
+		);
+	if (
+		best &&
+		!best.project.parted?.some((root) => normalPath(root) === best.root) &&
+		!(await ownRepository($, real, best.root))
+	)
+		return { localId: best.project.localId, from: cwd, cwd };
+	const temps = await tempsOf($, await homesOf($));
+	const temporary = temps.some((temp) => inside(real, temp));
+	return { localId: temporary ? rt.open : undefined, cwd };
+}
+
+/** Whether a repository of its own lies between a folder and the project's, at or above the folder. */
+async function ownRepository(
+	$: Api,
+	folder: string,
+	root: string,
+): Promise<boolean> {
+	for (
+		let at = normalPath(folder);
+		at !== root && at !== parentOf(at);
+		at = parentOf(at)
+	)
+		if (
+			(await $.fs.exists(`${at}/.git`).catch(() => false)) &&
+			!(await worktreeOf($, at, root))
+		)
+			return true;
+	return false;
 }
 
 /**

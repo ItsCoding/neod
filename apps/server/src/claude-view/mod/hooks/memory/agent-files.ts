@@ -4,7 +4,7 @@
 
 import { shownChange, visibleText } from "./memory-diff.js";
 import { choose } from "./question.js";
-import { approvedFolder, post, type Runtime } from "./send.js";
+import { approvedProject, post, type Runtime } from "./send.js";
 import { type Api, loadProjects } from "./state.js";
 import { projectOf } from "./summary.js";
 
@@ -68,16 +68,17 @@ const BREAK = {
 	"break-gone": " Also, the line break at the end goes.",
 };
 
-/** What stands above the lines of a change, those lines, and how many come and go. */
+/** What stands above the lines of a change, those lines, and how many come and go; `of`: the project it is kept with. */
 function writing(
 	name: string,
 	text: string,
 	shown: Shown,
+	of: string,
 ): { head: string; lines: string[]; counts: string } {
 	const bytes = many(new TextEncoder().encode(text).length, "byte");
 	// where what is there is no text, every line of the new one is new
 	const change = shownChange(shown.text ?? "", text);
-	const what = `Claude wants to write “${visibleText(name)}” into neod's Agent files: ${bytes}`;
+	const what = `Claude wants to write “${visibleText(name)}” into neod's Agent files, kept with the project “${of}”: ${bytes}`;
 	const head = !shown.exists
 		? `${what}, a new file of ${many(change.added, "line")}.`
 		: shown.text === null
@@ -96,8 +97,9 @@ async function askToWrite(
 	name: string,
 	text: string,
 	shown: Shown,
+	of: string,
 ): Promise<boolean> {
-	const { head, lines, counts } = writing(name, text, shown);
+	const { head, lines, counts } = writing(name, text, shown, of);
 	const first = lines.slice(0, IN_QUESTION);
 	const rest = lines.slice(IN_QUESTION);
 	const question = (after: string) =>
@@ -157,16 +159,17 @@ export async function askThenChange(
 	const refused = writes
 		? "Not written: the person at the terminal did not say yes."
 		: "Not deleted: the person at the terminal did not say yes.";
+	const of = visibleText((await loadProjects($))[localId]?.name ?? "");
 	const said = writes
-		? await askToWrite($, file, text as string, shown)
+		? await askToWrite($, file, text as string, shown, of)
 		: (await choose(
 				$,
-				`Claude wants to delete “${visibleText(file)}” from neod's Agent files (${many(shown.size ?? 0, "byte")}). It goes to the folder's trash for 30 days. Delete it?`,
+				`Claude wants to delete “${visibleText(file)}” from neod's Agent files (${many(shown.size ?? 0, "byte")}), for the project “${of}”. It goes to the folder's trash for 30 days. Delete it?`,
 				["Yes, delete it", "No"],
 			)) === 0;
 	if (!said) return refused;
 	// while the question stood there, the folder or its answer may have become another one
-	if ((await approvedFolder($, rt)) !== localId) return refused;
+	if (!(await approvedProject($, rt, localId))) return refused;
 	if (await mayNotChange($, rt, localId)) return refused;
 	const done = await call($, rt, name, { ...taken, project, base: shown.base });
 	return done ?? AWAY;
