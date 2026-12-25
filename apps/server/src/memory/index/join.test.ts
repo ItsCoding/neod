@@ -29,13 +29,12 @@ describe("joinHits", () => {
 	});
 
 	it("lets an English-only hit stand among the first three with balance", () => {
-		expect(names(joinHits([german], [])).slice(0, 3)).toContain("en");
+		const joined = joinHits([german], [], { balance: true });
+		expect(names(joined).slice(0, 3)).toContain("en");
 	});
 
-	it("keeps the meaning order without balance", () => {
-		expect(names(joinHits([german], [], { balance: false }))).toEqual(
-			names(german),
-		);
+	it("keeps the meaning order unless balance is asked for", () => {
+		expect(names(joinHits([german], []))).toEqual(names(german));
 	});
 
 	it("takes the languages in turns, the better score first, unclear in all three", () => {
@@ -47,7 +46,13 @@ describe("joinHits", () => {
 			hit("c1", 0.5, "code"),
 		];
 		// turn 1: d1 (de), u (first of en and of code); turn 2: d2, e1, c1
-		expect(names(joinHits([list], []))).toEqual(["d1", "u", "d2", "e1", "c1"]);
+		expect(names(joinHits([list], [], { balance: true }))).toEqual([
+			"d1",
+			"u",
+			"d2",
+			"e1",
+			"c1",
+		]);
 	});
 
 	it("gives no key twice, and keys differ by session, number and part", () => {

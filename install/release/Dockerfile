@@ -48,9 +48,9 @@ ARG PNPM_VERSION
 ARG PNPM_SHA256
 ARG NEO_VERSION
 
-# Compilers for node-gyp, in case a native module has no prebuilt binary for this target.
+# Compilers for node-gyp, in case a native module has no prebuilt binary for this target; unzip for build-vec1.sh.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl xz-utils python3 make g++ \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils unzip python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
 
 # Node from the official tarball, SHA-256 checked against the pinned list in the repo.
@@ -76,6 +76,8 @@ RUN set -eux; \
 WORKDIR /src
 COPY . .
 RUN pnpm install --frozen-lockfile
+# The vector extension of Memory's search index, from the pinned SQLite source release (its SHA-256 is in the script).
+RUN sh install/release/build-vec1.sh /out-vec1
 RUN pnpm exec tsc -b apps/server
 RUN pnpm --filter @neo/web build
 
@@ -87,6 +89,9 @@ RUN set -eux; \
     mkdir -p /out/neo; \
     pnpm --filter @neo/server deploy --prod --config.inject-workspace-packages=true /out/neo/app; \
     cp -R apps/web/dist /out/neo/web; \
+    mkdir -p /out/neo/app/native; \
+    cp /out-vec1/vec1.so /out/neo/app/native/vec1.so; \
+    (cd /out/neo/app && node -e 'const D = require("better-sqlite3"); new D(":memory:").loadExtension("./native/vec1.so")'); \
     printf '%s\n' "$NEO_VERSION" > /out/neo/VERSION; \
     (cd /out/neo/app && npm pkg set version="$NEO_VERSION"); \
     test -f /out/neo/app/dist/main.js; \

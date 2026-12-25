@@ -273,10 +273,12 @@ describe("search", () => {
 		// by words only: every word of the question was searched
 		expect(loading.conversations[0]?.best.marks.length).toBeGreaterThan(1);
 		meaning = "on";
-		// by meaning too: a long question without a name searches no word, so none is marked
+		// by meaning too: the words are searched and marked the same way
 		const both = await ask({ q: "why does the reload fail" });
 		expect(both.meaning).toBeUndefined();
-		expect(both.conversations[0]?.best.marks).toEqual([]);
+		expect(both.conversations[0]?.best.marks).toEqual(
+			loading.conversations[0]?.best.marks,
+		);
 		meaning = "off";
 		expect((await ask()).meaning).toBe("off");
 	});

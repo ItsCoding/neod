@@ -73,10 +73,37 @@ describe("neo-memory.service", () => {
 		expect(directives(unit, "BindReadOnlyPaths")).toEqual([
 			"/var/lib/neo/memory-model",
 		]);
-		expect(directives(unit, "InaccessiblePaths")).toEqual([
-			"-/etc/neo -/var/lib/neo-gateway",
-		]);
+		// neod's other folders, the bind mounts of a NAS share (Notes in clear), the shares themselves and all of /srv: the
+		// stacks with their .env files, and with the state lock the volume, through which /var/lib/neo would be reached again
+		const hidden = directives(unit, "InaccessiblePaths").join(" ");
+		expect(hidden.split(" ").sort()).toEqual(
+			[
+				"-/etc/neo",
+				"-/var/lib/neo-gateway",
+				"-/var/lib/neo-caddy",
+				"-/var/lib/neo-update",
+				"-/var/lib/neonotesnas",
+				"-/var/lib/neomemorynas",
+				"-/mnt/neo",
+				"-/srv",
+			].sort(),
+		);
 		expect(directives(unit, "EnvironmentFile")).toEqual([]);
+	});
+
+	test("hides every folder that neod writes and the index does not need", () => {
+		const hidden = directives(unit, "InaccessiblePaths")
+			.concat(directives(unit, "TemporaryFileSystem"))
+			.join(" ")
+			.split(" ")
+			.map((path) => path.replace(/^-/, "").replace(/:ro$/, ""));
+		const covered = (path: string) =>
+			hidden.some((at) => path === at || path.startsWith(`${at}/`));
+		const written = directives(read("units/neo.service"), "ReadWritePaths")
+			.join(" ")
+			.split(" ")
+			.map((path) => path.replace(/^-/, ""));
+		expect(written.filter((path) => !covered(path))).toEqual([]);
 	});
 
 	test("is sandboxed like neo.service", () => {
@@ -94,7 +121,10 @@ describe("neo-memory.service", () => {
 			"SystemCallFilter",
 			"SystemCallErrorNumber",
 		])
-			expect(directives(unit, key), key).toEqual(directives(neo, key));
+			expect(directives(unit, key), key).toEqual(
+				// capset is neod's own exception, for setpriv before Compose: the index starts no such program
+				directives(neo, key).filter((value) => value !== "capset"),
+			);
 	});
 
 	test("runs the index process of the release", () => {

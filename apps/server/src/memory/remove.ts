@@ -107,6 +107,8 @@ export function createRemoval(deps: {
 			.select({
 				id: memorySession.id,
 				projectId: memorySession.projectId,
+				deviceId: memorySession.deviceId,
+				externalId: memorySession.externalId,
 				rows: memorySession.rows,
 				bytes: memorySession.bytes,
 			})
@@ -246,11 +248,14 @@ export function createRemoval(deps: {
 		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 	}
 
-	const sessionRecords = (list: Found, facts?: "kept"): Decision[] =>
+	/** What the list says about conversations that are deleted: with it their computers cannot send them again. */
+	const noted = (list: Found, facts?: "kept"): Decision[] =>
 		list.map((s) => ({
 			kind: "session",
 			project: s.projectId,
 			id: s.id,
+			device: s.deviceId,
+			external: s.externalId,
 			at: clock(),
 			facts,
 		}));
@@ -259,7 +264,7 @@ export function createRemoval(deps: {
 
 	/** What the keep time deletes: conversations only. */
 	async function deleteOld(list: Found) {
-		note(sessionRecords(list, "kept"));
+		note(noted(list, "kept"));
 		drawn?.aged(list.map((s) => s.id));
 		await remove(list);
 		return sizeOf(list);
@@ -271,7 +276,7 @@ export function createRemoval(deps: {
 		const whole = wholeFolders(what);
 		// looked up now: by age, a fact goes with its conversation
 		const facts = drawn?.matching(what) ?? [];
-		note([...sessionRecords(list), ...factRecords(facts)]);
+		note([...noted(list), ...factRecords(facts)]);
 		// first: a conversation that goes takes with it what its facts are found by
 		await drawn?.remove(what, facts, {
 			whole: [...whole],
@@ -360,6 +365,7 @@ export function createRemoval(deps: {
 				const what = { forget: projectId };
 				const facts = drawn?.matching(what) ?? [];
 				note([
+					...noted(found(eq(memorySession.projectId, projectId))),
 					{ kind: "project", id: projectId, at: clock() },
 					...factRecords(facts),
 				]);

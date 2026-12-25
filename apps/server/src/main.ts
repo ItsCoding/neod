@@ -43,6 +43,7 @@ import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
+import { wallJobEnv, wallOptions } from "./stacks/wall-options.js";
 import { folderFailureText } from "./startup-error.js";
 import {
 	isStateLockedOrBroken,
@@ -317,6 +318,8 @@ const host = createHost(
 		helper: { socket: env.NEO_HELPER_SOCKET },
 		caddy: { socket: env.NEO_CADDY_SOCKET, bin: env.NEO_CADDY_BIN },
 		mockNetflows: env.NEO_MOCK_FLOWS === "e2e" ? E2E_FLOWS : undefined,
+		// what Compose may open (docs/stack-files.md): the owner switches it off in neo.env only
+		docker: wallOptions(process.env),
 		mockDocker: env.NEO_MOCK_VOLUMES ? { demoVolumes: true } : undefined,
 		mockVm: env.NEO_MOCK_POOL_BYTES
 			? { poolBytes: env.NEO_MOCK_POOL_BYTES }
@@ -512,6 +515,8 @@ const app = await createApp({
 						NEO_ORIGINS: origins.join(","),
 						NEO_STACKS_ROOT: env.NEO_STACKS_ROOT,
 						NEO_STACKS_STATE: env.NEO_STACKS_STATE,
+						// the owner's switch for the limit on what Compose may open
+						...wallJobEnv(process.env),
 						NEO_RESTIC_CACHE: env.NEO_RESTIC_CACHE,
 						// G1-8 m-29: neo's folders, so the deploy-time gate refuses them as bind sources where neo.env puts them
 						NEO_JOBS_DIR: env.NEO_JOBS_DIR,

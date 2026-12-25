@@ -61,7 +61,7 @@ export class MachineFilesRefusal extends NeoError {
 		code: ConstructorParameters<typeof NeoError>[0],
 		message: string,
 	) {
-		super(code, message);
+		super(code, message, true);
 		this.name = "MachineFilesRefusal";
 	}
 }
@@ -74,6 +74,9 @@ const STOPPED: Record<Exclude<Machine["state"], "running">, string> = {
 	crashed: "has crashed",
 	suspended: "is suspended",
 };
+
+/** ssh's words when the other side does not take the key it was offered. */
+const KEY_REFUSED = /Permission denied \([^)]*publickey/;
 
 /** A terminal target that is a second server. Not `local`: a machine may be called that, and no added server is. */
 const isSecondServer = (target: string) =>
@@ -222,8 +225,11 @@ export class MachineFiles {
 			if (error.own !== undefined) return view("notstarted", error.own);
 			const { cause } = error;
 			// neod's own sentence about a changed key; ssh's words about anything else are not shown
-			return cause instanceof NeoError && cause.code === "CONFLICT"
-				? view("hostkey", cause.message)
+			if (cause instanceof NeoError && cause.code === "CONFLICT")
+				return view("hostkey", cause.message);
+			// ssh got an answer and was turned away: the machine is there, so it must not read as silent
+			return cause instanceof Error && KEY_REFUSED.test(cause.message)
+				? view("keyrefused")
 				: view("unreachable");
 		}
 		if (probe.ok) return view("ready");

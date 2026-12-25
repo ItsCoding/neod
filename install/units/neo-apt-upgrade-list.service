@@ -1,5 +1,5 @@
 [Unit]
-Description=neod: apt-get install --only-upgrade for the packages of a list (nothing removed; the simulation refuses a new package)
+Description=neod: upgrade the packages of a list (nothing removed; no new package but a Debian security kernel)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +7,9 @@ Wants=network-online.target
 # /var/lib/neo-apt/upgrade-list.txt after it checked every name against the last check; the fixed script reads the list,
 # checks the names again, simulates the install and refuses (exit 3, `neo-refused:` in the log) when the simulation shows a
 # removal, a new package or a package that is not in the list. Only then it installs, with --no-remove, the old
-# configuration files kept, and the same fixed options as neo-apt-upgrade.service. The command line is fixed here: no
+# configuration files kept, and the same fixed options as neo-apt-upgrade.service. The one exception to "no new package":
+# when the list starts with `+security-kernel`, neo-apt-security-kernel.sh installs the Debian security kernel afterwards,
+# chosen from apt's own data. The command line is fixed here: no
 # caller reaches it, and the environment of the unit sets no NEO_APT_GET (that is for tests).
 # needrestart is told not to restart services by itself (NEEDRESTART_SUSPEND); neo asks it afterwards (neo-apt-needrestart).
 # It survives a restart of neo.service; neo reads the state with `systemctl show` and the log through the helper.

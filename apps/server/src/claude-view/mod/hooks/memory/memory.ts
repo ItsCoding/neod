@@ -19,7 +19,7 @@ export interface MemoryRow {
 
 export interface HelloRequest {
 	v: 1;
-	folders: { localId: string; name: string }[];
+	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];
 }
 
 export interface HelloProject {
@@ -28,6 +28,8 @@ export interface HelloProject {
 	older: boolean | null;
 	revision: number;
 	take?: true;
+	now: number;
+	yesAt?: number;
 }
 
 export interface AnswerRequest {
@@ -45,6 +47,7 @@ export interface RowsRequest {
 	localId: string;
 	session: string;
 	title?: string;
+	yesAt?: number;
 	rows: MemoryRow[];
 	waiting?: number;
 }

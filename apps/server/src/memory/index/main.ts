@@ -2,7 +2,7 @@ import { createServer } from "node:net";
 import { availableParallelism } from "node:os";
 import { memoryDirs } from "../location.js";
 import { embedderFrom, indexThreads } from "./embed.js";
-import { plainStore } from "./store-memory.js";
+import { engine } from "./engine.js";
 import { serveConnection } from "./transport.js";
 import { createWorker } from "./worker.js";
 
@@ -46,8 +46,7 @@ async function leave() {
 
 const worker = createWorker({
 	dir: dirs.index,
-	// until the database is chosen
-	store: plainStore,
+	store: engine,
 	embedder: embedderFrom(dirs.model, indexThreads(availableParallelism())),
 	clock: Date.now,
 	idleMs: idleMs > 0 ? idleMs : undefined,

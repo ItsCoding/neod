@@ -139,6 +139,7 @@ beforeEach(() => {
 		wallpaperDir: at("var", "desktop", "wallpaper"),
 		iconsDir: at("var", "desktop", "icons"),
 		notesDir: at("var", "notes"),
+		memoryRestoredDir: at("var", "memory-restored"),
 		envFile: at("etc", "neo.env"),
 	};
 	calls = [];

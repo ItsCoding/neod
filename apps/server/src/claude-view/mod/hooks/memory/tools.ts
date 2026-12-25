@@ -4,9 +4,8 @@
 
 import { levelFromQuote } from "./memory-quote.js";
 import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
-import { clean } from "./rows.js";
-import { post, type Runtime } from "./send.js";
-import { type Api, loadProjects, stopped } from "./state.js";
+import { approvedFolder, passTexts, post, type Runtime } from "./send.js";
+import { type Api, stopped } from "./state.js";
 import { projectOf } from "./summary.js";
 
 /** The longest text `/neo-remember` and `memory_remember` keep. */
@@ -14,20 +13,6 @@ const TEXT_MAX = 500;
 const NOT_REMEMBERED = "neod does not remember this project.";
 const AWAY = "neod cannot be reached right now, so memory is not available.";
 const SECRET = "Not stored: it looks like a key or password.";
-
-/** The record of the session's folder while neod may be asked about it: answered Yes or Only facts, here and there. */
-export async function approvedFolder(
-	$: Api,
-	rt: Runtime,
-): Promise<string | undefined> {
-	const localId = rt.open;
-	if (!localId || rt.refused) return;
-	const project = (await loadProjects($))[localId];
-	const tells = (answer: unknown) => answer === "yes" || answer === "facts";
-	if (!project || project.pending || !tells(project.answer)) return;
-	const server = rt.server.get(localId);
-	return server && !tells(server.answer) ? undefined : localId;
-}
 
 /** Puts the tools on the session's list, or takes them off, as the folder's answer says now. */
 export async function offerTools($: Api, rt: Runtime): Promise<void> {
@@ -104,7 +89,9 @@ export async function rememberCommand(
 		if (reason) return reason;
 		const localId = await approvedFolder($, rt);
 		if (!localId) return NOT_REMEMBERED;
-		if ((await clean($, text)) !== text) return SECRET;
+		const passed = await passTexts($, rt, [text]);
+		if (!passed) return NOT_REMEMBERED;
+		if (passed[0] !== text) return SECRET;
 		if ([...text].length > TEXT_MAX)
 			return `Not stored: it is longer than ${TEXT_MAX} characters.`;
 		return await keep($, rt, localId, text, undefined);
@@ -125,13 +112,22 @@ export async function callTool(
 		if (!localId) return NOT_REMEMBERED;
 		// the tool's own arguments and nothing else of the call, each text cleaned
 		const args: Record<string, unknown> = {};
-		let secret = false;
+		const texts: [string, string][] = [];
 		for (const key of Object.keys(MEMORY_TOOLS[name].inputSchema.properties)) {
 			const value = call[key];
-			if (typeof value === "string") {
-				args[key] = await clean($, value);
-				secret ||= args[key] !== value;
-			} else if (typeof value === "number") args[key] = value;
+			if (typeof value === "string") texts.push([key, value]);
+			else if (typeof value === "number") args[key] = value;
+		}
+		const passed = await passTexts(
+			$,
+			rt,
+			texts.map(([, value]) => value),
+		);
+		if (!passed) return NOT_REMEMBERED;
+		let secret = false;
+		for (const [at, [key, value]] of texts.entries()) {
+			args[key] = passed[at];
+			secret ||= passed[at] !== value;
 		}
 		if (name === "memory_remember") {
 			if (secret) return SECRET;

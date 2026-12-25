@@ -170,7 +170,7 @@ function IndexStatus({ storage }: { storage: MemoryStorage }) {
 	return (
 		<div className="mm-gap">
 			<p className="t12 dim">
-				The search index takes {formatBytes(indexBytes)} on neod’s disk.
+				The search index takes {memorySize(indexBytes)} on neod’s disk.
 			</p>
 			{lines.map((line) => (
 				<p className="muted mt8" key={line} role="status">
@@ -601,11 +601,36 @@ function Cards({
 			</Section>
 
 			<Banner title="Secrets">
-				Known forms of keys, tokens, passwords and private keys are removed on
-				the computer, before anything is sent. This finds much, not everything.
-				The content of .env files and key files is never sent. An answer that
-				quotes a file Claude read is sent as it was written.
+				Known forms of keys, tokens, passwords and private keys, and what the
+				project’s .env files and key files hold, are removed on the computer
+				before anything is sent. Of a command that reaches another folder, only
+				the program’s name is sent. This finds much, not everything: a value
+				that a program changed or split, that stands in a picture, or that is
+				only in a file with an ordinary name can still go. An answer that quotes
+				any other file Claude read is sent as it was written.
 			</Banner>
+			{storage.tooLarge?.length ? (
+				<Banner kind="warn" title="Projects too large to look through">
+					{storage.tooLarge
+						.map((one) => `${visible(one.project)} on ${visible(one.computer)}`)
+						.join(", ")}
+					. Not every folder could be searched for .env and key files, so of
+					commands only the program’s name is sent. Messages, answers and file
+					changes are sent; what such a file holds is found in them by its form
+					and name only.
+				</Banner>
+			) : null}
+			{storage.waits?.length ? (
+				<Banner kind="warn" title="Projects that wait on their computer">
+					{storage.waits
+						.map((one) => `${visible(one.project)} on ${visible(one.computer)}`)
+						.join(", ")}
+					. A folder of the project is gone, empty or replaced, or a file in it
+					cannot be read, so what was written there is not sent for now. Claude
+					Code says there which folder it is. No for the project ends the
+					waiting.
+				</Banner>
+			) : null}
 
 			{open?.type === "move" ? (
 				open.to === "nas" ? (

@@ -16,7 +16,15 @@ import {
 	type MockCaddy,
 } from "@neo/host";
 import { SleepSettings } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	type MockInstance,
+	test,
+	vi,
+} from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
@@ -30,6 +38,7 @@ import {
 	waitFor,
 } from "../stacks/test-support.js";
 import { StackSleep } from "./service.js";
+import { AccessLog } from "./signals.js";
 
 const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
 const HOST = "demo.lab.example.test";
@@ -41,6 +50,8 @@ let gateway: Gateway;
 let sleep: StackSleep;
 let heartbeat: Server;
 let dir: string;
+/** Each line neod has read from the access log, Caddy's pings included (nothing outside `AccessLog` shows those). */
+let read: MockInstance<(text: string) => void>;
 
 const path = (name: string) => join(dir, name);
 
@@ -58,6 +69,10 @@ const quiet = (activity: ActivityDriver): ActivityDriver => ({
 });
 
 beforeEach(async () => {
+	read = vi.spyOn(
+		AccessLog.prototype as unknown as { line(text: string): void },
+		"line",
+	);
 	h = stackHarness();
 	dir = mkdtempSync(join(tmpdir(), "neo-s-"));
 	fake = await startFakeCloudflare({
@@ -131,6 +146,7 @@ afterEach(async () => {
 	await fake.close();
 	await h.close();
 	rmSync(dir, { recursive: true, force: true });
+	read.mockRestore();
 });
 
 interface Gate {
@@ -216,6 +232,25 @@ function logLine(host: string, status = 200): Promise<void> {
 	});
 }
 
+/**
+ * Lets `n` minutes pass, one tick each. The clock moves on only when neod has read what this minute put into the log
+ * (the ping the tick sent and the visitor's line). A minute is more than half of what makes the log count as dead, so a
+ * ping still on its way when the clock moves reads as a missed one, and the idle time starts again.
+ */
+async function minutes(n: number, visit?: () => Promise<void>) {
+	for (let i = 0; i < n; i++) {
+		h.now.value += 60_000;
+		const expected =
+			read.mock.calls.length + (heartbeat?.listening ? 1 : 0) + (visit ? 1 : 0);
+		await visit?.();
+		await sleep.tick();
+		await waitFor(
+			() => read.mock.calls.length >= expected,
+			"the access log was read",
+		);
+	}
+}
+
 /** Caddy's heartbeat server: a ping becomes a log line. */
 async function caddyHeartbeat(): Promise<void> {
 	heartbeat = createServer((req, res) => {
@@ -267,23 +302,15 @@ describe.each([
 
 	test("it falls asleep by itself only while the log is alive and quiet", async () => {
 		await sleep.save("demo", settings(mode));
-		const minute = async (n: number, each?: () => Promise<void>) => {
-			for (let i = 0; i < n; i++) {
-				h.now.value += 60_000;
-				await each?.();
-				await sleep.tick();
-				await new Promise((r) => setTimeout(r, 10));
-			}
-		};
 		// no heartbeat: a dead log counts as activity, for ever
-		await minute(30);
+		await minutes(30);
 		expect(await state()).toBe("awake");
 		await caddyHeartbeat();
 		// requests keep it awake
-		await minute(30, () => logLine(HOST));
+		await minutes(30, () => logLine(HOST));
 		expect(await state()).toBe("awake");
 		// a refused visitor does not
-		await minute(20, () => logLine(HOST, 403));
+		await minutes(20, () => logLine(HOST, 403));
 		await waitFor(async () => (await state()) === "asleep", "asleep");
 		expect(await containers()).toEqual([asleep]);
 		expect(marked()).toHaveLength(1);
@@ -294,13 +321,11 @@ describe.each([
 		await caddyHeartbeat();
 		// the stack's data changes behind the sleeper's back (here: it is no longer deployed)
 		h.db.$client.prepare("update stack set deployed_rev = null").run();
-		for (let i = 0; i < 30; i++) {
-			h.now.value += 60_000;
-			await sleep.tick();
-			await new Promise((r) => setTimeout(r, 10));
-		}
+		await minutes(30);
 		await new Promise((r) => setTimeout(r, 100));
 		expect(await state()).toBe("awake");
+		// and not for want of a signal: the log is alive and the stack quiet
+		expect((await sleep.view("demo")).status?.staysAwake).toBeNull();
 		expect(await containers()).toEqual(["running"]);
 		expect(marked()).toEqual([]);
 	});

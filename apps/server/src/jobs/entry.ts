@@ -6,6 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
 import { cleanBoxKeyLeftovers, createHost, type HostDrivers } from "@neo/host";
 import { JobId, type JobStep, NeoError } from "@neo/shared";
+import { wallOptions } from "../stacks/wall-options.js";
 import {
 	readRunningRelease,
 	releaseRootOfModule,
@@ -21,6 +22,7 @@ import {
 } from "./files.js";
 import { enabledJobKinds } from "./kinds/index.js";
 import { vmLayerJob } from "./kinds/vm-layer.js";
+import { leave } from "./leave.js";
 import { LineRedactor, redact } from "./redact.js";
 import type { JobContext, JobImpl } from "./service.js";
 
@@ -152,7 +154,10 @@ async function main(): Promise<void> {
 		process.once(signal, () => controller.abort());
 	const host = createHost(
 		{ NEO_HOST: process.env.NEO_HOST === "mock" ? "mock" : "real" },
-		{ vm: { tpmLiveSnapshots: process.env.NEO_TPM_LIVE_SNAPSHOTS === "1" } },
+		{
+			vm: { tpmLiveSnapshots: process.env.NEO_TPM_LIVE_SNAPSHOTS === "1" },
+			docker: wallOptions(process.env),
+		},
 	);
 	let boxes: JobBoxes | null = null;
 	let code: number;
@@ -193,7 +198,7 @@ async function main(): Promise<void> {
 	}
 	flushOut();
 	flushErr();
-	process.stdout.write("", () => process.exit(code));
+	leave(code);
 }
 
 const self = process.argv[1];

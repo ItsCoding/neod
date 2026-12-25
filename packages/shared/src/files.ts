@@ -251,6 +251,8 @@ export const FilesMachineState = z.enum([
 	"node",
 	/** Another host key than the one neod knows. */
 	"hostkey",
+	/** The machine does not take neod's key. */
+	"keyrefused",
 	"unreachable",
 	"ready",
 ]);

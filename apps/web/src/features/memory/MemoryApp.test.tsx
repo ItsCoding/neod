@@ -329,6 +329,20 @@ describe("search", () => {
 		expect(api.memory.receiving.confirmKeep.mutate).toHaveBeenCalled();
 	});
 
+	test("after a restore it says how many conversations are listed without their content", async () => {
+		api.memory.receiving.state.query.mockResolvedValue({
+			open: true,
+			reason: null,
+			confirmKeep: { keepMonths: 3, lost: 2 },
+		});
+		renderMemory("/memory");
+		expect(
+			await text(
+				/2 conversations are listed without their content: the restored backup did not hold it/,
+			),
+		).toBeDefined();
+	});
+
 	test("says that a restore is still being finished, with nothing to confirm", async () => {
 		api.memory.receiving.state.query.mockResolvedValue({
 			open: false,
@@ -362,6 +376,21 @@ describe("a conversation", () => {
 			conversation(rows, { next: 46 }),
 		);
 	});
+	test("shows a paste as text, without the marks around it", async () => {
+		api.memory.conversations.get.query.mockResolvedValue(
+			conversation(
+				[
+					row(1, {
+						text: '<pasted_content id="a1">\nTypeError: x\n</pasted_content id="a1">\nWhy does it fail?',
+					}),
+				],
+				{ next: 2 },
+			),
+		);
+		renderMemory("/memory/c/s-pdf");
+		const shown = await text(/Why does it fail/);
+		expect(shown.textContent).toBe("TypeError: x\nWhy does it fail?");
+	});
 
 	test("a command whose output was left out says so, another one says it had none", async () => {
 		api.memory.conversations.get.query.mockResolvedValue(
@@ -376,7 +405,7 @@ describe("a conversation", () => {
 		await user.click(screen.getByText("mkdir dist"));
 		const [left, none] = container.querySelectorAll("details");
 		expect(left?.textContent).toContain(
-			"Output left out: the command may reach a secret file or a place outside the project",
+			"Output left out: the command may reach a secret file or a place outside the project, or neod cannot follow it",
 		);
 		expect(left?.textContent).not.toContain("No output");
 		expect(none?.textContent).toContain("No output");
@@ -754,6 +783,26 @@ describe("computers", () => {
 });
 
 describe("storage and settings", () => {
+	test("says which projects are too large to be looked through", async () => {
+		api.memory.storage.get.query.mockResolvedValue(
+			storage({ tooLarge: [{ project: "photos", computer: "laptop" }] }),
+		);
+		renderMemory("/memory/storage");
+		expect((await text(/photos on laptop/)).textContent).toContain(
+			"of commands only the program’s name is sent",
+		);
+	});
+
+	test("says of which projects something waits on the computer", async () => {
+		api.memory.storage.get.query.mockResolvedValue(
+			storage({ waits: [{ project: "photos", computer: "laptop" }] }),
+		);
+		renderMemory("/memory/storage");
+		expect((await text(/photos on laptop/)).textContent).toContain(
+			"gone, empty or replaced",
+		);
+	});
+
 	for (const [files, sentence] of [
 		[
 			3,
@@ -777,7 +826,7 @@ describe("storage and settings", () => {
 		expect(await text("240 MB")).toBeDefined();
 		expect(screen.getByText("3 sessions, compressed")).toBeDefined();
 		expect(screen.getByText("212 GB free")).toBeDefined();
-		expect(screen.getByText(/This finds much, not everything\./)).toBeDefined();
+		expect(screen.getByText(/This finds much, not everything:/)).toBeDefined();
 		expect(screen.getByText("Nothing chosen")).toBeDefined();
 		expect(
 			(

@@ -14,6 +14,7 @@ import {
 import type { HelperOp } from "@neo/shared";
 import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
 import { SystemdRunner } from "../jobs/systemd-runner.js";
+import { wallOptions } from "../stacks/wall-options.js";
 import { dockerSocket, loginDir, neoEnv, removeLeftLogins } from "./box-env.js";
 import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
 import type { LayerOpsDeps } from "./layer-ops.js";
@@ -64,19 +65,28 @@ function vmDriver(): AgentVm | undefined {
  * Whether one runs is asked at every call. A registry login of a pull is written below the session's runtime folder (in memory)
  * when there is one.
  */
-async function dockerDriver(): Promise<DockerDriver | undefined> {
+async function dockerDriver(
+	wall: string | null,
+): Promise<DockerDriver | undefined> {
 	if (process.env.NEO_AGENT_MOCK === "1")
 		return createMockDocker({ seed: "box-2" });
 	if ((await neoEnv("NEO_DOCKER")) === "0") return undefined;
 	const runtime = process.env.XDG_RUNTIME_DIR;
-	return createRealDocker(runtime ? { tmpDir: runtime } : {});
+	return createRealDocker({
+		...(runtime ? { tmpDir: runtime } : {}),
+		...wallOptions({ NEO_COMPOSE_WALL: wall ?? undefined }),
+	});
 }
 
 /**
  * The stacks of this box: an apply is a unit of the same shape as a job of the panel (stage 66 lets `neo` start it). A dev-mode
  * box in a child process has none.
  */
-function stackDeps(docker: DockerDriver | undefined): StackOpsDeps | undefined {
+function stackDeps(
+	docker: DockerDriver | undefined,
+	/** `NEO_COMPOSE_WALL` of this box's neo.env: its units do not see that file. */
+	wall: string | null,
+): StackOpsDeps | undefined {
 	if (process.env.NEO_AGENT_MOCK === "1") return undefined;
 	const roots = { projects: "/srv/stacks", state: "/var/lib/neo/stacks" };
 	const jobsRoot = "/var/lib/neo/jobs";
@@ -94,6 +104,7 @@ function stackDeps(docker: DockerDriver | undefined): StackOpsDeps | undefined {
 			NEO_JOBS_DIR: jobsRoot,
 			NEO_STACKS_ROOT: roots.projects,
 			NEO_STACKS_STATE: roots.state,
+			...(wall ? { NEO_COMPOSE_WALL: wall } : {}),
 		},
 		docker,
 		dockerHere: dockerSocket,
@@ -128,7 +139,8 @@ function layerDeps(): LayerOpsDeps | undefined {
 }
 
 export async function createFullOps(release: string) {
-	const docker = await dockerDriver();
+	const wall = await neoEnv("NEO_COMPOSE_WALL");
+	const docker = await dockerDriver(wall);
 	return createAgentOps({
 		info: () =>
 			readBoxInfo({
@@ -147,7 +159,7 @@ export async function createFullOps(release: string) {
 			: {}),
 		layers: layerDeps(),
 		docker,
-		stacks: stackDeps(docker),
+		stacks: stackDeps(docker, wall),
 		sweepLogins: async () => {
 			const dir = loginDir();
 			if (dir) await removeLeftLogins(dir);

@@ -1312,6 +1312,94 @@ a.fb-place-row:focus-visible {
 	white-space: nowrap;
 	cursor: pointer;
 }
+
+/* ---- machines and their disks ------------------------------------------------------------------------------------- */
+.fg-row .nv-t {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.fg-row.fg-machine > .nv-i[data-machine] {
+	padding-left: 4px;
+}
+.fg-twist {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 18px;
+	height: 28px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--fg-3);
+	cursor: pointer;
+}
+.fg-twist:focus-visible {
+	outline: 2px solid var(--accent);
+	border-radius: 4px;
+}
+/* the dot sits where the icons of the other rows do */
+.fg-row.fg-machine > .nv-i > .nv-l,
+.fg-row > .nv-i.fg-disk > .nv-l {
+	display: inline-grid;
+	place-items: center;
+	width: 16px;
+}
+.nv-i.fg-disk {
+	padding-left: 40px;
+}
+.fg-disk-note {
+	padding-left: 40px;
+}
+.fg-off {
+	flex: none;
+	margin-left: auto;
+	font-size: 11px;
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.fg-warn {
+	display: inline-flex;
+	flex: none;
+	margin-left: auto;
+	color: var(--warn);
+}
+/* the name comes first: a long name of the second server is cut in its chip, not the machine's */
+.fg-machine .bx-chip {
+	flex: 0 1 auto;
+	min-width: 30px;
+	max-width: 45%;
+	display: block;
+	line-height: 18px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.fg-machine .bx-chip::before {
+	display: inline-block;
+	margin-right: 6px;
+}
+.fg-machine .nv-t {
+	flex: 1 0 auto;
+	max-width: 70%;
+}
+.fg-prow.is-sub {
+	padding-left: 56px;
+}
+.fg-prow.is-sub .fg-disk-note {
+	padding-left: 0;
+}
+/* the facts of a disk's page */
+.fg-disk-page {
+	overflow: auto;
+}
+.fg-path {
+	font: 12px var(--font-mono);
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+.fg-state:focus {
+	outline: none;
+}
 .fg-open[aria-disabled="true"] {
 	cursor: progress;
 }

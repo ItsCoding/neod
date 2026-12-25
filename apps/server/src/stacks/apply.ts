@@ -1,10 +1,13 @@
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+	type ComposeBuilds,
 	type ComposeModel,
 	type ComposeProject,
 	type DockerDriver,
+	isWallError,
+	type WallState,
 	withProjectEnv,
 } from "@neo/host";
 import {
@@ -15,7 +18,9 @@ import {
 } from "@neo/shared";
 import { unpausePaused } from "../jobs/kinds/unpause.js";
 import { ValueRedactor } from "../jobs/redact.js";
+import { type Asking, silentForBuild } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
+import { buildReads, namedPaths, refusedBuildText } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
@@ -24,6 +29,7 @@ import { composeProjectOf, isInside, type StackLayout } from "./layout.js";
 import { PROXY_NETWORK } from "./override.js";
 import { markStarting, notedCommits } from "./rollback-files.js";
 import { composeReads, readsProblem } from "./stack-file.js";
+import { wallReason } from "./wall-text.js";
 
 /** The steps of a deploy job, in order. Plan runs the first two and the first part of the third; apply the rest. */
 export const DEPLOY_STEPS = [
@@ -89,6 +95,8 @@ export interface ApplyEnv extends StepSink {
 	files?: StackFiles;
 	/** Tests only: the cap of a snapshot, in bytes. */
 	filesMaxBytes?: number;
+	/** Tests only: how long a build waits for a folder, and how it is asked. */
+	asking?: Asking & { patientMs?: number };
 	/**
 	 * The files of the revision as soon as they were saved (or could not be): the revision keeps them even when the deploy
 	 * fails later or the job is cut off.
@@ -269,6 +277,87 @@ async function actOnContainers(
 	}
 }
 
+/** The line of a deploy log about the limit on what Compose may open. */
+const wallLine = (wall: WallState): string =>
+	wall.on
+		? "Compose may open only this stack's own folder and what it needs to run"
+		: `Compose runs without its second protection: ${wallReason(wall.why)}`;
+
+/**
+ * What an `up` may have to build with (Compose builds a missing image by itself, from the model it is given); `closed`: why it
+ * must not build one now. An image that is there starts either way.
+ */
+async function upBuilds(
+	env: ApplyEnv,
+	layout: StackLayout,
+	project: ComposeProject,
+	log: (line: string) => void,
+): Promise<{ builds?: ComposeBuilds; closed?: string }> {
+	const compose = env.docker.compose;
+	try {
+		const model = existsSync(layout.frozen)
+			? (JSON.parse(await readFile(layout.frozen, "utf8")) as ComposeModel)
+			: (await compose.config(project, { interpolate: true })).model;
+		if (
+			!Object.values(model.services).some(
+				(s) => (s as Record<string, unknown>).build,
+			)
+		)
+			return {};
+		const dirs = { root: layout.projectDir, base: layout.composeDir };
+		const silent = await silentForBuild(
+			[dirs.root, ...namedPaths(model, dirs)],
+			log,
+			env.asking,
+		);
+		if (silent !== null)
+			return {
+				closed: `${silent}, which a build of this stack needs, did not answer within 30 seconds.`,
+			};
+		const builds = buildReads(model, dirs);
+		const [refused] = builds.refused;
+		if (refused !== undefined) return { closed: refusedBuildText(refused) };
+		const closed = await compose.closedBuildInput(project, builds, {
+			signal: env.signal,
+		});
+		return closed ? { closed: closed.message } : { builds };
+	} catch (error) {
+		if (isWallError(error)) throw error;
+		// a model that cannot be read: the `up` has its own word about it
+		return {};
+	}
+}
+
+/**
+ * What the `up` of a deploy may build with. Throws where a build input does not answer, may not be opened or would be closed
+ * by the limit on Compose: the builder sends such a folder as empty, and the deploy would succeed without its files.
+ */
+async function deployBuilds(
+	env: ApplyEnv,
+	project: ComposeProject,
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+	log: (line: string) => void,
+) {
+	const silent = await silentForBuild(
+		[dirs.root, ...namedPaths(model, dirs)],
+		log,
+		env.asking,
+	);
+	if (silent !== null)
+		throw new Error(
+			`${silent}, which this build needs, did not answer within 30 seconds (is the server of that share reachable?). Nothing was started. Try again.`,
+		);
+	const builds = buildReads(model, dirs);
+	const [refused] = builds.refused;
+	if (refused !== undefined) throw new Error(refusedBuildText(refused));
+	const closed = await env.docker.compose.closedBuildInput(project, builds, {
+		signal: env.signal,
+	});
+	if (closed) throw closed;
+	return builds;
+}
+
 /** `up`, `down`, `restart`, `stop`, `start`, `pause` or `unpause` of a stack that was deployed before. */
 async function applyAction(
 	input: StackApplyInput,
@@ -304,15 +393,26 @@ async function applyAction(
 				signal: env.signal,
 			});
 		} else if (action === "up") {
-			await compose.up(project, {
-				pull: "never",
-				build: false,
-				wait: true,
-				waitTimeoutS: 300,
-				...(services ? { services } : {}),
-				onLine: log,
-				signal: env.signal,
-			});
+			const wall = await env.docker.wall?.().catch(() => null);
+			if (wall && !wall.on) log(wallLine(wall));
+			const { builds, closed } = await upBuilds(env, layout, project, log);
+			if (closed) log(`${closed} A missing image is not built.`);
+			try {
+				await compose.up(project, {
+					...(builds ? { builds } : {}),
+					...(closed ? { noBuild: true } : {}),
+					pull: "never",
+					build: false,
+					wait: true,
+					waitTimeoutS: 300,
+					...(services ? { services } : {}),
+					onLine: log,
+					signal: env.signal,
+				});
+			} catch (error) {
+				if (!closed || env.signal.aborted) throw error;
+				throw new Error(`${closed} ${messageOf(error)}`);
+			}
 		} else {
 			await compose.action(project, action, {
 				...(services ? { services } : {}),
@@ -321,7 +421,9 @@ async function applyAction(
 		}
 	} catch (error) {
 		// The message is stored in the job row and shown in the Deployments tab: no secret value in it.
-		throw new Error(redactor.apply(messageOf(error)).slice(0, 500));
+		const text = redactor.apply(messageOf(error));
+		// (a sentence of the limit on Compose is not cut: its end says what to do)
+		throw new Error(isWallError(error) ? text : text.slice(0, 500));
 	}
 	return emptyResult(env, action);
 }
@@ -350,6 +452,8 @@ async function applyRemove(
 		{
 			name: input.name,
 			directory: r.composeDir,
+			root: r.projectDir,
+			reads: [r.neoDir],
 			files: [],
 			envFiles: [join(r.composeDir, ".env"), ...variables],
 		},
@@ -360,6 +464,8 @@ async function applyRemove(
 	const project: ComposeProject = {
 		name: input.name,
 		directory: r.composeDir,
+		root: r.projectDir,
+		reads: [r.neoDir],
 		files: [unsafe ? frozen : r.composeFile, override].filter((f) =>
 			existsSync(f),
 		),
@@ -433,6 +539,9 @@ async function applyDeploy(
 	const rev = input.revision ?? 0;
 	const git = input.sourceKind === "git";
 	let project = nextProjectOf(input.name, l);
+	// whether this deploy's Compose is limited, said once; a driver without a Docker of its own has no answer
+	const wall = await docker.wall?.().catch(() => null);
+	if (wall) log(wallLine(wall));
 
 	// ---- 3. write files (the second part: plan has decided what they hold) ----
 	// The variables the files of Compose and the override read, in the state folder (0600, atomic). Both the old and the new set
@@ -470,6 +579,8 @@ async function applyDeploy(
 		const merged = await compose.mergedText({
 			name: input.name,
 			directory: l.composeDir,
+			root: l.projectDir,
+			reads: [l.neoDir],
 			files: [l.composeFile, l.overrideNext],
 			envFiles: [l.frozenEnvNext, l.stackEnv, l.secretsEnv],
 		});
@@ -533,7 +644,7 @@ async function applyDeploy(
 			});
 		}
 	} catch (error) {
-		if (env.signal.aborted || !hasBuild) throw error;
+		if (env.signal.aborted || !hasBuild || isWallError(error)) throw error;
 		log(
 			`the pull failed, a service here is built instead: ${messageOf(error)}`,
 		);
@@ -607,6 +718,16 @@ async function applyDeploy(
 
 	// ---- 5. build (done by `up --build`) ----
 	steps.begin(BUILD, hasBuild ? "Building images" : "Nothing to build");
+	// the build inputs of the model that was approved, for this one `up`: judged before anything is taken down
+	const builds = hasBuild
+		? await deployBuilds(
+				env,
+				project,
+				model,
+				{ root: l.projectDir, base: l.composeDir },
+				log,
+			)
+		: null;
 	if (hasBuild)
 		log("images with a build section are built as the stack starts");
 	steps.end(BUILD);
@@ -629,6 +750,7 @@ async function applyDeploy(
 		await compose.up(project, {
 			pull: "never",
 			build: hasBuild,
+			...(builds ? { builds } : {}),
 			wait: true,
 			waitTimeoutS: 300,
 			onLine: (line) => {
@@ -650,7 +772,8 @@ async function applyDeploy(
 		if (env.signal.aborted) throw error;
 		await logTails(docker, input.name, log);
 		// Compose reports a failure as the first line of its output ("Network ... Creating"); the reason is a later one.
-		const reason = whyItFailed(recent);
+		// What the limit on Compose refused already says all of it.
+		const reason = isWallError(error) ? null : whyItFailed(recent);
 		throw reason ? new Error(reason) : error;
 	}
 	// `up` has worked: this model and override are the deployed ones now.

@@ -469,6 +469,19 @@ describe("other keys that give host power (I-2)", () => {
 		).toEqual([]);
 	});
 
+	test("the approval reads an entry as the builder reads it", () => {
+		for (const build of [
+			{ cache_to: ["type=local,Dest=/var/lib/neo/cache"] },
+			{ cache_to: ['type=local,"dest=/var/lib/neo/cache"'] },
+			{ cache_to: ["type=local,dest=a/../../../../var/lib/neo/cache"] },
+			{ ssh: ["k=/srv/stacks/app/id,/var/lib/neo/id"] },
+		])
+			expect(
+				refused(svc({ build: { context: "/srv/stacks/app", ...build } })),
+				JSON.stringify(build),
+			).toEqual(["refused-path"]);
+	});
+
 	test("build ssh key paths and local build caches are judged", () => {
 		expect(
 			refused(

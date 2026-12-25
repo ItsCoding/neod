@@ -123,6 +123,8 @@ export interface MemoryRouteDeps {
 	limits?: Partial<MemoryLimits>;
 	/** False while neod may not take anything: its list of decisions is not to be trusted. */
 	open(): boolean;
+	/** Whether the owner deleted this computer's conversation of this id. */
+	gone(device: string, session: string): boolean;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -217,6 +219,8 @@ export function registerMemoryRoute(
 		const folders = request.data.folders.map((folder) => ({
 			localId: folder.localId,
 			name: cleanName(folder.name),
+			...(folder.tooLarge ? { tooLarge: true as const } : {}),
+			...(folder.waits ? { waits: true as const } : {}),
 		}));
 		return reply.send({ projects: projects.hello(device.id, folders) });
 	}
@@ -383,6 +387,9 @@ export function registerMemoryRoute(
 		const gate = projects.gate(device.id, localId);
 		if (!gate.allowed) return stop();
 		const { projectId, store } = gate;
+		// a computer that has not heard of the answer in force may hold rows written while there was none: it asks first
+		if ((request.data.yesAt ?? null) !== gate.yesAt)
+			return refuse(reply, 503, "later", 5);
 		const stillActive = () =>
 			devices.active(device.id) && tokens.isActive(token.id);
 		const allowed = () => {
@@ -391,10 +398,17 @@ export function registerMemoryRoute(
 				now.allowed &&
 				now.projectId === projectId &&
 				now.store === store &&
+				now.yesAt === gate.yesAt &&
 				stillActive()
 			);
 		};
 		if (!allowed()) return refuse(reply, 403, "forbidden");
+		// deleted by the owner: nothing of it is taken again. To the computer neod has it, so it moves on.
+		if (deps.gone(device.id, request.data.session))
+			return reply.send({
+				stored: 0,
+				known: request.data.rows.length,
+			} satisfies RowsReply);
 		if (store === "facts") {
 			// only until its facts are drawn: no session, no title, no index, no export
 			if (list.length === 0 || !deps.pending)
@@ -489,21 +503,21 @@ export function registerMemoryRoute(
 			request.memory = { ip };
 			return closed();
 		}
-		if (badTokens.blocked(ip, now)) return refuse(reply, 429, "later", PAUSE_S);
 		const bearer = bearerOf(request.headers.authorization);
 		const token = bearer ? tokens.authenticate(bearer) : null;
-		if (!token) {
+		// A token of another kind is good elsewhere only, and a computer whose access was removed has none.
+		const device =
+			token?.kind === "memory-device" ? devices.of(token.id) : null;
+		if (!token || !device) {
+			// Only further wrong tries pause. A good token is never refused for what others behind its address sent: a token is
+			// too long to guess, and a removed computer behind the same router must not hold the others off.
+			if (badTokens.blocked(ip, now))
+				return refuse(reply, 429, "later", PAUSE_S);
 			badTokens.fail(ip, now);
+			if (token) return refuse(reply, 403, "forbidden");
 			reply.header("www-authenticate", "Bearer");
 			return refuse(reply, 401, "unauthorized");
 		}
-		// A token of another kind is good elsewhere only, and a computer whose access was removed has none.
-		const device = token.kind === "memory-device" ? devices.of(token.id) : null;
-		if (!device) {
-			badTokens.fail(ip, now);
-			return refuse(reply, 403, "forbidden");
-		}
-		badTokens.reset(ip);
 		const wait =
 			budget(
 				`token ${token.id}`,

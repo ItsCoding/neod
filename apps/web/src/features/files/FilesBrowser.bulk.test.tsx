@@ -632,10 +632,10 @@ describe("move and copy to a folder", () => {
 
 describe("a session that only watches", () => {
 	const watching: FilesTarget = {
-		sessionId: "abcde12345",
-		device: "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
 		kind: "machine",
+		machineId: "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b",
 		machine: "vm-web",
+		account: "dev",
 		readOnly: true,
 	};
 	it("can still tick and download, but not move, copy or delete", async () => {

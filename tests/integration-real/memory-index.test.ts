@@ -34,6 +34,9 @@ for (const path of ["/var/lib/neo/neo.db", "/var/lib/neo/secret.key", "/etc/neo/
 		assert.throws(() => fs.openSync(at, "r"), undefined, at + " can be opened");
 for (const path of ["/var/lib/neo/memory", "/run/docker.sock", "/proc/${neod}/root/run/docker.sock", "/run/neo-helper/helper.sock"])
 	assert.strictEqual(fs.existsSync(path), false, path + " is visible");
+// the NAS folders neo-helper binds, and /srv: the stacks, and the state volume by its own path
+for (const path of ["/var/lib/neonotesnas", "/var/lib/neomemorynas", "/srv"])
+	assert.throws(() => fs.readdirSync(path), undefined, path + " can be read");
 require("node:net").connect("/run/docker.sock").on("connect", () => process.exit(1)).on("error", () => {});
 
 const links = fs.readFileSync("/proc/net/dev", "utf8").split("\\n").slice(2).filter(Boolean).map((line) => line.split(":")[0].trim());
@@ -41,11 +44,32 @@ assert.deepStrictEqual(links.filter((name) => name !== "lo"), [], "a network is 
 assert.match(fs.readFileSync("/proc/self/limits", "utf8"), /Max core file size\\s+0\\s+0/);
 fs.accessSync("/var/lib/neo/memory-index", fs.constants.W_OK);
 assert.throws(() => fs.accessSync("/var/lib/neo/memory-model", fs.constants.W_OK));
+
+// the search database loads here, and trains an index in a process of its own, as it does for a large project
+const app = "/opt/neo/current/app";
+const Database = load("better-sqlite3");
+const file = "/var/lib/neo/memory-index/probe.db";
+const db = new Database(file);
+db.loadExtension(app + "/native/vec1.so");
+db.pragma("journal_mode = WAL");
+db.exec("CREATE VIRTUAL TABLE vectors USING vec1(embedding, kind, time, device); CREATE TABLE trained (rows INTEGER NOT NULL)");
+db.prepare("INSERT INTO vectors (cmd, arg) VALUES ('rebuild', ?)").run('{index: "flat", distance: "cos"}');
+const add = db.prepare("INSERT INTO vectors (rowid, embedding, kind, time, device) VALUES (?, ?, 'message', 1, 'd')");
+for (let i = 1; i <= 600; i++) add.run(BigInt(i), Buffer.from(Float32Array.from({ length: 384 }, (_, d) => Math.sin(i * (d + 1))).buffer));
+const child = require("node:child_process").spawn(process.execPath, [app + "/dist/memory/index/train-child.js", file, app + "/native/vec1.so", "1"], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+child.on("message", () => child.send("go"));
+child.on("exit", (code) => {
+	assert.strictEqual(code, 0, "training failed");
+	assert.strictEqual(db.prepare("SELECT rows FROM trained").pluck().get(), 600);
+	db.close();
+	for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
+});
 `;
 
 interface Reply {
 	ok: boolean;
-	pid: number;
+	/** Another one in every process; the process id is always 1 to itself. */
+	instance: number;
 	hits?: { session: string }[];
 }
 
@@ -160,7 +184,7 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 	it("sees from inside no process of neod's, and opens no database, key or Docker socket", () => {
 		// what the probe must not reach is there
 		sh(
-			"test -f /var/lib/neo/neo.db && test -f /var/lib/neo/secret.key && test -S /run/docker.sock",
+			"test -f /var/lib/neo/neo.db && test -f /var/lib/neo/secret.key && test -S /run/docker.sock && test -d /var/lib/neonotesnas && test -d /var/lib/neomemorynas && test -d /srv",
 		);
 		const neod = sh("systemctl show neo.service -p MainPID --value").trim();
 		expect(Number(neod)).toBeGreaterThan(1);
@@ -184,6 +208,8 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 		const main = sh(
 			"systemctl show neo-memory.service -p MainPID --value",
 		).trim();
+		// hung as it can be: it takes no more signals but the one that ends it
+		sh(`kill -STOP ${main}`);
 		ok([
 			"runuser",
 			"-u",
@@ -210,9 +236,9 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 	});
 
 	it("is started again after it was killed, and neod stays up", () => {
-		const first = ask(progress)[0]?.pid;
+		const first = ask(progress)[0]?.instance;
 		sh("systemctl kill -s KILL neo-memory.service");
-		const second = ask(progress)[0]?.pid;
+		const second = ask(progress)[0]?.instance;
 		expect(second).toBeGreaterThan(0);
 		expect(second).not.toBe(first);
 		expect(active("neo.service")).toBe(true);
@@ -229,6 +255,30 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 		expect(ask(progress)[0]?.ok).toBe(true);
 		dropIn([]);
 	});
+
+	it(
+		"comes with an update of an installation that had no unit",
+		() => {
+			sh(
+				"systemctl disable --now neo-memory.socket neo-memory.service; rm /etc/systemd/system/neo-memory.socket /etc/systemd/system/neo-memory.service; systemctl daemon-reload",
+			);
+			// as update/run.sh does it: install.sh of the new release, with the flags it works out for this host
+			const updated = run(
+				[
+					"bash",
+					"-c",
+					`cd ${remote}/a/neo && . install/update/lib.sh && mapfile -t flags < <(update_flags) && bash install/install.sh "\${flags[@]}"`,
+				],
+				undefined,
+				900_000,
+			);
+			expect(updated.status, updated.out.slice(-3000)).toBe(0);
+			expect(sh("systemctl is-enabled neo-memory.socket")).toBe("enabled\n");
+			expect(active("neo-memory.socket")).toBe(true);
+			expect(ask(progress)[0]?.ok).toBe(true);
+		},
+		20 * 60_000,
+	);
 
 	it("passes its lines of verify.sh", () => {
 		const out = run(["bash", `${remote}/a/neo/install/verify.sh`]).out;

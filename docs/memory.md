@@ -10,7 +10,7 @@ off, neod has no Memory app, no routes for computers and stores nothing for it.
 - What is stored can be searched, by words and by meaning ([Searching](#searching)).
 - neod draws facts from conversations once you switch **Draw facts** on ([Facts](#facts)). That sends text to Anthropic.
 - "Only facts" folders send only while neod can draw facts.
-- **The stored conversations are not yet part of neod's backup.** The database (projects, answers, keys) is.
+- neod's backup holds the stored conversations, sealed, beside its database (`docs/backups-disaster-recovery.md`).
 
 ## Computers
 
@@ -19,7 +19,8 @@ needs, what the command changes, and how to update and remove it.
 
 Each computer has its own access. **Remove access** ends it at once; what it already sent stays.
 
-A computer may search and read only the projects it sends itself, unless you allow it more under Computers.
+A computer only sends: it cannot search or read what neod keeps yet. Under Computers you can already choose which other
+projects a computer may read once it can (this asks for your password); until then the choice does nothing.
 
 **A project that several computers send is not open to all of them.** Computers land in one project when they name the same
 repository address, and any connected computer can name any address. So in such a project a computer sees only what it sent
@@ -35,36 +36,179 @@ app, per computer.
 - **Before an answer** neod learns the folder's (or repository's) name and a random number, nothing else: no path, no address,
   no count.
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
-- A Yes sends what happens from then on. Older sessions of the folder are a separate question, asked on the computer.
+- A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
+  was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was
+  taken back and given again in the app, the computer counts from the new Yes, and where it cannot tell when that was, it
+  sends less.
+- Older sessions of the folder are a separate question, asked on the computer, and asked again after every new Yes. Yes there
+  sends everything written before, also from a time when the answer was No or Only facts.
 - **No** sends nothing. **No on all computers** stops every computer for that project, also ones that are added later.
 - Changing a Yes to something else stops sending at once. neod then asks whether to **keep or delete** what that computer sent;
   until you answer, it is kept.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
+- A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
+  nothing of it is sent.
+- **An answer is for what stood in the folder when you gave it.** When Claude Code starts there, before each sending and while
+  Claude works, the plugin looks whether that still is so. What it notes for this (names, sizes and times of up to 40 files, the
+  names in the folder, the commit) stays on the computer.
+  - **A repository with an address** is known by that address and nothing else. The answer counts in every folder of it on this
+    computer, and the question says so. In a folder that comes to it later, what was written there before is not sent.
+  - **A repository without an address** is the same while it is at the commit noted last, or git's own log there names it.
+  - **Any other folder** is the same while at least half of the files noted last are unchanged, or while it is empty as it was.
+  - Only for the session that is at work in the folder, more counts as the same: the same names in it, what comes into an empty
+    folder, and a `git init` or first commit made since that session started.
+- **In doubt nothing is sent and Claude Code asks**, at the next start in that folder, as if it were new. It can then ask once
+  too often: after many files were changed outside Claude Code, say, or when a folder got its first repository address, or
+  another one. **The new answer reaches back to that start and no further.** What waited there from before is not sent, whatever
+  you answer; the question says how many messages that are, or the terminal where nothing is asked. They stay in Claude Code's
+  own files on that computer and are not offered again, also not with "older sessions".
+- **What was written in a folder that is gone, empty or in doubt waits on the computer**, messages too, and so does what comes
+  after it in the same conversation. Claude Code says so in the terminal, and the Storage page names the project. When the
+  folder is back and is the same, it is sent, unless Claude Code asked anew there in the meantime. The folder of a removed git
+  worktree does not come back: what was not sent from it waits until Claude Code deletes the conversation. No for the project
+  ends the waiting, and so does deleting the conversations on the computer (Claude Code deletes old ones itself, after 30 days
+  unless you changed that). When a repository with **another** address stands there, what is written there is not this
+  project's: it is left out and does not wait.
+- **A folder you rename** is a new one with a question of its own when Claude Code starts there; what was not sent under the old
+  name waits as above. Only a repository with an address goes on under its answer. When it cannot be read what stands in a
+  folder, the project waits.
+- A folder without an address is found again by its path. So a folder you said No
+  to, **renamed or moved** inside an approved folder and no repository, is new to neod: it is held back from the moment
+  Claude Code is started in it, and until then, what a session of the outer folder reads in it counts as the outer folder's.
 
 ## What is sent
 
 Only from projects with a Yes:
 
 - your messages and Claude's answers,
-- commands and what they printed,
+- commands and what they printed, where they stay in the project ([below](#what-a-command-printed)),
 - file changes (the old and new text),
 - the **names** of files that were only read.
 
 ## What is never sent
 
 - Claude's thinking, pictures, the contents of attached files.
-- The contents of `.env` files, key files and other files that hold secrets by their name. A command that names such a file,
-  or that may reach outside the project, is kept without what it printed, and the conversation says "Output left out: the
-  command may reach a secret file or a place outside the project".
-- Anything from a folder without a Yes. A command that reaches outside the project sends only the program's name.
+- Anything written while there was no Yes (see above), and anything from a folder without one.
 - Rows of a kind the plugin does not know.
 
-Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
-second time on neod. **This finds much, not everything.** A secret with no known shape and no name next to it stays in.
+### One row, one project
 
-**An answer that quotes a file Claude read elsewhere is sent as it was written**, with the quote, even if the file itself is
-outside the project.
+What a conversation says belongs to the project it was written in, and to no other:
+
+- **A command or a tool that reaches any other folder sends its name only**, also when that folder has a Yes itself: its own
+  sessions keep its content.
+- **A session that goes on in another project** belongs to that project from then on, with that project's answer. Without a
+  Yes there, nothing of that part is sent.
+- What other projects on the computer keep in their secret files is cut out of this one's rows too (the 20 used last), and so
+  is what stands in such files of a folder the conversation reached.
+
+### Secret files
+
+A file is secret by its name or its folder: `.env` files, key files, `.ssh`, `.aws`, `.kube`, `.gnupg`, what
+stands in a folder named `secrets` (not source code or documents there), WireGuard and Terraform variable files, cloud account
+files, Ansible vaults, password databases, `/etc/shadow` and the like. A link counts as what it leads to.
+
+- A change to such a file is not sent. A file that was only read is kept as its name; of a search in it, not what was
+  searched for.
+- A command that names such a file and does more than read it, or that would show what is in one on its way through a folder,
+  sends **its program's name only**: no command line, no output.
+- **neod's plugin reads the project's secret files on the computer** (also those of the repository's other working trees)
+  and cuts what they hold from everything that is about to be sent:
+  - every line of 6 characters or more that appears whole;
+  - every value of 6 characters or more that is not an ordinary word, a short number or an address, wherever it stands;
+  - every value of 4 characters or more under a name that says it is secret (`password`, `token`, `key` and the like);
+  - the password in a connection string, private keys line by line, and of a long key also its beginning (12 characters or
+    more).
+
+  They are also found written as base64, URL encoded, and as JSON, HTML or a shell writes them. A word such as `true`,
+  `database` or `localhost`, and the project's own name, are cut only as part of their whole line. Public certificates are no
+  secret. The values are never stored, logged or sent, not even as a hash. They are read anew for every sending, and again
+  during a long one.
+- Settings files (`appsettings.json`, `compose.yaml`, `application.yml`, `settings.json` and the like) are ordinary files, but
+  a value in them that is surely a secret is cut the same way.
+- **When a `.env` file is there and cannot be read**, nothing of the project is sent until it can. Claude Code says so in the
+  terminal, and what waits is sent afterwards. Any other secret file that cannot be read, or that is too large (256 KiB, a
+  `.env` file 2 MiB) or one too many (200 files or 4 MiB, `.env` files and accounts first), holds back only the commands that
+  touch it.
+- **A project too large to look through** (more than some 60,000 folders or 1.5 million files, or half a minute): the folders near
+  the top are searched first, very full ones and `vendor` last. When the search does not finish, a `.env` far down may not have
+  been found: of the project's commands only the program's name is sent then. Messages, answers and changes go on, cleaned by
+  what was found and by shapes and names. Claude Code says so in the terminal, and the Storage page names the project. The same
+  holds when more than 20 links lead to folders outside the project.
+- **A project of more than some 3,000 folders** is searched wholly every ten minutes while Claude Code runs, and its first 3,000
+  folders before every sending. Smaller ones are searched wholly each time.
+- For values that are in no file any more (an old version in git, say): in what a command printed, a line `NAME=value` or
+  `NAME: value` with the name in capitals keeps the name and loses the value, on the computer and again on neod.
+- What stands under a secret file's name is cut too: the parts of a diff that belong to it (`git diff`, `git show`,
+  `diff -r`, ...), the lines a search found in it, and what stands under its name as a heading. Where it is not clear where
+  such a part ends, more is cut.
+- A command that prints the environment, a filled-in configuration or secrets a program keeps itself (`env`, `export -p`,
+  `npm run env`, `docker compose config`, `gradle properties`, `rails credentials:show`, and more of the kind) is kept without
+  what it printed.
+
+### What a command printed
+
+The plugin reads a command the way the shell does, word by word, and knows some 300 programs: which of their words are files
+or folders, which go through folders, and which run something else. **What it does not understand is sent as the program's
+name only**, and so is every program it does not know. That name comes from a fixed list; anything else is written as
+"a command". No piece of the command itself is ever used for it.
+
+| The command | What is sent |
+| --- | --- |
+| Reaches only the project, `/usr`, `/bin`, `/sbin`, `/lib`, `/sys` (`/usr/local` only its programs), or a temporary file it wrote itself | The command and what it printed |
+| Prints the environment, or a variable the command did not set itself | The command, without what it printed |
+| Reaches any other folder: another project, another git repository or project inside this one, a temporary folder, `/etc`, `/opt`, `/srv`, `/var`, `/mnt`, the rest of your home folder, a folder added with `/add-dir`, or a link that leads there | **The program's name only** |
+| Shows what the whole computer or an account has: `ps`, `docker ps`, `gh api`, `kubectl`, `systemctl`, `git config`, database clients | **The program's name only** |
+| Is not understood: `eval`, `xargs`, functions, `` `…` ``, `<(…)`, a variable whose value is not known, `ssh`, `docker exec` | **The program's name only** |
+
+`~`, `$HOME` and `$PWD`, variables the command sets, loops, `$(…)`, `cd`, `git -C`, `make -C`, `npm --prefix` and links are
+followed. A pattern such as `src/**/*.ts` is followed when its fixed beginning lies in the project and no other repository
+or project lies below it. Of a program on the line (`python -c`, `node -e`), only short ones that open files by their name
+are understood.
+
+Several commands in one answer are judged in their order, each from where the ones before it may have left the session: after
+`cd ../other` the next one is told by its name too. The same holds after a command that may have changed the folder in a way
+nobody can read (`source`, `eval`, a function of your own).
+
+A word in quotes that starts with `/` counts as a place only when its first folder exists on the computer, so `'/api/users'`
+or a search pattern is not one. Of a file that Claude read, searched or changed outside the project, only the tool's name is
+kept, not the file's.
+
+Where the conversation says "Output left out", one of these rules held the output back.
+
+### What these rules do not see
+
+Cutting by value and by name **finds much, not everything**. What still goes to neod:
+
+- A value that a program changed or split before showing it (cut into pieces, reversed, encrypted, compressed, written one
+  letter a line), or that stands in a picture.
+- A value that is only in a file with an ordinary name (`notes.txt`, a source file) and has no known shape and no name in
+  capitals next to it.
+- A value that reads like an ordinary word, a short number or an address under a name that says nothing, shown anywhere but
+  as its whole line.
+- What was put far down in a project of more than some 3,000 folders in the last ten minutes, and what other projects keep
+  below their first 5,000 folders.
+- Secret files in folders the plugin does not look into (`node_modules`, `.git`, virtual environments and caches; of `build`,
+  `dist`, `target` and `coverage` only the files that lie directly in them), in places outside the project that no command of
+  the conversation reached, or deleted before the sending (also in a folder that was empty before and is again): what they held
+  is caught only by the other rules.
+- **An answer or a message that quotes something read elsewhere is sent as it was written**, also from a file outside the
+  project. Only what secret files hold is cut out of it.
+- What a command prints that reads other places by itself (a script, a test run, `make`, `docker compose logs`) is judged by
+  the words of the command only. The same holds for a file that was copied into the project: it is the project's then.
+- The rules look at the files, folders and links **as they are when the row is sent**, not as they were when the command ran:
+  usually at the end of the turn, but days later when neod was away, or for older sessions. A link to another place that was
+  made and removed again in between is not seen any more.
+- A folder that was replaced by one that looks the same. Without a repository's address that is one with the noted commit in its
+  log (a copy of the repository), or with half of the noted files unchanged (a copy of the folder, an archive unpacked again).
+- What stood in a folder before the plugin first looked at it. When another project was there before your first answer, "older
+  sessions" offers its conversations too: Claude Code keeps them under the same path. The question names the time they are from.
+- The rules read commands as people and Claude write them. They are no fence against a program written to get around them.
+
+Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
+second time on neod. **This finds much, not everything.** A secret with no known shape, no name next to it and in no secret
+file stays in.
 
 Work projects may have rules against storing their conversations privately. That is your decision per project; when in doubt,
 answer No.
@@ -124,8 +268,7 @@ file that was only read, its name. Filters narrow it to a project, a computer, a
 
 - A word is found wherever it stands. A search by meaning also finds what says the same in other words, in German and
   English. Of a very long output, only the beginning and the end are found by meaning; words find all of it.
-- In a longer question only what names something (an error code, a file, a service, a word in quotes) is searched as a
-  word; the rest is left to the search by meaning.
+- Very common words do not choose what is found by words; they only count in the order.
 - New messages are found by words within seconds. The vectors for the search by meaning follow; a large first import takes
   hours. The Storage page says how much is left, and how long once neod has measured its own speed.
 - The index runs in a process of its own, only while something is searched or taken in. When it has just started, neod
@@ -143,9 +286,17 @@ installer and every update put both there, and the socket listens whether `memor
 asks, and switching `memory` on needs nothing on the host.
 
 The process has no network and no core dump. Of neod's folders it sees the index (`/var/lib/neo/memory-index`) and the model
-(`/var/lib/neo/memory-model`) only, it sees no other process and none of the sockets under `/run`. neod runs without it: when
+(`/var/lib/neo/memory-model`) only: not the database, the key, the conversations (also not where they are bound from a NAS),
+the Notes folder of a NAS, the shares under `/mnt/neo`, or anything under `/srv` (your stacks and their `.env` files among
+them). It sees no other process and none of the sockets under `/run`. neod runs without it: when
 it is missing or cannot start, only search is affected. The app then says that search is not running; `systemctl status
 neo-memory.socket` and `journalctl -u neo-memory` on the server say why. neod tries again, after longer and longer pauses.
+
+The index keeps one file per project. Forgetting a project removes its files; a damaged file costs that project's index
+only, which neod then makes again from the stored conversations. A large project gets a faster index for the search by
+meaning, made in the background. As measured on a test machine with a million pieces (many years of heavy use): a search
+over all projects took about 0.1 s, at worst 0.5 s, the index took about 3.7 GB of disk, and building it again from
+vectors already made about 10 minutes.
 
 The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.
 
@@ -157,10 +308,28 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 - **A move takes what neod knows.** On the old place it removes only the files it has copied and checked (and what you have
   deleted), and folders only when they are empty. Anything else stays; the Storage page says how many files and how much
   space. A file with other content under a name neod is about to use is set aside as `…mem.kept`, not written over.
+- **The conversations are in neod's backup**, sealed as they are stored, from wherever they are. From the NAS, neod
+  reads them itself, so a NAS that refuses root can be backed up, and hands them straight to the repository: nothing of
+  them is written to neod's own disk for it. When they cannot be read (all or some), or a move or a restore is under way,
+  the backup of everything else goes through, says in its result and on Home that conversations are missing, and does not
+  count as complete. Older backups are cleaned up as usual, but the newest one that has all the conversations is kept.
 - Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), the search
   index (`/var/lib/neo/memory-index/`) and its model (`/var/lib/neo/memory-model/`).
 - **The search index holds readable text on neod's own disk, open only to neod and root, never on the NAS and never in the
   backup.** It can always be built again from the stored conversations.
+
+### What is encrypted, and what is not
+
+| What | Where | Readable there? |
+| --- | --- | --- |
+| The conversations: messages, answers, commands, output, file changes, the paths in them | `/var/lib/neo/memory/` or the NAS | **No**, sealed with the project's key |
+| Each session's title (the first line of its first message), its times and size; each project's name, repository address and folder; the computers' names | neod's database, `neo.db` | **Yes**, on neod |
+| The names of the files on disk or NAS (random ids), their sizes and dates | `/var/lib/neo/memory/` or the NAS | **Yes**, also on the NAS |
+| The search index | `/var/lib/neo/memory-index/` | **Yes**, on neod |
+
+So a title can hold the words of your first message: it is not sealed like the conversation. On the NAS nobody can read a
+title, a name or a word of a conversation; how many there are, how large and when they changed can be seen. neod's backup is
+encrypted as a whole with the repository password.
 
 **Export everything** makes one file while it is downloaded and asks for your password. **The file is not encrypted.**
 
@@ -181,9 +350,17 @@ ask for your password.
   fact counts as drawn also after you said it is true.
 - Copies that the Assistant's memory tools put into a chat are replaced by a short note that they were removed. What the
   Assistant wrote in its own words stays, and so does a fact of no project that mentions a deleted project.
-- **Older encrypted backups still contain it** (names, answers and keys; conversations once they are part of the backup) until
-  those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
+- **Older encrypted backups of neod still contain it** (names, answers, keys, facts and conversations), each for as long as that backup
+  is kept. That can be much longer than the schedule's rule says: one you keep until you delete it stays, the newest backup that
+  has all conversations stays while later ones lack some, and while the backup of neod is off, none goes by itself. To be rid of
+  it sooner, make a new backup of neod, then delete the older ones in the Backups app. Their data leaves the repository with
+  its next weekly upkeep.
+- Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
   again before it shows anything.
+- **A deleted conversation is not taken again.** neod keeps its id, without any text, and takes nothing more of it from
+  that computer: not when the computer sends it anew, not with older sessions, and not what you write when you go on with it
+  there. Start a new conversation to have it stored. This holds for what you delete and for what the keep time deletes. A
+  computer you connect anew is a new computer to neod.
 - Deleting a project's data keeps its answers, so its computers go on sending if they say Yes. Choose No first to stop that.
 - Deleting a project's data, everything, or forgetting a project removes the project's folder with whatever is in it.
   Deleting by computer or by age, and the keep time, remove only the files of what goes.
@@ -203,7 +380,7 @@ A restore brings an older database back. The conversations on the NAS or on neod
 not replace them. The same holds for both places:
 
 - **Only what is missing is put back.** A file that is there is never written over; where it holds more than the older
-  database counts, the newer messages count again. (Putting back needs the backup to hold the conversations.)
+  database counts, the newer messages count again.
 - **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup.
 - **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
   conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.

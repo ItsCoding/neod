@@ -79,6 +79,8 @@ interface Opts {
 	busyRestore?: string[];
 	/** The refusal such a volume gets until then. */
 	refusal?: "NOT_FOUND" | "CONFLICT" | "INVALID";
+	/** The previous revision does not give it its place back either. */
+	refusedForGood?: boolean;
 }
 
 function rig(o: Opts = {}) {
@@ -200,11 +202,11 @@ function rig(o: Opts = {}) {
 				if (
 					input.item.kind === "volume" &&
 					o.placedAfterRollback?.includes(input.item.name) &&
-					!calls.includes("rollback 3")
+					(o.refusedForGood || !calls.includes("rollback 3"))
 				)
 					throw new VolumePlaceError(
 						o.refusal ?? "NOT_FOUND",
-						"web has no volume at /data now",
+						"web has no volume at /data now. Nothing was changed. Restore it as a copy.",
 					);
 				calls.push(
 					`restore ${input.snapshotId} ${input.item.kind === "volume" ? `volume:${input.item.name}` : "projectDir"} ${input.target}`,
@@ -648,6 +650,87 @@ describe("stack pipeline", () => {
 			"watch",
 		]);
 	});
+
+	test("a volume refused again after the previous revision is deployed is not reported as nothing changed", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			placedAfterRollback: [RANDOM],
+			refusedForGood: true,
+			watches: [{ healthy: false, reason: "web-1 restarted" }],
+		});
+		const out = await r.run();
+		expect(r.calls).toContain("rollback 3");
+		expect(out.hold).toContain(
+			"web has no volume at /data now. Restore it as a copy.",
+		);
+		expect(out.summary).not.toContain("Nothing was changed");
+		expect(out.hold).not.toContain("Nothing was changed");
+	});
+
+	test.each([
+		[
+			"before the previous revision is deployed",
+			{ busyRestore: [RANDOM] },
+			"The rollback did not work, the app is stopped: busy",
+		],
+		[
+			"after the previous revision is deployed",
+			{ placedAfterRollback: [RANDOM], refusedForGood: true },
+			"The rollback did not work, the previous version is deployed without all of its data: web has no volume",
+		],
+		[
+			"to deploy the previous revision",
+			{ jobStates: { jrollback001: "failed" as const } },
+			"The rollback did not work, the previous version is not deployed: The rollback deploy failed",
+		],
+		// a job that ran out of time, or whose run was cancelled, may still end well
+		[
+			"because the deploy takes too long",
+			{ jobStates: { jrollback001: "timeout" as const } },
+			"The rollback did not work, the previous version may not be deployed: The rollback deploy did not finish in time",
+		],
+		[
+			"because the run is cancelled during the deploy",
+			{ jobStates: { jrollback001: "cancelled" as const } },
+			"The rollback did not work, the previous version may not be deployed: Cancelled",
+		],
+		[
+			"to deploy it with data still to restore",
+			{
+				placedAfterRollback: [RANDOM],
+				jobStates: { jrollback001: "failed" as const },
+			},
+			"The rollback did not work, the previous version is not deployed and not all of its data is restored: The rollback deploy failed",
+		],
+		[
+			"to start it for want of an approval",
+			{ placedAfterRollback: [RANDOM], rollbackResult: "needs-approval" },
+			"The rollback did not work, the app is stopped and not all of its data is restored: it waits for your approval",
+		],
+		[
+			"to move the local build's tag back",
+			{
+				images: ["local/mine:latest"],
+				updates: ["local/mine:latest"],
+				restoreLocalThrows: new Error("no such image"),
+			},
+			"The rollback did not work, the app is stopped: no such image",
+		],
+	])(
+		"a rollback that fails %s says where the app was left",
+		async (_when, fails, hold) => {
+			const r = rig({
+				mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+				watches: [{ healthy: false, reason: "web-1 restarted" }],
+				...fails,
+			});
+			const out = await r.run();
+			expect(out.hold).toContain(hold);
+			expect(out.summary).toContain(
+				hold.replace("The rollback", "the rollback"),
+			);
+		},
+	);
 
 	test.each(["CONFLICT", "INVALID"] as const)(
 		"a plan refused with %s waits the same way: the rollback does not stop half way",

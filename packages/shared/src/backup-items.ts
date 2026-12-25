@@ -232,6 +232,8 @@ export const RestorePointView = z.strictObject({
 	filesStopped: z.boolean().optional(),
 	/** A stack's backup: the bind mounts that are in it, by key (B8; `bindKey` of the folder). */
 	binds: z.array(BindKey).max(50).optional(),
+	/** A stack's backup: the volumes in it that do have a name. */
+	volumes: z.array(z.string().min(1).max(255)).max(400).optional(),
 	/** A stack's backup: the volumes in it that have no name of their own, and what each is called. */
 	unnamed: z
 		.array(
@@ -248,7 +250,10 @@ export const RestorePointView = z.strictObject({
 	wholeBlocked: z.string().max(10_000).optional(),
 	/** For the restore sheet: the unnamed volumes the app has now that this backup holds no copy of. */
 	lacking: z.array(z.string().max(4400)).max(400).optional(),
-	/** A server project's backup: false when the backup holds no project folder (set by the backup, absent in older ones). */
+	/**
+	 * Whether the backup holds the project folder. A stack's backup says it both ways; a server project's says false when it
+	 * does not (absent in older ones).
+	 */
 	projectDir: z.boolean().optional(),
 	/** The owner's note on this backup. */
 	note: BackupNoteText.optional(),
@@ -414,6 +419,12 @@ export const NEO_SELF_CONTENTS = {
 			id: "notes-files",
 			label: "Notes files kept on this host",
 			detail: "Attachments of your notes.",
+		},
+		{
+			id: "memory",
+			label: "Memory’s conversations",
+			detail:
+				"As they are stored, sealed, from neod’s disk or the NAS. Not the search index.",
 		},
 	],
 	excluded: [

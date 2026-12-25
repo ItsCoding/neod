@@ -72,6 +72,10 @@ SystemCallArchitectures=native
 # EPERM instead of the default SIGSYS, which would kill Node on a stray syscall.
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# capset alone comes back (it is part of @privileged, and the order of these lines counts): setpriv, which starts Compose under
+# its Landlock rules, always calls it, also when no capability is asked for. It gives nothing away: neod has no capability and
+# none to get (empty CapabilityBoundingSet, NoNewPrivileges), so the call can give up and never add.
+SystemCallFilter=capset
 SystemCallErrorNumber=EPERM
 
 [Install]

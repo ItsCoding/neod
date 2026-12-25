@@ -1,5 +1,6 @@
 import {
 	type AptCheckResult,
+	type AptKernelUpdate,
 	type AptPackage,
 	type AptRun,
 	DEFAULT_AUTO_UPDATE,
@@ -37,6 +38,12 @@ const BUNDLE_DIR = `/var/lib/neo-apt/auto-update/${RUN_ID}`;
 
 interface Opts {
 	packages?: AptPackage[];
+	/** The security kernels the check names. */
+	kernels?: AptKernelUpdate[];
+	/** `uname -r` of the host. */
+	kernelRelease?: string;
+	/** A newer kernel that an automatic reboot would start although the last start did not use it. */
+	kernelHold?: ReturnType<HostPipelineDeps["kernelHold"]>;
 	overrides?: Parameters<typeof resolveSettings>[2];
 	installState?: "succeeded" | "failed";
 	installSummary?: string;
@@ -127,6 +134,7 @@ function rig(o: Opts = {}) {
 		packages,
 		keptBack: [],
 		downloadBytes: null,
+		...(o.kernels ? { kernels: o.kernels } : {}),
 	};
 	let checks = 0;
 	let listings = 0;
@@ -156,8 +164,10 @@ function rig(o: Opts = {}) {
 				if (o.checkThrows) throw o.checkThrows;
 				return check;
 			},
-			upgradeList: async (_actor, names) => {
-				calls.push(`install ${names.join(",")}`);
+			upgradeList: async (_actor, names, more) => {
+				calls.push(
+					`install ${names.join(",")}${more?.securityKernel ? " +kernel" : ""}`,
+				);
 				return run(
 					"upgrade-list",
 					o.installState ?? "succeeded",
@@ -265,6 +275,8 @@ function rig(o: Opts = {}) {
 			packages: [],
 		}),
 		bootId: () => o.bootId ?? null,
+		kernelRelease: () => o.kernelRelease ?? "6.12.38+deb13-amd64",
+		kernelHold: () => o.kernelHold ?? null,
 		audit: (action, target) => calls.push(`audit ${action} ${target}`),
 	};
 	const pipeline = createHostPipeline(deps);
@@ -1558,5 +1570,308 @@ describe("settleOpenRun of the host", () => {
 		expect(await s.fn(rowWith([]))).toBeNull();
 		expect(await s.fn(rowWith([step("done", 4_000)]))).toBeNull();
 		expect(s.written).toEqual([]);
+	});
+});
+
+// Debian security kernels (owner decision 2026-12-18): installed with the other security updates when the run may reboot.
+describe("security kernels", () => {
+	const OLD = "6.12.38+deb13-amd64";
+	const NEW = "6.12.48+deb13-amd64";
+	const kernel = (held: string | null = null): AptKernelUpdate => ({
+		meta: "linux-image-amd64",
+		from: "6.12.38-1",
+		to: "6.12.48-1",
+		image: `linux-image-${NEW}`,
+		held,
+	});
+	const INSTALLED = `neo-kernel-begin\nneo-kernel-installed: linux-image-amd64 6.12.48-1 linux-image-${NEW}\n`;
+	const rebooting = (o: Opts) => {
+		const t = rig(o);
+		t.deps.sleep = async () => {
+			t.abort.abort();
+		};
+		return t;
+	};
+
+	test("with reboot allowed it is installed with the other updates, the host reboots, and the Reboot step names the kernel", async () => {
+		const t = rebooting({
+			packages: [pkg("curl")],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			installLog: INSTALLED,
+		});
+		await t.go();
+		expect(t.calls).toContain("install curl +kernel");
+		expect(t.calls).toContain("reboot");
+		expect(t.steps.find((s) => s.name === "Reboot")?.detail).toContain(
+			`(kernel ${NEW})`,
+		);
+		expect(t.held).toEqual([]);
+	});
+
+	test("a kernel alone is enough for a run, also with scope all", async () => {
+		for (const hostScope of ["security", "all"] as const) {
+			const t = rebooting({
+				packages: [],
+				kernels: [kernel()],
+				overrides: { allowReboot: true, hostScope },
+				installLog: INSTALLED,
+			});
+			await t.go();
+			expect(t.calls).toContain("bundle");
+			expect(t.calls).toContain("install  +kernel");
+			expect(t.calls).toContain("reboot");
+		}
+	});
+
+	test("with the encrypted state it is installed and the reboot waits for the owner", async () => {
+		const t = rig({
+			packages: [],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			installLog: INSTALLED,
+		});
+		t.deps.stateLocked = () => true;
+		const out = await t.go();
+		expect(out).toMatchObject({ outcome: "updated", rebootWaiting: true });
+		expect(out.summary).toContain(`The security kernel ${NEW} installed`);
+		expect(t.calls).not.toContain("reboot");
+	});
+
+	test("without the permission to reboot nothing of it is installed, and the held part says why", async () => {
+		const t = rig({
+			packages: [pkg("curl")],
+			kernels: [kernel()],
+			overrides: { allowReboot: false, allowRestart: true },
+			installLog: "",
+		});
+		const out = await t.go();
+		expect(t.calls).toContain("install curl");
+		expect(out.outcome).toBe("updated");
+		expect(t.held).toEqual([
+			{
+				what: "linux-image-amd64",
+				reason: "reboot",
+				detail: expect.stringMatching(
+					/security kernel \(6\.12\.48\+deb13-amd64\).*may not reboot.*not installed/,
+				),
+			},
+		]);
+
+		const alone = rig({ packages: [], kernels: [kernel()] });
+		expect((await alone.go()).outcome).toBe("held");
+		expect(alone.calls.some((c) => c.startsWith("install"))).toBe(false);
+		expect(alone.calls).not.toContain("bundle");
+	});
+
+	test("a kernel the check found blocked is held with that sentence, and the other updates go on", async () => {
+		const t = rig({
+			packages: [pkg("curl")],
+			kernels: [kernel("/boot has 20 MB free.")],
+			overrides: { allowReboot: true },
+		});
+		await t.go();
+		expect(t.calls).toContain("install curl");
+		expect(t.calls).not.toContain("reboot");
+		expect(t.held).toEqual([
+			{
+				what: "linux-image-amd64",
+				reason: "other",
+				detail: "/boot has 20 MB free.",
+			},
+		]);
+	});
+
+	test("when the only thing waiting is a blocked kernel the summary says why, not that a permission is missing", async () => {
+		const t = rig({
+			packages: [],
+			kernels: [kernel("/boot has 20 MB free.")],
+			overrides: { allowReboot: true },
+		});
+		const out = await t.go();
+		expect(out).toMatchObject({
+			outcome: "held",
+			summary: "Nothing was installed. /boot has 20 MB free.",
+		});
+		expect(t.calls).not.toContain("bundle");
+	});
+
+	test("what the root script refuses at the install is held with its sentence; no reboot for it", async () => {
+		const t = rig({
+			packages: [],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			installLog:
+				"neo-kernel-begin\nneo-kernel-held: linux-image-amd64 linux-image-amd64 is on hold (apt-mark hold), so the new kernel is not installed.\n",
+		});
+		const out = await t.go();
+		expect(out.outcome).toBe("held");
+		expect(out.summary).toBe("Nothing was installed: 1 update was held back");
+		expect(t.held[0]?.detail).toMatch(/on hold/);
+		expect(t.calls).not.toContain("reboot");
+	});
+
+	test("a kernel the script did not speak of is not reported as installed", async () => {
+		const t = rig({
+			packages: [pkg("curl")],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			installLog: "",
+		});
+		const out = await t.go();
+		expect(out.summary).not.toMatch(/kernel/);
+		expect(t.held[0]?.detail).toMatch(/not installed/);
+		expect(t.calls).not.toContain("reboot");
+	});
+
+	test("an image updated in place (in the list and a kernel) goes the kernel way only", async () => {
+		const t = rebooting({
+			packages: [pkg("linux-image-amd64"), pkg(`linux-image-${NEW}`)],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			installLog: INSTALLED,
+		});
+		await t.go();
+		expect(t.calls).toContain("install  +kernel");
+		expect(t.held).toEqual([]);
+	});
+
+	// The owner chose the older kernel in the boot menu; grub's default is still the newer one. Whatever asks for a reboot now
+	// would start the newer one again, at night, so no automatic reboot follows until a still newer kernel is installed.
+	test.each<[string, Opts]>([
+		[
+			"needrestart sees the newer kernel",
+			{ needrestart: "NEEDRESTART-VER: 3.8\nNEEDRESTART-KSTA: 3\n" },
+		],
+		["a library wants a reboot", { packages: [pkg("libc6")] }],
+		["the flag of a waiting restart is there", { rebootRequired: true }],
+	])(
+		"a kernel the last start did not use, and %s: the updates are installed, nothing reboots",
+		async (_label, o) => {
+			const opts: Opts = {
+				overrides: { allowReboot: true },
+				running: ["haos"],
+				...o,
+			};
+			// without the hold this run reboots
+			const free = rebooting(opts);
+			await free.go();
+			expect(free.calls).toContain("reboot");
+
+			const t = rebooting({
+				...opts,
+				kernelHold: { running: OLD, newest: NEW, incomplete: false },
+			});
+			const out = await t.go();
+			expect(t.calls.some((c) => c.startsWith("install "))).toBe(true);
+			expect(t.calls).not.toContain("reboot");
+			expect(t.calls.some((c) => c.startsWith("power"))).toBe(false);
+			expect(out).toMatchObject({
+				outcome: "updated",
+				level: "warn",
+				rebootWaiting: true,
+			});
+			expect(out.summary).toContain(
+				`no reboot: kernel ${NEW} did not start last time`,
+			);
+			expect(out.summary.length).toBeLessThanOrEqual(300);
+			expect(t.held).toEqual([
+				{
+					what: "Reboot",
+					reason: "other",
+					detail: `This computer runs kernel ${OLD} although ${NEW} was installed before the last start, so auto-update does not reboot; try it with Reboot while you can reach the boot menu, or stay on this one until a newer kernel arrives.`,
+				},
+			]);
+		},
+	);
+
+	test("a newer kernel without its initramfs holds the reboot and names the commands", async () => {
+		const t = rebooting({
+			packages: [pkg("libc6")],
+			overrides: { allowReboot: true },
+			kernelHold: { running: OLD, newest: NEW, incomplete: true },
+		});
+		const out = await t.go();
+		expect(t.calls).not.toContain("reboot");
+		expect(out.summary).toContain(`kernel ${NEW} is not complete`);
+		expect(t.held[0]?.detail).toContain(
+			`no initramfs, so it would not start and auto-update does not reboot; run sudo dpkg --configure -a or sudo update-initramfs -c -k ${NEW} first.`,
+		);
+	});
+
+	test("a failed kernel install says that the other updates are in", async () => {
+		const failed = (installLog: string, packages = [pkg("curl")]) =>
+			rig({
+				packages,
+				kernels: [kernel()],
+				overrides: { allowReboot: true },
+				installState: "failed",
+				installSummary: "neo-refused: the new kernel was not installed",
+				installLog,
+			}).go();
+		expect(
+			(await failed("1 upgraded, 0 newly installed\nneo-kernel-begin\n"))
+				.summary,
+		).toMatch(
+			/^The other updates were installed\. neo-refused: the new kernel was not installed/,
+		);
+		// the list failed, nothing of it was installed, or there was none
+		for (const out of [
+			await failed("E: Failed to fetch\n"),
+			await failed("neo-nothing-installed\nneo-kernel-begin\n"),
+			await failed("neo-kernel-begin\n", []),
+		])
+			expect(out.summary).not.toContain("other updates");
+	});
+
+	test("a kernel alone: the Install step names it, and without the log nothing is counted", async () => {
+		const t = rig({
+			packages: [],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			logThrows: new Error("log is gone"),
+		});
+		let whileInstalling: string | null | undefined;
+		const wait = t.deps.apt.waitRun;
+		t.deps.apt.waitRun = async (...args) => {
+			whileInstalling ??= t.steps.find((s) => s.name === "Install")?.detail;
+			return wait(...args);
+		};
+		const out = await t.go();
+		expect(whileInstalling).toBe("The security kernel");
+		expect(out.summary).toBe(
+			"Whether the security kernel was installed was not read",
+		);
+	});
+
+	test("after the reboot the run says which kernel runs, and warns when it is still the old one", async () => {
+		const step: RunStep = {
+			name: "Reboot",
+			state: "running",
+			startedAt: 4_000,
+			endedAt: null,
+			detail: `Waiting for the host to restart (kernel ${NEW})`,
+			jobId: null,
+		};
+		const settle = (running: string) =>
+			createHostSettle({
+				resumeMachines: async () => [],
+				bootedAt: () => 5_000,
+				setSteps: () => {},
+				clock: () => 9_999,
+				machineState: () => "stopped",
+				startMachines: async (names) => names,
+				bootId: () => null,
+				kernelRelease: () => running,
+			})({ id: "r1", steps: [step], held: [] } as unknown as RunRow);
+		expect(await settle(NEW)).toEqual({
+			outcome: "updated",
+			summary: `The host restarted and runs kernel ${NEW}`,
+		});
+		expect(await settle(OLD)).toEqual({
+			outcome: "updated",
+			summary: `The host restarted, but it still runs kernel ${OLD}, not the new ${NEW}`,
+			level: "warn",
+		});
 	});
 });

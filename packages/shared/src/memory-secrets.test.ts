@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
 	isSecretFile,
+	isSettingsFile,
 	namesSecretFile,
+	namesSecretPath,
 	removeSecrets,
 } from "./memory-secrets.js";
 
@@ -1584,6 +1586,217 @@ describe("namesSecretFile", () => {
 	});
 });
 
+// Names beyond `.env` and key files, both ways: what holds secrets by its name, and the code and settings that must not go
+// missing for looking like it.
+describe("isSecretFile: more files that hold secrets", () => {
+	test.each([
+		"wg0.conf",
+		"/etc/wireguard/office.conf",
+		"wg-home.conf",
+		"terraform.tfvars",
+		"infra/prod.auto.tfvars",
+		"env.tfvars.json",
+		"plan.tfplan",
+		"service-account.json",
+		"keys/my-app-service-account.json",
+		"serviceAccountKey.json",
+		"demo-firebase-adminsdk-abc12.json",
+		"client_secret_123.apps.example.com.json",
+		"application_default_credentials.json",
+		"/home/user/.config/gcloud/legacy_credentials/a/adc.json",
+		"auth.json",
+		"/home/user/.codex/auth.json",
+		"/home/user/.config/composer/auth.json",
+		"/home/user/work/shop/auth.json",
+		"token.json",
+		"/home/user/.config/gh/hosts.yml",
+		"/home/user/.config/glab-cli/config.yml",
+		"/home/user/.config/rclone/rclone.conf",
+		"vault.yml",
+		"group_vars/all/vault.yaml",
+		"prod.vault.yml",
+		"/home/user/.vault_pass",
+		"/home/user/.vault-token",
+		"secrets",
+		".secrets",
+		"deploy/secrets/db_password",
+		"secrets/prod/api",
+		"/run/secrets/db",
+		"/var/run/secrets/kubernetes.io/serviceaccount/token",
+		"config/secrets.yml",
+		"secrets.json",
+		"secrets.toml",
+		"k8s/db.secrets.yaml",
+		"application-prod.properties",
+		"src/main/resources/application-production.yml",
+		"appsettings.Production.json",
+		"local.settings.json",
+		"wp-config.php",
+		"/home/user/.m2/settings.xml",
+		"/home/user/.gradle/gradle.properties",
+		"/home/user/.smbcredentials",
+		"/home/user/.s3cfg",
+		"/home/user/.boto",
+		"/home/user/.my.cnf",
+		"/home/user/.terraformrc",
+		"/home/user/.terraform.d/credentials.tfrc.json",
+		"/home/user/.dockercfg",
+		"/home/user/.authinfo",
+		"/home/user/.password-store/mail.gpg",
+		"/home/user/.config/sops/age/keys.txt",
+		"kubeconfig.yaml",
+		"admin-kubeconfig",
+		"/etc/shadow",
+		"/etc/gshadow-",
+		"/etc/ssl/private/site",
+		"/etc/ssh/ssh_host_ed25519_key",
+		"/etc/NetworkManager/system-connections/home.nmconnection",
+		"/etc/wpa_supplicant/wpa_supplicant.conf",
+		"client.ovpn",
+		"deploy.ppk",
+		"AuthKey_ABC.p8",
+		"user.keytab",
+		"private_key.json",
+		"master.agekey",
+		"htpasswd",
+	])("%s", (path) => {
+		expect(isSecretFile(path)).toBe(true);
+	});
+
+	test.each([
+		"src/secrets.ts",
+		"secrets.test.ts",
+		"secrets.py.md",
+		"docs/secrets.md",
+		"apps/server/src/secrets/store.ts",
+		"src/secrets/index.js",
+		"internal/secrets/client.go",
+		"src/locales/en/auth.json",
+		"app/i18n/auth.json",
+		"src/auth.json",
+		"web/src/lang/token.json",
+		"tsconfig.json",
+		"hosts.yml",
+		"ansible/hosts.yml",
+		"nginx.conf",
+		"postgresql.conf",
+		"application.properties",
+		"application-test.yml",
+		"appsettings.json",
+		"appsettings.Development.json",
+		"settings.xml",
+		"gradle.properties",
+		"vault.ts",
+		"src/vault/index.ts",
+		"service-account.ts",
+		"tokens.json",
+		"keys.txt",
+		"shadow",
+		"src/shadow",
+		"id_generator.ts",
+		"wgpu.conf",
+	])("not %s", (path) => {
+		expect(isSecretFile(path)).toBe(false);
+	});
+
+	test.each([
+		"docker exec app cat /run/secrets/db",
+		"cat secrets/db",
+		"cat ./secrets/*",
+		"sudo cat /etc/wireguard/wg0.conf",
+		"cat /etc/shadow",
+		"cat terraform.tfvars",
+		"jq . service-account.json",
+		"cat ~/.config/gh/hosts.yml",
+		"ansible-vault view group_vars/all/vault.yml",
+	])("a command that names one: %s", (command) => {
+		expect(namesSecretFile(command)).toBe(true);
+	});
+
+	test.each([
+		"cat src/secrets.ts",
+		"git log -- apps/server/src/secrets/store.ts",
+		"docker secret ls",
+		"cat src/locales/en/auth.json",
+	])("a command that names none: %s", (command) => {
+		expect(namesSecretFile(command)).toBe(false);
+	});
+});
+
+describe("key lines and password hashes", () => {
+	const gone = (text: string, secret: string) => {
+		const out = removeSecrets(text).text;
+		expect(out).not.toContain(secret);
+		expect(removeSecrets(out).text).toBe(out);
+	};
+	const b = (...parts: string[]) => parts.join("");
+
+	test("WireGuard keys", () => {
+		const key = b("Kj8sLq2mPz9x", "Wv4nTr6yHb1cFd3gAe5uIo7pQs0tXz2wVy8kMj4=");
+		gone(`[Peer]\nPresharedKey = ${key}\nAllowedIPs = 10.0.0.2/32`, key);
+		gone(`preshared_key: ${key}`, key);
+		gone(`PrivateKey = ${key}`, key);
+	});
+
+	const salt = "Zq8aPv3x";
+	const long =
+		"Kj8sLq2mPz9xWv4nTr6yHb1cFd3gAe5uIo7pQs0tXz2wVy8kMj4nBv6cRt1yUi3oPa5sDf7gHj9k";
+	test.each([
+		["apr1 (htpasswd)", b("$apr1$", salt, "$", long.slice(0, 22))],
+		["md5 crypt", b("$1$", salt, "$", long.slice(0, 22))],
+		["bcrypt 2y", b("$2y$", "10$", long.slice(0, 53))],
+		["bcrypt 2b", b("$2b$", "12$", long.slice(0, 53))],
+		["sha256 crypt", b("$5$", salt, "$", long.slice(0, 43))],
+		["sha512 crypt (shadow)", b("$6$", salt, "$", long, long.slice(0, 10))],
+		[
+			"sha512 with rounds",
+			b("$6$rounds=5000$", salt, "$", long, long.slice(0, 10)),
+		],
+		["yescrypt", b("$y$", "j9T$", salt, "Ab12Cd34$", long.slice(0, 43))],
+		[
+			"argon2id",
+			b("$argon2id$v=19$m=65536,t=3,p=4$", "c29tZXNhbHQ$", long.slice(0, 43)),
+		],
+		["{SHA} of htpasswd", b("{SHA}", long.slice(0, 27), "=")],
+	])("%s", (_name, hash) => {
+		gone(`anna:${hash}:19000:0:99999:7:::`, hash);
+		gone(`the file holds ${hash} and more`, hash);
+	});
+
+	test("shell variables that only look like a hash stay", () => {
+		for (const text of [
+			'echo "$1$2 costs $5"',
+			"awk '{print $1$6}'",
+			"price is $5$ today",
+			"$y$x",
+		])
+			expect(removeSecrets(text).text).toBe(text);
+	});
+
+	const password = "Kj8sLq2mPz9x";
+	test.each([
+		[
+			"psql",
+			` id | username | password\n----+----------+----------\n  1 | anna     | ${password}\n(1 row)`,
+		],
+		[
+			"mysql",
+			`+----+------+--------------+\n| id | user | password     |\n+----+------+--------------+\n|  1 | anna | ${password} |\n+----+------+--------------+`,
+		],
+		[
+			"box drawing",
+			`┌──────┬──────────────┐\n│ user │ password     │\n├──────┼──────────────┤\n│ anna │ ${password} │\n└──────┴──────────────┘`,
+		],
+		[
+			"a database shell's list with headers",
+			`id|username|password\n1|anna|${password}\n`,
+		],
+	])("a password column of a printed table: %s", (_name, text) => {
+		gone(text, password);
+		expect(removeSecrets(text).text).toContain("anna");
+	});
+});
+
 describe("the module", () => {
 	test("imports nothing", () => {
 		const source = readFileSync(
@@ -1593,4 +1806,91 @@ describe("the module", () => {
 		expect(source).not.toMatch(/^\s*(?:import|export\s[^;]*\sfrom)\s/m);
 		expect(source).not.toMatch(/\b(?:require|import)\s*\(/);
 	});
+});
+
+describe("ordinary code named like a secret", () => {
+	test.each([
+		"crates/secrets/Cargo.toml",
+		"src/secrets/go.mod",
+		"packages/secrets/package.json",
+		"tools/secrets/Makefile",
+		"src/secrets/Dockerfile",
+		"./internal/secrets/...",
+	])("is not a secret file: %s", (path) => {
+		expect(isSecretFile(path)).toBe(false);
+	});
+
+	test.each([
+		"secrets/db_password",
+		"deploy/secrets/prod.yaml",
+		"/run/secrets/db",
+	])("is one: %s", (path) => {
+		expect(isSecretFile(path)).toBe(true);
+	});
+
+	test.each([
+		"go test ./internal/secrets/...",
+		"cargo test --manifest-path crates/secrets/Cargo.toml",
+		"jq '.event.key' data.json",
+		"yq .server.key config.yaml",
+	])("a command that names none: %s", (command) => {
+		expect(namesSecretPath(command)).toBe(false);
+	});
+
+	test.each(["jq . .env.local", "jq -r .key secrets/a.json", "cat .event.key"])(
+		"a command that names one: %s",
+		(command) => {
+			expect(namesSecretPath(command)).toBe(true);
+		},
+	);
+});
+
+describe("long lines", () => {
+	test.each([
+		["dashes", `a|b\n${"-".repeat(64_000)}x\n`],
+		["drawn", `a|b\n${"─".repeat(64_000)}x\n`],
+		["plus and dashes", `|\n+${"- ".repeat(32_000)}x\n`],
+		["spaces", `|\n${" ".repeat(64_000)}x\n`],
+		["spaces and a pipe", `a|b\n${" ".repeat(64_000)}-x\n`],
+		["marks of a diff", `|\n${"+ ".repeat(32_000)}x\n`],
+	])("are read in one pass: %s", (_name, text) => {
+		const before = performance.now();
+		removeSecrets(text);
+		expect(performance.now() - before).toBeLessThan(500);
+	});
+});
+
+describe("files that hold secrets, by names that came later", () => {
+	test.each([
+		".dev.vars",
+		".dev.vars.production",
+		".token",
+		"token.txt",
+		"passwords.txt",
+		"values-secrets.yaml",
+		"deploy/db.secrets.yaml",
+	])("%s is one", (name) => {
+		expect(isSecretFile(name)).toBe(true);
+	});
+
+	test.each([
+		"appsettings.json",
+		"appsettings.Development.json",
+		".mcp.json",
+		"config/database.yml",
+		"docker-compose.override.yml",
+		"compose.yaml",
+		"application.yml",
+	])("%s is an ordinary file whose secret values are cut", (name) => {
+		expect(isSecretFile(name)).toBe(false);
+		expect(isSettingsFile(name)).toBe(true);
+	});
+
+	test.each(["src/token.ts", "docs/compose.md", "package.json", "tokens.css"])(
+		"%s is neither",
+		(name) => {
+			expect(isSecretFile(name)).toBe(false);
+			expect(isSettingsFile(name)).toBe(false);
+		},
+	);
 });

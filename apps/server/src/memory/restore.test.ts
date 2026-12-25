@@ -131,6 +131,28 @@ describe("what was decided after the backup stays decided", () => {
 		});
 	});
 
+	test("a block and its end that the backup does not hold start the Yes anew", () => {
+		const { memory } = start();
+		const c = sending(memory);
+		const copy = backup();
+		const before = memory.projects.gate(c.device, c.localId);
+		// the computer is off: it hears of neither
+		h.now.value += 3_600_000;
+		memory.projects.block(c.project, true);
+		h.now.value += 3_600_000;
+		memory.projects.block(c.project, false);
+		const ended = h.now.value;
+		h.now.value += 3_600_000;
+		const again = restore(copy).memory;
+		const [reply] = again.projects.hello(c.device, [
+			{ localId: c.localId, name: "app" },
+		]);
+		// what was written while it was blocked is older than this Yes
+		expect(reply).toMatchObject({ answer: "yes", older: null, yesAt: ended });
+		expect(before).toMatchObject({ allowed: true });
+		if (before.allowed) expect(ended).toBeGreaterThan(before.yesAt ?? 0);
+	});
+
 	test("a Yes given again after a No survives a restart", () => {
 		const { memory } = start();
 		const c = sending(memory);

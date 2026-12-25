@@ -1,11 +1,17 @@
-import { NEO_ITEM_ID } from "@neo/shared";
+import { itemTag, NEO_ITEM_ID } from "@neo/shared";
 import type { Db } from "../../db/open.js";
 import type { JobService } from "../../jobs/service.js";
 import type { ResticPort } from "../items/restic-port.js";
 import type { ItemsService } from "../items/service.js";
 import { ownScheduleOf } from "../items/store.js";
-import { createNeoSelfHooks } from "./hooks.js";
-import { type NeoSelfPaths, neoSelfPathsFromEnv } from "./paths.js";
+import { sweepStaging } from "./backup.js";
+import { cleanUpConversations } from "./conversations-stream.js";
+import { createNeoSelfHooks, STAGING_MAX_AGE_MS } from "./hooks.js";
+import {
+	type Conversations,
+	type NeoSelfPaths,
+	neoSelfPathsFromEnv,
+} from "./paths.js";
 import { reportSelfRestore } from "./report.js";
 import { startStoppedStacks } from "./stacks.js";
 
@@ -15,6 +21,9 @@ import { startStoppedStacks } from "./stacks.js";
  * One `lstat` of a file that is almost never there.
  */
 const REPORT_EVERY_MS = 3000;
+
+const ARCHIVES_EVERY_MS = 86_400_000;
+const ARCHIVES_TIMEOUT_MS = 300_000;
 
 export interface NeoSelfWiring {
 	items: ItemsService;
@@ -26,6 +35,8 @@ export interface NeoSelfWiring {
 	zone: () => string;
 	/** Defaults to the paths of the environment. */
 	paths?: NeoSelfPaths;
+	/** See `StagingDeps.conversations`. */
+	conversations?: () => Promise<Conversations | null>;
 	onError?: (what: string, error: unknown) => void;
 }
 
@@ -40,6 +51,28 @@ export function attachNeoSelfBackup(
 	const neo = w.items.neo;
 	if (!neo || !w.restic) return undefined;
 	const paths = w.paths ?? neoSelfPathsFromEnv();
+	const { restic } = w;
+	const going = () =>
+		w.jobs
+			.list({ active: true })
+			.some((job) => job.kind === "neo.backup" || job.kind === "neo.restore");
+	/** When there was last a look for archives without their backup. */
+	let looked = Number.NEGATIVE_INFINITY;
+	/** Not beside a backup, whose own archive is there before its backup is: that cleans up itself at its end. */
+	const dropArchives = async () => {
+		if (!restic.configured() || going()) return;
+		try {
+			await cleanUpConversations(
+				await restic.resticSetup(),
+				itemTag(NEO_ITEM_ID),
+				AbortSignal.timeout(ARCHIVES_TIMEOUT_MS),
+				going,
+			);
+			looked = w.clock();
+		} catch (error) {
+			w.onError?.("the archives of deleted backups of neod", error);
+		}
+	};
 	const hooks = createNeoSelfHooks({
 		db: w.db,
 		clock: w.clock,
@@ -48,6 +81,8 @@ export function attachNeoSelfBackup(
 		restic: w.restic,
 		ledger: w.items.ledger,
 		paths,
+		conversations: w.conversations,
+		dropArchives,
 		retention: () =>
 			(
 				ownScheduleOf(w.items.store.get(NEO_ITEM_ID) ?? { schedule: null }) ??
@@ -57,6 +92,14 @@ export function attachNeoSelfBackup(
 	const undo = neo.attach(hooks);
 	let timer: NodeJS.Timeout | undefined;
 	let looking = false;
+	let tidying: NodeJS.Timeout | undefined;
+	/** What a run left behind that was cut off (a crash, a power loss): not kept until the next backup. */
+	const tidy = async () => {
+		if (going()) return;
+		await sweepStaging(paths.stagingRoot, w.clock(), STAGING_MAX_AGE_MS).catch(
+			(error) => w.onError?.("what a backup of neod left behind", error),
+		);
+	};
 	const look = async (): Promise<boolean> => {
 		try {
 			// a restore job that is still waiting for the swap's outcome reads the file itself and settles its stacks: not taken from it
@@ -88,10 +131,19 @@ export function attachNeoSelfBackup(
 	return {
 		detach: () => {
 			if (timer) clearInterval(timer);
+			if (tidying) clearInterval(tidying);
 			undo();
 		},
 		onReady: async () => {
 			await look();
+			await tidy();
+			if (tidying) clearInterval(tidying);
+			tidying = setInterval(() => {
+				void tidy();
+				// also where no backup runs any more that would do it
+				if (w.clock() - looked >= ARCHIVES_EVERY_MS) void dropArchives();
+			}, STAGING_MAX_AGE_MS);
+			tidying.unref();
 			// The swap that restarted neo writes its result after it has asked neo whether it answers, so the file may come a few
 			// seconds after this start; a swap that was refused leaves neo running and its result comes at any time after the job.
 			if (timer) clearInterval(timer);

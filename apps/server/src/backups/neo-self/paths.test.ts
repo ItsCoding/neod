@@ -60,6 +60,7 @@ describe("neoSelfPathsFromEnv", () => {
 			wallpaperDir: "/var/lib/neo/desktop/wallpaper",
 			iconsDir: "/var/lib/neo/desktop/icons",
 			notesDir: "/var/lib/neo/notes",
+			memoryRestoredDir: "/var/lib/neo/memory-restored",
 			envFile: "/etc/neo/neo.env",
 		});
 	});

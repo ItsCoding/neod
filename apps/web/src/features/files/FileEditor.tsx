@@ -170,7 +170,7 @@ export function FileEditor({
 
 	const close = () => (dirty ? setConfirmClose(true) : onClose());
 	const name = baseName(path);
-	const on = api.serverName ?? "the host";
+	const on = api.placeName ?? "the host";
 
 	let body: React.ReactNode;
 	if (read.isPending) {

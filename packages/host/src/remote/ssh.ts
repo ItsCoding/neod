@@ -309,8 +309,9 @@ function rsyncComplaints(lines: readonly string[]): {
 }
 
 /** A shell saying rsync itself is missing (`bash: rsync: command not found`, `sudo: rsync: command not found`, `sh: 1: rsync: not found`); a line about another command does not match. */
+// sh and bash name the command first; zsh and fish (a login shell) name it last
 const RSYNC_MISSING =
-	/^(?:[\w./-]+: )*(?:line \d+: )?rsync: (?:command )?not found\b/i;
+	/^(?:[\w./-]+: )*(?:line \d+: )?rsync: (?:command )?not found\b|^(?:zsh(?::\d+)?: command not found: rsync$|fish: Unknown command:? '?rsync'?$)/i;
 
 /** Only sudo's own refusals, not its harmless warnings (`sudo: setrlimit(...)`, `sudo: unable to resolve host ...`). */
 const SUDO_REFUSED = [

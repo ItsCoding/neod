@@ -163,7 +163,16 @@ const rows = (
 	list: unknown[],
 	session = "claude-session-1",
 	extra: Record<string, unknown> = {},
-) => post("rows", { v: 1, localId, session, rows: list, ...extra }, c.token);
+) => {
+	// as the plugin does: it names the Yes it goes by
+	const gate = memory.projects.gate(c.device, localId);
+	const yesAt = gate.allowed ? (gate.yesAt ?? undefined) : undefined;
+	return post(
+		"rows",
+		{ v: 1, localId, session, yesAt, rows: list, ...extra },
+		c.token,
+	);
+};
 
 const sessions = () => h.db.select().from(memorySession).all();
 const stored = async (at = 0) => {
@@ -272,20 +281,36 @@ describe("who is let in", () => {
 		expect(written()).toEqual(before);
 	});
 
-	test("after five wrong tokens an address pauses", async () => {
+	test("after five wrong tokens further wrong ones pause; a good token from the same address is still served", async () => {
 		const c = await computer();
-		for (let i = 0; i < 5; i++)
+		const removed = await computer("tower");
+		memory.devices.remove(removed.device);
+		for (let i = 0; i < 4; i++)
 			expect(
 				(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
 			).toBe(401);
-		const res = await post("hello", bodies.hello?.(), c.token);
-		expect(res.statusCode).toBe(429);
-		expect(res.json()).toEqual({ error: "later", retryAfter: 900 });
-		expect(res.headers["retry-after"]).toBe("900");
+		// a removed computer behind the same address goes on asking
+		expect(
+			(await post("hello", bodies.hello?.(), removed.token)).statusCode,
+		).toBe(401);
+		for (const token of ["neo_wrong", removed.token, undefined]) {
+			const res = await post("hello", bodies.hello?.(), token);
+			expect(res.statusCode).toBe(429);
+			expect(res.json()).toEqual({ error: "later", retryAfter: 900 });
+			expect(res.headers["retry-after"]).toBe("900");
+		}
+		for (let i = 0; i < 3; i++)
+			expect((await post("hello", bodies.hello?.(), c.token)).statusCode).toBe(
+				200,
+			);
+		// and the good one does not lift the pause of the wrong ones
+		expect(
+			(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
+		).toBe(429);
 		h.now.value += 16 * 60_000;
-		expect((await post("hello", bodies.hello?.(), c.token)).statusCode).toBe(
-			200,
-		);
+		expect(
+			(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
+		).toBe(401);
 	});
 
 	test("a code is good once; after five wrong tries even the right one waits", async () => {
@@ -407,7 +432,9 @@ describe("before and without a Yes", () => {
 			b.token,
 		);
 		expect(res.json()).toEqual({
-			projects: [{ localId, answer: null, older: null, revision: 0 }],
+			projects: [
+				{ localId, answer: null, older: null, revision: 0, now: h.now.value },
+			],
 		});
 	});
 
@@ -529,11 +556,7 @@ describe("the summary and remember", () => {
 	test("a Yes folder keeps what the owner asked for as said, and is told it at the next start", async () => {
 		const c = await computer();
 		const localId = await folder(c);
-		await post(
-			"rows",
-			{ v: 1, localId, session: "s1", rows: [message("u1")] },
-			c.token,
-		);
+		await rows(c, localId, [message("u1")], "s1");
 		const empty = (await ask(c, localId)).json();
 		expect(empty.text).toBe("");
 		const project = empty.project as string;
@@ -1128,5 +1151,75 @@ describe("at the start", () => {
 		app = await start();
 		expect(h.db.select().from(memoryProject).all()).toEqual([]);
 		expect(sessions()).toEqual([]);
+	});
+});
+
+describe("a deleted conversation", () => {
+	/** What neod answers to rows it had already: the computer moves on. */
+	const had = (known: number) => ({ stored: 0, known });
+	const gone = async (session: string) => {
+		expect(sessions().map((s) => s.externalId)).not.toContain(session);
+	};
+
+	test("is not taken again, with its old rows or new ones; others still are", async () => {
+		const c = await computer();
+		const site = await folder(c);
+		await rows(c, site, [message("u1")], "deleted-1");
+		const [{ projectId } = { projectId: "" }] = sessions();
+		await memory.removal.delete({ by: "project", project: projectId });
+		await gone("deleted-1");
+
+		const again = await rows(c, site, [message("u1")], "deleted-1");
+		expect(again.statusCode).toBe(200);
+		expect(again.json()).toEqual(had(1));
+		const more = await rows(c, site, [message("u2")], "deleted-1", {
+			title: "back again",
+		});
+		expect(more.json()).toEqual(had(1));
+		const title = await rows(c, site, [], "deleted-1", { title: "back" });
+		expect(title.json()).toEqual(had(0));
+		await nothingStored();
+
+		const other = await rows(c, site, [message("u3")], "kept-1");
+		expect(other.json()).toEqual({ stored: 1, known: 0 });
+	});
+
+	test("stays deleted after a restart, and for a project that was forgotten and answered anew", async () => {
+		const c = await computer();
+		const site = await folder(c);
+		await rows(c, site, [message("u1")], "deleted-1");
+		const [{ projectId } = { projectId: "" }] = sessions();
+		await memory.removal.forget(projectId);
+		await app.close();
+		app = await start();
+
+		const anew = await folder(c);
+		const again = await rows(c, anew, [message("u1")], "deleted-1");
+		expect(again.json()).toEqual(had(1));
+		await nothingStored();
+	});
+
+	test("by age stays deleted too", async () => {
+		const c = await computer();
+		const site = await folder(c);
+		await rows(c, site, [message("u1")], "old-1");
+		await memory.removal.deleteBefore(h.now.value + 1);
+
+		const again = await rows(c, site, [message("u1")], "old-1");
+		expect(again.json()).toEqual(had(1));
+		await nothingStored();
+	});
+
+	test("is one computer's: another computer's conversation of the same id is stored", async () => {
+		const laptop = await computer("laptop");
+		const tower = await computer("tower");
+		const here = await folder(laptop);
+		await rows(laptop, here, [message("u1")], "same-id");
+		await memory.removal.delete({ by: "device", device: laptop.device });
+
+		const there = await folder(tower);
+		const sent = await rows(tower, there, [message("u1")], "same-id");
+		expect(sent.json()).toEqual({ stored: 1, known: 0 });
+		expect(sessions().map((s) => s.deviceId)).toEqual([tower.device]);
 	});
 });

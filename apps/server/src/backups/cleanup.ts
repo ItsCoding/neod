@@ -107,6 +107,8 @@ export interface SnapshotCleanup {
 	before: { zone: string; keepOldest: boolean };
 	/** The tag of the copies made before an update (stacks only). */
 	preUpdateTag?: string;
+	/** The newest snapshot of this kind stays, whatever the policy says. */
+	keepNewest?: (snap: Snapshot) => boolean;
 	signal?: AbortSignal;
 }
 
@@ -156,13 +158,16 @@ export async function cleanUpSnapshots(
 				"auto",
 		};
 	});
+	const stays = o.keepNewest
+		? listed.filter(o.keepNewest).sort((a, b) => b.time - a.time)[0]?.id
+		: undefined;
 	const drop = planCleanup(entries, {
 		policy: o.policy,
 		zone: o.zone,
 		now: o.now,
 		since: notes.since(),
 		before: o.before,
-	});
+	}).filter((id) => id !== stays);
 	if (drop.length > 0) {
 		const gone = await resticRun(
 			o.setup,
@@ -192,6 +197,7 @@ export function cleanUpItemSnapshots(o: {
 	zone?: string | undefined;
 	now: number;
 	signal: AbortSignal;
+	keepNewest?: (snap: Snapshot) => boolean;
 }): Promise<{ kept: number; removed: number }> {
 	return cleanUpSnapshots({
 		setup: o.setup,
@@ -209,6 +215,7 @@ export function cleanUpItemSnapshots(o: {
 		now: o.now,
 		before: { zone: "UTC", keepOldest: true },
 		signal: o.signal,
+		...(o.keepNewest ? { keepNewest: o.keepNewest } : {}),
 	});
 }
 

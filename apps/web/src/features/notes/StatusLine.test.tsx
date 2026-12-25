@@ -76,6 +76,27 @@ describe("the status line", () => {
 		expect(screen.queryByRole("button", { name: "Hide this hint" })).toBeNull();
 	});
 
+	it.each([
+		[1_000_000, "(last worked 2 h ago)"],
+		[null, "(not since neod started)"],
+	])(
+		"says beside a failure when the backup last worked (%s)",
+		(lastOk, when) => {
+			render(
+				<StatusLine
+					failed={false}
+					live={null}
+					now={1_000_000 + 2 * 3_600_000}
+					status={{
+						...local,
+						backup: { lastOk, lastError: "NAS busy", pending: 1 },
+					}}
+				/>,
+			);
+			expect(screen.getByText(`Backup failing: NAS busy ${when}`)).toBeTruthy();
+		},
+	);
+
 	it("shows one icon with the line that matters most on a phone, the rest in its tooltip", () => {
 		render(
 			<StatusLine

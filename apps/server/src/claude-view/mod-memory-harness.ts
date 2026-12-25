@@ -39,8 +39,15 @@ export class Neod {
 	refused: string[] = [];
 	answers = new Map<
 		string,
-		{ answer: MemoryAnswer | null; older: boolean | null; revision: number }
+		{
+			answer: MemoryAnswer | null;
+			older: boolean | null;
+			revision: number;
+			yesAt?: number;
+		}
 	>();
+	/** neod's clock: the computer's, once one is attached. */
+	clock = () => START;
 	rows = new Map<string, MemoryRow[]>();
 	/** Rows that came twice. */
 	known = 0;
@@ -86,9 +93,32 @@ export class Neod {
 	/** The owner answers in the app. */
 	decide(answer: MemoryAnswer) {
 		for (const project of this.answers.values()) {
-			project.answer = answer;
+			this.set(project, answer, undefined);
 			project.revision++;
 		}
+	}
+
+	/** As neod keeps it: wanted older sessions and the start of a Yes go with the answer. */
+	private set(
+		project: ReturnType<Neod["project"]>,
+		answer: MemoryAnswer,
+		older: boolean | undefined,
+	) {
+		if (answer !== "yes" && answer !== "facts") {
+			project.older = null;
+			delete project.yesAt;
+		} else {
+			if (project.answer !== answer) {
+				project.older = null;
+				project.yesAt = this.clock();
+			}
+			project.older = answer === "yes" ? (older ?? project.older) : null;
+		}
+		project.answer = answer;
+	}
+
+	private view(localId: string) {
+		return { localId, ...this.told(localId), now: this.clock() };
 	}
 
 	all(): MemoryRow[] {
@@ -147,10 +177,11 @@ export class Neod {
 				this.refused.push(`${path}: ${parsed.error?.message}`);
 				return { status: 400, ok: false, text: "" };
 			}
+			const taken = await this.take(path as string, parsed.data);
 			return {
-				status: 200,
-				ok: true,
-				text: JSON.stringify(await this.take(path as string, parsed.data)),
+				status: taken === null ? 503 : 200,
+				ok: taken !== null,
+				text: JSON.stringify(taken ?? { error: "later", retryAfter: 5 }),
 			};
 		};
 		const answered = await reply();
@@ -161,24 +192,21 @@ export class Neod {
 		return answered;
 	}
 
+	/** The reply, or null for "later". */
 	private async take(path: string, data: unknown): Promise<unknown> {
 		if (path === "hello")
 			return {
-				projects: (data as HelloRequest).folders.map(({ localId }) => ({
-					localId,
-					...this.told(localId),
-				})),
+				projects: (data as HelloRequest).folders.map(({ localId }) =>
+					this.view(localId),
+				),
 			};
 		if (path === "answer") {
 			const request = data as AnswerRequest;
 			const project = this.project(request.localId);
-			const older = request.older ?? project.older;
-			if (project.answer !== request.answer || project.older !== older) {
-				project.answer = request.answer;
-				project.older = older;
-				project.revision++;
-			}
-			return { localId: request.localId, ...this.told(request.localId) };
+			const before = `${project.answer} ${project.older}`;
+			this.set(project, request.answer, request.older);
+			if (`${project.answer} ${project.older}` !== before) project.revision++;
+			return this.view(request.localId);
 		}
 		if (path === "summary" || path === "remember") {
 			const { localId } = data as { localId: string };
@@ -209,6 +237,7 @@ export class Neod {
 		const project = this.project(request.localId);
 		if (project.answer !== "yes" && !this.told(request.localId).take)
 			return { stop: true, answer: project.answer };
+		if (request.yesAt !== project.yesAt) return null;
 		const key = request.session;
 		const rows = this.rows.get(key) ?? [];
 		let stored = 0;
@@ -258,6 +287,14 @@ export interface Computer {
 	tools: string[];
 	env: Record<string, string>;
 	redactions: number;
+	/** Folders that stand there also without a file. */
+	folders: Set<string>;
+	/** The folder it runs in may hold no file; else one lies in it from the first start on. */
+	bare?: boolean;
+	/** Files that are there and cannot be read. */
+	unreadable: Set<string>;
+	/** A folder without an end: each of its folders holds this many more. */
+	endless?: { folder: string; folders: number };
 }
 
 export function computer(): Computer {
@@ -283,6 +320,8 @@ export function computer(): Computer {
 		tools: [],
 		env: { HOME },
 		redactions: 0,
+		unreadable: new Set(),
+		folders: new Set(),
 	};
 }
 
@@ -305,6 +344,8 @@ type Handler = (
 	next: (e: unknown) => unknown,
 ) => unknown;
 
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
+
 /** One Claude Code process on the computer: the mod loaded, its hooks and the `$` they get. */
 export function claudeCode(
 	pc: Computer,
@@ -324,8 +365,18 @@ export function claudeCode(
 			handler: (handler ?? matcher) as Handler,
 		});
 	};
-	const real = (path: string) => pc.links.get(path) ?? path;
+	// a link leads on for what is below it too, the longest one first
+	const real = (path: string, hops = 0): string => {
+		// the link that stands first in the path is followed first, and what it leads to may be one again
+		for (const [from, to] of [...pc.links].sort(
+			([a], [b]) => a.length - b.length,
+		))
+			if (hops < 20 && (path === from || path.startsWith(`${from}/`)))
+				return real(`${to}${path.slice(from.length)}`, hops + 1);
+		return path;
+	};
 	const isDir = (path: string) =>
+		pc.folders.has(path) ||
 		[...pc.files.keys()].some((file) => file.startsWith(`${path}/`));
 	const $ = {
 		env: { get: async (name: string) => pc.env[name] },
@@ -336,6 +387,7 @@ export function claudeCode(
 			) => {
 				const file = pc.files.get(real(path));
 				if (!file) throw new Error("ENOENT");
+				if (pc.unreadable.has(real(path))) throw new Error("EACCES");
 				const bytes = file.bytes.slice(
 					opts?.offset ?? 0,
 					opts?.length === undefined
@@ -346,8 +398,20 @@ export function claudeCode(
 					? { base64: Buffer.from(bytes).toString("base64") }
 					: new TextDecoder().decode(bytes);
 			},
-			list: async (dir: string) => {
-				if (!isDir(dir)) throw new Error("ENOENT");
+			list: async (asked: string) => {
+				const dir = real(asked);
+				if (pc.endless && `${dir}/`.startsWith(`${pc.endless.folder}/`))
+					return Array.from({ length: pc.endless.folders }, (_, i) => ({
+						name: `d${i}`,
+						kind: "dir",
+						size: 0,
+						mtimeMs: 0,
+						isLink: false,
+					}));
+				const links = [...pc.links.keys()].filter(
+					(from) => from.slice(0, from.lastIndexOf("/")) === dir,
+				);
+				if (!isDir(dir) && links.length === 0) throw new Error("ENOENT");
 				const entries = new Map<string, unknown>();
 				for (const [path, file] of pc.files) {
 					if (!path.startsWith(`${dir}/`)) continue;
@@ -360,9 +424,29 @@ export function claudeCode(
 						isLink: false,
 					});
 				}
+				// a link stands as itself, as the engine lists it
+				for (const from of links) {
+					const name = from.slice(dir.length + 1);
+					entries.set(name, {
+						name,
+						kind: "other",
+						size: 0,
+						mtimeMs: 0,
+						isLink: true,
+					});
+				}
 				return [...entries.values()];
 			},
-			stat: async (path: string) => ({ realPath: real(path) }),
+			stat: async (path: string) => {
+				const at = real(path);
+				const file = pc.files.get(at);
+				if (file)
+					return { kind: "file", size: file.bytes.length, realPath: at };
+				if (isDir(at)) return { kind: "dir", size: 0, realPath: at };
+				// a link to somewhere this computer has no files for still says where it lands
+				if (at !== path) return { kind: "other", size: 0, realPath: at };
+				throw new Error("ENOENT");
+			},
 			exists: async (path: string) =>
 				pc.files.has(real(path)) || isDir(real(path)),
 		},
@@ -469,6 +553,7 @@ export function claudeCode(
 			},
 		},
 	};
+	neod.clock = () => pc.now;
 	registerMemory(on as never, options);
 
 	/** Runs an event through the hooks that hear it, as Claude Code does. */
@@ -496,6 +581,17 @@ export function claudeCode(
 		hooks,
 		emit,
 		start: async () => {
+			pc.folders.add(real(pc.root));
+			// what Claude Code says of a repository stands in its files
+			if (pc.repo?.remote) {
+				const config = `${pc.repo.root}/.git/config`;
+				if (!pc.files.has(real(config)))
+					write(pc, config, `[remote "origin"]\n\turl = ${pc.repo.remote}\n`);
+			}
+			const holdsFile = [...pc.files.keys()].some(
+				(path) => parentOf(path) === real(pc.root),
+			);
+			if (!pc.bare && !holdsFile) write(pc, `${pc.root}/notes.txt`, "n");
 			await emit("session.start", {
 				cwd: pc.root,
 				surface: pc.interactive ? "terminal" : null,

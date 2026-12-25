@@ -1,4 +1,4 @@
-import type { ItemConfig, RestoreRequest } from "@neo/shared";
+import { type ItemConfig, NeoError, type RestoreRequest } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Context } from "../../context.js";
 import { appRouter } from "../../routers/index.js";
@@ -872,6 +872,32 @@ describe("what the restore sheet is told: the judgement of the restore itself", 
 		expect(restoredInto(first)).toBe(first);
 	});
 
+	test("Docker not answering for the judgement: the backups are still listed, and nothing is said about them", async () => {
+		await mountedAt("/data");
+		const snap = await backup();
+		docker().containers = async () => {
+			throw new Error("docker is not answering");
+		};
+		const point = await told();
+		expect(point.pointId).toBe(snap.id);
+		expect(point.unnamed?.[0]?.label).toBe("web · /data");
+		expect(point.unnamed?.[0]?.blocked).toBeUndefined();
+		expect(point.wholeBlocked).toBeUndefined();
+	});
+
+	test("a point says which named volumes and whether the project folder are in it", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		const point = await told();
+		const named = snap.tags
+			.filter((tag) => tag.startsWith("volume:"))
+			.map((tag) => tag.slice("volume:".length))
+			.filter((name) => name !== held);
+		expect(named.length).toBeGreaterThan(0);
+		expect(point.volumes).toEqual(named);
+		expect(point.projectDir).toBe(snap.tags.includes("project"));
+	});
+
 	test("an older backup is said to lack the volume", async () => {
 		await switchData(false);
 		await backup();
@@ -898,6 +924,43 @@ describe("what the restore sheet is told: the judgement of the restore itself", 
 		expect(job?.state).toBe("succeeded");
 		expect(restoredInto(held)).toBe(held);
 	});
+});
+
+describe("a whole restore that stops half way", () => {
+	test.each([
+		[
+			"The volume of web at /data is on the NAS now. Nothing was changed. Restore it as a copy.",
+			"The volume of web at /data is on the NAS now. Restore it as a copy.",
+		],
+		[
+			"the unnamed volume web · /data changed while the restore was starting; nothing was touched, start it again",
+			"the unnamed volume web · /data changed while the restore was starting, start it again",
+		],
+	])(
+		"a later part that is refused does not say that nothing was changed: %s",
+		async (refusal, said) => {
+			await mountedAt("/data");
+			const snap = await backup();
+			// the stack changes between two parts: the second one is refused with the sentence of a restore of its own
+			const real = t.rig.service.restore.bind(t.rig.service);
+			let parts = 0;
+			t.rig.service.restore = async (input, opts) => {
+				parts += 1;
+				if (parts === 1) return real(input, opts);
+				throw new NeoError("INVALID", refusal);
+			};
+			const started = await t.items.restore({
+				itemId,
+				pointId: snap.id,
+				what: { kind: "whole" },
+				where: "in-place",
+				confirm: "app",
+			});
+			const chain = () => t.items.restoreChain(started.chain as string);
+			await waitFor(() => chain()?.state !== "running", "the chain");
+			expect(chain()).toMatchObject({ state: "failed", message: said });
+		},
+	);
 });
 
 describe("the safety copy of an auto-update", () => {

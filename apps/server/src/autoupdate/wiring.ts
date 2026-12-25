@@ -280,6 +280,8 @@ export function registerHost(
 			sleep,
 			reboot: () => apt.reboot(),
 			bootId: () => apt.bootId(),
+			kernelRelease: () => apt.kernelRelease(),
+			kernelHold: () => apt.kernelHold(),
 			rebootRequired: () => apt.rebootRequired(),
 			...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
 			audit: (action, target) =>
@@ -298,6 +300,7 @@ export function registerHost(
 				resumeMachines: (names) => powerAll(names, "resume"),
 				bootedAt: () => apt.bootedAt(),
 				bootId: () => apt.bootId(),
+				kernelRelease: () => apt.kernelRelease(),
 				setSteps: (runId, steps) => store.updateRun(runId, { steps }),
 				clock: o.clock,
 			}),
