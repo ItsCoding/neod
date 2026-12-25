@@ -346,7 +346,11 @@ describe("tabs", () => {
 	it("is renamed by pressing the shown one again", async () => {
 		const seen = await open(page);
 		fireEvent.click(screen.getByRole("tab", { name: "one" }));
-		const field = screen.getByRole("textbox", { name: "Name of the tab" });
+		const field = screen.getByRole("textbox", {
+			name: "Name of the tab",
+		}) as HTMLInputElement;
+		// all of the old name is selected, so that typing replaces it
+		expect([field.selectionStart, field.selectionEnd]).toEqual([0, 3]);
 		fireEvent.change(field, { target: { value: "build-vm" } });
 		fireEvent.keyDown(field, { key: "Enter" });
 		expect(titles(seen.content())).toEqual(["build-vm", "two"]);
@@ -365,6 +369,10 @@ describe("tabs", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Delete tab" }));
 		await waitFor(() =>
 			expect(titles(seen.content())).toEqual(["two", "Tab 3"]),
+		);
+		// the keyboard is on the tab that is shown now
+		await waitFor(() =>
+			expect(document.activeElement?.getAttribute("role")).toBe("tab"),
 		);
 		expect(JSON.stringify(seen.content())).not.toContain("first words");
 	});

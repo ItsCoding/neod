@@ -71,6 +71,8 @@ export function TabsElement(props: PlateElementProps) {
 	const [renaming, setRenaming] = useState<unknown>(null);
 	const [asking, setAsking] = useState<unknown>(null);
 	const menuFor = useRef<unknown>(null);
+	/** The place the keyboard goes to after a tab was deleted. */
+	const deleted = useRef<number | null>(null);
 	const { notify } = useNoteEditorEnv();
 	const placeOf = (key: unknown) =>
 		key == null ? -1 : tabs.findIndex((tab) => keyOf(tab) === key);
@@ -157,6 +159,7 @@ export function TabsElement(props: PlateElementProps) {
 									autoFocus
 									className="nt-tab-name"
 									defaultValue={tabName(tab, index)}
+									onFocus={(event) => event.target.select()}
 									key={(tab.id as string) ?? index}
 									maxLength={100}
 									onBlur={() => setRenaming(null)}
@@ -330,7 +333,15 @@ export function TabsElement(props: PlateElementProps) {
 				}}
 				open={asked >= 0}
 			>
-				<DialogContent>
+				<DialogContent
+					onCloseAutoFocus={(event) => {
+						if (deleted.current === null) return;
+						event.preventDefault();
+						const to = deleted.current;
+						deleted.current = null;
+						setTimeout(() => focusTab(to), 0);
+					}}
+				>
 					<DialogTitle>
 						Delete the tab “{tabs[asked] ? tabName(tabs[asked], asked) : ""}”?
 					</DialogTitle>
@@ -348,6 +359,7 @@ export function TabsElement(props: PlateElementProps) {
 							onClick={() => {
 								setAsking(null);
 								editor.tf.deselect();
+								deleted.current = Math.max(0, asked - 1);
 								setChosen({ index: Math.max(0, asked - 1) });
 								removeTab(
 									editor,
