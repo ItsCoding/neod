@@ -1,0 +1,52 @@
+# The OpenID conformance suite against neod's public sign-in
+
+The OpenID Foundation's [conformance suite](https://gitlab.com/openid/conformance-suite) (release-v5.3.6) asks the public
+sign-in (`apps/server/src/signin-public/`) what a relying app may ask. **This is a test, not a certification**, and neod
+claims none.
+
+`.github/workflows/conformance.yml` runs it: by hand, and for a pull request that changes the public sign-in, neod's side of
+it, the server's packages or this folder.
+
+## What is under test
+
+`harness.ts` starts the server as built, in front of a stand-in for neod, behind a TLS front with a certificate made for the
+run. It differs from an install in two switches that only a test harness has: the sign-in page is one button (the suite's
+browser cannot use a passkey), and PKCE is not asked for (the suite's basic plan sends none). PKCE and the passkey are tested
+by the server's own tests. The limits per address do not apply here either: the front passes each request on as from an address
+of its own.
+
+`config.json` is the suite's configuration and the one list of the clients.
+
+## Expected failures and skips
+
+`expected-failures.json` and `expected-skips.json` hold what may fail or be skipped, each with a line in this section that says
+why. A run that shows something not listed fails, and so does a listed thing that no longer happens.
+
+- A `POST` to the authorization address is not taken: the sign-in answers `GET` only there, so the plan's check of a `POST`
+  request is expected to fail. **The entry is not in the file yet**: the suite names the failing block and condition, and
+  those come from the first run's output.
+
+## Not measured yet
+
+The workflow has not run. Unverified until it has: whether the suite takes the throwaway certificate (and whether
+`CONFORMANCE_SERVER_MTLS` must be set), whether its browser finishes the one-button page, and how long a run takes. Write the
+first run's time here.
+
+## By hand
+
+The harness alone, on this machine:
+
+```sh
+pnpm exec tsc -b apps/server
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=op.example.com -addext subjectAltName=DNS:op.example.com \
+  -keyout /tmp/conformance-key.pem -out /tmp/conformance-cert.pem
+CONFORMANCE_TLS_CERT=/tmp/conformance-cert.pem CONFORMANCE_TLS_KEY=/tmp/conformance-key.pem node tests/conformance/harness.ts
+```
+
+It answers on `127.0.0.1:9443` as `op.example.com`.
+
+## When a sign-in library changes
+
+`.github/dependabot.yml` proposes updates of `oidc-provider`, `koa`, `jose` and `@simplewebauthn/*` every week; their
+versions stay exact. For each: read the library's changelog (it also hardens without an advisory), run the sign-in's tests and
+this suite, and name the update under "Security" in neod's release notes, so that an owner's update notice says it.
