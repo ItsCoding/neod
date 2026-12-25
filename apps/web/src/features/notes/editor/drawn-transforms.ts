@@ -14,7 +14,9 @@ import {
 	type SlateEditor,
 	type TElement,
 } from "platejs";
+import type { PlateEditor } from "platejs/react";
 import { makeRoom } from "@/features/notes/editor/room";
+import { outsideUndo } from "./block-ids";
 
 export const TABS = "tabs";
 export const TAB = "tab";
@@ -270,7 +272,11 @@ export function moveTab(
 ) {
 	const path = editor.api.findPath(tabs);
 	if (!path || from === to || to < 0 || to >= tabs.children.length) return;
-	editor.tf.moveNodes({ at: [...path, from], to: [...path, to] });
+	// In no step of undo: moving is taking out and putting back, and an undo of it would take along what anybody wrote
+	// in the tab since.
+	outsideUndo(editor as PlateEditor, () => {
+		editor.tf.moveNodes({ at: [...path, from], to: [...path, to] });
+	});
 }
 
 /** With everything in it. The last tab takes the block with it. */

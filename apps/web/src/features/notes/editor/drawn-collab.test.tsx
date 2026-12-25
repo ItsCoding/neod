@@ -549,3 +549,60 @@ describe("the day of a date", () => {
 		expect(days(stored(server))).toEqual(["2027-04-05"]);
 	});
 });
+
+describe("an undo does not take what another device wrote", () => {
+	const act_ = async (edit: () => void) => {
+		await act(async () => edit());
+		await settle();
+	};
+	const all = (server: FakeNotesServer) => JSON.stringify(stored(server));
+	/** Types at the end of the line that `match` finds. */
+	const typeIn = (editor: PlateEditor, at: number[], text: string) => () =>
+		editor.tf.insertText(text, { at: editor.api.end(at) as never });
+
+	it("in a tab that was moved", async () => {
+		const { server, first, second } = await two([
+			tabs(tab("one", p(t("a"))), tab("two", p(t("b")))),
+		]);
+		await act_(() => moveTab(first, first.children[0] as never, 0, 1));
+		await act_(typeIn(second, [0, 1, 1], " theirs"));
+		await act_(() => first.undo());
+		expect(all(server)).toContain("a theirs");
+	});
+
+	it.each([
+		[
+			"a tab",
+			[tabs(tab("one", p(t("only"))), tab("two", p(t("b")))), p(t("end"))],
+			[0, 0, 1],
+			[1],
+		],
+	])(
+		"in the line put into %s that was emptied, and no line too many is left",
+		async (_, blocks, from, to) => {
+			const { server, first, second } = await two(blocks as Node[]);
+			await act_(() => first.tf.moveNodes({ at: from, to }));
+			const inside = () =>
+				(second.children[0] as never as Node).children?.[0]?.children ?? [];
+			expect(inside().length).toBe(2);
+			// somebody writes into the new line, the move is taken back
+			await act_(typeIn(second, [0, 0, 1], "theirs"));
+			await act_(() => first.undo());
+			expect(all(server)).toContain("theirs");
+			expect(all(server)).toContain("only");
+		},
+	);
+
+	it("and a line nobody wrote into goes again with the undo", async () => {
+		const { server, first } = await two([
+			tabs(tab("one", p(t("only"))), tab("two", p(t("b")))),
+			p(t("end")),
+		]);
+		await act_(() => first.tf.moveNodes({ at: [0, 0, 1], to: [1] }));
+		await act_(() => first.undo());
+		expect(
+			(stored(server)[0]?.children?.[0]?.children ?? []).map((n) => n.type),
+		).toEqual(["tab_title", "p"]);
+		expect(words(stored(server)[0]?.children?.[0] as Node)).toBe("one|only");
+	});
+});

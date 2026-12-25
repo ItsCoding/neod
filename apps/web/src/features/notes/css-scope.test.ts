@@ -23,7 +23,8 @@ it("has no rule for the whole app", () => {
 			if (/^(@|from$|to$|[\d.]+%)/.test(selector)) continue;
 			for (const part of selector.split(/,(?![^()]*\))/)) {
 				const one = part.trim();
-				if (!OURS.test(one) && !ALLOWED.test(one)) loose.push(`${file}: ${one}`);
+				if (!OURS.test(one) && !ALLOWED.test(one))
+					loose.push(`${file}: ${one}`);
 			}
 		}
 	}
