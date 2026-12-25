@@ -1,0 +1,350 @@
+// The Terminal's start screen, "+", its picker, the quick starts and the phone's sheets (card 14, 3.5 to 3.9).
+// With E2E_PICTURES=<folder> every new screen is also saved there, light and dark.
+import type { Page } from "@playwright/test";
+import {
+	expect,
+	pinDomTerminalRenderer,
+	test,
+} from "../fixtures/mock-server.ts";
+import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { firstRunSetup } from "../fixtures/session.ts";
+
+test.use({
+	serverEnv: {
+		NEO_FEATURES: "home,machines,docker,terminal,settings,desktop",
+	},
+});
+
+const PICTURES = process.env.E2E_PICTURES;
+
+/** The screen as it is, in light and in dark. */
+async function picture(page: Page, name: string) {
+	if (!PICTURES) return;
+	const width = page.viewportSize()?.width ?? 0;
+	for (const scheme of ["light", "dark"] as const) {
+		await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+		await page.waitForTimeout(350);
+		await page.screenshot({
+			path: `${PICTURES}/${name}-${width}-${scheme}.png`,
+		});
+	}
+	await page.emulateMedia({ colorScheme: "dark", reducedMotion: null });
+}
+
+/** Nothing sticks out to the side: what is wider than its box is cut or scrolls sideways. */
+async function noSideways(page: Page) {
+	const wide = await page.evaluate(() => {
+		const found: string[] = [];
+		for (const el of document.querySelectorAll<HTMLElement>(
+			".trm-start, .trm-start *, .trm-pick, .trm-pick *, .trm-panel *, .trm-switch, .trm-switch *",
+		)) {
+			const style = getComputedStyle(el);
+			if (style.overflowX !== "visible") continue;
+			if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+				found.push(`${el.tagName}.${el.className}`);
+		}
+		return found;
+	});
+	expect(wide).toEqual([]);
+}
+
+const terminal = (page: Page) => appFrame(page, "terminal");
+const tabNames = (page: Page) =>
+	page.locator(".wm-bar .trm-tab .trm-tab-n").allTextContents();
+const plus = (page: Page) =>
+	page.locator(".wm-bar").getByRole("button", { name: "New session" });
+const arrow = (page: Page) =>
+	page
+		.locator(".wm-bar")
+		.getByRole("button", { name: "Choose where to start a session" });
+const connected = (page: Page) =>
+	expect(page.locator(".trm-status")).toContainText("Controller");
+
+test.describe("desktop", () => {
+	test.beforeEach(({ isMobile }) => {
+		test.skip(Boolean(isMobile), "the desktop's windows");
+	});
+
+	test.use({ viewport: { width: 1280, height: 800 } });
+
+	test("the start screen, + on the target in front, the picker, the keys and a quick start", async ({
+		page,
+		server,
+		context,
+	}) => {
+		// one walk through every screen, each saved twice when pictures are asked for
+		test.slow();
+		await pinDomTerminalRenderer(context);
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		const search = terminal(page).getByRole("searchbox", {
+			name: "Search sessions, machines and commands",
+		});
+		await expect(search).toBeFocused();
+		await expect(terminal(page).getByText("No sessions yet")).toBeVisible();
+		await noSideways(page);
+		await picture(page, "01-start-empty");
+
+		// Where: one click starts a session and opens it as a tab
+		await terminal(page)
+			.getByRole("button", { name: "New session on This host" })
+			.click();
+		await connected(page);
+		await expect.poll(() => tabNames(page)).toHaveLength(1);
+
+		// "+" takes the same target, and a double click starts one
+		await plus(page).dblclick();
+		await expect.poll(() => tabNames(page)).toHaveLength(2);
+		await connected(page);
+		await page.waitForTimeout(500);
+		expect(await tabNames(page)).toHaveLength(2);
+
+		// the arrow: the picker, its containers
+		await arrow(page).click();
+		const list = page.getByRole("listbox", {
+			name: "Where to start a session",
+		});
+		await expect(
+			list.getByRole("option", { name: /Same as this tab/ }),
+		).toBeVisible();
+		await noSideways(page);
+		await picture(page, "02-picker");
+		await list.getByRole("option", { name: /Containers…/ }).click();
+		await expect(list.getByRole("option", { name: "Back" })).toBeVisible();
+		await noSideways(page);
+		await picture(page, "03-picker-containers");
+		const container = list.getByRole("option").nth(1);
+		const containerName = (await container.locator("b").textContent()) ?? "";
+		await container.click();
+		await expect.poll(() => tabNames(page)).toHaveLength(3);
+		await connected(page);
+
+		// "+" on a container's tab opens another shell in that container
+		await plus(page).click();
+		await expect.poll(() => tabNames(page)).toHaveLength(4);
+		expect((await tabNames(page))[3]).toContain(containerName);
+		await connected(page);
+
+		// the keys, also with the terminal focused
+		await page.locator(".xterm-helper-textarea").focus();
+		const url = page.url();
+		await page.keyboard.press("Alt+Shift+BracketLeft");
+		await expect(page).not.toHaveURL(url);
+		await page.keyboard.press("Alt+Shift+BracketRight");
+		await expect(page).toHaveURL(url);
+		await page.keyboard.press("Alt+Shift+KeyP");
+		await expect(list).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(list).toBeHidden();
+		await page.keyboard.press("Alt+Shift+KeyT");
+		await expect.poll(() => tabNames(page)).toHaveLength(5);
+		await connected(page);
+		// closing a running one asks
+		await page.keyboard.press("Alt+Shift+KeyX");
+		const ask = page.getByRole("dialog", { name: "Close terminal" });
+		await expect(ask).toBeVisible();
+		await ask.getByRole("button", { name: /^Kill/ }).click();
+		await expect.poll(() => tabNames(page)).toHaveLength(4);
+
+		// the options beside the start screen, kept as a quick start
+		await arrow(page).click();
+		await page
+			.getByRole("option", { name: "New session with options…" })
+			.click();
+		const options = page.getByRole("dialog", { name: "New terminal session" });
+		await expect(options.getByLabel("Session name")).toBeFocused();
+		await options.getByRole("radio", { name: /This host/ }).check({
+			force: true,
+		});
+		await options.getByLabel("Session name").fill("Logs");
+		await options.getByLabel("Start directory").fill("/srv");
+		// a command that stays, so the session does
+		await options
+			.getByLabel("Start command")
+			.fill("echo quick-start-ran; exec sleep 600");
+		await options
+			.getByRole("checkbox", { name: /Keep as a quick start/ })
+			.check();
+		await noSideways(page);
+		await picture(page, "04-options");
+		await options.getByRole("button", { name: "Create session" }).click();
+		await connected(page);
+
+		// the start screen with all its parts
+		await page
+			.locator(".wm-bar")
+			.getByRole("button", { name: "Choose where to start a session" })
+			.click();
+		await page.getByRole("option", { name: "Start screen" }).click();
+		const quick = terminal(page).getByRole("region", { name: "Quick starts" });
+		await expect(quick.getByRole("button", { name: /^Logs/ })).toBeVisible();
+		await expect(
+			terminal(page).getByRole("region", { name: "Running" }),
+		).toBeVisible();
+		const recent = terminal(page).getByRole("region", { name: "Recent" });
+		await expect(recent).toBeVisible();
+		await noSideways(page);
+		await picture(page, "05-start");
+		await recent.scrollIntoViewIfNeeded();
+		await picture(page, "06-start-recent");
+		await quick.scrollIntoViewIfNeeded();
+		await picture(page, "07-start-quick");
+
+		// Start again says what it does and starts one
+		const before = (await tabNames(page)).length;
+		await recent.getByRole("button", { name: /^Start again/ }).click();
+		await expect.poll(() => tabNames(page)).toHaveLength(before + 1);
+		await connected(page);
+
+		// the search says what Enter does
+		await arrow(page).click();
+		await page.getByRole("option", { name: "Start screen" }).click();
+		await search.fill("logs");
+		await expect(terminal(page).getByText(/^Enter opens Logs/)).toBeVisible();
+		await picture(page, "08-start-search");
+		await search.fill("");
+
+		// a quick start written somewhere else is shown before it runs
+		await page.evaluate(() =>
+			localStorage.removeItem("neo-terminal-seen-quick-starts"),
+		);
+		await quick.getByRole("button", { name: /^Logs/ }).click();
+		const confirm = page.getByRole("dialog", { name: "Run “Logs”?" });
+		await expect(confirm).toContainText("echo quick-start-ran");
+		await picture(page, "09-quick-start-ask");
+		await confirm.getByRole("button", { name: "Start and run" }).click();
+		await connected(page);
+
+		// the shortcuts window names them
+		// "?" is typing while the terminal or a field has the keyboard: give it to a tile of the start screen
+		await arrow(page).click();
+		await page.getByRole("option", { name: "Start screen" }).click();
+		await terminal(page)
+			.getByRole("button", { name: "New session on This host" })
+			.focus();
+		await page.keyboard.press("Shift+?");
+		const shortcuts = page.getByRole("dialog", { name: /Keyboard shortcuts/ });
+		const group = shortcuts.getByRole("region", { name: "Terminal" });
+		await group.scrollIntoViewIfNeeded();
+		await expect(group.getByText("Close the tab")).toBeVisible();
+		await picture(page, "10-shortcuts");
+	});
+
+	test("a narrow window: the options take its place, nothing sticks out", async ({
+		page,
+		server,
+	}) => {
+		await page.setViewportSize({ width: 760, height: 640 });
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/new");
+		await expect(
+			page.getByRole("dialog", { name: "New terminal session" }),
+		).toBeVisible();
+		await noSideways(page);
+		await picture(page, "11-options-narrow");
+
+		// a wide window: beside the start screen
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.keyboard.press("Alt+Shift+ArrowUp");
+		await expect(
+			terminal(page).getByRole("region", { name: "Where" }),
+		).toBeVisible();
+		await noSideways(page);
+		await picture(page, "12-options-beside");
+	});
+});
+
+test.describe("phone", () => {
+	test.beforeEach(({ isMobile }) => {
+		test.skip(!isMobile, "the phone's screens");
+	});
+
+	const touchSwipe = async (page: Page, selector: string, dx: number) => {
+		const box = await page.locator(selector).boundingBox();
+		if (!box) throw new Error(`no ${selector}`);
+		const client = await page.context().newCDPSession(page);
+		const y = box.y + box.height / 2;
+		const x = box.x + box.width / 2;
+		const at = (px: number) => [{ x: px, y }];
+		await client.send("Input.dispatchTouchEvent", {
+			type: "touchStart",
+			touchPoints: at(x - dx / 2),
+		});
+		for (let step = 1; step <= 5; step++)
+			await client.send("Input.dispatchTouchEvent", {
+				type: "touchMove",
+				touchPoints: at(x - dx / 2 + (dx * step) / 5),
+			});
+		await client.send("Input.dispatchTouchEvent", {
+			type: "touchEnd",
+			touchPoints: [],
+		});
+		await client.detach();
+	};
+
+	test("the root, the new-session sheet, the header swipe and the sheet of open sessions", async ({
+		page,
+		server,
+		context,
+	}) => {
+		await pinDomTerminalRenderer(context);
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		const big = page.getByRole("button", { name: "New session on this host" });
+		await expect(big).toBeVisible();
+		await noSideways(page);
+		await picture(page, "20-phone-root-empty");
+
+		await page.getByRole("link", { name: "Choose where…" }).click();
+		const sheet = page.getByRole("dialog", { name: "New terminal session" });
+		await expect(sheet.getByRole("radio", { name: /This host/ })).toBeChecked();
+		await noSideways(page);
+		await picture(page, "21-phone-new-sheet");
+		await sheet.getByLabel("Session name").fill("alpha");
+		await sheet.getByText("Start directory and command").click();
+		await sheet.getByLabel("Start command").fill("sleep 600");
+		await sheet
+			.getByRole("checkbox", { name: /Keep as a quick start/ })
+			.check();
+		await picture(page, "22-phone-new-sheet-more");
+		await sheet.getByRole("button", { name: "Start session" }).click();
+		const switcher = page.getByRole("button", { name: "Switch session" });
+		await expect(switcher).toContainText("alpha");
+
+		// a second one from the root's big button
+		await page.getByRole("button", { name: "Back to Sessions" }).click();
+		await big.click();
+		await expect(switcher).toContainText("This host");
+		const second = page.url();
+
+		// swipe on the header: the neighbouring open session, and back
+		await touchSwipe(page, ".trm-ph", 200);
+		await expect(switcher).toContainText("alpha");
+		await touchSwipe(page, ".trm-ph", -200);
+		await expect(page).toHaveURL(second);
+
+		await switcher.click();
+		const open = page.getByRole("list", { name: "Open sessions" });
+		await expect(open.getByRole("listitem")).toHaveCount(2);
+		await noSideways(page);
+		await picture(page, "23-phone-open-sheet");
+		// the handle's keyboard way to reorder
+		await open.getByRole("button", { name: /^Move alpha/ }).press("ArrowDown");
+		await expect(open.getByRole("listitem").nth(1)).toContainText("alpha");
+		// closing a running one asks, as on the desktop
+		await open.getByRole("button", { name: "Close alpha" }).click();
+		const ask = page.getByRole("dialog", { name: "Close terminal" });
+		await expect(ask).toBeVisible();
+		await ask.getByRole("button", { name: /^Kill/ }).click();
+		await expect(ask).toBeHidden();
+
+		await page.getByRole("button", { name: "Back to Sessions" }).click();
+		await expect(page.getByRole("region", { name: "Recent" })).toBeVisible();
+		await noSideways(page);
+		await picture(page, "24-phone-root");
+		await page
+			.getByRole("region", { name: "Quick starts" })
+			.scrollIntoViewIfNeeded();
+		await picture(page, "25-phone-root-below");
+	});
+});
