@@ -15,7 +15,12 @@ browser cannot use a passkey), and PKCE is not asked for (the suite's basic plan
 by the server's own tests. The limits per address do not apply here either: the front passes each request on as from an address
 of its own.
 
-`config.json` is the suite's configuration and the one list of the clients.
+`config.json` is the suite's configuration and the one list of the clients. It also says what the suite's browser does.
+
+The suite asks for a screenshot where a person has to judge a page: the second sign-in page, and the refusal of a redirect
+address that is not the app's. Its browser takes them itself, which fills the suite's placeholder and gives the check the
+result `REVIEW`; nobody has looked at those pictures. It can take one only of an HTML page, so the front passes the
+sign-in's refusal at the authorization address, which is plain text, on as HTML with the same status and words.
 
 ## Expected failures and skips
 

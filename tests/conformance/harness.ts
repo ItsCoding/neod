@@ -105,7 +105,31 @@ createServer(
 					console.log(
 						`${status} ${incoming.method} ${incoming.url?.split("?")[0]}`,
 					);
-				answer.writeHead(reply.statusCode ?? 502, reply.headers);
+				// the suite's browser takes its screenshot only of an HTML page: the sign-in's refusal in plain words is
+				// passed on as one, with the same status and words
+				if (
+					status === 400 &&
+					incoming.url?.startsWith("/authorize?") &&
+					reply.headers["content-type"]?.startsWith("text/plain")
+				) {
+					let words = "";
+					reply.setEncoding("utf8");
+					reply.on("data", (part) => {
+						words += part;
+					});
+					reply.on("end", () => {
+						const { "content-length": _, ...headers } = reply.headers;
+						answer.writeHead(status, {
+							...headers,
+							"content-type": "text/html; charset=utf-8",
+						});
+						answer.end(
+							`<!doctype html><pre>${words.replaceAll("<", "&lt;")}</pre>`,
+						);
+					});
+					return;
+				}
+				answer.writeHead(status, reply.headers);
 				reply.pipe(answer);
 			},
 		);
