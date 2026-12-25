@@ -161,7 +161,7 @@ describe("the VS Code section of a saved server", () => {
 			/>,
 		);
 		const said = await screen.findByText(
-			/neod first stops the VS Code server on web-02/,
+			/neod first stops the VS Code it has open on web-02/,
 		);
 		// true also where the folders are kept for somebody else of the account (`docs/ssh-servers.md`)
 		expect(said.textContent).toContain(
