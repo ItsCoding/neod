@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	mentionElement,
 	mentionRefOf,
+	NAMED_MAX,
 	namedIn,
 	thingCardElement,
 } from "./notes-mentions.js";
@@ -80,5 +81,18 @@ describe("mentions as they are stored", () => {
 		for (let i = 0; i < 100_000; i++) deep = { type: "p", children: [deep] };
 		expect(() => namedIn([deep])).not.toThrow();
 		expect(namedIn("not a page" as never)).toEqual([]);
+	});
+});
+
+describe("a page full of mentions", () => {
+	it("reads a line once, however many it holds, and indexes a thousand", () => {
+		const many = Array.from({ length: 10_000 }, (_, i) =>
+			mentionElement("machine", `m-${i}`, "x"),
+		);
+		const started = performance.now();
+		const found = namedIn([p(...many)]);
+		expect(performance.now() - started).toBeLessThan(1000);
+		expect(found).toHaveLength(NAMED_MAX);
+		expect(NAMED_MAX).toBe(1000);
 	});
 });
