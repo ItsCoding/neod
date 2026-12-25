@@ -194,11 +194,61 @@
 
 /* the chat view */
 .cv-chat {
+	/* its height is asked by the rules for a low window, below */
+	container: cv-chat / size;
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
 	height: 100%;
 	width: 100%;
+}
+/* A card waits in a low window: the message box gives way, never a card's buttons. It is one line with Attach and Send, without
+   its hints and quick commands; Stop stays. */
+@container cv-chat (max-height: 400px) {
+	.cv-dock ~ .cv-sends {
+		min-height: 0;
+	}
+	.cv-dock ~ .cv-comp {
+		gap: 4px;
+		padding-block: 4px;
+	}
+	.cv-dock ~ .cv-comp > .cv-comp-hint,
+	.cv-dock ~ .cv-comp .cv-qchip,
+	.cv-dock ~ .cv-comp > .cv-chips-row:not(:has(> :not(.cv-qchip))),
+	.cv-dock ~ .cv-comp .cv-hint {
+		display: none;
+	}
+	.cv-dock ~ .cv-comp .cv-box {
+		display: flex;
+		align-items: center;
+	}
+	.cv-dock ~ .cv-comp .cv-ta {
+		flex: 1;
+		min-width: 0;
+		padding-block: 8px;
+	}
+	.cv-dock ~ .cv-comp .cv-box-f {
+		padding: 2px 4px;
+	}
+}
+/* While a card waits, one that has ended needs less room in a low window, so that the next card's buttons are in view: it
+   is one row, its tool and what became of it, and in a very low window it is not shown. */
+@container cv-chat (max-height: 460px) {
+	.cv-dock:has(.cv-approval:not(.is-ended)) .cv-approval.is-ended {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		padding-block: 4px;
+	}
+	.cv-dock:has(.cv-approval:not(.is-ended)) .is-ended > .cv-approval-body,
+	.cv-dock:has(.cv-approval:not(.is-ended)) .is-ended .cv-chips {
+		display: none;
+	}
+}
+@container cv-chat (max-height: 340px) {
+	.cv-dock:has(.cv-approval:not(.is-ended)) > .cv-slot:has(> .is-ended) {
+		display: none;
+	}
 }
 .cv-body {
 	flex: 1;
@@ -562,7 +612,8 @@
 	gap: 8px;
 }
 .cv-dock {
-	/* In a low window the cards scroll in what is left, so that nothing of the chat lies over what is below it. */
+	/* In a low window the cards get what is left, so that nothing of the chat lies over what is below it. `ApprovalDock` raises
+	   this least height to what the oldest waiting card needs for its head, the first lines of its text and its buttons. */
 	flex: 0 100 auto;
 	min-height: 72px;
 	display: flex;
@@ -572,7 +623,21 @@
 	max-height: 55vh;
 	overflow-y: auto;
 }
+/* The cards share the dock: each one's text scrolls inside it, between its head and its buttons, down to the least height
+   `ApprovalDock` gives it; past that the dock scrolls from card to card. A button is so never in view without the card it
+   belongs to. */
+.cv-slot {
+	flex: 0 1 auto;
+	display: flex;
+	flex-direction: column;
+	max-height: 100%;
+}
+/* what already ended gives way before what waits */
+.cv-slot:has(> .is-ended) {
+	flex-shrink: 100;
+}
 .cv-approval {
+	min-height: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
@@ -594,12 +659,36 @@
 	align-items: center;
 	gap: 8px;
 }
+.cv-approval-head,
+.cv-approval-actions,
+.cv-approval-end {
+	flex: none;
+}
 .cv-approval-actions,
 .cv-approval-end {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
+}
+.cv-approval-body {
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	/* a shadow at an edge says that there is more of the text behind it: the covers move with the text, the shadows do not */
+	background:
+		linear-gradient(var(--surface) 40%, transparent) top / 100% 20px no-repeat
+		local,
+		linear-gradient(transparent, var(--surface) 60%) bottom / 100% 20px
+		no-repeat local,
+		linear-gradient(var(--line-2), transparent) top / 100% 6px no-repeat scroll,
+		linear-gradient(transparent, var(--line-2)) bottom / 100% 6px no-repeat
+		scroll;
+}
+.cv-approval-body > * {
+	flex: none;
 }
 .cv-reason {
 	display: flex;

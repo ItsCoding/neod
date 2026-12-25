@@ -147,6 +147,10 @@ export function EndedNote({
 	);
 }
 
+/** The choices under "Always…" open in the card's text, which may have scrolled: they are brought into view. */
+const reveal = (el: HTMLElement | null) =>
+	el?.scrollIntoView?.({ block: "nearest" });
+
 /** A permission dialog of Claude Code: what it will run, what it needs from you, and the buttons. */
 export function PermissionCard({
 	view,
@@ -201,87 +205,91 @@ export function PermissionCard({
 					) : null}
 				</div>
 			</header>
-			<FlagLines display={view.display} />
-			<Body view={view} />
-			<Extras display={view.display} />
-			{pending ? (
-				<>
-					{critical ? (
-						<div className="cv-cap cv-needs-factor">Asks you to confirm</div>
-					) : null}
-					<label className="cv-reason">
-						<span className="cv-cap">Reason for Claude (optional)</span>
-						<input
-							type="text"
-							className="input"
-							value={reason}
-							maxLength={MAX_REASON}
-							onChange={(e) => setReason(e.target.value)}
-						/>
-						<span className="cv-cap">{`${reason.length}/${MAX_REASON}`}</span>
-					</label>
-					<div className="cv-approval-actions">
-						<Button
-							size="sm"
-							variant="primary"
-							{...answerButton(busy, () => void send({ verdict: "allow" }))}
-						>
-							Allow
-						</Button>
-						<Button
-							size="sm"
-							variant="secondary"
-							{...answerButton(
-								busy,
-								() =>
-									void send({
-										verdict: "deny",
-										...(reason.trim() !== "" ? { message: reason.trim() } : {}),
-									}),
-							)}
-						>
-							Deny
-						</Button>
-						{view.suggestions.length > 0 ? (
-							<Button
-								size="sm"
-								variant="ghost"
-								aria-expanded={always}
-								onClick={() => setAlways((open) => !open)}
-							>
-								Always…
-							</Button>
+			<div className="cv-approval-body">
+				<FlagLines display={view.display} />
+				<Body view={view} />
+				<Extras display={view.display} />
+				{pending ? (
+					<>
+						{critical ? (
+							<div className="cv-cap cv-needs-factor">Asks you to confirm</div>
 						) : null}
-						<Countdown deadline={view.deadline} now={now} />
-					</div>
-					{always ? (
-						<ul className="cv-always">
-							{view.suggestions.map((s) => (
-								<li key={s.index}>
-									<button
-										type="button"
-										className="cv-always-item"
-										aria-disabled={busy || undefined}
-										onClick={
-											busy
-												? undefined
-												: () =>
-														void send({
-															verdict: "allow",
-															alwaysIndex: s.index,
-														})
-										}
-									>
-										{s.label}
-									</button>
-									{s.warning ? (
-										<b className="cv-always-warn">{s.warning}</b>
-									) : null}
-								</li>
-							))}
-						</ul>
+						<label className="cv-reason">
+							<span className="cv-cap">Reason for Claude (optional)</span>
+							<input
+								type="text"
+								className="input"
+								value={reason}
+								maxLength={MAX_REASON}
+								onChange={(e) => setReason(e.target.value)}
+							/>
+							<span className="cv-cap">{`${reason.length}/${MAX_REASON}`}</span>
+						</label>
+					</>
+				) : null}
+				{pending && always ? (
+					<ul className="cv-always" ref={reveal}>
+						{view.suggestions.map((s) => (
+							<li key={s.index}>
+								<button
+									type="button"
+									className="cv-always-item"
+									aria-disabled={busy || undefined}
+									onClick={
+										busy
+											? undefined
+											: () =>
+													void send({
+														verdict: "allow",
+														alwaysIndex: s.index,
+													})
+									}
+								>
+									{s.label}
+								</button>
+								{s.warning ? (
+									<b className="cv-always-warn">{s.warning}</b>
+								) : null}
+							</li>
+						))}
+					</ul>
+				) : null}
+			</div>
+			{pending ? (
+				<div className="cv-approval-actions">
+					<Button
+						size="sm"
+						variant="primary"
+						{...answerButton(busy, () => void send({ verdict: "allow" }))}
+					>
+						Allow
+					</Button>
+					<Button
+						size="sm"
+						variant="secondary"
+						{...answerButton(
+							busy,
+							() =>
+								void send({
+									verdict: "deny",
+									...(reason.trim() !== "" ? { message: reason.trim() } : {}),
+								}),
+						)}
+					>
+						Deny
+					</Button>
+					{view.suggestions.length > 0 ? (
+						<Button
+							size="sm"
+							variant="ghost"
+							aria-expanded={always}
+							onClick={() => setAlways((open) => !open)}
+						>
+							Always…
+						</Button>
 					) : null}
-				</>
+					<Countdown deadline={view.deadline} now={now} />
+				</div>
 			) : (
 				<EndedNote view={view} onShowTerminal={onShowTerminal} />
 			)}

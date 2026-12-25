@@ -23,6 +23,9 @@ export const FADE_MS = 10_000;
 /** After a card itself arrived, ended, moved or changed its size, its answer buttons ignore taps this long. */
 export const LOCK_MS = 1_000;
 
+/** Of a waiting card's text this much stays in view in the lowest window, in px: its first lines. */
+const TEXT_MIN = 48;
+
 /** The card of a dialog by its kind. */
 function Card({
 	view,
@@ -144,6 +147,30 @@ export function ApprovalDock({
 		for (const child of Array.from(root.children)) watcher.observe(child);
 		return () => watcher.disconnect();
 	}, [ids]);
+	// A low window takes from the text of the cards, never from their buttons: each card keeps at least its head, the first lines
+	// of its text and its buttons, and the dock at least the tallest of those. What is below the dock (the message box) gives way
+	// then. Measured, as a row of buttons wraps to two or three lines in a narrow window.
+	useLayoutEffect(() => {
+		const root = dock.current;
+		if (!root) return;
+		let least = 0;
+		for (const slot of Array.from(root.children) as HTMLElement[]) {
+			const card = slot.querySelector<HTMLElement>(".cv-approval");
+			const text = card?.querySelector<HTMLElement>(".cv-approval-body");
+			if (!card || !text) continue;
+			const waits = !card.classList.contains("is-ended");
+			// everything of the card but its text, also what a slot that is still too low lets stick out
+			const rest =
+				card.offsetHeight -
+				card.clientHeight +
+				card.scrollHeight -
+				text.offsetHeight;
+			const height = rest + (waits ? Math.min(text.scrollHeight, TEXT_MIN) : 0);
+			slot.style.minHeight = `${height}px`;
+			if (waits) least = Math.max(least, height);
+		}
+		root.style.minHeight = least > 0 ? `${least}px` : "";
+	});
 	const { confirming } = approvals;
 	// Confirm ignores taps for LOCK_MS after the dialog opened, like the cards: the second tap of a double tap on Allow must not
 	// land on Confirm. The dialog counts as unlocked only once the timer ran for this very confirmation.

@@ -166,48 +166,52 @@ export function QuestionCard({
 			<header className="cv-approval-head">
 				<b>Claude has a question</b>
 			</header>
-			<FlagLines display={view.display} />
+			<div className="cv-approval-body">
+				<FlagLines display={view.display} />
+				{open ? (
+					<>
+						{questions.map((question, i) => (
+							<Group
+								// biome-ignore lint/suspicious/noArrayIndexKey: static list
+								key={i}
+								question={question}
+								index={i}
+								pick={picks[i] ?? NONE}
+								onChange={(next) => setPicks((all) => ({ ...all, [i]: next }))}
+							/>
+						))}
+						<Extras display={view.display} />
+						<FactorNote view={view} />
+						{tooLong ? (
+							<div className="cv-warn">
+								An answer can have 500 characters at most.
+							</div>
+						) : null}
+					</>
+				) : null}
+			</div>
 			{open ? (
-				<>
-					{questions.map((question, i) => (
-						<Group
-							// biome-ignore lint/suspicious/noArrayIndexKey: static list
-							key={i}
-							question={question}
-							index={i}
-							pick={picks[i] ?? NONE}
-							onChange={(next) => setPicks((all) => ({ ...all, [i]: next }))}
-						/>
-					))}
-					<Extras display={view.display} />
-					<FactorNote view={view} />
-					{tooLong ? (
-						<div className="cv-warn">
-							An answer can have 500 characters at most.
-						</div>
-					) : null}
-					<div className="cv-approval-actions">
-						<Button
-							size="sm"
-							variant="primary"
-							{...answerButton(
-								busy,
-								() => void send({ verdict: "allow", answers }),
-								!complete || tooLong,
-							)}
-						>
-							Submit
-						</Button>
-						<Button
-							size="sm"
-							variant="secondary"
-							{...answerButton(busy, () => void send({ verdict: "deny" }))}
-						>
-							Decline
-						</Button>
-						<Countdown deadline={view.deadline} now={now} />
-					</div>
-				</>
+				<div className="cv-approval-actions">
+					<Button
+						size="sm"
+						variant="primary"
+						{...answerButton(
+							busy,
+							() => void send({ verdict: "allow", answers }),
+							!complete || tooLong,
+						)}
+					>
+						Submit
+					</Button>
+					<Button
+						size="sm"
+						variant="secondary"
+						{...answerButton(busy, () => void send({ verdict: "deny" }))}
+					>
+						Decline
+					</Button>
+					<Countdown deadline={view.deadline} now={now} />
+				</div>
 			) : (
 				<EndedNote view={view} onShowTerminal={onShowTerminal} />
 			)}
