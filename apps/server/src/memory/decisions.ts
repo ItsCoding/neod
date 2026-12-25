@@ -63,8 +63,16 @@ export const Decision = z.discriminatedUnion("kind", [
 		at: At,
 		marks: z.array(z.string().max(64)).max(8).optional(),
 	}),
-	/** A fact was taken out of use by the owner (`ended`), or stands again (`current`). */
-	z.object({ kind: z.enum(["ended", "current"]), id: MemoryId, at: At }),
+	/**
+	 * A fact was taken out of use by the owner (`ended`), or stands again (`current`). `seen`: it came back because a newer one
+	 * was marked wrong, and then counts as not confirmed.
+	 */
+	z.object({
+		kind: z.enum(["ended", "current"]),
+		id: MemoryId,
+		at: At,
+		seen: z.literal(true).optional(),
+	}),
 	/** A folder's answer left Yes, or became No or Only facts; `revision` as the answer row then had it. */
 	z.object({
 		kind: z.enum(["no", "facts", "later"]),
@@ -294,14 +302,22 @@ export function applyDecisions(deps: {
 		// before the projects: a note goes with its fact
 		dropFactRows(deps.db, facts, dropNote);
 		// wrong, ended or current again: an older database does not know, and the last word holds
-		const states = new Map<string, { state: string; at: number }>();
+		const states = new Map<
+			string,
+			{ state: string; at: number; seen: boolean }
+		>();
 		for (const d of deps.decisions)
 			if (d.kind === "wrong" || d.kind === "ended" || d.kind === "current")
-				states.set(d.id, { state: d.kind, at: d.at });
-		for (const [id, { state, at }] of states) {
+				states.set(d.id, {
+					state: d.kind,
+					at: d.at,
+					seen: d.kind === "current" && d.seen === true,
+				});
+		for (const [id, { state, at, seen }] of states) {
 			const row = deps.db
 				.select({
 					state: memoryFact.state,
+					level: memoryFact.level,
 					noteId: memoryFact.noteId,
 					updatedAt: memoryFact.updatedAt,
 				})
@@ -315,13 +331,16 @@ export function applyDecisions(deps: {
 						? "wrong"
 						: "current";
 			// a row changed since the decision is the newer word
-			if (!row || row.state === wanted || row.updatedAt > at) continue;
+			if (!row || row.updatedAt > at) continue;
+			const lower = seen && row.level !== "seen" && row.level !== "guess";
+			if (row.state === wanted && !lower) continue;
 			if (wanted !== "current" && row.noteId) dropNote(row.noteId);
 			deps.db
 				.update(memoryFact)
 				.set({
 					state: wanted,
 					updatedAt: at,
+					...(lower ? { level: "seen" as const } : {}),
 					...(wanted === "current"
 						? { endedAt: null, replacedBy: null }
 						: { endedAt: at, noteId: null }),

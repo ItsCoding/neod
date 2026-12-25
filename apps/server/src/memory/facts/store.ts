@@ -1026,9 +1026,17 @@ export function createFacts(deps: FactsDeps): Facts {
 							if (rowOf(successor)?.replaces === id)
 								set(successor, { replaces: forerunner.id });
 						} else {
-							note({ kind: "current", id: forerunner.id, at: clock() });
+							// back, and not confirmed: the owner has not said of this one that it holds now
+							note({
+								kind: "current",
+								id: forerunner.id,
+								at: clock(),
+								seen: true,
+							});
 							set(forerunner.id, {
 								state: "current",
+								level:
+									rowOf(forerunner.id)?.level === "guess" ? "guess" : "seen",
 								endedAt: null,
 								replacedBy: null,
 							});

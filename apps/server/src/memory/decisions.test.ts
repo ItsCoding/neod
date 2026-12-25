@@ -302,6 +302,20 @@ describe("facts in an older database", () => {
 			.all()
 			.map((n) => n.text);
 
+	test("what came back only as seen is only seen in an older database too", async () => {
+		await filled();
+		const back = add("zz back", null, "app");
+		const asWas = add("zz as it was", null, "app");
+		const at = h.clock() + 1;
+		log.record(
+			{ kind: "current", id: back, at, seen: true },
+			{ kind: "current", id: asWas, at },
+		);
+		await apply();
+		expect(facts().get(back)?.fact.level).toBe("seen");
+		expect(facts().get(asWas)?.fact.level).toBe("owner");
+	});
+
 	test("a deleted fact does not come back, nor its note", async () => {
 		await filled();
 		const gone = add("zz gone", null, "app");

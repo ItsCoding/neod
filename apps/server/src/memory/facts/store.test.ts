@@ -325,6 +325,35 @@ describe("the history", () => {
 		});
 	});
 
+	test("what comes back is only seen, not confirmed; a guess stays a guess", () => {
+		for (const [level, back] of [
+			["owner", "seen"],
+			["said", "seen"],
+			["seen", "seen"],
+			["guess", "guess"],
+		] as const) {
+			const s = makeStore();
+			const old = added(s, { text: `Port of ${level}`, level });
+			const next = added(s, {
+				text: `Port after ${level}`,
+				level: "owner",
+				origin: "app",
+				replaces: old.id,
+			});
+			expect(now(s, old.id).state, level).toBe("replaced");
+			s.facts.markWrong([next.id]);
+			expect(now(s, old.id), level).toMatchObject({
+				state: "current",
+				level: back,
+			});
+			expect(s.recorded.at(-1)).toMatchObject({
+				kind: "current",
+				id: old.id,
+				seen: true,
+			});
+		}
+	});
+
 	test("a wrong fact in the middle of a chain does not bring the oldest back", () => {
 		const s = makeStore();
 		const a = added(s, { text: "Port 1111" });

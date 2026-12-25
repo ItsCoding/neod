@@ -255,7 +255,7 @@ export function FactPage({ id }: { id: string }) {
 		void run(() => trpcClient.memory.facts.wrong.mutate(ids), {
 			title: "Marked wrong",
 			sub: fact.replaces
-				? "The older fact is current again. neod won’t learn this one again."
+				? "The older fact is current again, but not confirmed. neod won’t learn this one again."
 				: "neod won’t learn it again.",
 		});
 	const restore = () =>

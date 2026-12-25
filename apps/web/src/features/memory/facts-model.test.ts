@@ -42,6 +42,11 @@ describe("how sure", () => {
 		expect(levelWhy(fact({ level: "seen" }))).toBe(
 			"neod found the sentence, but could not take it as your own words.",
 		);
+		// one the owner wrote is only "seen" after a newer fact was marked wrong
+		for (const origin of ["app", "command"] as const)
+			expect(levelWhy(fact({ level: "seen", origin }))).toBe(
+				"It came back when a newer fact was marked wrong. Confirm it if it still holds.",
+			);
 		expect(levelWhy(fact({ level: "guess" }))).toContain("No sentence says");
 		expect(
 			doubtText(fact({ level: "seen", contradicts: "f-other" })),

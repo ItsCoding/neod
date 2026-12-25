@@ -310,8 +310,9 @@ says of itself that it permits nothing. The drawing of new facts is still given 
 
 ### A fact that is wrong
 
-The Facts page lists every fact with its source. **Mark wrong** takes it out and brings back what it had replaced; neod does not
-take it again. You can also correct its text, add facts, pin them or delete them, and put another fact of the project in its
+The Facts page lists every fact with its source. **Mark wrong** takes it out and brings back what it had replaced, as **not
+confirmed** ("Seen in a conversation", or still a guess) until you confirm it, also where you had written it; neod does not
+take the wrong one again. You can also correct its text, add facts, pin them or delete them, and put another fact of the project in its
 place (**Replace with…**), which is also how two that say the same become one.
 
 - **A new wording makes the fact yours.** Changing only its kind changes nothing else.

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type MemoryEntry, NeoError } from "@neo/shared";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { assistantChat, assistantMemory, memoryFact } from "../db/schema.js";
 import { lastTag, sha8 } from "./prompt.js";
@@ -96,13 +96,13 @@ export function createMemory(
 	const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 	const api = {
-		/** The entries that are sentences the owner typed and never confirmed: the note says so. */
+		/** The entries the owner never confirmed: the note says so. */
 		unconfirmed(): Set<string> {
 			const rows = db
 				.select({ id: memoryFact.noteId })
 				.from(memoryFact)
 				.where(
-					and(eq(memoryFact.level, "said"), eq(memoryFact.state, "current")),
+					and(ne(memoryFact.level, "owner"), eq(memoryFact.state, "current")),
 				)
 				.all();
 			return new Set(rows.flatMap((row) => (row.id ? [row.id] : [])));

@@ -41,6 +41,8 @@ export function levelWhy(fact: FactRow): string {
 			: "You wrote or confirmed this in neod.";
 	if (fact.level === "said")
 		return "neod took this from your own words. You have not confirmed it.";
+	if (fact.level === "seen" && ["app", "command"].includes(fact.origin))
+		return "It came back when a newer fact was marked wrong. Confirm it if it still holds.";
 	return fact.level === "seen"
 		? "neod found the sentence, but could not take it as your own words."
 		: "neod worked it out. No sentence says it.";
