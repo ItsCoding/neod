@@ -42,7 +42,6 @@ import {
 } from "../db/schema.js";
 import {
 	type AllowOpening,
-	askedOnce,
 	assertNoGuestsLetIn,
 	assertOpeningAllowed,
 	assertStaysProtected,
@@ -622,13 +621,16 @@ export class Publishing {
 		input: InternalAddInput,
 		options: { allow?: AllowOpening } = {},
 	): Promise<Exposure> {
-		const allow = askedOnce(options.allow);
 		const row = this.require(input.name);
 		this.d.stacks.assertWeb(row.name);
 		this.validLabel(input.label);
 		await this.assertService(input.name, input.service);
 		this.assertLabelFree(row, input.label);
 		if (input.auth === "login") await this.assertLoginOffered(undefined);
+		// everything the new name opens is said together, as for a change of one
+		const opened: Opening[] = [];
+		const note: AllowOpening | undefined =
+			options.allow && ((opening) => opened.push(opening));
 		const beside =
 			(input.auth ?? "none") === "none"
 				? this.loginName(row.id, input.service)
@@ -640,16 +642,18 @@ export class Publishing {
 						label: beside,
 					}
 				: null,
-			allow,
+			note,
 		);
 		if (input.auth === "login")
-			this.sayPublicBeside(row.id, input.service, input.label, allow);
+			this.sayPublicBeside(row.id, input.service, input.label, note);
 		// not for the neod desktop only: that is the owner
 		if (input.auth !== "neo")
 			assertOpeningAllowed(
 				this.nameless(row.id, input.service, input.port, input.label),
-				allow,
+				note,
 			);
+		const [first, ...rest] = opened;
+		if (first) options.allow?.(together([first, ...rest]));
 		const before = new Set(servedServices(this.d.db, row.id));
 		const id = randomBytes(6).toString("hex");
 		this.d.db
@@ -1138,17 +1142,18 @@ export class Publishing {
 			this.assertPortFree(input.hostPort, row.id);
 			await this.assertService(input.name, input.service);
 			// the same port of the same service on another number reaches nothing it did not before
-			const beside =
-				row.direct?.service === input.service &&
-				row.direct.containerPort === input.containerPort
-					? null
-					: this.loginName(row.id, input.service);
-			const nameless = this.nameless(
-				row.id,
-				input.service,
-				input.containerPort,
-				`port ${input.hostPort}`,
-			);
+			const reachesMore =
+				row.direct?.service !== input.service ||
+				row.direct.containerPort !== input.containerPort;
+			const beside = reachesMore ? this.loginName(row.id, input.service) : null;
+			const nameless = reachesMore
+				? this.nameless(
+						row.id,
+						input.service,
+						input.containerPort,
+						`port ${input.hostPort}`,
+					)
+				: null;
 			// the one password covers both sentences
 			const found = beside
 				? {

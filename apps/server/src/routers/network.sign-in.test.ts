@@ -1162,6 +1162,14 @@ describe("a guest at an app that is told a name", () => {
 		);
 		expect(authOf(vm)).toBe("neo");
 	});
+
+	test("switched to open beside an address that tells, the step names it", async () => {
+		const { nas, vm } = await twoWays();
+		await switchOn(nas);
+		await expect(api().set({ id: vm, auth: "none" })).rejects.toThrow(
+			/At nas the app knows who is there\. At vm neod tells it no name/,
+		);
+	});
 });
 
 describe("an address's guests in the same Save", () => {

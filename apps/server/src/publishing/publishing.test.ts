@@ -1503,6 +1503,27 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		expect(asked).toEqual([]);
 	});
 
+	test("one open beside an address that asks for sign-in and tells: the step says both", async () => {
+		const { login } = await guarded();
+		tells(login);
+		const asked: string[] = [];
+		await publishing.addInternal(
+			{ name: "blog", label: "side", service: "web", port: 8080 },
+			{ allow: ({ what }) => asked.push(what) },
+		);
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toMatch(BESIDE);
+		expect(asked[0]).toContain("At blog the app knows who is there");
+	});
+
+	test("another number for a direct port asks nothing, beside an address that tells", async () => {
+		const { login } = await guarded();
+		tells(login);
+		await publishing.setDirect(direct, { allow: () => {} });
+		await publishing.setDirect({ ...direct, hostPort: 18_081 });
+		expect(h.service.store.byName("blog")?.direct?.hostPort).toBe(18_081);
+	});
+
 	/** Robin, who has the name `slot` of `blog`. */
 	const guestHas = (slot: string) => {
 		const id = "a".repeat(32);

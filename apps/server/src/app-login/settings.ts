@@ -112,7 +112,9 @@ export function planSignIn(
 	// beside an address or a name that tells the app: said when this one is opened to others and tells nobody
 	const nameless = (tells: boolean): string[] => {
 		if (tells || input.auth === "neo") return [];
-		if (route.auth !== "neo" && give.length === 0) return [];
+		// desktop-only or open, this is where it begins to let others in; a guest does not need that to be said again
+		const opensToAnyone = input.auth === "none" && route.auth !== "none";
+		if (route.auth !== "neo" && give.length === 0 && !opensToAnyone) return [];
 		const told = toldAt(db, routes, homePlace(db, route), {
 			owner: route.owner,
 		});
