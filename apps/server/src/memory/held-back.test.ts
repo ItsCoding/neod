@@ -118,21 +118,24 @@ describe("an answer held back", () => {
 		},
 	);
 
-	test("is gone once the owner counts the new answer", async () => {
-		const { again, hello, send, shown, project } = await reconnected("no");
-		await app.confirm();
-		await app.run("memory.computers.countNow", {
-			device: again.device,
-			project,
-		});
-		expect((await hello()).heldBack).toBeUndefined();
-		expect(await send("ext-new", "u9")).toMatchObject({ stored: 1 });
-		expect(await shown()).toEqual({
-			project: undefined,
-			computer: undefined,
-			attention: undefined,
-		});
-	});
+	test.each(["no", "facts"] as const)(
+		"after an earlier %s is gone once the owner counts the new answer",
+		async (earlier) => {
+			const { again, hello, send, shown, project } = await reconnected(earlier);
+			await app.confirm();
+			await app.run("memory.computers.countNow", {
+				device: again.device,
+				project,
+			});
+			expect((await hello()).heldBack).toBeUndefined();
+			expect(await send("ext-new", "u9")).toMatchObject({ stored: 1 });
+			expect(await shown()).toEqual({
+				project: undefined,
+				computer: undefined,
+				attention: undefined,
+			});
+		},
+	);
 
 	test("is gone once the owner answers No for that connection too", async () => {
 		const { again, hello, shown, project } = await reconnected("no");
