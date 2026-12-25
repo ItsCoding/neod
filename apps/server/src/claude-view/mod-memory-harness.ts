@@ -54,8 +54,22 @@ export class Neod {
 	>();
 	/** neod's clock: the computer's, once one is attached. */
 	clock = () => START;
-	/** What the same computer said over another connection, which holds this one back until the owner counts its Yes. */
-	heldBack: { answer: "no" | "facts"; at: number } | undefined = undefined;
+	/** What the same computer said over another connection, or a block, which holds this one back. */
+	heldBack:
+		| { answer: "no" | "facts"; at: number }
+		| { answer: "blocked" }
+		| undefined = undefined;
+
+	/** The hold ends, as neod does it: every Yes it held starts anew. */
+	release() {
+		this.heldBack = undefined;
+		for (const project of this.answers.values()) {
+			if (project.answer !== "yes" && project.answer !== "facts") continue;
+			project.yesAt = Math.max(this.clock(), (project.yesAt ?? -1) + 1);
+			project.older = null;
+			project.revision++;
+		}
+	}
 	/** What `hello` says of the import from claude-mem; undefined: the owner has not asked for it. */
 	claudeMem: { names: string[]; skip?: string[]; run: number } | undefined =
 		undefined;

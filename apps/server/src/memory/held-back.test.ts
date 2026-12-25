@@ -158,3 +158,215 @@ describe("an answer held back", () => {
 		});
 	});
 });
+
+// The No after the Yes: two connections of one computer that both live. Whatever ends the hold starts the held one's Yes
+// anew, so that the computer passes over what it wrote meanwhile.
+describe("a hold that ends", () => {
+	interface View extends Heard {
+		yesAt?: number;
+		revision: number;
+		older: boolean | null;
+	}
+	const tick = () => {
+		app.h.clock.now += 60_000;
+	};
+
+	/** `a` and `b` have a Yes for the same folder; with `linked`, only by the owner's word. */
+	async function two(options: { repository?: string; linked?: boolean } = {}) {
+		const { repository, linked } = { repository: REPOSITORY, ...options };
+		const id = linked ? undefined : INSTALLATION;
+		const one = await app.computer("laptop", id);
+		const other = await app.computer("laptop again", id);
+		if (linked)
+			await app.run("memory.computers.same", {
+				device: other.device,
+				as: one.device,
+			});
+		const a = one.folder("garden");
+		const b = other.folder("garden", a.localId);
+		const extra = repository ? { repository } : {};
+		await a.hello();
+		await a.answer("yes", extra);
+		tick();
+		await b.hello();
+		await b.answer("yes", { ...extra, older: true });
+		const hello = async () =>
+			((await b.hello()).json() as { projects: View[] }).projects[0] as View;
+		const projectOf = async (device: string) =>
+			(await app.get<MemoryProjectSummary[]>("memory.projects.list")).find(
+				(p) => p.computers.some((c) => c.device === device),
+			)?.id as string;
+		return {
+			a,
+			b,
+			one,
+			other,
+			hello,
+			before: await hello(),
+			project: await projectOf(other.device),
+			oldProject: await projectOf(one.device),
+			extra,
+		};
+	}
+
+	/** The Yes `b` had is not the one it has now: it began when the hold ended. */
+	async function anew(w: Awaited<ReturnType<typeof two>>, ended: number) {
+		const after = await w.hello();
+		expect(after.heldBack).toBeUndefined();
+		expect(after.answer).toBe(w.before.answer);
+		expect(after.yesAt).toBeGreaterThanOrEqual(ended);
+		expect(after.revision).toBeGreaterThan(w.before.revision);
+		expect(after.older).toBeNull();
+		// a delivery that names the earlier Yes is not taken
+		const stale = await app.post(
+			"rows",
+			{
+				v: 1,
+				localId: w.b.localId,
+				session: "ext-stale",
+				yesAt: w.before.yesAt,
+				rows: [message("s1", "we plant beans")],
+			},
+			w.other.token,
+		);
+		expect(stale.statusCode).toBe(503);
+		// and it is the same from then on
+		tick();
+		expect((await w.hello()).yesAt).toBe(after.yesAt);
+	}
+
+	const ways = {
+		"the owner counts the answer of now": async (
+			w: Awaited<ReturnType<typeof two>>,
+		) => {
+			await w.b.answer("yes", w.extra);
+			tick();
+			await app.confirm();
+			await app.run("memory.computers.countNow", {
+				device: w.other.device,
+				project: w.project,
+			});
+		},
+		"the owner answers Yes for the other connection in neod": async (
+			w: Awaited<ReturnType<typeof two>>,
+		) => {
+			await app.confirm();
+			await app.run("memory.projects.setAnswer", {
+				project: w.oldProject,
+				device: w.one.device,
+				answer: "yes",
+			});
+		},
+		"the other connection says Yes": async (
+			w: Awaited<ReturnType<typeof two>>,
+		) => {
+			await w.a.answer("yes", w.extra);
+		},
+	};
+
+	for (const earlier of ["no", "facts"] as const)
+		test.each(Object.keys(ways) as (keyof typeof ways)[])(
+			`after ${earlier === "no" ? "a No" : "Only facts"}, by this: %s`,
+			async (way) => {
+				const w = await two();
+				tick();
+				await w.a.answer(earlier);
+				expect((await w.hello()).heldBack?.answer).toBe(earlier);
+				tick();
+				const ended = app.h.clock.now;
+				await ways[way](w);
+				await anew(w, ended);
+			},
+		);
+
+	test("by taking back that the two are one computer", async () => {
+		const w = await two({ linked: true });
+		tick();
+		await w.a.answer("no");
+		expect((await w.hello()).heldBack?.answer).toBe("no");
+		tick();
+		const ended = app.h.clock.now;
+		await app.confirm();
+		await app.run("memory.computers.notSame", {
+			device: w.other.device,
+			as: w.one.device,
+		});
+		await anew(w, ended);
+	});
+
+	test("by deleting the other connection's project as a whole", async () => {
+		const w = await two({ repository: "" });
+		expect(w.oldProject).not.toBe(w.project);
+		tick();
+		await w.a.answer("no");
+		tick();
+		const ended = app.h.clock.now;
+		await app.confirm();
+		await app.run("memory.projects.forget", { project: w.oldProject });
+		await anew(w, ended);
+	});
+
+	// a folder that is no repository: the two are two projects, and a block of one holds the other
+	test("by lifting a block on the other connection's project, which holds with its own words", async () => {
+		const w = await two({ repository: "" });
+		expect(w.oldProject).not.toBe(w.project);
+		tick();
+		await app.run("memory.projects.block", {
+			project: w.oldProject,
+			blocked: true,
+		});
+		const held = await w.hello();
+		expect(held.answer).toBe("yes");
+		expect(held.heldBack).toEqual({ answer: "blocked" });
+		// never a bare No to a connection whose own answer is Yes
+		const rows = await app.post(
+			"rows",
+			{
+				v: 1,
+				localId: w.b.localId,
+				session: "ext-1",
+				yesAt: held.yesAt,
+				rows: [message("s2", "we plant beans")],
+			},
+			w.other.token,
+		);
+		expect(rows.json()).toEqual({
+			stop: true,
+			answer: "yes",
+			heldBack: { answer: "blocked" },
+		});
+		const computers = await app.get<MemoryComputer[]>("memory.computers.list");
+		expect(computers.find((c) => c.id === w.other.device)?.heldBack).toEqual([
+			{ project: w.project, answer: "blocked" },
+		]);
+		const projects = await app.get<MemoryProjectSummary[]>(
+			"memory.projects.list",
+		);
+		expect(
+			projects
+				.find((p) => p.id === w.project)
+				?.computers.find((c) => c.device === w.other.device)?.heldBack,
+		).toEqual({ answer: "blocked" });
+		const attention = await app.get<AttentionItem[]>("attention.list");
+		expect(attention.find((a) => a.id === "memory-held-blocked")).toMatchObject(
+			{ level: "warn", href: "/memory/projects" },
+		);
+		expect(attention.find((a) => a.id === "memory-held-back")).toBeUndefined();
+		// a click cannot count anything over a block
+		await w.b.answer("yes");
+		await app.confirm();
+		await expect(
+			app.run("memory.computers.countNow", {
+				device: w.other.device,
+				project: w.project,
+			}),
+		).rejects.toThrow("No on all computers");
+		tick();
+		const ended = app.h.clock.now;
+		await app.run("memory.projects.block", {
+			project: w.oldProject,
+			blocked: false,
+		});
+		await anew(w, ended);
+	});
+});

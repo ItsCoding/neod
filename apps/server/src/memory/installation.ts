@@ -24,12 +24,14 @@ import type { Given } from "./search.js";
 export const installationHash = (id: string) =>
 	createHash("sha256").update(id).digest("hex");
 
-/** A connection said this id of its installation. */
-export function installed(db: Db, device: string, hash: string): void {
-	db.insert(memoryInstallation)
+/** A connection said this id of its installation; true where that was not known. */
+export function installed(db: Db, device: string, hash: string): boolean {
+	const made = db
+		.insert(memoryInstallation)
 		.values({ deviceId: device, installation: hash })
 		.onConflictDoNothing()
 		.run();
+	return made.changes > 0;
 }
 
 /** The connections of the computer `device` is one of, itself among them. */
@@ -145,7 +147,8 @@ export function answerInForce(
 
 /**
  * Where `device` says Yes or "Only facts" and another connection of its computer holds that back: what the strictest of
- * those says, and when the computer last said it. Undefined where nothing holds it back, or it holds back itself.
+ * those says, and when the computer last said it, or that a project of theirs is under No on all computers. Undefined
+ * where nothing holds it back, or it holds back itself.
  */
 export function heldBack(
 	db: Db,
@@ -153,12 +156,16 @@ export function heldBack(
 	device: string,
 ): MemoryHeldBack | undefined {
 	const there = saying(db, project, device);
-	if (there.some((e) => e.blocked)) return;
+	// a block on its own project is its own No
+	if (there.some((e) => e.blocked && e.project === project)) return;
 	const own = Math.max(
 		0,
-		...there.filter((e) => e.device === device).map(holdsBack),
+		...there
+			.filter((e) => e.device === device && e.project === project)
+			.map(holdsBack),
 	);
 	if (own !== 1 && own !== 2) return;
+	if (there.some((e) => e.blocked)) return { answer: "blocked" };
 	const others = there.filter((e) => e.device !== device);
 	const most = Math.max(0, ...others.map(holdsBack));
 	if (most <= own) return;
@@ -171,15 +178,97 @@ export function heldBack(
 	};
 }
 
-/** Every computer that is held back in a project, for the list of them and the owner's attention. */
-export function allHeldBack(db: Db) {
-	/** Only a computer of several connections can be held back by another one of them. */
+/** Brings `held_by` of one answer up to date; a hold that holds back less than it did starts its Yes anew. */
+function settle(
+	db: Db,
+	now: number,
+	entry: typeof memoryAnswer.$inferSelect,
+): void {
+	const sends = entry.answer === "yes" || entry.answer === "facts";
+	const held = sends
+		? heldBack(db, entry.projectId, entry.deviceId)?.answer
+		: undefined;
+	const level = held === undefined ? 0 : held === "facts" ? 2 : 3;
+	const was = entry.heldBy ?? 0;
+	if (level === was) return;
+	const anew = sends && level < was;
+	const revision = entry.revision + (anew ? 1 : 0);
+	const of = and(
+		eq(memoryAnswer.deviceId, entry.deviceId),
+		eq(memoryAnswer.localId, entry.localId),
+	);
+	db.update(memoryAnswer)
+		.set({
+			heldBy: level,
+			// as after a block: what was written meanwhile stays on the computer
+			...(anew
+				? {
+						yesAt: Math.max(now, (entry.yesAt ?? -1) + 1),
+						older: null,
+						revision,
+					}
+				: {}),
+		})
+		.where(of)
+		.run();
+	if (!anew) return;
+	// what the owner counted of this answer stands: the answer is the same
+	db.update(memoryLift)
+		.set({ revision })
+		.where(
+			and(
+				eq(memoryLift.deviceId, entry.deviceId),
+				eq(memoryLift.localId, entry.localId),
+				eq(memoryLift.revision, entry.revision),
+			),
+		)
+		.run();
+}
+
+/**
+ * Looks at every hold after something changed that may begin or end one. A beginning has to be seen here, so that its end
+ * is known for one.
+ */
+export function settleHolds(db: Db, now: number): void {
+	const linked = linkedIn(db);
+	for (const entry of db.select().from(memoryAnswer).all())
+		if ((entry.heldBy ?? 0) > 0 || linked(entry.deviceId))
+			settle(db, now, entry);
+}
+
+/** The same for one answer, before it is told or gone by: a hold may have ended by a way nothing here saw. */
+export function settleHold(
+	db: Db,
+	now: number,
+	deviceId: string,
+	localId: string,
+): void {
+	const entry = db
+		.select()
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.deviceId, deviceId),
+				eq(memoryAnswer.localId, localId),
+			),
+		)
+		.get();
+	if (entry && (entry.heldBy ?? 0) > 0) settle(db, now, entry);
+}
+
+/** Only a computer of several connections can be held back by another one of them. */
+function linkedIn(db: Db): (device: string) => boolean {
 	const several = new Map<string, boolean>();
-	const linked = (device: string) => {
+	return (device) => {
 		const known = several.get(device) ?? connectionsOf(db, device).size > 1;
 		several.set(device, known);
 		return known;
 	};
+}
+
+/** Every computer that is held back in a project, for the list of them and the owner's attention. */
+export function allHeldBack(db: Db) {
+	const linked = linkedIn(db);
 	return db
 		.select({
 			device: memoryAnswer.deviceId,
@@ -201,19 +290,40 @@ export function allHeldBack(db: Db) {
 		});
 }
 
-/** The owner's line for it, until each is counted, answered No or "Only facts" too, or unlinked. */
+/**
+ * The owner's lines for it, until each is counted, answered No or "Only facts" too, or unlinked, and for a block until it
+ * is lifted.
+ */
 export function heldAttention(db: Db): AttentionItem[] {
-	const computers = new Set(allHeldBack(db).map((held) => held.device)).size;
-	if (computers === 0) return [];
+	const held = allHeldBack(db);
+	const line = (
+		blocked: boolean,
+		item: (computers: string) => Omit<AttentionItem, "level">,
+	): AttentionItem[] => {
+		const count = new Set(
+			held
+				.filter((h) => (h.answer === "blocked") === blocked)
+				.map((h) => h.device),
+		).size;
+		if (count === 0) return [];
+		const computers = count === 1 ? "a computer" : `${count} computers`;
+		return [{ level: "warn", ...item(computers) }];
+	};
 	return [
-		{
+		...line(false, (computers) => ({
 			id: "memory-held-back",
-			level: "warn",
-			title: `Memory holds ${computers === 1 ? "a computer" : `${computers} computers`} back: decide what counts`,
+			title: `Memory holds ${computers} back: decide what counts`,
 			detail:
 				"A Yes is in force there, and the same computer said No or “Only facts” over another connection. Nothing of the newer answer is taken until you count it, in Memory, Computers.",
 			href: "/memory/computers",
-		},
+		})),
+		...line(true, (computers) => ({
+			id: "memory-held-blocked",
+			title: `Memory holds ${computers} back: No on all computers`,
+			detail:
+				"A Yes is in force there, and a project of the same computer is under No on all computers. Nothing is taken until you lift that, in Memory, Projects.",
+			href: "/memory/projects",
+		})),
 	];
 }
 
