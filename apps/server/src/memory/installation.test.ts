@@ -535,6 +535,52 @@ describe("the links, in the list that survives a restore", () => {
 		expect(givenBy(db, "p", "old")).toBe("nothing");
 	});
 
+	const saidAgain = () => list.filter((d) => d.kind === "again");
+
+	test.each([
+		["at the computer", () => no("old")],
+		["in neod", () => void acting().setAnswer("p", "old", "no")],
+		[
+			"in a repeated holds",
+			() =>
+				acting().hold("old", [
+					{ localId: "folder", answer: "no", revision: 0, age: 0 },
+				]),
+		],
+	])("a No said again %s is as new after a restore", (_, again) => {
+		old();
+		const older = entry("old")?.takenAt ?? null;
+		again();
+		db.update(memoryAnswer)
+			.set({ takenAt: older })
+			.where(eq(memoryAnswer.deviceId, "old"))
+			.run();
+		restored();
+		expect(() => acting().countNow("p", "again")).toThrow("after that answer");
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test("it is written once, however often the computer says it", () => {
+		old();
+		for (let i = 0; i < 5; i++) {
+			now += 1000;
+			acting().hold("old", [
+				{ localId: "folder", answer: "no", revision: 0, age: 0 },
+			]);
+		}
+		expect(saidAgain()).toMatchObject([
+			{ answer: "no", device: "old", folder: "folder" },
+		]);
+	});
+
+	test("and not at all where no newer Yes of the computer stands", () => {
+		computer("old");
+		answered("old", "p", "no", 10);
+		now = 2000;
+		no("old");
+		expect(saidAgain()).toEqual([]);
+	});
+
 	test("a link to a computer the older database does not have is left out", () => {
 		old();
 		db.delete(memorySame).run();

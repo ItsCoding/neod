@@ -94,6 +94,13 @@ export const Decision = z.discriminatedUnion("kind", [
 		revision: z.number().int().nonnegative(),
 		at: At,
 	}),
+	/** A folder's No or Only facts said again, where a newer Yes of the same computer stands. */
+	z.object({
+		kind: z.literal("again"),
+		answer: z.enum(["no", "facts"]),
+		...Folder.shape,
+		at: At,
+	}),
 	/** "No on all computers", with the folders that were in the project: they may sit elsewhere in an older database. */
 	z.object({
 		kind: z.literal("blocked"),

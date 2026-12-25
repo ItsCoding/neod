@@ -327,6 +327,39 @@ export function createProjects(deps: {
 		}
 	}
 
+	/**
+	 * A No or "Only facts" said again goes into the list that survives a restore where a newer Yes of the same computer
+	 * stands: an older database would let the owner count that one over the first saying. Once: the answer is then the
+	 * newer word, so the list does not grow with every hello.
+	 */
+	function saidAgain(entry: Entry, answer: "no" | "facts") {
+		const level = answer === "no" ? 3 : 2;
+		const newer = db
+			.select()
+			.from(memoryAnswer)
+			.where(
+				inArray(memoryAnswer.deviceId, [...connectionsOf(db, entry.deviceId)]),
+			)
+			.all()
+			.some(
+				(other) =>
+					other.deviceId !== entry.deviceId &&
+					(other.localId === entry.localId ||
+						other.projectId === entry.projectId) &&
+					sends(other.answer) &&
+					holdsBack(other) < level &&
+					(other.takenAt ?? 0) > (entry.takenAt ?? 0),
+			);
+		if (newer)
+			deps.record?.({
+				kind: "again",
+				answer,
+				device: entry.deviceId,
+				folder: entry.localId,
+				at: clock(),
+			});
+	}
+
 	/** Sets the answer on every folder of this computer in the project. `said`: somebody said it now, also if unchanged. */
 	function apply(
 		projectId: string,
@@ -347,6 +380,8 @@ export function createProjects(deps: {
 			const wanted = answer === "yes" ? (older ?? kept) : null;
 			const changed = entry.answer !== answer || entry.older !== wanted;
 			const revision = entry.revision + (changed ? 1 : 0);
+			if (said && !changed && (answer === "no" || answer === "facts"))
+				saidAgain(entry, answer);
 			// what stops sending is written down before it counts
 			if (
 				entry.answer !== answer &&
@@ -600,6 +635,7 @@ export function createProjects(deps: {
 					}
 					// said again: as new as now, for what was said before what
 					if (holdsBack(entry) >= level) {
+						saidAgain(entry, answer);
 						db.update(memoryAnswer)
 							.set({ takenAt: clock() })
 							.where(whereEntry(entry))
@@ -895,8 +931,11 @@ export function createProjects(deps: {
 					string,
 					Extract<Decision, { kind: "lifted" | "unlifted" }>
 				>();
+				/** The last time each No or "Only facts" was said again. */
+				const again = new Map<string, Extract<Decision, { kind: "again" }>>();
 				for (const d of decisions) {
-					if (d.kind === "lifted" || d.kind === "unlifted")
+					if (d.kind === "again") again.set(`${d.device} ${d.folder}`, d);
+					else if (d.kind === "lifted" || d.kind === "unlifted")
 						lifted.set(`${d.device} ${d.folder} ${d.by}`, d);
 					else if (
 						d.kind === "no" ||
@@ -941,6 +980,20 @@ export function createProjects(deps: {
 									hasSessions(entry.projectId, d.device)),
 							folder: d.kind === "no" ? null : entry.folder,
 						})
+						.where(whereEntry(entry))
+						.run();
+				}
+				// said again after the older database was saved: as new as that
+				for (const d of again.values()) {
+					const entry = entryOf(d.device, d.folder);
+					if (
+						!entry ||
+						holdsBack(entry) < (d.answer === "no" ? 3 : 2) ||
+						(entry.takenAt ?? 0) >= d.at
+					)
+						continue;
+					db.update(memoryAnswer)
+						.set({ takenAt: d.at })
 						.where(whereEntry(entry))
 						.run();
 				}
