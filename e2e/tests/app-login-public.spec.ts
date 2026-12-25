@@ -66,7 +66,7 @@ test("a public name behind Access shows who gets in and can tell its app", async
 	await expect(
 		who.getByRole("switch", { name: "Tell the app who signed in" }),
 	).toBeChecked();
-	await expect(who.getByText("guest, owner or external")).toBeVisible();
+	await expect(who.getByText("external (also for you and your guests)")).toBeVisible();
 	await who.getByRole("button", { name: "Close", exact: true }).last().click();
 	await expect(page.getByText("App learns who")).toBeVisible();
 });

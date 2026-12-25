@@ -341,7 +341,7 @@ function Tell({
 							<dt>Short name</dt>
 							<dd>{guest?.shortName ?? "robin"}</dd>
 							<dt>Group</dt>
-							<dd>guest, owner or external</dd>
+							<dd>external (also for you and your guests)</dd>
 							<dt>Signed pass</dt>
 							<dd>
 								A proof from neod that the app can check. It works for this app

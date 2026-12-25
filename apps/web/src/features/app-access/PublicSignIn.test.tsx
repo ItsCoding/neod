@@ -205,7 +205,7 @@ describe("PublicSignInCard", () => {
 		const user = userEvent.setup();
 		renderCard([told()]);
 		const dialog = await open(user);
-		within(dialog).getByText("guest, owner or external");
+		within(dialog).getByText("external (also for you and your guests)");
 		expect(await within(dialog).findByDisplayValue(KEYS)).toBeTruthy();
 		expect(within(dialog).getByDisplayValue(CLIENT)).toBeTruthy();
 	});
