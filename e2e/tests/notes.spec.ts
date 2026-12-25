@@ -504,7 +504,7 @@ test.describe("Notes", () => {
 		const synced = expect(page.getByRole("status", { name: "Status" }));
 		await editor(page).click();
 		await page.keyboard.type("/table");
-		await page.getByRole("option", { name: "Table" }).click();
+		await page.getByRole("option", { name: "Table", exact: true }).click();
 		// the cursor is in the table's first cell
 		const cell = editor(page).locator("td", { hasText: "first line" });
 		await expect(editor(page).locator("table")).toBeVisible();
