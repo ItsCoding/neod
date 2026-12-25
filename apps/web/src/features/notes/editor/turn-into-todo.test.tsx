@@ -410,6 +410,25 @@ describe("turning a check list into a to-do list", () => {
 		expect(page.stored()).toEqual(PAGE);
 	});
 
+	it("tries again on the same lines, wherever they are by then", async () => {
+		const page = await open();
+		const held = hold(page);
+		await fromMenu(page, "Wrap the fig");
+		await held.asked();
+		page.elsewhere(2, " tonight");
+		await held.answer();
+		await saidOnce(page, /changed meanwhile/);
+		held.restore();
+		act(() => {
+			page.content.insertEmbed(0, blockOf(p("new1", "Written on top")));
+			page.content.insertEmbed(0, blockOf(p("new2", "And this")));
+		});
+		const again = page.said.find((s) => s.action?.label === "Try again");
+		await act(async () => again?.action?.onClick());
+		await made(page);
+		expect(types(page)).toEqual(["p", "p", "h2", "database", "p"]);
+	});
+
 	it("says why a list in a table cannot be turned", async () => {
 		const page = await open([
 			{

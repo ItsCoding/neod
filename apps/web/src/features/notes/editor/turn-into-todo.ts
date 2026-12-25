@@ -41,7 +41,8 @@ export const ANSWER_WITHIN_MS = 30_000;
 const MAX_REQUEST_BYTES = 1_000_000;
 
 /** The lines a turn is about, as places among the blocks of the page. */
-export type TurnTarget = { first: number; last: number };
+/** The lines it is about. `selected`: the items in them, not all of the list around them (else: more than one line). */
+export type TurnTarget = { first: number; last: number; selected?: boolean };
 
 /** The parts of the Yjs undo list that are used here (slate-yjs hangs it on the editor). */
 type UndoList = {
@@ -85,13 +86,13 @@ export function turnTarget(
 /** What would be taken now. */
 export function listAt(
 	editor: PlateEditor,
-	{ first, last }: TurnTarget,
+	{ first, last, selected = last !== first }: TurnTarget,
 	noteTitle: string,
 ) {
 	return collectCheckList(blocksOf(editor), {
 		first,
 		last,
-		selected: last !== first,
+		selected,
 		noteTitle,
 	});
 }
@@ -108,6 +109,32 @@ const written = (value: unknown) =>
 
 const linesOf = (editor: PlateEditor, list: CheckList) =>
 	written(blocksOf(editor).slice(list.from, list.to));
+
+const idsOf = (blocks: readonly ListBlock[]) =>
+	blocks.flatMap((block) => (block.id ? [block.id] : []));
+
+/**
+ * Where the lines with these ids stand now; the lines that were `picked`, else any line of the `list` they were in. Line
+ * numbers of before say nothing after another device has added or removed lines.
+ */
+function findLines(
+	editor: PlateEditor,
+	picked: readonly string[],
+	list: readonly string[],
+	selected: boolean,
+): TurnTarget | null {
+	const blocks = blocksOf(editor);
+	for (const ids of [picked, list]) {
+		const at = blocks.flatMap((b, i) =>
+			b.id && ids.includes(b.id) ? [i] : [],
+		);
+		const [first] = at;
+		const last = at.at(-1);
+		if (first !== undefined && last !== undefined)
+			return { first, last, selected };
+	}
+	return null;
+}
 
 /** Requests without a used answer, by the list they were made from: the same list asks with the same id again. */
 const unanswered = new Map<string, NotesDbFromListInput>();
@@ -247,6 +274,8 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 	};
 	try {
 		flush(editor);
+		const picked = idsOf(blocksOf(editor).slice(target.first, target.last + 1));
+		const selected = target.selected ?? target.last !== target.first;
 		if ((await deps.catchUp()) !== "ok") {
 			notify(
 				"There is no connection to neod, so nothing was changed. Try again when this page is online.",
@@ -255,7 +284,8 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 			return;
 		}
 		const where = now();
-		const list = where && listAt(editor, where, deps.noteTitle);
+		const list =
+			where && listAt(editor, { ...where, selected }, deps.noteTitle);
 		if (!list) {
 			notify("That list is not there any more.", "info");
 			return;
@@ -334,7 +364,8 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 		}
 		flush(editor);
 		const after = now();
-		const still = after && listAt(editor, after, deps.noteTitle);
+		const still =
+			after && listAt(editor, { ...after, selected }, deps.noteTitle);
 		if (!still || "refused" in still || linesOf(editor, still) !== sent) {
 			notify(
 				`The list was changed meanwhile, so nothing was replaced. ${await discard()}`,
@@ -342,8 +373,9 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 				{
 					label: "Try again",
 					onClick: () => {
-						const to = now() ?? target;
-						void turnIntoTodo(editor, to, deps);
+						const to = findLines(editor, picked, idsOf(lines), selected);
+						if (to) void turnIntoTodo(editor, to, deps);
+						else notify("That list is not there any more.", "info");
 					},
 				},
 			);
