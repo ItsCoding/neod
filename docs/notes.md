@@ -188,10 +188,10 @@ A calendar shows the entries on the days of one date column, a month or a week a
 - **Going through**: the arrows go a month or a week back and on; "Today" comes back.
 - **Entries**: click one to open it; "next" and "previous" there go by date. "+" on a day (it shows under the mouse) makes an entry on that day, filled in to fit the view's filter, and opens it. Filter, search and sort work as in a table; a sort orders the entries within a day.
 - **Moving**: drag an entry to another day with the mouse, or press and hold it on a touch screen. Start and end move by whole days and the time of day stays, also over a change of the clock. One "Undo" takes it back. Escape, or letting go outside the days, changes nothing. A right click on an entry (or the menu key, or Shift+F10) has "Move to…", which picks the new first day from a small month.
-- **Keyboard**: the arrows move from day to day, Page up and Page down by a month or week, Enter adds an entry on the day; Tab reaches the entries.
+- **Keyboard**: the arrows move from day to day, Page up and Page down by a month or week, Enter adds an entry on the day; Tab reaches the entries. After "Move to…" or closing an entry the keyboard is back on it (or on its day, when it is not drawn).
 - **Entries without a date** are counted above the days. The count opens a list of the first 100, from which each can be given a day.
 - **A full day** shows as many entries as fit and "+3" for the rest, which lists all of the day.
-- **Very many entries**: a month or week shows at most 500; if there are more, the calendar says so, with the last day it got to.
+- **Very many entries**: a month or week shows at most 500; if there are more, the calendar says so, with the last day it got to. From that day on a day may have more than are shown: it says "Not all entries of this day are shown", and its number of further entries ends in "…".
 - **On a phone** the month shows a dot for each entry and, below, the list of the day you tap; a week is a list of its days. "⋯" on a line is "Move to…".
 
 Without a connection another month is worked out from what was read, if that was everything; if not, the calendar says that it cannot be read.
