@@ -33,6 +33,7 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@/features/notes/editor/ui/dropdown-menu";
+import { useNoteEditorEnv } from "../context";
 import {
 	addTab,
 	moveTab,
@@ -66,12 +67,35 @@ export function TabsElement(props: PlateElementProps) {
 	const byId = tabs.findIndex((tab) => !!tab.id && tab.id === chosen.id);
 	const active =
 		byId >= 0 ? byId : Math.max(0, Math.min(chosen.index, tabs.length - 1));
-	const [renaming, setRenaming] = useState(false);
-	const [asking, setAsking] = useState(false);
+	// Which tab a name field, a dialog or the menu is about: by the tab, never by its place, which other devices change.
+	const [renaming, setRenaming] = useState<unknown>(null);
+	const [asking, setAsking] = useState<unknown>(null);
+	const menuFor = useRef<unknown>(null);
+	const { notify } = useNoteEditorEnv();
+	const placeOf = (key: unknown) =>
+		key == null ? -1 : tabs.findIndex((tab) => keyOf(tab) === key);
+	const renamed = placeOf(renaming);
+	const asked = placeOf(asking);
+	const gone = () => notify("That tab is not there any more.", "info");
+	const lost =
+		(renaming != null && renamed < 0) || (asking != null && asked < 0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: said once, when it goes
+	useEffect(() => {
+		if (!lost) return;
+		setRenaming(null);
+		setAsking(null);
+		gone();
+	}, [lost]);
+	/** Runs for the tab the menu was opened for, or says that it is gone. */
+	const forTab = (run: (index: number) => void) => {
+		const index = placeOf(menuFor.current);
+		if (index < 0) gone();
+		else run(index);
+	};
 	const bar = useRef<HTMLDivElement>(null);
 	const show = (index: number) => {
 		setChosen({ id: tabs[index]?.id, index });
-		setRenaming(false);
+		setRenaming(null);
 	};
 
 	// The tab the cursor is in is the one that is shown (an undo, a search, the arrow keys).
@@ -126,7 +150,7 @@ export function TabsElement(props: PlateElementProps) {
 						role="tablist"
 					>
 						{tabs.map((tab, index) =>
-							renaming && index === active ? (
+							index === renamed ? (
 								<input
 									aria-label="Name of the tab"
 									// biome-ignore lint/a11y/noAutofocus: the field was asked for
@@ -135,7 +159,7 @@ export function TabsElement(props: PlateElementProps) {
 									defaultValue={tabName(tab, index)}
 									key={(tab.id as string) ?? index}
 									maxLength={100}
-									onBlur={() => setRenaming(false)}
+									onBlur={() => setRenaming(null)}
 									onChange={(event) =>
 										renameTab(editor, tab, event.target.value)
 									}
@@ -143,7 +167,7 @@ export function TabsElement(props: PlateElementProps) {
 										event.stopPropagation();
 										if (event.key !== "Enter" && event.key !== "Escape") return;
 										event.preventDefault();
-										setRenaming(false);
+										setRenaming(null);
 										setTimeout(() => focusTab(index), 0);
 									}}
 								/>
@@ -154,7 +178,7 @@ export function TabsElement(props: PlateElementProps) {
 									draggable={!readOnly}
 									key={(tab.id as string) ?? index}
 									onClick={() => {
-										if (index === active && !readOnly) setRenaming(true);
+										if (index === active && !readOnly) setRenaming(keyOf(tab));
 										else choose(index);
 									}}
 									onDragOver={(event) => {
@@ -164,7 +188,10 @@ export function TabsElement(props: PlateElementProps) {
 									}}
 									onDragStart={(event) => {
 										event.stopPropagation();
-										event.dataTransfer.setData(DRAGGED, String(index));
+										event.dataTransfer.setData(
+											DRAGGED,
+											String(tab.id ?? index),
+										);
 										event.dataTransfer.effectAllowed = "move";
 									}}
 									onDrop={(event) => {
@@ -172,7 +199,11 @@ export function TabsElement(props: PlateElementProps) {
 										if (!from || readOnly) return;
 										event.preventDefault();
 										event.stopPropagation();
-										move(Number(from), index);
+										const at = tabs.findIndex(
+											(each, i) => String(each.id ?? i) === from,
+										);
+										if (at < 0) gone();
+										else move(at, index);
 									}}
 									// Before the editor's shortcuts, which listen on the text and keep the arrows.
 									onKeyDownCapture={(event) => {
@@ -192,11 +223,11 @@ export function TabsElement(props: PlateElementProps) {
 										} else if (event.key === "F2" && !readOnly) {
 											event.preventDefault();
 											show(index);
-											setRenaming(true);
+											setRenaming(keyOf(tab));
 										} else if (event.key === "Delete" && !readOnly) {
 											event.preventDefault();
 											show(index);
-											setAsking(true);
+											setAsking(keyOf(tab));
 										}
 										event.stopPropagation();
 									}}
@@ -222,7 +253,12 @@ export function TabsElement(props: PlateElementProps) {
 							>
 								<PlusIcon />
 							</Button>
-							<DropdownMenu modal={false}>
+							<DropdownMenu
+								modal={false}
+								onOpenChange={(open) => {
+									if (open) menuFor.current = current && keyOf(current);
+								}}
+							>
 								<DropdownMenuTrigger asChild>
 									<Button
 										aria-label={`Actions of the tab ${name}`}
@@ -238,27 +274,43 @@ export function TabsElement(props: PlateElementProps) {
 								>
 									<DropdownMenuItem
 										// After the menu has closed, so that the field keeps the focus.
-										onSelect={() => setTimeout(() => setRenaming(true), 0)}
+										onSelect={() =>
+											forTab((index) => {
+												show(index);
+												setTimeout(
+													() => setRenaming(keyOf(tabs[index] as TElement)),
+													0,
+												);
+											})
+										}
 									>
 										<PencilIcon />
 										Rename
 									</DropdownMenuItem>
 									<DropdownMenuItem
 										disabled={active === 0}
-										onSelect={() => move(active, active - 1)}
+										onSelect={() => forTab((index) => move(index, index - 1))}
 									>
 										<MoveLeftIcon />
 										Move left
 									</DropdownMenuItem>
 									<DropdownMenuItem
 										disabled={active === tabs.length - 1}
-										onSelect={() => move(active, active + 1)}
+										onSelect={() => forTab((index) => move(index, index + 1))}
 									>
 										<MoveRightIcon />
 										Move right
 									</DropdownMenuItem>
 									<DropdownMenuItem
-										onSelect={() => setTimeout(() => setAsking(true), 0)}
+										onSelect={() =>
+											forTab((index) => {
+												show(index);
+												setTimeout(
+													() => setAsking(keyOf(tabs[index] as TElement)),
+													0,
+												);
+											})
+										}
 									>
 										<Trash2Icon />
 										Delete tab…
@@ -272,9 +324,16 @@ export function TabsElement(props: PlateElementProps) {
 			<Shown.Provider value={showsAll ? null : active}>
 				<div className="nt-tabs-body">{props.children}</div>
 			</Shown.Provider>
-			<Dialog onOpenChange={setAsking} open={asking}>
+			<Dialog
+				onOpenChange={(open) => {
+					if (!open) setAsking(null);
+				}}
+				open={asked >= 0}
+			>
 				<DialogContent>
-					<DialogTitle>Delete the tab “{name}”?</DialogTitle>
+					<DialogTitle>
+						Delete the tab “{tabs[asked] ? tabName(tabs[asked], asked) : ""}”?
+					</DialogTitle>
 					<DialogDescription>
 						Everything in this tab is deleted with it
 						{tabs.length === 1
@@ -282,15 +341,19 @@ export function TabsElement(props: PlateElementProps) {
 							: "."}
 					</DialogDescription>
 					<DialogFooter>
-						<Button onClick={() => setAsking(false)} variant="outline">
+						<Button onClick={() => setAsking(null)} variant="outline">
 							Cancel
 						</Button>
 						<Button
 							onClick={() => {
-								setAsking(false);
+								setAsking(null);
 								editor.tf.deselect();
-								setChosen({ index: Math.max(0, active - 1) });
-								removeTab(editor, element, active);
+								setChosen({ index: Math.max(0, asked - 1) });
+								removeTab(
+									editor,
+									element,
+									element.children.indexOf(tabs[asked] as TElement),
+								);
 							}}
 							variant="destructive"
 						>

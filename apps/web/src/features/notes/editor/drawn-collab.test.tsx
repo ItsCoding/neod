@@ -1,6 +1,12 @@
 // Drawn things on two devices: typing at the same place, deleting while the other types, undo in one step.
 import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
-import { act, render, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { createPlatePlugin, type PlateEditor } from "platejs/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -15,7 +21,7 @@ import {
 	tab,
 	tabs,
 } from "./drawn-fixture";
-import { removeTab, renameTab, writeSource } from "./drawn-transforms";
+import { moveTab, removeTab, renameTab, writeSource } from "./drawn-transforms";
 import { NoteEditor } from "./Editor";
 import { findMatches, replaceAll } from "./find";
 import { installEditorDom } from "./test-dom";
@@ -39,13 +45,21 @@ vi.mock("./plugins", async (original) => {
 
 const settle = () => act(() => new Promise((done) => setTimeout(done, 100)));
 const views: (() => void)[] = [];
+const views_: HTMLElement[] = [];
+
+const said: string[] = [];
 
 async function device(server: FakeNotesServer) {
 	const before = captured.editors.length;
 	const view = render(
-		<NoteEditor createSocket={server.createSocket} noteId="fixturenote1" />,
+		<NoteEditor
+			createSocket={server.createSocket}
+			noteId="fixturenote1"
+			notify={(message) => said.push(message)}
+		/>,
 	);
 	views.push(view.unmount);
+	views_.push(view.container);
 	await waitFor(() =>
 		expect(captured.editors[before]?.children.length).toBeTruthy(),
 	);
@@ -99,6 +113,7 @@ beforeEach(() => {
 afterEach(() => {
 	for (const unmount of views.splice(0)) unmount();
 	captured.editors = [];
+	views_.splice(0);
 });
 
 describe("drawn things on two devices", () => {
@@ -333,5 +348,130 @@ describe("signs of two units in a name or a formula", () => {
 			operations.find((o) => o.type === "remove_text")?.text ?? "",
 			operations.find((o) => o.type === "insert_text")?.text ?? "",
 		]).toEqual(cut);
+	});
+});
+
+describe("a menu, a field or a dialog that is open while another device changes the page", () => {
+	const three = [
+		tabs(tab("one", p(t("a"))), tab("two", p(t("b"))), tab("three", p(t("c")))),
+	];
+	const names = (editor: PlateEditor) =>
+		(editor.children[0] as never as Node).children?.map((each) =>
+			words(each.children?.[0] as Node),
+		);
+
+	/** The first device's view, with the tab "two" chosen. */
+	async function onTwo() {
+		const made = await two(three);
+		const page = within(views_[0] as HTMLElement);
+		await act(async () => page.getByRole("tab", { name: "two" }).click());
+		return { ...made, page };
+	}
+	const menu = async (page: ReturnType<typeof within>) => {
+		await act(async () => {
+			fireEvent.pointerDown(
+				page.getByRole("button", { name: /^Actions of the tab/ }),
+				{ button: 0, ctrlKey: false, pointerType: "mouse" },
+			);
+		});
+		return (name: RegExp) =>
+			within(document.body).getByRole("menuitem", { name });
+	};
+	const otherDoes = async (edit: () => void) => {
+		await act(async () => edit());
+		await settle();
+	};
+	const swap = (b: PlateEditor) => () =>
+		moveTab(b, b.children[0] as never, 0, 2);
+	const drop = (b: PlateEditor) => () =>
+		removeTab(b, b.children[0] as never, 1);
+	const confirm = () =>
+		act(async () =>
+			within(document.body).getByRole("button", { name: "Delete tab" }).click(),
+		);
+
+	it("Delete tab deletes the tab it asked about, wherever it went", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		await act(async () => item(/Delete tab/).click());
+		await settle();
+		await otherDoes(swap(second));
+		expect(within(document.body).getByRole("dialog").textContent).toContain(
+			"“two”",
+		);
+		await confirm();
+		await settle();
+		expect(names(first)).toEqual(["three", "one"]);
+	});
+
+	it("the dialog closes with a word when its tab is gone", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		await act(async () => item(/Delete tab/).click());
+		await settle();
+		said.length = 0;
+		await otherDoes(drop(second));
+		expect(within(document.body).queryByRole("dialog")).toBeNull();
+		expect(said).toEqual(["That tab is not there any more."]);
+		expect(names(first)).toEqual(["one", "three"]);
+	});
+
+	it("an open menu acts on the tab it was opened for", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		await otherDoes(swap(second));
+		await act(async () => item(/Move right/).click());
+		await settle();
+		expect(names(first)).toEqual(["three", "two", "one"]);
+	});
+
+	it("an open menu of a tab that is gone does nothing to another", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		said.length = 0;
+		await otherDoes(drop(second));
+		await act(async () => item(/Move left/).click());
+		await settle();
+		expect(names(first)).toEqual(["one", "three"]);
+		expect(said).toEqual(["That tab is not there any more."]);
+	});
+
+	it("the name field goes when its tab is gone, and renames no other", async () => {
+		const { first, second, page } = await onTwo();
+		await act(async () => page.getByRole("tab", { name: "two" }).click());
+		page.getByRole("textbox", { name: "Name of the tab" });
+		said.length = 0;
+		await otherDoes(drop(second));
+		expect(page.queryByRole("textbox", { name: "Name of the tab" })).toBeNull();
+		expect(said).toEqual(["That tab is not there any more."]);
+		expect(names(first)).toEqual(["one", "three"]);
+	});
+
+	it("a day chosen in the open field goes into its own date", async () => {
+		const date = (day: string) => ({
+			type: "date",
+			neoInline: true,
+			neoVoid: true,
+			children: [t(day)],
+		});
+		const { server, second } = await two([
+			p(t("a "), date("2027-01-01"), t(" b "), date("2027-02-02"), t("")),
+		]);
+		const page = within(views_[0] as HTMLElement);
+		await act(async () =>
+			page.getByRole("button", { name: "Date 2 February 2027" }).click(),
+		);
+		const field = within(document.body).getByLabelText("Day");
+		await otherDoes(() => second.tf.removeNodes({ at: [0, 1], voids: true }));
+		const still = within(document.body).queryByLabelText("Day");
+		if (still)
+			await act(async () => {
+				fireEvent.change(still, { target: { value: "2027-03-03" } });
+			});
+		await settle();
+		const text = words(stored(server)[0] as Node);
+		expect(text).not.toContain("2027-01-01");
+		expect(text).toContain(still ? "2027-03-03" : "2027-02-02");
+		expect(field).toBeTruthy();
 	});
 });
