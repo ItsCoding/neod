@@ -269,10 +269,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		at: (row: number | null) => number = () => clock(),
 	): Promise<Asked> {
 		// all of them or none: a session that stops halfway would pay for its first call again
-		// too dear for what is left: this session waits, a smaller one may still fit
 		if (calls.length > 0 && !model.affords(calls)) {
-			overLimit = true;
-			return { dear: true };
+			// notes never cost a session its facts: without the room their answers take, it may fit
+			const bare = calls.map((call) => ({ ...call, notes: undefined }));
+			// too dear for what is left: this session waits, a smaller one may still fit
+			if (!calls.some((call) => call.notes) || !model.affords(bare)) {
+				overLimit = true;
+				return { dear: true };
+			}
+			calls = bare;
 		}
 		const found: Accepted[] = [];
 		const notes: AddedNote[] = [];
