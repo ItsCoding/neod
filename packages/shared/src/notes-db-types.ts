@@ -450,6 +450,11 @@ export const DbRepeat = z.looseObject({
 	/** From the due date, or from the day it was done. */
 	from: z.enum(["due", "done"]),
 	until: DbDay.optional(),
+	/** The time of day that is wanted, kept while a night that does not have it moved the due time. */
+	time: z
+		.string()
+		.regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+		.optional(),
 });
 export interface DbRepeat {
 	every: "day" | "week" | "month" | "year";
@@ -457,6 +462,7 @@ export interface DbRepeat {
 	day?: number;
 	from: "due" | "done";
 	until?: string;
+	time?: string;
 }
 
 /** The value of a cell of a reminder column. Parts it does not know are kept. */

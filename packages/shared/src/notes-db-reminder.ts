@@ -169,17 +169,35 @@ export function nextOccurrence({
 		return null;
 	const days = between(end, to);
 	let next: DbDateValue;
+	/** The wanted time of day, when the night of the next one does not have it. */
+	let kept: string | undefined;
 	if (due.time) {
-		next = { time: true, start: shifted(due.start, days, timeZone) };
-		if (due.end !== undefined)
-			next.end = Math.max(next.start, shifted(due.end, days, timeZone));
+		const old = due.end ?? due.start;
+		const oldDay = dayOfInstant(old, timeZone);
+		const wanted =
+			rule.time !== undefined && instantOf(oldDay, rule.time, timeZone) === old
+				? rule.time
+				: timeOfInstant(old, timeZone);
+		const at = instantOf(addDays(oldDay, days), wanted, timeZone);
+		if (timeOfInstant(at, timeZone) !== wanted) kept = wanted;
+		next = { time: true, start: at };
+		if (due.end !== undefined) {
+			next.start = Math.min(at, shifted(due.start, days, timeZone));
+			next.end = at;
+		}
 	} else {
 		next = { time: false, start: addDays(due.start, days) };
 		if (due.end !== undefined) next.end = addDays(due.end, days);
 	}
 	const moved = { ...(value as DbReminderValue) };
-	if (rule.from === "due" && (rule.every === "month" || rule.every === "year"))
-		moved.repeat = { ...rule, day: wantedDay(rule, end) };
+	const { time: _old, ...repeat } = rule;
+	moved.repeat = {
+		...repeat,
+		...(rule.from === "due" && (rule.every === "month" || rule.every === "year")
+			? { day: wantedDay(rule, end) }
+			: {}),
+		...(kept === undefined ? {} : { time: kept }),
+	};
 	if (known.remind && "at" in known.remind)
 		moved.remind = {
 			...known.remind,

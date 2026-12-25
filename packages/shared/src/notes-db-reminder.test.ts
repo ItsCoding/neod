@@ -173,6 +173,27 @@ describe("the next date of a repeat", () => {
 		).toEqual(day("2027-03-11", "2027-03-13"));
 	});
 
+	it("keeps the wanted time over a night that does not have it", () => {
+		const daily = { every: "day" as const, from: "due" as const };
+		const before = next(timed("2027-03-27", "02:30"), daily, "2027-03-27");
+		// that night the clock goes from 02:00 to 03:00
+		expect(before?.due).toEqual(timed("2027-03-28", "03:30"));
+		const after = next(
+			before?.due as never,
+			before?.value.repeat as never,
+			"2027-03-28",
+		);
+		expect(after?.due).toEqual(timed("2027-03-29", "02:30"));
+		expect(after?.value.repeat).toEqual(daily);
+		// a time moved by hand since counts instead
+		const moved = next(
+			timed("2027-03-28", "07:00"),
+			before?.value.repeat as never,
+			"2027-03-28",
+		);
+		expect(moved?.due).toEqual(timed("2027-03-29", "07:00"));
+	});
+
 	it("moves a chosen time of the reminder by the same days", () => {
 		const found = next(
 			timed("2027-03-27", "18:00"),
