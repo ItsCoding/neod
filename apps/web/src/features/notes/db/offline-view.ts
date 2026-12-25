@@ -15,6 +15,8 @@ export type DbQuestion = {
 	sorts?: DbSort[];
 	search: string;
 	extra?: DbFilter;
+	/** The days of a calendar: another month is another question. */
+	when?: string;
 };
 
 export type DbAnswer = {
@@ -27,7 +29,14 @@ export type DbAnswer = {
 };
 
 export const questionKey = (q: DbQuestion): string =>
-	JSON.stringify([q.viewId, q.filter, q.sorts, q.search.trim(), q.extra]);
+	JSON.stringify([
+		q.viewId,
+		q.filter,
+		q.sorts,
+		q.search.trim(),
+		q.extra,
+		q.when,
+	]);
 
 /** Every letter of a search is a question of its own: only the last answers are kept. */
 const ANSWERS = 20;

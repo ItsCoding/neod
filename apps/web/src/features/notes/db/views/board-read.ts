@@ -14,12 +14,14 @@ import {
 	boardColumn,
 	groupKeys,
 } from "./board-model";
+import type { CalendarRead } from "./calendar-read";
 
 export const BOARD_PART = 50;
 
 /** What the store keeps of an answer, with what it noted about the groups. */
 export type BoardPage = Omit<NotesDbPage, "entries" | "rev"> & {
 	board?: BoardRead;
+	calendar?: CalendarRead;
 };
 
 /** The column a view is a board by, if it is one that can be shown. */

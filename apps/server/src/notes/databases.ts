@@ -1877,6 +1877,7 @@ export function createNoteDatabases(deps: {
 				more: found.entries.length > limit,
 				undated: found.undated,
 				...(without ? { without } : {}),
+				now,
 				day: dayOfInstant(now, timeZone),
 				timeZone,
 			};

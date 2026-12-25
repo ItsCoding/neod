@@ -12,6 +12,7 @@ import {
 	type DbSort,
 	type DbState,
 	type DbStats,
+	dayOfInstant,
 	dbDone,
 	dbState,
 	type NotesDbApplied,
@@ -37,6 +38,13 @@ import {
 	readBoard,
 	showsBoard,
 } from "./views/board-read";
+import { dateOf, type Period } from "./views/calendar-model";
+import {
+	type CalendarRead,
+	calendarAsk,
+	periodOf,
+	readCalendar,
+} from "./views/calendar-read";
 import {
 	type DueServer,
 	type DueView,
@@ -94,6 +102,10 @@ export type DbSnapshot = {
 	skew: number;
 	/** A board: what neod counted and read of each group. */
 	board: BoardRead | undefined;
+	/** A calendar: what was read, and a day of the month or week it shows. */
+	calendar: CalendarRead | undefined;
+	anchor: string;
+	period: Period;
 	/** The groups of a board whose next cards are on their way. */
 	loadingGroups: ReadonlySet<BoardKey>;
 	/** The groups of a to-do list; null for any other view. */
@@ -161,13 +173,17 @@ function shapeOf(schema: DbSchema, viewId: string | null): string {
 		view?.sorts,
 		view?.kind,
 		view?.groupBy,
+		view?.dateBy,
+		view?.period,
 	]);
 }
 
 /** A new filter or order for a view. */
 const changesWhatIsShown = (command: DbCommand) =>
 	command.op === "view.change" &&
-	["filter", "sorts", "kind", "groupBy"].some((key) => key in command.patch);
+	["filter", "sorts", "kind", "groupBy", "dateBy", "period"].some(
+		(key) => key in command.patch,
+	);
 
 export class DbStore {
 	private info: NotesDbInfo | null = null;
@@ -219,6 +235,10 @@ export class DbStore {
 	/** A to-do list: what the server said about its groups. */
 	private server: DueServer | null = null;
 	private doneOpen = false;
+	/** A day of the month or week a calendar shows; null: today. */
+	private anchor: string | null = null;
+	/** Month or week for one who cannot save that with the view. */
+	private period: Period | null = null;
 	/** The server's time zone, in which every day is counted, and how far its clock is ahead. */
 	private zone: string | undefined;
 	private skew = 0;
@@ -363,7 +383,37 @@ export class DbStore {
 
 	private question(viewId: string | null): DbQuestion {
 		const { search, filter, sorts } = this.query;
-		return { viewId, search, filter, sorts, extra: this.extra };
+		const days = this.calendarAsk(viewId);
+		const when = days ? `${days.from}:${days.to}` : undefined;
+		return { viewId, search, filter, sorts, extra: this.extra, when };
+	}
+
+	private today(): string {
+		return dayOfInstant(this.now() + this.skew, this.timeZone());
+	}
+
+	private calendarAsk(viewId: string | null, schema = this.info?.schema) {
+		return schema
+			? calendarAsk(schema, viewId, this.anchor ?? this.today(), this.period)
+			: null;
+	}
+
+	/** Another month or week of a calendar; null is the one of today. */
+	setCalendar({
+		anchor = this.anchor,
+		period = this.period,
+	}: {
+		anchor?: string | null;
+		period?: Period | null;
+	}) {
+		if (anchor === this.anchor && period === this.period) return;
+		this.anchor = anchor;
+		this.period = period;
+		this.settled = false;
+		this.newQuery();
+		if (!this.online) this.answerHere();
+		this.changed();
+		this.refreshSoon();
 	}
 
 	/** Without a connection a new question is answered from what was read, or said to be unreadable. */
@@ -385,6 +435,15 @@ export class DbStore {
 		this.settled = answer !== null;
 		this.list = answer?.list ?? [];
 		this.page = answer?.page ?? { total: 0, next: null, sums: {} };
+		// Worked out from all entries: what a calendar says beside them is counted here.
+		const days = this.calendarAsk(question.viewId);
+		if (answer && days && this.page.calendar?.from !== days.from) {
+			const undated = answer.list.filter((e) => !dateOf(e, days.column)).length;
+			this.page = {
+				...this.page,
+				calendar: { ...days, more: false, given: 0, undated, unread: 0 },
+			};
+		}
 		this.sumsFor = answer?.sumsFor ?? {};
 		// An answer worked out here has all entries: its groups are counted here too.
 		this.server = answer
@@ -417,7 +476,9 @@ export class DbStore {
 			const want = this.list.length;
 			const board = showsBoard(info.schema, viewId);
 			const view = info.schema.views.find((v) => v.id === viewId);
+			const days = this.calendarAsk(viewId, info.schema);
 			const light =
+				!days &&
 				!board &&
 				!full &&
 				this.status === "ready" &&
@@ -428,14 +489,16 @@ export class DbStore {
 			const grouped = isDueList(info.schema, view);
 			let part: BoardPage & { entries: DbEntry[] } = grouped
 				? await this.readGroups(viewId)
-				: board
-					? await readBoard(
-							this.api,
-							this.entriesInput(viewId),
-							board,
-							this.page.board,
-						)
-					: await this.api.entries(this.entriesInput(viewId));
+				: days
+					? await readCalendar(this.api, this.entriesInput(viewId), days)
+					: board
+						? await readBoard(
+								this.api,
+								this.entriesInput(viewId),
+								board,
+								this.page.board,
+							)
+						: await this.api.entries(this.entriesInput(viewId));
 			let entries = [...part.entries];
 			const server = grouped ? this.dueServer(part) : null;
 			while (!light && !grouped && entries.length < want && part.next) {
@@ -470,6 +533,7 @@ export class DbStore {
 			// Not `info.schema` later on: another window's change is put into it before the entries are read again.
 			this.readAs = shapeOf(info.schema, viewId);
 			this.server = server;
+			if (days && part.now !== undefined) this.skew = part.now - this.now();
 			this.fresh.clear();
 			this.query = { ...this.query, viewId };
 			this.setList(entries, kept);
@@ -480,6 +544,7 @@ export class DbStore {
 				sums: part.sums,
 				groups: part.groups,
 				board: part.board,
+				calendar: part.calendar,
 				day: part.day,
 				timeZone: part.timeZone,
 			};
@@ -487,8 +552,9 @@ export class DbStore {
 			const partly =
 				part.next !== null ||
 				!!part.board?.groups.some((g) => g.next !== null) ||
+				!!(part.calendar && (part.calendar.more || part.calendar.unread)) ||
 				(grouped && !!part.groups?.some((g) => (g.shown ?? 0) < g.count));
-			this.complete = !grouped && !partly;
+			this.complete = !grouped && !days && !partly;
 			this.asked = questionKey(this.question(viewId));
 			this.unread = false;
 			// A board of several choices gives an entry once for each of its groups.
@@ -817,10 +883,11 @@ export class DbStore {
 			? { viewId: query.viewId ?? null, search: "" }
 			: { ...this.query, ...query };
 		if (other) {
+			this.period = null;
 			this.settled = false;
 			this.list = [];
 			this.pinned = null;
-			this.page = { ...this.page, board: undefined };
+			this.page = { ...this.page, board: undefined, calendar: undefined };
 			this.server = null;
 			this.doneOpen = false;
 			this.stopLingering();
@@ -1444,6 +1511,9 @@ export class DbStore {
 			serverName: this.info?.serverName,
 			skew: this.skew,
 			board: this.page.board,
+			calendar: this.page.calendar,
+			anchor: this.anchor ?? this.today(),
+			period: this.period ?? (schema ? periodOf(schema, viewId) : "month"),
 			loadingGroups: this.loadingGroups,
 			entry: (id) => all.find((e) => e.id === id) ?? extras.get(id),
 			online: this.online,

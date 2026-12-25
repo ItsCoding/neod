@@ -411,6 +411,8 @@ export interface NotesDbRange {
 	undated: number;
 	/** The first of those, in their own order; only when asked for. */
 	without?: DbEntry[];
+	/** The server's present moment (epoch milliseconds). */
+	now: number;
 	/** Today, and the server's time zone: the days of instants are counted in it. */
 	day: string;
 	timeZone: string;

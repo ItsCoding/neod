@@ -2,13 +2,17 @@
 import {
 	applyAll,
 	boardGroups,
+	compareOwnOrder,
 	type DbCommand,
 	type DbEntry,
 	type DbFileRef,
 	type DbSchema,
 	type DbState,
+	dayCounter,
+	dayOfInstant,
 	dbDone,
 	dbState,
+	entriesInRange,
 	groupDue,
 	groupEntries,
 	LONG_SORT_KEY,
@@ -28,6 +32,8 @@ import {
 	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbRange,
+	type NotesDbRangeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTickInput,
@@ -42,6 +48,7 @@ import {
 	planTypeChange,
 	queryEntries,
 	shortenSorts,
+	spanOf,
 	sumColumn,
 } from "@neo/shared";
 import type { NotesDbApi, NotesDbWatcher } from "./api";
@@ -87,6 +94,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 	}
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
+	rangeLimit = 500;
 	/** The server's time zone, in which days are counted; by default that of the device. */
 	zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	hasText = false;
@@ -368,6 +376,47 @@ export class FakeNotesDbApi implements NotesDbApi {
 			total: all.length,
 			next: from + limit < all.length ? String(from + limit) : null,
 			sums,
+		};
+	}
+
+	async range(input: NotesDbRangeInput): Promise<NotesDbRange> {
+		this.record("range", input);
+		if (this.stuck.has("range")) await new Promise(() => {});
+		const view = this.schema.views.find((v) => v.id === input.view);
+		const now = Date.now() + this.ahead;
+		const matching = queryEntries(
+			this.schema,
+			this.state.entries.values(),
+			{
+				filter: input.filter ?? view?.filter,
+				extra: input.extra,
+				search: input.search,
+			},
+			{ timeZone: this.zone, now },
+		);
+		const found = entriesInRange(matching, input.column, {
+			from: input.from,
+			to: input.to,
+			timeZone: this.zone,
+		});
+		const limit = Math.min(input.limit ?? 500, this.rangeLimit);
+		const dayOf = dayCounter(this.zone);
+		return {
+			rev: this.rev,
+			entries: found.entries.slice(0, limit),
+			more: found.entries.length > limit,
+			undated: found.undated,
+			...(input.without
+				? {
+						without: matching
+							.filter((e) => !spanOf(e.values[input.column], dayOf))
+							.sort(compareOwnOrder)
+							.slice(0, input.without),
+					}
+				: {}),
+			now,
+			day: dayOfInstant(now, this.zone),
+			timeZone: this.zone,
 		};
 	}
 
