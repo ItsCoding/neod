@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useMemoryNote } from "@/features/memory/pages/context";
-import { MemoryAbove, MemoryBelow } from "@/features/memory/pages/PageExtras";
+import { MemoryBelow } from "@/features/memory/pages/PageExtras";
 import { PageGuard } from "@/features/notes/editor/ui/guard";
 import type { CollabState, LiveState, NotesProvider } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
@@ -97,12 +97,7 @@ function EditorSurface({
 			{...copy}
 		>
 			<Outline />
-			{memory ? (
-				<>
-					<MemoryBridge />
-					<MemoryAbove />
-				</>
-			) : null}
+			{memory ? <MemoryBridge /> : null}
 			<Editor
 				aria-label="Note text"
 				data-width={fullWidth ? "full" : "normal"}

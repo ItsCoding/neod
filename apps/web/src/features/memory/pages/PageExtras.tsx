@@ -2,7 +2,7 @@
 // name and sentence here is content and is drawn as text.
 
 import type { MemoryFact, MemoryPageView } from "@neo/shared";
-import { useEditorSelector } from "platejs/react";
+import { useEditorRef, useEditorVersion } from "platejs/react";
 import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -122,9 +122,12 @@ function SourceRow({
 function Sources({ view }: { view: MemoryPageView }) {
 	const go = useGo();
 	const projects = useProjects().data;
-	const refs = useEditorSelector((e) => refIds(e.children).join(" "), []);
+	// Read from the editor as it is drawn, not from a selector: the page may arrive from the server after this was first
+	// drawn without that counting as a change, and the editor is drawn again then.
+	const editor = useEditorRef();
+	useEditorVersion();
 	const shown = shownParagraphs(view);
-	const order = sourceOrder(refs.split(" "), shown);
+	const order = sourceOrder(refIds(editor.children), shown);
 	const nameOf = (project: string | null) =>
 		visible(
 			project

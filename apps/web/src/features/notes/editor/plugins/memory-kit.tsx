@@ -16,6 +16,7 @@ import {
 	ownedNodes,
 	refIds,
 } from "@/features/memory/pages/model";
+import { MemoryAbove } from "@/features/memory/pages/PageExtras";
 import { MemoryOwnBlocks } from "../ui/memory-own-block";
 import { MemoryParagraphNode } from "../ui/memory-paragraph-node";
 
@@ -162,3 +163,11 @@ export const MemoryParagraphPlugin = createPlatePlugin({
 );
 
 export const MemoryKit = [MemoryParagraphPlugin];
+
+/** Who wrote the page, or what the rules are for: under the toolbar, so it stands after it in the kit. */
+export const MemoryHeadKit = [
+	createPlatePlugin({
+		key: "memory_head",
+		render: { beforeEditable: MemoryAbove },
+	}),
+];

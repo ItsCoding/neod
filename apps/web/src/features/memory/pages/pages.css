@@ -18,6 +18,13 @@
 .mp-above {
 	padding-top: 12px;
 }
+/* as the text itself has it on a narrow screen */
+@media (max-width: 639px) {
+	.mp-above,
+	.notes-editor[data-memory] > .mp-below {
+		padding-inline: 16px;
+	}
+}
 .mp-head {
 	display: flex;
 	flex-wrap: wrap;
@@ -244,7 +251,8 @@
 .nt-body[data-narrow] > .mp-history {
 	position: absolute;
 	inset: 0;
-	z-index: 4;
+	/* over the editor's sticky toolbar */
+	z-index: 60;
 	border-left: 0;
 }
 .mp-history-h {
@@ -316,10 +324,18 @@
 }
 
 /* ---- the tree of Notes ------------------------------------------------------------------------------------------ */
-.nt-tree .nt-bywhom {
+/* The folder keeps its whole name; what stands after it gives way. */
+.nt-tree .nt-row:has(.nt-bywhom) .nt-title {
 	flex: none;
+}
+.nt-tree .nt-bywhom {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	color: var(--fg-3);
-	font-size: 11px;
+	font-size: 10.5px;
 }
 .nt-tree .nt-check {
 	flex: none;
