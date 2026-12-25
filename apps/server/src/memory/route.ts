@@ -12,6 +12,7 @@ import {
 	removeSecrets,
 	type SummaryReply,
 	SummaryRequest,
+	saidSentence,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -285,13 +286,25 @@ export function registerMemoryRoute(
 							),
 						)
 						.get();
+		// `command`: a person typed it, so it is theirs as written. Anything else is the model's call: only their typed
+		// sentence counts as theirs, checked again here
+		const command = request.data.by === "command";
+		const typed = command
+			? null
+			: saidSentence({
+					fact: text,
+					quote: request.data.quote ?? null,
+					source: request.data.quote ?? "",
+					byOwner: true,
+				});
 		const made = deps.facts.add({
 			project: found.id,
 			kind: kind ?? "fact",
-			text,
-			// the computer sends this only for a command a person typed
-			level: "said",
-			origin: "command",
+			text: typed ?? text,
+			quote: typed,
+			title: typed === null ? null : text,
+			level: command ? "owner" : typed === null ? "guess" : "said",
+			origin: command ? "command" : "claude",
 			source:
 				session && session.rows > 0
 					? {

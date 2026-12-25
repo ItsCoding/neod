@@ -74,6 +74,7 @@ async function shared() {
 		text: "The heron key hangs behind the door",
 	});
 	await post(laptop.token, "remember", {
+		by: "command",
 		v: 1,
 		localId: mine.localId,
 		session: "ext-a",
@@ -117,6 +118,7 @@ describe("a folder that is No", () => {
 		await work.answer("no");
 		await work.send("ext-a", [message("a1", "said while it was No")]);
 		await post(laptop.token, "remember", {
+			by: "command",
 			v: 1,
 			localId: work.localId,
 			text: "asked while it was No",
@@ -190,6 +192,7 @@ describe("a computer that claims a repository", () => {
 		});
 		for (const fact of s.facts) expect(said).not.toContain(fact);
 		const reply = await post(s.other.token, "remember", {
+			by: "command",
 			v: 1,
 			localId: s.theirs.localId,
 			text: "The heron key hangs behind the door",
@@ -231,6 +234,7 @@ describe("a computer that claims a repository", () => {
 	test("the computer that sent it reads its own, and not what the newcomer adds", async () => {
 		const s = await shared();
 		await post(s.other.token, "remember", {
+			by: "command",
 			v: 1,
 			localId: s.theirs.localId,
 			text: "The tower plants zz-thistles everywhere",
@@ -272,6 +276,7 @@ describe("a computer that claims a repository", () => {
 		const theirs = other.folder("claimed");
 		await theirs.answer("yes");
 		await post(other.token, "remember", {
+			by: "command",
 			v: 1,
 			localId: theirs.localId,
 			text: "The tower keeps its own note",

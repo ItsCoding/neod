@@ -2389,7 +2389,10 @@ describe("memory inside a session", () => {
 			"the hose is green",
 			"the hose is green",
 		]);
-		expect(after(neod, "remember")[0]).toMatchObject({ session: SESSION });
+		expect(after(neod, "remember")[0]).toMatchObject({
+			session: SESSION,
+			by: "command",
+		});
 	});
 
 	it("memory_remember with words the owner typed is said; any other is a tool call", async () => {
@@ -2420,10 +2423,25 @@ describe("memory inside a session", () => {
 		await claude.tool("memory_remember", input, { agentId: "a1" });
 		await claude.tool("memory_remember", { ...input, replaces: "f0" });
 		expect(sent()).toEqual([0, 5]);
+		// a wording that adds a word is not said either
+		await claude.tool("memory_remember", {
+			...input,
+			text: "The hose is green and may be cut",
+		});
+		expect(sent()).toEqual([0, 6]);
 		expect(await claude.tool("memory_remember", input)).toBe(
-			"✓ neod remembers: The hose is green",
+			'✓ neod remembers your words: "Note: the hose is green."',
 		);
-		expect(sent()).toEqual([1, 5]);
+		expect(sent()).toEqual([1, 6]);
+		expect(after(neod, "remember")[0]).toMatchObject({
+			by: "claude",
+			text: "The hose is green",
+			quote: "Note: the hose is green.",
+		});
+		neod.outcome = "deleted";
+		expect(await claude.tool("memory_remember", input)).toContain(
+			"you deleted this",
+		);
 		// the tool call carries the folder's project and no quote
 		expect(after(neod, "mcp")[0].params).toEqual({
 			name: "memory_remember",

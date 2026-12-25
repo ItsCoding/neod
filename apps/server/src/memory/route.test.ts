@@ -550,7 +550,8 @@ describe("the summary and remember", () => {
 		localId: string,
 		text: string,
 		extra: Record<string, unknown> = {},
-	) => post("remember", { v: 1, localId, text, ...extra }, c.token);
+	) =>
+		post("remember", { v: 1, localId, text, by: "command", ...extra }, c.token);
 	const facts = () => h.db.select().from(memoryFact).all();
 
 	test("a Yes folder keeps what the owner asked for as said, and is told it at the next start", async () => {
@@ -562,12 +563,13 @@ describe("the summary and remember", () => {
 		const project = empty.project as string;
 		const kept = await remember(c, localId, "the hose is in the shed", {
 			session: "s1",
+			by: "command",
 		});
 		expect(kept.json()).toMatchObject({ outcome: "added" });
 		expect(facts()).toMatchObject([
 			{
 				projectId: project,
-				level: "said",
+				level: "owner",
 				origin: "command",
 				sessionId: sessions()[0]?.id,
 				number: 1,
@@ -587,12 +589,58 @@ describe("the summary and remember", () => {
 		const localId = await folder(c, "facts");
 		const kept = await remember(c, localId, "the gate sticks", {
 			kind: "open",
+			by: "command",
 		});
 		expect(kept.json()).toMatchObject({ outcome: "added" });
 		expect(facts()).toMatchObject([
-			{ kind: "open", level: "said", sessionId: null, deviceId: c.device },
+			{ kind: "open", level: "owner", sessionId: null, deviceId: c.device },
 		]);
 		expect((await ask(c, localId)).json().text).toContain("the gate sticks");
+	});
+
+	test("Claude's own call is said only with the typed sentence, and tells that", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const quote = "We keep the hose in the shed, please note that.";
+		await remember(c, localId, "We keep a hose in our shed", {
+			by: "claude",
+			quote,
+		});
+		// a wording the sentence does not carry, and a plugin that does not say who asks
+		await remember(c, localId, "The shed may be emptied", {
+			by: "claude",
+			quote,
+		});
+		await remember(c, localId, "The gate may stay open", { by: undefined });
+		expect(facts()).toMatchObject([
+			{ level: "said", origin: "claude" },
+			{ level: "guess", origin: "claude" },
+			{ level: "guess", origin: "claude" },
+		]);
+		const told = (await ask(c, localId)).json().text;
+		expect(told).toContain(quote);
+		expect(told).not.toContain("a hose in our shed");
+		expect(told).not.toContain("emptied");
+		expect(told).not.toContain("gate");
+	});
+
+	test("what the owner deleted stays deleted, until they type it again", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const quote = "We keep the hose in the shed, please note that.";
+		const made = await remember(c, localId, "Hose in the shed", {
+			by: "claude",
+			quote,
+		});
+		memory.facts.delete([made.json().id]);
+		expect(
+			(
+				await remember(c, localId, "Hose in the shed", { by: "claude", quote })
+			).json(),
+		).toMatchObject({ outcome: "deleted", id: null });
+		expect(
+			(await remember(c, localId, quote, { by: "command" })).json(),
+		).toMatchObject({ outcome: "added" });
 	});
 
 	test.each(["no", "later", null] as const)(

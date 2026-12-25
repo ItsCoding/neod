@@ -1,10 +1,10 @@
 import {
-	levelFromQuote,
 	MEMORY_FACT_DRAWN_MAX,
 	MEMORY_FACT_QUOTE_MAX,
 	MemoryFactKind,
 	memoryLine,
 	removeSecrets,
+	saidSentence,
 	standsIn,
 } from "@neo/shared";
 import type { DrawCall, DrawnFact } from "./types.js";
@@ -19,6 +19,8 @@ export interface Accepted {
 	text: string;
 	quote: string | null;
 	level: "said" | "guess";
+	/** The model's wording of a `said` fact, whose `text` is the typed sentence. */
+	title?: string;
 	row: number;
 	/** The number of a known fact of the call. */
 	replaces: number | null;
@@ -45,23 +47,22 @@ function accept(item: DrawnFact, call: DrawCall): Accepted | null {
 		standsIn(said, row.text)
 			? said
 			: null;
-	return {
-		kind: kind.data,
-		text,
-		quote,
-		level: cut
-			? "guess"
-			: levelFromQuote({
-					fact: text,
-					quote,
-					source: row.text,
-					byOwner: row.who === "owner",
-				}),
-		row: row.number,
-		replaces: call.known.some((k) => k.n === item.replaces)
-			? item.replaces
-			: null,
-	};
+	const typed = cut
+		? null
+		: saidSentence({
+				fact: text,
+				quote,
+				source: row.text,
+				byOwner: row.who === "owner",
+			});
+	const known = call.known.some((k) => k.n === item.replaces)
+		? item.replaces
+		: null;
+	const of = { kind: kind.data, row: row.number, replaces: known };
+	// the owner's: their sentence, never the model's wording, which is only its title
+	if (typed !== null && !hasSecret(typed))
+		return { ...of, text: typed, quote: typed, title: text, level: "said" };
+	return { ...of, text, quote, level: "guess" };
 }
 
 export function acceptDrawn(drawn: DrawnFact[], call: DrawCall): Accepted[] {

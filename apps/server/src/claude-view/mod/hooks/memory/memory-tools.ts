@@ -52,7 +52,7 @@ export const MEMORY_TOOLS: Record<
 	},
 	memory_remember: {
 		description:
-			"Keep one short fact for later sessions. `quote`: the owner's own words that say it, copied exactly; without them it is kept as a guess. `replaces`: the id of a fact this one takes the place of. Never secrets, passwords or keys.",
+			"Keep one short fact for later sessions. `quote`: the owner's own words that say it, copied exactly. It counts as said by the owner only when `text` adds no word to the sentence the quote stands in; then that sentence is what is kept. Otherwise it is kept unconfirmed. `replaces`: the id of a fact this one takes the place of. Never secrets, passwords or keys.",
 		inputSchema: {
 			type: "object",
 			properties: {

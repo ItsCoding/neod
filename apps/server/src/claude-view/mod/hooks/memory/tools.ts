@@ -2,7 +2,7 @@
 // or Only facts; everything that leaves through them is cleaned of secrets first. What counts as said by the owner is decided
 // by where it came from: the words the owner typed at this terminal, never what a model or a message claims.
 
-import { levelFromQuote } from "./memory-quote.js";
+import { saidSentence } from "./memory-quote.js";
 import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
 import { approvedFolder, passTexts, post, type Runtime } from "./send.js";
 import { type Api, stopped } from "./state.js";
@@ -57,6 +57,8 @@ async function keep(
 	localId: string,
 	text: string,
 	kind: string | undefined,
+	/** The sentence the owner typed, when this is the model's call; without it, the owner typed the command. */
+	typed?: string,
 ): Promise<string> {
 	const reply = await post($, rt, "remember", {
 		v: 1,
@@ -64,14 +66,20 @@ async function keep(
 		session: await $.session.id(),
 		text,
 		...(kind ? { kind } : {}),
+		...(typed === undefined
+			? { by: "command" }
+			: { by: "claude", quote: typed }),
 	});
 	if (reply.why !== "ok") return "neod cannot be reached, nothing was stored.";
 	const { stop, outcome } = reply.data;
 	if (stop) return NOT_REMEMBERED;
 	if (outcome === "secret") return SECRET;
-	return outcome === "known"
-		? "neod already knew that."
-		: `✓ neod remembers: ${text}`;
+	if (outcome === "deleted")
+		return "Not stored: you deleted this. /neo-remember writes it again.";
+	if (outcome === "known") return "neod already knew that.";
+	return typed === undefined
+		? `✓ neod remembers: ${text}`
+		: `✓ neod remembers your words: "${typed}"`;
 }
 
 /** `/neo-remember <text>`: only what a person typed at this terminal. */
@@ -136,20 +144,23 @@ export async function callTool(
 				string | undefined
 			>;
 			delete args.quote;
-			// said by the owner: the main conversation, and the words stand in what the owner typed last
-			if (
-				text &&
-				!call.agentId &&
-				!replaces &&
-				!args.project &&
-				levelFromQuote({
-					fact: text,
-					quote: quote ?? null,
-					source: rt.typed ?? "",
-					byOwner: rt.typed !== undefined,
-				}) === "said"
-			)
-				return await keep($, rt, localId, text, kind);
+			// said by the owner: the main conversation, and a sentence the owner typed last carries the whole text. That
+			// sentence is what neod keeps as theirs; the text is only its title
+			const typed =
+				text && !call.agentId && !replaces && !args.project
+					? saidSentence({
+							fact: text,
+							quote: quote ?? null,
+							source: rt.typed ?? "",
+							byOwner: rt.typed !== undefined,
+						})
+					: null;
+			if (text && typed !== null) {
+				const cleaned = await passTexts($, rt, [typed]);
+				if (!cleaned) return NOT_REMEMBERED;
+				if (cleaned[0] !== typed) return SECRET;
+				return await keep($, rt, localId, text, kind, typed);
+			}
 			args.project ??= await projectOf($, rt, localId);
 		}
 		const reply = await post($, rt, "mcp", {

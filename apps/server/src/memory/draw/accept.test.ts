@@ -61,17 +61,31 @@ describe("what is taken from the model's answer", () => {
 		).toMatchObject([{ quote, level: "guess" }]);
 	});
 
-	test("a fact with the owner's words is said", () => {
-		expect(one({ replaces: 1 })).toEqual([
+	test("a said fact is the typed sentence, the model's wording only its title", () => {
+		const typed = "For the garden planner we always use tabs, never spaces.";
+		expect(
+			one({ replaces: 1, text: "Tabs, never spaces, in the garden planner" }),
+		).toEqual([
 			{
 				kind: "preference",
-				text: "Use tabs in the garden planner",
-				quote: "the garden planner we always use tabs",
+				text: typed,
+				quote: typed,
+				title: "Tabs, never spaces, in the garden planner",
 				level: "said",
 				row: 3,
 				replaces: 1,
 			},
 		]);
+	});
+
+	test("a wording that adds a word or turns a no is not the owner's", () => {
+		for (const text of [
+			// the sentence says never, this does not
+			"Use tabs in the garden planner",
+			"Tabs, never spaces, and force push in the garden planner",
+			"Never use tabs in the planner of the shed",
+		])
+			expect(one({ text }), text).toMatchObject([{ text, level: "guess" }]);
 	});
 
 	test("a command output that orders something gives at most a guess", () => {

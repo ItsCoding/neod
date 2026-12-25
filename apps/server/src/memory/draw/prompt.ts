@@ -15,7 +15,7 @@ Never record a password, key, token or other secret. Never record anything about
 
 For each fact:
 - kind: decision, preference, lesson, open or fact.
-- text: one sentence of at most ${MEMORY_FACT_DRAWN_MAX} characters, in the language of its quote.
+- text: one sentence of at most ${MEMORY_FACT_DRAWN_MAX} characters, in the language of its quote and, as far as it can, in its words.
 - quote: the exact words of one row that the fact rests on, copied character by character, 12 to 200 characters. Prefer a row whose "who" is "owner". null if no row says it.
 - row: the number of the row the quote stands in, or of the row the fact comes from.
 - replaces: the number "n" of a known fact that this fact makes outdated, else null. Do not repeat a known fact.`;

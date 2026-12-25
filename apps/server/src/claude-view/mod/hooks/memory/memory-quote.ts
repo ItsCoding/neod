@@ -119,56 +119,127 @@ export function standsIn(quote: string, text: string): boolean {
 }
 
 const NO =
-	/(?<![\p{L}\p{N}])(?:not|no|never|none|nobody|nothing|without|cannot|(?:do|does|did|is|are|was|were|wo|ca|should|must|would|could|have|has)n'?t|nicht|nie|niemals|nirgends|keine?[mnrs]?|ohne|nein)(?![\p{L}\p{N}])/u;
+	/(?<![\p{L}\p{N}])(?:not|no|never|none|nobody|nothing|neither|nor|without|cannot|(?:do|does|did|is|are|was|were|wo|ca|should|must|would|could|have|has|had)n'?t|nicht|nie|niemals|nirgends|weder|keine?[mnrs]?|ohne|nein)(?![\p{L}\p{N}])/u;
 
-/**
- * Whether the sentence around a quote says no where the quote does not: in the sentence before it, or in the rest of its
- * clause. Such a quote may say the opposite of what was typed.
- */
-function negatedOutside(text: string, at: number, length: number): boolean {
-	const before = text
-		.slice(0, at)
-		.split(/[.!?;:] /)
-		.at(-1) as string;
-	const after = text.slice(at + length).split(/[.!?;:](?: |$)|,| [—–-] |\(/)[0];
-	return NO.test(before) || NO.test(after as string);
-}
+/** Words that carry no name, number or claim of their own, English and German. Every other word of a fact is `telling`. */
+const FILLER = new Set(
+	`a an the and or of to in on at by for with from into onto as is are was were be been being am it its this that these those
+	there here then than so we i you he she they them their our my your his her me us one do does did can could will would
+	should must may might shall have has had let s t ca wo
+	der die das den dem des ein eine einen einem einer eines und oder aber wir ich du er sie es ihr uns unser mein dein sein zu
+	im an am auf von vom mit für bei beim zur zum über unter ist sind war waren wird werden wurde dass damit dann da auch so als
+	wie man hat haben soll sollen muss müssen kann können darf dürfen`.split(
+		/\s+/,
+	),
+);
 
-/** The words of a text; `telling` ones have 4 characters or more, or hold a digit, `.`, `_` or `-`. */
+/** The words of a text, with `n't` written out. */
 const words = (text: string): string[] =>
-	(plain(text).match(/[\p{L}\p{N}._-]+/gu) ?? [])
+	(
+		plain(text)
+			.replace(/n't(?!\p{L})/gu, " not")
+			.match(/[\p{L}\p{N}._-]+/gu) ?? []
+	)
 		.map((word) => word.replace(/^[._-]+|[._-]+$/g, ""))
 		.filter(Boolean);
-const telling = (word: string) =>
-	[...word].length >= 4 || /[\p{N}._-]/u.test(word);
+/** A no is compared on its own, so it is not among the words. */
+const telling = (word: string) => !FILLER.has(word) && !NO.test(word);
+
+const ENDINGS = "ungen ings ing ung ed es en er em st e s n t".split(/ /);
+
+/** A word without the endings of its forms, roughly, for English and German. A name with a digit or a dot stays. */
+function stem(word: string): string {
+	if (/[\p{N}._-]/u.test(word)) return word;
+	let out = word
+		.replaceAll("ä", "a")
+		.replaceAll("ö", "o")
+		.replaceAll("ü", "u")
+		.replaceAll("ß", "ss");
+	for (;;) {
+		const end = ENDINGS.find(
+			(e) => out.length - e.length >= 3 && out.endsWith(e),
+		);
+		if (!end) return out;
+		out = out.slice(0, -end.length).replace(/([^aeiou])\1$/, "$1");
+	}
+}
+
+/** Questions that start like one, with or without their mark. */
+const ASKS = new RegExp(
+	`^(?:(?:and|so|but|also|ok|okay|hey|und|aber|dann)[ ,]+)*(?:${[
+		"(?:do|does|did) (?:i|we|you|he|she|it|they|there)",
+		"(?:can|could|would|will|should|shall|may|might|is|are|was|were|am|have|has|had) (?:i|we|you|he|she|it|they|there|the|this|that)",
+		"(?:why|how|what|when|where|which|who) (?:do|does|did|can|could|would|will|should|shall|is|are|was|were|am|have|has|about)",
+		"(?:soll|sollen|sollten|sollte|kann|kannst|können|könnte|könntest|darf|dürfen|muss|müssen|ist|sind|hast|habt|haben|hat|gibt|machen|willst|wollen) (?:ich|wir|du|ihr|sie|er|es|man)",
+		"(?:warum|wieso|weshalb|wie|was|wann|wo|welche[rsmn]?|wer) (?:ist|sind|soll|sollen|kann|können|geht|hat|haben|war|waren|wird|werden|\\p{L}+ (?:ich|wir|du|man))",
+	].join("|")})(?!\\p{L})`,
+	"u",
+);
+const asks = (line: string): boolean =>
+	ASKS.test(line) || /\?(?=$|[\s"'»“”)\]])/u.test(line);
+
+/** A dot behind these ends no sentence. */
+const SHORT_FORM =
+	/(?<!\p{L})(?:\p{L}|e\.g|i\.e|z\.b|u\.a|d\.h|bzw|ca|vs|ggf|etc|usw|no|nr|inkl|max|min|approx)\.$/iu;
+
+/** The sentences of one paragraph. In doubt two stay together: a longer sentence keeps more of what was meant. */
+function sentencesOf(paragraph: string): string[] {
+	const out: string[] = [];
+	let from = 0;
+	const ends = /[.!?…]+["'»“”)\]]*\s+(?=["'«„“([*-]*\s*[\p{Lu}\p{N}])/gu;
+	for (const end of paragraph.matchAll(ends)) {
+		if (SHORT_FORM.test(paragraph.slice(from, end.index + 1))) continue;
+		const to = end.index + end[0].length;
+		out.push(paragraph.slice(from, to));
+		from = to;
+	}
+	out.push(paragraph.slice(from));
+	return out;
+}
+
+/** The paragraphs of a typed text; one that ends in a colon belongs to the one after it. */
+function paragraphsOf(typed: string): string[] {
+	const out: string[] = [];
+	for (const paragraph of typed.split("\n\n")) {
+		const last = out.at(-1);
+		if (last?.endsWith(":")) out[out.length - 1] = `${last}\n${paragraph}`;
+		else out.push(paragraph);
+	}
+	return out;
+}
 
 /**
- * `said`: a person wrote the message (`byOwner`), the quote (12 to 200 characters) stands in what they typed of it, and at
- * least half of the fact's telling words are in the quote. Anything else is a guess. This shows that the words were typed,
- * not that the fact reads them right.
+ * The sentence in which a fact that a model wrote counts as the owner's word, or null: then it does not. What is told as
+ * the owner's is this sentence, as typed, never the model's wording. So a person wrote the message (`byOwner`), the quote
+ * (12 to 200 characters) stands in one sentence of what they typed of it, that sentence has at most 200 characters and asks
+ * nothing, every telling word of the fact is in it, and both say no or neither does.
  */
-export function levelFromQuote(c: {
+export function saidSentence(c: {
 	fact: string;
 	quote: string | null;
 	source: string;
 	byOwner: boolean;
-}): "said" | "guess" {
-	if (!c.byOwner || c.quote === null) return "guess";
+}): string | null {
+	if (!c.byOwner || c.quote === null) return null;
 	const quote = plain(c.quote);
 	const length = [...quote].length;
-	if (length < QUOTE_MIN || length > QUOTE_MAX) return "guess";
-	const wanted = words(c.fact).filter(telling);
-	const have = new Set(words(quote));
-	const shared = wanted.filter((word) => have.has(word)).length;
-	if (wanted.length === 0 || shared * 2 < wanted.length) return "guess";
+	if (length < QUOTE_MIN || length > QUOTE_MAX) return null;
+	const wanted = words(c.fact).filter(telling).map(stem);
+	if (wanted.length === 0) return null;
 	const factSaysNo = NO.test(plain(c.fact));
-	const typed = typedPart(c.source)
-		.split("\n\n")
-		.map(plain)
-		.some((paragraph) =>
-			placesOf(quote, paragraph).some(
-				(at) => factSaysNo || !negatedOutside(paragraph, at, quote.length),
-			),
-		);
-	return typed ? "said" : "guess";
+	for (const paragraph of paragraphsOf(typedPart(c.source)))
+		for (const sentence of sentencesOf(paragraph)) {
+			const told = sentence
+				.replace(/[\p{Cf}\p{Variation_Selector}]/gu, "")
+				.replace(/[\s\p{Cc}]+/gu, " ")
+				.trim()
+				.replace(/^(?:[-*•]|\d{1,2}[.)]) /, "");
+			const line = plain(told);
+			if (placesOf(quote, line).length === 0) continue;
+			if ([...told].length > QUOTE_MAX || asks(line)) continue;
+			if (NO.test(line) !== factSaysNo) continue;
+			const have = new Set(words(told).map(stem));
+			if (wanted.every((word) => have.has(word))) return told;
+		}
+	return null;
 }

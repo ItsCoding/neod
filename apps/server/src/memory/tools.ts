@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import {
 	fencedMemory,
 	formatAddress,
-	levelFromQuote,
 	type MemoryFact,
 	MemoryFactKind,
 	type MemoryFactSource,
@@ -10,6 +9,7 @@ import {
 	type MemoryViewRow,
 	NeoError,
 	parseAddress,
+	saidSentence,
 } from "@neo/shared";
 import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
@@ -387,20 +387,20 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			if (!reaches(scope, project)) throw notFound();
 			if (project !== null && namesOf(scope, [project]).size === 0)
 				throw notFound();
-			const quote = input.quote ?? null;
-			const level = levelFromQuote({
+			// only the owner's own typed sentence counts as theirs: it is kept, and the model's wording is its title
+			const typed = saidSentence({
 				fact: input.text,
-				quote,
+				quote: input.quote ?? null,
 				source: by.ownerText ?? "",
 				byOwner: by.ownerText !== undefined,
 			});
 			const made = facts.add({
 				project,
 				kind: input.kind ?? "fact",
-				text: input.text,
-				// only words that were found in what the owner typed are shown as theirs
-				quote: level === "said" ? quote : null,
-				level,
+				text: typed ?? input.text,
+				quote: typed,
+				title: typed === null ? null : input.text,
+				level: typed === null ? "guess" : "said",
 				origin: by.origin,
 				source: by.source,
 				happenedAt: clock(),
