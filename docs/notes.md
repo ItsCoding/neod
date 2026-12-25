@@ -33,7 +33,7 @@ Type `/` for the block menu (headings, lists, to-do lists, quote, code block, ta
 
 Text in all of these is found by the search, and the Assistant and API tokens read it as plain text: a formula as its TeX (without `$`), a diagram as a code block with its text, each tab's name before what is in it, a box as its text (not its kind or whether it is folded). Copying to another program gives the same words, with `$…$` around formulas. Version history shows every tab and every box open, and both forms of a changed formula or name. The Assistant cannot make these blocks, and replacing a page's text through it removes them.
 
-What an older neod does with such a page: the release before this one keeps everything and shows formulas and tabs as "Needs a newer neod" boxes with their text; boxes are callouts there and diagrams code blocks. neod 0.1.0-beta.5 keeps the blocks too, but turns a formula inside a line into its plain text when it opens the page, and that is saved.
+What an older neod does with such a page: the release before this one keeps everything. Boxes are callouts there and diagrams code blocks; the tabs stand one below the other; a formula and the name of a tab show as "Needs a newer neod" until you update again. neod 0.1.0-beta.5 keeps the blocks too, but turns a formula inside a line into its plain text when it opens the page, and that is saved.
 
 ### Several devices at once
 
