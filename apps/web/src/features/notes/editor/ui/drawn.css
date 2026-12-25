@@ -123,6 +123,9 @@ button.nt-math:hover {
 	background: var(--surface-2);
 	color: var(--fg-2);
 	font-size: 12px;
+}
+.nt-diagram .nt-diagram-head,
+.nt-diagram .nt-diagram-head *:not(input, textarea) {
 	user-select: none;
 }
 .nt-diagram-body {
@@ -150,6 +153,9 @@ button.nt-math:hover {
 	min-width: 0;
 	padding: 12px;
 	font-size: 13px;
+}
+.nt-diagram .nt-diagram-draw,
+.nt-diagram .nt-diagram-draw *:not(input, textarea) {
 	user-select: none;
 }
 .nt-diagram-draw img {
@@ -212,6 +218,9 @@ button.nt-math:hover {
 .nt-tab-heading {
 	margin-top: 4px;
 	font-weight: 600;
+}
+.nt-tabs .nt-tab-heading,
+.nt-tabs .nt-tab-heading *:not(input, textarea) {
 	user-select: none;
 }
 

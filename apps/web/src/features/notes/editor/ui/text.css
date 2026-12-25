@@ -90,13 +90,13 @@ html[data-theme="light"] {
 	background: var(--cb-red);
 }
 
-[data-align="center"] {
+:where(.notes-editor) [data-align="center"] {
 	text-align: center;
 }
-[data-align="right"] {
+:where(.notes-editor) [data-align="right"] {
 	text-align: right;
 }
-[data-align="justify"] {
+:where(.notes-editor) [data-align="justify"] {
 	text-align: justify;
 }
 

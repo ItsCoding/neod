@@ -92,8 +92,10 @@
 	flex: 1;
 	min-width: 0;
 }
-.db-ttitle,
-.db-tmeta {
+.db-todo .db-ttitle,
+.db-todo .db-ttitle *:not(input, textarea),
+.db-todo .db-tmeta,
+.db-todo .db-tmeta *:not(input, textarea) {
 	/* A pull moves the line, as on the board: it marks no words. */
 	-webkit-user-select: none;
 	user-select: none;

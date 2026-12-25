@@ -24,9 +24,15 @@
 }
 
 /* Everything the template draws with a bare `border` gets neo's line colour. */
-.notes-editor *,
-[data-radix-popper-content-wrapper] * {
+.notes-editor * {
 	border-color: var(--line);
+}
+/* The menus and popovers of the editor sit outside it. In the base layer: these are every popover of the app, and what one
+   says of its own lines wins. */
+@layer base {
+	[data-radix-popper-content-wrapper] * {
+		border-color: var(--line);
+	}
 }
 
 .scrollbar-hide {

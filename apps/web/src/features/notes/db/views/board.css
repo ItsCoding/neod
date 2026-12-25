@@ -128,10 +128,13 @@
 	background: var(--surface);
 	font-size: 13px;
 	cursor: pointer;
+	-webkit-touch-callout: none;
+}
+.db-board .db-card,
+.db-board .db-card *:not(input, textarea) {
 	/* A finger that rests takes the card: it marks no words and opens no menu of the browser. */
 	-webkit-user-select: none;
 	user-select: none;
-	-webkit-touch-callout: none;
 }
 .db-card:hover {
 	border-color: var(--line-2);

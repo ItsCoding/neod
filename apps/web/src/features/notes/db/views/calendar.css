@@ -136,9 +136,12 @@ button.db-cal-by:hover {
 	color: var(--cf);
 	background: var(--cb);
 	cursor: grab;
+	-webkit-touch-callout: none;
+}
+.db-cal .db-cal-ev,
+.db-cal .db-cal-ev *:not(input, textarea) {
 	-webkit-user-select: none;
 	user-select: none;
-	-webkit-touch-callout: none;
 }
 .db-cal-ev.is-plain,
 .db-cal-ghost {
@@ -174,7 +177,8 @@ button.db-cal-by:hover {
 	background: var(--hover);
 	color: var(--fg);
 }
-.db-cal.is-dragging {
+.db-cal.is-dragging,
+.db-cal.is-dragging *:not(input, textarea) {
 	cursor: grabbing;
 	-webkit-user-select: none;
 	user-select: none;
