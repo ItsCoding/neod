@@ -13,6 +13,7 @@ import {
 	Heading6Icon,
 	ListIcon,
 	ListOrderedIcon,
+	ListTodoIcon,
 	PilcrowIcon,
 	QuoteIcon,
 	SquareIcon,
@@ -25,10 +26,12 @@ import { getBlockType, setBlockType } from "@/features/notes/editor/transforms";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
+	DropdownMenuItem,
 	DropdownMenuRadioItem,
 	DropdownMenuTrigger,
 } from "@/features/notes/editor/ui/dropdown-menu";
 
+import { useTurnIntoTodo } from "../use-turn-into-todo";
 import { ToolbarButton, ToolbarMenuGroup } from "./toolbar";
 
 export const turnIntoItems = [
@@ -89,13 +92,13 @@ export const turnIntoItems = [
 	{
 		icon: <SquareIcon />,
 		keywords: ["checklist", "task", "checkbox", "[]"],
-		label: "To-do list",
+		label: "Check list",
 		value: KEYS.listTodo,
 	},
 	{
 		icon: <ChevronRightIcon />,
 		keywords: ["collapsible", "expandable"],
-		label: "Toggle list",
+		label: "Fold-out",
 		value: KEYS.toggle,
 	},
 	{
@@ -120,6 +123,9 @@ export const turnIntoItems = [
 export function TurnIntoToolbarButton(props: DropdownMenuProps) {
 	const editor = useEditorRef();
 	const [open, setOpen] = React.useState(false);
+	const turnIntoTodo = useTurnIntoTodo();
+	// asked when the menu is open: it reads the page
+	const entries = open ? turnIntoTodo.count() : null;
 
 	const value = useSelectionFragmentProp({
 		defaultValue: KEYS.p,
@@ -176,6 +182,15 @@ export function TurnIntoToolbarButton(props: DropdownMenuProps) {
 						</DropdownMenuRadioItem>
 					))}
 				</ToolbarMenuGroup>
+				{entries === null ? null : (
+					<DropdownMenuItem
+						className="min-w-[180px] pl-2"
+						onSelect={() => turnIntoTodo.run()}
+					>
+						<ListTodoIcon />
+						Turn into to-do list
+					</DropdownMenuItem>
+				)}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

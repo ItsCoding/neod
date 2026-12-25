@@ -1,7 +1,13 @@
 // The popup of one saved view: rename, copy, move and delete. A view another device deletes is said so, and a typed name
 // stays.
 import type { DbView } from "@neo/shared";
-import { type MutableRefObject, useEffect, useRef, useState } from "react";
+import {
+	Fragment,
+	type MutableRefObject,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { NotSaved, Refused } from "./Refused";
@@ -20,6 +26,7 @@ export function ViewPanel({
 	close,
 	leave,
 	databaseId,
+	more = [],
 }: {
 	/** As it was last seen. */
 	view: DbView;
@@ -35,6 +42,8 @@ export function ViewPanel({
 	close(): void;
 	leave: MutableRefObject<Leave | null>;
 	databaseId: string;
+	/** What the kind of the view adds. */
+	more?: { icon: IconName; label: string; onClick(): void }[];
 }) {
 	const [mode, setMode] = useState(initial);
 	const input = useRef<HTMLInputElement>(null);
@@ -137,6 +146,11 @@ export function ViewPanel({
 			) : (
 				<>
 					{item("edit", "Rename", () => setMode("rename"), { first: true })}
+					{more.map((m) => (
+						<Fragment key={m.label}>
+							{item(m.icon, m.label, m.onClick)}
+						</Fragment>
+					))}
 					{item("copy", "Copy", copy, { off: of >= 20 })}
 					{item("arrow-left", "Move left", () => move(-1), { off: at <= 0 })}
 					{item("arrow-right", "Move right", () => move(1), {

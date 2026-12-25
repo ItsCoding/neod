@@ -398,6 +398,101 @@ describe("the database block in a note", () => {
 		);
 	});
 
+	it("goes into a calendar on Enter, leaves it with the arrows and selects it with Escape", async () => {
+		await mount([
+			paragraph("text"),
+			block({ id: "block00001" }),
+			paragraph("after"),
+		]);
+		await grid();
+		act(() =>
+			db.remote([
+				{
+					op: "column.add",
+					column: { id: "due000000001", name: "Due", type: "date" },
+				},
+				{
+					op: "view.change",
+					view: TABLE,
+					patch: { kind: "calendar", dateBy: "due000000001" },
+				},
+			]),
+		);
+		const text = screen.getByRole("textbox", { name: "Note text" });
+		await waitFor(() =>
+			expect(document.querySelector("[data-cal-day]")).toBeTruthy(),
+		);
+		const day = () =>
+			document.querySelector<HTMLElement>(
+				'[data-cal-day][tabindex="0"]',
+			) as HTMLElement;
+		const { BlockSelectionPlugin } = await import("@platejs/selection/react");
+		const selected = () => [
+			...(editor.getOption(BlockSelectionPlugin, "selectedIds") ?? []),
+		];
+		const enter = async () => {
+			act(() => text.focus());
+			act(() => editor.tf.select({ path: [1, 0], offset: 0 }));
+			await userEvent.keyboard("{Enter}");
+			await waitFor(() => expect(document.activeElement).toBe(day()));
+		};
+		await enter();
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(selected()).toEqual([editor.children[1]?.id]));
+		await enter();
+		// Down, week by week, and past the last one out of the block.
+		for (let i = 0; i < 6; i++) {
+			if (document.activeElement === text) break;
+			await userEvent.keyboard("{ArrowDown}");
+		}
+		await waitFor(() => expect(editor.selection?.anchor.path[0]).toBe(2));
+	});
+
+	it("goes into a board on Enter, leaves it with the arrows and selects it with Escape", async () => {
+		await mount([
+			paragraph("text"),
+			block({ id: "block00001" }),
+			paragraph("after"),
+		]);
+		await grid();
+		act(() =>
+			db.remote([
+				{
+					op: "view.change",
+					view: TABLE,
+					patch: { kind: "board", groupBy: AREA },
+				},
+			]),
+		);
+		const card = await screen.findByRole("button", {
+			name: "Open Prune the tree",
+		});
+		const text = screen.getByRole("textbox", { name: "Note text" });
+		const enter = async () => {
+			act(() => text.focus());
+			act(() => editor.tf.select({ path: [1, 0], offset: 0 }));
+			await userEvent.keyboard("{Enter}");
+			await waitFor(() => expect(document.activeElement).toBe(card));
+		};
+		// The only card of its group: up and down both leave the block.
+		for (const [key, line] of [
+			["ArrowDown", 2],
+			["ArrowUp", 0],
+		] as const) {
+			await enter();
+			await userEvent.keyboard(`{${key}}`);
+			await waitFor(() => expect(editor.selection?.anchor.path[0]).toBe(line));
+		}
+		await enter();
+		await userEvent.keyboard("{Escape}");
+		const { BlockSelectionPlugin } = await import("@platejs/selection/react");
+		await waitFor(() =>
+			expect([
+				...(editor.getOption(BlockSelectionPlugin, "selectedIds") ?? []),
+			]).toEqual([editor.children[1]?.id]),
+		);
+	});
+
 	it("is passed with arrow up and down, which the browser cannot do itself", async () => {
 		await mount([paragraph("before"), block(), paragraph("after")]);
 		await grid();

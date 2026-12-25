@@ -120,6 +120,18 @@
 		flex: none;
 		min-height: 44px;
 	}
+	/* With the Chat / Terminal switch the bar holds more than a phone is wide: the switch keeps its width, so that both
+	   halves can be tapped, the session name gives way to its least width and the rest of the bar scrolls sideways. */
+	.trm-ph:has(> .cv-vt) {
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.trm-ph > .cv-vt {
+		flex: none;
+	}
+	.trm-ph:has(> .cv-vt) > .trm-ph-sw {
+		min-width: 92px;
+	}
 	.trm-ph-sw {
 		flex: 1;
 		min-width: 0;

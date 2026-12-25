@@ -8,6 +8,7 @@ import {
 	type DbSchema,
 	dbState,
 	type NotesDbEntryChange,
+	reminderValueText,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -67,7 +68,7 @@ function Value({
 	switch (column.type) {
 		case "date": {
 			const date = asDate(value);
-			return date ? dateLabel(date, context.today) : empty;
+			return date ? dateLabel(date, context.today, context.timeZone) : empty;
 		}
 		case "choice":
 		case "choices": {
@@ -92,6 +93,8 @@ function Value({
 			);
 		case "page":
 			return context.pageTitle(String(value)) ?? "A deleted page";
+		case "reminder":
+			return reminderValueText(value, context.timeZone) || empty;
 		default: {
 			if (typeof value === "object") {
 				const { name } = value as { name?: unknown };
@@ -270,7 +273,7 @@ export function ChangesList({
 					canPutBack(schema, entry, column, change);
 				return (
 					<li key={change.seq}>
-						<time>{versionWhen(change.at, now)}</time>
+						<time>{versionWhen(change.at, now, context.timeZone)}</time>
 						<div className="db-log-what">
 							<span>{what(change)}</span>
 							{change.device ? <small>{change.device}</small> : null}

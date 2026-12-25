@@ -19,12 +19,14 @@ import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useKeepMounted } from "@/lib/window";
+import { useVsCodeFeature } from "../vscode";
 import { ClaudeSection } from "./ClaudeSection";
 import { HostKeySection } from "./HostKeySection";
 import { useRefreshServers } from "./queries";
 import { RemoveServerDialog } from "./RemoveServerDialog";
 import { SignInSection } from "./SignInSection";
 import { serverState } from "./server-state";
+import { VsCodeSection } from "./VsCodeSection";
 import { addressOf } from "./words";
 
 const fieldsOf = (server: SshServerView) => ({
@@ -97,6 +99,7 @@ export function ServerDetails({
 	const [failure, setFailure] = useState<string>();
 	const [saving, setSaving] = useState(false);
 	const [removing, setRemoving] = useState(false);
+	const vscodeOn = useVsCodeFeature();
 	const state = serverState(server, servers, now);
 	// This server's key changed, as seen by its own last try or by one of a server behind it.
 	const met = servers.filter((s) => {
@@ -215,6 +218,7 @@ export function ServerDetails({
 				met={met}
 			/>
 			<ClaudeSection server={server} />
+			{vscodeOn ? <VsCodeSection server={server} /> : null}
 			<form id="srv-edit" className="srv-sec" onSubmit={save} noValidate>
 				<h3>Server</h3>
 				{failure ? (

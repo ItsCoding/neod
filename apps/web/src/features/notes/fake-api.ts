@@ -34,6 +34,16 @@ export class FakeNotesApi implements NotesApi {
 	versionRows: NoteVersionContent[] = [];
 	versionSettings: NotesVersionsSettings = { ...NOTES_VERSIONS_DEFAULTS };
 	things = new FakeThingsApi();
+	mentions: NotesApi["mentions"] = {
+		naming: async () => ({ pages: [], reading: false }),
+	};
+	/** A neod without the Terminal, unless a test says otherwise. */
+	terminal: NotesApi["terminal"] = {
+		available: async () => false,
+		sessions: async () => [],
+		targets: async () => [],
+		create: async () => ({ id: "fresh" }),
+	};
 	db = new FakeNotesDbApi(
 		{ titleName: "Name", columns: [], views: [], roles: {} },
 		[],

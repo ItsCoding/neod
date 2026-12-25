@@ -80,6 +80,7 @@ export function SendStrip({
 	onCancel,
 	onRetry,
 	onShowTerminal,
+	computer,
 }: {
 	sends: readonly SendView[];
 	onCancel(sendId: string): void;
@@ -87,6 +88,8 @@ export function SendStrip({
 	onRetry(text: string): void;
 	/** The terminal view, for a message whose text was typed into the prompt and not sent. */
 	onShowTerminal?: () => void;
+	/** The name of the saved server, when the session is on one. */
+	computer?: string;
 }) {
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
 	// when this strip first saw a submitted row settled: neo's clock and the browser's need not agree
@@ -160,8 +163,10 @@ export function SendStrip({
 											? "Running… Later messages wait for it. Stop is sent only if it ends within 30 seconds."
 											: "Sending…"
 										: send.state === "held"
-											? (HELD_TEXT[send.heldFor ?? "unknown"] ??
-												HELD_TEXT.unknown)
+											? send.heldFor === "unreachable" && computer
+												? `Waiting: ${computer} is away`
+												: (HELD_TEXT[send.heldFor ?? "unknown"] ??
+													HELD_TEXT.unknown)
 											: send.state === "submitted"
 												? "Sent"
 												: send.state === "stopped"

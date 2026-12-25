@@ -319,7 +319,7 @@ describe.skipIf(!has("perl") || !has("jq"))(
 			tunnel.close();
 		});
 
-		it("gives the approval hook nothing to decide with, even with an arm file", async () => {
+		it("gives the approval hook nothing to decide with when neod takes no requests, even with an arm file", async () => {
 			const lines: string[] = [];
 			const tunnel = await followListener(process_(), {
 				onLine: (line) => {
@@ -332,7 +332,6 @@ describe.skipIf(!has("perl") || !has("jq"))(
 			const out = await hook("neo-approve.sh", { ...EVENT, tool_name: "Bash" });
 			expect(out).toBe("");
 			expect(lines).toEqual([]);
-			expect(existsSync(join(state, "approve.sock"))).toBe(false);
 			expect(existsSync(join(state, "bridge.sock"))).toBe(false);
 			tunnel.close();
 		});
@@ -416,6 +415,34 @@ describe("neod's end of the listener", () => {
 		expect(server.said()).toContain(".\n");
 		(await tunnel).close();
 		expect(server.killed()).toBe(true);
+	});
+
+	it("cuts a server off that sends events and never reads what neod answers", async () => {
+		const deaf = fake();
+		// nothing takes what neod writes: it waits in neod's memory
+		const input = deaf.child.stdin as PassThrough;
+		input.removeAllListeners("data");
+		input.pause();
+		const started = followListener(deaf.child, {
+			onLine: () => true,
+			limits: { linesPerSecond: 1_000_000 },
+		});
+		deaf.say("ready\n");
+		const tunnel = await started;
+		let ended = false;
+		tunnel.onExit(() => {
+			ended = true;
+		});
+		for (let n = 0; n < 400 && !deaf.killed(); n++) {
+			deaf.say("e 1 x\n".repeat(1_000));
+			await tick();
+		}
+		expect(deaf.killed()).toBe(true);
+		expect(deaf.child.stdin.writableLength).toBeLessThan(
+			LISTENER_LIMITS.waitingBytes + 64,
+		);
+		await tick();
+		expect(ended).toBe(true);
 	});
 
 	it("cuts a server off that sends an endless line or too many lines", async () => {

@@ -7,16 +7,12 @@ import {
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	dayOfInstant,
 	isKnownColumnType,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import type { IconName } from "@/components/icons";
-import {
-	formatDate,
-	formatShortDate,
-	formatTime,
-	zoneParts,
-} from "@/lib/format";
+import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 
 /** A column as the table shows it; the title is one too. */
 export type ShownColumn = DbColumn & { width: number; isTitle: boolean };
@@ -34,6 +30,7 @@ const WIDTHS: Record<string, number> = {
 	page: 160,
 	thing: 190,
 	status: 170,
+	reminder: 200,
 };
 export const MIN_WIDTH = 60;
 export const MAX_WIDTH = 2000;
@@ -94,6 +91,7 @@ export const TYPE_INFO: Record<string, { label: string; icon: IconName }> = {
 	page: { label: "Reference to a page", icon: "file-text" },
 	thing: { label: "neod thing", icon: "at" },
 	status: { label: "Status of a neod thing", icon: "activity" },
+	reminder: { label: "Reminder", icon: "bell" },
 };
 
 /** The types a column can be given here. */
@@ -111,34 +109,25 @@ export const isEditableType = (type: string) =>
 
 // --- dates -------------------------------------------------------------------------------------------------------------
 
-const DAY_MINUTES = 24 * 60;
-const pad = (n: number) => String(n).padStart(2, "0");
-
-/** The plain day of an instant, in this device's time zone. */
-export function dayOfInstant(at: number): string {
-	return new Date(at + zoneParts(at).offsetMs).toISOString().slice(0, 10);
-}
-
-/** "09:05", as a time field wants it. */
-export function timeOfInstant(at: number): string {
-	const minutes = zoneParts(at).minutes % DAY_MINUTES;
-	return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
-}
-
 /** A plain day, written without the year when it is this one. */
 function dayLabel(day: string, today: string): string {
-	// Noon, so that no time zone moves it to another day.
-	const at = new Date(`${day}T12:00:00`);
+	// A plain day, read and written in UTC: the zone of the device has no say.
+	const at = new Date(`${day}T12:00:00Z`);
 	return day.slice(0, 4) === today.slice(0, 4)
-		? formatShortDate(at)
-		: formatDate(at);
+		? formatShortDate(at, "UTC")
+		: formatDate(at, "UTC");
 }
 
-export function dateLabel(date: DbDateValue, today: string): string {
+/** `today` and `timeZone` are the server's. */
+export function dateLabel(
+	date: DbDateValue,
+	today: string,
+	timeZone: string,
+): string {
 	const one = (value: string | number) =>
 		typeof value === "string"
 			? dayLabel(value, today)
-			: `${dayLabel(dayOfInstant(value), today)} ${formatTime(value)}`;
+			: `${dayLabel(dayOfInstant(value, timeZone), today)} ${formatTime(value, timeZone)}`;
 	return date.end === undefined
 		? one(date.start)
 		: `${one(date.start)} – ${one(date.end)}`;
@@ -147,9 +136,10 @@ export function dateLabel(date: DbDateValue, today: string): string {
 export function dateTone(
 	date: DbDateValue,
 	today: string,
+	timeZone: string,
 ): "late" | "today" | "" {
 	const day = (value: string | number) =>
-		typeof value === "string" ? value : dayOfInstant(value);
+		typeof value === "string" ? value : dayOfInstant(value, timeZone);
 	const first = day(date.start);
 	const last = day(date.end ?? date.start);
 	if (last < today) return "late";
@@ -176,7 +166,7 @@ export type Operator = {
 	op: string;
 	label: string;
 	/** What has to be given with it. */
-	needs: "nothing" | "text" | "number" | "option" | "day" | "yesno";
+	needs: "nothing" | "text" | "number" | "option" | "day" | "yesno" | "part";
 };
 
 const EMPTINESS: Operator[] = [
@@ -216,6 +206,12 @@ export function operatorsFor(type: string): Operator[] {
 		return [
 			{ op: "contains", label: "has", needs: "option" },
 			{ op: "notContains", label: "does not have", needs: "option" },
+			...EMPTINESS,
+		];
+	if (type === "reminder")
+		return [
+			{ op: "is", label: "has", needs: "part" },
+			{ op: "isNot", label: "does not have", needs: "part" },
 			...EMPTINESS,
 		];
 	if (type === "file")
@@ -277,7 +273,8 @@ export function conditionLabel(
 				.join(" or ") || "a deleted choice";
 	} else if (operator.needs === "yesno") {
 		text = value === true ? "ticked" : "not ticked";
-	} else text = String(value);
+	} else if (operator.needs === "part") text = `a ${String(value)}`;
+	else text = String(value);
 	return `${column.name} ${operator.label} ${text}`;
 }
 

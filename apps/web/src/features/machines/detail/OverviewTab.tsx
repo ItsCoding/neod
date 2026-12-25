@@ -20,6 +20,7 @@ import {
 } from "@/features/machines/format";
 import { useWebAddresses } from "@/features/machines/queries";
 import { AutoUpdateLine } from "@/features/maintenance/autoupdate/AutoUpdateLine";
+import { NotesAtThing } from "@/features/notes/at-thing/NotesAtThing";
 import { useFeatures } from "@/lib/features";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
@@ -163,6 +164,7 @@ export function OverviewTab({ m }: { m: MachineDetail }) {
 				</Card>
 				<MachineColourCard key={m.id} m={m} />
 				<TerminalAccessCard m={m} />
+				<NotesAtThing id={m.id} kind="machine" />
 				<Card title="Details" className="mch-facts">
 					<Kv items={items} />
 					<AutoUpdateLine kind="vm" itemRef={m.id} />

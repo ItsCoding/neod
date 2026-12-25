@@ -1,9 +1,11 @@
 import { PLAIN_TEXT } from "./desktop-prefs.js";
+import { reminderValueText } from "./notes-db-reminder.js";
 import {
 	type DbColumn,
 	type DbDateValue as DbDate,
 	DbDateValue,
 	DbFileRef,
+	DbReminderValue,
 	DbThingValue,
 	isKnownColumnType,
 	type JsonValue,
@@ -12,6 +14,7 @@ import {
 	NotesDbId,
 	structuredCopy,
 } from "./notes-db-types.js";
+import { isoInZone } from "./notes-db-zone.js";
 
 // What a cell may hold, by the type of its column. Pure.
 
@@ -118,6 +121,13 @@ export function checkValue(
 				? good({ ...thing.data })
 				: bad("This column takes other things.");
 		}
+		case "reminder": {
+			if (!DbReminderValue.safeParse(value).success)
+				return bad("This is not a reminder.");
+			return Object.keys(value as object).length
+				? good(structuredCopy(value) as JsonValue)
+				: good(undefined);
+		}
 		default:
 			return bad("This column needs a newer neod.");
 	}
@@ -125,28 +135,36 @@ export function checkValue(
 
 const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** A day and an instant that can be worked with: an unreal month or an instant beyond the calendar throws later. */
+const REAL_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+export const usableInstant = (v: unknown): boolean =>
+	typeof v === "number" && v >= -6.3e13 && v <= 2.6e14;
+
 /**
- * A stored date, or null. A look at the shape only: what is stored went through `DbDateValue`, and this runs for every
- * entry at every filter and sort, where the full check costs too much.
+ * A stored date, or null. A look at the shape and at whether it can be worked with: what is stored went through
+ * `DbDateValue`, and this runs for every entry at every filter and sort, where the full check costs too much.
  */
 export function asDate(value: unknown): DbDate | null {
 	if (typeof value !== "object" || value === null) return null;
 	const { time, start, end } = value as Record<string, unknown>;
 	const fits =
 		time === true
-			? (v: unknown) => Number.isFinite(v)
+			? usableInstant
 			: time === false
-				? (v: unknown) => typeof v === "string" && PLAIN_DAY.test(v)
+				? (v: unknown) => typeof v === "string" && REAL_DAY.test(v)
 				: null;
 	return fits?.(start) && (end === undefined || fits(end))
 		? (value as DbDate)
 		: null;
 }
 
-/** A date as text: the day, or the instant in UTC, with "–" before an end. */
-export function dateText(date: DbDate): string {
+/**
+ * A date as text: the day, or the instant with the clock of `timeZone` (the server's; without one, UTC) and its offset,
+ * with "–" before an end.
+ */
+export function dateText(date: DbDate, timeZone = "UTC"): string {
 	const one = (v: string | number) =>
-		typeof v === "string" ? v : new Date(v).toISOString();
+		typeof v === "string" ? v : isoInZone(v, timeZone);
 	return date.end === undefined
 		? one(date.start)
 		: `${one(date.start)} – ${one(date.end)}`;
@@ -156,7 +174,11 @@ export function dateText(date: DbDate): string {
  * What a cell says, as plain text: for the search, the sort and the list of what a type change loses. "" for an empty cell,
  * a value that does not fit its column (a deleted choice), an unknown type, and a page (its title is not known here).
  */
-export function valueText(column: DbColumn, value: unknown): string {
+export function valueText(
+	column: DbColumn,
+	value: unknown,
+	timeZone?: string,
+): string {
 	if (value === undefined || value === null) return "";
 	const name = (id: unknown) =>
 		column.options?.find((o) => o.id === id)?.name ?? "";
@@ -170,7 +192,7 @@ export function valueText(column: DbColumn, value: unknown): string {
 			return value === true ? "Yes" : "";
 		case "date": {
 			const date = asDate(value);
-			return date ? dateText(date) : "";
+			return date ? dateText(date, timeZone) : "";
 		}
 		case "choice":
 			return name(value);
@@ -187,6 +209,8 @@ export function valueText(column: DbColumn, value: unknown): string {
 				: "";
 		case "thing":
 			return DbThingValue.safeParse(value).data?.name ?? "";
+		case "reminder":
+			return reminderValueText(value, timeZone);
 		default:
 			return "";
 	}

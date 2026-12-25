@@ -30,6 +30,7 @@ import {
 } from "../notes/storage.js";
 import { router } from "../trpc.js";
 import { notesDbRouter } from "./notes-db.js";
+import { notesMentionsRouter } from "./notes-mentions.js";
 import { notesProcedure, seenBy, toldTo } from "./notes-reserved.js";
 import { notesThingsRouter } from "./notes-things.js";
 import { notesVersionsRouter } from "./notes-versions.js";
@@ -72,6 +73,7 @@ export const notesRouter = router({
 	versions: notesVersionsRouter(notesOf),
 	db: notesDbRouter(notesOf),
 	things: notesThingsRouter(notesOf),
+	mentions: notesMentionsRouter(notesOf),
 
 	tree: notesProcedure
 		.output(z.array(NoteNode))

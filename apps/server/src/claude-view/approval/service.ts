@@ -1,6 +1,10 @@
 import { createHmac } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { NeoError } from "@neo/shared";
+import {
+	isServerTarget,
+	NeoError,
+	NOTIFY_APPROVAL_MAX_PER_HOUR,
+} from "@neo/shared";
 import type { NotifyService } from "../../notify/service.js";
 import type { SpoolEvent } from "../plugin/spool.js";
 import type { RunScript } from "../probe.js";
@@ -16,6 +20,7 @@ import { displayOf, type FormField, shown } from "./display.js";
 import {
 	type ApprovalConnection,
 	ApprovalInbox,
+	INBOX_LIMITS,
 	type InboxEntry,
 } from "./inbox.js";
 import { listenApprovals } from "./listener.js";
@@ -100,6 +105,24 @@ const TURN_BOUNDARY: ReadonlySet<string> = new Set([
 	"SessionStart",
 ]);
 const SKIP_AUDIT_MS = 60_000;
+/**
+ * What one saved server may ask, a computer neod does not manage: so many at once (all the inbox holds of one target, so a
+ * burst of parallel agents is never refused that the inbox would take), then one every few seconds (more than a person
+ * answers). Above it the dialog stays in the terminal.
+ */
+export const SERVER_ASK_LIMITS = {
+	burst: INBOX_LIMITS.perTarget,
+	refillMs: 3_000,
+} as const;
+/**
+ * Approval pushes of saved servers in an hour, of the one budget of `NOTIFY_APPROVAL_MAX_PER_HOUR`: one server at most half,
+ * all of them together three quarters, so that the host and the machines always keep a part.
+ */
+export const SERVER_PUSH_LIMITS = {
+	perServerHour: NOTIFY_APPROVAL_MAX_PER_HOUR / 2,
+	allServersHour: (NOTIFY_APPROVAL_MAX_PER_HOUR * 3) / 4,
+} as const;
+const HOUR_MS = 3_600_000;
 /** The reminder push goes out this long before Claude Code shows its own dialog. */
 const REMIND_BEFORE_MS = 120_000;
 const NAME_MAX = 40;
@@ -196,8 +219,15 @@ export class ApprovalService {
 	 */
 	readonly #priorModes = new Map<
 		string,
-		{ mode: string; enteredPlan: boolean; entering: boolean; at?: number }
+		Map<
+			string,
+			{ mode: string; enteredPlan: boolean; entering: boolean; at?: number }
+		>
 	>();
+	/** What a saved server may still ask at once (`SERVER_ASK_LIMITS`); kept over its connections. */
+	readonly #asking = new Map<string, { tokens: number; at: number }>();
+	/** The approval pushes of saved servers in the last hour (`SERVER_PUSH_LIMITS`). */
+	#serverPushes: Array<{ at: number; target: string }> = [];
 	readonly #reminders = new Set<unknown>();
 	#dir: Promise<string> | undefined;
 	#madeDir = false;
@@ -282,14 +312,52 @@ export class ApprovalService {
 				if (this.#listeners.get(target) === pending)
 					this.#listeners.delete(target);
 			});
-			const subscribe = this.#deps.hookEvents;
-			if (subscribe && !this.#unsubscribe.has(target))
-				this.#unsubscribe.set(
-					target,
-					subscribe(target, (event) => this.#onHookEvent(target, event)),
-				);
+			this.follow(target);
 		}
 		return pending.then((listener) => listener.path);
+	}
+
+	/** The hook events of a target steer its cards from now on (a dialog answered in the terminal, the permission mode). */
+	follow(target: string): void {
+		const subscribe = this.#deps.hookEvents;
+		if (!subscribe || this.#stopped || this.#unsubscribe.has(target)) return;
+		this.#unsubscribe.set(
+			target,
+			subscribe(target, (event) => this.#onHookEvent(target, event)),
+		);
+	}
+
+	// ---- a saved server (`../server-listener.ts`: no forward, its listener passes the requests on) ------------------
+
+	/** A request of a decision hook on `target`; the caller says which target, never the line. */
+	take(target: string, line: string, connection: ApprovalConnection): void {
+		if (!this.#mayTake(target)) {
+			this.#skip(target, "flood", connection);
+			return;
+		}
+		this.follow(target);
+		this.#intake(target, line, connection);
+	}
+
+	/** Nothing of a target is answered from neod any more: its switch went off, it was removed or is reached another way. */
+	endTarget(target: string): void {
+		this.#arms.disarmTarget(target);
+		this.#priorModes.delete(target);
+		this.#inbox.forgetTarget(target);
+	}
+
+	/** One token of what a saved server may ask. */
+	#mayTake(target: string): boolean {
+		const { burst, refillMs } = SERVER_ASK_LIMITS;
+		const now = this.#deps.clock();
+		const held = this.#asking.get(target) ?? { tokens: burst, at: now };
+		const tokens = Math.min(
+			burst,
+			held.tokens + Math.max(0, now - held.at) / refillMs,
+		);
+		const may = tokens >= 1;
+		this.#asking.set(target, { tokens: may ? tokens - 1 : tokens, at: now });
+		return may;
 	}
 
 	// ---- intake ----------------------------------------------------------------------------------------------------
@@ -354,7 +422,7 @@ export class ApprovalService {
 			return;
 		}
 		this.#noteMode(target, request.session, request);
-		const prior = this.#priorModes.get(`${target}\u0000${request.session}`);
+		const prior = this.#priorModes.get(target)?.get(request.session);
 		const classification = classify(request, {
 			root: record.root,
 			knownHosts: record.knownHosts,
@@ -445,6 +513,7 @@ export class ApprovalService {
 		const notify = this.#deps.notify;
 		const entry = this.#inbox.entry(target, id);
 		if (!notify || !entry) return;
+		if (isServerTarget(target) && !this.#mayPush(target)) return;
 		const { title, body } = this.#pushText(entry);
 		try {
 			void Promise.resolve(
@@ -464,6 +533,20 @@ export class ApprovalService {
 		}
 	}
 
+	/** Counts a push of a saved server against its share; false: the card waits in the chat view without one. */
+	#mayPush(target: string): boolean {
+		const now = this.#deps.clock();
+		this.#serverPushes = this.#serverPushes.filter((p) => now - p.at < HOUR_MS);
+		if (
+			this.#serverPushes.length >= SERVER_PUSH_LIMITS.allServersHour ||
+			this.#serverPushes.filter((p) => p.target === target).length >=
+				SERVER_PUSH_LIMITS.perServerHour
+		)
+			return false;
+		this.#serverPushes.push({ at: now, target });
+		return true;
+	}
+
 	/** One reminder, two minutes before the deadline, and only while the request still waits. */
 	#remind(target: string, id: string): void {
 		if (!this.#deps.notify) return;
@@ -477,6 +560,11 @@ export class ApprovalService {
 				this.#push(target, id, true);
 		}, wait);
 		this.#reminders.add(handle);
+		// answered, gone or given up: nothing is left to remind of
+		entry.connection.onClose(() => {
+			this.#timers.clearTimeout(handle);
+			this.#reminders.delete(handle);
+		});
 	}
 
 	// ---- what Claude Code does meanwhile ---------------------------------------------------------------------------
@@ -494,8 +582,8 @@ export class ApprovalService {
 	): void {
 		// an event inside a subagent says nothing about the mode of the main session
 		if (e.agent !== undefined) return;
-		const key = `${target}\u0000${session}`;
-		const prior = this.#priorModes.get(key);
+		const modes = this.#priorModes.get(target) ?? new Map();
+		const prior = modes.get(session);
 		// a late spooled line is older than what a live event already stored: it must not undo it
 		if (
 			prior?.at !== undefined &&
@@ -512,7 +600,7 @@ export class ApprovalService {
 		if (e.mode === undefined || e.mode === "plan") {
 			if (!prior) return;
 			if (boundary) {
-				this.#priorModes.set(key, {
+				modes.set(session, {
 					...prior,
 					...(at !== undefined ? { at } : {}),
 					enteredPlan: false,
@@ -520,7 +608,7 @@ export class ApprovalService {
 				});
 			} else if (e.tool === "EnterPlanMode") {
 				if (e.event === "PostToolUse" && e.mode === "plan" && prior.entering)
-					this.#priorModes.set(key, {
+					modes.set(session, {
 						...prior,
 						...(at !== undefined ? { at } : {}),
 						enteredPlan: true,
@@ -530,7 +618,7 @@ export class ApprovalService {
 					e.event === "PostToolUseFailure" ||
 					e.event === "PermissionDenied"
 				)
-					this.#priorModes.set(key, {
+					modes.set(session, {
 						...prior,
 						...(at !== undefined ? { at } : {}),
 						enteredPlan: false,
@@ -539,8 +627,10 @@ export class ApprovalService {
 			}
 			return;
 		}
-		this.#priorModes.delete(key);
-		this.#priorModes.set(key, {
+		// (made here: only a mode that is stored makes the server's entry)
+		this.#priorModes.set(target, modes);
+		modes.delete(session);
+		modes.set(session, {
 			mode: e.mode,
 			...(at !== undefined ? { at } : {}),
 			enteredPlan: false,
@@ -548,10 +638,10 @@ export class ApprovalService {
 				e.tool === "EnterPlanMode" &&
 				(e.event === "PreToolUse" || e.event === "PermissionRequest"),
 		});
-		// the oldest sessions go first
-		for (const old of this.#priorModes.keys()) {
-			if (this.#priorModes.size <= 200) break;
-			this.#priorModes.delete(old);
+		// the oldest sessions of this target go first: one target cannot push out another's
+		for (const old of modes.keys()) {
+			if (modes.size <= 200) break;
+			modes.delete(old);
 		}
 	}
 
@@ -605,7 +695,7 @@ export class ApprovalService {
 			case "SessionEnd":
 				if (event.agent === undefined) {
 					this.#inbox.supersede(target, event.session, "all", "session-ended");
-					this.#priorModes.delete(`${target}\u0000${event.session}`);
+					this.#priorModes.get(target)?.delete(event.session);
 				}
 				return;
 			default:
@@ -635,6 +725,7 @@ export class ApprovalService {
 							: trusted === false
 								? "outdated"
 								: "unknown",
+					...(isServerTarget(record.target) ? { server: true as const } : {}),
 				}
 			: null;
 		let requests = this.#inbox.views(terminalId);

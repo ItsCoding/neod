@@ -1,4 +1,4 @@
-import { NeoError } from "@neo/shared";
+import { isServerTarget, NeoError } from "@neo/shared";
 import { probeSession, type RunScript } from "../probe.js";
 import type { Timers } from "../service.js";
 import { ARM_SCRIPT } from "./arm-script.js";
@@ -46,7 +46,12 @@ export interface ArmPlan {
 	root: string | null;
 }
 
-export type DisarmReason = "owner" | "expired" | "ended";
+/** What the owner calls a target in a refusal. */
+const kindOf = (target: string) =>
+	isServerTarget(target) ? "server" : "machine";
+
+/** `off`: the target takes no answers from neod any more (a saved server's switch, its removal or a new way there). */
+export type DisarmReason = "owner" | "expired" | "ended" | "off";
 
 export interface ApprovalArmsDeps {
 	run: RunScript;
@@ -94,7 +99,10 @@ export class ApprovalArms {
 			);
 		} catch (error) {
 			if (error instanceof NeoError) throw error;
-			throw new NeoError("UNAVAILABLE", "The machine is not reachable.");
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The ${kindOf(target)} is not reachable.`,
+			);
 		}
 		if (!found.ok)
 			throw new NeoError(
@@ -119,7 +127,7 @@ export class ApprovalArms {
 		)
 			throw new NeoError(
 				"CONFLICT",
-				"Too many sessions of this machine answer dialogs from neod.",
+				`Too many sessions of this ${kindOf(plan.target)} answer dialogs from neod.`,
 			);
 		const now = this.#deps.clock();
 		const record: ArmRecord = {
@@ -144,7 +152,7 @@ export class ApprovalArms {
 			this.#schedule();
 			throw new NeoError(
 				"UNAVAILABLE",
-				"neod could not reach the machine to switch this on.",
+				`neod could not reach the ${kindOf(plan.target)} to switch this on.`,
 			);
 		}
 		this.#schedule();
@@ -171,6 +179,13 @@ export class ApprovalArms {
 		if (others && claudeSession !== null)
 			await this.#run(target, ["disarm", claudeSession]);
 		else await this.#sync(target);
+	}
+
+	/** Every arm of a target ends. The records go in this step, so that no answer finds one after it. */
+	disarmTarget(target: string): void {
+		for (const record of [...this.#records.values()])
+			if (record.target === target)
+				void this.disarm(record.terminalId, "off").catch(() => {});
 	}
 
 	/** The record for a request, or undefined: the session is not armed on this machine, or the arm is over. */

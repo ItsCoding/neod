@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GoOverrideContext } from "@/components/shell/nav";
 import type { FeatureId } from "@/lib/trpc";
-import { NotesPage, noteHref } from "./NotesPage";
+import { noteHref } from "./href";
+import { NotesPage } from "./NotesPage";
 
 let features: FeatureId[] | undefined;
 vi.mock("@/lib/features", () => ({ useFeatures: () => features }));

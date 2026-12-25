@@ -106,6 +106,7 @@ import type { RefusalAudit } from "./terminal/ws.js";
 import type { NeoUpdateOptions } from "./updates/neo-wiring.js";
 import type { NeoUpdateService } from "./updates/service.js";
 import type { UpdatesServices } from "./updates/wiring.js";
+import type { VsCodeServers } from "./vscode/servers.js";
 import type { VsCodeService } from "./vscode/service.js";
 
 export interface AppConfig {
@@ -260,6 +261,8 @@ export interface AppServices {
 	files?: FilesService;
 	/** "Open in VS Code": code-server on the machine of a terminal session; present with the feature `vscode` and `terminal`. */
 	vscode?: VsCodeService;
+	/** "VS Code" on saved servers: the switch per server. */
+	vscodeServers?: VsCodeServers;
 	/** The chat view of terminal sessions that run Claude Code (read-only live view); present with the feature `terminal`. */
 	claudeView?: ClaudeViewService;
 	/** The hook events of the neo plugin on the watched machines (the chat view's live status); present with the feature `terminal`. */

@@ -30,11 +30,14 @@ import { createLoginGates } from "./login-gate.js";
 import {
 	type InstallServerKeyOptions,
 	installServerKey,
+	KEY_FORWARDING_SCRIPT,
 	KEY_INSTALL_SCRIPT,
 	KEY_REMOVE_SCRIPT,
 	removeServerKey,
+	SERVER_FORWARD_KEY_OPTIONS,
 	SERVER_KEY_OPTIONS,
 	SERVER_TEST_SCRIPT,
+	setServerKeyForwarding,
 	testServer,
 } from "./server-key-install.js";
 import {
@@ -742,6 +745,82 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 		expect(lstatSync(authorized(home)).isSymbolicLink()).toBe(true);
 	});
 
+	test("install with the forward option writes neod's line with port-forwarding, without it writes it back", () => {
+		const home = homeWith("forward-install", Buffer.from(`${OTHER}\n${OLD}\n`));
+		run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT, "forward");
+		expect(readFileSync(authorized(home), "utf8")).toBe(
+			`${OTHER}\nrestrict,pty,port-forwarding ${PUBLIC_KEY} ${COMMENT}\n`,
+		);
+		run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT);
+		expect(readFileSync(authorized(home), "utf8")).toBe(
+			`${OTHER}\nrestrict,pty ${PUBLIC_KEY} ${COMMENT}\n`,
+		);
+	});
+
+	describe("the options of neod's line", () => {
+		const forward = (home: string, want: "forward" | "plain") =>
+			run(KEY_FORWARDING_SCRIPT, home, COMMENT, want).trim();
+		const WIDE = `restrict,pty,port-forwarding ssh-ed25519 AAAAOLDOLDOLDOLDOLDOLDOLD ${COMMENT}`;
+
+		test("only they change, both ways and more than once: the key stays, every other line stays", () => {
+			const home = homeWith("options", Buffer.from(`${OTHER}\n${OLD}\n# n\n`));
+			expect(forward(home, "forward")).toBe("neod-key:ok");
+			expect(forward(home, "forward")).toBe("neod-key:ok");
+			expect(readFileSync(authorized(home), "utf8")).toBe(
+				`${OTHER}\n# n\n${WIDE}\n`,
+			);
+			expect(statSync(authorized(home)).mode & 0o777).toBe(0o600);
+			expect(forward(home, "plain")).toBe("neod-key:ok");
+			expect(readFileSync(authorized(home), "utf8")).toBe(
+				`${OTHER}\n# n\n${OLD}\n`,
+			);
+			expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
+		});
+
+		test("no line of neod's: nothing is added, the file is not touched", () => {
+			const home = homeWith("options-absent", Buffer.from(OTHER));
+			expect(forward(home, "forward")).toBe("neod-key:absent");
+			expect(readFileSync(authorized(home), "utf8")).toBe(OTHER);
+			const empty = join(base, "options-empty");
+			mkdirSync(empty);
+			expect(forward(empty, "forward")).toBe("neod-key:absent");
+			expect(existsSync(join(empty, ".ssh"))).toBe(false);
+		});
+
+		test.each([
+			["an own restriction", `from="192.168.1.10",${OLD}`],
+			["more permissions", `restrict,pty,agent-forwarding ${OLD.slice(13)}`],
+			["no options at all", OLD.slice(13)],
+		])("a line changed by hand (%s) stays as it is", (name, line) => {
+			const before = Buffer.from(`${OTHER}\n${line}\n`);
+			const home = homeWith(`options-edited-${name.length}`, before);
+			expect(forward(home, "forward")).toBe("neod-key:edited");
+			expect(forward(home, "plain")).toBe("neod-key:edited");
+			expect(readFileSync(authorized(home))).toEqual(before);
+			expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
+		});
+
+		test("a linked file is not changed", () => {
+			const { home, list } = linkedHome("options-linked", `${OLD}\n`);
+			expect(forward(home, "forward")).toBe("neod-key:link");
+			expect(lstatSync(authorized(home)).isSymbolicLink()).toBe(true);
+			expect(readFileSync(list, "utf8")).toBe(`${OLD}\n`);
+		});
+
+		test("any other word is refused", () => {
+			const home = homeWith("options-word", Buffer.from(`${OLD}\n`));
+			expect(() =>
+				run(KEY_FORWARDING_SCRIPT, home, COMMENT, "restrict"),
+			).toThrow();
+			expect(readFileSync(authorized(home), "utf8")).toBe(`${OLD}\n`);
+		});
+
+		test("the two sets of options are exactly these", () => {
+			expect(SERVER_FORWARD_KEY_OPTIONS).toBe("restrict,pty,port-forwarding");
+			expect(KEY_FORWARDING_SCRIPT).not.toMatch(/from=|command=|permitopen/);
+		});
+	});
+
 	test("the test script prints its markers", () => {
 		const out = execFileSync("sh", ["-c", SERVER_TEST_SCRIPT], {
 			encoding: "utf8",
@@ -999,6 +1078,36 @@ describe("with a saved password: test, removal and first contact", () => {
 			refusal: { reason: "password" },
 		});
 		expect(refused.fake.sends()).toHaveLength(1);
+	});
+});
+
+describe("setServerKeyForwarding", () => {
+	test("what the server answered, and anything else is a failure", async () => {
+		const run = (stdout: string, code = 0) => ({
+			baseDir: base,
+			exec: async () => ({ code, stdout, stderr: "" }),
+		});
+		for (const [said, outcome] of [
+			["ok", "changed"],
+			["absent", "absent"],
+			["link", "link"],
+			["edited", "edited"],
+		] as const)
+			await expect(
+				setServerKeyForwarding(
+					ENDPOINT,
+					COMMENT,
+					true,
+					run(`neod-key:${said}\n`),
+				),
+			).resolves.toBe(outcome);
+		await expect(
+			setServerKeyForwarding(ENDPOINT, COMMENT, true, run("", 1)),
+		).rejects.toBeInstanceOf(RemoteError);
+		await expect(
+			setServerKeyForwarding(ENDPOINT, "other", true, run("neod-key:ok\n")),
+		).rejects.toBeInstanceOf(NeoError);
+		expect(readdirSync(base)).toEqual([]);
 	});
 });
 

@@ -47,6 +47,7 @@ import {
 	whereOf,
 } from "./close-ask";
 import { currentDevice } from "./device";
+import { FromNoteBar, type FromNoteState, useFromNote } from "./FromNoteBar";
 import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
 import { HistoryViewer } from "./HistoryViewer";
@@ -587,6 +588,8 @@ export function Workspace({
 	const termRef = useRef<XtermHandle | null>(null);
 	const socketRef = useRef<TerminalSocket | null>(null);
 	const [size, setSize] = useState(FALLBACK_SIZE);
+	// A line from a note, offered below the terminal (FromNoteBar).
+	const fromNoteRef = useRef<FromNoteState | null>(null);
 	// Sticky Ctrl/Alt of the phone key bar; the next typed character takes them too.
 	const [mods, setMods] = useState(NO_MODIFIERS);
 	const modsRef = useRef(mods);
@@ -614,6 +617,7 @@ export function Workspace({
 			scheme: resolveScheme(first.scheme, firstTheme),
 			renderer: firstRenderer,
 			onInput: (bytes) => {
+				fromNoteRef.current?.typed(bytes);
 				const armed = modsRef.current;
 				// One typed character takes the armed modifiers and clears them; paste and escape sequences do not.
 				if ((armed.ctrl || armed.alt) && bytes.length === 1) {
@@ -681,7 +685,9 @@ export function Workspace({
 
 	const io = useMemo(
 		() => ({
-			onData: (bytes: Uint8Array) => termRef.current?.write(bytes),
+			onData: (bytes: Uint8Array) => {
+				termRef.current?.write(bytes);
+			},
 			onReset: () => termRef.current?.reset(),
 			getSize: () => termRef.current?.size() ?? FALLBACK_SIZE,
 			onClipboard: (entry: ClipboardEntry, info: { controller: boolean }) =>
@@ -767,6 +773,21 @@ export function Workspace({
 		socket.state,
 	);
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
+	const fromNote = useFromNote(sessionId, {
+		interactive,
+		mirror: socket.state === "live" && socket.role === "mirror",
+		ended: socket.state === "ended",
+		paste: (line) => {
+			// An armed Ctrl or Alt of the key bar must not take a character of it.
+			modsRef.current = NO_MODIFIERS;
+			setMods(NO_MODIFIERS);
+			termRef.current?.paste(line);
+		},
+		focus: () => {
+			if (!chatShownRef.current) termRef.current?.focus();
+		},
+	});
+	fromNoteRef.current = fromNote;
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
 	const windowFocusedRef = useRef(win?.focused);
@@ -929,18 +950,21 @@ export function Workspace({
 
 	// Chat or Terminal: offered only while Claude Code runs in the session. The choice is remembered per session on this device.
 	// The terminal below stays mounted in Chat (hidden), so its socket and screen are never torn down by the toggle.
-	// Only a session on the host or on a machine can run the chat view: a container shell has no tmux, and asking would only make
-	// the server refuse it every 15 s. The kind comes from the targets list, so nothing is asked before it is known.
+	// Only a session on the host, on a machine or on a saved server can run the chat view: a container shell has no tmux, and
+	// asking would only make the server refuse it every 15 s. The kind comes from the targets list, so nothing is asked before
+	// it is known. A saved server answers "none" while its "Claude Code" switch is off.
+	const serverSession = isServerTarget(sessionTarget);
 	const chatTarget =
+		serverSession ||
 		sessionTarget === "host" ||
 		targets.data?.find((target) => target.id === sessionTarget)?.kind === "vm";
-	// A saved server has no chat view: its probe says only what Claude does there, while the server's switch is on.
-	const serverSession = isServerTarget(sessionTarget);
 	const claude = useClaudeProbe(
 		sessionId,
-		session?.state === "running" && (chatTarget || serverSession),
+		session?.state === "running" && chatTarget,
 	);
-	const claudeState = serverSession ? (claude.state ?? undefined) : undefined;
+	// the words of what Claude does on a server, only where no switch to the chat stands
+	const claudeState =
+		serverSession && !claude.present ? (claude.state ?? undefined) : undefined;
 	const [chosen, setChosen] = useState<{ id: string; view: ViewChoice }>(
 		() => ({
 			id: sessionId,
@@ -1495,6 +1519,7 @@ export function Workspace({
 								onShowTerminal={() => chooseView("terminal")}
 								sessionName={name}
 								unsentRef={unsentMessage}
+								computer={serverSession ? server?.name : undefined}
 							/>
 						</div>
 					) : null}
@@ -1512,7 +1537,8 @@ export function Workspace({
 							away
 								? {
 										where,
-										small: waits || attached.current,
+										// an open chat of a saved server keeps what it shows; the card would cover it
+										small: waits || attached.current || (serverSession && chat),
 										wait: () => setWaits(true),
 									}
 								: undefined
@@ -1535,6 +1561,7 @@ export function Workspace({
 					) : null}
 				</div>
 			</div>
+			<FromNoteBar note={fromNote} />
 			{server?.kept && !chat ? <KeptNote server={server} /> : null}
 			{isDesktop ? (
 				<StatusBar

@@ -65,6 +65,12 @@ describe("blockedReason", () => {
 		expect(blockedReason(null)).toBe("Waiting for the session.");
 	});
 
+	it("says of a computer that is away that it is not reachable, not that a mod is missing", () => {
+		expect(
+			blockedReason(status({ state: "unreachable", sender: { kind: "none" } })),
+		).toBe("Not reachable, retrying.");
+	});
+
 	it("does not block a session that is typed into through the terminal", () => {
 		expect(blockedReason(status({ sender: { kind: "tmux" } }))).toBeNull();
 	});

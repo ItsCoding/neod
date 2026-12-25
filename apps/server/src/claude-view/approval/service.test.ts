@@ -233,8 +233,9 @@ async function setup(
 		);
 	const emit = (
 		event: Partial<SpoolEvent> & { event: SpoolEvent["event"] },
+		target = "host",
 	) => {
-		for (const cb of [...(hookListeners.get("host") ?? [])])
+		for (const cb of [...(hookListeners.get(target) ?? [])])
 			cb({ at: 1, session: A, ...event } as SpoolEvent);
 	};
 	const pending = () =>
@@ -1264,6 +1265,20 @@ describe("ApprovalService", () => {
 			},
 		);
 
+		it("another target's sessions do not push out what is known of this one's", async () => {
+			const s = await setup();
+			enter(s);
+			s.emit({ event: "PostToolUse", tool: "EnterPlanMode", mode: "plan" });
+			s.service.follow("dev");
+			for (let i = 0; i < 250; i++)
+				s.emit(
+					{ event: "UserPromptSubmit", mode: "default", session: `other-${i}` },
+					"dev",
+				);
+			s.emit({ event: "PreToolUse", mode: "plan" });
+			expect(await planClass(s)).toBe("ordinary");
+		});
+
 		it("a boundary inside a subagent changes nothing, and a boundary with no mode still ends the entry", async () => {
 			const s = await setup();
 			enter(s);
@@ -1504,6 +1519,22 @@ describe("ApprovalService", () => {
 			expect(s.sent[2]?.opts).toEqual({ only: "push" });
 			await s.time.run(120_000);
 			expect(s.sent).toHaveLength(3);
+		});
+
+		it("keeps no reminder timer for a request that has ended", async () => {
+			const s = await setup({ notify: true });
+			const before = s.time.pending;
+			const answered = request({ wait: 600 });
+			hook(s.path).send(answered);
+			const left = hook(s.path);
+			const socket = sockets.at(-1);
+			left.send(request({ wait: 600 }));
+			await until(() => s.sent.length === 2);
+			s.service.answer(T1, input({ request: answered.id }));
+			socket?.destroy();
+			await until(() => s.pending().length === 0);
+			// what is left of each is the timer that forgets its card
+			expect(s.time.pending - before).toBe(2);
 		});
 
 		it("sends no reminder for a request that waits two minutes or less, and none when the owner has no push", async () => {

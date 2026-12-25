@@ -25,7 +25,10 @@ export function blockedReason(status: LiveStatus | null): string | null {
 	if (status.state === "none")
 		return "Claude Code is not running in this session.";
 	if (status.sender.kind === "none")
-		return "The neod mod is not loaded in this Claude session.";
+		// nothing is typed into a pane that cannot be reached, so neod names no way to send while it is away
+		return status.state === "unreachable"
+			? "Not reachable, retrying."
+			: "The neod mod is not loaded in this Claude session.";
 	// the tmux route types into the pane: there is no mod to load or pause
 	if (status.sender.kind === "mod" && status.sender.paused)
 		return "Sending is paused in the terminal (/neo-resume).";

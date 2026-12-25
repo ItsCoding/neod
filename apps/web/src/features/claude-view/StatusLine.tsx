@@ -5,6 +5,7 @@ import { claudeFailedText } from "@neo/shared";
 export function statusLabel(
 	status: LiveStatus | null,
 	summary: SessionSummary | null,
+	computer?: string,
 ): string {
 	switch (status?.state) {
 		case "busy":
@@ -21,7 +22,9 @@ export function statusLabel(
 		case "none":
 			return "Claude Code is not running in this session";
 		case "unreachable":
-			return "Machine not reachable, retrying";
+			return computer
+				? `${computer} is away, retrying`
+				: "Machine not reachable, retrying";
 		default:
 			if (!summary) return "Connecting";
 			return summary.turn === "working"
@@ -41,6 +44,7 @@ export function StatusLine({
 	onShowScreen,
 	onSearch,
 	answerButton = true,
+	computer,
 }: {
 	status: LiveStatus | null;
 	summary: SessionSummary | null;
@@ -52,6 +56,8 @@ export function StatusLine({
 	onSearch?: () => void;
 	/** The "Answer in the terminal" button; the banner above shows it (or the approval card answers) while it is off. */
 	answerButton?: boolean;
+	/** The name of the saved server, when the session is on one. */
+	computer?: string;
 }) {
 	const tone = status?.state ?? "unknown";
 	const context =
@@ -62,7 +68,7 @@ export function StatusLine({
 		<div className="cv-status" role="status">
 			<div className="cv-status-main">
 				<span className={`cv-state is-${tone}`} aria-hidden="true" />
-				<b>{statusLabel(status, summary)}</b>
+				<b>{statusLabel(status, summary, computer)}</b>
 				{summary?.model ? (
 					<span className="cv-meta">{summary.model}</span>
 				) : null}

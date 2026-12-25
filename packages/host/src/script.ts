@@ -19,6 +19,7 @@ export interface RunScriptOptions {
 	signal?: AbortSignal;
 	/** Every complete line of standard output, as it arrives (a script reports its progress this way). */
 	onLine?: (line: string) => void;
+	/** Lets a saved ssh server (`srv-...`) be the target; without it one is refused. */ savedServer?: true;
 }
 
 export interface RunScriptResult {
@@ -41,6 +42,7 @@ export interface TunnelOptions {
 	localSocket: string;
 	/** Absolute path of the socket on the machine, in a directory only its login user can enter. */
 	remoteSocket: string;
+	/** Lets a saved ssh server (`srv-...`) be the target; without it one is refused. */ savedServer?: true;
 }
 
 /**
@@ -91,8 +93,11 @@ export function collectScript(
 		signal?: AbortSignal;
 		onLine?: (line: string) => void;
 		onExit?: (code: number | null, stderr: string) => void;
+		/** What the other end is called in its failures; a saved server has a name. */
+		who?: string;
 	},
 ): Promise<RunScriptResult> {
+	const late = `${options.who ?? "The machine"} did not answer in time`;
 	return new Promise((resolve, reject) => {
 		let stdout = "";
 		let stderr = "";
@@ -106,8 +111,7 @@ export function collectScript(
 			child.stdin?.destroy();
 			child.kill();
 		};
-		const onAbort = () =>
-			kill(new NeoError("UNAVAILABLE", "The machine did not answer in time"));
+		const onAbort = () => kill(new NeoError("UNAVAILABLE", late));
 		child.stdout?.setEncoding("utf8");
 		child.stderr?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: string) => {
@@ -135,8 +139,7 @@ export function collectScript(
 		if (options.signal?.aborted) onAbort();
 		else options.signal?.addEventListener("abort", onAbort, { once: true });
 		timer = setTimeout(
-			() =>
-				kill(new NeoError("UNAVAILABLE", "The machine did not answer in time")),
+			() => kill(new NeoError("UNAVAILABLE", late)),
 			options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
 		);
 		timer.unref?.();
@@ -177,8 +180,11 @@ export function collectBytes(
 		timeoutMs?: number;
 		signal?: AbortSignal;
 		onExit?: (code: number | null, stderr: string) => void;
+		who?: string;
 	},
 ): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+	const who = options.who ?? "The machine";
+	const late = `${who} did not answer in time`;
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
 		let total = 0;
@@ -190,13 +196,12 @@ export function collectBytes(
 			child.stdin?.destroy();
 			child.kill();
 		};
-		const onAbort = () =>
-			kill(new NeoError("UNAVAILABLE", "The machine did not answer in time"));
+		const onAbort = () => kill(new NeoError("UNAVAILABLE", late));
 		child.stderr?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: Buffer) => {
 			total += chunk.length;
 			if (total > limit) {
-				kill(new Error("The machine sent more than was asked for"));
+				kill(new Error(`${who} sent more than was asked for`));
 				return;
 			}
 			chunks.push(chunk);
@@ -207,8 +212,7 @@ export function collectBytes(
 		if (options.signal?.aborted) onAbort();
 		else options.signal?.addEventListener("abort", onAbort, { once: true });
 		const timer = setTimeout(
-			() =>
-				kill(new NeoError("UNAVAILABLE", "The machine did not answer in time")),
+			() => kill(new NeoError("UNAVAILABLE", late)),
 			options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
 		);
 		timer.unref?.();

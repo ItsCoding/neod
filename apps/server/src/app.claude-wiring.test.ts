@@ -92,7 +92,7 @@ describe("the chat view's senders in the app", () => {
 		const key = { target: "host", claudeSession: SESSION };
 		const queued = bridge.inbox.enqueue(key, message("c1"));
 		expect(acquire).toHaveBeenCalledTimes(1);
-		expect(acquire).toHaveBeenCalledWith("host");
+		expect(acquire).toHaveBeenCalledWith("host", undefined);
 		// a second message of the same machine holds the same link
 		const second = bridge.inbox.enqueue(key, message("c2"));
 		expect(acquire).toHaveBeenCalledTimes(1);

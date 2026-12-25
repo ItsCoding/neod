@@ -1,1 +1,57 @@
-[]
+[
+	{
+		"test-name": "oidcc-scope-address",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json"
+	},
+	{
+		"test-name": "oidcc-scope-phone",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json"
+	},
+	{
+		"test-name": "oidcc-scope-all",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json"
+	},
+	{
+		"test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json"
+	},
+	{
+		"test-name": "oidcc-refresh-token",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json"
+	}
+]

@@ -2,9 +2,10 @@ import type { ApprovalView } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
+import { CardText } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
-import { Extras, FactorNote, FlagLines } from "./Extras";
+import { Extras, FlagLines } from "./Extras";
 import { EndedNote } from "./PermissionCard";
 import { ShownInline } from "./ShownText";
 import type { AnswerParts } from "./useApprovals";
@@ -166,48 +167,51 @@ export function QuestionCard({
 			<header className="cv-approval-head">
 				<b>Claude has a question</b>
 			</header>
-			<FlagLines display={view.display} />
+			<CardText confirm={open && view.class === "critical"}>
+				<FlagLines display={view.display} />
+				{open ? (
+					<>
+						{questions.map((question, i) => (
+							<Group
+								// biome-ignore lint/suspicious/noArrayIndexKey: static list
+								key={i}
+								question={question}
+								index={i}
+								pick={picks[i] ?? NONE}
+								onChange={(next) => setPicks((all) => ({ ...all, [i]: next }))}
+							/>
+						))}
+						<Extras display={view.display} />
+						{tooLong ? (
+							<div className="cv-warn">
+								An answer can have 500 characters at most.
+							</div>
+						) : null}
+					</>
+				) : null}
+			</CardText>
 			{open ? (
-				<>
-					{questions.map((question, i) => (
-						<Group
-							// biome-ignore lint/suspicious/noArrayIndexKey: static list
-							key={i}
-							question={question}
-							index={i}
-							pick={picks[i] ?? NONE}
-							onChange={(next) => setPicks((all) => ({ ...all, [i]: next }))}
-						/>
-					))}
-					<Extras display={view.display} />
-					<FactorNote view={view} />
-					{tooLong ? (
-						<div className="cv-warn">
-							An answer can have 500 characters at most.
-						</div>
-					) : null}
-					<div className="cv-approval-actions">
-						<Button
-							size="sm"
-							variant="primary"
-							{...answerButton(
-								busy,
-								() => void send({ verdict: "allow", answers }),
-								!complete || tooLong,
-							)}
-						>
-							Submit
-						</Button>
-						<Button
-							size="sm"
-							variant="secondary"
-							{...answerButton(busy, () => void send({ verdict: "deny" }))}
-						>
-							Decline
-						</Button>
-						<Countdown deadline={view.deadline} now={now} />
-					</div>
-				</>
+				<div className="cv-approval-actions">
+					<Button
+						size="sm"
+						variant="primary"
+						{...answerButton(
+							busy,
+							() => void send({ verdict: "allow", answers }),
+							!complete || tooLong,
+						)}
+					>
+						Submit
+					</Button>
+					<Button
+						size="sm"
+						variant="secondary"
+						{...answerButton(busy, () => void send({ verdict: "deny" }))}
+					>
+						Decline
+					</Button>
+					<Countdown deadline={view.deadline} now={now} />
+				</div>
 			) : (
 				<EndedNote view={view} onShowTerminal={onShowTerminal} />
 			)}

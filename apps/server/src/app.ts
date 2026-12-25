@@ -162,6 +162,7 @@ import { createClaudeBridge } from "./claude-view/bridge/services.js";
 import { EventHub } from "./claude-view/events.js";
 import { ClaudeNotifier, type Observation } from "./claude-view/notifier.js";
 import { NotifyLoop } from "./claude-view/notify-loop.js";
+import { routeClaudeDriver, routeClaudeEvents } from "./claude-view/routed.js";
 import { ClaudeServers } from "./claude-view/servers.js";
 import { ClaudeViewService } from "./claude-view/service.js";
 import { TmuxSender } from "./claude-view/tmux-sender.js";
@@ -289,11 +290,13 @@ import { registerNotesFiles } from "./notes/attachments-route.js";
 import { notesBackupAttention } from "./notes/attention.js";
 import { createNotesBindControl } from "./notes/bind.js";
 import { createNoteDatabases } from "./notes/databases.js";
+import { createReminders } from "./notes/db-reminders.js";
 import {
 	createNotesEvents,
 	type NotesLive,
 	type NotesService,
 } from "./notes/events.js";
+import { createMentionIndex } from "./notes/mentions.js";
 import {
 	createNoteContentSource,
 	createNoteTreeReader,
@@ -334,6 +337,7 @@ import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
 import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
+import { VsCodeSwitches } from "./ssh-servers/vscode-switch.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
 import { isElsewhere, type StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
@@ -384,6 +388,7 @@ import { createUpdates } from "./updates/wiring.js";
 import { updateTerminalAccess } from "./vault/enrol.js";
 import { createSshIdentity } from "./vault/identity.js";
 import { listKeys } from "./vault/keys.js";
+import { VsCodeServers } from "./vscode/servers.js";
 import { type VsCodeMachine, VsCodeService } from "./vscode/service.js";
 import { readVsCodeSettings } from "./vscode/settings.js";
 
@@ -2160,12 +2165,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Answering Claude Code's dialogs from the chat view: the arm records, the per-machine approval socket and the inbox. Its link and
 	// hook events come from the event hub below (read lazily: the hub needs the socket of this service first).
 	let claudeEventsRef: EventHub | undefined;
+	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*`.
+	let claudeServers: ClaudeServers | undefined;
+	// a saved server that was silent has let neod in (its chat, VS Code): its sessions are asked for again now
+	const serverAnswered = (target: string) => {
+		terminal.askAgain(target);
+		void terminal.look(target).catch(() => {});
+	};
+	const hubOf = (target: string) =>
+		isServerTarget(target) ? claudeServers?.hub : claudeEventsRef;
 	let approvalKey: Buffer | undefined;
 	const claudeApprovals =
 		deps.services?.claudeApprovals ??
 		(terminalOn && deps.host.terminal.runScript && claudeBridge
 			? new ApprovalService({
 					run: (options) => {
+						// a saved server is asked only while it is switched on and listened to
+						if (options.target && isServerTarget(options.target)) {
+							if (!claudeServers)
+								throw new Error("This host has no saved servers");
+							return claudeServers.run(options);
+						}
 						const driver = deps.host.terminal;
 						if (!driver.runScript)
 							throw new Error("This host cannot run scripts on a machine");
@@ -2173,13 +2193,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					driverTarget: (target) => (target === "host" ? undefined : target),
 					link: {
-						acquire: (target) => claudeEventsRef?.acquire(target) ?? (() => {}),
-						transport: (target) => claudeEventsRef?.transport(target) ?? "off",
+						acquire: (target) => hubOf(target)?.acquire(target) ?? (() => {}),
+						transport: (target) => hubOf(target)?.transport(target) ?? "off",
 						pluginTrusted: (target) =>
-							claudeEventsRef?.pluginTrusted(target) ?? null,
+							hubOf(target)?.pluginTrusted(target) ?? null,
 					},
 					hookEvents: (target, cb) =>
-						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
+						hubOf(target)?.subscribe(target, cb) ?? (() => {}),
 					sessionName: (id) => terminal.title(id)?.full,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);
@@ -2206,10 +2226,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => {
 			await claudeApprovals.stop();
 		});
-	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*` in the push loop.
-	let claudeServers: ClaudeServers | undefined;
-	const hubOf = (target: string) =>
-		isServerTarget(target) ? claudeServers?.hub : claudeEvents;
 	// The hook events of the neo plugin: one link per watched machine, held by the followers of that machine.
 	const claudeEvents =
 		deps.services?.claudeEvents ??
@@ -2237,9 +2253,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined);
 	claudeEventsRef = claudeEvents;
+	// The chat view works on saved servers too: their scripts, reads and events come from `ClaudeServers`.
+	const chatDriver = () =>
+		routeClaudeDriver(deps.host.terminal, () => claudeServers);
+	const chatEvents = claudeEvents
+		? routeClaudeEvents(claudeEvents, () => claudeServers?.hub)
+		: undefined;
 	// A message that waits for the mod (held while Claude works) keeps its machine's link open for up to 30 minutes, whether a chat view is open or not.
-	if (claudeBridge && claudeEvents) {
-		const letGo = holdLinksWhileOpen(claudeBridge.inbox, claudeEvents);
+	if (claudeBridge && chatEvents) {
+		const letGo = holdLinksWhileOpen(claudeBridge.inbox, chatEvents);
 		app.addHook("onClose", async () => letGo());
 	}
 	app.addHook("onClose", async () => claudeEvents?.stop());
@@ -2247,8 +2269,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.services?.claudeView ??
 		(terminalOn
 			? new ClaudeViewService({
-					driver: () => deps.host.terminal,
-					...(claudeEvents ? { events: claudeEvents } : {}),
+					driver: chatDriver,
+					...(chatEvents ? { events: chatEvents } : {}),
 					...(claudeBridge ? { bridge: claudeBridge.inbox } : {}),
 				})
 			: undefined);
@@ -2256,12 +2278,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Without the mod, a message is typed into the pane (the tmux route): one worker per pane, started by the sender and by the view.
 	const claudeTmux =
 		deps.services?.claudeTmux ??
-		(claudeBridge && claudeView && claudeEvents && deps.host.terminal.runScript
+		(claudeBridge && claudeView && chatEvents && deps.host.terminal.runScript
 			? new TmuxSender({
 					inbox: claudeBridge.inbox,
 					service: claudeView,
-					driver: () => deps.host.terminal,
-					hub: claudeEvents,
+					driver: chatDriver,
+					hub: chatEvents,
 					now: deps.clock,
 				})
 			: undefined);
@@ -2349,6 +2371,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	// "Open in VS Code": code-server on the machine of a terminal session, published as a desktop-only gateway route.
 	let vscode = deps.services?.vscode;
+	// saved servers as places for it (made further down, with the servers): the owner's switch per server
+	let vscodeServers: VsCodeServers | undefined;
 	if (!vscode && terminalOn && config.features.includes("vscode")) {
 		const loginUser = config.loginUser ?? "neo";
 		const hostMachine: VsCodeMachine = {
@@ -2383,9 +2407,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		};
 		const created = new VsCodeService({
 			driver: () => deps.host.terminal,
+			answered: serverAnswered,
 			gateway: () => gateway,
 			locate: (target) => {
 				if (target === "host") return hostMachine;
+				if (isServerTarget(target)) {
+					const server = vscodeServers?.machine(target);
+					if (!server)
+						throw new NeoError("NOT_FOUND", "There is no such server");
+					return server;
+				}
 				const machine = machines?.list().find((m) => m.name === target);
 				const found = machine && machineOf(machine);
 				if (!found)
@@ -2397,6 +2428,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			},
 			locateOwner: (ownerId) => {
 				if (ownerId === "host") return hostMachine;
+				if (isServerTarget(ownerId)) return vscodeServers?.machine(ownerId);
 				const machine = machines?.list().find((m) => m.id === ownerId);
 				return machine && machineOf(machine);
 			},
@@ -2441,11 +2473,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// `terminal.vms` is off. Take them out of the gateway at start (grants already given end by themselves).
 	if (gateway) {
 		const vmsOn = config.features.includes("terminal.vms");
+		const serversOn = config.features.includes("terminal.servers");
 		app.addHook("onReady", async () => {
 			// Decision: each vscode route on its own (the kind has no slots, so route.owner removes exactly that route).
 			for (const route of gateway.routes()) {
 				if (route.owner.kind !== "vscode") continue;
-				if (vscode && (route.owner.id === "host" || vmsOn)) continue;
+				const { id } = route.owner;
+				if (
+					vscode &&
+					(id === "host" || (isServerTarget(id) ? serversOn : vmsOn))
+				)
+					continue;
 				await gateway
 					.removeRoute(route.owner)
 					.catch((error) =>
@@ -2764,12 +2802,25 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const noteVersions =
 		notesBase.versions ??
 		createNoteVersions({ db: deps.db, clock: deps.clock });
+	const reminders =
+		notesBase.reminders ??
+		createReminders({
+			db: deps.db,
+			clock: deps.clock,
+			notify,
+			events: notesBase.events,
+			...(deps.db.$client.memory
+				? {}
+				: { markFile: join(dirname(deps.db.$client.name), "reminders.mark") }),
+			onError: (what, error) => failed(what)(error),
+		});
 	const notes: NotesService = {
 		...notesBase,
 		files: notesFiles,
 		nas: notesBase.nas ?? nasStorage,
 		bind: notesBind,
 		versions: noteVersions,
+		reminders,
 		databases:
 			notesBase.databases ??
 			createNoteDatabases({
@@ -2778,9 +2829,30 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				store: notesBase.store,
 				events: notesBase.events,
 				versions: noteVersions,
+				files: notesFiles?.attachments,
+				reminders,
+				onError: (what, error) => failed(what)(error),
+			}),
+		mentions:
+			notesBase.mentions ??
+			createMentionIndex({
+				db: deps.db,
+				store: notesBase.store,
+				events: notesBase.events,
 				onError: (what, error) => failed(what)(error),
 			}),
 	};
+	if (notesOn) {
+		app.addHook("onReady", async () => notes.mentions?.start());
+		app.addHook("onClose", async () => notes.mentions?.stop());
+		// Beside the start, not in its way.
+		app.addHook("onReady", async () => {
+			void reminders
+				.start()
+				.catch(failed("the reminders could not be started"));
+		});
+		app.addHook("onClose", async () => reminders.stop());
+	}
 	if (notesOn && notesFiles) {
 		// The chosen share cannot be unmounted or removed while the notes keep their files on it.
 		nasStorage.registerUser(notesShareUser(deps.db));
@@ -3334,6 +3406,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		);
 	}
 	// Saved ssh servers (Terminal > Servers) are terminal targets as well, next to everything above.
+	// which saved servers have "VS Code" switched on: their key lines also allow forwarding
+	const vscodeSwitches = new VsCodeSwitches(deps.db, deps.clock);
 	const sshServers =
 		terminalOn && deps.host.sshServers
 			? wireSshServers({
@@ -3348,16 +3422,36 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						endTarget: (target) => {
 							serverFiles?.drop(target);
 							claudeServers?.drop(target);
+							vscodeServers?.drop(target);
 							terminal.endTarget(target);
+							deps.host.terminal.resetServer?.(target);
 						},
 						closeTarget: (target) => {
 							serverFiles?.drop(target);
 							claudeServers?.drop(target);
+							vscodeServers?.drop(target);
 							terminal.closeTarget(target);
+							deps.host.terminal.resetServer?.(target);
 						},
 						endKept: (target) => terminal.endKept(target),
 						askAgain: (target) => terminal.askAgain(target),
+						// a server behind a changed jump host, or one with another sign-in: the terminals stay, what was held open
+						// or allowed for the old way ends, also when only VS Code holds the connection
+						anotherWay: (target) => {
+							serverFiles?.drop(target);
+							claudeServers?.drop(target);
+							vscodeServers?.drop(target);
+							deps.host.terminal.resetServer?.(target);
+							// takes the new way up at once, so that no later look ends what began on it
+							claudeServers?.reconcile();
+						},
 					}),
+					vscode: {
+						forwards: (id) =>
+							config.features.includes("vscode") && vscodeSwitches.on(id),
+						beforeRemove: async (row, who) =>
+							(await vscodeServers?.removing(row, who)) ?? null,
+					},
 				})
 			: undefined;
 	if (sshServers) {
@@ -3375,6 +3469,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.host.terminal.useResolver?.(
 			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
 		);
+		// "VS Code" on saved servers, off until the owner switches it on for one.
+		if (deps.host.terminal.runScript) {
+			const { store, service } = sshServers;
+			vscodeServers = new VsCodeServers({
+				db: deps.db,
+				clock: deps.clock,
+				switches: vscodeSwitches,
+				store,
+				driver: () => deps.host.terminal,
+				keys: () => service,
+				vscode: () => vscode,
+				sessions: () => terminal.list(),
+			});
+		}
 		// Claude Code on saved servers, off until the owner switches it on for one.
 		if (deps.host.terminal.spawnServerScript) {
 			const created = new ClaudeServers({
@@ -3384,6 +3492,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				connections: sshServers.connections,
 				driver: () => deps.host.terminal,
 				sessions: () => terminal.list(),
+				...(claudeApprovals ? { approvals: claudeApprovals } : {}),
+				answered: serverAnswered,
 			});
 			claudeServers = created;
 			app.addHook("onReady", async () => created.start());
@@ -3864,6 +3974,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		boxes,
 		sshServers: sshServers?.service,
 		claudeServers,
+		vscodeServers,
 		hwcheck,
 		vscode,
 		claudeView,
@@ -4490,6 +4601,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		peerAddress: deps.terminal?.peerAddress,
 		revalidateMs: deps.terminal?.revalidateMs,
 		silentAskMs: deps.terminal?.silentAskMs,
+		// typing into a session of a saved server: its Claude Code is tried now, if it was cut off
+		typed: (target) => claudeServers?.wake(target, "press"),
 	});
 
 	if (notesOn && notesFiles) {

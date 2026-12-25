@@ -17,7 +17,8 @@ import { plainError } from "./plain-error";
 /** Typing is not asked about letter by letter. */
 const PAUSE_MS = 150;
 
-function useFound(query: string, kinds: EditorProps["column"]["kinds"]) {
+/** Also the list of a live card. */
+export function useFound(query: string, kinds: EditorProps["column"]["kinds"]) {
 	const api = useNotesApi().things;
 	const [found, setFound] = useState<NotesThingsFound | null>(null);
 	const [problem, setProblem] = useState<string | null>(null);
@@ -49,7 +50,7 @@ function useFound(query: string, kinds: EditorProps["column"]["kinds"]) {
 }
 
 /** This server first, then each kind. */
-function groups(things: readonly NotesThing[]) {
+export function thingGroups(things: readonly NotesThing[]) {
 	const self = things.filter(isSelf);
 	return [
 		...(self.length ? [{ heading: "This server", things: self }] : []),
@@ -106,7 +107,7 @@ export function ThingPicker({ entry, column, save, close }: EditorProps) {
 				onKeyDown={arrows}
 				role="listbox"
 			>
-				{groups(found?.things ?? []).map((group) => (
+				{thingGroups(found?.things ?? []).map((group) => (
 					// biome-ignore lint/a11y/useSemanticElements: a group of options inside a list box
 					<div aria-label={group.heading} key={group.heading} role="group">
 						<div aria-hidden="true" className="menu-h">

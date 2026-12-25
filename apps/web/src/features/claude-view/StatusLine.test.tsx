@@ -57,6 +57,9 @@ describe("statusLabel", () => {
 		expect(statusLabel(status({ state: "unreachable" }), null)).toBe(
 			"Machine not reachable, retrying",
 		);
+		expect(statusLabel(status({ state: "unreachable" }), null, "web-02")).toBe(
+			"web-02 is away, retrying",
+		);
 		expect(
 			statusLabel(status({ state: "unknown" }), summary({ turn: "working" })),
 		).toBe("Working");

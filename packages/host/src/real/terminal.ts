@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn as spawnChild } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
 import { NeoError, SessionId, tmuxName, VSCODE } from "@neo/shared";
@@ -38,6 +38,7 @@ import { type LoginWaiter, loginGates } from "../remote/login-gate.js";
 import { endSsh, runSsh } from "../remote/run-ssh.js";
 import {
 	awaitsLogin,
+	callAsLoginCheck,
 	checkServerHop,
 	execServerSsh,
 	guardedEndpoint,
@@ -45,13 +46,24 @@ import {
 	NOT_SHOWN,
 	noteSshEnded,
 	passServerLogin,
+	type ServerExecResult,
 	type ServerSshDeps,
 	type ServerSshFiles,
 	type ServerSshOptions,
 	serverFailureText,
+	serverMasterArgs,
 	serverSshArgs,
 	sshFailureOf,
 } from "../remote/server-ssh.js";
+import {
+	createSharedSsh,
+	followerArgs,
+	forwardArgs,
+	SHARED_MASTER_SCRIPT,
+	SHARED_READY,
+	type SharedLine,
+	type SharedMaster,
+} from "../remote/shared-ssh.js";
 import { makeSshFiles, parseHostKey, sshOptions } from "../remote/ssh.js";
 import { RemoteError } from "../remote/types.js";
 import {
@@ -61,6 +73,7 @@ import {
 	SOCKET_PATH_MAX,
 	type Tunnel,
 } from "../script.js";
+import { TMUX_LIVE_SETTINGS } from "./tmux-settings.js";
 
 /** The host's tmux settings (installed by the installer) and a VM's (written there by the enrolment, relative to its home). */
 export const HOST_TMUX_CONF = "/usr/share/neo/tmux.conf";
@@ -68,32 +81,33 @@ export const VM_TMUX_CONF = ".config/neo/tmux.conf";
 const tmuxWords = (conf: string) => ["tmux", "-u", "-L", "neo", "-f", conf];
 
 /**
- * tmux settings that must hold in a server that was started before they were added to `install/tmux.conf` (an upgraded
- * host, a machine enrolled earlier): neo sets them on the running server when it creates a session and on its first
- * attach to a target, so nothing has to be restarted (the owner's sessions live on). Each one is also a line of
- * `install/tmux.conf` (a test keeps the two in step).
- *
- * - `set-clipboard external`: tmux passes its own copies (copy mode, `set-buffer -w`, `load-buffer -w -`) on to the terminal
- *   as OSC 52, which is how a copy in the browser terminal reaches neo's clipboard history. Not `on`: with `on` tmux also
- *   answers an OSC 52 read query from any program in the pane with its top paste buffer (checked on tmux 3.5a), and a
- *   query must never be answered. It is tmux's default; setting it explicitly also undoes an `on` set by hand. The outer
- *   TERM is xterm-256color, whose built-in terminal-features already include `clipboard`.
+ * `TMUX_LIVE_SETTINGS` (`tmux-settings.ts`) must hold in a server that was started before they were added to
+ * `install/tmux.conf` (an upgraded host, a machine enrolled earlier): neo runs them on the running server when it creates a
+ * session and on its first attach to a target, so nothing has to be restarted (the owner's sessions live on).
  */
-export const TMUX_LIVE_SETTINGS: ReadonlyArray<readonly [string, string]> = [
-	["set-clipboard", "external"],
-];
+export { TMUX_LIVE_SETTINGS };
 
 /**
- * Appends a line to a machine's copy of the tmux settings unless it is there (the copy is only read when its tmux server
+ * Appends each line to a machine's copy of the tmux settings unless it is there (the copy is only read when its tmux server
  * starts, which a new session of neo always follows with the live settings above; this keeps the file honest too).
  */
-const ENSURE_CONF_LINE =
-	'[ -f "$2" ] || exit 0; grep -qxF "$1" "$2" || printf \'%s\\n\' "$1" >> "$2"';
+const ENSURE_CONF_LINES =
+	'f="$1"; shift; [ -f "$f" ] || exit 0; for l; do grep -qxF -e "$l" "$f" || printf \'%s\\n\' "$l" >> "$f"; done';
 const LOGIN_USER = /^[a-z_][a-z0-9_.-]*$/;
 const SSH_PORT = 22;
 /** How much of a remote command's standard error is kept (for a message about why it failed). */
 const REMOTE_STDERR_BYTES = 64 * 1024;
 const DRAIN_TIMEOUT_MS = 3000;
+/** The master of a shared connection listens within this long, counted from a saved password's login. */
+const MASTER_LIMIT_MS = 30_000;
+/** How long after its ssh has exited a pipe may stay open (the ssh of a jump host under it holds them much longer). */
+const PIPE_GRACE_MS = 500;
+/** The same for a follower, whose pipes the master writes: everything is read long before this. */
+const FOLLOWER_GRACE_MS = 5000;
+/** A forward is asked of the master, which is on this machine. */
+const FORWARD_TIMEOUT_MS = 15_000;
+/** What a follower says when sshd's `MaxSessions` leaves no channel. */
+const NO_SESSION_LEFT = /Session open refused by peer/;
 /** `ssh` itself failed (connection or authentication), as opposed to the remote command. */
 const SSH_FAILED = 255;
 /** What `ssh` itself prints when the server has no such subsystem. */
@@ -360,6 +374,20 @@ export function createRealTerminal(
 	const shellFiles = new Set<Promise<void>>();
 	/** Servers whose tmux settings file was looked after since neod started. */
 	const confWritten = new Set<string>();
+	/** What the owner calls a saved server, as last resolved (for what a call is told while its connection is down). */
+	const serverNames = new Map<string, string>();
+	const nameFor = (target: string) => serverNames.get(target) ?? "The server";
+	const serverAway = (target: string) =>
+		new NeoError("UNAVAILABLE", `${nameFor(target)} does not answer`);
+	/** The shared connections of saved servers: what is held, used or forwarded through goes over one ssh for each. */
+	const shared = createSharedSsh({
+		start: (target, socket, stop) => startMaster(target, socket, stop),
+		away: serverAway,
+		baseDir: options.pinnedKeyDir,
+	});
+	/** The forwards to saved servers, by target and local socket: an old one is cancelled before the next is asked for. */
+	const sharedForwards = new Map<string, () => Promise<void>>();
+	const forwardTurns = new Map<string, Promise<void>>();
 
 	async function endpointOf(targetId: string | undefined): Promise<Endpoint> {
 		if (targetId === undefined || targetId === "host")
@@ -428,6 +456,7 @@ export function createRealTerminal(
 		const jump = server.endpoint.jump
 			? checkServerHop(server.endpoint.jump)
 			: undefined;
+		serverNames.set(targetId, server.label ?? checked.address);
 		return {
 			host: checked.address,
 			port: checked.port,
@@ -443,12 +472,21 @@ export function createRealTerminal(
 		};
 	}
 
-	/** Boxes take terminal sessions and pasted files only: no script, no transcript, no forward and no command of the file browser. Saved servers take sessions, pasted files and sftp. */
+	/**
+	 * Boxes take terminal sessions and pasted files only: no script, no transcript, no forward and no command of the file browser.
+	 * Saved servers take sessions, pasted files and sftp, and a script, a transcript read or a forward only for a caller that
+	 * says `savedServer`: whatever else works on machines must not reach one.
+	 */
 	async function machineEndpointOf(
 		targetId: string | undefined,
+		savedServer?: true,
 	): Promise<Endpoint> {
 		const ep = await endpointOf(targetId);
-		if (ep.server) throw new NeoError("UNAVAILABLE", NOT_ON_SERVERS);
+		if (ep.server) {
+			if (savedServer !== true || ep.target === undefined)
+				throw new NeoError("UNAVAILABLE", NOT_ON_SERVERS);
+			return ep;
+		}
 		if (ep.pinned)
 			throw new NeoError(
 				"INVALID",
@@ -753,6 +791,309 @@ export function createRealTerminal(
 		void signedIn.then(() => pty.kill());
 	}
 
+	// ---- the shared connection of a saved server (`remote/shared-ssh.ts`) ------------------------------------------------
+
+	/** A pipe that outlives its ssh is let go of, so that whoever waits for the end of the process is told. */
+	function closeAfterExit(child: ChildProcess, graceMs: number): void {
+		child.once("exit", () => {
+			const timer = setTimeout(() => {
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+			}, graceMs);
+			timer.unref?.();
+			child.once("close", () => clearTimeout(timer));
+		});
+	}
+
+	/**
+	 * Waits for the master to say that it listens (`result` as of a login check: what it printed, or how it ended). `ended` is
+	 * the end of its ssh, whenever that comes; `said` is what ssh printed until then.
+	 */
+	function untilListening(
+		child: ChildProcess,
+		signedIn: Promise<void> | undefined,
+		stop: AbortSignal,
+	) {
+		let stdout = "";
+		let stderr = "";
+		closeAfterExit(child, PIPE_GRACE_MS);
+		const ended = new Promise<number | null>((resolve) => {
+			child.once("close", (code) => resolve(code));
+			child.once("error", () => resolve(null));
+		});
+		let listening = false;
+		const result = new Promise<ServerExecResult>((resolve) => {
+			child.stdout?.on("data", (chunk: Buffer) => {
+				if (listening) return;
+				stdout = (stdout + chunk.toString("utf8")).slice(-4096);
+				if (!stdout.includes(`${SHARED_READY}\n`)) return;
+				listening = true;
+				resolve({ code: 0, stdout, stderr: "" });
+			});
+			void ended.then((code) =>
+				resolve({ code: code ?? -1, stdout, stderr: stderr }),
+			);
+		});
+		child.stderr?.on("data", (chunk: Buffer) => {
+			if (stderr.length < REMOTE_STDERR_BYTES) stderr += chunk.toString("utf8");
+		});
+		// never written to and never ended: the master's own command lives as long as neod holds this end
+		child.stdin?.on("error", () => {});
+		child.stdout?.on("error", () => {});
+		let over = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const limit = () => {
+			if (over) return;
+			timer = setTimeout(() => child.kill(), MASTER_LIMIT_MS);
+			timer.unref?.();
+		};
+		// with a saved password the sign-in has a limit of its own (the askpass channel ends ssh): this one counts after it
+		if (signedIn) void signedIn.then(limit);
+		else limit();
+		const abort = () => child.kill();
+		stop.addEventListener("abort", abort, { once: true });
+		void result.then(() => {
+			over = true;
+			clearTimeout(timer);
+		});
+		void ended.then(() => stop.removeEventListener("abort", abort));
+		return { result, ended, said: () => stderr };
+	}
+
+	/**
+	 * Signs in to a saved server and leaves ssh listening on `socket`. This is a sign-in like any other: nothing is started for a
+	 * refused password, and with a saved password whose gate is closed this very ssh is the login check, so that one is tried.
+	 */
+	async function startMaster(
+		target: string,
+		socket: string,
+		stop: AbortSignal,
+	): Promise<SharedMaster> {
+		const ep = await endpointOf(target);
+		const server = ep.server;
+		if (!server)
+			throw new NeoError("INVALID", "Only a saved server takes this");
+		const hops = hopsOf(server);
+		const gone = () => new NeoError("UNAVAILABLE", "neod is stopping");
+		let running:
+			| (ReturnType<typeof untilListening> & {
+					child: ChildProcess;
+					files: ServerSshFiles;
+			  })
+			| undefined;
+		const call = async () => {
+			const files = await makeServerSshFiles(
+				guardedEndpoint(server.endpoint, options.gates),
+				options.pinnedKeyDir,
+				{
+					parentOf: options.parentOf,
+					gates: options.gates,
+					loginLimitMs: options.loginLimitMs,
+				},
+			).catch((error) => {
+				throw inWords(server, error);
+			});
+			let child: ChildProcess;
+			try {
+				if (stopping || stop.aborted) throw gone();
+				child = startProcess(
+					files,
+					serverMasterArgs(
+						files,
+						socket,
+						remoteCommand("sh", "-c", SHARED_MASTER_SCRIPT),
+					),
+				);
+			} catch (error) {
+				await files.dispose();
+				throw error;
+			}
+			running = {
+				child,
+				files,
+				...untilListening(child, files.askpass?.signedIn, stop),
+			};
+			return { files, result: await running.result };
+		};
+		/** Ends what was started and takes its files away. */
+		const discard = async () => {
+			if (!running) return;
+			running.child.kill();
+			await running.ended;
+			await running.files.dispose().catch(() => {});
+		};
+		try {
+			const { result } = await callAsLoginCheck(
+				hops,
+				signInOf(server),
+				call,
+				(stdout) => stdout.includes(SHARED_READY),
+			);
+			if (result.code !== 0 || !result.stdout.includes(SHARED_READY)) {
+				const stopped = result.code === -1 && result.stdout === "";
+				const failure =
+					running &&
+					failureOf(
+						ep,
+						running.files,
+						result.code === -1 ? null : result.code,
+						result.stderr,
+						stopped,
+					);
+				if (failure) throw failure;
+				throw new NeoError(
+					"UNAVAILABLE",
+					result.code === -1
+						? `${nameOf(server)} did not answer in time`
+						: `${nameOf(server)} did not open a connection neod can use (exit code ${result.code})`,
+				);
+			}
+		} catch (error) {
+			await discard();
+			throw inWords(server, error);
+		}
+		const master = running as NonNullable<typeof running>;
+		return {
+			ended: master.ended.then(async (code) => {
+				// a connection that dropped closes the gates, so that the next sign-in is checked first
+				noteSshEnded(hops, signInOf(server), master.files, {
+					code,
+					stderr: master.said(),
+				});
+				await master.files.dispose().catch(() => {});
+			}),
+			kill: () => void master.child.kill(),
+			scrub: (text) => scrubbed(master.files, text),
+		};
+	}
+
+	/** One follower: a command over the shared connection. */
+	function follow(line: SharedLine, words: string[]): ChildProcess {
+		const child = spawnProcess(
+			"ssh",
+			followerArgs(line.configFile, remoteCommand(...words)),
+		);
+		closeAfterExit(child, FOLLOWER_GRACE_MS);
+		return child;
+	}
+
+	/** What a follower's exit 255 is: the connection is not there, or sshd had no channel left. Its words are never repeated. */
+	const followerFailure = (target: string, stderr: string): NeoError =>
+		NO_SESSION_LEFT.test(stderr)
+			? new NeoError(
+					"UNAVAILABLE",
+					`${nameFor(target)} has no session left on the shared connection: its sshd allows too few at once (MaxSessions in its sshd_config), or scripts that hang there still hold them`,
+				)
+			: serverAway(target);
+
+	/** A command of a caller that said `savedServer`, over the shared connection. */
+	async function onShared<T>(
+		target: string,
+		signal: AbortSignal | undefined,
+		words: string[],
+		collect: (child: ChildProcess, line: SharedLine) => Promise<T>,
+	): Promise<T> {
+		const line = await shared.channel(target, signal);
+		try {
+			return await collect(follow(line, words), line);
+		} finally {
+			line.release();
+		}
+	}
+
+	/**
+	 * One change of a forward after the other: an opening, or the end of one. So a cancel that comes late finds its own
+	 * forward over already and never meets a newer one on the same local socket.
+	 */
+	function inForwardTurn<T>(key: string, change: () => Promise<T>): Promise<T> {
+		const run = (forwardTurns.get(key) ?? Promise.resolve()).then(change);
+		const done = run.then(
+			() => {},
+			() => {},
+		);
+		forwardTurns.set(key, done);
+		void done.then(() => {
+			if (forwardTurns.get(key) === done) forwardTurns.delete(key);
+		});
+		return run;
+	}
+
+	/** `ssh -L` over the shared connection: asked of the master, and cancelled there when the tunnel is closed. */
+	function openSharedForward(
+		target: string,
+		localSocket: string,
+		remoteSocket: string,
+	): Promise<Tunnel> {
+		const key = `${target}\0${localSocket}`;
+		return inForwardTurn(key, () =>
+			askForward(key, target, localSocket, remoteSocket),
+		);
+	}
+
+	/** The opening itself, in the socket's turn. */
+	async function askForward(
+		key: string,
+		target: string,
+		localSocket: string,
+		remoteSocket: string,
+	): Promise<Tunnel> {
+		// the master takes a second ask for the same forward as done already: the old one goes first
+		await sharedForwards.get(key)?.();
+		const line = await shared.forward(target);
+		const forward = `${localSocket}:${remoteSocket}`;
+		const ask = (op: "forward" | "cancel") => {
+			const child = spawnProcess(
+				"ssh",
+				forwardArgs(line.configFile, op, forward),
+			);
+			closeAfterExit(child, PIPE_GRACE_MS);
+			return collectScript(child, {
+				timeoutMs: FORWARD_TIMEOUT_MS,
+				who: nameFor(target),
+			});
+		};
+		try {
+			const asked = await ask("forward");
+			if (asked.code !== 0)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`neod could not open the connection to the program on ${nameFor(target)}`,
+				);
+		} catch (error) {
+			line.release();
+			throw error;
+		}
+		const listeners: Array<(code: number | null, stderr: string) => void> = [];
+		let over: { code: number | null } | undefined;
+		let ending: Promise<void> | undefined;
+		/** In the socket's turn only. `cancel`: the connection is still there and is told to stop listening. */
+		const stop = (code: number | null, cancel: boolean): Promise<void> => {
+			ending ??= (async () => {
+				if (cancel) await ask("cancel").catch(() => {});
+				await rm(localSocket, { force: true }).catch(() => {});
+				sharedForwards.delete(key);
+				line.release();
+				over = { code };
+				for (const cb of listeners.splice(0)) cb(code, "");
+			})();
+			return ending;
+		};
+		const end = (code: number | null, cancel: boolean) =>
+			inForwardTurn(key, () => stop(code, cancel));
+		sharedForwards.set(key, () => stop(null, true));
+		void line.ended.then(() => end(SSH_FAILED, false));
+		return {
+			close() {
+				void end(null, true);
+			},
+			onExit(cb) {
+				if (over) cb(over.code, "");
+				else listeners.push(cb);
+			},
+			stderr: () => "",
+		};
+	}
+
 	/** One tmux command over ssh without a terminal. Only ssh's own failure throws. */
 	const tmux = async (targetId: string | undefined, ...args: string[]) =>
 		tmuxAt(await endpointOf(targetId), ...args);
@@ -950,42 +1291,41 @@ export function createRealTerminal(
 	/** True when the settings are on the running server (and in a machine's file). */
 	async function applySettings(ep: Endpoint): Promise<boolean> {
 		try {
-			const args = TMUX_LIVE_SETTINGS.flatMap(([name, value], i) => [
+			// `if-shell -F 1 <line>`: tmux reads the line as it reads its settings file.
+			const args = TMUX_LIVE_SETTINGS.flatMap((line, i) => [
 				...(i === 0 ? [] : [";"]),
-				"set-option",
-				"-g",
-				name,
-				value,
+				"if-shell",
+				"-F",
+				"1",
+				line,
 			]);
 			const applied = await tmuxAt(ep, ...args);
 			if (applied.code !== 0) return false;
 			if (ep.vm || ep.server) {
-				for (const [name, value] of TMUX_LIVE_SETTINGS) {
-					// files of their own for each call: a folder with a saved password is for one ssh
-					const files = await openIdentity(ep);
-					try {
-						const result = await execOn(
+				// a folder with a saved password is for one ssh
+				const files = await openIdentity(ep);
+				try {
+					const result = await execOn(
+						files,
+						sshArgsFor(
+							ep,
 							files,
-							sshArgsFor(
-								ep,
-								files,
-								false,
-								remoteCommand(
-									"sh",
-									"-c",
-									ENSURE_CONF_LINE,
-									"neo-conf",
-									`set -g ${name} ${value}`,
-									VM_TMUX_CONF,
-								),
+							false,
+							remoteCommand(
+								"sh",
+								"-c",
+								ENSURE_CONF_LINES,
+								"neo-conf",
+								VM_TMUX_CONF,
+								...TMUX_LIVE_SETTINGS,
 							),
-						);
-						// a refused password is marked wherever it shows up
-						if (ep.server)
-							failureOf(ep, files, result.code, result.stderr, silent(result));
-					} finally {
-						await files.dispose();
-					}
+						),
+					);
+					// a refused password is marked wherever it shows up
+					if (ep.server)
+						failureOf(ep, files, result.code, result.stderr, silent(result));
+				} finally {
+					await files.dispose();
 				}
 			}
 			return true;
@@ -1174,6 +1514,50 @@ export function createRealTerminal(
 			// A key file that cannot be removed is not the caller's problem here: `exited` never rejects.
 			await files.dispose().catch(() => {});
 			return result;
+		});
+		return {
+			stdin: child.stdin as Writable,
+			stdout: child.stdout as Readable,
+			exited,
+			kill: () => {
+				child.stdin?.destroy();
+				child.kill();
+			},
+		};
+	}
+
+	/** A follower as the caller's `RemoteProcess` (`spawnServerScript` while the server is held): it has no sign-in of its own. */
+	async function followedProcess(
+		target: string,
+		words: string[],
+	): Promise<RemoteProcess> {
+		const line = await shared.channel(target);
+		let child: ChildProcess;
+		try {
+			child = follow(line, words);
+		} catch (error) {
+			line.release();
+			throw error;
+		}
+		let stderr = "";
+		child.stderr?.on("data", (chunk: Buffer) => {
+			if (stderr.length < REMOTE_STDERR_BYTES) stderr += chunk.toString("utf8");
+		});
+		child.stdin?.on("error", () => {});
+		child.stdout?.on("error", () => {});
+		const exited = new Promise<RemoteExit>((resolve) => {
+			const over = (code: number | null) => {
+				line.release();
+				resolve({
+					code,
+					stderr: "",
+					...(code === SSH_FAILED
+						? { failure: followerFailure(target, stderr) }
+						: {}),
+				});
+			};
+			child.once("error", () => over(null));
+			child.once("close", over);
 		});
 		return {
 			stdin: child.stdin as Writable,
@@ -1584,7 +1968,36 @@ export function createRealTerminal(
 		},
 
 		async runScript(run) {
-			const ep = await machineEndpointOf(run.target);
+			const ep = await machineEndpointOf(run.target, run.savedServer);
+			if (ep.server) {
+				const target = ep.target as string;
+				const words = [
+					"sh",
+					"-c",
+					run.script,
+					"neo-script",
+					...(run.args ?? []),
+				];
+				return onShared(target, run.signal, words, async (child, line) => {
+					const onLine = run.onLine;
+					const result = await collectScript(child, {
+						who: nameFor(target),
+						stdin: run.stdin,
+						timeoutMs: run.timeoutMs,
+						signal: run.signal,
+						onLine: onLine && ((text) => onLine(line.scrub(text))),
+						onExit: (code, stderr) => {
+							if (code === SSH_FAILED) throw followerFailure(target, stderr);
+						},
+					});
+					// nothing of a server's error output is kept
+					return {
+						code: result.code,
+						stdout: line.scrub(result.stdout),
+						stderr: "",
+					};
+				});
+			}
 			const files = await openIdentity(ep);
 			try {
 				const remote = remoteCommand(
@@ -1611,7 +2024,29 @@ export function createRealTerminal(
 
 		async readClaudeTranscript(read) {
 			checkClaudeRead(read);
-			const ep = await machineEndpointOf(read.target);
+			const ep = await machineEndpointOf(read.target, read.savedServer);
+			if (ep.server) {
+				const target = ep.target as string;
+				const words = [
+					"sh",
+					"-c",
+					CLAUDE_READ_SCRIPT,
+					"neo-script",
+					...claudeReadArgs(read),
+				];
+				return onShared(target, read.signal, words, async (child) => {
+					const result = await collectBytes(child, {
+						who: nameFor(target),
+						maxBytes: read.maxBytes,
+						timeoutMs: read.timeoutMs ?? CLAUDE_READ_TIMEOUT_MS,
+						signal: read.signal,
+						onExit: (code, stderr) => {
+							if (code === SSH_FAILED) throw followerFailure(target, stderr);
+						},
+					});
+					return parseClaudeRead(result.code, result.stdout);
+				});
+			}
 			const files = await openIdentity(ep);
 			try {
 				const remote = remoteCommand(
@@ -1636,9 +2071,11 @@ export function createRealTerminal(
 			}
 		},
 
-		async openTunnel({ target, localSocket, remoteSocket }) {
+		async openTunnel({ target, localSocket, remoteSocket, savedServer }) {
 			// Both paths go into one ssh option (`-L local:remote`): plain absolute paths, nothing that ssh could split or expand.
 			checkSocketPaths(localSocket, remoteSocket);
+			if (savedServer === true && SERVER_TARGET.test(target))
+				return openSharedForward(target, localSocket, remoteSocket);
 			return openForward(target, [
 				// Replace a socket left behind by a forward that was killed; the file is made 0660 (owner and group:
 				// the group of the directory it lies in is the one that may open it, nobody else).
@@ -1694,6 +2131,14 @@ export function createRealTerminal(
 			const ep = await endpointOf(target);
 			const server = ep.server;
 			if (!server) throw notAServer();
+			if (shared.active(target))
+				return followedProcess(target, [
+					"sh",
+					"-c",
+					script,
+					"neo-script",
+					...(args ?? []),
+				]);
 			let held: SshFiles | undefined;
 			const child = await pipedProcess(ep, (files) => {
 				held = files;
@@ -1749,6 +2194,19 @@ export function createRealTerminal(
 			);
 		},
 
+		holdServer(target) {
+			if (!SERVER_TARGET.test(target))
+				throw new NeoError(
+					"INVALID",
+					"Only a saved server has a shared connection",
+				);
+			return shared.hold(target);
+		},
+
+		resetServer(target, resetOptions) {
+			shared.reset(target, resetOptions);
+		},
+
 		async removePaste(target, name) {
 			await pasteOneShot(target, "remove", name);
 		},
@@ -1785,6 +2243,7 @@ export function createRealTerminal(
 					...attached.values(),
 					...shellFiles,
 					...settling.values(),
+					shared.drain(),
 				]),
 				new Promise<void>((resolve) => {
 					timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);

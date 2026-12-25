@@ -15,6 +15,7 @@ import {
 } from "platejs/react";
 import * as React from "react";
 import { stillThere, takeUp } from "@/features/notes/editor/block-ids-drag";
+import { TAB, TAB_TITLE } from "@/features/notes/editor/drawn-transforms";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -46,6 +47,9 @@ export const BlockDraggable: RenderNodeWrapper = (props) => {
 			if (block) {
 				return true;
 			}
+			// The blocks in a tab; its name is moved with the tab.
+			const [parent] = editor.api.node<TElement>(path.slice(0, -1)) ?? [];
+			if (parent?.type === TAB && element.type !== TAB_TITLE) return true;
 		}
 		if (path.length === 4 && !isType(editor, element, UNDRAGGABLE_KEYS)) {
 			const block = editor.api.some({
@@ -90,6 +94,7 @@ function Draggable(props: PlateElementProps) {
 			},
 		});
 
+	// In a column or in a tab: both are three deep.
 	const isInColumn = path.length === 3;
 	const isInTable = path.length === 4;
 

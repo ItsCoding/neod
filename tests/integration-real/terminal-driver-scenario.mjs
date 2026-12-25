@@ -4,6 +4,7 @@
 //
 //   node terminal-driver-scenario.mjs one <cwd with hostile characters>   create, type, detach, reattach, mirror, capture
 //   node terminal-driver-scenario.mjs two                                  after `systemctl restart neo`: the session is still there
+//   node terminal-driver-scenario.mjs copy <id> <all|some>                 mouse selections in the session and what they copy
 //
 // Prints `CHECKPOINT <name>` and waits for a line on stdin there (the test inspects tmux meanwhile), and a last line
 // `RESULT <json>` with what it observed.
@@ -251,6 +252,41 @@ if (mode === "one") {
 	await checkpoint("allow");
 
 	// The session stays for phase two.
+} else if (mode === "copy") {
+	// A session that runs the case screen is there already (the test made it). Mouse reports go in through the attachment,
+	// the OSC 52 that comes out of it is what neo would put on the clipboard.
+	const [, , , id, which] = process.argv;
+	const cases = await import("./terminal-copy-cases.mjs");
+	const attachment = await terminal.attach(id, {
+		mode: "control",
+		cols: cases.COLS,
+		rows: cases.ROWS,
+	});
+	const out = watch(attachment);
+	await checkpoint("attached");
+	result.shown = await sees(out, "last line");
+	const copies = () =>
+		Array.from(
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: OSC 52
+			out.text().matchAll(/\x1b\]52;[^;]*;([A-Za-z0-9+/=]*)\x07/g),
+			(match) => Buffer.from(match[1], "base64").toString("utf8"),
+		);
+	const drive = cases.copyDriver({
+		write: (data) => attachment.write(data),
+		copies,
+		sleep,
+		held: (name) => checkpoint("held", encodeURIComponent(name)),
+		mode: (name) => checkpoint("mode", encodeURIComponent(name)),
+	});
+	if (which === "all") {
+		result.normal = await drive.cases();
+		result.scrolled = await drive.cases(cases.SCROLLED, true);
+		result.keyboard = await drive.keyboard();
+		result.loads = await drive.loads();
+		await checkpoint("leaving");
+		result.left = await drive.left();
+	} else result.normal = await drive.cases(cases.SCROLLED);
+	attachment.close();
 } else if (mode === "two") {
 	const id = process.argv[3];
 	result.listed = (await terminal.list()).some((s) => s.id === id);

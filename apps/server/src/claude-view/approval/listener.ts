@@ -9,6 +9,13 @@ import type { ApprovalConnection } from "./inbox.js";
 // then it is closed. Everything that arrives is untrusted text from the machine's login user; it is only framed here (size and
 // time limits) and handed on as a string.
 
+/** The limits of the hooks' requests, here and in the listener of a saved server (`../server-listener.ts`). */
+export const APPROVAL_SOCKET_LIMITS = {
+	connections: 32,
+	lineBytes: 1_048_576,
+	firstLineMs: 10_000,
+} as const;
+
 export interface ListenerOptions {
 	dir: string;
 	target: string;
@@ -83,8 +90,8 @@ export async function listenApprovals(
 	o: ListenerOptions,
 ): Promise<{ path: string; close(): Promise<void> }> {
 	const path = localSocketPath(o.dir, o.target);
-	const firstLineMs = o.firstLineMs ?? 10_000;
-	const maxLineBytes = o.maxLineBytes ?? 1_048_576;
+	const firstLineMs = o.firstLineMs ?? APPROVAL_SOCKET_LIMITS.firstLineMs;
+	const maxLineBytes = o.maxLineBytes ?? APPROVAL_SOCKET_LIMITS.lineBytes;
 	await mkdir(o.dir, { recursive: true, mode: 0o700 });
 	await chmod(o.dir, 0o700);
 	// a socket a crashed neo left is replaced; anything else at the path stops the listen
@@ -138,7 +145,8 @@ export async function listenApprovals(
 			}
 		});
 	});
-	server.maxConnections = o.maxConnections ?? 32;
+	server.maxConnections =
+		o.maxConnections ?? APPROVAL_SOCKET_LIMITS.connections;
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
 		server.listen(path, () => resolve());

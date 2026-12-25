@@ -53,6 +53,10 @@ export interface ApprovalView {
 	reasons: CriticalReason[];
 	/** A read of a path outside the project: a note on the card, no factor. */
 	readsOutside?: true;
+	/**
+	 * A saved server: its verdict goes over a connection neod cannot see to the end of, so the card says that it was sent.
+	 */
+	server?: true;
 	display: ApprovalDisplay;
 	suggestions: SuggestionView[];
 }
@@ -67,6 +71,8 @@ export interface ArmView {
 	socket: "ready" | "down";
 	/** Whether the plugin on the machine carries the decision hook: `outdated` means neo's plugin there is not the installed current one. */
 	hook: "ready" | "outdated" | "unknown";
+	/** The session is on a saved ssh server: the card names the way there and the place of its plugin accordingly. */
+	server?: true;
 }
 
 export interface ApprovalsMessage {

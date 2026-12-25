@@ -108,9 +108,9 @@ describe("NOTIFICATION_GROUPS", () => {
 			"claude.finished",
 			"claude.failed",
 		]);
-		expect(
-			[...NOTIFICATION_GROUPS.backups, ...NOTIFICATION_GROUPS.claude].sort(),
-		).toEqual([...NotificationEvent.options].sort());
+		expect(Object.values(NOTIFICATION_GROUPS).flat().sort()).toEqual(
+			[...NotificationEvent.options].sort(),
+		);
 	});
 
 	test("every kind has a label with a title and a hint", () => {

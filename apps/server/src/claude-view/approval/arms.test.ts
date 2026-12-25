@@ -155,6 +155,23 @@ describe("ApprovalArms", () => {
 		});
 	});
 
+	it("names a saved server as one in its refusals", async () => {
+		const s = setup();
+		const server = "srv-0123abcd";
+		s.failProbes(true);
+		await expect(s.arms.prepare(server, T1)).rejects.toThrow(
+			"The server is not reachable.",
+		);
+		s.failProbes(false);
+		s.setArmCode(1);
+		await expect(arm(s, server, T1)).rejects.toThrow(
+			"neod could not reach the server to switch this on.",
+		);
+		await expect(arm(s, "vm1", T1)).rejects.toThrow(
+			"neod could not reach the machine to switch this on.",
+		);
+	});
+
 	it("commit syncs the armed ids, holds the link and records the project root", async () => {
 		const s = setup();
 		const record = await arm(s, "host", T1);

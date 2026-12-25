@@ -5,6 +5,7 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
+import { NotesNotifyCard } from "@/features/notes/NotesNotifyCard";
 import { ClaudeNotifyCard } from "./ClaudeNotifyCard";
 import { EmailCard } from "./EmailCard";
 import { LogCard } from "./LogCard";
@@ -38,6 +39,10 @@ export function NotificationsPage() {
 				/>
 				<PushCard devices={view.data.push.devices} />
 				<ClaudeNotifyCard
+					events={view.data.events}
+					pushDevices={view.data.push.devices.length}
+				/>
+				<NotesNotifyCard
 					events={view.data.events}
 					pushDevices={view.data.push.devices.length}
 				/>

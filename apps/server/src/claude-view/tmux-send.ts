@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { RunScriptResult } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { isServerTarget, NeoError } from "@neo/shared";
 import type { LiveSession } from "./locate.js";
 import {
 	classifyScreen,
@@ -152,6 +152,12 @@ const HINTS = {
 
 const where = (io: TmuxIo) =>
 	io.target !== undefined ? { target: io.target } : {};
+
+/** The sentence of a refusal; a saved server is not "the machine". */
+const hintOf = (io: TmuxIo, reason: keyof typeof HINTS): string =>
+	reason === "unreachable" && isServerTarget(io.target ?? "")
+		? "The server did not answer."
+		: HINTS[reason];
 
 function fail(
 	reason: TmuxRefusal,
@@ -474,7 +480,7 @@ export async function stopViaTmux(
 		if (!seen.ok)
 			return refuse(
 				seen.reason === "stopped" ? "not-live" : seen.reason,
-				HINTS[seen.reason],
+				hintOf(io, seen.reason),
 			);
 		if (!sameSession(seen.look, input.session))
 			return refuse("not-live", HINTS["not-live"]);
@@ -502,11 +508,14 @@ export async function stopViaTmux(
 			return refuse("not-busy", "Claude is not working right now.");
 		if (key.code !== 0) {
 			const reason = scriptFailure(key);
-			return refuse(reason === "stopped" ? "not-live" : reason, HINTS[reason]);
+			return refuse(
+				reason === "stopped" ? "not-live" : reason,
+				hintOf(io, reason),
+			);
 		}
 		return { ok: true };
 	} catch {
-		return refuse("unreachable", HINTS.unreachable);
+		return refuse("unreachable", hintOf(io, "unreachable"));
 	}
 }
 
@@ -619,7 +628,7 @@ export async function closeOverlay(
 		if (!seen.ok)
 			return refuse(
 				seen.reason === "stopped" ? "not-live" : seen.reason,
-				HINTS[seen.reason],
+				hintOf(io, seen.reason),
 			);
 		if (!sameSession(seen.look, input.session))
 			return refuse("not-live", HINTS["not-live"]);
@@ -658,10 +667,13 @@ export async function closeOverlay(
 			);
 		if (key.code !== 0) {
 			const reason = scriptFailure(key);
-			return refuse(reason === "stopped" ? "not-live" : reason, HINTS[reason]);
+			return refuse(
+				reason === "stopped" ? "not-live" : reason,
+				hintOf(io, reason),
+			);
 		}
 		return { ok: true };
 	} catch {
-		return refuse("unreachable", HINTS.unreachable);
+		return refuse("unreachable", hintOf(io, "unreachable"));
 	}
 }

@@ -6,8 +6,27 @@ import type { NotesThing, NotesThingRef } from "@neo/shared";
 const REFRESH_MS = 12_000;
 /** Things that appear together are asked for together. */
 const GATHER_MS = 50;
-/** More than this go into several requests, which also keeps each address short. */
+/** More than this go into several requests; so do long ids, which would not fit in one address. */
 const CHUNK = 100;
+const CHUNK_CHARS = 6000;
+
+/** The refs in requests the server takes. */
+function chunks(refs: NotesThingRef[]): NotesThingRef[][] {
+	const all: NotesThingRef[][] = [];
+	let size = 0;
+	for (const ref of refs) {
+		const chars = encodeURIComponent(JSON.stringify(ref)).length;
+		const last = all.at(-1);
+		if (!last || last.length >= CHUNK || size + chars > CHUNK_CHARS) {
+			all.push([ref]);
+			size = chars;
+		} else {
+			last.push(ref);
+			size += chars;
+		}
+	}
+	return all;
+}
 
 export type ThingStatusApi = {
 	status(input: { refs: NotesThingRef[] }): Promise<{ things: NotesThing[] }>;
@@ -60,10 +79,8 @@ export function createThingFeed(api: ThingStatusApi, now: () => number) {
 			again = undefined;
 		}
 		try {
-			for (let i = 0; i < refs.length; i += CHUNK) {
-				const { things } = await api.status({
-					refs: refs.slice(i, i + CHUNK),
-				});
+			for (const some of chunks(refs)) {
+				const { things } = await api.status({ refs: some });
 				for (const thing of things) known.set(thingKey(thing), thing);
 			}
 			if (whole || at === null) at = now();

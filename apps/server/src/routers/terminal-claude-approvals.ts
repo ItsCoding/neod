@@ -16,13 +16,14 @@ import {
 	claudeAudit as audit,
 	checked,
 	claudeProcedure,
+	pressed,
 } from "./claude-procedure.js";
 
 // Answering the dialogs of Claude Code from the chat view. Every call goes through `claudeProcedure` (the terminal's
 // access and transport rules, the panel session only: never an API token, never an Assistant run) and `checked` (the session
-// exists, runs and lives on the host or on a machine). The machine and the Claude session are resolved on the server; the client
-// names only the neo terminal session and the request neo showed it. The audit rows carry ids and enums, never what was asked or
-// answered; the answer's own row is written by the service.
+// exists, runs and lives on the host, on a machine, or on a saved server with the switch on). Where it lives and the Claude
+// session are resolved by neod; the client names only the neo terminal session and the request neo showed it. The audit rows
+// carry ids and enums, never what was asked or answered; the answer's own row is written by the service.
 
 function serviceOf(ctx: Context): ApprovalService {
 	const service = ctx.services?.claudeApprovals;
@@ -54,7 +55,8 @@ export const terminalClaudeApprovalsRouter = router({
 	arm: claudeProcedure
 		.input(ClaudeApprovalsArmInput)
 		.mutation(async ({ ctx, input }) => {
-			const { target } = await checked(ctx, input.id);
+			const target = (await checked(ctx, input.id)).target;
+			pressed(ctx, target);
 			const service = serviceOf(ctx);
 			const plan = await service.prepareArm(target, input.id);
 			await service.commitArm(plan, input.scope);
@@ -70,7 +72,8 @@ export const terminalClaudeApprovalsRouter = router({
 	disarm: claudeProcedure
 		.input(SessionIdInput)
 		.mutation(async ({ ctx, input }) => {
-			const { target } = await checked(ctx, input.id);
+			const target = (await checked(ctx, input.id)).target;
+			pressed(ctx, target);
 			const service = serviceOf(ctx);
 			await service.disarm(input.id, "owner");
 			audit(ctx, "claude.approvals.disarm", input.id, { machine: target });
@@ -97,7 +100,7 @@ export const terminalClaudeApprovalsRouter = router({
 	answer: claudeProcedure
 		.input(ClaudeApprovalAnswerInput)
 		.mutation(async ({ ctx, input }) => {
-			await checked(ctx, input.id);
+			pressed(ctx, (await checked(ctx, input.id)).target);
 			const service = serviceOf(ctx);
 			const actor = auditActor(ctx);
 			return service.answer(

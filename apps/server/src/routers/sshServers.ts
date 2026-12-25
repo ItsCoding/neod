@@ -16,6 +16,7 @@ import {
 	SshServerUpdateInput,
 	SshServerUpdateResult,
 	SshServerView,
+	SshServerVsCode,
 } from "@neo/shared";
 import { z } from "zod";
 import { actorName } from "../auth/audit.js";
@@ -63,6 +64,21 @@ function claudeOf(ctx: Context) {
 		throw new NeoError(
 			"UNAVAILABLE",
 			"Claude Code is not available for saved servers on this host",
+		);
+	return service;
+}
+
+function vscodeOf(ctx: Context) {
+	const features = ctx.deps.config.features;
+	const service = ctx.services.vscodeServers;
+	if (
+		!service ||
+		!features.includes("vscode") ||
+		!features.includes("terminal.servers")
+	)
+		throw new NeoError(
+			"UNAVAILABLE",
+			"VS Code is not available for saved servers on this host",
 		);
 	return service;
 }
@@ -141,7 +157,7 @@ export const sshServersRouter = router({
 		.output(SshServerRemoveResult)
 		.mutation(({ ctx, input }) => serviceOf(ctx).remove(input, who(ctx))),
 
-	// "Claude Code" in a server's details: state and push only, off until the owner switches it on.
+	// "Claude Code" in a server's details: state, push and the chat view, off until the owner switches it on.
 	claude: act
 		.input(SshServerIdInput.extend({ look: z.boolean().optional() }))
 		.output(SshServerClaude)
@@ -160,4 +176,18 @@ export const sshServersRouter = router({
 		.input(SshServerIdInput)
 		.output(SshServerClaude)
 		.mutation(({ ctx, input }) => claudeOf(ctx).disable(input.id, who(ctx))),
+
+	// "VS Code" in a server's details: off until the owner switches it on.
+	vscode: act
+		.input(SshServerIdInput)
+		.output(SshServerVsCode)
+		.query(({ ctx, input }) => vscodeOf(ctx).view(input.id)),
+	vscodeOn: critical
+		.input(SshServerIdInput)
+		.output(SshServerVsCode)
+		.mutation(({ ctx, input }) => vscodeOf(ctx).enable(input.id, who(ctx))),
+	vscodeOff: critical
+		.input(SshServerIdInput)
+		.output(SshServerVsCode)
+		.mutation(({ ctx, input }) => vscodeOf(ctx).disable(input.id, who(ctx))),
 });

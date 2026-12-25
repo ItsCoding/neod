@@ -5,7 +5,7 @@ import { copyText } from "@/lib/hooks";
 import {
 	buildCopy,
 	type CopyNode,
-	hasOwnPicture,
+	needsOwnCopy,
 	type PictureBytes,
 } from "../editor/copy-pictures";
 import { leftOutMessage } from "../editor/use-copy-pictures";
@@ -36,14 +36,14 @@ export async function copyContent(
 		const fragment = encoded(content);
 		data.setData("application/x-slate-fragment", fragment);
 		const nodes = withoutIds(content) as CopyNode[];
-		if (pictures && hasOwnPicture(nodes)) {
-			const made = buildCopy(nodes, fragment, pictures.of);
+		if (needsOwnCopy(nodes)) {
+			const made = buildCopy(nodes, fragment, pictures?.of ?? (() => null));
 			data.setData("text/html", made.html);
 			data.setData("text/plain", made.text);
 			// for a terminal's Ctrl+Shift+V, which gets the text alone
 			rememberCopy(made.text, made.html);
 			if (made.tooMany + made.notLoaded > 0)
-				pictures.leftOut(leftOutMessage(made.tooMany, made.notLoaded));
+				pictures?.leftOut(leftOutMessage(made.tooMany, made.notLoaded));
 		} else {
 			data.setData("text/plain", text);
 			if (html)

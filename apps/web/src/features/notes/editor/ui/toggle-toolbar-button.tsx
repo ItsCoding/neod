@@ -14,7 +14,12 @@ export function ToggleToolbarButton(
 	const { props: buttonProps } = useToggleToolbarButton(state);
 
 	return (
-		<ToolbarButton {...props} {...buttonProps} tooltip="Toggle">
+		<ToolbarButton
+			{...props}
+			{...buttonProps}
+			aria-label="Fold-out"
+			tooltip="Fold-out"
+		>
 			<ListCollapseIcon />
 		</ToolbarButton>
 	);

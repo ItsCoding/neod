@@ -1226,3 +1226,111 @@ describe("secrets", () => {
 			}
 	});
 });
+
+// What neod holds open, or was allowed, for a server belongs to the way it is reached by (`way.ts`): the session list hears of
+// every server whose way a change made another one, the servers behind a jump host included.
+describe("another way to a server", () => {
+	const ways = (t: ReturnType<typeof setup>) => {
+		const found = t.events
+			.filter((e) => e.startsWith("way "))
+			.map((e) => e.slice(4))
+			.sort();
+		t.events.length = 0;
+		return found;
+	};
+
+	/** A jump host with two servers behind it, and one that is reached directly. */
+	const behind = async (t: ReturnType<typeof setup>) => {
+		const jump = (await t.bastion()).id;
+		const web = (
+			await t.service.add(t.addInput({ jumpId: jump, name: "web-02" }), WHO)
+		).id;
+		const db = (
+			await t.service.add(
+				t.addInput({ name: "db-01", address: "192.168.1.51", jumpId: jump }),
+				WHO,
+			)
+		).id;
+		await t.service.add(t.addInput({ name: "direct" }), WHO);
+		t.events.length = 0;
+		return { jump, web, db };
+	};
+
+	test("a moved jump host, and its newly trusted key: the servers behind it too", async () => {
+		const t = setup();
+		const { jump, web, db } = await behind(t);
+		t.driver.hosts["bastion2.example.com"] = {
+			letter: "n",
+			password: JUMP_PASSWORD,
+		};
+		await t.service.update({ id: jump, address: "bastion2.example.com" }, WHO);
+		expect(ways(t)).toEqual([jump, web, db].sort());
+		await t.service.trustHostKey(
+			{ id: jump, fingerprint: hostKey("n").fingerprint },
+			WHO,
+		);
+		expect(ways(t)).toEqual([jump, web, db].sort());
+	});
+
+	test("a jump host with another user, or another saved password", async () => {
+		const t = setup();
+		const { jump, web, db } = await behind(t);
+		t.clock.now += 1_000;
+		await t.service.setPassword({ id: jump, password: JUMP_PASSWORD }, WHO);
+		expect(ways(t)).toEqual([jump, web, db].sort());
+		await t.service.update({ id: jump, user: "other" }, WHO);
+		expect(ways(t)).toEqual([jump, web, db].sort());
+	});
+
+	test("another address, port, user, jump host or sign-in of one server", async () => {
+		const t = setup();
+		const jump = (await t.bastion()).id;
+		const { id } = await t.withPassword();
+		t.events.length = 0;
+		for (const change of [
+			{ address: "192.168.1.51" },
+			{ port: 2222 },
+			{ user: "other" },
+			{ jumpId: jump },
+			{ jumpId: null },
+		]) {
+			await t.service.update({ id, ...change }, WHO);
+			expect(ways(t)).toEqual([id]);
+		}
+	});
+
+	test("a saved password that is replaced, removed or given up for a key", async () => {
+		const t = setup();
+		const { id } = await t.withPassword();
+		t.events.length = 0;
+		t.clock.now += 1_000;
+		await t.service.setPassword({ id, password: PASSWORD }, WHO);
+		expect(ways(t)).toEqual([id]);
+		await t.service.useKeyInstead(id, WHO);
+		expect(ways(t)).toEqual([id]);
+		t.clock.now += 1_000;
+		await t.service.setPassword({ id, password: PASSWORD }, WHO);
+		expect(ways(t)).toEqual([id]);
+		t.service.removePassword(id, WHO);
+		expect(ways(t)).toEqual([id]);
+	});
+
+	test("nothing for a change that leaves the way as it was", async () => {
+		const t = setup();
+		const { jump, web } = await behind(t);
+		await t.service.update(
+			{ id: jump, name: "bastion-2", colour: "red", group: "Home" },
+			WHO,
+		);
+		await t.service.update({ id: web, name: "web-03", keep: "neod" }, WHO);
+		t.clock.now += 1_000;
+		t.service.retryPassword(jump, WHO);
+		await t.service.trustHostKey(
+			{ id: web, fingerprint: hostKey("a").fingerprint },
+			WHO,
+		);
+		await t.service.installKey({ id: web, password: PASSWORD }, WHO);
+		await t.service.test(web);
+		expect(ways(t)).toEqual([]);
+	});
+});

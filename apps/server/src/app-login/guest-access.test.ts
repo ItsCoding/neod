@@ -102,6 +102,19 @@ describe("which guest may open which address", () => {
 		expect(w.db.select().from(appAccess).all()).toEqual([]);
 	});
 
+	// the same rules as a machine's: by the kind of the owner, never by what runs behind it
+	test("the VS Code of a saved server is never given either, also not by a right that was written for it", () => {
+		const w = world();
+		const owner = { kind: "vscode" as const, id: "srv-0a1b2c3d" };
+		const route = w.address(owner, "code-srv-0a1b2c3d", "neo");
+		expect(shareable([route])).toEqual([]);
+		expect(code(() => giveAccess(w.db, T0, w.robin, route, by))).toBe(
+			"INVALID",
+		);
+		expect(mayOpen(w.db, w.robin, owner)).toBe(false);
+		expect(accessOf(w.db, w.robin, w.routes.list())).toEqual([]);
+	});
+
 	test("giving an app leaves its address as it is", () => {
 		const w = world();
 		const route = w.address(w.immich, "immich", "neo");

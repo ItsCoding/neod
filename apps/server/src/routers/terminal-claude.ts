@@ -29,6 +29,7 @@ import {
 	claudeAudit as audit,
 	checked,
 	claudeProcedure,
+	pressed,
 } from "./claude-procedure.js";
 import { terminalClaudeApprovalsRouter } from "./terminal-claude-approvals.js";
 import { terminalClaudePluginRouter } from "./terminal-claude-plugin.js";
@@ -131,6 +132,7 @@ async function sendTargetOf(
 	id: string,
 ): Promise<{ to: SendTarget; machine: string }> {
 	const { service, target } = await checked(ctx, id);
+	pressed(ctx, target);
 	const claudeSession = await service.claudeSessionOf(target, id);
 	return {
 		to: { target, terminalId: id, claudeSession },
@@ -157,15 +159,12 @@ export const terminalClaudeRouter = router({
 		.output(ClaudeProbe)
 		.query(async ({ ctx, input }) => {
 			const found = await checked(ctx, input.id, true);
-			if (found !== "container")
-				return found.service.probe(found.target, input.id);
-			// a saved server whose "Claude Code" switch is on says the state, and nothing else of the chat view
-			const target = ctx.terminal?.get(input.id)?.target;
-			const state =
-				target && isServerTarget(target)
-					? await ctx.services.claudeServers?.state(target, input.id)
-					: undefined;
-			return { present: false, state: state ?? "none" };
+			if (found === "container") return { present: false, state: "none" };
+			// a saved server is looked at over its own, rarer look (`ClaudeServers`)
+			const servers = ctx.services.claudeServers;
+			if (servers && isServerTarget(found.target))
+				return servers.probe(found.target, input.id);
+			return found.service.probe(found.target, input.id);
 		}),
 
 	/** The snapshot of the thread, then its patches and the status, until the client leaves. */
@@ -387,6 +386,7 @@ export const terminalClaudeRouter = router({
 		.output(ClaudeCloseResult)
 		.mutation(async ({ ctx, input }) => {
 			const { target } = await checked(ctx, input.id);
+			pressed(ctx, target);
 			const closed = await tmuxOf(ctx).closeOverlay(
 				target,
 				input.id,

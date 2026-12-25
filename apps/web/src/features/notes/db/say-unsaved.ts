@@ -37,6 +37,14 @@ export function useSayUnsaved() {
 	const toast = useToast();
 	return {
 		kept: (what: string) => toast(keptMessage(what), { kind: "warn" }),
+		/** neod did not take it, after its field had gone. */
+		refused: (what: string, why: string) =>
+			toast(
+				`Not saved: ${what}. ${why} What you typed is kept, open it again.`,
+				{
+					kind: "warn",
+				},
+			),
 		lost: (what: string, why: string, text?: string) =>
 			sayLost(toast, what, why, text),
 	};

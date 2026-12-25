@@ -144,6 +144,42 @@ async function world() {
 					versionId: nid(),
 					commandId: "c-restore",
 				}),
+			"notes.db.range": () =>
+				d.range({
+					id: database,
+					column: nid(),
+					from: "2026-12-01",
+					to: "2026-12-31",
+				}),
+			"notes.db.todos": () => d.todos({}),
+			"notes.db.todosChanged": async () => {
+				for await (const event of await d.todosChanged()) return event;
+			},
+			"notes.db.reminders": () => d.reminders(),
+			"notes.db.setReminderTime": () => d.setReminderTime({ time: "09:00" }),
+			"notes.db.quickAdd": () =>
+				d.quickAdd({
+					id: database,
+					title: "A to-do",
+					commandId: "c-quick",
+				}),
+			"notes.db.fromList": () =>
+				d.fromList({
+					pageId: page,
+					blockIds: ["b1"],
+					title: "A list",
+				} as never),
+			"notes.db.discardList": () =>
+				d.discardList({ id: database, rev: 1 } as never),
+			"notes.db.tick": () =>
+				d.tick({
+					id: database,
+					entryId: e.entryId,
+					done: true,
+					commandId: "c",
+				}),
+			"notes.mentions.naming": () =>
+				caller.notes.mentions.naming({ kind: "page", ref: page }),
 		};
 	};
 
@@ -379,6 +415,7 @@ const READS = [
 	"notes.db.history.deleted",
 	"notes.db.history.versions",
 	"notes.db.history.versionContent",
+	"notes.db.range",
 ];
 
 describe("the owner's Assistant", () => {
@@ -389,7 +426,12 @@ describe("the owner's Assistant", () => {
 			const before = w.state();
 			const call = w.calls(w.as("assistant"))[path];
 			if (!call) throw new Error("no call");
-			await expect(call()).rejects.toThrow("Only you change");
+			// What is shown or done on neod's screens only is refused as such, on whatever note
+			await expect(call()).rejects.toThrow(
+				NOTES_RULES[path]?.kind === "screen"
+					? "cannot be done from here"
+					: "Only you change",
+			);
 			expect(w.state()).toBe(before);
 		},
 	);

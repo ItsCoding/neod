@@ -19,6 +19,27 @@ function block(doc: Y.Doc, text: string) {
 	made.insert(0, text);
 	return made;
 }
+function line(into: Y.XmlText, text: string) {
+	const made = new Y.XmlText();
+	into.insertEmbed(into.length, made);
+	made.insert(0, text);
+	return made;
+}
+/** A block that holds blocks. */
+function tab(into: Y.XmlText, text: string) {
+	const made = new Y.XmlText();
+	into.insertEmbed(into.length, made);
+	made.setAttribute("type", "tab");
+	line(made, text);
+}
+const every = (
+	of: Y.XmlText,
+): { parent: Y.XmlText; index: number; node: Y.XmlText }[] =>
+	(of.toDelta() as { insert: unknown }[]).flatMap(({ insert }, index) =>
+		insert instanceof Y.XmlText
+			? [{ parent: of, index, node: insert }, ...every(insert)]
+			: [],
+	);
 const timed = (run: () => unknown) => {
 	const from = performance.now();
 	run();
@@ -86,6 +107,26 @@ describe("the time of the kept copy", () => {
 		expect(write).toBeLessThan(250);
 		expect(load).toBeLessThan(250);
 	}, 300_000);
+
+	it("is small for blocks taken away on a page of 5,000 blocks in tabs, with a long past", () => {
+		const server = new Y.Doc();
+		server.transact(() => {
+			for (let i = 0; i < 1000; i++) {
+				tab(root(server), "words ".repeat(33));
+				const holder = every(root(server)).at(-2)?.node as Y.XmlText;
+				for (let n = 0; n < 4; n++) line(holder, "words ".repeat(33));
+			}
+		});
+		// many places deleted before, so that the copy's list has many ranges
+		server.transact(() => {
+			for (const { node } of every(root(server)))
+				if (node.getAttribute("type") !== "tab") node.delete(3, 1);
+		});
+		const { load } = measure(server, (doc) => {
+			root(doc).delete(0, 500);
+		});
+		expect(load).toBeLessThan(1000);
+	}, 300_000);
 });
 
 type Struct = {
@@ -95,7 +136,7 @@ type Struct = {
 };
 
 /** The letters that are there to read, by their place; letter by letter and only for the test. */
-function letters(doc: Y.Doc): Set<string> {
+function letters(of: Y.Doc | Y.XmlText): Set<string> {
 	const found = new Set<string>();
 	type Item = Struct & {
 		deleted: boolean;
@@ -112,7 +153,7 @@ function letters(doc: Y.Doc): Set<string> {
 			else if (item.content.type) walk(item.content.type);
 		}
 	};
-	walk(root(doc));
+	walk(of instanceof Y.Doc ? root(of) : of);
 	return found;
 }
 
@@ -132,6 +173,24 @@ function slowly(
 	if (trial.store.pendingStructs || trial.store.pendingDs) return false;
 	const there = letters(trial);
 	const { structs, ds } = Y.decodeUpdate(update);
+	const named = (client: number, at: number) =>
+		(ds.clients.get(client) ?? []).some(
+			(d) => d.clock <= at && at < d.clock + d.len,
+		);
+	// A block the copy takes away, at any depth, with a letter in it that it does not name: somebody else wrote that.
+	const unseen = (of: Y.XmlText, going: boolean): boolean =>
+		(of.toDelta() as { insert: unknown }[]).some(({ insert }) => {
+			if (!(insert instanceof Y.XmlText)) return false;
+			const { id } = (insert as unknown as { _item: Struct })._item;
+			const goes = going || named(id.client, id.clock);
+			return unseen(insert, goes);
+		}) ||
+		(going &&
+			[...letters(of)].some((at) => {
+				const [client, clock] = at.split(":").map(Number) as [number, number];
+				return !named(client, clock);
+			}));
+	if (unseen(root(doc), false)) return false;
 	for (const struct of structs as unknown as Struct[]) {
 		if (struct.content?.str === undefined) continue;
 		const { client, clock } = struct.id;
@@ -162,18 +221,25 @@ describe("whether a copy still fits a page", () => {
 			};
 			const server = new Y.Doc();
 			for (let i = 0; i < 3; i++) block(server, "start ");
+			tab(root(server), "start ");
 			const mine = copy(server);
 			const other = copy(server);
 			const edit = (doc: Y.Doc) => {
-				const all = (root(doc).toDelta() as { insert: Y.XmlText }[]).map(
-					(op) => op.insert,
+				const all = every(root(doc));
+				const lines = all.filter((b) => b.node.getAttribute("type") !== "tab");
+				const holders = all.filter(
+					(b) => b.node.getAttribute("type") === "tab",
 				);
-				const at = next(all.length);
-				const text = all[at] as Y.XmlText;
-				const action = next(12);
-				if (action === 0 && all.length > 1) root(doc).delete(at, 1);
-				else if (action === 1) block(doc, "new ");
-				else if (action < 5 && text.length > 1) {
+				const text = lines[next(lines.length || 1)]?.node;
+				const action = next(14);
+				const gone = all[next(all.length || 1)];
+				if (action === 0 && gone && all.length > 1)
+					gone.parent.delete(gone.index, 1);
+				else if (action === 1 || !text) block(doc, "new ");
+				else if (action === 2) tab(root(doc), "in ");
+				else if (action === 3 && holders.length > 0)
+					line(holders[next(holders.length)]?.node as Y.XmlText, "more ");
+				else if (action < 7 && text.length > 1) {
 					const from = next(text.length - 1);
 					text.delete(from, 1 + next(Math.min(3, text.length - from - 1)));
 				} else text.insert(next(text.length + 1), "xyz".slice(0, 1 + next(3)));

@@ -63,7 +63,7 @@ export function Toolbar({
 	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
 	view?: ViewChoice;
 	onView?: (view: ViewChoice) => void;
-	/** What Claude does in a session on a saved server (no chat view there). */
+	/** What Claude does in a session on a saved server, while no toggle stands for it. */
 	claudeState?: ClaudeProbe["state"];
 }) {
 	const win = useTerminalWindow();

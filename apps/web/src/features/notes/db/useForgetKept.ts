@@ -17,7 +17,9 @@ export function useForgetKept(tree: readonly NoteNode[] | undefined): void {
 				toast,
 				typed.what,
 				"The database was deleted meanwhile.",
-				typed.type === "date" ? undefined : typed.text,
+				typed.type === "date" || typed.type === "reminder"
+					? undefined
+					: typed.text,
 			);
 		}
 	}, [tree, toast]);

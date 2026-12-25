@@ -50,6 +50,10 @@ vi.mock("@/lib/trpc", () => ({
 			claude: {
 				probe: { query: mocks.probe },
 				watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+				commands: { query: vi.fn().mockResolvedValue({ commands: [] }) },
+				approvals: {
+					watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+				},
 			},
 		},
 	},
@@ -167,13 +171,39 @@ describe("a session on a saved server", () => {
 		expect(router.state.location.href).toContain(`&session=${ID}`);
 	});
 
-	it("says what Claude does there, and offers no chat view", async () => {
+	it("says what Claude does there where no switch to a chat stands", async () => {
 		mocks.probe.mockResolvedValue({ present: false, state: "waiting" });
 		renderWorkspace();
 		await live();
 		expect(await screen.findByText("Claude needs you")).toBeTruthy();
 		expect(screen.queryByRole("group", { name: "View" })).toBeNull();
 		expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+	});
+
+	it("offers Chat or Terminal as for a machine, and an open chat stays when the server is away", async () => {
+		// jsdom has no ResizeObserver, which the chat thread's stick-to-bottom needs
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		mocks.probe.mockResolvedValue({ present: true, state: "waiting" });
+		renderWorkspace();
+		await live();
+		await userEvent.click(await screen.findByRole("button", { name: "Chat" }));
+		expect(screen.queryByText("Claude needs you")).toBeNull();
+		expect(screen.getByRole("textbox")).toBeTruthy();
+		// the line to the server breaks: a banner says so, and no card covers the chat
+		mocks.probe.mockResolvedValue({ present: false, state: "unreachable" });
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		act(() => FakeWebSocket.last.serverSend({ t: "lost" }));
+		await act(() => vi.advanceTimersByTimeAsync(20_000));
+		expect(screen.getByText("Waiting for web-02…")).toBeTruthy();
+		expect(screen.queryByText("web-02 does not answer")).toBeNull();
+		expect(screen.getByRole("textbox")).toBeTruthy();
 	});
 
 	it("does not open a socket while the saved password is refused, and connects once the mark is gone", async () => {

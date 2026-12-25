@@ -46,8 +46,13 @@ short name) and `groups`: `owner` or `guest`.
 ### Cloudflare Access
 
 **Add Cloudflare** on the settings page registers it by the team name (on the server:
-`sudo neo app-login provider client add-cloudflare <team name>`). Then, in Cloudflare (Zero Trust, the login
-methods under Authentication), add an **OpenID Connect** login method:
+`sudo neo app-login provider client add-cloudflare <team name>`).
+
+**First look at the Access applications neod did not make.** Where one of them has **Accept all available identity
+providers** on, it accepts a new login method at once: choose its login methods by hand before you add this one. neod's own
+applications name their login methods and never accept all.
+
+Then, in Cloudflare (Zero Trust, the login methods under Authentication), add an **OpenID Connect** login method:
 
 | Field | Value |
 | --- | --- |
@@ -57,7 +62,18 @@ methods under Authentication), add an **OpenID Connect** login method:
 | Token URL | `https://signin.example.com/token` |
 | Certificate URL | `https://signin.example.com/jwks` |
 | Proof Key for Code Exchange (PKCE) | on |
-| OIDC claims | `groups` |
+| OIDC Claims | `groups`, and `preferred_username` if you want it |
+
+- **PKCE is off in Cloudflare's form at first.** Switch it on: neod requires it.
+- Each claim goes into a field of its own, under **OIDC Claims**. `groups` and `preferred_username` are claims, not scopes:
+  they do not belong under **OIDC Scopes**.
+- Take the values with the copy buttons of neod's page (there the three addresses are **Sign-in address**, **Token
+  address** and **Keys address**). A value copied from a terminal can lose its last character, and Cloudflare's test then
+  fails with "not found" or another error.
+- Cloudflare's own **Test** button shows what arrives: the e-mail address, and the claims under `oidc_fields`.
+
+A changed signing key (see [below](#keys-names-and-restores)) needs nothing done at Cloudflare and works at once: in a test,
+Cloudflare read the keys at every sign-in. Cloudflare does not document this, so press **Test** after you change the key.
 
 Who may open which address is then **decided by your policies at Cloudflare, not by neod**: a guest you give this app to can
 pass every Access application whose policy accepts their address or this login method. **Write none that lets in anybody who

@@ -286,6 +286,20 @@ describe("tap", () => {
 	});
 });
 
+describe("what is stored is what was sent", () => {
+	test("two copies close together are both kept, each to its last character", () => {
+		const { store } = setup();
+		const tap = store.tap("s1");
+		const both = Buffer.concat([osc("first line \n"), osc("second😀")]);
+		tap(both.subarray(0, 9));
+		tap(both.subarray(9));
+		expect(store.history("s1").entries.map((e) => [e.text, e.bytes])).toEqual([
+			["first line \n", 12],
+			["second😀", 10],
+		]);
+	});
+});
+
 describe("sessions the registry does not know", () => {
 	test("nothing is kept for an unknown or ended session", () => {
 		const running = new Set(["s1"]);

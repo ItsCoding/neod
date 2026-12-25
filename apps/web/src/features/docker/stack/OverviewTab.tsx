@@ -25,6 +25,7 @@ import { useStackAction } from "@/features/docker/useStacks";
 import { AwayBoxes } from "@/features/machines/MachineBox";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { AutoUpdateLine } from "@/features/maintenance/autoupdate/AutoUpdateLine";
+import { NotesAtThing } from "@/features/notes/at-thing/NotesAtThing";
 import { formatTime } from "@/lib/format";
 import { useHostInfo } from "@/lib/host";
 
@@ -402,6 +403,7 @@ export function OverviewTab({ stack }: { stack: StackDetail }) {
 					label={stack.name}
 				/>
 			)}
+			<NotesAtThing id={stack.id} kind="stack" />
 			{rollingRevision ? (
 				<RollbackDialog
 					name={stack.name}

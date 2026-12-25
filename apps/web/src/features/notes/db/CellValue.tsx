@@ -7,6 +7,7 @@ import {
 	DbThingValue,
 	linkHref,
 	noteFileUrl,
+	reminderValueText,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import clsx from "clsx";
@@ -15,11 +16,14 @@ import { Icon } from "@/components/icons";
 import { ThingStatusValue, ThingValue } from "../things/react";
 import { statusThing } from "../things/source";
 import { dateLabel, dateTone, isShownType } from "./model";
+import { ReminderSigns } from "./ReminderSigns";
 
 export type CellContext = {
 	schema: DbSchema;
 	/** Today as a plain day. */
 	today: string;
+	/** The server's zone: times are shown in it. */
+	timeZone: string;
 	pageTitle(id: string): string | undefined;
 };
 
@@ -81,11 +85,11 @@ export const CellValue = memo(function CellValue({
 			const due = context.schema.roles.due?.column === column.id;
 			const tone =
 				due && !isDone(context.schema, entry)
-					? dateTone(date, context.today)
+					? dateTone(date, context.today, context.timeZone)
 					: "";
 			return (
 				<span className={clsx("truncate", tone && `db-${tone}`)}>
-					{dateLabel(date, context.today)}
+					{dateLabel(date, context.today, context.timeZone)}
 				</span>
 			);
 		}
@@ -144,6 +148,15 @@ export const CellValue = memo(function CellValue({
 					{context.pageTitle(String(value)) ?? "A deleted page"}
 				</span>
 			);
+		case "reminder": {
+			const words = reminderValueText(value, context.timeZone);
+			return (
+				<>
+					<ReminderSigns value={value} />
+					<span className="truncate">{words}</span>
+				</>
+			);
+		}
 		default:
 			return <span className="truncate">{String(value)}</span>;
 	}

@@ -1,6 +1,6 @@
 import { createHost } from "@neo/host";
 import type { FeatureId } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { knownDevice, sessionCookieOf } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/sessions.js";
@@ -125,7 +125,7 @@ async function setup(
 				kind: string;
 			}[]
 		).filter((t) => t.kind === "server");
-	return { app, db, query, mutate, add, added, open, targets, answers };
+	return { app, db, host, query, mutate, add, added, open, targets, answers };
 }
 
 const messageOf = (res: { json(): { error?: { message: string } } }) =>
@@ -207,7 +207,7 @@ describe("saved servers in the app on the mock host", () => {
 		expect((await t.targets()).map((s) => s.id)).toEqual([id]);
 	});
 
-	test("files are the server's; VS Code and the Claude view and plugin are refused for a session on one", async () => {
+	test("files are the server's; the Claude view and plugin are refused for a session on one", async () => {
 		const t = await setup();
 		const id = await t.added("192.168.1.50", "web-02");
 		const created = await t.open(id);
@@ -228,13 +228,12 @@ describe("saved servers in the app on the mock host", () => {
 			machine: "web-02",
 			capabilities: { zip: false, copy: false },
 		});
+		// VS Code takes a saved server's session like a machine's: a device that does not control it may not open
 		const vscode = await t.mutate("vscode.open", {
 			sessionId: session,
 			device,
 		});
-		expect(messageOf(vscode)).toBe(
-			"VS Code is not available for saved servers.",
-		);
+		expect(messageOf(vscode)).toContain("This device only watches the session");
 		const probe = await t.query("terminal.claude.probe", { id: session });
 		expect(probe.json().result.data).toEqual({
 			present: false,
@@ -242,7 +241,7 @@ describe("saved servers in the app on the mock host", () => {
 		});
 		const thread = await t.query("terminal.claude.commands", { id: session });
 		expect(messageOf(thread)).toBe(
-			"The chat view is not available for saved servers.",
+			"Switch on “Claude Code” in the server's details to use the chat view.",
 		);
 		const plugin = await t.query("terminal.claude.plugin.status", {
 			target: id,
@@ -251,5 +250,98 @@ describe("saved servers in the app on the mock host", () => {
 			"The Claude Code plugin is not for saved servers.",
 		);
 		await t.mutate("terminal.sessions.kill", { id: session });
+	});
+
+	test("VS Code: off until its switch, which is confirmed; then the key line allows the forward, and off again", async () => {
+		const t = await setup();
+		const at = { address: "192.168.1.50", port: 22, user: "user" };
+		const probe = await t.mutate("sshServers.probe", at);
+		const added = await t.mutate(
+			"sshServers.add",
+			{
+				...at,
+				name: "web-02",
+				trustedFingerprint: probe.json().result.data.hostKey.fingerprint,
+				signIn: { kind: "key", key: { source: "own" } },
+			},
+			true,
+		);
+		const id = added.json().result.data.id as string;
+		await t.mutate("sshServers.installKey", { id, password: PLANTED }, true);
+		const created = await t.open(id);
+		const session = created.json().result.data.id as string;
+		const reason = async () =>
+			(await t.query("vscode.status", { sessionId: session })).json().result
+				.data.inNeo.reason as string;
+		const line = async () =>
+			(await t.query("sshServers.get", { id })).json().result.data.signIn
+				.publicLine as string;
+		expect(await reason()).toBe(
+			"VS Code is off for web-02. Switch it on under Servers › web-02 › VS Code.",
+		);
+		expect(await line()).toMatch(/^restrict,pty ssh-ed25519 /);
+		expect((await t.mutate("sshServers.vscodeOn", { id })).statusCode).toBe(
+			403,
+		);
+
+		const on = await t.mutate("sshServers.vscodeOn", { id }, true);
+		expect(on.json().result.data, on.body).toEqual({
+			on: true,
+			left: false,
+			note: null,
+		});
+		expect(await line()).toMatch(/^restrict,pty,port-forwarding ssh-ed25519 /);
+		// the switch is on; what is missing now is the gateway, as for a machine
+		expect(await reason()).toContain("needs the Desktop view and the gateway");
+
+		const off = await t.mutate("sshServers.vscodeOff", { id }, true);
+		expect(off.json().result.data, off.body).toEqual({
+			on: false,
+			left: false,
+			note: null,
+		});
+		expect(await line()).toMatch(/^restrict,pty ssh-ed25519 /);
+		await t.mutate("terminal.sessions.kill", { id: session });
+	});
+
+	test("a jump host that moves: what was held open for the servers behind it ends too, and nothing else", async () => {
+		const t = await setup();
+		const jump = await t.added("192.168.1.50", "bastion");
+		const at = {
+			address: "192.168.1.51",
+			port: 22,
+			user: "user",
+			jumpId: jump,
+		};
+		const probe = await t.mutate("sshServers.probe", at);
+		const added = await t.mutate(
+			"sshServers.add",
+			{
+				...at,
+				name: "web-02",
+				trustedFingerprint: probe.json().result.data.hostKey.fingerprint,
+				signIn: { kind: "password", password: PLANTED },
+			},
+			true,
+		);
+		const behind = added.json().result.data.id as string;
+		const reset = vi.spyOn(t.host.terminal, "resetServer");
+		await t.mutate("sshServers.update", { id: jump, colour: "red" }, true);
+		expect(reset).not.toHaveBeenCalled();
+		const moved = await t.mutate(
+			"sshServers.update",
+			{ id: jump, address: "192.168.1.52" },
+			true,
+		);
+		expect(moved.statusCode, moved.body).toBe(200);
+		expect(reset.mock.calls.map((c) => c[0])).toContain(behind);
+	});
+
+	test("VS Code of a saved server needs the feature, and terminal.servers", async () => {
+		const t = await setup(["terminal", "terminal.servers"]);
+		const id = await t.added("192.168.1.50", "web-02");
+		expect(messageOf(await t.query("sshServers.vscode", { id }))).toBe(
+			"VS Code is not available for saved servers on this host",
+		);
 	});
 });

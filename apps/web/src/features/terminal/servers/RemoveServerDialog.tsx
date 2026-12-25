@@ -9,6 +9,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useVsCodeFeature } from "../vscode";
 import { serversKey, useRefreshServers } from "./queries";
 import { namesList } from "./words";
 
@@ -40,6 +41,15 @@ export function RemoveServerDialog({
 		queryFn: () =>
 			trpcClient.sshServers.claude.query({ id: server.id, look: false }),
 		enabled: behind.length === 0,
+		retry: false,
+	});
+
+	// "VS Code" is taken off with the server, and needs the server for that
+	const vscodeFeature = useVsCodeFeature();
+	const vscode = useQuery({
+		queryKey: [...serversKey, "vscode", server.id],
+		queryFn: () => trpcClient.sshServers.vscode.query({ id: server.id }),
+		enabled: vscodeFeature && behind.length === 0,
 		retry: false,
 	});
 
@@ -114,6 +124,14 @@ export function RemoveServerDialog({
 						<p>
 							neod's Claude Code plugin stays on {server.name} for the user “
 							{server.user}”: removing the server does not take it off.
+						</p>
+					) : null}
+					{vscode.data?.on || vscode.data?.left ? (
+						<p>
+							neod first stops the VS Code it has open on {server.name}. It
+							removes its folders there only when nothing else that uses the
+							account of “{server.user}” needs them; otherwise, and when{" "}
+							{server.name} does not answer, they stay.
 						</p>
 					) : null}
 					{server.signIn.kind === "key" ? (

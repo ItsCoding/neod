@@ -921,6 +921,10 @@ describe("restoring neod", () => {
 		const view = rig.h.jobs.get(jobId);
 		expect(view?.state).toBe("succeeded");
 		expect(view?.result?.note).toContain("everybody is signed out");
+		// the command takes the code of the new device: the hint says where it is
+		expect(rig.h.jobs.logLines(jobId, 0, 500, true).lines.join("\n")).toContain(
+			"the power button, or sudo neo device approve with the code the page shows",
+		);
 		const params = started.find((s) => s.kind === "neo.restore")
 			?.params as Record<string, unknown>;
 		const staged = stagedDatabase(params.staged as string);

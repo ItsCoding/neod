@@ -32,6 +32,26 @@ export function ThingsProvider({
 	online: boolean;
 	children: ReactNode;
 }) {
+	const outer = useContext(FeedContext);
+	// One feed for a page and what is in it: a database inside it asks through the page's.
+	const joined = useMemo(
+		() => outer && { feed: outer.feed, online: outer.online && online },
+		[outer, online],
+	);
+	if (joined)
+		return (
+			<FeedContext.Provider value={joined}>{children}</FeedContext.Provider>
+		);
+	return <OwnFeed online={online}>{children}</OwnFeed>;
+}
+
+function OwnFeed({
+	online,
+	children,
+}: {
+	online: boolean;
+	children: ReactNode;
+}) {
 	const api = useNotesApi().things;
 	const [feed] = useState(() => createThingFeed(api, () => Date.now()));
 	const front = useInFront();
@@ -48,6 +68,9 @@ export function useThingFeed() {
 	if (!context) throw new Error("no ThingsProvider");
 	return context;
 }
+
+/** To tell the feed what was just picked. Undefined in a bare editor, which shows the stored names only. */
+export const useFeedIfAny = () => useContext(FeedContext)?.feed;
 
 const NOTHING = () => () => {};
 

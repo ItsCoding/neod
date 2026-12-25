@@ -1,4 +1,4 @@
-import { SERVER_KEY_OPTIONS } from "@neo/host";
+import { SERVER_FORWARD_KEY_OPTIONS, SERVER_KEY_OPTIONS } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { generateEd25519 } from "../secrets/sshkey.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -51,11 +51,17 @@ const gone = (name: string): NeoError =>
 		`The key chosen for ${name} is gone. Choose another in Servers › ${name} › Sign-in.`,
 	);
 
-function infoOf(id: string, publicKey: string, fingerprint: string) {
+function infoOf(
+	id: string,
+	publicKey: string,
+	fingerprint: string,
+	forwarding: boolean,
+) {
 	const plain = publicKey.split(" ").slice(0, 2).join(" ");
+	const options = forwarding ? SERVER_FORWARD_KEY_OPTIONS : SERVER_KEY_OPTIONS;
 	return {
 		publicKey: plain,
-		publicLine: `${SERVER_KEY_OPTIONS} ${plain} neod-${id}`,
+		publicLine: `${options} ${plain} neod-${id}`,
 		fingerprint,
 	};
 }
@@ -63,10 +69,17 @@ function infoOf(id: string, publicKey: string, fingerprint: string) {
 export class ServerKeys {
 	readonly #secrets: SecretStore;
 	readonly #vault: VaultEnv | undefined;
+	/** Whether the line of this server's key also allows port forwarding ("VS Code" is on there). */
+	readonly forwards: (id: string) => boolean;
 
-	constructor(secrets: SecretStore, vault: VaultEnv | undefined) {
+	constructor(
+		secrets: SecretStore,
+		vault: VaultEnv | undefined,
+		forwards: (id: string) => boolean = () => false,
+	) {
 		this.#secrets = secrets;
 		this.#vault = vault;
+		this.forwards = forwards;
 	}
 
 	#on(): VaultEnv {
@@ -93,7 +106,12 @@ export class ServerKeys {
 			this.#secrets.put(sshServerKeyName(id), privateKey);
 		}
 		const described = describeKey(parsePrivateKey(privateKey).key, "neod");
-		return infoOf(id, described.publicKey, described.fingerprint);
+		return infoOf(
+			id,
+			described.publicKey,
+			described.fingerprint,
+			this.forwards(id),
+		);
 	}
 
 	publicOf(server: KeyedServer): ServerKeyInfo {
@@ -101,14 +119,24 @@ export class ServerKeys {
 			const key = keyOfId(this.#on(), server.vaultKeyId ?? "");
 			if (!key) throw gone(server.name);
 			return {
-				...infoOf(server.id, key.publicKey, key.fingerprint),
+				...infoOf(
+					server.id,
+					key.publicKey,
+					key.fingerprint,
+					this.forwards(server.id),
+				),
 				vaultKeyName: key.name,
 			};
 		}
 		const privateKey = this.#own(server.id);
 		if (privateKey === null) throw notSignedIn(server.name);
 		const described = describeKey(parsePrivateKey(privateKey).key, "neod");
-		return infoOf(server.id, described.publicKey, described.fingerprint);
+		return infoOf(
+			server.id,
+			described.publicKey,
+			described.fingerprint,
+			this.forwards(server.id),
+		);
 	}
 
 	/** Whether the key of Security & keys that was chosen for the server has been deleted. */

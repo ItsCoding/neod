@@ -30,7 +30,10 @@ async function createPage(page: Page, title: string) {
 	await page.getByRole("button", { name: "New page" }).first().click();
 	const dialog = page.getByRole("dialog", { name: "New page" });
 	await dialog.getByLabel("Title").fill(title);
+	const from = page.url();
 	await dialog.getByRole("button", { name: "Create" }).click();
+	// Not the page that was open before: the new one comes a moment later.
+	await expect(page).not.toHaveURL(from);
 	// a click of our own: the page's own focus on a new page comes late on a busy machine
 	await editor(page).click();
 	await expect(editor(page)).toBeFocused();

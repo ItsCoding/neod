@@ -1,0 +1,12 @@
+.db-signs {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 3px;
+	margin-inline-end: 4px;
+	vertical-align: -1px;
+	color: var(--fg-3);
+}
+.db-signs > span {
+	display: inline-flex;
+}

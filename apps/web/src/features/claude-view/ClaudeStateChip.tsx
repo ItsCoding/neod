@@ -10,7 +10,7 @@ export const claudeStateWords = (
 	state: ClaudeProbe["state"] | undefined,
 ): string | undefined => state && WORDS[state];
 
-/** What Claude does in a session on a saved server, where the toggle of a chat view would be; nothing while unknown. */
+/** What Claude does in a session on a saved server, where no toggle of a chat view stands; nothing while unknown. */
 export function ClaudeStateChip({ state }: { state?: ClaudeProbe["state"] }) {
 	const words = claudeStateWords(state);
 	return words ? (

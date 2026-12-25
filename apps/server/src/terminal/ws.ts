@@ -87,6 +87,8 @@ export interface TerminalWsDeps {
 	peerAddress?: (request: IncomingMessage) => string | undefined;
 	revalidateMs?: number;
 	silentAskMs?: number;
+	/** The controller typed into a session of this target (called for every chunk: the listener limits itself). */
+	typed?: (target: string) => void;
 }
 
 const sizeOf = (data: RawData): number =>
@@ -585,6 +587,8 @@ export function registerTerminalWs(
 				if (role !== "controller" || !pty) return;
 				touch(true);
 				pty.write(rawToBuffer(data));
+				const target = registry.get(id)?.target;
+				if (target && isServerTarget(target)) deps.typed?.(target);
 				return;
 			}
 			let frame: ClientFrame;

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { keptApp } from "@/test/kept-app";
 import { type Backoff, NotesProvider } from "./collab";
+import { fill, p, readYjs, t, tab, tabs } from "./drawn-fixture";
 import { FakeNotesServer } from "./test-socket";
 import { stopSenders, unsentRecords, unsentText } from "./unsent";
 import { type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
@@ -62,7 +63,19 @@ async function open(
 				content.insert(content.length, text);
 			});
 		},
+		ydoc: doc.ydoc,
 		text: () => doc.ydoc.get("content", Y.XmlText).toString(),
+		/** An element with a text of its own, as a formula or the name of a tab is stored. */
+		embed(type: string, words: string, inline = false) {
+			act(() => {
+				const content = doc.ydoc.get("content", Y.XmlText);
+				const element = new Y.XmlText();
+				element.setAttribute("type", type);
+				if (inline) element.setAttribute("neoInline", true as never);
+				element.insert(0, words);
+				content.insertEmbed(content.length, element);
+			});
+		},
 		/** The tab is closed, reloaded or crashes: nothing of it runs any more. */
 		kill() {
 			provider.destroy();
@@ -261,5 +274,69 @@ describe("text typed without a connection", () => {
 		await wait();
 		expect(localStorage.length).toBe(0);
 		tab.kill();
+	});
+});
+
+describe("text of drawn things typed without a connection", () => {
+	it("is in the words that are kept: a formula's source and a tab's name", async () => {
+		const tab = await open();
+		await wait();
+		lose();
+		tab.embed("equation", "a^2+b^2");
+		tab.embed("tab_title", "build-vm");
+		await wait(500);
+		expect(unsentText(NOTE)).toContain("a^2+b^2");
+		expect(unsentText(NOTE)).toContain("build-vm");
+	});
+
+	it("has a mention put in offline as its name, without an id", async () => {
+		const tab = await open();
+		await wait();
+		lose();
+		tab.type("see ");
+		tab.embed("mention", "build-vm", true);
+		tab.type(" now");
+		await wait(500);
+		expect(unsentText(NOTE)).toContain("see build-vm now");
+	});
+});
+
+describe("typed offline into a tab that was moved meanwhile", () => {
+	it("is not lost: the words are kept and offered", async () => {
+		const shared = server.doc.get("content", Y.XmlText);
+		fill(shared, [
+			tabs(tab("one", p(t("in one"))), tab("two", p(t("in two")))),
+		]);
+		const first = await open();
+		await wait();
+		const inside = (content: Y.XmlText, ...path: number[]) => {
+			let at = content;
+			for (const i of path)
+				at = (at.toDelta() as { insert: Y.XmlText }[])[i]?.insert as Y.XmlText;
+			return at;
+		};
+		lose();
+		act(() =>
+			inside(first.ydoc.get("content", Y.XmlText), 0, 0, 1).insert(
+				0,
+				"typed offline ",
+			),
+		);
+		await wait(500);
+		// The other device moves the tab: it is taken out and put in again.
+		const block = inside(shared, 0);
+		const moved = inside(block, 0).clone();
+		server.doc.transact(() => {
+			block.delete(0, 1);
+			block.insertEmbed(1, moved);
+		});
+		first.kill();
+
+		comeBack();
+		const again = await open();
+		await wait();
+		expect(JSON.stringify(readYjs(shared))).not.toContain("typed offline");
+		expect(unsentText(NOTE)).toContain("typed offline");
+		again.kill();
 	});
 });

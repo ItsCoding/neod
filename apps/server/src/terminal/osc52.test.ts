@@ -242,3 +242,92 @@ describe("streaming", () => {
 		]);
 	});
 });
+
+// "The last character is missing" (owner): every way the end of a copy could get lost between tmux and the history.
+describe("the whole text arrives", () => {
+	// tmux's own shape (tty-features.c: `Ms=\E]52;%p1%s;%p2%s\a`, empty targets in tty_set_selection), and ST.
+	const ends = [
+		["BEL", BEL],
+		["ST", ST],
+	] as const;
+	const stream = (text: string, end: string) =>
+		Buffer.from(`before${osc("", b64(text), end)}after`, "latin1");
+	// lengths of every remainder mod 3 (in bytes), ending in 1, 2, 3 and 4 byte characters, a space and a newline
+	const texts = [
+		"a",
+		"ab",
+		"abc",
+		"abcd",
+		"abcde",
+		"abcdef",
+		"endé",
+		"end€",
+		"end😀",
+		"xé",
+		"x€",
+		"x😀",
+		"xxé",
+		"xx€",
+		"xx😀",
+		"ends in a space ",
+		"ends in a newline\n",
+		"日本語",
+	];
+
+	test.each(ends)("every length and last character, %s", (_name, end) => {
+		for (const text of texts)
+			expect(parse(stream(text, end))).toEqual([{ kind: "copy", text }]);
+	});
+
+	test.each(ends)("cut in two at every position, %s", (_name, end) => {
+		for (const text of texts) {
+			const whole = stream(text, end);
+			for (let cut = 0; cut <= whole.length; cut += 1)
+				expect([cut, parse(whole, [cut])]).toEqual([
+					cut,
+					[{ kind: "copy", text }],
+				]);
+		}
+	});
+
+	test.each(ends)("one byte at a time, %s", (_name, end) => {
+		for (const text of texts) {
+			const whole = stream(text, end);
+			const cuts = Array.from({ length: whole.length }, (_, i) => i);
+			expect(parse(whole, cuts)).toEqual([{ kind: "copy", text }]);
+		}
+	});
+
+	test.each(ends)(
+		"two copies in a row, cut at every position, %s",
+		(_name, end) => {
+			const whole = Buffer.from(
+				`${osc("", b64("first😀"), end)}${osc("", b64("second"), end)}`,
+				"latin1",
+			);
+			for (let cut = 0; cut <= whole.length; cut += 1)
+				expect([cut, copies(parse(whole, [cut]))]).toEqual([
+					cut,
+					["first😀", "second"],
+				]);
+		},
+	);
+
+	test("a base64 payload without padding is whole too", () => {
+		for (const text of texts)
+			expect(
+				copies(parse(bytes(osc("", b64(text).replace(/=+$/, ""))))),
+			).toEqual([text]);
+	});
+
+	test("large copies, up to the largest entry, in chunks as a pty delivers them", () => {
+		for (const length of [4095, 4096, 4097, CLIPBOARD_MAX_ENTRY_BYTES]) {
+			const text = `${"x".repeat(length - 1)}Z`;
+			const whole = bytes(osc("", b64(text)));
+			const cuts: number[] = [];
+			for (let at = 4096; at < whole.length; at += 4096) cuts.push(at);
+			const [copy] = copies(parse(whole, cuts));
+			expect([copy?.length, copy?.endsWith("xZ")]).toEqual([length, true]);
+		}
+	});
+});
