@@ -5,7 +5,7 @@ sign-in (`apps/server/src/signin-public/`) what a relying app may ask. **This is
 claims none.
 
 `.github/workflows/conformance.yml` runs it, **by hand only**: `gh workflow run conformance.yml --ref <branch>`, or "Run
-workflow" on the Actions page. Run it after a change to the public sign-in, to neod's side of it or to a sign-in library.
+workflow" on the Actions page. GitHub offers a workflow that is started by hand only once its file is on `main`. Run it after a change to the public sign-in, to neod's side of it or to a sign-in library.
 
 ## What is under test
 
