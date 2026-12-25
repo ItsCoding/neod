@@ -352,6 +352,41 @@ describe("only what the owner said Yes to", () => {
 		expect((await byName()).json()).toEqual({ stop: true, answer: null });
 	});
 
+	test("a name the owner gives a project of its own gets one, once, closed to other computers", async () => {
+		const laptop = await computer();
+		await laptop.found([{ name: "old-pump", notes: 2 }]);
+		await laptop.start([{ name: "old-pump", project: null }]);
+		const made = () =>
+			app.h.db
+				.select()
+				.from(memoryProject)
+				.all()
+				.filter((p) => p.name === "old-pump");
+		expect(made()).toHaveLength(1);
+		expect(
+			(
+				await laptop.post({
+					v: 1,
+					name: "old-pump",
+					progress,
+					notes: all.notes,
+				})
+			).json(),
+		).toEqual(counted({ stored: 2 }));
+		expect(rows().map((row) => row.projectId)).toEqual([
+			made()[0]?.id,
+			made()[0]?.id,
+		]);
+		// asked again, the name keeps its project
+		await laptop.start([{ name: "old-pump", project: null }]);
+		expect(made()).toHaveLength(1);
+		// the status says which folders the computer has, and in which project
+		expect(
+			(await status()).computers.find((c) => c.device === laptop.device)
+				?.folders,
+		).toEqual([expect.objectContaining({ answer: "yes" })]);
+	});
+
 	test("a folder the owner unticked brings nothing", async () => {
 		const laptop = await importing();
 		await laptop.start([], [laptop.folder.localId]);

@@ -54,6 +54,11 @@ export type Api = {
 			Record<"set" | "except" | "delete" | "deleteAll", M>;
 		warm: M;
 		search: M;
+		imports: Record<"status", Q> &
+			Record<"start" | "cancel", M> & {
+				claudeMem: Record<"status", Q> &
+					Record<"showNames" | "start" | "stop" | "remove", M>;
+			};
 		invite: M;
 		receiving: { state: Q; confirm: M; putBack: M; confirmKeep: M };
 		facts: Record<"list" | "get" | "told", Q> &
@@ -148,7 +153,15 @@ export const makeApi = (): Api => ({
 		},
 		conversations: { get: query() },
 		runningNotes: {
-			get: refused(),
+			// off, as neod has it at first
+			get: {
+				query: vi.fn().mockResolvedValue({
+					who: "off",
+					except: [],
+					draws: true,
+					paused: [],
+				}),
+			},
 			usage: refused(),
 			conversation: refused(),
 			set: mutate(),
@@ -158,6 +171,18 @@ export const makeApi = (): Api => ({
 		},
 		warm: mutate(),
 		search: mutate(),
+		imports: {
+			status: refused(),
+			start: mutate(),
+			cancel: mutate(),
+			claudeMem: {
+				status: refused(),
+				showNames: mutate(),
+				start: mutate(),
+				stop: mutate(),
+				remove: mutate(),
+			},
+		},
 		invite: mutate(),
 		receiving: {
 			state: query(),

@@ -193,7 +193,9 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 					<p className="mm-p">
 						{main === "no"
 							? "Nothing. This project is answered No, and Claude can’t search the memory from there either."
-							: "Nothing until you answer."}
+							: main === "none"
+								? "Nothing. No computer sends to this project."
+								: "Nothing until you answer."}
 					</p>
 				) : when === "start" ? (
 					start ? (

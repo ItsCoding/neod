@@ -7,6 +7,7 @@ import type {
 	MemorySearchConversation,
 	MemoryViewRow,
 } from "@neo/shared";
+import { importSourceOf } from "@neo/shared";
 import type { IconName } from "@/components/icons";
 import type { BadgeKind } from "@/components/ui/badge";
 
@@ -14,7 +15,8 @@ import type { BadgeKind } from "@/components/ui/badge";
 
 const DAY_MS = 86_400_000;
 
-export type ShownAnswer = "yes" | "facts" | "no" | "waiting";
+/** "none": no computer sends to it, as of imported chats or a claude-mem project without a folder. */
+export type ShownAnswer = "yes" | "facts" | "no" | "waiting" | "none";
 
 export const ANSWERS: Record<ShownAnswer, { label: string; badge: BadgeKind }> =
 	{
@@ -22,6 +24,7 @@ export const ANSWERS: Record<ShownAnswer, { label: string; badge: BadgeKind }> =
 		facts: { label: "Only facts", badge: "info" },
 		no: { label: "No", badge: "neutral" },
 		waiting: { label: "Waiting for your answer", badge: "warn" },
+		none: { label: "No computer", badge: "neutral" },
 	};
 
 /** "Ask later" in Claude Code is no answer yet. */
@@ -31,16 +34,22 @@ export const shownAnswer = (
 
 export const UNKNOWN_COMPUTER = "a removed computer";
 export type Names = ReadonlyMap<string, string>;
-export const nameOf = (names: Names, device: string) =>
-	names.get(device) ?? UNKNOWN_COMPUTER;
+/** Imported web chats stand under the name of their service, which is no computer. */
+const SERVICES = { chatgpt: "ChatGPT", "claude-web": "claude.ai" };
+export const nameOf = (names: Names, device: string) => {
+	const service = importSourceOf(device);
+	return service ? SERVICES[service] : (names.get(device) ?? UNKNOWN_COMPUTER);
+};
 
 /** A project in one line: its strongest answer, what differs from it, and who it is from. */
 export function summarize(project: MemoryProjectSummary, names: Names) {
 	const answers = project.computers.map((c) => shownAnswer(c.answer));
 	const main: ShownAnswer =
-		(["waiting", "yes", "facts", "no"] as const).find((a) =>
-			answers.includes(a),
-		) ?? "no";
+		answers.length === 0
+			? "none"
+			: ((["waiting", "yes", "facts", "no"] as const).find((a) =>
+					answers.includes(a),
+				) ?? "no");
 	return {
 		main,
 		note: project.computers

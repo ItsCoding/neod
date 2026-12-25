@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
 	ClaudeMemFound,
 	type ClaudeMemImportReply,
@@ -331,6 +332,15 @@ export function createClaudeMemImport(deps: {
 										project,
 									})),
 									skip: of.skip,
+									folders: db
+										.select({
+											localId: memoryAnswer.localId,
+											project: memoryAnswer.projectId,
+											answer: memoryAnswer.answer,
+										})
+										.from(memoryAnswer)
+										.where(eq(memoryAnswer.deviceId, id))
+										.all(),
 									progress: of.progress,
 								},
 							]
@@ -343,15 +353,27 @@ export function createClaudeMemImport(deps: {
 			for (const { name, project } of names) {
 				if (!found.names?.some((u) => u.name === name))
 					throw new NeoError("NOT_FOUND", "No such claude-mem project");
-				if (!mayTake(device, project))
+				if (project !== null && !mayTake(device, project))
 					throw new NeoError(
 						"CONFLICT",
 						"This project takes nothing from this computer",
 					);
 			}
+			// a project of its own, made once: asked again, the name keeps the one it has
+			const had = computer(device).names;
+			const own = (name: string) => {
+				const before = had[name];
+				if (before !== undefined && mayTake(device, before)) return before;
+				// an id that was never used: a deleted project's stays deleted
+				const id = randomUUID();
+				db.insert(memoryProject).values({ id, name, createdAt: clock() }).run();
+				return id;
+			};
 			change(device, {
 				on: true,
-				names: Object.fromEntries(names.map((n) => [n.name, n.project])),
+				names: Object.fromEntries(
+					names.map((n) => [n.name, n.project ?? own(n.name)]),
+				),
 				skip,
 				// the time, so that after a restore no start has a number the computer already had
 				run: Math.max(computer(device).run + 1, clock()),

@@ -81,6 +81,12 @@ export function MemorySidebar() {
 							icon: "file-text",
 						},
 						{
+							id: "import",
+							label: "Import",
+							href: "/memory/import",
+							icon: "download",
+						},
+						{
 							id: "storage",
 							label: "Storage and settings",
 							href: "/memory/storage",

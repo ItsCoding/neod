@@ -912,3 +912,80 @@
 	margin: 8px 0 0;
 	padding-left: 18px;
 }
+
+/* Import */
+.mm-imp-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+}
+.mm-imp-row:first-child {
+	border-top: 0;
+}
+.mm-imp-main {
+	display: flex;
+	flex: 1 1 200px;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.mm-imp-main > span {
+	color: var(--fg-3);
+}
+.mm-imp-main .progress {
+	margin: 6px 0;
+}
+.mm-imp-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.mm-imp-empty {
+	padding: 12px 16px;
+}
+.mm-imp-kv {
+	display: grid;
+	grid-template-columns: minmax(0, 180px) minmax(0, 1fr);
+	gap: 6px 12px;
+	margin: 0;
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+}
+.mm-imp-kv dt {
+	color: var(--fg-3);
+}
+.mm-imp-kv dd {
+	margin: 0;
+}
+.mm-imp-box {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+}
+.mm-imp-name {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	overflow-wrap: anywhere;
+}
+.mm-imp-name .d {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mm-imp-ask {
+	padding: 0;
+	border-top: 0;
+}
+@container app (max-width: 700px) {
+	.mm-imp-kv {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2px;
+	}
+}

@@ -27,6 +27,7 @@ export type MemorySection =
 	| "projects"
 	| "computers"
 	| "files"
+	| "import"
 	| "storage";
 
 /**

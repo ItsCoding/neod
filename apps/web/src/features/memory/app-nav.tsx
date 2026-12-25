@@ -71,6 +71,12 @@ export const memoryNav: AppNav = {
 			icon: "file-text",
 		},
 		{
+			id: "import",
+			label: "Import",
+			href: "/memory/import",
+			icon: "download",
+		},
+		{
 			id: "storage",
 			label: "Storage",
 			href: "/memory/storage",

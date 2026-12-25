@@ -161,6 +161,14 @@ export const MemoryClaudeMem = z.strictObject({
 			names: z.array(z.strictObject({ name: MemoryName, project: MemoryId })),
 			/** Folders answered Yes that the owner left out. */
 			skip: z.array(MemoryLocalId),
+			/** The folders this computer has answered or asked about, with the project neod keeps each in. */
+			folders: z.array(
+				z.strictObject({
+					localId: MemoryLocalId,
+					project: MemoryId,
+					answer: MemoryAnswer.nullable(),
+				}),
+			),
 			progress: MemoryClaudeMemProgress.nullable(),
 		}),
 	),
@@ -173,8 +181,9 @@ export type MemoryClaudeMem = z.infer<typeof MemoryClaudeMem>;
 
 export const MemoryClaudeMemStart = z.strictObject({
 	device: MemoryId,
+	/** `project` null: a project of its own, named as claude-mem names it. */
 	names: z
-		.array(z.strictObject({ name: MemoryName, project: MemoryId }))
+		.array(z.strictObject({ name: MemoryName, project: MemoryId.nullable() }))
 		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX),
 	/** Folders answered Yes that the owner unticked: nothing of them is imported. */
 	skip: z.array(MemoryLocalId).max(MEMORY_CLAUDE_MEM_PROJECTS_MAX).optional(),

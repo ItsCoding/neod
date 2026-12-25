@@ -36,6 +36,8 @@ export const memoryKeys = {
 	projectDraw: (id: string) => ["memory", "draw", id] as const,
 	told: (id: string) => ["memory", "told", id] as const,
 	estimate: (id: string) => ["memory", "estimate", id] as const,
+	claudeMem: ["memory", "claudeMem"] as const,
+	imports: ["memory", "imports"] as const,
 	links: ["memory", "links"] as const,
 	preview: (change: object | undefined) =>
 		["memory", "preview", change ?? null] as const,
@@ -222,5 +224,36 @@ export function useLinks() {
 		queryKey: key,
 		queryFn: () => trpcClient.memory.computers.links.query(),
 		refetchInterval: interval,
+	});
+}
+
+/** Read more often than the lists: a computer's import moves while the page is open. */
+const IMPORT_POLL_MS = 3_000;
+
+export function useClaudeMem() {
+	const key = memoryKeys.claudeMem;
+	const interval = useInFrontInterval(IMPORT_POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () => trpcClient.memory.imports.claudeMem.status.query(),
+		refetchInterval: interval,
+	});
+}
+
+export function useImportStatus() {
+	const key = memoryKeys.imports;
+	const interval = useInFrontInterval(1_000, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () => trpcClient.memory.imports.status.query(),
+		// only while something is going on
+		refetchInterval: (query) => {
+			const state = query.state.data?.state;
+			return state === "uploading" ||
+				state === "checking" ||
+				state === "importing"
+				? interval
+				: false;
+		},
 	});
 }
