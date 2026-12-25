@@ -59,7 +59,7 @@ export function TodoView({
 	locked,
 	readOnly,
 	full,
-	name,
+	online,
 	block,
 	narrowed,
 	onClearFilter,
@@ -74,7 +74,7 @@ export function TodoView({
 	onGroup,
 	onDoneOpen,
 	onClock,
-	loadingMore,
+	loadingGroups,
 	onLeave,
 	say,
 }: {
@@ -88,7 +88,8 @@ export function TodoView({
 	readOnly: boolean;
 	/** The database takes no new entry. */
 	full: boolean;
-	name: string;
+	/** False: what was not read cannot be read now. */
+	online: boolean;
 	/** Shown inside a note: the line comes on request. */
 	block: boolean;
 	/** A filter or a search leaves entries out. */
@@ -106,7 +107,8 @@ export function TodoView({
 	onGroup(key: DbDueGroup): void;
 	onDoneOpen(open: boolean): void;
 	onClock(): void;
-	loadingMore: boolean;
+	/** The groups whose next entries are on their way. */
+	loadingGroups: ReadonlySet<string | null>;
 	onLeave?: (to: "up" | "down") => void;
 	say(message: string): void;
 }) {
@@ -116,7 +118,13 @@ export function TodoView({
 	const [dragged, setDragged] = useState<{ id: string; over: string } | null>(
 		null,
 	);
-	const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+	/** A pointer on a title: whether it became a drag, and whether that was given up. */
+	const press = useRef<{
+		x: number;
+		y: number;
+		moved: boolean;
+		off?: boolean;
+	} | null>(null);
 	const focused = useRef<{ element: Element; at: number } | null>(null);
 	const headings = useId();
 
@@ -132,6 +140,27 @@ export function TodoView({
 			document.removeEventListener("visibilitychange", tick);
 		};
 	}, []);
+
+	const dragging = dragged !== null;
+	useEffect(() => {
+		if (!dragging) return;
+		const escape = (event: globalThis.KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (press.current) press.current.off = true;
+			setDragged(null);
+		};
+		window.addEventListener("keydown", escape, true);
+		return () => window.removeEventListener("keydown", escape, true);
+	}, [dragging]);
+	/** The line of this list that is at a point of the screen. */
+	const rowAt = (x: number, y: number): string | undefined => {
+		const row = document
+			.elementFromPoint?.(x, y)
+			?.closest<HTMLElement>("[data-todo-row]");
+		return row && root.current?.contains(row) ? row.dataset.todoRow : undefined;
+	};
 
 	const shown = due?.groups.flatMap((g) => g.entries) ?? [];
 	const tab = shown.some((e) => e.id === current) ? current : shown[0]?.id;
@@ -291,9 +320,15 @@ export function TodoView({
 						data-row-main
 						onClick={() => {
 							// The end of a drag is no click.
-							if (!press.current?.moved) onOpen(entry.id);
+							const moved = press.current?.moved;
+							press.current = null;
+							if (!moved) onOpen(entry.id);
 						}}
-						onKeyDown={(event) => onKeyDown(event, entry, true)}
+						onKeyDown={(event) => {
+							// A key is no part of an earlier drag.
+							if (event.key === "Enter") press.current = null;
+							onKeyDown(event, entry, true);
+						}}
 						onPointerCancel={() => setDragged(null)}
 						onPointerDown={(event) => {
 							press.current = null;
@@ -308,19 +343,19 @@ export function TodoView({
 						}}
 						onPointerMove={(event) => {
 							const from = press.current;
-							if (!from || event.buttons === 0 || locked) return;
+							if (!from || from.off || event.buttons === 0 || locked) return;
 							from.moved ||= Math.abs(event.clientY - from.y) > 4;
 							if (!from.moved) return;
-							const over = document
-								.elementFromPoint?.(event.clientX, event.clientY)
-								?.closest<HTMLElement>("[data-todo-row]")?.dataset.todoRow;
-							if (over) setDragged({ id: entry.id, over });
+							setDragged({
+								id: entry.id,
+								over: rowAt(event.clientX, event.clientY) ?? "",
+							});
 						}}
-						onPointerUp={() => {
-							if (dragged && press.current?.moved) {
-								const to = group.entries.findIndex(
-									(e) => e.id === dragged.over,
-								);
+						onPointerUp={(event) => {
+							// Let go outside the list, nothing moves.
+							const over = rowAt(event.clientX, event.clientY);
+							if (dragged && over && !press.current?.off) {
+								const to = group.entries.findIndex((e) => e.id === over);
 								if (to >= 0) move(dragged.id, to);
 								else
 									say("The date decides the group. Change the date instead.");
@@ -520,6 +555,11 @@ export function TodoView({
 						{closed ? null : (
 							<ul>{group.entries.map((e) => line(group, e))}</ul>
 						)}
+						{!closed && !online && group.entries.length === 0 ? (
+							<p className="db-tnote">
+								They are shown when the connection is back.
+							</p>
+						) : null}
 						{!closed && group.more ? (
 							<div className="db-more">
 								<span>
@@ -528,7 +568,8 @@ export function TodoView({
 								</span>
 								<Button
 									aria-label={`Load ${PART} more of ${group.label}`}
-									loading={loadingMore}
+									disabled={!online}
+									loading={loadingGroups.has(group.key)}
 									onClick={() => onGroup(group.key)}
 									size="sm"
 								>
@@ -540,7 +581,6 @@ export function TodoView({
 				);
 			})}
 			{block ? addLine : null}
-			<span className="sr-only">{name}</span>
 		</div>
 	);
 }

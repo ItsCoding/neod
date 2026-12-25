@@ -78,6 +78,13 @@ export class FakeNotesDbApi implements NotesDbApi {
 	failNext = new Map<string, Error>();
 	/** While set, a change waits for it. */
 	holding: Promise<void> | null = null;
+	/** How far the server's clock is ahead of the device's. */
+	ahead = 0;
+	/** Reads of these do not come back. */
+	private stuck = new Set<string>();
+	hold(name: "entries") {
+		this.stuck.add(name);
+	}
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
 	/** The server's time zone, in which days are counted; by default that of the device. */
@@ -277,6 +284,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 
 	async entries(input: NotesDbEntriesInput): Promise<NotesDbPage> {
 		this.record("entries", input);
+		if (this.stuck.has("entries")) await new Promise(() => {});
 		const view = this.schema.views.find((v) => v.id === input.view);
 		const all = queryEntries(
 			this.schema,
@@ -293,7 +301,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 			input.group === "due" ||
 			(input.group === undefined && view?.kind === "todo")
 		) {
-			const now = Date.now();
+			const now = Date.now() + this.ahead;
 			const day = new Intl.DateTimeFormat("sv-SE", {
 				timeZone: this.zone,
 			}).format(now);

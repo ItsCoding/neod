@@ -828,6 +828,8 @@ export function DatabasePage({
 	const tick = (entry: DbEntry, done: boolean) => {
 		const commands = store.tick(entry.id, done);
 		if (!commands) return;
+		// Its "Undo" would take back this tick, not what it names.
+		saved.current?.dismiss();
 		const title =
 			entry.title.length > 60 ? `${entry.title.slice(0, 60)}…` : entry.title;
 		words.current.set(commands, `${done ? "Done" : "Not done"}: ${title}`);
@@ -1545,9 +1547,9 @@ export function DatabasePage({
 						context={context}
 						due={db.due}
 						full={full}
-						loadingMore={db.loadingMore}
+						loadingGroups={db.loadingGroups}
 						locked={locked}
-						name={name}
+						online={db.online}
 						narrowed={filtered || db.query.search !== ""}
 						onAdd={(title, date) => {
 							const due = dbDueColumn(schema)?.id;

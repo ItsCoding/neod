@@ -212,7 +212,12 @@ export class DbStore {
 	private fresh = new Set<string>();
 	private lingering = new Map<
 		string,
-		{ group: DbDueGroup; timer: ReturnType<typeof setTimeout> }
+		{
+			group: DbDueGroup;
+			timer: ReturnType<typeof setTimeout>;
+			/** It stays visible only because it was ticked. */
+			held: boolean;
+		}
 	>();
 	private listeners = new Set<() => void>();
 	private snapshot: DbSnapshot | null = null;
@@ -557,8 +562,8 @@ export class DbStore {
 	/** Reads more of one group of a to-do list. */
 	loadDueGroup = async (key: DbDueGroup): Promise<void> => {
 		const info = this.server?.groups.find((g) => g.key === key);
-		if (!info?.next || this.loadingMore) return;
-		this.loadingMore = true;
+		if (!info?.next || this.loadingGroups.has(key)) return;
+		this.loadingGroups = new Set(this.loadingGroups).add(key);
 		this.changed();
 		const read = this.reads;
 		try {
@@ -576,7 +581,9 @@ export class DbStore {
 		} catch (error) {
 			this.say(errorMessage(error));
 		}
-		this.loadingMore = false;
+		const rest = new Set(this.loadingGroups);
+		rest.delete(key);
+		this.loadingGroups = rest;
 		this.changed();
 	};
 
@@ -1166,9 +1173,11 @@ export class DbStore {
 		this.unlinger(entryId);
 		if (done && entry && group && group !== "done") {
 			// Also when the view's filter does not want it once it is done.
+			const held = !this.held.has(entryId);
 			this.held.add(entryId);
 			this.lingering.set(entryId, {
 				group,
+				held,
 				timer: setTimeout(() => {
 					this.unlinger(entryId);
 					this.changed();
@@ -1191,7 +1200,7 @@ export class DbStore {
 		if (!waiting) return;
 		clearTimeout(waiting.timer);
 		this.lingering.delete(entryId);
-		this.held.delete(entryId);
+		if (waiting.held) this.held.delete(entryId);
 	}
 
 	private stopLingering() {

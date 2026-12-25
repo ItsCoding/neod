@@ -1,5 +1,11 @@
 import { type DbSchema, NOTES_DB_LIMITS } from "@neo/shared";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -49,10 +55,13 @@ async function mount(
 		entries?: ReturnType<typeof seed>;
 		readOnly?: boolean;
 		zone?: string;
+		/** How far the server's clock is ahead. */
+		ahead?: number;
 	} = {},
 ) {
 	api = new FakeNotesDbApi(options.schema ?? schema, options.entries ?? seed());
 	if (options.zone) api.zone = options.zone;
+	api.ahead = options.ahead ?? 0;
 	const notes = new FakeNotesApi();
 	notes.db = api;
 	const view = render(
@@ -382,5 +391,172 @@ describe("a list without done or due", () => {
 			"The column for “done” was deleted. Choose one again.",
 		);
 		expect(value("Defrost", DONE)).toBe(true);
+	});
+});
+
+describe("dragging a line", () => {
+	const two = () => [
+		fakeEntry("One", {}, "1"),
+		fakeEntry("Two", {}, "2"),
+		fakeEntry("Three", {}, "3"),
+	];
+	/** jsdom has no layout: what is under the pointer is said here. */
+	let under: Element | null = null;
+	beforeEach(() => {
+		under = null;
+		document.elementFromPoint = () => under;
+	});
+	afterEach(() => {
+		delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+	});
+	const press = (title: string) =>
+		fireEvent.pointerDown(main(title), { button: 0, clientY: 10 });
+	const moveTo = (title: string, over: Element) => {
+		under = over;
+		fireEvent.pointerMove(main(title), { buttons: 1, clientY: 60 });
+	};
+	const release = (title: string) =>
+		fireEvent.pointerUp(main(title), { button: 0, clientY: 60 });
+	const moves = () => api.commands().filter((c) => c.op === "entry.move");
+	const start = async () => {
+		await mount({ entries: two() });
+		await screen.findByRole("region", { name: /^No date 3/ });
+	};
+
+	it("moves it, and Enter opens a title afterwards", async () => {
+		await start();
+		press("One");
+		moveTo("One", main("Three"));
+		release("One");
+		await waitFor(() => expect(moves()).toHaveLength(1));
+		main("Two").focus();
+		await userEvent.keyboard("{Enter}");
+		await screen.findByRole("dialog", { name: "Entry in Database" });
+	});
+
+	it("is given up with Escape", async () => {
+		await start();
+		press("One");
+		moveTo("One", main("Three"));
+		fireEvent.keyDown(main("One"), { key: "Escape" });
+		moveTo("One", main("Two"));
+		release("One");
+		fireEvent.click(main("One"));
+		await wait(100);
+		expect(moves()).toEqual([]);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(document.querySelector(".is-dragged, .is-drop")).toBeNull();
+	});
+
+	it("moves nothing when it is let go outside the list", async () => {
+		await start();
+		press("One");
+		moveTo("One", main("Three"));
+		moveTo("One", document.body);
+		release("One");
+		await wait(100);
+		expect(moves()).toEqual([]);
+	});
+});
+
+describe("small things of a list", () => {
+	it("says offline that a folded Done comes with the connection, and reads no more", async () => {
+		const entries = Array.from({ length: 130 }, (_, i) =>
+			fakeEntry(`t${i}`, {}, `${1000 + i}`),
+		);
+		await mount({ entries: [...entries, ...seed()] });
+		await screen.findByRole("region", { name: /^No date 131/ });
+		act(() => api.online(false));
+		await screen.findByText("Offline");
+		await userEvent.click(screen.getByRole("button", { name: /^Done 1/ }));
+		expect(group(/^Done/).textContent).toContain(
+			"They are shown when the connection is back.",
+		);
+		const more = screen.getByRole("button", {
+			name: "Load 100 more of No date",
+		}) as HTMLButtonElement;
+		expect(more.disabled).toBe(true);
+	});
+
+	it("keeps the server's clock when it answers from what it remembers", async () => {
+		const soon = Date.parse(NOW) + 3_600_000;
+		const view = await mount({
+			entries: [fakeEntry("Call", { [DUE]: { time: true, start: soon } }, "1")],
+			ahead: 2 * 3_600_000,
+		});
+		const late = () =>
+			view.container.querySelector(".db-due")?.classList.contains("db-late");
+		await screen.findByText("Call");
+		expect(late()).toBe(true);
+		await wait(60_000);
+		act(() => api.online(false));
+		await screen.findByText("Offline");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Search in this database" }),
+		);
+		await userEvent.keyboard("Cal");
+		await wait(1_000);
+		expect(late()).toBe(true);
+	});
+
+	it("takes the message before a tick away, whose Undo would take back the tick", async () => {
+		await mount();
+		await screen.findByRole("region", { name: /^Today/ });
+		await userEvent.type(line(), "New one{Enter}");
+		await screen.findByText("Entry added");
+		api.holding = new Promise(() => {});
+		await userEvent.click(box("Put out the bin"));
+		expect(screen.queryByText("Entry added")).toBeNull();
+	});
+
+	it("has no stray name at its end", async () => {
+		const view = await mount();
+		await screen.findByRole("region", { name: /^Today/ });
+		expect(view.container.querySelector(".db-todo > .sr-only")).toBeNull();
+	});
+
+	it("spins only the button that was pressed", async () => {
+		const entries = Array.from({ length: 220 }, (_, i) =>
+			fakeEntry(
+				`t${i}`,
+				i < 110 ? { [DUE]: day("2027-01-15") } : {},
+				`${1000 + i}`,
+			),
+		);
+		await mount({ entries });
+		await screen.findByRole("region", { name: /^No date 110/ });
+		const button = (name: string) =>
+			screen.getByRole("button", { name: `Load 100 more of ${name}` });
+		api.hold("entries");
+		await userEvent.click(button("Today"));
+		expect(button("Today").className).toContain("is-loading");
+		expect(button("No date").className).not.toContain("is-loading");
+	});
+
+	it("keeps a new one that the filter does not want, also after tick and untick", async () => {
+		const filtered: DbSchema = {
+			...schema,
+			views: [
+				{
+					id: VIEW,
+					name: "To do",
+					kind: "todo",
+					filter: {
+						match: "all",
+						conditions: [{ column: NOTE, op: "notEmpty" }],
+					},
+				},
+			],
+		};
+		await mount({ schema: filtered });
+		await screen.findByRole("region", { name: /^Today/ });
+		await userEvent.type(line(), "Fresh{Enter}");
+		await screen.findByRole("checkbox", { name: "Done: Fresh" });
+		await userEvent.click(box("Fresh"));
+		await waitFor(() => expect(value("Fresh", DONE)).toBe(true));
+		await userEvent.click(box("Fresh"));
+		await waitFor(() => expect(value("Fresh", DONE)).toBeUndefined());
+		await wait(LINGER_MS + 500);
+		screen.getByRole("checkbox", { name: "Done: Fresh" });
 	});
 });
