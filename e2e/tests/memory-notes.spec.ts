@@ -30,6 +30,13 @@ async function confirmIfAsked(page: Page, after: Locator) {
 	await expect(after.first()).toBeVisible();
 }
 
+/** The project of the first folder the computer told claude-mem of. */
+async function folderOf(page: Page): Promise<string> {
+	const url = new URL("/trpc/memory.imports.claudeMem.status", page.url()).href;
+	const answer = await (await page.request.get(url)).json();
+	return answer.result.data.computers[0].folders[0].project;
+}
+
 /** An export of ChatGPT with two made-up chats. */
 function exportZip(): Buffer {
 	const chat = (id: string, title: string, said: string[]) => {
@@ -312,7 +319,8 @@ test("running notes, the same computer, and the two imports", async ({
 	await expect(window.getByText("weather-widget")).toBeVisible();
 	await window
 		.getByRole("combobox", { name: "Project in neod for weather-widget" })
-		.selectOption("own");
+		// a folder this computer answered Yes: two projects are called garden-planner
+		.selectOption(await folderOf(page));
 	await window.getByRole("button", { name: "Import" }).click();
 	await confirmIfAsked(page, mem.getByRole("button", { name: "Stop" }));
 	const note = (key: string) => ({
@@ -347,7 +355,8 @@ test("running notes, the same computer, and the two imports", async ({
 	await mem.getByRole("link", { name: "Set up Draw facts" }).click();
 	await app
 		.getByRole("switch", { name: "Draw facts from conversations" })
-		.click();
+		// the switch itself is hidden under its drawing
+		.click({ force: true });
 	const on = page.getByRole("dialog", { name: "Switch on Draw facts?" });
 	await on.getByRole("button", { name: "Switch on" }).click();
 	await confirmIfAsked(
@@ -366,7 +375,7 @@ test("running notes, the same computer, and the two imports", async ({
 	await expect(price.getByText(/for 3 notes, an estimate/)).toBeVisible();
 	await price.getByRole("button", { name: "Draw facts", exact: true }).click();
 	// the run is taken up within a minute: meanwhile, or after, there is nothing left to click
-	const stop = mem.getByRole("button", { name: "Stop" });
+	const stop = mem.getByRole("button", { name: "Stop drawing" });
 	await expect(stop.or(mem.getByText(/Nothing is left to read/))).toBeVisible();
 	if (await stop.isVisible()) await stop.click();
 
@@ -375,6 +384,8 @@ test("running notes, the same computer, and the two imports", async ({
 		name: "Remove everything imported from claude-mem?",
 	});
 	await remove.getByRole("button", { name: "Cancel" }).click();
+	// the focus goes back to what opened the window
+	await expect(mem.getByRole("button", { name: "Remove…" })).toBeFocused();
 
 	// web chats: the ZIP goes up as the browser sends it
 	const chats = app.getByRole("region", { name: "Web chats" });
