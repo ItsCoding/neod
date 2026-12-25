@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { type FakeBatches, fakeBatches } from "./batches.js";
 import {
 	type AppliedEdit,
 	applyContextManagement,
@@ -148,6 +149,8 @@ export interface FakeAnthropic {
 	unhandled(): string[];
 	/** The requests the fake refused for rewriting history. */
 	violations(): string[];
+	/** The Message Batches endpoints (`batches.ts`). Their requests are not in `requests()`. */
+	batches: FakeBatches;
 	close(): Promise<void>;
 }
 
@@ -198,6 +201,37 @@ export async function startFakeAnthropic(
 		openHolds.clear();
 	};
 
+	/** One request of a batch: answered from the same scripts as a single call. */
+	const batches = fakeBatches({
+		answer(params) {
+			const request = params as RecordedRequest["body"];
+			const invalid =
+				validate(request) ??
+				(request.stream ? "stream: not supported in a batch" : undefined);
+			if (invalid) return { invalid };
+			const text = JSON.stringify(request);
+			const own = [...matched].find(
+				([match, turns]) => turns.length > 0 && text.includes(match),
+			)?.[1];
+			const turn = own?.shift() ?? queue.shift() ?? DEFAULT_TURN;
+			const usage: FakeUsage = {
+				...cache.usage(request),
+				output_tokens: 5,
+				...turn.usage,
+			};
+			return {
+				message: toMessage(
+					turn,
+					String(request.model),
+					++counter,
+					usage,
+					(thinking) => history.signature(request, thinking),
+					undefined,
+				),
+			};
+		},
+	});
+
 	const server = http.createServer(async (req, res) => {
 		const path = (req.url ?? "").split("?")[0] ?? "";
 		const json = (
@@ -226,6 +260,16 @@ export async function startFakeAnthropic(
 		// Not recorded in requests(): the count is not a model call.
 		if (req.method === "POST" && path === "/v1/messages/count_tokens") {
 			return json(200, { input_tokens: 10 });
+		}
+
+		if (path.startsWith("/v1/messages/batches")) {
+			const apiKey = req.headers["x-api-key"];
+			if (
+				!apiKey ||
+				(opts.expectKey !== undefined && apiKey !== opts.expectKey)
+			)
+				return fail(401, "authentication_error", "invalid x-api-key");
+			return batches.handle(req, res, body, `http://${req.headers.host}`);
 		}
 
 		if (req.method === "POST" && path === "/v1/messages" && body) {
@@ -382,6 +426,7 @@ export async function startFakeAnthropic(
 		requests: () => [...recorded],
 		unhandled: () => [...missing],
 		violations: () => [...broken],
+		batches: batches.control,
 		close: () =>
 			new Promise((resolve) => {
 				releaseAll();
