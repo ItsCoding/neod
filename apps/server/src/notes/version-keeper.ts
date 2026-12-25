@@ -92,6 +92,57 @@ function deletesMuch(doc: Y.Doc, update: Uint8Array): boolean {
 	return false;
 }
 
+/**
+ * Whether an update removes a line that holds something it does not name: what the removing device never saw, which goes
+ * with the line although neod had it. No version has that text unless one is kept now.
+ */
+function takesUnseen(doc: Y.Doc, update: Uint8Array): boolean {
+	const { ds } = Y.decodeUpdate(update);
+	const named = ({ client }: Y.ID, clock: number) =>
+		ds.clients
+			.get(client)
+			?.some((r) => r.clock <= clock && clock < r.clock + r.len);
+	const holdsUnseen = (type: Y.AbstractType<unknown>): boolean => {
+		for (let item = type._start; item; item = item.right) {
+			if (item.deleted || !item.countable) continue;
+			// (also its end: typing on at the end makes one item longer)
+			const { id, length } = item;
+			if (!named(id, id.clock) || !named(id, id.clock + length - 1))
+				return true;
+			if (
+				item.content instanceof Y.ContentType &&
+				holdsUnseen(item.content.type)
+			)
+				return true;
+		}
+		return false;
+	};
+	for (const [client, ranges] of ds.clients) {
+		const structs = doc.store.clients.get(client);
+		if (!structs) continue;
+		const state = Y.getState(doc.store, client);
+		for (const range of ranges) {
+			if (range.clock >= state) continue;
+			for (
+				let i = Y.findIndexSS(structs, range.clock);
+				i < structs.length;
+				i += 1
+			) {
+				const item = structs[i];
+				if (!item || item.id.clock >= range.clock + range.len) break;
+				if (
+					item instanceof Y.Item &&
+					!item.deleted &&
+					item.content instanceof Y.ContentType &&
+					holdsUnseen(item.content.type)
+				)
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
 export interface ChangeCause {
 	/** `neod`: its own empty reference elements (Memory's pages): nothing is kept and nothing noted. */
 	kind: "device" | "ai" | "restore" | "neod";
@@ -149,6 +200,7 @@ export function createVersionKeeper(deps: {
 			let cause: ChangeCause = { kind: "device", device: "" };
 			let due = false;
 			let much = false;
+			let unseen = false;
 			/** The interval as the last `before` read it: `changed` reads nothing that could fail. */
 			let every = RETRY_MS;
 
@@ -178,7 +230,7 @@ export function createVersionKeeper(deps: {
 
 				before(next) {
 					cause = next;
-					due = much = false;
+					due = much = unseen = false;
 					try {
 						// a copy taken before does not have neod's references: the next change takes a new one
 						if (next.kind === "neod") copy = undefined;
@@ -190,7 +242,8 @@ export function createVersionKeeper(deps: {
 							now < known.lookedAt ||
 							now - known.lookedAt >= every;
 						much = next.update !== undefined && deletesMuch(doc, next.update);
-						if (copy || !(due || much || next.kind === "ai")) return;
+						unseen = next.update !== undefined && takesUnseen(doc, next.update);
+						if (copy || !(due || much || unseen || next.kind === "ai")) return;
 						const blocks = blocksOf(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
 						const json = canonicalContent(blocks);
 						known.big = json.length > BIG_PAGE;
@@ -214,11 +267,12 @@ export function createVersionKeeper(deps: {
 								cause.kind === "ai" &&
 								Y.decodeUpdate(update).ds.clients.size > 0
 									? "ai"
-									: much &&
-											isLargeDeletion(
-												copy.blocks,
-												blocksOf(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
-											)
+									: unseen ||
+											(much &&
+												isLargeDeletion(
+													copy.blocks,
+													blocksOf(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
+												))
 										? "deletion"
 										: due
 											? "edit"
@@ -240,7 +294,7 @@ export function createVersionKeeper(deps: {
 					if (failed) known.lookedAt = now - every + RETRY_MS;
 					else if (due) known.lookedAt = now;
 					copy = undefined;
-					due = much = false;
+					due = much = unseen = false;
 					known.changedAt = now;
 					known.device = cause.device;
 					try {
