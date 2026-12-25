@@ -14,6 +14,8 @@ type Timer = { cancel: () => void };
 export interface Noting {
 	/** neod's last hello said that this computer writes notes. */
 	on: boolean;
+	/** Since when, by this computer's clock: nothing written before is noted or summarised. */
+	since: number;
 	/** Rows that went to neod and have no note yet, by session and subagent (`bufferKey`). */
 	rows: Map<string, MemoryRow[]>;
 	/** Those to write of: the conversation after a turn that ended with an answer, a subagent after its run. */
@@ -30,8 +32,8 @@ export interface Noting {
 	stopped: boolean;
 	pausedUntil: number;
 	failures: number;
-	/** The facts told at the start, told again after a compaction. */
-	facts?: string;
+	/** The facts told at the start, told again after a compaction of the session that got them. */
+	facts?: { session: string; localId: string; text: string };
 	retry?: Timer;
 	pause?: Timer;
 	/** Whether the summary of an earlier session is still to be looked for. */
@@ -42,6 +44,7 @@ export interface Noting {
 
 export const newNoting = (): Noting => ({
 	on: false,
+	since: 0,
 	rows: new Map(),
 	due: new Set(),
 	done: new Set(),
@@ -96,6 +99,23 @@ export function skip(
 		rows.filter((row) => !isSkipped(noting, row)),
 	);
 }
+
+/** Notes were switched on at `since`: nothing from before is written of, also not what waits in memory. */
+export function switchedOn(noting: Noting, since: number): void {
+	noting.since = since;
+	for (const [key, rows] of noting.rows) {
+		const after = rows.filter((row) => row.at >= since);
+		if (after.length > 0) noting.rows.set(key, after);
+		else {
+			noting.rows.delete(key);
+			noting.due.delete(key);
+		}
+	}
+}
+
+/** Written before notes were last switched on: of an older conversation, or of an older part of one. */
+export const older = (noting: Noting, entry: StoredNotes): boolean =>
+	entry.at < noting.since;
 
 /** Nothing of what is held in memory is written of any more. */
 export function forgetRows(noting: Noting): void {

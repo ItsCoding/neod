@@ -61,7 +61,12 @@ export async function startContext($: Api, rt: Runtime): Promise<string> {
 		}),
 	]);
 	timer?.cancel();
-	// told again after a compaction
-	rt.noting.facts = told.facts;
+	// told again after a compaction of this session
+	if (told.facts)
+		rt.noting.facts = {
+			session: await $.session.id(),
+			localId,
+			text: told.facts,
+		};
 	return [told.facts, told.notes].filter(Boolean).join("\n");
 }

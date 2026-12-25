@@ -251,6 +251,28 @@ describe("in neod", () => {
 		},
 	);
 
+	test("older conversations get none: only rows written since it was switched on", async () => {
+		const laptop = await session("laptop");
+		h.now.value += 60_000;
+		memory.runningApp.set("neod");
+		await draw();
+		// a session that ended before the switch: its facts are drawn, nothing is noted
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).not.toHaveProperty("notes");
+		expect(summaries()).toEqual([]);
+		// it goes on: the turns after that moment only, also when an older row was not drawn yet
+		sent.length = 0;
+		await laptop.send([
+			row("u2", "written before the switch"),
+			{ ...row("u3", "written after it"), at: h.now.value },
+		]);
+		await draw();
+		expect(sent.map((c) => [!!c.notes, c.rows.map((r) => r.number)])).toEqual([
+			[false, [2]],
+			[true, [3]],
+		]);
+	});
+
 	test("asks for none for an excepted computer", async () => {
 		memory.runningApp.set("neod");
 		const laptop = await session("laptop");

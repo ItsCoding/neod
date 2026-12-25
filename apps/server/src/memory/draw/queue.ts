@@ -23,7 +23,7 @@ import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
 import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
-import { notesBy } from "../running/settings.js";
+import { notesBy, notesSince } from "../running/settings.js";
 import type { AddedNote, RunningNotes } from "../running/store.js";
 import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
@@ -481,8 +481,18 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		if (rows.length === 0) return true;
 		const known = knownOf(s.projectId, s.deviceId);
 		const noting = noted(s);
+		// older conversations get no notes: only the rows written since they were switched on are asked about for one
+		const from = noting ? notesSince(db, s.deviceId) : 0;
+		const older = rows.filter((r) => r.at < from);
+		const fresh = rows.filter((r) => r.at >= from);
+		const calls = [
+			...(older.length > 0 ? callsOf(older, known, !!s.interactive) : []),
+			...(fresh.length > 0
+				? withNotes(callsOf(fresh, known, !!s.interactive), noting, s.id)
+				: []),
+		];
 		const asked = await ask(
-			withNotes(callsOf(rows, known, !!s.interactive), noting, s.id),
+			calls,
 			() => open(s.id).length > 0 && (!noting || noted(s)),
 			(number) => rows.find((r) => r.number === number)?.at ?? clock(),
 		);

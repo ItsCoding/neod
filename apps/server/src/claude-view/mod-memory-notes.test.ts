@@ -587,6 +587,50 @@ describe("the waiting line", () => {
 	});
 });
 
+describe("older conversations get no notes", () => {
+	it("only what was written since notes were switched on is noted", async () => {
+		const s = await session({ notes: false });
+		const before = work(s.pc, `BEFORE ${LONG}`);
+		s.pc.now += 5 * MINUTE;
+		s.neod.notes = true;
+		s.neod.notesFor = MINUTE;
+		await s.turn(before);
+		expect(noteCalls(s.pc)).toEqual([]);
+		await pass(s.pc, 2 * MINUTE);
+		s.neod.notesFor = 3 * MINUTE;
+		await s.turn(work(s.pc, `AFTER ${LONG}`));
+		expect(noteCalls(s.pc)).toHaveLength(1);
+		expect(noteCalls(s.pc)[0]?.prompt).toContain("AFTER");
+		expect(noteCalls(s.pc)[0]?.prompt).not.toContain("BEFORE");
+	});
+
+	it("no late summary for a session that ended before the switch", async () => {
+		const s = await session();
+		await s.turn();
+		await s.claude.end("other");
+		s.pc.timers = [];
+		await pass(s.pc, 2 * MINUTE);
+		// switched off and on again meanwhile, which this computer did not hear
+		s.neod.notesFor = MINUTE;
+		const next = claudeCode(s.pc, s.neod, undefined, OTHER);
+		await next.start();
+		await pass(s.pc, MINUTE);
+		expect(summaryCalls(s.pc)).toEqual([]);
+		expect([...s.pc.store.keys()].filter((k) => k.startsWith("n:"))).toEqual(
+			[],
+		);
+	});
+
+	it("none while neod does not say since when", async () => {
+		const s = await session({ notes: false });
+		s.neod.notes = true;
+		s.neod.notesFor = undefined;
+		await s.turn();
+		await s.turn();
+		expect(s.pc.modelCalls).toEqual([]);
+	});
+});
+
 describe("the summary of a session", () => {
 	it("is written after a pause, once, and again only when there is more", async () => {
 		const s = await session();
@@ -741,6 +785,21 @@ describe("after a compaction", () => {
 		expect(s.pc.appended).toHaveLength(2);
 		expect(s.pc.logs).toHaveLength(2);
 	});
+
+	it.each(["Yes", "Only facts, no full conversation"] as const)(
+		"the facts come back alone while there is no note or summary yet (%s)",
+		async (answer) => {
+			const s = await session({ answer });
+			s.neod.summary = FACTS;
+			await s.claude.prompt("hello");
+			s.pc.logs.length = 0;
+			await s.claude.compact();
+			expect(appended(s.pc)).toEqual([FACTS]);
+			expect(s.pc.logs).toEqual([
+				"neod gave Claude the facts from the start of this session again",
+			]);
+		},
+	);
 
 	it("from what the computer holds, also while neod is away", async () => {
 		const s = await noted();

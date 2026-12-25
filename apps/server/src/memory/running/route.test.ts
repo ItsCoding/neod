@@ -135,6 +135,40 @@ test("keeps notes and a summary of a session, and each once", async () => {
 	expect(logs.join("\n")).not.toContain("MARKER");
 });
 
+test("tells a computer since when it writes notes: from the switch, and from being taken back in", async () => {
+	const { computer, folder } = await sending();
+	const heard = async () =>
+		(await folder.hello()).json() as {
+			runningNotes?: boolean;
+			notesFor?: number;
+		};
+	expect(await heard()).not.toHaveProperty("notesFor");
+	await set("computer");
+	app.h.clock.now += 60_000;
+	expect(await heard()).toMatchObject({
+		runningNotes: true,
+		notesFor: 60_000,
+	});
+	// to neod and back they stay switched on
+	await set("neod");
+	await set("computer");
+	expect((await heard()).notesFor).toBe(60_000);
+	await app.run("memory.runningNotes.except", {
+		device: computer.device,
+		except: true,
+	});
+	app.h.clock.now += 60_000;
+	await app.confirm();
+	await app.run("memory.runningNotes.except", {
+		device: computer.device,
+		except: false,
+	});
+	expect((await heard()).notesFor).toBe(0);
+	await set("off");
+	await set("computer");
+	expect((await heard()).notesFor).toBe(0);
+});
+
 test("a note of rows that did not arrive has no numbers", async () => {
 	await set("computer");
 	const { notes } = await sending();

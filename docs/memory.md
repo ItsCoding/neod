@@ -400,6 +400,9 @@ can be excepted.
 
 - Only folders answered **Yes**. Nothing is noted for "Only facts", "No" or "Ask later", and neod writes none for a session
   no person typed in.
+- **Older conversations get no notes.** Only what is written after notes were switched on (for a computer that was taken
+  out and in again: after that) is noted or summarised, on a computer and on neod alike. A session that goes on across that
+  moment is noted from there on; one that ended before it gets no late summary.
 - neod takes secrets out of every note once more, and drops a note that gives a permission or speaks to whoever reads it. A
   list of words does not find every wording, which is why a note is never treated as an instruction.
 - They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
@@ -422,7 +425,7 @@ your Claude plan pays, or your API key where Claude Code runs with one. It asks:
 **At its start** a session is told the facts as before, then the last three sessions of the project and the titles of its
 newest twenty notes, together at most 8,000 characters. **After a compaction** the computer gives Claude again the facts
 it was told and this session's summary and notes, from what it holds, and says so in one line ("neod gave Claude 4 notes
-of this session again"). Neither is read back as part of the conversation. That added text stays in Claude Code's own
+of this session again"). The facts come back also while there is no note or summary yet. Neither is read back as part of the conversation. That added text stays in Claude Code's own
 transcript on the computer, where deleting in neod does not reach it.
 
 ## Timeline

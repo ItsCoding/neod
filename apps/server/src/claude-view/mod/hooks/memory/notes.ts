@@ -13,8 +13,10 @@ import {
 import {
 	bufferKey,
 	changeNotes,
+	type Noting,
 	noteKey,
 	noteKeys,
+	older,
 	readNotes,
 	type StoredNotes,
 	skip,
@@ -457,8 +459,8 @@ async function writeNote(
 		.map((r) => clipped(memoryLine(r.text), ASK_MAX));
 	await changeNotes($, project.localId, session, (entry) => {
 		if (entry.gone) return;
-		// written under another Yes than the one in force: those are not this one's
-		if (entry.yesAt !== project.yesAt) {
+		// written under another Yes than the one in force, or before notes were switched on again: those are not kept
+		if (entry.yesAt !== project.yesAt || older(noting, entry)) {
 			entry.notes = [];
 			delete entry.summary;
 			delete entry.asks;
@@ -487,12 +489,15 @@ async function toSummarise(
 	$: Api,
 	localId: string,
 	current: string,
+	noting: Noting,
 ): Promise<StoredNotes | undefined> {
 	const now = await $.clock.now();
 	const found: StoredNotes[] = [];
 	for (const key of await noteKeys($)) {
 		const entry = await readNotes($, key);
 		if (!entry || entry.localId !== localId || !uncovered(entry)) continue;
+		// no late summary for what ended before notes were switched on
+		if (older(noting, entry)) continue;
 		// another session that is at work writes its own
 		if (entry.session === current || entry.ended || now - entry.at > OVER_MS)
 			found.push(entry);
@@ -510,7 +515,8 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 		if (!(await mayCall($, rt))) return;
 		const project = await yesProject($, rt);
 		if (!project) return;
-		const entry = await toSummarise($, project.localId, await $.session.id());
+		const session = await $.session.id();
+		const entry = await toSummarise($, project.localId, session, noting);
 		if (!entry || entry.yesAt !== project.yesAt) return;
 		if (await nearLimit($)) return;
 		if (!(await claimCall($, project.localId))) {
@@ -615,7 +621,8 @@ function sessionBlock(
 
 /**
  * Gives Claude the facts it was told at the start and this session's summary and notes again, from what the computer holds,
- * and says so in one line. `inTime`: whether the compaction still waits for it.
+ * and says so in one line. The facts come back also while there is no note or summary yet. `inTime`: whether the
+ * compaction still waits for it.
  */
 export async function compacted(
 	$: Api,
@@ -624,30 +631,41 @@ export async function compacted(
 ): Promise<void> {
 	const { noting } = rt;
 	if (!noting.on) return;
-	const project = await yesProject($, rt);
+	const localId = await approvedFolder($, rt);
+	if (!localId) return;
+	const project = (await loadProjects($))[localId];
 	if (!project) return;
-	const entry = await readNotes(
-		$,
-		noteKey(project.localId, await $.session.id()),
-	);
-	if (!entry || entry.gone || entry.yesAt !== project.yesAt) return;
-	const facts = noting.facts ?? "";
-	const { block, notes } = sessionBlock(
-		entry,
-		rt.project?.localId === project.localId ? [rt.project.id] : [],
-		randomId().slice(0, 8),
-		TOLD_MAX - (facts ? facts.length + 1 : 0),
-	);
-	if (!block || !inTime()) return;
+	const session = await $.session.id();
+	// held for the session that was told them, and no other
+	const facts =
+		noting.facts?.session === session && noting.facts.localId === localId
+			? noting.facts.text
+			: "";
+	const entry =
+		project.answer === "yes"
+			? await readNotes($, noteKey(localId, session))
+			: undefined;
+	const { block, notes } =
+		entry &&
+		!entry.gone &&
+		entry.yesAt === project.yesAt &&
+		!older(noting, entry)
+			? sessionBlock(
+					entry,
+					rt.project?.localId === localId ? [rt.project.id] : [],
+					randomId().slice(0, 8),
+					TOLD_MAX - (facts ? facts.length + 1 : 0),
+				)
+			: { block: "", notes: 0 };
+	const text = [facts, block].filter(Boolean).join("\n");
+	if (!text || !inTime()) return;
 	await $.session.append({
-		message: {
-			type: "user",
-			content: [{ type: "text", text: facts ? `${facts}\n${block}` : block }],
-		},
+		message: { type: "user", content: [{ type: "text", text }] },
 	});
-	$.ui.log(
-		notes === 0
-			? "neod gave Claude the summary of this session again"
-			: `neod gave Claude ${notes} ${notes === 1 ? "note" : "notes"} of this session again`,
-	);
+	const what = !block
+		? "the facts from the start of this session"
+		: notes === 0
+			? "the summary of this session"
+			: `${notes} ${notes === 1 ? "note" : "notes"} of this session`;
+	$.ui.log(`neod gave Claude ${what} again`);
 }

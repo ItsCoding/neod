@@ -30,8 +30,10 @@ import {
 	type Noting,
 	newNoting,
 	noteKeys,
+	older,
 	readNotes,
 	type StoredNotes,
+	switchedOn,
 	uncovered,
 	unsentNotes,
 } from "./note-store.js";
@@ -613,10 +615,18 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 	return list.slice(0, FOLDERS_MAX);
 }
 
-/** Whether this computer writes running notes, as neod says it now. Once it does not, what waits is dropped. */
-async function heardNotes($: Api, rt: Runtime, on: boolean): Promise<void> {
-	rt.noting.on = on;
-	if (on) return;
+/**
+ * Whether this computer writes running notes, as neod says it now: `forMs`, how long it has, or null. Once it does not,
+ * what waits is dropped.
+ */
+async function heardNotes(
+	$: Api,
+	rt: Runtime,
+	forMs: number | null,
+): Promise<void> {
+	rt.noting.on = forMs !== null;
+	if (forMs !== null)
+		return switchedOn(rt.noting, (await $.clock.now()) - forMs);
 	forgetRows(rt.noting);
 	await dropAllNotes($);
 }
@@ -635,7 +645,13 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
 	await heardCounts($, reply.data.countNo === true);
-	await heardNotes($, rt, reply.data.runningNotes === true);
+	const { runningNotes, notesFor } = reply.data;
+	// without the moment nothing tells an older conversation apart: nothing is noted then
+	await heardNotes(
+		$,
+		rt,
+		runningNotes === true && typeof notesFor === "number" ? notesFor : null,
+	);
 	const answersIn = (value: unknown): HelloProject[] =>
 		(Array.isArray(value) ? value : [])
 			.map(heard)
@@ -1314,7 +1330,7 @@ async function sendFile(
 							file.session,
 							file.lane ?? "",
 							rows.filter(sendable).map(rowOf),
-							rt.started,
+							Math.max(rt.started, rt.noting.since),
 						);
 				rows = [];
 				bytes = 0;
@@ -1736,6 +1752,7 @@ async function sendNotesOf(
 	if (
 		project?.answer !== "yes" ||
 		entry.yesAt !== project.yesAt ||
+		older(rt.noting, entry) ||
 		now - entry.at > NOTES_KEPT_MS
 	) {
 		await $.store.delete(key);
@@ -1761,7 +1778,7 @@ async function sendNotesOf(
 		if (reply.why !== "ok" && reply.why !== "rejected") return reply.why;
 		const data = reply.why === "ok" ? reply.data : {};
 		if (data.off === true) {
-			await heardNotes($, rt, false);
+			await heardNotes($, rt, null);
 			return "ok";
 		}
 		if (data.stop === true) {

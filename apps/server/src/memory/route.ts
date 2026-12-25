@@ -147,6 +147,8 @@ export interface MemoryRouteDeps {
 	gone(device: string, session: string): boolean;
 	/** Whether this computer is to write running notes now. */
 	writesNotes(device: string): boolean;
+	/** Since when: nothing written before is noted. */
+	notesSince(device: string): number;
 	/** Whether anybody writes them: then a session is told of the recent ones at its start. */
 	notesOn(): boolean;
 	/** Where its notes and summaries go, and where a session's start takes them from. */
@@ -257,7 +259,10 @@ export function registerMemoryRoute(
 			projects: heard,
 			...(others.length > 0 && { others }),
 			...(deps.counts.counting(device.id) && { countNo: true }),
-			...(deps.writesNotes(device.id) && { runningNotes: true }),
+			...(deps.writesNotes(device.id) && {
+				runningNotes: true,
+				notesFor: Math.max(0, clock() - deps.notesSince(device.id)),
+			}),
 		} satisfies HelloReply);
 	}
 

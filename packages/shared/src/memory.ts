@@ -329,6 +329,11 @@ export const HelloReply = z.strictObject({
 	 */
 	runningNotes: z.boolean().optional(),
 	/**
+	 * With `runningNotes`: how many milliseconds ago notes were switched on for this computer. Nothing written before that
+	 * moment is noted or summarised.
+	 */
+	notesFor: z.number().int().nonnegative().optional(),
+	/**
 	 * The computer's other folders that neod takes from: a folder answered No is not named again, so this is how it hears of
 	 * an answer changed in neod.
 	 */

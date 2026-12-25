@@ -66,6 +66,8 @@ export class Neod {
 	recent = "";
 	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
 	notes = false;
+	/** How long ago they were switched on: long ago, unless a test says otherwise. */
+	notesFor: number | undefined = 31_536_000_000;
 	/** The note deliveries that arrived, and what neod keeps of them by id. */
 	noted: NotesRequest[] = [];
 	keptNotes = new Map<string, unknown>();
@@ -245,7 +247,7 @@ export class Neod {
 				.map(([localId]) => this.view(localId));
 			return {
 				...(this.countNo ? { countNo: true } : {}),
-				...(this.notes ? { runningNotes: true } : {}),
+				...(this.notes ? { runningNotes: true, notesFor: this.notesFor } : {}),
 				projects: named.map((localId) => this.view(localId)),
 				...(others.length > 0 ? { others } : {}),
 			};
