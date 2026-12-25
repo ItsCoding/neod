@@ -1,0 +1,386 @@
+/* The fixed set of colours, for text, blocks and the swatches. Dark is the theme without the attribute. */
+:root {
+	--c-gray: #b4b4b4;
+	--c-brown: #d0a98c;
+	--c-orange: #ffa057;
+	--c-yellow: #f0cc4e;
+	--c-green: #5fd08c;
+	--c-blue: #74adff;
+	--c-purple: #c59bff;
+	--c-red: #ff8286;
+	--cb-gray: rgb(150 150 150 / 0.22);
+	--cb-brown: rgb(170 120 85 / 0.3);
+	--cb-orange: rgb(247 118 30 / 0.26);
+	--cb-yellow: rgb(226 184 20 / 0.26);
+	--cb-green: rgb(45 180 100 / 0.26);
+	--cb-blue: rgb(60 130 255 / 0.28);
+	--cb-purple: rgb(140 90 240 / 0.3);
+	--cb-red: rgb(240 70 80 / 0.28);
+}
+/* dark enough to be read on white and on its own tint */
+html[data-theme="light"] {
+	--c-gray: #5f5f5f;
+	--c-brown: #7a4f32;
+	--c-orange: #a84a00;
+	--c-yellow: #7a5c00;
+	--c-green: #156b3a;
+	--c-blue: #1556b8;
+	--c-purple: #6b32b8;
+	--c-red: #b3202a;
+	--cb-gray: rgb(120 120 120 / 0.16);
+	--cb-brown: rgb(150 100 65 / 0.18);
+	--cb-orange: rgb(247 118 30 / 0.18);
+	--cb-yellow: rgb(245 200 20 / 0.24);
+	--cb-green: rgb(45 180 100 / 0.18);
+	--cb-blue: rgb(60 130 255 / 0.16);
+	--cb-purple: rgb(140 90 240 / 0.16);
+	--cb-red: rgb(240 70 80 / 0.16);
+}
+
+[data-text-color="gray"] {
+	color: var(--c-gray);
+}
+[data-text-color="brown"] {
+	color: var(--c-brown);
+}
+[data-text-color="orange"] {
+	color: var(--c-orange);
+}
+[data-text-color="yellow"] {
+	color: var(--c-yellow);
+}
+[data-text-color="green"] {
+	color: var(--c-green);
+}
+[data-text-color="blue"] {
+	color: var(--c-blue);
+}
+[data-text-color="purple"] {
+	color: var(--c-purple);
+}
+[data-text-color="red"] {
+	color: var(--c-red);
+}
+
+[data-text-bg] {
+	border-radius: 3px;
+}
+[data-text-bg="gray"] {
+	background: var(--cb-gray);
+}
+[data-text-bg="brown"] {
+	background: var(--cb-brown);
+}
+[data-text-bg="orange"] {
+	background: var(--cb-orange);
+}
+[data-text-bg="yellow"] {
+	background: var(--cb-yellow);
+}
+[data-text-bg="green"] {
+	background: var(--cb-green);
+}
+[data-text-bg="blue"] {
+	background: var(--cb-blue);
+}
+[data-text-bg="purple"] {
+	background: var(--cb-purple);
+}
+[data-text-bg="red"] {
+	background: var(--cb-red);
+}
+
+[data-align="center"] {
+	text-align: center;
+}
+[data-align="right"] {
+	text-align: right;
+}
+[data-align="justify"] {
+	text-align: justify;
+}
+
+.nt-swatches {
+	display: grid;
+	grid-template-columns: repeat(5, 32px);
+	gap: 6px;
+	padding: 2px 4px 8px;
+}
+.nt-swatches button {
+	width: 32px;
+	height: 32px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 7px;
+	font-weight: 600;
+}
+.nt-swatches button[aria-pressed="true"] {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.nt-swatch-head {
+	padding: 4px 4px 4px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--fg-3, var(--fg));
+}
+
+/* a date in a line */
+.nt-date {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0 6px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+	color: var(--accent);
+	font-size: 0.9em;
+	vertical-align: baseline;
+}
+.nt-date svg {
+	width: 12px;
+	height: 12px;
+}
+.nt-date.is-selected {
+	outline: 2px solid var(--accent);
+}
+
+/* the list of emojis at the cursor */
+.nt-emoji {
+	position: fixed;
+	top: var(--y, 8px);
+	left: var(--x, 8px);
+	z-index: 1000;
+	display: grid;
+	grid-template-columns: repeat(8, 34px);
+	gap: 2px;
+	max-height: 172px;
+	overflow-y: auto;
+	padding: 6px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 9px;
+	background: var(--surface, Canvas);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+.nt-emoji button {
+	height: 34px;
+	border-radius: 6px;
+	font-size: 20px;
+	line-height: 1;
+}
+.nt-emoji button[aria-selected="true"] {
+	background: color-mix(in srgb, var(--accent) 22%, transparent);
+	outline: 1px solid var(--accent);
+}
+/* a phone: from the bottom */
+@media (max-width: 520px) {
+	.nt-emoji {
+		top: auto;
+		right: 8px;
+		bottom: 72px;
+		left: 8px;
+		grid-template-columns: repeat(8, 1fr);
+	}
+}
+
+/* the headings of the page */
+.nt-toc {
+	border-left: 2px solid var(--line-2, var(--line));
+}
+.nt-toc-entry {
+	display: block;
+	width: 100%;
+	padding-block: 2px;
+	text-align: left;
+	color: var(--fg-2, var(--fg));
+	overflow-wrap: anywhere;
+}
+.nt-toc-entry:hover {
+	color: var(--accent);
+}
+.nt-toc-empty,
+.nt-toc-title {
+	padding: 2px 10px;
+	font-size: 12px;
+	color: var(--fg-3, var(--fg));
+}
+.nt-toc-title {
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+}
+/* At the side only when the margin beside the text has room, and it stays while the page scrolls. */
+.notes-editor {
+	container-type: inline-size;
+}
+.nt-outline-anchor {
+	display: none;
+	position: sticky;
+	/* under the toolbar */
+	top: 56px;
+	z-index: 5;
+	height: 0;
+}
+.nt-outline {
+	position: absolute;
+	right: 12px;
+	width: 190px;
+	max-height: 60vh;
+	overflow-y: auto;
+	font-size: 13px;
+}
+.notes-editor:has(.nt-find) .nt-outline-anchor {
+	top: 100px;
+}
+@container (min-width: 1140px) {
+	.notes-editor:not(:has([data-width="full"])) .nt-outline-anchor {
+		display: block;
+	}
+}
+
+/* the search of the page */
+.nt-find {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface, Canvas);
+	font-size: 13px;
+}
+.nt-find-field {
+	width: 170px;
+	min-width: 0;
+	padding: 3px 8px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 6px;
+	background: transparent;
+}
+.nt-find-count {
+	min-width: 6ch;
+	color: var(--fg-2, var(--fg));
+}
+.nt-find-replace {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.notes-editor [data-find="match"] {
+	background: color-mix(in srgb, var(--warn, #d9a520) 30%, transparent);
+}
+.notes-editor [data-find="current"] {
+	background: var(--warn, #d9a520);
+	color: #111;
+}
+
+/* the "/" menu: three columns, on a phone a sheet from the bottom */
+.nt-slash.nt-slash {
+	width: min(700px, 94vw);
+	max-height: min(70vh, 580px);
+}
+/* it is drawn outside the editor, whose line colour does not reach it */
+.nt-slash,
+.nt-slash * {
+	border-color: var(--line);
+}
+.nt-slash-groups {
+	columns: 3;
+	column-gap: 0;
+}
+.nt-slash-groups > * {
+	break-inside: avoid;
+}
+.nt-slash-mark {
+	margin-left: auto;
+	padding-left: 8px;
+	font-size: 11px;
+	color: var(--fg-3, var(--fg));
+}
+.nt-slash-foot {
+	padding: 6px 12px 8px;
+	border-top: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--fg-3, var(--fg));
+}
+@media (max-width: 520px) {
+	/* the library places it with a style of its own, which only this outweighs */
+	:has(> .nt-slash) {
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		position: fixed !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		inset: auto 0 0 !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		transform: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		min-width: 0 !important;
+	}
+	.nt-slash.nt-slash {
+		width: 100vw;
+		max-height: 55vh;
+		border-top: 1px solid var(--line-2, var(--line));
+		border-radius: 14px 14px 0 0;
+	}
+	.nt-slash-groups {
+		columns: 1;
+	}
+}
+
+/* colours or alignment, asked for from the "/" menu */
+.nt-panel {
+	position: fixed;
+	top: var(--y, 8px);
+	left: var(--x, 8px);
+	z-index: 1000;
+	padding: 8px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 9px;
+	background: var(--surface, Canvas);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+.nt-panel [role="menuitemradio"] {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 4px 8px;
+	border-radius: 6px;
+	font-size: 13px;
+}
+.nt-panel [role="menuitemradio"]:hover,
+.nt-panel [role="menuitemradio"][aria-checked="true"] {
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.nt-panel svg {
+	width: 16px;
+	height: 16px;
+}
+@media (max-width: 520px) {
+	.nt-panel {
+		top: auto;
+		right: 8px;
+		bottom: 72px;
+		left: 8px;
+	}
+}
+
+.nt-swatches button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+/* a narrow frame: the close button stays beside the field, replacing goes below */
+@media (max-width: 520px) {
+	.nt-find-field {
+		width: 140px;
+	}
+	.nt-find-replace {
+		order: 1;
+		width: 100%;
+	}
+}
+
+.nt-emoji.is-missing {
+	display: block;
+	max-width: min(280px, 90vw);
+	font-size: 13px;
+}

@@ -9,6 +9,7 @@ import type { CollabState, LiveState, NotesProvider } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
 import { type Peer, watchPeers } from "./peers";
 import { NotesEditorKit } from "./plugins";
+import { Outline } from "./ui/contents";
 import { Editor, EditorContainer } from "./ui/editor";
 import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
@@ -85,6 +86,7 @@ function EditorSurface({
 	useUndoStaysOutside();
 	return (
 		<EditorContainer className="notes-editor" {...copy}>
+			<Outline />
 			<Editor
 				aria-label="Note text"
 				data-width={fullWidth ? "full" : "normal"}

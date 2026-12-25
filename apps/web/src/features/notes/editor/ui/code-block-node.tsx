@@ -28,6 +28,8 @@ import {
 } from "@/features/notes/editor/ui/popover";
 import { clipboardWritten } from "@/lib/copied-pictures";
 import { cn } from "@/lib/utils";
+import { DIAGRAM_LANG } from "../drawn-transforms";
+import { DiagramElement } from "./diagram-node";
 
 type CodeBlockElementProps = PlateElementProps<TCodeBlockElement> & {
 	showLanguageLabel?: boolean;
@@ -127,7 +129,11 @@ const allCodeBlockLanguages: { label: string; value: string }[] = [
 
 // Only the languages the highlighter knows (lowlight's common set keeps the editor chunk small).
 const codeBlockLanguages = allCodeBlockLanguages.filter(
-	({ value }) => value === "auto" || value === "plaintext" || value in common,
+	({ value }) =>
+		value === "auto" ||
+		value === "plaintext" ||
+		value === DIAGRAM_LANG ||
+		value in common,
 );
 
 function getCodeBlockLanguageLabel(lang?: string | null) {
@@ -146,6 +152,26 @@ export function CodeBlockElement({
 	...props
 }: CodeBlockElementProps) {
 	const { editor, element } = props;
+
+	if (element.lang === DIAGRAM_LANG)
+		return (
+			<DiagramElement
+				{...props}
+				tools={
+					<>
+						<CodeBlockCombobox showLanguageLabel={showLanguageLabel} />
+						<CopyButton
+							className="size-6"
+							size="icon"
+							value={() =>
+								element.children.map((line) => NodeApi.string(line)).join("\n")
+							}
+							variant="ghost"
+						/>
+					</>
+				}
+			/>
+		);
 
 	return (
 		<PlateElement className="notes-code py-1" {...props}>

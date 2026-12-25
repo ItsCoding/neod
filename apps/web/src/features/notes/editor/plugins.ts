@@ -20,7 +20,10 @@ import {
 	DatabasePlugin,
 } from "@/features/notes/editor/plugins/database-kit";
 import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
+import { DrawnKit } from "@/features/notes/editor/plugins/drawn-kit";
+import { EmojiKit } from "@/features/notes/editor/plugins/emoji-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
+import { FindKit } from "@/features/notes/editor/plugins/find-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
 import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
 import {
@@ -33,6 +36,8 @@ import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
+import { TextBlocksKit } from "@/features/notes/editor/plugins/text-blocks-kit";
+import { TextStyleKit } from "@/features/notes/editor/plugins/text-style-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
 import { DatabaseCard } from "@/features/notes/editor/ui/database-card";
 
@@ -51,16 +56,21 @@ export const NotesEditorKit = [
 	...MediaKit,
 	...CalloutKit,
 	...ColumnKit,
+	...DrawnKit,
+	...TextBlocksKit,
 	...LinkKit,
 	...DatabaseKit,
 
 	// Marks
 	...BasicMarksKit,
+	...TextStyleKit,
 
 	// Block style
 	...ListKit,
 
 	// Editing
+	...EmojiKit,
+	...FindKit,
 	...SlashKit,
 	...AutoformatKit,
 	...CursorOverlayKit,

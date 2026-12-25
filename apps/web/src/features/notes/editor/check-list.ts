@@ -4,6 +4,7 @@ import {
 	NOTES_DB_FROM_LIST_ITEMS,
 	type NotesDbFromListInput,
 } from "@neo/shared";
+import { formatDay } from "./date-chip";
 
 /** The parts of a block that are read here. */
 export type ListBlock = {
@@ -35,11 +36,13 @@ const CONTENT_MAX = 1_000;
 const isTodo = (block: ListBlock) => block.listStyleType === "todo";
 const depth = (block: ListBlock) => block.indent ?? 0;
 
-const textOf = (node: ListBlock): string =>
-	node.text ??
-	(typeof node.value === "string"
-		? node.value
-		: (node.children ?? []).map(textOf).join(""));
+/** The words of a line as it reads: a date as its chip shows it, a formula as its source. */
+const textOf = (node: ListBlock): string => {
+	if (node.text !== undefined) return node.text;
+	if (typeof node.value === "string") return node.value;
+	const inside = (node.children ?? []).map(textOf).join("");
+	return node.type === "date" ? formatDay(inside) : inside;
+};
 
 /** What no title may have (`PLAIN_TEXT`): the joiner of an emoji, a soft hyphen, direction marks, control characters. */
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;

@@ -9,7 +9,7 @@ import type * as React from "react";
 import { useEffect, useState } from "react";
 import { rememberCopy } from "@/lib/copied-pictures";
 import { useNoteEditorEnv } from "./context";
-import { buildCopy, type CopyNode, hasOwnPicture } from "./copy-pictures";
+import { buildCopy, type CopyNode, needsOwnCopy } from "./copy-pictures";
 import { isOwnFileUrl } from "./embed";
 import { createPictureStore, drawPicture } from "./picture-store";
 
@@ -78,7 +78,7 @@ export function useCopyPictures() {
 		} catch {
 			return;
 		}
-		if (!hasOwnPicture(fragment)) return;
+		if (!needsOwnCopy(fragment)) return;
 		const box = event.currentTarget;
 		const made = buildCopy(fragment, encoded, ({ url }) => {
 			const kept = store.get(url);
