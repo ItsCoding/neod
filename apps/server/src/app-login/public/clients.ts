@@ -18,9 +18,6 @@ import type { Records } from "./records.js";
 // ones given to them. That is read at every call, and taking it away ends what was open.
 
 export const MAX_CLIENTS = 20;
-/** Said beside giving out the Cloudflare app: the rights of neod end at Cloudflare's door. */
-export const CLOUDFLARE_DECIDES =
-	"Who may open which address is then decided by your policies at Cloudflare, not by neod. Write none that lets in anybody who signed in this way.";
 
 /** Whether an app is Cloudflare Access: its way back is Cloudflare's. */
 export const isCloudflare = (redirectUris: readonly string[]): boolean =>

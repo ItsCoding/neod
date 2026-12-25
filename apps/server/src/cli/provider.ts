@@ -1,9 +1,12 @@
-import { NeoError, escapeUnsafeNameChars as printable } from "@neo/shared";
+import {
+	CLOUDFLARE_DECIDES,
+	NeoError,
+	escapeUnsafeNameChars as printable,
+} from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
 import { checkPublicName } from "../app-login/public/check.js";
 import {
-	CLOUDFLARE_DECIDES,
 	createOidcClients,
 	isCloudflare,
 } from "../app-login/public/clients.js";

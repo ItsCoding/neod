@@ -375,7 +375,9 @@ describe("Sign-in from outside", () => {
 			name: "Who may use Cloudflare Access",
 		});
 		expect(
-			within(dialog).getByText(/also needs a rule at Cloudflare/),
+			within(dialog).getByText(
+				/also needs a policy at Cloudflare.*Write none that lets in anybody/,
+			),
 		).toBeTruthy();
 		await user.click(
 			within(dialog).getByRole("checkbox", { name: /Kim Example/ }),

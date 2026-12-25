@@ -148,3 +148,7 @@ export type SignInEvent = z.infer<typeof SignInEvent>;
 
 /** The most a request body may be, on the socket and at the public address. */
 export const SIGNIN_BODY_LIMIT = 16 * 1024;
+
+/** Said beside giving out the Cloudflare app: the rights of neod end at Cloudflare's door. */
+export const CLOUDFLARE_DECIDES =
+	"Who may open which address is then decided by your policies at Cloudflare, not by neod. Write none that lets in anybody who signed in this way.";

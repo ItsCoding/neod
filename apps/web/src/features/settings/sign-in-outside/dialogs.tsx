@@ -1,4 +1,4 @@
-import { DnsLabel, RedirectUri } from "@neo/shared";
+import { CLOUDFLARE_DECIDES, DnsLabel, RedirectUri } from "@neo/shared";
 import { type ReactNode, useId, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -176,8 +176,8 @@ export function CloudflareDialog({
 				/>
 			</Field>
 			<p className="so-p">
-				You get a secret and the addresses to copy into Cloudflare. Who may open
-				which address still stands in your rules at Cloudflare.
+				You get a secret and the addresses to copy into Cloudflare.{" "}
+				{CLOUDFLARE_DECIDES}
 			</p>
 		</Ask>
 	);
@@ -381,7 +381,7 @@ export function WhoDialog({
 				)}
 				<p className="help">
 					{app.cloudflare
-						? "A guest also needs a rule at Cloudflare that lets their e-mail in."
+						? `A guest also needs a policy at Cloudflare that lets their e-mail in. ${CLOUDFLARE_DECIDES}`
 						: "Taking it away stops new sign-ins at once."}
 				</p>
 			</fieldset>
