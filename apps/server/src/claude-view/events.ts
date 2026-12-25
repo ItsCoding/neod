@@ -290,6 +290,22 @@ export class EventHub {
 		return this.#links.get(target)?.seen ?? new Set();
 	}
 
+	/**
+	 * The target is another computer now (a saved server reached another way): nothing it told counts any more, and a link
+	 * that is held starts over.
+	 */
+	forget(target: string): void {
+		const link = this.#links.get(target);
+		if (!link) return;
+		link.held.clear();
+		link.seen.clear();
+		link.trusted = null;
+		link.pending = [];
+		if (link.refs === 0 || this.#stopped) return;
+		this.#close(link);
+		this.#start(link);
+	}
+
 	/** The plugin on this target was installed, removed or changed: look again at once. */
 	invalidate(target: string): void {
 		const link = this.#links.get(target);

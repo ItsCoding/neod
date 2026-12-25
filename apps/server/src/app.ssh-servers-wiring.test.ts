@@ -1,6 +1,6 @@
 import { createHost } from "@neo/host";
 import type { FeatureId } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { knownDevice, sessionCookieOf } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/sessions.js";
@@ -125,7 +125,7 @@ async function setup(
 				kind: string;
 			}[]
 		).filter((t) => t.kind === "server");
-	return { app, db, query, mutate, add, added, open, targets, answers };
+	return { app, db, host, query, mutate, add, added, open, targets, answers };
 }
 
 const messageOf = (res: { json(): { error?: { message: string } } }) =>
@@ -302,6 +302,39 @@ describe("saved servers in the app on the mock host", () => {
 		});
 		expect(await line()).toMatch(/^restrict,pty ssh-ed25519 /);
 		await t.mutate("terminal.sessions.kill", { id: session });
+	});
+
+	test("a jump host that moves: what was held open for the servers behind it ends too, and nothing else", async () => {
+		const t = await setup();
+		const jump = await t.added("192.168.1.50", "bastion");
+		const at = {
+			address: "192.168.1.51",
+			port: 22,
+			user: "user",
+			jumpId: jump,
+		};
+		const probe = await t.mutate("sshServers.probe", at);
+		const added = await t.mutate(
+			"sshServers.add",
+			{
+				...at,
+				name: "web-02",
+				trustedFingerprint: probe.json().result.data.hostKey.fingerprint,
+				signIn: { kind: "password", password: PLANTED },
+			},
+			true,
+		);
+		const behind = added.json().result.data.id as string;
+		const reset = vi.spyOn(t.host.terminal, "resetServer");
+		await t.mutate("sshServers.update", { id: jump, colour: "red" }, true);
+		expect(reset).not.toHaveBeenCalled();
+		const moved = await t.mutate(
+			"sshServers.update",
+			{ id: jump, address: "192.168.1.52" },
+			true,
+		);
+		expect(moved.statusCode, moved.body).toBe(200);
+		expect(reset.mock.calls.map((c) => c[0])).toContain(behind);
 	});
 
 	test("VS Code of a saved server needs the feature, and terminal.servers", async () => {

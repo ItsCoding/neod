@@ -5,9 +5,10 @@ import type {
 	RunScriptOptions,
 	ServerScriptOptions,
 } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { HOST_KEY_CHANGED_WORDS, NeoError } from "@neo/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { servers, WHO } from "../ssh-servers/test-support.js";
+import type { SshServerRow } from "../ssh-servers/store.js";
+import { PASSWORD, servers, WHO } from "../ssh-servers/test-support.js";
 import { ARM_SCRIPT } from "./approval/arm-script.js";
 import { ApprovalService } from "./approval/service.js";
 import { BUNDLE } from "./plugin/bundle.gen.js";
@@ -37,6 +38,20 @@ class Fake {
 	/** Every script of any kind, over either way. */
 	scripts = 0;
 	installed = new Set<string>();
+	/** What was asked of the shared connections. */
+	shared: string[] = [];
+
+	holdServer = (target: string) => ({
+		connect: async () => {
+			this.shared.push(`connect ${target}`);
+		},
+		release: () => {
+			this.shared.push(`release ${target}`);
+		},
+	});
+	resetServer = (target: string) => {
+		this.shared.push(`reset ${target}`);
+	};
 
 	runScript = async (options: RunScriptOptions) => {
 		this.scripts += 1;
@@ -478,4 +493,155 @@ describe("answering the dialogs of Claude on a saved server", () => {
 			expect(t.fake.scripts).toBe(before);
 		},
 	);
+});
+
+type World = Awaited<ReturnType<typeof setup>>;
+
+const set = (t: World, id: string, patch: Partial<SshServerRow>) =>
+	t.store.update(id, patch);
+
+/** neod listens to the server again (after it was blocked, or on its new way). */
+const listened = async (t: World, id: string) => {
+	t.claude.reconcile();
+	await vi.waitFor(() => expect(t.claude.status(id)).toBe("on"));
+};
+
+describe("a new way to a saved server, whatever happened in between", () => {
+	it("a changed host key: blocked first, then the owner trusts the new one", async () => {
+		const t = await setup();
+		await t.arm(t.a, T1);
+		await t.arm(t.b, T2);
+		set(t, t.a, {
+			lastOk: false,
+			lastAt: t.clock.now,
+			lastText: `web-02 ${HOST_KEY_CHANGED_WORDS}.`,
+		});
+		t.claude.reconcile();
+		expect(t.claude.status(t.a)).toBe("away");
+		// the same computer may still come back: nothing ends yet
+		expect(t.approvals.message(T1).arm).not.toBeNull();
+		// what `trustHostKey` writes
+		set(t, t.a, {
+			hostKey: "ssh-ed25519 AAAAother",
+			lastOk: null,
+			lastAt: null,
+			lastText: null,
+		});
+		await listened(t, t.a);
+		expect(t.approvals.message(T1).arm).toBeNull();
+		expect(t.approvals.message(T2).arm).not.toBeNull();
+		expect(t.fake.shared).toContain(`reset ${t.a}`);
+		expect(t.fake.shared).not.toContain(`reset ${t.b}`);
+		// the computer behind the new key cannot put a card before the owner
+		t.fake.of(t.a).say(`q 1 ${request(requestId())}`);
+		await vi.waitFor(() => expect(t.fake.of(t.a).said()).toBe("c 1\n"));
+		expect(t.cards()).toEqual([]);
+	});
+
+	it("a jump host that moved: the server behind it is blocked first, then reached through the new one", async () => {
+		const t = await setup();
+		const jump = (await t.bastion()).id;
+		set(t, t.a, { jumpId: jump });
+		await listened(t, t.a);
+		await t.arm(t.a, T1);
+		await t.arm(t.b, T2);
+		// what `update` writes for a moved jump host, then what `trustHostKey` writes
+		set(t, jump, { address: "192.168.1.77", hostKey: null });
+		t.claude.reconcile();
+		expect(t.approvals.message(T1).arm).toBeNull();
+		set(t, jump, { hostKey: "ssh-ed25519 AAAAnewjump" });
+		await listened(t, t.a);
+		expect(t.approvals.message(T1).arm).toBeNull();
+		expect(t.approvals.message(T2).arm).not.toBeNull();
+		expect(t.fake.shared).toContain(`reset ${t.a}`);
+	});
+
+	it.each([
+		["user", { user: "other" }],
+		["port", { port: 2222 }],
+		["sign-in", { keySource: "vault" as const, vaultKeyId: "vk-1" }],
+	])(
+		"another %s, changed while neod asked the server nothing",
+		async (_what, patch) => {
+			const t = await setup();
+			await t.arm(t.a, T1);
+			const hostKey = t.store.require(t.a).hostKey;
+			set(t, t.a, { hostKey: null });
+			t.claude.reconcile();
+			set(t, t.a, patch);
+			set(t, t.a, { hostKey });
+			t.claude.reconcile();
+			expect(t.approvals.message(T1).arm).toBeNull();
+		},
+	);
+
+	it("a refused password that is replaced", async () => {
+		const t = await setup();
+		await t.service.setPassword({ id: t.a, password: PASSWORD }, WHO);
+		await listened(t, t.a);
+		await t.arm(t.a, T1);
+		set(t, t.a, { passwordRefusedAt: t.clock.now });
+		t.claude.reconcile();
+		expect(t.approvals.message(T1).arm).not.toBeNull();
+		t.clock.now += 1_000;
+		await t.service.setPassword({ id: t.a, password: PASSWORD }, WHO);
+		await listened(t, t.a);
+		expect(t.approvals.message(T1).arm).toBeNull();
+	});
+
+	it("forgets what the hooks of the old computer said", async () => {
+		const t = await setup();
+		await vi.waitFor(() => expect(t.claude.hub.pluginTrusted(t.a)).toBe(true));
+		t.fake
+			.of(t.a)
+			.say(
+				`e 1 ${JSON.stringify({ v: 1, at: 1_800_000_000, event: "UserPromptSubmit", session: SID })}`,
+			);
+		await vi.waitFor(() =>
+			expect(t.claude.hub.hookState(t.a, SID)).toBeDefined(),
+		);
+		set(t, t.a, { address: "192.168.1.99" });
+		t.claude.reconcile();
+		expect(t.claude.hub.hookState(t.a, SID)).toBeUndefined();
+		expect([...t.claude.hub.seen(t.a)]).toEqual([]);
+	});
+
+	it("an unchanged way ends nothing: a server that slept, a mark that was settled, a new name", async () => {
+		const t = await setup();
+		await t.service.setPassword({ id: t.a, password: PASSWORD }, WHO);
+		await listened(t, t.a);
+		await t.arm(t.a, T1);
+		t.fake.shared.length = 0;
+		const session = t.sessions.find((s) => s.id === T1);
+		if (!session) throw new Error("no session");
+		session.answering = { state: "silent" };
+		set(t, t.a, {
+			lastOk: false,
+			lastAt: t.clock.now,
+			lastText: "web-02 did not answer in time",
+		});
+		t.fake.of(t.a).cut();
+		t.claude.reconcile();
+		session.answering = undefined;
+		await listened(t, t.a);
+		// a changed host key that turned out to be a passing thing: the same key is trusted again
+		set(t, t.a, {
+			lastOk: false,
+			lastText: `web-02 ${HOST_KEY_CHANGED_WORDS}.`,
+		});
+		t.claude.reconcile();
+		set(t, t.a, { lastOk: null, lastText: null, name: "web-03" });
+		await listened(t, t.a);
+		// "Try the saved password again" tries the very same one
+		set(t, t.a, { passwordRefusedAt: t.clock.now });
+		t.claude.reconcile();
+		t.clock.now += 1_000;
+		t.service.retryPassword(t.a, WHO);
+		await listened(t, t.a);
+		expect(t.approvals.message(T1).arm).not.toBeNull();
+		expect(t.fake.shared).not.toContain(`reset ${t.a}`);
+		const id = await asked(t, t.a, 50);
+		t.approvals.answer(T1, { request: id, verdict: "allow" });
+		expect(t.fake.of(t.a).said()).toContain(id);
+	});
 });

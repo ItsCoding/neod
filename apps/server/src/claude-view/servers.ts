@@ -23,6 +23,7 @@ import type { Db } from "../db/open.js";
 import { setting } from "../db/schema.js";
 import { isMarked, type ServerConnections } from "../ssh-servers/connect.js";
 import type { SshServerRow, SshServerStore } from "../ssh-servers/store.js";
+import { wayOf } from "../ssh-servers/way.js";
 import type { ApprovalConnection } from "./approval/inbox.js";
 import type { ApprovalService } from "./approval/service.js";
 import { EventHub, type EventLimits } from "./events.js";
@@ -153,11 +154,16 @@ export class ClaudeServers {
 	readonly #deps: ClaudeServersDeps;
 	readonly #timers: Timers;
 	readonly #listeners = new Map<string, Tunnel>();
-	/** This service's own hold of a server's link and connection, and what the server was reached by when it was taken. */
+	/** This service's own hold of a server's link and connection. */
 	readonly #holds = new Map<
 		string,
-		{ release: () => void; way: string; link?: ServerHold }
+		{ release: () => void; link?: ServerHold }
 	>();
+	/**
+	 * The way to each server as neod last saw it, kept apart from the hold: a server may be blocked, asleep or switched off
+	 * while it changes.
+	 */
+	readonly #ways = new Map<string, string>();
 	/** The last reason a server was not listened to, in neod's words. */
 	readonly #why = new Map<string, string>();
 	/** Held servers that the session list had as silent: they are connected to again as soon as they answer. */
@@ -548,6 +554,7 @@ export class ClaudeServers {
 				// the server was removed: its switch goes with it
 				this.#write(id, undefined);
 				this.#changed.delete(id);
+				this.#ways.delete(id);
 				this.drop(id);
 				this.#deps.driver().resetServer?.(id);
 			}
@@ -556,32 +563,26 @@ export class ClaudeServers {
 			...this.#holds.keys(),
 		])) {
 			const row = this.#deps.store.get(id);
+			const moved = row !== undefined && this.#leaveOldWay(row);
 			if (!row || !this.#wanted(row)) {
 				this.#holds.get(id)?.release();
 				this.#holds.delete(id);
 				this.#away.delete(id);
 				this.#closeListener(id);
+				if (moved) this.hub.forget(id);
 				continue;
 			}
-			const way = this.#way(row);
-			const held = this.#holds.get(id);
-			if (held) {
-				// another way there: what is connected now is to the old one
-				if (held.way !== way) {
-					held.way = way;
-					this.#checks.delete(id);
-					this.#deps.driver().resetServer?.(id);
-					this.#closeListener(id);
-					this.#deps.approvals?.endTarget(id);
-				}
+			if (this.#holds.has(id)) {
 				if (this.#silent(id)) this.#away.add(id);
 				else if (this.#away.delete(id)) this.hub.retry(id);
 				continue;
 			}
 			// before the hub asks for a link: the listener connects over this hold
 			const link = this.#deps.driver().holdServer?.(id);
-			const hold = { release: () => {}, way, ...(link ? { link } : {}) };
+			const hold = { release: () => {}, ...(link ? { link } : {}) };
 			this.#holds.set(id, hold);
+			// here: a link that something else holds starts again at once, and connects over this hold
+			if (moved) this.hub.forget(id);
 			const release = this.hub.acquire(id, { background: true });
 			// a Claude that started or ended there is not in the kept look (the push loop, when it runs, looks by itself)
 			const unsubscribe = this.hub.subscribe(id, ({ event }) => {
@@ -595,6 +596,21 @@ export class ClaudeServers {
 			};
 			this.hub.retry(id);
 		}
+	}
+
+	/**
+	 * Whether the server is reached another way than before; then everything that was open or allowed for the old one ends:
+	 * the connection, the listener, every armed session, and what its hooks had said.
+	 */
+	#leaveOldWay(row: SshServerRow): boolean {
+		const way = this.#way(row);
+		const before = this.#ways.get(row.id);
+		this.#ways.set(row.id, way);
+		if (before === undefined || before === way) return false;
+		this.drop(row.id);
+		this.#deps.driver().resetServer?.(row.id);
+		this.roster.forget(row.id);
+		return true;
 	}
 
 	// ---- the server -----------------------------------------------------------------------------------------------------
@@ -814,16 +830,7 @@ export class ClaudeServers {
 	}
 
 	#way(row: SshServerRow): string {
-		return JSON.stringify(
-			this.#hops(row).map((h) => [
-				h.address,
-				h.port,
-				h.user,
-				h.hostKey,
-				h.signIn,
-				h.passwordEpoch,
-			]),
-		);
+		return wayOf(row, (id) => this.#deps.store.get(id));
 	}
 
 	#noteFailure(row: SshServerRow, error: unknown): void {

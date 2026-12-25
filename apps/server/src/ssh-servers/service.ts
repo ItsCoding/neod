@@ -40,6 +40,7 @@ import type { Db } from "../db/open.js";
 import { boundPassword, isMarked, type ServerConnections } from "./connect.js";
 import { notSignedIn, type ServerKeys, type ServerPasswords } from "./keys.js";
 import type { SshServerRow, SshServerStore } from "./store.js";
+import { wayOf } from "./way.js";
 
 // What the owner does with saved servers (Terminal > Servers). No method returns a password or a private key, and none puts one
 // into an error or the audit. A saved password reaches a server only through the getter of a connection (`connect.ts`); one that
@@ -68,6 +69,11 @@ export interface ServerSessions {
 	endKept(target: string): void;
 	/** The owner repaired the server: one that did not answer is asked again at the next round, not after its wait. */
 	askAgain(target: string): void;
+	/**
+	 * The server is reached another way now (`way.ts`): what is held open or was allowed for the old one ends. The terminals
+	 * are not touched by this.
+	 */
+	anotherWay(target: string): void;
 }
 
 export interface SshServerServiceDeps {
@@ -387,6 +393,7 @@ export class SshServerService {
 	): Promise<SshServerUpdateResult> {
 		const { store, passwords, connections } = this.#o;
 		const { id } = input;
+		const ways = this.#watchWays(id);
 		const done = store.transaction(() => {
 			const row = store.require(id);
 			if (input.jumpId != null) {
@@ -452,6 +459,7 @@ export class SshServerService {
 			this.#o.sessions()?.endKept(id);
 			this.#o.sessions()?.closeTarget(id);
 		}
+		ways();
 		this.#audit(who, "ssh-server.edit", done.row.name, done.row);
 		const what = [
 			...(done.cleared.password ? ["saved password"] : []),
@@ -482,6 +490,7 @@ export class SshServerService {
 			row.signIn === "password",
 		);
 		if (hostKey.fingerprint !== input.fingerprint) throw otherHostKey(row.name);
+		const ways = this.#watchWays(row.id);
 		const saved = store.transaction(() => {
 			if (!sameEndpoint(store.require(row.id), row))
 				throw changedMeanwhile(row.name);
@@ -503,6 +512,7 @@ export class SshServerService {
 				behind,
 			};
 		});
+		ways();
 		this.#audit(
 			who,
 			"ssh-server.trust-host-key",
@@ -732,6 +742,7 @@ export class SshServerService {
 				);
 			}
 			const now = this.#o.clock();
+			const ways = this.#watchWays(row.id);
 			const saved = store.transaction(() => {
 				const current = store.require(row.id);
 				if (
@@ -751,6 +762,7 @@ export class SshServerService {
 				passwords.forget(row.id);
 				return store.require(row.id);
 			});
+			ways();
 			this.#audit(who, "ssh-server.password-removed", saved.name, saved);
 			this.#o.sessions()?.askAgain(saved.id);
 			return this.#view(saved);
@@ -763,6 +775,7 @@ export class SshServerService {
 	 */
 	chooseKey(input: SshServerKeyInput, who: ServerActor): SshServerView {
 		const { store, keys } = this.#o;
+		const ways = this.#watchWays(input.id);
 		const saved = store.transaction(() => {
 			const row = store.require(input.id);
 			if (row.signIn !== "key")
@@ -784,6 +797,7 @@ export class SshServerService {
 				lastText: null,
 			});
 		});
+		ways();
 		this.#audit(
 			who,
 			"ssh-server.key-choose",
@@ -884,6 +898,7 @@ export class SshServerService {
 			connections.words(row, jumpRow),
 			who,
 		);
+		const ways = this.#watchWays(row.id);
 		const saved = store.transaction(() => {
 			const current = store.require(row.id);
 			if (!sameEndpoint(current, row) || current.hostKey !== row.hostKey)
@@ -892,6 +907,7 @@ export class SshServerService {
 			passwords.save(row.id, input.password);
 			return store.require(row.id);
 		});
+		ways();
 		this.#audit(who, "ssh-server.password-set", saved.name, saved);
 		this.#o.sessions()?.askAgain(saved.id);
 		return this.#view(saved);
@@ -906,8 +922,10 @@ export class SshServerService {
 
 	removePassword(id: string, who: ServerActor): SshServerView {
 		const row = this.#passwordServer(id);
+		const ways = this.#watchWays(id);
 		this.#o.passwords.forget(id);
 		this.#o.sessions()?.closeTarget(id);
+		ways();
 		this.#audit(who, "ssh-server.password-removed", row.name, row);
 		return this.get(id);
 	}
@@ -980,6 +998,25 @@ export class SshServerService {
 		} catch (error) {
 			throw (row.signIn === "password" ? quietTextOf : textOf)(error, words);
 		}
+	}
+
+	/**
+	 * Called before a change that may change how `id` is reached; the returned call, after it, tells the session list of every
+	 * server that is reached another way now: `id` and the servers behind it.
+	 */
+	#watchWays(id: string): () => void {
+		const { store } = this.#o;
+		const way = (each: string): string => {
+			const row = store.get(each);
+			return row ? wayOf(row, (jump) => store.get(jump)) : "";
+		};
+		const before = [id, ...store.usedAsJumpBy(id).map((r) => r.id)].map(
+			(each) => [each, way(each)] as const,
+		);
+		return () => {
+			for (const [each, was] of before)
+				if (way(each) !== was) this.#o.sessions()?.anotherWay(each);
+		};
 	}
 
 	async remove(

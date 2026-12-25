@@ -3352,6 +3352,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						},
 						endKept: (target) => terminal.endKept(target),
 						askAgain: (target) => terminal.askAgain(target),
+						// a server behind a changed jump host, or one with another sign-in: the terminals stay, what was held open
+						// or allowed for the old way ends, also when only VS Code holds the connection
+						anotherWay: (target) => {
+							serverFiles?.drop(target);
+							claudeServers?.drop(target);
+							vscodeServers?.drop(target);
+							deps.host.terminal.resetServer?.(target);
+							// takes the new way up at once, so that no later look ends what began on it
+							claudeServers?.reconcile();
+						},
 					}),
 					vscode: {
 						forwards: (id) =>

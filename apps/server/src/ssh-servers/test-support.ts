@@ -305,6 +305,7 @@ export function servers() {
 			closeTarget: (target) => events.push(`close ${target}`),
 			endKept: (target) => events.push(`kept ${target}`),
 			askAgain: (target) => events.push(`again ${target}`),
+			anotherWay: (target) => events.push(`way ${target}`),
 		}),
 		db,
 		clock: now,
