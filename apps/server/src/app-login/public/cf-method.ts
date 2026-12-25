@@ -414,6 +414,12 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 							"neod made a login method for another app: remove that one first.",
 						);
 					if (made.idpId) return;
+					// taking it over writes to it: not where another neod may be using it
+					if (holdOf(made))
+						throw new NeoError(
+							"CONFLICT",
+							"neod was restored or runs on another server, so it does not take it over. Let neod forget it, or remove it.",
+						);
 					if (entries.filter((e) => e.clientId === clientId).length === 1) {
 						await send(d, there.id, made, by);
 						audit(by, "created", clientId);

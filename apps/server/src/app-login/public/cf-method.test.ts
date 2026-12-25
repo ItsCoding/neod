@@ -678,6 +678,26 @@ describe("after a restore, and on a second server", () => {
 	}
 });
 
+describe("a copy that only knows neod asked for it", () => {
+	for (const [held, mark] of [
+		["restore", { afterRestore: true }],
+		["other-server", { machine: "another-machine" }],
+	] as const) {
+		test(`${held}: setting up takes nothing over and writes nothing`, async () => {
+			const { app } = await made();
+			// as if the answer had been lost on the first server and the database copied then
+			patchRecord({ idpId: null, ...mark });
+			const before = JSON.stringify(fake.idps);
+			const sent = writes().length;
+
+			await expect(setUp(app.id)).rejects.toThrow(/does not take it over/);
+			expect(JSON.stringify(fake.idps)).toBe(before);
+			expect(writes()).toHaveLength(sent);
+			expect(record()).toMatchObject({ idpId: null });
+		});
+	}
+});
+
 describe("removing it", () => {
 	const naming = (id: string, name: string, idps: string[]) =>
 		fake.apps.set(id, {
