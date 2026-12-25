@@ -742,6 +742,11 @@ ask for your password.
 
 ### Pages in Notes
 
+- **A page** is a note in the folder "Memory". The folder shows all pages; a page with something to look at has a dot in
+  the tree. neod's paragraphs carry numbers for the facts they rest on, listed under **Sources**. **History** shows what
+  neod and you changed. **Edit** turns a paragraph into your own text, which neod keeps; a disagreement with a newer fact
+  stands under your sentence with **Change my sentence**, **My sentence is right** and **See the fact**. A check list with a
+  paragraph you took over cannot be turned into a to-do list.
 - **Page writing** (Memory, "Page writing") is off until you switch it on. Before that it says what goes to Anthropic, with
   the tick for your own paragraphs; nothing is sent until you confirm, and switching on asks for your password. There you
   also set the start time, the monthly limit and the model, see what the month has cost (counted from Anthropic's own
