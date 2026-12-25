@@ -64,16 +64,27 @@ export async function todoList(
 export async function reminderRig({
 	timeZone = "UTC",
 	markFile,
+	errors,
 }: {
 	timeZone?: string;
 	markFile?: string;
+	/** Given: what is reported goes here, instead of failing the test. */
+	errors?: string[];
 } = {}) {
 	const sent: ReminderMessage[] = [];
 	const times: number[] = [];
+	const added = new Set<() => void>();
 	const phone = {
 		devices: 1,
+		/** A device is added in Settings. */
+		add() {
+			phone.devices++;
+			for (const listener of added) listener();
+		},
 		on: true,
 		answer: "ok" as "ok" | "fail" | "hang",
+		/** Only the messages for several to-dos fail. */
+		failSeveral: false,
 	};
 	let make!: () => ReturnType<typeof createReminders>;
 	let first: ReturnType<typeof createReminders> | undefined;
@@ -90,13 +101,19 @@ export async function reminderRig({
 					...(markFile ? { markFile } : {}),
 					notify: {
 						deviceCount: () => phone.devices,
+						onDeviceAdded: (listener: () => void) => {
+							added.add(listener);
+							return () => added.delete(listener);
+						},
 						eventOn: () => phone.on,
 						notesSentSince: (since) => times.filter((at) => at >= since).length,
 						send: async (message) => {
 							sent.push(message);
 							times.push(clock());
 							if (phone.answer === "hang") await new Promise(() => {});
-							const ok = phone.answer === "ok";
+							const ok =
+								phone.answer === "ok" &&
+								!(phone.failSeveral && message.title === "To-dos");
 							return {
 								idle: false,
 								delivered: ok ? 1 : 0,
@@ -106,7 +123,8 @@ export async function reminderRig({
 						},
 					},
 					onError: (what, error) => {
-						throw new Error(what, { cause: error });
+						if (errors) errors.push(`${what}: ${String(error)}`);
+						else throw new Error(what, { cause: error });
 					},
 				});
 				cleanup.push(() => made.stop());

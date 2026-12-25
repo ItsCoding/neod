@@ -51,7 +51,7 @@ export type ReminderMessage = NotifyEvent;
 
 export type ReminderNotify = Pick<
 	NotifyService,
-	"send" | "deviceCount" | "eventOn" | "notesSentSince"
+	"send" | "deviceCount" | "eventOn" | "notesSentSince" | "onDeviceAdded"
 >;
 
 export interface Reminders {
@@ -79,6 +79,8 @@ interface Wanted {
 	key: string;
 	at: number;
 	dueAt: number;
+	/** At a time the owner chose, not so long before the due time. */
+	chosen: boolean;
 	date: DbDateValue;
 	value: unknown;
 	entryId: string;
@@ -145,6 +147,17 @@ export function createReminders(deps: {
 	};
 
 	/** A database whose entries can remind, or null: gone, in the trash, or without one of the three roles. */
+	/** A damaged row is left out and said once, by its id alone: what it holds is the owner's. */
+	const reported = new Set<string>();
+	const damaged = (what: string, id: string) => {
+		if (reported.has(`${what} ${id}`)) return;
+		reported.add(`${what} ${id}`);
+		deps.onError?.(
+			`reminders: the stored ${what} of ${id} is damaged`,
+			new Error("damaged"),
+		);
+	};
+
 	const listOf = (databaseId: string): List | null => {
 		const row = client
 			.prepare(
@@ -153,19 +166,24 @@ export function createReminders(deps: {
 			)
 			.get(databaseId) as { title: string; schema: string } | undefined;
 		if (!row) return null;
-		const schema = storedJson<DbSchema>(row.schema, "database", databaseId);
-		const done = dbDone(schema);
-		const due = dbDueColumn(schema);
-		const reminder = dbReminderColumn(schema);
-		if (!done.ok || !due || !reminder) return null;
-		return {
-			title: row.title,
-			schema,
-			done: done.column.id,
-			option: done.option,
-			due: due.id,
-			reminder: reminder.id,
-		};
+		try {
+			const schema = storedJson<DbSchema>(row.schema, "database", databaseId);
+			const done = dbDone(schema);
+			const due = dbDueColumn(schema);
+			const reminder = dbReminderColumn(schema);
+			if (!done.ok || !due || !reminder) return null;
+			return {
+				title: row.title,
+				schema,
+				done: done.column.id,
+				option: done.option,
+				due: due.id,
+				reminder: reminder.id,
+			};
+		} catch {
+			damaged("database", databaseId);
+			return null;
+		}
 	};
 
 	/**
@@ -182,8 +200,9 @@ export function createReminders(deps: {
 			.prepare(
 				`select id, title, data from note_entry where database_id = @id and deleted_at is null
 					${entryId === undefined ? "" : "and id = @entry"}
-					and json_extract(data, @due) is not null and json_extract(data, @reminder) is not null
-					and json_extract(data, @done) is not @value
+					and case when json_valid(data) then json_extract(data, @due) is not null
+						and json_extract(data, @reminder) is not null
+						and json_extract(data, @done) is not @value else 0 end
 					${after === undefined ? "" : `and id > @after order by id limit ${SLICE}`}`,
 			)
 			.all({
@@ -203,11 +222,15 @@ export function createReminders(deps: {
 		row: EntryRow,
 		time: string,
 	): Wanted | null => {
-		const values = storedJson<Record<string, unknown>>(
-			row.data,
-			"values",
-			row.id,
-		);
+		let values: Record<string, unknown>;
+		try {
+			values = {
+				...storedJson<Record<string, unknown>>(row.data, "values", row.id),
+			};
+		} catch {
+			damaged("values", row.id);
+			return null;
+		}
 		const date = asDate(values[list.due]);
 		const value = values[list.reminder];
 		const remind = asReminder(value)?.remind;
@@ -216,6 +239,7 @@ export function createReminders(deps: {
 			key: remindKey(databaseId, row.id, date, remind),
 			at: remindAt(date, remind, time, timeZone),
 			dueAt: dueInstant(date, time, timeZone),
+			chosen: "at" in remind,
 			date,
 			value,
 			entryId: row.id,
@@ -223,8 +247,8 @@ export function createReminders(deps: {
 	};
 
 	/**
-	 * Brings the rows of some entries in step. `live`: a change just made, so a date that is over by now was never missed.
-	 * Otherwise (at a start) such a row is one that was, and is said.
+	 * Brings the rows of some entries in step. `live`: a change just made, so a date that is over by now was never missed,
+	 * and a chosen time that has passed is not caught up on. Otherwise (at a start) such a row is one that was, and is said.
 	 */
 	const match = (
 		databaseId: string,
@@ -243,7 +267,7 @@ export function createReminders(deps: {
 					want.key,
 					want.at,
 					{ d: databaseId, e: want.entryId },
-					live && want.at <= now && want.dueAt <= now
+					live && want.at <= now && (want.chosen || want.dueAt <= now)
 						? { claimedAt: now, result: "past" }
 						: undefined,
 				);
@@ -338,6 +362,13 @@ export function createReminders(deps: {
 			)
 			.run(KIND);
 		for (const id of databaseIds()) {
+			for (const entry of client
+				.prepare(
+					"select id from note_entry where database_id = ? and deleted_at is null and not json_valid(data)",
+				)
+				.pluck()
+				.all(id) as string[])
+				damaged("values", entry);
 			let after = "";
 			let more = true;
 			while (more) {
@@ -365,38 +396,63 @@ export function createReminders(deps: {
 		}
 	};
 
-	/** Another time for dates without one moves their rows: their keys hold the day, so no entry is read for it. */
-	const retime = (time: string) => {
-		const rows = client
-			.prepare(
-				`select key, at, result from schedule_item where kind = ? and claimed_at is null
-					and key glob '*:????-??-??:b*'`,
-			)
-			.all(KIND) as { key: string; at: number; result: string | null }[];
+	/**
+	 * Another time for dates without one moves their rows: their keys hold the day, so no entry is read for it. A piece at
+	 * a time, so that fifty long lists do not hold up everything else.
+	 */
+	const retime = async () => {
 		const times = new Map<string, number>();
-		for (const row of rows) {
-			if (tries(row.result)) continue;
-			const [, , day = "", spec = ""] = row.key.split(":");
-			let at = times.get(`${day}${spec}`);
-			if (at === undefined) {
-				const before = spec === "bday" ? "day" : Number(spec.slice(1));
-				at = remindAt(
-					{ time: false, start: day },
-					{ before: before as 0 | 10 | 60 | "day" },
-					time,
-					timeZone,
-				);
-				times.set(`${day}${spec}`, at);
-			}
-			if (at !== row.at) store.put(KIND, row.key, at, {});
+		let after = "";
+		for (;;) {
+			await turn();
+			if (stopped) return;
+			const time = dayTime();
+			const rows = client.transaction(() => {
+				const rows = client
+					.prepare(
+						`select key, at, result from schedule_item where kind = ? and claimed_at is null
+							and key > ? and key glob '*:????-??-??:b*' order by key limit ${SLICE}`,
+					)
+					.all(KIND, after) as {
+					key: string;
+					at: number;
+					result: string | null;
+				}[];
+				for (const row of rows) {
+					if (tries(row.result)) continue;
+					const [, , day = "", spec = ""] = row.key.split(":");
+					let at = times.get(`${time}${day}${spec}`);
+					if (at === undefined) {
+						const before = spec === "bday" ? "day" : Number(spec.slice(1));
+						at = remindAt(
+							{ time: false, start: day },
+							{ before: before as 0 | 10 | 60 | "day" },
+							time,
+							timeZone,
+						);
+						times.set(`${time}${day}${spec}`, at);
+					}
+					if (at !== row.at) store.put(KIND, row.key, at, {});
+				}
+				return rows;
+			})();
+			const last = rows.at(-1);
+			if (!last || rows.length < SLICE) return;
+			after = last.key;
 		}
 	};
+	let retiming: Promise<void> = Promise.resolve();
 
 	const readMark = (): number => {
 		if (!deps.markFile) return 0;
 		try {
 			const mark = Number(readFileSync(deps.markFile, "utf8"));
-			return Number.isFinite(mark) ? mark : 0;
+			if (!Number.isFinite(mark)) return 0;
+			// A clock that was far ahead once: nothing was sent later than now, and the file says so from here on.
+			if (mark <= clock()) return mark;
+			const now = clock();
+			writeMark(now);
+			return now;
 		} catch {
 			return 0;
 		}
@@ -419,7 +475,7 @@ export function createReminders(deps: {
 			const got = wanted.filter((c) => store.claim(KIND, c.row.key, clock()));
 			const mark = got.reduce(
 				(max, c) => Math.max(max, c.row.at),
-				storedMark(),
+				Math.min(storedMark(), clock()),
 			);
 			if (got.length) saveSetting(MARK_KEY, mark);
 			return { got, mark };
@@ -444,6 +500,8 @@ export function createReminders(deps: {
 		claimed: readonly Claimed[],
 		said: string,
 		message: Omit<ReminderMessage, "kind">,
+		/** The key of a message for several: what is tried again is tried as that one message. */
+		group?: string,
 	) => {
 		let outcome: "sent" | "nothing tried" | "failed";
 		try {
@@ -457,15 +515,17 @@ export function createReminders(deps: {
 			deps.onError?.("a reminder could not be sent", error);
 			outcome = "failed";
 		}
-		client.transaction(() => note(claimed, said, outcome))();
+		client.transaction(() => note(claimed, said, outcome, group))();
 	};
 
 	const note = (
 		claimed: readonly Claimed[],
 		said: string,
 		outcome: "sent" | "nothing tried" | "failed",
+		group: string | undefined,
 	) => {
 		for (const { row } of claimed) {
+			const payload = group ? { ...row.payload, g: group } : row.payload;
 			// A row that only waits to be told of as unsure was never to be sent again.
 			const unsure = row.result?.startsWith("unsure") === true;
 			const n = tries(row.result);
@@ -473,9 +533,15 @@ export function createReminders(deps: {
 				store.finish(KIND, row.key, unsure ? "told" : said);
 			else if (unsure) continue;
 			else if (outcome === "nothing tried")
-				store.again(KIND, row.key, row.at, row.result);
+				store.again(KIND, row.key, row.at, row.result, payload);
 			else if (n < RETRIES)
-				store.again(KIND, row.key, clock() + RETRY_MS, `retry:${n + 1}`);
+				store.again(
+					KIND,
+					row.key,
+					clock() + RETRY_MS,
+					`retry:${n + 1}`,
+					payload,
+				);
 			else store.finish(KIND, row.key, "failed");
 		}
 	};
@@ -483,18 +549,34 @@ export function createReminders(deps: {
 	const plural = (n: number, one: string, many: string) =>
 		`${n} ${n === 1 ? one : many}`;
 
+	type Several = "missed" | "more" | "unsure";
+	const severalText: Record<Several, (n: number) => string> = {
+		missed: (n) => `${plural(n, "to-do is", "to-dos are")} overdue`,
+		more: (n) => `${plural(n, "more to-do is", "more to-dos are")} due`,
+		unsure: (n) =>
+			`${plural(n, "reminder", "reminders")} may not have reached you. Look at your to-dos.`,
+	};
+	/** A key of its own for each, so that one does not replace another on the phone. */
+	const severalKey = (what: Several) =>
+		`${NOTIFY_NOTES_KEY_PREFIX}${what}:${clock()}`;
+
 	const summary = async (
 		claimed: readonly Claimed[],
-		what: "missed" | "more" | "unsure",
-		body: string,
+		what: Several,
+		key = severalKey(what),
 	) => {
 		if (claimed.length === 0) return;
-		await deliver(claimed, "grouped", {
-			key: `${NOTIFY_NOTES_KEY_PREFIX}${what}`,
-			title: "To-dos",
-			body,
-			href: "/notes",
-		});
+		await deliver(
+			claimed,
+			"grouped",
+			{
+				key,
+				title: "To-dos",
+				body: severalText[what](claimed.length),
+				href: "/notes",
+			},
+			key,
+		);
 	};
 
 	/** What was claimed before a stop and never finished may or may not have gone out: said once, not sent again. */
@@ -514,7 +596,6 @@ export function createReminders(deps: {
 		await summary(
 			open.map((row) => ({ row, title: "", body: "", href: "", tag: "" })),
 			"unsure",
-			`${plural(open.length, "reminder", "reminders")} may not have reached you. Look at your to-dos.`,
 		);
 		// What could not be told is told at the next look.
 		unsure = store.withResult(KIND, "unsure%").length > 0;
@@ -530,13 +611,15 @@ export function createReminders(deps: {
 			})();
 			return;
 		}
-		// With no device nothing counts as sent: the rows wait.
-		if (!notify.deviceCount()) return;
+		// With no device nothing counts as sent: the rows wait, and nothing looks at them until one is added.
+		if (!notify.deviceCount()) return false;
 		await tellUnsure();
 		const now = clock();
 		const time = dayTime();
 		const missed: Claimed[] = [];
 		const single: Claimed[] = [];
+		/** Messages for several that are tried again, by their keys. */
+		const again = new Map<string, Claimed[]>();
 		for (const [i, row] of due.entries()) {
 			if (i > 0 && i % SLICE === 0) await turn();
 			const found = current(row, time);
@@ -545,6 +628,11 @@ export function createReminders(deps: {
 				continue;
 			}
 			const { list, entry, want, d, e } = found;
+			// Its time was moved and the row not yet: fifty long lists take a while.
+			if (!tries(row.result) && want.at > now) {
+				store.put(KIND, row.key, want.at, row.payload);
+				continue;
+			}
 			const item: Claimed = {
 				row,
 				title: entry.title,
@@ -559,15 +647,23 @@ export function createReminders(deps: {
 				href: `/notes/${d}?entry=${e}`,
 				tag: `${NOTIFY_NOTES_KEY_PREFIX}${d}:${e}`,
 			};
-			(now - row.at > MISSED_AFTER ? missed : single).push(item);
+			const group = row.payload.g;
+			if (group) {
+				const items = again.get(group);
+				if (items) items.push(item);
+				else again.set(group, [item]);
+			} else if (!tries(row.result) && now - row.at > MISSED_AFTER)
+				missed.push(item);
+			else single.push(item);
 		}
+		for (const [key, items] of again)
+			await summary(
+				claim(items),
+				key.slice(NOTIFY_NOTES_KEY_PREFIX.length).split(":")[0] as Several,
+				key,
+			);
 		// Claimed right before their message, so that a stop in the middle leaves the rest for after it.
-		const old = claim(missed);
-		await summary(
-			old,
-			"missed",
-			`${plural(old.length, "to-do was", "to-dos were")} due while neod was off`,
-		);
+		await summary(claim(missed), "missed");
 		let room = Math.max(
 			0,
 			NOTIFY_NOTES_MAX_PER_HOUR - notify.notesSentSince(now - HOUR),
@@ -587,16 +683,12 @@ export function createReminders(deps: {
 				href: item.href,
 			});
 		}
-		const rest = claim(more);
-		await summary(
-			rest,
-			"more",
-			`${plural(rest.length, "more to-do is", "more to-dos are")} due`,
-		);
+		await summary(claim(more), "more");
 	});
 
 	let stopped = false;
 	let unfollow: (() => void) | undefined;
+	let unheard: (() => void) | undefined;
 	const status = (): NotesDbReminders => ({
 		dayTime: dayTime(),
 		devices: notify.deviceCount(),
@@ -608,16 +700,17 @@ export function createReminders(deps: {
 		follow,
 		status,
 		setDayTime(time) {
-			client.transaction(() => {
-				saveSetting(DAY_TIME_KEY, time);
-				retime(time);
-			})();
-			scheduler.poke();
+			saveSetting(DAY_TIME_KEY, time);
+			retiming = retiming
+				.then(retime)
+				.then(() => scheduler.poke())
+				.catch((e) => deps.onError?.("the reminders were not moved", e));
 			return status();
 		},
 		async start() {
 			stopped = false;
 			unfollow ??= deps.events?.subscribe(onNotes);
+			unheard ??= notify.onDeviceAdded(() => scheduler.poke());
 			await compare();
 			if (stopped) return;
 			const mark = readMark();
@@ -638,7 +731,9 @@ export function createReminders(deps: {
 			scheduler.stop();
 			unfollow?.();
 			unfollow = undefined;
+			unheard?.();
+			unheard = undefined;
 		},
-		run: () => scheduler.run(),
+		run: () => retiming.then(() => scheduler.run()),
 	};
 }

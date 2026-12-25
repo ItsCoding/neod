@@ -1,6 +1,6 @@
 // Reminders of to-dos: one message at the right time, never two, and nothing lost without a word.
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { instantOf } from "@neo/shared";
@@ -75,6 +75,13 @@ describe("a reminder", () => {
 		r.app.clock.now = utc("2027-01-16", "10:00");
 		expect(r.reminders.setDayTime("07:30").dayTime).toBe("07:30");
 		await r.run();
+		// the rows moved with it: it is not only that the old time is still to come
+		expect(
+			r.db.$client
+				.prepare("select at from schedule_item where claimed_at is null")
+				.pluck()
+				.all(),
+		).toEqual([utc("2027-01-17", "07:30")]);
 		await r.runAt(utc("2027-01-17", "07:29"));
 		expect(r.sent).toHaveLength(1);
 		await r.runAt(utc("2027-01-17", "07:30"));
@@ -324,9 +331,7 @@ describe("a long list", () => {
 		await r.restart();
 		await r.run();
 		await r.run();
-		expect(r.sent.map((m) => m.body)).toEqual([
-			"2500 to-dos were due while neod was off",
-		]);
+		expect(r.sent.map((m) => m.body)).toEqual(["2500 to-dos are overdue"]);
 	});
 });
 
@@ -349,7 +354,7 @@ describe("nothing lost without a word", () => {
 		await r.run();
 		await r.run();
 		expect(r.sent.slice(1).map((m) => [m.title, m.body, m.href])).toEqual([
-			["To-dos", "2 to-dos were due while neod was off", "/notes"],
+			["To-dos", "2 to-dos are overdue", "/notes"],
 			["d", "Was due at 12:00 · Jobs", `/notes/${r.id}?entry=${r.ids.d}`],
 		]);
 	});
@@ -364,9 +369,7 @@ describe("nothing lost without a word", () => {
 		await r.restart();
 		await r.run();
 		await r.runAt(utc("2027-02-21", "12:00"));
-		expect(r.sent.map((m) => m.body)).toEqual([
-			"1 to-do was due while neod was off",
-		]);
+		expect(r.sent.map((m) => m.body)).toEqual(["1 to-do is overdue"]);
 	});
 
 	test("with no device nothing counts as sent", async () => {
@@ -468,5 +471,175 @@ describe("nothing lost without a word", () => {
 		expect(r.sent.map((m) => m.body)).toEqual([
 			"Due now · Jobs · repeats weekly",
 		]);
+	});
+});
+
+/** So many to-dos due at 12:00, written straight into the table. */
+function fill(
+	r: Awaited<ReturnType<typeof reminderRig>>,
+	entries: number,
+	date: unknown = at("12:00"),
+) {
+	const insert = r.db.$client.prepare(
+		"insert into note_entry (database_id, id, title, data, sort, created_at, updated_at, bytes) values (?, ?, 'x', ?, 'm1', 0, 0, 100)",
+	);
+	const data = JSON.stringify({ [r.due]: date, [r.reminder]: due });
+	r.db.$client.transaction(() => {
+		for (let i = 0; i < entries; i++)
+			insert.run(r.id, `e${String(i).padStart(11, "0")}`, data);
+	})();
+}
+
+describe("a message for several that could not be sent", () => {
+	test("is tried again as one message, also after a restart", async () => {
+		const r = await reminderRig();
+		for (const day of ["2027-01-16", "2027-01-17", "2027-01-18"])
+			await r.todo(day, at("12:00", day), due);
+		r.app.clock.now = utc("2027-01-25", "12:00");
+		r.phone.answer = "fail";
+		await r.restart();
+		await r.run();
+		await r.restart();
+		r.phone.answer = "ok";
+		await r.runAt(utc("2027-01-25", "12:15"));
+		await r.runAt(utc("2027-01-25", "12:30"));
+		expect(r.sent.map((m) => m.body)).toEqual([
+			"3 to-dos are overdue",
+			"3 to-dos are overdue",
+		]);
+	});
+
+	test("beyond the hour's limit keeps being one, with a key of its own each time", async () => {
+		const r = await reminderRig();
+		fill(r, 33);
+		await r.restart();
+		r.app.clock.now = utc("2027-01-15", "12:00");
+		r.phone.failSeveral = true;
+		await r.run();
+		r.phone.failSeveral = false;
+		await r.runAt(utc("2027-01-15", "12:15"));
+		const summaries = () => r.sent.filter((m) => m.title === "To-dos");
+		expect(summaries().map((m) => m.body)).toEqual([
+			"3 more to-dos are due",
+			"3 more to-dos are due",
+		]);
+		// the same message again keeps its key; another one has another, so that it replaces nothing
+		expect(summaries()[1]?.key).toBe(summaries()[0]?.key);
+		await r.todo("late", at("12:20"), due);
+		await r.runAt(utc("2027-01-15", "12:20"));
+		expect(summaries().at(-1)?.body).toBe("1 more to-do is due");
+		expect(summaries().at(-1)?.key).not.toBe(summaries()[0]?.key);
+	});
+});
+
+describe("something damaged", () => {
+	test("stops only itself, and is said once, by ids", async () => {
+		const errors: string[] = [];
+		const r = await reminderRig({ errors });
+		const bad = await r.todo("secret words", at("12:00"), due);
+		await r.todo("good", at("12:00"), due);
+		const other = await r.make("todo");
+		r.db.$client
+			.prepare("update note_entry set data = '{secret words' where id = ?")
+			.run(bad);
+		r.db.$client
+			.prepare(
+				"update note_database set schema = '{secret words' where note_id = ?",
+			)
+			.run(other);
+		await r.restart();
+		await r.runAt(utc("2027-01-15", "12:00"));
+		await r.restart();
+		await r.runAt(utc("2027-01-15", "12:05"));
+		expect(r.sent.map((m) => m.title)).toEqual(["good"]);
+		// once per start, not once per look
+		expect(errors.filter((e) => e.includes(bad))).toHaveLength(2);
+		expect(errors.filter((e) => e.includes(other))).toHaveLength(2);
+		expect(errors.join()).not.toContain("secret");
+		await r.run();
+		await r.run();
+		expect(errors).toHaveLength(4);
+	});
+});
+
+describe("a time that has passed when it is set", () => {
+	test("is not sent: a chosen one, or today's for a date without a time", async () => {
+		const r = await reminderRig();
+		r.app.clock.now = utc("2027-01-15", "10:00");
+		await r.todo("today", "2027-01-15", due);
+		await r.todo("chosen", at("18:00"), {
+			remind: { at: utc("2027-01-15", "09:00") },
+		});
+		await r.runAt(utc("2027-01-15", "18:00"));
+		expect(r.sent).toEqual([]);
+	});
+});
+
+describe("what is kept and followed", () => {
+	test("a sent reminder's row for 90 days after nothing wants it", async () => {
+		const r = await reminderRig();
+		const id = await r.todo("A", at("12:00"), due);
+		await r.runAt(utc("2027-01-15", "12:00"));
+		await r.apply(r.id, { op: "entry.delete", entry: id, at: 0 });
+		r.app.clock.now = utc("2027-04-14", "12:00");
+		await r.restart();
+		expect(r.count("schedule_item")).toBe(1);
+		r.app.clock.now = utc("2027-04-16", "12:00");
+		await r.restart();
+		expect(r.count("schedule_item")).toBe(0);
+	});
+
+	test("another column for reminders says anew which entries remind", async () => {
+		const r = await reminderRig();
+		const other = await r.column(r.id, "reminder", "Other");
+		await r.todo("A", at("12:00"), undefined, { [other]: due });
+		await r.todo("B", at("12:00"), due);
+		await r.apply(r.id, {
+			op: "role.set",
+			role: "reminder",
+			value: { column: other },
+		});
+		await r.runAt(utc("2027-01-15", "12:00"));
+		expect(r.sent.map((m) => m.title)).toEqual(["A"]);
+	});
+});
+
+describe("a clock that was far ahead", () => {
+	test("does not make a later restore drop what is still to come", async () => {
+		const folder = mkdtempSync(join(tmpdir(), "neo-reminders-"));
+		cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
+		const markFile = join(folder, "reminders.mark");
+		const r = await reminderRig({ markFile });
+		await r.todo("A", at("12:00"), due);
+		writeFileSync(markFile, String(utc("2030-01-01", "00:00")));
+		await r.restart();
+		await r.runAt(utc("2027-01-15", "12:00"));
+		expect(r.sent.map((m) => m.title)).toEqual(["A"]);
+	});
+});
+
+describe("many rows", () => {
+	test("take another time of day a piece at a time", async () => {
+		const r = await reminderRig();
+		fill(r, 1_234, { time: false, start: "2027-01-20" });
+		await r.restart();
+		const moved = () =>
+			r.count("schedule_item", `at = ${utc("2027-01-20", "07:00")}`);
+		r.reminders.setDayTime("07:00");
+		expect(moved()).toBeLessThan(1_234);
+		await r.run();
+		expect(moved()).toBe(1_234);
+	});
+});
+
+describe("without a device", () => {
+	test("nothing is looked at again and again, and a new device is served at once", async () => {
+		const r = await reminderRig();
+		r.phone.devices = 0;
+		await r.todo("A", at("12:00"), due);
+		r.app.clock.now = utc("2027-01-15", "12:00");
+		await r.run();
+		r.phone.add();
+		await vi.waitFor(() => expect(r.sent).toHaveLength(1));
 	});
 });
