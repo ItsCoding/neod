@@ -15,8 +15,13 @@ import { ToTerminal } from "./ToTerminal";
 const go = vi.fn();
 const toast = vi.fn();
 vi.mock("@/components/ui/toast", () => ({ useToast: () => toast }));
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => access }));
+let access: unknown = null;
 vi.mock("@/components/shell/nav", () => ({ useGo: () => go }));
-beforeEach(() => go.mockClear());
+beforeEach(() => {
+	go.mockClear();
+	access = null;
+});
 
 const session = (id: string, paneCommand: string | null, state = "running") =>
 	({ id, name: `s ${id}`, target: "host", paneCommand, state }) as never;
@@ -53,8 +58,9 @@ it("asks which terminal and hands it the line", async () => {
 	show("# restart\nuptime\n");
 	await open();
 	expect(await screen.findByText("uptime")).toBeTruthy();
+	// every terminal alike: what runs there is for the owner to see, at the terminal
 	const busy = await screen.findByRole("button", { name: /s two/ });
-	expect((busy as HTMLButtonElement).disabled).toBe(true);
+	expect((busy as HTMLButtonElement).disabled).toBe(false);
 	expect(screen.queryByRole("button", { name: /s old/ })).toBeNull();
 	expect(screen.queryByRole("button", { name: /old-vm/ })).toBeNull();
 	fireEvent.click(screen.getByRole("button", { name: /s one/ }));
@@ -98,21 +104,6 @@ it("is not there without the Terminal", async () => {
 	expect(screen.queryByRole("button")).toBeNull();
 });
 
-it("says where it cannot see what runs, and remembers that the owner chose it", async () => {
-	show("ls", {
-		sessions: async () => [session("srv", null)],
-		targets: async () => [{ id: "c1", label: "web", kind: "container" }],
-	});
-	await open();
-	const unknown = await screen.findByRole("button", { name: /s srv/ });
-	expect(unknown.textContent).toContain("neod cannot see what runs there");
-	expect(
-		(await screen.findByRole("button", { name: /web/ })).textContent,
-	).toContain("neod cannot see what runs there");
-	fireEvent.click(unknown);
-	expect(takeFromNote("srv")?.unseen).toBe(true);
-});
-
 it("says that nothing was put there when no terminal here takes it", async () => {
 	show("ls");
 	await open();
@@ -126,4 +117,12 @@ it("says that nothing was put there when no terminal here takes it", async () =>
 		expect.objectContaining({ sub: "ls" }),
 	);
 	expect(takeFromNote("one")).toBeNull();
+});
+
+it("is not there where the Terminal is closed or view only for this network", async () => {
+	access = { levels: { hostTerminal: "view", shells: "hidden" } };
+	const available = vi.fn(async () => true);
+	show("ls", { available });
+	await act(() => new Promise((done) => setTimeout(done, 20)));
+	expect(screen.queryByRole("button")).toBeNull();
 });

@@ -1,36 +1,25 @@
-// "To terminal" on a code block: which line, which terminal. The line is put at the prompt there (features/terminal/
-// from-note); neod never presses Enter. A block that could run by itself is refused (`terminalLines`).
-import { type TerminalSession, terminalLines } from "@neo/shared";
+// "To terminal" on a code block: which line, which terminal. The terminal offers the line there (features/terminal/
+// from-note) and types it on the owner's click; neod never presses Enter. A block that could run by itself is refused
+// (`terminalLines`).
+import { terminalLines } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
+import { useAccess } from "@/features/access/useAccess";
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
 } from "@/features/notes/editor/ui/popover";
-import {
-	dropUnclaimed,
-	putForTerminal,
-	SHELLS,
-} from "../../terminal/from-note";
+import { dropUnclaimed, putForTerminal } from "../../terminal/from-note";
 import { useNotesApi } from "../queries";
 import "./to-terminal.css";
 
 /** A terminal of this window asks for its line far sooner than this; one in another window never does. */
 const UNCLAIMED_MS = 8_000;
-const UNSEEN = "neod cannot see what runs there";
-
-const busyWith = (session: TerminalSession) =>
-	session.paneCommand && !SHELLS.test(session.paneCommand)
-		? session.paneCommand
-		: null;
-
-/** A shell in a container has no tmux, and a saved server may have none either. */
-const unseeable = (kind: string) => kind === "container" || kind === "server";
 
 function Choice({
 	code,
@@ -71,24 +60,25 @@ function Choice({
 		);
 	const line = lines[Math.min(at, lines.length - 1)] as string;
 
-	const put = (sessionId: string, unseen: boolean) => {
-		putForTerminal(sessionId, { line, page, noteId, unseen });
+	const nothing = () =>
+		toast("Nothing was put into the terminal", {
+			kind: "warn",
+			sub: line,
+			duration: 15_000,
+		});
+	const put = (sessionId: string) => {
+		if (!putForTerminal(sessionId, { line, page, noteId })) return nothing();
 		setTimeout(() => {
-			if (dropUnclaimed(sessionId))
-				toast("Nothing was put into the terminal", {
-					kind: "warn",
-					sub: line,
-					duration: 15_000,
-				});
+			if (dropUnclaimed(sessionId)) nothing();
 		}, UNCLAIMED_MS);
 		close();
 		go(`/terminal/${sessionId}`);
 	};
-	const start = async (target: string, unseen: boolean) => {
+	const start = async (target: string) => {
 		setStarting(true);
 		setFailed(null);
 		try {
-			put((await api.create(target)).id, unseen);
+			put((await api.create(target)).id);
 		} catch {
 			setFailed("The terminal could not be opened.");
 			setStarting(false);
@@ -122,39 +112,29 @@ function Choice({
 			)}
 			<div className="menu-h">Put it into which terminal?</div>
 			{running.length ? <div className="menu-h">Open terminals</div> : null}
-			{running.map((session) => {
-				const busy = busyWith(session);
-				return (
-					<button
-						className="menu-item"
-						disabled={busy !== null || starting}
-						key={session.id}
-						onClick={() => put(session.id, session.paneCommand === null)}
-						type="button"
-					>
-						<Icon name="terminal" />
-						<span className="truncate">{session.name}</span>
-						{busy ? <span className="menu-r">runs {busy}</span> : null}
-						{session.paneCommand === null ? (
-							<span className="menu-r">{UNSEEN}</span>
-						) : null}
-					</button>
-				);
-			})}
+			{running.map((session) => (
+				<button
+					className="menu-item"
+					disabled={starting}
+					key={session.id}
+					onClick={() => put(session.id)}
+					type="button"
+				>
+					<Icon name="terminal" />
+					<span className="truncate">{session.name}</span>
+				</button>
+			))}
 			{open.length ? <div className="menu-h">New terminal on</div> : null}
 			{open.map((target) => (
 				<button
 					className="menu-item"
 					disabled={starting}
 					key={target.id}
-					onClick={() => void start(target.id, unseeable(target.kind))}
+					onClick={() => void start(target.id)}
 					type="button"
 				>
 					<Icon name="plus" />
 					<span className="truncate">{target.label}</span>
-					{unseeable(target.kind) ? (
-						<span className="menu-r">{UNSEEN}</span>
-					) : null}
 				</button>
 			))}
 			{failed || (sessions.isError && targets.isError) ? (
@@ -163,7 +143,7 @@ function Choice({
 				</p>
 			) : null}
 			<p className="nt-tt-note dim">
-				The command waits there. You press Enter.
+				The terminal opens; there you choose “Put it at the prompt”.
 			</p>
 		</>
 	);
@@ -180,13 +160,17 @@ export function ToTerminal({
 }) {
 	const api = useNotesApi().terminal;
 	const [open, setOpen] = useState(false);
+	// no button where this network may not type into any terminal
+	const levels = useAccess()?.levels;
+	const closed =
+		!!levels && levels.hostTerminal !== "full" && levels.shells !== "full";
 	const there = useQuery({
 		queryKey: ["notes", "to-terminal", "available"],
 		queryFn: () => api.available(),
 		staleTime: 300_000,
 		retry: false,
 	}).data;
-	if (!there) return null;
+	if (!there || closed) return null;
 	return (
 		<Popover onOpenChange={setOpen} open={open}>
 			<PopoverTrigger asChild>

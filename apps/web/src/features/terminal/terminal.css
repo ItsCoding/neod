@@ -835,7 +835,7 @@
 	color: var(--fg-3);
 }
 
-/* A line a note put at the prompt. */
+/* A line from a note, to be put at the prompt. */
 .trm-from-note {
 	display: flex;
 	flex-wrap: wrap;
@@ -845,6 +845,19 @@
 	border-top: 1px solid var(--line);
 	font-size: 12px;
 }
-.trm-from-note > span {
-	flex: 1 1 160px;
+.trm-from-note > div {
+	display: flex;
+	flex: 1 1 260px;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+/* the whole line, in the order it is typed, also with right-to-left letters in it */
+.trm-from-note code {
+	max-height: 30vh;
+	overflow-y: auto;
+	direction: ltr;
+	unicode-bidi: bidi-override;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
