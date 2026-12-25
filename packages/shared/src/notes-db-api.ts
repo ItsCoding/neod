@@ -349,7 +349,35 @@ export const NotesDbFromListInput = z.object({
 });
 export type NotesDbFromListInput = z.infer<typeof NotesDbFromListInput>;
 
+/** `notes.db.setReminderTime`: the time a date without a time counts as, "09:00". */
+export const NotesDbReminderTimeInput = z.object({
+	time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Not a time of day"),
+});
+export type NotesDbReminderTimeInput = z.infer<typeof NotesDbReminderTimeInput>;
+
 // --- what comes back --------------------------------------------------------------------------------------------------
+
+/** `notes.db.reminders`, and what `notes.db.setReminderTime` gives back. */
+export interface NotesDbReminders {
+	/** The time a date without a time counts as. */
+	dayTime: string;
+	/** Devices that get push messages; with none, no reminder can reach anybody. */
+	devices: number;
+	/** The switch of reminders in Settings > Notifications. */
+	on: boolean;
+	/** The server's zone. */
+	timeZone: string;
+}
+
+/** A repeating entry that was ticked by the request, and what came of it. */
+export interface NotesDbRepeated {
+	/** The one that was ticked. */
+	entryId: string;
+	/** The next one, made in the same change; null when there is none. */
+	next: { entryId: string; title: string; due: DbDateValue } | null;
+	/** With no next one: its rule is over ("That was the last one."), or the database is full. */
+	why?: "until" | "full";
+}
 
 /** `notes.db.get` */
 export interface NotesDbInfo {
@@ -464,6 +492,8 @@ export interface NotesDbApplied {
 	entries: DbEntry[];
 	/** Entries the request named or changed that are not there at all any more. */
 	gone: string[];
+	/** Repeating entries the request ticked. The next ones are in `entries`, and `inverses` take them back too. */
+	repeated?: NotesDbRepeated[];
 	/** The own order got new keys: for commands kept that name old ones (`renumberCommands`). */
 	renumbered?: DbRenumbered;
 	/** Only when the columns, views or roles changed. */

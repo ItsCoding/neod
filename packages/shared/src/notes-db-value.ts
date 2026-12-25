@@ -1,9 +1,11 @@
 import { PLAIN_TEXT } from "./desktop-prefs.js";
+import { reminderValueText } from "./notes-db-reminder.js";
 import {
 	type DbColumn,
 	type DbDateValue as DbDate,
 	DbDateValue,
 	DbFileRef,
+	DbReminderValue,
 	DbThingValue,
 	isKnownColumnType,
 	type JsonValue,
@@ -119,6 +121,13 @@ export function checkValue(
 				? good({ ...thing.data })
 				: bad("This column takes other things.");
 		}
+		case "reminder": {
+			if (!DbReminderValue.safeParse(value).success)
+				return bad("This is not a reminder.");
+			return Object.keys(value as object).length
+				? good(structuredCopy(value) as JsonValue)
+				: good(undefined);
+		}
 		default:
 			return bad("This column needs a newer neod.");
 	}
@@ -195,6 +204,8 @@ export function valueText(
 				: "";
 		case "thing":
 			return DbThingValue.safeParse(value).data?.name ?? "";
+		case "reminder":
+			return reminderValueText(value, timeZone);
 		default:
 			return "";
 	}

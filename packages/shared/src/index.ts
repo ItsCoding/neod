@@ -67,6 +67,7 @@ export * from "./notes-db-history.js";
 export * from "./notes-db-map.js";
 export * from "./notes-db-page.js";
 export * from "./notes-db-query.js";
+export * from "./notes-db-reminder.js";
 export * from "./notes-db-renumber.js";
 export * from "./notes-db-todo.js";
 export * from "./notes-db-types.js";
