@@ -18,6 +18,8 @@ export interface OwnPage {
 	apps: PageApp[];
 	/** What this browser is signed in to, each with the id of its grant. */
 	signedIn: Array<PageApp & { grant: string }>;
+	/** A public name of this server is behind Cloudflare Access. */
+	access: boolean;
 	/** `used`: when it was last used, in words. */
 	passkeys: Array<{ id: string; name: string; used: string }>;
 }
@@ -36,15 +38,23 @@ export const signInPage = (): Page => ({
 	passkey: true,
 });
 
+// Where a public name is behind Cloudflare Access (`access`), a sign-out here does not end what Cloudflare holds: no
+// page promises that it does.
+const AT_PUBLIC =
+	"At a public address Cloudflare decides who gets in. Signing out here does not end it there.";
+
 /** After a sign-out from the guest's own page. */
-export const gonePage = (everywhere: boolean): Page => ({
+export const gonePage = (everywhere: boolean, access: boolean): Page => ({
 	status: 200,
 	title: "You are signed out",
 	mark: "check",
 	lines: [
 		everywhere
-			? "On every device, and from every app."
+			? access
+				? "On every device."
+				: "On every device, and from every app."
 			: "Here, on this device. Your apps here are signed out too.",
+		...(access ? [AT_PUBLIC] : []),
 	],
 	passkey: true,
 });
@@ -138,12 +148,15 @@ export const invitePage = (login: string): Page => ({
 });
 
 /** Where an app's sign-out leads a guest who wants out of neod's sign-in too. */
-export const signOutOfAllPage = (): Page => ({
+export const signOutOfAllPage = (access: boolean): Page => ({
 	status: 200,
 	title: "Sign out?",
 	mark: "lock",
 	lines: [
-		"Everywhere signs out every device and every app. Here ends only this browser and its apps. Your passkeys stay.",
+		access
+			? "Everywhere signs out every device. Here ends only this browser and its apps. Your passkeys stay."
+			: "Everywhere signs out every device and every app. Here ends only this browser and its apps. Your passkeys stay.",
+		...(access ? [AT_PUBLIC] : []),
 	],
 	script: true,
 	extra: acts(
@@ -240,7 +253,9 @@ export function ownPage(of: OwnPage): Page {
 			dialog(
 				"everywhere",
 				"Sign out everywhere?",
-				"Every device and every app is signed out. Your passkeys stay.",
+				of.access
+					? `Every device is signed out. Your passkeys stay. ${AT_PUBLIC}`
+					: "Every device and every app is signed out. Your passkeys stay.",
 				button(
 					`data-signout="everywhere"`,
 					"Sign out everywhere",

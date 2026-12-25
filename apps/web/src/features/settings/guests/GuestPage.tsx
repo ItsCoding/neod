@@ -27,7 +27,14 @@ import { trpcClient } from "@/lib/trpc";
 import { SettingsHead } from "../SettingsHead";
 import { Avatar } from "./GuestsPage";
 import { LinkDialog } from "./LinkDialog";
-import { firstName, HONEST, NETWORK_NAMES, STATE_BADGE, when } from "./model";
+import {
+	firstName,
+	honest,
+	NETWORK_NAMES,
+	STATE_BADGE,
+	when,
+	worksAt,
+} from "./model";
 import { guestsKey, useGuestApps, useGuests } from "./queries";
 import "../settings.css";
 import "./guests.css";
@@ -174,7 +181,7 @@ function Guest({ guest }: { guest: GuestView }) {
 					},
 				),
 			`${adding.label} added`,
-			"Works at the next request.",
+			worksAt(guest.behindAccess),
 		);
 	};
 
@@ -240,7 +247,11 @@ function Guest({ guest }: { guest: GuestView }) {
 
 			<Card
 				title="Apps"
-				subtitle="Adding or taking away works at the next request."
+				subtitle={
+					guest.behindAccess
+						? "Adding or taking away works at the next request at home and over Tailscale. At a public address Cloudflare decides who gets in."
+						: "Adding or taking away works at the next request."
+				}
 				flush
 			>
 				<ul className="gs-rows">
@@ -271,7 +282,7 @@ function Guest({ guest }: { guest: GuestView }) {
 														app: route,
 													}),
 												`${app.label} taken away`,
-												"Works at the next request.",
+												worksAt(guest.behindAccess),
 											)
 										}
 									>
@@ -452,7 +463,11 @@ function Guest({ guest }: { guest: GuestView }) {
 					)}
 					<Action
 						title="Sign out everywhere"
-						text="Every app and device. Passkeys stay."
+						text={
+							guest.behindAccess
+								? "Every sign-in at neod. Passkeys stay. It does not end Cloudflare’s sign-in at a public address."
+								: "Every app and device. Passkeys stay."
+						}
 					>
 						<Button
 							size="sm"
@@ -478,7 +493,7 @@ function Guest({ guest }: { guest: GuestView }) {
 					</Action>
 				</ul>
 			</Card>
-			<p className="gs-note">{HONEST}</p>
+			<p className="gs-note">{honest(guest.behindAccess)}</p>
 
 			<ConfirmDialog
 				open={asking?.what === "off"}
@@ -498,13 +513,19 @@ function Guest({ guest }: { guest: GuestView }) {
 				open={asking?.what === "all"}
 				onOpenChange={(open) => !open && setAsking(null)}
 				title={`Sign ${first} out everywhere?`}
-				message="Every app and device is signed out. They can sign in again with a passkey."
+				message={
+					guest.behindAccess
+						? "Every sign-in at neod is ended. They can sign in again with a passkey. At a public address Cloudflare decides who gets in; this does not end it there."
+						: "Every app and device is signed out. They can sign in again with a passkey."
+				}
 				confirmLabel="Sign out everywhere"
 				danger
 				onConfirm={() =>
 					run(
 						() => trpcClient.guests.signOutEverywhere.mutate({ id: guest.id }),
-						`${first} is signed out everywhere`,
+						guest.behindAccess
+							? `${first} is signed out of neod`
+							: `${first} is signed out everywhere`,
 					)
 				}
 			/>

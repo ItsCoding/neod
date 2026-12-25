@@ -29,6 +29,7 @@ import {
 } from "./guest-sessions.js";
 import { type Page, renderPage } from "./pages.js";
 import { Pending, pendingCookie, TOKEN } from "./pending.js";
+import { behindAccess } from "./public-rules.js";
 import {
 	clearCookie,
 	cookieOf,
@@ -174,7 +175,7 @@ export function registerGuestRoutes(
 		if (!found || !person) {
 			const out = one(request.query, "out");
 			return out === "here" || out === "everywhere"
-				? gonePage(out === "everywhere")
+				? gonePage(out === "everywhere", behindAccess(state.db))
 				: signInPage();
 		}
 		const apps = new Map(appsOf(person.id));
@@ -182,6 +183,7 @@ export function registerGuestRoutes(
 		return ownPage({
 			name: person.displayName,
 			email: person.email,
+			access: behindAccess(state.db),
 			apps: [...apps.values()],
 			signedIn: appSignIns(state.db, now, person.id, found.id).flatMap(
 				({ grant, app }) => {
@@ -198,7 +200,7 @@ export function registerGuestRoutes(
 	});
 	// a page that only asks: signing out stays a button of this host's own script
 	page("/signout", (request) =>
-		signedIn(request) ? signOutOfAllPage() : signInPage(),
+		signedIn(request) ? signOutOfAllPage(behindAccess(state.db)) : signInPage(),
 	);
 	page("/invite", () => invitePage(state.loginHost() ?? ""));
 

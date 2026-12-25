@@ -33,6 +33,7 @@ import {
 	appPerson,
 	appSession,
 	audit,
+	publicHostname,
 } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
@@ -381,6 +382,32 @@ describe("guests from the panel", () => {
 		);
 		await guests().take({ id, app });
 		expect((await guests().list())[0]?.apps).toEqual([other]);
+	});
+
+	test("says that a public name behind Cloudflare Access exists, where one does", async () => {
+		await added([immich()]);
+		expect((await guests().list())[0]).not.toHaveProperty("behindAccess");
+		const name = (id: string, mode: "public" | "access") =>
+			db
+				.insert(publicHostname)
+				.values({
+					id,
+					kind: "machine",
+					machineId: "0".repeat(32),
+					hostname: `${id}.example.test`,
+					zone: "example.test",
+					port: 3000,
+					access:
+						mode === "public"
+							? { mode }
+							: { mode, emails: ["robin@example.com"] },
+					createdAt: 1,
+				})
+				.run();
+		name("open", "public");
+		expect((await guests().list())[0]).not.toHaveProperty("behindAccess");
+		name("films", "access");
+		expect((await guests().list())[0]).toMatchObject({ behindAccess: true });
 	});
 
 	test("taking, switching off and signing out need no password and end at once", async () => {

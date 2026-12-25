@@ -233,6 +233,43 @@ describe("GuestPage", () => {
 		expect(all.disabled).toBe(true);
 	});
 
+	it("promises nothing Cloudflare decides, where a public name is behind Cloudflare Access", async () => {
+		stored = [guest({ apps: [SPOTIFY], behindAccess: true })];
+		const { user } = show();
+		expect(
+			await screen.findByText(
+				"Adding or taking away works at the next request at home and over Tailscale. At a public address Cloudflare decides who gets in.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Every sign-in at neod. Passkeys stay. It does not end Cloudflare’s sign-in at a public address.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				/At a public address Cloudflare decides who gets in: taking an app away changes nothing there\./,
+			),
+		).toBeTruthy();
+		await click(user, "Take away spotify");
+		expect(
+			await screen.findByText(
+				"At home and over Tailscale, at the next request. At a public address Cloudflare decides.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText("Works at the next request.")).toBeNull();
+		await click(user, "Sign out everywhere");
+		expect(
+			await screen.findByText(
+				"Every sign-in at neod is ended. They can sign in again with a passkey. At a public address Cloudflare decides who gets in; this does not end it there.",
+			),
+		).toBeTruthy();
+		const dialog = screen.getByRole("dialog");
+		await click(user, "Sign out everywhere", dialog);
+		expect(await screen.findByText("Robin is signed out of neod")).toBeTruthy();
+		expect(document.body.textContent).not.toContain("signed out everywhere");
+	});
+
 	it("says that an app without sign-in asks none", async () => {
 		show();
 		expect(

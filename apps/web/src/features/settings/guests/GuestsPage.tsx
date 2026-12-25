@@ -19,7 +19,7 @@ import { KeyCard } from "./KeyCard";
 import { LinkDialog } from "./LinkDialog";
 import {
 	compactLine,
-	HONEST,
+	honest,
 	initials,
 	lastSignInText,
 	STATE_BADGE,
@@ -94,7 +94,9 @@ function Guests() {
 				present.length > 0 ? (
 					<>
 						<GuestTable guests={present} />
-						<p className="gs-note">{HONEST}</p>
+						<p className="gs-note">
+							{honest(present.some((g) => g.behindAccess))}
+						</p>
 					</>
 				) : (
 					<Card>

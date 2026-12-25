@@ -120,6 +120,8 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
   passkey removed. At a public address only switching off and removing count, and "Sign out everywhere" ends nothing that
   Cloudflare holds. A connection that is already open (a websocket, a download) goes on until it ends, and a signed pass an
   app was given stays good for up to five minutes.
+- **The screens and the guest's own page say so** wherever a public name is behind Cloudflare Access: what neod ends at
+  its own door ends at the next request, and who gets in at the public name stays Cloudflare's list.
 - **The audit log** says when a guest was added, given or refused an app, signed in or was switched off, by id.
 
 ### After a restore

@@ -440,6 +440,28 @@ describe("opening to more", () => {
 		expect(authOf(id)).toBe("login");
 	});
 
+	test("says where a public name behind Cloudflare Access leads to the same place", async () => {
+		const id = await addressOf("machine", "vm");
+		const owner = gateway.routes().find((r) => r.id === id)?.owner;
+		if (owner?.kind !== "machine") throw new Error("not a machine's address");
+		await expect(api().get({ id })).resolves.not.toHaveProperty("behindAccess");
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: owner.uuid,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "access", emails: ["sam@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		await expect(api().get({ id })).resolves.toMatchObject({
+			behindAccess: true,
+		});
+	});
+
 	test("never by an API token or the Assistant, whatever they say", async () => {
 		const id = await addressOf("app", "nas");
 		await api().set({ id, auth: "login" });

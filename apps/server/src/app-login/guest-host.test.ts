@@ -6,6 +6,7 @@ import {
 	appPasskey,
 	appSession,
 	audit,
+	publicHostname,
 	signinFailure,
 } from "../db/schema.js";
 import { GUEST_CSP, GUEST_PICTURES_CSP } from "./guest-host.js";
@@ -533,6 +534,41 @@ describe("a guest's own page", () => {
 		expect((await browser.request(at("/signout"))).body).toContain(
 			"Sign in with passkey",
 		);
+	});
+
+	test("beside a public name behind Cloudflare Access, no page promises that a sign-out ends it there", async () => {
+		const w = await world();
+		const { browser } = await joined(w);
+		const note = "At a public address Cloudflare decides who gets in";
+		const pages = () =>
+			Promise.all(
+				["/", "/signout"].map(
+					async (path) => (await browser.request(at(path))).body,
+				),
+			);
+		for (const body of await pages()) expect(body).not.toContain(note);
+		w.db
+			.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: "0".repeat(32),
+				hostname: "films.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "access", emails: ["robin@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		const [own, asks] = await pages();
+		expect(own).toContain(note);
+		expect(own).not.toContain("every app");
+		expect(asks).toContain(note);
+		expect(asks).not.toContain("every app");
+		await browser.post(at("/guest/signout"), { everywhere: true });
+		const gone = (await browser.request(at("/?out=everywhere"))).body;
+		expect(gone).toContain(note);
+		expect(gone).not.toContain("every app");
 	});
 
 	test("sign out here ends this browser's apps, everywhere ends all of them", async () => {

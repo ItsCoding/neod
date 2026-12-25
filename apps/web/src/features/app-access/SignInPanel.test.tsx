@@ -666,6 +666,21 @@ describe("SignInDialog", () => {
 		expect(document.body.textContent).not.toContain("Send widen");
 	});
 
+	it("does not say a save works at once at a public address Cloudflare keeps", async () => {
+		stored = { ...stored, behindAccess: true };
+		const { user } = open();
+		await user.click(
+			await screen.findByRole("switch", { name: "Only after a passkey" }),
+		);
+		await user.click(save());
+		expect(
+			await screen.findByText(
+				"At home and over Tailscale, at the next request. At a public address Cloudflare decides.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText("Works at the next request.")).toBeNull();
+	});
+
 	it("says where guests are added while there are none", async () => {
 		withGuests([]);
 		mocks.guests.mockResolvedValue([]);

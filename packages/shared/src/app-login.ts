@@ -200,6 +200,8 @@ export const SignInAddress = SignInSettings.extend({
 	guests: z.array(PersonId),
 	/** A public name of the same machine or service that lets anyone on the Internet in, without this sign-in. */
 	publicName: z.string().max(253).optional(),
+	/** A public name behind Cloudflare Access leads there too: Cloudflare's list decides who gets in at it. */
+	behindAccess: z.literal(true).optional(),
 	/** Set for an address marked on the server as another neod: that one is told no name. */
 	otherNeod: z.literal(true).optional(),
 });
@@ -340,6 +342,8 @@ export const GuestView = z.strictObject({
 			lastUsedAt: z.number().int().nullable(),
 		}),
 	),
+	/** Set where this server has a public name behind Cloudflare Access: what neod ends does not end it there. */
+	behindAccess: z.literal(true).optional(),
 	/** Set while a sign-in of theirs at the sign-in page stands: in that browser their apps open without a passkey. */
 	signedIn: z.literal(true).optional(),
 	/** Where the guest is signed in, one entry per app. */

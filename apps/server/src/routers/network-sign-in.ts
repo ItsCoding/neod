@@ -13,7 +13,7 @@ import {
 import { z } from "zod";
 import { storedClient } from "../app-login/clients.js";
 import { giveAccess, guestsOf, takeAccess } from "../app-login/guest-access.js";
-import { publicForAnyone } from "../app-login/public-rules.js";
+import { behindAccess, publicForAnyone } from "../app-login/public-rules.js";
 import {
 	planSignIn,
 	signInSettings,
@@ -171,6 +171,7 @@ function signInAddress(
 		clientId: storedClient(ctx.deps.db, route.owner)?.id ?? null,
 		guests: guestsOf(ctx.deps.db, route.owner),
 		...(publicName !== null && { publicName }),
+		...(behindAccess(ctx.deps.db, route) && { behindAccess: true as const }),
 		...(otherNeodsOf(ctx.deps.db, [route]).size > 0 && {
 			otherNeod: true as const,
 		}),

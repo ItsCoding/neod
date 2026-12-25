@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { worksAt } from "@/features/settings/guests/model";
 import { SignInPanel } from "./SignInPanel";
 import { useSignInDraft } from "./useSignInDraft";
 
@@ -27,7 +28,10 @@ function Open({ routeId, onClose }: { routeId: string; onClose: () => void }) {
 	const save = async () => {
 		const result = await sign.save();
 		if (result === "saved")
-			toast("Saved", { kind: "success", sub: "Works at the next request." });
+			toast("Saved", {
+				kind: "success",
+				sub: worksAt(address?.behindAccess),
+			});
 		if (result === "saved" || result === "unchanged") onClose();
 	};
 

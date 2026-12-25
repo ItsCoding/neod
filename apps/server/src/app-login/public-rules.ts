@@ -224,6 +224,47 @@ export function assertPublicNameAllowed(
 	);
 }
 
+/** The public names that lead to what the address of `route` leads to: a machine, or a stack's service. */
+function namesBeside(
+	db: Db,
+	route: Pick<GatewayRoute, "owner">,
+): (typeof publicHostname.$inferSelect)[] {
+	const owner = route.owner;
+	if (owner.kind === "machine")
+		return db
+			.select()
+			.from(publicHostname)
+			.where(eq(publicHostname.machineId, owner.uuid))
+			.all();
+	if (owner.kind !== "stack") return [];
+	const service = db
+		.select({ service: stackExposure.service })
+		.from(stackExposure)
+		.where(eq(stackExposure.id, owner.slot ?? ""))
+		.get()?.service;
+	return service === undefined
+		? []
+		: publicNamesOfService(db, owner.id, service);
+}
+
+/**
+ * Whether a public name behind Cloudflare Access leads there: at such a name Cloudflare's list decides who gets in, and
+ * what neod ends does not end it there. Without `route`: any such name of a stack or a machine.
+ */
+export function behindAccess(
+	db: Db,
+	route?: Pick<GatewayRoute, "owner">,
+): boolean {
+	const rows = route
+		? namesBeside(db, route)
+		: db
+				.select()
+				.from(publicHostname)
+				.all()
+				.filter((row) => row.kind === "stack" || row.kind === "machine");
+	return rows.some((row) => row.enabled && modeOf(row.access) === "access");
+}
+
 /**
  * The public name for anyone that reaches what the address `route` leads to; null: none does. For the other order: the
  * sign-in is switched on while such a name stands.
@@ -232,26 +273,10 @@ export function publicForAnyone(
 	db: Db,
 	route: Pick<GatewayRoute, "owner">,
 ): string | null {
-	const owner = route.owner;
-	let rows: (typeof publicHostname.$inferSelect)[] = [];
-	if (owner.kind === "machine")
-		rows = db
-			.select()
-			.from(publicHostname)
-			.where(eq(publicHostname.machineId, owner.uuid))
-			.all();
-	if (owner.kind === "stack") {
-		const service = db
-			.select({ service: stackExposure.service })
-			.from(stackExposure)
-			.where(eq(stackExposure.id, owner.slot ?? ""))
-			.get()?.service;
-		if (service !== undefined)
-			rows = publicNamesOfService(db, owner.id, service);
-	}
 	return (
-		rows.find((row) => row.enabled && modeOf(row.access) === "public")
-			?.hostname ?? null
+		namesBeside(db, route).find(
+			(row) => row.enabled && modeOf(row.access) === "public",
+		)?.hostname ?? null
 	);
 }
 

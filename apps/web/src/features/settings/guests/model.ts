@@ -13,6 +13,19 @@ export const STATE_BADGE: Record<PersonState, [string, BadgeKind]> = {
 export const HONEST =
 	"An open live connection, such as a video stream or a chat, may run on for a while after you switch someone off or take an app away. A guest never gets into neod itself.";
 
+// At a public name behind Cloudflare Access, Cloudflare's list decides: nothing here says that neod ends anything there.
+
+export const honest = (behindAccess?: boolean) =>
+	behindAccess
+		? `${HONEST} At a public address Cloudflare decides who gets in: taking an app away changes nothing there.`
+		: HONEST;
+
+/** Under the toast of a change to who may open what. */
+export const worksAt = (behindAccess?: boolean) =>
+	behindAccess
+		? "At home and over Tailscale, at the next request. At a public address Cloudflare decides."
+		: "Works at the next request.";
+
 export const firstName = (name: string) => name.split(/\s+/)[0] || name;
 
 export const initials = (name: string) =>
