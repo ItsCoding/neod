@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MemoryId } from "./memory.js";
 import {
 	MEMORY_NOTE_FILE_MAX,
 	MEMORY_NOTE_FILES_MAX,
@@ -254,3 +255,117 @@ export const summaryImportKey = (
 	sessionId: string,
 	createdAt: number,
 ) => keyOf(["summary", projectId, sessionId, createdAt]);
+
+// ------------------------------------------------------------------------------------------------------------------- web chats
+
+// A ZIP the owner got from ChatGPT or claude.ai. Its chats become conversations of no computer: each service stands as a
+// computer of its own, which is never listed as one and has no access. So deleting "by computer" takes all chats of a
+// service, and deleting by project and computer those of one project.
+
+export const MemoryChatSource = z.enum(["chatgpt", "claude-web"]);
+export type MemoryChatSource = z.infer<typeof MemoryChatSource>;
+
+/** The device id the chats of a service are stored and deleted under. */
+export const MEMORY_IMPORT_DEVICE: Record<MemoryChatSource, string> = {
+	chatgpt: "import-chatgpt",
+	"claude-web": "import-claude-web",
+};
+
+/** Which service a conversation's "computer" stands for; undefined: a real computer. */
+export const importSourceOf = (device: string): MemoryChatSource | undefined =>
+	MemoryChatSource.options.find(
+		(source) => MEMORY_IMPORT_DEVICE[source] === device,
+	);
+
+/** The largest ZIP taken. */
+export const MEMORY_IMPORT_ZIP_MAX = 8 * 1024 ** 3;
+/** Where the signed-in browser sends the ZIP (`PUT`, the bytes as the body). The answer is `{ id }`. */
+export const MEMORY_IMPORT_PATH = "/api/memory/import";
+
+const Number_ = z.number().int().nonnegative();
+
+/** What an export holds, from a look through all of it. Nothing is stored yet. */
+export const MemoryImportPreview = z.strictObject({
+	source: MemoryChatSource,
+	/** Chats with something to import. */
+	chats: Number_,
+	messages: Number_,
+	/** When the oldest and the newest message were written. */
+	firstAt: Number_,
+	lastAt: Number_,
+	/** Files that were part of chats. They are left out. */
+	attachments: Number_,
+	/** Chats with no message to import. */
+	empty: Number_,
+	/** Messages of earlier versions of a chat (edited or answered again); only the version shown last is imported. */
+	otherVersions: Number_,
+	/** Tool calls, tool results and reasoning. They are left out. */
+	otherParts: Number_,
+});
+export type MemoryImportPreview = z.infer<typeof MemoryImportPreview>;
+
+/** What one import did, in numbers. */
+export const MemoryImportReport = z.strictObject({
+	source: MemoryChatSource,
+	/** New chats. */
+	added: Number_,
+	/** Chats that were there and got new messages. */
+	updated: Number_,
+	/** Chats that were there with all their messages. */
+	unchanged: Number_,
+	/** Messages stored. */
+	messages: Number_,
+	attachments: Number_,
+	left: z.strictObject({
+		/** The owner deleted these, or the keep time took them. */
+		deleted: Number_,
+		/** Older than the keep time. */
+		old: Number_,
+		/** Nothing to import in them. */
+		empty: Number_,
+		/** In a project that is blocked. */
+		blocked: Number_,
+	}),
+	/** When the import ended. */
+	at: Number_,
+});
+export type MemoryImportReport = z.infer<typeof MemoryImportReport>;
+
+export const MemoryImportState = z.enum([
+	/** Nothing is there; `report` is the last import's. */
+	"idle",
+	"uploading",
+	/** The ZIP is looked through. */
+	"checking",
+	/** `preview` is there; the owner chooses where the chats belong. */
+	"ready",
+	"importing",
+	"done",
+	/** Ended before the end; `reason` says why. Importing again adds what is missing. */
+	"stopped",
+	/** The file is not taken; `message` says why in one sentence. Nothing was imported. */
+	"refused",
+]);
+export type MemoryImportState = z.infer<typeof MemoryImportState>;
+
+export const MemoryImportStatus = z.strictObject({
+	state: MemoryImportState,
+	/** The upload the state is of. */
+	id: MemoryId.nullable(),
+	/** How far the look or the import is, 0 to 100. */
+	percent: z.number().int().min(0).max(100),
+	preview: MemoryImportPreview.nullable(),
+	/** The project chosen for new chats; null: none, or not chosen yet. */
+	project: MemoryId.nullable(),
+	report: MemoryImportReport.nullable(),
+	reason: z.enum(["cancelled", "deletion", "storage", "failed"]).nullable(),
+	message: z.string().max(300).nullable(),
+});
+export type MemoryImportStatus = z.infer<typeof MemoryImportStatus>;
+
+/** `project`: where new chats go; null: a project of their own that no computer sees ("only the owner's memory"). */
+export const MemoryImportStart = z.strictObject({
+	id: MemoryId,
+	project: MemoryId.nullable(),
+});
+export type MemoryImportStart = z.infer<typeof MemoryImportStart>;
