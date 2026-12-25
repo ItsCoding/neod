@@ -102,6 +102,7 @@ export class Neod {
 		size: number | null;
 		text: string | null;
 		base: string | null;
+		project?: string;
 	} = { exists: false, size: null, text: null, base: null };
 	/** A neod from before the timeline: it has no activity or counts route. */
 	older = false;
@@ -326,6 +327,7 @@ export class Neod {
 					? {
 							text: this.summary,
 							project: this.ids.get(localId) ?? "p-garden",
+							answer,
 							...(this.recent ? { notes: this.recent } : {}),
 							...(this.own ? { own: this.own } : {}),
 							...(gone.length > 0 ? { gone } : {}),

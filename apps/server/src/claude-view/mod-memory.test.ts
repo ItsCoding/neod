@@ -2306,9 +2306,31 @@ describe("memory inside a session", () => {
 			expect(question).toContain("14 bytes (was 8)");
 			expect(question).toContain("2 lines added, 1 removed");
 			expect(sent(neod)).toEqual([
-				{ name: "plan.md", preview: true },
+				{ name: "plan.md", project: "p-garden", preview: true },
 				{ ...PLAN, project: "p-garden", base: "8:17" },
 			]);
+		});
+
+		it("the question names the project as neod keeps the file, not the folder here", async () => {
+			const { pc, neod, claude } = await answered();
+			const of = async (project: string) => {
+				neod.file = {
+					exists: false,
+					size: null,
+					text: null,
+					base: null,
+					project,
+				};
+				pc.replies.push("No");
+				await claude.tool("agent_files_write", PLAN);
+				return pc.asked.at(-1)?.question ?? "";
+			};
+			expect(await of("the allotment")).toContain(
+				"kept with the project “the allotment”: ",
+			);
+			expect(await of("shared project")).toMatch(
+				/kept with the project “[^”]+” \(shared with other computers\): /,
+			);
 		});
 
 		it("a new file is asked about as one", async () => {
@@ -2417,7 +2439,9 @@ describe("memory inside a session", () => {
 			expect(await claude.tool("agent_files_write", PLAN)).toContain(
 				"Not written",
 			);
-			expect(sent(neod)).toEqual([{ name: "plan.md", preview: true }]);
+			expect(sent(neod)).toEqual([
+				{ name: "plan.md", project: "p-garden", preview: true },
+			]);
 			expect(neod.bytes()).not.toContain("three");
 		});
 
@@ -2475,7 +2499,9 @@ describe("memory inside a session", () => {
 				base: null,
 				preview: false,
 			});
-			expect(sent(neod)).toEqual([{ name: "plan.md", preview: true }]);
+			expect(sent(neod)).toEqual([
+				{ name: "plan.md", project: "p-garden", preview: true },
+			]);
 		});
 	});
 
@@ -2497,7 +2523,7 @@ describe("memory inside a session", () => {
 			project: "p-of-the-model",
 		});
 		expect(calls()).toEqual([
-			{ name: "plan.md", preview: true },
+			{ name: "plan.md", project: "p-garden", preview: true },
 			{
 				name: "plan.md",
 				text: expect.stringContaining("log in with"),
