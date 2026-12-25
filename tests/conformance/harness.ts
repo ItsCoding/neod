@@ -99,6 +99,12 @@ createServer(
 				},
 			},
 			(reply) => {
+				// for a run that fails: the suite's own log does not say what was refused
+				const status = reply.statusCode ?? 502;
+				if (status >= 400)
+					console.log(
+						`${status} ${incoming.method} ${incoming.url?.split("?")[0]}`,
+					);
 				answer.writeHead(reply.statusCode ?? 502, reply.headers);
 				reply.pipe(answer);
 			},
