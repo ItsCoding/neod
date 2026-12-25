@@ -125,6 +125,10 @@ export interface Pages {
 	rows(): PageRow[];
 	/** What is true now, oldest first. */
 	paragraphs(filter: { project?: string; page?: string }): PageParagraph[];
+	/** One that is true now. */
+	paragraph(id: string): PageParagraph | null;
+	/** Told when the text of paragraphs changed: the search index takes them anew. */
+	onChange(listener: () => void): void;
 	/** Of one project, oldest first: the hidden ones, and the dropped ones whose facts were not offered again. */
 	unshown(project: string): UnshownParagraph[];
 	/** All of them or none. Returns the pages whose paragraphs changed. */
@@ -456,7 +460,22 @@ export function createPages(deps: PagesDeps): Pages {
 		return row.pageId;
 	}
 
+	const listeners: (() => void)[] = [];
+	const told = <T>(result: T, pages: readonly unknown[]): T => {
+		if (pages.length > 0) for (const listener of listeners) listener();
+		return result;
+	};
+
 	return {
+		onChange(listener) {
+			listeners.push(listener);
+		},
+
+		paragraph(id) {
+			const row = paragraphRow(id);
+			return row ? (read(row, new Map()) ?? null) : null;
+		},
+
 		add(input) {
 			if (input.kind === "project" && input.project !== null) {
 				const have = own(input.project);
@@ -532,7 +551,7 @@ export function createPages(deps: PagesDeps): Pages {
 		},
 
 		apply(changes, run) {
-			return db.transaction(() => {
+			const changed = db.transaction(() => {
 				const touched = new Set<string>();
 				for (const change of changes) {
 					const on = one(change, run);
@@ -541,6 +560,7 @@ export function createPages(deps: PagesDeps): Pages {
 				bump(touched);
 				return [...touched];
 			});
+			return told(changed, changed);
 		},
 
 		wanted(on) {
@@ -583,7 +603,7 @@ export function createPages(deps: PagesDeps): Pages {
 		},
 
 		forgetFacts(ids) {
-			return db.transaction(() => {
+			const forgotten = db.transaction(() => {
 				// ids only: what is asked for is every citation of a fact that has no row
 				const gone = db
 					.select({
@@ -655,6 +675,7 @@ export function createPages(deps: PagesDeps): Pages {
 				bump(touched);
 				return [...touched];
 			});
+			return told(forgotten, forgotten);
 		},
 
 		history(paragraph) {
@@ -684,7 +705,7 @@ export function createPages(deps: PagesDeps): Pages {
 		},
 
 		restoreVersion(paragraph, n) {
-			return db.transaction(() => {
+			const restored = db.transaction(() => {
 				const row = paragraphRow(paragraph);
 				if (row && n === row.version && row.droppedAt !== null) {
 					// the wording a run took out: it is read again as it was
@@ -724,6 +745,7 @@ export function createPages(deps: PagesDeps): Pages {
 				bump([row.pageId]);
 				return row.pageId;
 			});
+			return told(restored, restored === null ? [] : [restored]);
 		},
 
 		gone(id) {

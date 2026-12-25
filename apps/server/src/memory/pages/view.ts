@@ -8,12 +8,22 @@ import type { NotesStore } from "../../notes/store.js";
 import type { Facts } from "../facts/store.js";
 import type { Section } from "./section.js";
 import type { Pages } from "./store.js";
+import { ownerTook } from "./sync.js";
 
 // What the owner's screens read of a page: the paragraphs that are true now, the facts behind them, the pages it links
 // with and how its paragraphs were worded before. Everything here is text for the owner's browser only.
 
 export interface PageViews {
 	view(page: string): MemoryPageView | null;
+	/**
+	 * The page that shows a paragraph now; undefined: none does (not true any more, taken out or taken over by the owner,
+	 * the note in the trash).
+	 */
+	found(
+		paragraph: string,
+	):
+		| { page: string; noteId: string; title: string; project: string }
+		| undefined;
 	/** The page a note shows; null: the note is none. */
 	ofNote(note: string): MemoryPageView | null;
 	/** The wordings of the paragraphs that are on the page, the newest first. */
@@ -21,10 +31,10 @@ export interface PageViews {
 }
 
 export function createPageViews(deps: {
-	section: Pick<Section, "read">;
-	pages: Pick<Pages, "page" | "rows" | "paragraphs" | "history">;
+	section: Pick<Section, "read" | "note">;
+	pages: Pages;
 	facts: Pick<Facts, "get">;
-	store: Pick<NotesStore, "get">;
+	store: Pick<NotesStore, "get" | "loadDoc" | "tree">;
 }): PageViews {
 	const { section, pages, facts, store } = deps;
 
@@ -63,6 +73,20 @@ export function createPageViews(deps: {
 
 	return {
 		view,
+
+		found(id) {
+			const paragraph = pages.paragraph(id);
+			const row = paragraph && pages.page(paragraph.page);
+			const note = row && section.note(row.noteId);
+			if (!paragraph || !row || !note) return undefined;
+			if (ownerTook({ pages, store }, [row.id]).includes(id)) return undefined;
+			return {
+				page: row.id,
+				noteId: row.noteId,
+				title: note.title,
+				project: paragraph.project,
+			};
+		},
 
 		ofNote(note) {
 			const row = pages.rows().find((r) => r.noteId === note);

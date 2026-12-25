@@ -244,6 +244,9 @@ describe("searching conversations", () => {
 				search: async () => {
 					throw new IndexDown("unreachable");
 				},
+				pages: async () => {
+					throw new IndexDown("unreachable");
+				},
 			},
 		});
 		const found = await tools.search({ query: "heron" }, OWNER);

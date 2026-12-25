@@ -367,6 +367,34 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		}
 	}
 
+	/** The pages that match, for the owner's Assistant. */
+	async function pageLines(
+		input: { query: string; also?: string; project?: string },
+		used: Set<string>,
+		names: ReturnType<typeof namesOf>,
+	): Promise<string[]> {
+		if (!search) return [];
+		try {
+			const found = await search.pages({
+				q: input.query,
+				also: input.also,
+				project: input.project,
+			});
+			if (found.length === 0) return [];
+			return [
+				"Memory pages:",
+				...found.map((page) => {
+					used.add(page.project);
+					return `- "${page.title ?? ""}" (page ${page.page}), ${named(names, page.project)}: ${cut(page.best.text, PASSAGE_CHARS)}`;
+				}),
+			];
+		} catch (error) {
+			// the conversations' part says that they cannot be searched
+			if (!(error instanceof IndexDown)) throw error;
+			return [];
+		}
+	}
+
 	/** A stored session the scope reaches. */
 	function sessionIn(id: string, scope: ToolScope) {
 		const found = db
@@ -529,6 +557,9 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			const names = namesOf(within);
 			const used = new Set<string>();
 			const talks = await conversations(input, within, used, names);
+			// the owner's Assistant alone: no computer's scope holds every project
+			const pages =
+				scope.projects === null ? await pageLines(input, used, names) : [];
 			// asked again: a search takes time, and what was deleted meanwhile does not go out
 			const still = found.filter((fact) => seenFact(within, fact.id));
 			for (const fact of still) if (fact.project) used.add(fact.project);
@@ -544,6 +575,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 					: ["No fact matches."]),
 				...unsure(still),
 				...talks,
+				...pages,
 			]);
 		},
 

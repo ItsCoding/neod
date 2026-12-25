@@ -14,7 +14,7 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
-import { CHAT_DOCS, docId, FACT_DOCS } from "./docs.js";
+import { CHAT_DOCS, docId, FACT_DOCS, PAGE_DOCS } from "./docs.js";
 import { factDevice } from "./facts/store.js";
 import { type IndexClient, IndexDown } from "./index/client.js";
 import { passageOf } from "./index/join.js";
@@ -154,15 +154,28 @@ function offsetOf(cursor: string | undefined) {
 }
 
 type Found = NonNullable<MemoryAppSearchReply["facts"]>[number];
+export type FoundPage = NonNullable<MemoryAppSearchReply["pages"]>[number] & {
+	project: string;
+};
 
-/** The facts and chats the index finds, as the database has them now. */
+/** The facts, chats and page paragraphs the index finds, as the database has them now. */
 export interface SearchDocs {
 	fact(id: string): Found | undefined;
 	chat(id: string): { title: string; at: number } | undefined;
+	/** The page that shows this paragraph; undefined: it is on none now (taken out, put away, not true any more). */
+	page?(paragraph: string):
+		| {
+				page: string;
+				noteId: string;
+				title: string | null;
+				project: string;
+		  }
+		| undefined;
 }
 
 const FACTS_SHOWN = 10;
 const CHATS_SHOWN = 20;
+const PAGES_SHOWN = 10;
 
 export interface Search {
 	/**
@@ -173,6 +186,10 @@ export interface Search {
 		request: MemorySearchRequest,
 		scope: () => SearchScope,
 	): Promise<MemoryAppSearchReply>;
+	/** The pages that match, the best paragraph of each. The owner's alone: the caller says who asks. */
+	pages(
+		request: Pick<MemorySearchRequest, "q" | "also" | "project">,
+	): Promise<FoundPage[]>;
 	/** Starts the index and its model. Never rejects. */
 	warm(): Promise<void>;
 }
@@ -198,16 +215,68 @@ export function createSearch(deps: {
 			.all()
 			.map((p) => p.id);
 
+	/** The paragraphs that match, one for each page, for the owner. */
+	async function pageHits(
+		docs: SearchDocs,
+		request: Pick<
+			MemorySearchRequest,
+			"q" | "also" | "project" | "since" | "until"
+		>,
+		words: string[],
+	): Promise<FoundPage[]> {
+		const { q, also, project, since, until } = request;
+		if (!docs.page) return [];
+		const hits =
+			(
+				await client.call({
+					op: "search",
+					q,
+					also,
+					filter: { projects: [PAGE_DOCS], since, until },
+				})
+			).hits ?? [];
+		const found = new Map<string, FoundPage>();
+		for (const hit of hits) {
+			const on = docs.page(docId(hit.session));
+			if (
+				on &&
+				!found.has(on.page) &&
+				(project === undefined || on.project === project)
+			)
+				found.set(on.page, { ...on, best: passageOf(hit.text, words) });
+		}
+		return [...found.values()].slice(0, PAGES_SHOWN);
+	}
+
+	const wordsOf = (
+		{ q, also }: Pick<MemorySearchRequest, "q" | "also">,
+		meaning: boolean,
+	) => [
+		...new Set(
+			[q, also].flatMap((text) => (text ? wordsForSearch(text, meaning) : [])),
+		),
+	];
+
 	/** The facts and chats that match, for the owner. `words`: what to mark in a passage. */
 	async function extraHits(
 		docs: SearchDocs,
 		request: MemorySearchRequest,
 		words: string[],
 	): Promise<
-		Pick<MemoryAppSearchReply, "facts" | "chats" | "factsTotal" | "chatsTotal">
+		Pick<
+			MemoryAppSearchReply,
+			"facts" | "chats" | "factsTotal" | "chatsTotal" | "pages"
+		>
 	> {
 		const { q, also, project, device, since, until, kind } = request;
 		if (kind !== undefined && kind !== "fact" && kind !== "chat") return {};
+		// a page is of no computer, and is shown only where no kind is asked for
+		const pages =
+			kind === undefined && device === undefined
+				? (await pageHits(docs, request, words)).map(
+						({ project: _, ...page }) => page,
+					)
+				: [];
 		const ask = async (of: string) =>
 			(
 				await client.call({
@@ -275,6 +344,7 @@ export function createSearch(deps: {
 			factsTotal,
 			chats: found.slice(0, CHATS_SHOWN),
 			chatsTotal: found.length,
+			...(pages.length > 0 && { pages }),
 		};
 	}
 
@@ -320,10 +390,21 @@ export function createSearch(deps: {
 		});
 	}
 
+	const readable = () => {
+		if (deps.ready && !deps.ready())
+			throw new IndexDown(client.down() ? "unreachable" : "starting");
+	};
+
 	return {
+		async pages(request) {
+			readable();
+			return deps.docs
+				? pageHits(deps.docs, request, wordsOf(request, false))
+				: [];
+		},
+
 		async search(request, scope) {
-			if (deps.ready && !deps.ready())
-				throw new IndexDown(client.down() ? "unreachable" : "starting");
+			readable();
 			const offset = offsetOf(request.cursor);
 			const { q, also, project, device, since, until } = request;
 			const only = request.kind === "fact" || request.kind === "chat";
@@ -369,13 +450,7 @@ export function createSearch(deps: {
 			// again, as things are at the moment of the answer
 			const found = allowed(reply.hits, narrowed(scope(), project), device);
 			const meaning = reply.meaning === "on" ? undefined : reply.meaning;
-			const words = [
-				...new Set(
-					[q, also].flatMap((text) =>
-						text ? wordsForSearch(text, reply.meaning === "on") : [],
-					),
-				),
-			];
+			const words = wordsOf(request, reply.meaning === "on");
 			const extra =
 				owner && deps.docs && offset === 0
 					? await extraHits(deps.docs, request, words)

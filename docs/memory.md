@@ -536,6 +536,8 @@ ask for your password.
   asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,
   shows it at the sentence while the sentence still reads so and the fact still holds, and does not ask again once you say
   your sentence is right. Code blocks and tables are not sent; secrets are removed first.
+- **The search** of Memory finds neod's paragraphs too, for you and your Assistant: one hit for each page. A computer's
+  search, an API token and a guest never get them.
 - **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and
   costs nothing: two facts that disagree, a decision or preference older than half a year that you never confirmed or pinned,
   a page without a link, a paragraph whose conversations are no longer kept.

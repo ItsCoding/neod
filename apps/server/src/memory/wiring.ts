@@ -545,7 +545,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			places,
 			dirs,
 			model,
-			docs: createIndexDocs({ db, facts }),
+			docs: createIndexDocs({ db, facts, pages: pages?.pages }),
 			holds: deps.holds,
 			restoring: () => restore.pending(),
 			// the model is fetched only for a process that runs: a server without the unit downloads nothing
@@ -558,6 +558,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	if (indexer) removal.onRemove(indexer.remove);
 	// a corrected or deleted fact leaves the index at once
 	if (indexer) facts.onChange(() => indexer.changed());
+	// and a paragraph written anew is indexed anew
+	if (indexer) pages?.pages.onChange(() => indexer.changed());
 	if (indexer)
 		leaveIndex = () =>
 			void indexer
@@ -786,6 +788,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 								.get();
 							return found;
 						},
+						page: pages?.views.found,
 					},
 				})
 			: undefined;
