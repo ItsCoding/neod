@@ -21,6 +21,15 @@ const AUTH = "/home/user/.ssh/authorized_keys";
 const OTHER_KEY =
 	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderPlaceholderUninst1 neo-uninstall-test";
 
+// Stage 74: the services of Drop and of the sign-in from outside, with the sockets Caddy dials.
+const PUBLIC_UNITS = [
+	"neo-drop-files.service",
+	"neo-drop-public.service",
+	"neo-drop-public.socket",
+	"neo-signin-public.service",
+	"neo-signin-public.socket",
+].map((unit) => `/etc/systemd/system/${unit}`);
+
 const neoLines = () =>
 	sh(`cat ${AUTH}`)
 		.split("\n")
@@ -61,6 +70,8 @@ describe.skipIf(skipRealHost)("uninstall.sh", () => {
 		const r = install(`${remote}/a`);
 		expect(r.status, r.err).toBe(0);
 		expect(exists(UNINSTALL)).toBe(true);
+		// there before the uninstall, so their absence after it says something
+		for (const path of PUBLIC_UNITS) expect(exists(path), path).toBe(true);
 		expect(
 			run(
 				[
@@ -111,6 +122,7 @@ describe.skipIf(skipRealHost)("uninstall.sh", () => {
 			"/etc/systemd/system/neo-files-roots.socket",
 			"/etc/systemd/system/neo-files-roots@.service",
 			"/etc/polkit-1/rules.d/51-neo-gateway.rules",
+			...PUBLIC_UNITS,
 		])
 			expect(exists(path), path).toBe(false);
 		expect(r.out).toMatch(/tmux sessions on the neo socket/);
