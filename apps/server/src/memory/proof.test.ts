@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	fencedMemory,
+	type MemoryImportStatus,
 	type MemoryProjectSummary,
 	type MemoryStorage,
 	memoryActivityKeyName,
@@ -28,11 +29,13 @@ import {
 } from "../db/schema.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { FilesService } from "../files/service.js";
+import { buildZip } from "../files/zip-test-support.js";
 import { SecretStore } from "../secrets/store.js";
 import type { NasStorage } from "../stacks/nas.js";
 import { createAgentFiles } from "./agent-files/store.js";
 import { createPending } from "./draw/pending.js";
 import { createFacts } from "./facts/store.js";
+import { chatgptChat, claudeChat, json } from "./import/test-support.js";
 import { engine, engineBuilt } from "./index/engine.js";
 import { createFactKeys } from "./keys.js";
 import { memoryDirs } from "./location.js";
@@ -810,3 +813,117 @@ test.each([
 	},
 	60_000,
 );
+
+test("imported web chats are nowhere once deleted, and what is left out is never anywhere", async () => {
+	const secret = `sk-ant-api03-${"MARKERsecret7qz".repeat(6)}`;
+	const gpt = {
+		message: "MARKERimported7qzrail",
+		answer: "MARKERreply7qzcrake",
+		title: "MARKERchatname7qzteal",
+	};
+	const claude = {
+		message: "MARKERwebask7qzsmew",
+		title: "MARKERwebname7qzcoot",
+	};
+	const never = { secret, file: "MARKERattached7qzgarganey" };
+	// stored unpacked: an uploaded file that stayed would show
+	const zip = (chats: unknown[]) =>
+		buildZip([{ name: "conversations.json", data: json(chats) }]);
+	const chatgpt = zip([
+		chatgptChat(
+			"c1",
+			[
+				{ id: "a", text: `${gpt.message} my key is ${secret}` },
+				{ id: "b", role: "assistant", text: gpt.answer },
+			],
+			{ title: gpt.title },
+		),
+	]);
+	const claudeWeb = zip([
+		claudeChat(
+			"k1",
+			[
+				{
+					id: "m",
+					text: claude.message,
+					more: {
+						attachments: [
+							{ file_name: "a.txt", extracted_content: never.file },
+						],
+					},
+				},
+			],
+			{ title: claude.title },
+		),
+	]);
+
+	const status = () => app.get<MemoryImportStatus>("memory.imports.status");
+	const upload = async (file: Buffer) => {
+		const sent = await app.h.app.inject({
+			method: "PUT",
+			url: "/api/memory/import",
+			headers: {
+				...app.session.headers(),
+				"content-type": "application/zip",
+			},
+			payload: file,
+		});
+		expect(sent.statusCode, sent.body).toBe(200);
+		await expect
+			.poll(async () => ["ready", "refused"].includes((await status()).state))
+			.toBe(true);
+		return status();
+	};
+	const importInto = async (file: Buffer, project: string | null) => {
+		const { id } = await upload(file);
+		await app.run("memory.imports.start", { id, project });
+		await expect.poll(async () => (await status()).state).toBe("done");
+	};
+
+	const laptop = await app.computer("laptop");
+	const folder = laptop.folder("garden");
+	await folder.answer("yes");
+	await folder.send("ext-1", [message("u1", "a row that stays")]);
+	const garden = (
+		await app.get<MemoryProjectSummary[]>("memory.projects.list")
+	)[0]?.id as string;
+
+	await importInto(chatgpt, null);
+	await importInto(claudeWeb, garden);
+	await indexed();
+	expect(await found(never)).toEqual([]);
+	expect(await inTheIndex({ a: gpt.message, b: claude.message })).toHaveLength(
+		2,
+	);
+	const chats = (
+		await app.get<MemoryProjectSummary[]>("memory.projects.list")
+	).find((p) => p.name === "Web chats")?.id as string;
+
+	// the project's conversations, imported ones among them
+	await app.confirm();
+	await app.run("memory.storage.delete", { by: "project", project: garden });
+	expect(await found({ ...claude, ...never })).toEqual([]);
+	expect(await found(gpt)).not.toEqual([]);
+
+	await app.confirm();
+	await app.run("memory.projects.forget", { project: chats });
+	expect(await found({ ...gpt, ...claude, ...never })).toEqual([]);
+	expect(sealedKey(chats)).toBeUndefined();
+
+	// what is only uploaded, looked through, or refused leaves nothing either
+	const other = zip([
+		chatgptChat("c2", [{ id: "z", text: gpt.message }], { title: gpt.title }),
+	]);
+	await upload(other);
+	expect(await found({ staged: gpt.message })).toEqual([
+		"staged in the import folder",
+	]);
+	await app.run("memory.imports.cancel");
+	expect(await found(gpt)).toEqual([]);
+	const refused = zip([
+		chatgptChat("c3", [{ id: "z", text: gpt.message }]),
+		{ title: gpt.title, mapping: {} },
+	]);
+	expect((await upload(refused)).state).toBe("refused");
+	expect(await found(gpt)).toEqual([]);
+}, 60_000);
