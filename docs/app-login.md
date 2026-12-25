@@ -389,6 +389,12 @@ name. An address for the neod desktop only is just you and asks nothing. An addr
 a public address for anyone leads to the same app. On the server, `sudo neo gateway route-auth <name> none` asks for
 `--yes` where it would open such an app.
 
+A guest can end up there too. While another address or name of an app tells it who is there, the Guests page and
+`sudo neo app-login guest give` do not give a guest an address of that app that tells nothing, and a guest who has one is
+not switched on. Switching "Tell the app" on, and pointing a told address or name elsewhere, are refused where a guest
+has another address of the app that tells nothing; the refusal says what to do first. The sign-in panel of an address does
+give it to guests beside a told one: there the step says what that opens and asks your password.
+
 "Beside" means the same service and port. A service that also answers on a second port can be given a name there that
 does not tell the app, behind Access or, where no address asks for sign-in at that port, for anyone, and nothing is asked.
 

@@ -19,7 +19,12 @@ import {
 	publicForAnyone,
 	staysSentence,
 } from "./public-rules.js";
-import { homePlace, toldAt, toldSentence } from "./told.js";
+import {
+	assertNoGuestLeftNameless,
+	homePlace,
+	toldAt,
+	toldSentence,
+} from "./told.js";
 
 // What an address's sign-in may be set to, and what a change opens.
 
@@ -138,6 +143,8 @@ export function planSignIn(
 			`${route.label} is marked as another neod, which is told no name. Leave "Tell the app" off, or unmark it on the server: sudo neo gateway other-neod ${route.label} off`,
 		);
 	if (policy.tellApp) {
+		if (!(route.auth === "login" && stored?.policy.tellApp))
+			assertNoGuestLeftNameless(db, routes, homePlace(db, route), route);
 		// as at a public name: no public address for anyone stands beside an app that is told a name
 		if (open?.samePort && !(route.auth === "login" && stored?.policy.tellApp))
 			throw new NeoError(

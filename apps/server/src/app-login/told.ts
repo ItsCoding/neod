@@ -1,6 +1,8 @@
 import {
 	type GatewayRoute,
+	NeoError,
 	ownerSlotOf,
+	type RouteAuth,
 	type RouteOwner,
 	type RouteUpstream,
 } from "@neo/shared";
@@ -10,6 +12,7 @@ import { publicHostname, stackExposure } from "../db/schema.js";
 import { otherNeodsOf } from "../gateway/other-neod.js";
 import { type Opening, sameOwner } from "../gateway/routes.js";
 import { storedClient } from "./clients.js";
+import { guestsOf } from "./guest-access.js";
 import { publicName } from "./public-names.js";
 
 // Where an app is told who signed in. Such an app may take a request without a name for its owner's, so a second way to it
@@ -202,3 +205,128 @@ export const endTelling = (told: Told): string =>
 	told.home
 		? `switch "Tell the app" off at ${told.at} first, or leave it as it is`
 		: `end the telling first (sudo neo app-login public ${told.at} tell off), or leave it as it is`;
+
+/**
+ * Whether this address tells its app who signed in. A desktop-only one with that setting does so as soon as it asks for a
+ * sign-in again; an open one does not.
+ */
+const addressTells = (
+	db: Db,
+	address: { owner: RouteOwner; auth: RouteAuth },
+) => address.auth !== "none" && tells(db, address.owner);
+
+// A guest is never the app's owner, so none of the two below is a step the password can take: they refuse.
+
+/**
+ * Throws INVALID where `route` tells its app no name while another way to the same app does: the app may treat a guest at
+ * `route` as its owner. For giving a guest this address (`has` false) and for switching on a guest who has it.
+ */
+export function assertGuestIsNamed(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	route: GatewayRoute,
+	has: boolean,
+): void {
+	if (addressTells(db, route) || otherNeodsOf(db, [route]).size > 0) return;
+	const told = toldAt(db, routes, homePlace(db, route), { owner: route.owner });
+	if (!told) return;
+	const way =
+		route.auth === "login"
+			? `Switch "Tell the app" on at ${route.label} too`
+			: `Give ${route.label} the sign-in with "Tell the app" first`;
+	throw new NeoError(
+		"INVALID",
+		`At ${told.at} the app knows who is there. At ${route.label} neod tells it no name, and it may treat a guest as its owner. ${way}${has ? `, or take ${route.label} from them` : ""}.`,
+	);
+}
+
+/** The same for a public name that is switched to telling, or a telling one that is pointed somewhere else. */
+export function assertNoGuestLeftNamelessByName(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	before: Parameters<typeof publicPlace>[0] & { tellApp?: boolean | undefined },
+	after: Parameters<typeof publicPlace>[0] & { tellApp?: boolean | undefined },
+): void {
+	if (!after.tellApp) return;
+	const from = publicPlace(before);
+	const to = publicPlace(after);
+	if (before.tellApp && from && to && samePlace(from, to)) return;
+	assertNoGuestLeftNameless(db, routes, to);
+}
+
+/** The addresses at `place` other than `self` that a guest has and that tell the app no name. */
+function namelessWithGuests(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	place: AppPlace,
+	self: RouteOwner | undefined,
+): { label: string; owner: RouteOwner }[] {
+	// a stack's names by their rows, as above: one that is switched off keeps its guests
+	const there =
+		place.stack !== undefined
+			? db
+					.select()
+					.from(stackExposure)
+					.where(
+						and(
+							eq(stackExposure.stackId, place.stack),
+							eq(stackExposure.service, place.service),
+							eq(stackExposure.port, place.port),
+						),
+					)
+					.all()
+					.map((row) => ({
+						label: row.label,
+						auth: row.auth,
+						owner: {
+							kind: "stack",
+							id: row.stackId,
+							slot: row.id,
+						} as RouteOwner,
+					}))
+			: routes.filter((route) => {
+					if (route.owner.kind !== "machine" && route.owner.kind !== "app")
+						return false;
+					const at = homePlace(db, route);
+					return at !== null && samePlace(place, at);
+				});
+	const marked = otherNeodsOf(db, routes);
+	const markedOwners = routes.filter((route) => marked.has(route.id));
+	return there.filter(
+		(address) =>
+			!(self && sameOwner(address.owner, self)) &&
+			!markedOwners.some((route) => sameOwner(route.owner, address.owner)) &&
+			!addressTells(db, address) &&
+			guestsOf(db, address.owner).length > 0,
+	);
+}
+
+/**
+ * Throws INVALID where the app at `place` would begin to be told who is there while a guest has another address of it that
+ * tells nothing. `self` is the address that begins to tell; none for a public name. The sentence says what to do: the
+ * telling is switched on at the other address first where nothing else stands in the way of that, and otherwise the guests
+ * are taken from it and given it again afterwards.
+ */
+export function assertNoGuestLeftNameless(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	place: AppPlace | null,
+	self?: { owner: RouteOwner; auth: RouteAuth },
+): void {
+	if (!place) return;
+	const [other, ...more] = namelessWithGuests(db, routes, place, self?.owner);
+	if (!other) return;
+	const inTheWay =
+		more.length > 0 ||
+		(self !== undefined &&
+			!addressTells(db, self) &&
+			guestsOf(db, self.owner).length > 0);
+	const way =
+		!inTheWay && routes.some((route) => sameOwner(route.owner, other.owner))
+			? `Switch "Tell the app" on at ${other.label} first, or take ${other.label} from the guests.`
+			: `Take ${other.label} from the guests first, and give it to them again once "Tell the app" is on here and there.`;
+	throw new NeoError(
+		"INVALID",
+		`At ${other.label} neod tells the app no name, and a guest has that address: once the app knows who is there, it may treat them as its owner. ${way}`,
+	);
+}

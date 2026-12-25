@@ -384,6 +384,63 @@ describe("guests from the panel", () => {
 		expect((await guests().list())[0]?.apps).toEqual([other]);
 	});
 
+	/** `immich` and `grafana` lead to one app here; this address tells it who signed in. */
+	const tellsAt = (machine: 1 | 2, label: string) =>
+		saveClient(
+			db,
+			T0,
+			{
+				kind: "machine",
+				uuid: `00000000-0000-4000-8000-00000000000${machine}`,
+			},
+			{
+				name: label,
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			},
+		);
+
+	test("an address that tells nothing is not given beside one that tells the app", async () => {
+		const app = immich();
+		const other = grafana();
+		tellsAt(1, "immich");
+		const why =
+			/At immich the app knows who is there\. At grafana neod tells it no name, and it may treat a guest as its owner\. Switch "Tell the app" on at grafana too\./;
+		confirm();
+		await expect(
+			guests().add({ ...ROBIN, apps: [app, other] }),
+		).rejects.toThrow(why);
+		expect(rows()).toEqual([]);
+		expect(db.select().from(appAccess).all()).toEqual([]);
+		const { id } = await added([app]);
+		confirm();
+		await expect(guests().give({ id, app: other })).rejects.toThrow(why);
+		expect((await guests().list())[0]?.apps).toEqual([app]);
+		tellsAt(2, "grafana");
+		confirm();
+		await guests().give({ id, app: other });
+		expect((await guests().list())[0]?.apps.sort()).toEqual(
+			[app, other].sort(),
+		);
+	});
+
+	test("a guest who has such an address is not switched on", async () => {
+		immich();
+		const other = grafana();
+		const { id } = await added([other]);
+		await guests().switchOff({ id });
+		tellsAt(1, "immich");
+		confirm();
+		await expect(guests().switchOn({ id })).rejects.toThrow(
+			/At immich the app knows who is there.*Switch "Tell the app" on at grafana too, or take grafana from them\./,
+		);
+		expect(rows()[0]?.state).toBe("off");
+		await guests().take({ id, app: other });
+		confirm();
+		await guests().switchOn({ id });
+		expect(rows()[0]?.state).not.toBe("off");
+	});
+
 	test("says that a public name behind Cloudflare Access exists, where one does", async () => {
 		await added([immich()]);
 		expect((await guests().list())[0]).not.toHaveProperty("behindAccess");

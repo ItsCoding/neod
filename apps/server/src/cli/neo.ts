@@ -56,7 +56,13 @@ import {
 	toldFields,
 } from "../app-login/public-tell.js";
 import { identityHeld } from "../app-login/settings.js";
-import { homePlace, toldAt, toldSentence } from "../app-login/told.js";
+import {
+	assertGuestIsNamed,
+	assertNoGuestLeftNamelessByName,
+	homePlace,
+	toldAt,
+	toldSentence,
+} from "../app-login/told.js";
 import { writeAudit } from "../auth/audit.js";
 import { createDevices } from "../auth/devices.js";
 import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
@@ -660,6 +666,7 @@ function guestCommand(
 				io.err(`There is no address ${label} that a guest can have.`);
 				return EXIT.failed;
 			}
+			assertGuestIsNamed(db, routes, route, false);
 			giveAccess(db, now(), guest.id, route, by);
 			io.out(`${guest.shortName} may open ${route.label}.`);
 			return EXIT.done;
@@ -683,9 +690,12 @@ function guestCommand(
 	}
 	let fromBackup = false;
 	if (command.action === "off") guests.switchOff(guest.id, by);
-	else if (command.action === "on")
+	else if (command.action === "on") {
+		// what the guest still has counts as giving it now does
+		for (const route of accessOf(db, guest.id, routes))
+			assertGuestIsNamed(db, routes, route, true);
 		fromBackup = guests.switchOn(guest.id, by).fromBackup;
-	else if (command.action === "remove") guests.remove(guest.id, by);
+	} else if (command.action === "remove") guests.remove(guest.id, by);
 	else guests.undo(guest.id, by);
 	io.out(`${guest.shortName}: ${guests.get(guest.id)?.state}`);
 	if (command.action === "off" || command.action === "remove")
@@ -799,6 +809,12 @@ function publicNames(
 		try {
 			// (switching it on or off opens nothing, so no home address is asked about)
 			assertPublicNameAllowed(db, [], after, before);
+			assertNoGuestLeftNamelessByName(
+				db,
+				new RouteStore(db, now).list(),
+				before,
+				after,
+			);
 			values = planTellApp(db, after, tell.on, tell.confirmed);
 		} catch (error) {
 			if (!(error instanceof NeoError)) throw error;

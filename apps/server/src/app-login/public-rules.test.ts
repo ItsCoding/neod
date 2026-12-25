@@ -14,6 +14,8 @@ import {
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
+	appAccess,
+	appPerson,
 	appPublic,
 	audit,
 	publicHostname,
@@ -559,6 +561,52 @@ describe("the public names of the Cloudflare service", () => {
 		])
 			await svc.updateHostname({ id: added.id, access: change });
 		expect(rows()[0]?.access).toMatchObject(NAMED);
+	});
+
+	test("a name does not begin to tell while a guest has a home address of the app that tells nothing", async () => {
+		const guest = "a".repeat(32);
+		db.insert(appPerson)
+			.values({
+				id: guest,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const has = (slot: string) =>
+			db
+				.insert(appAccess)
+				.values({
+					personId: guest,
+					ownerKind: "stack",
+					ownerRef: STACK,
+					ownerSlot: slot,
+					createdAt: 1,
+				})
+				.run();
+		const added = await svc.addHostname("music", {
+			...spec(NAMED),
+			port: 8080,
+		});
+		has("music");
+		await expect(
+			svc.updateHostname({ id: added.id, tellApp: true }),
+		).rejects.toThrow(
+			/At music neod tells the app no name, and a guest has that address.*Take music from the guests first/,
+		);
+		db.delete(appAccess).run();
+		await svc.updateHostname({ id: added.id, tellApp: true });
+		// nor does a told name move to where a guest has such an address
+		home("admin", { port: 9000 });
+		has("admin");
+		await expect(
+			svc.updateHostname({ id: added.id, port: 9000 }, { allow: yes }),
+		).rejects.toThrow(/At admin neod tells the app no name/);
+		expect(rows()[0]?.port).toBe(8080);
 	});
 
 	test("Tell the app is written with the change, and a name that leads elsewhere gets new passes", async () => {

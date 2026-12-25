@@ -28,6 +28,7 @@ import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
 import { appSignIns, hasSignIn } from "../app-login/guest-sessions.js";
 import { createGuests } from "../app-login/guests.js";
 import { behindAccess } from "../app-login/public-rules.js";
+import { assertGuestIsNamed } from "../app-login/told.js";
 import { auditActor } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { readGatewaySettings } from "../gateway/service.js";
@@ -143,6 +144,8 @@ export const guestsRouter = router({
 			// one transaction: a wrong address adds nobody
 			return w.db.transaction(() => {
 				const apps = [...new Set(input.apps)].map((id) => w.app(id));
+				for (const route of apps)
+					assertGuestIsNamed(w.db, w.routes(), route, false);
 				const made = w.guests.add(input, w.by);
 				for (const route of apps)
 					giveAccess(w.db, w.now(), made.id, route, w.by);
@@ -164,7 +167,9 @@ export const guestsRouter = router({
 		.output(Done)
 		.mutation(({ ctx, input }) => {
 			const w = world(ctx);
-			giveAccess(w.db, w.now(), input.id, w.app(input.app), w.by);
+			const route = w.app(input.app);
+			assertGuestIsNamed(w.db, w.routes(), route, false);
+			giveAccess(w.db, w.now(), input.id, route, w.by);
 			return DONE;
 		}),
 
@@ -173,6 +178,9 @@ export const guestsRouter = router({
 		.output(GuestSwitchedOn)
 		.mutation(({ ctx, input }) => {
 			const w = world(ctx);
+			// what the guest still has counts as giving it now does
+			for (const route of accessOf(w.db, input.id, w.routes()))
+				assertGuestIsNamed(w.db, w.routes(), route, true);
 			const { fromBackup } = w.guests.switchOn(input.id, w.by);
 			return fromBackup
 				? { ...DONE, fromBackup: passkeysOf(w, input.id) }

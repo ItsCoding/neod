@@ -1549,6 +1549,53 @@ describe("neod app-login", () => {
 			})
 			.run();
 
+	test("public does not switch Tell the app on while a guest has a home address that tells nothing", async () => {
+		const f = await apps();
+		publicName(f);
+		f.db
+			.insert(stackExposure)
+			.values({
+				id: "pics",
+				stackId: "immich",
+				label: "pics",
+				service: "web",
+				port: 80,
+				access: { kind: "any" },
+				auth: "login",
+				updatedAt: T,
+			})
+			.run();
+		const guest = "a".repeat(32);
+		f.db
+			.insert(appPerson)
+			.values({
+				id: guest,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: T,
+				updatedAt: T,
+			})
+			.run();
+		f.db
+			.insert(appAccess)
+			.values({
+				personId: guest,
+				ownerKind: "stack",
+				ownerRef: "immich",
+				ownerSlot: "pics",
+				createdAt: T,
+			})
+			.run();
+		expect(
+			await f.run("app-login", "public", "photos.example.com", "tell", "on"),
+		).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain("At pics neod tells the app no name");
+		expect(f.db.select().from(appPublic).get()?.tellApp ?? false).toBe(false);
+	});
+
 	test("public lists the names behind Access and switches Tell the app", async () => {
 		const f = await apps();
 		publicName(f);
@@ -1751,6 +1798,56 @@ describe("neod app-login guest", () => {
 		expect(await f.guest("on", "robin")).not.toContain(lasting);
 		expect(await f.guest("remove", "robin")).toContain(lasting);
 		expect(await f.guest("undo", "robin")).not.toContain(lasting);
+	});
+
+	test("an app that is told a name is not given at an address that tells nothing", async () => {
+		const f = await guests();
+		await f.add();
+		const uuid = "00000000-0000-4000-8000-000000000001";
+		const owners = {
+			vm: { kind: "machine", uuid },
+			nas: { kind: "app", id: "nasappnasapp" },
+		} as const;
+		for (const [label, owner] of Object.entries(owners))
+			new RouteStore(f.db, () => T).put({
+				owner,
+				label,
+				upstream: {
+					host: "172.30.1.9",
+					port: 80,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				access: { kind: "any" },
+				auth: "login",
+			});
+		const tellAt = (label: "vm" | "nas") =>
+			saveClient(f.db, T, owners[label], {
+				name: label,
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			});
+		await f.guest("give", "robin", "nas");
+		await f.guest("off", "robin");
+		tellAt("vm");
+		// switching on: the guest still has the address
+		expect(await f.run("app-login", "guest", "on", "robin")).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain(
+			'Switch "Tell the app" on at nas too, or take nas from them.',
+		);
+		await f.guest("take", "robin", "nas");
+		await f.guest("on", "robin");
+		f.err.length = 0;
+		expect(await f.run("app-login", "guest", "give", "robin", "nas")).toBe(
+			EXIT.failed,
+		);
+		expect(f.err.join("\n")).toContain(
+			"At vm the app knows who is there. At nas neod tells it no name",
+		);
+		expect(f.apps()).toEqual([]);
+		tellAt("nas");
+		await f.guest("give", "robin", "nas");
+		expect(f.apps()).toHaveLength(1);
 	});
 
 	test("gives and takes an app by its address", async () => {

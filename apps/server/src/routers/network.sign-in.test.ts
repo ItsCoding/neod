@@ -995,6 +995,132 @@ describe("the addresses as the screens list them", () => {
 	});
 });
 
+describe("a guest at an app that is told a name", () => {
+	const telling = policy({ tellApp: true });
+	const ROBIN = "a".repeat(32);
+	const routeOf = (id: string) =>
+		gateway.routes().find((r) => r.id === id) as GatewayRoute;
+	const give = (id: string) => giveAccess(db, T0, ROBIN, routeOf(id), {});
+	const guestsAt = (id: string) => guestsOf(db, routeOf(id).owner);
+	const switchOn = (id: string) =>
+		api().set({ id, auth: "login", policy: telling, confirmUnknown: true });
+	/** A custom app and a machine's address that lead to one app, both with sign-in. */
+	async function twoWays() {
+		const nas = await addressOf("app", "nas");
+		const vm = await addressOf("machine", "vm");
+		await api().set({ id: nas, auth: "login" });
+		await api().set({ id: vm, auth: "login" });
+		db.insert(appPerson)
+			.values({
+				id: ROBIN,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		return { nas, vm };
+	}
+	/** The machine's address moved to another port of the machine. */
+	const movedTo = (port: number, label = "vm") =>
+		gateway.putRoute({
+			owner: { kind: "machine", uuid: MACHINE },
+			label,
+			upstream: {
+				host: "172.30.1.2",
+				port,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+		});
+
+	test("telling is not switched on while a guest has a second address that tells nothing", async () => {
+		const { nas, vm } = await twoWays();
+		give(vm);
+		confirmed = true;
+		await expect(
+			api().set({
+				id: nas,
+				auth: "login",
+				policy: telling,
+				confirmUnknown: true,
+				widen: true,
+			}),
+		).rejects.toThrow(
+			/At vm neod tells the app no name, and a guest has that address.*Switch "Tell the app" on at vm first, or take vm from the guests/,
+		);
+		await expect(api().get({ id: nas })).resolves.toMatchObject({
+			policy: { tellApp: false },
+		});
+		// the advice works
+		await switchOn(vm);
+		await switchOn(nas);
+		await expect(api().get({ id: nas })).resolves.toMatchObject({
+			policy: { tellApp: true },
+		});
+		expect(guestsAt(vm)).toEqual([ROBIN]);
+	});
+
+	test("with guests at both, the sentence gives an order that works", async () => {
+		const { nas, vm } = await twoWays();
+		give(nas);
+		give(vm);
+		await expect(switchOn(nas)).rejects.toThrow(
+			/Take vm from the guests first, and give it to them again once "Tell the app" is on here and there/,
+		);
+		await expect(switchOn(vm)).rejects.toThrow(
+			/Take nas from the guests first/,
+		);
+		await api().set({ id: vm, auth: "login", guests: [] });
+		await switchOn(nas);
+		await switchOn(vm);
+		confirmed = true;
+		await api().set({ id: vm, auth: "login", guests: [ROBIN], widen: true });
+		expect([guestsAt(nas), guestsAt(vm)]).toEqual([[ROBIN], [ROBIN]]);
+	});
+
+	test("a sign-in that comes back to an address that tells is refused the same way", async () => {
+		const { nas, vm } = await twoWays();
+		await switchOn(vm);
+		confirmed = true;
+		await api().set({ id: vm, auth: "neo", widen: true });
+		give(nas);
+		await expect(
+			gateway.setRouteAuth(vm, "login", { allow: () => {} }),
+		).rejects.toThrow(/At nas neod tells the app no name, and a guest has/);
+		expect(authOf(vm)).toBe("neo");
+		await expect(
+			api().set({ id: vm, auth: "login", widen: true }),
+		).rejects.toThrow(/At nas neod tells the app no name/);
+	});
+
+	test("an address that tells is not moved to where a guest has one that does not", async () => {
+		const { nas, vm } = await twoWays();
+		await movedTo(81);
+		await switchOn(vm);
+		give(nas);
+		await expect(movedTo(80)).rejects.toThrow(
+			/At nas neod tells the app no name, and a guest has that address/,
+		);
+		expect(routeOf(vm).upstream).toMatchObject({ port: 81 });
+		// with another name only, it stays where it is
+		await movedTo(81, "vm2");
+		expect(routeOf(vm).label).toBe("vm2");
+	});
+
+	test("an address that tells nothing, moved beside a told one, keeps no guest", async () => {
+		const { nas, vm } = await twoWays();
+		await movedTo(81);
+		await switchOn(nas);
+		give(vm);
+		await movedTo(80);
+		expect(guestsAt(vm)).toEqual([]);
+	});
+});
+
 describe("an address's guests in the same Save", () => {
 	const ROBIN = "a".repeat(32);
 	const KIM = "b".repeat(32);

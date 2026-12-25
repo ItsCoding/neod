@@ -29,7 +29,7 @@ import {
 import { forgetPublicPortsWord } from "../app-login/public-names.js";
 import { publicNamesOfService } from "../app-login/public-rules.js";
 import { toldFields } from "../app-login/public-tell.js";
-import { toldOpening } from "../app-login/told.js";
+import { assertNoGuestLeftNameless, toldOpening } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
 import {
 	gatewayRoute,
@@ -747,6 +747,12 @@ export class Publishing {
 			this.assertLabelFree(row, next.label, previous.id);
 		}
 		if (next.enabled) await this.assertService(input.name, next.service);
+		if (
+			(input.auth ?? previous.auth) === "login" &&
+			storedClient(this.d.db, ownerOf(row.id, previous.id))?.policy.tellApp ===
+				true
+		)
+			this.assertMayTell(row.id, previous, next);
 		// everything the change opens is said together: one refusal names all of it, and one password covers it
 		const opened: Opening[] = [];
 		const note: AllowOpening | undefined =
@@ -895,6 +901,33 @@ export class Publishing {
 		}
 		if (refused) throw refused.error;
 		return this.get(input.name);
+	}
+
+	/**
+	 * A told name that changes what it leads to, or gets its sign-in back, begins to tell the app there: refused where the
+	 * sign-in settings would refuse to switch that on.
+	 */
+	private assertMayTell(
+		stackId: string,
+		previous: { id: string; service: string; port: number; auth: string },
+		next: { service: string; port: number },
+	): void {
+		const back = previous.auth !== "login";
+		if (
+			!back &&
+			next.service === previous.service &&
+			next.port === previous.port
+		)
+			return;
+		assertNoGuestLeftNameless(
+			this.d.db,
+			this.d.gateway?.routes() ?? [],
+			{ stack: stackId, service: next.service, port: next.port },
+			{
+				owner: ownerOf(stackId, previous.id),
+				auth: previous.auth as RouteAuth,
+			},
+		);
 	}
 
 	/** The owner's step for a way to this port of a service that tells nobody, beside one that tells the app. */

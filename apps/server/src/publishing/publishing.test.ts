@@ -26,6 +26,7 @@ import { giveAccess, mayOpen } from "../app-login/guest-access.js";
 import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
 import {
+	appAccess,
 	appPerson,
 	appPublic,
 	publicHostname,
@@ -1500,6 +1501,51 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 			{ allow },
 		);
 		expect(asked).toEqual([]);
+	});
+
+	/** Robin, who has the name `slot` of `blog`. */
+	const guestHas = (slot: string) => {
+		const id = "a".repeat(32);
+		h.db
+			.insert(appPerson)
+			.values({
+				id,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		h.db
+			.insert(appAccess)
+			.values({
+				personId: id,
+				ownerKind: "stack",
+				ownerRef: h.service.store.byName("blog")?.id ?? "",
+				ownerSlot: slot,
+				createdAt: 1,
+			})
+			.run();
+	};
+
+	test("a told name is not pointed where a guest has a name that tells nothing", async () => {
+		const { login, open } = await guarded();
+		tells(login);
+		guestHas(open);
+		const before = await names();
+		await expect(
+			publishing.updateInternal(
+				{ name: "blog", id: login, service: "api" },
+				{ allow: () => {} },
+			),
+		).rejects.toThrow(
+			/At docs neod tells the app no name, and a guest has that address/,
+		);
+		expect(await names()).toEqual(before);
+		expect((await publishing.get("blog")).internal[0]?.service).toBe("web");
 	});
 
 	test("beside a public name that tells, an open address or a direct port takes the step", async () => {

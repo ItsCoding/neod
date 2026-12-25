@@ -38,6 +38,7 @@ import {
 	stateOfRow,
 	toldFields,
 } from "../app-login/public-tell.js";
+import { assertNoGuestLeftNamelessByName } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
 import { appPublic, publicHostname } from "../db/schema.js";
 import {
@@ -1369,6 +1370,13 @@ export class CloudflareService {
 			const allow = askedOnce(
 				step &&
 					((o: Opening) => step(more && o !== more ? together([o, more]) : o)),
+			);
+			// before anything is asked: no password makes a guest the app's owner
+			assertNoGuestLeftNamelessByName(
+				this.o.db,
+				this.o.gateway?.routes?.() ?? [],
+				before,
+				after,
 			);
 			this.checkPublic(after, before, allow);
 			assertOpeningAllowed(more, allow);

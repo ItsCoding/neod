@@ -30,7 +30,12 @@ import {
 import { and, eq } from "drizzle-orm";
 import { storedClient } from "../app-login/clients.js";
 import { besideSentence, publicForAnyone } from "../app-login/public-rules.js";
-import { homePlace, toldOpening } from "../app-login/told.js";
+import {
+	assertNoGuestLeftNameless,
+	homePlace,
+	samePlace,
+	toldOpening,
+} from "../app-login/told.js";
 import { endPlainHttpSessions } from "../auth/session-transport.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
@@ -558,6 +563,24 @@ export class Gateway implements GatewayService {
 			);
 		const existing = this.store.byOwner(owner.data);
 		const previous = existing?.auth ?? input.stored;
+		// a told address that moves begins to tell where it goes
+		if (
+			existing &&
+			previous === "login" &&
+			(input.auth ?? previous) === "login" &&
+			storedClient(this.db, owner.data)?.policy.tellApp === true
+		) {
+			const from = homePlace(this.db, existing);
+			const to = homePlace(this.db, {
+				owner: owner.data,
+				upstream: upstream.data,
+			});
+			if (to && !(from && samePlace(from, to)))
+				assertNoGuestLeftNameless(this.db, this.store.list(), to, {
+					owner: owner.data,
+					auth: previous,
+				});
+		}
 		// before the put, which may give the address a new id for its passes
 		const builtBefore = existing ? this.#built(existing) : null;
 		if (input.auth === "login") {
@@ -668,6 +691,18 @@ export class Gateway implements GatewayService {
 	): void {
 		const openings: Opening[] = [];
 		const open = publicForAnyone(this.db, route);
+		// whatever call brings the sign-in back, the address begins to tell again: refused where the sign-in settings are
+		if (
+			previous !== "login" &&
+			storedClient(this.db, route.owner)?.policy.tellApp === true
+		) {
+			assertNoGuestLeftNameless(
+				this.db,
+				this.store.list(),
+				homePlace(this.db, route),
+				{ owner: route.owner, auth: previous ?? "neo" },
+			);
+		}
 		if (open) {
 			const sentence = besideSentence(open, route);
 			const what = sentence.charAt(0).toUpperCase() + sentence.slice(1);
