@@ -299,6 +299,10 @@
 .wm-body .trm-panel-f {
 	bottom: -20px;
 }
+/* a field or row that gets the keyboard is scrolled clear of the buttons */
+.trm-panel-b :is(input, textarea, summary) {
+	scroll-margin-bottom: 72px;
+}
 /* one column of fields and targets: the panel is narrow */
 .trm-panel .trm-nd-g,
 .trm-panel .trm-tgs {
