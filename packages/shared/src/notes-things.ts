@@ -41,6 +41,13 @@ export const NotesThingsStatusInput = z.strictObject({
 });
 export type NotesThingsStatusInput = z.infer<typeof NotesThingsStatusInput>;
 
+/** A line of a live card: a word for it, and either text or a time (shown in the reader's own words). */
+export interface NotesThingFact {
+	label: string;
+	value?: string;
+	at?: number;
+}
+
 export interface NotesThing {
 	kind: z.infer<typeof ThingKind>;
 	id: string;
@@ -51,6 +58,8 @@ export interface NotesThing {
 	word: string;
 	/** Where "Open" leads; null when there is nothing to open. */
 	href: string | null;
+	/** What a live card shows below the name, from the same list as the state. */
+	facts?: NotesThingFact[];
 	/** Seconds since this was read; only when the newest read has not answered in time. */
 	age?: number;
 }
