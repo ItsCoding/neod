@@ -10,13 +10,15 @@ import {
 	type MemoryFact,
 	type MemoryFactLevel,
 	type MemoryPageKind,
+	type MemoryPageWriter,
 	type MemoryParagraph,
 	memoryTextHash,
 	weakestLevel,
 } from "@neo/shared";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
+	memoryFact,
 	memoryPage,
 	memoryParagraph,
 	memoryParagraphFact,
@@ -79,6 +81,16 @@ export type PageParagraph = MemoryParagraph & {
 	version: number;
 };
 
+/** A wording of a paragraph, the current one first. */
+export interface ParagraphWording {
+	n: number;
+	text: string;
+	links: string[];
+	level: MemoryFactLevel;
+	writtenBy: MemoryPageWriter;
+	at: number;
+}
+
 /** A paragraph that is not read, and what of it may be written again. */
 export interface UnshownParagraph {
 	id: string;
@@ -110,6 +122,29 @@ export interface Pages {
 	unshown(project: string): UnshownParagraph[];
 	/** All of them or none. Returns the pages whose paragraphs changed. */
 	apply(changes: ParagraphChange[], run: string | null): string[];
+	/** What the note of a page should hold a reference to: what is true now, in order. */
+	wanted(
+		page: string,
+	): { id: string; project: string; insertedAt: number | null }[];
+	/** The paragraphs whose reference stays in a note: every one that is not dropped, also a hidden one. */
+	kept(): Set<string>;
+	/** The reference was seen in the note. From then on its absence means the owner took it out. */
+	markInserted(ids: string[]): void;
+	/** Neod took the reference out itself, or the owner asks to see it again. */
+	unmarkInserted(ids: string[]): void;
+	/**
+	 * The text of paragraphs that rest on a fact that is gone goes too, in every wording: a paragraph with no fact left as
+	 * a whole. Returns the pages touched. `ids`: only of these facts.
+	 */
+	forgetFacts(ids?: string[]): string[];
+	/** Every wording of a paragraph, the current one first. Text of the owner's screens only. */
+	history(paragraph: string): ParagraphWording[];
+	/** An older wording is the current one again, with its facts; returns the page, null where there is none. */
+	restoreVersion(paragraph: string, n: number): string | null;
+	/** The note of the page was deleted for good: the page is not made again. */
+	gone(page: string): void;
+	/** Neod gave the page a title, on behalf of `madeBy`. */
+	retitle(page: string, title: string, madeBy: string | null): void;
 }
 
 export interface PagesDeps {
@@ -229,20 +264,48 @@ export function createPages(deps: PagesDeps): Pages {
 			: null;
 	}
 
+	/** What is sealed; null: the key or the bytes do not do. */
+	function open(project: string, id: string, sealed: Buffer): Content | null {
+		const key = keys.get(project);
+		try {
+			if (!key) throw new Error("no key");
+			return unseal(key, id, sealed);
+		} catch {
+			log?.("memory: a paragraph cannot be read", { id });
+			return null;
+		}
+	}
+
+	const bump = (pages: Iterable<string>) => {
+		for (const id of pages)
+			db.update(memoryPage)
+				.set({ rev: sql`${memoryPage.rev} + 1` })
+				.where(eq(memoryPage.id, id))
+				.run();
+	};
+
+	/** The current wording goes to the older ones. */
+	const keep = (row: Row) =>
+		db
+			.insert(memoryParagraphVersion)
+			.values({
+				paragraphId: row.id,
+				n: row.version,
+				sealed: row.sealed,
+				level: row.level,
+				writtenBy: row.writtenBy,
+				runId: row.runId,
+				at: row.changedAt,
+			})
+			.run();
+
 	/** The paragraph as it may be shown and sent; null: dropped, not true any more, or not readable. */
 	function read(row: Row, known: Known): PageParagraph | null {
 		if (row.droppedAt !== null) return null;
 		const cited = truth(row, known);
 		if (!cited) return null;
-		const key = keys.get(row.projectId);
-		let content: Content;
-		try {
-			if (!key) throw new Error("no key");
-			content = unseal(key, row.id, row.sealed);
-		} catch {
-			log?.("memory: a paragraph cannot be read", { id: row.id });
-			return null;
-		}
+		const content = open(row.projectId, row.id, row.sealed);
+		if (!content) return null;
 		return {
 			id: row.id,
 			page: row.pageId,
@@ -329,17 +392,7 @@ export function createPages(deps: PagesDeps): Pages {
 			return row.pageId;
 		}
 		check(change);
-		db.insert(memoryParagraphVersion)
-			.values({
-				paragraphId: row.id,
-				n: row.version,
-				sealed: row.sealed,
-				level: row.level,
-				writtenBy: row.writtenBy,
-				runId: row.runId,
-				at: row.changedAt,
-			})
-			.run();
+		keep(row);
 		db.update(memoryParagraph)
 			.set({
 				sealed: seal(keys.ensure(row.projectId), row.id, {
@@ -446,13 +499,207 @@ export function createPages(deps: PagesDeps): Pages {
 					const on = one(change, run);
 					if (on) touched.add(on);
 				}
-				for (const id of touched)
-					db.update(memoryPage)
-						.set({ rev: sql`${memoryPage.rev} + 1` })
-						.where(eq(memoryPage.id, id))
-						.run();
+				bump(touched);
 				return [...touched];
 			});
+		},
+
+		wanted(on) {
+			return this.paragraphs({ page: on }).map((p) => ({
+				id: p.id,
+				project: p.project,
+				insertedAt: p.insertedAt,
+			}));
+		},
+
+		kept: () =>
+			new Set(
+				db
+					.select({ id: memoryParagraph.id })
+					.from(memoryParagraph)
+					.where(isNull(memoryParagraph.droppedAt))
+					.all()
+					.map((row) => row.id),
+			),
+
+		markInserted(ids) {
+			for (let from = 0; from < ids.length; from += 500)
+				db.update(memoryParagraph)
+					.set({ insertedAt: clock() })
+					.where(
+						and(
+							inArray(memoryParagraph.id, ids.slice(from, from + 500)),
+							isNull(memoryParagraph.insertedAt),
+						),
+					)
+					.run();
+		},
+
+		unmarkInserted(ids) {
+			for (let from = 0; from < ids.length; from += 500)
+				db.update(memoryParagraph)
+					.set({ insertedAt: null })
+					.where(inArray(memoryParagraph.id, ids.slice(from, from + 500)))
+					.run();
+		},
+
+		forgetFacts(ids) {
+			return db.transaction(() => {
+				// ids only: what is asked for is every citation of a fact that has no row
+				const gone = db
+					.select({
+						paragraph: memoryParagraphFact.paragraphId,
+						version: memoryParagraphFact.version,
+						fact: memoryParagraphFact.factId,
+					})
+					.from(memoryParagraphFact)
+					.where(
+						sql`not exists (select 1 from ${memoryFact} where ${memoryFact.id} = ${memoryParagraphFact.factId})`,
+					)
+					.all();
+				const asked = ids && new Set(ids);
+				const found = new Map<string, Set<number>>();
+				for (const { paragraph, version, fact } of gone) {
+					if (asked && !asked.has(fact)) continue;
+					const versions = found.get(paragraph) ?? new Set();
+					found.set(paragraph, versions.add(version));
+				}
+				const touched = new Set<string>();
+				for (const [id, versions] of found) {
+					const row = paragraphRow(id);
+					if (!row) continue;
+					for (const version of versions) {
+						if (version === row.version) continue;
+						db.delete(memoryParagraphVersion)
+							.where(
+								and(
+									eq(memoryParagraphVersion.paragraphId, id),
+									eq(memoryParagraphVersion.n, version),
+								),
+							)
+							.run();
+						db.delete(memoryParagraphFact)
+							.where(
+								and(
+									eq(memoryParagraphFact.paragraphId, id),
+									eq(memoryParagraphFact.version, version),
+								),
+							)
+							.run();
+						touched.add(row.pageId);
+					}
+					if (!versions.has(row.version)) continue;
+					const left = factIds(id, row.version).some(
+						(fact) => facts.get(fact) !== null,
+					);
+					if (!left) {
+						db.delete(memoryParagraph).where(eq(memoryParagraph.id, id)).run();
+						touched.add(row.pageId);
+					} else if (open(row.projectId, id, row.sealed)?.text !== "") {
+						// the text goes now; the facts that hold are offered to the next run, which drops the row
+						db.update(memoryParagraph)
+							.set({
+								sealed: seal(keys.ensure(row.projectId), id, {
+									text: "",
+									links: [],
+								}),
+								changedAt: clock(),
+							})
+							.where(eq(memoryParagraph.id, id))
+							.run();
+						touched.add(row.pageId);
+					}
+				}
+				bump(touched);
+				return [...touched];
+			});
+		},
+
+		history(paragraph) {
+			const row = paragraphRow(paragraph);
+			if (!row) return [];
+			const older = db
+				.select()
+				.from(memoryParagraphVersion)
+				.where(eq(memoryParagraphVersion.paragraphId, paragraph))
+				.orderBy(desc(memoryParagraphVersion.n))
+				.all();
+			const now = { ...row, n: row.version, at: row.changedAt };
+			return [now, ...older].flatMap((v) => {
+				const content = open(row.projectId, row.id, v.sealed);
+				return content
+					? [
+							{
+								n: v.n,
+								...content,
+								level: v.level,
+								writtenBy: v.writtenBy,
+								at: v.at,
+							},
+						]
+					: [];
+			});
+		},
+
+		restoreVersion(paragraph, n) {
+			return db.transaction(() => {
+				const row = paragraphRow(paragraph);
+				if (row && n === row.version && row.droppedAt !== null) {
+					// the wording a run took out: it is read again as it was
+					db.update(memoryParagraph)
+						.set({ droppedAt: null, againAt: null })
+						.where(eq(memoryParagraph.id, row.id))
+						.run();
+					bump([row.pageId]);
+					return row.pageId;
+				}
+				const older = db
+					.select()
+					.from(memoryParagraphVersion)
+					.where(
+						and(
+							eq(memoryParagraphVersion.paragraphId, paragraph),
+							eq(memoryParagraphVersion.n, n),
+						),
+					)
+					.get();
+				if (!row || !older) return null;
+				keep(row);
+				db.update(memoryParagraph)
+					.set({
+						sealed: older.sealed,
+						level: older.level,
+						writtenBy: older.writtenBy,
+						runId: older.runId,
+						version: row.version + 1,
+						changedAt: clock(),
+						droppedAt: null,
+						againAt: null,
+					})
+					.where(eq(memoryParagraph.id, row.id))
+					.run();
+				cite(row.id, row.version + 1, factIds(row.id, n));
+				bump([row.pageId]);
+				return row.pageId;
+			});
+		},
+
+		gone(id) {
+			db.update(memoryPage)
+				.set({ goneAt: clock() })
+				.where(and(eq(memoryPage.id, id), isNull(memoryPage.goneAt)))
+				.run();
+		},
+
+		retitle(id, title, madeBy) {
+			db.update(memoryPage)
+				.set({
+					titleHash: memoryTextHash(title),
+					madeBy,
+					rev: sql`${memoryPage.rev} + 1`,
+				})
+				.where(eq(memoryPage.id, id))
+				.run();
 		},
 	};
 }
