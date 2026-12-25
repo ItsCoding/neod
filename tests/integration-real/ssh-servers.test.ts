@@ -7,6 +7,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -27,10 +28,18 @@ import { openDb } from "../../apps/server/src/db/open.js";
 import { FilesService } from "../../apps/server/src/files/service.js";
 import { createSftpExecutor } from "../../apps/server/src/files/sftp-executor.js";
 import type { SshServerRow } from "../../apps/server/src/ssh-servers/store.js";
+import { VsCodeSwitches } from "../../apps/server/src/ssh-servers/vscode-switch.js";
 import {
 	ACCESS_SCRIPT,
 	ENROL_SCRIPT,
 } from "../../apps/server/src/vault/enrol.js";
+import {
+	CODE_SERVER_VERSION,
+	pinFor,
+} from "../../apps/server/src/vscode/pins.js";
+import { PROBE_SCRIPT } from "../../apps/server/src/vscode/scripts.js";
+import { VsCodeServers } from "../../apps/server/src/vscode/servers.js";
+import { VsCodeService } from "../../apps/server/src/vscode/service.js";
 import type { PtyAttachment } from "../../packages/host/src/ports.js";
 import { createRealTerminal } from "../../packages/host/src/real/terminal.js";
 import { createLoginGates } from "../../packages/host/src/remote/login-gate.js";
@@ -122,6 +131,45 @@ while read -r word; do
 	echo "asked-$n-done"
 done
 `;
+
+/** Stands in for the downloaded code-server: listens on the socket it is given and answers the health look. */
+const FAKE_CODE_SERVER = String.raw`#!/usr/bin/perl
+use strict;
+use warnings;
+use IO::Socket::UNIX;
+$SIG{PIPE} = "IGNORE";
+my $path;
+for my $i (0 .. $#ARGV) { $path = $ARGV[$i + 1] if $ARGV[$i] eq "--socket" }
+umask 0177;
+unlink $path;
+my $server = IO::Socket::UNIX->new(Local => $path, Listen => 8) or die "listen: $!\n";
+$| = 1;
+print "HTTP server listening on $path\n";
+while (my $client = $server->accept) {
+	while (my $line = <$client>) { last if $line =~ /^\r?\n$/ }
+	my $body = '{"status":"alive"}';
+	print $client "HTTP/1.1 200 OK\r\nContent-Length: " . length($body) . "\r\nConnection: close\r\n\r\n$body";
+	close $client;
+}
+`;
+
+/** What a unix socket of this computer answers to the health look; "" when nothing does. */
+const health = (socketPath: string): Promise<string> =>
+	new Promise((resolve) => {
+		const req = request(
+			{ socketPath, path: "/healthz", timeout: 5000 },
+			(res) => {
+				let body = "";
+				res.on("data", (chunk) => {
+					body += chunk;
+				});
+				res.on("end", () => resolve(body));
+			},
+		);
+		req.on("timeout", () => req.destroy());
+		req.on("error", () => resolve(""));
+		req.end();
+	});
 
 const keyOf = (pub: string): string => {
 	const [type = "", blob = ""] = pub.trim().split(/\s+/);
@@ -1793,6 +1841,220 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				runSecond(["rm", "-f", keyFile, remoteSocket]);
 			}
 		}, 300_000);
+
+		// The whole of "VS Code" on a saved server, with Claude Code holding the same connection. The download is stood in for:
+		// the program lies where the install puts it, with the proof of its hash, so the install finds it there.
+		it("VS Code: switched on, started, reached and switched off while Claude Code holds the connection", async () => {
+			const user = "neodcode";
+			const home = `/home/${user}`;
+			const as = { user };
+			const short = mkdtempSync("/tmp/neo-vsc-test-");
+			const who = { actor: "owner1", ip: "192.168.1.10" };
+			runSecond(["useradd", "--create-home", "--shell", "/bin/bash", user]);
+			runSecond(["chpasswd"], { input: `${user}:${PASSWORD}\n` });
+			const put = (path: string, content: string) => {
+				runSecond(["mkdir", "-p", dirname(path)], as);
+				runSecond(["tee", path], { ...as, input: content });
+			};
+			const there = (path: string) =>
+				runSecond(["test", "-e", path]).status === 0;
+			const keyLine = () =>
+				runSecond(["cat", `${home}/.ssh/authorized_keys`]).out.trim();
+			const lineWith = (options: string) =>
+				`${options} ${keyOf(ownPublic)} ${COMMENT}`;
+			put(`${home}/.ssh/authorized_keys`, `${lineWith("restrict,pty")}\n`);
+			runSecond(["chmod", "600", `${home}/.ssh/authorized_keys`]);
+			// the user's own VS Code, and something else of neod's: none of it may go
+			const theirs = [
+				`${home}/.local/share/code-server/theirs`,
+				`${home}/.vscode-server/theirs`,
+				`${home}/.local/share/neo/something-else`,
+			];
+			for (const path of theirs) put(path, "x");
+
+			const neo = `${home}/.local/share/neo`;
+			const binary = `${neo}/code-server/${CODE_SERVER_VERSION}/bin/code-server`;
+			const install = () => {
+				const arch = runSecond(["uname", "-m"]).out.trim();
+				put(binary, FAKE_CODE_SERVER);
+				runSecond(["chmod", "755", binary], as);
+				put(
+					`${neo}/code-server/${CODE_SERVER_VERSION}/.neo-sha256`,
+					`${pinFor("Linux", arch).sha256}\n`,
+				);
+			};
+			const serving = () =>
+				runSecond(["pgrep", "-u", user, "-f", "code-server-run/s"]).status ===
+				0;
+
+			const account = endpoint({
+				user,
+				signIn: { kind: "key", privateKey: ownKey },
+			});
+			const { driver } = driverFor("tmux", account);
+			const db = openDb(":memory:");
+			runMigrations(db);
+			const row = {
+				id: TARGET,
+				name: "web-02",
+				user,
+				address: "127.0.0.1",
+				port: Number(SECOND_SSH_PORT),
+				hostKey: serverHostKey,
+				keep: "tmux",
+				signIn: "key",
+				keySource: "own",
+				keyInstalledAt: null,
+				passwordRefusedAt: null,
+				jumpId: null,
+				passwordEpoch: 0,
+				lastOk: true,
+				lastText: null,
+			} as unknown as SshServerRow;
+			const errors: unknown[] = [];
+			let localSocket = "";
+			let service: VsCodeService | undefined;
+			const vscode = () => service as VsCodeService;
+			const servers = new VsCodeServers({
+				db,
+				clock: Date.now,
+				switches: new VsCodeSwitches(db, Date.now),
+				store: { get: (id) => (id === TARGET ? row : undefined) },
+				driver: () => driver,
+				keys: () => ({
+					keyTurn: (_id, fn) => fn(),
+					keyForwarding: (_row, forwarding) =>
+						setServerKeyForwarding(account, COMMENT, forwarding, { exec }),
+				}),
+				vscode,
+				sessions: () => [],
+			});
+			service = new VsCodeService({
+				driver: () => driver,
+				gateway: () =>
+					({
+						routes: () => [],
+						putRoute: async (input: { upstream: { path: string } }) => {
+							localSocket = input.upstream.path;
+							return { ...input, id: "abcdefghijkl" };
+						},
+						removeRoute: async () => {},
+					}) as never,
+				locate: (target) => {
+					const machine = servers.machine(target);
+					if (!machine) throw new Error("no such server");
+					return machine;
+				},
+				locateOwner: (id) => servers.machine(id),
+				clock: Date.now,
+				idleMinutes: () => 30,
+				audit: () => {},
+				onError: (error) => errors.push(error),
+				socketDir: short,
+				tickMs: 0,
+			});
+			const running = async () => {
+				await vscode().start(TARGET);
+				await waitFor(
+					async () =>
+						!["installing", "starting"].includes(
+							(await vscode().status(TARGET)).state,
+						),
+					() => "the start to be over",
+					120_000,
+				);
+				const status = await vscode().status(TARGET);
+				expect(status.state, `${status.message} ${String(errors)}`).toBe(
+					"running",
+				);
+			};
+
+			// Claude Code: it holds the shared connection, with a program of its own on it
+			const claude = driver.holdServer?.(TARGET);
+			const listen = async () => {
+				await claude?.connect();
+				const child = await driver.spawnServerScript?.({
+					target: TARGET,
+					script: "exec cat",
+				});
+				if (!child) throw new Error("no program over the connection");
+				return child;
+			};
+			try {
+				await driver.ensure({ id: ID, target: TARGET });
+				const first = await listen();
+
+				// on: the server is looked at, neod's key line gets the option, and the open connection ends for it
+				expect((await servers.enable(TARGET, who)).on).toBe(true);
+				expect(keyLine()).toBe(lineWith("restrict,pty,port-forwarding"));
+				await first.exited;
+
+				install();
+				const listener = await listen();
+				await running();
+				expect(serving()).toBe(true);
+				expect(await health(localSocket)).toBe('{"status":"alive"}');
+
+				// a reset while Claude Code holds it: the holder signs in again and VS Code's forward comes back by itself
+				driver.resetServer?.(TARGET);
+				await listener.exited;
+				const again = await listen();
+				await waitFor(
+					async () => (await health(localSocket)) === '{"status":"alive"}',
+					() => "the forward to be back",
+					60_000,
+				);
+
+				// off: the line is narrowed, neod's folders and the program are gone, Claude Code's connection stays
+				let ended = false;
+				void again.exited.then(() => {
+					ended = true;
+				});
+				expect(await servers.disable(TARGET, who)).toMatchObject({
+					on: false,
+					left: false,
+					note: null,
+				});
+				expect(keyLine()).toBe(lineWith("restrict,pty"));
+				for (const folder of [
+					"code-server",
+					"code-server-data",
+					"code-server-run",
+				])
+					expect(there(`${neo}/${folder}`), folder).toBe(false);
+				for (const path of theirs) expect(there(path), path).toBe(true);
+				expect(serving()).toBe(false);
+				expect(ended).toBe(false);
+				again.kill();
+
+				// the same account used by this computer's own VS Code as well: its folders stay, and it is said
+				expect((await servers.enable(TARGET, who)).on).toBe(true);
+				install();
+				await running();
+				await claude?.connect();
+				await driver.runScript?.({
+					target: TARGET,
+					script: PROBE_SCRIPT,
+					args: ["host", "start"],
+					savedServer: true,
+				});
+				const off = await servers.disable(TARGET, who);
+				expect(off.note).toContain("so it stays there");
+				expect(keyLine()).toBe(lineWith("restrict,pty"));
+				expect(there(binary)).toBe(true);
+				expect(
+					runSecond(["ls", `${neo}/code-server-data/used-by`]).out.trim(),
+				).toBe("host");
+			} finally {
+				vscode().end();
+				claude?.release();
+				db.$client.close();
+				await driver.kill(ID, TARGET).catch(() => {});
+				runSecond(["pkill", "-KILL", "-u", user]);
+				runSecond(["userdel", "--remove", "--force", user]);
+				rmSync(short, { recursive: true, force: true });
+			}
+		}, 600_000);
 
 		it("nothing but the generated config is on the command line of a call", async () => {
 			const files = await makeServerSshFiles(endpoint(), work);
