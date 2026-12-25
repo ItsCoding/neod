@@ -60,7 +60,9 @@ describe("the weekly check", () => {
 		api.memory.check.right.mutate.mockResolvedValue(undefined);
 		open([item({ facts: [newer], textHash: "h" })]);
 		const box = await card("Page and fact disagree");
-		expect(box.textContent).toContain("Dates are stored in UTC.");
+		expect(box.textContent).toContain(
+			"A newer fact says “Dates are stored in UTC”. neod did not change your sentence.",
+		);
 		expect(box.textContent).toContain("neod did not change your sentence.");
 		press(box, "My sentence is right");
 		await waitFor(() =>

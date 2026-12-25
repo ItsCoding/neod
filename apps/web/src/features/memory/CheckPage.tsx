@@ -97,7 +97,8 @@ function useCard() {
 			case "page-vs-own":
 				return {
 					title,
-					text: `${first ? `A newer fact says ${quoted(first.title ?? first.text)}. ` : ""}neod did not change your sentence.`,
+					// the full stop is the sentence around the quote
+					text: `${first ? `A newer fact says ${quoted((first.title ?? first.text).replace(/\.$/, ""))}. ` : ""}neod did not change your sentence.`,
 					answers: [
 						...open,
 						{

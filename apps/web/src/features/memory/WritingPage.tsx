@@ -346,7 +346,7 @@ function Writing({
 			<Group title="When">
 				<div className="mm-set">
 					<p className="mm-p">
-						Start at this time. Results can take a few hours.
+						Start at this time. Results can take a few hours, at most a day.
 					</p>
 					<span className="mm-select">
 						<Select
