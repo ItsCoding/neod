@@ -290,3 +290,51 @@ test("boxes, a diagram and tabs can be read and used on the phone", async ({
 	).toBeLessThanOrEqual(0);
 	expect(faults).toEqual([]);
 });
+
+test("a formula or a diagram nested hundreds deep is said, and the page stays usable", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Deep");
+	const formula = async (tex: string) => {
+		await toEnd(page);
+		await page.keyboard.type("$$ ");
+		const field = page.getByRole("textbox", { name: "Formula (KaTeX)" });
+		await expect(field).toBeFocused();
+		await field.fill(tex);
+		await field.press("Enter");
+	};
+	await formula(`${"\\sqrt{".repeat(280)}x${"}".repeat(280)}`);
+	await expect(editor(page)).toContainText("nested too deeply");
+	// the deepest that is drawn
+	await formula(`${"\\sqrt{".repeat(29)}x${"}".repeat(29)}`);
+	await expect(editor(page).locator(".katex")).toBeVisible({ timeout: 5000 });
+
+	await toEnd(page);
+	await slash(page, "Diagram");
+	const source = editor(page).locator("pre").last();
+	await expect(source).toBeVisible();
+	await source.click();
+	await page.keyboard.press("ControlOrMeta+a");
+	const lines = [
+		"flowchart TD",
+		...Array.from({ length: 300 }, (_, i) => `subgraph s${i}`),
+		"a-->b",
+		...Array.from({ length: 300 }, () => "end"),
+	];
+	await page.keyboard.insertText(lines.join("\n"));
+
+	await expect(editor(page)).toContainText("subgraph s299");
+	// reloaded, with all of it in the page
+	await expect(status(page)).toContainText("Synced");
+	await page.reload();
+	await expect(editor(page)).toContainText("nested too deeply");
+	// longer than the worker is given to draw
+	await page.waitForTimeout(8000);
+	await editor(page).click();
+	await toEnd(page);
+	await page.keyboard.type("still here");
+	await expect(editor(page)).toContainText("still here");
+});

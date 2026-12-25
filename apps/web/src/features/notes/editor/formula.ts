@@ -9,6 +9,40 @@ export const NOT_LOADED =
 /** The largest a command may make anything, in em. */
 const MAX_SIZE = 10;
 const MAX_EXPAND = 100;
+/**
+ * How deeply a formula may nest. Each fraction, root or line above is a table of its own in what KaTeX makes, and the
+ * browser's work doubles with every one inside another: a few hundred take the whole tab down.
+ */
+const MAX_NESTED = 30;
+/** Elements inside each other in the drawing, whatever they are. */
+const MAX_ELEMENTS_DEEP = 600;
+const TOO_DEEP = "The formula is nested too deeply to be drawn.";
+
+/** Braces, `\left` and environments that are open at once, read from the text. */
+function nestedInText(tex: string): boolean {
+	let open = 0;
+	for (const [sign] of tex.matchAll(
+		/\\(?:left|right|begin|end)(?![a-zA-Z])|\\.|[{}]/g,
+	)) {
+		if (sign === "{" || sign === "\\left" || sign === "\\begin") open++;
+		else if (sign === "}" || sign === "\\right" || sign === "\\end") open--;
+		if (open > MAX_NESTED) return true;
+	}
+	return false;
+}
+
+/** What the text does not show (macros, commands without braces), read from what KaTeX made. Not on the page yet. */
+function nestedInDrawing(made: Element): boolean {
+	const look: [Element, number, number][] = [[made, 0, 0]];
+	for (let next = look.pop(); next; next = look.pop()) {
+		const [element, deep, tables] = next;
+		const inTables = tables + (element.classList.contains("vlist-t") ? 1 : 0);
+		if (inTables > MAX_NESTED || deep > MAX_ELEMENTS_DEEP) return true;
+		for (const child of element.children)
+			look.push([child, deep + 1, inTables]);
+	}
+	return false;
+}
 
 export type FormulaResult = { ok: true } | { ok: false; reason: string };
 
@@ -34,11 +68,13 @@ export async function renderFormula(
 	};
 	if (tex.length > MAX_FORMULA)
 		return fail(`The formula is longer than ${MAX_FORMULA} characters.`);
+	if (nestedInText(tex)) return fail(TOO_DEEP);
 	const loaded = await load().catch(() => null);
 	if (!loaded) return fail(NOT_LOADED);
 	try {
 		const { katex } = loaded;
-		katex.render(tex, target, {
+		const made = document.createElement("span");
+		katex.render(tex, made, {
 			displayMode: display,
 			throwOnError: true,
 			trust: false,
@@ -46,6 +82,8 @@ export async function renderFormula(
 			maxSize: MAX_SIZE,
 			maxExpand: MAX_EXPAND,
 		});
+		if (nestedInDrawing(made)) return fail(TOO_DEEP);
+		target.replaceChildren(...made.childNodes);
 		return { ok: true };
 	} catch (error) {
 		const said = error instanceof Error ? error.message : "";

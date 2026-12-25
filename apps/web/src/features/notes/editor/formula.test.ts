@@ -70,3 +70,48 @@ describe("renderFormula", () => {
 		expect(target.querySelector("img")).toBeNull();
 	});
 });
+
+// Deeply nested drawing takes a browser tab down: it is refused before it gets near the page.
+describe("a formula nested deeply", () => {
+	const nest = (open: string, close: string, times: number) =>
+		`${open.repeat(times)}x${close.repeat(times)}`;
+
+	it.each([
+		["braces", nest("{", "}", 31)],
+		["roots", nest("\\sqrt{", "}", 40)],
+		["fractions", nest("\\frac{1}{", "}", 40)],
+		["lines above", nest("\\overline{", "}", 40)],
+		["frames", nest("\\boxed{", "}", 40)],
+		["brackets", nest("\\left(", "\\right)", 40)],
+		["environments", nest("\\begin{matrix}", "\\end{matrix}", 40)],
+		["arrays", nest("\\begin{array}{c}", "\\end{array}", 40)],
+		["powers", nest("x^{", "}", 40)],
+		["indices", nest("x_{", "}", 40)],
+		[
+			"roots by a macro",
+			`\\def\\s#1{${nest("\\sqrt{", "}", 4).replace("x", "#1")}}${nest("\\s{", "}", 10)}`,
+		],
+		["280 roots", nest("\\sqrt{", "}", 280)],
+	])("is refused: %s", async (_name, tex) => {
+		const { target, result } = await draw(tex);
+		expect(result).toEqual({
+			ok: false,
+			reason: "The formula is nested too deeply to be drawn.",
+		});
+		expect(target.childNodes.length).toBe(0);
+	});
+
+	it.each([
+		["30 braces", nest("{", "}", 30)],
+		["8 fractions", nest("\\frac{1}{", "}", 8)],
+		["8 roots", nest("\\sqrt{", "}", 8)],
+		["50 roots side by side", "\\sqrt{2}".repeat(50)],
+		["braces that are signs", "\\{".repeat(40)],
+		[
+			"a matrix",
+			"\\begin{pmatrix}\\frac{a}{b} & \\sqrt{c^2} \\\\ 1 & 2\\end{pmatrix}",
+		],
+	])("but not %s", async (_name, tex) => {
+		expect((await draw(tex)).result).toEqual({ ok: true });
+	});
+});
