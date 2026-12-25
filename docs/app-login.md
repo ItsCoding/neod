@@ -137,6 +137,8 @@ sign-ins. **Their passkeys are as in the backup**, so one you removed since then
 switch a guest on (their page in the panel lists them while they are off), and remove what should not work there or with
 `guest passkey-remove <short name> <id>`. Then switch them on again (`guest on <short name>`); doing so says it once more
 and lists the passkeys. Which apps a guest may open is as it was when the backup was made, so look at the list.
+In the same way your own passkeys for outside wait until you confirm them
+([the sign-in from outside](app-login-provider.md#after-a-restore)).
 
 A guest you removed stays removed: neod keeps who is switched off or removed in `app-login-gone.json` beside its database,
 in no backup, and applies it when it starts. A restore onto a new disk has no such list: look at your guests then.

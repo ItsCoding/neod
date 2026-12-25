@@ -56,12 +56,22 @@ methods under Authentication), add an **OpenID Connect** login method:
 | Proof Key for Code Exchange (PKCE) | on |
 | OIDC claims | `groups` |
 
+Who may open which address is then **decided by your policies at Cloudflare, not by neod**: a guest you give this app to can
+pass every Access application whose policy accepts their address or this login method. **Write none that lets in anybody who
+signed in this way.**
+
 ## What Cloudflare sees
 
 **Cloudflare ends the encryption for the public sign-in**, as for every name behind its tunnel, so it sees every request and
 answer there: the passkey answers (useless a second time), the codes, the app secrets at the token address, and the e-mail
 address, name and groups. Whoever controls your Cloudflare account can also change who it lets in. Cloudflare's free plan
 has one rate limiting rule; you may put it on `/authorize` and `/interaction/`.
+
+## What neod writes down
+
+The activity log says of every sign-in from outside who it was, which app, from which address and with which passkey, and of
+a further app opened without the passkey the same without it. Refused tries are one line for a person or an address and ten
+minutes, with a count. No code, token or secret is in it.
 
 ## Taking access away
 
@@ -85,9 +95,19 @@ An app that checks a token itself, without asking neod, takes it for up to five 
 
 - `sudo neo app-login provider rotate-key` lists a new signing key at once and signs with it after an hour; `--now` signs
   with it at once, and an app that keeps an old list of keys refuses sign-ins until it has read it again.
-- `signInProvider.unpublish` takes the public name down.
-- A restore of neod ends every sign-in and switches every guest off ([after a restore](app-login.md#after-a-restore)). The
-  apps you registered come back as the backup had them.
+- `signInProvider.unpublish` takes the public name down. It works with the feature switched off too, as everything that
+  takes away does.
+
+### After a restore
+
+A restore of neod ends every sign-in and switches every guest off ([after a restore](app-login.md#after-a-restore)). Also
+**your own passkeys for outside do not work until you have looked through them and confirmed** with your password
+(`signInProvider.ownerPasskeysConfirm`, or on the server: `sudo neo app-login provider passkey list`, remove what you no
+longer have, then `sudo neo app-login provider passkey confirm`). One you make after the restore works at once.
+
+The apps you registered come back as the backup had them: an app you removed after the backup is there again, a secret you
+made anew after the backup is the old one again, and who may use which app is as it was then. Look at
+`sudo neo app-login provider client list`, and make a new secret where one may be known to somebody else.
 
 ## How it is built
 
@@ -95,6 +115,11 @@ An app that checks a token itself, without asking neod, takes it for up to five 
 address, no database and no file of yours; it asks neod over one socket (`/run/neo-signin/api.sock`), which only its group
 can open. neod keeps the apps, people, passkeys, keys and the short-lived codes and tokens; app secrets and keys are sealed
 like its other secrets. Nothing starts the service but a visitor: with the feature off Caddy has no way to it.
+
+**If somebody took over that service**, they would hold what it needs to do its work: it holds the private signing keys and
+every app secret, and may tell neod of sign-ins, so whoever controls it can sign anybody in to every app, you included. It
+reaches nothing else of neod. Then: take the name down, update neod, `sudo neo app-login provider rotate-key --now`, and
+make a new secret for every app.
 
 The overview says when an app has nobody who may use it, when there is no usable signing key, and when 20 sign-ins or more
 were refused within an hour.

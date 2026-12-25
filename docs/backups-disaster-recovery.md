@@ -141,7 +141,9 @@ database of the backup, the restore stops and nothing changes.
 - With [sign-in to apps](app-login.md), neod makes a new key for the signed pass. Give an app with a copied list of keys
   the new one (`sudo neo app-login show --keys`).
 - With sign-in for apps from outside, open sign-ins end too and neod makes a new key for them. The registered apps and
-  their secrets are those of the backup: an app you removed since then is back, so remove it once more.
+  their secrets are those of the backup: an app you removed since then is back, so remove it once more, and a secret made
+  anew since then is the old one again. Your own passkeys for outside wait until you confirm them
+  ([app-login-provider.md](app-login-provider.md#after-a-restore)).
 - **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
   token in Settings > API tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
