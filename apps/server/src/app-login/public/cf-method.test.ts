@@ -985,3 +985,199 @@ describe("a new secret whose arrival neod does not know", () => {
 		expect(given(app.id)?.client_secret_next).toBeUndefined();
 	});
 });
+
+/** The login method's calls, with something that happens after the click and before neod's turn at Cloudflare. */
+const meanwhile = (
+	happens: () => void,
+	as: (accountId: string) => string = (id) => id,
+): Partial<Context> => ({
+	services: {
+		gateway,
+		cloudflare: {
+			signInHostname: () => null,
+			keepDefaultIdps: cloudflare.keepDefaultIdps.bind(cloudflare),
+			readAccess: cloudflare.readAccess.bind(cloudflare),
+			withAccess: (need: never, run: (d: never) => Promise<unknown>) =>
+				cloudflare.withAccess(need, (d) => {
+					happens();
+					return run({ ...d, accountId: as(d.accountId) } as never);
+				}),
+		},
+	} as unknown as Context["services"],
+});
+
+describe("what changes while a new secret waits its turn", () => {
+	test("the key's account: nothing is sent and the old secret stays", async () => {
+		const { app } = await made();
+		const before = writes().length;
+		const answer = await sure(
+			meanwhile(
+				() => {},
+				() => "another-account",
+			),
+		).clientNewSecret({ id: app.id });
+
+		expect(answer).toMatchObject({ applied: false });
+		expect(answer.problem).toContain("another Cloudflare account");
+		expect(stored(app.id)).toBe(app.secret);
+		expect(writes()).toHaveLength(before);
+	});
+
+	test("neod's note is gone: it does not say that Cloudflare has it", async () => {
+		const { app } = await made();
+		await expect(
+			sure(
+				meanwhile(() =>
+					db.delete(setting).where(eq(setting.key, KEY)).run(),
+				),
+			).clientNewSecret({ id: app.id }),
+		).rejects.toThrow("meanwhile");
+	});
+});
+
+describe("asked for, never heard of again, and different there", () => {
+	test("is not said to be removed: neod leaves it, says why, and can forget it", async () => {
+		const app = await addCloudflare();
+		fake.failAfter.push({ method: "POST", path: "/identity_providers" });
+		const real = cloudflare.withAccess.bind(cloudflare);
+		cloudflare.withAccess = (need, run) =>
+			real(need, (d) =>
+				run({
+					...d,
+					client: {
+						call: async (method, path, opts) => {
+							const out = await d.client
+								.call(method, path, opts)
+								.catch((error: unknown) => {
+									if (method === "POST")
+										fake.failNext.push(
+											...[1, 2, 3, 4].map(() => ({
+												method: "GET",
+												path: "/identity_providers",
+											})),
+										);
+									throw error;
+								});
+							return out as never;
+						},
+					},
+				}),
+			);
+		await expect(setUp(app.id)).rejects.toThrow(/did not confirm/);
+		cloudflare.withAccess = real;
+		(mine() as FakeIdp).name = "renamed at Cloudflare";
+
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			state: "by-hand",
+			byNeod: true,
+		});
+		expect(await sure().cloudflareRemove({ orKeep: true })).toEqual({
+			removed: false,
+			reason: expect.stringContaining("cannot tell"),
+		});
+		await expect(sure().cloudflareRemove({})).rejects.toThrow("cannot tell");
+		expect(added()).toHaveLength(1);
+		expect(record()).toBeDefined();
+
+		await calls().cloudflareForget();
+		expect(record()).toBeUndefined();
+		expect(added()).toHaveLength(1);
+	});
+});
+
+describe("reading what is there", () => {
+	test("does not wait behind a write that Cloudflare is slow to answer, nor hold one up", async () => {
+		await made();
+		let release = () => {};
+		const slow = cloudflare.withAccess(
+			["access_org_read"],
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+		);
+		const late = new Promise((_, reject) =>
+			setTimeout(() => reject(new Error("waited for the write")), 2_000),
+		);
+		try {
+			await Promise.race([calls().cloudflareMethod(), late]);
+			await Promise.race([calls().cloudflareApplications(), late]);
+		} finally {
+			release();
+			await slow;
+		}
+	});
+
+	test("a note neod cannot read is said, not hidden, and can be forgotten", async () => {
+		await made();
+		db.update(setting)
+			.set({ value: { broken: true } })
+			.where(eq(setting.key, KEY))
+			.run();
+
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			state: "unknown",
+			byNeod: true,
+			problem: expect.stringContaining("cannot read what it stored"),
+		});
+		expect(added()).toHaveLength(1);
+
+		await calls().cloudflareForget();
+		expect(record()).toBeUndefined();
+		expect(added()).toHaveLength(1);
+		untouched();
+	});
+});
+
+describe("the activity log", () => {
+	test("says where Repair and Remove were done although neod was holding back", async () => {
+		await made();
+		const lines = (action: string) =>
+			db
+				.select()
+				.from(audit)
+				.all()
+				.filter((a) => a.action === `signin.cloudflare.${action}`);
+		patchRecord({ afterRestore: true });
+		await sure().cloudflareRepair({ takeOver: true });
+		expect(lines("repaired")[0]?.detail).toMatchObject({ takeOver: true });
+		await sure().cloudflareRepair({});
+		expect(lines("repaired")[1]?.detail ?? {}).not.toHaveProperty("takeOver");
+		patchRecord({ afterRestore: true });
+		await sure().cloudflareRemove({ takeOver: true });
+		expect(lines("removed")[0]?.detail).toMatchObject({ takeOver: true });
+	});
+});
+
+describe("removed", () => {
+	test("is not said where Cloudflare answered but neod could not see that it is gone", async () => {
+		await made();
+		const real = cloudflare.withAccess.bind(cloudflare);
+		cloudflare.withAccess = (need, run) =>
+			real(need, (d) =>
+				run({
+					...d,
+					client: {
+						call: async (method, path, opts) => {
+							const out = await d.client.call(method, path, opts);
+							if (method === "DELETE")
+								fake.failNext.push(
+									...[1, 2, 3, 4].map(() => ({
+										method: "GET",
+										path: "/identity_providers",
+									})),
+								);
+							return out as never;
+						},
+					},
+				}),
+			);
+		await expect(sure().cloudflareRemove({})).rejects.toThrow();
+		cloudflare.withAccess = real;
+		expect(record()).toBeDefined();
+
+		// the next click sees that it is
+		expect(await sure().cloudflareRemove({})).toMatchObject({ removed: true });
+		expect(record()).toBeUndefined();
+	});
+});

@@ -78,7 +78,7 @@ export interface LoginMethodDeps {
 	clock: () => number;
 	clients: OidcClients;
 	cloudflare:
-		| Pick<CloudflareService, "withAccess" | "keepDefaultIdps">
+		| Pick<CloudflareService, "withAccess" | "readAccess" | "keepDefaultIdps">
 		| undefined;
 	/** The sign-in's public name; null while it is not online. */
 	host(): string | null;
@@ -105,6 +105,10 @@ function readStored(db: Db): Stored | null {
 
 /** What a 401 or 403 of Cloudflare becomes; a window shows it whole. */
 const REFUSED = `Cloudflare refused it: the key may not do this. ${CF_METHOD_RIGHT}`;
+
+/** One neod asked for and never heard of, where what is there is not what it asked for. */
+const UNTOLD =
+	"Cloudflare has a login method with this app’s ID that neod cannot tell is its own. Delete it at Cloudflare, or let neod forget it.";
 
 /** A refused or lost call in neod's own words. */
 function said(error: unknown): NeoError {
@@ -234,6 +238,9 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			action: `signin.cloudflare.${what}`,
 			target,
 		});
+	/** The log says it where the owner let neod change what it was holding back from. */
+	const withTakeOver = (by: By, takeOver: boolean): By =>
+		takeOver ? { ...by, detail: { ...by.detail, takeOver: true } } : by;
 	const appOf = (id: string) => clients.list().find((a) => a.id === id);
 	const holdOf = (made: Stored): CfMethodStatus["held"] =>
 		made.afterRestore
@@ -275,6 +282,21 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			throw new NeoError("UNAVAILABLE", "Cloudflare is not set up yet.");
 		try {
 			return await service.withAccess(need, (d) => run(d, service));
+		} catch (error) {
+			throw said(error);
+		}
+	}
+
+	/** As `access`, for calls that only read: outside the one-write-at-a-time, so that nothing waits behind them. */
+	async function read<T>(
+		need: RequiredScope[],
+		run: (d: AccessDeps) => Promise<T>,
+	): Promise<T> {
+		const service = deps.cloudflare;
+		if (!service)
+			throw new NeoError("UNAVAILABLE", "Cloudflare is not set up yet.");
+		try {
+			return await service.readAccess(need, run);
 		} catch (error) {
 			throw said(error);
 		}
@@ -336,7 +358,26 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 
 	/** Null: there is no app for Cloudflare and nothing of neod's there; then Cloudflare is not asked. */
 	async function status(): Promise<CfMethodStatus | null> {
-		const made = readStored(db);
+		let made: Stored | null;
+		try {
+			made = readStored(db);
+		} catch (error) {
+			if (!(error instanceof NeoError)) throw error;
+			// said on the page, where "Let neod forget it" is the way out
+			return {
+				state: "unknown",
+				app:
+					clients.list().find((a) => isCloudflare(a.redirectUris))?.id ?? null,
+				orphan: false,
+				byNeod: true,
+				fields: [],
+				name: null,
+				held: null,
+				waiting: false,
+				unsure: null,
+				problem: error.message,
+			};
+		}
 		const app =
 			made?.clientId ??
 			clients.list().find((a) => isCloudflare(a.redirectUris))?.id;
@@ -355,7 +396,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		try {
 			return {
 				...known,
-				...(await access(["access_org_read"], (d) => look(d, made, app))),
+				...(await read(["access_org_read"], (d) => look(d, made, app))),
 			};
 		} catch (error) {
 			if (!(error instanceof NeoError)) throw error;
@@ -371,7 +412,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 	/** Read-only: what the owner sees before a login method is added or removed. */
 	async function applications(): Promise<CfApplications> {
 		const made = readStored(db);
-		return access(["access_apps_edit"], async (d) => {
+		return read(["access_apps_edit"], async (d) => {
 			try {
 				const { apps, complete } = await readApps(d);
 				const id = made?.idpId;
@@ -535,7 +576,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			if (entry.readOnly)
 				throw new NeoError("FORBIDDEN", "Cloudflare holds it read-only.");
 			await send(d, id, made, by);
-			audit(by, "repaired", made.clientId);
+			audit(withTakeOver(by, takeOver), "repaired", made.clientId);
 		});
 	}
 
@@ -567,10 +608,19 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				"neod does not know yet whether Cloudflare has the last new secret. Press Repair first.",
 			);
 		clients.secrets.stage(clientId);
+		/** Removed or forgotten while this one waited its turn. */
+		let gone = false;
 		try {
 			await access(["access_org_read"], async (d) => {
 				const now = readStored(db);
-				if (!now?.idpId || !clients.secrets.waiting(clientId)) return;
+				if (!now?.idpId) {
+					gone = true;
+					return;
+				}
+				// another account would say that the entry is gone, and the secret would be taken into use
+				sameAccount(now, d.accountId);
+				// a click before this one has sent this secret already
+				if (!clients.secrets.waiting(clientId)) return;
 				const entry = await getEntry(d, now.idpId);
 				// an entry that is gone, or is another app's now, does not use this app's secret
 				if (entry?.clientId === clientId) {
@@ -591,6 +641,11 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			if (now) save({ ...now, problem: said });
 			return { applied: false, problem };
 		}
+		if (gone)
+			throw new NeoError(
+				"CONFLICT",
+				"The login method was removed or forgotten meanwhile: make the new secret again.",
+			);
 		return { applied: true, problem: null };
 	}
 
@@ -619,6 +674,11 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			sameAccount(made, d.accountId);
 			const methods = await listEntries(d);
 			const id = made.idpId ?? methods.find((e) => askedFor(e, made))?.id;
+			// asked for and never heard of, and one is there that differs: not seen to be gone, and not seen to be neod's
+			if (!id && methods.some((e) => e.clientId === made.clientId)) {
+				if (orKeep) return { removed: false, reason: UNTOLD };
+				throw new NeoError("CONFLICT", UNTOLD);
+			}
 			const entry = id ? await getEntry(d, id) : null;
 			if (entry) {
 				if (entry.clientId !== made.clientId) throw notOurs();
@@ -627,27 +687,52 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 					if (orKeep) return { removed: false, reason };
 					throw new NeoError("CONFLICT", reason);
 				}
+				let failed: unknown = null;
 				try {
 					await deleteEntry(d, entry.id);
 				} catch (error) {
-					// an answer can be lost after the work: what is there counts
-					const left = await getEntry(d, entry.id).catch(() => entry);
-					if (left) throw error;
+					failed = error;
 				}
+				// an answer can be lost after the work, or say more than was done: what is there counts
+				const left = await getEntry(d, entry.id).catch((error: unknown) => {
+					throw failed ?? error;
+				});
+				if (left)
+					throw (
+						failed ??
+						new NeoError(
+							"UNAVAILABLE",
+							"Cloudflare did not remove the login method. Try again.",
+						)
+					);
 			}
 			forgetStored();
 			const { clientId } = made;
 			// nothing at Cloudflare needs the old one any more
 			if (clients.secrets.waiting(clientId))
 				clients.secrets.use(clientId, clients.secrets.latest(clientId), by);
-			audit(by, "removed", clientId);
+			audit(withTakeOver(by, takeOver), "removed", clientId);
 			return removed;
 		});
 	}
 
-	/** Drops neod's note of the entry without touching Cloudflare. What it has there stays the secret in use. */
+	/**
+	 * Drops neod's note of the entry without touching Cloudflare, and a new secret that waited for it: the one in use stays
+	 * neod's only one, whatever Cloudflare has.
+	 */
 	function forget(by: By): void {
-		const made = readStored(db);
+		let made: Stored | null;
+		try {
+			made = readStored(db);
+		} catch (error) {
+			if (!(error instanceof NeoError)) throw error;
+			// unreadable, so which app it was made for is not known either
+			forgetStored();
+			for (const app of clients.list())
+				if (isCloudflare(app.redirectUris)) clients.secrets.drop(app.id);
+			audit(by, "forgotten", "unreadable");
+			return;
+		}
 		if (!made) return;
 		forgetStored();
 		clients.secrets.drop(made.clientId);

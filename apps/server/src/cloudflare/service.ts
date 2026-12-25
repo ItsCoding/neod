@@ -353,6 +353,15 @@ export class CloudflareService {
 		});
 	}
 
+	/** The same for calls that only read: beside the writes, which a slow read must not hold up. */
+	async readAccess<T>(
+		need: RequiredScope[],
+		run: (d: access.AccessDeps) => Promise<T>,
+	): Promise<T> {
+		const { s, client } = await this.writable(need);
+		return run(this.deps(s, client).access);
+	}
+
 	/**
 	 * Before a login method is added: where the owner never chose the default login methods, the One-time PIN counts only
 	 * while it is the account's only one. It is stored, so that the names which follow the default keep it.
