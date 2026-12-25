@@ -25,7 +25,7 @@ const VIA: Record<"button" | "cli", string> = {
 /** Who let the device in: a device of the owner, or the owner at the host. */
 const approval = (device: DeviceView): string =>
 	device.approvedVia === "device"
-		? `approved from ${device.approvedBy ?? "another device"}`
+		? `approved by ${device.approvedBy ?? "another device"}`
 		: `approved at the ${HOST_NOUN} ${VIA[device.approvedVia]}`;
 
 /** One line under the name: when it was first approved, when it was last seen and from where, and how it was approved. */
@@ -243,7 +243,7 @@ export function DevicesCard() {
 		<section>
 			<SectionHead
 				title="Devices"
-				desc={`Browsers this ${HOST_NOUN} has approved. A new one waits for the ${HOST_NOUN}'s power button or sudo neo device approve with the code its page shows, depending on the network.`}
+				desc={`Browsers this ${HOST_NOUN} has approved. A new one waits for one of them, for the ${HOST_NOUN}'s power button or for sudo neo device approve with the code its page shows, depending on the network.`}
 			/>
 			{body}
 		</section>
