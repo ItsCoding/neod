@@ -104,7 +104,13 @@ describe("migration approve_browser", () => {
 				(c) => c.name,
 			);
 		expect(columns("login_request")).toEqual(
-			expect.arrayContaining(["id", "code", "state", "wrong_codes", "taken_at"]),
+			expect.arrayContaining([
+				"id",
+				"code",
+				"state",
+				"wrong_codes",
+				"taken_at",
+			]),
 		);
 		expect(columns("login_device")).toContain("approved_by");
 		expect(columns("push_subscription")).toContain("device_id");
@@ -153,13 +159,16 @@ describe("migration approve_browser", () => {
 	test.each([
 		["never saved a policy", undefined],
 		["saved one without sign-in rules", null],
-	])("an owner who %s gets the devices at home, with the note", (_name, how) => {
-		const db = withOwner(dbBefore());
-		if (how === null) save(db, undefined);
-		runMigrations(db);
-		expect(readPolicy(db).signin.lan.newDevices).toBe("device-button");
-		expect(note(db)).toBeDefined();
-	});
+	])(
+		"an owner who %s gets the devices at home, with the note",
+		(_name, how) => {
+			const db = withOwner(dbBefore());
+			if (how === null) save(db, undefined);
+			runMigrations(db);
+			expect(readPolicy(db).signin.lan.newDevices).toBe("device-button");
+			expect(note(db)).toBeDefined();
+		},
+	);
 
 	test("a fresh install has nothing to announce", () => {
 		const db = dbBefore();
