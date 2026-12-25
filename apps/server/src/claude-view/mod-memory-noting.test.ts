@@ -241,6 +241,44 @@ describe("a session open twice", () => {
 	});
 });
 
+describe("what is kept in the store per session", () => {
+	/** A later session of the same folder, with a transcript of its own. */
+	async function another(s: Awaited<ReturnType<typeof open>>) {
+		const claude = claudeCode(s.pc, s.neod, OPTIONS, OTHER);
+		put(s.pc, `${DIR}/${OTHER}.jsonl`, "");
+		await claude.start();
+		await claude.turn("answer");
+		await pass(s.pc, 2 * MINUTE);
+	}
+	const of = (s: Awaited<ReturnType<typeof open>>, session: string) =>
+		[...s.pc.store.keys()]
+			.filter((key) => /^(noter|noted|skips):/.test(key))
+			.filter((key) => key.endsWith(`:${session}`))
+			.map((key) => key.split(":")[0])
+			.sort();
+
+	it("stays while its transcript is there, and goes with it", async () => {
+		const s = await open();
+		await s.turn(work(s.pc, "I_MARK1"));
+		// a turn without an answer: it is kept as passed over
+		await s.claude.turnStart();
+		write(s.pc, work(s.pc, "I_MARK2"));
+		await s.claude.turn("error");
+		await pass(s.pc, 2 * MINUTE);
+		await s.claude.end();
+		s.pc.timers = [];
+		const kept = ["noted", "noter", "skips"];
+		expect(of(s, SESSION)).toEqual(kept);
+		await another(s);
+		expect(of(s, SESSION)).toEqual(kept);
+		s.pc.timers = [];
+		s.pc.files.delete(CURRENT);
+		await another(s);
+		expect(of(s, SESSION)).toEqual([]);
+		expect(of(s, OTHER)).toContain("noter");
+	});
+});
+
 /** A session opened in garden-planner on a computer that also knows the project billing, both answered Yes. */
 async function twoProjects() {
 	const pc = computer();

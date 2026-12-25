@@ -37,6 +37,7 @@ import {
 	collect,
 	dropAllNotes,
 	forgetRows,
+	forgetSessions,
 	heardSkips,
 	mayNote,
 	type Noting,
@@ -125,6 +126,8 @@ export interface Runtime {
 	refused: boolean;
 	/** neod said "later": nothing is asked of it before this time. */
 	holdUntil: number;
+	/** What is kept of sessions that are gone was looked for. */
+	swept?: boolean;
 	asking: boolean;
 	booted: boolean;
 	/** The project of the folder this session works in. */
@@ -1955,6 +1958,15 @@ async function pending(
 ): Promise<{ localId: string; file: LogFile }[]> {
 	const current = await $.session.id();
 	const work: { localId: string; file: LogFile }[] = [];
+	// once in a session: what is kept of sessions whose transcripts are gone
+	if (!rt.swept) {
+		rt.swept = true;
+		const there = new Set([current]);
+		for (const project of Object.values(await loadProjects($)))
+			for (const file of await filesOf($, project, current))
+				there.add(file.session);
+		await forgetSessions($, there);
+	}
 	const keys = await $.store.keys();
 	for (const project of Object.values(await loadProjects($))) {
 		const { localId } = project;

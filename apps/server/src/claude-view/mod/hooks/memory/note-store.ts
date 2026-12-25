@@ -320,6 +320,33 @@ export async function writeMark(
 
 const skipKey = (session: string) => `skips:${session}`;
 
+/**
+ * What is kept per session goes once Claude Code has deleted the session's transcripts, as its cursors do. `there`: the
+ * sessions with one. A mark goes only when none of its files is there, whatever a folder's listing says.
+ */
+export async function forgetSessions(
+	$: Api,
+	there: ReadonlySet<string>,
+): Promise<void> {
+	const keys = await $.store.keys();
+	const marked = new Set<string>();
+	for (const key of keys) {
+		const session = /^noted:[^:]+:(.+)$/.exec(key)?.[1];
+		if (session === undefined) continue;
+		const value = (await $.store.get(key)) as { files?: object } | undefined;
+		let held = there.has(session);
+		for (const path of Object.keys(value?.files ?? {}))
+			held ||= await $.fs.exists(path);
+		if (held) marked.add(session);
+		else await $.store.delete(key);
+	}
+	for (const key of keys) {
+		const session = /^(?:noter|skips):(.+)$/.exec(key)?.[1];
+		if (session !== undefined && !there.has(session) && !marked.has(session))
+			await $.store.delete(key);
+	}
+}
+
 /** A turn without an answer, for whichever process notes the session. */
 export async function keepSkip(
 	$: Api,
