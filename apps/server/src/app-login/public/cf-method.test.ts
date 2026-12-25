@@ -1516,12 +1516,59 @@ describe("the names neod keeps", () => {
 		await expect(cloudflare.publishDrop("drop")).resolves.toContain("drop.");
 	});
 
+	// the catalog asks first and the publish step again: both come to the same answer
+	const REFUSED = "Remove the login method from Cloudflare first";
+	const agree = async (given: boolean) => {
+		await cloudflare.createTunnel("neo-host");
+		if (!given) {
+			await expect(cloudflare.assertNameFree("signin")).rejects.toThrow(REFUSED);
+			await expect(cloudflare.publishDrop("signin")).rejects.toThrow(REFUSED);
+			return;
+		}
+		await expect(cloudflare.assertNameFree("signin")).resolves.toBeUndefined();
+		await expect(cloudflare.publishDrop("signin")).resolves.toBe(HOST);
+	};
+	const noLook = () =>
+		fake.failNext.push(
+			...[1, 2, 3, 4, 5, 6, 7, 8].map(() => ({
+				method: "GET",
+				path: "/identity_providers",
+			})),
+		);
+	/** The call that makes it fails unclearly and made nothing: a note stays, no login method. */
+	const madeNothing = async () => {
+		const app = await addCloudflare();
+		fake.failNext.push({ method: "POST", path: "/identity_providers" });
+		await expect(setUp(app.id)).rejects.toThrow(/did not confirm/);
+		expect(added()).toHaveLength(0);
+		expect(record()?.idpId).toBeNull();
+	};
+
 	test("the first check of a name knows them too", async () => {
 		await made();
-		expect(() => cloudflare.assertNameFree("signin")).toThrow(
-			"Remove the login method from Cloudflare first",
-		);
-		expect(() => cloudflare.assertNameFree("drop")).not.toThrow();
+		await agree(false);
+		await expect(cloudflare.assertNameFree("drop")).resolves.toBeUndefined();
+	});
+
+	test("the first check gives a name whose method is gone", async () => {
+		await made();
+		fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
+		await agree(true);
+	});
+
+	test("the first check gives the name where setting up made nothing", async () => {
+		await madeNothing();
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			state: "not-set-up",
+			byNeod: true,
+		});
+		await agree(true);
+	});
+
+	test("in doubt both refuse", async () => {
+		await madeNothing();
+		noLook();
+		await agree(false);
 	});
 });
 

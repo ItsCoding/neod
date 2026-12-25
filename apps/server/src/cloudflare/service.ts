@@ -23,7 +23,6 @@ import {
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import {
-	assertNameNotKept,
 	assertNotTheMethodsName,
 } from "../app-login/public/cf-method.js";
 import {
@@ -1117,13 +1116,15 @@ export class CloudflareService {
 	}
 
 	/** What `addHostname` would refuse for this label: a reserved name, or one that is taken. Changes nothing. */
-	assertNameFree(label: string): void {
+	async assertNameFree(label: string): Promise<void> {
 		const hostname = this.guard().assertPublicName(
 			`${label}.${this.requireNames().base}`,
 		);
 		if (this.rows().some((r) => r.hostname === hostname))
 			throw new NeoError("CONFLICT", `${hostname} is already in use`);
-		assertNameNotKept(this.o.db, hostname);
+		await assertNotTheMethodsName(this.o.db, hostname, (run) =>
+			this.readAccess(["access_org_read"], run),
+		);
 	}
 
 	/**
@@ -1239,7 +1240,7 @@ export class CloudflareService {
 		);
 		// the sign-in itself may come back to it: it is what the method was made for
 		if (a.kind !== "signin")
-			await assertNotTheMethodsName(this.o.db, d.access, hostname);
+			await assertNotTheMethodsName(this.o.db, hostname, (run) => run(d.access));
 		if (a.policy.mode === "access" && !s.teamDomain)
 			throw new NeoError(
 				"FORBIDDEN",
@@ -2050,8 +2051,8 @@ export class CloudflareService {
 				// checked before the old name goes: `addRow` would refuse it only afterwards
 				await assertNotTheMethodsName(
 					this.o.db,
-					d.access,
 					`${input.label}.${this.requireNames().base}`,
+					(run) => run(d.access),
 				);
 				await this.dropRow(d, existing);
 			}

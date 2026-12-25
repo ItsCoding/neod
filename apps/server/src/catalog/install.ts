@@ -93,12 +93,12 @@ function splitDomain(
 	return { label, zone };
 }
 
-function assertAddresses(
+async function assertAddresses(
 	app: CatalogApp,
 	addresses: AddressInput[],
 	d: InstallDeps,
 	desktopAcknowledged: boolean,
-): void {
+): Promise<void> {
 	// a desktop with no login of its own is opened to anyone who reaches the address only with the owner's word
 	if (app.desktop && !desktopAcknowledged && exposesDesktop(addresses))
 		throw new NeoError(
@@ -126,7 +126,7 @@ function assertAddresses(
 			once(`${address.label}.${d.homeSuffix}`);
 		} else if (address.type === "public") {
 			const { label } = splitDomain(address.domain, d.zones);
-			d.cloudflare?.assertNameFree(label);
+			await d.cloudflare?.assertNameFree(label);
 			once(address.domain);
 		} else d.publishing.assertPortFree(address.hostPort);
 	}
@@ -209,7 +209,12 @@ export async function installApp(
 		);
 	assertFolders(input.folders, d.locations);
 	await assertHomeFolders(input.folders, d.locations, d.homeBinds);
-	assertAddresses(app, input.addresses, d, input.desktopAcknowledged === true);
+	await assertAddresses(
+		app,
+		input.addresses,
+		d,
+		input.desktopAcknowledged === true,
+	);
 	// what "Ask for neod sign-in first" means on this server
 	const signIn =
 		input.addresses.some(asksSignIn) && (await d.loginOffered())

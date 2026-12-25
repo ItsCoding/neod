@@ -823,20 +823,19 @@ function kept(
 	};
 }
 
-/** For a check that cannot ask Cloudflare: refused while neod has the note. */
-export function assertNameNotKept(db: Db, hostname: string): void {
-	const why = kept(db, hostname);
-	if (why) throw why.refusal;
-}
-
-/** neod keeps this name while the login method stands: asking for `hostname` is refused then. */
+/**
+ * neod keeps this name while the login method stands: asking for `hostname` is refused then. The one rule for every
+ * check of a name. `ask` reads at Cloudflare; where it cannot, the name stays.
+ */
 export async function assertNotTheMethodsName(
 	db: Db,
-	d: AccessDeps,
 	hostname: string,
+	ask: (run: (d: AccessDeps) => Promise<boolean>) => Promise<boolean>,
 ): Promise<void> {
 	const why = kept(db, hostname);
-	if (!why || (why.made && (await seenGone(d, why.made)))) return;
+	if (!why) return;
+	const { made } = why;
+	if (made && (await ask((d) => seenGone(d, made)).catch(() => false))) return;
 	throw why.refusal;
 }
 
