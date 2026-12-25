@@ -21,6 +21,7 @@ import {
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
+import type { ImportedDraw, ImportedGroup } from "../import/drawn.js";
 import { answersFor, saidByComputer } from "../installation.js";
 import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
@@ -29,12 +30,12 @@ import type { AddedNote, RunningNotes } from "../running/store.js";
 import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
 import { chatRows } from "./chats.js";
-import { drawCalls } from "./input.js";
+import { DRAW_CHARS, drawCalls } from "./input.js";
 import { charsOf, type DrawModel, worstCaseMicros } from "./model.js";
 import { acceptNotes, type Summary } from "./notes.js";
 import type { Pending, PendingSession } from "./pending.js";
 import { addOlder, readDrawSettings } from "./settings.js";
-import type { DrawCall, KnownFact } from "./types.js";
+import type { DrawCall, DrawRow, KnownFact } from "./types.js";
 
 // Which session is drawn when. A stored session is due 20 quiet minutes after its last delivery, and only while its folder
 // is answered Yes, its project is not blocked and drawing is switched on. A waiting "Only facts" session is drawn the same
@@ -52,6 +53,8 @@ const PAUSE_MS = 60 * 60_000;
 const KNOWN_MAX = 60;
 /** What an answer is guessed to be for an estimate, in tokens. */
 const GUESSED_OUTPUT = 1000;
+/** Kept free in a call of imported notes, for what stands around the rows. */
+const AROUND = 500;
 /** How long the text of an "Only facts" session may wait. */
 export const PENDING_MS = 24 * 60 * 60_000;
 /** Waiting text above this, of one session or of all, is drawn without waiting for quiet. */
@@ -125,6 +128,21 @@ export interface DrawQueue {
 	pendingList(): WaitingText[];
 	/** Draws a waiting one now. Throws `NeoError` with the reason when it cannot. */
 	tryNow(id: string): Promise<void>;
+	/** What drawing facts from the imported notes would read and cost, and how far a run is; nothing is sent. */
+	imported(): {
+		running: boolean;
+		failed: boolean;
+		overLimit: boolean;
+		notes: number;
+		summaries: number;
+		estimatedUsd: number;
+		facts: number;
+		at: number;
+	};
+	/** Draws what was imported up to `upto`, once. Throws `NeoError` while drawing is off. */
+	drawImported(upto: number): void;
+	/** No further call is made for imported notes; what was drawn stays. */
+	stopImported(): void;
 }
 
 export interface DrawQueueDeps {
@@ -137,6 +155,8 @@ export interface DrawQueueDeps {
 	pending?: Pending;
 	/** Where the running notes go when neod writes them, in the same call; without it none are asked for. */
 	running?: Pick<RunningNotes, "add" | "ofSession">;
+	/** The notes imported from claude-mem; without it none are drawn from. */
+	imported?: ImportedDraw;
 	/** False while what was deleted may not be applied: nothing is sent then. */
 	open?: () => boolean;
 	/** What was noted as deleted, whether or not its rows are gone yet. */
@@ -180,7 +200,7 @@ type Asked =
 	| { skip: true };
 
 export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
-	const { db, raw, facts, model, clock, pending, log } = deps;
+	const { db, raw, facts, model, clock, pending, imported, log } = deps;
 	const quietMs = deps.quietMs ?? QUIET_MS;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let round: Promise<void> | undefined;
@@ -413,18 +433,20 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// ------------------------------------------------------------------------------------------------ stored sessions
 
+	/** Whether what is kept of a computer's work in a project may go to a model: by every connection of that computer (`installation.ts`). */
+	const answersYes = (project: string, device: string) =>
+		saidByComputer(db, project, device) === "all" &&
+		answersFor(db, project, device).includes("yes");
+
 	/** Sessions with rows to draw whose folder is answered Yes, newest first. */
 	function open(id?: string) {
 		const gone = deps.deleted?.();
 		const seen = new Map<string, boolean>();
-		// by every connection of its computer (`installation.ts`)
 		const yes = (project: string, device: string) => {
 			const key = `${project} ${device}`;
 			const known = seen.get(key);
 			if (known !== undefined) return known;
-			const is =
-				saidByComputer(db, project, device) === "all" &&
-				answersFor(db, project, device).includes("yes");
+			const is = answersYes(project, device);
 			seen.set(key, is);
 			return is;
 		};
@@ -737,6 +759,94 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		(c.nextAt ?? 0) <= now &&
 		c.updatedAt <= now - quietMs;
 
+	// ------------------------------------------------------------------------------------------------ imported notes
+
+	/** A project not blocked and not going, whose folder every connection of the computer answered Yes. */
+	function mayRead({
+		projectId,
+		deviceId,
+	}: Pick<ImportedGroup, "projectId" | "deviceId">) {
+		const row = db
+			.select({ blocked: memoryProject.blocked })
+			.from(memoryProject)
+			.where(eq(memoryProject.id, projectId))
+			.get();
+		return (
+			row?.blocked === false &&
+			!deps.deleted?.().projects.has(projectId) &&
+			answersYes(projectId, deviceId)
+		);
+	}
+	const importedGroups = (upto: number) =>
+		imported?.groups(upto).filter(mayRead) ?? [];
+
+	const budgetFor = (known: Known) =>
+		DRAW_CHARS - JSON.stringify(known).length - AROUND;
+	const importedCall = (rows: DrawRow[], known: Known): DrawCall => ({
+		rows,
+		known: known.map(({ n, kind, text }) => ({ n, kind, text })),
+	});
+
+	/** One call of imported notes, when the owner asked for them. False: no more of them now. */
+	async function drawImported(): Promise<boolean> {
+		if (!imported || !readDrawSettings(db).on) return false;
+		const { upto, attempts, nextAt } = imported.run();
+		if (upto === null || (nextAt ?? 0) > clock()) return false;
+		const [group] = importedGroups(upto);
+		if (!group) {
+			imported.end();
+			return false;
+		}
+		const known = knownOf(group.projectId, group.deviceId);
+		const batch = imported.batches(group, upto, budgetFor(known)).next().value;
+		if (!batch) return false;
+		// stopped, switched off or answered otherwise: nothing is sent
+		const still = () =>
+			readDrawSettings(db).on && imported.run().upto === upto && mayRead(group);
+		const made =
+			batch.rows.length > 0
+				? await ask([importedCall(batch.rows, known)], still)
+				: { found: [] };
+		if ("stop" in made || "dear" in made || "skip" in made) return false;
+		const failed = (code: string) => {
+			const next = failure(`imported ${group.projectId}`, attempts, code);
+			if (next.nextAt === null) imported.end(true);
+			else imported.retryAt(next.attempts, next.nextAt);
+			return false;
+		};
+		if ("failed" in made) return failed(made.failed);
+		try {
+			db.transaction(() => {
+				// what the computer answered may have changed while the model read
+				if (!mayRead(group)) return;
+				for (const fact of made.found) {
+					const from = batch.of.get(fact.row);
+					if (!from || !imported.has(from.id)) continue;
+					const added = facts.add({
+						project: group.projectId,
+						kind: fact.kind,
+						text: fact.text,
+						quote: fact.quote,
+						title: fact.title,
+						level: fact.level,
+						origin: "import",
+						source: { type: "none", device: group.deviceId },
+						happenedAt: from.at,
+					});
+					// old notes take no fact's place; one that was there already does not go with the note
+					if (added.outcome !== "known" && added.fact)
+						imported.link(added.fact.id, from.id);
+				}
+				imported.read(batch.ids);
+			});
+		} catch (error) {
+			// without this the same call would be paid for again every round
+			return failed((error as Error).name);
+		}
+		if (batch.rows.length > 0) succeeded();
+		return true;
+	}
+
 	// ------------------------------------------------------------------------------------------------ rounds
 
 	const ready = () =>
@@ -747,6 +857,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	async function run() {
 		overLimit = false;
 		await expire();
+		// also what a deletion or a restore left behind
+		imported?.sweep();
 		// each session once a round, so that one that stays due cannot hold the round
 		const seen = new Set<string>();
 		while (!stop.signal.aborted && ready()) {
@@ -774,9 +886,14 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				continue;
 			}
 			const chat = chats().find((c) => !seen.has(c.id) && dueChat(c, now));
-			if (!chat) return;
-			seen.add(chat.id);
-			if (!(await drawChat(chat))) return;
+			if (chat) {
+				seen.add(chat.id);
+				if (!(await drawChat(chat))) return;
+				continue;
+			}
+			// old history last: what is new goes first. Each call marks its notes read, so this ends
+			if (!(await drawImported())) return;
+			await expire();
 		}
 	}
 
@@ -869,6 +986,51 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			const count = olderOf(project).length;
 			addOlder(db, project, clock());
 			return count;
+		},
+		imported() {
+			const at = clock();
+			const run = imported?.run();
+			const running = (run?.upto ?? null) !== null;
+			const { model: name } = readDrawSettings(db);
+			let [notes, summaries, guessed] = [0, 0, 0];
+			for (const group of importedGroups(run?.upto ?? at)) {
+				notes += group.notes;
+				summaries += group.summaries;
+				if (running || !imported) continue;
+				const known = knownOf(group.projectId, group.deviceId);
+				for (const batch of imported.batches(group, at, budgetFor(known)))
+					if (batch.rows.length > 0)
+						guessed += costMicros(name, {
+							inputTokens: Math.ceil(
+								charsOf(importedCall(batch.rows, known)) / 3,
+							),
+							outputTokens: GUESSED_OUTPUT,
+							cacheWriteTokens: 0,
+							cacheReadTokens: 0,
+						});
+			}
+			return {
+				running,
+				failed: run?.failed ?? false,
+				overLimit: running && overLimit,
+				notes,
+				summaries,
+				estimatedUsd: usd(guessed),
+				facts: imported?.facts() ?? 0,
+				at,
+			};
+		},
+		drawImported(upto) {
+			if (!readDrawSettings(db).on)
+				throw new NeoError("CONFLICT", "Switch on Draw facts first");
+			// a second click while a run is under way changes nothing
+			if (!imported || imported.run().upto !== null) return;
+			imported.start(Math.min(upto, clock()));
+			// asked by the owner: the pause after failures ends too
+			fresh();
+		},
+		stopImported() {
+			imported?.end();
 		},
 		status() {
 			const list = unfinished();

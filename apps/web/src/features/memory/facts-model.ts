@@ -98,6 +98,7 @@ export function sourceShort(fact: FactRow): string {
 		return "Conversation not kept";
 	if (fact.origin === "app") return "You wrote it";
 	if (fact.origin === "note") return "From the Assistant’s notes";
+	if (fact.origin === "import") return "From claude-mem notes";
 	const said = fact.level === "said";
 	if (fact.origin === "assistant")
 		return said ? "The Assistant, from your words" : "Noted by the Assistant";

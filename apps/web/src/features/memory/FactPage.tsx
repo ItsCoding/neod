@@ -82,6 +82,15 @@ function Source({ fact, names }: { fact: FactRow; names: Names }) {
 		);
 	if (origin === "command")
 		return <p className="mm-p">You typed /neo-remember on {where}.</p>;
+	if (origin === "import")
+		return (
+			<>
+				<Quote fact={fact} />
+				<p className="mm-p">
+					Drawn from the notes imported from claude-mem, {where}.
+				</p>
+			</>
+		);
 	if (origin === "assistant")
 		return (
 			<>

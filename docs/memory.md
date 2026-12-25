@@ -83,7 +83,8 @@ app, per computer.
   an hour, and sends what is written from then on. Older sessions that were still to be sent are not sent either.
 - **No on all computers** holds the computer's other connections too: where a folder that is no repository has its own
   project on a new connection, that one is held back with these words, not turned into a No, and no click counts it. Lift
-  the block in Memory, Projects.
+  the block in Memory, Projects. On the screens its line has a link to that project (or to Projects), and no
+  button to count.
 - What was sent before is found by the project, or by the random number the plugin keeps for the folder. A computer that
   **lost the plugin's store** is asked again, and a Yes there makes a second project: what it sent before stays under the
   old answer, and a No cannot find a folder that is no repository. To change what the old content counts as, open the old
@@ -477,7 +478,8 @@ can be excepted.
   and other languages pass; and an ordinary report that only looks like an order ("drag and drop") is left out too, which
   does no harm. What a model is given says of itself that a model wrote it and that it is no
   instruction. A line that is left out is not left out silently: the notes of a conversation, as neod lists them for you,
-  say which of their lines are not told, an open point is named as left out, and `memory_read` shows it.
+  say which of their lines are not told (on the conversation's page: "Claude Code is not told this line"), an open point is
+  named as left out, and `memory_read` shows it.
 - They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
   conversation, computer, age and project. One you delete yourself does not come back, not from a restore either. A computer
   that still holds it hears so at its next compaction and before it writes its next summary, and drops it, with the summary
@@ -569,6 +571,15 @@ An imported note is marked as imported, is never "You said", and nothing in it i
 like the other notes, under the same rules (a later No or "Only facts" keeps it from every computer), and is deleted with its
 conversation, computer, age and project. **Remove everything imported from claude-mem** takes all of it, or what one project
 has of it, for good.
+
+**Facts from them.** Once something is imported, the same page offers **Draw facts**: neod's model reads the imported
+notes and summaries once. It needs "Draw facts" switched on; the price stands beside the button as an estimate, and
+nothing is sent before you press it. Only projects whose answer is "Yes" on every connection of the computer are read,
+never one under "No on all computers". The run stays under the monthly limit (when that is used up it goes on next
+month), can be stopped, and a second press reads nothing twice; notes imported later wait for another press. What it
+draws is a guess ("neod worked it out"), is not told to a session until you confirm it, and takes no other fact's
+place. Such a fact goes when its note does: with **Remove everything imported from claude-mem**, with the note, the
+conversation, the computer or the project, also after you confirmed it.
 
 ## Web chats from ChatGPT and Claude
 

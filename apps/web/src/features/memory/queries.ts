@@ -39,6 +39,7 @@ export const memoryKeys = {
 	claudeMem: ["memory", "claudeMem"] as const,
 	imports: ["memory", "imports"] as const,
 	reminder: ["memory", "imports", "reminder"] as const,
+	importedDraw: ["memory", "importedDraw"] as const,
 	links: ["memory", "links"] as const,
 	preview: (change: object | undefined) =>
 		["memory", "preview", change ?? null] as const,
@@ -238,6 +239,18 @@ export function useClaudeMem() {
 		queryKey: key,
 		queryFn: () => trpcClient.memory.imports.claudeMem.status.query(),
 		refetchInterval: interval,
+	});
+}
+
+/** While a run is under way it is asked again; else only when what neod holds changes. */
+export function useImportedDraw(held: number) {
+	const key = [...memoryKeys.importedDraw, held] as const;
+	const interval = useInFrontInterval(IMPORT_POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () => trpcClient.memory.imports.claudeMem.facts.query(),
+		refetchInterval: (query) => (query.state.data?.running ? interval : false),
+		placeholderData: (before) => before,
 	});
 }
 

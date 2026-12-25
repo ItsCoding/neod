@@ -190,3 +190,29 @@ export const MemoryClaudeMemStart = z.strictObject({
 	skip: z.array(MemoryLocalId).max(MEMORY_CLAUDE_MEM_PROJECTS_MAX).optional(),
 });
 export type MemoryClaudeMemStart = z.infer<typeof MemoryClaudeMemStart>;
+
+/** What drawing facts from the imported notes would read and cost; asking this sends nothing. */
+export const MemoryImportedDraw = z.strictObject({
+	/** Draw facts is switched on. */
+	on: z.boolean(),
+	/** neod has a key for Anthropic. */
+	key: z.boolean(),
+	/** A run the owner asked for is under way. */
+	running: z.boolean(),
+	/** The last run gave up after failures. */
+	failed: z.boolean(),
+	/** The month's limit holds the run back. */
+	overLimit: z.boolean(),
+	/** Not read yet, of projects whose strictest answer allows it. */
+	notes: Count,
+	summaries: Count,
+	/** For those, an estimate; 0 while a run is under way. */
+	estimatedUsd: z.number().nonnegative(),
+	/** What is left of this month's limit. */
+	leftUsd: z.number().nonnegative(),
+	/** Facts neod holds that it drew from imported notes. */
+	facts: Count,
+	/** For `drawFacts`: what is imported after this moment is not part of the run. */
+	at: At,
+});
+export type MemoryImportedDraw = z.infer<typeof MemoryImportedDraw>;

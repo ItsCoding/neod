@@ -27,6 +27,7 @@ import {
 	MemoryGithubOwner,
 	MemoryGithubStatus,
 	MemoryId,
+	MemoryImportedDraw,
 	MemoryImportStart,
 	MemoryImportStatus,
 	MemoryInvite,
@@ -728,6 +729,21 @@ const claudeMem = router({
 			audit(ctx, "memory.claudemem.remove", input.project ?? "all");
 			return { removed };
 		}),
+	// facts from the imported notes: asking the price sends nothing
+	facts: panelOnly
+		.output(MemoryImportedDraw)
+		.query(({ ctx }) => memoryOf(ctx).factsApp.imported()),
+	// sends the notes to Anthropic, within the month's limit, as drawing older sessions does
+	drawFacts: panelOnly
+		.input(z.strictObject({ at: z.number().int().nonnegative() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).draw.queue.drawImported(input.at);
+			audit(ctx, "memory.claudemem.facts", "on");
+		}),
+	stopFacts: panelOnly.mutation(({ ctx }) => {
+		memoryOf(ctx).draw.queue.stopImported();
+		audit(ctx, "memory.claudemem.facts", "off");
+	}),
 });
 
 /** Web chats from a ZIP; the file itself comes by `PUT /api/memory/import`. Numbers only, never a word of a chat. */

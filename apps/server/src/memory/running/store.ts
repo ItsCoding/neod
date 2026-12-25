@@ -120,7 +120,7 @@ export interface RunningNotes {
 	/** What was imported: of one conversation, by project, and what a deletion takes. */
 	imported: Pick<
 		ImportedNotes,
-		"ofSession" | "going" | "marks" | "counts" | "ids"
+		"ofSession" | "going" | "marks" | "counts" | "ids" | "note" | "summary"
 	>;
 	/** Something was added or went. */
 	onChange(listener: () => void): void;

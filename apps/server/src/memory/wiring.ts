@@ -60,6 +60,7 @@ import {
 	type ClaudeMemImport,
 	createClaudeMemImport,
 } from "./import/claude-mem.js";
+import { createImportedDraw } from "./import/drawn.js";
 import { defaultReader, type ExportReader } from "./import/reader.js";
 import { type ChatReminder, createChatReminder } from "./import/reminder.js";
 import { type ChatImports, createChatImports } from "./import/service.js";
@@ -476,6 +477,19 @@ export function createMemory(deps: MemoryDeps): Memory {
 		deleted: decisions,
 		log,
 	});
+	// facts drawn from notes imported from claude-mem: which were read, and that each goes with its note
+	const importedDraw = createImportedDraw({
+		db,
+		clock,
+		notes: running.imported,
+		facts,
+		scrub: (ids) =>
+			void scrubFacts(
+				db,
+				ids.map((id) => ({ id, noteId: null })),
+			),
+		log,
+	});
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
@@ -562,6 +576,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			marks: running.imported.marks,
 			drop(ids) {
 				scrubMemory(db, running.drop(ids));
+				importedDraw.sweep();
 				leaveIndex();
 			},
 		},
@@ -573,6 +588,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	restore.follow(removal);
 	// before the search index listens: the notes of what goes are out of the database when it looks
 	removal.onRemove(running.remove);
+	// after it: a fact of an imported note that went goes too
+	removal.onRemove(importedDraw.sweep);
 	// the pages of a project whose data goes as a whole
 	if (pages) removal.onRemove(({ projects }) => pages.removal.remove(projects));
 	// a forgotten project's activity key goes with it
@@ -761,6 +778,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 		pending,
 		running,
+		imported: importedDraw,
 		open,
 		deleted: () => deletedOf(decisions),
 		log,
@@ -905,6 +923,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 	/** The owner deletes notes: out of the database, the search index and the Assistant's chats. */
 	const deleteNotes = (ids: string[]) => {
 		scrubMemory(db, running.delete(ids));
+		importedDraw.sweep();
 		leaveIndex();
 	};
 	const agentRights = createAgentRights(db, clock);

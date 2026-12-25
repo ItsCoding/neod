@@ -16,15 +16,18 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { factsGoToo, ImportedFacts } from "./ImportedFacts";
 import { computerIcon, nameOf, plural } from "./model";
 import {
 	memoryKeys,
 	useClaudeMem,
 	useComputers,
+	useImportedDraw,
 	useNames,
 	useProjects,
 } from "./queries";
 import { visible } from "./safe-text";
+import { useFocusBack } from "./use-focus-back";
 
 // Taking over claude-mem's notes: per computer what is there, how far it is, what came in, and removing it all. The computer
 // sends; neod counts. Project names of claude-mem are shown only once the owner asked for them.
@@ -166,6 +169,7 @@ function ComputerRow({
 /** What came in, what did not and why, and the button that takes it all back. */
 function Outcome({ status }: { status: MemoryClaudeMem }) {
 	const [asked, setAsked] = useState(false);
+	useFocusBack(asked);
 	const notes = status.imported.reduce((n, p) => n + p.notes, 0);
 	const summaries = status.imported.reduce((n, p) => n + p.summaries, 0);
 	const sum = (part: keyof NonNullable<Computer["progress"]>) =>
@@ -208,6 +212,7 @@ function Outcome({ status }: { status: MemoryClaudeMem }) {
 					</>
 				) : null}
 			</dl>
+			{held > 0 ? <ImportedFacts held={held} /> : null}
 			{held > 0 ? (
 				<Row
 					title="Remove everything imported from claude-mem"
@@ -220,12 +225,23 @@ function Outcome({ status }: { status: MemoryClaudeMem }) {
 					<span>claude-mem on your computers keeps its own copy.</span>
 				</Row>
 			) : null}
-			{asked ? <Remove both={both} onClose={() => setAsked(false)} /> : null}
+			{asked ? (
+				<Remove both={both} held={held} onClose={() => setAsked(false)} />
+			) : null}
 		</>
 	);
 }
 
-function Remove({ both, onClose }: { both: string; onClose: () => void }) {
+function Remove({
+	both,
+	held,
+	onClose,
+}: {
+	both: string;
+	held: number;
+	onClose: () => void;
+}) {
+	const facts = useImportedDraw(held).data?.facts ?? 0;
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -269,8 +285,9 @@ function Remove({ both, onClose }: { both: string; onClose: () => void }) {
 			}
 		>
 			<p className="mm-p">
-				{both} go, on this server and from the search. A later import does not
-				bring them back. Importing is switched off on every computer.
+				{both} go, on this server and from the search.{factsGoToo(facts)} A
+				later import does not bring them back. Importing is switched off on
+				every computer.
 			</p>
 			<p className="mm-p">
 				Backups keep them until they expire. claude-mem on your computers keeps
@@ -308,7 +325,7 @@ function ImportDialog({
 	name: string;
 	projects: readonly MemoryProjectSummary[];
 	/** Projects this computer is held back in: neod takes nothing of them. */
-	held: ReadonlySet<string>;
+	held: ReadonlyMap<string, string>;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -345,7 +362,9 @@ function ImportDialog({
 					why: project.blocked
 						? "you answered No to it"
 						: held.has(id)
-							? "held back, decide under Computers first"
+							? held.get(id) === "blocked"
+								? "held back: a project of this computer is under No on all computers"
+								: "held back, decide under Computers first"
 							: refusal(folders.map((f) => f.answer)),
 					notes:
 						notes.length > 0 ? notes.reduce((a, b) => a + b, 0) : undefined,
@@ -540,6 +559,7 @@ export function ClaudeMemCard() {
 	const projects = useProjects().data ?? [];
 	const names = useNames();
 	const [asked, setAsked] = useState<string>();
+	useFocusBack(asked !== undefined);
 	const status = query.data;
 
 	const listed =
@@ -606,10 +626,10 @@ export function ClaudeMemCard() {
 					name={nameFor(open.device)}
 					projects={projects}
 					held={
-						new Set(
+						new Map(
 							computers
 								?.find((c) => c.id === open.device)
-								?.heldBack?.map((h) => h.project),
+								?.heldBack?.map((h) => [h.project, h.answer] as const),
 						)
 					}
 					onClose={() => setAsked(undefined)}

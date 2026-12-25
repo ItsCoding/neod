@@ -6,6 +6,7 @@ import {
 	type MemoryFact,
 	type MemoryFactKind,
 	type MemoryFactState,
+	type MemoryImportedDraw,
 	memoryFactTold,
 	NeoError,
 } from "@neo/shared";
@@ -277,7 +278,7 @@ export function createFactsApp(deps: FactsAppDeps) {
 			db
 				.select({ at: max(memoryFact.createdAt) })
 				.from(memoryFact)
-				.where(inArray(memoryFact.origin, ["session", "chat"]))
+				.where(inArray(memoryFact.origin, ["session", "chat", "import"]))
 				.get()?.at ?? null;
 		return {
 			settings: MemoryDrawSettings.parse(settings),
@@ -306,6 +307,17 @@ export function createFactsApp(deps: FactsAppDeps) {
 		row,
 		status,
 		settings: (): MemoryDrawSettings => status().settings,
+		/** Facts from the imported notes: what a run would read and cost. Nothing is sent. */
+		imported(): MemoryImportedDraw {
+			const { on, limitUsd } = readDrawSettings(db);
+			const left = limitUsd * 1_000_000 - deps.monthMicros();
+			return {
+				...queue.imported(),
+				on,
+				key: model.keyed(),
+				leftUsd: Math.max(0, Math.floor(left / 10_000) / 100),
+			};
+		},
 		list(filter: AppFactFilter): FactList {
 			const found = all(filter);
 			const limit = filter.limit ?? MEMORY_FACTS_PAGE;

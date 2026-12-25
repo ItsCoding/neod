@@ -28,15 +28,21 @@ export const createMockDrawModel = (
 	},
 	async draw(call) {
 		if (!settings().on) return { ok: false, code: "off" };
-		const facts: DrawnFact[] = call.rows
-			.filter((row) => row.who === "owner")
-			.map((row) => ({
-				kind: "decision",
-				text: row.text,
-				quote: [...row.text].slice(0, 200).join(""),
-				row: row.number,
-				replaces: null,
-			}));
+		const typedRows = call.rows.filter((row) => row.who === "owner");
+		// imported notes hold no typed message: one guess of the first, so that a run shows something
+		const from =
+			typedRows.length === 0 &&
+			!call.notes &&
+			call.rows.every((row) => row.who === "agent")
+				? call.rows.slice(0, 1)
+				: typedRows;
+		const facts: DrawnFact[] = from.map((row) => ({
+			kind: "decision",
+			text: row.text,
+			quote: [...row.text].slice(0, 200).join(""),
+			row: row.number,
+			replaces: null,
+		}));
 		if (!call.notes) return { ok: true, facts };
 		const typed = call.rows.filter((row) => row.who === "owner");
 		const [first] = typed;

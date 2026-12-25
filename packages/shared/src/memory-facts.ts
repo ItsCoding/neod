@@ -46,7 +46,8 @@ export const MemoryFactState = z.enum(["current", "replaced", "wrong"]);
 export type MemoryFactState = z.infer<typeof MemoryFactState>;
 /**
  * The way a fact came in: written on the page (`app`), typed as `/neo-remember` (`command`), noted by the Assistant or by
- * Claude Code with its memory tool (`assistant`, `claude`), drawn from a session or a chat, or a note moved over.
+ * Claude Code with its memory tool (`assistant`, `claude`), drawn from a session, a chat or the notes imported from
+ * claude-mem (`import`), or a note moved over.
  */
 export const MemoryFactOrigin = z.enum([
 	"app",
@@ -56,6 +57,7 @@ export const MemoryFactOrigin = z.enum([
 	"session",
 	"chat",
 	"note",
+	"import",
 ]);
 export type MemoryFactOrigin = z.infer<typeof MemoryFactOrigin>;
 

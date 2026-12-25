@@ -56,8 +56,16 @@ export type Api = {
 		search: M;
 		imports: Record<"status" | "reminder", Q> &
 			Record<"start" | "cancel" | "setReminder" | "reminderDone", M> & {
-				claudeMem: Record<"status", Q> &
-					Record<"showNames" | "start" | "stop" | "remove", M>;
+				claudeMem: Record<"status" | "facts", Q> &
+					Record<
+						| "showNames"
+						| "start"
+						| "stop"
+						| "remove"
+						| "drawFacts"
+						| "stopFacts",
+						M
+					>;
 			};
 		invite: M;
 		receiving: { state: Q; confirm: M; putBack: M; confirmKeep: M };
@@ -184,6 +192,9 @@ export const makeApi = (): Api => ({
 				start: mutate(),
 				stop: mutate(),
 				remove: mutate(),
+				facts: refused(),
+				drawFacts: mutate(),
+				stopFacts: mutate(),
 			},
 		},
 		invite: mutate(),

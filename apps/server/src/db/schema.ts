@@ -3627,6 +3627,29 @@ export const memoryImported = sqliteTable(
 	],
 );
 
+/** The imported notes a model has read for facts (0158), so that none is read twice. */
+export const memoryImportedDraw = sqliteTable("memory_imported_draw", {
+	importedId: text("imported_id")
+		.primaryKey()
+		.references(() => memoryImported.id, { onDelete: "cascade" }),
+	drawnAt: integer("drawn_at").notNull(),
+});
+
+/**
+ * The imported note a fact was drawn from (0158): the fact goes when the note does. No reference to the note, so that the
+ * row is still there to say which fact that is.
+ */
+export const memoryImportedFact = sqliteTable(
+	"memory_imported_fact",
+	{
+		factId: text("fact_id")
+			.primaryKey()
+			.references(() => memoryFact.id, { onDelete: "cascade" }),
+		importedId: text("imported_id").notNull(),
+	},
+	(table) => [index("memory_imported_fact_imported_idx").on(table.importedId)],
+);
+
 /** The public half of a key that signs the pass of an app (`app-login/keys.ts`); the private half is in the secret store. */
 export const appPassKey = sqliteTable("app_pass_key", {
 	/** The `kid`: the thumbprint of the public key. */

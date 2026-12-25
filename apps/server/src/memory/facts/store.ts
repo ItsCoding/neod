@@ -101,7 +101,9 @@ export interface FactFilter {
 }
 
 /** What a deletion takes of the facts. */
-export type FactRemoval = MemoryDelete | { forget: string } | { chat: string };
+/** `facts`: these ones, whose imported note went (`import/drawn.ts`). */
+export type FactRemoval =
+	MemoryDelete | { forget: string } | { chat: string } | { facts: string[] };
 
 /** The Assistant's old list, kept in step with the facts without a project. */
 export interface NoteMirror {
@@ -209,8 +211,8 @@ export const factAskedFor = () =>
 			inArray(memoryFact.level, ["owner", "said"]),
 		),
 	) as SQL;
-/** Facts that neod drew itself, from a session or a chat. */
-const DRAWN = new Set<MemoryFactOrigin>(["session", "chat"]);
+/** Facts that neod drew itself, from a session, a chat or imported notes. */
+const DRAWN = new Set<MemoryFactOrigin>(["session", "chat", "import"]);
 /**
  * A fact of no project that somebody wrote (the owner, or the Assistant on request) is in the Assistant's list: a drawing
  * neither changes nor replaces it.
@@ -722,6 +724,7 @@ export function createFacts(deps: FactsDeps): Facts {
 	function reached(what: FactRemoval): SQL | undefined {
 		if ("forget" in what) return eq(memoryFact.projectId, what.forget);
 		if ("chat" in what) return eq(memoryFact.chatId, what.chat);
+		if ("facts" in what) return inArray(memoryFact.id, what.facts);
 		switch (what.by) {
 			case "project":
 				return and(
@@ -760,7 +763,10 @@ export function createFacts(deps: FactsDeps): Facts {
 	/** A project's deletion takes everything of it; every other one leaves what the owner asked for. */
 	const takesAll = (what: FactRemoval) =>
 		"forget" in what ||
-		(!("chat" in what) && what.by === "project" && !what.devices);
+		(!("chat" in what) &&
+			!("facts" in what) &&
+			what.by === "project" &&
+			!what.devices);
 
 	const removalWhere = (what: FactRemoval): SQL | undefined =>
 		takesAll(what) ? reached(what) : and(reached(what), not(factAskedFor()));
@@ -808,7 +814,8 @@ export function createFacts(deps: FactsDeps): Facts {
 	}
 
 	function unlink(what: FactRemoval) {
-		if (takesAll(what) || "forget" in what) return;
+		// a fact of an imported note holds no link into a conversation
+		if (takesAll(what) || "forget" in what || "facts" in what) return;
 		const rows = db
 			.select()
 			.from(memoryFact)
@@ -840,7 +847,7 @@ export function createFacts(deps: FactsDeps): Facts {
 	/** The projects whose facts go as a whole with `what`. */
 	function wholeProjects(what: FactRemoval): string[] {
 		if ("forget" in what) return [what.forget];
-		if ("chat" in what) return [];
+		if ("chat" in what || "facts" in what) return [];
 		if (what.by === "project") return what.devices ? [] : [what.project];
 		if (what.by !== "everything") return [];
 		return db
