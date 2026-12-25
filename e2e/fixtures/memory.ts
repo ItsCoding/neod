@@ -53,14 +53,15 @@ export async function connectComputer(
 		return known;
 	};
 	let at = Date.now() - 2 * 3_600_000;
+	const hello = (folder: string) =>
+		send(
+			"hello",
+			{ v: 1, folders: [{ localId: localId(folder), name: folder }] },
+			token,
+		) as Promise<{ projects: { yesAt?: number }[] }>;
 	return {
 		/** Asks about a folder, as the computer does before an answer: its name only. */
-		ask: (folder: string) =>
-			send(
-				"hello",
-				{ v: 1, folders: [{ localId: localId(folder), name: folder }] },
-				token,
-			),
+		ask: hello,
 		answer: (
 			folder: string,
 			answer: "yes" | "facts" | "no",
@@ -83,20 +84,23 @@ export async function connectComputer(
 				},
 				token,
 			),
-		rows: (
+		rows: async (
 			folder: string,
 			session: string,
 			title: string,
 			rows: FakeRow[],
 			waiting?: number,
-		) =>
-			send(
+		) => {
+			// rows are taken only under the Yes the computer has heard of
+			const yesAt = (await hello(folder)).projects[0]?.yesAt;
+			return send(
 				"rows",
 				{
 					v: 1,
 					localId: localId(folder),
 					session,
 					title,
+					...(yesAt === undefined ? {} : { yesAt }),
 					...(waiting === undefined ? {} : { waiting }),
 					rows: rows.map((row) => {
 						at += 45_000;
@@ -104,6 +108,7 @@ export async function connectComputer(
 					}),
 				},
 				token,
-			),
+			);
+		},
 	};
 }
