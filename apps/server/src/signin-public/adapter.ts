@@ -1,4 +1,9 @@
-import { RECORD_MODELS, type RecordModel, roomFor } from "@neo/shared";
+import {
+	RECORD_MODELS,
+	type RecordModel,
+	roomFor,
+	stillRuns,
+} from "@neo/shared";
 import {
 	type AdapterFactory,
 	type AdapterPayload,
@@ -46,6 +51,8 @@ interface Held {
 	model: string;
 	payload: AdapterPayload;
 	until: number;
+	/** How long it was to live: see `stillRuns`. */
+	span: number;
 }
 
 export function createAdapter(
@@ -62,7 +69,7 @@ export function createAdapter(
 	const key = (model: string, id: string) => `${model} ${id}`;
 	const live = (at: string): Held | undefined => {
 		const row = held.get(at);
-		if (row && row.until > Date.now()) return row;
+		if (row && stillRuns(row.until, Date.now(), row.span)) return row;
 		held.delete(at);
 		return undefined;
 	};
@@ -77,7 +84,7 @@ export function createAdapter(
 		const network = there?.network ?? memory.network?.() ?? "";
 		if (!there) {
 			for (const [other, row] of held)
-				if (row.until <= Date.now()) held.delete(other);
+				if (!stillRuns(row.until, Date.now(), row.span)) held.delete(other);
 			const room = roomFor(
 				[...held].map(([other, row]) => [other, row.network] as const),
 				network,
@@ -92,6 +99,7 @@ export function createAdapter(
 			network,
 			payload: structuredClone(payload),
 			until: Date.now() + expiresIn * 1000,
+			span: expiresIn * 1000,
 		});
 	};
 

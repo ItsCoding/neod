@@ -8,6 +8,7 @@ import {
 	SIGNIN_ID,
 	type SignInConfig,
 	type SignInEvent,
+	stillRuns,
 } from "@neo/shared";
 import fastify, {
 	type FastifyInstance,
@@ -171,7 +172,8 @@ export async function createSignInServer(
 	/** Tells neod, at most once a minute for each reason. */
 	const event = (reason: SignInEvent["reason"], client?: string) => {
 		const now = Date.now();
-		if (now - (sent.get(reason) ?? 0) < EVENT_EVERY_MS) return;
+		const until = (sent.get(reason) ?? 0) + EVENT_EVERY_MS;
+		if (stillRuns(until, now, EVENT_EVERY_MS)) return;
 		sent.set(reason, now);
 		void deps.api.event(reason, client);
 	};
@@ -435,8 +437,8 @@ export async function createSignInServer(
 			return !!secret && timingSafeEqual(digest(secret), digest(presented));
 		};
 		if (same()) return true;
-		if (Date.now() - (lookedAt.get(id) ?? 0) < SECRET_LOOK_EVERY_MS)
-			return false;
+		const until = (lookedAt.get(id) ?? 0) + SECRET_LOOK_EVERY_MS;
+		if (stillRuns(until, Date.now(), SECRET_LOOK_EVERY_MS)) return false;
 		lookedAt.set(id, Date.now());
 		await lookUp(id);
 		return same();

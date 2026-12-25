@@ -16,6 +16,7 @@ import {
 	type DeviceView,
 	NeoError,
 	type Network,
+	stillRuns,
 } from "@neo/shared";
 import { and, desc, eq, isNull, lte, or } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -201,11 +202,17 @@ export function createDevices(db: Db, now: () => number): Devices {
 		const sameIp = sameHash(row.ipHash, sha256(ip));
 		return sameChallenge && sameIp && row.network === network ? row : undefined;
 	};
-	/** An approved row lives a short grace past its approval, a waiting one until its end. */
-	const liveUntil = (row: typeof loginApproval.$inferSelect) =>
-		row.approvedAt === null
-			? row.expiresAt
-			: row.approvedAt + APPROVED_GRACE_MS;
+	/**
+	 * A waiting row lives until its end, an approved one a short grace past its approval. One that would live longer than
+	 * that was written while the clock was ahead: it has run out, or it would keep the one slot until the clock got there.
+	 */
+	const live = (row: typeof loginApproval.$inferSelect, t: number) => {
+		const [until, span] =
+			row.approvedAt === null
+				? [row.expiresAt, APPROVAL_MS]
+				: [row.approvedAt + APPROVED_GRACE_MS, APPROVED_GRACE_MS];
+		return stillRuns(until, t, span);
+	};
 
 	return {
 		deviceNameOf,
@@ -351,7 +358,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 					method,
 					deviceName: values.deviceName,
 				};
-				if (waiting && t < liveUntil(waiting)) {
+				if (waiting && live(waiting, t)) {
 					db.update(loginApprovalMark).set({ contested: true }).run();
 					writeAudit(db, t, {
 						action: "device.approval.contested",
@@ -379,7 +386,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 
 		approvalState(challenge, ip, network) {
 			const row = rowOf(challenge, ip, network);
-			if (!row || now() >= liveUntil(row)) return { state: "expired" };
+			if (!row || !live(row, now())) return { state: "expired" };
 			const proof = {
 				method: row.method,
 				...(row.passkeyId !== null && { passkeyId: row.passkeyId }),
@@ -400,7 +407,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 					.get();
 				const mark = db.select().from(loginApprovalMark).get();
 				const waiting =
-					row !== undefined && row.approvedAt === null && t < row.expiresAt;
+					row !== undefined && row.approvedAt === null && live(row, t);
 				if (
 					!waiting ||
 					!row ||
@@ -431,8 +438,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 		takeApproved(challenge, ip, network) {
 			return db.$client.transaction(() => {
 				const row = rowOf(challenge, ip, network);
-				if (!row || row.approvedAt === null || now() >= liveUntil(row))
-					return false;
+				if (!row || row.approvedAt === null || !live(row, now())) return false;
 				db.delete(loginApproval).where(eq(loginApproval.id, 1)).run();
 				db.delete(loginApprovalMark).run();
 				return true;

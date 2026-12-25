@@ -1,5 +1,7 @@
 // How often a sender may do something. In memory, and bounded: a flood of new addresses costs no more than `keys` rows.
 
+import { stillRuns } from "@neo/shared";
+
 /** Wrong secrets of one app in this window after which only its right secret is taken to neod. */
 export const WRONG_SECRETS_PER_APP = 200;
 export const WRONG_SECRETS_WINDOW_MS = 10 * 60_000;
@@ -18,7 +20,7 @@ export class Counter {
 
 	private row(key: string) {
 		const row = this.rows.get(key);
-		if (row && row.until > Date.now()) return row;
+		if (row && stillRuns(row.until, Date.now(), this.ms)) return row;
 		this.rows.delete(key);
 		return undefined;
 	}

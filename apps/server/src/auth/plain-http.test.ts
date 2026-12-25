@@ -71,6 +71,19 @@ describe("a sign-in over http from the network", () => {
 		expect(live(cookie)).toBe(false);
 	});
 
+	test("made while the clock was ahead, it ends once the clock is right again", async () => {
+		const { clock, signIn, live } = await setup();
+		clock.t = T0 + 24 * HOUR;
+		const { cookie } = await signIn();
+		// a small correction of the clock signs nobody out
+		clock.t -= 30_000;
+		expect(live(cookie)).toBe(true);
+		clock.t = T0;
+		expect(live(cookie)).toBe(false);
+		clock.t = T0 + 24 * HOUR;
+		expect(live(cookie)).toBe(false);
+	});
+
 	test("`neo gateway unlock` does not revive it, seen or not while locked", async () => {
 		const { db, clock, signIn, live } = await setup();
 		const seen = await signIn();

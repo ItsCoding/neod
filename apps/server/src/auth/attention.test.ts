@@ -62,6 +62,16 @@ describe("sign-in events the owner is told of", () => {
 		expect(t.items()[0]?.title).toBe("2 new devices were approved");
 	});
 
+	test("what was written while the clock was ahead is not news once it is right", () => {
+		const t = setup();
+		t.devices.issue("Chrome on Linux", "button", false);
+		const right = t.clock.t;
+		t.clock.t += 7 * 86_400_000;
+		t.devices.issue("Safari on iOS", "cli", false);
+		t.clock.t = right;
+		expect(t.items()).toEqual([]);
+	});
+
 	test("the first device of all is the one neod was set up with: no news", () => {
 		const t = setup();
 		t.devices.issue("Chrome on Linux", "button", false);

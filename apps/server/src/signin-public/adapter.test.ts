@@ -118,6 +118,17 @@ describe("where the provider's records go", () => {
 		expect(await interaction.find("i1")).toBeUndefined();
 	});
 
+	test("a record written while the clock was ahead has ended once the clock is right", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const { adapter } = setup();
+		const interaction = adapter("Interaction");
+		const right = Date.now();
+		vi.setSystemTime(right + 86_400_000);
+		await interaction.upsert("i1", { jti: "i1" }, 600);
+		vi.setSystemTime(right);
+		expect(await interaction.find("i1")).toBeUndefined();
+	});
+
 	test("a signed-in session, a grant, a code and a token go to neod", async () => {
 		const { adapter, state } = setup();
 		await adapter("Session").upsert("s0", { jti: "s0", uid: "u1" }, 600);

@@ -1,4 +1,9 @@
-import { networkOf, type PasskeyRefusal, roomFor } from "@neo/shared";
+import {
+	networkOf,
+	type PasskeyRefusal,
+	roomFor,
+	stillRuns,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { writeAudit } from "../../auth/audit.js";
 import type { Db } from "../../db/open.js";
@@ -94,7 +99,7 @@ export function createPublicPasskeys(
 		// once, whatever comes of it
 		open.delete(interaction);
 		const signed =
-			asked && deps.now() < asked.until
+			asked && stillRuns(asked.until, deps.now(), CHALLENGE_TTL_MS)
 				? await keys.signIn(
 						asked.challenge,
 						response as unknown as Parameters<typeof keys.signIn>[1],
@@ -141,7 +146,8 @@ export function createPublicPasskeys(
 			const options = await keys.signInOptions();
 			const now = deps.now();
 			open.delete(interaction);
-			for (const [id, asked] of open) if (now >= asked.until) open.delete(id);
+			for (const [id, asked] of open)
+				if (!stillRuns(asked.until, now, CHALLENGE_TTL_MS)) open.delete(id);
 			const network = networkOf(ip);
 			const room = roomFor(
 				[...open].map(([id, asked]) => [id, asked.network] as const),

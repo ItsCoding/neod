@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { RecordModel } from "@neo/shared";
-import { and, count, eq, gt, isNull, lte, type SQL, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNull, not, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { oidcRecord } from "../../db/schema.js";
 
@@ -16,6 +16,16 @@ export const RECORDS_PER_PERSON = 100;
 const ENDED_KEPT_MS = 15 * 60_000;
 /** The row that remembers it. Not a model of the provider's: no call over the socket names it. */
 const ENDED = "Ended";
+
+/**
+ * A row runs from when it was written to `expiresAt`. One with longer to go than its model ever gets (the provider's `ttl`,
+ * in seconds: 60 for a code, 300 for a token, 600 otherwise) was written while the clock was ahead: it has run out.
+ */
+const running = (now: number) =>
+	and(
+		gt(oidcRecord.expiresAt, now),
+		sql`${oidcRecord.expiresAt} <= ${now} + case ${oidcRecord.model} when 'AuthorizationCode' then 60000 when 'AccessToken' then 300000 when ${ENDED} then ${ENDED_KEPT_MS} else 600000 end`,
+	);
 
 export interface Records {
 	upsert(
@@ -53,7 +63,7 @@ export function createRecords(db: Db, clock: () => number): Records {
 		db
 			.select()
 			.from(oidcRecord)
-			.where(and(where, gt(oidcRecord.expiresAt, clock())))
+			.where(and(where, running(clock())))
 			.get();
 
 	const out = (row: typeof oidcRecord.$inferSelect) => ({
@@ -64,7 +74,9 @@ export function createRecords(db: Db, clock: () => number): Records {
 	});
 
 	const sweep = () => {
-		db.delete(oidcRecord).where(lte(oidcRecord.expiresAt, clock())).run();
+		db.delete(oidcRecord)
+			.where(not(running(clock()) as SQL))
+			.run();
 	};
 
 	const kept = () =>
@@ -138,11 +150,7 @@ export function createRecords(db: Db, clock: () => number): Records {
 					.update(oidcRecord)
 					.set({ consumedAt: now })
 					.where(
-						and(
-							at(model, id),
-							isNull(oidcRecord.consumedAt),
-							gt(oidcRecord.expiresAt, now),
-						),
+						and(at(model, id), isNull(oidcRecord.consumedAt), running(now)),
 					)
 					.run().changes === 1
 			);

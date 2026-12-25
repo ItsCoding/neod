@@ -102,6 +102,8 @@ export const OWNER_ID = "owner";
 export const CRITICAL_MS = 2 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
+/** How far back the clock may be put without that alone ending a sign-in made over plain http. */
+const CLOCK_SLACK_MS = 60_000;
 const MINUTE_MS = 60 * 1000;
 
 export interface Session {
@@ -449,9 +451,11 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		const t = Math.max(now(), row.lastSeenAt);
 		let ended: SessionEnd | undefined;
 		// A session made over plain http ends with the move to https. When that cannot be told, the request is refused.
+		let plain: boolean;
 		let gone: boolean;
 		try {
-			gone = madeOverPlainHttp(db, row.id) && readGatewaySettings(db).locked;
+			plain = madeOverPlainHttp(db, row.id);
+			gone = plain && readGatewaySettings(db).locked;
 		} catch {
 			return null;
 		}
@@ -465,7 +469,9 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		else if (rule === null || !rule.allowed) ended = "signin-off";
 		else if (gone) ended = "signin-off";
 		else if (
-			t >= Math.min(row.expiresAt, row.createdAt + rule.maxHours * HOUR_MS)
+			t >= Math.min(row.expiresAt, row.createdAt + rule.maxHours * HOUR_MS) ||
+			// its few hours would not be few if it was made while the clock was ahead; a small correction is let pass
+			(plain && row.createdAt - now() > CLOCK_SLACK_MS)
 		)
 			ended = "expired";
 		else if (

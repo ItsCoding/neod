@@ -222,6 +222,23 @@ describe("passkeys from outside", () => {
 		).resolves.toEqual({ reason: "passkey" });
 	});
 
+	test("a challenge made while the clock was ahead has run out once the clock is right", async () => {
+		const w = world();
+		const robin = await w.guest();
+		w.clock.now += 86_400_000;
+		const options = await w.outside.options("early");
+		w.clock.now -= 86_400_000;
+		await expect(
+			w.outside.verify({
+				interaction: "early",
+				client: w.app,
+				response: robin.device.assert(options as never, {
+					origin: OUTSIDE,
+				}) as never,
+			}),
+		).resolves.toEqual({ reason: "passkey" });
+	});
+
 	test("one network cannot push out another's challenge", async () => {
 		const w = world();
 		const robin = await w.guest();

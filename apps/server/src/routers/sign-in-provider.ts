@@ -4,6 +4,7 @@ import {
 	OidcClientInput,
 	PasskeyName,
 	SIGNIN_ID,
+	stillRuns,
 } from "@neo/shared";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import { eq } from "drizzle-orm";
@@ -304,7 +305,7 @@ export const signInProviderRouter = router({
 			const w = world(ctx);
 			const asked = w.pending.get(ctx.session.id);
 			w.pending.delete(ctx.session.id);
-			if (!asked || w.now() >= asked.until)
+			if (!asked || !stillRuns(asked.until, w.now(), CEREMONY_MS))
 				throw new NeoError("CONFLICT", "Start again: add the passkey anew.");
 			const made = await w.passkeys.registerOwner(
 				input.name,

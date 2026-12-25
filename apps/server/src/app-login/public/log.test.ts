@@ -170,6 +170,17 @@ describe("sign-ins from outside in the activity log", () => {
 		expect(w.lines()).toHaveLength(3);
 	});
 
+	test("a line begun while the clock was ahead takes no more counts once the clock is right", () => {
+		const w = world();
+		const refuse = () =>
+			w.log.refused({ client: "photos", ip: "203.0.113.7", reason: "passkey" });
+		w.clock.now += 86_400_000;
+		refuse();
+		w.clock.now -= 86_400_000;
+		refuse();
+		expect(w.lines()).toHaveLength(2);
+	});
+
 	test("refusals from ever new addresses do not fill the log, and are still counted", () => {
 		const w = world();
 		for (let n = 0; n < REFUSED_LINES_MAX + 40; n += 1)

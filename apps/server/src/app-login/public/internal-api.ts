@@ -13,6 +13,7 @@ import {
 	type SignInAccount,
 	type SignInConfig,
 	SignInEvent,
+	stillRuns,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance, type FastifyReply } from "fastify";
@@ -218,7 +219,8 @@ export function createSignInDoor(deps: SignInDoorDeps): FastifyInstance {
 	app.post("/event", async (request, reply) => {
 		const { reason, client } = SignInEvent.parse(request.body);
 		const now = clock();
-		if (now - (written.get(reason) ?? 0) >= EVENT_EVERY_MS) {
+		const until = (written.get(reason) ?? 0) + EVENT_EVERY_MS;
+		if (!stillRuns(until, now, EVENT_EVERY_MS)) {
 			written.set(reason, now);
 			writeAudit(db, now, {
 				actor: "sign-in",

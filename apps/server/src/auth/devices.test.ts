@@ -294,6 +294,34 @@ describe("the waiting approval", () => {
 		expect(t.devices.takeApproved(challenge, ip, "lan")).toBe(true);
 	});
 
+	test("one that was started while the clock was ahead keeps no slot once the clock is right", () => {
+		const t = setup();
+		clock.now = T0 + 30 * 86_400_000;
+		const early = start(t);
+		clock.now = T0;
+		expect(
+			t.devices.approvalState(early.challenge, "192.168.1.5", "lan"),
+		).toEqual({ state: "expired" });
+		expect(t.devices.approve("button")).toBeNull();
+		expect(t.devices.approve("cli", early.code)).toBeNull();
+		const { challenge } = start(t);
+		expect(t.devices.approvalState(challenge, "192.168.1.5", "lan").state).toBe(
+			"waiting",
+		);
+	});
+
+	test("an approval given while the clock was ahead is not taken once the clock is right", () => {
+		const t = setup();
+		clock.now = T0 + 86_400_000;
+		const { challenge } = start(t);
+		expect(t.devices.approve("button")).not.toBeNull();
+		clock.now = T0;
+		expect(t.devices.takeApproved(challenge, "192.168.1.5", "lan")).toBe(false);
+		expect(t.devices.approvalState(challenge, "192.168.1.5", "lan").state).toBe(
+			"expired",
+		);
+	});
+
 	test("waiting, then approved, then taken once", () => {
 		const t = setup();
 		const { challenge } = start(t);

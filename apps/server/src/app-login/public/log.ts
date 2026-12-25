@@ -1,4 +1,5 @@
 import type { PasskeyRefusal } from "@neo/shared";
+import { stillRuns } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { writeAudit } from "../../auth/audit.js";
 import type { Db } from "../../db/open.js";
@@ -69,7 +70,7 @@ export function createSignInLog(db: Db, clock: () => number): SignInLog {
 	>();
 	const forget = <T>(map: Map<string, T>, until: (value: T) => number) => {
 		for (const [key, value] of map)
-			if (until(value) <= clock()) map.delete(key);
+			if (!stillRuns(until(value), clock(), LOG_SPAN_MS)) map.delete(key);
 	};
 
 	return {

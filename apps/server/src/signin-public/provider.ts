@@ -63,7 +63,9 @@ function signInPolicy(account: ProviderInput["account"]) {
 		new Check("too_old", "the sign-in is too old", (ctx) => {
 			const session = ctx.oidc.session;
 			if (!session?.accountId) return false;
-			return Date.now() / 1000 - (session.loginTs ?? 0) > SSO_MS / 1000;
+			// a sign-in from the future was made while the clock was ahead
+			const age = Date.now() / 1000 - (session.loginTs ?? 0);
+			return age < 0 || age > SSO_MS / 1000;
 		}),
 	);
 	return policy;

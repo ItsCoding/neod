@@ -266,6 +266,17 @@ describe("the sign-in provider", () => {
 		expect(late.asked.length).toBeGreaterThan(0);
 	});
 
+	test("a sign-in made while the clock was ahead is asked for again once the clock is right", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const t0 = Date.parse("2027-01-01T10:00:00Z");
+		vi.setSystemTime(t0 + 5 * 60_000);
+		const { browser } = await start();
+		const agent = browser();
+		await redeem(agent);
+		vi.setSystemTime(t0);
+		expect((await redeem(agent, TWO)).asked.length).toBeGreaterThan(0);
+	});
+
 	test("a session whose person may not use an app is asked again there, and gets no code", async () => {
 		const { browser, denied } = await start();
 		denied.add(`${ROBIN.sub} ${TWO.client_id}`);

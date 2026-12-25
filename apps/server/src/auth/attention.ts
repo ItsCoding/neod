@@ -3,7 +3,7 @@
  * made to wait, a changed second factor or passkey, a new passkey for outside. No address is named; the audit log has them.
  */
 import type { AttentionItem } from "@neo/shared";
-import { and, asc, gt, inArray } from "drizzle-orm";
+import { and, asc, gt, inArray, lte } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { audit, loginDevice } from "../db/schema.js";
 
@@ -44,6 +44,7 @@ export function signInEvents(db: Db, now: number): AttentionItem[] {
 			.where(
 				and(
 					gt(audit.ts, since),
+					lte(audit.ts, now),
 					inArray(audit.action, [...Object.keys(CHANGES), SLOWED, OUTSIDE]),
 				),
 			)
@@ -58,7 +59,9 @@ export function signInEvents(db: Db, now: number): AttentionItem[] {
 		.from(loginDevice)
 		.orderBy(asc(loginDevice.createdAt))
 		.all();
-	const fresh = later.filter((d) => d.approvedAt > since);
+	const fresh = later.filter(
+		(d) => d.approvedAt > since && d.approvedAt <= now,
+	);
 	if (fresh.length > 0) {
 		const names = fresh.slice(-NAMES_SHOWN).map((d) => d.name);
 		items.push(

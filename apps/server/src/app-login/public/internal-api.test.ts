@@ -341,6 +341,10 @@ describe("neod's socket for the public sign-in", () => {
 		clock.now += 60_000;
 		await api.event("client-secret", id);
 		expect(said()).toHaveLength(4);
+		// the last one was written while the clock was ahead
+		clock.now -= 86_400_000;
+		await api.event("client-secret", id);
+		expect(said()).toHaveLength(5);
 	});
 
 	test("while neod has no passkeys for outside, a sign-in is said to be off", async () => {

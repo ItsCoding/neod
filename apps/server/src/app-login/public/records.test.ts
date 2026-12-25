@@ -208,4 +208,22 @@ describe("the provider's records", () => {
 		clock.now += 61_000;
 		expect(records.upsert("Grant", "one-more", {}, 600)).toBe("stored");
 	});
+
+	test("what was written while the clock was ahead has run out once the clock is right again", () => {
+		const { records, clock } = setup();
+		const right = clock.now;
+		clock.now = right + 86_400_000;
+		records.upsert("AuthorizationCode", "the-code", code(), 60);
+		records.upsert("Session", "the-session", { accountId: "sam" }, 600);
+		records.endFor("robin");
+		clock.now = right;
+		expect(records.find("AuthorizationCode", "the-code")).toBeNull();
+		expect(records.consume("AuthorizationCode", "the-code")).toBe(false);
+		expect(records.find("Session", "the-session")).toBeNull();
+		// nor does an end noted then keep anybody out now
+		expect(records.endedAt("robin")).toBeNull();
+		// one that is written now is as good as ever
+		records.upsert("AuthorizationCode", "another", code(), 60);
+		expect(records.consume("AuthorizationCode", "another")).toBe(true);
+	});
 });
