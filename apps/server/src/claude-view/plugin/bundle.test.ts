@@ -72,6 +72,10 @@ describe("the embedded bundle", () => {
 				"47a8249608160ff80fe069e11979ad28669cc10ccb66e196756df075122032c4",
 			"1.9.0":
 				"f0431eed8243bf61d28f94492d278782fbb76861eeefe915d9f2ef8ab0df306a",
+			"1.10.0":
+				"c6f0488b922bd8ddecc17f9210b26947055d0f62bf487f6629f5269761498f78",
+			"1.11.0":
+				"5d9d931cc8a179744d63db739dd8b8ede3c687b1e274f59325acb6c4daad5474",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -143,6 +147,10 @@ describe("the embedded bundle", () => {
 		]) {
 			expect(text).toContain("only for a project you answered Yes");
 			expect(text).toContain("Before an answer only the folder's name");
+			// what leaves a computer also without a Yes
+			expect(text).toContain(
+				"A No or Only facts you answered is remembered and said to neod again, by the folder's random id",
+			);
 			expect(text).not.toContain("metadata only");
 		}
 		expect(manifest.userConfig.memory_token.sensitive).toBe(true);
@@ -177,8 +185,8 @@ describe("the embedded bundle", () => {
 		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
-	it("is version 1.9.0 and carries the mod from its one source, the hooks beside the module", () => {
-		expect(BUNDLE.version).toBe("1.9.0");
+	it("is version 1.11.0 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.11.0");
 		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
 		expect(mod?.content).toBe(
 			readFileSync(

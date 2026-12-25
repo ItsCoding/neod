@@ -13,6 +13,8 @@ const NOBODY =
 	"Not written: nobody is at the terminal to say yes, so nothing was sent.";
 const ONLY_FULL =
 	"Writing into Agent files needs a full Yes for this folder; neod does not take its texts.";
+const HELD_BACK =
+	"neod holds this project back, so nothing was sent. The owner decides in neod: Memory, Computers.";
 
 interface Shown {
 	exists: boolean;
@@ -32,6 +34,8 @@ export async function mayNotChange(
 ): Promise<string | undefined> {
 	if (!rt.interactive) return NOBODY;
 	if ((await loadProjects($))[localId]?.answer !== "yes") return ONLY_FULL;
+	// neod would refuse the file: it is not handed over
+	if (rt.server.get(localId)?.heldBack) return HELD_BACK;
 	return;
 }
 

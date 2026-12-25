@@ -418,7 +418,12 @@ describe("only what the owner said Yes to", () => {
 			});
 			expect(byName.json()).toEqual({ stop: true, answer: null });
 			const byFolder = await laptop.send(all);
-			expect(byFolder.json()).toEqual({ stop: true, answer });
+			// held back: its own Yes stands, and what forbids is the newer connection's answer
+			expect(byFolder.json()).toEqual({
+				stop: true,
+				answer: "yes",
+				heldBack: { answer, at: app.h.clock.now },
+			});
 			expect(rows()).toHaveLength(0);
 		},
 	);
@@ -432,8 +437,12 @@ describe("only what the owner said Yes to", () => {
 		const project = app.h.db.select().from(memoryProject).all()[0]?.id;
 		expect((await laptop.send(all)).json()).toEqual({
 			stop: true,
-			answer: "no",
+			answer: "yes",
+			heldBack: { answer: "no", at: app.h.clock.now },
 		});
+		// only an answer given after the No can be counted over it
+		app.h.clock.now += 1000;
+		await laptop.folder.answer("yes");
 		await app.confirm();
 		await app.run("memory.computers.countNow", {
 			device: laptop.device,

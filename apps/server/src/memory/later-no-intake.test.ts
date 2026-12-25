@@ -196,7 +196,12 @@ describe("an older connection after a later No", () => {
 		const { answer, send } = await twoConnections();
 		await answer("no");
 		const before = held();
-		const stop = { stop: true, answer: "no" };
+		// not an answer of this connection: it keeps its Yes, and is told it is held back
+		const stop = {
+			stop: true,
+			answer: "yes",
+			heldBack: { answer: "no", at: app.h.clock.now },
+		};
 		expect(await send.rows()).toEqual(stop);
 		expect(await send.notes()).toEqual(stop);
 		expect(await send.activity()).toEqual(stop);
@@ -211,7 +216,11 @@ describe("an older connection after a later No", () => {
 		const { answer, send } = await twoConnections();
 		await answer("facts");
 		const before = held();
-		const stop = { stop: true, answer: "facts" };
+		const stop = {
+			stop: true,
+			answer: "yes",
+			heldBack: { answer: "facts", at: app.h.clock.now },
+		};
 		expect(await send.rows()).toEqual(stop);
 		expect(await send.notes()).toEqual(stop);
 		expect((await send.file()).isError).toBe(true);

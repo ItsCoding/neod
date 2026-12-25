@@ -65,6 +65,7 @@ import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
 import type { Transport } from "./index/transport.js";
+import { heldAttention } from "./installation.js";
 import { createKeep, type Keep } from "./keep.js";
 import {
 	createActivityKeys,
@@ -949,7 +950,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		counts,
 		github,
 		attention: withAnswersLine(
-			() => [...limits(), ...(pages?.attention() ?? [])],
+			() => [...limits(), ...(pages?.attention() ?? []), ...heldAttention(db)],
 			restore,
 		),
 		agentFiles,

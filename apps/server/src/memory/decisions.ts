@@ -94,6 +94,13 @@ export const Decision = z.discriminatedUnion("kind", [
 		revision: z.number().int().nonnegative(),
 		at: At,
 	}),
+	/** A folder's No or Only facts said again, where a newer Yes of the same computer stands. */
+	z.object({
+		kind: z.literal("again"),
+		answer: z.enum(["no", "facts"]),
+		...Folder.shape,
+		at: At,
+	}),
 	/** "No on all computers", with the folders that were in the project: they may sit elsewhere in an older database. */
 	z.object({
 		kind: z.literal("blocked"),
@@ -111,6 +118,27 @@ export const Decision = z.discriminatedUnion("kind", [
 	}),
 	/** A computer's access was removed. */
 	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
+	/** Two connections are the same computer, or no longer, as the owner said. */
+	z.object({
+		kind: z.enum(["same", "notSame"]),
+		device: MemoryId,
+		as: MemoryId,
+		at: At,
+	}),
+	/** The owner let the answer of `by` count for a folder of `device`, up to `level`; `unlifted`: it no longer does. */
+	z.object({
+		kind: z.literal("lifted"),
+		...Folder.shape,
+		by: MemoryId,
+		level: z.union([z.literal(1), z.literal(2)]),
+		at: At,
+	}),
+	z.object({
+		kind: z.literal("unlifted"),
+		...Folder.shape,
+		by: MemoryId,
+		at: At,
+	}),
 	/** What computers had reported by then was deleted, as `what` names it. */
 	z.object({ kind: z.literal("activity"), what: MemoryDelete, at: At }),
 	/** The counts of folders answered No were deleted. */

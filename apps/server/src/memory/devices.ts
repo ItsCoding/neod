@@ -5,7 +5,12 @@ import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
 import { memoryDevice, memoryLift, memorySame } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
-import { connectionsOf, installationHash, installed } from "./installation.js";
+import {
+	connectionsOf,
+	installationHash,
+	installed,
+	settleHolds,
+} from "./installation.js";
 
 // The computers with access, and the one-time code of "Add a computer". A computer's token is an `api_token` of kind
 // `memory-device`; only its hash is stored. Removing access sets `revoked_at` and keeps the row, which its sessions name.
@@ -109,6 +114,34 @@ export function createDevices(deps: {
 			allowShell: false,
 			lifetime: "none",
 		});
+	const link = (deviceId: string, as: string) =>
+		void db
+			.insert(memorySame)
+			.values({ deviceId, asId: as })
+			.onConflictDoNothing()
+			.run();
+	const unlink = (deviceId: string, as: string) =>
+		db.transaction(() => {
+			for (const [one, other] of [
+				[deviceId, as],
+				[as, deviceId],
+			] as const)
+				db.delete(memorySame)
+					.where(and(eq(memorySame.deviceId, one), eq(memorySame.asId, other)))
+					.run();
+			// what was counted through the link ends with it, also if the link is made again
+			for (const lift of db.select().from(memoryLift).all())
+				if (!connectionsOf(db, lift.deviceId).has(lift.byDevice))
+					db.delete(memoryLift)
+						.where(
+							and(
+								eq(memoryLift.deviceId, lift.deviceId),
+								eq(memoryLift.localId, lift.localId),
+								eq(memoryLift.byDevice, lift.byDevice),
+							),
+						)
+						.run();
+		});
 	const byToken = (tokenId: string) =>
 		db
 			.select()
@@ -154,45 +187,33 @@ export function createDevices(deps: {
 						createdAt: clock(),
 					})
 					.run();
-				if (installation) installed(db, device, installationHash(installation));
+				if (installation) {
+					installed(db, device, installationHash(installation));
+					settleHolds(db, clock());
+				}
 				return { device, token: made.token };
 			});
 		},
-		installed: (deviceId, installation) =>
-			installed(db, deviceId, installationHash(installation)),
+		installed(deviceId, installation) {
+			if (installed(db, deviceId, installationHash(installation)))
+				settleHolds(db, clock());
+		},
 		same(deviceId, as) {
 			if (!byId(deviceId) || !byId(as))
 				throw new NeoError("NOT_FOUND", "No such computer");
 			if (deviceId === as)
 				throw new NeoError("INVALID", "Choose another computer");
-			db.insert(memorySame)
-				.values({ deviceId, asId: as })
-				.onConflictDoNothing()
-				.run();
+			deps.record?.({ kind: "same", device: deviceId, as, at: clock() });
+			db.transaction(() => {
+				link(deviceId, as);
+				settleHolds(db, clock());
+			});
 		},
 		notSame(deviceId, as) {
+			deps.record?.({ kind: "notSame", device: deviceId, as, at: clock() });
 			db.transaction(() => {
-				for (const [one, other] of [
-					[deviceId, as],
-					[as, deviceId],
-				] as const)
-					db.delete(memorySame)
-						.where(
-							and(eq(memorySame.deviceId, one), eq(memorySame.asId, other)),
-						)
-						.run();
-				// what was counted through the link ends with it, also if the link is made again
-				for (const lift of db.select().from(memoryLift).all())
-					if (!connectionsOf(db, lift.deviceId).has(lift.byDevice))
-						db.delete(memoryLift)
-							.where(
-								and(
-									eq(memoryLift.deviceId, lift.deviceId),
-									eq(memoryLift.localId, lift.localId),
-									eq(memoryLift.byDevice, lift.byDevice),
-								),
-							)
-							.run();
+				unlink(deviceId, as);
+				settleHolds(db, clock());
 			});
 		},
 		renew(deviceId) {
@@ -254,11 +275,22 @@ export function createDevices(deps: {
 				if (tokens.get(row.tokenId)?.revokedAt != null) remove(row.id);
 		},
 		enforce(decisions) {
+			/** The last word on each pair of connections. */
+			const links = new Map<
+				string,
+				Extract<Decision, { kind: "same" | "notSame" }>
+			>();
 			for (const decision of decisions) {
+				if (decision.kind === "same" || decision.kind === "notSame")
+					links.set([decision.device, decision.as].sort().join(" "), decision);
 				if (decision.kind !== "removed") continue;
 				const row = byId(decision.device);
 				if (row && row.revokedAt === null) revoke(row);
 			}
+			// a link only holds back, so one made after the backup is made again
+			for (const { kind, device, as } of links.values())
+				if (kind === "notSame") unlink(device, as);
+				else if (byId(device) && byId(as)) link(device, as);
 		},
 	};
 }

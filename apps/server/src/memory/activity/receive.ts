@@ -9,7 +9,7 @@ import {
 import type { FastifyReply } from "fastify";
 import type { ApiTokenRow, TokenService } from "../../api-tokens/service.js";
 import type { DeviceRow, Devices } from "../devices.js";
-import type { Projects } from "../projects.js";
+import { type Projects, stopFor } from "../projects.js";
 import type { Counts } from "./counts.js";
 import type { Activity } from "./store.js";
 
@@ -55,10 +55,7 @@ export function receiveActivity(
 	deps.devices.seen(device.id);
 	const gate = deps.projects.gate(device.id, localId);
 	if (!gate.allowed)
-		return reply.send({
-			stop: true,
-			answer: gate.answer,
-		} satisfies MemoryActivityReply);
+		return reply.send(stopFor(gate) satisfies MemoryActivityReply);
 	// a computer that has not heard of the answer in force may hold what was noted while there was none: it asks first
 	if ((request.data.yesAt ?? null) !== gate.yesAt)
 		return reply

@@ -3026,6 +3026,12 @@ export const memoryAnswer = sqliteTable(
 		yesAt: integer("yes_at"),
 		/** What a computer connected again holds back before it was asked here. */
 		held: text("held", { enum: ["facts"] }),
+		/** When neod last took an answer in, by its own clock. */
+		takenAt: integer("taken_at"),
+		/** When the owner last answered in neod. */
+		appAt: integer("app_at"),
+		/** How much the computer's other connections held this answer back when last looked at. */
+		heldBy: integer("held_by"),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(

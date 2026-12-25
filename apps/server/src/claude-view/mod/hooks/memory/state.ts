@@ -334,6 +334,8 @@ export interface Project extends Identity {
 	taking?: true;
 	/** neod's `yesAt` for the Yes or "Only facts" this computer goes by. */
 	yesAt?: number;
+	/** It was said here that neod holds the project back (`heldBack`), until neod no longer does. */
+	heldTold?: true;
 	/** When neod was last heard about this folder, and how far this computer's clock was from neod's then. */
 	heard?: { at: number; offset: number };
 	used: number;
@@ -376,6 +378,11 @@ export function commitFloor(project: Project): number {
 
 /** How long after the last question an answer that lets more leave takes effect. */
 export const HOLD_MS = 60_000;
+/** For a day as it is said to the person. */
+export const MONTHS =
+	"January February March April May June July August September October November December".split(
+		" ",
+	);
 
 /** Whether the answer just chosen may still be undone, and nothing of it is sent. */
 export const isHeld = (project: Project, now: number): boolean =>

@@ -34,6 +34,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device
 -- `yes_at`: when the Yes in force began (again after a block too). A computer sends nothing written before it.
 -- `held`: "facts" where a computer connected again said "Only facts" before it was asked here: it holds back, and lets
 -- nothing leave the computer.
+-- `taken_at`: when neod last took an answer in, by its own clock: what says which of two answers came first.
+-- `app_at`: when the owner last answered in neod. A No the computer only remembers from before that does not beat it.
+-- `held_by`: how much the computer's other connections held this Yes or "Only facts" back when that was last looked at
+-- (2 to facts, 3 all). When it holds back less, the Yes starts anew: what was written meanwhile stays on the computer.
 CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
@@ -46,7 +50,10 @@ CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`keep_pending` integer DEFAULT false NOT NULL,
 	`folder` text,
 	`yes_at` integer,
-	`held` text
+	`held` text,
+	`taken_at` integer,
+	`app_at` integer,
+	`held_by` integer
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_answer_device_local_unique` ON `memory_answer` (`device_id`, `local_id`);

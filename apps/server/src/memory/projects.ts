@@ -5,13 +5,15 @@ import {
 	type HelloRequest,
 	MEMORY_FOLDERS_MAX,
 	type MemoryAnswer,
+	type MemoryHeldBack,
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
-import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
+	memoryDevice,
 	memoryFact,
 	memoryGrant,
 	memoryImported,
@@ -23,7 +25,14 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
-import { answerInForce, connectionsOf, holdsBack } from "./installation.js";
+import {
+	answerInForce,
+	connectionsOf,
+	heldBack,
+	holdsBack,
+	settleHold,
+	settleHolds,
+} from "./installation.js";
 
 // Projects and the owner's answers. A folder of a computer (its random id) belongs to one project; the answer counts per
 // computer and project. A project blocked in the app ("No on all computers") answers No to every computer, and so does every
@@ -54,7 +63,19 @@ export type Gate =
 			store: "keep" | "facts";
 			yesAt: number | null;
 	  }
-	| { allowed: false; answer: MemoryAnswer | null };
+	/** `heldBack`: the answer is the connection's own; another connection of the computer forbids. */
+	| {
+			allowed: false;
+			answer: MemoryAnswer | null;
+			heldBack?: MemoryHeldBack;
+	  };
+
+/** The reply that stops a computer's sending, with why as the gate says it. */
+export const stopFor = (gate: Extract<Gate, { allowed: false }>) => ({
+	stop: true as const,
+	answer: gate.answer,
+	...(gate.heldBack && { heldBack: gate.heldBack }),
+});
 
 /** The answers under which rows of a folder leave its computer: Yes and "Only facts". */
 const sends = (answer: MemoryAnswer | null): boolean =>
@@ -203,6 +224,7 @@ export function createProjects(deps: {
 			.get() !== undefined;
 
 	const view = (deviceId: string, localId: string): AnswerReply => {
+		settleHold(db, clock(), deviceId, localId);
 		const entry = entryOf(deviceId, localId) as Entry;
 		const blocked = projectOf(entry.projectId)?.blocked === true;
 		const take =
@@ -210,6 +232,7 @@ export function createProjects(deps: {
 			entry.answer === "facts" &&
 			deps.takesFacts?.() &&
 			answerInForce(db, entry.projectId, deviceId, "facts") === "facts";
+		const held = heldBack(db, entry.projectId, deviceId);
 		return {
 			localId,
 			answer: blocked ? "no" : entry.answer,
@@ -220,6 +243,7 @@ export function createProjects(deps: {
 			...(!blocked && sends(entry.answer) && entry.yesAt !== null
 				? { yesAt: entry.yesAt }
 				: {}),
+			...(held && { heldBack: held }),
 		};
 	};
 
@@ -261,23 +285,103 @@ export function createProjects(deps: {
 						(a, b) => Number(hasSessions(b.id)) - Number(hasSessions(a.id)),
 					);
 
-	/** Sets the answer on every folder of this computer in the project. */
+	/**
+	 * A No (3) or "Only facts" (2) said of a folder, new or again: what the owner counted of that folder or its project no
+	 * longer stands beyond it, and nothing counted over that very answer stands at all.
+	 */
+	function overtake(
+		deviceId: string,
+		localId: string,
+		projectId: string | undefined,
+		level: 2 | 3,
+	) {
+		const group = [...connectionsOf(db, deviceId)];
+		const lifts = db
+			.select()
+			.from(memoryLift)
+			.where(inArray(memoryLift.deviceId, group))
+			.all();
+		for (const lift of lifts) {
+			const itself = lift.deviceId === deviceId && lift.localId === localId;
+			const near =
+				lift.localId === localId ||
+				entryOf(lift.deviceId, lift.localId)?.projectId === projectId;
+			if (!itself && !(near && lift.level < level)) continue;
+			// written down before it counts: an older database must not bring the lift back
+			deps.record?.({
+				kind: "unlifted",
+				device: lift.deviceId,
+				folder: lift.localId,
+				by: lift.byDevice,
+				at: clock(),
+			});
+			db.delete(memoryLift)
+				.where(
+					and(
+						eq(memoryLift.deviceId, lift.deviceId),
+						eq(memoryLift.localId, lift.localId),
+						eq(memoryLift.byDevice, lift.byDevice),
+					),
+				)
+				.run();
+		}
+	}
+
+	/**
+	 * A No or "Only facts" said again goes into the list that survives a restore where a newer Yes of the same computer
+	 * stands: an older database would let the owner count that one over the first saying. Once: the answer is then the
+	 * newer word, so the list does not grow with every hello.
+	 */
+	function saidAgain(entry: Entry, answer: "no" | "facts") {
+		const level = answer === "no" ? 3 : 2;
+		const newer = db
+			.select()
+			.from(memoryAnswer)
+			.where(
+				inArray(memoryAnswer.deviceId, [...connectionsOf(db, entry.deviceId)]),
+			)
+			.all()
+			.some(
+				(other) =>
+					other.deviceId !== entry.deviceId &&
+					(other.localId === entry.localId ||
+						other.projectId === entry.projectId) &&
+					sends(other.answer) &&
+					holdsBack(other) < level &&
+					(other.takenAt ?? 0) > (entry.takenAt ?? 0),
+			);
+		if (newer)
+			deps.record?.({
+				kind: "again",
+				answer,
+				device: entry.deviceId,
+				folder: entry.localId,
+				at: clock(),
+			});
+	}
+
+	/** Sets the answer on every folder of this computer in the project. `said`: somebody said it now, also if unchanged. */
 	function apply(
 		projectId: string,
 		deviceId: string,
 		answer: MemoryAnswer,
 		older: boolean | undefined,
 		by: "device" | "app",
+		said = true,
 	) {
 		const blocked = projectOf(projectId)?.blocked === true;
 		for (const entry of entriesIn(projectId)) {
 			if (entry.deviceId !== deviceId) continue;
+			if (answer === "no" || answer === "facts")
+				overtake(deviceId, entry.localId, projectId, answer === "no" ? 3 : 2);
 			const given = sends(answer) && entry.answer !== answer;
 			// wanted older sessions belong to the Yes they were answered under
 			const kept = entry.answer === "yes" ? entry.older : null;
 			const wanted = answer === "yes" ? (older ?? kept) : null;
 			const changed = entry.answer !== answer || entry.older !== wanted;
 			const revision = entry.revision + (changed ? 1 : 0);
+			if (said && !changed && (answer === "no" || answer === "facts"))
+				saidAgain(entry, answer);
 			// what stops sending is written down before it counts
 			if (
 				entry.answer !== answer &&
@@ -311,6 +415,8 @@ export function createProjects(deps: {
 					keepPending,
 					folder: answer === "no" ? null : entry.folder,
 					...(changed ? { revision, decidedAt: clock(), decidedIn: by } : {}),
+					...(changed || said ? { takenAt: clock() } : {}),
+					...(by === "app" && said ? { appAt: clock() } : {}),
 				})
 				.where(whereEntry(entry))
 				.run();
@@ -361,7 +467,7 @@ export function createProjects(deps: {
 		});
 		if (!target) return own.id;
 		join(own.id, target.id);
-		apply(target.id, deviceId, "yes", older, by);
+		apply(target.id, deviceId, "yes", older, by, false);
 		return target.id;
 	}
 
@@ -481,7 +587,23 @@ export function createProjects(deps: {
 				for (const { localId, answer, revision, age } of holds) {
 					let entry = entryOf(deviceId, localId);
 					const made = !entry;
+					const level = answer === "no" ? 3 : 2;
+					overtake(deviceId, localId, entry?.projectId, level);
+					const given = Math.max(0, clock() - age);
+					// the owner answered in neod after the computer did: that stands
+					const settled = db
+						.select({ at: memoryAnswer.appAt })
+						.from(memoryAnswer)
+						.where(
+							and(
+								eq(memoryAnswer.localId, localId),
+								inArray(memoryAnswer.deviceId, group),
+								gt(memoryAnswer.appAt, given),
+							),
+						)
+						.get();
 					if (!entry) {
+						if (settled) continue;
 						// the project of another connection's same folder, one with conversations first
 						const known = db
 							.select()
@@ -511,14 +633,23 @@ export function createProjects(deps: {
 							.run();
 						entry = entryOf(deviceId, localId) as Entry;
 					}
+					// said again: as new as now, for what was said before what
+					if (holdsBack(entry) >= level) {
+						saidAgain(entry, answer);
+						db.update(memoryAnswer)
+							.set({ takenAt: clock() })
+							.where(whereEntry(entry))
+							.run();
+						continue;
+					}
 					// what neod has decided since counts
-					if (!made && entry.revision >= revision) continue;
-					if (holdsBack(entry) >= (answer === "no" ? 3 : 2)) continue;
+					if (settled || (!made && entry.revision >= revision)) continue;
 					const next = Math.max(revision, entry.revision + 1);
 					const decided = {
 						revision: next,
-						decidedAt: Math.max(0, clock() - age),
+						decidedAt: given,
 						decidedIn: "device" as const,
+						takenAt: clock(),
 					};
 					// "Only facts" where no Yes stands holds back, and lets nothing leave the computer
 					if (answer === "facts" && entry.answer !== "yes") {
@@ -551,6 +682,7 @@ export function createProjects(deps: {
 						.where(whereEntry(entry))
 						.run();
 				}
+				settleHolds(db, clock());
 			});
 		},
 
@@ -568,12 +700,29 @@ export function createProjects(deps: {
 						"CONFLICT",
 						"The project is under No on all computers",
 					);
+				const device = db
+					.select({ revokedAt: memoryDevice.revokedAt })
+					.from(memoryDevice)
+					.where(eq(memoryDevice.id, deviceId))
+					.get();
+				if (device?.revokedAt !== null)
+					throw new NeoError("CONFLICT", "This connection was removed");
 				const now = Math.max(...own.map(holdsBack));
 				if (now === 0)
 					throw new NeoError(
 						"INVALID",
 						"This computer has not answered for the project",
 					);
+				// no click counts anything over a block
+				if (heldBack(db, projectId, deviceId)?.answer === "blocked")
+					throw new NeoError(
+						"CONFLICT",
+						"A project of this computer is under No on all computers",
+					);
+				// when neod took the answer in that is to count; unknown counts as long ago
+				const said = Math.min(
+					...own.filter((e) => holdsBack(e) === now).map((e) => e.takenAt ?? 0),
+				);
 				const group = connectionsOf(db, deviceId);
 				const entries = db
 					.select()
@@ -593,7 +742,21 @@ export function createProjects(deps: {
 						holdsBack(entry) <= now
 					)
 						continue;
+					// only what was said before it: a later No, or one of the same moment, holds
+					if ((entry.takenAt ?? said) >= said)
+						throw new NeoError(
+							"CONFLICT",
+							`This computer said ${holdsBack(entry) === 3 ? "No" : '"Only facts"'} after that answer`,
+						);
 					const lift = { level: now, revision: entry.revision };
+					deps.record?.({
+						kind: "lifted",
+						device: entry.deviceId,
+						folder: entry.localId,
+						by: deviceId,
+						level: now === 1 ? 1 : 2,
+						at: clock(),
+					});
 					db.insert(memoryLift)
 						.values({
 							deviceId: entry.deviceId,
@@ -611,6 +774,7 @@ export function createProjects(deps: {
 						})
 						.run();
 				}
+				settleHolds(db, clock());
 			});
 		},
 
@@ -645,6 +809,7 @@ export function createProjects(deps: {
 						.run();
 				if (answer === "yes")
 					tryJoin(own.id, deviceId, request.older, "device");
+				settleHolds(db, clock());
 				return view(deviceId, localId);
 			}),
 
@@ -677,11 +842,14 @@ export function createProjects(deps: {
 		},
 
 		gate(deviceId, localId) {
+			settleHold(db, clock(), deviceId, localId);
 			const entry = entryOf(deviceId, localId);
 			if (!entry) return { allowed: false, answer: null };
 			if (projectOf(entry.projectId)?.blocked !== false)
 				return { allowed: false, answer: "no" };
 			const { projectId, yesAt } = entry;
+			const held = heldBack(db, projectId, deviceId);
+			if (held) return { allowed: false, answer: entry.answer, heldBack: held };
 			const answer = answerInForce(db, projectId, deviceId, entry.answer);
 			if (answer === "yes")
 				return { allowed: true, projectId, store: "keep", yesAt };
@@ -698,9 +866,12 @@ export function createProjects(deps: {
 						"This computer has no folder in the project",
 					);
 				apply(projectId, deviceId, answer, older, "app");
-				return answer === "yes"
-					? tryJoin(projectId, deviceId, older, "app")
-					: projectId;
+				const now =
+					answer === "yes"
+						? tryJoin(projectId, deviceId, older, "app")
+						: projectId;
+				settleHolds(db, clock());
+				return now;
 			}),
 
 		answerInApp(projectId, deviceId, answer) {
@@ -714,9 +885,12 @@ export function createProjects(deps: {
 					);
 				if (!project.blocked || answer === "no") {
 					apply(projectId, deviceId, answer, undefined, "app");
-					return answer === "yes"
-						? tryJoin(projectId, deviceId, undefined, "app")
-						: projectId;
+					const now =
+						answer === "yes"
+							? tryJoin(projectId, deviceId, undefined, "app")
+							: projectId;
+					settleHolds(db, clock());
+					return now;
 				}
 				for (const each of [project, ...siblings(project)])
 					for (const other of new Set(
@@ -726,6 +900,7 @@ export function createProjects(deps: {
 							apply(each.id, other, "no", undefined, "app");
 				apply(projectId, deviceId, answer, undefined, "app");
 				block(projectId, false, true);
+				settleHolds(db, clock());
 				return (entryOf(deviceId, own.localId) as Entry).projectId;
 			});
 		},
@@ -751,8 +926,22 @@ export function createProjects(deps: {
 				>();
 				/** The folders each project had when it was blocked. */
 				const held = new Map<string, { device: string; folder: string }[]>();
+				/** The last word on each lift. */
+				const lifted = new Map<
+					string,
+					Extract<Decision, { kind: "lifted" | "unlifted" }>
+				>();
+				/** The last time each No or "Only facts" was said again. */
+				const again = new Map<string, Extract<Decision, { kind: "again" }>>();
 				for (const d of decisions) {
-					if (d.kind === "no" || d.kind === "facts" || d.kind === "later") {
+					if (d.kind === "again") again.set(`${d.device} ${d.folder}`, d);
+					else if (d.kind === "lifted" || d.kind === "unlifted")
+						lifted.set(`${d.device} ${d.folder} ${d.by}`, d);
+					else if (
+						d.kind === "no" ||
+						d.kind === "facts" ||
+						d.kind === "later"
+					) {
 						const key = `${d.device} ${d.folder}`;
 						if ((answers.get(key)?.revision ?? -1) < d.revision)
 							answers.set(key, d);
@@ -783,6 +972,7 @@ export function createProjects(deps: {
 							older: null,
 							revision: d.revision,
 							decidedAt: d.at,
+							takenAt: d.at,
 							keepPending:
 								entry.keepPending ||
 								(entry.answer === "yes" &&
@@ -792,6 +982,34 @@ export function createProjects(deps: {
 						})
 						.where(whereEntry(entry))
 						.run();
+				}
+				// said again after the older database was saved: as new as that
+				for (const d of again.values()) {
+					const entry = entryOf(d.device, d.folder);
+					if (
+						!entry ||
+						holdsBack(entry) < (d.answer === "no" ? 3 : 2) ||
+						(entry.takenAt ?? 0) >= d.at
+					)
+						continue;
+					db.update(memoryAnswer)
+						.set({ takenAt: d.at })
+						.where(whereEntry(entry))
+						.run();
+				}
+				// an older database never counts more from the list: a lift it has goes, or counts as far as it did last
+				for (const d of lifted.values()) {
+					const lift = and(
+						eq(memoryLift.deviceId, d.device),
+						eq(memoryLift.localId, d.folder),
+						eq(memoryLift.byDevice, d.by),
+					);
+					if (d.kind === "unlifted") db.delete(memoryLift).where(lift).run();
+					else
+						db.update(memoryLift)
+							.set({ level: d.level })
+							.where(and(lift, lt(memoryLift.level, d.level)))
+							.run();
 				}
 				for (const d of blocks.values()) {
 					if (d.kind !== "blocked" && d.kind !== "unblocked") continue;
@@ -807,11 +1025,15 @@ export function createProjects(deps: {
 						else startAnew(id, d.at);
 					}
 				}
+				settleHolds(db, clock());
 			});
 		},
 
 		block: (projectId, blocked) =>
-			db.transaction(() => block(projectId, blocked, true)),
+			db.transaction(() => {
+				block(projectId, blocked, true);
+				settleHolds(db, clock());
+			}),
 
 		keep(projectId, deviceId) {
 			db.update(memoryAnswer)

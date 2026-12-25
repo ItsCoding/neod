@@ -54,6 +54,22 @@ export class Neod {
 	>();
 	/** neod's clock: the computer's, once one is attached. */
 	clock = () => START;
+	/** What the same computer said over another connection, or a block, which holds this one back. */
+	heldBack:
+		| { answer: "no" | "facts"; at: number }
+		| { answer: "blocked" }
+		| undefined = undefined;
+
+	/** The hold ends, as neod does it: every Yes it held starts anew. */
+	release() {
+		this.heldBack = undefined;
+		for (const project of this.answers.values()) {
+			if (project.answer !== "yes" && project.answer !== "facts") continue;
+			project.yesAt = Math.max(this.clock(), (project.yesAt ?? -1) + 1);
+			project.older = null;
+			project.revision++;
+		}
+	}
 	/** What `hello` says of the import from claude-mem; undefined: the owner has not asked for it. */
 	claudeMem: { names: string[]; skip?: string[]; run: number } | undefined =
 		undefined;
@@ -168,7 +184,25 @@ export class Neod {
 	}
 
 	private view(localId: string) {
-		return { localId, ...this.told(localId), now: this.clock() };
+		const told = this.told(localId);
+		const held =
+			told.answer === "yes" || told.answer === "facts"
+				? this.heldBack
+				: undefined;
+		return {
+			localId,
+			...told,
+			now: this.clock(),
+			...(held ? { heldBack: held } : {}),
+		};
+	}
+
+	/** The reply that stops a delivery while neod holds this connection back; undefined: nothing holds it. */
+	private holding(localId: string) {
+		const { answer } = this.project(localId);
+		return this.heldBack && (answer === "yes" || answer === "facts")
+			? { stop: true as const, answer, heldBack: this.heldBack }
+			: undefined;
 	}
 
 	all(): MemoryRow[] {
@@ -279,6 +313,8 @@ export class Neod {
 			const sent = data as NotesRequest;
 			this.noted.push(sent);
 			if (typeof this.notesReply === "object") return this.notesReply;
+			const held = this.holding(sent.localId);
+			if (held) return held;
 			const project = this.project(sent.localId);
 			if (project.answer !== "yes")
 				return { stop: true, answer: project.answer };
@@ -302,6 +338,8 @@ export class Neod {
 			if (this.importReply) return this.importReply;
 			if ("found" in sent) return { wanted: this.claudeMem ?? null };
 			if (sent.localId !== undefined) {
+				const held = this.holding(sent.localId);
+				if (held) return held;
 				const project = this.project(sent.localId);
 				if (project.answer !== "yes")
 					return { stop: true, answer: project.answer };
@@ -329,6 +367,8 @@ export class Neod {
 		}
 		if (path === "activity") {
 			const sent = data as MemoryActivityRequest;
+			const held = this.holding(sent.localId);
+			if (held) return held;
 			const project = this.project(sent.localId);
 			if (project.answer !== "yes" && !this.told(sent.localId).take)
 				return { stop: true, answer: project.answer };
@@ -365,6 +405,10 @@ export class Neod {
 						}
 					: { text: "" };
 			}
+			// "Only facts" held back still takes a thing to remember
+			const held =
+				this.heldBack?.answer === "no" ? this.holding(localId) : undefined;
+			if (held) return held;
 			return approved
 				? { id: "f1", outcome: this.outcome }
 				: { stop: true, answer };
@@ -384,6 +428,8 @@ export class Neod {
 		}
 		const request = data as RowsRequest;
 		await this.onRows?.();
+		const held = this.holding(request.localId);
+		if (held) return held;
 		const project = this.project(request.localId);
 		if (project.answer !== "yes" && !this.told(request.localId).take)
 			return { stop: true, answer: project.answer };

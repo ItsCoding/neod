@@ -558,12 +558,24 @@ describe("a computer connected again", () => {
 			as: laptop.device,
 		});
 		await folder.answer("yes", { repository: REPOSITORY });
-		// the earlier connection said No last, so the new one's Yes changes nothing by itself
+		// the earlier connection says No after it: a later No holds, also against the owner's click
+		app.h.clock.now += 1_000;
 		await app.run("memory.projects.setAnswer", {
 			project: id,
 			device: laptop.device,
 			answer: "no",
 		});
+		none(await doors(), [...FACTS, ...WORDS]);
+		await app.confirm();
+		await expect(
+			app.run("memory.computers.countNow", {
+				device: again.device,
+				project: id,
+			}),
+		).rejects.toThrow("said No after that answer");
+		// answered again here, it is the newer word, and still changes nothing by itself
+		app.h.clock.now += 1_000;
+		await folder.answer("yes", { repository: REPOSITORY });
 		none(await doors(), [...FACTS, ...WORDS]);
 		await app.confirm();
 		await app.run("memory.computers.countNow", {
