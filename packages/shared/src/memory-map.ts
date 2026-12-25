@@ -32,6 +32,12 @@ export const MapNode = z.strictObject({
 	doubt: z.boolean().optional(),
 	/** How many dots a bubble stands for. */
 	count: z.number().int().nonnegative().optional(),
+	/** When it last happened or changed: what the list shows and sorts by. */
+	date: z.number().int().nonnegative().optional(),
+	/** Of a page: the note that holds it, which is what "open" goes to. */
+	note: MemoryId.optional(),
+	/** Of a fact that no longer holds: it was marked wrong, not replaced. */
+	wrong: z.boolean().optional(),
 });
 export type MapNode = z.infer<typeof MapNode>;
 

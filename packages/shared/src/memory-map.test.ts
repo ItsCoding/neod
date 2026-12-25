@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+	MapNode,
 	MemoryMap,
 	MemoryMapFilter,
 	type NewDot,
@@ -131,6 +132,30 @@ describe("what the map is", () => {
 			total: 901,
 		};
 		expect(MemoryMap.parse(map)).toEqual(map);
+	});
+
+	test("a dot may say its date, its note and that it was marked wrong", () => {
+		const dot = {
+			id: "p1",
+			kind: "page",
+			label: "Backups",
+			project: "a",
+			x: 0,
+			y: 0,
+			date: 1_790_000_000_000,
+			note: "abcdefabcdef",
+		};
+		expect(MapNode.parse(dot)).toEqual(dot);
+		const wrong = {
+			...dot,
+			kind: "fact",
+			note: undefined,
+			replaced: true,
+			wrong: true,
+		};
+		expect(MapNode.safeParse(wrong).success).toBe(true);
+		expect(MapNode.safeParse({ ...dot, note: "a b" }).success).toBe(false);
+		expect(MapNode.safeParse({ ...dot, date: -1 }).success).toBe(false);
 	});
 
 	test("a filter has its kinds and whether old ones are shown", () => {
