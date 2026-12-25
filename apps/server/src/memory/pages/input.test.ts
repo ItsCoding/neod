@@ -371,13 +371,16 @@ describe("the titles of other projects' topic pages", () => {
 		expect(JSON.stringify(input)).not.toContain("zzmarker");
 	});
 
-	test("an untitled page of such a project is not named by another", () => {
+	test("an untitled page of such a project has no title to tell, and a project that writes on it names it", () => {
 		const page = topic("a", "Untitled topic", "p2");
 		h.paragraph(page.id, "p1", "About the pond.", [
 			h.fact("p1", "The pond is filled in May"),
 		]);
 		going.add("p2");
-		expect(must().input.pages[1]).toMatchObject({ renamable: false });
+		expect(must().input.pages[1]).toMatchObject({
+			title: null,
+			renamable: true,
+		});
 	});
 });
 

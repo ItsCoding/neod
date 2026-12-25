@@ -181,14 +181,15 @@ function listPages(
 		].slice(0, TOPICS_MAX),
 	);
 	const named = (page: PageRow, title: string, told: boolean) => {
-		if (!told) return { title: null, renamable: false };
 		// a title the owner changed is theirs
 		const ours = page.titleHash === memoryTextHash(title);
-		const untitled = ours && title === MEMORY_UNTITLED_TOPIC;
+		// "Untitled topic" tells nothing, whoever made the page: whoever writes on it may name it
+		if (ours && title === MEMORY_UNTITLED_TOPIC)
+			return { title: null, renamable: written.has(page.id) };
+		if (!told) return { title: null, renamable: false };
 		return {
-			title: untitled ? null : titled(title),
-			renamable:
-				ours && (untitled ? written.has(page.id) : page.madeBy === project),
+			title: titled(title),
+			renamable: ours && page.madeBy === project,
 		};
 	};
 	topics
