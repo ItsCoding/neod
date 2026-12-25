@@ -76,6 +76,17 @@ const NOTES = {
 	next: "MARKERrnnext7qzdipper",
 };
 
+/** Those of the project that stays. */
+const KEPT_NOTES: typeof NOTES = {
+	noteTitle: "a title that stays",
+	noteText: "a note that stays",
+	noteFile: "stays",
+	asked: "what stays",
+	done: "it stays",
+	learned: "what stayed",
+	next: "staying",
+};
+
 /** One note and a summary of a session, through the route. */
 async function sendNotes(
 	computer: { token: string },
@@ -297,14 +308,15 @@ async function send() {
 	await notesOn();
 	await sendNotes(laptop, folders[0].folder, "ext-1", NOTES);
 	await sendNotes(tower, folders[1].folder, "ext-9", NOTES);
-	await sendNotes(laptop, other, "ext-2", {
-		...NOTES,
-		noteText: "a note that stays",
-	});
+	await sendNotes(laptop, other, "ext-2", KEPT_NOTES);
 	const list = await app.get<MemoryProjectSummary[]>("memory.projects.list");
 	const project = list.find((p) => p.name === NAMES.name)?.id as string;
 	const kept = list.find((p) => p.name === "keeps")?.id as string;
 	await indexed();
+	// the notes and summaries are in the search index too
+	await expect
+		.poll(async () => (await inTheIndex(NOTES)).length)
+		.toBe(Object.keys(NOTES).length);
 	return { project, kept, laptop, folders };
 }
 
@@ -628,7 +640,10 @@ test.each([
 		await other.send("ext-2", [message("u1", "a row")]);
 		await notesOn();
 		await sendNotes(laptop, site, "ext-1", NOTES);
-		await sendNotes(tower, other, "ext-2", { ...NOTES, noteText: "stays" });
+		await sendNotes(tower, other, "ext-2", KEPT_NOTES);
+		await expect
+			.poll(async () => (await inTheIndex(NOTES)).length)
+			.toBe(Object.keys(NOTES).length);
 		const stored = () =>
 			[memoryRunningNote, memoryRunningSummary].flatMap((table) =>
 				app.h.db.select().from(table).all(),
@@ -645,6 +660,8 @@ test.each([
 		expect(of(tower.device)).toHaveLength(how === "everything" ? 0 : 2);
 		const bytes = await databaseBytes();
 		for (const sealed of gone) expect(bytes.includes(sealed)).toBe(false);
+		// the markers stood in the deleted computer's notes alone
+		expect(await found(NOTES)).toEqual([]);
 	},
 	60_000,
 );

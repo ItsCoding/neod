@@ -11,6 +11,7 @@ import {
 	MemoryTitle,
 	Passage,
 } from "./memory.js";
+import { MemoryNote, MemoryRunningSummary } from "./memory-notes.js";
 
 /** What the owner writes, and the Assistant's notes. Characters are code points, as for a note. */
 export const MEMORY_FACT_TEXT_MAX = 2000;
@@ -230,6 +231,10 @@ export const MemoryAppSearchReply = MemorySearchReply.extend({
 	factsTotal: z.number().int().nonnegative().optional(),
 	chatsTotal: z.number().int().nonnegative().optional(),
 	facts: z.array(FoundFact).max(10).optional(),
+	/** Running notes and summaries that match: written by a model. `notesTotal`: of both together. */
+	notesTotal: z.number().int().nonnegative().optional(),
+	notes: z.array(MemoryNote).max(20).optional(),
+	summaries: z.array(MemoryRunningSummary).max(20).optional(),
 	chats: z
 		.array(
 			z.strictObject({

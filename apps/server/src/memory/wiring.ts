@@ -513,7 +513,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			places,
 			dirs,
 			model,
-			docs: createIndexDocs({ db, facts }),
+			docs: createIndexDocs({ db, facts, running }),
 			holds: deps.holds,
 			restoring: () => restore.pending(),
 			// the model is fetched only for a process that runs: a server without the unit downloads nothing
@@ -752,6 +752,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 								.get();
 							return found;
 						},
+						note: running.get,
+						summary: running.summary,
 					},
 				})
 			: undefined;
@@ -760,6 +762,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		views,
 		search,
+		running,
 		timeline: activityViews.timeline,
 		days: () => ({
 			zone: activityViews.zone(),
