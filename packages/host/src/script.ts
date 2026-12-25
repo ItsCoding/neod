@@ -111,8 +111,7 @@ export function collectScript(
 			child.stdin?.destroy();
 			child.kill();
 		};
-		const onAbort = () =>
-			kill(new NeoError("UNAVAILABLE", late));
+		const onAbort = () => kill(new NeoError("UNAVAILABLE", late));
 		child.stdout?.setEncoding("utf8");
 		child.stderr?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: string) => {
@@ -140,8 +139,7 @@ export function collectScript(
 		if (options.signal?.aborted) onAbort();
 		else options.signal?.addEventListener("abort", onAbort, { once: true });
 		timer = setTimeout(
-			() =>
-				kill(new NeoError("UNAVAILABLE", late)),
+			() => kill(new NeoError("UNAVAILABLE", late)),
 			options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
 		);
 		timer.unref?.();
@@ -198,8 +196,7 @@ export function collectBytes(
 			child.stdin?.destroy();
 			child.kill();
 		};
-		const onAbort = () =>
-			kill(new NeoError("UNAVAILABLE", late));
+		const onAbort = () => kill(new NeoError("UNAVAILABLE", late));
 		child.stderr?.setEncoding("utf8");
 		child.stdout?.on("data", (chunk: Buffer) => {
 			total += chunk.length;
@@ -215,8 +212,7 @@ export function collectBytes(
 		if (options.signal?.aborted) onAbort();
 		else options.signal?.addEventListener("abort", onAbort, { once: true });
 		const timer = setTimeout(
-			() =>
-				kill(new NeoError("UNAVAILABLE", late)),
+			() => kill(new NeoError("UNAVAILABLE", late)),
 			options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
 		);
 		timer.unref?.();
