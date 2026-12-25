@@ -361,6 +361,16 @@ describe("guests from the panel", () => {
 		await expect(guests().give({ id, app: code })).rejects.toMatchObject({
 			code: "NOT_FOUND",
 		});
+		// a saved server's VS Code is one more of them
+		const server = address(
+			{ kind: "vscode", id: "srv-0a1b2c3d" },
+			"code-srv-0a1b2c3d",
+		);
+		confirm();
+		await expect(guests().give({ id, app: server })).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		expect((await guests().apps()).map((a) => a.id)).toEqual([app]);
 		expect(db.select().from(appAccess).all()).toEqual([]);
 	});
 
