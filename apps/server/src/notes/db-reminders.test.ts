@@ -231,6 +231,7 @@ describe("never twice", () => {
 		void r.runAt(utc("2027-01-15", "13:00"));
 		await vi.waitFor(() => expect(r.sent).toHaveLength(3));
 		r.phone.answer = "ok";
+		r.app.clock.now = utc("2027-01-15", "13:10");
 		await r.restart();
 		await r.run();
 		expect(r.sent.slice(3).map((m) => m.body)).toEqual([
@@ -394,6 +395,7 @@ describe("nothing lost without a word", () => {
 		void r.runAt(utc("2027-01-15", "12:15"));
 		await vi.waitFor(() => expect(r.sent).toHaveLength(2));
 		r.phone.answer = "ok";
+		r.app.clock.now = utc("2027-01-15", "12:25");
 		await r.restart();
 		await r.run();
 		expect(r.sent.slice(2).map((m) => m.body)).toEqual([
@@ -641,5 +643,128 @@ describe("without a device", () => {
 		await r.run();
 		r.phone.add();
 		await vi.waitFor(() => expect(r.sent).toHaveLength(1));
+	});
+});
+
+describe("values that are well formed and nonsense", () => {
+	test("stop neither the start, the other reminders nor the other to-dos", async () => {
+		const errors: string[] = [];
+		const r = await reminderRig({ errors });
+		const day = await r.todo("day", at("12:00"), due);
+		const huge = await r.todo("huge", at("12:00"), due);
+		const far = await r.todo("far", at("12:00"), due);
+		await r.todo("good", at("12:00"), due);
+		const write = (id: string, column: string, value: unknown) =>
+			r.db.$client
+				.prepare("update note_entry set data = json_set(data, ?, json(?)) where id = ?")
+				.run(`$."${column}"`, JSON.stringify(value), id);
+		write(day, r.due, { time: false, start: "2027-99-99" });
+		write(huge, r.due, { time: true, start: 1e300 });
+		write(far, r.reminder, { remind: { at: 1e300 } });
+		const other = await r.make("todo");
+		r.db.$client
+			.prepare("update note_database set schema = '{}' where note_id = ?")
+			.run(other);
+		await r.restart();
+		await r.runAt(utc("2027-01-15", "12:00"));
+		expect(r.sent.map((m) => m.title)).toEqual(["good"]);
+		const todos = await r.dbs.todos({ days: 7 });
+		expect(todos.today.map((t) => t.title).sort()).toEqual(["far", "good"]);
+		expect(errors.join()).toContain(day);
+		expect(errors.join()).toContain(huge);
+		await r.tick(far);
+	});
+});
+
+describe("another time of day for dates without one", () => {
+	const states = (r: Awaited<ReturnType<typeof reminderRig>>) =>
+		r.db.$client
+			.prepare("select at, result from schedule_item order by at")
+			.all();
+
+	test("later: what had passed today comes after all", async () => {
+		const r = await reminderRig();
+		r.app.clock.now = utc("2027-01-15", "10:00");
+		await r.todo("today", "2027-01-15", due);
+		await r.runAt(utc("2027-01-15", "10:00"));
+		expect(r.sent).toEqual([]);
+		r.reminders.setDayTime("11:00");
+		await r.run();
+		await r.runAt(utc("2027-01-15", "11:00"));
+		expect(r.sent.map((m) => m.title)).toEqual(["today"]);
+	});
+
+	test("earlier and already over: nothing is sent", async () => {
+		const r = await reminderRig();
+		await r.todo("today", "2027-01-15", due);
+		r.app.clock.now = utc("2027-01-15", "08:30");
+		r.reminders.setDayTime("08:15");
+		await r.run();
+		await r.runAt(utc("2027-01-15", "09:00"));
+		expect(r.sent).toEqual([]);
+		expect(states(r)).toEqual([
+			{ at: utc("2027-01-15", "08:15"), result: "past" },
+		]);
+		// and later again brings it back
+		r.reminders.setDayTime("09:30");
+		await r.run();
+		await r.runAt(utc("2027-01-15", "09:30"));
+		expect(r.sent.map((m) => m.title)).toEqual(["today"]);
+	});
+});
+
+describe("a second server that starts while the first is sending", () => {
+	test("says nothing of it, and only once it is surely lost", async () => {
+		const r = await reminderRig();
+		await r.todo("A", at("12:00"), due);
+		r.phone.answer = "hang";
+		void r.runAt(utc("2027-01-15", "12:00"));
+		await vi.waitFor(() => expect(r.sent).toHaveLength(1));
+		r.phone.answer = "ok";
+		const other = r.another();
+		await other.start();
+		await other.run();
+		expect(r.sent).toHaveLength(1);
+		r.app.clock.now = utc("2027-01-15", "12:10");
+		await other.run();
+		expect(r.sent.slice(1).map((m) => m.body)).toEqual([
+			"1 reminder may not have reached you. Look at your to-dos.",
+		]);
+	});
+
+	test("tries that word again when it fails, though nothing else waits", async () => {
+		const r = await reminderRig();
+		await r.todo("A", at("12:00"), due);
+		r.phone.answer = "hang";
+		void r.runAt(utc("2027-01-15", "12:00"));
+		await vi.waitFor(() => expect(r.sent).toHaveLength(1));
+		r.phone.answer = "fail";
+		r.app.clock.now = utc("2027-01-15", "12:10");
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			await r.restart();
+			expect(r.sent).toHaveLength(2);
+			r.phone.answer = "ok";
+			r.app.clock.now = utc("2027-01-15", "12:30");
+			await vi.advanceTimersByTimeAsync(16 * MINUTE);
+			expect(r.sent).toHaveLength(3);
+			await vi.advanceTimersByTimeAsync(60 * MINUTE);
+			expect(r.sent).toHaveLength(3);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("the mark of a clock that was far ahead", () => {
+	test("is written back with the time it is read", async () => {
+		const folder = mkdtempSync(join(tmpdir(), "neo-reminders-"));
+		cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
+		const markFile = join(folder, "reminders.mark");
+		writeFileSync(markFile, String(utc("2030-01-01", "00:00")));
+		await reminderRig({ markFile });
+		expect(Number(readFileSync(markFile, "utf8"))).toBe(
+			utc("2027-01-15", "08:00"),
+		);
 	});
 });

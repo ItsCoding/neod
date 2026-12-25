@@ -68,7 +68,10 @@ export function createScheduleStore(db: Db) {
 		"update schedule_item set claimed_at = coalesce(claimed_at, ?), result = ? where kind = ? and at <= ? and (claimed_at is null or result is null)",
 	);
 	const unsettled = client.prepare(
-		"update schedule_item set result = ? where kind = ? and claimed_at is not null and result is null",
+		"update schedule_item set result = ? where kind = ? and result is null and (claimed_at < ? or claimed_at > ?)",
+	);
+	const unfinished = client.prepare(
+		"select 1 from schedule_item where kind = ? and claimed_at is not null and result is null",
 	);
 
 	return {
@@ -140,10 +143,21 @@ export function createScheduleStore(db: Db) {
 		): void => {
 			settle.run(now, result, kind, until);
 		},
-		/** What was claimed and never finished, such as at a restart in between. */
-		unsettled: (kind: string, result: string): void => {
-			unsettled.run(result, kind);
+		/**
+		 * What was claimed and never finished, such as at a stop in between: claimed longer than `longest` before now, so
+		 * that what another server is still sending is not taken for lost. Or claimed by a clock that was ahead.
+		 */
+		unsettled: (
+			kind: string,
+			result: string,
+			now: number,
+			longest: number,
+		): void => {
+			unsettled.run(result, kind, now - longest, now + longest);
 		},
+		/** Whether something is claimed and not finished. */
+		unfinished: (kind: string): boolean =>
+			unfinished.get(kind) !== undefined,
 		/** The earliest row that is still to be done, or null. Not counted: what `idle` kinds have due at `since`. */
 		nextAt: (since = 0, idle: readonly string[] = []): number | null =>
 			next.pluck().get(since, JSON.stringify(idle)) as number | null,
