@@ -149,7 +149,7 @@ describe("PublicSignInCard", () => {
 			"Who gets in here is decided in your Cloudflare Access policy, not in neod. neod checks Cloudflare’s pass on every request.",
 		);
 		within(dialog).getByText("You or a guest, known by e-mail");
-		within(dialog).getByText("Let in, marked as “external”.");
+		within(dialog).getByText("Let in. An app that is told who signed in sees them marked as “external”.");
 		expect(
 			await within(dialog).findByText(
 				"Blocked by e-mail. Now: robin@example.com, robin@example.com.",

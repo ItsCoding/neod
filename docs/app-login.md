@@ -114,8 +114,8 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
 - **What an app is told:** the guest's short name, e-mail and name, and the group `guest`.
 - **Signing out of one app** ends that app only. The guest stays signed in at `login.<zone>`, so the same browser opens the
   app again without the passkey; the page says so and leads to "Sign out everywhere".
-- **At a public address** behind Cloudflare Access, Cloudflare decides who gets in, not the apps you gave. neod tells the
-  app a guest as `external`, and refuses one who is switched off or removed.
+- **At a public address** behind Cloudflare Access, Cloudflare decides who gets in, not the apps you gave. an app that is
+  told who signed in sees a guest there as `external`, and neod refuses one who is switched off or removed.
 - **Taking away works at the next request, at home and over Tailscale:** an app taken, a guest switched off or removed, a
   passkey removed. At a public address only switching off and removing count, and "Sign out everywhere" ends nothing that
   Cloudflare holds. A connection that is already open (a websocket, a download) goes on until it ends, and a signed pass an
@@ -344,7 +344,8 @@ to where it leads or to the id its passes are made for, it answers "Try again in
 the change. A change made with the command line is loaded within a minute.
 
 - **Who is let in, and as what.** Whoever Cloudflare lets in. An e-mail address that neod knows names that person, one it
-  does not know names itself, and everybody there is in the group `external`, you too: only Cloudflare checked who it is.
+  does not know names itself. An app that is told who signed in (below) sees everybody there in the group `external`, you
+  too: only Cloudflare checked who it is.
   A person switched off or removed in neod is refused, by their e-mail address.
 - **What stops working.** Whatever Cloudflare lets through without its pass for this address is refused at every such
   name: Bypass policies, public paths and applications for one path that you made yourself in Cloudflare, and "Bypass

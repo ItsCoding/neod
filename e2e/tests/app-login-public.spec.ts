@@ -56,7 +56,11 @@ test("a public name behind Access shows who gets in and can tell its app", async
 		.click();
 	const who = page.getByRole("dialog", { name: "Who gets in" });
 	await expect(who.getByText("Behind Cloudflare Access")).toBeVisible();
-	await expect(who.getByText("Let in, marked as “external”.")).toBeVisible();
+	await expect(
+		who.getByText(
+			"Let in. An app that is told who signed in sees them marked as “external”.",
+		),
+	).toBeVisible();
 	await who.locator("label", { hasText: "Tell the app who signed in" }).click();
 	// neod has no file of what this stack publishes on the mock host, so it asks for the owner's word first
 	await who
@@ -66,7 +70,9 @@ test("a public name behind Access shows who gets in and can tell its app", async
 	await expect(
 		who.getByRole("switch", { name: "Tell the app who signed in" }),
 	).toBeChecked();
-	await expect(who.getByText("external (also for you and your guests)")).toBeVisible();
+	await expect(
+		who.getByText("external (also for you and your guests)"),
+	).toBeVisible();
 	await who.getByRole("button", { name: "Close", exact: true }).last().click();
 	await expect(page.getByText("App learns who")).toBeVisible();
 });
