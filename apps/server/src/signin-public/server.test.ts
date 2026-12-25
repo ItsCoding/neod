@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { logoSvg } from "@neo/shared";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { WRONG_SECRETS_PER_APP } from "./limits.js";
 import { createSignInServer, type SignInServer } from "./server.js";
 import {
 	authorizeUrl,
@@ -376,6 +377,92 @@ describe("the public sign-in", () => {
 		expect(answer.body).not.toContain("Use your passkey");
 	});
 
+	test("neod is told the address with the passkey, and of every code an app is given", async () => {
+		const { browser, state } = await serve();
+		const agent = browser("203.0.113.77");
+		await signIn(agent);
+		const { answer } = await authorize(agent, TWO);
+		expect(answer.location).toContain("code=");
+		await vi.waitFor(() =>
+			expect(state.signedIn).toEqual([
+				{ sub: SAM.sub, client: ONE.client_id, ip: "203.0.113.77" },
+				{ sub: SAM.sub, client: TWO.client_id, ip: "203.0.113.77" },
+			]),
+		);
+		expect(state.asked).toEqual([
+			{ client: ONE.client_id, ip: "203.0.113.77" },
+		]);
+	});
+
+	test("the ten minutes count from the passkey, also when a consent step is finished late", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const t0 = Date.parse("2027-01-01T10:00:00Z");
+		vi.setSystemTime(t0);
+		const { browser } = await serve();
+		const agent = browser();
+		const { page } = await authorize(agent, ONE, {
+			prompt: "login consent",
+		});
+		const { resumed } = await passkey(agent, page, SAM.sub);
+		const consent = resumed?.location ?? "";
+		expect(consent).toMatch(/^\/interaction\//);
+		vi.setSystemTime(t0 + 9.5 * 60_000);
+		const agreed = await agent.get(consent);
+		const done = await agent.get(agreed.location ?? "");
+		expect(done.location).toContain("code=");
+		vi.setSystemTime(t0 + 10 * 60_000 + 2_000);
+		const later = await authorize(agent, TWO, { prompt: "none" });
+		// the passkey is asked for again, which `prompt=none` cannot do
+		expect(later.answer.location).toContain("error=interaction_required");
+	});
+
+	test("a passkey answer not yet followed is over after a sign-out", async () => {
+		const { browser, state } = await serve();
+		const agent = browser();
+		const { page } = await authorize(agent);
+		const done = await post(agent, `${page}/verify`, {
+			response: { as: SAM.sub },
+		});
+		const { redirectTo } = JSON.parse(done.body) as { redirectTo: string };
+		state.ended.set(SAM.sub, Math.floor(Date.now() / 1000));
+		const resumed = await agent.get(redirectTo);
+		expect(resumed.location).toMatch(/^\/interaction\//);
+	});
+
+	test("discovery offers the one response mode the service takes", async () => {
+		const { browser } = await serve();
+		const found = await browser().get("/.well-known/openid-configuration");
+		expect(JSON.parse(found.body).response_modes_supported).toEqual(["query"]);
+	});
+
+	test("endless wrong secrets for an app stop reaching neod, the right one still goes through", async () => {
+		const { browser, state } = await serve();
+		const agent = browser();
+		const { verifier, code } = await signIn(agent);
+		const wrong = () =>
+			redeem(agent, "nothing", "x".repeat(43), ONE, {
+				authorization: basic({ ...ONE, client_secret: "wrong" })
+					.authorization as string,
+			});
+		const statuses: number[] = [];
+		for (let n = 0; n < WRONG_SECRETS_PER_APP; n += 1)
+			statuses.push((await wrong()).status);
+		expect(new Set(statuses)).toEqual(new Set([401]));
+		const before = state.calls.length;
+		for (let n = 0; n < 20; n += 1) expect((await wrong()).status).toBe(429);
+		// at most one look, for a secret that was made anew
+		expect(
+			state.calls.slice(before).filter((c) => c === "client").length,
+		).toBeLessThanOrEqual(1);
+		const right = await redeem(agent, code as string, verifier);
+		expect(right.status).toBe(200);
+		// another app is not held by this one's
+		const other = await signIn(browser(), TWO);
+		expect(
+			(await redeem(agent, other.code as string, other.verifier, TWO)).status,
+		).toBe(200);
+	}, 60_000);
+
 	test("a post from another origin changes nothing", async () => {
 		const { browser, state } = await serve();
 		const agent = browser();
@@ -652,7 +739,7 @@ describe("the public sign-in", () => {
 		const { browser, state } = await serve();
 		const agent = browser();
 		const { verifier, code } = await signIn(agent);
-		for (let i = 0; i < 320; i++) {
+		for (let i = 0; i < WRONG_SECRETS_PER_APP + 120; i++) {
 			const answer = await redeem(
 				browser(),
 				code as string,
@@ -660,7 +747,7 @@ describe("the public sign-in", () => {
 				ONE,
 				basic({ ...ONE, client_secret: "wrong" }),
 			);
-			expect(answer.status).toBe(401);
+			expect(answer.status).toBe(i < WRONG_SECRETS_PER_APP ? 401 : 429);
 		}
 		expect((await redeem(agent, code as string, verifier)).status).toBe(200);
 		expect(state.events.filter((e) => e === "client-secret")).toEqual([

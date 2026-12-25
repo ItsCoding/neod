@@ -1,16 +1,26 @@
+import { networkOf, type PasskeyRefusal, roomFor } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { appPerson } from "../../db/schema.js";
 import { createGuestPasskeys } from "../guest-passkeys.js";
 import type { OidcClients } from "./clients.js";
 import type { PublicPasskeys } from "./internal-api.js";
+import type { SignInLog } from "./log.js";
 
 // The passkeys that sign people in from outside: those of guests (made at home, on the same base domain) and those the
 // owner made for this in the panel. The ceremony is checked here, in neod: the public part only passes it on.
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
-/** How many sign-ins may be waiting for their passkey; then the oldest goes. */
+/** How many sign-ins may be waiting for their passkey, in all and of one network. */
 export const CHALLENGES_MAX = 500;
+export const CHALLENGES_PER_NETWORK = 50;
+/** A network that holds more than this gives up its oldest to one that holds less, when all are taken. */
+const CHALLENGES_QUIET = 10;
+
+/** No room for one more sign-in of this network. */
+export class ChallengesFull extends Error {
+	override name = "ChallengesFull";
+}
 
 export function createPublicPasskeys(
 	db: Db,
@@ -23,6 +33,7 @@ export function createPublicPasskeys(
 		clients: OidcClients;
 		/** Told of every sign-in that was refused, with nothing about it. */
 		refused?: () => void;
+		log?: SignInLog;
 	},
 ): PublicPasskeys {
 	const keys = createGuestPasskeys(db, {
@@ -32,46 +43,72 @@ export function createPublicPasskeys(
 		kinds: ["owner", "guest"],
 	});
 	/** One challenge per sign-in under way, oldest first. */
-	const open = new Map<string, { challenge: string; until: number }>();
+	const open = new Map<
+		string,
+		{ challenge: string; until: number; network: string }
+	>();
 
 	const verify: PublicPasskeys["verify"] = async ({
 		interaction,
 		client,
 		response,
+		ip,
 	}) => {
 		const asked = open.get(interaction);
 		// once, whatever comes of it
 		open.delete(interaction);
-		if (!asked || deps.now() >= asked.until) return { reason: "passkey" };
-		const signed = await keys.signIn(
-			asked.challenge,
-			response as unknown as Parameters<typeof keys.signIn>[1],
-			"internet",
-		);
-		if (!signed) return { reason: "passkey" };
+		const signed =
+			asked && deps.now() < asked.until
+				? await keys.signIn(
+						asked.challenge,
+						response as unknown as Parameters<typeof keys.signIn>[1],
+						"internet",
+					)
+				: null;
+		const no = (reason: PasskeyRefusal["reason"]) => {
+			deps.log?.refused({ sub: signed?.personId, client, ip, reason });
+			return { reason };
+		};
+		if (!signed) return no("passkey");
 		const person = db
 			.select({ state: appPerson.state, email: appPerson.email })
 			.from(appPerson)
 			.where(eq(appPerson.id, signed.personId))
 			.get();
-		if (person?.state !== "active") return { reason: "off" };
-		if (!person.email) return { reason: "no-email" };
-		if (!deps.clients.mayUse(signed.personId, client))
-			return { reason: "no-access" };
+		if (person?.state !== "active") return no("off");
+		if (!person.email) return no("no-email");
+		if (!deps.clients.mayUse(signed.personId, client)) return no("no-access");
+		deps.log?.passkey({
+			sub: signed.personId,
+			client,
+			ip,
+			passkeyId: signed.passkeyId,
+		});
 		return { sub: signed.personId };
 	};
 
 	return {
-		async options(interaction) {
+		async options(interaction, ip) {
 			const options = await keys.signInOptions();
+			const now = deps.now();
 			open.delete(interaction);
-			for (const [id] of open) {
-				if (open.size < CHALLENGES_MAX) break;
-				open.delete(id);
-			}
+			for (const [id, asked] of open) if (now >= asked.until) open.delete(id);
+			const network = networkOf(ip);
+			const room = roomFor(
+				[...open].map(([id, asked]) => [id, asked.network] as const),
+				network,
+				{
+					max: CHALLENGES_MAX,
+					perNetwork: CHALLENGES_PER_NETWORK,
+					quiet: CHALLENGES_QUIET,
+				},
+			);
+			if (room === "no") throw new ChallengesFull();
+			if (room !== "yes") open.delete(room.drop);
 			open.set(interaction, {
 				challenge: options.challenge,
-				until: deps.now() + CHALLENGE_TTL_MS,
+				until: now + CHALLENGE_TTL_MS,
+				network,
 			});
 			return options;
 		},

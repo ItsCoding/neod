@@ -135,6 +135,11 @@ export function fakeNeod(options: { config?: SignInConfig | null } = {}) {
 		/** The names of the calls, in order. */
 		calls: [] as string[],
 		events: [] as SignInEvent["reason"][],
+		/** When a person was last signed out, in seconds. */
+		ended: new Map<string, number>(),
+		/** What neod was told with a passkey, and of every code an app was given. */
+		asked: [] as Array<{ client: string; ip?: string }>,
+		signedIn: [] as Array<{ sub: string; client: string; ip?: string }>,
 		records,
 	};
 	const call = (name: string) => {
@@ -164,7 +169,9 @@ export function fakeNeod(options: { config?: SignInConfig | null } = {}) {
 		},
 		async account(sub, clientId) {
 			call("account");
-			return person(sub, clientId);
+			const found = person(sub, clientId);
+			const endedAt = state.ended.get(sub);
+			return found && endedAt !== undefined ? { ...found, endedAt } : found;
 		},
 		records: {
 			async upsert(model, id, payload, expiresIn) {
@@ -214,12 +221,17 @@ export function fakeNeod(options: { config?: SignInConfig | null } = {}) {
 			call("passkeyOptions");
 			return { challenge: "stand-in" };
 		},
-		async passkeyVerify({ client, response }) {
+		async passkeyVerify({ client, response, ip }) {
 			call("passkeyVerify");
+			state.asked.push({ client, ip });
 			const sub = response.as;
 			if (typeof sub !== "string" || !state.people.has(sub))
 				return { reason: "passkey" };
 			return person(sub, client) ? { sub } : { reason: "no-access" };
+		},
+		async signedIn(entry) {
+			state.calls.push("signedIn");
+			state.signedIn.push(entry);
 		},
 		async event(reason) {
 			state.calls.push("event");

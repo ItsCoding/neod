@@ -84,6 +84,7 @@ import {
 	SIGNIN_PUBLIC_SOCKET,
 } from "./app-login/public/internal-api.js";
 import { createProviderKeys } from "./app-login/public/keys.js";
+import { createSignInLog } from "./app-login/public/log.js";
 import { createPublicPasskeys } from "./app-login/public/passkeys.js";
 import { createRecords } from "./app-login/public/records.js";
 import { publicRouteIdAt } from "./app-login/public-names.js";
@@ -2477,6 +2478,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				// a key that left the list while neod was down
 				keys.sweep();
 				const signInRefusals = createRefusalCount(deps.clock);
+				const signInLog = createSignInLog(deps.db, deps.clock);
 				attentionSources.push(() =>
 					signInAttention(deps.db, {
 						clients,
@@ -2495,7 +2497,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					keys,
 					clients,
 					records,
+					log: signInLog,
 					passkeys: createPublicPasskeys(deps.db, {
+						log: signInLog,
 						now: deps.clock,
 						rpId: () => rpIdOf(deps.db),
 						origin: () => {

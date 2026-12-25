@@ -9,6 +9,7 @@ import {
 	RecordPut,
 	SIGNIN_BODY_LIMIT,
 	SIGNIN_ID,
+	SignedIn,
 	type SignInAccount,
 	type SignInConfig,
 	SignInEvent,
@@ -21,6 +22,8 @@ import type { Db } from "../../db/open.js";
 import { appPerson } from "../../db/schema.js";
 import type { OidcClients } from "./clients.js";
 import type { ProviderKeys } from "./keys.js";
+import type { SignInLog } from "./log.js";
+import { ChallengesFull } from "./passkeys.js";
 import type { Records } from "./records.js";
 
 // All that `neo-signin-public` may ask neod, on a Unix socket only the group of that service can open. No session, cookie
@@ -35,7 +38,8 @@ const EVENT_EVERY_MS = 60_000;
 
 /** The passkeys that sign people in from outside, checked by neod. */
 export interface PublicPasskeys {
-	options(interaction: string): Promise<object>;
+	/** `ip` is the visitor's: one network holds only so many challenges. */
+	options(interaction: string, ip?: string): Promise<object>;
 	verify(
 		input: PasskeyVerifyAsk,
 	): Promise<
@@ -55,6 +59,8 @@ export interface SignInDoorDeps {
 	records: Records;
 	/** Absent: nobody can sign in, and the answer says that sign-in is off. */
 	passkeys?: PublicPasskeys;
+	/** Where a code given to an app is written down. */
+	log?: SignInLog;
 	/** The kind of an error that was answered with 500. */
 	onError?: (name: string) => void;
 }
@@ -70,6 +76,7 @@ function accountOf(
 	clients: OidcClients,
 	sub: string,
 	clientId: string | undefined,
+	ended: number | null,
 ): SignInAccount | null {
 	const person = db.select().from(appPerson).where(eq(appPerson.id, sub)).get();
 	if (person?.state !== "active") return null;
@@ -83,6 +90,7 @@ function accountOf(
 		name: person.displayName.trim() || user.data,
 		preferred_username: user.data,
 		groups: [person.kind],
+		...(ended === null ? {} : { endedAt: Math.floor(ended / 1000) }),
 	};
 }
 
@@ -136,7 +144,8 @@ export function createSignInDoor(deps: SignInDoorDeps): FastifyInstance {
 	app.get("/account/:id", async (request, reply) => {
 		const { id } = Named.parse(request.params);
 		const { client } = z.object({ client: Id.optional() }).parse(request.query);
-		return accountOf(db, clients, id, client) ?? none(reply, 404);
+		const ended = records.endedAt(id);
+		return accountOf(db, clients, id, client, ended) ?? none(reply, 404);
 	});
 
 	app.put("/record/:model/:id", async (request, reply) => {
@@ -181,9 +190,14 @@ export function createSignInDoor(deps: SignInDoorDeps): FastifyInstance {
 	});
 
 	app.post("/passkey/options", async (request, reply) => {
-		const { interaction } = PasskeyOptionsAsk.parse(request.body);
+		const { interaction, ip } = PasskeyOptionsAsk.parse(request.body);
 		if (!deps.passkeys) return none(reply, 404);
-		return { options: await deps.passkeys.options(interaction) };
+		try {
+			return { options: await deps.passkeys.options(interaction, ip) };
+		} catch (error) {
+			if (error instanceof ChallengesFull) return none(reply, 429);
+			throw error;
+		}
 	});
 
 	app.post("/passkey/verify", async (request, reply) => {
@@ -192,6 +206,11 @@ export function createSignInDoor(deps: SignInDoorDeps): FastifyInstance {
 			? await deps.passkeys.verify(input)
 			: ({ reason: "off" } as const);
 		return reply.code("sub" in outcome ? 200 : 403).send(outcome);
+	});
+
+	app.post("/signed-in", async (request, reply) => {
+		deps.log?.code(SignedIn.parse(request.body));
+		return reply.code(204).send();
 	});
 
 	/** When each reason was last written: what a stranger does must not fill the activity log. */

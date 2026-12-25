@@ -14,6 +14,7 @@ import { SocketSignInApi } from "../../signin-public/api-client.js";
 import { createOidcClients } from "./clients.js";
 import { createSignInDoor, type PublicPasskeys } from "./internal-api.js";
 import { createProviderKeys } from "./keys.js";
+import { createSignInLog } from "./log.js";
 import { createRecords, RECORDS_MAX } from "./records.js";
 
 const cleanup: Array<() => unknown> = [];
@@ -54,6 +55,7 @@ async function setup(
 		clients,
 		records,
 		passkeys: options.passkeys,
+		log: createSignInLog(db, () => clock.now),
 		onError: (name) => errors.push(name),
 	});
 	const dir = mkdtempSync(join(tmpdir(), "neo-si-"));
@@ -150,6 +152,7 @@ describe("neod's socket for the public sign-in", () => {
 			├── /grant/:id (DELETE)
 			├── /passkey/options (POST)
 			├── /passkey/verify (POST)
+			├── /signed-in (POST)
 			└── /event (POST)
 			"
 		`);
@@ -355,6 +358,32 @@ describe("neod's socket for the public sign-in", () => {
 			JSON.stringify({ interaction: "i" }),
 		);
 		expect(options.status).toBe(404);
+	});
+
+	test("a code given to an app is written into the activity log with its address", async () => {
+		const { api, clients, db } = await setup();
+		const app = clients.add(
+			{ name: "Wiki", redirectUris: ["https://wiki.example.com/callback"] },
+			{ actor: "owner" },
+		).id;
+		await api.signedIn({ sub: "guest-robin", client: app, ip: "203.0.113.9" });
+		expect(
+			db.select().from(audit).where(eq(audit.action, "signin.signed-in")).all(),
+		).toMatchObject([
+			{
+				target: "guest-robin",
+				ip: "203.0.113.9",
+				detail: { person: "robin", app: "Wiki", singleSignOn: true },
+			},
+		]);
+	});
+
+	test("an account says when the person was last signed out", async () => {
+		const { api, records, clock } = await setup();
+		expect((await api.account("guest-robin"))?.endedAt).toBeUndefined();
+		records.endFor("guest-robin");
+		expect((await api.account("guest-robin"))?.endedAt).toBe(clock.now / 1000);
+		expect((await api.account("person-sam"))?.endedAt).toBeUndefined();
 	});
 
 	test("the passkey calls pass on what was sent and what was decided", async () => {

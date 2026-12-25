@@ -760,6 +760,8 @@ describe("access and switch-off", () => {
 		w.guests.switchOff(w.robin.id, by);
 		w.guests.switchOn(w.robin.id, by);
 		await expectEverythingDead(w, was);
+		// a passkey used within the second of the switching off counts as used before it
+		await new Promise((done) => setTimeout(done, 1_100));
 		expect((await signIn(w.browser(), w.robin, w.one)).code).toEqual(
 			expect.any(String),
 		);

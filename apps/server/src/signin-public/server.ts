@@ -1,7 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import {
+	networkOf,
 	PasskeyVerifyAsk,
 	SIGNIN_ID,
 	type SignInConfig,
@@ -14,9 +16,14 @@ import fastify, {
 } from "fastify";
 import Provider, { errors, type JWK } from "oidc-provider";
 import { limitKeyOf } from "../drop/internal-protocol.js";
-import { createAdapter } from "./adapter.js";
+import { createAdapter, SignInsFull } from "./adapter.js";
 import { NeodUnavailable, type SignInApi } from "./api-client.js";
-import { Counter } from "./limits.js";
+import {
+	Counter,
+	SECRET_LOOK_EVERY_MS,
+	WRONG_SECRETS_PER_APP,
+	WRONG_SECRETS_WINDOW_MS,
+} from "./limits.js";
 import {
 	homePage,
 	noticePage,
@@ -88,19 +95,25 @@ export type SignInServer = FastifyInstance & {
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
-function senderOf(
+function addressOf(
 	trust: SignInServerDeps["trustForwardedFrom"],
-	request: FastifyRequest,
-): string {
-	const peer = request.raw.socket.remoteAddress ?? "";
+	raw: IncomingMessage,
+): string | undefined {
+	const peer = raw.socket.remoteAddress ?? "";
 	const gateway = trust === "unix" ? peer === "" : LOOPBACK.has(peer);
-	const said = request.raw.headers["x-forwarded-for"];
+	const said = raw.headers["x-forwarded-for"];
 	const ip =
 		gateway && typeof said === "string" && isIP(said.trim())
 			? said.trim()
 			: peer;
-	return limitKeyOf(isIP(ip) ? ip : "0.0.0.0");
+	return isIP(ip) ? ip : undefined;
 }
+
+/** Whom the limits count against. */
+const senderOf = (
+	trust: SignInServerDeps["trustForwardedFrom"],
+	request: FastifyRequest,
+): string => limitKeyOf(addressOf(trust, request.raw) ?? "0.0.0.0");
 
 function cookiesOf(header: string | undefined): Array<[string, string]> {
 	const found: Array<[string, string]> = [];
@@ -116,6 +129,25 @@ const setCookie = (name: string, value: string, maxAge: number) =>
 	`${name}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
 
 /** The app a call to `/token` is made for, if it says so in a way the provider would read. */
+/** The secret a call to the token address presents, however it presents it. */
+function secretOf(request: FastifyRequest): string | undefined {
+	const { authorization } = request.raw.headers;
+	if (authorization === undefined)
+		return typeof request.body === "string"
+			? (new URLSearchParams(request.body).get("client_secret") ?? undefined)
+			: undefined;
+	const [scheme, token] = authorization.split(" ");
+	if (scheme?.toLowerCase() !== "basic" || !token) return undefined;
+	const text = Buffer.from(token, "base64").toString("utf8");
+	const colon = text.indexOf(":");
+	if (colon < 0) return undefined;
+	try {
+		return decodeURIComponent(text.slice(colon + 1).replaceAll("+", " "));
+	} catch {
+		return undefined;
+	}
+}
+
 function clientIdOf(request: FastifyRequest): string | undefined {
 	const { authorization } = request.raw.headers;
 	if (authorization === undefined)
@@ -161,11 +193,23 @@ export async function createSignInServer(
 	/** neod's answer for an app, remembered. */
 	const lookUp = async (id: string) => {
 		const client = await deps.api.client(id);
-		if (client) known.add(id);
-		else known.delete(id);
+		if (client) {
+			known.add(id);
+			secrets.set(id, client.client_secret);
+		} else {
+			known.delete(id);
+			secrets.delete(id);
+		}
 		return client;
 	};
-	const adapter = createAdapter({ client: lookUp, records: deps.api.records });
+	/** Each known app's secret as neod last said it. */
+	const secrets = new Map<string, string>();
+	/** The network of the request the library is answering. */
+	const network = new AsyncLocalStorage<string>();
+	const adapter = createAdapter(
+		{ client: lookUp, records: deps.api.records },
+		{ network: () => network.getStore() ?? "" },
+	);
 	// kept over a new configuration, so that a sign-in in progress goes on
 	const cookieKeys = [randomBytes(32).toString("base64url")];
 	type Current = {
@@ -188,8 +232,19 @@ export async function createSignInServer(
 		provider.silent = true;
 		(provider as unknown as NodeJS.EventEmitter).on("error", report);
 		provider.on("server_error", (ctx, error) => {
+			if (error instanceof SignInsFull) {
+				ctx.status = 429;
+				return event("limit-authorize");
+			}
 			if (error instanceof NeodUnavailable) ctx.status = 503;
 			report(error);
+		});
+		provider.on("authorization.success", (ctx) => {
+			const sub = ctx.oidc.session?.accountId;
+			const client = ctx.oidc.client?.clientId;
+			const ip = addressOf(deps.trustForwardedFrom, ctx.req);
+			if (sub && client)
+				void deps.api.signedIn({ sub, client, ...(ip ? { ip } : {}) });
 		});
 		provider.on("grant.error", (ctx, error) => {
 			if ((error as { error?: string }).error === "invalid_client")
@@ -199,6 +254,11 @@ export async function createSignInServer(
 		// These are, and the pages of a sign-in answer only the browser that holds its one.
 		provider.use(async (ctx, next) => {
 			await next();
+			// the library lists more than /authorize takes here, and has no setting for it
+			if (ctx.path === "/.well-known/openid-configuration" && ctx.body)
+				(ctx.body as Record<string, unknown>).response_modes_supported = [
+					"query",
+				];
 			if (ctx.status !== 303) return;
 			const to = ctx.response.get("location");
 			if (to.startsWith("/interaction/")) {
@@ -337,7 +397,8 @@ export async function createSignInServer(
 		// the library takes a body that was already read from here
 		if (typeof request.body === "string")
 			(request.raw as IncomingMessage & { body?: string }).body = request.body;
-		handle(request.raw, reply.raw);
+		const from = networkOf(addressOf(deps.trustForwardedFrom, request.raw));
+		network.run(from, () => handle(request.raw, reply.raw));
 	};
 
 	app.get("/.well-known/openid-configuration", provide);
@@ -359,9 +420,37 @@ export async function createSignInServer(
 			status,
 		);
 	};
+	// Wrong secrets for a known app are taken to neod only so often; the right one is never held by them.
+	const wrongSecrets = new Counter(
+		WRONG_SECRETS_PER_APP,
+		WRONG_SECRETS_WINDOW_MS,
+	);
+	const lookedAt = new Map<string, number>();
+	async function rightSecret(id: string, request: FastifyRequest) {
+		const presented = secretOf(request);
+		if (presented === undefined) return false;
+		const digest = (text: string) => createHash("sha256").update(text).digest();
+		const same = () => {
+			const secret = secrets.get(id);
+			return !!secret && timingSafeEqual(digest(secret), digest(presented));
+		};
+		if (same()) return true;
+		if (Date.now() - (lookedAt.get(id) ?? 0) < SECRET_LOOK_EVERY_MS)
+			return false;
+		lookedAt.set(id, Date.now());
+		await lookUp(id);
+		return same();
+	}
 	app.post("/token", async (request, reply) => {
 		const id = clientIdOf(request);
-		if (id !== undefined && known.has(id)) return provide(request, reply);
+		if (id !== undefined && known.has(id)) {
+			if (wrongSecrets.spent(id) && !(await rightSecret(id, request)))
+				return refuseToken(reply, 429);
+			reply.raw.once("finish", () => {
+				if (reply.raw.statusCode === 401) wrongSecrets.count(id);
+			});
+			return provide(request, reply);
+		}
 		// An app this part has not heard of. Counted before neod is asked, and given back if it turns out to be one.
 		const sender = senderOf(deps.trustForwardedFrom, request);
 		if (
@@ -485,7 +574,8 @@ export async function createSignInServer(
 			const { details, sender } = await waiting(request, reply);
 			if (spent(sender, reply)) return reply;
 			if (deps.login) return plain(reply, 404, "Not found");
-			return json(reply, await deps.api.passkeyOptions(details.uid));
+			const ip = addressOf(deps.trustForwardedFrom, request.raw);
+			return json(reply, await deps.api.passkeyOptions(details.uid, ip));
 		},
 	);
 
@@ -505,6 +595,7 @@ export async function createSignInServer(
 				interaction: details.uid,
 				client,
 				response: (body as { response?: unknown } | null)?.response,
+				ip: addressOf(deps.trustForwardedFrom, request.raw),
 			});
 			if (!deps.login && !asked.success) return plain(reply, 400, "Refused");
 			if (spent(sender, reply)) return reply;
@@ -534,7 +625,15 @@ export async function createSignInServer(
 			const redirectTo = await provider.interactionResult(
 				request.raw,
 				reply.raw,
-				{ login: { accountId: outcome.sub, amr: ["hwk"], remember: false } },
+				{
+					login: {
+						accountId: outcome.sub,
+						amr: ["hwk"],
+						// the time of the passkey: nothing done later moves it
+						ts: Math.floor(Date.now() / 1000),
+						remember: false,
+					},
+				},
 				{ mergeWithLastSubmission: false },
 			);
 			return json(reply, { redirectTo });

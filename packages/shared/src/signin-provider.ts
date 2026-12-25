@@ -8,6 +8,12 @@ export const SIGNIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const Id = z.string().regex(SIGNIN_ID);
 const Members = z.record(z.string(), z.unknown());
 
+/** A visitor's address, for the activity log and for counting what one network does. */
+const Address = z
+	.string()
+	.max(45)
+	.regex(/^[0-9A-Fa-f:.]+$/);
+
 /** The records neod keeps for the provider. Everything else, and everything of nobody, stays in the public part. */
 export const RECORD_MODELS = [
 	"Session",
@@ -75,6 +81,8 @@ export const SignInAccount = z.strictObject({
 	name: z.string(),
 	preferred_username: z.string(),
 	groups: z.array(z.string()),
+	/** Seconds: a passkey sign-in from this time or before is over, after a sign-out or a removed passkey. */
+	endedAt: z.number().int().optional(),
 });
 export type SignInAccount = z.infer<typeof SignInAccount>;
 
@@ -89,7 +97,11 @@ export type RecordPut = z.infer<typeof RecordPut>;
 export const RecordReply = z.strictObject({ payload: Members });
 
 /** `POST /passkey/options`. */
-export const PasskeyOptionsAsk = z.strictObject({ interaction: Id });
+export const PasskeyOptionsAsk = z.strictObject({
+	interaction: Id,
+	ip: Address.optional(),
+});
+export type PasskeyOptionsAsk = z.infer<typeof PasskeyOptionsAsk>;
 export const PasskeyOptionsReply = z.strictObject({ options: Members });
 
 /** `POST /passkey/verify`: 200 with the person, or 403 with why not. */
@@ -97,6 +109,7 @@ export const PasskeyVerifyAsk = z.strictObject({
 	interaction: Id,
 	client: Id,
 	response: Members,
+	ip: Address.optional(),
 });
 export type PasskeyVerifyAsk = z.infer<typeof PasskeyVerifyAsk>;
 export const PasskeyVerifyReply = z.strictObject({ sub: Id });
@@ -110,6 +123,14 @@ export const PasskeyRefusal = z.strictObject({
 	reason: z.enum(SIGNIN_REFUSALS),
 });
 export type PasskeyRefusal = z.infer<typeof PasskeyRefusal>;
+
+/** `POST /signed-in`: an app was given a code, also without a passkey (single sign-on); 204. */
+export const SignedIn = z.strictObject({
+	sub: Id,
+	client: Id,
+	ip: Address.optional(),
+});
+export type SignedIn = z.infer<typeof SignedIn>;
 
 /** `POST /event`: what neod writes into its audit, without any detail of a request. */
 export const SIGNIN_EVENTS = [

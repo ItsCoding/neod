@@ -1,19 +1,27 @@
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { setGatewayNames } from "../../../test/signin.js";
 import { createSoftAuthenticator } from "../../../test/webauthn.js";
 import { createPasskeys } from "../../auth/passkeys.js";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
-import { appPasskey, appPerson, owner, passkey } from "../../db/schema.js";
+import {
+	appPasskey,
+	appPerson,
+	audit,
+	owner,
+	passkey,
+} from "../../db/schema.js";
 import { SecretStore } from "../../secrets/store.js";
 import { createGuestPasskeys } from "../guest-passkeys.js";
 import { createGuests } from "../guests.js";
 import { createOidcClients } from "./clients.js";
+import { createSignInLog } from "./log.js";
 import {
 	CHALLENGE_TTL_MS,
-	CHALLENGES_MAX,
+	CHALLENGES_PER_NETWORK,
+	ChallengesFull,
 	createPublicPasskeys,
 } from "./passkeys.js";
 import { createRecords } from "./records.js";
@@ -82,6 +90,7 @@ function world() {
 		refused: () => {
 			refused += 1;
 		},
+		log: createSignInLog(db, now),
 	});
 
 	/** A guest with a passkey made at home, given the app. */
@@ -211,21 +220,61 @@ describe("passkeys from outside", () => {
 		).resolves.toEqual({ reason: "passkey" });
 	});
 
-	test("the oldest challenge goes when too many are open", async () => {
+	test("one network cannot push out another's challenge", async () => {
 		const w = world();
 		const robin = await w.guest();
-		const first = await w.outside.options("first");
-		for (let n = 0; n < CHALLENGES_MAX; n += 1)
-			await w.outside.options(`more-${n}`);
-		await expect(
+		const answer = (options: unknown, interaction: string) =>
 			w.outside.verify({
-				interaction: "first",
+				interaction,
 				client: w.app,
-				response: robin.device.assert(first as never, {
+				response: robin.device.assert(options as never, {
 					origin: OUTSIDE,
 				}) as never,
-			}),
-		).resolves.toEqual({ reason: "passkey" });
+			});
+		const mine = await w.outside.options("mine", "198.51.100.4");
+		for (let n = 0; n < CHALLENGES_PER_NETWORK; n += 1)
+			await w.outside.options(`flood-${n}`, `203.0.113.${n % 200}`);
+		// the same /24, another address: no more
+		await expect(
+			w.outside.options("flood-more", "203.0.113.250"),
+		).rejects.toBeInstanceOf(ChallengesFull);
+		await expect(answer(mine, "mine")).resolves.toEqual({ sub: robin.id });
+	});
+
+	test("a sign-in and a refusal are in the activity log, with the address and the passkey", async () => {
+		const w = world();
+		const robin = await w.guest();
+		const ask = async (interaction: string, uv = true) =>
+			w.outside.verify({
+				interaction,
+				client: w.app,
+				ip: "203.0.113.7",
+				response: robin.device.assert(
+					(await w.outside.options(interaction)) as never,
+					{ origin: OUTSIDE, uv },
+				) as never,
+			});
+		await ask("one");
+		await ask("two", false);
+		const lines = w.db
+			.select()
+			.from(audit)
+			.where(like(audit.action, "signin.%"))
+			.all()
+			.filter((line) => !line.action.startsWith("signin.client."));
+		expect(lines).toMatchObject([
+			{
+				action: "signin.signed-in",
+				target: robin.id,
+				ip: "203.0.113.7",
+				detail: { person: "robin", app: "Photos", passkey: "Phone" },
+			},
+			{
+				action: "signin.refused",
+				ip: "203.0.113.7",
+				detail: { app: "Photos", reason: "passkey", count: 1 },
+			},
+		]);
 	});
 
 	test("every refusal is counted, a sign-in is not", async () => {

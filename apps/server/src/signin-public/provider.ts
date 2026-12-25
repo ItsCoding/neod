@@ -17,6 +17,8 @@ export interface SignInAccount {
 	name: string;
 	preferred_username: string;
 	groups: string[];
+	/** Seconds: a passkey sign-in from this time or before is over. */
+	endedAt?: number;
 }
 
 export interface ProviderInput {
@@ -47,8 +49,14 @@ function signInPolicy(account: ProviderInput["account"]) {
 	if (!login) throw new Error("the sign-in policy has no login step");
 	login.checks.add(
 		new Check("no_access", "this person may not use this app", async (ctx) => {
-			const sub = ctx.oidc.session?.accountId;
-			return sub ? !(await account(sub, ctx.oidc.client?.clientId)) : false;
+			const session = ctx.oidc.session;
+			if (!session?.accountId) return false;
+			const found = await account(session.accountId, ctx.oidc.client?.clientId);
+			if (!found) return true;
+			// signed out, or a passkey removed, since that passkey was used
+			return (
+				found.endedAt !== undefined && (session.loginTs ?? 0) <= found.endedAt
+			);
 		}),
 	);
 	login.checks.add(

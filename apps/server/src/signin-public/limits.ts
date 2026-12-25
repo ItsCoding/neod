@@ -1,5 +1,11 @@
 // How often a sender may do something. In memory, and bounded: a flood of new addresses costs no more than `keys` rows.
 
+/** Wrong secrets of one app in this window after which only its right secret is taken to neod. */
+export const WRONG_SECRETS_PER_APP = 200;
+export const WRONG_SECRETS_WINDOW_MS = 10 * 60_000;
+/** How often a secret that does not match is looked up again then: it may have been made anew. */
+export const SECRET_LOOK_EVERY_MS = 10_000;
+
 export class Counter {
 	private readonly rows = new Map<string, { count: number; until: number }>();
 

@@ -8,6 +8,7 @@ import {
 	type RecordModel,
 	RecordReply,
 	SIGNIN_ID,
+	type SignedIn,
 	SignInAccount,
 	SignInConfig,
 	type SignInEvent,
@@ -49,12 +50,18 @@ export interface SignInApi {
 	client(id: string): Promise<ProviderClient | null>;
 	account(sub: string, clientId?: string): Promise<SignInAccount | null>;
 	records: RecordStore;
-	passkeyOptions(interaction: string): Promise<Record<string, unknown>>;
+	/** `ip` is the visitor's: neod holds only so many challenges of one network. */
+	passkeyOptions(
+		interaction: string,
+		ip?: string,
+	): Promise<Record<string, unknown>>;
 	passkeyVerify(
 		input: PasskeyVerifyAsk,
 	): Promise<{ sub: string } | PasskeyRefusal>;
 	/** Never fails: an event that does not arrive is lost. */
 	event(reason: SignInEvent["reason"], client?: string): Promise<void>;
+	/** An app was given a code, for neod's activity log. Never fails. */
+	signedIn(entry: SignedIn): Promise<void>;
 }
 
 const MAX_ANSWER_BYTES = 256 * 1024;
@@ -199,8 +206,14 @@ export class SocketSignInApi implements SignInApi {
 		},
 	};
 
-	async passkeyOptions(interaction: string): Promise<Record<string, unknown>> {
-		const reply = await this.call("POST", "/passkey/options", { interaction });
+	async passkeyOptions(
+		interaction: string,
+		ip?: string,
+	): Promise<Record<string, unknown>> {
+		const reply = await this.call("POST", "/passkey/options", {
+			interaction,
+			...(ip === undefined ? {} : { ip }),
+		});
 		if (reply.status !== 200) throw new NeodUnavailable();
 		return read(reply, PasskeyOptionsReply).options;
 	}
@@ -216,6 +229,11 @@ export class SocketSignInApi implements SignInApi {
 		if (reply.status === 200) return read(reply, PasskeyVerifyReply);
 		if (reply.status === 403) return read(reply, PasskeyRefusal);
 		throw new NeodUnavailable();
+	}
+
+	async signedIn(entry: SignedIn): Promise<void> {
+		if (!ids(entry.sub, entry.client)) return;
+		await this.call("POST", "/signed-in", entry).catch(() => undefined);
 	}
 
 	async event(reason: SignInEvent["reason"], client?: string): Promise<void> {
