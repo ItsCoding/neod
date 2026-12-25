@@ -448,6 +448,14 @@ describe("the sign-in from outside in the panel", () => {
 			restoredAt: T0 + 1,
 			passkeys: [{ waiting: true }],
 		});
+		// as neod stores "none"
+		db.update(appPerson)
+			.set({ email: null })
+			.where(eq(appPerson.kind, "owner"))
+			.run();
+		await expect(calls().status()).resolves.toMatchObject({
+			ownerEmail: false,
+		});
 		await expect(calls().ownerPasskeysConfirm()).rejects.toThrow(NOT_CONFIRMED);
 		confirm();
 		await calls().ownerPasskeysConfirm();

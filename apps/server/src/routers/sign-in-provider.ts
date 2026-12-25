@@ -166,12 +166,11 @@ export const signInProviderRouter = router({
 			})),
 			enabled: enabled(ctx),
 			/** Without one the owner cannot be named to an app. */
-			ownerEmail:
-				w.db
-					.select({ email: appPerson.email })
-					.from(appPerson)
-					.where(eq(appPerson.kind, "owner"))
-					.get()?.email !== "",
+			ownerEmail: !!w.db
+				.select({ email: appPerson.email })
+				.from(appPerson)
+				.where(eq(appPerson.kind, "owner"))
+				.get()?.email,
 			restoredAt,
 			/** What the last check of the public name found; null since neod started. */
 			checked: checks.get(w.db) ?? null,
