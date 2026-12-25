@@ -208,11 +208,18 @@ export const postHttps: PushPost = (url, headers, body) =>
 		req.end(body);
 	});
 
+/** How long the push service keeps a message for a device that is away, and how soon it should wake it. */
+export interface PushOptions {
+	ttlSeconds: number;
+	urgency: "normal" | "high";
+}
+
 export interface PushSender {
 	send(
 		target: PushTarget,
 		payload: object,
 		subject: string,
+		options?: PushOptions,
 	): Promise<PushOutcome>;
 }
 
@@ -226,7 +233,7 @@ export function createPushSender(deps: {
 	const post = deps.post ?? postHttps;
 	const clock = deps.clock ?? Date.now;
 	return {
-		async send(target, payload, subject) {
+		async send(target, payload, subject, options) {
 			const verdict = checkPushEndpoint(target.endpoint, deps.allow);
 			if (!verdict.ok)
 				return {
@@ -257,8 +264,8 @@ export function createPushSender(deps: {
 						),
 						"Content-Encoding": "aes128gcm",
 						"Content-Type": "application/octet-stream",
-						TTL: "86400",
-						Urgency: "normal",
+						TTL: String(options?.ttlSeconds ?? 86_400),
+						Urgency: options?.urgency ?? "normal",
 					},
 					body,
 				);

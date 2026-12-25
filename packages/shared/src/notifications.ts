@@ -107,6 +107,11 @@ export const NOTIFY_CLAUDE_MAX_PER_HOUR = 20;
 /** Log keys of every Claude event start with this; those that are not approvals are counted in the Claude budget. */
 export const NOTIFY_CLAUDE_KEY_PREFIX = "claude.";
 /**
+ * Log keys of the pushes about a browser that waits for approval. They have their own limit (`APPROVAL_PUSHES_PER_HOUR`,
+ * kept with the waiting browsers) and take nothing from the shared budget.
+ */
+export const NOTIFY_SIGNIN_KEY_PREFIX = "signin.browser:";
+/**
  * Reminders of to-dos have a budget of their own, so they take nothing from backup messages and get nothing taken. What goes
  * beyond it comes together in one message.
  */

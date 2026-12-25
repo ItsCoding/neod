@@ -1,11 +1,14 @@
 import { createECDH } from "node:crypto";
 import {
+	BROWSER_NETWORK,
+	type BrowserRequest,
 	NeoError,
 	NOTIFY_APPROVAL_MAX_PER_HOUR,
 	NOTIFY_CLAUDE_MAX_PER_HOUR,
 	NOTIFY_LOG_SHOWN,
 	NOTIFY_MAX_PER_HOUR,
 	NOTIFY_REMINDER_MS,
+	NOTIFY_SIGNIN_KEY_PREFIX,
 	type NotificationChannel,
 	type NotificationEvent,
 	NotificationHref,
@@ -32,6 +35,7 @@ import {
 	DEFAULT_VAPID_SUBJECT,
 	fromB64u,
 	generateVapidKeys,
+	type PushOptions,
 	type PushPost,
 	type PushSender,
 	publicKeyOf,
@@ -234,7 +238,8 @@ export class NotifyService {
 		return this.making;
 	}
 
-	subscribe(input: PushSubscribeInput): PushDeviceView {
+	/** `deviceId`: the approved device that subscribes (`login_device.id`). */
+	subscribe(input: PushSubscribeInput, deviceId?: string): PushDeviceView {
 		const verdict = checkPushEndpoint(input.endpoint, this.d.allow);
 		if (!verdict.ok)
 			throw new NeoError(
@@ -255,9 +260,26 @@ export class NotifyService {
 				"INVALID",
 				`At most ${MAX_DEVICES} devices can get push messages. Remove one first.`,
 			);
-		const device = deviceView(this.d.store.upsertDevice(input));
+		const row = this.d.store.upsertDevice(input);
+		if (deviceId) this.d.store.bindDevice(row.id, deviceId);
+		const device = deviceView(row);
 		if (!known) for (const listener of this.deviceListeners) listener();
 		return device;
+	}
+
+	/**
+	 * A browser that subscribed before says which approved device it is. Only an existing subscription, shown by its own
+	 * keys, is bound: nothing is added, so a removed one stays removed.
+	 */
+	claim(
+		input: { endpoint: string; p256dh: string; auth: string },
+		deviceId: string,
+	): boolean {
+		const row = this.d.store.deviceByEndpoint(input.endpoint);
+		if (!row || row.p256dh !== input.p256dh || row.auth !== input.auth)
+			return false;
+		this.d.store.bindDevice(row.id, deviceId);
+		return true;
 	}
 
 	unsubscribe(input: {
@@ -320,9 +342,9 @@ export class NotifyService {
 
 	/** A test message to every device, or to one. */
 	async testPush(id?: string): Promise<NotificationTestResult> {
-		const devices = id
-			? [this.d.store.device(id)].filter((d): d is DeviceRow => d !== null)
-			: this.d.store.devices();
+		const devices = this.d.store
+			.deliverable()
+			.filter((d) => id === undefined || d.id === id);
 		if (devices.length === 0)
 			return {
 				ok: false,
@@ -478,7 +500,7 @@ export class NotifyService {
 		}
 
 		const devices =
-			opts.only && opts.only !== "push" ? [] : this.d.store.devices();
+			opts.only && opts.only !== "push" ? [] : this.d.store.deliverable();
 		if (devices.length > 0) {
 			tally.idle = false;
 			if (this.limited("push", at, event)) {
@@ -498,11 +520,44 @@ export class NotifyService {
 		return tally;
 	}
 
+	/**
+	 * A browser waits for the owner's approval: a push, and no e-mail, to the approved devices alone, kept by the push service
+	 * no longer than the browser waits. `claim` gives the right to one of the hour's few messages and is asked only when
+	 * there is somebody to send to. The message says who waits, never the code (the request holds none).
+	 */
+	async browserWaiting(
+		request: BrowserRequest,
+		claim: () => boolean,
+		zone?: string,
+	): Promise<void> {
+		const devices = this.d.store.approvedDevices();
+		if (devices.length === 0 || !claim()) return;
+		const time = new Intl.DateTimeFormat("en-GB", {
+			hour: "2-digit",
+			minute: "2-digit",
+			...(zone ? { timeZone: zone } : {}),
+		}).format(request.createdAt);
+		const key = `${NOTIFY_SIGNIN_KEY_PREFIX}${request.id}`;
+		await this.pushTo(
+			devices,
+			{
+				title: "A new browser is waiting",
+				body: `${request.browser}, ${BROWSER_NETWORK[request.network]}, ${time}. Tap to answer.`,
+				href: `/?approve=${request.id}`,
+				tag: key,
+			},
+			key,
+			this.d.clock(),
+			{ ttlSeconds: 300, urgency: "high" },
+		);
+	}
+
 	private async pushTo(
 		devices: DeviceRow[],
 		payload: { title: string; body: string; href: string; tag: string },
 		eventKey: string,
 		at: number,
+		options?: PushOptions,
 	): Promise<{ sent: number; error: string | null }> {
 		let sent = 0;
 		let firstError: string | null = null;
@@ -511,6 +566,7 @@ export class NotifyService {
 				device,
 				payload,
 				this.d.subject?.() ?? DEFAULT_VAPID_SUBJECT,
+				options,
 			);
 			if (outcome.kind === "sent") {
 				sent += 1;

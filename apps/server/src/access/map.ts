@@ -124,6 +124,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["maintenance", "settings"],
 	["backups", "settings"],
 	["notifications", "settings"],
+	// An approved device says which subscription is its own: it opens nothing and is needed from a view only network too.
+	["notifications.claim", "open"],
 	["storage", "settings"],
 	// Settings > Boxes: the second servers of this panel (adding, removing, rebooting and switching off are critical calls)
 	["boxes", "settings"],

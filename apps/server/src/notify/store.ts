@@ -4,6 +4,7 @@ import {
 	NOTIFY_APPROVAL_KEY_PREFIX,
 	NOTIFY_CLAUDE_KEY_PREFIX,
 	NOTIFY_NOTES_KEY_PREFIX,
+	NOTIFY_SIGNIN_KEY_PREFIX,
 	type NotificationChannel,
 	type NotificationEvent,
 	type NotificationEventSwitches,
@@ -18,11 +19,13 @@ import {
 	getTableColumns,
 	gte,
 	inArray,
+	isNotNull,
 	isNull,
 	like,
 	lt,
 	ne,
 	notLike,
+	or,
 	sql,
 } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -131,6 +134,25 @@ export class NotifyStore {
 			.all();
 	}
 
+	/**
+	 * Who gets the ordinary messages: every subscription but one of a device that is revoked or gone (a restored database
+	 * signs every device out and keeps its subscriptions). One from before subscriptions had a device still gets them.
+	 */
+	deliverable(): DeviceRow[] {
+		return this.db
+			.select(getTableColumns(pushSubscription))
+			.from(pushSubscription)
+			.leftJoin(loginDevice, eq(loginDevice.id, pushSubscription.deviceId))
+			.where(
+				or(
+					isNull(pushSubscription.deviceId),
+					and(isNotNull(loginDevice.id), isNull(loginDevice.revokedAt)),
+				),
+			)
+			.orderBy(pushSubscription.createdAt)
+			.all();
+	}
+
 	device(id: string): DeviceRow | null {
 		return (
 			this.db
@@ -149,6 +171,15 @@ export class NotifyStore {
 				.where(eq(pushSubscription.endpoint, endpoint))
 				.get() ?? null
 		);
+	}
+
+	/** Says which approved device a subscription belongs to. */
+	bindDevice(id: string, deviceId: string): void {
+		this.db
+			.update(pushSubscription)
+			.set({ deviceId })
+			.where(eq(pushSubscription.id, id))
+			.run();
 	}
 
 	/** Adds a device, or updates the one that has this endpoint (the browser subscribed again). */
@@ -292,6 +323,10 @@ export class NotifyStore {
 									]
 								: budget === "other"
 									? [
+											notLike(
+												notificationLog.eventKey,
+												`${NOTIFY_SIGNIN_KEY_PREFIX}%`,
+											),
 											notLike(
 												notificationLog.eventKey,
 												`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
