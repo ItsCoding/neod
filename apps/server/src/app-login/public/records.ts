@@ -20,11 +20,12 @@ const ENDED = "Ended";
 /**
  * A row runs from when it was written to `expiresAt`. One with longer to go than its model ever gets (the provider's `ttl`,
  * in seconds: 60 for a code, 300 for a token, 600 otherwise) was written while the clock was ahead: it has run out.
+ * Not so the note of an end: it takes away, so it is never dropped early (see `endedAt`).
  */
 const running = (now: number) =>
 	and(
 		gt(oidcRecord.expiresAt, now),
-		sql`${oidcRecord.expiresAt} <= ${now} + case ${oidcRecord.model} when 'AuthorizationCode' then 60000 when 'AccessToken' then 300000 when ${ENDED} then ${ENDED_KEPT_MS} else 600000 end`,
+		sql`(${oidcRecord.model} = ${ENDED} or ${oidcRecord.expiresAt} <= ${now} + case ${oidcRecord.model} when 'AuthorizationCode' then 60000 when 'AccessToken' then 300000 else 600000 end)`,
 	);
 
 export interface Records {
@@ -91,6 +92,21 @@ export function createRecords(db: Db, clock: () => number): Records {
 
 	const remove = (where: SQL | undefined): number =>
 		db.delete(oidcRecord).where(where).run().changes;
+
+	/** Notes that everything a person had open ends now. */
+	const noteEnd = (personId: string) => {
+		const values = {
+			payload: { at: clock() },
+			expiresAt: clock() + ENDED_KEPT_MS,
+		};
+		db.insert(oidcRecord)
+			.values({ model: ENDED, idHash: hash(personId), ...values })
+			.onConflictDoUpdate({
+				target: [oidcRecord.model, oidcRecord.idHash],
+				set: values,
+			})
+			.run();
+	};
 
 	return {
 		upsert(model, id, payload, expiresInS) {
@@ -174,19 +190,7 @@ export function createRecords(db: Db, clock: () => number): Records {
 				),
 			);
 			// an app taken is read again at every look; this is for a sign-in that has not arrived here yet
-			if (clientId === undefined) {
-				const values = {
-					payload: { at: clock() },
-					expiresAt: clock() + ENDED_KEPT_MS,
-				};
-				db.insert(oidcRecord)
-					.values({ model: ENDED, idHash: hash(personId), ...values })
-					.onConflictDoUpdate({
-						target: [oidcRecord.model, oidcRecord.idHash],
-						set: values,
-					})
-					.run();
-			}
+			if (clientId === undefined) noteEnd(personId);
 			return removed;
 		},
 
@@ -194,7 +198,12 @@ export function createRecords(db: Db, clock: () => number): Records {
 			const at = one(
 				and(eq(oidcRecord.model, ENDED), eq(oidcRecord.idHash, hash(personId))),
 			)?.payload.at;
-			return typeof at === "number" ? at : null;
+			if (typeof at !== "number") return null;
+			const now = clock();
+			if (at <= now) return at;
+			// noted while the clock was ahead: it counts from now on, so it ends what is open and keeps nobody out after
+			noteEnd(personId);
+			return now;
 		},
 
 		endClient(clientId) {

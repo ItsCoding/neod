@@ -215,15 +215,26 @@ describe("the provider's records", () => {
 		clock.now = right + 86_400_000;
 		records.upsert("AuthorizationCode", "the-code", code(), 60);
 		records.upsert("Session", "the-session", { accountId: "sam" }, 600);
-		records.endFor("robin");
 		clock.now = right;
 		expect(records.find("AuthorizationCode", "the-code")).toBeNull();
 		expect(records.consume("AuthorizationCode", "the-code")).toBe(false);
 		expect(records.find("Session", "the-session")).toBeNull();
-		// nor does an end noted then keep anybody out now
-		expect(records.endedAt("robin")).toBeNull();
 		// one that is written now is as good as ever
 		records.upsert("AuthorizationCode", "another", code(), 60);
 		expect(records.consume("AuthorizationCode", "another")).toBe(true);
+	});
+
+	test("an end noted while the clock was ahead still ends what was open, and counts from the right time on", () => {
+		const { records, clock } = setup();
+		const right = clock.now;
+		clock.now = right + 86_400_000;
+		records.endFor("robin");
+		clock.now = right;
+		records.sweep();
+		// what was open is ended
+		expect(records.endedAt("robin")).toBe(right);
+		// and a sign-in made after that is not
+		clock.now = right + 60_000;
+		expect(records.endedAt("robin")).toBe(right);
 	});
 });
