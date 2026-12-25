@@ -12,7 +12,7 @@ export const noteHref = (id: string | null) => (id ? `/notes/${id}` : "/notes");
  * (`/notes/<id>`, so a deep link, a reload and a saved layout all return to it), and opening another page moves the address.
  * At plain `/notes` the app opens the page this browser had open last.
  */
-export function NotesPage({ id }: { id?: string }) {
+export function NotesPage({ id, entry }: { id?: string; entry?: string }) {
 	const go = useGo();
 	const features = useFeatures();
 	const open = useCallback(
@@ -30,5 +30,5 @@ export function NotesPage({ id }: { id?: string }) {
 			/>
 		);
 	}
-	return <NotesApp noteId={id} onOpenNote={open} />;
+	return <NotesApp entry={entry} noteId={id} onOpenNote={open} />;
 }

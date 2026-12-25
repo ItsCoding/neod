@@ -131,6 +131,8 @@ type Panel = {
 	from?: string;
 	/** Opened by an address, which then names whatever the panel shows. */
 	follows?: boolean;
+	/** Opened by an address that names this entry; gone once the panel goes elsewhere. */
+	link?: string;
 };
 
 /** A cell of the table, or the same value in the panel. */
@@ -163,6 +165,8 @@ export function DatabasePage({
 	linked,
 	onLinkedClose,
 	onLinkedMove,
+	linkedEntry,
+	onEntryLinkEnd,
 	onTreeChanged,
 	trashedPages = NO_PAGES,
 	createSocket,
@@ -184,6 +188,10 @@ export function DatabasePage({
 	now?: () => number;
 	/** An entry's page named by the address: its entry is opened in the panel. */
 	linked?: { pageId: string; title: string };
+	/** An entry named by the address: it is opened in the panel. */
+	linkedEntry?: string;
+	/** The panel closed or shows another entry: the address names it no more. */
+	onEntryLinkEnd?: () => void;
 	/** The panel that the address opened was closed. */
 	onLinkedClose?: () => void;
 	/** The panel shows another entry: the address names its page, if it can. False when it names the database. */
@@ -748,6 +756,38 @@ export function DatabasePage({
 			stale = true;
 		};
 	}, [linkedPage, ready, store, toast]);
+
+	// An address that names an entry opens it; leaving that address closes what it opened.
+	const followed = useRef<string | null>(null);
+	const settleNow = useRef(settle);
+	settleNow.current = settle;
+	useEffect(() => {
+		if (!linkedEntry) {
+			followed.current = null;
+			setPanel((now) => (now?.link ? null : now));
+			return;
+		}
+		if (!ready || !settleNow.current()) return;
+		followed.current = linkedEntry;
+		const none = { opener: null, link: linkedEntry };
+		setPanel({ ...none, entry: null, gone: false });
+		store.pin(linkedEntry);
+		void store.show(linkedEntry).then((there) => {
+			// Only while the panel still waits for it.
+			setPanel((now) =>
+				now?.link === linkedEntry
+					? { ...none, entry: there ? linkedEntry : null, gone: !there }
+					: now,
+			);
+		});
+	}, [linkedEntry, ready, store]);
+	const endLink = useRef(onEntryLinkEnd);
+	endLink.current = onEntryLinkEnd;
+	useEffect(() => {
+		if (!followed.current || panel?.link === followed.current) return;
+		followed.current = null;
+		endLink.current?.();
+	}, [panel]);
 
 	const setWaiting = useCallback((entry: string, waiting: boolean) => {
 		setPending((now) => {
