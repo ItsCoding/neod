@@ -14,8 +14,7 @@ CREATE TABLE IF NOT EXISTS `memory_project` (
 CREATE INDEX IF NOT EXISTS `memory_project_repository_key_idx` ON `memory_project` (`repository_key`);
 --> statement-breakpoint
 -- A computer with access; `token_id` is its `api_token` of kind `memory-device`. Removing access sets `revoked_at`.
--- `waiting`: how many rows it last said still wait there. `installation`: the hash of the random id its installation
--- keeps, the same for every connection of one computer, for holding back only.
+-- `waiting`: how many rows it last said still wait there.
 CREATE TABLE IF NOT EXISTS `memory_device` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
@@ -24,8 +23,7 @@ CREATE TABLE IF NOT EXISTS `memory_device` (
 	`created_at` integer NOT NULL,
 	`last_seen_at` integer,
 	`revoked_at` integer,
-	`waiting` integer,
-	`installation` text
+	`waiting` integer
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device` (`token_id`);
@@ -34,6 +32,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device
 -- `decided_in`: `device` or `app`. `keep_pending`: a Yes was taken back and the owner has not said keep or delete.
 -- `folder`: the folder as the app shows it (the home folder as `~`), sent with a Yes.
 -- `yes_at`: when the Yes in force began (again after a block too). A computer sends nothing written before it.
+-- `held`: "facts" where a computer connected again said "Only facts" before it was asked here: it holds back, and lets
+-- nothing leave the computer.
 CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
@@ -45,12 +45,40 @@ CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`decided_in` text,
 	`keep_pending` integer DEFAULT false NOT NULL,
 	`folder` text,
-	`yes_at` integer
+	`yes_at` integer,
+	`held` text
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_answer_device_local_unique` ON `memory_answer` (`device_id`, `local_id`);
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_answer_project_idx` ON `memory_answer` (`project_id`);
+--> statement-breakpoint
+-- The random ids of their installations that connections have said, as hashes. Connections with one in common are one
+-- computer, for holding back only.
+CREATE TABLE IF NOT EXISTS `memory_installation` (
+	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	`installation` text NOT NULL,
+	PRIMARY KEY(`device_id`, `installation`)
+);
+--> statement-breakpoint
+-- "This is the same computer as …", said by the owner, who can take it back.
+CREATE TABLE IF NOT EXISTS `memory_same` (
+	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	`as_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	PRIMARY KEY(`device_id`, `as_id`)
+);
+--> statement-breakpoint
+-- The owner let the answer of `by_device` count for what another connection's holds back: up to `level` (1: all, 2: facts),
+-- while that answer stays at `revision`. No answer is rewritten, so taking the link back brings back exactly what was.
+CREATE TABLE IF NOT EXISTS `memory_lift` (
+	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	`local_id` text NOT NULL,
+	`by_device` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	`level` integer NOT NULL,
+	`revision` integer NOT NULL,
+	PRIMARY KEY(`device_id`, `local_id`, `by_device`),
+	FOREIGN KEY(`device_id`, `local_id`) REFERENCES `memory_answer`(`device_id`, `local_id`) ON DELETE cascade
+);
 --> statement-breakpoint
 -- Further projects a computer may search and read, besides those it sends.
 CREATE TABLE IF NOT EXISTS `memory_grant` (

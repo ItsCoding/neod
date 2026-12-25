@@ -14,11 +14,13 @@ import {
 	memoryAnswer,
 	memoryFact,
 	memoryGrant,
+	memoryLift,
 	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
+import { connectionsOf, holdsBack } from "./installation.js";
 
 // Projects and the owner's answers. A folder of a computer (its random id) belongs to one project; the answer counts per
 // computer and project. A project blocked in the app ("No on all computers") answers No to every computer, and so does every
@@ -62,6 +64,16 @@ export interface Projects {
 	tooLarge(): { projectId: string; deviceId: string }[];
 	/** The folders of which their computers hold something back, kept in the same way. */
 	waits(): { projectId: string; deviceId: string }[];
+	/**
+	 * The No and "Only facts" a computer remembers, said again. neod takes the stricter of the two, unless it has decided
+	 * something later itself (`revision`). Only for folders a connection of this computer already has (`installation.ts`).
+	 */
+	hold(deviceId: string, holds: NonNullable<HelloRequest["holds"]>): void;
+	/**
+	 * The owner: the answer of this computer for the project counts for what its other connections sent. No answer is
+	 * rewritten.
+	 */
+	countNow(projectId: string, deviceId: string): void;
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
 	/**
 	 * This computer's folders that send and are not among those it named. A folder answered No is named no more by its
@@ -75,7 +87,7 @@ export interface Projects {
 	approved(
 		deviceId: string,
 		localId: string,
-	): { id: string; name: string } | undefined;
+	): { id: string; name: string; answer: "yes" | "facts" } | undefined;
 	/** Whether rows of this folder may be stored now. */
 	gate(deviceId: string, localId: string): Gate;
 	/**
@@ -274,6 +286,8 @@ export function createProjects(deps: {
 				.set({
 					answer,
 					older: wanted,
+					// "later" decides nothing about what was held back
+					...(answer === "later" ? {} : { held: null }),
 					...(given ? { yesAt: beginsNow(entry) } : {}),
 					keepPending,
 					folder: answer === "no" ? null : entry.folder,
@@ -431,6 +445,146 @@ export function createProjects(deps: {
 		tooLarge: large.list,
 		waits: waiting.list,
 
+		hold(deviceId, holds) {
+			if (holds.length === 0) return;
+			db.transaction(() => {
+				const group = [...connectionsOf(db, deviceId)];
+				for (const { localId, answer, revision, age } of holds) {
+					let entry = entryOf(deviceId, localId);
+					const made = !entry;
+					if (!entry) {
+						// the project of another connection's same folder, one with conversations first
+						const known = db
+							.select()
+							.from(memoryAnswer)
+							.where(
+								and(
+									eq(memoryAnswer.localId, localId),
+									inArray(memoryAnswer.deviceId, group),
+								),
+							)
+							.orderBy(desc(memoryAnswer.decidedAt))
+							.all()
+							.sort(
+								(a, b) =>
+									Number(hasSessions(b.projectId)) -
+									Number(hasSessions(a.projectId)),
+							)[0];
+						if (!known) continue;
+						const have = db
+							.select({ id: memoryAnswer.localId })
+							.from(memoryAnswer)
+							.where(eq(memoryAnswer.deviceId, deviceId))
+							.all();
+						if (have.length >= MAX_FOLDERS) continue;
+						db.insert(memoryAnswer)
+							.values({ projectId: known.projectId, deviceId, localId })
+							.run();
+						entry = entryOf(deviceId, localId) as Entry;
+					}
+					// what neod has decided since counts
+					if (!made && entry.revision >= revision) continue;
+					if (holdsBack(entry) >= (answer === "no" ? 3 : 2)) continue;
+					const next = Math.max(revision, entry.revision + 1);
+					const decided = {
+						revision: next,
+						decidedAt: Math.max(0, clock() - age),
+						decidedIn: "device" as const,
+					};
+					// "Only facts" where no Yes stands holds back, and lets nothing leave the computer
+					if (answer === "facts" && entry.answer !== "yes") {
+						db.update(memoryAnswer)
+							.set({ ...decided, held: "facts" })
+							.where(whereEntry(entry))
+							.run();
+						continue;
+					}
+					deps.record?.({
+						kind: answer,
+						project: entry.projectId,
+						device: deviceId,
+						folder: localId,
+						revision: next,
+						at: clock(),
+					});
+					db.update(memoryAnswer)
+						.set({
+							...decided,
+							answer,
+							older: null,
+							held: null,
+							folder: answer === "no" ? null : entry.folder,
+							keepPending:
+								entry.keepPending ||
+								(entry.answer === "yes" &&
+									hasSessions(entry.projectId, deviceId)),
+						})
+						.where(whereEntry(entry))
+						.run();
+				}
+			});
+		},
+
+		countNow(projectId, deviceId) {
+			db.transaction(() => {
+				const project = projectOf(projectId);
+				const own = entriesIn(projectId).filter((e) => e.deviceId === deviceId);
+				if (!project || own.length === 0)
+					throw new NeoError(
+						"NOT_FOUND",
+						"This computer has no folder in the project",
+					);
+				if (project.blocked)
+					throw new NeoError(
+						"CONFLICT",
+						"The project is under No on all computers",
+					);
+				const now = Math.max(...own.map(holdsBack));
+				if (now === 0)
+					throw new NeoError(
+						"INVALID",
+						"This computer has not answered for the project",
+					);
+				const group = connectionsOf(db, deviceId);
+				const entries = db
+					.select()
+					.from(memoryAnswer)
+					.where(inArray(memoryAnswer.deviceId, [...group]))
+					.all();
+				const folders = new Set(
+					entries
+						.filter((e) => e.projectId === projectId)
+						.map((e) => e.localId),
+				);
+				for (const entry of entries) {
+					if (
+						entry.deviceId === deviceId ||
+						!(entry.projectId === projectId || folders.has(entry.localId)) ||
+						projectOf(entry.projectId)?.blocked !== false ||
+						holdsBack(entry) <= now
+					)
+						continue;
+					const lift = { level: now, revision: entry.revision };
+					db.insert(memoryLift)
+						.values({
+							deviceId: entry.deviceId,
+							localId: entry.localId,
+							byDevice: deviceId,
+							...lift,
+						})
+						.onConflictDoUpdate({
+							target: [
+								memoryLift.deviceId,
+								memoryLift.localId,
+								memoryLift.byDevice,
+							],
+							set: lift,
+						})
+						.run();
+				}
+			});
+		},
+
 		answer: (deviceId, request) =>
 			db.transaction(() => {
 				const { localId, answer } = request;
@@ -488,7 +642,7 @@ export function createProjects(deps: {
 			if (entry?.answer !== "yes" && entry?.answer !== "facts") return;
 			const project = projectOf(entry.projectId);
 			if (project?.blocked !== false) return;
-			return { id: project.id, name: project.name };
+			return { id: project.id, name: project.name, answer: entry.answer };
 		},
 
 		gate(deviceId, localId) {

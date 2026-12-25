@@ -53,20 +53,7 @@ export type Given = "all" | "facts" | "nothing";
  * computer connected again says it for what it sent before (`installation.ts`).
  */
 export function givenBy(db: Db, project: string, device: string): Given {
-	const answers = db
-		.select({ answer: memoryAnswer.answer })
-		.from(memoryAnswer)
-		.where(
-			and(
-				eq(memoryAnswer.projectId, project),
-				eq(memoryAnswer.deviceId, device),
-			),
-		)
-		.all()
-		.map((row) => row.answer);
-	const said = saidByComputer(db, project, device);
-	if (answers.includes("no") || said === "nothing") return "nothing";
-	return answers.includes("facts") || said === "facts" ? "facts" : "all";
+	return saidByComputer(db, project, device);
 }
 
 /**

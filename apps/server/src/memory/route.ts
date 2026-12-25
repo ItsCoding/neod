@@ -261,8 +261,10 @@ export function registerMemoryRoute(
 			...(folder.tooLarge ? { tooLarge: true as const } : {}),
 			...(folder.waits ? { waits: true as const } : {}),
 		}));
-		const { installation } = request.data;
+		const { installation, holds } = request.data;
 		if (installation) devices.installed(device.id, installation);
+		// before the folders are named: a held one goes into the project this computer had it in
+		if (holds) projects.hold(device.id, holds);
 		const heard = projects.hello(device.id, folders);
 		const others = projects.others(
 			device.id,
@@ -341,6 +343,7 @@ export function registerMemoryRoute(
 		return reply.send({
 			text,
 			project: found.id,
+			answer: found.answer,
 			...(notes && { notes }),
 			...(own && { own }),
 			...(gone.length > 0 && { gone }),

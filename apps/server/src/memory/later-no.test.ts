@@ -14,6 +14,7 @@ import {
 	message,
 	startMemoryApp,
 } from "../../test/memory-app.js";
+import { audit } from "../db/schema.js";
 
 // The owner's rule for a later answer, at every door through which neod gives something to Claude Code: once a computer's
 // answer for a project is No, nothing that came from it goes to any computer; "Only facts" gives its facts and no words of
@@ -400,6 +401,90 @@ describe("a computer connected again", () => {
 			as: laptop.device,
 		});
 		none(await doors(), [...FACTS, ...WORDS]);
+	});
+
+	test("says a No it remembers at hello, without naming the folder", async () => {
+		const { again, doors, folder } = await reconnected();
+		const hello = await app.post(
+			"hello",
+			{
+				v: 1,
+				installation: INSTALLATION,
+				folders: [],
+				holds: [{ localId: folder.localId, answer: "no", revision: 2, age: 0 }],
+			},
+			again.token,
+		);
+		expect(hello.statusCode).toBe(200);
+		expect(hello.json().projects).toEqual([]);
+		const given = await doors();
+		none(given, [...FACTS, ...WORDS]);
+		expect(found(all(given), ALWAYS)).toEqual(ALWAYS);
+	});
+
+	test("a later Yes counts for what was sent before once the owner says so, and a wrong link is taken back", async () => {
+		const { again, answer, doors, folder, laptop, id } =
+			await reconnected(null);
+		await answer("yes");
+		await app.run("memory.computers.same", {
+			device: again.device,
+			as: laptop.device,
+		});
+		await folder.answer("no");
+		none(await doors(), [...FACTS, ...WORDS]);
+		await app.confirm();
+		await app.run("memory.computers.notSame", {
+			device: again.device,
+			as: laptop.device,
+		});
+		expect(found(all(await doors()), FACTS)).toEqual(FACTS);
+		await app.run("memory.computers.same", {
+			device: again.device,
+			as: laptop.device,
+		});
+		await folder.answer("yes", { repository: REPOSITORY });
+		// the earlier connection said No last, so the new one's Yes changes nothing by itself
+		await app.run("memory.projects.setAnswer", {
+			project: id,
+			device: laptop.device,
+			answer: "no",
+		});
+		none(await doors(), [...FACTS, ...WORDS]);
+		await app.confirm();
+		await app.run("memory.computers.countNow", {
+			device: again.device,
+			project: id,
+		});
+		expect(found(all(await doors()), [...FACTS, ...WORDS])).toEqual([
+			...FACTS,
+			...WORDS,
+		]);
+		// the log names both computers of a link, and whose answer was counted where
+		const logged = app.h.db
+			.select()
+			.from(audit)
+			.all()
+			.filter((row) => row.action.startsWith("memory.computer."))
+			.map(({ action, target, detail }) => ({ action, target, detail }));
+		expect(logged).toEqual(
+			expect.arrayContaining([
+				{
+					action: "memory.computer.same",
+					target: again.device,
+					detail: { as: laptop.device },
+				},
+				{
+					action: "memory.computer.notSame",
+					target: again.device,
+					detail: { as: laptop.device },
+				},
+				{
+					action: "memory.computer.countNow",
+					target: id,
+					detail: { device: again.device },
+				},
+			]),
+		);
 	});
 
 	test("another computer's No holds for nothing of it", async () => {

@@ -303,6 +303,21 @@ export const HelloRequest = z.strictObject({
 			}),
 		)
 		.max(MEMORY_FOLDERS_MAX),
+	/**
+	 * A No or "Only facts" the computer remembers, said again so that it holds after neod was restored or the computer was
+	 * connected anew: folders by their random id alone. `age`: how long ago the computer learned it, in milliseconds.
+	 */
+	holds: z
+		.array(
+			z.strictObject({
+				localId: MemoryLocalId,
+				answer: z.enum(["no", "facts"]),
+				revision: Count,
+				age: Count,
+			}),
+		)
+		.max(MEMORY_FOLDERS_MAX)
+		.optional(),
 });
 export type HelloRequest = z.infer<typeof HelloRequest>;
 
