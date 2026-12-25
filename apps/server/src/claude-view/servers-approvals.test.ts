@@ -5,12 +5,20 @@ import type {
 	RunScriptOptions,
 	ServerScriptOptions,
 } from "@neo/host";
-import { HOST_KEY_CHANGED_WORDS, NeoError } from "@neo/shared";
+import {
+	HOST_KEY_CHANGED_WORDS,
+	NeoError,
+	NOTIFY_APPROVAL_MAX_PER_HOUR,
+} from "@neo/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SshServerRow } from "../ssh-servers/store.js";
 import { PASSWORD, servers, WHO } from "../ssh-servers/test-support.js";
 import { ARM_SCRIPT } from "./approval/arm-script.js";
-import { ApprovalService } from "./approval/service.js";
+import {
+	ApprovalService,
+	SERVER_ASK_LIMITS,
+	SERVER_PUSH_LIMITS,
+} from "./approval/service.js";
 import { BUNDLE } from "./plugin/bundle.gen.js";
 import { PROBE_SCRIPT } from "./probe.js";
 import { ClaudeServers } from "./servers.js";
@@ -643,5 +651,82 @@ describe("a new way to a saved server, whatever happened in between", () => {
 		const id = await asked(t, t.a, 50);
 		t.approvals.answer(T1, { request: id, verdict: "allow" });
 		expect(t.fake.of(t.a).said()).toContain(id);
+	});
+});
+
+describe("what one saved server can cost", () => {
+	/** A request and its end at once, so that no card stays. */
+	const askAndEnd = (t: World, target: string, n: number) => {
+		t.fake.of(target).say(`q ${n} ${request(requestId())}`);
+		t.fake.of(target).say(`x ${n}`);
+	};
+	const actions = (t: World, action: string) =>
+		t.rows.filter((r) => r.action === action).length;
+
+	it("takes a burst of parallel agents, then one request every few seconds", async () => {
+		const t = await setup();
+		await t.arm(t.a, T1);
+		const { burst, refillMs } = SERVER_ASK_LIMITS;
+		for (let n = 1; n <= burst; n++) askAndEnd(t, t.a, n);
+		await vi.waitFor(() =>
+			expect(actions(t, "claude.approve.request")).toBe(burst),
+		);
+		expect(t.fake.of(t.a).said()).toBe("");
+		for (let n = burst + 1; n <= burst + 50; n++) askAndEnd(t, t.a, n);
+		await vi.waitFor(() =>
+			expect(t.fake.of(t.a).said()).toContain(`c ${burst + 50}\n`),
+		);
+		// refused without a word of a verdict: the dialog is in the terminal, and one row a minute says so
+		expect(t.fake.of(t.a).said()).not.toContain("v ");
+		expect(actions(t, "claude.approve.request")).toBe(burst);
+		expect(actions(t, "claude.approve.skipped flood")).toBe(1);
+		t.clock.now += refillMs;
+		const id = await asked(t, t.a, 100);
+		t.approvals.answer(T1, { request: id, verdict: "allow" });
+		expect(t.claude.status(t.a)).toBe("on");
+	});
+
+	it("writes no flood of rows and pushes for a server that asks all the time", async () => {
+		const t = await setup();
+		await t.arm(t.a, T1);
+		const from = t.rows.length;
+		for (let n = 1; n <= 2_000; n++) {
+			if (n % 200 === 0) t.clock.now += 1_000;
+			askAndEnd(t, t.a, n);
+			if (n % 100 === 0) await pause(1);
+		}
+		await vi.waitFor(() => expect(t.fake.of(t.a).said()).toContain("c 2000\n"));
+		expect(t.rows.length - from).toBeLessThan(40);
+		expect(t.pushes.length).toBeLessThan(30);
+	});
+
+	it("gives each server a share of the approval pushes", async () => {
+		const t = await setup();
+		await t.arm(t.a, T1);
+		await t.arm(t.b, T2);
+		const pushed = (who: string) =>
+			t.pushes.filter((p) => p.title.startsWith(`Session ${who} `)).length;
+		let n = 0;
+		const many = async (target: string, count: number) => {
+			for (let i = 0; i < count; i++) {
+				t.clock.now += SERVER_ASK_LIMITS.refillMs;
+				const terminal = target === t.a ? T1 : T2;
+				const id = await asked(t, target, ++n, terminal);
+				t.approvals.answer(terminal, { request: id, verdict: "deny" });
+			}
+		};
+		await many(t.a, SERVER_PUSH_LIMITS.perServerHour + 5);
+		expect(pushed("one")).toBe(SERVER_PUSH_LIMITS.perServerHour);
+		// its own share is untouched; together the servers leave some to the host and the machines
+		await many(t.b, SERVER_PUSH_LIMITS.perServerHour);
+		expect(pushed("two")).toBe(
+			SERVER_PUSH_LIMITS.allServersHour - SERVER_PUSH_LIMITS.perServerHour,
+		);
+		expect(SERVER_PUSH_LIMITS.allServersHour).toBeLessThan(
+			NOTIFY_APPROVAL_MAX_PER_HOUR,
+		);
+		t.clock.now += 3_600_000;
+		await many(t.a, 1);
+		expect(pushed("one")).toBe(SERVER_PUSH_LIMITS.perServerHour + 1);
 	});
 });

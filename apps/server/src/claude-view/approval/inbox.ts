@@ -28,6 +28,8 @@ export const INBOX_LIMITS = {
 	pendingBytes: 440_000,
 	answeredToolUses: 200,
 	givenUpMs: 30 * 60_000,
+	/** Given-up tool uses kept of one target. */
+	givenUpUses: 200,
 	waitCapSeconds: 900,
 } as const;
 
@@ -99,8 +101,8 @@ export class ApprovalInbox {
 	readonly #entries = new Map<string, Held>();
 	readonly #answered = new Map<string, string[]>();
 	readonly #listeners = new Set<(terminalId: string) => void>();
-	/** Tool uses whose first dialog (a PreToolUse hook) ran out its wait: the dialog that follows must not wait again. */
-	readonly #givenUp = new Map<string, number>();
+	/** Tool uses whose first dialog (a PreToolUse hook) ran out its wait: the dialog that follows must not wait again. By target. */
+	readonly #givenUp = new Map<string, Map<string, number>>();
 
 	constructor(deps: { clock: () => number; timers: Timers }) {
 		this.#clock = deps.clock;
@@ -190,9 +192,9 @@ export class ApprovalInbox {
 
 	/** Whether the PreToolUse hook of this tool use already waited its time out: the PermissionRequest hook after it is not asked. */
 	givenUp(target: string, claudeSession: string, toolUse: string): boolean {
-		const until = this.#givenUp.get(
-			keyOf(target, `${claudeSession}\u0000${toolUse}`),
-		);
+		const until = this.#givenUp
+			.get(target)
+			?.get(`${claudeSession}\u0000${toolUse}`);
 		return until !== undefined && until > this.#clock();
 	}
 
@@ -207,15 +209,14 @@ export class ApprovalInbox {
 			held.request.toolUse !== undefined
 		) {
 			const now = this.#clock();
-			for (const [key, until] of this.#givenUp)
-				if (until <= now) this.#givenUp.delete(key);
-			if (this.#givenUp.size >= 200)
-				this.#givenUp.delete(this.#givenUp.keys().next().value as string);
-			this.#givenUp.set(
-				keyOf(
-					held.target,
-					`${held.request.session}\u0000${held.request.toolUse}`,
-				),
+			// kept by target: one target cannot push out another's
+			const uses = this.#givenUp.get(held.target) ?? new Map<string, number>();
+			this.#givenUp.set(held.target, uses);
+			for (const [key, until] of uses) if (until <= now) uses.delete(key);
+			if (uses.size >= INBOX_LIMITS.givenUpUses)
+				uses.delete(uses.keys().next().value as string);
+			uses.set(
+				`${held.request.session}\u0000${held.request.toolUse}`,
 				now + INBOX_LIMITS.givenUpMs,
 			);
 		}
@@ -350,6 +351,11 @@ export class ApprovalInbox {
 			count += 1;
 		}
 		return count;
+	}
+
+	/** What was remembered of a target that is another computer now. */
+	forgetTarget(target: string): void {
+		this.#givenUp.delete(target);
 	}
 
 	endTerminal(terminalId: string, reason: EndReason): void {
