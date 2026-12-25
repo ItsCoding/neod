@@ -309,3 +309,42 @@ test("on the phone the list and a card fit the screen", async ({
 	);
 	expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test("a to-do list made from lines with a mention keeps it, and the entry is found and opened", async ({
+	page,
+	server,
+}) => {
+	const faults = watch(page, new URL(server.baseURL).origin);
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Chores");
+	const url = new URL(page.url()).pathname;
+	await page.keyboard.type("[] ");
+	const { name, chip } = await mentionMachine(page);
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Enter");
+	await page.keyboard.type("The rest can wait.");
+	await expect(saved(page)).toContainText("Synced");
+	await chip.click();
+	await page.getByRole("dialog").getByRole("button", { name: "Open" }).click();
+	await expect(page).toHaveURL(/\/machines\//);
+	const machine = new URL(page.url()).pathname;
+	await gotoApp(page, url);
+
+	await editor(page).getByText("The rest can wait.").click();
+	await editor(page).getByText("see").click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Turn into to-do list" }).click();
+	await expect(
+		editor(page).getByRole("checkbox", { name: `Done: see ${name}` }),
+	).toBeVisible();
+
+	await gotoApp(page, machine);
+	const notes = page.locator(".nt-at-thing");
+	await notes.getByRole("button", { name: new RegExp(`see ${name}`) }).click();
+	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}/);
+	// the entry is open beside its list, and its page has the mention
+	await expect(
+		page.getByRole("button", { name: new RegExp(`^${name}, Machine, `) }),
+	).toBeVisible();
+	expect(faults).toEqual([]);
+});

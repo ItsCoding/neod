@@ -1,4 +1,4 @@
-import { NoteTitle } from "@neo/shared";
+import { mentionElement, NoteTitle } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { collectCheckList, type ListBlock } from "./check-list";
 
@@ -233,5 +233,29 @@ describe("characters nobody sees", () => {
 	it("are left out of the name of the list too", () => {
 		expect(list([head("Be\u00ADfore"), todo("one")], 1).title).toBe("Before");
 		expect(list([head("\u200B"), todo("one")], 1).title).toBe("To-do list");
+	});
+});
+
+it("names an entry after a mention and keeps the line with it on the entry's page", () => {
+	const mention = mentionElement("machine", "m-1", "build-vm");
+	const line = p("", {
+		listStyleType: "todo",
+		indent: 1,
+		checked: false,
+		children: [{ text: "update " }, mention, { text: "" }],
+	});
+	const found = collectCheckList([line], {
+		first: 0,
+		last: 0,
+		selected: false,
+		noteTitle: "Page",
+	});
+	expect(found).toMatchObject({
+		items: [
+			{
+				title: "update build-vm",
+				content: [{ type: "p", children: line.children }],
+			},
+		],
 	});
 });
