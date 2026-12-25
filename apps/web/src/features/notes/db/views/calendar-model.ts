@@ -13,6 +13,7 @@ import {
 	queryEntries,
 	timeOfInstant,
 } from "@neo/shared";
+import { calendarWords } from "@/lib/format";
 
 export type Period = "month" | "week";
 
@@ -83,32 +84,28 @@ export function stepAnchor(anchor: string, period: Period, by: number): string {
 	return new Date(Date.UTC(y, m - 1 + by, 1)).toISOString().slice(0, 10);
 }
 
-const words = (day: string, options: Intl.DateTimeFormatOptions) =>
-	new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" }).format(
-		at(day),
-	);
-
 /** "Thursday 24 December" */
 export const longDay = (day: string): string =>
-	words(day, { weekday: "long", day: "numeric", month: "long" }).replace(
-		",",
-		"",
-	);
+	calendarWords(day, {
+		weekday: "long",
+		day: "numeric",
+		month: "long",
+	}).replace(",", "");
 
 /** "Mon" */
 export const weekdayName = (day: string): string =>
-	words(day, { weekday: "short" });
+	calendarWords(day, { weekday: "short" });
 
 /** "24 Dec" */
 export const shortDay = (day: string): string =>
-	words(day, { day: "numeric", month: "short" });
+	calendarWords(day, { day: "numeric", month: "short" });
 
 export function periodTitle(
 	anchor: string,
 	period: Period,
 	firstDay: number,
 ): string {
-	const month = (day: string) => words(day, { month: "short" });
+	const month = (day: string) => calendarWords(day, { month: "short" });
 	const year = (day: string) => day.slice(0, 4);
 	if (period === "month") return `${month(anchor)} ${year(anchor)}`;
 	const { from, to } = rangeOf(anchor, period, firstDay);

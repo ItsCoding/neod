@@ -48,6 +48,16 @@ function formatter(
 export const deviceTimeZone = (): string =>
 	Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+/** The name of a zone as this browser writes it: "Asia/Calcutta" and "Asia/Kolkata" are one. An unknown zone stays as it is. */
+export function canonicalZone(timeZone: string): string {
+	try {
+		return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions()
+			.timeZone;
+	} catch {
+		return timeZone;
+	}
+}
+
 /** "14 Dec 2026". `timeZone` (an IANA name, the host's) reads the instant in that zone; without it the browser's zone is used. */
 export function formatDate(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;
@@ -136,6 +146,18 @@ export function calendarDay(moment: Moment, timeZone?: string): string {
 		part[p.type] = p.value;
 	return `${part.year}-${part.month}-${part.day}`;
 }
+
+/**
+ * Words of a day ("2026-12-24") for the titles of a calendar, such as "24 – 30 Dec 2026". The one place with a fixed locale:
+ * these titles are put together from parts in the order of the app's English, which another locale's words would not fit.
+ */
+export const calendarWords = (
+	day: string,
+	options: Pick<Intl.DateTimeFormatOptions, "weekday" | "day" | "month">,
+): string =>
+	formatter("en-GB", { ...options, timeZone: "UTC" }).format(
+		Date.parse(`${day}T12:00:00Z`),
+	);
 
 /**
  * What an instant is on the clock of a zone, as numbers to reckon with (bar boundaries, axis labels). Without a time zone,

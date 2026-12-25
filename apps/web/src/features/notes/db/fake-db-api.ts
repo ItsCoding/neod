@@ -56,6 +56,7 @@ import {
 	spanOf,
 	sumColumn,
 } from "@neo/shared";
+import { calendarDay, deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi, NotesDbWatcher } from "./api";
 
 export const DB_ID = "database0001";
@@ -116,7 +117,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 	pageSize = 100;
 	rangeLimit = 500;
 	/** The server's time zone, in which days are counted; by default that of the device. */
-	zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	zone = deviceTimeZone();
 	hasText = false;
 	/** The database that `entryByPage` names; by default the one that was read. */
 	databaseId = "";
@@ -369,9 +370,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 			(input.group === undefined && view?.kind === "todo")
 		) {
 			const now = Date.now() + this.ahead;
-			const day = new Intl.DateTimeFormat("sv-SE", {
-				timeZone: this.zone,
-			}).format(now);
+			const day = calendarDay(now, this.zone);
 			return {
 				rev: this.rev,
 				total: all.length,

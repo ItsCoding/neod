@@ -31,7 +31,7 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { deviceTimeZone } from "@/lib/format";
+import { canonicalZone, deviceTimeZone } from "@/lib/format";
 import { useKeepMounted } from "@/lib/window";
 import { ThingCard } from "../things/react";
 import { statusThing } from "../things/source";
@@ -102,16 +102,6 @@ export type EditorProps = {
 	now(): number;
 	/** For what a column says about others: a status follows thing columns. */
 	schema: DbSchema;
-};
-
-/** The name of a zone as this browser writes it: "Asia/Calcutta" and "Asia/Kolkata" are one. */
-const canonicalZone = (timeZone: string): string => {
-	try {
-		return new Intl.DateTimeFormat("en-US", { timeZone }).resolvedOptions()
-			.timeZone;
-	} catch {
-		return timeZone;
-	}
 };
 
 const labelOf = (column: DbColumn, entry: DbEntry) =>
