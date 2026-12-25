@@ -7,6 +7,7 @@ import {
 import {
 	MEMORY_PARAGRAPH_LINKS,
 	MEMORY_PARAGRAPH_MAX,
+	type MemoryFact,
 	type MemoryFactLevel,
 	type MemoryPageKind,
 	type MemoryParagraph,
@@ -185,12 +186,15 @@ export function createPages(deps: PagesDeps): Pages {
 	/** The paragraph as it may be shown and sent; null: not true any more, or not readable. */
 	function read(
 		row: typeof memoryParagraph.$inferSelect,
+		/** Paragraphs read together often rest on the same facts. */
+		known: Map<string, MemoryFact | undefined>,
 	): PageParagraph | null {
 		const cited = factIds(row.id, row.version);
 		const levels: MemoryFactLevel[] = [];
 		let outdated = false;
 		for (const id of cited) {
-			const fact = facts.get(id)?.fact;
+			if (!known.has(id)) known.set(id, facts.get(id)?.fact);
+			const fact = known.get(id);
 			if (
 				!fact ||
 				fact.project !== row.projectId ||
@@ -347,6 +351,7 @@ export function createPages(deps: PagesDeps): Pages {
 				.map(rowOf),
 
 		paragraphs(filter) {
+			const known = new Map<string, MemoryFact | undefined>();
 			return db
 				.select()
 				.from(memoryParagraph)
@@ -362,7 +367,7 @@ export function createPages(deps: PagesDeps): Pages {
 				)
 				.orderBy(asc(memoryParagraph.createdAt), sql`rowid`)
 				.all()
-				.flatMap((row) => read(row) ?? []);
+				.flatMap((row) => read(row, known) ?? []);
 		},
 
 		apply(changes, run) {
