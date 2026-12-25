@@ -72,7 +72,14 @@ export function cleanSvg(source: string): string {
 	if (width && height && width > 0 && height > 0) {
 		root.setAttribute("width", String(width));
 		root.setAttribute("height", String(height));
-		root.removeAttribute("style");
+		// The colours of the drawing are variables that the root carries; only what says how large it is goes.
+		const rest = (root.getAttribute("style") ?? "")
+			.split(";")
+			.filter((part) => !/^\s*(max-|min-)?(width|height)\s*:/i.test(part))
+			.join(";")
+			.trim();
+		if (rest) root.setAttribute("style", rest);
+		else root.removeAttribute("style");
 	}
 	return new XMLSerializer().serializeToString(root);
 }

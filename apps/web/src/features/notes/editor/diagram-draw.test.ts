@@ -117,3 +117,17 @@ describe("the drawer", () => {
 		});
 	});
 });
+
+describe("cleanSvg and the colours", () => {
+	it("keeps what colours the drawing is made with, which the root carries", () => {
+		const made = cleanSvg(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 20" width="100%" style="--_mb:#eee;--_nt:#222;max-width: 10px; width:100%;background:url(https://example.com/a.png)"><rect fill="var(--_mb)"/></svg>',
+		);
+		expect(made).toContain("--_mb:#eee");
+		expect(made).toContain("--_nt:#222");
+		expect(made).not.toContain("max-width");
+		expect(made).not.toContain("example.com");
+		expect(made).toContain('width="10"');
+		expect(made).toContain('height="20"');
+	});
+});
