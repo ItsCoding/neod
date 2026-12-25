@@ -273,6 +273,8 @@ export type NotesDbDeletedInput = z.infer<typeof NotesDbDeletedInput>;
 
 /** How many days after today count as "the next days" of a to-do list. */
 export const NOTES_DB_WEEK_DAYS = 7;
+/** The list `quickAdd` makes when there is none. */
+export const NOTES_DB_NEW_LIST = "To-dos";
 
 /** The groups of a to-do list (`group: "due"`), in the order they are shown. */
 export const DB_DUE_GROUPS = [
@@ -419,6 +421,8 @@ export interface NotesDbTodo {
 	due: DbDateValue;
 	/** Days from the day it was due (its end) to today; 0 unless it is overdue by days. */
 	overdueDays: number;
+	/** The entry's page, when it has one that is not in the trash. */
+	pageId: string | null;
 }
 
 /** `notes.db.todos`: over all to-do lists, what is not done and has a date. */
@@ -433,6 +437,12 @@ export interface NotesDbTodos {
 	week: NotesDbTodo[];
 	/** All of them. */
 	counts: { overdue: number; today: number; week: number };
+	/** The server's present moment (epoch milliseconds). */
+	now: number;
+	/** From this moment on the answer is another one without any change: midnight, or a time of today that has passed. */
+	nextChange: number;
+	/** The list `quickAdd` adds to when none is named; null: it makes one. */
+	addsTo: { id: string; title: string } | null;
 }
 
 /** `notes.db.quickAdd`: as `change`, and where it went. */
