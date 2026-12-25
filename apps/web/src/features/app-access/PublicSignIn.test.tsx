@@ -192,6 +192,9 @@ describe("PublicSignInCard", () => {
 		within(question).getByText(
 			"The app at web.example.org is no longer told who signed in.",
 		);
+		within(question).getByText(
+			"An app that was told may then take a visitor without a name for its owner.",
+		);
 		await user.type(within(question).getByLabelText("Password"), "pw");
 		await user.click(within(question).getByRole("button", { name: "Confirm" }));
 		await waitFor(() => expect(mocks.stackUpdate).toHaveBeenCalledTimes(2));

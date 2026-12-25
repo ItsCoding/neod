@@ -250,6 +250,7 @@ function Tell({
 					: {
 							summary: [
 								`The app at ${h.hostname} is no longer told who signed in.`,
+								"An app that was told may then take a visitor without a name for its owner.",
 							],
 						},
 			),
