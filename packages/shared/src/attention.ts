@@ -11,17 +11,23 @@ export const AttentionItem = z.object({
 	detail: z.string().max(1000),
 	/**
 	 * A client route that shows the cause, or null. The queries allowed are the Network app's `?filter=new` and the Backups app's
-	 * `?filter=(never|failed|overdue|incomplete|off)` (on `/backups` paths only). The one fragment is `#api-tokens` of
-	 * `/settings/keys`, the part of that page the token notices point at.
+	 * `?filter=(never|failed|overdue|incomplete|off)` (on `/backups` paths only). The only fragments are `#api-tokens` of
+	 * `/settings/keys` and `#encryption` of `/settings/sign-in`, the parts of those pages the token and the encryption notices point at.
 	 */
 	href: z
 		.string()
 		.regex(
-			/^\/(?!\/)[A-Za-z0-9/_.~%-]*(\?filter=(new|never|failed|overdue|incomplete|off)|#api-tokens)?$/,
+			/^\/(?!\/)[A-Za-z0-9/_.~%-]*(\?filter=(new|never|failed|overdue|incomplete|off)|#api-tokens|#encryption)?$/,
 		)
 		.refine(
-			(value) => !value.includes("#") || value === "/settings/keys#api-tokens",
-			{ message: "the API tokens are a part of /settings/keys" },
+			(value) =>
+				!value.includes("#") ||
+				value === "/settings/keys#api-tokens" ||
+				value === "/settings/sign-in#encryption",
+			{
+				message:
+					"a fragment is the API tokens of /settings/keys or the Encryption card of /settings/sign-in",
+			},
 		)
 		.refine(
 			(value) =>

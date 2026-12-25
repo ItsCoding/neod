@@ -849,10 +849,10 @@ Match all
 EOF
 }
 
-# The value of KEY in an env file, empty when there is none.
+# The value of KEY in an env file, empty when there is none. Of two lines the last counts, as systemd reads the file.
 env_get() {
 	local line
-	line="$(grep -m1 "^$2=" "$1" || true)"
+	line="$(grep "^$2=" "$1" | tail -n 1 || true)"
 	printf '%s' "${line#"$2="}"
 }
 

@@ -27,70 +27,18 @@ LIST="$INSTALL/state-lock/binds.list"
 READY_FOR_VISIT=0
 LOGIN=
 VOLATILE="/var/log /var/tmp"
-STOPPED_UNITS=()
-STOPPED_VMS=()
-SERVICES_STOPPED=0
 
 usage() {
 	conv_die "usage: copy.sh --staging /mnt/neo-staging [--list binds.list] [--ready-for-visit] [--login NAME]"
 }
 
-units_to_stop() { # last first; every unit of units.list that is active
-	local entries unit out=""
-	entries="$(grep -Ev '^[[:space:]]*(#|$)' "$INSTALL/state-lock/units.list" | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) print a[i] }' || true)"
-	while read -r unit _; do
-		[ -n "$unit" ] || continue
-		if systemctl is-active --quiet -- "$unit" 2>/dev/null; then out="$out$unit "; fi
-	done <<<"$entries"
-	printf '%s' "$out"
-}
-
-running_vms() { virsh list --name 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
-
-running_jobs() { systemctl list-units --no-legend --plain --state=active 'neo-job-*' 2>/dev/null | awk '{ print $1 }' || true; }
-
-restart_services() {
-	local unit i vm
-	[ "$SERVICES_STOPPED" = 1 ] || return 0
-	conv_say "starting the services again"
-	for ((i = ${#STOPPED_UNITS[@]} - 1; i >= 0; i--)); do
-		unit="${STOPPED_UNITS[$i]}"
-		systemctl start -- "$unit" || conv_warn "$unit could not be started; start it by hand"
-	done
-	for vm in ${STOPPED_VMS[@]+"${STOPPED_VMS[@]}"}; do
-		virsh start "$vm" >/dev/null 2>&1 || conv_warn "the VM $vm could not be started; start it in neo"
-	done
-	SERVICES_STOPPED=0
-}
-
 on_exit() {
 	conv_exit_rc "$?"
-	if [ "$CONV_RC" -ne 0 ] && [ "$SERVICES_STOPPED" = 1 ] && [ "$READY_FOR_VISIT" != 1 ]; then
+	if [ "$CONV_RC" -ne 0 ] && [ "$CONV_SERVICES_STOPPED" = 1 ] && [ "$READY_FOR_VISIT" != 1 ]; then
 		conv_warn "the copy did not finish: the services are started again"
-		restart_services
+		conv_restart_services
 	fi
 	exit "$CONV_RC"
-}
-
-shut_down_vms() {
-	local vm waited
-	local vms
-	vms="$(running_vms)"
-	[ -n "$vms" ] || return 0
-	while read -r vm; do
-		[ -n "$vm" ] || continue
-		conv_note "shutting down the VM $vm (ACPI)"
-		virsh shutdown "$vm" >/dev/null 2>&1 || true
-		STOPPED_VMS+=("$vm")
-	done <<<"$vms"
-	waited=0
-	while [ -n "$(running_vms)" ]; do
-		if [ "$waited" -ge "${NEO_CONV_VM_WAIT_SECONDS:-180}" ]; then
-			conv_die "these VMs did not shut down in time: $(running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. Nothing else was stopped."
-		fi
-		sleep "${NEO_CONV_POLL_SECONDS:-5}"
-		waited=$((waited + ${NEO_CONV_POLL_SECONDS:-5}))
-	done
 }
 
 write_env() { # state KiB
@@ -178,9 +126,9 @@ main() {
 	conv_sync_all "$LIST" "$(conv_path "")" "$STAGING/binds" 0
 
 	local vms jobs units
-	vms="$(running_vms)"
-	jobs="$(running_jobs)"
-	units="$(units_to_stop)"
+	vms="$(conv_running_vms)"
+	jobs="$(conv_running_jobs)"
+	units="$(conv_units_to_stop "$INSTALL/state-lock/units.list")"
 	[ -z "$jobs" ] || conv_die "these jobs are running: $(printf '%s' "$jobs" | tr '\n' ' '). Wait for them (or cancel them in neo), then run this again. Nothing was stopped."
 	local after="Everything is started again afterwards."
 	[ "$READY_FOR_VISIT" != 1 ] || after="With --ready-for-visit the host stays stopped for the visit."
@@ -189,21 +137,9 @@ Running VMs, shut down cleanly first:  ${vms:-none}
 Units stopped (last first):             ${units:-none}
 ${after}"
 	# a unit that stops after the VMs were shut down cannot take a VM with it
-	shut_down_vms
-	local unit
-	for unit in $units; do
-		STOPPED_UNITS+=("$unit")
-	done
-	SERVICES_STOPPED=1
-	for unit in $units; do
-		conv_note "stopping $unit"
-		systemctl stop -- "$unit" || true
-	done
-	for unit in $units; do
-		if systemctl is-active --quiet -- "$unit" 2>/dev/null; then
-			conv_die "$unit is still running after the stop: the final pass is not consistent. The services are started again."
-		fi
-	done
+	conv_shut_down_vms
+	# shellcheck disable=SC2086
+	conv_stop_units $units
 
 	conv_say "pass 2: the final copy with --delete, services stopped"
 	conv_sync_all "$LIST" "$(conv_path "")" "$STAGING/binds" 1
@@ -227,10 +163,10 @@ ${after}"
 	conv_say "the USB volume holds a verified copy"
 
 	if [ "$READY_FOR_VISIT" = 1 ]; then
-		SERVICES_STOPPED=0
-		conv_say "the host is left stopped (--ready-for-visit). Start it again with: systemctl start $(printf '%s ' ${STOPPED_UNITS[@]+"${STOPPED_UNITS[@]}"})"
+		CONV_SERVICES_STOPPED=0
+		conv_say "the host is left stopped (--ready-for-visit). Start it again with: systemctl start $(printf '%s ' ${CONV_STOPPED_UNITS[@]+"${CONV_STOPPED_UNITS[@]}"})"
 	else
-		restart_services
+		conv_restart_services
 		conv_say "services are running again. The copy is a snapshot of this moment; the visit makes a final sync from the powered-off disk."
 	fi
 	conv_done

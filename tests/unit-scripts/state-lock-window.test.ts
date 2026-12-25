@@ -748,6 +748,27 @@ describe("the backup records (review 10, m-B, m-C)", () => {
 				],
 			}),
 		],
+		[
+			"only a database dump that is switched on",
+			JSON.stringify({
+				...JSON.parse(nothingToBackUp(false, false)),
+				dumps: [{ service: "db", engine: "postgres", enabled: true }],
+			}),
+		],
+		[
+			"only a bind folder that is switched on",
+			JSON.stringify({
+				...JSON.parse(nothingToBackUp(false, false)),
+				bindMounts: [{ source: "/srv/media", enabled: true }],
+			}),
+		],
+		[
+			"a dump switched on in stored data that is not a list",
+			JSON.stringify({
+				...JSON.parse(nothingToBackUp(false, false)),
+				dumps: { service: "db", enabled: true },
+			}),
+		],
 	])(
 		"%s: the stack is not exempt and has no backup, so the check fails (even with neo's list from phase 1)",
 		(_name, config) => {
@@ -761,6 +782,23 @@ describe("the backup records (review 10, m-B, m-C)", () => {
 			expect(r.stdout).toContain("MISSING=\n  stack web");
 		},
 	);
+
+	test("odd stored values where lists belong do not break the query", () => {
+		visit();
+		neoDb(nuc("var/lib/neo/neo.db"), {
+			stackBackupAt: null,
+			stackConfig: JSON.stringify({
+				stack: "web",
+				projectDir: false,
+				volumes: "x",
+				unnamed: null,
+				dumps: "y",
+				bindMounts: [null, "z"],
+			}),
+		});
+		const r = CHECK(nuc(""), 0, exemptList(["stack web"]));
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+	});
 
 	const emptyVolumes = JSON.stringify({
 		stack: "web",

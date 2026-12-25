@@ -11,6 +11,7 @@
 			"**",
 			"!docs",
 			"!install/tools/state-lock/qemu/MUST-PROVE.md",
+			"!install/tools/system-move/MUST-PROVE.md",
 			"!packages/host/test/fixtures/docker",
 			"!packages/catalog/test-fixtures/casaos",
 			"!packages/catalog/test-fixtures/runtipi",

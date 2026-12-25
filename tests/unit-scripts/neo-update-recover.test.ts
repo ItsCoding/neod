@@ -213,6 +213,42 @@ describe("recover.sh", () => {
 		expect(status().state).toBe("succeeded");
 	});
 
+	// review of n1 to n7, m7: the database copy is in place when the switch fails, and both runs that end here have to say it
+	test.each([
+		[
+			"an update that is being undone",
+			{},
+			`${NEW} still runs, on the database from before the update`,
+		],
+		[
+			"a rollback that is run again",
+			{ kind: "rollback", version: OLD, restoreDatabase: true },
+			"the database is already the older copy, the release was not switched",
+		],
+	])(
+		"%s and cannot switch the release says that the database is the older one",
+		(_name, fields, message) => {
+			releases(NEW);
+			writeFileSync(p("state/neo.db"), "new data");
+			writeFileSync(p(`state/backups/pre-update-${OLD}.db`), "old data");
+			writeFileSync(
+				p("bin/mv"),
+				'#!/bin/bash\nfor a in "$@"; do case "$a" in */current.new) exit 1 ;; esac; done\nexec /bin/mv "$@"\n',
+				{ mode: 0o755 },
+			);
+			interrupted(fields);
+			const r = sh("recover.sh", []);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe("old data");
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+			expect(status().state).toBe("failed");
+			expect(status().message).toContain(message);
+			expect(JSON.stringify(status())).toContain(
+				`sudo neo update rollback ${OLD} --with-db`,
+			);
+		},
+	);
+
 	test.each(["succeeded", "failed", "rolled-back"])(
 		"a run that ended (%s) is left alone",
 		(state) => {

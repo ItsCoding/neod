@@ -1367,12 +1367,18 @@ media_root_is_tmpfs() {
 }
 check "$NEO_MEDIA_ROOT is a tmpfs with nosuid, nodev and noexec (removable drives are mounted below it; the folder names never reach the root disk)" "$NEO_MEDIA_ROOT is not mounted as a tmpfs: run install.sh again (stage 63 installs and starts media-neo.mount; systemctl status media-neo.mount says why not)" media_root_is_tmpfs
 check "$NEO_MEDIA_ROOT is 0755 root:root (removable drives are mounted below it)" "$NEO_MEDIA_ROOT is missing, or has the wrong mode or owner: run install.sh again (stage 63 makes it)" mode_is "$NEO_MEDIA_ROOT" 755 root:root
-for drives_tool in "mkfs.ext4 e2fsprogs ext4" "sfdisk fdisk partitions" "mkfs.exfat exfatprogs exFAT" "mkfs.vfat dosfstools FAT32"; do
+drives_tools=("mkfs.ext4 e2fsprogs making ext4" "sfdisk fdisk making partitions" "mkfs.exfat exfatprogs making exFAT" "mkfs.vfat dosfstools making FAT32"
+	"nvme nvme-cli the firmware erase of an NVMe system disk")
+# efibootmgr deletes the firmware entry of the old system disk after a system move: only a UEFI host has such entries
+if [ -d /sys/firmware/efi ]; then
+	drives_tools+=("efibootmgr efibootmgr removing the old disk's firmware entry")
+fi
+for drives_tool in "${drives_tools[@]}"; do
 	read -r drives_bin drives_pkg drives_name <<<"$drives_tool"
 	if [ -x "/usr/sbin/$drives_bin" ] || command -v "$drives_bin" >/dev/null 2>&1; then
-		pass "drives: $drives_bin is installed (Disk > Drives can make $drives_name)"
+		pass "drives: $drives_bin is installed (Disk > Drives uses it for $drives_name)"
 	else
-		info "drives: $drives_bin is not installed, so Disk > Drives cannot make $drives_name (optional: apt-get install $drives_pkg)"
+		info "drives: $drives_bin is not installed (optional, Disk > Drives uses it for $drives_name: apt-get install $drives_pkg)"
 	fi
 done
 
@@ -1534,6 +1540,47 @@ if state_lock_configured; then
 	check_output "the recovery key folder is 0700 root and its files 0600 root" state_lock_recovery_modes
 else
 	info "state lock: not configured (the encrypted state volume is not in use)"
+fi
+
+# ---- the preboot unlock environment (stage 80): the tools and the initramfs hook are always installed; they do nothing without /etc/neo/preboot.conf ----
+preboot_tools_installed() {
+	local f
+	for f in /usr/local/lib/neo/preboot/lib.sh /usr/local/lib/neo/preboot/common.sh /usr/local/lib/neo/preboot/allow-list.txt \
+		/usr/local/lib/neo/preboot/inplace-lib.sh /usr/local/lib/neo/preboot/inplace-journal.sh /usr/local/lib/neo/preboot/reencrypt-run.sh \
+		/usr/local/lib/neo/preboot/neo-preboot /etc/initramfs-tools/hooks/neo-preboot \
+		/etc/initramfs-tools/scripts/init-premount/neo-preboot /etc/initramfs-tools/scripts/local-top/neo-preboot \
+		/etc/initramfs-tools/scripts/init-bottom/neo-preboot /etc/initramfs/post-update.d/neo-preboot-check; do
+		[ -f "$f" ] || {
+			echo "$f is missing"
+			return 1
+		}
+	done
+	[ -x /usr/local/sbin/neo-preboot ]
+}
+# Without the config the hook ends at once and copies nothing: a plain host's images stay what they were.
+preboot_hook_dormant() {
+	local out rc=0
+	out="$(DESTDIR=/nonexistent sh /etc/initramfs-tools/hooks/neo-preboot 2>&1)" || rc=$?
+	[ "$rc" -eq 0 ] && [ -z "$out" ]
+}
+check_output "the preboot tools and the initramfs hook are installed" preboot_tools_installed
+preboot_kernel_hooks_installed() {
+	local d
+	for d in postinst.d postrm.d; do
+		[ -x "/etc/kernel/$d/zzz-neo-preboot-pin" ] || {
+			echo "/etc/kernel/$d/zzz-neo-preboot-pin is missing: a new kernel would not be pinned after update-grub"
+			return 1
+		}
+	done
+}
+if [ -f /etc/neo/preboot.conf ]; then
+	check_output "the kernel hooks that pin GRUB after update-grub are installed" preboot_kernel_hooks_installed
+	check "neo-preboot check passes (the default kernel's initramfs holds the unlock environment and nothing forbidden)" "neo-preboot check" /usr/local/sbin/neo-preboot check
+	check "neo-preboot-refresh.path is enabled" "systemctl is-enabled neo-preboot-refresh.path" systemctl is-enabled --quiet neo-preboot-refresh.path
+	check "neo-preboot-refresh.timer is enabled" "systemctl is-enabled neo-preboot-refresh.timer" systemctl is-enabled --quiet neo-preboot-refresh.timer
+else
+	check "the initramfs hook is dormant (no /etc/neo/preboot.conf: it copies nothing into an image)" "the hook does something without the config" preboot_hook_dormant
+	info "preboot encryption: not configured (the disk is not encrypted at boot)"
 fi
 
 echo

@@ -253,6 +253,8 @@ Type `/` in a page and choose "Show a database" or "New database". The block sho
 - **Offline**: you can read what is on the screen, not change the database, and cards and calendar entries cannot be moved. Another view, and typing in a search field that is already open, are answered from what was already loaded (a search cannot be started offline); if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
 
+While a page is open, the status line says "Not confirmed yet" instead of "Synced" when neod has not confirmed something you typed for a few seconds, and a connection that no longer answers is made anew. If neod stops taking changes while you are in a page (the network is view only now, or an unlock ended), the page becomes read only and says why; what it did not take is kept, shown as not sent, and goes in when you may change the page again, if the place you typed in is still there.
+
 ### How much fits
 
 | | At most |

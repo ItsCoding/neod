@@ -1,0 +1,10 @@
+#!/bin/sh
+# The dev target has no udev for loop disks: after the kernel re-read the table, make the partition nodes udev would make. A node left by an earlier
+# loop disk with the same name has other numbers: it is made again.
+for d in /sys/block/loop*/loop*p*; do
+	[ -e "$d/dev" ] || continue
+	n="$(basename "$d")"
+	rm -f "/dev/$n"
+	mknod "/dev/$n" b "$(cut -d: -f1 "$d/dev")" "$(cut -d: -f2 "$d/dev")"
+done
+exit 0

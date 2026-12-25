@@ -1,7 +1,7 @@
 // A stand-in for neo's `/ws/notes/:id` server and the browser WebSocket, for tests. The server speaks the same
 // y-websocket messages as apps/server/src/notes/sync.ts: it answers a client's sync step 1, relays updates and awareness
 // to the other clients, and keeps its own Y.Doc.
-import { NOTES_CLOSE } from "@neo/shared";
+import { NOTES_ACCESS_MESSAGE, NOTES_CLOSE } from "@neo/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -19,6 +19,12 @@ export class FakeSocket implements SocketLike {
 	onmessage: ((event: { data: unknown }) => void) | null = null;
 	onclose: ((event: { code: number }) => void) | null = null;
 	onerror: ((event: unknown) => void) | null = null;
+	/** Open, but nothing gets through either way, and nothing says so (a network that changed, a laptop that slept). */
+	dead = false;
+	/** What is still waiting to leave this device. */
+	bufferedAmount = 0;
+	/** Told that its changes are not taken. */
+	toldNo = false;
 	/** Messages the client sent before the server accepted it are dropped, like a real socket that is not open yet. */
 	constructor(
 		readonly url: string,
@@ -45,7 +51,7 @@ export class FakeSocket implements SocketLike {
 
 	/** Server side: bytes to the client. */
 	deliver(message: Uint8Array) {
-		if (this.readyState !== 1) return;
+		if (this.readyState !== 1 || this.dead) return;
 		const copy = message.slice().buffer;
 		this.onmessage?.({ data: copy });
 	}
@@ -147,15 +153,30 @@ export class FakeNotesServer {
 
 	private readonly clientsOf = new Map<FakeSocket, Set<number>>();
 
+	/** Every connection there is now goes dead. */
+	silence() {
+		for (const socket of this.sockets) socket.dead = true;
+	}
+
+	private tellAccess(socket: FakeSocket) {
+		socket.toldNo = this.viewOnly;
+		const encoder = encoding.createEncoder();
+		encoding.writeVarUint(encoder, NOTES_ACCESS_MESSAGE);
+		encoding.writeVarUint(encoder, this.viewOnly ? 0 : 1);
+		socket.deliver(encoding.toUint8Array(encoder));
+	}
+
 	receive(socket: FakeSocket, data: Uint8Array) {
+		if (socket.dead) return;
 		const decoder = decoding.createDecoder(data);
 		const type = decoding.readVarUint(decoder);
 		if (type === MESSAGE_SYNC) {
-			if (
-				this.viewOnly &&
-				decoding.peekVarUint(decoder) !== syncProtocol.messageYjsSyncStep1
-			)
+			const question =
+				decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1;
+			if (this.viewOnly && !question) {
+				this.tellAccess(socket);
 				return;
+			}
 			const encoder = encoding.createEncoder();
 			encoding.writeVarUint(encoder, MESSAGE_SYNC);
 			syncProtocol.readSyncMessage(decoder, encoder, this.doc, socket);
@@ -170,6 +191,7 @@ export class FakeNotesServer {
 			if (encoding.length(encoder) > 1) {
 				socket.deliver(encoding.toUint8Array(encoder));
 			}
+			if (question && (this.viewOnly || socket.toldNo)) this.tellAccess(socket);
 		} else if (type === MESSAGE_AWARENESS) {
 			const update = decoding.readVarUint8Array(decoder);
 			const before = new Set(this.awareness.getStates().keys());

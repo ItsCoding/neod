@@ -446,6 +446,88 @@ describe("restoring neod", () => {
 		expect(readFileSync(paths.secretKey, "utf8")).toBe("the vault key");
 	});
 
+	/** One of everything that signs somebody in, written into the live database before it is backed up. */
+	const signSomebodyIn = () =>
+		rig.h.db.$client.exec(`
+			insert into owner (id, password_hash, created_at) values ('owner', 'x', 1) on conflict (id) do nothing;
+			insert into session (id, token_hash, owner_id, created_at, last_seen_at, expires_at) values ('s1', 't1', 'owner', 1, 1, 2);
+			insert into login_device (id, token_hash, name, created_at, approved_at, approved_via) values ('d1', 'h1', 'Laptop', 1, 1, 'cli');
+			insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
+				select 'g1', 'g', 'login', id, 's1', 'r', 'wiki.example.com', 's', 'lan', 1, 2, 1 from app_person where kind = 'owner';
+		`);
+	const signedIn = (path: string) => {
+		const client = new Database(path, { readonly: true, fileMustExist: true });
+		try {
+			return client
+				.prepare(
+					"select (select count(*) from session where revoked_at is null) as sessions, (select count(*) from login_device where revoked_at is null) as devices, (select count(*) from app_grant) as grants",
+				)
+				.get();
+		} finally {
+			client.close();
+		}
+	};
+	const nobody = { sessions: 0, devices: 0, grants: 0 };
+	const somebody = { sessions: 1, devices: 1, grants: 1 };
+	const stagedDatabase = (root: string) =>
+		join(root, "neo-self", "database", "neo.db");
+
+	test("in place hands the swap a database in which nobody is signed in", async () => {
+		signSomebodyIn();
+		const id = await point();
+		const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+		await rig.done(jobId);
+		const view = rig.h.jobs.get(jobId);
+		expect(view?.state).toBe("succeeded");
+		expect(view?.result?.note).toContain("everybody is signed out");
+		const params = started.find((s) => s.kind === "neo.restore")
+			?.params as Record<string, unknown>;
+		const staged = stagedDatabase(params.staged as string);
+		expect(view?.result?.note).toContain("Claude Code and the iPhone upload");
+		// the swap moves the database file alone, so all of it has to be in that file
+		expect(existsSync(`${staged}-wal`)).toBe(false);
+		expect(signedIn(staged)).toEqual(nobody);
+		// the live database is not the job's to change
+		expect(
+			rig.h.db.$client
+				.prepare("select count(*) as n from session where revoked_at is null")
+				.get(),
+		).toEqual({ n: 1 });
+	});
+
+	test("in place stops before the stacks when the database cannot be prepared", async () => {
+		await rig.deploy("app", APP_COMPOSE);
+		const id = await point();
+		const snap = rig.restic.repo?.snapshots.find((s) =>
+			s.tags.includes("item:neo"),
+		);
+		snap?.files?.set(
+			"/neo-self/database/neo.db",
+			Buffer.from("not a database, only some text\n".repeat(20)),
+		);
+		const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+		await rig.done(jobId);
+		const view = rig.h.jobs.get(jobId);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toContain("could not be prepared (SQLITE_NOTADB)");
+		const containers = await rig.h.host.docker.containers({ project: "app" });
+		expect(containers.some((c) => c.state === "running")).toBe(true);
+		expect(existsSync(join(paths.restoredRoot, NEO_SELF_STOPPED_FILE))).toBe(
+			false,
+		);
+		expect(helperCalls.filter((c) => c.op === "neo.self.restore")).toEqual([]);
+		expect(stagedRuns()).toEqual([]);
+	});
+
+	test("as a copy leaves the database as it was backed up", async () => {
+		signSomebodyIn();
+		const id = await point();
+		const { jobId } = await items.restore(restoreReq(id, "copy"));
+		await rig.done(jobId);
+		const dest = rig.h.jobs.get(jobId)?.result?.restoredTo as string;
+		expect(signedIn(stagedDatabase(dest))).toEqual(somebody);
+	});
+
 	test("in place refuses while other jobs run (neod stops during the swap)", async () => {
 		const id = await point();
 		rig.h.jobs.list = (() => [

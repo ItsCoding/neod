@@ -828,7 +828,14 @@ describe("real terminal driver: attach", () => {
 		await driver.attach(ID, { mode: "control", cols: 120, rows: 40 });
 		const [call] = spawned;
 		expect(call?.file).toBe("ssh");
-		expect(call?.args[0]).toBe("-tt");
+		// a line that is gone is noticed after 15 to 20 seconds; the first value given wins
+		expect(call?.args.slice(0, 5)).toEqual([
+			"-o",
+			"ServerAliveInterval=5",
+			"-o",
+			"ServerAliveCountMax=3",
+			"-tt",
+		]);
 		expect(call?.args).toContain("user@localhost");
 		expect(remoteArgv(remoteOf(call))).toEqual([
 			...TMUX_PREFIX,

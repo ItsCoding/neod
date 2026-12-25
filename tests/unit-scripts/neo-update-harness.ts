@@ -134,6 +134,9 @@ export function releases(active: string = NEW, names: string[] = [OLD, NEW]) {
 		mkdirSync(p(`opt/releases/${v}`));
 		chmodSync(p(`opt/releases/${v}`), 0o755);
 		symlinkSync("../../node-v1.0.0", p(`opt/releases/${v}/node`));
+		// the unlock program: a release without it is one from before preboot encryption
+		mkdirSync(p(`opt/releases/${v}/app/dist/preboot`), { recursive: true });
+		writeFileSync(p(`opt/releases/${v}/app/dist/preboot/main.js`), "");
 	}
 	rmSync(p("opt/current"), { force: true });
 	symlinkSync(`releases/${active}`, p("opt/current"));

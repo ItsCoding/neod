@@ -32,6 +32,7 @@ import {
 	owner,
 	passkey,
 	session,
+	signinFailure,
 	sshKey,
 	stackExposure,
 	totpRecoveryCode,
@@ -423,6 +424,52 @@ describe("neo sessions revoke", () => {
 				.all()
 				.every((s) => s.revokedAt),
 		).toBe(true);
+	});
+});
+
+describe("neo signin unlock", () => {
+	const counted = (db: ReturnType<typeof openDb>) =>
+		db
+			.insert(signinFailure)
+			.values([
+				{ key: "network:internet", failures: 40, lastAt: T },
+				{ key: "device:d1", failures: 3, lastAt: T },
+			])
+			.run();
+
+	test("neod signin unlock clears the counts", async () => {
+		const { db, run, out } = await fixture();
+		counted(db);
+		expect(await run("signin", "unlock")).toBe(EXIT.done);
+		expect(db.select().from(signinFailure).all()).toEqual([]);
+		expect(out.join("\n")).toContain("Cleared 2 sign-in counts.");
+		expect(out.join("\n")).toContain("per address");
+		const rows = db
+			.select()
+			.from(audit)
+			.all()
+			.filter((r) => r.action === "signin.unlocked");
+		expect(rows.map((r) => r.actor)).toEqual(["cli"]);
+	});
+
+	test("says when there was nothing", async () => {
+		const { run, out } = await fixture();
+		expect(await run("signin", "unlock")).toBe(EXIT.done);
+		expect(out.join("\n")).toContain("Cleared 0 sign-in counts.");
+	});
+
+	test("reset-password clears them too", async () => {
+		const { db, run } = await fixture();
+		counted(db);
+		expect(await run("reset-password")).toBe(EXIT.done);
+		expect(db.select().from(signinFailure).all()).toEqual([]);
+	});
+
+	test("takes no argument", async () => {
+		const { run, err } = await fixture();
+		expect(await run("signin", "unlock", "all")).toBe(EXIT.usage);
+		expect(await run("signin")).toBe(EXIT.usage);
+		expect(err[0]).toContain("signin unlock");
 	});
 });
 

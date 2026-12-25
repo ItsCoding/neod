@@ -990,6 +990,25 @@ function gate() {
 	return { shut, open };
 }
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * For a case about a time limit: the limit passes only when the test says so, once the server has what the case is about.
+ * On a loaded machine a real one may pass before that was even asked for.
+ */
+const fakeLimits = () => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	onTestFinished(() => void vi.useRealTimers());
+};
+/** What `call` fails with when its limit of `ms` passes, which is not before `reached`. Needs `fakeLimits()`. */
+const cutOff = async (
+	call: Promise<unknown>,
+	reached: Promise<void>,
+	ms: number,
+): Promise<string> => {
+	const failed = errorOf(call);
+	await reached;
+	await vi.advanceTimersByTimeAsync(ms);
+	return (await failed).message;
+};
 const tokenFor = async (t: ReturnType<typeof setup>, path: string) => {
 	const read = await t.service.read(path);
 	if (read.kind !== "text") throw new Error("text expected");
@@ -1361,13 +1380,16 @@ describe("after a call was answered as timed out", () => {
 			(t: ReturnType<typeof setup>) => t.service.remove("/tree", true),
 		],
 	])("%s that had not changed anything yet does not", async (_w, at, call) => {
+		fakeLimits();
 		const held = gate();
+		const reached = gate();
 		let armed = true;
 		const t = setup({
 			fake: {
 				intercept: (req) => {
 					if (!armed || !at(req)) return undefined;
 					armed = false;
+					reached.open();
 					return held.shut;
 				},
 			},
@@ -1377,7 +1399,8 @@ describe("after a call was answered as timed out", () => {
 		t.file("tree/x");
 		mkdirSync(t.at("empty"));
 		const before = t.all();
-		expect((await errorOf(call(t))).message).toBe(LATE);
+		expect(await cutOff(call(t), reached.shut, 60)).toBe(LATE);
+		vi.useRealTimers();
 		held.open();
 		await pause(150);
 		expect(t.all()).toEqual(before);
@@ -1387,17 +1410,21 @@ describe("after a call was answered as timed out", () => {
 	test.each(["dir", "file"] as const)(
 		"a new %s is not made when the connection took too long",
 		async (kind) => {
+			fakeLimits();
 			const held = gate();
+			const reached = gate();
 			const t = setup({ service: quick });
 			const open =
 				t.open.getMockImplementation() as () => Promise<RemoteProcess>;
 			t.open.mockImplementation(async () => {
+				reached.open();
 				await held.shut;
 				return open();
 			});
-			expect((await errorOf(t.service.create("/new", kind))).message).toBe(
-				LATE,
-			);
+			expect(
+				await cutOff(t.service.create("/new", kind), reached.shut, 60),
+			).toBe(LATE);
+			vi.useRealTimers();
 			held.open();
 			await pause(150);
 			expect(t.all()).toEqual([]);
@@ -1439,20 +1466,31 @@ describe("after a call was answered as timed out", () => {
 	])(
 		"%s that was asked for and not answered says it may still happen",
 		async (_w, at, call, doubt) => {
+			fakeLimits();
 			const held = gate();
+			const reached = gate();
 			const t = setup({
-				fake: { intercept: (req) => (at(req) ? held.shut : undefined) },
+				fake: {
+					intercept: (req) => {
+						if (!at(req)) return undefined;
+						reached.open();
+						return held.shut;
+					},
+				},
 				service: quick,
 			});
 			t.file("a", "one");
-			expect((await errorOf(call(t))).message).toBe(`${LATE}. ${doubt}`);
+			expect(await cutOff(call(t), reached.shut, 60)).toBe(`${LATE}. ${doubt}`);
+			vi.useRealTimers();
 			held.open();
 			await pause(50);
 		},
 	);
 
 	test("a save that is still writing in place says so, and the next save waits for it", async () => {
+		fakeLimits();
 		const held = gate();
+		const reached = gate();
 		let armed = false;
 		const t = setup({
 			fake: {
@@ -1460,6 +1498,7 @@ describe("after a call was answered as timed out", () => {
 				intercept: (req) => {
 					if (!armed || req.type !== FXP.WRITE) return undefined;
 					armed = false;
+					reached.open();
 					return held.shut;
 				},
 			},
@@ -1469,10 +1508,13 @@ describe("after a call was answered as timed out", () => {
 		armed = true;
 		const save = (content: string) =>
 			t.service.save({ path: "/a", content, token: "", force: true });
-		expect((await errorOf(save("older"))).message).toBe(
+		expect(await cutOff(save("older"), reached.shut, 300)).toBe(
 			`${LATE}. The save is still going on and may be completed: keep your text and look at the file before you save again.`,
 		);
 		const next = save("newer");
+		// its limit is set while the timers are still the test's, so it never passes
+		await vi.advanceTimersByTimeAsync(0);
+		vi.useRealTimers();
 		await pause(60);
 		held.open();
 		await next;
@@ -1481,26 +1523,34 @@ describe("after a call was answered as timed out", () => {
 	});
 
 	test("a save has longer than a quick call", async () => {
+		fakeLimits();
+		const held = gate();
+		const reached = gate();
 		let armed = true;
 		const t = setup({
 			fake: {
 				intercept: (req) => {
 					if (!armed || req.type !== FXP.LSTAT) return undefined;
 					armed = false;
-					return pause(200) as Promise<void>;
+					reached.open();
+					return held.shut;
 				},
 			},
 			service: { quickTimeoutMs: 60, writeTimeoutMs: 2000 },
 		});
 		t.file("a", "one");
-		expect(
-			await t.service.save({
-				path: "/a",
-				content: "two",
-				token: "",
-				force: true,
-			}),
-		).toMatchObject({ status: "saved" });
+		const saved = t.service.save({
+			path: "/a",
+			content: "two",
+			token: "",
+			force: true,
+		});
+		saved.catch(() => {});
+		await reached.shut;
+		// longer than a quick call may take, well within what a save may
+		await vi.advanceTimersByTimeAsync(200);
+		held.open();
+		expect(await saved).toMatchObject({ status: "saved" });
 	});
 });
 
@@ -1701,17 +1751,21 @@ describe("what is remembered for later is neod's own", () => {
 	});
 
 	test("a new file that failed after the answer was given is left alone", async () => {
+		fakeLimits();
 		const held = gate();
+		const reached = gate();
 		const t = setup({
 			fake: {
-				intercept: (req) =>
-					isExtended(req, "fsync")
-						? held.shut.then(() => ({ code: 4 }))
-						: undefined,
+				intercept: (req) => {
+					if (!isExtended(req, "fsync")) return undefined;
+					reached.open();
+					return held.shut.then(() => ({ code: 4 }));
+				},
 			},
 			service: { quickTimeoutMs: 60 },
 		});
-		await errorOf(t.service.create("/notes.txt", "file"));
+		await cutOff(t.service.create("/notes.txt", "file"), reached.shut, 60);
+		vi.useRealTimers();
 		writeFileSync(t.at("notes.txt"), "the owner's");
 		held.open();
 		await pause(100);

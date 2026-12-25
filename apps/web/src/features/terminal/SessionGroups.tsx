@@ -30,7 +30,7 @@ import {
 	toMenuItems,
 } from "./session-menu";
 import { STATUS_LABEL, sessionStatus } from "./status";
-import { dotKind, StateDot } from "./TabStrip";
+import { dotKind, SessionDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
 
 /** Controller, mirror and state badges of one session, as this device sees it. */
@@ -45,7 +45,7 @@ export function RoleBadges({
 	const { controller, mirrors } = session;
 	return (
 		<span className="trm-state">
-			<StateDot kind={kind} />
+			<SessionDot session={session} device={device} />
 			{controller ? (
 				<Badge kind={kind === "here" ? "success" : "warn"}>
 					{kind === "here"

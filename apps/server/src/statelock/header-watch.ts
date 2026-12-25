@@ -18,6 +18,8 @@ export interface HeaderWatchDeps {
 	copies: (mount: string) => Promise<number>;
 	/** Whether the root CLI's marker file exists. */
 	pending: () => Promise<boolean>;
+	/** Whether the host is encrypted right now (asked at every look); absent: always. Not encrypted: no item. */
+	enabled?: () => boolean;
 	/** Whether the share's top folder lists anything (an unmounted share is an empty folder). */
 	shareHasFiles: (mount: string) => Promise<boolean>;
 	log: { warn: (o: object, m: string) => void };
@@ -46,6 +48,7 @@ export class HeaderBackupWatch {
 	}
 
 	private async look(): Promise<AttentionItem[]> {
+		if (this.d.enabled && !this.d.enabled()) return [];
 		if (await this.d.pending())
 			return [
 				{
@@ -81,6 +84,7 @@ export class HeaderBackupWatch {
 	}
 
 	attention(): AttentionItem[] {
+		if (this.d.enabled && !this.d.enabled()) return [];
 		return this.items ?? [];
 	}
 

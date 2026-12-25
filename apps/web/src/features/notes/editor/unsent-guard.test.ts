@@ -289,7 +289,8 @@ describe("the kept copy", () => {
 		expect(localStorage.length).toBe(0);
 	});
 
-	it.each(Array.from({ length: RUNS }, (_, i) => i + 1))(
+	// 629: a letter one tab never heard the server take, deleted by another, and then the server was put back.
+	it.each([...Array.from({ length: RUNS }, (_, i) => i + 1), 629])(
 		"loses and doubles no letter over reloads, lost connections, old servers, a set clock and a full storage (%i)",
 		async (seed) => {
 			let state = seed * 7919;
@@ -354,6 +355,11 @@ describe("the kept copy", () => {
 				) {
 					// The database goes back while no tab is open.
 					look();
+					// A deletion goes with the database that took it: what a tab still holds as not sent comes back with it.
+					const now = textOf(server.doc);
+					for (const record of unsentRecords(NOTE))
+						for (const letter of record.text)
+							if (had.has(letter) && !now.includes(letter)) brought.add(letter);
 					for (const one of tabs) one.kill();
 					server = restored(snapshot);
 					snapshot = null;

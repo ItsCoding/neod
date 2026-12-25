@@ -393,10 +393,25 @@ describe("buildCaddyConfig", () => {
 		expect(() => buildCaddyConfig({ ...base, tunnel: {} as never })).toThrow();
 	});
 
-	test("there is no access log and no logging block", () => {
-		const config = buildCaddyConfig(base) as Record<string, unknown>;
-		expect(config.logging).toBeUndefined();
+	test("there is no access log", () => {
+		const config = buildCaddyConfig(base) as Record<string, any>;
+		expect(Object.keys(config.logging.logs)).toEqual(["default"]);
+		expect(Object.keys(config.logging.logs.default)).toEqual(["encoder"]);
 		expect(servers(config).internal.logs).toBeUndefined();
+	});
+
+	test("Caddy's default log has its own encoder", () => {
+		const config = buildCaddyConfig(base) as Record<string, any>;
+		expect(config.logging.logs.default.encoder).toEqual({
+			format: "filter",
+			wrap: { format: "json" },
+			fields: {
+				"request>headers": { filter: "delete" },
+				"request>uri": { filter: "delete" },
+				resp_headers: { filter: "delete" },
+				headers: { filter: "delete" },
+			},
+		});
 	});
 
 	test("a path or address that is not what the builder expects is refused, not written", () => {

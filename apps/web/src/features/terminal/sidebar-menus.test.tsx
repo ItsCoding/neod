@@ -14,6 +14,7 @@ import {
 	waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 	targets: vi.fn(),
 	rename: vi.fn(),
 	kill: vi.fn(),
+	remove: vi.fn(),
 	servers: vi.fn(),
 	test: vi.fn(),
 }));
@@ -47,6 +49,7 @@ vi.mock("@/lib/trpc", () => ({
 				watch: { subscribe: mocks.watch },
 				rename: { mutate: mocks.rename },
 				kill: { mutate: mocks.kill },
+				remove: { mutate: mocks.remove },
 			},
 			targets: { list: { query: mocks.targets } },
 		},
@@ -134,6 +137,7 @@ beforeEach(() => {
 	mocks.servers.mockResolvedValue([SRV]);
 	mocks.rename.mockResolvedValue({});
 	mocks.kill.mockResolvedValue({});
+	mocks.remove.mockResolvedValue({});
 	mocks.test.mockResolvedValue({ ok: true, tmux: true, sftp: true });
 });
 
@@ -148,6 +152,104 @@ describe("the sidebar's menus", () => {
 		expect(await screen.findByText("Kill “build”?")).toBeTruthy();
 		await userEvent.click(screen.getByRole("button", { name: "Kill session" }));
 		expect(mocks.kill).toHaveBeenCalledWith({ id: BUILD.id });
+	});
+
+	const askToKill = async (name: string) => {
+		fireEvent.contextMenu(await link(name));
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Kill session…" }),
+		);
+		return screen.findByRole("dialog");
+	};
+	const buttons = (dialog: HTMLElement) =>
+		[...dialog.querySelectorAll(".dlg-f button")].map((b) => b.textContent);
+	const unreachable = () =>
+		new TRPCClientError("web-02 did not answer", {
+			result: {
+				error: {
+					message: "web-02 did not answer",
+					code: -32603,
+					data: { neoCode: "UNAVAILABLE" },
+				},
+			},
+		});
+
+	it.each(["Cancel", "Escape"])(
+		"%s closes the kill question while the kill hangs; its result is a toast",
+		async (how) => {
+			let finish: (value: unknown) => void = () => {};
+			mocks.kill.mockReturnValue(
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			);
+			renderSidebar();
+			await askToKill("build");
+			await userEvent.click(
+				screen.getByRole("button", { name: "Kill session" }),
+			);
+			const busy = screen.getByRole("button", { name: "Killing…" });
+			expect((busy as HTMLButtonElement).disabled).toBe(true);
+			if (how === "Cancel")
+				await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+			else await userEvent.keyboard("{Escape}");
+			expect(screen.queryByRole("dialog")).toBeNull();
+			await act(async () => finish({ ok: true }));
+			expect(await screen.findByText("Killed “build”")).toBeTruthy();
+		},
+	);
+
+	it("offers Close session for a computer that does not answer: no kill, and no green dot on its row", async () => {
+		mocks.list.mockResolvedValue([
+			BUILD,
+			{ ...REMOTE, answering: { state: "silent", retrySeconds: 30 } },
+		]);
+		renderSidebar();
+		await waitFor(async () =>
+			expect(
+				(await link("deploy")).querySelector(".trm-silent"),
+			).not.toBeNull(),
+		);
+		expect((await link("deploy")).querySelector(".dot")).toBeNull();
+		expect((await link("build")).querySelector(".trm-silent")).toBeNull();
+		const dialog = await askToKill("deploy");
+		expect(dialog.textContent).toContain(
+			"web-02 does not answer. Closing takes the session off neod's list; it may still run there.",
+		);
+		expect(dialog.textContent).not.toContain("tmux");
+		expect(buttons(dialog)).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Close session",
+		]);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Close session" }),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: REMOTE.id, forget: true });
+		expect(mocks.kill).not.toHaveBeenCalled();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("changes to those buttons, the reason above, when the kill did not reach the computer", async () => {
+		mocks.kill.mockRejectedValue(unreachable());
+		renderSidebar();
+		await askToKill("deploy");
+		await userEvent.click(screen.getByRole("button", { name: "Kill session" }));
+		const reason = await screen.findByRole("alert");
+		expect(reason.textContent).toBe("web-02 did not answer");
+		const changed = screen.getByRole("dialog").textContent ?? "";
+		expect(changed.indexOf("web-02 did not answer")).toBeLessThan(
+			changed.indexOf("web-02 does not answer."),
+		);
+		expect(buttons(screen.getByRole("dialog"))).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Close session",
+		]);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Close session" }),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: REMOTE.id, forget: true });
 	});
 
 	it("renames in place with the keyboard, and the field stays through a refresh of the list", async () => {

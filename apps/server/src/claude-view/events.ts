@@ -112,6 +112,15 @@ export interface EventHubDeps {
 	 * trusted). Default: the status script over the driver, judged against the bundle. A throw means "could not tell".
 	 */
 	verify?: (target: string) => Promise<boolean>;
+	/**
+	 * For targets that take no forward (saved ssh servers, `server-listener.ts`): a program on the target that owns the events
+	 * socket there and passes its lines over its own ssh. It takes the forward's place; `onLine`'s answer is what the hook is
+	 * told. It resolves once it listens and rejects when it may not or cannot run.
+	 */
+	listen?: (
+		target: string,
+		onLine: (line: string) => boolean,
+	) => Promise<Tunnel>;
 }
 
 const realTimers: Timers = {
@@ -297,6 +306,17 @@ export class EventHub {
 		return this.#links.get(target)?.transport ?? "off";
 	}
 
+	/** A link that waits for its next try makes it now, with the short waits again (switched on, or a session began). */
+	retry(target: string): void {
+		const link = this.#links.get(target);
+		if (!link || link.refs === 0 || this.#stopped) return;
+		if (link.timers.reopen === null) return;
+		this.#timers.clearTimeout(link.timers.reopen);
+		link.timers.reopen = null;
+		link.failures = 0;
+		void this.#open(link, link.gen);
+	}
+
 	async stop(): Promise<void> {
 		this.#stopped = true;
 		for (const link of this.#links.values()) {
@@ -392,9 +412,39 @@ export class EventHub {
 		return this.#socketDir;
 	}
 
+	/** The link of a target with a listener of its own: no forward, no other socket, no bridge and no approvals. */
+	async #openListener(
+		link: Link,
+		gen: number,
+		listen: NonNullable<EventHubDeps["listen"]>,
+	): Promise<void> {
+		let tunnel: Tunnel;
+		try {
+			tunnel = await listen(link.target, (line) =>
+				this.#onLine(link, gen, line),
+			);
+		} catch {
+			return this.#fail(link, gen);
+		}
+		if (link.gen !== gen || link.refs === 0 || this.#stopped) {
+			tunnel.close();
+			return;
+		}
+		link.tunnel = tunnel;
+		tunnel.onExit(() => {
+			if (link.gen === gen && link.tunnel === tunnel) this.#fail(link, gen);
+		});
+		this.#armCheck(link, gen, 0);
+		// what the hooks spooled while nothing listened, and whether the plugin there is still neod's
+		this.#drainSoon(link, gen);
+		void this.#verify(link, gen);
+	}
+
 	async #open(link: Link, gen: number): Promise<void> {
 		const live = () => link.gen === gen && link.refs > 0 && !this.#stopped;
 		const retry = () => this.#fail(link, gen);
+		if (this.#deps.listen)
+			return this.#openListener(link, gen, this.#deps.listen);
 		let driver: ReturnType<EventHubDeps["driver"]>;
 		try {
 			driver = this.#deps.driver();
