@@ -19,6 +19,7 @@ import {
 	changeNotes,
 	claimNoter,
 	heardSkips,
+	holdNoter,
 	idsOf,
 	keepSkip,
 	laneKey,
@@ -563,9 +564,11 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 				continue;
 			}
 			noting.calling = true;
+			const done = holdNoter($, session, rt.owner);
 			try {
 				await writeNote($, rt, project, key, rows, given);
 			} finally {
+				done();
 				noting.calling = false;
 			}
 			// the note, and what the call took
@@ -763,9 +766,11 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 				continue;
 			}
 			noting.calling = true;
+			const done = holdNoter($, entry.session, rt.owner);
 			try {
 				await writeSummary($, rt, ready.entry, ready.given);
 			} finally {
+				done();
 				noting.calling = false;
 			}
 			void send($, rt);

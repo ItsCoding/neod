@@ -229,6 +229,48 @@ describe("a session open twice", () => {
 		expect(times(s.neod, "E_MARK1", "E_MARK2", "E_MARK3")).toEqual([1, 1, 1]);
 	});
 
+	it("is taken over soon after that process is gone", async () => {
+		const s = await open();
+		await s.turn(work(s.pc, "J_MARK1"));
+		s.pc.model = () => failedWith(null);
+		await s.turn(work(s.pc, "J_MARK2"));
+		s.pc.timers = [];
+		s.pc.model = echo;
+		// four minutes after it last noted: its claim has lapsed
+		const other = await s.second();
+		await s.turn(work(s.pc, "J_MARK3"), other);
+		expect(times(s.neod, "J_MARK1", "J_MARK2", "J_MARK3")).toEqual([1, 1, 1]);
+	});
+
+	it("is held for as long as its process writes a note", async () => {
+		const s = await open();
+		const waiting: (() => void)[] = [];
+		s.pc.model = (call) =>
+			new Promise((resolve) => {
+				waiting.push(() => resolve(echo(call)));
+			});
+		await s.claude.turnStart();
+		write(s.pc, work(s.pc, "K_MARK1"));
+		const ends = s.claude.turn("answer");
+		await pass(s.pc, 10 * MINUTE);
+		expect(waiting).not.toEqual([]);
+		const claim = JSON.parse(
+			s.pc.store.get(`noter:${SESSION}`)?.value ?? "{}",
+		) as { until: number };
+		expect(claim.until).toBeGreaterThan(s.pc.now);
+		for (const answer of waiting.splice(0)) answer();
+		await ends;
+		await pass(s.pc, MINUTE);
+		// done: nothing renews it, and another process may have it soon
+		const left = JSON.parse(
+			s.pc.store.get(`noter:${SESSION}`)?.value ?? "{}",
+		) as { until: number };
+		await pass(s.pc, 5 * MINUTE);
+		expect(
+			JSON.parse(s.pc.store.get(`noter:${SESSION}`)?.value ?? "{}"),
+		).toMatchObject({ until: left.until });
+	});
+
 	it("is taken over at once when that process ends", async () => {
 		const s = await open();
 		s.pc.model = () => failedWith(null);

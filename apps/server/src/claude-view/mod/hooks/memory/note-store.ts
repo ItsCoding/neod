@@ -169,8 +169,11 @@ function forgetRead(noting: Noting, session: string): void {
 
 // ----------------------------------------------------------------------------------------------- the process that notes
 
-/** How long a process keeps the right to note a session after it last used it: then it is taken to be gone. */
-const NOTER_MS = 300_000;
+/**
+ * How long a process keeps the right to note a session after it last used it: then it is taken to be gone. While it writes
+ * of the session the right is renewed (`holdNoter`).
+ */
+const NOTER_MS = 60_000;
 
 /** The one that notes a session; `since`: from when the first one noted it. */
 interface Noter {
@@ -231,6 +234,33 @@ export async function claimNoter(
 		{ ifVersion: held.version },
 	);
 	return isSet ? { since } : null;
+}
+
+/**
+ * Keeps the right to note a session while something of it is being written, however long the model takes. The returned
+ * function ends that; a right given up or lost meanwhile stays so.
+ */
+export function holdNoter($: Api, session: string, owner: string): () => void {
+	let over = false;
+	let timer: { cancel: () => void } | undefined;
+	const renew = () => {
+		timer = $.clock.after(NOTER_MS / 3, () => {
+			void (async () => {
+				const now = await $.clock.now();
+				if (over) return;
+				await updateStored($, noterKey(session), (value) => {
+					if (value.owner === owner && Number(value.until) > 0)
+						value.until = now + NOTER_MS;
+				});
+				if (!over) renew();
+			})().catch(() => {});
+		});
+	};
+	renew();
+	return () => {
+		over = true;
+		timer?.cancel();
+	};
 }
 
 /** Gives the right up, and keeps from when the session was noted: the next one goes on from there. */
