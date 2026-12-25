@@ -188,7 +188,7 @@ export function TurnIntoToolbarButton(props: DropdownMenuProps) {
 						onSelect={() => turnIntoTodo.run()}
 					>
 						<ListTodoIcon />
-						To-do database
+						Turn into to-do list
 					</DropdownMenuItem>
 				)}
 			</DropdownMenuContent>

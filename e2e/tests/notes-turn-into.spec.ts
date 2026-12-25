@@ -88,7 +88,7 @@ test("a check list becomes a to-do list in its place, and Undo gives it back", a
 		}
 	};
 	const entry = page.getByRole("menuitem", {
-		name: phone ? "To-do database" : "Turn into to-do list",
+		name: "Turn into to-do list",
 	});
 	await open();
 	await expect(entry).toBeVisible();

@@ -194,7 +194,7 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 							<ContextMenuSubTrigger>Turn into</ContextMenuSubTrigger>
 							<ContextMenuSubContent className="w-48">
 								<ContextMenuItem onClick={() => handleTurnInto(KEYS.p)}>
-									Paragraph
+									Text
 								</ContextMenuItem>
 								<ContextMenuItem onClick={() => handleTurnInto(KEYS.h1)}>
 									Heading 1
@@ -208,7 +208,7 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 								<ContextMenuItem
 									onClick={() => handleTurnInto(KEYS.blockquote)}
 								>
-									Blockquote
+									Quote
 								</ContextMenuItem>
 							</ContextMenuSubContent>
 						</ContextMenuSub>

@@ -18,9 +18,9 @@ import {
 import { removeTab, writeSource } from "./drawn-transforms";
 import { NoteEditor } from "./Editor";
 import { findMatches, replaceAll } from "./find";
-import { setBlockColour, setColour } from "./text-style";
 import { installEditorDom } from "./test-dom";
 import { FakeNotesServer } from "./test-socket";
+import { setBlockColour, setColour } from "./text-style";
 import { insertBlock } from "./transforms";
 
 const captured: { editors: PlateEditor[] } = { editors: [] };
