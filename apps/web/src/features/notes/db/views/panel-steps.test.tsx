@@ -5,7 +5,8 @@ import {
 	type DbView,
 	orderBetween,
 } from "@neo/shared";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
@@ -80,7 +81,47 @@ async function mount(view: DbView, entries: DbEntry[]) {
 	await screen.findByRole("tab", { name: view.name });
 }
 
+const panel = () => screen.getByRole("dialog", { name: "Entry in Jobs" });
+const shows = (title: string) =>
+	waitFor(() => expect(panel().textContent).toContain(title));
+const press = (name: string) =>
+	userEvent.click(screen.getByRole("button", { name }));
+
 beforeEach(() => mockViewport(true));
+
+describe("next and previous in the entry panel", () => {
+	it("go on past the loaded cards of a board's group, then into the next group", async () => {
+		await mount(
+			board,
+			many(53, (i) => ({ [STATUS]: i <= 52 ? IDEA : LATER })),
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Open Job-50." }),
+		);
+		await shows("Job-50.");
+		await press("Next entry");
+		await shows("Job-51.");
+		await press("Next entry");
+		await shows("Job-52.");
+		await press("Next entry");
+		await shows("Job-53.");
+		await press("Previous entry");
+		await shows("Job-52.");
+	}, 30_000);
+
+	it("go on past what is loaded of a to-do group", async () => {
+		await mount(
+			todo,
+			many(102, () => ({})),
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Job-100." }),
+		);
+		await shows("Job-100.");
+		await press("Next entry");
+		await shows("Job-101.");
+	}, 30_000);
+});
 
 describe("the values of a line", () => {
 	it("say nothing for an empty list or an empty text, as on a card", async () => {

@@ -74,6 +74,7 @@ import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { sayLost } from "./say-unsaved";
+import type { DbSnapshot } from "./store";
 import { PART } from "./store";
 import { TypeChangeDialog } from "./TypeChangeDialog";
 import type { Leave } from "./typed-name";
@@ -82,6 +83,7 @@ import { ViewPanel } from "./ViewPanel";
 import { BoardView } from "./views/BoardView";
 import { statusColumn } from "./views/board-model";
 import { GroupChooser } from "./views/GroupChooser";
+import { stepOrder } from "./views/step-order";
 import { TodoView } from "./views/TodoView";
 import "./db.css";
 
@@ -640,12 +642,27 @@ export function DatabasePage({
 		toRow(at?.opener ?? null, 0);
 	};
 
-	const rowOfPanel = db.rows.findIndex((e) => e.id === panel?.entry);
+	/** Where the panel's entry stands among what next and previous go through. */
+	const stepsAt = (now: DbSnapshot) =>
+		panel?.entry && now.schema && context
+			? stepOrder({
+					store,
+					db: now,
+					schema: now.schema,
+					view,
+					sorts,
+					context,
+					entry: panel.entry,
+				})
+			: undefined;
+	const steps = stepsAt(db);
 	const step = async (by: 1 | -1) => {
 		// Before the address names another entry.
-		if (!panel || rowOfPanel < 0 || !settle()) return;
-		if (rowOfPanel + by >= db.rows.length) await store.loadMore();
-		const next = store.getSnapshot().rows[rowOfPanel + by];
+		if (!panel || !steps || steps.at < 0 || !settle()) return;
+		if (by === 1) await steps.more?.();
+		const now = stepsAt(store.getSnapshot());
+		if (!now || now.at < 0) return;
+		const next = now.list[now.at + by];
 		if (!next) return;
 		const { opener, follows } = panel;
 		const named = follows && onLinkedMove?.(next.pageId) && next.pageId;
@@ -663,7 +680,10 @@ export function DatabasePage({
 		setWide(false);
 		if (follows) onLinkedClose?.();
 		// The row is gone: the one that takes its place.
-		toRow(null, rowOfPanel);
+		toRow(
+			null,
+			db.rows.findIndex((e) => e.id === entry),
+		);
 	};
 
 	const shown = useRef(panel);
@@ -1787,11 +1807,13 @@ export function DatabasePage({
 					}}
 					onFull={setWide}
 					onNext={
-						rowOfPanel >= 0 && (rowOfPanel < db.rows.length - 1 || db.hasMore)
+						steps &&
+						steps.at >= 0 &&
+						(steps.at < steps.list.length - 1 || steps.more)
 							? () => void step(1)
 							: undefined
 					}
-					onPrevious={rowOfPanel > 0 ? () => void step(-1) : undefined}
+					onPrevious={steps && steps.at > 0 ? () => void step(-1) : undefined}
 					changes={(of) => (
 						<ChangesList
 							context={context}
