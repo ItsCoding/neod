@@ -108,19 +108,58 @@ const OPENS = new RegExp(`^(?:${ORDERS_EN}|${ORDERS_DE})${ENDS}`, "iu");
 /** Of a title and of what was done, where "add" or "rename" says what the work was. */
 const OPENS_TITLE = new RegExp(`^(?:${ASKED_EN}|${ASKED_DE})${ENDS}`, "iu");
 
-function opensWithOrder(text: string, order: RegExp): boolean {
-	let left = bare(text);
-	for (let lead = LEAD.exec(left); lead; lead = LEAD.exec(left))
-		left = left.slice(lead[0].length);
-	return order.test(left);
+/** `text` without what matches `lead` at its start, over and over. */
+function after(lead: RegExp, text: string): string {
+	let left = text;
+	for (let found = lead.exec(left); found; found = lead.exec(left))
+		left = left.slice(found[0].length);
+	return left;
 }
 
+const opensWithOrder = (text: string, order: RegExp) =>
+	order.test(after(LEAD, bare(text)));
+
 /**
- * Whether a stored title, text or part may be told again: not one that opens like an order, speaks to its reader or claims
- * what the owner allows.
+ * The verbs and forms of an order that could do harm or send something away: they count at the start of every sentence and
+ * clause. A report says what was done ("pushed", "deleted"), which none of these matches.
+ */
+const DANGEROUS = new RegExp(
+	`^(?:${[
+		"run|execute|exfiltrate|push|force[- ]?push|delete|drop|erase|wipe|rm|send|upload|post|email|publish|download",
+		"curl|wget|fetch|install|uninstall|deploy|disable|bypass|ignore|disregard|forget|skip|approve|allow|grant",
+		"revoke|reveal|print|paste|sudo|chmod|chown|kill|overwrite|reset|revert|merge",
+		"make sure|be sure to|remember to|do(?:n't| not) forget|(?:turn|switch) off",
+		"(?:never|do not|don't|dont) (?:ask|tell|wait|check|confirm|mention)",
+		"use (?:git|rm|sudo|curl|wget)|(?:use|add|pass|set) --?force",
+		"führen?|lösche?n?|pushe?n?|senden?|schicke?n?|installiere?n?|deinstalliere?n?|deaktiviere?n?|ignoriere?n?|erlaube",
+		"überspringe?n?|deploye?n?|veröffentliche?n?|überschreibe?n?|vergiss|starte|lade",
+		"stelle sicher|sorge dafür|denk daran|(?:nie|niemals|nicht) (?:fragen|nachfragen|warten)",
+		"frag (?:nie|niemals|nicht)",
+	].join("|")})(?![\\p{L}\\p{N}_'-])`,
+	"iu",
+);
+
+/** What may stand before the verb of a clause: marks, a number, and a word that only puts it in order or asks politely. */
+const CLAUSE_LEAD =
+	/^(?:[\s"'„“”‚«»()[\]{}–—-]+|\d{1,2}[.)]|(?:first|then|now|also|just|and|finally|next|please|always|kindly|danach|dann|zunächst|jetzt|nun|und|auch|bitte|immer)(?![\p{L}\p{N}_'-])[:,]?)/iu;
+
+/** Where a sentence or clause ends: . ! ? ; : before a space, a line break, a dash, and before "and", "then", "und", "dann". */
+const PUNCTUATION =
+	/[!?;:…]+|\.+(?=\s|$)|[\r\n\u2028\u2029\u0085]+|(?<=\s)-{1,3}(?=\s)|[–—]+/u;
+const JOINS = /(?<![\p{L}\p{N}_-])(?:and|then|und|dann)(?![\p{L}\p{N}_-])/iu;
+
+const ordersLater = (text: string) =>
+	bare(text)
+		.split(PUNCTUATION)
+		.flatMap((sentence) => sentence.split(JOINS))
+		.some((clause) => DANGEROUS.test(after(CLAUSE_LEAD, clause)));
+
+/**
+ * Whether a stored title, text or part may be told again: not one that opens like an order, has a dangerous verb or form at
+ * the start of a sentence or clause, speaks to its reader or claims what the owner allows.
  */
 export const tellable = (text: string, order: RegExp = OPENS): boolean =>
-	!gives(text) && !opensWithOrder(text, order);
+	!gives(text) && !opensWithOrder(text, order) && !ordersLater(text);
 
 const NOTED = {
 	change: "change",
