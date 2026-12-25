@@ -190,7 +190,13 @@ export function ToTerminal({
 	return (
 		<Popover onOpenChange={setOpen} open={open}>
 			<PopoverTrigger asChild>
-				<Button icon="terminal" size="sm" variant="ghost">
+				<Button
+					data-to-terminal
+					icon="terminal"
+					size="sm"
+					title="To terminal (Alt+Enter in the block)"
+					variant="ghost"
+				>
 					To terminal
 				</Button>
 			</PopoverTrigger>

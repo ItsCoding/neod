@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/mock-server.ts";
 import { gotoApp } from "../fixtures/native.ts";
-import { firstRunSetup } from "../fixtures/session.ts";
+import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
 
 // neod's own things in a page of the built app: "@" and live cards, what links to a page, the notes at a machine, and a
 // code block's line put at a terminal's prompt, where nothing runs by itself. The cases run in the desktop project, except
@@ -365,4 +365,180 @@ test("a to-do list made from lines with a mention keeps it, and the entry is fou
 		page.getByRole("button", { name: new RegExp(`^${name}, Machine, `) }),
 	).toBeVisible();
 	expect(faults).toEqual([]);
+});
+
+const codeBlock = (text: string) => ({
+	type: "code_block",
+	lang: "bash",
+	children: [{ type: "code_line", children: [{ text }] }],
+});
+
+test("by keyboard alone: mention, open its card, the card block and To terminal", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Keys");
+	const url = new URL(page.url()).pathname;
+	await page.keyboard.type("see @");
+	const machines = page.getByRole("group", { name: "Machines" });
+	await expect(machines.getByRole("option").first()).toBeVisible();
+	await page.keyboard.type("win11");
+	await expect(machines.getByRole("option")).toHaveCount(1);
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
+	const chip = editor(page).locator(".nt-chip");
+	await expect(chip).toBeVisible();
+
+	// the cursor steps onto the mention, Enter opens its card, Enter again presses Open
+	await page.keyboard.press("ArrowLeft");
+	await page.keyboard.press("Enter");
+	const open = page.getByRole("dialog").getByRole("button", { name: "Open" });
+	await expect(open).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(editor(page)).toBeFocused();
+	// off the mention, where Enter would open its card again
+	await page.keyboard.press("ArrowRight");
+
+	await page.keyboard.press("End");
+	await page.keyboard.press("Enter");
+	// at a person's speed: the list's field keeps every letter
+	await page.keyboard.type("/live", { delay: 120 });
+	await expect(editor(page).getByRole("combobox")).toHaveValue("live");
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
+	await expect(page.locator(".nt-at")).toBeVisible();
+	await page.keyboard.type("win11");
+	await expect(machines.getByRole("option")).toHaveCount(1);
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
+	const card = editor(page).getByRole("group", { name: /, Machine$/ });
+	await expect(card).toBeVisible();
+	await page.waitForTimeout(500);
+	await page.keyboard.press("ArrowUp");
+	// the editor hears of a moved cursor a moment later
+	await page.waitForTimeout(500);
+	await page.keyboard.press("Enter");
+	await expect(card.getByRole("button", { name: "Card menu" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(
+		page.getByRole("menuitem", { name: "Choose another thing…" }),
+	).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("menuitem")).toHaveCount(0);
+	await expect(card.getByRole("button", { name: "Card menu" })).toBeFocused();
+	await page.keyboard.press("Tab");
+	await expect(card.getByRole("button", { name: "Open" })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(editor(page)).toBeFocused();
+
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.type("``` ");
+	await page.keyboard.type("echo keys");
+	await page.keyboard.press("Alt+Enter");
+	await expect(page.getByRole("dialog")).toContainText("Put it into which");
+	await expect(
+		page.getByRole("dialog").getByRole("button").first(),
+	).toBeVisible();
+	await page.keyboard.press("Tab");
+	await page.keyboard.press("Enter");
+	await expect(page.locator(".trm-from-note")).toContainText("Put here");
+	await expect(page).not.toHaveURL(url);
+});
+
+test("view only: everything can be read and opened, nothing changed", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Read me");
+	const url = new URL(page.url()).pathname;
+	await page.keyboard.type("intro ");
+	await mentionMachine(page);
+	await page.keyboard.press("Enter");
+	await paste(page, [
+		{
+			type: "thing_card",
+			neoVoid: true,
+			kind: "server",
+			ref: "srv-00000000",
+			children: [{ text: "pi-attic" }],
+		},
+		codeBlock("uptime"),
+	]);
+	await expect(saved(page)).toContainText("Synced");
+
+	await gotoApp(page, "/settings/access");
+	await page.getByLabel("Notes on LAN").selectOption("view");
+	await page.getByRole("button", { name: "Save" }).click();
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await confirm.getByLabel("Password").fill(PASSWORD);
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	await expect(page.getByText("Access by network saved")).toBeVisible();
+
+	await gotoApp(page, url);
+	const shown = page.locator(".nt-editor [data-slate-editor]");
+	await expect(shown).toHaveAttribute("contenteditable", "false");
+	await expect(shown.locator(".nt-card")).toBeVisible();
+	await expect(shown.getByRole("button", { name: "Card menu" })).toHaveCount(0);
+	await shown.locator(".nt-chip").click();
+	await expect(
+		page.getByRole("dialog").getByRole("button", { name: "Open" }),
+	).toBeVisible();
+	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "To terminal" }).click();
+	await expect(page.getByRole("dialog")).toContainText("Put it into which");
+});
+
+test("offline: names stay, the card says from when it is, and a page can be mentioned", async ({
+	page,
+	context,
+	server,
+}) => {
+	let cut = false;
+	const open: { close(): Promise<void> }[] = [];
+	await page.routeWebSocket(/\/ws\/notes/, (socket) => {
+		if (cut) return void socket.close();
+		socket.connectToServer();
+		open.push(socket);
+	});
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Other page");
+	await newPage(page, "Away");
+	await mentionMachine(page);
+	await page.keyboard.press("Enter");
+	await page.keyboard.type("/live");
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
+	await page
+		.getByRole("group", { name: "Machines" })
+		.getByRole("option")
+		.first()
+		.click();
+	await expect(editor(page).locator(".nt-card")).toContainText("Memory");
+	await expect(saved(page)).toContainText("Synced");
+
+	cut = true;
+	await context.setOffline(true);
+	await Promise.all(open.splice(0).map((socket) => socket.close()));
+	await expect(saved(page)).toContainText("Offline");
+	await expect(editor(page).locator(".nt-card")).toContainText("Status as of");
+	await expect(editor(page).locator(".nt-chip")).toBeVisible();
+	await editor(page).locator('[data-slate-node="element"]').last().click();
+	await page.keyboard.type("see @Other");
+	await page
+		.getByRole("group", { name: "Pages" })
+		.getByRole("option", { name: "Other page" })
+		.click();
+	await expect(
+		editor(page).getByRole("button", { name: "Other page, Page" }),
+	).toBeVisible();
+
+	await context.setOffline(false);
+	cut = false;
+	await expect(saved(page)).toContainText("Synced", { timeout: 30_000 });
 });

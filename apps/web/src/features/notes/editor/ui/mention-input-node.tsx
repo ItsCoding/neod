@@ -9,7 +9,7 @@ import { thingGroups, useFound } from "../../db/ThingPicker";
 import { usePages } from "../../mentions/scope";
 import { ThingState, useFeedIfAny } from "../../things/react";
 import { isSelf, kindList, THING_INFO } from "../../things/words";
-import { putCard, putMention } from "../mention-transforms";
+import { putCard, putMention, refocus } from "../mention-transforms";
 import {
 	InlineCombobox,
 	InlineComboboxContent,
@@ -53,7 +53,7 @@ export function MentionInputElement(props: PlateElementProps) {
 		if (!card) return putMention(editor, thing.kind, thing.id, thing.name);
 		putCard(editor, thing.kind, thing.id, thing.name);
 		// The line behind the card is new: the keyboard goes there once it is on the screen.
-		setTimeout(() => editor.tf.focus(), 0);
+		setTimeout(() => refocus(editor as never), 0);
 	};
 
 	return (
@@ -64,7 +64,6 @@ export function MentionInputElement(props: PlateElementProps) {
 				setValue={setQuery}
 				showTrigger={!card}
 				trigger={card ? "" : "@"}
-				value={query}
 			>
 				<InlineComboboxInput
 					aria-label={card ? "Choose what the card shows" : "Mention"}

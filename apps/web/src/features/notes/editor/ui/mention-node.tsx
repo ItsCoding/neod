@@ -9,8 +9,12 @@ import {
 } from "@neo/shared";
 import clsx from "clsx";
 import { NodeApi, type TElement } from "platejs";
-import { PlateElement, type PlateElementProps } from "platejs/react";
-import { useState } from "react";
+import {
+	PlateElement,
+	type PlateElementProps,
+	useEditorRef,
+} from "platejs/react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -23,6 +27,7 @@ import { usePages } from "../../mentions/scope";
 import { noteHref } from "../../NotesPage";
 import { ThingCard, ThingDot, useThing } from "../../things/react";
 import { isSelf, THING_INFO } from "../../things/words";
+import { refocus } from "../mention-transforms";
 import "./mentions.css";
 
 type ThingRef = { kind: ThingKind; ref: string };
@@ -47,6 +52,15 @@ function Chip({
 	card: () => React.ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
+	const editor = useEditorRef();
+	// Escape goes back to the text, where the cursor was. The chip is drawn anew when its card closes, so nothing else
+	// knows where the focus belongs; after the card's own handling of it, which runs first.
+	const back = useRef(false);
+	useEffect(() => {
+		if (open || !back.current) return;
+		back.current = false;
+		setTimeout(() => refocus(editor as never), 0);
+	}, [open, editor]);
 	const said = [name, label, words].filter(Boolean).join(", ");
 	const chip = (
 		<button
@@ -72,6 +86,9 @@ function Chip({
 				align="start"
 				className="nt-mention-card"
 				contentEditable={false}
+				onEscapeKeyDown={() => {
+					back.current = true;
+				}}
 				// "Open" leads away; the card must not stay over what it led to.
 				onClick={(event) => {
 					if ((event.target as Element).closest("button")) setOpen(false);

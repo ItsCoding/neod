@@ -41,7 +41,7 @@ import {
 	useThing,
 } from "../../things/react";
 import { isSelf, THING_INFO } from "../../things/words";
-import { cardToMention, setCard } from "../mention-transforms";
+import { cardToMention, refocus, setCard } from "../mention-transforms";
 import "./mentions.css";
 
 const factText = (fact: NotesThingFact) =>
@@ -151,6 +151,12 @@ function CardBody({
 		<div
 			aria-label={`${shown}, ${info.label}`}
 			className="nt-card"
+			// Escape goes from the card's buttons back to the text; an open menu takes it first.
+			onKeyDown={(event) => {
+				if (event.key !== "Escape" || event.defaultPrevented) return;
+				event.preventDefault();
+				refocus(editor as never);
+			}}
 			role="group"
 		>
 			<Popover onOpenChange={setChoosing} open={choosing}>

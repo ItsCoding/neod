@@ -44,6 +44,23 @@ const MentionPlugin = createPlatePlugin({
 const ThingCardPlugin = createPlatePlugin({
 	key: THING_CARD,
 	node: { isElement: true, isVoid: true, component: ThingCardElement },
+	handlers: {
+		// Enter on a selected card goes to its buttons.
+		onKeyDown: ({ editor, event }) => {
+			if (event.key !== "Enter" || event.shiftKey || event.ctrlKey) return;
+			if (event.metaKey || editor.api.isExpanded()) return;
+			const found = editor.api.node<TElement>({
+				match: (n) => isType(n, THING_CARD),
+				voids: true,
+			});
+			const button =
+				found && editor.api.toDOMNode(found[0])?.querySelector("button");
+			if (!button) return;
+			event.preventDefault();
+			button.focus();
+			return true;
+		},
+	},
 }).overrideEditor(({ api: { isEmpty } }) => ({
 	api: {
 		// A card is something, also one whose name was lost: it is not removed as an empty block.

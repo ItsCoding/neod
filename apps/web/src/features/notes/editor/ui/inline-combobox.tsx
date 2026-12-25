@@ -232,6 +232,18 @@ const InlineComboboxInput = ({
 
 	const ref = useComposedRef(propRef, contextRef);
 
+	// The browser reports the caret of this field as a change of the document's selection, and the editor answers that by
+	// putting the selection back into the text: every letter after the first is lost. The editor does not hear of it.
+	React.useEffect(() => {
+		const keep = (event: Event) => {
+			const input = contextRef.current;
+			if (input && document.activeElement === input)
+				event.stopImmediatePropagation();
+		};
+		window.addEventListener("selectionchange", keep, true);
+		return () => window.removeEventListener("selectionchange", keep, true);
+	}, [contextRef]);
+
 	/**
 	 * To create an auto-resizing input, we render a visually hidden span
 	 * containing the input value and position the input element on top of it.
