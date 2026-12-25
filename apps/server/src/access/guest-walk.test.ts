@@ -129,6 +129,12 @@ const SERVERS: Record<string, { door: Door } | { why: string }> = {
 	"apps/server/src/helper/protocol.ts": {
 		why: "the root helper's unix socket, reached by neod's own account only",
 	},
+	"apps/server/src/preboot/opener.ts": {
+		why: "the root half of unlocking the system disk, in the initramfs before neod runs: a unix socket in a folder only root can enter; `preboot/imports.test.ts` keeps it to node and its own files, so it knows no sign-in of neod",
+	},
+	"apps/server/src/preboot/page-server.ts": {
+		why: "the unlock page in the initramfs, a process of its own without database or sign-in of neod (`preboot/imports.test.ts`): it takes the volume's password or a one-time code and nothing else",
+	},
 	"apps/server/src/sleep/service.ts": {
 		why: "two unix sockets for Caddy's gate of a sleeping stack and for the uninstaller; neither reads a cookie or a token",
 	},
