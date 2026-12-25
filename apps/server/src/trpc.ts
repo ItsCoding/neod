@@ -2,6 +2,7 @@ import {
 	CONFIRM_MESSAGE,
 	NeoError,
 	type NeoErrorCode,
+	NOT_APPROVED_BROWSER,
 	OTHER_NETWORK,
 	TOKEN_NEEDS_SESSION,
 	TRANSPORT_REFUSED_MESSAGE,
@@ -254,6 +255,25 @@ export function requirePanelSession(
 		throw new NeoError("FORBIDDEN", CONFIRM_MESSAGE);
 	return session;
 }
+
+/**
+ * The panel session of a browser the owner approved and has not revoked, else null: never an API token and never an Assistant
+ * run. Asked of the device itself, whatever the session says.
+ */
+export function approvedBrowserSession(
+	ctx: Pick<Context, "session" | "apiToken" | "assistant" | "deps">,
+): Session | null {
+	const { session } = ctx;
+	if (!session?.deviceId || !isPanelSession(ctx)) return null;
+	return ctx.deps.auth.devices.isApproved(session.deviceId) ? session : null;
+}
+
+/** `authedProcedure` for an approved browser of the owner only (`NOT_APPROVED_BROWSER`). */
+export const approvedBrowserProcedure = authedProcedure.use(({ ctx, next }) => {
+	if (!approvedBrowserSession(ctx))
+		throw new NeoError("FORBIDDEN", NOT_APPROVED_BROWSER);
+	return next();
+});
 
 export const criticalStep = t.middleware(({ ctx, next }) => {
 	consumeConfirmation(ctx);

@@ -2,7 +2,11 @@
  * What happened to the owner's sign-in in the last 24 hours, for the list of things that need a look: a new device, sign-in
  * made to wait, a changed second factor or passkey, a new passkey for outside. No address is named; the audit log has them.
  */
-import type { AttentionItem } from "@neo/shared";
+import {
+	type AttentionItem,
+	BROWSER_NETWORK,
+	type BrowserRequest,
+} from "@neo/shared";
 import { and, asc, gt, inArray, lte } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { audit, loginDevice } from "../db/schema.js";
@@ -34,6 +38,26 @@ const item = (
 	detail,
 	href,
 });
+
+/**
+ * Browsers that wait for the owner's approval. Only for a panel session of an approved browser (`routers/attention.ts`):
+ * neither the Assistant nor an API token learns that somebody waits. Never the code.
+ */
+export function waitingBrowserItems(
+	waiting: readonly BrowserRequest[],
+): AttentionItem[] {
+	const [first] = waiting;
+	if (!first) return [];
+	return [
+		item(
+			"signin-browser-waiting",
+			waiting.length === 1
+				? "A new browser is waiting"
+				: `${waiting.length} browsers are waiting`,
+			`${waiting.map((w) => `${w.browser}, ${BROWSER_NETWORK[w.network]}`).join("; ")}. Approve it here only if you can see its screen yourself.`,
+		),
+	];
+}
 
 export function signInEvents(db: Db, now: number): AttentionItem[] {
 	const since = now - DAY_MS;

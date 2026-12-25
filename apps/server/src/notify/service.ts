@@ -186,6 +186,11 @@ export class NotifyService {
 		return () => this.deviceListeners.delete(listener);
 	}
 
+	/** How many of them belong to an approved device: who can be told of a waiting browser. */
+	approvedDeviceCount(): number {
+		return this.d.store.approvedDevices().length;
+	}
+
 	/** How many reminders were tried since `since`, for their own limit. */
 	notesSentSince(since: number): number {
 		return this.d.store.attemptsSince("push", since, "notes");

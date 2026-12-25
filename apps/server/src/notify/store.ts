@@ -15,8 +15,10 @@ import {
 	count,
 	desc,
 	eq,
+	getTableColumns,
 	gte,
 	inArray,
+	isNull,
 	like,
 	lt,
 	ne,
@@ -25,6 +27,7 @@ import {
 } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
+	loginDevice,
 	notificationLog,
 	notificationState,
 	pushSubscription,
@@ -113,6 +116,17 @@ export class NotifyStore {
 		return this.db
 			.select()
 			.from(pushSubscription)
+			.orderBy(pushSubscription.createdAt)
+			.all();
+	}
+
+	/** The subscriptions an approved, not revoked device turned on or claimed. */
+	approvedDevices(): DeviceRow[] {
+		return this.db
+			.select(getTableColumns(pushSubscription))
+			.from(pushSubscription)
+			.innerJoin(loginDevice, eq(loginDevice.id, pushSubscription.deviceId))
+			.where(isNull(loginDevice.revokedAt))
 			.orderBy(pushSubscription.createdAt)
 			.all();
 	}

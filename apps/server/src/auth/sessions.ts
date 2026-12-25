@@ -6,6 +6,7 @@ import {
 } from "node:crypto";
 import {
 	type ApprovalState,
+	type ApproveBrowserResult,
 	atServer,
 	CONFIRM_CODE_NEEDED,
 	CONFIRM_MESSAGE,
@@ -58,6 +59,7 @@ import {
 	verifyPassword,
 } from "./password.js";
 import { RateLimiter } from "./ratelimit.js";
+import type { Confirmation } from "./requests.js";
 import {
 	madeOverPlainHttp,
 	markPlainHttp,
@@ -239,6 +241,15 @@ export interface Auth {
 	passkeys: Passkeys;
 	/** The known devices and the waiting approval, shared with the CLI and the settings. */
 	devices: Devices;
+	/**
+	 * Approves a waiting browser from the session's device, with the session's fresh confirmation (`confirm` or
+	 * `confirmPasskey`), which only the approval that succeeds spends. A wrong code sets the confirmation aside for this
+	 * request alone: no other critical call gets it, and it still ends after 2 minutes.
+	 */
+	approveBrowser(
+		session: Session,
+		input: { id: string; code: string; ip: string },
+	): ApproveBrowserResult;
 	/**
 	 * The password and, with 2FA on, a current 6-digit code, behind the shared failure throttle; then one critical call (set up 2FA,
 	 * save the access policy, create an API token) may run within 2 minutes (`consumeCritical`). Throws FORBIDDEN on a miss.
@@ -797,6 +808,8 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			.where(and(eq(session.id, s.id), isNull(session.revokedAt)))
 			.run().changes;
 		if (changed === 0) throw new NeoError("UNAUTHENTICATED", "Sign in first");
+		// a new confirmation replaces one a wrong code set aside
+		setAside.delete(s.id);
 		for (const [id, how] of criticalHow)
 			if (t - how.at > CRITICAL_MS) criticalHow.delete(id);
 		criticalHow.set(s.id, { method: how.method, at: t });
@@ -843,6 +856,47 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			.run().changes;
 		if (changed === 0) throw new NeoError("FORBIDDEN", CONFIRM_MESSAGE);
 		criticalHow.delete(s.id);
+	};
+
+	/**
+	 * Confirmations a wrong code of a waiting browser set aside (session id -> the request and when it was made). Out of
+	 * `critical_at`, so no other critical call finds them; in memory, so a restart asks again.
+	 */
+	const setAside = new Map<string, { request: string; at: number }>();
+
+	/** The confirmation of `s` as approving the browser of `request` takes it. */
+	const confirmationFor = (s: Session, request: string): Confirmation => {
+		const t = now();
+		const fresh = (at: number | null | undefined): at is number =>
+			at != null && at <= t && at >= t - CRITICAL_MS;
+		const stored = () =>
+			db
+				.select({ at: session.criticalAt })
+				.from(session)
+				.where(and(eq(session.id, s.id), isNull(session.revokedAt)))
+				.get()?.at;
+		const aside = () => {
+			const held = setAside.get(s.id);
+			return held?.request === request && fresh(held.at);
+		};
+		return {
+			held: () => fresh(stored()) || aside(),
+			keep() {
+				const at = stored();
+				if (!fresh(at)) return;
+				setAside.set(s.id, { request, at });
+				db.update(session)
+					.set({ criticalAt: null })
+					.where(eq(session.id, s.id))
+					.run();
+				criticalHow.delete(s.id);
+			},
+			spend() {
+				if (fresh(stored())) consumeCritical(s);
+				else if (!aside()) throw new NeoError("FORBIDDEN", CONFIRM_MESSAGE);
+				setAside.delete(s.id);
+			},
+		};
 	};
 
 	/** The session token of a `Cookie` header or a `Set-Cookie` value (either cookie name). */
@@ -1244,6 +1298,16 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		},
 
 		consumeCritical,
+
+		approveBrowser(s, input) {
+			return devices.approveFromDevice({
+				id: input.id,
+				code: input.code,
+				deviceId: s.deviceId,
+				ip: input.ip,
+				confirmation: confirmationFor(s, input.id),
+			});
+		},
 
 		async disableTotp(s, password, code, ip, panel) {
 			if (!totp.enabled()) {

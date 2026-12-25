@@ -1,8 +1,14 @@
 import { AttentionItem, NeoError } from "@neo/shared";
 import { z } from "zod";
 import { AttentionService } from "../attention.js";
+import { waitingBrowserItems } from "../auth/attention.js";
 import type { Context } from "../context.js";
-import { authedProcedure, router, sessionActive } from "../trpc.js";
+import {
+	approvedBrowserSession,
+	authedProcedure,
+	router,
+	sessionActive,
+} from "../trpc.js";
 
 const POLL_MS = 30_000;
 const DEBOUNCE_MS = 250;
@@ -16,10 +22,18 @@ const serviceOf = (ctx: Context) =>
 		ctx.services.backups,
 	);
 
+/** The list of the services, and in front of it, for an approved browser in the panel, the browsers that wait. */
+const listFor = async (ctx: Context, service: AttentionService) => [
+	...(approvedBrowserSession(ctx)
+		? waitingBrowserItems(ctx.deps.auth.devices.waiting())
+		: []),
+	...(await service.list()),
+];
+
 export const attentionRouter = router({
 	list: authedProcedure
 		.output(z.array(AttentionItem))
-		.query(({ ctx }) => serviceOf(ctx).list()),
+		.query(({ ctx }) => listFor(ctx, serviceOf(ctx))),
 
 	/** The list now, then again whenever it changes (machines change, the pool is looked at every 30 s). */
 	watch: authedProcedure.subscription(async function* ({ ctx, signal }) {
@@ -40,6 +54,10 @@ export const attentionRouter = router({
 		const offAssistant = ctx.services.assistant?.onAttentionChange(onChange);
 		// A box that goes away or comes back, or is refused, is an item that appears or goes at once.
 		const offBoxes = ctx.services.boxes?.onChange(onChange);
+		// A browser that starts to wait, or is answered here.
+		const offBrowsers = approvedBrowserSession(ctx)
+			? ctx.deps.auth.devices.onChange(onChange)
+			: undefined;
 		signal?.addEventListener("abort", () => wake());
 		const active = () => {
 			if (!ctx.session || !sessionActive(ctx, ctx.session))
@@ -51,7 +69,7 @@ export const attentionRouter = router({
 				active();
 				// Cleared before the read: an event that arrives during it is not lost.
 				dirty = false;
-				const items = await service.list();
+				const items = await listFor(ctx, service);
 				const text = JSON.stringify(items);
 				if (text !== last) {
 					last = text;
@@ -75,6 +93,7 @@ export const attentionRouter = router({
 			offStorage?.();
 			offAssistant?.();
 			offBoxes?.();
+			offBrowsers?.();
 		}
 	}),
 });

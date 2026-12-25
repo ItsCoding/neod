@@ -35,6 +35,13 @@ export const APPROVE_NOT_HERE =
 export const TOO_MANY_WRONG_CODES =
 	"Too many wrong codes. Try again in an hour, or use the command on the server.";
 
+/** The network of a new browser, in the middle of a sentence. */
+export const BROWSER_NETWORK: Record<Network, string> = {
+	lan: "home network",
+	tailscale: "Tailscale",
+	internet: "internet",
+};
+
 /** The panel cannot change a password that signs nobody in where the session is (passwordless, or Passkey only there). */
 export const PASSWORD_CHANGE_PASSKEY =
 	"The password is switched off here. To set a new one, run sudo neo reset-password --keep-devices on the server.";
