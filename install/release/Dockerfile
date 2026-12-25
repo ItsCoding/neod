@@ -78,7 +78,8 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 # The vector extension of Memory's search index, from the pinned SQLite source release (its SHA-256 is in the script).
 RUN sh install/release/build-vec1.sh /out-vec1
-RUN pnpm exec tsc -b apps/server
+# The server's types take more than the default heap limit of node (about 2 GB).
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm exec tsc -b apps/server
 RUN pnpm --filter @neo/web build
 
 # pnpm 10+ refuses to deploy workspace packages unless they are injected. The setting is passed

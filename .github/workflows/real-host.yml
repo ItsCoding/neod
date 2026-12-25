@@ -158,8 +158,11 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/setup
-      # The tests import the other packages through their built output, so the project references are built first.
+      # The tests import the other packages through their built output, so the project references are built first. The
+      # server's types take more than the default heap limit of node, here and in the jobs below that build them.
       - run: pnpm exec tsc -b
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
       # The search database's extension, as the release builder compiles it: its tests fail without it here (CI is set).
       - run: sh install/release/build-vec1.sh apps/server/native
       # Tests that need a tool a runner may lack (Caddy, ffmpeg, an sshd, shellcheck, unzip) skip themselves or use a fake.
@@ -183,6 +186,8 @@ jobs:
       - uses: ./.github/actions/setup
       # The web tests read the built project references.
       - run: pnpm exec tsc -b
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
       - run: pnpm --filter @neo/web test --shard=${{ matrix.shard }}/${{ needs.gate.outputs.web_shards }}
 
   state-lock:
@@ -198,6 +203,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/setup
       - run: pnpm exec tsc -b
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
       # The suites also run in the unit shards. Here they run once more with NEO_TEST_BASH_MIN=5, which makes a test fail when
       # the scripts did not really run under a bash 5 (on a Mac /bin/bash is 3.2); the runner's /usr/bin/bash is 5.x.
       - run: sh scripts/test-state-lock-bash5.sh
@@ -275,6 +282,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/setup
       - run: pnpm exec tsc -b
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
       # Everything `tsc -b` wrote, in one archive that keeps the folders. git ignores all of it, so the shards' trees stay clean.
       - run: tar -czf "$RUNNER_TEMP/tsc-output.tgz" apps/*/dist packages/*/dist apps/*/*.tsbuildinfo packages/*/*.tsbuildinfo
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -10,6 +10,11 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const build = spawnSync("pnpm", ["exec", "tsc", "-b", "apps/server"], {
 	cwd: root,
 	stdio: "inherit",
+	// the server's types take more than the default heap limit of node
+	env: {
+		...process.env,
+		NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --max-old-space-size=4096`,
+	},
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
