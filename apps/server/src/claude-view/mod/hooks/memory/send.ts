@@ -12,7 +12,13 @@ import type {
 } from "./memory.js";
 import { titleOf } from "./memory-rows.js";
 import { valueCutter } from "./memory-values.js";
-import { type LogFile, logFiles, readRange, readSegments } from "./rows.js";
+import {
+	type LogFile,
+	logFiles,
+	readLines,
+	readRange,
+	readSegments,
+} from "./rows.js";
 import {
 	type Look,
 	lookAround,
@@ -39,6 +45,7 @@ import {
 	realPathOf,
 	release,
 	updateProjects,
+	type Went,
 } from "./state.js";
 
 const ROWS_MAX = 500;
@@ -678,10 +685,11 @@ async function knownOf(
 	project: Project,
 	projects: Projects,
 ): Promise<Known> {
+	const at = await $.clock.now();
 	const look = await lookAround($, project.roots, rt.trees);
 	const names = namesOf(project);
 	const known: Known = {
-		at: await $.clock.now(),
+		at,
 		look,
 		cutters: [valueCutter(look.texts, names)],
 		places: new Set(project.roots),
@@ -801,20 +809,25 @@ async function sendFile(
 	const cursor = (await $.store.get(key)) as Cursor | undefined;
 	let title = cursor?.title;
 	let at = cursor?.at ?? 0;
+	let went = cursor?.went;
 	/** Places outside the project this conversation reached. */
 	const near = new Set(cursor?.near ?? []);
 	// shorter or written anew: from the front, neod drops what it has
 	if (
 		at > file.size ||
 		(at > 0 && (await tailOf($, file.path, at)) !== cursor?.tail)
-	)
+	) {
 		at = 0;
-	const move = async (to: number) => {
+		went = undefined;
+	}
+	const move = async (to: number, left: Went | undefined) => {
 		at = to;
+		went = left;
 		await $.store.set(key, {
 			at,
 			tail: await tailOf($, file.path, at),
 			...(title ? { title } : {}),
+			...(went ? { went } : {}),
 			...(near.size > 0 ? { near: [...near].slice(-NEAR_MAX) } : {}),
 		} satisfies Cursor);
 	};
@@ -826,8 +839,10 @@ async function sendFile(
 			return "stop";
 		if (!(await mayLeave($))) return "blocked";
 		const homes = await homesOf($);
+		// the rows first, the files of secrets after them: what a row shows was in such a file before the row was written
+		const read = await readLines($, file, at);
 		let known = looks.get(localId);
-		if (!known || now - known.at > LOOK_MS) {
+		if (!known || now - known.at > LOOK_MS || read.newest >= known.at) {
 			known = await knownOf($, rt, project, projects);
 			looks.set(localId, known);
 		}
@@ -864,16 +879,24 @@ async function sendFile(
 			},
 		});
 		/** Folders this session went on in. */
-		const went = new Set<string>();
-		const { segments, more } = await readSegments($, file, at, gate, (cwd) =>
-			went.add(cwd),
+		const elsewhere = new Set<string>();
+		const { segments, more } = await readSegments(
+			$,
+			file,
+			at,
+			read,
+			gate,
+			(cwd) => elsewhere.add(cwd),
+			went,
 		);
-		if (went.size > 0) await lend($, rt, others, [...went], file.path);
+		if (elsewhere.size > 0)
+			await lend($, rt, others, [...elsewhere], file.path);
 		if (segments.length === 0) return "ok";
 		let rows: MemoryRow[] = [];
 		let bytes = 0;
 		/** The end of the last piece that is wholly in `rows` or already confirmed. */
 		let done = at;
+		let left = went;
 		const flush = async (final: boolean): Promise<Outcome> => {
 			if (rows.length > 0) {
 				const outcome = await deliverReadable(
@@ -889,7 +912,7 @@ async function sendFile(
 				rows = [];
 				bytes = 0;
 			}
-			if (done > at) await move(done);
+			if (done > at) await move(done, left);
 			return "ok";
 		};
 		for (const [index, segment] of segments.entries()) {
@@ -912,6 +935,7 @@ async function sendFile(
 				bytes += size;
 			}
 			done = segment.end;
+			left = segment.went;
 			if (index === segments.length - 1) {
 				const outcome = await flush(isLast && !more);
 				if (outcome !== "ok") return outcome;

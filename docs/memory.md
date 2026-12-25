@@ -133,6 +133,10 @@ followed. A pattern such as `src/**/*.ts` is followed when its fixed beginning l
 or project lies below it. Of a program on the line (`python -c`, `node -e`), only short ones that open files by their name
 are understood.
 
+Several commands in one answer are judged in their order, each from where the ones before it may have left the session: after
+`cd ../other` the next one is told by its name too. The same holds after a command that may have changed the folder in a way
+nobody can read (`source`, `eval`, a function of your own).
+
 A word in quotes that starts with `/` counts as a place only when its first folder exists on the computer, so `'/api/users'`
 or a search pattern is not one. Of a file that Claude read, searched or changed outside the project, only the tool's name is
 kept, not the file's.
@@ -158,7 +162,9 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
   project. Only what secret files hold is cut out of it.
 - What a command prints that reads other places by itself (a script, a test run, `make`, `docker compose logs`) is judged by
   the words of the command only. The same holds for a file that was copied into the project: it is the project's then.
-- The rules look at the files and links as they are when the row is sent, moments after the command ran.
+- The rules look at the files, folders and links **as they are when the row is sent**, not as they were when the command ran:
+  usually at the end of the turn, but days later when neod was away, or for older sessions. A link to another place that was
+  made and removed again in between is not seen any more.
 - The rules read commands as people and Claude write them. They are no fence against a program written to get around them.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a

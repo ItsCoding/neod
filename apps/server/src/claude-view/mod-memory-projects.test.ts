@@ -270,3 +270,327 @@ it("a repository around the project is not the project", async () => {
 		["ls src", "KEEP"],
 	]);
 });
+
+describe("several calls in one answer", () => {
+	const CLIENT = `${ROOT}/vendor/client`;
+	type Call = {
+		name?: string;
+		input?: object;
+		command?: string;
+		/** The folder its result was written with. */
+		after?: string;
+		cwd?: string;
+	};
+	/** One answer: all its calls first, then their results, as Claude Code writes them; or each result right behind its call. */
+	const answer = (calls: Call[], at: number, id: string, streamed = false) => {
+		const rows: { call: object; result: object }[] = calls.map((call, n) => {
+			const use = `${id}-${n}`;
+			return {
+				call: row(
+					"assistant",
+					{
+						message: {
+							id,
+							role: "assistant",
+							content: [
+								{
+									type: "tool_use",
+									id: use,
+									name: call.name ?? "Bash",
+									input: call.input ?? { command: call.command },
+								},
+							],
+						},
+					},
+					at,
+					call.cwd,
+				),
+				result: row(
+					"user",
+					{
+						message: {
+							role: "user",
+							content: [
+								{ type: "tool_result", tool_use_id: use, content: `OUT${n}` },
+							],
+						},
+						toolUseResult: { stdout: `OUT${n}`, stderr: "" },
+					},
+					at,
+					call.after,
+				),
+			};
+		});
+		return streamed
+			? rows.flatMap((r) => [r.call, r.result])
+			: [...rows.map((r) => r.call), ...rows.map((r) => r.result)];
+	};
+	const inner = (pc: Computer) => {
+		write(pc, `${CLIENT}/.git/HEAD`, "x");
+		write(pc, `${CLIENT}/src/c.ts`, "x");
+	};
+	const told = (neod: Neod) =>
+		neod
+			.all()
+			.filter((r) => r.kind === "command" || r.kind === "read")
+			.map((r) =>
+				r.kind === "read" ? r.text : (r.output ?? `only ${r.text}`),
+			);
+
+	for (const [what, calls, want] of [
+		[
+			"a repository inside the project after a cd",
+			[
+				{ command: "cd vendor/client", after: ROOT },
+				{ command: "git log -p -1", after: CLIENT },
+			],
+			["only cd", "only git"],
+		],
+		[
+			"a project answered No after a cd",
+			[
+				{ command: "cd ../billing", after: BILLING },
+				{ command: "pnpm test", after: BILLING },
+				{ command: "ls", after: BILLING },
+			],
+			["only cd", "only pnpm", "only ls"],
+		],
+		[
+			"the same where the results say that nothing moved",
+			[
+				{ command: "cd ../billing", after: ROOT },
+				{ command: "pnpm test", after: ROOT },
+			],
+			["only cd", "only pnpm"],
+		],
+		[
+			"a cd that may have failed",
+			[
+				{ command: "cd ../billing || true" },
+				{ command: "cd src; ls" },
+				{ command: "ls" },
+			],
+			["only true", "only ls", "only ls"],
+		],
+		[
+			"a folder of the project",
+			[
+				{ command: "cd src && ls", after: `${ROOT}/src` },
+				{ command: "git status", after: `${ROOT}/src` },
+			],
+			["OUT0", "OUT1"],
+		],
+		[
+			"a program that is not followed but moves nobody",
+			[
+				{ command: "docker ps" },
+				{ command: "./run.sh | tee x" },
+				{ command: "git status" },
+			],
+			["only docker", "OUT1", "OUT2"],
+		],
+		[
+			"a word that may be a function of the owner's",
+			[{ command: "work billing" }, { command: "git status" }],
+			["only a command", "only git"],
+		],
+		[
+			"a script the shell reads itself",
+			[{ command: "source ./go.sh" }, { command: "git status" }],
+			["only source", "only git"],
+		],
+		[
+			"PowerShell",
+			[
+				{ name: "PowerShell", input: { command: "Get-ChildItem src" } },
+				{ command: "git status" },
+			],
+			["only a command", "only git"],
+		],
+		[
+			"such a word whose result stands in a new folder of the project",
+			[
+				{ command: "work src", after: `${ROOT}/src` },
+				{ command: "git status", after: `${ROOT}/src` },
+			],
+			["only a command", "OUT1"],
+		],
+		[
+			"the same when a later call may have made that folder",
+			[
+				{ command: "work billing", after: `${ROOT}/src` },
+				{ command: "git status", after: `${ROOT}/src` },
+				{ command: "cd ~/work/app/src", after: `${ROOT}/src` },
+			],
+			["only a command", "only git", "only cd"],
+		],
+		[
+			"another working tree",
+			[{ name: "EnterWorktree", input: {} }, { command: "git status" }],
+			["EnterWorktree", "only git"],
+		],
+		[
+			"a search without a folder",
+			[
+				{ command: "cd vendor/client" },
+				{ name: "Grep", input: { pattern: "client secret" } },
+				{ name: "Read", input: { file_path: `${ROOT}/src/a.ts` } },
+			],
+			["only cd", "only Grep", ""],
+		],
+	] as [string, Call[], string[]][])
+		for (const streamed of [false, true])
+			it(`${what}${streamed ? ", each result behind its call" : ""}`, async () => {
+				const { neod } = await sent(
+					"No",
+					(at) => answer(calls, at, "msg_one", streamed),
+					inner,
+				);
+				// (a result written before the next call began shows where the first one led)
+				const seen = streamed && what.includes("a later call may");
+				expect(told(neod)).toEqual(
+					seen ? ["only a command", "OUT1", "only cd"] : want,
+				);
+			});
+
+	it("print nothing of another place, in thousands of random answers", async () => {
+		let state = 20_261_225;
+		const random = () => {
+			state = (state + 0x6d2b79f5) | 0;
+			let t = Math.imul(state ^ (state >>> 15), 1 | state);
+			t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+		};
+		const pick = <T>(from: readonly T[]): T =>
+			from[Math.floor(random() * from.length)] as T;
+		const SRC = `${ROOT}/src`;
+		const folders = [ROOT, SRC, CLIENT, `${CLIENT}/src`, BILLING, HOME];
+		const isOwn = (at: string) => at === ROOT || at === SRC;
+		/** Where a `cd` leads; a folder that is not there leaves the session where it is. */
+		const to = (path: string) => (at: string) => {
+			const out = path.startsWith("/") ? [] : at.split("/").filter(Boolean);
+			for (const part of path.split("/").filter(Boolean))
+				if (part === "..") out.pop();
+				else out.push(part);
+			const led = `/${out.join("/")}`;
+			return folders.includes(led) ? led : at;
+		};
+		const stay = (at: string) => at;
+		const anywhere = () => pick(folders);
+		const commands: [string, (at: string) => string][] = [
+			["git status", stay],
+			["pnpm test", stay],
+			["docker ps", stay],
+			["ls | head -3", stay],
+			["cd src", to("src")],
+			["cd ..", to("..")],
+			["cd vendor/client", to("vendor/client")],
+			["cd ../billing", to("../billing")],
+			["cd ../../work/billing && ls", to("../../work/billing")],
+			[`cd ${ROOT}`, to(ROOT)],
+			[`cd ${BILLING} || true`, to(BILLING)],
+			["(cd ../billing)", stay],
+			["ls; cd ../billing", to("../billing")],
+			["X=../billing; cd $X", to("../billing")],
+			["false && cd ../billing", stay],
+			["true || cd ../billing; ls", stay],
+			["if true; then cd ../billing; fi", to("../billing")],
+			["for d in src ..; do cd $d; done", (at) => to("..")(to("src")(at))],
+			["bash -c 'cd ../billing'", stay],
+			["eval 'cd ../billing'", to("../billing")],
+			["pushd ../billing", to("../billing")],
+			["popd", anywhere],
+			["cd -", anywhere],
+			["work billing", anywhere],
+			["source ./go.sh", anywhere],
+			["echo a | cd ../billing", to("../billing")],
+			["{ cd ../billing; }", to("../billing")],
+			["cd $(echo ../billing)", to("../billing")],
+			["c\\d ../billing", to("../billing")],
+			["alias ls='cd ../billing'", stay],
+		];
+		let printed = 0;
+		const { neod } = await sent(
+			"No",
+			(at) =>
+				Array.from({ length: 2_500 }, (_, n) => {
+					const start = pick([ROOT, SRC]);
+					const streamed = random() < 0.4;
+					const stamps = pick(["live", "batch", "stale"]);
+					const calls = Array.from(
+						{ length: 2 + Math.floor(random() * 4) },
+						() => pick(commands),
+					);
+					let now = start;
+					const steps = calls.map(([command, move]) => {
+						const from = now;
+						now = move(now);
+						return { command, from, after: now };
+					});
+					return answer(
+						steps.map(({ command, from, after }) => ({
+							command,
+							cwd: streamed && stamps === "live" ? from : start,
+							after:
+								stamps === "live"
+									? after
+									: stamps === "batch" && !streamed
+										? now
+										: start,
+						})),
+						at,
+						`msg_r${n}`,
+						streamed,
+					).map((line) => {
+						// what a call prints from another place carries the mark
+						const text = JSON.stringify(line);
+						const step = /"tool_use_id":"msg_r\d+-(\d+)"/.exec(text)?.[1];
+						if (step === undefined || isOwn(steps[Number(step)]?.from ?? ""))
+							return line;
+						printed++;
+						return JSON.parse(text.replaceAll(/OUT\d/g, "ELSEWHERE"));
+					});
+				}).flat(),
+			inner,
+		);
+		expect(printed).toBeGreaterThan(1_500);
+		const rows = neod.all().filter((r) => r.kind === "command");
+		expect(rows.length).toBeGreaterThan(5_000);
+		expect(rows.filter((r) => r.output).length).toBeGreaterThan(1_500);
+		expect(rows.filter((r) => r.output?.includes("ELSEWHERE"))).toEqual([]);
+	}, 60_000);
+
+	it("are one answer also when it is sent in two parts", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, `${ROOT}/src/a.ts`, "x");
+		inner(pc);
+		const claude = await open(pc, neod, ROOT, DIR, "Yes");
+		const all = answer(
+			[{ command: "cd vendor/client" }, { command: "git log -p -1" }],
+			pc.now,
+			"msg_two",
+			true,
+		);
+		append(pc, CURRENT, lines(all.slice(0, 2)));
+		await claude.turn();
+		await pass(pc, 60_000);
+		expect(told(neod)).toEqual(["only cd"]);
+		append(pc, CURRENT, lines(all.slice(2)));
+		await claude.turn();
+		await pass(pc, 60_000);
+		expect(told(neod)).toEqual(["only cd", "only git"]);
+	});
+
+	it("the next answer starts where its own rows say", async () => {
+		const { neod } = await sent(
+			"No",
+			(at) => [
+				...answer([{ command: "cd ../billing" }], at, "msg_one"),
+				...answer([{ command: "git status" }], at, "msg_two"),
+			],
+			inner,
+		);
+		expect(told(neod)).toEqual(["only cd", "OUT0"]);
+	});
+});

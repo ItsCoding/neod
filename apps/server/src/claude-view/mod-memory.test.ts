@@ -181,7 +181,8 @@ function transcript() {
 			new_string: "NO-SSH-AFTER",
 		}),
 		...ran("t12", "set -a && . ./.env && node run.js", "NO-ENV-OUTPUT"),
-		...ran("t13", "cat src/OK-CAT-NAME.ts", "NO-CAT-OUTPUT"),
+		// (an answer of its own: what `.` left behind is not known)
+		...ran("t13", "cat src/OK-CAT-NAME.ts", "NO-CAT-OUTPUT", "msg_1b"),
 		...ran("t14", "cat > .env <<EOF\nNO-HEREDOC\nEOF", "NO-HEREDOC-OUT"),
 		...ran("t15", "env", "DB_PASSWORD=NO-LABELLED-SECRET-9x\nPATH=/bin"),
 		typed(`the token is ${GITHUB_TOKEN} and ENGINE-ONLY-SECRET`),

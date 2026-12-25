@@ -334,12 +334,20 @@ export function randomId(): string {
 
 // --------------------------------------------------------------------------------------------------------------- cursors
 
+/** Where the calls of one answer may have left the session, by the id of the answer. */
+export interface Went {
+	id: string;
+	folders: string[] | null;
+}
+
 export interface Cursor {
 	/** Bytes of the file that are dealt with: confirmed by neod, or nothing to send. */
 	at: number;
 	/** The bytes just before `at`, to notice a file that was written anew. */
 	tail: string;
 	title?: string;
+	/** The last answer with calls in it, and the folders they may have left the session in; null: nobody can say. */
+	went?: Went;
 	/** Folders outside the project this conversation reached: what their files of secrets hold is cut too. Paths only. */
 	near?: string[];
 }

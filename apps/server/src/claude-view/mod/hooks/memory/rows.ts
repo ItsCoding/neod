@@ -3,8 +3,9 @@
 
 import type { Gate } from "./gate.js";
 import type { MemoryRow } from "./memory.js";
+import { staysPut } from "./memory-reach.js";
 import { bashModeOutput, resultsOf, splitRow } from "./memory-rows.js";
-import type { Api } from "./state.js";
+import type { Api, Went } from "./state.js";
 
 /** One read of `$.fs.read` takes at most this. */
 const CHUNK = 4 * 1024 * 1024;
@@ -109,6 +110,8 @@ export interface Segment {
 	/** Where the next reading starts once these rows are confirmed. */
 	end: number;
 	rows: MemoryRow[];
+	/** Where the last answer's calls may have left the session, for the reading that goes on from here. */
+	went?: Went;
 }
 
 type Json = Record<string, unknown>;
@@ -153,19 +156,21 @@ const movedOn = (call: Json, later: Json | null) =>
 		object(later.message)?.id !== object(call.message)?.id) ||
 	(later?.type === "user" && object(later.origin)?.kind === "human");
 
-/**
- * The next part of a file from `from` on: segments in order, each ending where no command is still waiting for its result.
- * `more`: there is more to read after the last segment.
- */
-export async function readSegments(
+/** The next lines of a file, not judged yet. */
+export interface Read {
+	lines: Line[];
+	length: number;
+	/** When the newest of them was written, by its own word. */
+	newest: number;
+}
+
+export async function readLines(
 	$: Api,
 	file: LogFile,
 	from: number,
-	gate: Gate,
-	/** Told of the folder of a row that is not the project's: the session went on somewhere else. */
-	elsewhere: (cwd: string) => void = () => {},
-): Promise<{ segments: Segment[]; more: boolean }> {
+): Promise<Read> {
 	const bytes = await chunk($, file, from);
+	let newest = 0;
 	const lines: Line[] = [];
 	const decoder = new TextDecoder();
 	for (let start = 0; ; ) {
@@ -178,18 +183,60 @@ export async function readSegments(
 			// half a line, or not a row
 		}
 		lines.push({ end: from + stop + 1, row });
+		newest = Math.max(newest, Date.parse(String(row?.timestamp)) || 0);
 		start = stop + 1;
 	}
-	const whole = from + bytes.length >= file.size;
+	return { lines, length: bytes.length, newest };
+}
+
+/** How many folders a session may be in before nobody can say. */
+const FOLDERS_MAX = 8;
+const answerOf = (row: Json | null): string | undefined => {
+	const id = row?.type === "assistant" && object(row.message)?.id;
+	return typeof id === "string" ? id : undefined;
+};
+const toolOf = (part: Json | undefined): { name: string; command: string } => ({
+	name: String(part?.name),
+	command: String(object(part?.input)?.command ?? ""),
+});
+const callsOf = (row: Json | null): Json[] =>
+	parts(row).filter((part) => part.type === "tool_use");
+
+/** Whether a call surely leaves the session in the folder it was in. */
+const isStill = (part: Json): boolean => {
+	const { name, command } = toolOf(part);
+	if (name === "Bash") return staysPut(command);
+	return name !== "PowerShell" && !/worktree/i.test(name);
+};
+
+/**
+ * The lines in order as segments, each ending where no command is still waiting for its result. `more`: there is more to read
+ * after the last segment.
+ */
+export async function readSegments(
+	$: Api,
+	file: LogFile,
+	from: number,
+	{ lines, length }: Read,
+	gate: Gate,
+	/** Told of the folder of a row that is not the project's: the session went on somewhere else. */
+	elsewhere: (cwd: string) => void = () => {},
+	/** Where the last answer before `from` may have left the session. */
+	before?: Went,
+): Promise<{ segments: Segment[]; more: boolean }> {
+	const whole = from + length >= file.size;
 	if (lines.length === 0)
-		return bytes.length >= LINE_MAX
-			? { segments: [{ end: from + bytes.length, rows: [] }], more: !whole }
+		return length >= LINE_MAX
+			? { segments: [{ end: from + length, rows: [] }], more: !whole }
 			: { segments: [], more: false };
 
-	const results = new Map<string, { line: number; output: string }>();
+	const results = new Map<
+		string,
+		{ line: number; output: string; cwd?: unknown }
+	>();
 	lines.forEach(({ row }, line) => {
 		for (const { id, output } of resultsOf(row))
-			results.set(id, { line, output });
+			results.set(id, { line, output, cwd: row?.cwd });
 		const typed = bashModeOutput(row);
 		if (typed) results.set(typed.parent, { line, output: typed.output });
 	});
@@ -214,6 +261,46 @@ export async function readSegments(
 	// one read without a single safe end: the results are too far away to wait for
 	if (ends.length === 0 && !whole) ends.push(lines.length - 1);
 
+	let went = before;
+	/**
+	 * Where the session may be after a call. Claude Code writes the calls of one answer with the folder it had before the first
+	 * of them, so the grammar says where each may have led. The result's own folder is taken as new only where it is one the
+	 * call cannot have started in: then something moved the session, and nothing but this call when none after it can.
+	 */
+	const after = (
+		part: Json,
+		starts: string[] | null,
+		line: number,
+		at: number,
+	): string[] | null => {
+		const { name, command } = toolOf(part);
+		const result = results.get(String(part.id));
+		const noted = typeof result?.cwd === "string" ? result.cwd : undefined;
+		const id = answerOf(lines[line]?.row ?? null);
+		const later = lines
+			.slice(line, result?.line ?? line)
+			.flatMap(({ row }, n) =>
+				answerOf(row) === id
+					? callsOf(row).filter((_, i) => n > 0 || i > at)
+					: [],
+			);
+		if (
+			starts &&
+			noted !== undefined &&
+			!starts.includes(noted) &&
+			later.every(isStill)
+		)
+			return [noted];
+		const ends = isStill(part)
+			? starts
+			: name === "Bash" && starts
+				? gate.leaves(command, starts)
+				: null;
+		if (!ends) return null;
+		const all = new Set([...ends, ...(noted === undefined ? [] : [noted])]);
+		return all.size > FOLDERS_MAX ? null : [...all];
+	};
+
 	const segments: Segment[] = [];
 	let next = 0;
 	for (const end of ends) {
@@ -222,12 +309,20 @@ export async function readSegments(
 			const { row } = lines[next] as Line;
 			const cwd = row?.cwd;
 			if (!row || typeof cwd !== "string") continue;
-			if (!(await gate.belongs(cwd))) {
-				elsewhere(cwd);
-				continue;
-			}
+			const id = answerOf(row);
+			if (id !== undefined && went?.id !== id) went = { id, folders: [cwd] };
+			else if (id !== undefined && went?.folders && !went.folders.includes(cwd))
+				went = { id, folders: [...went.folders, cwd] };
+			const mine = await gate.belongs(cwd);
+			if (!mine) elsewhere(cwd);
+			let at = -1;
 			for (const part of splitRow(row)) {
 				const call = calls(part as Json)[0];
+				const starts = id === undefined ? [cwd] : (went?.folders ?? null);
+				const [use] = id === undefined ? [] : callsOf(part as Json);
+				if (use && id !== undefined)
+					went = { id, folders: after(use, starts, next, ++at) };
+				if (!mine) continue;
 				const passed = await gate.pass(
 					{
 						...(part as Json),
@@ -235,11 +330,16 @@ export async function readSegments(
 						lane: file.lane,
 					},
 					cwd,
+					starts,
 				);
 				if (passed) rows.push(passed);
 			}
 		}
-		segments.push({ end: (lines[end] as Line).end, rows });
+		segments.push({
+			end: (lines[end] as Line).end,
+			rows,
+			...(went ? { went } : {}),
+		});
 	}
 	const reached = segments.at(-1)?.end ?? from;
 	return { segments, more: !whole && reached > from };

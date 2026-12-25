@@ -6,7 +6,12 @@
 
 import type { MemoryRow } from "./memory.js";
 import { withoutSecretOutputs } from "./memory-outputs.js";
-import { programName, type Reach, readCommand } from "./memory-reach.js";
+import {
+	programName,
+	type Reach,
+	readCommand,
+	staysPut,
+} from "./memory-reach.js";
 import { cutRow, prepareRow, tildePath, usedBy } from "./memory-rows.js";
 import {
 	isSecretFile,
@@ -290,6 +295,26 @@ export function createGate($: Api, scope: Scope) {
 		return answer;
 	};
 
+	/**
+	 * The folders the shell may be in after a command that started in one of `starts`; null: nobody can say. The files a
+	 * transcript names are no part of this.
+	 */
+	const leaves = (text: string, starts: readonly string[]): string[] | null => {
+		const out = new Set<string>();
+		for (const start of starts) {
+			const root = around(start) ?? start;
+			const reading = readCommand(text, {
+				cwd: normalPath(start),
+				home: scope.home,
+				root: normalPath(root),
+				temps: scope.temps,
+			});
+			if (!reading.understood) return staysPut(text) ? [...starts] : null;
+			for (const end of reading.ends) out.add(end);
+		}
+		return [...out];
+	};
+
 	/** Whether a Glob's or Grep's own pattern stays in the project. */
 	const patternStays = async (pattern: string, cwd: string) => {
 		const parts = pattern.split("/");
@@ -317,14 +342,54 @@ export function createGate($: Api, scope: Scope) {
 	/** Whose row it is: the project's, when the folder it was written in is. */
 	const belongs = (cwd: string) => own(cwd);
 
-	/** One part of a transcript's row as it may leave the computer, or nothing. */
+	/**
+	 * One part of a transcript's row as it may leave the computer, or nothing. `starts`: the folders it may have run in, when
+	 * other calls of the same answer ran before it; null: nobody can say.
+	 */
 	const pass = async (
 		part: Record<string, unknown>,
 		cwd: string,
+		starts: readonly string[] | null = [cwd],
 	): Promise<MemoryRow | null> => {
 		const row = prepareRow(part);
 		if (!row || !(row.at >= scope.since)) return null;
 		if (!(await belongs(cwd))) return null;
+		const { command, tool } = usedBy(part);
+		if (
+			command !== undefined ||
+			(tool !== undefined &&
+				(row.file === undefined
+					? /^(?:Glob|Grep|LS)$/.test(tool)
+					: !/^(?:[/~]|[A-Za-z]:|\\\\)/.test(row.file)))
+		) {
+			const name =
+				command === undefined ? (tool as string) : programName(command);
+			if (starts === null) return nameOnly(row, name);
+			for (const start of starts)
+				if (!(await belongs(start))) return nameOnly(row, name);
+		}
+		// the least that may be told from any of the folders
+		let told: MemoryRow | null = null;
+		for (const start of new Set(starts ?? [cwd])) {
+			const one = await judged(part, row, start);
+			if (one === null || !told || narrower(one, told)) told = one;
+			if (one === null) break;
+		}
+		return told;
+	};
+	const width = (row: MemoryRow) =>
+		row.output === undefined && row.outputLeftOut
+			? row.text.length
+			: Number.MAX_SAFE_INTEGER;
+	const narrower = (a: MemoryRow, b: MemoryRow) =>
+		width(a) < width(b) || (a.kind === "read" && a.text < b.text);
+
+	/** A row as it may be told when it ran in `cwd`. */
+	const judged = async (
+		part: Record<string, unknown>,
+		row: MemoryRow,
+		cwd: string,
+	): Promise<MemoryRow | null> => {
 		const used = usedBy(part);
 		if (used.command !== undefined) {
 			// PowerShell reads some signs in its own way
@@ -408,7 +473,7 @@ export function createGate($: Api, scope: Scope) {
 		});
 	};
 
-	return { pass, belongs };
+	return { pass, belongs, leaves };
 }
 
 export type Gate = ReturnType<typeof createGate>;

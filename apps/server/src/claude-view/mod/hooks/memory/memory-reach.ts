@@ -43,6 +43,8 @@ export interface Reach {
 }
 
 export interface Reading {
+	/** The folders the shell may be in when the command is done; empty where it is not understood. */
+	ends: string[];
 	/** The program's name as it may be shown: one of a fixed list, or `a command`. */
 	program: string;
 	/** False: nothing but the program's name may be sent. */
@@ -2211,6 +2213,7 @@ export function programName(command: string): string {
 export function readCommand(command: string, where: Where): Reading {
 	const reading: Reading = {
 		program: programName(command),
+		ends: [],
 		understood: false,
 		reaches: [],
 		above: [],
@@ -2219,8 +2222,9 @@ export function readCommand(command: string, where: Where): Reading {
 	const chains = readShell(command);
 	if (!chains || chains.length === 0) return reading;
 	const ev = new Evaluator(where);
+	const state: State = { folders: [where.cwd], vars: new Map() };
 	try {
-		ev.run(chains, { folders: [where.cwd], vars: new Map() });
+		ev.run(chains, state);
 	} catch (error) {
 		if (error instanceof NotUnderstood || error instanceof RangeError)
 			return reading;
@@ -2229,11 +2233,42 @@ export function readCommand(command: string, where: Where): Reading {
 	if (ev.foreign) return reading;
 	return {
 		...reading,
+		ends: [...new Set([where.cwd, ...state.folders])],
 		understood: true,
 		reaches: [...ev.reaches.values()],
 		above: ev.above,
 		bare: ev.bare,
 	};
+}
+
+/** Programs and words of the shell itself that may leave it in another folder. */
+const MOVES =
+	/^(?:cd|chdir|pushd|popd|set-location|sl|\.|source|eval|builtin|command|exec|trap|alias|autoload|function|hash|enable|z|zi)$/;
+
+/**
+ * Whether a command surely leaves the shell in the folder it was in, also where it is not understood otherwise: every program in
+ * it is one that runs by itself, and none a word of the shell or a name that may be a function of the owner's.
+ */
+export function staysPut(command: string): boolean {
+	const chains = readShell(command);
+	const still = (list: Chain[]): boolean =>
+		list.every((chain) =>
+			chain.every(({ commands }) =>
+				commands.every((one) => {
+					if (one.is === "group") return one.sub || still(one.body);
+					if (one.is === "for") return still(one.body);
+					if (one.is === "either") return one.parts.every(still);
+					if (one.is === "test" || one.words.length === 0) return true;
+					const [name] = plainWords(one.words.slice(0, 1));
+					return (
+						name != null &&
+						!MOVES.test(name) &&
+						(name.includes("/") || nameOf(name) !== A_COMMAND)
+					);
+				}),
+			),
+		);
+	return chains !== null && still(chains);
 }
 
 /**

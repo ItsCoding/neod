@@ -546,6 +546,33 @@ describe("values of the project's files of secrets", () => {
 		expect(neod.bytes()).not.toContain("VALUE");
 	});
 
+	it("are read after the rows that show them, also within one sending", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, `${ROOT}/src/a.ts`, "x");
+		write(pc, CURRENT, lines([typed("KEEP_FIRST")]), START);
+		const helper = `${DIR}/${SESSION}/subagents/agent-a1.jsonl`;
+		write(pc, helper, lines([typed("KEEP_EARLY")]), START);
+		// a helper makes a key and shows it while the first file is on its way
+		let made = false;
+		neod.onRows = () => {
+			if (made) return;
+			made = true;
+			pc.now += 2_000;
+			write(pc, `${ROOT}/.env.local`, `NEW=${VALUE}-new\n`, pc.now);
+			append(pc, helper, lines(ran("pnpm test", `KEEP ${VALUE}-new`, pc.now)));
+		};
+		pc.replies = ["Yes"];
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await claude.turn();
+		await pass(pc, 120_000);
+		await claude.turn();
+		await pass(pc, 120_000);
+		expect(neod.bytes()).toContain("KEEP [secret removed");
+		expect(neod.bytes()).not.toContain("VALUE");
+	});
+
 	it("cost little for a long conversation", async () => {
 		const chunk = "const answer = await compute(first, second);\n".repeat(
 			2_000,
