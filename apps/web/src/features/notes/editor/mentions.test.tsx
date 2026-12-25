@@ -185,7 +185,8 @@ describe("mentions in a page", () => {
 		expect(
 			seen.things.calls.filter((c) => c.name === "status").length,
 		).toBeLessThanOrEqual(2);
-	});
+		// drawing them takes seconds without a browser, more on a busy machine
+	}, 20_000);
 
 	it('are picked after "@" from pages and things in groups, as one step to undo', async () => {
 		const seen = await open([p(t("run in "))]);
