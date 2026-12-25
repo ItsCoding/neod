@@ -23,6 +23,7 @@ import { FilterChip } from "./filter-chip";
 import { LimitCard } from "./LimitCard";
 import { LimitChart, limitRows } from "./LimitChart";
 import { MemoryFrame } from "./MemoryFrame";
+import { NotesUsageCard } from "./NotesUsage";
 import { useSpent30 } from "./ProjectNumbers";
 import { useNames, useProjects, useTimelineSettings } from "./queries";
 import { SpendTable } from "./SpendTable";
@@ -220,17 +221,20 @@ export function UsagePage() {
 		);
 	else if (!settings.collect.usage)
 		body = (
-			<div className="card">
-				<Empty
-					icon="gauge"
-					title="Usage is not collected"
-					text="Tokens and limits are switched off in the settings of Memory."
-					actions={
-						<a className="btn" href="/memory/storage">
-							Storage and settings
-						</a>
-					}
-				/>
+			<div className="stack-16">
+				<NotesUsageCard project={project} />
+				<div className="card">
+					<Empty
+						icon="gauge"
+						title="Usage is not collected"
+						text="Tokens and limits are switched off in the settings of Memory."
+						actions={
+							<a className="btn" href="/memory/storage">
+								Storage and settings
+							</a>
+						}
+					/>
+				</div>
 			</div>
 		);
 	else
@@ -241,6 +245,8 @@ export function UsagePage() {
 							cards(a.limits, a.devices.map(computer).join(", ")),
 						)
 					: cards(accounts[0]?.limits ?? [])}
+
+				<NotesUsageCard project={project} />
 
 				{windows.length > 0 ? (
 					<section className="card us-card" aria-label="Over the window">
