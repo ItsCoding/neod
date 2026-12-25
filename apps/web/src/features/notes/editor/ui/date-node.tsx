@@ -1,6 +1,6 @@
 // The chip of a date in a line, and the field that changes its day.
 import { CalendarIcon } from "lucide-react";
-import type { TElement } from "platejs";
+import { PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
@@ -8,7 +8,7 @@ import {
 	useReadOnly,
 	useSelected,
 } from "platejs/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
 	Popover,
@@ -30,6 +30,18 @@ export function DateElement(props: PlateElementProps) {
 	useEffect(() => {
 		if (writing) editor.tf.deselect();
 	}, [writing, editor]);
+
+	// Closed with a key: the cursor goes on after the date.
+	const byKey = useRef(false);
+	const goOn = (event: Event) => {
+		if (!byKey.current) return;
+		byKey.current = false;
+		event.preventDefault();
+		const at = editor.api.findPath(element);
+		const after = at && editor.api.start(PathApi.next(at));
+		if (after) editor.tf.select(after);
+		editor.tf.focus();
+	};
 
 	// Only a comparison of versions has two days.
 	const before = sideOf(element, "added");
@@ -76,7 +88,14 @@ export function DateElement(props: PlateElementProps) {
 							{inside}
 						</button>
 					</PopoverTrigger>
-					<PopoverContent align="start" className="w-auto p-2">
+					<PopoverContent
+						align="start"
+						className="w-auto p-2"
+						onCloseAutoFocus={goOn}
+						onEscapeKeyDown={() => {
+							byKey.current = true;
+						}}
+					>
 						<label className="block font-medium text-muted-foreground text-xs">
 							Day
 							<input
@@ -88,7 +107,11 @@ export function DateElement(props: PlateElementProps) {
 								}}
 								onKeyDown={(event) => {
 									event.stopPropagation();
-									if (event.key === "Enter") setOpen(false);
+									if (event.key === "Enter") {
+										event.preventDefault();
+										byKey.current = true;
+										setOpen(false);
+									}
 								}}
 								type="date"
 							/>

@@ -87,6 +87,13 @@ test("colours, an emoji, a date, the contents and find and replace work and sync
 	await expect(
 		editor(page).getByRole("button", { name: /^Date / }),
 	).toBeVisible();
+	// without a mouse: onto the date and Enter opens its field
+	await page.keyboard.press("ArrowLeft");
+	await page.keyboard.press("Enter");
+	await expect(page.getByLabel("Day")).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.getByLabel("Day")).toHaveCount(0);
+	// and typing goes on in the page
 	await page.keyboard.type(" and water :seedl");
 	await expect(page.getByRole("listbox", { name: "Emoji" })).toBeVisible();
 	await page.keyboard.press("Enter");
