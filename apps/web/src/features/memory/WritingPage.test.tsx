@@ -90,6 +90,17 @@ describe("switching page writing on", () => {
 		expect(api.memory.writing.set.mutate).not.toHaveBeenCalled();
 	});
 
+	test("closing the question puts the keyboard back on the switch", async () => {
+		open();
+		const on = await switchOf("Write pages at night");
+		on.focus();
+		fireEvent.click(on);
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.keyDown(dialog, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await waitFor(() => expect(document.activeElement).toBe(on));
+	});
+
 	test("confirmed, with the own paragraphs as ticked", async () => {
 		open();
 		fireEvent.click(await switchOf("Write pages at night"));

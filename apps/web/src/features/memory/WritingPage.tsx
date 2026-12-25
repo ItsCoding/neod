@@ -1,6 +1,6 @@
 import { MemoryPageSettings, type MemoryWritingStatus } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -262,6 +262,16 @@ function Writing({
 	const toast = useToast();
 	const rules = useSection(true).data?.rules;
 	const [asking, setAsking] = useState<"on" | "mine" | null>(null);
+	// the question has no button that opened it, so the keyboard is put back by hand
+	const opener = useRef<HTMLElement | null>(null);
+	const ask = (what: "on" | "mine") => {
+		opener.current = document.activeElement as HTMLElement | null;
+		setAsking(what);
+	};
+	const closeQuestion = () => {
+		setAsking(null);
+		setTimeout(() => opener.current?.focus(), 0);
+	};
 	const [busy, setBusy] = useState(false);
 	const times = TIMES.includes(settings.at)
 		? TIMES
@@ -285,7 +295,7 @@ function Writing({
 				trpcClient.memory.writing.set.mutate({ ...settings, ...patch }),
 			);
 			queryClient.setQueryData(writingKeys.settings, next);
-			setAsking(null);
+			if (asking) closeQuestion();
 			toast(said, { kind: "success" });
 		});
 	const writeNow = () =>
@@ -319,7 +329,7 @@ function Writing({
 						disabled={busy || cantSwitchOn}
 						onChange={() => {
 							if (settings.on) void save({ on: false }, "Page writing is off");
-							else setAsking("on");
+							else ask("on");
 						}}
 					/>
 				</div>
@@ -337,7 +347,7 @@ function Writing({
 							disabled={busy}
 							onChange={() => {
 								if (settings.checkMine) void save({ checkMine: false });
-								else setAsking("mine");
+								else ask("mine");
 							}}
 						/>
 					</div>
@@ -403,7 +413,7 @@ function Writing({
 					mineOnly={asking === "mine"}
 					mine={settings.checkMine}
 					busy={busy}
-					onClose={() => setAsking(null)}
+					onClose={closeQuestion}
 					onConfirm={(checkMine) =>
 						void save(
 							{ on: true, checkMine },
