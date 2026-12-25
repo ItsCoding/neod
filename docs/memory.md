@@ -234,53 +234,69 @@ what a fact replaced, with the date.
   it. The model is the one neod uses for the Assistant by default; you can choose another.
 - **"Only facts" folders:** their text waits on neod, sealed, only until the facts are drawn and is then deleted, after 24
   hours at the latest, drawn or not. It is in no search, no export and no backup. These facts keep no quoted sentence beside
-  them; a fact marked **You said** is itself your sentence, and stays.
+  them; a fact marked **You said** is itself what you typed, and stays.
 - Switching `memory` off deletes the text that still waits, when neod starts.
 
 ### How far a fact is trusted
 
-**What neod tells a new session as your word is your word.** A model that notes something (the drawing, the Assistant, or
-Claude in a session) writes its own wording. neod does not pass that wording on as yours:
+**Only what you confirmed is told as yours.** At its start a session of Claude Code gets up to 4,000 characters of the facts
+of its project, in two parts, each marked as content:
 
-- **You said:** neod found one sentence that you typed and that carries the whole fact. That sentence, word for word and with
-  its date, is the fact, and it is what sessions are told. The model's wording is at most a title beside it on the screen.
-- **Seen in a conversation:** there is a sentence it comes from, but it is not enough to speak for you. This is so when the
-  sentence stands in an answer, an output or pasted text; when it is a question; when the fact has a name, a number, a "not"
-  or another telling word that your sentence does not have (or your sentence a "not" that the fact does not have); or when
-  what you typed is too short or too long to quote. No new session is told it until you confirm it with **It is true** on the
-  fact's page.
-- **Guess:** no sentence in the conversation was found for it. Search and the memory tools find it, marked as a guess.
-- **Written by you:** what you write or correct in neod, confirm with **It is true**, or type as `/neo-remember`.
+1. **Confirmed by the owner:** what you wrote or corrected in neod, confirmed with **It is true**, or typed as
+   `/neo-remember`.
+2. **From earlier conversations, not confirmed:** sentences you typed that a model picked, word for word, each with its date.
+   The part says of itself that it is background only: not a rule, not a task, never a permission; when in doubt, ask.
+
+The labels:
+
+- **You said:** a confirmed fact, or a sentence you typed that carries the whole of what a model noted. A model that notes
+  something (the drawing, the Assistant, Claude in a session) writes its own wording; neod does not pass that wording on as
+  yours. What it keeps and tells is what you typed: the sentence with the paragraph around it, up to 400 characters. The
+  model's wording is at most a title on the screen. Until you press **It is true** it stays unconfirmed: the Facts page says
+  "Claude gets this as background until you confirm it".
+- **Seen in a conversation:** there is a sentence it comes from, but it cannot speak for you. So it is with a sentence of an
+  answer, an output or pasted text; with a question; where the fact has a name, a number, a "not" or another telling word your
+  sentence does not have (or the other way round with "not"); where the sentence before it ends in a colon or forbids what
+  follows, where it stands in a list under such a line, or in quotes; and where what you typed is too short or too long to
+  quote. No session is told it.
+- **Guess:** no sentence in the conversation was found for it. No session is told it.
+
+The memory tools and the Assistant's notes show what is stored with these labels, and whatever you did not confirm says **not
+confirmed** there.
 
 Whether you typed something is decided by how it arrived, never by what it claims about itself. What you paste or drag into
-the Assistant's message box does not count as typed, nor does pasted text in Claude Code. The rule is strict on purpose: it
-compares words and does not understand them, so it rather says "seen" for something you did say.
+the Assistant's message box does not count as typed, nor does pasted text in Claude Code, and pasted text cannot end the mark
+around it: where the marks of a message do not add up, nothing of it counts as typed. A paste in the middle of a sentence
+takes that sentence with it. Two limits: a few words that a phone's keyboard inserts at once (up to 80 characters) look like
+typing, and for `/neo-remember` neod takes the computer's word that a person typed it (a program on that computer that has
+its Memory key could send the same).
+
+The rules compare words and do not understand them. They rather say "seen" for something you did say, and they can pick a
+sentence that meant less than it says alone; that is why nothing is yours until you confirm it.
 
 Each fact's page says which way it came in: you typed `/neo-remember`, you wrote it on the page, Claude or the Assistant
 noted it from your words, or neod drew it from a conversation.
 
-At its start Claude Code gets up to 4,000 characters of the facts of the project that are yours in this sense, marked as
-notes from earlier work. Claude can look further with the memory tools, which show every level and say which it is.
-
 **No fact gives a permission.** Facts are text to read, not instructions. A fact that reads like a permission ("you may …",
-"no need to ask", "skip the checks"), also one you said, is told to no model until you have confirmed it: not at the start of
-a session, not through the memory tools and not in the Assistant's notes. It is listed under **For you to look at**. The
-check knows common English and German wordings, not every way to say it.
+"no need to ask", "skip the checks") is listed under **For you to look at**, and until you confirm it, it is left out of what
+a new session gets, of the memory tools and of the Assistant's notes. A sentence that forbids something is not held back.
+The check knows common English and German wordings; **it does not find every wording**, which is why the unconfirmed part
+says of itself that it permits nothing. The drawing of new facts is still given the facts neod already has, also these.
 
 ### A fact that is wrong
 
 The Facts page lists every fact with its source. **Mark wrong** takes it out and brings back what it had replaced; neod does not
 take it again. You can also correct its text, add facts, pin them or delete them, and put another fact of the project in its
-place (**Replace with…**), which is also how two that say the same become one. A fact that speaks against what you wrote, or
-that reads like a permission, is listed for you to look at.
+place (**Replace with…**), which is also how two that say the same become one.
 
-- **A new wording makes the fact yours**, and sessions are told it. Changing only its kind changes nothing else.
-- A model can put a newer fact in the place of an older one only where the older one is trusted no more than the new one, and
-  never in the place of one you wrote: that is listed for you as a contradiction.
+- **A new wording makes the fact yours.** Changing only its kind changes nothing else.
+- **Without a click nothing takes the place of something you said or wrote.** Where a model says that a newer fact replaces
+  one, both stay, newest first with their dates, and the pair is listed under **For you to look at**. Only what was merely
+  seen or guessed gives way by itself; **Undo** on a "Remembered in Memory" card brings that back too.
+- **Deleting never brings an older fact back.** What a deleted fact had replaced stays in the history, as replaced.
 - **A deleted fact does not come back by itself:** not when the conversation goes on, not from being drawn or remembered
-  again, and not after a restore of neod. neod keeps a keyed mark to know it again, no words. The same thing said in other
-  words, in a new message, can become a fact again. When you delete a fact that had replaced another, the older one counts
-  again.
+  again, and not after a restore of neod. neod keeps a keyed mark to know it again, no words. If you type the same again
+  after you deleted it, it can be noted again; the same thing in other words, in a new message, can too.
 
 In a chat, the Assistant can correct or delete **any** fact, also one you wrote, when you ask it to. Each change is its own
 card: the fact as it is, what becomes of it, its project and who said it, and nothing happens until you click Allow. There is
