@@ -4,7 +4,7 @@ import { join } from "node:path";
 // its files get copies of their own in the new pages, and an undo can put the database into the trash again.
 
 import { Readable } from "node:stream";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { cid, setup } from "../../test/notes-databases.js";
 import { createNoteContentSource } from "./readers.js";
 
@@ -245,6 +245,18 @@ describe("the files of a list", () => {
 		expect(JSON.stringify(content)).toContain(
 			"A file was missing here: a.png (the frost on Monday)",
 		);
+	});
+
+	test("rows that cannot be read leave no upload counted", async () => {
+		const t = await setup();
+		const { file } = await withFile(t);
+		vi.spyOn(t.db, "select").mockImplementationOnce(() => {
+			throw new Error("database is locked");
+		});
+		await expect(t.attachments.prepareCopies([file.fileId])).rejects.toThrow(
+			/locked/,
+		);
+		expect(t.attachments.activeUploads()).toBe(0);
 	});
 
 	test("a storage that is away makes nothing", async () => {

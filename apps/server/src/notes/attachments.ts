@@ -665,13 +665,14 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				: null;
 		},
 		async prepareCopies(fileIds) {
+			// Read before the upload is counted: a failure here has nothing to take back.
+			const rows = fileIds.map(rowOf);
 			active++;
 			let released = false;
 			const release = () => {
 				if (!released) active--;
 				released = true;
 			};
-			const rows = fileIds.map(rowOf);
 			const made: string[] = [];
 			const discard = async (root: string) => {
 				for (const name of made)
