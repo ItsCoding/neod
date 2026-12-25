@@ -1,9 +1,18 @@
-import { CF_METHOD_RIGHT, type CfMethodStatus } from "@neo/shared";
+import {
+	CF_METHOD_RIGHT,
+	CF_METHOD_RIGHT_ALLOWS,
+	CF_METHOD_RIGHT_LINE,
+	CF_ONLY_METHOD,
+	CF_SHORT_LIST,
+	type CfApplications,
+	type CfMethodStatus,
+} from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { renderAt } from "../guests/test-utils";
+import { LeftPublic } from "./LeftPublic";
 import type { Outside } from "./queries";
 import { SignInOutsidePage } from "./SignInOutsidePage";
 
@@ -116,6 +125,7 @@ beforeEach(() => {
 	mocks.applications.mockResolvedValue({
 		accepting: [],
 		naming: [],
+		only: [],
 		complete: true,
 	});
 	mocks.confirm.mockResolvedValue({ csrfToken: "c" });
@@ -134,6 +144,14 @@ const card = async () =>
 	);
 const press = (user: User, name: string | RegExp, inside?: HTMLElement) =>
 	user.click((inside ? within(inside) : screen).getByRole("button", { name }));
+/** The window's button waits until the applications are read. */
+const ready = (dialog: HTMLElement, name: string) =>
+	waitFor(() =>
+		expect(
+			(within(dialog).getByRole("button", { name }) as HTMLButtonElement)
+				.disabled,
+		).toBe(false),
+	);
 const password = async (user: User) => {
 	const dialog = await screen.findByRole("dialog", {
 		name: "Confirm it's you",
@@ -148,6 +166,7 @@ describe("Cloudflare’s login method", () => {
 		mocks.applications.mockResolvedValue({
 			accepting: [{ id: "wiki", name: "Wiki" }],
 			naming: [],
+			only: [],
 			complete: true,
 		});
 		const { user } = show();
@@ -164,7 +183,13 @@ describe("Cloudflare’s login method", () => {
 			name: "Set it up at Cloudflare",
 		});
 		expect(await within(dialog).findByText("Wiki")).toBeTruthy();
-		expect(within(dialog).getByText(CF_METHOD_RIGHT)).toBeTruthy();
+		// one line says which right and where; what it allows is folded away
+		expect(within(dialog).getByText(CF_METHOD_RIGHT_LINE)).toBeTruthy();
+		const fold = within(dialog)
+			.getByText("What this right allows")
+			.closest("details") as HTMLDetailsElement;
+		expect(fold.open).toBe(false);
+		expect(within(fold).getByText(CF_METHOD_RIGHT_ALLOWS)).toBeTruthy();
 		const go = within(dialog).getByRole("button", { name: "Set it up" });
 		expect((go as HTMLButtonElement).disabled).toBe(true);
 		await user.click(within(dialog).getByRole("checkbox"));
@@ -186,6 +211,7 @@ describe("Cloudflare’s login method", () => {
 		mocks.applications.mockResolvedValue({
 			accepting: [],
 			naming: [],
+			only: [],
 			complete: false,
 		});
 		const { user } = show();
@@ -294,14 +320,119 @@ describe("Cloudflare’s login method", () => {
 		expect(inside.queryByRole("button", { name: /Remove/ })).toBeNull();
 	});
 
+	const apps = (over: Partial<CfApplications> = {}): CfApplications => ({
+		accepting: [],
+		naming: [],
+		only: [],
+		complete: true,
+		...over,
+	});
+	const wiki = [{ id: "wiki", name: "Team wiki" }];
+	const stays = [
+		[
+			"an application names only it",
+			apps({ naming: wiki, only: wiki }),
+			CF_ONLY_METHOD,
+		],
+		["the list cannot be read", apps({ complete: false }), CF_SHORT_LIST],
+	] as const;
+
+	for (const [why, found, said] of stays) {
+		it(`does not let it be removed while ${why}`, async () => {
+			method = at();
+			mocks.applications.mockResolvedValue(found);
+			const { user } = show();
+			await user.click(
+				await (await card()).findByRole("button", {
+					name: "Remove from Cloudflare",
+				}),
+			);
+			const dialog = await screen.findByRole("dialog");
+			expect(await within(dialog).findByText(said)).toBeTruthy();
+			for (const app of found.only)
+				expect(within(dialog).getByText(app.name)).toBeTruthy();
+			const go = within(dialog).getByRole("button", {
+				name: "Remove from Cloudflare",
+			});
+			expect((go as HTMLButtonElement).disabled).toBe(true);
+		});
+
+		it(`removes the app and leaves the method standing when ${why}`, async () => {
+			method = at();
+			mocks.applications.mockResolvedValue(found);
+			const { user } = show();
+			await (await card()).findByText(/Set up by neod/);
+			await press(user, "Remove Cloudflare Access");
+			const dialog = await screen.findByRole("dialog");
+			expect(
+				await within(dialog).findByText("The login method stays at Cloudflare"),
+			).toBeTruthy();
+			expect(within(dialog).queryByRole("checkbox")).toBeNull();
+			await press(user, "Remove", dialog);
+			await waitFor(() =>
+				expect(mocks.clientRemove).toHaveBeenLastCalledWith({ id: "cf" }),
+			);
+			expect(mocks.remove).not.toHaveBeenCalled();
+			expect(
+				await screen.findByText(
+					"Removed. The login method stays at Cloudflare.",
+				),
+			).toBeTruthy();
+		});
+
+		it(`takes the page down and leaves the method standing when ${why}`, async () => {
+			method = at();
+			mocks.applications.mockResolvedValue(found);
+			const { user } = show();
+			await (await card()).findByText(/Set up by neod/);
+			await press(user, "Take down");
+			const dialog = await screen.findByRole("dialog");
+			await within(dialog).findByText("The login method stays at Cloudflare");
+			await press(user, "Take down", dialog);
+			await waitFor(() => expect(mocks.unpublish).toHaveBeenCalled());
+			expect(mocks.remove).not.toHaveBeenCalled();
+			expect(
+				await screen.findByText(
+					"The sign-in page is down. The login method stays at Cloudflare.",
+				),
+			).toBeTruthy();
+		});
+	}
+
+	it("does the same where the feature is off and only the name is left", async () => {
+		mocks.features.mockResolvedValue(["gateway", "app-login"]);
+		method = at();
+		mocks.applications.mockResolvedValue(apps({ naming: wiki, only: wiki }));
+		const { user } = renderAt("/settings", () => <LeftPublic />);
+		await screen.findByText("The sign-in page still has a public name");
+		await press(user, "Take down");
+		const dialog = await screen.findByRole("dialog");
+		await within(dialog).findByText("The login method stays at Cloudflare");
+		await press(user, "Take down", dialog);
+		await waitFor(() => expect(mocks.unpublish).toHaveBeenCalled());
+		expect(mocks.remove).not.toHaveBeenCalled();
+	});
+
+	it("says why where neod kept it after all", async () => {
+		method = at();
+		critical(mocks.remove, { removed: false, reason: CF_ONLY_METHOD });
+		const { user } = show();
+		await (await card()).findByText(/Set up by neod/);
+		await press(user, "Remove Cloudflare Access");
+		const dialog = await screen.findByRole("dialog");
+		await ready(dialog, "Remove");
+		await press(user, "Remove", dialog);
+		await password(user);
+		expect(await screen.findByText(CF_ONLY_METHOD)).toBeTruthy();
+		expect(mocks.clientRemove).toHaveBeenCalled();
+	});
+
 	it("removes it after showing which applications use it", async () => {
 		method = at();
-		mocks.applications.mockResolvedValue({
-			accepting: [],
-			naming: [{ id: "a", name: "Uses it" }],
-			complete: true,
-		});
-		critical(mocks.remove);
+		mocks.applications.mockResolvedValue(
+			apps({ naming: [{ id: "a", name: "Uses it" }] }),
+		);
+		critical(mocks.remove, { removed: true, reason: null });
 		const { user } = show();
 		const inside = await card();
 		await user.click(
@@ -316,23 +447,24 @@ describe("Cloudflare’s login method", () => {
 
 	it("asks whether to remove it too when the app is removed", async () => {
 		method = at();
-		critical(mocks.remove);
+		critical(mocks.remove, { removed: true, reason: null });
 		const { user } = show();
 		await (await card()).findByText(/Set up by neod/);
 		await press(user, "Remove Cloudflare Access");
 		const dialog = await screen.findByRole("dialog", {
 			name: "Remove Cloudflare Access?",
 		});
-		const too = within(dialog).getByRole("checkbox", {
+		const too = await within(dialog).findByRole("checkbox", {
 			name: /login method at Cloudflare too/,
 		});
 		expect((too as HTMLInputElement).checked).toBe(true);
+		await ready(dialog, "Remove");
 		await press(user, "Remove", dialog);
 		await password(user);
 		await waitFor(() =>
 			expect(mocks.clientRemove).toHaveBeenLastCalledWith({ id: "cf" }),
 		);
-		expect(mocks.remove).toHaveBeenLastCalledWith({});
+		expect(mocks.remove).toHaveBeenLastCalledWith({ orKeep: true });
 	});
 
 	it("does not offer to remove one that neod may not touch any more", async () => {
@@ -352,7 +484,7 @@ describe("Cloudflare’s login method", () => {
 		await (await card()).findByText(/Set up by neod/);
 		await press(user, "Take down");
 		const dialog = await screen.findByRole("dialog");
-		const too = within(dialog).getByRole("checkbox", {
+		const too = await within(dialog).findByRole("checkbox", {
 			name: /login method at Cloudflare too/,
 		});
 		expect((too as HTMLInputElement).checked).toBe(false);

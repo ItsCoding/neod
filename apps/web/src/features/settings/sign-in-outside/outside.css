@@ -80,6 +80,7 @@
 .so-names {
 	margin: 0;
 	padding-left: 18px;
+	list-style: disc;
 	font-size: 13px;
 	overflow-wrap: anywhere;
 }
@@ -88,7 +89,8 @@
 	font-size: 13px;
 	color: var(--fg-2);
 }
-.so-hand > .so-form {
+.so-hand > .so-form,
+.so-hand > .so-p {
 	margin-top: 12px;
 }
 /* the shared suffix is too faint on the light theme */

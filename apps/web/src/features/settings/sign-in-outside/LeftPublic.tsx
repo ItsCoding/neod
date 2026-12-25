@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
-import { useRemoveAtCloudflare } from "./CloudflareMethod";
+import { useSettleMethod } from "./CloudflareMethod";
 import { TakeDownDialog } from "./dialogs";
 import { outsideOn, removable } from "./model";
 import { outsideKey, useCloudflareMethod } from "./queries";
@@ -27,7 +27,7 @@ export function LeftPublic() {
 	const { data: method } = useCloudflareMethod(
 		features !== undefined && !outsideOn(features),
 	);
-	const removeAtCloudflare = useRemoveAtCloudflare();
+	const settle = useSettleMethod();
 	if (features === undefined || outsideOn(features)) return null;
 	const name = status.data?.name ?? status.data?.broken;
 	const made = removable(method);
@@ -48,20 +48,19 @@ export function LeftPublic() {
 			{asking ? (
 				<TakeDownDialog
 					apps={status.data.apps.length}
-					method={
-						made
-							? {
-									held: !!made.held,
-									remove: () => removeAtCloudflare(!!made.held),
-								}
-							: undefined
-					}
+					method={made}
 					onClose={() => setAsking(false)}
-					takeDown={async () => {
+					takeDown={async (fate) => {
+						const kept = await settle(fate, !!made?.held);
 						await trpcClient.signInProvider.unpublish.mutate();
 						await client.invalidateQueries({ queryKey: outsideKey });
 						setAsking(false);
-						toast("The sign-in page is down", { kind: "success" });
+						toast(
+							kept.stays
+								? "The sign-in page is down. The login method stays at Cloudflare."
+								: "The sign-in page is down",
+							{ kind: "success", sub: kept.why },
+						);
 					}}
 				/>
 			) : null}

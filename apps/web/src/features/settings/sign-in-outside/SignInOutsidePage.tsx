@@ -25,7 +25,7 @@ import { SettingsHead } from "../SettingsHead";
 import {
 	CloudflareMethod,
 	RemoveAppDialog,
-	useRemoveAtCloudflare,
+	useSettleMethod,
 } from "./CloudflareMethod";
 import {
 	AppDialog,
@@ -110,7 +110,7 @@ function Loaded({ status }: { status: Outside }) {
 	}>();
 	const [busy, setBusy] = useState(false);
 	const { data: method, refetch: reread } = useCloudflareMethod(true);
-	const removeAtCloudflare = useRemoveAtCloudflare();
+	const settle = useSettleMethod();
 	/** The login method neod made, which goes or stays with the app and with the sign-in page. */
 	const made = removable(method);
 	const [removing, setRemoving] = useState<{ id: string; name: string }>();
@@ -118,10 +118,10 @@ function Loaded({ status }: { status: Outside }) {
 	const reload = () => client.invalidateQueries({ queryKey: outsideKey });
 	const close = () => setAsking(undefined);
 	/** After a change: what the server says now, the window gone, and a word. */
-	const done = async (text: string) => {
+	const done = async (text: string, sub?: string) => {
 		await reload();
 		close();
-		toast(text, { kind: "success" });
+		toast(text, { kind: "success", sub });
 	};
 	/** From a plain button, where a failure is said in a toast. */
 	const act = async (failed: string, call: () => Promise<void>) => {
@@ -179,11 +179,17 @@ function Loaded({ status }: { status: Outside }) {
 			void reload();
 		});
 
-	const removeApp = async (id: string) => {
+	const removeApp = async (
+		id: string,
+		kept: { stays: boolean; why?: string } = { stays: false },
+	) => {
 		await trpcClient.signInProvider.clientRemove.mutate({ id });
 		await reload();
 		setRemoving(undefined);
-		toast("Removed", { kind: "success" });
+		toast(
+			kept.stays ? "Removed. The login method stays at Cloudflare." : "Removed",
+			{ kind: "success", sub: kept.why },
+		);
 	};
 
 	const cloudflare = method ? (
@@ -539,15 +545,14 @@ function Loaded({ status }: { status: Outside }) {
 			{/* with the page down, what neod made at Cloudflare can still be removed */}
 			{online ? null : cloudflare}
 
-			{removing ? (
+			{removing && made ? (
 				<RemoveAppDialog
 					name={removing.name}
-					held={!!made?.held}
+					method={made}
 					onClose={() => setRemoving(undefined)}
-					remove={async (too) => {
+					remove={async (fate) => {
 						// first what needs the password: closing that step changes nothing
-						if (too) await removeAtCloudflare(!!made?.held);
-						await removeApp(removing.id);
+						await removeApp(removing.id, await settle(fate, !!made.held));
 					}}
 				/>
 			) : null}
@@ -662,18 +667,17 @@ function Loaded({ status }: { status: Outside }) {
 			{asking?.what === "down" ? (
 				<TakeDownDialog
 					apps={status.apps.length}
-					method={
-						made
-							? {
-									held: !!made.held,
-									remove: () => removeAtCloudflare(!!made.held),
-								}
-							: undefined
-					}
+					method={made}
 					onClose={close}
-					takeDown={async () => {
+					takeDown={async (fate) => {
+						const kept = await settle(fate, !!made?.held);
 						await trpcClient.signInProvider.unpublish.mutate();
-						await done("The sign-in page is down");
+						await done(
+							kept.stays
+								? "The sign-in page is down. The login method stays at Cloudflare."
+								: "The sign-in page is down",
+							kept.why,
+						);
 					}}
 				/>
 			) : null}

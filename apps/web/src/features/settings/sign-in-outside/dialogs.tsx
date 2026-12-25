@@ -1,4 +1,9 @@
-import { CLOUDFLARE_DECIDES, DnsLabel, RedirectUri } from "@neo/shared";
+import {
+	type CfMethodStatus,
+	CLOUDFLARE_DECIDES,
+	DnsLabel,
+	RedirectUri,
+} from "@neo/shared";
 import { type ReactNode, useId, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -8,7 +13,8 @@ import { Checkbox, Field, Input, Textarea } from "@/components/ui/fields";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
-import { HELD_WARNING, lines } from "./model";
+import { type Fate, MethodFate, useFate } from "./method-fate";
+import { lines } from "./model";
 import type { OutsideApp } from "./queries";
 
 /**
@@ -454,11 +460,12 @@ export function TakeDownDialog({
 }: {
 	apps: number;
 	/** The login method neod made at Cloudflare, when there is one: whether to remove it too. */
-	method?: { held: boolean; remove: () => Promise<unknown> };
-	takeDown: () => Promise<void>;
+	method?: CfMethodStatus;
+	takeDown: (fate: Fate) => Promise<void>;
 	onClose: () => void;
 }) {
 	const [too, setToo] = useState(false);
+	const fate = useFate(method);
 	return (
 		<Ask
 			title="Take the sign-in page down?"
@@ -466,11 +473,8 @@ export function TakeDownDialog({
 			tone="bad"
 			action="Take down"
 			danger
-			go={async () => {
-				// first what needs the password: closing that step changes nothing
-				if (too) await method?.remove();
-				await takeDown();
-			}}
+			disabled={too && fate.pending}
+			go={() => takeDown(fate.stays ? "stays" : too ? "remove" : "keep")}
 			onClose={onClose}
 		>
 			<p className="so-p">
@@ -480,28 +484,8 @@ export function TakeDownDialog({
 				next time.
 			</p>
 			{method ? (
-				<RemoveToo checked={too} onChange={setToo} held={method.held} />
+				<MethodFate {...fate} held={!!method.held} too={too} setToo={setToo} />
 			) : null}
 		</Ask>
-	);
-}
-
-/** "Remove the login method at Cloudflare too", with what that costs where neod holds back. */
-export function RemoveToo({
-	checked,
-	onChange,
-	held,
-}: {
-	checked: boolean;
-	onChange: (on: boolean) => void;
-	held: boolean;
-}) {
-	return (
-		<Checkbox
-			label="Remove the login method at Cloudflare too"
-			desc={held ? HELD_WARNING : "neod asks for your password for this."}
-			checked={checked}
-			onChange={(event) => onChange(event.currentTarget.checked)}
-		/>
 	);
 }

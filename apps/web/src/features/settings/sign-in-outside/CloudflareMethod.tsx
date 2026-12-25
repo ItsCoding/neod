@@ -1,5 +1,9 @@
-import { CF_METHOD_RIGHT, type CfMethodStatus } from "@neo/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	CF_METHOD_RIGHT_ALLOWS,
+	CF_METHOD_RIGHT_LINE,
+	type CfMethodStatus,
+} from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -12,18 +16,33 @@ import {
 } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { Ask, CopyBox, RemoveToo } from "./dialogs";
+import { Ask, CopyBox } from "./dialogs";
+import {
+	type Fate,
+	inTheWay,
+	MethodFate,
+	Names,
+	useApplications,
+	useFate,
+} from "./method-fate";
 import { CLOUDFLARE_FORM, HELD_WARNING } from "./model";
 import { type Outside, outsideKey } from "./queries";
 
 const takeOver = (held: boolean) => (held ? { takeOver: true } : {});
 
-/** Removes the login method neod made; the password step is part of it. */
+/**
+ * Removes the login method neod made; the password step is part of it. `orKeep`: the app or the page is going anyway, so
+ * the answer may say that it stays.
+ */
 export function useRemoveAtCloudflare() {
 	const retry = useRetryAfterConfirm();
-	return (held: boolean) =>
+	return (held: boolean, orKeep = false) =>
 		retry(
-			() => trpcClient.signInProvider.cloudflareRemove.mutate(takeOver(held)),
+			() =>
+				trpcClient.signInProvider.cloudflareRemove.mutate({
+					...takeOver(held),
+					...(orKeep ? { orKeep } : {}),
+				}),
 			{
 				summary: [
 					"neod removes its login method from your Cloudflare account.",
@@ -32,26 +51,20 @@ export function useRemoveAtCloudflare() {
 		);
 }
 
-/** The applications as Cloudflare has them now: read again each time a window opens. */
-function useApplications() {
-	return useQuery({
-		queryKey: [...outsideKey, "cloudflare", "applications"],
-		queryFn: () => trpcClient.signInProvider.cloudflareApplications.query(),
-		retry: false,
-		gcTime: 0,
-		refetchOnWindowFocus: false,
-	});
+/** What the window decided, carried out for the login method. Resolves to whether it stays, and why neod kept it. */
+export function useSettleMethod() {
+	const remove = useRemoveAtCloudflare();
+	return async (
+		fate: Fate,
+		held: boolean,
+	): Promise<{ stays: boolean; why?: string }> => {
+		if (fate !== "remove") return { stays: fate === "stays" };
+		const answer = await remove(held, true);
+		return answer.removed
+			? { stays: false }
+			: { stays: true, why: answer.reason ?? undefined };
+	};
 }
-
-const Names = ({ apps }: { apps: { id: string; name: string }[] }) => (
-	<ul className="so-names">
-		{apps.map((app) => (
-			<li key={app.id}>{app.name}</li>
-		))}
-	</ul>
-);
-
-const SHORT_LIST = "neod could not read all your applications.";
 
 function SetUpDialog({
 	app,
@@ -125,7 +138,8 @@ function SetUpDialog({
 			) : null}
 			{found && !found.complete ? (
 				<Banner kind="warn">
-					{SHORT_LIST} There may be more that accept every login method.
+					neod could not read all your applications. There may be more that
+					accept every login method.
 				</Banner>
 			) : null}
 			{needsYes ? (
@@ -135,7 +149,11 @@ function SetUpDialog({
 					onChange={(event) => setSeen(event.currentTarget.checked)}
 				/>
 			) : null}
-			<p className="so-p">{CF_METHOD_RIGHT}</p>
+			<p className="so-p">{CF_METHOD_RIGHT_LINE}</p>
+			<details className="so-hand">
+				<summary>What this right allows</summary>
+				<p className="so-p">{CF_METHOD_RIGHT_ALLOWS}</p>
+			</details>
 		</Ask>
 	);
 }
@@ -152,6 +170,10 @@ function RemoveDialog({
 	const remove = useRemoveAtCloudflare();
 	const apps = useApplications();
 	const [sure, setSure] = useState(false);
+	const blocked = inTheWay(apps);
+	const others = apps.data?.naming.filter(
+		(app) => !apps.data.only.some((o) => o.id === app.id),
+	);
 	return (
 		<Ask
 			title="Remove from Cloudflare?"
@@ -159,7 +181,7 @@ function RemoveDialog({
 			tone="bad"
 			action="Remove from Cloudflare"
 			danger
-			disabled={held && !sure}
+			disabled={apps.isPending || !!blocked || (held && !sure)}
 			onClose={onClose}
 			go={async () => {
 				await remove(held);
@@ -170,21 +192,25 @@ function RemoveDialog({
 				Nobody can sign in at Cloudflare with neod after this. The app and its
 				secret stay in neod.
 			</p>
-			{apps.data?.naming.length ? (
+			{apps.isPending ? (
+				<p className="so-p" role="status">
+					Reading your applications from Cloudflare…
+				</p>
+			) : null}
+			{blocked ? (
+				<Banner kind="warn" title="neod cannot remove it now">
+					{blocked.reason}
+					<Names apps={blocked.apps} />
+				</Banner>
+			) : others?.length ? (
 				<div className="so-box">
 					<p className="so-p">
-						These applications sign people in with it. Look at them at
-						Cloudflare afterwards and choose how they let people in.
+						These applications offer it beside other methods. They keep those.
 					</p>
-					<Names apps={apps.data.naming} />
+					<Names apps={others} />
 				</div>
 			) : null}
-			{apps.error || apps.data?.complete === false ? (
-				<Banner kind="warn">
-					{SHORT_LIST} Look at Cloudflare for any that use this login method.
-				</Banner>
-			) : null}
-			{held ? (
+			{held && !blocked ? (
 				<Checkbox
 					label="Remove it from here"
 					desc={HELD_WARNING}
@@ -236,17 +262,19 @@ function RepairDialog({
 /** Removing the app "Cloudflare" while neod's login method for it is there. */
 export function RemoveAppDialog({
 	name,
-	held,
+	method,
 	remove,
 	onClose,
 }: {
 	name: string;
-	held: boolean;
-	/** `too`: the login method at Cloudflare as well, before the app. */
-	remove: (too: boolean) => Promise<void>;
+	method: CfMethodStatus;
+	/** The app goes; `fate` says what becomes of the login method. */
+	remove: (fate: Fate) => Promise<void>;
 	onClose: () => void;
 }) {
+	const held = !!method.held;
 	const [too, setToo] = useState(!held);
+	const fate = useFate(method);
 	return (
 		<Ask
 			title={`Remove ${name}?`}
@@ -254,14 +282,15 @@ export function RemoveAppDialog({
 			tone="bad"
 			action="Remove"
 			danger
+			disabled={too && fate.pending}
 			onClose={onClose}
-			go={() => remove(too)}
+			go={() => remove(fate.stays ? "stays" : too ? "remove" : "keep")}
 		>
 			<p className="so-p">
 				Its secret stops working, so nobody can sign in there with neod any
 				more.
 			</p>
-			<RemoveToo checked={too} onChange={setToo} held={held} />
+			<MethodFate {...fate} held={held} too={too} setToo={setToo} />
 		</Ask>
 	);
 }
