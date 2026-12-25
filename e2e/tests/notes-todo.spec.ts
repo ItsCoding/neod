@@ -4,8 +4,13 @@ import { firstRunSetup } from "../fixtures/session.ts";
 
 // A to-do list on the mock host, on the desktop and on the phone.
 
+// The server in one zone and the browser in another: days and times are the server's.
 test.use({
-	serverEnv: { NEO_FEATURES: "home,machines,terminal,settings,desktop,notes" },
+	serverEnv: {
+		NEO_FEATURES: "home,machines,terminal,settings,desktop,notes",
+		TZ: "Europe/Berlin",
+	},
+	timezoneId: "America/New_York",
 });
 
 test("a new to-do list takes lines, ticks one off with Undo, and keeps them", async ({
@@ -57,4 +62,42 @@ test("a new to-do list takes lines, ticks one off with Undo, and keeps them", as
 	await expect(
 		page.getByRole("checkbox", { name: "Done: Water the plants" }),
 	).toBeChecked();
+});
+
+test("a time is typed and shown as the server's clock has it", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await page.getByRole("button", { name: "More kinds of page" }).click();
+	await page
+		.getByRole("menuitem", { name: "New database" })
+		.or(page.getByRole("button", { name: "New database", exact: true }))
+		.click();
+	const dialog = page.getByRole("dialog", { name: "New database" });
+	await dialog.getByLabel("Name").fill("Calls");
+	await dialog.getByRole("button", { name: /^To-do list/ }).click();
+	const line = page.getByRole("textbox", { name: "Add a to-do" });
+	await line.fill("Ring the plumber");
+	await line.press("Enter");
+	await page
+		.getByRole("button", { name: "Add a due date to Ring the plumber" })
+		.click();
+	await page.getByText("With a time").click();
+	await expect(
+		page.getByText(/^Times are those of .*\(Europe\/Berlin\)\.$/),
+	).toBeVisible();
+	const time = page.getByLabel("Start time");
+	await time.fill("00:30");
+	await time.press("Enter");
+	await page.keyboard.press("Escape");
+	const due = page.getByRole("button", {
+		name: /Change the date of Ring the plumber/,
+	});
+	await expect(due).toContainText(/12:30|00:30/);
+	await page.reload();
+	await expect(due).toContainText(/12:30|00:30/);
+	await due.click();
+	await expect(time).toHaveValue("00:30");
 });
