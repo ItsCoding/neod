@@ -176,7 +176,7 @@ describe.skipIf(skipRealHost)("worker install", () => {
 			runSecond([
 				"bash",
 				"-c",
-				"ls /etc/systemd/system/ | grep -E '^neo-(caddy|dns|drop|cloudflared|flows)' || true",
+				"ls /etc/systemd/system/ | grep -E '^neo-(caddy|dns|drop|signin|cloudflared|flows)' || true",
 			]).out.trim(),
 		).toBe("");
 		const env = runSecond(["cat", "/etc/neo/neo.env"]).out;

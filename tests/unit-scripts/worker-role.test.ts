@@ -1280,6 +1280,27 @@ describe("verify.sh and uninstall.sh on a worker", () => {
 		expect(fn).not.toContain("systemctl is-active --quiet neo.service");
 	});
 
+	// run for real, cut out of verify.sh: a unit of the panel left in the systemd folder fails the worker's verify
+	test.each([
+		"neo-drop-public.socket",
+		"neo-signin-public.service",
+		"neo-signin-public.socket",
+	])("%s on a worker is a leftover", (unit) => {
+		const code = verify.slice(
+			verify.indexOf("worker_panel_leftovers() {"),
+			verify.indexOf("verify_worker() {"),
+		);
+		const dir = fresh();
+		const run = () =>
+			bash(`NEO_SYSTEMD_DIR='${dir}'; ${code}\nworker_panel_leftovers`);
+		write(join(dir, "neo-helper.socket"), "[Socket]\n");
+		expect(run().status).toBe(0);
+		write(join(dir, unit), "[Unit]\n");
+		const found = run();
+		expect(found.status).toBe(1);
+		expect(found.stderr).toContain(unit);
+	});
+
 	test("the checks on the key lines accept what stage 59 writes and nothing else", () => {
 		const start = verify.indexOf("worker_key_lines_ok() {");
 		const end = verify.indexOf("# What sshd applies to neo from box 1");

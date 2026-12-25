@@ -484,7 +484,7 @@ worker_helper_answers_neo() {
 # The units and files of the panel: none of them exists on a worker.
 worker_panel_leftovers() {
 	local pattern found=0 file
-	for pattern in neo.service 'neo-caddy*' 'neo-dns-*' 'neo-drop-*' 'neo-cloudflared*' 'neo-flows-*' neo-power.service 'neo-unlock-*' neo-state-*; do
+	for pattern in neo.service 'neo-caddy*' 'neo-dns-*' 'neo-drop-*' 'neo-signin-*' 'neo-cloudflared*' 'neo-flows-*' neo-power.service 'neo-unlock-*' neo-state-*; do
 		for file in "$NEO_SYSTEMD_DIR"/$pattern; do
 			[ -e "$file" ] || continue
 			printf 'found %s\n' "$file" >&2
@@ -571,7 +571,7 @@ verify_worker() {
 	else
 		info "docker: not installed by neod (--no-docker), so no stacks"
 	fi
-	check "neo.service and the units of the panel (gateway, DNS, Drop, cloudflared, flows) do not exist" "see above" worker_panel_leftovers
+	check "neo.service and the units of the panel (gateway, DNS, Drop, sign-in, cloudflared, flows) do not exist" "see above" worker_panel_leftovers
 }
 
 [ "$(id -u)" -eq 0 ] || {
@@ -1515,6 +1515,14 @@ state_lock_drop_socket_wanted_by_neo() {
 		return 1
 	}
 }
+# The same for the socket of the sign-in from outside (WantedBy=sockets.target neo.service).
+state_lock_signin_socket_wanted_by_neo() {
+	state_lock_unit_installed neo-signin-public.socket || return 0
+	[ -e "$NEO_SYSTEMD_DIR/neo.service.wants/neo-signin-public.socket" ] || {
+		printf 'neo-signin-public.socket is not wanted by neo.service: a plain stop and start of neod leaves the public sign-in down (rewire.sh adds the link)\n' >&2
+		return 1
+	}
+}
 # Swap pages are plaintext: the only swap is the volume's swapfile (a partition, a GPT auto-swap or the old /swapfile would keep
 # pages of neo, docker and the VMs on the readable disk). zram is in memory.
 state_lock_swap_only_in_volume() {
@@ -1538,6 +1546,7 @@ if state_lock_configured; then
 	check "neo-unlock-web.service starts at boot (while locked)" "systemctl is-enabled neo-unlock-web.service" systemctl is-enabled --quiet neo-unlock-web.service
 	check_output "every unit that needs the volume has the drop-in 50-neo-state.conf" state_lock_dropins_present
 	check_output "those units are not enabled, and wanted by neo-unlocked.target" state_lock_units_not_in_multi_user
+	check_output "neo-signin-public.socket is wanted by neo.service (a plain start of neo starts it)" state_lock_signin_socket_wanted_by_neo
 	check_output "neo-drop-public.socket is wanted by neo.service (a plain start of neo starts it)" state_lock_drop_socket_wanted_by_neo
 	check_output "no other unit pulls a unit that needs the volume in at boot" state_lock_stray_dependents
 	check "every state path is bound from the volume (binds.sh check)" "$NEO_STATE_LOCK_LIB/binds.sh check" "$NEO_STATE_LOCK_LIB/binds.sh" check

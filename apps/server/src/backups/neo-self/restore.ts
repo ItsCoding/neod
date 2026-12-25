@@ -194,7 +194,7 @@ export function createNeoRestoreJob(
 						`the database of this backup could not be prepared (${why}); nothing was changed`,
 					);
 				ctx.log(
-					"In the restored database everybody is signed out and all API tokens are ended. Approve each browser again (the power button, or sudo neo device approve), and connect Claude Code and the iPhone upload again.",
+					"In the restored database everybody is signed out and all API tokens are ended. Approve each browser again (the power button, or sudo neo device approve with the code the page shows), and connect Claude Code and the iPhone upload again.",
 				);
 				await writeFile(
 					join(folder, "meta.json"),

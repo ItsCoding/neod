@@ -13,6 +13,10 @@ export const OUTSIDE_SUB =
 export const STILL_THERE =
 	"Somebody who is already signed in at Cloudflare or in the app stays signed in there until that ends. End it there too (Cloudflare: Zero Trust, Users, Revoke).";
 
+/** What Cloudflare's login method needs beyond the values to copy. */
+export const CLOUDFLARE_FORM =
+	"In Cloudflare, switch PKCE on (it is off at first). Put groups under OIDC Claims, not OIDC Scopes, one field per claim.";
+
 export const STOPS_NEW =
 	"Switching a guest off, or taking an app away, stops new sign-ins at once.";
 
