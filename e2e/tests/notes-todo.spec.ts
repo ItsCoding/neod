@@ -85,12 +85,15 @@ test("a time is typed and shown as the server's clock has it", async ({
 		.getByRole("button", { name: "Add a due date to Ring the plumber" })
 		.click();
 	await page.getByText("With a time").click();
+	// The line has moved to another group: its editor went with it and is whole.
+	await expect(page.getByText("Clear the date")).toBeInViewport();
 	await expect(
 		page.getByText(/^Times are those of .*\(Europe\/Berlin\)\.$/),
 	).toBeVisible();
 	const time = page.getByLabel("Start time");
 	await time.fill("00:30");
 	await time.press("Enter");
+	await expect(time).toHaveValue("00:30");
 	await page.keyboard.press("Escape");
 	const due = page.getByRole("button", {
 		name: /Change the date of Ring the plumber/,

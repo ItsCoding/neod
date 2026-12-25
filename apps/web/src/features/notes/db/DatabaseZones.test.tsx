@@ -115,6 +115,9 @@ describe.each(["America/New_York", "Asia/Kolkata", "UTC"])(
 					start: instantOf("2027-01-20", "09:15", SERVER),
 				}),
 			);
+			// The field, which still has the keyboard, keeps what was typed.
+			expect(document.activeElement).toBe(time);
+			expect(time.value).toBe("09:15");
 		});
 
 		it("shows the same on a board card", async () => {

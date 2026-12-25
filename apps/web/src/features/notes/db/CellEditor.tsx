@@ -457,7 +457,11 @@ function TimeInput({
 	const [before, setBefore] = useState(value);
 	const commit = (asked: boolean) => {
 		if (typed === before) onType(undefined);
-		else save(asked);
+		else {
+			// The field keeps what was saved, though it still has the keyboard.
+			if (typed !== undefined) setBefore(typed);
+			save(asked);
+		}
 	};
 	return (
 		<input

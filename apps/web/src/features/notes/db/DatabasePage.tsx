@@ -356,6 +356,13 @@ export function DatabasePage({
 		(column: string) => cellElement({ entry: "", column }),
 		[cellElement],
 	);
+	// A line of a to-do list that moves to another group is drawn anew: its editor goes with it.
+	useLayoutEffect(() => {
+		if (!editing || !anchor || anchor.isConnected) return;
+		const now = editedElement(editing);
+		if (now) setAnchor(now);
+	});
+
 	// A column that is gone or hidden has no header: the popup stays by the database.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: looked for again when the columns or the view change
 	useLayoutEffect(() => {
