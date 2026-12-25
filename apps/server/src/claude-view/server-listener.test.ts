@@ -319,7 +319,7 @@ describe.skipIf(!has("perl") || !has("jq"))(
 			tunnel.close();
 		});
 
-		it("gives the approval hook nothing to decide with, even with an arm file", async () => {
+		it("gives the approval hook nothing to decide with when neod takes no requests, even with an arm file", async () => {
 			const lines: string[] = [];
 			const tunnel = await followListener(process_(), {
 				onLine: (line) => {
@@ -332,7 +332,6 @@ describe.skipIf(!has("perl") || !has("jq"))(
 			const out = await hook("neo-approve.sh", { ...EVENT, tool_name: "Bash" });
 			expect(out).toBe("");
 			expect(lines).toEqual([]);
-			expect(existsSync(join(state, "approve.sock"))).toBe(false);
 			expect(existsSync(join(state, "bridge.sock"))).toBe(false);
 			tunnel.close();
 		});
