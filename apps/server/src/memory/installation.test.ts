@@ -80,7 +80,8 @@ let now = 1000;
 beforeEach(() => {
 	now = 1000;
 });
-const projects = () => createProjects({ db, clock: () => now });
+const projects = () =>
+	createProjects({ db, clock: () => now, moveActivity: () => {} });
 const lifts = () => db.select().from(memoryLift).all();
 
 /** `old` said Yes in `p`, `again` is the same computer connected once more. */
@@ -436,7 +437,8 @@ describe("the links, in the list that survives a restore", () => {
 	});
 	const record = (decision: Decision) =>
 		void list.push(Decision.parse(decision));
-	const acting = () => createProjects({ db, clock: () => now, record });
+	const acting = () =>
+		createProjects({ db, clock: () => now, record, moveActivity: () => {} });
 	const devices = () =>
 		createDevices({
 			db,

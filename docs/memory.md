@@ -36,6 +36,9 @@ itself: no conversation and no fact of the others, nothing you added in the app,
 start, in lists or in counts. Allow it once under Computers (with your password) to open the project to it. An OK you take
 back stays taken back, also after a restore.
 
+The two become one when the second says Yes, if its own project has no conversation, fact, waiting text or page yet. What it
+reported there (token numbers, commits, pull requests, shared files and their notes) moves along.
+
 ## The answer per folder
 
 Claude Code asks once per project on each computer: **Yes**, **Only facts**, **No**, or later. The same can be answered in the

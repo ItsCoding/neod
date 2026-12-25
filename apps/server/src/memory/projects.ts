@@ -12,12 +12,18 @@ import {
 import { and, asc, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
+	memoryAgentFile,
+	memoryAgentVersion,
 	memoryAnswer,
 	memoryDevice,
 	memoryFact,
 	memoryGrant,
 	memoryImported,
 	memoryLift,
+	memoryNoteCall,
+	memoryNotePause,
+	memoryPage,
+	memoryParagraph,
 	memoryParagraphOff,
 	memoryParagraphOrigin,
 	memoryPending,
@@ -41,6 +47,43 @@ import {
 
 /** The most folders one computer can have here. */
 export const MAX_FOLDERS = 1000;
+
+/**
+ * Every table that hangs on a project's row, and what happens to its rows of the project that is joined into another:
+ * `moves` to that one; `apart`: a project with any of them is not joined; `goes` with the row. A test holds this against the
+ * database, so that a new table fails until somebody has decided.
+ */
+export const ON_JOIN = {
+	memory_agent_file: "moves",
+	memory_agent_version: "moves",
+	memory_answer: "moves",
+	memory_commit: "moves",
+	memory_github_repo: "moves",
+	memory_note: "moves",
+	memory_note_call: "moves",
+	memory_note_pause: "moves",
+	memory_paragraph_off: "moves",
+	memory_paragraph_origin: "moves",
+	memory_pr: "moves",
+	memory_pr_seen: "moves",
+	memory_usage: "moves",
+	memory_fact: "apart",
+	memory_imported: "apart",
+	memory_page: "apart",
+	memory_paragraph: "apart",
+	// while it holds rows
+	memory_pending: "apart",
+	// these two go with their conversation, which keeps the project apart
+	memory_running_note: "apart",
+	memory_running_summary: "apart",
+	memory_session: "apart",
+	// permissions, and what is only about the project that is gone
+	memory_flag: "goes",
+	memory_grant: "goes",
+	memory_map_place: "goes",
+	memory_page_cursor: "goes",
+	memory_run_request: "goes",
+} as const;
 
 export class TooManyFolders extends Error {
 	constructor() {
@@ -153,6 +196,8 @@ export function createProjects(deps: {
 	record?: (decision: Decision) => void;
 	/** Whether neod can draw facts now: only then is an "Only facts" folder asked for its rows. */
 	takesFacts?: () => boolean;
+	/** `Activity.move`: what was reported for a project that is joined into another is sealed, so its store moves it. */
+	moveActivity: (from: string, into: string) => void;
 }): Projects {
 	const { db, clock } = deps;
 
@@ -205,9 +250,21 @@ export function createProjects(deps: {
 			.limit(1)
 			.get() !== undefined;
 
-	/** Facts or waiting text: what a project has besides conversations. */
+	/** Facts, waiting text or pages: what a project has besides conversations, and what is never moved. */
 	const hasContent = (projectId: string) =>
 		hasSessions(projectId) ||
+		db
+			.select({ id: memoryPage.id })
+			.from(memoryPage)
+			.where(eq(memoryPage.projectId, projectId))
+			.limit(1)
+			.get() !== undefined ||
+		db
+			.select({ id: memoryParagraph.id })
+			.from(memoryParagraph)
+			.where(eq(memoryParagraph.projectId, projectId))
+			.limit(1)
+			.get() !== undefined ||
 		db
 			.select({ id: memoryFact.id })
 			.from(memoryFact)
@@ -425,7 +482,9 @@ export function createProjects(deps: {
 		}
 	}
 
+	/** `from` has no content (`hasContent`). What else hangs on it: `ON_JOIN`. */
 	function join(from: string, into: string) {
+		deps.moveActivity(from, into);
 		db.update(memoryAnswer)
 			.set({ projectId: into })
 			.where(eq(memoryAnswer.projectId, from))
@@ -439,6 +498,23 @@ export function createProjects(deps: {
 		db.update(memoryParagraphOff)
 			.set({ projectId: into })
 			.where(eq(memoryParagraphOff.projectId, from))
+			.run();
+		db.update(memoryNoteCall)
+			.set({ projectId: into })
+			.where(eq(memoryNoteCall.projectId, from))
+			.run();
+		db.update(memoryNotePause)
+			.set({ projectId: into })
+			.where(eq(memoryNotePause.projectId, from))
+			.run();
+		// which project a shared file came from
+		db.update(memoryAgentFile)
+			.set({ projectId: into })
+			.where(eq(memoryAgentFile.projectId, from))
+			.run();
+		db.update(memoryAgentVersion)
+			.set({ projectId: into })
+			.where(eq(memoryAgentVersion.projectId, from))
 			.run();
 		// an OK to see `from` is none to see what `into` holds: those of `from` go with it
 		db.delete(memoryProject).where(eq(memoryProject.id, from)).run();

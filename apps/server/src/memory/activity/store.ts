@@ -202,6 +202,11 @@ export interface Activity {
 	/** Deletes what `what` names and was there at `before`. */
 	remove(what: MemoryDelete, before: number): void;
 	removeCounts(before: number, device?: string): void;
+	/**
+	 * What `from` reported goes to `into`, sealed again with its key: two projects of one repository become one
+	 * (`projects.ts`). What `into` has already stays as it is. `from`'s key goes; its row is the caller's.
+	 */
+	move(from: string, into: string): void;
 	/** A forgotten project: its rows and its key. */
 	forget(project: string): void;
 	/** Everything kept, one JSON value a line, subjects, titles and notes readable. */
@@ -920,8 +925,90 @@ export function createActivity(deps: {
 		for (const row of notes.list(EVER)) yield line("note", row);
 	}
 
+	function move(from: string, into: string) {
+		/** Sealed for `into` with `aad`; null where nothing was sealed or it cannot be opened. */
+		const again = (sealed: Buffer | null, was: string, is: string) => {
+			const content = unseal<unknown>(keys.get(from), was, sealed);
+			return content === null ? null : seal(keys.ensure(into), is, content);
+		};
+		db.transaction(() => {
+			db.update(memoryUsage)
+				.set({ projectId: into })
+				.where(eq(memoryUsage.projectId, from))
+				.run();
+			// two computers of one repository report the same commits and pull requests
+			for (const row of db
+				.select()
+				.from(memoryCommit)
+				.where(eq(memoryCommit.projectId, from))
+				.all())
+				db.insert(memoryCommit)
+					.values({
+						...row,
+						projectId: into,
+						sealed: again(
+							row.sealed,
+							commitAad(from, row.at, row.author, row.nth),
+							commitAad(into, row.at, row.author, row.nth),
+						),
+					})
+					.onConflictDoNothing()
+					.run();
+			for (const row of db
+				.select()
+				.from(memoryPr)
+				.where(eq(memoryPr.projectId, from))
+				.all())
+				db.insert(memoryPr)
+					.values({
+						...row,
+						projectId: into,
+						sealedTitle: again(
+							row.sealedTitle,
+							prAad(from, row.number),
+							prAad(into, row.number),
+						),
+					})
+					.onConflictDoNothing()
+					.run();
+			for (const row of db
+				.select()
+				.from(memoryPrSeen)
+				.where(eq(memoryPrSeen.projectId, from))
+				.all())
+				db.insert(memoryPrSeen)
+					.values({ ...row, projectId: into })
+					.onConflictDoNothing()
+					.run();
+			for (const row of db
+				.select()
+				.from(memoryGithubRepo)
+				.where(eq(memoryGithubRepo.projectId, from))
+				.all())
+				db.insert(memoryGithubRepo)
+					.values({ ...row, projectId: into })
+					.onConflictDoNothing()
+					.run();
+			for (const row of db
+				.select()
+				.from(memoryNote)
+				.where(eq(memoryNote.projectId, from))
+				.all()) {
+				const sealed = again(row.sealed, noteAad(row.id), noteAad(row.id));
+				// one that cannot be opened stays behind and goes with its project
+				if (sealed)
+					db.update(memoryNote)
+						.set({ projectId: into, sealed })
+						.where(eq(memoryNote.id, row.id))
+						.run();
+			}
+			keys.remove(from);
+		});
+	}
+
 	return {
 		add,
+		move,
 		sessions,
 		exportLines,
 		limits,

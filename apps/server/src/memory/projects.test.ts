@@ -3,6 +3,7 @@ import type { AnswerRequest } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+	memoryAgentFile,
 	memoryAnswer,
 	memoryDevice,
 	memoryPage,
@@ -11,21 +12,35 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
+import { type Activity, createActivity } from "./activity/store.js";
 import type { Decision } from "./decisions.js";
 import { installed } from "./installation.js";
-import { createProjects, MAX_FOLDERS, TooManyFolders } from "./projects.js";
+import { createActivityKeys } from "./keys.js";
+import {
+	createProjects,
+	MAX_FOLDERS,
+	ON_JOIN,
+	TooManyFolders,
+} from "./projects.js";
 import { makeStorage, NOW, type StorageHarness } from "./test-support.js";
 
 let h: StorageHarness;
 let projects: ReturnType<typeof createProjects>;
 let recorded: Decision[];
+let activity: Activity;
 beforeEach(async () => {
 	h = await makeStorage();
 	recorded = [];
+	activity = createActivity({
+		db: h.db,
+		keys: createActivityKeys(h.secrets),
+		clock: h.clock,
+	});
 	projects = createProjects({
 		db: h.db,
 		clock: h.clock,
 		record: (decision) => void recorded.push(decision),
+		moveActivity: activity.move,
 	});
 	for (const id of ["a", "b"])
 		h.db
@@ -196,6 +211,7 @@ describe("answering", () => {
 			db: h.db,
 			clock: h.clock,
 			takesFacts: () => true,
+			moveActivity: activity.move,
 		});
 		const localId = folder("a");
 		say("a", localId, "facts");
@@ -219,6 +235,7 @@ describe("answering", () => {
 			db: h.db,
 			clock: h.clock,
 			takesFacts: () => can,
+			moveActivity: activity.move,
 		});
 		const localId = folder("a");
 		say("a", localId, "facts");
@@ -372,6 +389,135 @@ describe("one repository, two computers", () => {
 		expect(entry("a", a).projectId).toBe(entry("b", b).projectId);
 		expect(count()).toBe(1);
 		expect(projects.sameRepositoryAs(entry("a", a).projectId)).toBeNull();
+	});
+
+	// a computer on Only facts reports numbers, commits and pull requests before it has a fact
+	test("joining takes along what the computer reported, readable as before", () => {
+		const a = folder("a");
+		say("a", a, "facts", { repository: REPO });
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		sent("b", b);
+		const from = entry("a", a).projectId;
+		const into = entry("b", b).projectId;
+		expect(from).not.toBe(into);
+
+		const at = h.now.value - 1000;
+		const commit = (nth: number, subject: string) => ({
+			type: "commit" as const,
+			at,
+			author: "user",
+			nth,
+			sha: `${nth}`.repeat(40),
+			added: 1,
+			removed: 0,
+			files: 1,
+			subject,
+			byClaude: false,
+		});
+		activity.add({ device: "a", project: from, session: "s-a", full: true }, [
+			{
+				type: "usage",
+				at,
+				key: "k1",
+				model: "claude-sonnet-5-5",
+				agent: false,
+				input: 10,
+				output: 5,
+				cacheRead: 0,
+				cacheWrite: 0,
+			},
+			commit(0, "Both saw this one"),
+			commit(1, "Only a saw this one"),
+			{ type: "pr", at, number: 4, action: "created" },
+		]);
+		activity.add({ device: "b", project: into, session: "s-b", full: true }, [
+			commit(0, "Both saw this one"),
+		]);
+		activity.github.put(from, {
+			number: 4,
+			url: "https://example.com/demo/app/pull/4",
+			title: "Cedar boards",
+			state: "open",
+			openedAt: at,
+			mergedAt: null,
+			closedAt: null,
+		});
+		activity.notes.add(from, at, "Buy a latch");
+		h.db
+			.insert(memoryAgentFile)
+			.values({
+				name: "plan.md",
+				by: "computer",
+				deviceId: "a",
+				projectId: from,
+				at,
+				size: 1,
+				sha256: "0",
+			})
+			.run();
+
+		say("a", a, "yes");
+		expect(entry("a", a).projectId).toBe(into);
+		expect(count()).toBe(1);
+		const range = { from: 0, to: h.now.value + 1000 };
+		expect(activity.usage(range)).toMatchObject([{ project: into }]);
+		expect(
+			activity.commits(range).map((c) => [c.project, c.nth, c.subject]),
+		).toEqual([
+			[into, 0, "Both saw this one"],
+			[into, 1, "Only a saw this one"],
+		]);
+		expect(activity.prs(range)).toMatchObject([{ project: into, number: 4 }]);
+		expect(activity.github.list(range)).toMatchObject([
+			{ project: into, title: "Cedar boards" },
+		]);
+		expect(activity.notes.list(range)).toMatchObject([
+			{ project: into, text: "Buy a latch" },
+		]);
+		expect(h.db.select().from(memoryAgentFile).all()).toMatchObject([
+			{ projectId: into },
+		]);
+	});
+
+	test("a project with a page is not joined: a page is never moved", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		const b = folder("b");
+		h.db
+			.insert(memoryPage)
+			.values({
+				id: "page-b",
+				noteId: "note-b",
+				kind: "project",
+				projectId: entry("b", b).projectId,
+				createdAt: 1,
+			})
+			.run();
+		say("b", b, "yes", { repository: REPO });
+		expect(entry("b", b).projectId).not.toBe(entry("a", a).projectId);
+	});
+
+	// a new table that hangs on a project fails here until somebody decides what a join does with its rows
+	test("every table that hangs on a project says what a join does with it", () => {
+		const names = h.db.$client
+			.prepare("select name from sqlite_master where type = 'table'")
+			.all()
+			.map((row) => (row as { name: string }).name);
+		const hanging = names.filter((name) => {
+			const keys = h.db.$client.pragma(`foreign_key_list(${name})`) as {
+				table: string;
+			}[];
+			const columns = h.db.$client.pragma(`table_info(${name})`) as {
+				name: string;
+			}[];
+			return (
+				keys.some((key) => key.table === "memory_project") ||
+				(name.startsWith("memory_") &&
+					columns.some((column) => column.name === "project_id"))
+			);
+		});
+		expect(Object.keys(ON_JOIN).sort()).toEqual(hanging.sort());
 	});
 
 	// a block the owner took over from a page stays "of that project", also once the project is part of another

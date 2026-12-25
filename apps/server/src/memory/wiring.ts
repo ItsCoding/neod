@@ -399,6 +399,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 		record: note,
 		takesFacts: () => takesFacts(),
+		// the store is made below; a join only happens once all of this stands
+		moveActivity: (from, into) => activity.move(from, into),
 	});
 	const factKeys = createFactKeys(deps.secrets);
 	/** A deleted fact leaves the search index at once; set once there is one. */
@@ -1008,7 +1010,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		computerLinks: createComputerLinks({
 			db,
 			devices: createDevices({ db, tokens, clock }),
-			projects: createProjects({ db, clock, takesFacts: () => takesFacts() }),
+			projects: createProjects({
+				db,
+				clock,
+				takesFacts: () => takesFacts(),
+				moveActivity: (from, into) => activity.move(from, into),
+			}),
 		}),
 		runningApp: createRunningApp({
 			db,

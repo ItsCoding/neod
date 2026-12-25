@@ -310,7 +310,8 @@ describe("search", () => {
 	});
 
 	describe("a computer's scope", () => {
-		const projects = () => createProjects({ db: h.db, clock: h.clock });
+		const projects = () =>
+			createProjects({ db: h.db, clock: h.clock, moveActivity: () => {} });
 		/** A folder of dev1 answered Yes; its project. */
 		function sends(name: string) {
 			const made = projects();

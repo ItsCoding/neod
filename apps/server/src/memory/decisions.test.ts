@@ -62,7 +62,11 @@ const apply = () => {
 		raw: store(),
 		decisions: createDecisionLog(dir).read().decisions,
 		devices: createDevices({ db: h.db, tokens, clock: h.clock }),
-		projects: createProjects({ db: h.db, clock: h.clock }),
+		projects: createProjects({
+			db: h.db,
+			clock: h.clock,
+			moveActivity: () => {},
+		}),
 		unlink: replayed().unlinkSessions,
 		unquote: replayed().unquote,
 	});
@@ -230,6 +234,7 @@ describe("an OK to see a project in an older database", () => {
 			db: h.db,
 			clock: h.clock,
 			record: (decision) => void log.record(decision),
+			moveActivity: () => {},
 		});
 		projects.grant("d1", "p2", true);
 		projects.grant("d2", "p2", true);
