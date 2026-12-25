@@ -9,7 +9,7 @@
 # The hits go to /run/name-scan-hits.txt (tmpfs: the scan runs on a LOCKED host, where /var/tmp is the root's own folder on the disk being scanned, and the list names test names; review 15, N8). Prints CHECK lines.
 set -u
 part="$(findmnt -no SOURCE / | head -1)"
-disk="/dev/$(lsblk -no PKNAME "$part" | head -1)"
+disk="/dev/$(lsblk -dno PKNAME "$part")"
 pstart=$(( $(cat "/sys/class/block/$(basename "$part")/start") * 512 ))
 bsize="$(dumpe2fs -h "$part" 2>/dev/null | sed -n 's/^Block size: *//p')"
 blocks="$(dumpe2fs -h "$part" 2>/dev/null | sed -n 's/^Block count: *//p')"

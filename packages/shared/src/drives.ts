@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EraseMethod, SOURCE_STATES, TARGET_STATES } from "./system-move.js";
 
 // Disk › Drives (docs/superpowers/specs/2026-12-15-backups-overview-disk-design.md, 5 and 8 item 21): the physical drives of the
 // host, their partitions and what uses them, as the root helper's read-only `disk.drives` answers. The helper builds the answer from
@@ -27,6 +28,9 @@ export type DriveBus = z.infer<typeof DriveBus>;
  * file system of it is mounted. `swap`: active swap. `lvm`: a physical volume (or holds logical volumes). `raid`: a member of a
  * software RAID. `luks`: an opened encrypted container. `vm-pool`: under the folder of the machines' disks. `neo-state`: under
  * neo's own data or the encrypted state volume. `nas`: mounted under the folder neo keeps its NAS share mounts in.
+ * `old-system`: the disk the system moved away from, kept as the way back until it is erased. `move-target`: the disk a move is
+ * writing to, or one that holds a newer copy of the system after the way back. `encrypting`: the system disk while an in-place
+ * encryption runs, is paused or has failed and starts again (it is locked as the system anyway; the use only changes the reason).
  */
 export const DriveUse = z.enum([
 	"system",
@@ -38,6 +42,9 @@ export const DriveUse = z.enum([
 	"vm-pool",
 	"neo-state",
 	"nas",
+	"old-system",
+	"move-target",
+	"encrypting",
 ]);
 export type DriveUse = z.infer<typeof DriveUse>;
 
@@ -94,8 +101,29 @@ export const Drive = z.strictObject({
 });
 export type Drive = z.infer<typeof Drive>;
 
+/** What `disk.drives` says about a move of the system that is open or just over (`broken`: the record cannot be read). */
+export const SystemMoveInfo = z.strictObject({
+	role: z.enum(["source", "target"]).nullable(),
+	state: z.enum([...SOURCE_STATES, ...TARGET_STATES]).nullable(),
+	mode: z.enum(["encrypted", "plain"]).nullable(),
+	/** The earliest time the old disk may be erased; null before the move is finished. */
+	keepUntil: z.number().int().nonnegative().nullable(),
+	/** The disk the system moved away from, when it is plugged in. */
+	oldDriveId: DriveId.nullable(),
+	/** The disk the system moved to, when it is plugged in. */
+	newDriveId: DriveId.nullable(),
+	/** The old disk may be erased now: the keep period is over and the disk is there. */
+	canErase: z.boolean(),
+	broken: z.boolean(),
+	/** How the old disk was erased, once it was. */
+	method: EraseMethod.nullable(),
+});
+export type SystemMoveInfo = z.infer<typeof SystemMoveInfo>;
+
 export const DriveList = z.strictObject({
 	drives: z.array(Drive).max(DRIVES_MAX),
+	/** The system move this host is in the middle of (or has just finished), if there is a record of one. */
+	systemMove: SystemMoveInfo.optional(),
 	/** Epoch milliseconds the helper read the drives at. */
 	at: z.number().int().nonnegative(),
 	/** The file systems this host can make (ext4 always; exFAT and FAT32 when their tools are installed). Absent: ext4 only. */
@@ -410,6 +438,33 @@ export const DrivePartitionInput = z.strictObject({
 	confirm: TypedName,
 });
 export type DrivePartitionInput = z.infer<typeof DrivePartitionInput>;
+
+// ---- the old system disk (install/tools/system-move/): what the helper is told, and what the owner sends ---------------------------
+//
+// The helper reads the record of the move and the drives again; the three values below only say which disk the owner means. The
+// serial and the table id are the identity of the disk (`/dev` names are not), the helper compares both with the record.
+
+/** The disk the owner means: its id in the list and the identity the page showed (the table id is empty after a cut erase). */
+export const SystemMoveEraseArgs = z.strictObject({
+	driveId: DriveId,
+	serial: z.string().max(128),
+	tableId: z.string().max(64),
+});
+export type SystemMoveEraseArgs = z.infer<typeof SystemMoveEraseArgs>;
+
+/** What the page sends to erase it: the same, the layout digest it looked at and the device name typed by hand. */
+export const SystemMoveEraseInput = SystemMoveEraseArgs.extend({
+	expect: DriveDigest,
+	confirm: TypedName,
+});
+export type SystemMoveEraseInput = z.infer<typeof SystemMoveEraseInput>;
+
+/** What the erase would try, in this order, and why a stronger method is not on the list (a frozen drive, a missing program). */
+export const SystemMoveErasePlan = z.strictObject({
+	methods: z.array(EraseMethod).min(1).max(8),
+	note: z.string().max(400),
+});
+export type SystemMoveErasePlan = z.infer<typeof SystemMoveErasePlan>;
 
 /**
  * Where a new partition table puts its partitions, in bytes. The table keeps 1 MiB free at the start and 1 MiB at the end (the

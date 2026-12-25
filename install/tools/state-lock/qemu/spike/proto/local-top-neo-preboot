@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPIKE prototype (T6 local-top): wait for the LUKS device, run the unlock program in the foreground until it opened the volume.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+prereqs) prereqs; exit 0 ;;
+esac
+[ -d /neo-preboot ] || exit 0
+. /scripts/functions
+. /neo-preboot/conf.env
+[ -e /dev/mapper/neo-root ] && exit 0
+R=/run/neo-preboot
+mkdir -p "$R"
+DEV="/dev/disk/by-partuuid/$PARTUUID"
+t=0
+while [ ! -b "$DEV" ] && [ "$t" -lt 120 ]; do
+	sleep 1
+	t=$((t + 1))
+done
+echo "local-top: device $DEV after ${t}s at $(cut -d' ' -f1 /proc/uptime)s uptime" >>"$R/spike.log"
+[ -b "$DEV" ] || { echo "local-top: no device" >>"$R/spike.log"; exit 0; }
+while :; do
+	/neo-preboot/bin/node /neo-preboot/unlock-spike.js "$DEV" && break
+	echo "local-top: unlock program exited non-zero; retry in 5 s" >>"$R/spike.log"
+	sleep 5
+done
+exit 0

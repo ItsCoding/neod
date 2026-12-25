@@ -1394,8 +1394,9 @@ describe("settle", () => {
 				}),
 		);
 		const settled = h.service.settleAtStart();
-		await waitFor(() => waiting, "the hook");
+		// at the call itself: later the list may ask again
 		expect(asked).toBe(1);
+		await waitFor(() => waiting, "the hook");
 		release();
 		await settled;
 	});

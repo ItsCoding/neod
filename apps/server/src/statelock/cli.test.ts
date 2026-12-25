@@ -13,6 +13,7 @@ import {
 	readNewSecret,
 	readSecretFromTty,
 	runCli,
+	secretPrompts,
 	sourceOf,
 	stateOf,
 	type TtyInput,
@@ -292,6 +293,27 @@ describe("readSecretFromTty", () => {
 		expect(tty.rawCalls).toEqual([true, false]);
 		expect(written).toEqual(["Password: ", "\n"]);
 		expect(written.join("")).not.toContain("tr0");
+	});
+
+	test("the prompts of one command: echo off before the first prompt is written, and on again only when the command says so", async () => {
+		const tty = new FakeTty();
+		// process.stdin says which mode it is in
+		Object.defineProperty(tty, "isRaw", { get: () => tty.raw });
+		const atWrite: boolean[] = [];
+		const prompts = secretPrompts(tty, () => atWrite.push(tty.raw));
+		const first = prompts.read("Current password: ");
+		tty.type("one\r");
+		await first;
+		// the current password is being checked: what is typed now must not be shown
+		expect(tty.raw).toBe(true);
+		const second = prompts.read("New password: ");
+		tty.type("two\r");
+		await second;
+		expect(tty.raw).toBe(true);
+		expect(atWrite).toEqual([true, true, true, true]);
+		expect(tty.rawCalls).not.toContain(false);
+		prompts.done();
+		expect(tty.raw).toBe(false);
 	});
 
 	test("backspace removes a character and a paste arrives in one chunk; a stray ESC refuses the entry (review N5)", async () => {
@@ -799,5 +821,76 @@ describe("over the real socket", () => {
 			await new Promise((r) => srv.close(r));
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("a preboot host", () => {
+	const prebootHarness = (status = 0) => {
+		const h = harness();
+		const asked: string[] = [];
+		h.deps.preboot = {
+			present: async () => true,
+			status: async () => {
+				asked.push("status");
+				return status;
+			},
+		};
+		return { ...h, asked };
+	};
+
+	test("unlock (no argument, --stdin, any option) says the system is already unlocked and opens nothing", async () => {
+		for (const argv of [[], ["--stdin"], ["--password=x"]]) {
+			const h = prebootHarness();
+			expect(await runCli(argv, h.deps), argv.join(" ")).toBe(EXIT_OK);
+			expect(h.out.join("\n")).toContain("already unlocked");
+			expect(h.out.join("\n")).toContain("ssh -p 2222");
+			expect(h.sent).toHaveLength(0);
+		}
+	});
+
+	test("status is neo-preboot status, and its exit code is the command's", async () => {
+		const h = prebootHarness(3);
+		expect(await runCli(["status"], h.deps)).toBe(3);
+		expect(h.asked).toEqual(["status"]);
+		expect(h.out).toEqual([]);
+	});
+
+	test("restore-header is refused and names the unlock environment's command; nothing is read", async () => {
+		const h = prebootHarness();
+		expect(await runCli(["restore-header", "/tmp/h.bin"], h.deps)).toBe(
+			EXIT_FAILED,
+		);
+		const text = h.err.join("\n");
+		expect(text).toContain("unlock environment");
+		expect(text).toContain("ssh -t -p 2222");
+		expect(text).toContain("restore-header");
+	});
+
+	test("help and the commands that work on the device are not intercepted", async () => {
+		const h = prebootHarness();
+		expect(await runCli(["--help"], h.deps)).toBe(EXIT_OK);
+		expect(h.out.join("\n")).toContain("usage: sudo neo-unlock");
+		const h2 = prebootHarness();
+		// recovery-kit needs the recovery deps: without them it says so, which proves the dispatch reached it
+		expect(await runCli(["recovery-kit"], h2.deps)).toBe(EXIT_FAILED);
+		expect(h2.err.join("\n")).toContain("no recovery commands");
+	});
+
+	test("a host where `present` says no (or fails) behaves exactly as before", async () => {
+		const h = harness();
+		h.deps.preboot = {
+			present: async () => false,
+			status: async () => 9,
+		};
+		expect(await runCli(["status"], h.deps)).toBe(EXIT_OK);
+		expect(h.out.join("\n")).toContain("locked");
+		const h2 = harness();
+		h2.deps.preboot = {
+			present: async () => {
+				throw new Error("x");
+			},
+			status: async () => 9,
+		};
+		expect(await runCli(["status"], h2.deps)).toBe(EXIT_OK);
 	});
 });

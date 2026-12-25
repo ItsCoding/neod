@@ -591,27 +591,81 @@ describe("challenges", () => {
 		).toMatchObject({ ok: true });
 	});
 
-	test("the 101st challenge of one network drops that network's oldest", async () => {
-		const { t, auth } = await registered();
-		const first = await t.pk.authenticationOptions(t.b({ ip: "10.1.0.0" }));
-		for (let i = 1; i < 100; i++)
-			await t.pk.authenticationOptions(t.b({ ip: `10.1.0.${i}` }));
-		const last = await t.pk.authenticationOptions(t.b({ ip: "10.2.0.0" }));
-		expect(
-			await t.pk.verifyAuthentication(
-				t.b({ ip: "10.1.0.0" }),
-				first.challenge,
-				auth.assert(first, { origin: ORIGIN }),
-			),
-		).toEqual({ ok: false, reason: "challenge" });
-		expect(
-			await t.pk.verifyAuthentication(
-				t.b({ ip: "10.2.0.0" }),
-				last.challenge,
-				auth.assert(last, { origin: ORIGIN }),
-			),
-		).toMatchObject({ ok: true });
+	/** Whether the options asked first from `over` still verify. */
+	const stillOpen = async (
+		setup: Awaited<ReturnType<typeof registered>>,
+		options: Awaited<ReturnType<typeof setup.t.pk.authenticationOptions>>,
+		over: Parameters<typeof setup.t.b>[0],
+	) =>
+		(
+			await setup.t.pk.verifyAuthentication(
+				setup.t.b(over),
+				options.challenge,
+				setup.auth.assert(options, { origin: ORIGIN }),
+			)
+		).ok;
+
+	test("each address keeps its own open requests", async () => {
+		const setup = await registered();
+		const { pk, b } = setup.t;
+		const mine = { ip: "10.1.0.0" };
+		const first = await pk.authenticationOptions(b(mine));
+		for (let i = 1; i < 700; i++)
+			await pk.authenticationOptions(b({ ip: `10.1.${i >> 8}.${i & 255}` }));
+		expect(await stillOpen(setup, first, mine)).toBe(true);
 	});
+
+	test("an approved browser's open requests are its own, apart from its address", async () => {
+		const setup = await registered();
+		const { pk, b } = setup.t;
+		const mine = { deviceId: "d1" };
+		const first = await pk.authenticationOptions(b(mine));
+		for (let i = 0; i < 20; i++) await pk.authenticationOptions(b());
+		expect(await stillOpen(setup, first, mine)).toBe(true);
+	});
+
+	test("from the Internet an IPv6 /64 is one sender", async () => {
+		const setup = await registered();
+		const { pk, b } = setup.t;
+		const at = (i: number) => ({
+			network: "internet" as const,
+			ip: `2001:db8:1:2::${i.toString(16)}`,
+		});
+		const first = await pk.authenticationOptions(b(at(1)));
+		for (let i = 2; i < 7; i++) await pk.authenticationOptions(b(at(i)));
+		expect(await stillOpen(setup, first, at(1))).toBe(false);
+	});
+
+	test("a full network drops from the sender that holds the most, an approved browser's last", async () => {
+		const setup = await registered();
+		const { pk, b } = setup.t;
+		const known = { ip: "10.3.0.1", deviceId: "d1" };
+		const approved = await pk.authenticationOptions(b(known));
+		const single = await pk.authenticationOptions(b({ ip: "10.3.0.2" }));
+		const many = { ip: "10.3.0.3" };
+		const oldestOfMany = await pk.authenticationOptions(b(many));
+		await pk.authenticationOptions(b(many));
+		// up to the ceiling of 5000, and one more
+		for (let i = 0; i < 4997; i++)
+			await pk.authenticationOptions(b({ ip: `10.4.${i >> 8}.${i & 255}` }));
+		expect(await stillOpen(setup, oldestOfMany, many)).toBe(false);
+		expect(await stillOpen(setup, single, { ip: "10.3.0.2" })).toBe(true);
+		expect(await stillOpen(setup, approved, known)).toBe(true);
+	}, 60_000);
+
+	test("a full network of one request each keeps an approved browser's, though it is the oldest", async () => {
+		const setup = await registered();
+		const { pk, b } = setup.t;
+		const known = { ip: "10.3.0.1", deviceId: "d1" };
+		const approved = await pk.authenticationOptions(b(known));
+		const next = { ip: "10.3.0.2" };
+		const nextOldest = await pk.authenticationOptions(b(next));
+		// up to the ceiling of 5000, and one more
+		for (let i = 0; i < 4999; i++)
+			await pk.authenticationOptions(b({ ip: `10.4.${i >> 8}.${i & 255}` }));
+		expect(await stillOpen(setup, nextOldest, next)).toBe(false);
+		expect(await stillOpen(setup, approved, known)).toBe(true);
+	}, 60_000);
 
 	test("expired challenges are swept when new options are issued", async () => {
 		const { t, auth } = await registered();

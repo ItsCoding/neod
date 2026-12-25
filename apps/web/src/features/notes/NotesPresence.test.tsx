@@ -21,13 +21,13 @@ type EditorProps = {
 	onPeers?: (
 		peers: { clientId: number; name: string; color: string }[],
 	) => void;
-	onState: (s: "synced") => void;
+	onLive: (s: "synced") => void;
 };
 let editor: EditorProps | undefined;
 vi.mock("./NoteEditorLazy", () => ({
 	LazyNoteEditor: (props: EditorProps) => {
 		editor = props;
-		props.onState("synced");
+		props.onLive("synced");
 		return <div data-testid="editor">editor for {props.noteId}</div>;
 	},
 }));

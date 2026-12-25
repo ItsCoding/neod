@@ -1,0 +1,734 @@
+import { finished } from "node:stream/promises";
+import type {
+	RunScriptOptions,
+	RunScriptResult,
+	TerminalDriver,
+	Tunnel,
+} from "@neo/host";
+import {
+	isServerTarget,
+	NeoError,
+	type SshServerClaude,
+	type SshServerClaudeCheck,
+	serverFailureKind,
+} from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { writeAudit } from "../auth/audit.js";
+import type { Db } from "../db/open.js";
+import { setting } from "../db/schema.js";
+import { isMarked, type ServerConnections } from "../ssh-servers/connect.js";
+import type { SshServerRow, SshServerStore } from "../ssh-servers/store.js";
+import { EventHub, type EventLimits } from "./events.js";
+import {
+	InstallFailure,
+	installPlugin,
+	judgePlugin,
+	parsePluginStatus,
+	removePlugin,
+	STATUS_SCRIPT,
+} from "./install.js";
+import { BUNDLE } from "./plugin/bundle.gen.js";
+import { combineStatus } from "./plugin/spool.js";
+import { HOME_OF, HOME_USABLE } from "./remote-paths.js";
+import { Roster, resolveRoster } from "./roster.js";
+import {
+	followListener,
+	LISTENER_LIMITS,
+	LISTENER_SCRIPT,
+	type ListenerLimits,
+	listenerArgs,
+} from "./server-listener.js";
+import type { Timers } from "./service.js";
+
+// Claude Code on saved ssh servers: the owner's switch per server ("Claude Code" in its details), neod's plugin there, and
+// while a session runs on a switched-on server a listener (server-listener.ts) that feeds a hub of the same kind as the
+// machines' one. Only state and push come of it: no chat view, no messages, no approvals, no bridge (`runScript` of the
+// driver keeps refusing saved servers). Everything a server says is untrusted: nothing of its output is shown or logged, and
+// it can speak only for the neod sessions that run on it.
+
+const KEY = "claude.servers";
+/**
+ * `left`: off, and neod's plugin may still be on the server. `shared`: on, and the plugin was there before the switch: the
+ * account is also this host's, a machine's or another neod's. `kept`: off again, and that plugin stays there.
+ */
+const Switches = z.record(z.string(), z.enum(["on", "shared", "left", "kept"]));
+type Switch = z.infer<typeof Switches>[string];
+const onState = (state: Switch | undefined) =>
+	state === "on" || state === "shared";
+
+/** Fewer questions than a machine gets, and longer waits: a saved server may sleep, and each question is an ssh login. */
+export const SERVER_EVENT_LIMITS: Partial<EventLimits> = {
+	spoolMs: 60_000,
+	spoolSocketMs: 60_000,
+	spoolBackgroundMs: 60_000,
+	recheckMs: 120_000,
+	verifyMs: 5 * 60_000,
+	reconnectMs: [
+		2_000, 5_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000,
+	],
+};
+/** How long one look at what runs on a server answers the next ones: each look is an ssh login. A look after an event is fresh. */
+export const SERVER_ROSTER_TTL_MS = 60_000;
+/** How often the switches, the sessions and the servers are compared. */
+export const RECONCILE_MS = 5_000;
+/** Of a script's output this much is taken; more ends the call. */
+const OUTPUT_MAX = 1024 * 1024;
+
+export const CHECK_SERVER_SCRIPT = `# neo-server:check
+if command -v tmux >/dev/null 2>&1; then echo 'tmux yes'; else echo 'tmux no'; fi
+${STATUS_SCRIPT}`;
+
+/** In front of the plugin's removal: neod's state folder on the server goes too. */
+export const REMOVE_STATE_SCRIPT = `${HOME_OF}
+${HOME_USABLE} && rm -rf -- "$h/.local/state/neo/claude"`;
+
+export interface ClaudeServersDeps {
+	db: Db;
+	clock: () => number;
+	store: Pick<SshServerStore, "get">;
+	/** Refuses, without any ssh, a server that nothing may be started on. */
+	connections: Pick<ServerConnections, "endpoint">;
+	driver: () => Pick<TerminalDriver, "spawnServerScript">;
+	/** The terminal registry's sessions. */
+	sessions: () => ReadonlyArray<{
+		id: string;
+		target: string;
+		state: string;
+		kept?: boolean;
+		answering?: { state: string };
+	}>;
+	timers?: Timers;
+	limits?: Partial<EventLimits>;
+	listener?: Partial<ListenerLimits>;
+}
+
+export interface Who {
+	actor: string;
+	ip: string;
+}
+
+const realTimers: Timers = {
+	setTimeout(fn, ms) {
+		const handle = globalThis.setTimeout(fn, ms);
+		handle.unref?.();
+		return handle;
+	},
+	clearTimeout(handle) {
+		globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>);
+	},
+};
+
+const messageOf = (error: unknown) =>
+	error instanceof NeoError ? error.message : "The server did not answer";
+
+export class ClaudeServers {
+	/** The hook events of the switched-on servers: its own hub, so that no server shares a link with a machine. */
+	readonly hub: EventHub;
+	readonly roster: Roster;
+	readonly #deps: ClaudeServersDeps;
+	readonly #timers: Timers;
+	readonly #listeners = new Map<string, Tunnel>();
+	/** This service's own hold of a server's link, and what the server was reached by when it was taken. */
+	readonly #holds = new Map<string, { release: () => void; way: string }>();
+	/** The last reason a server was not listened to, in neod's words. */
+	readonly #why = new Map<string, string>();
+	/** Held servers that the session list had as silent: they are connected to again as soon as they answer. */
+	readonly #away = new Set<string>();
+	/** How a server was reached, and when, as it last showed a changed host key: nothing is tried again that way. */
+	readonly #changed = new Map<string, { way: string; at: number }>();
+	readonly #checks = new Map<string, SshServerClaudeCheck>();
+	/** One change of a server at a time. */
+	readonly #turns = new Map<string, Promise<unknown>>();
+	#timer: unknown;
+	#stopped = false;
+
+	constructor(deps: ClaudeServersDeps) {
+		this.#deps = deps;
+		this.#timers = deps.timers ?? realTimers;
+		const heard = (options: RunScriptOptions) => this.#heard(options);
+		this.hub = new EventHub({
+			driver: () => ({ runScript: heard }),
+			listen: (target, onLine) => this.#listen(target, onLine),
+			verify: async (target) =>
+				(await this.#check(this.#require(target), heard)).plugin ===
+				"installed",
+			timers: this.#timers,
+			limits: { ...SERVER_EVENT_LIMITS, ...deps.limits },
+			now: deps.clock,
+		});
+		this.roster = new Roster({
+			run: () => heard,
+			clock: deps.clock,
+			ttlMs: SERVER_ROSTER_TTL_MS,
+		});
+	}
+
+	start(): void {
+		if (this.#stopped) return;
+		this.#timer = this.#timers.setTimeout(() => {
+			try {
+				this.reconcile();
+			} finally {
+				this.start();
+			}
+		}, RECONCILE_MS);
+	}
+
+	async stop(): Promise<void> {
+		this.#stopped = true;
+		if (this.#timer !== undefined) this.#timers.clearTimeout(this.#timer);
+		for (const id of new Set([
+			...this.#holds.keys(),
+			...this.#listeners.keys(),
+		]))
+			this.drop(id);
+		await this.hub.stop();
+	}
+
+	// ---- what others ask ------------------------------------------------------------------------------------------------
+
+	/** For the push loop: `away` is skipped and keeps what is known, `off` is forgotten; undefined: not a saved server. */
+	status(target: string): "on" | "away" | "off" | undefined {
+		if (!isServerTarget(target)) return undefined;
+		if (!this.#isOn(target)) return "off";
+		return this.#listeners.has(target) ? "on" : "away";
+	}
+
+	/** Whether any server is switched on. */
+	anyOn(): boolean {
+		return Object.values(this.#read()).some(onState);
+	}
+
+	/** What the owner calls the server. */
+	nameOf(target: string): string | undefined {
+		return isServerTarget(target)
+			? this.#deps.store.get(target)?.name
+			: undefined;
+	}
+
+	/** What Claude does in a session of a server; "none" when neod does not hear from it. */
+	async state(
+		target: string,
+		terminalId: string,
+	): Promise<"busy" | "idle" | "waiting" | "none"> {
+		if (this.status(target) !== "on" || this.#silent(target)) return "none";
+		if (this.hub.pluginTrusted(target) === false) return "none";
+		try {
+			const found = resolveRoster(await this.roster.get(target), terminalId);
+			if (!found.ok) return "none";
+			const { status } = combineStatus({
+				registry: found.session,
+				hook: this.hub.hookState(target, found.session.sessionId),
+				nowSeconds: this.#deps.clock() / 1000,
+			});
+			return status === "busy" || status === "idle" || status === "waiting"
+				? status
+				: "none";
+		} catch {
+			return "none";
+		}
+	}
+
+	/**
+	 * The section of the server's details. Looks at the server once when it is on and nothing is known of it yet; a silent one
+	 * is not looked at, so that the answer, and with it the switch, comes at once. `look: false`: only what neod knows (the
+	 * removal question wants the switch, and must not sign in to say it).
+	 */
+	async view(
+		id: string,
+		{ look = true }: { look?: boolean } = {},
+	): Promise<SshServerClaude> {
+		const row = this.#require(id);
+		const state = this.#read()[id];
+		const on = onState(state);
+		const listening = on && this.#listeners.has(id);
+		let check = on ? (this.#checks.get(id) ?? null) : null;
+		let failed: string | undefined;
+		if (look && on && !check && !this.#blocked(row) && !this.#silent(id))
+			try {
+				check = await this.#check(row, (o) => this.#script(o));
+			} catch (error) {
+				failed = messageOf(error);
+			}
+		return {
+			on,
+			left: state === "left",
+			check,
+			listening,
+			note:
+				state === "kept"
+					? `neod's plugin was on ${row.name} already when Claude Code was switched on, so it stays there with its state folder: this computer, a machine or another neod may use the same account.`
+					: on && !listening
+						? this.#note(row, check, failed)
+						: null,
+		};
+	}
+
+	#note(
+		row: SshServerRow,
+		check: SshServerClaudeCheck | null,
+		failed: string | undefined,
+	): string {
+		if (this.#blocked(row))
+			return `neod asks nothing of ${row.name} until its sign-in is settled.`;
+		if (row.keep === "neod")
+			return `neod keeps the sessions of ${row.name} itself. Claude is seen only in sessions kept in tmux.`;
+		if (this.#silent(row.id))
+			return `${row.name} does not answer. neod looks again when it does.`;
+		if (check && !check.tmux)
+			return `tmux is missing on ${row.name}: neod cannot tell which session Claude runs in.`;
+		if (!this.#hasSession(row.id))
+			return (
+				failed ?? `neod listens while a session in tmux runs on ${row.name}.`
+			);
+		const why = this.#why.get(row.id) ?? failed;
+		return why
+			? `Not listening: ${why.replace(/\.?$/, ".")} neod tries again.`
+			: `neod is connecting to ${row.name}.`;
+	}
+
+	// ---- the switch -----------------------------------------------------------------------------------------------------
+
+	enable(id: string, who: Who): Promise<SshServerClaude> {
+		return this.#turn(id, async () => {
+			const row = this.#require(id);
+			if (row.keep === "neod")
+				throw new NeoError(
+					"CONFLICT",
+					`neod keeps the sessions of ${row.name} itself (Sessions). Claude is seen only in sessions kept in tmux.`,
+				);
+			const check = await this.#check(row, (o) => this.#script(o));
+			const missing = [
+				check.claude ? null : "Claude Code (no claude command found)",
+				check.perl ? null : "perl",
+				check.tmux ? null : "tmux",
+			].filter((word) => word !== null);
+			if (missing.length > 0)
+				throw new NeoError(
+					"CONFLICT",
+					`Not switched on. Missing on ${row.name} for the user “${row.user}”: ${missing.join(", ")}.`,
+				);
+			// a plugin that neod neither has on for this server nor left there is somebody else's as well
+			const before = this.#read()[id];
+			const shared =
+				check.plugin !== "not-installed" &&
+				before !== "on" &&
+				before !== "left";
+			await this.#install(row, who, shared);
+			this.#write(id, shared ? "shared" : "on");
+			this.#why.delete(id);
+			this.reconcile();
+			return this.view(id);
+		});
+	}
+
+	/** The plugin of this neod again, on the owner's click only. */
+	update(id: string, who: Who): Promise<SshServerClaude> {
+		return this.#turn(id, async () => {
+			const row = this.#require(id);
+			if (!this.#isOn(id))
+				throw new NeoError("CONFLICT", `Claude Code is off for ${row.name}`);
+			await this.#install(row, who);
+			return this.view(id);
+		});
+	}
+
+	/** Off in neod at once; then the plugin and neod's state folder leave the server, when it answers. */
+	disable(id: string, who: Who): Promise<SshServerClaude> {
+		return this.#turn(id, async () => {
+			const row = this.#require(id);
+			const state = this.#read()[id];
+			if (!state || state === "kept") return this.view(id);
+			this.#write(id, state === "shared" ? "kept" : "left");
+			this.drop(id);
+			if (state === "shared") {
+				// only neod's listener ends: the plugin and the state folder are in use by another
+				this.#audit(who, "claude.plugin.remove", row, { outcome: "kept" });
+				return this.view(id);
+			}
+			let outcome = "removed";
+			try {
+				await removePlugin(
+					(o) =>
+						this.#script({
+							...o,
+							script: `${REMOVE_STATE_SCRIPT}\n${o.script}`,
+						}),
+					id,
+				);
+				this.#write(id, undefined);
+			} catch {
+				outcome = "failed";
+			}
+			this.#audit(who, "claude.plugin.remove", row, { outcome });
+			return this.view(id);
+		});
+	}
+
+	async #install(row: SshServerRow, who: Who, shared = false): Promise<void> {
+		const version = BUNDLE.version;
+		try {
+			await installPlugin((o) => this.#script(o), row.id, row.name);
+		} catch (error) {
+			const step = error instanceof InstallFailure ? error.step : undefined;
+			// the script ran and may have left files behind
+			if (step && step !== "no-cli" && !shared && !this.#isOn(row.id))
+				this.#write(row.id, "left");
+			this.#audit(who, "claude.plugin.install", row, {
+				version,
+				outcome: "failed",
+				...(step ? { step } : {}),
+			});
+			throw error;
+		}
+		this.#audit(who, "claude.plugin.install", row, {
+			version,
+			outcome: "installed",
+		});
+		this.#checks.delete(row.id);
+		this.hub.invalidate(row.id);
+	}
+
+	/** Ends what neod has open to a server now (its settings changed, it is removed, or it was switched off). */
+	drop(id: string): void {
+		this.#holds.get(id)?.release();
+		this.#holds.delete(id);
+		this.#closeListener(id);
+		this.#checks.delete(id);
+		this.#why.delete(id);
+		this.#away.delete(id);
+	}
+
+	/** A listener runs exactly while its server is on, has a session in tmux and may be asked. */
+	reconcile(): void {
+		if (this.#stopped) return;
+		const switches = this.#read();
+		for (const id of Object.keys(switches))
+			if (!this.#deps.store.get(id)) {
+				// the server was removed: its switch goes with it
+				this.#write(id, undefined);
+				this.#changed.delete(id);
+				this.drop(id);
+			}
+		for (const id of new Set([
+			...Object.keys(switches),
+			...this.#holds.keys(),
+		])) {
+			const row = this.#deps.store.get(id);
+			if (!row || !this.#wanted(row)) {
+				this.#holds.get(id)?.release();
+				this.#holds.delete(id);
+				this.#away.delete(id);
+				this.#closeListener(id);
+				continue;
+			}
+			const way = this.#way(row);
+			const held = this.#holds.get(id);
+			if (held) {
+				// another way there: what is connected now is to the old one
+				if (held.way !== way) {
+					held.way = way;
+					this.#checks.delete(id);
+					this.#closeListener(id);
+				}
+				if (this.#silent(id)) this.#away.add(id);
+				else if (this.#away.delete(id)) this.hub.retry(id);
+				continue;
+			}
+			const release = this.hub.acquire(id, { background: true });
+			// a Claude that started or ended there is not in the kept look (the push loop, when it runs, looks by itself)
+			const unsubscribe = this.hub.subscribe(id, ({ event }) => {
+				if (event === "SessionStart" || event === "SessionEnd")
+					this.roster.forget(id);
+			});
+			this.#holds.set(id, {
+				release: () => {
+					unsubscribe();
+					release();
+				},
+				way,
+			});
+			this.hub.retry(id);
+		}
+	}
+
+	// ---- the server -----------------------------------------------------------------------------------------------------
+
+	async #listen(
+		target: string,
+		onLine: (line: string) => boolean,
+	): Promise<Tunnel> {
+		const row = this.#require(target);
+		const way = this.#way(row);
+		if (!this.#wanted(row))
+			throw new NeoError("UNAVAILABLE", `${row.name} is not listened to`);
+		try {
+			// the session list asks a silent server by itself; a sign-in to one that sleeps or wakes can cost its saved password
+			if (this.#silent(target)) {
+				this.#away.add(target);
+				throw new NeoError("UNAVAILABLE", `${row.name} does not answer`);
+			}
+			const child = await this.#spawn(
+				row,
+				LISTENER_SCRIPT,
+				listenerArgs({ ...LISTENER_LIMITS, ...this.#deps.listener }),
+			);
+			const tunnel = await followListener(child, {
+				onLine,
+				limits: this.#deps.listener,
+				timers: this.#timers,
+				now: this.#deps.clock,
+			});
+			// switched off, the last session ended, or the way there changed while it was starting
+			const now = this.#deps.store.get(target);
+			if (!now || !this.#wanted(now) || this.#way(now) !== way) {
+				tunnel.close();
+				throw new NeoError("UNAVAILABLE", `${row.name} is not listened to`);
+			}
+			this.#listeners.set(target, tunnel);
+			this.#why.delete(target);
+			tunnel.onExit(() => {
+				if (this.#listeners.get(target) === tunnel)
+					this.#listeners.delete(target);
+			});
+			return tunnel;
+		} catch (error) {
+			this.#noteFailure(row, error);
+			this.#why.set(target, messageOf(error));
+			throw error;
+		}
+	}
+
+	#closeListener(id: string): void {
+		const tunnel = this.#listeners.get(id);
+		this.#listeners.delete(id);
+		tunnel?.close();
+	}
+
+	/** The one way a script reaches a saved server here: refused before any ssh when nothing may be started on it. */
+	async #spawn(row: SshServerRow, script: string, args?: string[]) {
+		if (this.#blocked(row))
+			throw new NeoError(
+				"CONFLICT",
+				`neod asks nothing of ${row.name} until its sign-in is settled (Servers › ${row.name}).`,
+			);
+		this.#deps.connections.endpoint(row);
+		const driver = this.#deps.driver();
+		if (!driver.spawnServerScript)
+			throw new NeoError("UNAVAILABLE", "Not available on this host");
+		return driver.spawnServerScript({
+			target: row.id,
+			script,
+			...(args ? { args } : {}),
+		});
+	}
+
+	/** A fixed script to its end, with a time limit that counts from the login. */
+	async #script(options: RunScriptOptions): Promise<RunScriptResult> {
+		const row = this.#require(options.target ?? "");
+		try {
+			const child = await this.#spawn(row, options.script, options.args);
+			let stdout = "";
+			let late = false;
+			let over = false;
+			let timer: unknown;
+			child.stdout.setEncoding("utf8");
+			child.stdout.on("data", (chunk: string) => {
+				if (stdout.length + chunk.length > OUTPUT_MAX) child.kill();
+				else stdout += chunk;
+			});
+			const drained = finished(child.stdout).catch(() => {});
+			child.stdin.end(options.stdin ?? "");
+			const limit = () => {
+				if (!over)
+					timer = this.#timers.setTimeout(() => {
+						late = true;
+						child.kill();
+					}, options.timeoutMs ?? 30_000);
+			};
+			if (child.signedIn) void child.signedIn.then(limit);
+			else limit();
+			const exit = await child.exited;
+			over = true;
+			if (timer !== undefined) this.#timers.clearTimeout(timer);
+			await drained;
+			if (late)
+				throw new NeoError("UNAVAILABLE", `${row.name} did not answer in time`);
+			if (exit.failure) throw exit.failure;
+			return { code: exit.code ?? -1, stdout, stderr: "" };
+		} catch (error) {
+			this.#noteFailure(row, error);
+			throw error;
+		}
+	}
+
+	/** What the hub and the roster run: only while the server is heard from, so that a sleeping one is asked nothing more. */
+	async #heard(options: RunScriptOptions): Promise<RunScriptResult> {
+		if (!this.#listeners.has(options.target ?? ""))
+			throw new NeoError("UNAVAILABLE", "The server is not listened to");
+		return this.#script(options);
+	}
+
+	async #check(
+		row: SshServerRow,
+		run: (options: RunScriptOptions) => Promise<RunScriptResult>,
+	): Promise<SshServerClaudeCheck> {
+		const way = this.#way(row);
+		const { stdout } = await run({
+			target: row.id,
+			script: CHECK_SERVER_SCRIPT,
+			timeoutMs: 20_000,
+		});
+		const facts = parsePluginStatus(stdout);
+		if (!facts.complete)
+			throw new NeoError("UNAVAILABLE", `${row.name} did not answer in full`);
+		const check = {
+			claude: facts.cli,
+			jq: facts.jq,
+			perl: facts.perl,
+			tmux: stdout.split("\n").includes("tmux yes"),
+			plugin: judgePlugin(facts, BUNDLE, new Set()).state,
+		};
+		// what an old way there answered is not kept for the new one
+		const now = this.#deps.store.get(row.id);
+		if (now && this.#way(now) === way) this.#checks.set(row.id, check);
+		return check;
+	}
+
+	// ---- the rules ------------------------------------------------------------------------------------------------------
+
+	#hops(row: SshServerRow): SshServerRow[] {
+		const jump = row.jumpId ? this.#deps.store.get(row.jumpId) : undefined;
+		return jump ? [jump, row] : [row];
+	}
+
+	/** The states in which neod starts nothing on a server until the owner acts. */
+	#blocked(row: SshServerRow): boolean {
+		const hops = this.#hops(row);
+		if (hops.some((hop) => !hop.hostKey || isMarked(hop))) return true;
+		if (
+			row.lastOk === false &&
+			serverFailureKind(row.lastText ?? "") === "host-key-changed"
+		)
+			return true;
+		const noted = this.#changed.get(row.id);
+		if (!noted) return false;
+		// a login that worked since then (the session list, Test) says that the server is itself again
+		if (row.lastOk === true && (row.lastAt ?? 0) > noted.at) {
+			this.#changed.delete(row.id);
+			return false;
+		}
+		return noted.way === this.#way(row);
+	}
+
+	#way(row: SshServerRow): string {
+		return JSON.stringify(
+			this.#hops(row).map((h) => [
+				h.address,
+				h.port,
+				h.user,
+				h.hostKey,
+				h.signIn,
+				h.passwordEpoch,
+			]),
+		);
+	}
+
+	#noteFailure(row: SshServerRow, error: unknown): void {
+		if (
+			error instanceof NeoError &&
+			serverFailureKind(error.message) === "host-key-changed"
+		)
+			this.#changed.set(row.id, {
+				way: this.#way(row),
+				at: this.#deps.clock(),
+			});
+	}
+
+	#hasSession(id: string): boolean {
+		return this.#deps
+			.sessions()
+			.some((s) => s.target === id && s.state === "running" && !s.kept);
+	}
+
+	/** Whether the session list gets no answer from the server. */
+	#silent(id: string): boolean {
+		return this.#deps
+			.sessions()
+			.some((s) => s.target === id && s.answering?.state === "silent");
+	}
+
+	#wanted(row: SshServerRow): boolean {
+		return (
+			!this.#stopped &&
+			this.#isOn(row.id) &&
+			row.keep !== "neod" &&
+			this.#hasSession(row.id) &&
+			!this.#blocked(row)
+		);
+	}
+
+	#require(id: string): SshServerRow {
+		const row = this.#deps.store.get(id);
+		if (!row) throw new NeoError("NOT_FOUND", "There is no such server");
+		return row;
+	}
+
+	#turn<T>(id: string, fn: () => Promise<T>): Promise<T> {
+		const before = this.#turns.get(id) ?? Promise.resolve();
+		const run = before.then(fn, fn);
+		const tail = run.catch(() => undefined);
+		this.#turns.set(id, tail);
+		void tail.then(() => {
+			if (this.#turns.get(id) === tail) this.#turns.delete(id);
+		});
+		return run;
+	}
+
+	// ---- the setting ----------------------------------------------------------------------------------------------------
+
+	#read(): Record<string, Switch> {
+		const row = this.#deps.db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, KEY))
+			.get();
+		const stored = Switches.safeParse(row?.value);
+		return stored.success ? stored.data : {};
+	}
+
+	#isOn(id: string): boolean {
+		return onState(this.#read()[id]) && this.#deps.store.get(id) !== undefined;
+	}
+
+	#write(id: string, state: Switch | undefined): void {
+		const next = this.#read();
+		if (state) next[id] = state;
+		else delete next[id];
+		const updatedAt = this.#deps.clock();
+		this.#deps.db
+			.insert(setting)
+			.values({ key: KEY, value: next, updatedAt })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value: next, updatedAt },
+			})
+			.run();
+	}
+
+	#audit(
+		who: Who,
+		action: string,
+		row: SshServerRow,
+		detail: Record<string, unknown>,
+	): void {
+		writeAudit(this.#deps.db, this.#deps.clock(), {
+			actor: who.actor,
+			ip: who.ip,
+			action,
+			target: row.name,
+			detail: { server: row.id, ...detail },
+		});
+	}
+}

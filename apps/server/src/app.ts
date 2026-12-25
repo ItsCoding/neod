@@ -28,6 +28,7 @@ import {
 	FILES,
 	type GatewayNames,
 	internalUrl,
+	isServerTarget,
 	type Machine,
 	type MachinesEvent,
 	MOUNT_ROOT,
@@ -134,6 +135,7 @@ import { createClaudeBridge } from "./claude-view/bridge/services.js";
 import { EventHub } from "./claude-view/events.js";
 import { ClaudeNotifier, type Observation } from "./claude-view/notifier.js";
 import { NotifyLoop } from "./claude-view/notify-loop.js";
+import { ClaudeServers } from "./claude-view/servers.js";
 import { ClaudeViewService } from "./claude-view/service.js";
 import { TmuxSender } from "./claude-view/tmux-sender.js";
 import { CLOUDFLARE_API } from "./cloudflare/client.js";
@@ -164,6 +166,7 @@ import {
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
 import { createDriveHealth } from "./disk/health/wire.js";
+import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
 import { createDiskUse } from "./diskuse/wiring.js";
 import { Dns } from "./dns/service.js";
@@ -274,6 +277,14 @@ import {
 } from "./notes/wiring.js";
 import { createNotify } from "./notify/wiring.js";
 import { createPanelPolicy, registerOriginSource } from "./panel-policy.js";
+import {
+	REBOOT_NOTE,
+	rebootBlocker,
+	rebootBlockerFromStatus,
+	rebootNotes,
+	rebootNotesFromStatus,
+} from "./preboot-host/guard.js";
+import { prebootLockoutCheck } from "./preboot-host/lockout.js";
 import { exposuresOf } from "./publishing/routes.js";
 import { Publishing } from "./publishing/service.js";
 import { retrying } from "./retrying.js";
@@ -746,9 +757,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					neoVersion: config.version,
 					stagingDir: exportsDirs?.stagingDir,
 					...(vmRestic ? { restic: vmRestic } : {}),
-					// With the state lock configured a plain folder is never written (the repository is then required).
-					...(deps.services?.statelock?.configured
-						? { stateLocked: () => true }
+					// On an encrypted host a plain folder is never written (the repository is then required). Asked every time: a host that
+					// gets its preboot.conf while neod runs is encrypted from then on.
+					...(deps.services?.statelock
+						? {
+								stateLocked: () =>
+									deps.services?.statelock?.configured === true,
+							}
 						: {}),
 					...(deps.backupFreeBytes ? { freeBytes: deps.backupFreeBytes } : {}),
 					// the box store is made further down: asked when a backup of a machine on another box has to name its box
@@ -2082,6 +2097,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => {
 			await claudeApprovals.stop();
 		});
+	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*` in the push loop.
+	let claudeServers: ClaudeServers | undefined;
+	const hubOf = (target: string) =>
+		isServerTarget(target) ? claudeServers?.hub : claudeEvents;
 	// The hook events of the neo plugin: one link per watched machine, held by the followers of that machine.
 	const claudeEvents =
 		deps.services?.claudeEvents ??
@@ -2165,9 +2184,33 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				approvalPending: (target, session) =>
 					claudeApprovals?.hasPending(target, session) ?? false,
 				confirmWaiting: (o) => confirmWaiting?.(o) ?? Promise.resolve(true),
+				serverName: (target) => claudeServers?.nameOf(target),
 			}),
-			roster: claudeView.roster,
-			...(claudeEvents ? { events: claudeEvents } : {}),
+			// a saved server has a roster and a hub of its own (`ClaudeServers`)
+			roster: {
+				get: (target, options) =>
+					(
+						(isServerTarget(target) && claudeServers?.roster) ||
+						claudeView.roster
+					).get(target, options),
+			},
+			...(claudeEvents
+				? {
+						events: {
+							acquire: (target, options) =>
+								hubOf(target)?.acquire(target, options) ?? (() => {}),
+							subscribe: (target, listener) =>
+								hubOf(target)?.subscribe(target, listener) ?? (() => {}),
+							hookState: (target, session) =>
+								hubOf(target)?.hookState(target, session),
+							transport: (target) => hubOf(target)?.transport(target) ?? "off",
+							pluginTrusted: (target) =>
+								hubOf(target)?.pluginTrusted(target) ?? null,
+							seen: (target) => hubOf(target)?.seen(target) ?? new Set(),
+						},
+					}
+				: {}),
+			server: (target) => claudeServers?.status(target),
 			// the push says the machine itself, so the title without it
 			sessions: () => {
 				const titles = terminal.titles();
@@ -2180,7 +2223,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				config.features.includes("terminal.vms") &&
 				terminalTargets?.userOf(target) !== undefined,
 			enabled: () =>
-				notify.deviceCount() > 0 && claudeKinds.some((k) => notify.eventOn(k)),
+				notify.deviceCount() > 0 &&
+				(claudeKinds.some((k) => notify.eventOn(k)) ||
+					// a dialog on a saved server is also the "needs you" push
+					(notify.eventOn("claude.approval") &&
+						claudeServers?.anyOn() === true)),
 			read: (options) => {
 				if (!driver.readClaudeTranscript)
 					throw new Error("This host cannot read transcripts");
@@ -2562,6 +2609,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					machines,
 					docker: dockerServices,
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
+					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself), and no
+					// host reboots while the split of /boot is half done. Wired on every host that has the status service: the answer of a plain
+					// host is "no block" (and a status that cannot be read does not block it).
+					...(deps.services?.preboot || deps.services?.statelock?.configured
+						? {
+								// with the status service (mock host, and the real one too) the helper's facts decide; else the files
+								rebootGuard: () =>
+									deps.services?.preboot
+										? rebootBlockerFromStatus(deps.services.preboot)
+										: rebootBlocker(),
+								rebootNotes: async () =>
+									deps.services?.preboot
+										? rebootNotesFromStatus(deps.services.preboot)
+										: rebootNotes(),
+							}
+						: {}),
 					startBlocked: hwcheckBlocks,
 					onError: (what, error) => failed(what)(error),
 				})
@@ -2747,8 +2810,28 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							}
 						: {}),
 					helper: deps.host.helper,
-					...(deps.services?.statelock?.configured
-						? { stateLocked: () => true }
+					// Auto-update never reboots by itself on an encrypted host (it waits for the password), nor while an encryption of the
+					// system disk is armed or the split of /boot is half done. Asked every time, so neither needs a restart of neod.
+					...(deps.services?.statelock || deps.services?.preboot
+						? {
+								stateLocked: () =>
+									deps.services?.statelock?.configured === true ||
+									deps.services?.preboot?.rebootWaits() === true,
+								// Right before an automatic reboot the state is read again: neo-preboot arms a request with no call to
+								// neod, so the answer of the last poll (up to a minute old) may be stale.
+								stateLockedFresh: async () => {
+									if (deps.services?.statelock?.configured === true)
+										return true;
+									const preboot = deps.services?.preboot;
+									if (!preboot) return false;
+									try {
+										await preboot.status({ fresh: true });
+									} catch {
+										// not readable: the last answer decides, as the reboot guard does for a host without preboot.conf
+									}
+									return preboot.rebootWaits();
+								},
+							}
 						: {}),
 					...(neoUpdate
 						? {
@@ -3024,10 +3107,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						list: () => terminal.list(),
 						endTarget: (target) => {
 							serverFiles?.drop(target);
+							claudeServers?.drop(target);
 							terminal.endTarget(target);
 						},
 						closeTarget: (target) => {
 							serverFiles?.drop(target);
+							claudeServers?.drop(target);
 							terminal.closeTarget(target);
 						},
 						endKept: (target) => terminal.endKept(target),
@@ -3050,6 +3135,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.host.terminal.useResolver?.(
 			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
 		);
+		// Claude Code on saved servers, off until the owner switches it on for one.
+		if (deps.host.terminal.spawnServerScript) {
+			const created = new ClaudeServers({
+				db: deps.db,
+				clock: deps.clock,
+				store: sshServers.store,
+				connections: sshServers.connections,
+				driver: () => deps.host.terminal,
+				sessions: () => terminal.list(),
+			});
+			claudeServers = created;
+			app.addHook("onReady", async () => created.start());
+			app.addHook("onClose", async () => created.stop());
+		}
 	}
 	if (boxesParts) {
 		app.addHook("onReady", async () => boxesParts.start());
@@ -3170,6 +3269,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		override: deps.services?.disk,
 	});
 	attentionSources.push(() => disk.parts.attention.attention());
+	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
+	const systemMove = new SystemMoveWatch({
+		helper: deps.host.helper,
+		hasRecord: deps.systemMoveRecord,
+		onError: (what, error) => failed(what)(error),
+	});
+	attentionSources.push(() => systemMove.attention());
+	app.addHook("onReady", async () => systemMove.start());
+	app.addHook("onClose", async () => systemMove.stop());
 	// Scans a stopped neo left running are over before the job service settles its own rows.
 	app.addHook("onReady", async () => disk.start());
 	app.addHook("onClose", async () => disk.stop());
@@ -3282,9 +3390,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const apiTokens =
 		deps.services?.apiTokens ?? createTokenService(deps.db, deps.clock);
 	attentionSources.push(() => tokenAttention(apiTokens, deps.clock()));
-	// The unlock log of the encrypted state (main.ts makes the service when the state lock is configured): Home hears of failed tries.
+	// The unlock log of the encrypted state (main.ts makes the service on every real host): Home hears of failed tries. Every piece below
+	// asks `unlockLog.configured` when it works, so a host that gets its preboot.conf while neod runs is covered without a restart, and a
+	// plain host does nothing (an import that returns at once, a check that is not run, an item that is not made).
 	const unlockLog = deps.services?.statelock;
-	if (unlockLog?.configured) {
+	const preboot = deps.services?.preboot;
+	if (unlockLog) {
 		attentionSources.push(() => unlockLog.attention());
 		let unlockTimer: NodeJS.Timeout | undefined;
 		const importUnlock = () =>
@@ -3299,8 +3410,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => clearInterval(unlockTimer));
 		// What would lock the owner out after a reboot (ssh keys, sshd settings, the lock page's certificate): the helper checks it
 		// read-only, a minute after neo starts and every few hours; Home shows a warning for as long as it names a problem (review m8).
+		// A preboot host asks another question (the pinned image passes the check and an ssh key feeds it), from the helper's status.
 		const lockout = new LockoutWatch({
-			check: (args) => deps.host.helper.call("statelock.lockout.check", args),
+			enabled: () => unlockLog.configured,
+			check: (args) =>
+				preboot?.enabled
+					? prebootLockoutCheck(preboot)()
+					: deps.host.helper.call("statelock.lockout.check", args),
+			needsLogin: () => !preboot?.enabled,
 			login: () => process.env.NEO_LOGIN_USER || undefined,
 			addresses: async () =>
 				(
@@ -3319,6 +3436,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			mount: async () =>
 				(await dockerBackups?.settings())?.target?.mount ?? null,
 			copies: async (mount) => (await listHeaderBackups(mount)).copies.length,
+			enabled: () => unlockLog.configured,
 			pending: () =>
 				access(
 					headerPendingPath(process.env.NEO_DB ?? "/var/lib/neo/neo.db"),
@@ -3333,6 +3451,21 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() => headerWatch.attention());
 		app.addHook("onReady", async () => headerWatch.start());
 		app.addHook("onClose", async () => headerWatch.stop());
+	}
+	if (preboot) {
+		// Home: the incomplete unlock environment, the progress of an encryption pass, the recovery key that was not written down, and the
+		// steps that come before a preboot.conf exists (an armed request, a refusal, a split of /boot that is not finished). The service
+		// asks the helper only when the host is encrypted or is a real host that may have such a step (`watch`).
+		attentionSources.push(() => preboot.attention());
+		// After "Rebuild now" the answer of before (the kept one, up to ten seconds old) is wrong: the card, the reboot guard and Home read again.
+		const stopWatching = jobs.onSettled((view) => {
+			if (view.kind !== "preboot.refresh") return;
+			preboot.invalidate();
+			void preboot.status({ fresh: true }).catch(() => {});
+		});
+		app.addHook("onClose", async () => stopWatching());
+		app.addHook("onReady", async () => preboot.start());
+		app.addHook("onClose", async () => preboot.stop());
 	}
 	// Stack icons (Docker app): the owner's picture, else the App Store's, else the web page's.
 	let stackIcons = deps.services?.stackIcons;
@@ -3447,6 +3580,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		lan,
 		boxes,
 		sshServers: sshServers?.service,
+		claudeServers,
 		hwcheck,
 		vscode,
 		claudeView,
@@ -4014,6 +4148,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		policy,
 		peerAddress: deps.terminal?.peerAddress,
 		revalidateMs: deps.terminal?.revalidateMs,
+		silentAskMs: deps.terminal?.silentAskMs,
 	});
 
 	if (notesOn && notesFiles) {

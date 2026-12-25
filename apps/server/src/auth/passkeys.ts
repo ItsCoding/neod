@@ -45,6 +45,7 @@ import { and, count, desc, eq, lt, lte } from "drizzle-orm";
 import { readPolicy, writePolicy } from "../access/policy.js";
 import type { Db } from "../db/open.js";
 import { owner, passkey, setting } from "../db/schema.js";
+import { limitKeyOf } from "../drop/internal-protocol.js";
 import { readGatewaySettings } from "../gateway/service.js";
 import { writeAudit } from "./audit.js";
 
@@ -57,8 +58,9 @@ const ALGORITHMS = [COSEALG.ES256, COSEALG.EdDSA, COSEALG.RS256];
 
 const OWNER = "owner";
 const USER_ID_KEY = "passkey.user_id";
-const MAX_CHALLENGES_PER_NETWORK = 100;
-const MAX_CHALLENGES_PER_IP = 5;
+// Open requests. The network's number is a ceiling for memory, far above what a household opens.
+const MAX_CHALLENGES_PER_NETWORK = 5_000;
+const MAX_CHALLENGES_PER_SENDER = 5;
 
 export type CeremonyPurpose = "login" | "register" | "confirm";
 
@@ -72,6 +74,8 @@ export interface Binding {
 	allowedOrigins: readonly string[];
 	/** The session for register/confirm; null for login. */
 	sessionId: string | null;
+	/** The approved browser that asks, if it is one: its open requests are its own (`senderOf`). */
+	deviceId?: string | null | undefined;
 }
 
 export type VerifyFailure =
@@ -233,10 +237,28 @@ interface Entry {
 	ipHash: string;
 	sessionId: string | null;
 	expiresAt: number;
+	/** Hash of `senderOf`, and whether it is an approved browser. */
+	sender: string;
+	approved: boolean;
 }
 
 const sha256 = (value: string) =>
 	createHash("sha256").update(value).digest("hex");
+/** Who asks, for the limit of open requests: an approved browser itself, else the address (from the Internet, an IPv6 /64). */
+const senderOf = (b: Binding): string => {
+	if (b.deviceId) return `device:${b.deviceId}`;
+	return b.network === "internet" ? limitKeyOf(b.ip) : b.ip;
+};
+
+/** The entry that goes when a network is full: the oldest of the sender with the most, an approved browser's only as the last. */
+const crowded = (list: readonly Entry[]): Entry => {
+	const others = list.filter((e) => !e.approved);
+	const pool = others.length > 0 ? others : list;
+	const held = new Map<string, number>();
+	for (const e of pool) held.set(e.sender, (held.get(e.sender) ?? 0) + 1);
+	const most = Math.max(...held.values());
+	return pool.find((e) => held.get(e.sender) === most) as Entry;
+};
 const sameHex = (a: string, b: string) =>
 	timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 
@@ -321,25 +343,24 @@ export function createPasskeys(
 		for (let i = entries.length - 1; i >= 0; i--) {
 			if ((entries[i] as Entry).expiresAt <= t) entries.splice(i, 1);
 		}
-		const ipHash = sha256(b.ip);
-		// At most 5 per address (that address's oldest goes) and 100 per network (that network's oldest goes): a flood only pushes
-		// out other options of its own network, so Internet traffic cannot evict the LAN's sign-in (passwordless leaves no other way in).
-		const mine = entries.filter((e) => e.ipHash === ipHash);
-		if (mine.length >= MAX_CHALLENGES_PER_IP) {
-			const oldest = entries.indexOf(mine[0] as Entry);
-			entries.splice(oldest, 1);
-		}
+		const sender = sha256(senderOf(b));
+		// At most 5 per sender, and its own oldest goes. A full network (its own budget) drops from whoever holds the most.
+		const mine = entries.filter((e) => e.sender === sender);
+		if (mine.length >= MAX_CHALLENGES_PER_SENDER)
+			entries.splice(entries.indexOf(mine[0] as Entry), 1);
 		const sameNetwork = entries.filter((e) => e.network === b.network);
 		if (sameNetwork.length >= MAX_CHALLENGES_PER_NETWORK)
-			entries.splice(entries.indexOf(sameNetwork[0] as Entry), 1);
+			entries.splice(entries.indexOf(crowded(sameNetwork)), 1);
 		entries.push({
 			hash: sha256(challenge),
 			purpose,
 			rpId,
 			origin: b.origin as string,
 			network: b.network,
-			ipHash,
+			ipHash: sha256(b.ip),
 			sessionId: b.sessionId,
+			sender,
+			approved: Boolean(b.deviceId),
 			expiresAt: t + PASSKEY_CHALLENGE_MS,
 		});
 	};

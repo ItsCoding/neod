@@ -595,4 +595,61 @@ test.describe("the Terminal in the native shell", () => {
 			appFrame(page, "terminal").getByText("pocket").first(),
 		).toBeVisible();
 	});
+
+	// `stuck-vm` of the mock host lists its sessions once, when one is opened, and then says nothing more.
+	test.describe("a computer that goes silent", () => {
+		test.use({
+			serverEnv: {
+				NEO_FEATURES: "home,machines,terminal,terminal.vms,settings,desktop",
+				NEO_MOCK_SLOW_TERMINAL: "1",
+			},
+		});
+
+		/** Opens a session on it, waits for the line and closes the session from there; returns the page's address before. */
+		async function closeFromCard(page: Page): Promise<string> {
+			await gotoApp(page, "/terminal/sessions");
+			await newSession(page, "alpha");
+			await gotoApp(page, "/terminal/new?target=stuck-vm");
+			const dialog = page.getByRole("dialog", { name: "New terminal session" });
+			await dialog.getByLabel("Session name").fill("naps");
+			await dialog.getByRole("button", { name: "Create session" }).click();
+			await connected(page);
+			const address = page.url();
+			// neod asks every 30 s. The terminal is still connected: a line says it, and no card covers what is typed.
+			const line = page
+				.getByRole("status")
+				.filter({ hasText: "Waiting for stuck-vm…" });
+			await expect(line).toBeVisible({ timeout: 45_000 });
+			await expect(page.getByRole("alertdialog")).toHaveCount(0);
+			await line.getByRole("button", { name: "Close session" }).click();
+			await expect(page).not.toHaveURL(address);
+			await expect(line).toHaveCount(0);
+			return address;
+		}
+
+		test("the line offers Close session, and the tab is gone", async ({
+			page,
+			server,
+		}) => {
+			test.slow();
+			await firstRunSetup(page, server);
+			await closeFromCard(page);
+			await expect(barTabs(page)).toHaveCount(1);
+			await expect(barTabs(page).first()).toContainText("alpha");
+		});
+
+		test("on the phone the line offers Close session, and the session is gone", async ({
+			page,
+			server,
+		}) => {
+			test.slow();
+			await firstRunSetup(page, server);
+			await closeFromCard(page);
+			await gotoApp(page, "/terminal/sessions");
+			await expect(
+				appFrame(page, "terminal").getByText("alpha").first(),
+			).toBeVisible();
+			await expect(appFrame(page, "terminal").getByText("naps")).toHaveCount(0);
+		});
+	});
 });

@@ -5,7 +5,7 @@ import { Plate, type PlateEditor, usePlateEditor } from "platejs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
-import type { CollabState, NotesProvider } from "./collab";
+import type { CollabState, LiveState, NotesProvider } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
 import { type Peer, watchPeers } from "./peers";
 import { NotesEditorKit } from "./plugins";
@@ -294,6 +294,7 @@ export function NoteEditor({
 	notify,
 	title,
 	onState,
+	onLive,
 	onPeers,
 	onPage,
 	onEditorReady,
@@ -321,14 +322,22 @@ export function NoteEditor({
 	title?: string;
 	/** Told of every connection state (the app's status line). */
 	onState?: (state: CollabState) => void;
+	/** The same for the status line, which also says when something typed is not confirmed. */
+	onLive?: (state: LiveState) => void;
 	/** Told who else is in the page now (the app's presence chips); an empty list when nobody is or the page is closed. */
 	onPeers?: (peers: Peer[]) => void;
 } & NoteDocOptions) {
-	const { doc, state, timedOut, retry, unsent, onlyHere } = useNoteDoc(noteId, {
-		...options,
-		readOnly,
-	});
-	const env = useMemo(
+	const {
+		doc,
+		state,
+		timedOut,
+		retry,
+		unsent,
+		onlyHere,
+		noChanges,
+		unconfirmed,
+	} = useNoteDoc(noteId, { ...options, readOnly });
+	const env = useMemo<NoteEditorEnv>(
 		() => ({ noteId, notify: notify ?? (() => {}), title: title ?? "" }),
 		[noteId, notify, title],
 	);
@@ -336,6 +345,9 @@ export function NoteEditor({
 	useEffect(() => {
 		onState?.(state);
 	}, [state, onState]);
+	useEffect(() => {
+		onLive?.(state === "synced" && unconfirmed ? "unconfirmed" : state);
+	}, [state, unconfirmed, onLive]);
 
 	const tellUnsent = useRef(onUnsent);
 	tellUnsent.current = onUnsent;
@@ -368,6 +380,13 @@ export function NoteEditor({
 			) : (
 				<CollabBanner onlyHere={onlyHere} state={state} />
 			)}
+			{noChanges && !readOnly ? (
+				<Banner kind="warn" title="This page is read only for now">
+					neod does not take changes from here: view only on this network, or an
+					unlock has ended. What it has not taken is kept and goes in when the
+					page may be changed again.
+				</Banner>
+			) : null}
 			{doc ? (
 				<CollabPlate
 					autoFocus={autoFocus}
@@ -377,7 +396,7 @@ export function NoteEditor({
 					key={doc.ydoc.guid}
 					onEditorReady={onEditorReady}
 					onPage={onPage}
-					readOnly={readOnly || FINAL.includes(state)}
+					readOnly={readOnly || noChanges || FINAL.includes(state)}
 				/>
 			) : null}
 		</div>

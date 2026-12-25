@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Skeleton } from "@/components/ui/empty";
-import type { CollabState } from "./editor/collab";
+import type { CollabState, LiveState } from "./editor/collab";
 import type { NoteEditorEnv } from "./editor/context";
 import type { Peer } from "./editor/peers";
 import type { PageNow } from "./versions/model";
@@ -15,7 +15,9 @@ export type LazyNoteEditorProps = {
 	notify: NoteEditorEnv["notify"];
 	/** The note's name. */
 	title?: string;
-	onState: (state: CollabState) => void;
+	onState?: (state: CollabState) => void;
+	/** For the status line, which also says when something typed is not confirmed. */
+	onLive?: (state: LiveState) => void;
 	onPeers?: (peers: Peer[]) => void;
 	/** Told how to read the page as it is now, once it is there; null when it is closed. */
 	onPage?: (page: PageNow | null) => void;

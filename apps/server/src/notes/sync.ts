@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import {
 	NeoError,
+	NOTES_ACCESS_MESSAGE,
 	NOTES_CLOSE,
 	NOTES_LIMITS,
 	NOTES_YJS_CONTENT_KEY,
@@ -774,6 +775,16 @@ export function registerNotesSync(
 			return editAnswer;
 		};
 
+		/** Whether this client was last told that its changes are dropped. */
+		let toldNo = false;
+		const tellAccess = (may: boolean) => {
+			toldNo = !may;
+			const encoder = encoding.createEncoder();
+			encoding.writeVarUint(encoder, NOTES_ACCESS_MESSAGE);
+			encoding.writeVarUint(encoder, may ? 1 : 0);
+			send(conn, encoding.toUint8Array(encoder));
+		};
+
 		const onSync = (decoder: decoding.Decoder) => {
 			const type = decoding.readVarUint(decoder);
 			if (type === syncProtocol.messageYjsSyncStep1) {
@@ -792,6 +803,9 @@ export function registerNotesSync(
 						);
 					}),
 				);
+				// A question is also how a client learns that its changes are taken again.
+				const may = mayEdit();
+				if (!may || toldNo) tellAccess(may);
 				return;
 			}
 			if (
@@ -813,6 +827,8 @@ export function registerNotesSync(
 				} catch (error) {
 					logError(error, "notes audit failed");
 				}
+				// Said, so that the page does not go on looking as if the text had arrived.
+				tellAccess(false);
 				return;
 			}
 			// The size counts the snapshot plus the updates since, which overstates a page that has been edited a lot (deleted text

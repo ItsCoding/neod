@@ -25,7 +25,7 @@ import { NewDatabaseDialog } from "./db/NewDatabaseDialog";
 import { useForgetKept } from "./db/useForgetKept";
 import { getDeviceLabel } from "./device";
 import { MoveDialog, TitleDialog } from "./dialogs";
-import type { CollabState, SocketLike } from "./editor/collab";
+import type { LiveState, SocketLike } from "./editor/collab";
 import type { Peer } from "./editor/peers";
 import { setPlace } from "./editor/unsent";
 import { LazyNoteEditor } from "./NoteEditorLazy";
@@ -152,7 +152,7 @@ function NotesShell({
 	const pane = host ? (noteId ? "note" : "tree") : paneState;
 	// The page that was just made: its editor puts the cursor in the page when it opens.
 	const [justMade, setJustMade] = useState<string | null>(null);
-	const [live, setLive] = useState<CollabState | null>(null);
+	const [live, setLive] = useState<LiveState | null>(null);
 	const [peers, setPeers] = useState<Peer[]>([]);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [label, setLabel] = useState(getDeviceLabel);
@@ -839,7 +839,7 @@ function NotesShell({
 												notify={notify}
 												onPage={setPageNow}
 												onPeers={setPeers}
-												onState={setLive}
+												onLive={setLive}
 												readOnly={readOnly}
 											/>
 										</div>

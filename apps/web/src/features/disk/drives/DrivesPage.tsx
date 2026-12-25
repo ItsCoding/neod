@@ -296,6 +296,7 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 									<DriveCard
 										drive={drive}
 										formats={drives.data.formats}
+										systemMove={drives.data.systemMove}
 										health={cardHealth(drive)}
 									/>
 								</li>

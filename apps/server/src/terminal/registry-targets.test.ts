@@ -306,6 +306,52 @@ describe("sessions whose machine or tmux is gone", () => {
 		expect(t.registry.get(s.id)?.state).toBe("running");
 	});
 
+	test("a machine whose listing hangs does not delay the listing of the next", async () => {
+		const t = rig();
+		t.setTargets([
+			{ id: "host", label: "This host", kind: "host" },
+			{ id: "asleep", label: "asleep", kind: "vm", state: "available" },
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
+		]);
+		const list = t.driver.list.bind(t.driver);
+		let release = () => {};
+		t.driver.list = async (target) => {
+			if (target === "asleep")
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			return list(target);
+		};
+		const round = t.registry.reconcile();
+		await vi.waitFor(() => expect(t.calls).toContain("list dev-box"));
+		release();
+		await round;
+	});
+
+	// the tab of a shell that ended is told after this look: a sleeping machine must not hold it up
+	test("a look at one computer does not wait for a round that hangs on another", async () => {
+		const t = rig();
+		const onHost = await t.registry.create({ target: "host" });
+		await t.registry.create({ target: "dev-box" });
+		const list = t.driver.list.bind(t.driver);
+		let release: (() => void) | undefined;
+		t.driver.list = async (target) => {
+			if (target === "dev-box")
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			return list(target);
+		};
+		const round = t.registry.reconcile();
+		await vi.waitFor(() => expect(release).toBeDefined());
+		t.sessions.set("host", []);
+		t.advance(1_000);
+		await t.registry.look("host");
+		expect(t.registry.get(onHost.id)?.state).toBe("ended");
+		release?.();
+		await round;
+	});
+
 	test("forget removes a running session of an unreachable machine without touching it", async () => {
 		const t = rig();
 		const s = await t.registry.create({ target: "dev-box" });

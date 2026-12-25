@@ -14,12 +14,12 @@ import { type NotesApi, trpcNotesApi } from "./queries";
 vi.mock("./NoteEditorLazy", () => ({
 	LazyNoteEditor: ({
 		noteId,
-		onState,
+		onLive,
 	}: {
 		noteId: string;
-		onState: (s: "synced") => void;
+		onLive: (s: "synced") => void;
 	}) => {
-		onState("synced");
+		onLive("synced");
 		return <div data-testid="editor">editor for {noteId}</div>;
 	},
 }));

@@ -67,6 +67,27 @@ describe("conversionExempt follows the backup service's rule", () => {
 			[],
 		],
 		["the project folder switched on", { ...off(), projectDir: true }, []],
+		[
+			"only a database dump switched on",
+			{
+				...off([{ name: "web_data", enabled: false }]),
+				dumps: [{ service: "db", engine: "postgres", enabled: true }],
+			},
+			[{ name: "web_data", nfs: false }],
+		],
+		[
+			"only a bind folder switched on",
+			{
+				...off([{ name: "web_data", enabled: false }]),
+				bindMounts: [{ source: "/srv/media", enabled: true }],
+			},
+			[{ name: "web_data", nfs: false }],
+		],
+		[
+			"a dump switched on in stored data that is not a list",
+			{ ...off(), dumps: { service: "db", enabled: true } },
+			[],
+		],
 	])("not exempt: %s", async (_name, config, live) => {
 		const r = await conversionExempt(
 			deps(
@@ -75,6 +96,21 @@ describe("conversionExempt follows the backup service's rule", () => {
 			),
 		);
 		expect(r.ok && r.stacks).toEqual([]);
+	});
+
+	test("dumps and bind folders that are switched off, or odd stored values for them, do not count", async () => {
+		for (const extras of [
+			{
+				dumps: [{ service: "db", engine: "postgres", enabled: false }],
+				bindMounts: [{ source: "/srv/media", enabled: false }],
+			},
+			{ dumps: null, bindMounts: [null, "x"] },
+		]) {
+			const r = await conversionExempt(
+				deps([{ name: "web", config: { ...off(), ...extras } }], []),
+			);
+			expect(r.ok && r.stacks).toEqual(["web"]);
+		}
 	});
 
 	test("a volume on a NAS share is never backed up, whatever the settings say: a stack with only that is exempt", async () => {
@@ -227,7 +263,13 @@ describe("the real reading: neod's database and `docker volume ls`", () => {
 			updatedAt: 1,
 		});
 		db.insert(stack)
-			.values([row("s1", "web"), row("s2", "app"), row("s3", "plain")])
+			.values([
+				row("s1", "web"),
+				row("s2", "app"),
+				row("s3", "plain"),
+				// on a second computer, with no volume here: it must not show up as "nothing to back up" (review I2)
+				{ ...row("s4", "shelf"), box: "box-2" },
+			])
 			.run();
 		db.insert(backupStack)
 			.values([
@@ -238,6 +280,7 @@ describe("the real reading: neod's database and `docker volume ls`", () => {
 				},
 				// app's settings name none of its volumes: app_db is still backed up
 				{ stackId: "s2", config: { ...off(), stack: "app" }, updatedAt: 1 },
+				{ stackId: "s4", config: { ...off(), stack: "shelf" }, updatedAt: 1 },
 			])
 			.run();
 		db.$client.close();

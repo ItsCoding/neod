@@ -192,32 +192,57 @@ describe("the stage's feature migration, executed", () => {
 	})();
 	const lib = fileURLToPath(new URL("../../install/lib.sh", import.meta.url));
 
-	/** The NEO_FEATURES an install leaves in an env file that held `before` (null: no line), with the flags set. */
-	function featuresAfter(
-		before: string | null,
+	/** Runs the block over an env file that holds `content`, `runs` times over the same file. */
+	function runStage(
+		content: string,
 		flags: Record<string, string> = {},
+		runs = 1,
 	) {
 		const dir = mkdtempSync(join(tmpdir(), "neo-features-"));
 		try {
 			const env = join(dir, "neo.env");
-			writeFileSync(env, before === null ? "" : `NEO_FEATURES=${before}\n`);
+			writeFileSync(env, content);
 			const script = [
 				"set -euo pipefail",
 				// lib.sh's env_set uses GNU `sed -i`; a Mac's sed wants an argument after it
 				'if [ "$(uname)" = Darwin ]; then sed() { if [ "$1" = -i ]; then shift; command sed -i "" "$@"; else command sed "$@"; fi; }; fi',
 				`source ${lib}`,
-				// the stage's progress line is not the value
-				"log() { :; }",
+				// the stage's progress lines, kept apart from the file
+				`log() { printf '%s\\n' "$*"; }`,
 				`NEO_ENV_FILE=${env}`,
 				...Object.entries(flags).map(([k, v]) => `${k}=${v}`),
 				block,
-				'printf "%s" "$(env_get "$NEO_ENV_FILE" NEO_FEATURES)"',
 			].join("\n");
-			return execFileSync("bash", ["-c", script], { encoding: "utf8" });
+			let log = "";
+			for (let i = 0; i < runs; i++)
+				log += execFileSync("bash", ["-c", script], { encoding: "utf8" });
+			const after = readFileSync(env, "utf8");
+			const value = (key: string) =>
+				new RegExp(`^${key}=(.*)$`, "m").exec(after)?.[1];
+			return {
+				after,
+				log,
+				features: value("NEO_FEATURES"),
+				offered: value("NEO_FEATURES_OFFERED"),
+			};
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}
+	/** The NEO_FEATURES an install leaves in an env file that held `before` (null: no line), with the flags set. */
+	const featuresAfter = (
+		before: string | null,
+		flags: Record<string, string> = {},
+	) =>
+		runStage(before === null ? "" : `NEO_FEATURES=${before}\n`, flags).features;
+	/** The env file of a host that was offered `offered` before and holds `features`. */
+	const envOf = (features: string, offered: string) =>
+		`NEO_FEATURES=${features}\nNEO_FEATURES_OFFERED=${offered}\n`;
+	// what a host from before NEO_FEATURES_OFFERED gets at the end of a list of its own
+	const upgraded = (list: string) =>
+		list.split(",").includes("terminal.servers")
+			? list
+			: `${list},terminal.servers`;
 	const all = listOf("NEO_ALL_FEATURES").join(",");
 	const three = listOf("NEO_3_FEATURES").join(",");
 	const without = (list: string, names: string[]) =>
@@ -226,6 +251,14 @@ describe("the stage's feature migration, executed", () => {
 			.filter((n) => !names.includes(n))
 			.join(",");
 
+	test("of two NEO_FEATURES lines the last one counts, as for systemd", () => {
+		const { after } = runStage(
+			`NEO_FEATURES=home,files,desktop\nNEO_FEATURES=home,settings\nNEO_FEATURES_OFFERED=${all}\n`,
+		);
+		expect(after.match(/^NEO_FEATURES=.*$/gm)).toEqual([
+			"NEO_FEATURES=home,settings,desktop",
+		]);
+	});
 	test("a fresh install gets the Desktop view", () => {
 		expect(featuresAfter(null)).toBe(all);
 		expect(all.split(",")).toEqual(expect.arrayContaining(DESKTOP));
@@ -246,14 +279,14 @@ describe("the stage's feature migration, executed", () => {
 		expect(
 			featuresAfter(without(desktopEra, noDocker), { NO_DOCKER: "1" }),
 		).toBe(without(all, noDocker));
-		// the owner's own variants of that list stay
+		// the owner's own variants of that list stay, and get the new name
 		for (const mine of [
 			`${desktopEra},docker.extra`,
 			without(desktopEra, ["docker.tunnel"]),
 		])
-			expect(featuresAfter(mine), mine).toBe(mine);
+			expect(featuresAfter(mine), mine).toBe(upgraded(mine));
 	});
-	test("an upgrade from the Notes era's exact default gets updates and activity, also as a flag run left it; an edited list stays", () => {
+	test("an upgrade from the Notes era's exact default gets updates and activity, also as a flag run left it; an edited list only gets the new name", () => {
 		const notesEra = listOf("NEO_NOTES_FEATURES").join(",");
 		expect(featuresAfter(notesEra)).toBe(all);
 		const noDocker = [
@@ -281,9 +314,9 @@ describe("the stage's feature migration, executed", () => {
 			`${notesEra},vscode`,
 			without(notesEra, ["docker.tunnel"]),
 		])
-			expect(featuresAfter(mine), mine).toBe(mine);
+			expect(featuresAfter(mine), mine).toBe(upgraded(mine));
 	});
-	test("an upgrade from the Activity era's exact default gets the Assistant app, also as a flag run left it; an edited list stays", () => {
+	test("an upgrade from the Activity era's exact default gets the Assistant app, also as a flag run left it; an edited list only gets the new name", () => {
 		const activityEra = listOf("NEO_ACTIVITY_FEATURES").join(",");
 		expect(featuresAfter(activityEra)).toBe(all);
 		const noDocker = [
@@ -301,9 +334,9 @@ describe("the stage's feature migration, executed", () => {
 			`${activityEra},vscode`,
 			without(activityEra, ["docker.tunnel"]),
 		])
-			expect(featuresAfter(mine), mine).toBe(mine);
+			expect(featuresAfter(mine), mine).toBe(upgraded(mine));
 	});
-	test("an upgrade from the Assistant era's exact default gets saved servers, also as a flag run left it; an edited list stays", () => {
+	test("an upgrade from the Assistant era's exact default gets saved servers, also as a flag run left it; so does an edited list", () => {
 		const assistantEra = listOf("NEO_ASSISTANT_FEATURES").join(",");
 		expect(featuresAfter(assistantEra)).toBe(all);
 		const noDocker = [
@@ -320,44 +353,48 @@ describe("the stage's feature migration, executed", () => {
 			`${assistantEra},vscode`,
 			without(assistantEra, ["docker.tunnel"]),
 		])
-			expect(featuresAfter(mine), mine).toBe(mine);
+			expect(featuresAfter(mine), mine).toBe(upgraded(mine));
 	});
 	test("an older default is brought all the way", () => {
 		expect(featuresAfter("home")).toBe(all);
 		expect(featuresAfter("home,terminal,settings")).toBe(all);
 		expect(featuresAfter(listOf("NEO_2C_FEATURES").join(","))).toBe(all);
 	});
-	test("an owner's own list is left alone except that desktop is added, even one that is phase 3's default plus or minus a name", () => {
+	test("an owner's own list keeps its names and order and gets desktop and the new name, even one that is phase 3's default plus or minus a name", () => {
 		for (const mine of [
 			`${three},docker.extra`,
 			without(three, ["docker.tunnel"]),
 			three.split(",").reverse().join(","),
 			"home,docker",
 		])
-			expect(featuresAfter(mine), mine).toBe(`${mine},desktop`);
-		// with desktop in it the list is the owner's as it is
-		expect(featuresAfter(`${three},desktop`)).toBe(`${three},desktop`);
+			expect(featuresAfter(mine), mine).toBe(upgraded(`${mine},desktop`));
+		// with desktop in it only the new name is added
+		expect(featuresAfter(`${three},desktop`)).toBe(
+			upgraded(`${three},desktop`),
+		);
 		// desktop.services alone is not desktop: only the one name is added, and the other stays where the owner put it
 		const mine = all.replace(",desktop,desktop.services", ",desktop.services");
 		expect(featuresAfter(mine)).toBe(`${mine},desktop`);
 	});
-	test("every host has desktop: a hand-edited list without it gets it and nothing else, and a second run changes nothing", () => {
+	test("every host has desktop: a hand-edited list without it gets it, and a second run changes nothing", () => {
 		for (const mine of [
 			"home,machines,settings",
 			`${without(all, ["desktop", "desktop.services"])},docker.extra`,
 			"home,terminal,settings,vscode",
 		]) {
 			const once = featuresAfter(mine);
-			expect(once, mine).toBe(`${mine},desktop`);
+			expect(once, mine).toBe(upgraded(`${mine},desktop`));
 			expect(featuresAfter(once), mine).toBe(once);
 		}
-		// a list that has desktop is not touched, wherever it stands in the list
-		expect(featuresAfter("desktop,home")).toBe("desktop,home");
-		expect(featuresAfter("home,desktop,notes")).toBe("home,desktop,notes");
+		// a list that has desktop gets no second one, wherever it stands in the list
+		expect(featuresAfter("desktop,home")).toBe("desktop,home,terminal.servers");
+		expect(featuresAfter("home,desktop,notes")).toBe(
+			"home,desktop,notes,terminal.servers",
+		);
 	});
 	test("with --skip-gateway an edited list still gets desktop, and not desktop.services", () => {
 		expect(featuresAfter("home,docker", { SKIP_GATEWAY: "1" })).toBe(
-			"home,docker,desktop",
+			"home,docker,desktop,terminal.servers",
 		);
 	});
 	test("verify.sh passes when the desktop feature is on and warns when it is off", () => {
@@ -377,6 +414,7 @@ describe("the stage's feature migration, executed", () => {
 	});
 	// R1 G7 M-2: systemd and neo read NEO_FEATURES="home, desktop" as home,desktop, so the installer must not append a second one.
 	test("a quoted or spaced list that has desktop is left as it is", () => {
+		// nothing is new for this host, so the value stays byte for byte
 		for (const mine of [
 			'"home,desktop"',
 			"'home,desktop'",
@@ -384,13 +422,14 @@ describe("the stage's feature migration, executed", () => {
 			'"home, desktop, notes"',
 			'"desktop"',
 		])
-			expect(featuresAfter(mine), mine).toBe(mine);
+			expect(runStage(envOf(mine, all)).features, mine).toBe(mine);
 	});
 	test("a quoted or spaced list that lacks desktop gets it, written plain", () => {
-		expect(featuresAfter('"home,docker"')).toBe("home,docker,desktop");
-		expect(featuresAfter("home, docker")).toBe("home,docker,desktop");
-		expect(featuresAfter(featuresAfter('"home, docker"'))).toBe(
-			"home,docker,desktop",
+		const want = "home,docker,desktop,terminal.servers";
+		expect(featuresAfter('"home,docker"')).toBe(want);
+		expect(featuresAfter("home, docker")).toBe(want);
+		expect(runStage('NEO_FEATURES="home, docker"\n', {}, 2).features).toBe(
+			want,
 		);
 	});
 	test("verify.sh reads the list without quotes and blanks", () => {
@@ -404,18 +443,20 @@ describe("the stage's feature migration, executed", () => {
 			/desktop_features="\$\{desktop_features\/\/\[.*\]\/\}"[\s\S]*case ",\$desktop_features," in[\s\S]*\*,desktop,\*\)/,
 		);
 	});
-	test("an empty list gets just desktop", () => {
-		expect(featuresAfter("")).toBe("desktop");
+	test("an empty list gets just desktop and the new name", () => {
+		expect(featuresAfter("")).toBe("desktop,terminal.servers");
 	});
 	test("desktop.services is not enough to count as desktop, and desktop never brings desktop.services with it", () => {
 		expect(featuresAfter("home,desktop.services")).toBe(
-			"home,desktop.services,desktop",
+			"home,desktop.services,desktop,terminal.servers",
 		);
 		expect(featuresAfter("home,settings")).not.toContain("desktop.services");
 	});
 	test("an owner who added vscode to the default keeps it through every later install; the installer never adds it", () => {
 		expect(featuresAfter(`${all},vscode`)).toBe(`${all},vscode`);
-		expect(featuresAfter(`${three},vscode`)).toBe(`${three},vscode,desktop`);
+		expect(featuresAfter(`${three},vscode`)).toBe(
+			`${three},vscode,desktop,terminal.servers`,
+		);
 		expect(featuresAfter(null)).not.toContain("vscode");
 		expect(featuresAfter("home,settings")).not.toContain("vscode");
 	});
@@ -439,5 +480,84 @@ describe("the stage's feature migration, executed", () => {
 		]);
 		expect(featuresAfter(threeSkipped, { SKIP_GATEWAY: "1" })).toBe(skipped);
 		expect(featuresAfter(all, { NO_DOCKER: "1" })).toBe(all);
+	});
+
+	// NEO_FEATURES_OFFERED: a name that is new in the default is switched on once, also in a list the owner edited.
+	const assistantEra = listOf("NEO_ASSISTANT_FEATURES").join(",");
+	const DOCKER_NAS = ["docker.nas", "docker.backups"];
+
+	test("an edited list gets the new name once, at its end, with one log line that names it", () => {
+		const mine = `vscode,${assistantEra}`;
+		const first = runStage(`NEO_FEATURES=${mine}\n`);
+		expect(first.features).toBe(`${mine},terminal.servers`);
+		expect(first.offered).toBe(all);
+		expect(first.log.trim().split("\n")).toEqual([
+			expect.stringMatching(/new features.*: terminal\.servers$/),
+		]);
+		const again = runStage(first.after);
+		expect(again.after).toBe(first.after);
+		expect(again.log).toBe("");
+	});
+	test("a later new name is added to a list that was offered everything else; names the owner took out stay out", () => {
+		const mine = "vscode,home,desktop,app-login";
+		const got = runStage(envOf(mine, assistantEra));
+		expect(got.features).toBe(`${mine},terminal.servers`);
+		expect(got.offered).toBe(all);
+	});
+	test("a name the owner takes out afterwards stays out, also when what is left is exactly an older default", () => {
+		// an untouched default list minus the new name is the Assistant era's default, character for character
+		const first = runStage(`NEO_FEATURES=${assistantEra}\n`);
+		expect(first.features).toBe(all);
+		expect(first.offered).toBe(all);
+		for (const left of [
+			assistantEra,
+			`${assistantEra},vscode`,
+			"home,terminal,settings,desktop",
+		]) {
+			const got = runStage(envOf(left, all), {}, 2);
+			expect(got.features, left).toBe(left);
+			expect(got.log, left).toBe("");
+		}
+	});
+	test("a name a flag leaves out counts as offered, so a later run without the flag does not add it", () => {
+		const offered = without(all, ["docker.tunnel", "terminal.servers"]);
+		const flagged = runStage(envOf("home,desktop", offered), {
+			SKIP_GATEWAY: "1",
+		});
+		expect(flagged.features).toBe("home,desktop,terminal.servers");
+		expect(flagged.offered).toBe(`${offered},docker.tunnel,terminal.servers`);
+		const plain = runStage(flagged.after);
+		expect(plain.features).toBe("home,desktop,terminal.servers");
+	});
+	test("a new install records the whole default, also with a flag, and a later plain run adds nothing", () => {
+		const fresh = runStage("");
+		expect(fresh.features).toBe(all);
+		expect(fresh.offered).toBe(all);
+		const noNas = runStage("", { NO_NAS: "1" });
+		expect(noNas.features).toBe(
+			without(all, [
+				"settings.storage",
+				"machines.backups",
+				"settings.backups",
+				...DOCKER_NAS,
+			]),
+		);
+		expect(noNas.offered).toBe(all);
+		const plain = runStage(noNas.after);
+		expect(plain.after).toBe(noNas.after);
+	});
+	test("names that are off by default are never added", () => {
+		const got = runStage(envOf("home", ""));
+		expect(got.features?.split(",").sort()).toEqual(all.split(",").sort());
+		for (const id of OPT_IN) expect(got.features).not.toContain(id);
+	});
+	test("quoted or blank-padded values are read as neo reads them", () => {
+		const got = runStage(
+			'NEO_FEATURES="home, desktop"\nNEO_FEATURES_OFFERED="home, desktop"\n',
+		);
+		expect(got.features?.startsWith("home,desktop,machines,")).toBe(true);
+		expect(got.features?.match(/\bhome\b/g)).toHaveLength(1);
+		expect(got.offered?.startsWith("home,desktop,machines,")).toBe(true);
+		expect(got.offered?.split(",").sort()).toEqual(all.split(",").sort());
 	});
 });
