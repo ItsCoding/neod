@@ -793,6 +793,16 @@ describe("storage and settings", () => {
 		);
 	});
 
+	test("says of which projects something waits on the computer", async () => {
+		api.memory.storage.get.query.mockResolvedValue(
+			storage({ waits: [{ project: "photos", computer: "laptop" }] }),
+		);
+		renderMemory("/memory/storage");
+		expect((await text(/photos on laptop/)).textContent).toContain(
+			"gone, empty or replaced",
+		);
+	});
+
 	for (const [files, sentence] of [
 		[
 			3,

@@ -191,6 +191,7 @@ export function registerMemoryRoute(
 			localId: folder.localId,
 			name: cleanName(folder.name),
 			...(folder.tooLarge ? { tooLarge: true as const } : {}),
+			...(folder.waits ? { waits: true as const } : {}),
 		}));
 		return reply.send({ projects: projects.hello(device.id, folders) });
 	}

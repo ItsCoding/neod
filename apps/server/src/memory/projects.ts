@@ -44,6 +44,8 @@ export interface Projects {
 	hello(deviceId: string, folders: HelloRequest["folders"]): AnswerReply[];
 	/** The folders their computers could not look through, as they last said; forgotten when neod starts and said again. */
 	tooLarge(): { projectId: string; deviceId: string }[];
+	/** The folders of which their computers hold something back, kept in the same way. */
+	waits(): { projectId: string; deviceId: string }[];
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
 	/** Whether rows of this folder may be stored now. */
 	gate(deviceId: string, localId: string): Gate;
@@ -348,28 +350,41 @@ export function createProjects(deps: {
 			}
 	}
 
-	/** Folders by their computer that it could not look through. */
-	const large = new Map<string, { deviceId: string; localId: string }>();
+	/** What a computer last said of some of its folders. */
+	const noted = () => {
+		const folders = new Map<string, { deviceId: string; localId: string }>();
+		return {
+			note(deviceId: string, localId: string, is: boolean) {
+				const key = `${deviceId} ${localId}`;
+				if (is) folders.set(key, { deviceId, localId });
+				else folders.delete(key);
+			},
+			/** Those with a Yes. */
+			list: () =>
+				[...folders.values()].flatMap(({ deviceId, localId }) => {
+					const entry = entryOf(deviceId, localId);
+					return entry?.answer === "yes"
+						? [{ projectId: entry.projectId, deviceId }]
+						: [];
+				}),
+		};
+	};
+	const large = noted();
+	const waiting = noted();
 
 	return {
 		hello: (deviceId, folders) =>
 			db.transaction(() => {
-				for (const { localId, name, tooLarge } of folders) {
+				for (const { localId, name, tooLarge, waits } of folders) {
 					if (!entryOf(deviceId, localId)) create(deviceId, localId, name);
-					const key = `${deviceId} ${localId}`;
-					if (tooLarge) large.set(key, { deviceId, localId });
-					else large.delete(key);
+					large.note(deviceId, localId, tooLarge === true);
+					waiting.note(deviceId, localId, waits === true);
 				}
 				return folders.map(({ localId }) => view(deviceId, localId));
 			}),
 
-		tooLarge: () =>
-			[...large.values()].flatMap(({ deviceId, localId }) => {
-				const entry = entryOf(deviceId, localId);
-				return entry?.answer === "yes"
-					? [{ projectId: entry.projectId, deviceId }]
-					: [];
-			}),
+		tooLarge: large.list,
+		waits: waiting.list,
 
 		answer: (deviceId, request) =>
 			db.transaction(() => {

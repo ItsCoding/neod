@@ -314,6 +314,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		exporter,
 		dirs,
 		tooLarge: projects.tooLarge,
+		waits: projects.waits,
 		index:
 			indexer &&
 			(() => ({

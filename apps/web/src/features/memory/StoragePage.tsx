@@ -620,6 +620,17 @@ function Cards({
 					and name only.
 				</Banner>
 			) : null}
+			{storage.waits?.length ? (
+				<Banner kind="warn" title="Projects that wait on their computer">
+					{storage.waits
+						.map((one) => `${visible(one.project)} on ${visible(one.computer)}`)
+						.join(", ")}
+					. A folder of the project is gone, empty or replaced, or a file in it
+					cannot be read, so what was written there is not sent for now. Claude
+					Code says there which folder it is. No for the project ends the
+					waiting.
+				</Banner>
+			) : null}
 
 			{open?.type === "move" ? (
 				open.to === "nas" ? (

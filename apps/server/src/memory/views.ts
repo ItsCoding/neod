@@ -71,6 +71,8 @@ export function createViews(deps: {
 	dirs: { raw: string; index: string };
 	/** The folders a computer could not look through (`Projects.tooLarge`). */
 	tooLarge?: () => { projectId: string; deviceId: string }[];
+	/** The folders of which a computer holds something back (`Projects.waits`). */
+	waits?: () => { projectId: string; deviceId: string }[];
 	/** What the indexer says; absent where this server has no search index. */
 	index?: () => Pick<MemoryStorage, "index" | "rebuildPercent">;
 }): MemoryViews {
@@ -359,8 +361,8 @@ export function createViews(deps: {
 			const progress = raw.moveProgress();
 			const total = sum(have);
 			const left = leftBehind(db);
-			const tooLarge = (deps.tooLarge?.() ?? []).flatMap(
-				({ projectId, deviceId }) => {
+			const named = (folders: { projectId: string; deviceId: string }[]) =>
+				folders.flatMap(({ projectId, deviceId }) => {
 					const project = db
 						.select({ name: memoryProject.name })
 						.from(memoryProject)
@@ -374,12 +376,14 @@ export function createViews(deps: {
 					return project && computer && computer.gone === null
 						? [{ project: project.name, computer: computer.name }]
 						: [];
-				},
-			);
+				});
+			const tooLarge = named(deps.tooLarge?.() ?? []);
+			const waits = named(deps.waits?.() ?? []);
 			return {
 				...total,
 				...(left ? { left } : {}),
 				...(tooLarge.length > 0 ? { tooLarge } : {}),
+				...(waits.length > 0 ? { waits } : {}),
 				projects: new Set(have.map((s) => s.projectId)).size,
 				indexBytes: await bytesBelow(deps.dirs.index),
 				freeBytes: await freeBytes(deps.dirs.raw),

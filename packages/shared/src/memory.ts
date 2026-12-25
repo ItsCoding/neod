@@ -278,7 +278,8 @@ export type ConnectReply = z.infer<typeof ConnectReply>;
 
 /**
  * The folders a computer asks about: a random id and a name each, nothing else. `tooLarge`: it could not look through all of the
- * folder for files of secrets, so it sends no output of its commands.
+ * folder for files of secrets, so it sends no output of its commands. `waits`: rows are held on the computer, because the folder
+ * they were written in is gone, empty or perhaps another one now, or a file that has to be read there cannot be.
  */
 export const HelloRequest = z.strictObject({
 	v: z.literal(1),
@@ -288,6 +289,7 @@ export const HelloRequest = z.strictObject({
 				localId: MemoryLocalId,
 				name: MemoryName,
 				tooLarge: z.literal(true).optional(),
+				waits: z.literal(true).optional(),
 			}),
 		)
 		.max(MEMORY_FOLDERS_MAX),
@@ -632,6 +634,10 @@ export const MemoryStorage = z.strictObject({
 	exportPercent: Percent.nullable(),
 	/** Projects a computer said are too large to be looked through for files of secrets; absent: none. */
 	tooLarge: z
+		.array(z.strictObject({ project: MemoryName, computer: MemoryName }))
+		.optional(),
+	/** Projects of which something is held on a computer; absent: none. */
+	waits: z
 		.array(z.strictObject({ project: MemoryName, computer: MemoryName }))
 		.optional(),
 });
