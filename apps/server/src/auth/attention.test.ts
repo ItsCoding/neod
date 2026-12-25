@@ -21,7 +21,7 @@ afterEach(async () => {
 
 function setup() {
 	const db = openDb(":memory:");
-	cleanup.push(() => db.$client.close());
+	cleanup.push(() => void db.$client.close());
 	runMigrations(db);
 	const clock = { t: T0 };
 	const devices = createDevices(db, () => clock.t);

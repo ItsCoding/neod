@@ -22,7 +22,7 @@ afterEach(async () => {
 
 async function setup() {
 	const db = openDb(":memory:");
-	cleanup.push(() => db.$client.close());
+	cleanup.push(() => void db.$client.close());
 	runMigrations(db);
 	const clock = { t: T0 };
 	const auth = createAuth(db, { now: () => clock.t });
