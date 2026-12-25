@@ -1181,3 +1181,48 @@ describe("removed", () => {
 		expect(record()).toBeUndefined();
 	});
 });
+
+describe("what keeps neod from writing", () => {
+	const elsewhere = "f".repeat(32);
+
+	test("setting up over a note of another account", async () => {
+		const app = await addCloudflare();
+		await setUp(app.id);
+		patchRecord({ accountId: elsewhere, idpId: null });
+		const before = writes().length;
+		await expect(setUp(app.id)).rejects.toThrow("another Cloudflare account");
+		expect(writes()).toHaveLength(before);
+		expect(record()?.accountId).toBe(elsewhere);
+	});
+
+	test("a new secret for one made in another account", async () => {
+		const { app } = await made();
+		patchRecord({ accountId: elsewhere });
+		const before = writes().length;
+		await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+			"another Cloudflare account",
+		);
+		expect(writes()).toHaveLength(before);
+		expect(stored(app.id)).toBe(app.secret);
+		expect(given(app.id)?.client_secret).toBe(app.secret);
+	});
+
+	test("Repair, where what is stored changed while it waited", async () => {
+		await made();
+		const before = writes().length;
+		await expect(
+			sure(
+				meanwhile(() => patchRecord({ idpId: "another" })),
+			).cloudflareRepair({}),
+		).rejects.toThrow("changed meanwhile");
+		expect(writes()).toHaveLength(before);
+	});
+
+	test("Repair of one Cloudflare holds read-only", async () => {
+		await made();
+		Object.assign(mine() as FakeIdp, { read_only: true });
+		const before = writes().length;
+		await expect(sure().cloudflareRepair({})).rejects.toThrow("read-only");
+		expect(writes()).toHaveLength(before);
+	});
+});
