@@ -309,8 +309,11 @@ describe("GuestPage", () => {
 			return ok;
 		});
 		const { user } = show();
+		// looked through while they are off: switching on first would let a removed passkey back in
 		expect(
-			await screen.findByText(/Their passkeys are as in the backup/),
+			await screen.findByText(
+				/Their passkeys are as in the backup: look through their passkeys below before you switch them on\./,
+			),
 		).toBeTruthy();
 		await user.click(
 			screen.getAllByRole("button", { name: "Switch on" })[0] as Element,

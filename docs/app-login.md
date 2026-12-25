@@ -127,9 +127,10 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
 ### After a restore
 
 A restore of neod, from the command line or from the Backups app, **switches every guest off** and ends their links and
-sign-ins. Switch them on again (`guest on <short name>`). **Their passkeys are as in the backup**, so one you removed since
-then works again: switching a guest on says so and lists them, and `guest passkey-remove <short name> <id>` removes what
-should not work. Which apps a guest may open is as it was when the backup was made, so look at the list.
+sign-ins. **Their passkeys are as in the backup**, so one you removed since then works again: look through them before you
+switch a guest on (their page in the panel lists them while they are off), and remove what should not work there or with
+`guest passkey-remove <short name> <id>`. Then switch them on again (`guest on <short name>`); doing so says it once more
+and lists the passkeys. Which apps a guest may open is as it was when the backup was made, so look at the list.
 
 A guest you removed stays removed: neod keeps who is switched off or removed in `app-login-gone.json` beside its database,
 in no backup, and applies it when it starts. A restore onto a new disk has no such list: look at your guests then.

@@ -226,7 +226,7 @@ function Guest({ guest }: { guest: GuestView }) {
 				>
 					{first} can’t sign in.
 					{guest.fromBackup
-						? " neod was restored. Their passkeys are as in the backup: switch them on to look through them."
+						? " neod was restored. Their passkeys are as in the backup: look through their passkeys below before you switch them on."
 						: null}
 				</Banner>
 			) : guest.state === "invited" ? (
