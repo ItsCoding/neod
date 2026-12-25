@@ -70,7 +70,7 @@ export interface PageAssist {
 export interface PageAssistDeps {
 	db: Db;
 	pages: Pages;
-	section: Pick<Section, "apply" | "note" | "ids">;
+	section: Pick<Section, "apply" | "note" | "ids" | "match" | "told">;
 	facts: Pick<Facts, "get">;
 	notes: Pick<NotesService, "store" | "events">;
 	sync(page: string): void;
@@ -119,11 +119,18 @@ function linesOf(block: unknown): string[] {
 	return [heading ? `${"#".repeat(Number(heading[1]))} ${text}` : text];
 }
 
-/** A line of a page as it reads now: neod's paragraph, or words of the owner's. */
+/** A line of a page as it reads now: neod's paragraph with what it links and rests on, or words of the owner's. */
 interface Line {
 	paragraph?: string;
+	project?: string;
 	text: string;
+	/** Page ids and fact ids. */
+	links?: string[];
+	facts?: string[];
 }
+
+/** Of a fact, how much stands on a card. */
+const CARD_FACT = 80;
 
 export function createPageAssist(deps: PageAssistDeps): PageAssist {
 	const { db, pages, section, facts, notes } = deps;
@@ -152,27 +159,57 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 
 	/** What the page reads, in the order of its note; paragraphs not placed yet at the end. */
 	function reading(row: PageRow): Line[] {
-		const mine = new Map(neods(row.id).map((p) => [p.id, p.text]));
+		const mine = new Map(
+			neods(row.id).map((p) => [
+				p.id,
+				{
+					paragraph: p.id,
+					project: p.project,
+					text: p.text,
+					links: p.links,
+					facts: p.facts,
+				},
+			]),
+		);
 		const lines: Line[] = [];
 		for (const block of readBlocks(store, row.noteId)) {
 			if (isNode(block) && block.type === MEMORY_PARAGRAPH_ELEMENT) {
 				const id = String(block.paragraph);
-				const text = mine.get(id);
-				if (text !== undefined) {
-					lines.push({ paragraph: id, text });
+				const line = mine.get(id);
+				if (line) {
+					lines.push(line);
 					mine.delete(id);
 				}
 			} else for (const text of linesOf(block)) lines.push({ text });
 		}
-		for (const [paragraph, text] of mine) lines.push({ paragraph, text });
+		lines.push(...mine.values());
 		return lines;
 	}
 
+	const titleOf = (page: string) => {
+		const row = pages.page(page);
+		return (row && section.note(row.noteId)?.title) ?? "a page that is gone";
+	};
+	const factText = (id: string) => {
+		const text = outgoing(facts.get(id)?.fact.text ?? "");
+		return [...text].length > CARD_FACT
+			? `${[...text].slice(0, CARD_FACT).join("")}…`
+			: text;
+	};
+
+	/** The lines a card compares: under each of neod's paragraphs what it links and what it rests on. */
 	const shownLines = (lines: Line[]) =>
 		lines
-			.map((line) =>
-				line.paragraph === undefined ? `${line.text}${OWN_MARK}` : line.text,
-			)
+			.flatMap((line) => {
+				if (line.paragraph === undefined) return [`${line.text}${OWN_MARK}`];
+				return [
+					line.text,
+					...(line.links?.length
+						? [`↳ links to: ${line.links.map(titleOf).join(", ")}`]
+						: []),
+					`↳ rests on: ${(line.facts ?? []).map(factText).join(" · ")}`,
+				];
+			})
 			.join("\n");
 
 	const baseOf = (row: PageRow, title: string) =>
@@ -183,6 +220,8 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 		row: PageRow | null;
 		title: string;
 		project: string | null;
+		/** The title that was asked for, where the page it means has another one now. */
+		asked?: string;
 	} {
 		if (input.page !== undefined) {
 			const { row, title } = live(input.page);
@@ -206,7 +245,16 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			});
 			if (taken)
 				refuse(`A page with that name is there: pass its id (${taken?.id})`);
-			return { row: null, title, project: null };
+			// the same matching the write uses: a page the owner renamed is still the one meant
+			const renamed = section.match(title);
+			return renamed
+				? {
+						row: renamed.row,
+						title: renamed.title,
+						project: null,
+						asked: title,
+					}
+				: { row: null, title, project: null };
 		}
 		if (input.project !== undefined) {
 			const own = pages.own(input.project);
@@ -260,10 +308,9 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			);
 		// what the owner took out or made theirs is not written again
 		const taken = to.row
-			? ownerTook({ pages, store }, [to.row.id]).flatMap((id) => {
-					const paragraph = pages.paragraph(id);
-					return paragraph ? [outgoing(paragraph.text)] : [];
-				})
+			? pages
+					.takenOff({ page: to.row.id })
+					.map((paragraph) => outgoing(paragraph.text))
 			: [];
 
 		const paragraphs = input.paragraphs.map((p) => {
@@ -281,6 +328,16 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			if (sources.some((f) => f.project !== project))
 				refuse("A paragraph rests on facts of one project");
 			const old = p.replaces ? byId.get(p.replaces) : undefined;
+			const page = to.row?.id;
+			if (
+				page &&
+				sources.some(
+					(f) => !old?.facts.includes(f.id) && pages.blocked(page, f.id),
+				)
+			)
+				refuse(
+					"The owner took that off this page: it is not written there again until the fact changes",
+				);
 			if (old && old.project !== project)
 				refuse("A paragraph rests on facts of one project: its own");
 			if (to.project !== null && to.project !== project)
@@ -378,13 +435,25 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 					c.paragraph === line.paragraph,
 			);
 			if (change?.type === "drop") return [];
-			return change?.type === "rewrite"
-				? [{ ...line, text: change.text }]
-				: [line];
+			if (change?.type !== "rewrite") return [line];
+			const { text, links, facts } = change;
+			return [{ ...line, text, links, facts }];
 		});
-		for (const change of changes)
-			if (change.type === "add")
-				after.push({ paragraph: "new", text: change.text });
+		// where the note will have it: after the last paragraph of its project, else at the end
+		for (const change of changes) {
+			if (change.type !== "add") continue;
+			const { project, text, links, facts } = change;
+			const last = after.findLastIndex(
+				(line) => line.paragraph !== undefined && line.project === project,
+			);
+			after.splice(last < 0 ? after.length : last + 1, 0, {
+				paragraph: "new",
+				project,
+				text,
+				links,
+				facts,
+			});
+		}
 		const diff = shownChange(shownLines(before), shownLines(after));
 		if (diff.added + diff.removed === 0 && to.row) refuse("Nothing to change");
 
@@ -413,7 +482,13 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			title: to.row ? "Change a page in Memory" : "New page in Memory",
 			heading: to.row ? "The change" : "The new page",
 			lines: [
-				{ label: "Page", text: to.title },
+				{
+					label: "Page",
+					text:
+						to.asked !== undefined && to.asked !== to.title
+							? `on your page “${to.title}”`
+							: to.title,
+				},
 				{ label: "Project", text: names.join(", ") },
 				{
 					label: "Lines",
@@ -516,6 +591,7 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			const touched = db.transaction(() =>
 				section.apply(changes, "assistant", "assistant"),
 			);
+			section.told();
 			const page = to.row?.id ?? touched[0];
 			if (touched.length === 0 || !page)
 				throw new NeoError("CONFLICT", CHANGED);

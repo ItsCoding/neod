@@ -108,9 +108,10 @@ describe("changing a page", () => {
 		});
 		expect(plan.lines).toContainEqual({
 			label: "Lines",
-			text: "2 added, 1 removed",
+			// a paragraph and, under it, what it rests on
+			text: "4 added, 2 removed",
 		});
-		expect(plan.change.filter((l) => /^[-+] /.test(l))).toEqual([
+		expect(plan.change.filter((l) => /^[-+] (?!↳)/.test(l))).toEqual([
 			"- The shed is green.",
 			"+ The shed is red.",
 			"+ It was painted in May.",
@@ -310,7 +311,7 @@ describe("a new page", () => {
 		expect(plan).toMatchObject({
 			title: "New page in Memory",
 			heading: "The new page",
-			change: ["+ The soil is clay."],
+			change: ["+ The soil is clay.", "+ ↳ rests on: The soil is clay."],
 		});
 		const { page: made } = assist.write(input, plan);
 		expect(store.get(h.pages.page(made)?.noteId as string)?.title).toBe("Soil");
@@ -356,6 +357,7 @@ describe("deleting a page", () => {
 		expect(plan.change).toEqual([
 			"- my own zzline   (your paragraph)",
 			"- The shed is green.",
+			"- ↳ rests on: The shed is green.",
 		]);
 		assist.delete(row.id, plan);
 		expect(store.get(row.noteId)?.trashedAt).not.toBeNull();

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	memoryAnswer,
 	memoryDevice,
+	memoryPage,
+	memoryParagraphOff,
 	memoryParagraphOrigin,
 	memoryProject,
 	memorySession,
@@ -359,10 +361,33 @@ describe("one repository, two computers", () => {
 			.insert(memoryParagraphOrigin)
 			.values({ paragraphId: "gone", projectId: entry("a", a).projectId })
 			.run();
+		// and what the owner took off a page of it
+		h.db
+			.insert(memoryPage)
+			.values({ id: "page", noteId: "note", kind: "topic", createdAt: 1 })
+			.run();
+		h.db
+			.insert(memoryParagraphOff)
+			.values({
+				pageId: "page",
+				paragraphId: "gone",
+				factId: "f",
+				projectId: entry("a", a).projectId,
+				mark: "m",
+				at: 1,
+			})
+			.run();
 		say("a", a, "yes");
 		expect(h.db.select().from(memoryParagraphOrigin).all()).toEqual([
 			{ paragraphId: "gone", projectId: entry("b", b).projectId },
 		]);
+		expect(
+			h.db
+				.select()
+				.from(memoryParagraphOff)
+				.all()
+				.map((r) => r.projectId),
+		).toEqual([entry("b", b).projectId]);
 	});
 
 	test("with something stored on its side both stay, also when the Yes comes from the app", () => {

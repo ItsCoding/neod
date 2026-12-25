@@ -17,6 +17,7 @@ import {
 	memoryPage,
 	memoryPageCursor,
 	memoryParagraph,
+	memoryParagraphOff,
 	memoryParagraphOrigin,
 	memoryRunRequest,
 	memoryRunSource,
@@ -86,6 +87,54 @@ export interface PageRemoval {
 
 const DONE_KEY = "memory.pages.removed";
 
+/** A project's paragraphs made up to `before`. */
+const paragraphsFrom = (db: Db, project: string, before: number) =>
+	db
+		.select({ id: memoryParagraph.id, page: memoryParagraph.pageId })
+		.from(memoryParagraph)
+		.where(
+			and(
+				eq(memoryParagraph.projectId, project),
+				lte(memoryParagraph.createdAt, before),
+			),
+		)
+		.all();
+
+/** Every paragraph a project ever had, also those that are gone: a block the owner took over still names one. */
+const everFrom = (db: Db, project: string): string[] =>
+	db
+		.select({ id: memoryParagraphOrigin.paragraphId })
+		.from(memoryParagraphOrigin)
+		.where(eq(memoryParagraphOrigin.projectId, project))
+		.all()
+		.map((o) => o.id);
+
+/** What is noted for the pages of projects before they are deleted; read from the tables, so also with Notes off. */
+export const pageRecords = (
+	db: Db,
+	projects: string[],
+	choice: MemoryPageChoice,
+	at: number,
+): Decision[] =>
+	projects.map((project) => ({
+		kind: "pages" as const,
+		project,
+		keepMine: choice.keepMine ?? true,
+		takenToo: choice.takenToo ?? false,
+		// every paragraph it ever had, not only those a page shows as taken now: a kept version or a backup may hold one
+		taken: choice.takenToo
+			? [
+					...new Set([
+						...everFrom(db, project),
+						...paragraphsFrom(db, project, Number.MAX_SAFE_INTEGER).map(
+							(p) => p.id,
+						),
+					]),
+				]
+			: [],
+		at,
+	}));
+
 export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 	const { db, pages, notes, editor, clock } = deps;
 	const { store } = notes;
@@ -105,25 +154,8 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 	};
 
 	const paragraphsOf = (project: string, before: number) =>
-		db
-			.select({ id: memoryParagraph.id, page: memoryParagraph.pageId })
-			.from(memoryParagraph)
-			.where(
-				and(
-					eq(memoryParagraph.projectId, project),
-					lte(memoryParagraph.createdAt, before),
-				),
-			)
-			.all();
-
-	/** Every paragraph a project ever had, also those that are gone: a block the owner took over still names one. */
-	const everOf = (project: string): string[] =>
-		db
-			.select({ id: memoryParagraphOrigin.paragraphId })
-			.from(memoryParagraphOrigin)
-			.where(eq(memoryParagraphOrigin.projectId, project))
-			.all()
-			.map((o) => o.id);
+		paragraphsFrom(db, project, before);
+	const everOf = (project: string) => everFrom(db, project);
 
 	/** The owner's blocks on Memory's pages that came from these paragraphs. */
 	const takenFrom = (ids: ReadonlySet<string>): string[] =>
@@ -228,6 +260,16 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 		notes.events.emit({ kind: "tree", ids: [row.noteId] });
 	}
 
+	/** Whether the note holds words of the owner's: a line of theirs, or a title they gave it. */
+	const ownWords = (row: PageRow): boolean => {
+		const node = store.get(row.noteId);
+		return (
+			node !== undefined &&
+			(hasOwnContent(readBlocks(store, row.noteId)) ||
+				memoryTextHash(node.title) !== row.titleHash)
+		);
+	};
+
 	/** A topic page goes once neither neod nor the owner has anything on it. */
 	async function topicDone(row: PageRow): Promise<boolean> {
 		const any = db
@@ -236,12 +278,7 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 			.where(eq(memoryParagraph.pageId, row.id))
 			.get();
 		if (any) return false;
-		if (exists(row.noteId)) {
-			if (hasOwnContent(readBlocks(store, row.noteId))) return false;
-			const title = store.get(row.noteId)?.title ?? "";
-			// a title of the owner's is a word of theirs
-			if (memoryTextHash(title) !== row.titleHash) return false;
-		}
+		if (ownWords(row)) return false;
 		await forGood(row);
 		return true;
 	}
@@ -301,6 +338,17 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 					.run();
 			}
 			db.delete(memoryFlag).where(eq(memoryFlag.projectId, project)).run();
+			db.delete(memoryParagraphOff)
+				.where(eq(memoryParagraphOff.projectId, project))
+				.run();
+			db.delete(memoryCheckItem)
+				.where(
+					and(
+						eq(memoryCheckItem.kind, "drops-held"),
+						eq(memoryCheckItem.ref, project),
+					),
+				)
+				.run();
 			db.delete(memoryPageCursor)
 				.where(eq(memoryPageCursor.projectId, project))
 				.run();
@@ -333,9 +381,7 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 		for (const row of theirs) {
 			const page = pages.page(row.id);
 			if (!page) continue;
-			const mine =
-				exists(page.noteId) && hasOwnContent(readBlocks(store, page.noteId));
-			if (keepMine && mine) handOver(page);
+			if (keepMine && ownWords(page)) handOver(page);
 			else await forGood(page);
 		}
 		for (const row of touched) {
@@ -465,12 +511,8 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 					row.projectId !== null && projects.includes(row.projectId);
 				if (!theirs && !onPages.has(row.id)) continue;
 				size.pages += 1;
-				if (
-					theirs &&
-					exists(row.noteId) &&
-					hasOwnContent(readBlocks(store, row.noteId))
-				)
-					size.mine += 1;
+				const page = theirs ? pages.page(row.id) : null;
+				if (page && ownWords(page)) size.mine += 1;
 			}
 			size.paragraphs = ids.size;
 			size.taken = takenFrom(
@@ -479,25 +521,7 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 			return size;
 		},
 
-		records: (projects, choice) =>
-			projects.map((project) => ({
-				kind: "pages" as const,
-				project,
-				keepMine: choice.keepMine ?? true,
-				takenToo: choice.takenToo ?? false,
-				// every paragraph it ever had, not only those a page shows as taken now: a kept version or a backup may hold one
-				taken: choice.takenToo
-					? [
-							...new Set([
-								...everOf(project),
-								...paragraphsOf(project, Number.MAX_SAFE_INTEGER).map(
-									(p) => p.id,
-								),
-							]),
-						]
-					: [],
-				at: clock(),
-			})),
+		records: (projects, choice) => pageRecords(db, projects, choice, clock()),
 
 		async remove(projects) {
 			if (projects.length === 0) return;

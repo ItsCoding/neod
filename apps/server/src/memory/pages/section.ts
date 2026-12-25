@@ -21,10 +21,10 @@ import {
 	setting,
 } from "../../db/schema.js";
 import type { NotesService } from "../../notes/events.js";
-import { planDoc } from "./doc.js";
 import { liveNote, readBlocks } from "./notes-doc.js";
 import { readSectionIds, SECTION_KEY, type SectionIds } from "./reserved.js";
 import type { PageChange, PageRow, Pages, ParagraphChange } from "./store.js";
+import { ownerTook } from "./sync.js";
 
 // The Memory section of Notes: its folders, the owner's rules and the notes of the pages. This is what of page writing
 // touches the tree; the documents are in `sync.ts`. A note is known by its id: the owner may rename and move it. A page in
@@ -44,6 +44,13 @@ export interface Section {
 	rules(): string;
 	/** The note of a page, while it may be written. */
 	note(noteId: string): { title: string } | null;
+	/**
+	 * The topic page a title means: one that has it now, else one neod gave it (the owner renamed that one). Pages in the
+	 * trash do not count. What a write goes to and what a card names are both this one.
+	 */
+	match(title: string): { row: PageRow; title: string } | null;
+	/** Tells the tree of notes made inside a transaction of the caller's, once that is through. */
+	told(): void;
 	/** The page to write on, made if need be; null: it is in the trash, or deleted for good. */
 	page(input: EnsureInput): PageRow | null;
 	/** What an accepted answer changes, all of it or none. Returns the pages whose paragraphs changed. */
@@ -68,12 +75,17 @@ export function createSection(deps: {
 
 	/** Notes made or renamed here, told once the database holds them. */
 	let changed: string[] = [];
+	const told = () => {
+		if (db.$client.inTransaction || changed.length === 0) return;
+		const ids = changed;
+		changed = [];
+		events.emit({ kind: "tree", ids });
+	};
 	const together = <T>(task: () => T): T => {
 		if (db.$client.inTransaction) return task();
 		changed = [];
 		const result = db.transaction(task);
-		if (changed.length > 0) events.emit({ kind: "tree", ids: changed });
-		changed = [];
+		told();
 		return result;
 	};
 
@@ -152,17 +164,8 @@ export function createSection(deps: {
 				});
 			}
 			const title = titled(input.title, MEMORY_UNTITLED_TOPIC);
-			const hash = memoryTextHash(title);
-			// a title that stayed home is not known to the model: the page it names is found by the hash
-			const same = pages
-				.rows()
-				.find(
-					(row) =>
-						row.kind === "topic" &&
-						(row.titleHash === hash ||
-							note(row.noteId)?.title.toLowerCase() === title.toLowerCase()),
-				);
-			if (same && title !== MEMORY_UNTITLED_TOPIC) return writable(same);
+			const found = match(title);
+			if (found) return found.row;
 			const folder = ensure()?.topics;
 			if (!folder || !note(folder)) return null;
 			return pages.add({
@@ -173,6 +176,22 @@ export function createSection(deps: {
 				title,
 			});
 		});
+	}
+
+	function match(asked: string): { row: PageRow; title: string } | null {
+		const title = titled(asked, MEMORY_UNTITLED_TOPIC);
+		if (title === MEMORY_UNTITLED_TOPIC) return null;
+		const topics = pages.rows().flatMap((row) => {
+			const now = row.kind === "topic" ? note(row.noteId) : null;
+			return now ? [{ row, title: now.title }] : [];
+		});
+		// a title that stayed home is not known to the model: the page it names is found by the hash
+		const hash = memoryTextHash(title);
+		return (
+			topics.find((t) => t.title.toLowerCase() === title.toLowerCase()) ??
+			topics.find((t) => t.row.titleHash === hash) ??
+			null
+		);
 	}
 
 	/** Only a topic page's, and only one that is still neod's. */
@@ -215,6 +234,8 @@ export function createSection(deps: {
 
 		note,
 		page,
+		match,
+		told,
 
 		apply(changes, run, writer) {
 			return together(() => {
@@ -249,6 +270,7 @@ export function createSection(deps: {
 			const node = store.get(row.noteId);
 			if (!node) return null;
 			const paragraphs = pages.paragraphs({ page: id });
+			ownerTook({ pages, store }, [id]);
 			return {
 				id,
 				noteId: row.noteId,
@@ -259,11 +281,9 @@ export function createSection(deps: {
 					({ insertedAt: _, version: __, ...paragraph }) => paragraph,
 				),
 				flags: flagsOf(id),
-				removed: planDoc(
-					readBlocks(store, row.noteId),
-					pages.wanted(id),
-					pages.kept(),
-				).removedByOwner,
+				removed: pages
+					.takenOff({ page: id })
+					.flatMap((off) => (off.standing ? [] : [off.id])),
 				writtenAt: paragraphs.length
 					? Math.max(...paragraphs.map((p) => p.changedAt))
 					: null,

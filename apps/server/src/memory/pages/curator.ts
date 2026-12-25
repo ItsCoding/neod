@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type {
-	AttentionItem,
-	MemoryFact,
-	MemoryPageSettings,
-	MemoryRun,
-	MemoryRunNow,
-	MemoryRunReason,
+import {
+	type AttentionItem,
+	type MemoryFact,
+	type MemoryPageSettings,
+	type MemoryRun,
+	type MemoryRunNow,
+	type MemoryRunReason,
+	memoryTextHash,
 } from "@neo/shared";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -36,8 +37,9 @@ import {
 	writeRequest,
 } from "./prompt.js";
 import type { Section } from "./section.js";
-import type { Pages } from "./store.js";
+import type { PageChange, Pages } from "./store.js";
 import { type DocEditor, ownerTook, syncPage } from "./sync.js";
+import { noteHeldDrops } from "./weekly.js";
 
 // The night's run. It asks collectWrite what each project has that is new, sends one batch within the pages' own limit,
 // waits for it and applies the answers, a request and its cursor and cost in one transaction. Everything a run needs to
@@ -54,6 +56,17 @@ const LOOK_MS = 26 * 60 * 60_000;
 const NIGHTS = 3;
 const FROM_KEY = "memory.pages.from";
 const FAILING_KEY = "memory.pages.failing";
+const STORED_KEY = "memory.pages.stored";
+/** How long Anthropic keeps a batch that nobody deletes. */
+const STORED_MS = 29 * 24 * 60 * 60_000;
+/** From how many paragraphs a night's drops can be held back (`guarded`). */
+const HELD_FROM = 4;
+
+/** What a request said of a fact, to see whether it says the same when the answer comes. */
+const asSent = (fact: { state: string; text: string }) =>
+	memoryTextHash(JSON.stringify([fact.state, fact.text]));
+const saidNow = (fact: MemoryFact) =>
+	asSent({ state: fact.state, text: outgoing(fact.text) });
 
 const Failing = z.record(
 	z.string(),
@@ -83,7 +96,7 @@ export interface CuratorDeps {
 	ready(): boolean;
 	settings(): MemoryPageSettings;
 	usage: Pick<Usage, "recordPages" | "sourceMonthMicros">;
-	section: Pick<Section, "ids" | "apply" | "rules" | "note">;
+	section: Pick<Section, "ids" | "apply" | "rules" | "note" | "told">;
 	pages: Pages;
 	facts: Pick<Facts, "get" | "changed">;
 	store: Pick<NotesStore, "get" | "loadDoc" | "tree">;
@@ -106,6 +119,8 @@ export interface Curator {
 	sync(): void;
 	runNow(): Promise<RunNow>;
 	last(): MemoryRun | null;
+	/** Set while a request neod could not delete may still be stored at Anthropic. */
+	mayBeStoredUntil(): number | null;
 	/** Cancels what is out and applies nothing of it. */
 	stop(): Promise<void>;
 	/** Something of these projects is being deleted: nothing that was sent is applied, and it goes at Anthropic. */
@@ -132,7 +147,7 @@ interface Check {
 	project: string;
 	page: string;
 	mine: { n: number; hash: string }[];
-	facts: { n: number; id: string }[];
+	facts: WriteInput["facts"];
 	params: PageRequest;
 	worstMicros: number;
 }
@@ -206,6 +221,18 @@ export function createCurator(deps: CuratorDeps): Curator {
 			)
 			.all();
 
+	/** neod could not see to it that this run's batch is deleted. */
+	function keptThere(run: Run): void {
+		const noted = read(STORED_KEY);
+		write(
+			STORED_KEY,
+			Math.max(
+				typeof noted === "number" ? noted : 0,
+				run.startedAt + STORED_MS,
+			),
+		);
+	}
+
 	/** `n` counts nights, not runs. */
 	function failing(projects: (string | null)[], ok: boolean): void {
 		const now = Failing.safeParse(read(FAILING_KEY));
@@ -237,8 +264,19 @@ export function createCurator(deps: CuratorDeps): Curator {
 			]),
 		];
 	};
-	const took = (project: string) =>
-		ownerTook({ pages, store: deps.store }, pagesOf(project));
+	const took = (project: string) => {
+		const own = pages.own(project);
+		return ownerTook({ pages, store: deps.store }, [
+			...new Set([...pages.pagesWith(project), ...(own ? [own.id] : [])]),
+		]);
+	};
+
+	/** A block the owner took over is words of the project it came from: it goes only while that one may be sent. */
+	const mayBeSent = (from: ReadonlySet<string>) =>
+		[...from].every((id) => {
+			const project = pages.origin(id);
+			return project !== null && deps.allowed(project);
+		});
 
 	const sync = (ids: Iterable<string>) => {
 		for (const id of ids)
@@ -312,6 +350,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 	function mineOf(noteId: string) {
 		let left = MINE_CHARS;
 		return ownParagraphs(readBlocks(deps.store, noteId))
+			.filter((own) => mayBeSent(own.from))
 			.slice(0, MINE_PARAGRAPHS)
 			.filter((own) => {
 				left -= own.text.length;
@@ -394,7 +433,8 @@ export function createCurator(deps: CuratorDeps): Curator {
 						.insert(memoryRunSource)
 						.values({ customId: request.id, kind, n, ref, ...more })
 						.run();
-				for (const fact of input.facts) source("fact", fact.n, fact.id);
+				for (const fact of input.facts)
+					source("fact", fact.n, fact.id, { mark: asSent(fact) });
 				for (const p of input.paragraphs)
 					source("paragraph", p.n, p.id, { version: p.version });
 				for (const page of input.pages)
@@ -423,14 +463,20 @@ export function createCurator(deps: CuratorDeps): Curator {
 						worstMicros: check.worstMicros,
 					})
 					.run();
-				const source = (kind: "mine" | "fact", n: number, ref: string) =>
+				const source = (
+					kind: "mine" | "fact",
+					n: number,
+					ref: string,
+					mark?: string,
+				) =>
 					db
 						.insert(memoryRunSource)
-						.values({ customId: check.id, kind, n, ref })
+						.values({ customId: check.id, kind, n, ref, mark })
 						.run();
 				// a hash, never the words
 				for (const own of check.mine) source("mine", own.n, own.hash);
-				for (const fact of check.facts) source("fact", fact.n, fact.id);
+				for (const fact of check.facts)
+					source("fact", fact.n, fact.id, asSent(fact));
 			}
 		});
 		return run;
@@ -526,9 +572,9 @@ export function createCurator(deps: CuratorDeps): Curator {
 				.map((row) => row.id),
 		);
 		const late = clock() - run.startedAt > LOOK_MS;
-		const found = (await batches.since(run.startedAt)).filter(
-			(c) => !known.has(c.batch),
-		);
+		const found = (
+			await batches.since(Math.min(run.startedAt, clock()))
+		).filter((c) => !known.has(c.batch));
 		for (const { batch, ended } of found) {
 			if (!ended) continue;
 			try {
@@ -566,9 +612,16 @@ export function createCurator(deps: CuratorDeps): Curator {
 			again: of("again").map((s) => s.ref),
 		};
 		// the model may have written what any fact of the request said, named as a source or not
-		for (const { n, ref } of of("fact")) {
+		for (const { n, ref, mark } of of("fact")) {
 			const fact = facts.get(ref)?.fact;
-			if (!fact || fact.state === "wrong" || heldBack(fact) || !goes(fact))
+			if (
+				!fact ||
+				fact.state === "wrong" ||
+				heldBack(fact) ||
+				!goes(fact) ||
+				// reworded since: the answer may say what it said before
+				mark !== saidNow(fact)
+			)
 				return null;
 			sent.facts.push({ n, id: ref, level: fact.level, state: fact.state });
 		}
@@ -601,10 +654,9 @@ export function createCurator(deps: CuratorDeps): Curator {
 				return null;
 			sent.paragraphs.push({ n, id: ref, page, version: paragraph.version });
 		}
-		sent.removed = [...taken].flatMap((id) => {
-			const paragraph = now.get(id);
-			return paragraph ? [outgoing(paragraph.text)] : [];
-		});
+		sent.removed = pages
+			.takenOff({ project })
+			.map((paragraph) => outgoing(paragraph.text));
 		return sent;
 	}
 
@@ -651,6 +703,20 @@ export function createCurator(deps: CuratorDeps): Curator {
 			.run();
 	}
 
+	/**
+	 * A night that would take out more than half of what is shown of a project, and at least four paragraphs, takes none
+	 * out: a fact that says to do so would else empty the pages. The rest is applied, and the weekly check's list says so.
+	 */
+	function guarded(changes: PageChange[], project: string): PageChange[] {
+		const drops = changes.filter((c) => c.type === "drop").length;
+		const shown = pages
+			.paragraphs({ project })
+			.filter((p) => !pages.offByOwner(p.id)).length;
+		if (drops < HELD_FROM || drops * 2 <= shown) return changes;
+		noteHeldDrops(db, project, drops, clock());
+		return changes.filter((c) => c.type !== "drop");
+	}
+
 	/** One answer, with its cursor and its cost, or nothing of it. */
 	function settle(
 		run: Run,
@@ -661,7 +727,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 		const nothing = { pages: 0, paragraphs: 0 };
 		const project = row.projectId;
 		try {
-			return db.transaction((): Outcome => {
+			const outcome = db.transaction((): Outcome => {
 				const cost = costOf(run, row, result);
 				if (project === null || !deps.allowed(project)) {
 					done(run, row, cost, nothing);
@@ -673,7 +739,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 					done(run, row, cost, nothing);
 					return answer === undefined ? "failed" : "discarded";
 				}
-				const changes = acceptWrite(sent, answer, project);
+				const changes = guarded(acceptWrite(sent, answer, project), project);
 				const changed = section.apply(changes, run.id);
 				for (const id of changed) touched.add(id);
 				if (row.cursorAt !== null && row.cursorFact !== null) {
@@ -694,6 +760,9 @@ export function createCurator(deps: CuratorDeps): Curator {
 				});
 				return "written";
 			});
+			// pages made for this answer are there now
+			section.told();
+			return outcome;
 		} catch (error) {
 			log("memory: an answer could not be applied", error);
 			db.transaction(() => done(run, row, costOf(run, row, result), nothing));
@@ -730,7 +799,12 @@ export function createCurator(deps: CuratorDeps): Curator {
 						sources.filter((s) => s.kind === kind).map((s) => [s.n, s.ref]),
 					);
 				const mine = of("mine");
-				const named = of("fact");
+				const named = new Map(
+					sources.flatMap((s) => {
+						const fact = s.kind === "fact" ? facts.get(s.ref)?.fact : undefined;
+						return fact && s.mark === saidNow(fact) ? [[s.n, s.ref]] : [];
+					}),
+				);
 				const sent = { mine: [...mine.keys()], facts: [...named.keys()] };
 				for (const found of acceptCheck(sent, answer))
 					flags.add({
@@ -758,6 +832,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 			results = await resultsOf(run.batchId);
 		} catch (error) {
 			if (!(error instanceof BatchError && error.code === "gone")) throw error;
+			keptThere(run);
 			update(run.id, { batchRemovedAt: clock() });
 			return fail(run, "gone");
 		}
@@ -836,6 +911,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 					const found = open(run.id).length > 0 ? await identify(run) : null;
 					if (found === "wait") continue;
 					if (found === null) {
+						if (open(run.id).length > 0) keptThere(run);
 						update(run.id, { batchRemovedAt: clock() });
 						continue;
 					}
@@ -852,6 +928,8 @@ export function createCurator(deps: CuratorDeps): Curator {
 					await account({ ...run, batchId: batch });
 					await batches.remove(batch);
 				}
+				// not there for this key, which is no proof that it is nowhere
+				if (status === "gone") keptThere(run);
 				update(run.id, { batchRemovedAt: clock() });
 			} catch (error) {
 				log("memory: a batch is still to be deleted", error);
@@ -865,6 +943,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 			if (found === "wait") return;
 			if (found === null) {
 				// what it may have cost stays counted: its requests are not settled
+				keptThere(run);
 				update(run.id, { batchRemovedAt: clock() });
 				return fail(run, "api");
 			}
@@ -873,10 +952,12 @@ export function createCurator(deps: CuratorDeps): Curator {
 		}
 		if (run.state === "waiting") {
 			if (!run.batchId) return fail(run, "api");
-			if (clock() - polledAt < PAGE_POLL_MS) return;
+			// a clock that went back counts as long ago
+			if (clock() >= polledAt && clock() - polledAt < PAGE_POLL_MS) return;
 			polledAt = clock();
 			const status = await batches.status(run.batchId);
 			if (status === "gone") {
+				keptThere(run);
 				update(run.id, { batchRemovedAt: clock() });
 				return fail(run, "gone");
 			}
@@ -895,8 +976,8 @@ export function createCurator(deps: CuratorDeps): Curator {
 	function due(): boolean {
 		const now = clock();
 		const from = read(FROM_KEY);
-		if (typeof from !== "number") {
-			// switched on just now: the first run is at its next time
+		if (typeof from !== "number" || from > now) {
+			// switched on just now, or the clock was ahead: the first run is at its next time
 			write(FROM_KEY, now);
 			return false;
 		}
@@ -949,6 +1030,21 @@ export function createCurator(deps: CuratorDeps): Curator {
 			}),
 
 		last: () => readRuns(db, 1)[0] ?? null,
+
+		mayBeStoredUntil() {
+			const noted = read(STORED_KEY);
+			let until = typeof noted === "number" ? noted : 0;
+			// with no key, what is still to be deleted stays
+			if (!deps.keyed())
+				for (const run of db
+					.select()
+					.from(memoryRun)
+					.where(isNull(memoryRun.batchRemovedAt))
+					.all())
+					if (run.batchId !== null || open(run.id).length > 0)
+						until = Math.max(until, run.startedAt + STORED_MS);
+			return until > clock() ? until : null;
+		},
 
 		stop: () =>
 			serial(async () => {

@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import type { NotesLive } from "../../notes/events.js";
 import type { NotesStore } from "../../notes/store.js";
 import { plainTextOf } from "../../notes/sync.js";
-import { applyPlan, planDoc } from "./doc.js";
+import { applyPlan, planDoc, referencesIn, takenIn } from "./doc.js";
 import { liveNote, loadDoc, readBlocks } from "./notes-doc.js";
 import type { Pages } from "./store.js";
 
@@ -87,20 +87,25 @@ export function syncPage(deps: SyncDeps, pageId: string): void {
 	pages.markInserted([...plan.inserted, ...plan.insert.map((i) => i.id)]);
 }
 
-/** The paragraphs on these pages that the documents show as the owner's now: taken over, or taken out. */
+/**
+ * The paragraphs of these pages that are the owner's now: taken over, or taken out, by any hand and at any time. Read
+ * from the documents and noted for good (`Pages.observe`), also for paragraphs that are hidden or dropped just now.
+ */
 export function ownerTook(
-	deps: Pick<SyncDeps, "pages" | "store">,
+	deps: {
+		pages: Pick<Pages, "page" | "observe">;
+		store: SyncDeps["store"];
+	},
 	pageIds: string[],
 ): string[] {
 	return pageIds.flatMap((id) => {
 		const page = deps.pages.page(id);
 		if (!page || page.goneAt !== null || !deps.store.get(page.noteId))
 			return [];
-		const plan = planDoc(
-			readBlocks(deps.store, page.noteId),
-			deps.pages.wanted(page.id),
-			new Set(),
-		);
-		return [...plan.taken, ...plan.removedByOwner];
+		const blocks = readBlocks(deps.store, page.noteId);
+		return deps.pages.observe(page.id, {
+			references: new Set(referencesIn(blocks)),
+			taken: takenIn(blocks),
+		});
 	});
 }

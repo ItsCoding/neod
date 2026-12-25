@@ -99,7 +99,8 @@ export function createRemoval(deps: {
 	agentFiles?: Pick<AgentFiles, "erase">;
 	/** Memory's pages: how much of them goes with whole projects, and what is noted for them beside the deletion. */
 	pages?: {
-		size(projects: string[]): Partial<MemoryDeleteSize>;
+		/** Absent while Notes is off: there is nothing to count in. */
+		size?(projects: string[]): Partial<MemoryDeleteSize>;
 		records(projects: string[], choice: MemoryPageChoice): Decision[];
 	};
 }): Removal {
@@ -315,7 +316,7 @@ export function createRemoval(deps: {
 	): MemoryDeleteSize {
 		const whole = [...wholeFolders(what)];
 		return whole.length > 0 && deps.pages
-			? { ...size, ...deps.pages.size(whole) }
+			? { ...size, ...deps.pages.size?.(whole) }
 			: size;
 	}
 

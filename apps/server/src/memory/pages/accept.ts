@@ -7,6 +7,7 @@ import {
 	MEMORY_RULES_TITLE,
 	MEMORY_UNTITLED_TOPIC,
 	memoryTextHash,
+	paragraphLevel,
 	weakestLevel,
 } from "@neo/shared";
 import type { WriteInput } from "./input.js";
@@ -124,7 +125,7 @@ export function acceptWrite(
 				.flatMap((n) => pages.get(n)?.id ?? [])
 				.slice(0, MEMORY_PARAGRAPH_LINKS),
 			facts: sources.map((f) => f.id),
-			level: weakestLevel(sources.map((f) => f.level)),
+			level: paragraphLevel(weakestLevel(sources.map((f) => f.level))),
 		};
 		if (old) {
 			rewritten.add(old.id);

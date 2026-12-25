@@ -3431,6 +3431,31 @@ export const memoryParagraphOrigin = sqliteTable(
 	(table) => [index("memory_paragraph_origin_project_idx").on(table.projectId)],
 );
 
+/**
+ * A paragraph the owner took off a page or took over, with each fact it rested on. Kept when the paragraph is gone, so
+ * that those facts are not written on that page again until something about them changes (`mark`, a hash of the fact as
+ * it was), and never while the owner's own paragraph made from it stands there (`standing`).
+ */
+export const memoryParagraphOff = sqliteTable(
+	"memory_paragraph_off",
+	{
+		pageId: pageRef(),
+		/** No reference: the row may go. */
+		paragraphId: text("paragraph_id").notNull(),
+		factId: text("fact_id").notNull(),
+		projectId: ofProject(),
+		mark: text("mark").notNull(),
+		standing: integer("standing", { mode: "boolean" }).notNull().default(false),
+		at: integer("at").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.pageId, table.paragraphId, table.factId],
+		}),
+		index("memory_paragraph_off_project_idx").on(table.projectId),
+	],
+);
+
 export const memoryParagraphVersion = sqliteTable(
 	"memory_paragraph_version",
 	{

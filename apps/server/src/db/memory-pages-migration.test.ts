@@ -21,6 +21,7 @@ import {
 	memoryPageCursor,
 	memoryParagraph,
 	memoryParagraphFact,
+	memoryParagraphOff,
 	memoryParagraphVersion,
 	memoryRun,
 	memoryRunRequest,
@@ -40,6 +41,7 @@ const journal = () =>
 const TABLES = [
 	memoryPage,
 	memoryParagraph,
+	memoryParagraphOff,
 	memoryParagraphVersion,
 	memoryParagraphFact,
 	memoryRun,
@@ -129,6 +131,13 @@ function fill(db: Db, id: string) {
 	);
 	run(
 		db,
+		"insert into memory_paragraph_off (page_id, paragraph_id, fact_id, project_id, mark, at) values (?, ?, 'f', ?, 'h', 1)",
+		`page-${id}`,
+		`g-${id}`,
+		id,
+	);
+	run(
+		db,
 		"insert into memory_run_request (custom_id, run_id, kind, project_id, page_id, model, worst_micros) values (?, 'r', 'write', ?, ?, 'm', 1)",
 		`c-${id}`,
 		id,
@@ -163,6 +172,7 @@ const OF_A_PROJECT = [
 	"memory_paragraph",
 	"memory_paragraph_version",
 	"memory_paragraph_fact",
+	"memory_paragraph_off",
 	"memory_page_cursor",
 	"memory_flag",
 	"memory_map_place",

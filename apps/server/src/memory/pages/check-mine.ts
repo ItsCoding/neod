@@ -6,6 +6,7 @@ import { memoryFlag } from "../../db/schema.js";
 import type { NotesStore } from "../../notes/store.js";
 import { heldBack } from "../facts/permission.js";
 import type { Facts } from "../facts/store.js";
+import { takenIn } from "./doc.js";
 import { liveNote, readBlocks } from "./notes-doc.js";
 import type { Pages } from "./store.js";
 
@@ -46,15 +47,16 @@ function textOf(block: Node): string {
 	return text;
 }
 
+/** `from`: the paragraphs of neod's the block was made from, where the owner took them over. */
 export function ownParagraphs(
 	doc: unknown[],
-): { hash: string; text: string }[] {
+): { hash: string; text: string; from: Set<string> }[] {
 	return doc.flatMap((block) => {
 		if (!isNode(block) || !TEXT_BLOCKS.has(block.type as string)) return [];
 		const text = textOf(block);
 		return [...text.trim()].length < OWN_MIN
 			? []
-			: [{ hash: memoryTextHash(text), text }];
+			: [{ hash: memoryTextHash(text), text, from: takenIn([block]) }];
 	});
 }
 

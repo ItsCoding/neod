@@ -8,6 +8,7 @@ import {
 	memoryFact,
 	memoryPage,
 	memoryParagraph,
+	memoryProject,
 	memorySession,
 	setting,
 } from "../../db/schema.js";
@@ -19,7 +20,33 @@ import type { PageRow, Pages } from "./store.js";
 // costs nothing. An item holds ids, never a word; it is listed only while what it says is still so, and goes with what it
 // names. Disagreements with the owner's own sentences are not here: the night's run finds those (`check-mine.ts`).
 
-export type WeeklyKind = Exclude<MemoryCheckKind, "page-vs-own">;
+export type WeeklyKind = Exclude<MemoryCheckKind, "page-vs-own" | "drops-held">;
+
+/** A night's drops of a project's paragraphs that were not applied. The newest takes the place of an older one. */
+export function noteHeldDrops(
+	db: Db,
+	project: string,
+	count: number,
+	now: number,
+): void {
+	db.delete(memoryCheckItem)
+		.where(
+			and(
+				eq(memoryCheckItem.kind, "drops-held"),
+				eq(memoryCheckItem.ref, project),
+			),
+		)
+		.run();
+	db.insert(memoryCheckItem)
+		.values({
+			id: randomUUID(),
+			kind: "drops-held",
+			ref: project,
+			ref2: String(count),
+			foundAt: now,
+		})
+		.run();
+}
 
 export interface Found {
 	kind: WeeklyKind;
@@ -164,6 +191,14 @@ export function createWeekly(
 	};
 
 	function named(row: typeof memoryCheckItem.$inferSelect): boolean {
+		if (row.kind === "drops-held")
+			return (
+				db
+					.select({ id: memoryProject.id })
+					.from(memoryProject)
+					.where(eq(memoryProject.id, row.ref))
+					.get() !== undefined
+			);
 		if (row.kind === "facts-disagree")
 			return exists.fact(row.ref) && exists.fact(row.ref2);
 		if (row.kind === "not-confirmed") return exists.fact(row.ref);
@@ -185,8 +220,9 @@ export function createWeekly(
 		db.transaction(() => {
 			for (const row of rows()) {
 				const still = now.delete(key(row));
-				// a dismissed one is remembered as long as what it names is there
-				if (!still && row.dismissedAt === null) remove(row.id);
+				// a dismissed one is remembered as long as what it names is there. What a night noted is not looked for here
+				if (!still && row.dismissedAt === null && row.kind !== "drops-held")
+					remove(row.id);
 			}
 			for (const item of now.values())
 				db.insert(memoryCheckItem)
@@ -211,7 +247,9 @@ export function createWeekly(
 	};
 
 	function fromWeek(): MemoryCheckItem[] {
-		const open = rows().filter((row) => row.dismissedAt === null);
+		const open = rows().filter(
+			(row) => row.dismissedAt === null && row.kind !== "drops-held",
+		);
 		if (open.length === 0) return [];
 		const still = new Set(found().map(key));
 		const pages = deps.pages.rows();
@@ -252,8 +290,28 @@ export function createWeekly(
 		}));
 	}
 
+	/** What a night held back. */
+	function held(): MemoryCheckItem[] {
+		const pages = deps.pages.rows();
+		return rows()
+			.filter((row) => row.kind === "drops-held" && row.dismissedAt === null)
+			.map((row) => ({
+				id: row.id,
+				kind: "drops-held" as const,
+				foundAt: row.foundAt,
+				page: pageOf(
+					pages.find((p) => p.kind === "project" && p.project === row.ref),
+				),
+				facts: [],
+				paragraph: null,
+				textHash: null,
+				project: row.ref,
+				count: Number(row.ref2),
+			}));
+	}
+
 	const list = (): MemoryCheckItem[] =>
-		[...disagreements(), ...fromWeek()].sort(
+		[...disagreements(), ...held(), ...fromWeek()].sort(
 			(a, b) => b.foundAt - a.foundAt || a.id.localeCompare(b.id),
 		);
 
@@ -266,17 +324,18 @@ export function createWeekly(
 				.from(setting)
 				.where(eq(setting.key, FROM_KEY))
 				.get()?.value;
+			// a time later than now is of a clock that was ahead: counted from now
+			const since = typeof from === "number" && from <= now ? from : null;
 			const planned = lastPlanned(
 				now,
 				deps.at(),
 				["mon"],
 				deps.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
 			);
-			const due =
-				typeof from === "number" && planned !== null && planned > from;
+			const due = since !== null && planned !== null && planned > since;
 			if (due) run();
 			// switched on just now: the first check is on the next Monday
-			if (due || typeof from !== "number")
+			if (due || since === null)
 				db.insert(setting)
 					.values({ key: FROM_KEY, value: now, updatedAt: now })
 					.onConflictDoUpdate({

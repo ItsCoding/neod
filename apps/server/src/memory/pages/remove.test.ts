@@ -180,6 +180,19 @@ describe("forgetting a project", () => {
 		expect(node(own)?.title).toBe("The garden");
 	});
 
+	test("a title of the owner's alone is their word: the page is kept and counted", async () => {
+		const own = projectPage("p1");
+		write(own, "p1", "It plans beds.");
+		store.rename(own.noteId, "Where the beans go");
+		expect(removal.size(["p1"]).mine).toBe(1);
+		await forget("p1");
+		expect(node(own)).toMatchObject({
+			title: "Where the beans go",
+			parentId: null,
+			trashedAt: null,
+		});
+	});
+
 	test.each([
 		["with nothing of the owner's on it", undefined, undefined],
 		["when the owner does not keep their words", "my own note", false],

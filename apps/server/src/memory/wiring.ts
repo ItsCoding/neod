@@ -75,6 +75,7 @@ import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import { createMemoryMap } from "./pages/map.js";
+import { pageRecords } from "./pages/remove.js";
 import {
 	createMemoryPages,
 	type MemoryPages,
@@ -509,7 +510,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activity,
 		drawn,
 		agentFiles,
-		pages: pages?.removal,
+		// what was chosen for the pages is noted with Notes off too, to hold once it is on again
+		pages: pages?.removal ?? {
+			records: (projects, choice) => pageRecords(db, projects, choice, clock()),
+		},
 	});
 	restore.follow(removal);
 	// the pages of a project whose data goes as a whole
@@ -587,6 +591,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		pages: pages && {
 			rows: pages.pages.rows,
 			read: pages.section.read,
+			off: pages.pages.offPage,
 		},
 	});
 	const views = createViews({
