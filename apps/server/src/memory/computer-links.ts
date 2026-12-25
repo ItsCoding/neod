@@ -4,9 +4,10 @@ import type {
 	MemoryComputerLinks,
 } from "@neo/shared";
 import { importSourceOf } from "@neo/shared";
-import { asc, isNotNull } from "drizzle-orm";
+import { asc, eq, isNotNull } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
+	memoryAnswer,
 	memoryDevice,
 	memoryFact,
 	memoryImported,
@@ -29,6 +30,10 @@ export interface ComputerLinks {
 /** Thrown to take a tried change back. */
 const TRIED = Symbol("tried");
 
+/**
+ * `devices` and `projects` are ones that write nothing to the list of decisions: the database is taken back after a look,
+ * the list beside it would not be.
+ */
 export function createComputerLinks(deps: {
 	db: Db;
 	devices: Pick<Devices, "same" | "notSame">;
@@ -36,7 +41,7 @@ export function createComputerLinks(deps: {
 }): ComputerLinks {
 	const { db, devices, projects } = deps;
 
-	/** Every project a computer has stored content in. */
+	/** Every project a computer has stored content in, or a Yes or "Only facts" for: what arrives is refused too. */
 	const stored = () => {
 		const pairs = new Map<string, { project: string; device: string }>();
 		const add = (project: string | null, device: string | null) => {
@@ -68,6 +73,21 @@ export function createComputerLinks(deps: {
 			.from(memoryImported)
 			.all())
 			add(row.project, row.device);
+		for (const row of db
+			.select({
+				project: memoryAnswer.projectId,
+				device: memoryAnswer.deviceId,
+				answer: memoryAnswer.answer,
+				removedAt: memoryDevice.revokedAt,
+			})
+			.from(memoryAnswer)
+			.innerJoin(memoryDevice, eq(memoryDevice.id, memoryAnswer.deviceId))
+			.all())
+			if (
+				row.removedAt === null &&
+				(row.answer === "yes" || row.answer === "facts")
+			)
+				add(row.project, row.device);
 		return [...pairs.values()];
 	};
 

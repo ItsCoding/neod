@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
 	HelloReply,
+	MemoryAnswer,
 	MemoryId,
 	MemoryLocalId,
 	MemoryName,

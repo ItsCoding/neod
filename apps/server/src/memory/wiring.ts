@@ -974,7 +974,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		running,
 		deleteNotes,
 		claudeMem,
-		computerLinks: createComputerLinks({ db, devices, projects }),
+		// what is only looked at writes nothing to the list of decisions: it would come back after a restore
+		computerLinks: createComputerLinks({
+			db,
+			devices: createDevices({ db, tokens, clock }),
+			projects: createProjects({ db, clock, takesFacts: () => takesFacts() }),
+		}),
 		runningApp: createRunningApp({
 			db,
 			clock,

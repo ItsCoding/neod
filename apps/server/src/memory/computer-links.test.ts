@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -50,6 +50,10 @@ test("says what naming two computers the same holds back, and changes nothing", 
 		{ project, device: laptop.device, from: "all", to: "nothing" },
 	];
 	expect(await preview(change)).toEqual(effect);
+	// a look is no decision: nothing of it may come back after a restore
+	expect(
+		readFileSync(join(dir, "memory-deletions", "decisions.jsonl"), "utf8"),
+	).not.toContain('"kind":"same"');
 	expect(await links()).toMatchObject({ same: [] });
 	expect((await links()).computers.map((c) => c.name).sort()).toEqual([
 		"laptop",
@@ -67,6 +71,10 @@ test("says what naming two computers the same holds back, and changes nothing", 
 		{ project, device: laptop.device, from: "nothing", to: "all" },
 	]);
 	// the look did not take the link back
+	const noted = () =>
+		readFileSync(join(dir, "memory-deletions", "decisions.jsonl"), "utf8");
+	expect(noted().match(/"kind":"same"/g)).toHaveLength(1);
+	expect(noted()).not.toContain("notSame");
 	expect(await links()).toMatchObject({ same: [{ device: tower.device }] });
 });
 
@@ -79,15 +87,41 @@ test("says what counting the answer of now gives again, and refuses as the click
 		?.id as string;
 	const again = await app.computer("laptop", "0".repeat(32));
 	const next = again.folder("garden", folder.localId);
-	await next.answer("yes", { repository: REPOSITORY });
 	await folder.answer("facts");
+	app.h.clock.now += 1000;
+	// as the plugin does: a new connection says what it remembers before anybody is asked
+	await app.post(
+		"hello",
+		{
+			v: 1,
+			holds: [
+				{ localId: folder.localId, answer: "facts", revision: 2, age: 0 },
+			],
+			folders: [],
+		},
+		again.token,
+	);
+	app.h.clock.now += 1000;
+	await next.answer("yes", { repository: REPOSITORY });
+	// the computer's row says it is held back
+	const held = (
+		await app.get<{ id: string; heldBack?: { answer: string }[] }[]>(
+			"memory.computers.list",
+		)
+	).find((c) => c.id === again.device)?.heldBack;
+	expect(held).toMatchObject([{ project, answer: "facts" }]);
 	expect(
 		await preview({ type: "countNow", device: again.device, project }),
-	).toEqual([{ project, device: laptop.device, from: "facts", to: "all" }]);
+	).toEqual(
+		expect.arrayContaining([
+			{ project, device: laptop.device, from: "facts", to: "all" },
+			{ project, device: again.device, from: "facts", to: "all" },
+		]),
+	);
 	// nothing was counted by looking
 	expect(
 		await preview({ type: "countNow", device: again.device, project }),
-	).toHaveLength(1);
+	).toHaveLength(2);
 	await expect(
 		preview({ type: "countNow", device: again.device, project: "none" }),
 	).rejects.toThrow();

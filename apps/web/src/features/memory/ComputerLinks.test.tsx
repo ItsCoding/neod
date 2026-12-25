@@ -1,10 +1,8 @@
-import type { MemoryComputer } from "@neo/shared";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
 import { computer, DAY, NOW, project } from "./fixtures";
-import type { HeldBack } from "./held";
 import { type Api, makeApi, renderMemory } from "./test-utils";
 
 const api = vi.hoisted(() => ({}) as Api);
@@ -17,14 +15,10 @@ vi.mock("@/features/auth/ConfirmDialog", () => ({
 	},
 }));
 
-/** Made up until the server's view carries it (`held.ts`). */
-const held = (over: Partial<HeldBack> = {}): MemoryComputer =>
-	({
-		...computer(),
-		heldBack: [
-			{ project: "p-invoice", answer: "no", at: NOW - 40 * DAY, ...over },
-		],
-	}) as MemoryComputer;
+const held = (answer: "no" | "facts" = "no") =>
+	computer({
+		heldBack: [{ project: "p-invoice", answer, at: NOW - 40 * DAY }],
+	});
 
 const connection = (
 	id: string,
@@ -87,7 +81,7 @@ describe("the same computer as", () => {
 		await userEvent.selectOptions(select, "d-tower");
 		await waitFor(() =>
 			expect(dialog.textContent).toContain(
-				"invoice-tool: not searched, read or told to Claude Code.",
+				"invoice-tool: not searched, read or told to Claude Code, and nothing new is taken.",
 			),
 		);
 		expect(api.memory.computers.same.mutate).not.toHaveBeenCalled();
@@ -148,15 +142,17 @@ describe("held back until the owner confirms", () => {
 		renderMemory("/memory/computers");
 		const region = await card();
 		expect(region.textContent).toContain(
-			"An older connection said No to invoice-tool on",
+			"The same computer said No to invoice-tool over another connection on",
 		);
-		expect(region.textContent).toContain("neod gives nothing of it yet.");
+		expect(region.textContent).toContain("so nothing of its Yes is taken.");
 		await userEvent.click(
 			within(region).getByRole("button", { name: "Count the answer of now" }),
 		);
 		const dialog = await screen.findByRole("dialog");
 		await waitFor(() => expect(dialog.textContent).toContain("laptop (added"));
 		expect(dialog.textContent).toContain("until this computer says No again.");
+		expect(dialog.textContent).toContain("laptop says Yes to invoice-tool.");
+		expect(dialog.textContent).toContain("stays on it.");
 		await userEvent.click(
 			within(dialog).getByRole("button", {
 				name: "Count the answer of now",
@@ -172,9 +168,7 @@ describe("held back until the owner confirms", () => {
 	});
 
 	test("a refusal of neod is shown and nothing is counted", async () => {
-		api.memory.computers.list.query.mockResolvedValue([
-			held({ answer: "facts" }),
-		]);
+		api.memory.computers.list.query.mockResolvedValue([held("facts")]);
 		api.memory.computers.preview.query.mockRejectedValue(
 			new Error("This computer has not answered for the project"),
 		);
@@ -191,6 +185,24 @@ describe("held back until the owner confirms", () => {
 		expect(
 			within(dialog).getByRole("button", { name: "Count the answer of now" }),
 		).toHaveProperty("disabled", true);
+	});
+
+	test("after a later No, neod refuses and the window says the way on", async () => {
+		api.memory.computers.list.query.mockResolvedValue([held()]);
+		api.memory.computers.preview.query.mockRejectedValue(
+			new Error("This computer said No after that answer"),
+		);
+		renderMemory("/memory/computers");
+		await userEvent.click(
+			within(await card()).getByRole("button", {
+				name: "Count the answer of now",
+			}),
+		);
+		await waitFor(async () =>
+			expect((await screen.findByRole("dialog")).textContent).toContain(
+				"Give the answer of this computer again",
+			),
+		);
 	});
 
 	test("no line where nothing is held back", async () => {

@@ -301,11 +301,14 @@ function ImportDialog({
 	computer,
 	name,
 	projects,
+	held,
 	onClose,
 }: {
 	computer: Computer;
 	name: string;
 	projects: readonly MemoryProjectSummary[];
+	/** Projects this computer is held back in: neod takes nothing of them. */
+	held: ReadonlySet<string>;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -341,7 +344,9 @@ function ImportDialog({
 					folders,
 					why: project.blocked
 						? "you answered No to it"
-						: refusal(folders.map((f) => f.answer)),
+						: held.has(id)
+							? "held back, decide under Computers first"
+							: refusal(folders.map((f) => f.answer)),
 					notes:
 						notes.length > 0 ? notes.reduce((a, b) => a + b, 0) : undefined,
 				},
@@ -352,6 +357,7 @@ function ImportDialog({
 	const targets = projects.filter(
 		(p) =>
 			!p.blocked &&
+			!held.has(p.id) &&
 			computer.folders.every((f) => f.project !== p.id || f.answer === "yes"),
 	);
 	const names = computer.found?.names;
@@ -599,6 +605,13 @@ export function ClaudeMemCard() {
 					computer={open}
 					name={nameFor(open.device)}
 					projects={projects}
+					held={
+						new Set(
+							computers
+								?.find((c) => c.id === open.device)
+								?.heldBack?.map((h) => h.project),
+						)
+					}
 					onClose={() => setAsked(undefined)}
 				/>
 			) : null}

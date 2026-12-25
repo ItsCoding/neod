@@ -330,6 +330,15 @@ export function ProjectPage({ id }: { id: string }) {
 												<bdi>{name}</bdi>
 											</b>
 											<span className="mm-wrap">{what(part)}</span>
+											{part?.heldBack ? (
+												<span className="mm-wrap mm-held-note">
+													Held back: the same computer said{" "}
+													{part.heldBack.answer === "no" ? "No" : "Only facts"}{" "}
+													over another connection, so nothing of this answer is
+													taken.{" "}
+													<a href="/memory/computers">Decide under Computers</a>
+												</span>
+											) : null}
 										</div>
 										{part ? (
 											<span className="select mm-select">

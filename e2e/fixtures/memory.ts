@@ -94,6 +94,22 @@ export async function connectComputer(
 				},
 				token,
 			),
+		/** The random id the computer keeps for a folder, and taking over another connection's. */
+		folderId: localId,
+		sameFolder: (folder: string, id: string) => {
+			folders.set(folder, id);
+		},
+		/** As the plugin does at its first contact: the No or "Only facts" it remembers of a folder. */
+		holds: (folder: string, answer: "no" | "facts") =>
+			send(
+				"hello",
+				{
+					v: 1,
+					holds: [{ localId: localId(folder), answer, revision: 2, age: 0 }],
+					folders: [],
+				},
+				token,
+			),
 		/** What it says of its claude-mem: how much is there, or a piece of the import. */
 		claudeMem: (body: object) => send("import", { v: 1, ...body }, token),
 		/** What the computer reports about its work: tokens, limits, commits, pull requests. */

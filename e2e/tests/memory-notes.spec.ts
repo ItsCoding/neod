@@ -241,6 +241,39 @@ test("running notes, the same computer, and the two imports", async ({
 	);
 	await expect(towerCard.getByText("The same computer as")).toHaveCount(0);
 
+	// a computer connected again, after "Only facts" on the old connection: held back until counted
+	const installation = "0123456789abcdef0123456789abcdef";
+	const repository = "https://git.example.com/user/orchard";
+	const before = await connect("shed-old", installation);
+	await before.ask("orchard");
+	await before.answer("orchard", "yes", repository);
+	await before.rows("orchard", "s9", "Pruning", [
+		{ kind: "message", text: "When are the apple trees pruned?" },
+	]);
+	await before.answer("orchard", "facts", repository);
+	const after = await connect("shed", installation);
+	after.sameFolder("orchard", before.folderId("orchard"));
+	await after.holds("orchard", "facts");
+	await after.answer("orchard", "yes", repository);
+	await gotoApp(page, "/memory/computers");
+	const shed = app.getByRole("region", { name: "shed", exact: true });
+	await expect(
+		shed.getByText(
+			/said Only facts to orchard over another connection on .*, so nothing of its Yes is taken\./,
+		),
+	).toBeVisible();
+	await shed.getByRole("button", { name: "Count the answer of now" }).click();
+	const count = page.getByRole("dialog", { name: "Count the answer of now?" });
+	await expect(
+		count.getByText(/until this computer says .*No again/),
+	).toBeVisible();
+	await expect(count.getByText(/used again/).first()).toBeVisible();
+	await count.getByRole("button", { name: "Count the answer of now" }).click();
+	// counting always asks for the password
+	await confirmWithPassword(page);
+	await expect(count).toHaveCount(0);
+	await expect(shed.getByText(/over another connection/)).toHaveCount(0);
+
 	// claude-mem: what the computer found, the window, how far, the end
 	await laptop.claudeMem({
 		found: { total: 15087, folders: [], unfiled: 0 },

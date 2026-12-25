@@ -3,6 +3,7 @@ import type {
 	MemoryComputerChange,
 	MemoryComputerEffect,
 	MemoryComputerLinks,
+	MemoryHeldBack,
 } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -16,9 +17,8 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
-import { type HeldBack, heldBackOf } from "./held";
 import { UNKNOWN_COMPUTER } from "./model";
-import { memoryKeys, useLinks } from "./queries";
+import { memoryKeys, useLinks, useProjects } from "./queries";
 import { visible } from "./safe-text";
 
 // "The same computer as …" with its undo, and "count the answer of now". Each says before the click what it changes: which
@@ -26,6 +26,7 @@ import { visible } from "./safe-text";
 
 type Connection = MemoryComputerLinks["computers"][number];
 type ProjectName = (id: string) => string;
+type Held = NonNullable<MemoryComputer["heldBack"]>[number];
 
 const usePreview = (change: MemoryComputerChange | undefined) =>
 	useQuery({
@@ -64,15 +65,16 @@ function Effects({
 }) {
 	if (effects.length === 0) return <p>{none}</p>;
 	const after = {
-		all: "used again: Claude Code can search and read it, and is told it",
-		facts: "only its facts are used",
-		nothing: "not searched, read or told to Claude Code",
+		all: "used again: Claude Code can search and read it and is told it, and neod takes what is new",
+		facts: "only its facts are used, and no new conversation is taken",
+		nothing:
+			"not searched, read or told to Claude Code, and nothing new is taken",
 	};
 	return (
 		<ul className="mm-effects">
 			{effects.map((effect) => (
 				<li key={`${effect.project} ${effect.device}`}>
-					What <bdi>{words(effect.device, all)}</bdi> sent to{" "}
+					What <bdi>{words(effect.device, all)}</bdi> sent and sends to{" "}
 					<bdi>{projectName(effect.project)}</bdi>: {after[effect.to]}.
 				</li>
 			))}
@@ -158,6 +160,9 @@ function Change({
 				{wrong ? (
 					<Banner kind="error" title="Not possible">
 						{wrong}
+						{wrong.endsWith("after that answer")
+							? ". Give the answer of this computer again, on it or under Projects, then count it."
+							: ""}
 					</Banner>
 				) : null}
 			</div>
@@ -174,22 +179,30 @@ export function HeldLines({
 	projectName: ProjectName;
 }) {
 	const links = useLinks().data;
-	const [asked, setAsked] = useState<HeldBack>();
+	const projects = useProjects().data ?? [];
+	const [asked, setAsked] = useState<Held>();
 	const retryAfterConfirm = useRetryAfterConfirm();
-	const held = computer.removedAt === null ? heldBackOf(computer) : [];
+	const held = computer.removedAt === null ? (computer.heldBack ?? []) : [];
 	if (held.length === 0) return null;
 	const name = visible(computer.name);
-	const said = (answer: HeldBack["answer"]) =>
+	const said = (answer: MemoryHeldBack["answer"]) =>
 		answer === "no" ? "No" : "Only facts";
+	/** What this connection itself says of a project. */
+	const own = (project: string) =>
+		projects
+			.find((p) => p.id === project)
+			?.computers.find((c) => c.device === computer.id)?.answer === "facts"
+			? "Only facts"
+			: "Yes";
 	return (
 		<div className="mm-held">
 			{held.map((one) => (
 				<div className="mm-held-line" key={one.project}>
 					<Icon name="alert-triangle" size="sm" />
 					<span>
-						An older connection said {said(one.answer)} to{" "}
-						<bdi>{projectName(one.project)}</bdi> on {formatDate(one.at)}, so
-						neod gives nothing of it yet.
+						The same computer said {said(one.answer)} to{" "}
+						<bdi>{projectName(one.project)}</bdi> over another connection on{" "}
+						{formatDate(one.at)}, so nothing of its {own(one.project)} is taken.
 					</span>
 					<Button size="sm" onClick={() => setAsked(one)}>
 						Count the answer of now
@@ -219,9 +232,16 @@ export function HeldLines({
 					none="Nothing that is stored changes."
 				>
 					<p>
-						{name} says Yes to <bdi>{projectName(asked.project)}</bdi> now. The{" "}
-						{said(asked.answer)} of {formatDate(asked.at)} then no longer holds
-						back what was sent to it, until this computer says No again.
+						{name} says {own(asked.project)} to{" "}
+						<bdi>{projectName(asked.project)}</bdi>. That answer then counts for
+						what its other connections sent there too, in place of the{" "}
+						{said(asked.answer)} of {formatDate(asked.at)}, until this computer
+						says {asked.answer === "facts" ? "“Only facts” or " : ""}No again.
+					</p>
+					<p>
+						{name} goes on by itself at its next contact or within a quarter of
+						an hour. It sends from the moment of its answer on: what was written
+						between the {said(asked.answer)} and that stays on it.
 					</p>
 				</Change>
 			) : null}
@@ -344,9 +364,9 @@ function Name({
 			<p>
 				For a computer that was connected again as a new one. neod then takes
 				the two as one when it holds something back: the strictest answer either
-				gave for a project, No or Only facts, holds for what the other sent
-				there too. No access moves from one to the other, and neither starts to
-				send.
+				gave for a project, No or Only facts, holds for what either of them sent
+				and for what arrives from then on. No access moves from one to the
+				other, and neither starts to send.
 			</p>
 			<Field label="The same computer as" htmlFor="mm-same-as">
 				<Select
