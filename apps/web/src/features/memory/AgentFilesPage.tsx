@@ -119,7 +119,7 @@ export function AgentFilesPage() {
 	else
 		body = (
 			<>
-				<div className="mm-gap">
+				<div className="mm-gap mm-af-ban">
 					<Banner
 						kind="info"
 						action={

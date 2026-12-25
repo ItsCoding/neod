@@ -72,6 +72,16 @@ function deletionOf(mode: Mode, value: string): MemoryDelete | null {
 		: { by: "age", months: Number(value) as 1 | 3 | 6 };
 }
 
+/** What a deletion takes besides conversations, said in its dialog. By age only conversations go. */
+const KEEP_SENDING = "Computers that say Yes keep sending new conversations.";
+const alsoGoes: Record<MemoryDelete["by"], string | undefined> = {
+	project: `What computers reported about it goes too, and the files they wrote into Agent files. ${KEEP_SENDING}`,
+	device: `What this computer reported goes too, and the files it wrote into Agent files. ${KEEP_SENDING}`,
+	everything:
+		"What computers reported goes too, and the files they wrote into Agent files.",
+	age: undefined,
+};
+
 /** How often while a move or an export runs, and how long to look out for one after asking. */
 const BUSY_MS = 1_000;
 const AFTER_ASKING_MS = 6_000;
@@ -700,11 +710,7 @@ function Cards({
 				<DeleteDialog
 					title={open.title}
 					{...open.size}
-					note={
-						open.what.by === "project" || open.what.by === "device"
-							? "Computers that say Yes keep sending new conversations."
-							: undefined
-					}
+					note={alsoGoes[open.what.by]}
 					typed={open.what.by === "everything"}
 					run={() => trpcClient.memory.storage.delete.mutate(open.what)}
 					onClose={() => setOpen(undefined)}

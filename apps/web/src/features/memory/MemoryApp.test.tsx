@@ -945,6 +945,9 @@ describe("storage and settings", () => {
 		await user.click(await button("Delete…"));
 		const box = await dialog();
 		expect(box.textContent).toContain("Delete all conversations?");
+		expect(box.textContent).toContain(
+			"What computers reported goes too, and the files they wrote into Agent files.",
+		);
 		const go = within(box).getByRole("button", { name: "Delete 3 sessions" });
 		expect((go as HTMLButtonElement).disabled).toBe(true);
 		await user.type(within(box).getByRole("textbox"), "delete");
@@ -974,6 +977,10 @@ describe("storage and settings", () => {
 		expect(box.textContent).toContain("Delete conversations from laptop?");
 		expect(box.textContent).toContain(
 			"Computers that say Yes keep sending new conversations.",
+		);
+		// more than conversations goes, and the dialog says so
+		expect(box.textContent).toContain(
+			"What this computer reported goes too, and the files it wrote into Agent files.",
 		);
 	});
 

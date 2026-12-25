@@ -686,7 +686,25 @@
 .mm-pick .select,
 .mm-pick .mm-keyrow {
 	flex: none;
-	width: 250px;
+	width: 320px;
+}
+/* on a phone the choice stands below its words, and a banner's link below its text */
+@media (max-width: 719.98px) {
+	.mm-pick {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+	.mm-pick .select,
+	.mm-pick .mm-keyrow {
+		width: 100%;
+	}
+	.mm-af-ban .banner {
+		flex-wrap: wrap;
+	}
+	.mm-af-ban .banner .bt {
+		flex-basis: calc(100% - 36px);
+	}
 }
 .mm-keyrow {
 	display: flex;

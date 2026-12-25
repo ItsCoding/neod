@@ -172,7 +172,8 @@ export function TimelineSettingsCards() {
 					The timeline and usage numbers are kept without a time limit; raw
 					conversations as long as you set above. Deleting a project’s data also
 					takes it out of the timeline and out of usage, your notes on that
-					project included. Other notes stay until you delete them.
+					project included, and removes the files its computers wrote into Agent
+					files. Other notes stay until you delete them.
 				</p>
 			</Group>
 		</>
