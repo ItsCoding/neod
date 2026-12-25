@@ -1,5 +1,5 @@
 import {
-	APPROVAL_TIMEOUT,
+	type ApprovalState,
 	BUTTON_QUIET,
 	NETWORK_LABELS,
 	type Network,
@@ -21,7 +21,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { Icon } from "@/components/icons";
+import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
@@ -67,6 +67,10 @@ export const SESSION_ENDED = "Your session ended. Sign in to continue.";
 /** The command that approves a waiting device (the server prints the same one). */
 export const APPROVE_COMMAND = "sudo neo device approve";
 
+/** While more than one browser waits, a press of the button would approve none. */
+export const BUTTON_OFF =
+	"The power button is off while more than one browser waits.";
+
 type Step =
 	| { kind: "password" }
 	| { kind: "code"; challenge: string }
@@ -76,6 +80,8 @@ type Step =
 			via: "button" | "cli";
 			code: string;
 			expiresAt: number;
+			/** The network lets the owner's devices approve: the page shows the code large. */
+			devices: boolean;
 	  };
 
 /** What a finished sign-in hands to the page: the CSRF token it keeps in memory. */
@@ -163,6 +169,7 @@ export function SignInFlow({
 			via: answer.via,
 			code: answer.code,
 			expiresAt: answer.expiresAt,
+			devices: answer.devices,
 		});
 	};
 
@@ -292,10 +299,10 @@ export function SignInFlow({
 				via={step.via}
 				code={step.code}
 				expiresAt={step.expiresAt}
+				devices={step.devices}
 				network={network}
 				overlay={signedOut}
 				onSignedIn={onSignedIn}
-				onExpired={() => back(APPROVAL_TIMEOUT)}
 				onBack={() => back()}
 			/>
 		);
@@ -550,20 +557,76 @@ function SessionNote({ text }: { text: string }) {
 	);
 }
 
+/** How a wait can end, in words for the browser that waited. */
+const ENDS: Partial<
+	Record<
+		ApprovalState,
+		{
+			title: string;
+			text: string;
+			button?: string;
+			icon: IconName;
+			tone: "ok" | "bad" | "warn";
+		}
+	>
+> = {
+	approved: {
+		title: "Approved",
+		text: "Opening neod now.",
+		icon: "check",
+		tone: "ok",
+	},
+	refused: {
+		title: "This browser was not approved",
+		text: "It was refused on another device.",
+		button: "Back to sign in",
+		icon: "x",
+		tone: "bad",
+	},
+	"too-many": {
+		title: "Too many wrong codes",
+		text: "Nothing was approved.",
+		button: "Sign in again",
+		icon: "alert-triangle",
+		tone: "warn",
+	},
+	expired: {
+		title: "The code ran out",
+		text: "Sign in again to get a new one.",
+		button: "Sign in again",
+		icon: "clock",
+		tone: "warn",
+	},
+};
+
+const stillWaits = (state: ApprovalState) =>
+	state === "waiting" || state === "waiting-several";
+
+/** Gives the place up as the page goes: `keepalive` lets the request outlive the page. */
+function withdrawOnLeave(challenge: string) {
+	void fetch("/trpc/auth.approval", {
+		method: "POST",
+		keepalive: true,
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ challenge, withdraw: true }),
+	}).catch(() => {});
+}
+
 /**
- * The device is new: the host approves it (its power button, or `sudo neo device approve <code>`), whichever the network's rule and the
- * hardware allow: `via` is the server's word. The page counts down to the end of the approval and asks the server every 2 s;
- * `approved` carries the cookies, then `auth.me` hands over the CSRF token. `expired` goes back to the password.
+ * The browser is new: the owner lets it in, from a device that is approved (`devices`: the network's rule), with the power
+ * button or with `sudo neo device approve <code>`; `via` is the server's word for the last two. The page counts down and asks
+ * the server every 2 s; `approved` carries the cookies, then `auth.me` hands over the CSRF token. It says the same whether
+ * or not any device heard of it.
  */
 export function ApprovalWait({
 	challenge,
 	via,
 	code,
 	expiresAt,
+	devices = false,
 	network,
 	overlay = false,
 	onSignedIn,
-	onExpired,
 	onBack,
 }: {
 	challenge: string;
@@ -571,21 +634,39 @@ export function ApprovalWait({
 	/** What `neo device approve` takes: it approves this device and no other. */
 	code: string;
 	expiresAt: number;
+	devices?: boolean;
 	/** Shown in the host panel when known. */
 	network?: Network;
 	/** Over a desktop (the signed-out cover) rather than a page of its own. */
 	overlay?: boolean;
 	onSignedIn: (me: SignedIn) => void;
-	onExpired: () => void;
 	onBack: () => void;
 }) {
 	const [now, setNow] = useState(() => Date.now());
 	const [error, setError] = useState<string>();
+	const [state, setState] = useState<ApprovalState>("waiting");
 	// The bar drains over the time the approval had when this wait began.
 	const [total] = useState(() => Math.max(1, expiresAt - Date.now()));
 	// The polls run from one effect: the latest callbacks are read at the moment an answer arrives.
-	const latest = useRef({ onSignedIn, onExpired });
-	latest.current = { onSignedIn, onExpired };
+	const latest = useRef({ onSignedIn });
+	latest.current = { onSignedIn };
+	const open = useRef(true);
+	open.current = stillWaits(state);
+	useEffect(() => {
+		const leave = () => {
+			if (open.current) withdrawOnLeave(challenge);
+		};
+		window.addEventListener("pagehide", leave);
+		return () => window.removeEventListener("pagehide", leave);
+	}, [challenge]);
+	/** Back gives the place up, so that the next try is not held up by this one. */
+	const back = () => {
+		if (open.current)
+			void trpcClient.auth.approval
+				.mutate({ challenge, withdraw: true })
+				.catch(() => {});
+		onBack();
+	};
 
 	useEffect(() => {
 		const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -603,14 +684,11 @@ export function ApprovalWait({
 					const state = await trpcClient.auth.approval.mutate({ challenge });
 					// An approval carries the cookies: it is followed also when the wait was left meanwhile.
 					if (stopped && state !== "approved") return;
-					if (
-						state === "expired" ||
-						state === "refused" ||
-						state === "too-many"
-					) {
+					setState(state);
+					if (!stillWaits(state) && state !== "approved") {
 						stopped = true;
 						clearInterval(poll);
-						return latest.current.onExpired();
+						return;
 					}
 					if (state === "approved") {
 						stopped = true;
@@ -634,21 +712,131 @@ export function ApprovalWait({
 
 	const left = Math.max(0, expiresAt - now);
 	const byButton = via === "button";
+	// with a second browser waiting a press of the button cannot tell them apart
+	const several = state === "waiting-several";
+	const end = ENDS[state];
 	const facts: AuthFact[] = [
 		...networkFacts(network),
-		{ label: "This device", value: "New", dot: "warn" },
+		end
+			? {
+					label: "Browser",
+					value: state === "approved" ? "Approved" : "Not approved",
+					dot: state === "approved" ? "ok" : "warn",
+				}
+			: {
+					label: devices ? "Browser" : "This device",
+					value: "New",
+					dot: "warn",
+				},
 	];
+
+	if (end)
+		return (
+			<AuthScreen
+				title={end.title}
+				subtitle={<span role="status">{end.text}</span>}
+				lead={
+					<div className={`auth-ring is-${end.tone}`} aria-hidden="true">
+						<Icon name={end.icon} />
+					</div>
+				}
+				host="idle"
+				caption={location.hostname}
+				facts={facts}
+				overlay={overlay}
+			>
+				<div className="auth-stack" style={{ gap: 20 }}>
+					{error ? (
+						<p role="alert" className="auth-err">
+							{error}
+						</p>
+					) : null}
+					{end.button || error ? (
+						<Button variant="primary" block autoFocus onClick={onBack}>
+							{end.button ?? "Back to sign in"}
+						</Button>
+					) : null}
+				</div>
+			</AuthScreen>
+		);
+
+	const clock = (
+		<div>
+			<div className="auth-clock">
+				<b data-testid="approval-countdown">{mmss(left)}</b>
+				<span>{devices ? "left" : "waiting for approval"}</span>
+			</div>
+			<div className="auth-bar" aria-hidden="true">
+				<i style={{ width: `${Math.min(100, (left / total) * 100)}%` }} />
+			</div>
+		</div>
+	);
+	const command = <CommandLine command={`${APPROVE_COMMAND} ${code}`} />;
+	const problem = error ? (
+		<p role="alert" className="auth-err">
+			{error}
+		</p>
+	) : null;
+	const leave = (
+		<Button variant="ghost" block onClick={back}>
+			Back
+		</Button>
+	);
+
+	if (devices)
+		return (
+			<AuthScreen
+				title="Approve this browser"
+				subtitle="Open neod on a device you already use and type this code."
+				host={byButton && !several ? "power" : "idle"}
+				caption={location.hostname}
+				facts={facts}
+				overlay={overlay}
+			>
+				<div className="auth-stack" style={{ gap: 20 }}>
+					<div
+						className="auth-bigcode"
+						role="img"
+						aria-label={`Code ${[...code].join(" ")}`}
+					>
+						{[...code].map((letter, index) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: six fixed places
+							<span key={index}>{letter}</span>
+						))}
+					</div>
+					{clock}
+					<div className="auth-rule" />
+					<p className="auth-hint" role="status">
+						{several
+							? `${BUTTON_OFF} Or run this on the server:`
+							: byButton
+								? "Or press the power button on the server, or run this there:"
+								: "Or run this on the server:"}
+					</p>
+					{command}
+					{problem}
+					{leave}
+				</div>
+			</AuthScreen>
+		);
+
+	const button = byButton && !several;
 	return (
 		<AuthScreen
 			title="Approve this device"
-			subtitle={`This ${HOST_NOUN} does not know this browser yet. Approve it at the ${HOST_NOUN}${byButton ? ", either way" : ""}.`}
-			host={byButton ? "power" : "idle"}
-			caption={byButton ? "Press once, then let go." : location.hostname}
+			subtitle={`This ${HOST_NOUN} does not know this browser yet. Approve it at the ${HOST_NOUN}${button ? ", either way" : ""}.`}
+			host={button ? "power" : "idle"}
+			caption={button ? "Press once, then let go." : location.hostname}
 			facts={facts}
 			overlay={overlay}
 		>
 			<div className="auth-stack" style={{ gap: 20 }}>
-				{byButton ? (
+				{byButton && several ? (
+					<p className="auth-hint" role="status">
+						{BUTTON_OFF}
+					</p>
+				) : null}
+				{button ? (
 					<>
 						<div className="auth-opt">
 							<span className="n" aria-hidden="true">
@@ -663,33 +851,19 @@ export function ApprovalWait({
 					</>
 				) : null}
 				<div className="auth-opt">
-					{byButton ? (
+					{button ? (
 						<span className="n" aria-hidden="true">
 							B
 						</span>
 					) : null}
 					<div className="b">
 						<p>{RUN_CLI}</p>
-						<CommandLine command={`${APPROVE_COMMAND} ${code}`} />
+						{command}
 					</div>
 				</div>
-				<div>
-					<div className="auth-clock">
-						<b data-testid="approval-countdown">{mmss(left)}</b>
-						<span>waiting for approval</span>
-					</div>
-					<div className="auth-bar" aria-hidden="true">
-						<i style={{ width: `${Math.min(100, (left / total) * 100)}%` }} />
-					</div>
-				</div>
-				{error ? (
-					<p role="alert" className="auth-err">
-						{error}
-					</p>
-				) : null}
-				<Button variant="ghost" block onClick={onBack}>
-					Back
-				</Button>
+				{clock}
+				{problem}
+				{leave}
 			</div>
 		</AuthScreen>
 	);

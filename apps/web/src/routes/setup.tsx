@@ -110,7 +110,6 @@ function SetupPage() {
 				code={approval.code}
 				expiresAt={approval.expiresAt}
 				onSignedIn={(me) => void signedIn(me)}
-				onExpired={() => void navigate({ to: "/login" })}
 				onBack={() => void navigate({ to: "/login" })}
 			/>
 		);

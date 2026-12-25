@@ -396,6 +396,32 @@
 	color: var(--accent);
 }
 
+.auth-ring.is-ok {
+	border-color: transparent;
+	background: var(--ok-soft);
+	color: var(--ok);
+}
+
+.auth-ring.is-bad {
+	border-color: transparent;
+	background: var(--bad-pill);
+	color: var(--bad);
+}
+
+.auth-ring.is-warn {
+	border-color: transparent;
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+
+.auth-in.is-centred {
+	text-align: center;
+}
+
+.auth-in.is-centred .auth-ring {
+	margin: 0 auto 16px;
+}
+
 .auth-pk p {
 	margin: 0;
 }
@@ -657,4 +683,36 @@ body:has(.auth-overlay) input[type="password"]:not(.auth-overlay input) {
 	.auth-splash .auth-mark {
 		animation: none;
 	}
+}
+
+/* The code of a waiting browser, read off the screen and typed somewhere else: two groups of three. */
+.auth-bigcode {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr) 8px repeat(3, 1fr);
+	gap: 8px;
+}
+
+.auth-bigcode span {
+	display: grid;
+	place-items: center;
+	height: 64px;
+	border: 1px solid var(--accent-line);
+	border-radius: var(--r-md);
+	background: var(--accent-soft);
+	font-family: var(--font-mono);
+	font-size: 32px;
+	font-weight: 600;
+	text-transform: uppercase;
+}
+
+.auth-bigcode span:nth-child(4) {
+	grid-column: 5;
+}
+
+.auth-bigcode span:nth-child(5) {
+	grid-column: 6;
+}
+
+.auth-bigcode span:nth-child(6) {
+	grid-column: 7;
 }
