@@ -107,6 +107,9 @@ export class MapEngine {
 		listen("pointercancel", (e) => this.up(e));
 		listen("pointerleave", () => this.setHover(null));
 		listen("keydown", (e) => this.key(e));
+		// the key line shows while the drawing has the keyboard: names make room for it
+		listen("focus", () => this.wake());
+		listen("blur", () => this.wake());
 		listen(
 			"wheel",
 			(e) => {

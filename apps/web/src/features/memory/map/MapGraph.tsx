@@ -166,7 +166,7 @@ export function MapGraph({
 					))}
 				</ul>
 			</details>
-			<div className="mm-gkeys" aria-hidden="true">
+			<div className="mm-gkeys" aria-hidden="true" data-map-reserve>
 				<kbd>←↑→↓</kbd> move along lines <kbd>Enter</kbd> open <kbd>+</kbd>
 				<kbd>−</kbd> zoom <kbd>0</kbd> show all <kbd>Esc</kbd> back
 			</div>

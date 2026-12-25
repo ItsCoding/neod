@@ -143,6 +143,13 @@
 	margin-left: auto;
 	white-space: nowrap;
 }
+/* a long project name is one line of the head, not the whole row */
+.mm-row-h bdi {
+	max-width: 16em;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
 .mm-row-k {
 	color: var(--fg-2);
 	font-weight: 500;
@@ -507,6 +514,10 @@
 }
 
 @media (max-width: 719.98px) {
+	/* the chips wrap: a rule between them would end a line */
+	.mm-sep {
+		display: none;
+	}
 	.mm-glegend ul {
 		grid-template-columns: repeat(2, auto);
 	}
