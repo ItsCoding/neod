@@ -1,11 +1,10 @@
 // A code block in the language "mermaid": its text on the left, the drawing on the right. The drawing is a picture from a
 // blob address, so that nothing in it can act; the text stays the thing that is stored and edited.
 import { DIFF_KEY } from "@neo/shared";
-import { PathApi, type TElement } from "platejs";
+import type { TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
-	useEditorSelector,
 	usePluginOption,
 } from "platejs/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -20,6 +19,7 @@ import {
 	useSeen,
 	useShowsAll,
 } from "../use-drawn";
+import { useHoldsCursor } from "../use-holds-cursor";
 import "./drawn.css";
 
 /** The pause in typing after which the drawing is made again. */
@@ -114,14 +114,7 @@ export function DiagramElement({
 	const element = props.element as TElement;
 	const showsAll = useShowsAll();
 	const [only, setOnly] = useState(false);
-	const holdsCursor = useEditorSelector(
-		(editor) => {
-			const at = editor.api.findPath(element);
-			const cursor = editor.selection?.anchor.path;
-			return !!at && !!cursor && PathApi.isAncestor(at, cursor);
-		},
-		[element],
-	);
+	const holdsCursor = useHoldsCursor(element);
 	// The search shows a match in the text.
 	const revealed = usePluginOption(RevealPlugin, "open").includes(
 		keyOf(element),

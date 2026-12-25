@@ -1,3 +1,4 @@
+import { NodeApi } from "platejs";
 // The headings of the page: as a block in it, and on a wide screen at its side.
 import {
 	PlateElement,
@@ -54,6 +55,8 @@ function HeadingList({
 
 export function ContentsElement(props: PlateElementProps) {
 	const headings = useHeadings();
+	// Nothing is typed into it; what is in it anyway (another program's doing) is not kept from being seen.
+	const own = NodeApi.string(props.element);
 	return (
 		<PlateElement
 			{...props}
@@ -77,6 +80,7 @@ export function ContentsElement(props: PlateElementProps) {
 						</p>
 					</nav>
 				)}
+				{own ? <p>{own}</p> : null}
 			</div>
 			{props.children}
 		</PlateElement>

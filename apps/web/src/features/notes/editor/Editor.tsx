@@ -5,6 +5,7 @@ import { Plate, type PlateEditor, usePlateEditor } from "platejs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
+import { PageGuard } from "@/features/notes/editor/ui/guard";
 import type { CollabState, LiveState, NotesProvider } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
 import { type Peer, watchPeers } from "./peers";
@@ -112,6 +113,7 @@ export function LocalNoteEditor({
 	value = EMPTY_VALUE,
 	onChange,
 	onReady,
+	onHistory,
 	env,
 	readOnly,
 	fullWidth,
@@ -119,6 +121,7 @@ export function LocalNoteEditor({
 	value?: Value;
 	onChange?: (value: Value) => void;
 	onReady?: (editor: PlateEditor) => void;
+	onHistory?: () => void;
 	env?: Partial<NoteEditorEnv>;
 	readOnly?: boolean;
 	fullWidth?: boolean;
@@ -138,13 +141,15 @@ export function LocalNoteEditor({
 	return (
 		<NoteEditorContext.Provider value={context}>
 			<TooltipProvider delayDuration={300}>
-				<Plate
-					editor={editor}
-					onChange={({ value: next }) => onChange?.(next)}
-					readOnly={readOnly}
-				>
-					<EditorSurface fullWidth={fullWidth} />
-				</Plate>
+				<PageGuard onHistory={onHistory}>
+					<Plate
+						editor={editor}
+						onChange={({ value: next }) => onChange?.(next)}
+						readOnly={readOnly}
+					>
+						<EditorSurface fullWidth={fullWidth} />
+					</Plate>
+				</PageGuard>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
 	);
@@ -156,10 +161,12 @@ function CollabPlate({
 	env,
 	autoFocus,
 	onPage,
+	onHistory,
 	onEditorReady,
 	fullWidth,
 }: {
 	onPage?: (page: PageNow | null) => void;
+	onHistory?: () => void;
 	onEditorReady?: (editor: PlateEditor, keep: () => Kept) => void;
 	doc: NoteDoc;
 	fullWidth?: boolean;
@@ -286,15 +293,17 @@ function CollabPlate({
 	return (
 		<NoteEditorContext.Provider value={context}>
 			<TooltipProvider delayDuration={300}>
-				<Plate
-					editor={editor}
-					onValueChange={() => {
-						for (const listener of listeners.current) listener();
-					}}
-					readOnly={readOnly}
-				>
-					<EditorSurface fullWidth={fullWidth} onDrawn={setEditable} />
-				</Plate>
+				<PageGuard onHistory={onHistory}>
+					<Plate
+						editor={editor}
+						onValueChange={() => {
+							for (const listener of listeners.current) listener();
+						}}
+						readOnly={readOnly}
+					>
+						<EditorSurface fullWidth={fullWidth} onDrawn={setEditable} />
+					</Plate>
+				</PageGuard>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
 	);
@@ -309,6 +318,7 @@ export function NoteEditor({
 	onLive,
 	onPeers,
 	onPage,
+	onHistory,
 	onEditorReady,
 	autoFocus,
 	fullWidth,
@@ -324,6 +334,8 @@ export function NoteEditor({
 	onEditorReady?: (editor: PlateEditor, keep: () => Kept) => void;
 	/** Told how to read the page as it is now (its version history compares with it). */
 	onPage?: (page: PageNow | null) => void;
+	/** Opens the page's earlier versions: offered when the page cannot be shown. */
+	onHistory?: () => void;
 	noteId: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
@@ -408,6 +420,7 @@ export function NoteEditor({
 					key={doc.ydoc.guid}
 					onEditorReady={onEditorReady}
 					onPage={onPage}
+					onHistory={onHistory}
 					readOnly={readOnly || noChanges || FINAL.includes(state)}
 				/>
 			) : null}

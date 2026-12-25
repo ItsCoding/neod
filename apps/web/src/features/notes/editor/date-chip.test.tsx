@@ -89,22 +89,24 @@ describe("a date chip", () => {
 		expect(withoutOwnIds(content(), page)).toEqual(page);
 	});
 
-	it("is changed in a field", async () => {
-		const { content } = await open(page);
+	const field = () => screen.getByLabelText("Day");
+	const choose = (day: string) =>
+		act(async () => fireEvent.change(field(), { target: { value: day } }));
+	const enter = () =>
+		act(async () => fireEvent.keyDown(field(), { key: "Enter" }));
+
+	it("is changed in a field, which writes when it closes", async () => {
+		const { content, changes } = await open(page);
 		fireEvent.click(chip());
-		await act(async () =>
-			fireEvent.change(screen.getByLabelText("Day"), {
-				target: { value: "2027-03-01" },
-			}),
-		);
-		expect(content()[0]?.children?.[1]).toEqual(date("2027-03-01"));
+		await choose("2027-03-01");
+		expect(changes()).toBe(0);
+		await enter();
+		expect(content()[0]?.children?.[1]).toMatchObject(date("2027-03-01"));
 		// an emptied field keeps the day
-		await act(async () =>
-			fireEvent.change(screen.getByLabelText("Day"), {
-				target: { value: "" },
-			}),
-		);
-		expect(content()[0]?.children?.[1]).toEqual(date("2027-03-01"));
+		fireEvent.click(chip());
+		await choose("");
+		await enter();
+		expect(content()[0]?.children?.[1]).toMatchObject(date("2027-03-01"));
 	});
 
 	it("has no field for someone who may only look", async () => {

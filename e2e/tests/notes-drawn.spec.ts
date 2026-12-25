@@ -178,6 +178,18 @@ test("boxes, formulas, a diagram, tabs and columns are made, drawn and synced, w
 		.getByRole("tab", { name: "build-vm" })
 		.dragTo(page.getByRole("tab", { name: "Tab 2" }));
 	await expect(page.getByRole("tab").first()).toHaveText("build-vm");
+	// from the bar into the tab and back, with the keyboard alone
+	await page.getByRole("tab", { name: "build-vm" }).press("ArrowDown");
+	await page.keyboard.type("From the bar. ");
+	await expect(editor(page)).toContainText("From the bar.");
+	await page.keyboard.press("Alt+F10");
+	await expect(page.getByRole("tab", { name: "build-vm" })).toBeFocused();
+	await page.keyboard.press("ArrowRight");
+	await page.getByRole("tab", { name: "Tab 2" }).press("Escape");
+	await page.keyboard.type("Into the second. ");
+	await expect(editor(page)).toContainText("Into the second.");
+	await page.keyboard.press("Alt+F10");
+	await page.getByRole("tab", { name: "Tab 2" }).press("ArrowLeft");
 
 	await expect(status(page)).toContainText("Synced");
 	const other = await context.newPage();
@@ -289,4 +301,77 @@ test("boxes, a diagram and tabs can be read and used on the phone", async ({
 		),
 	).toBeLessThanOrEqual(0);
 	expect(faults).toEqual([]);
+});
+
+test("a formula or a diagram nested hundreds deep is said, and the page stays usable", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Deep");
+	const formula = async (tex: string) => {
+		await toEnd(page);
+		await page.keyboard.type("$$ ");
+		const field = page.getByRole("textbox", { name: "Formula (KaTeX)" });
+		await expect(field).toBeFocused();
+		await field.fill(tex);
+		await field.press("Enter");
+	};
+	await formula(`${"\\sqrt{".repeat(280)}x${"}".repeat(280)}`);
+	await expect(editor(page)).toContainText("nested too deeply");
+	// the deepest that is drawn
+	await formula(`${"\\sqrt{".repeat(29)}x${"}".repeat(29)}`);
+	await expect(editor(page).locator(".katex")).toBeVisible({ timeout: 5000 });
+
+	await toEnd(page);
+	await slash(page, "Diagram");
+	const source = editor(page).locator("pre").last();
+	await expect(source).toBeVisible();
+	await source.click();
+	await page.keyboard.press("ControlOrMeta+a");
+	const lines = [
+		"flowchart TD",
+		...Array.from({ length: 300 }, (_, i) => `subgraph s${i}`),
+		"a-->b",
+		...Array.from({ length: 300 }, () => "end"),
+	];
+	await page.keyboard.insertText(lines.join("\n"));
+
+	await expect(editor(page)).toContainText("subgraph s299");
+	// reloaded, with all of it in the page
+	await expect(status(page)).toContainText("Synced");
+	await page.reload();
+	await expect(editor(page)).toContainText("nested too deeply");
+	// longer than the worker is given to draw
+	await page.waitForTimeout(8000);
+	await editor(page).click();
+	await toEnd(page);
+	await page.keyboard.type("still here");
+	await expect(editor(page)).toContainText("still here");
+});
+
+test("a kind of diagram that was never loaded waits for the connection", async ({
+	page,
+	context,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Kinds");
+	await slash(page, "Diagram");
+	const drawn = page.getByRole("img", { name: /^Diagram \(/ });
+	await expect(drawn).toBeVisible();
+
+	await context.setOffline(true);
+	await editor(page).locator("pre").first().click();
+	await page.keyboard.press("ControlOrMeta+a");
+	await page.keyboard.insertText(
+		"mindmap\n  root((beans))\n    sow\n    water",
+	);
+	const fault = editor(page).locator(".nt-diagram-fault");
+	await expect(fault).toContainText("has not been loaded on this device");
+
+	await context.setOffline(false);
+	await expect(drawn).toHaveAccessibleName(/mindmap/, { timeout: 15_000 });
 });

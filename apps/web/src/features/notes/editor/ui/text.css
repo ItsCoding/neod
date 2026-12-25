@@ -37,66 +37,82 @@ html[data-theme="light"] {
 	--cb-red: rgb(240 70 80 / 0.16);
 }
 
-[data-text-color="gray"] {
+.notes-editor [data-text-color="gray"],
+.nt-swatches [data-text-color="gray"] {
 	color: var(--c-gray);
 }
-[data-text-color="brown"] {
+.notes-editor [data-text-color="brown"],
+.nt-swatches [data-text-color="brown"] {
 	color: var(--c-brown);
 }
-[data-text-color="orange"] {
+.notes-editor [data-text-color="orange"],
+.nt-swatches [data-text-color="orange"] {
 	color: var(--c-orange);
 }
-[data-text-color="yellow"] {
+.notes-editor [data-text-color="yellow"],
+.nt-swatches [data-text-color="yellow"] {
 	color: var(--c-yellow);
 }
-[data-text-color="green"] {
+.notes-editor [data-text-color="green"],
+.nt-swatches [data-text-color="green"] {
 	color: var(--c-green);
 }
-[data-text-color="blue"] {
+.notes-editor [data-text-color="blue"],
+.nt-swatches [data-text-color="blue"] {
 	color: var(--c-blue);
 }
-[data-text-color="purple"] {
+.notes-editor [data-text-color="purple"],
+.nt-swatches [data-text-color="purple"] {
 	color: var(--c-purple);
 }
-[data-text-color="red"] {
+.notes-editor [data-text-color="red"],
+.nt-swatches [data-text-color="red"] {
 	color: var(--c-red);
 }
 
-[data-text-bg] {
+.notes-editor [data-text-bg] {
 	border-radius: 3px;
 }
-[data-text-bg="gray"] {
+.notes-editor [data-text-bg="gray"],
+.nt-swatches [data-text-bg="gray"] {
 	background: var(--cb-gray);
 }
-[data-text-bg="brown"] {
+.notes-editor [data-text-bg="brown"],
+.nt-swatches [data-text-bg="brown"] {
 	background: var(--cb-brown);
 }
-[data-text-bg="orange"] {
+.notes-editor [data-text-bg="orange"],
+.nt-swatches [data-text-bg="orange"] {
 	background: var(--cb-orange);
 }
-[data-text-bg="yellow"] {
+.notes-editor [data-text-bg="yellow"],
+.nt-swatches [data-text-bg="yellow"] {
 	background: var(--cb-yellow);
 }
-[data-text-bg="green"] {
+.notes-editor [data-text-bg="green"],
+.nt-swatches [data-text-bg="green"] {
 	background: var(--cb-green);
 }
-[data-text-bg="blue"] {
+.notes-editor [data-text-bg="blue"],
+.nt-swatches [data-text-bg="blue"] {
 	background: var(--cb-blue);
 }
-[data-text-bg="purple"] {
+.notes-editor [data-text-bg="purple"],
+.nt-swatches [data-text-bg="purple"] {
 	background: var(--cb-purple);
 }
-[data-text-bg="red"] {
+.notes-editor [data-text-bg="red"],
+.nt-swatches [data-text-bg="red"] {
 	background: var(--cb-red);
 }
 
-:where(.notes-editor) [data-align="center"] {
+.notes-editor [data-align="center"] {
 	text-align: center;
 }
-:where(.notes-editor) [data-align="right"] {
+.notes-editor [data-align="right"] {
 	text-align: right;
 }
-:where(.notes-editor) [data-align="justify"] {
+.notes-editor [data-align="justify"] {
 	text-align: justify;
 }
 
@@ -272,6 +288,11 @@ html[data-theme="light"] {
 	background: var(--warn, #d9a520);
 	color: #111;
 }
+/* coloured, marked or linked text inside a match takes the match's own colours, or it could not be read */
+.notes-editor [data-find="current"] * {
+	background: transparent;
+	color: #111;
+}
 
 /* the "/" menu: three columns, on a phone a sheet from the bottom */
 .nt-slash.nt-slash {
@@ -383,4 +404,25 @@ html[data-theme="light"] {
 	display: block;
 	max-width: min(280px, 90vw);
 	font-size: 13px;
+}
+
+/* a block, or the page, that cannot be drawn */
+.notes-editor .nt-broken-note {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 8px;
+	border: 1px dashed var(--line);
+	border-radius: 6px;
+	color: var(--fg-3);
+	font-size: 13px;
+	user-select: none;
+}
+.nt-broken-page {
+	display: grid;
+	gap: 10px;
+	justify-items: start;
+	max-width: 46ch;
+	margin: 32px auto;
+	padding: 0 16px;
 }

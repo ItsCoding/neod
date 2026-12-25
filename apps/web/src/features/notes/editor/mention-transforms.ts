@@ -1,4 +1,5 @@
 // How mentions and live cards are put into a page and changed. What is stored stands in `@neo/shared` notes-mentions.
+
 import {
 	type MentionKind,
 	mentionElement,
@@ -8,6 +9,7 @@ import {
 } from "@neo/shared";
 import { KEYS, NodeApi, PathApi, type TElement } from "platejs";
 import type { PlateEditor } from "platejs/react";
+import { makeRoom } from "@/features/notes/editor/room";
 
 /** The "@" that is being typed. It is gone once something is picked; an older editor leaves it as it is. */
 export const MENTION_INPUT = "mention_input";
@@ -21,6 +23,7 @@ export const mentionInput = (card: boolean) => ({
 });
 
 function insertInput(editor: PlateEditor, card: boolean) {
+	makeRoom(editor, card ? "card" : "inline");
 	// Only the device that typed it takes the keyboard.
 	const user = (editor.meta as { userId?: string }).userId;
 	editor.tf.insertNodes({
@@ -53,6 +56,7 @@ export function putCard(
 	ref: string,
 	name: string,
 ) {
+	makeRoom(editor, "card");
 	const block = editor.api.block<TElement>();
 	if (!block) return;
 	const [node, path] = block;

@@ -9,12 +9,11 @@ import {
 	LightbulbIcon,
 	TriangleAlertIcon,
 } from "lucide-react";
-import { PathApi, type TElement } from "platejs";
+import type { TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
 	useEditorRef,
-	useEditorSelector,
 	usePluginOption,
 	useReadOnly,
 } from "platejs/react";
@@ -29,6 +28,7 @@ import {
 import { BOX_KINDS, type BoxKind, boxKind } from "../drawn-transforms";
 import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
+import { useHoldsCursor } from "../use-holds-cursor";
 import "./drawn.css";
 
 export const BOX_LOOKS: Record<
@@ -72,14 +72,7 @@ export function BoxElement({
 		keyOf(element),
 	);
 	// A cursor that is in a folded box (a search, an undo) has to be seen.
-	const holdsCursor = useEditorSelector(
-		(e) => {
-			const at = e.api.findPath(element);
-			const cursor = e.selection?.anchor.path;
-			return !!at && !!cursor && PathApi.isAncestor(at, cursor);
-		},
-		[element],
-	);
+	const holdsCursor = useHoldsCursor(element);
 	const stored = element.folded === true;
 	const folded =
 		!showsAll &&

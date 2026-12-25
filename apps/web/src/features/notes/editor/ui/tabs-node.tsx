@@ -7,17 +7,17 @@ import {
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { PathApi, type TElement } from "platejs";
+import { ElementApi, PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
 	useEditorRef,
-	useEditorSelector,
 	usePath,
 	usePluginOption,
 	useReadOnly,
 } from "platejs/react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -33,6 +33,7 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@/features/notes/editor/ui/dropdown-menu";
+import { useNoteEditorEnv } from "../context";
 import {
 	addTab,
 	moveTab,
@@ -43,6 +44,8 @@ import {
 } from "../drawn-transforms";
 import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
+import { useHoldsCursor } from "../use-holds-cursor";
+import { Broken } from "./guard";
 import "./drawn.css";
 
 /** The tab that is dragged. Its own kind, so that nothing else takes it. */
@@ -50,13 +53,16 @@ const DRAGGED = "application/x-neo-tab";
 
 /** Which tab is shown; null: all of them. */
 const Shown = createContext<number | null>(null);
+/** Told by a tab that the cursor came into it. */
+const CursorIn = createContext<(index: number) => void>(() => {});
 
 export function TabsElement(props: PlateElementProps) {
 	const editor = useEditorRef();
 	const readOnly = useReadOnly();
 	const showsAll = useShowsAll();
 	const element = props.element as TElement;
-	const tabs = element.children as TElement[];
+	// Only elements are tabs: two devices that each delete one of two leave an empty text behind.
+	const tabs = element.children.filter(ElementApi.isElement) as TElement[];
 	// By id, so that the same tab stays chosen when another device adds or moves one.
 	const [chosen, setChosen] = useState<{ id?: unknown; index: number }>({
 		index: 0,
@@ -64,29 +70,38 @@ export function TabsElement(props: PlateElementProps) {
 	const byId = tabs.findIndex((tab) => !!tab.id && tab.id === chosen.id);
 	const active =
 		byId >= 0 ? byId : Math.max(0, Math.min(chosen.index, tabs.length - 1));
-	const [renaming, setRenaming] = useState(false);
-	const [asking, setAsking] = useState(false);
+	// Which tab a name field, a dialog or the menu is about: by the tab, never by its place, which other devices change.
+	const [renaming, setRenaming] = useState<unknown>(null);
+	const [asking, setAsking] = useState<unknown>(null);
+	const menuFor = useRef<unknown>(null);
+	/** The place the keyboard goes to after a tab was deleted. */
+	const deleted = useRef<number | null>(null);
+	const { notify } = useNoteEditorEnv();
+	const placeOf = (key: unknown) =>
+		key == null ? -1 : tabs.findIndex((tab) => keyOf(tab) === key);
+	const renamed = placeOf(renaming);
+	const asked = placeOf(asking);
+	const gone = () => notify("That tab is not there any more.", "info");
+	const lost =
+		(renaming != null && renamed < 0) || (asking != null && asked < 0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: said once, when it goes
+	useEffect(() => {
+		if (!lost) return;
+		setRenaming(null);
+		setAsking(null);
+		gone();
+	}, [lost]);
+	/** Runs for the tab the menu was opened for, or says that it is gone. */
+	const forTab = (run: (index: number) => void) => {
+		const index = placeOf(menuFor.current);
+		if (index < 0) gone();
+		else run(index);
+	};
 	const bar = useRef<HTMLDivElement>(null);
 	const show = (index: number) => {
 		setChosen({ id: tabs[index]?.id, index });
-		setRenaming(false);
+		setRenaming(null);
 	};
-
-	// The tab the cursor is in is the one that is shown (an undo, a search, the arrow keys).
-	const cursorTab = useEditorSelector(
-		(e) => {
-			const at = e.api.findPath(element);
-			const cursor = e.selection?.anchor.path;
-			return at && cursor && PathApi.isAncestor(at, cursor)
-				? (cursor[at.length] ?? -1)
-				: -1;
-		},
-		[element],
-	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the cursor moves to another tab
-	useEffect(() => {
-		if (cursorTab >= 0 && cursorTab !== active) show(cursorTab);
-	}, [cursorTab]);
 
 	// Gone to from the list of headings or the search.
 	const revealed = usePluginOption(RevealPlugin, "open");
@@ -96,11 +111,31 @@ export function TabsElement(props: PlateElementProps) {
 		if (index >= 0) show(index);
 	}, [revealed]);
 
+	/** The keyboard into a tab: where the cursor was if it is in it, else at its start. */
+	const into = (index: number) => {
+		const path = editor.api.findPath(element);
+		if (!path) return;
+		// at once, so that the next key already lands in the tab
+		flushSync(() => show(index));
+		const at = [...path, index];
+		const here = editor.selection?.anchor.path;
+		if (!here || !PathApi.isAncestor(at, here))
+			editor.tf.select(editor.api.start([...at, 1]) as never);
+		editor.tf.focus();
+	};
 	const focusTab = (index: number) =>
 		bar.current?.querySelectorAll<HTMLElement>('[role="tab"]')[index]?.focus();
 	const choose = (index: number) => {
 		// A cursor in the tab that goes out of sight would bring it back.
-		if (cursorTab >= 0 && cursorTab !== index) editor.tf.deselect();
+		const at = editor.api.findPath(element);
+		const cursor = editor.selection?.anchor.path;
+		if (
+			at &&
+			cursor &&
+			PathApi.isAncestor(at, cursor) &&
+			cursor[at.length] !== index
+		)
+			editor.tf.deselect();
 		show(index);
 	};
 	const move = (from: number, to: number) => {
@@ -110,6 +145,8 @@ export function TabsElement(props: PlateElementProps) {
 	};
 	const current = tabs[active];
 	const name = current ? tabName(current, active) : "";
+
+	if (tabs.length === 0) return <Broken {...props} />;
 
 	return (
 		<PlateElement {...props} className="nt-tabs my-1.5 rounded-md">
@@ -122,16 +159,17 @@ export function TabsElement(props: PlateElementProps) {
 						role="tablist"
 					>
 						{tabs.map((tab, index) =>
-							renaming && index === active ? (
+							index === renamed ? (
 								<input
 									aria-label="Name of the tab"
 									// biome-ignore lint/a11y/noAutofocus: the field was asked for
 									autoFocus
 									className="nt-tab-name"
 									defaultValue={tabName(tab, index)}
+									onFocus={(event) => event.target.select()}
 									key={(tab.id as string) ?? index}
 									maxLength={100}
-									onBlur={() => setRenaming(false)}
+									onBlur={() => setRenaming(null)}
 									onChange={(event) =>
 										renameTab(editor, tab, event.target.value)
 									}
@@ -139,7 +177,7 @@ export function TabsElement(props: PlateElementProps) {
 										event.stopPropagation();
 										if (event.key !== "Enter" && event.key !== "Escape") return;
 										event.preventDefault();
-										setRenaming(false);
+										setRenaming(null);
 										setTimeout(() => focusTab(index), 0);
 									}}
 								/>
@@ -150,7 +188,7 @@ export function TabsElement(props: PlateElementProps) {
 									draggable={!readOnly}
 									key={(tab.id as string) ?? index}
 									onClick={() => {
-										if (index === active && !readOnly) setRenaming(true);
+										if (index === active && !readOnly) setRenaming(keyOf(tab));
 										else choose(index);
 									}}
 									onDragOver={(event) => {
@@ -160,7 +198,10 @@ export function TabsElement(props: PlateElementProps) {
 									}}
 									onDragStart={(event) => {
 										event.stopPropagation();
-										event.dataTransfer.setData(DRAGGED, String(index));
+										event.dataTransfer.setData(
+											DRAGGED,
+											String(tab.id ?? index),
+										);
 										event.dataTransfer.effectAllowed = "move";
 									}}
 									onDrop={(event) => {
@@ -168,7 +209,11 @@ export function TabsElement(props: PlateElementProps) {
 										if (!from || readOnly) return;
 										event.preventDefault();
 										event.stopPropagation();
-										move(Number(from), index);
+										const at = tabs.findIndex(
+											(each, i) => String(each.id ?? i) === from,
+										);
+										if (at < 0) gone();
+										else move(at, index);
 									}}
 									// Before the editor's shortcuts, which listen on the text and keep the arrows.
 									onKeyDownCapture={(event) => {
@@ -178,7 +223,14 @@ export function TabsElement(props: PlateElementProps) {
 												: event.key === "ArrowLeft"
 													? -1
 													: 0;
-										if (step) {
+										const back =
+											event.key === "ArrowDown" ||
+											event.key === "Escape" ||
+											(event.key === "F10" && event.altKey);
+										if (back) {
+											event.preventDefault();
+											into(index);
+										} else if (step) {
 											event.preventDefault();
 											const to = index + step;
 											if (to < 0 || to >= tabs.length) return;
@@ -188,11 +240,11 @@ export function TabsElement(props: PlateElementProps) {
 										} else if (event.key === "F2" && !readOnly) {
 											event.preventDefault();
 											show(index);
-											setRenaming(true);
+											setRenaming(keyOf(tab));
 										} else if (event.key === "Delete" && !readOnly) {
 											event.preventDefault();
 											show(index);
-											setAsking(true);
+											setAsking(keyOf(tab));
 										}
 										event.stopPropagation();
 									}}
@@ -218,7 +270,12 @@ export function TabsElement(props: PlateElementProps) {
 							>
 								<PlusIcon />
 							</Button>
-							<DropdownMenu modal={false}>
+							<DropdownMenu
+								modal={false}
+								onOpenChange={(open) => {
+									if (open) menuFor.current = current && keyOf(current);
+								}}
+							>
 								<DropdownMenuTrigger asChild>
 									<Button
 										aria-label={`Actions of the tab ${name}`}
@@ -234,27 +291,43 @@ export function TabsElement(props: PlateElementProps) {
 								>
 									<DropdownMenuItem
 										// After the menu has closed, so that the field keeps the focus.
-										onSelect={() => setTimeout(() => setRenaming(true), 0)}
+										onSelect={() =>
+											forTab((index) => {
+												show(index);
+												setTimeout(
+													() => setRenaming(keyOf(tabs[index] as TElement)),
+													0,
+												);
+											})
+										}
 									>
 										<PencilIcon />
 										Rename
 									</DropdownMenuItem>
 									<DropdownMenuItem
 										disabled={active === 0}
-										onSelect={() => move(active, active - 1)}
+										onSelect={() => forTab((index) => move(index, index - 1))}
 									>
 										<MoveLeftIcon />
 										Move left
 									</DropdownMenuItem>
 									<DropdownMenuItem
 										disabled={active === tabs.length - 1}
-										onSelect={() => move(active, active + 1)}
+										onSelect={() => forTab((index) => move(index, index + 1))}
 									>
 										<MoveRightIcon />
 										Move right
 									</DropdownMenuItem>
 									<DropdownMenuItem
-										onSelect={() => setTimeout(() => setAsking(true), 0)}
+										onSelect={() =>
+											forTab((index) => {
+												show(index);
+												setTimeout(
+													() => setAsking(keyOf(tabs[index] as TElement)),
+													0,
+												);
+											})
+										}
 									>
 										<Trash2Icon />
 										Delete tab…
@@ -265,12 +338,34 @@ export function TabsElement(props: PlateElementProps) {
 					)}
 				</div>
 			)}
-			<Shown.Provider value={showsAll ? null : active}>
-				<div className="nt-tabs-body">{props.children}</div>
-			</Shown.Provider>
-			<Dialog onOpenChange={setAsking} open={asking}>
-				<DialogContent>
-					<DialogTitle>Delete the tab “{name}”?</DialogTitle>
+			<CursorIn.Provider
+				// The tab the cursor is in is the one that is shown (an undo, a search, the arrow keys).
+				value={(index) => {
+					if (index !== active) show(index);
+				}}
+			>
+				<Shown.Provider value={showsAll ? null : active}>
+					<div className="nt-tabs-body">{props.children}</div>
+				</Shown.Provider>
+			</CursorIn.Provider>
+			<Dialog
+				onOpenChange={(open) => {
+					if (!open) setAsking(null);
+				}}
+				open={asked >= 0}
+			>
+				<DialogContent
+					onCloseAutoFocus={(event) => {
+						if (deleted.current === null) return;
+						event.preventDefault();
+						const to = deleted.current;
+						deleted.current = null;
+						setTimeout(() => focusTab(to), 0);
+					}}
+				>
+					<DialogTitle>
+						Delete the tab “{tabs[asked] ? tabName(tabs[asked], asked) : ""}”?
+					</DialogTitle>
 					<DialogDescription>
 						Everything in this tab is deleted with it
 						{tabs.length === 1
@@ -278,15 +373,20 @@ export function TabsElement(props: PlateElementProps) {
 							: "."}
 					</DialogDescription>
 					<DialogFooter>
-						<Button onClick={() => setAsking(false)} variant="outline">
+						<Button onClick={() => setAsking(null)} variant="outline">
 							Cancel
 						</Button>
 						<Button
 							onClick={() => {
-								setAsking(false);
+								setAsking(null);
 								editor.tf.deselect();
-								setChosen({ index: Math.max(0, active - 1) });
-								removeTab(editor, element, active);
+								deleted.current = Math.max(0, asked - 1);
+								setChosen({ index: Math.max(0, asked - 1) });
+								removeTab(
+									editor,
+									element,
+									element.children.indexOf(tabs[asked] as TElement),
+								);
 							}}
 							variant="destructive"
 						>
@@ -303,6 +403,12 @@ export function TabElement(props: PlateElementProps) {
 	const shown = useContext(Shown);
 	const path = usePath();
 	const hidden = shown !== null && path.at(-1) !== shown;
+	const holdsCursor = useHoldsCursor(props.element as TElement);
+	const cursorIn = useContext(CursorIn);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the cursor comes into this tab
+	useEffect(() => {
+		if (holdsCursor) cursorIn(path.at(-1) as number);
+	}, [holdsCursor]);
 	return (
 		<PlateElement {...props} className={hidden ? "nt-folded" : "nt-tab-panel"}>
 			{props.children}

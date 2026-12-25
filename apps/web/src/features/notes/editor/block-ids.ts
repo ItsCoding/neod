@@ -52,6 +52,8 @@ export function outsideUndo(editor: PlateEditor, change: () => void): void {
 /** Editors that are applying a change from the document right now. */
 const applyingRemote = new WeakSet<object>();
 
+export const isApplyingRemote = (editor: object) => applyingRemote.has(editor);
+
 /**
  * Gives every block whose id an earlier block already has a new one, and every block without one an id (`missing`), and
  * says whether it changed anything. The first block of an id keeps it. The new ids for a shared one follow from the old,

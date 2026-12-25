@@ -1,6 +1,6 @@
 // The chip of a date in a line, and the field that changes its day.
 import { CalendarIcon } from "lucide-react";
-import { PathApi, type TElement } from "platejs";
+import { type Path, PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
@@ -8,15 +8,16 @@ import {
 	useReadOnly,
 	useSelected,
 } from "platejs/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
 	Popover,
 	PopoverContent,
 	PopoverTrigger,
 } from "@/features/notes/editor/ui/popover";
-import { formatDay, fullDay, isDay } from "../date-chip";
-import { sideOf, sourceOf, writeSource } from "../drawn-transforms";
+import { useNoteEditorEnv } from "../context";
+import { formatDay, fullDay, isDay, setDay } from "../date-chip";
+import { sideOf, sourceOf } from "../drawn-transforms";
 import "./text.css";
 
 export function DateElement(props: PlateElementProps) {
@@ -31,16 +32,58 @@ export function DateElement(props: PlateElementProps) {
 		if (writing) editor.tf.deselect();
 	}, [writing, editor]);
 
+	// The field writes when it closes, not at every key.
+	const draft = useRef<string | null>(null);
+	const shownNow = useRef(element);
+	shownNow.current = element;
+	const { notify } = useNoteEditorEnv();
+	/** Writes the day that was chosen; the place of the date when it was written. */
+	const commit = () => {
+		const day = draft.current;
+		draft.current = null;
+		const now = shownNow.current;
+		if (day === null || day === sourceOf(now) || editor.dom.readOnly) return;
+		const at = editor.api.findPath(now);
+		if (!at || editor.api.node(at)?.[0] !== now) {
+			notify("That date was changed meanwhile.", "info");
+			return;
+		}
+		setDay(editor, at, day);
+		return at;
+	};
+	const committing = useRef(commit);
+	committing.current = commit;
+	// The page is left with the field open: before the connection to it is closed.
+	useLayoutEffect(() => {
+		const leave = () => void committing.current();
+		window.addEventListener("pagehide", leave);
+		return () => {
+			window.removeEventListener("pagehide", leave);
+			leave();
+		};
+	}, []);
+
 	// Closed with a key: the cursor goes on after the date.
 	const byKey = useRef(false);
+	const goPast = (at: Path | undefined) => {
+		const after = at && editor.api.start(PathApi.next(at));
+		if (after) editor.tf.select(after);
+		editor.tf.focus();
+	};
 	const goOn = (event: Event) => {
 		if (!byKey.current) return;
 		byKey.current = false;
 		event.preventDefault();
-		const at = editor.api.findPath(element);
-		const after = at && editor.api.start(PathApi.next(at));
-		if (after) editor.tf.select(after);
-		editor.tf.focus();
+		goPast(editor.api.findPath(element));
+	};
+	const close = () => {
+		const at = commit();
+		setOpen(false);
+		// A new element stands there now: this one, with its field, is gone before it could move the cursor on.
+		if (at && byKey.current) {
+			byKey.current = false;
+			setTimeout(() => goPast(at), 0);
+		}
 	};
 
 	// Only a comparison of versions has two days.
@@ -77,7 +120,10 @@ export function DateElement(props: PlateElementProps) {
 					{inside}
 				</span>
 			) : (
-				<Popover onOpenChange={setOpen} open={open}>
+				<Popover
+					onOpenChange={(next) => (next ? setOpen(true) : close())}
+					open={open}
+				>
 					<PopoverTrigger asChild>
 						<button
 							aria-label={`Date ${fullDay(day)}`}
@@ -103,14 +149,14 @@ export function DateElement(props: PlateElementProps) {
 								defaultValue={day}
 								onChange={(event) => {
 									if (isDay(event.target.value))
-										writeSource(editor, element, event.target.value);
+										draft.current = event.target.value;
 								}}
 								onKeyDown={(event) => {
 									event.stopPropagation();
 									if (event.key === "Enter") {
 										event.preventDefault();
 										byKey.current = true;
-										setOpen(false);
+										close();
 									}
 								}}
 								type="date"

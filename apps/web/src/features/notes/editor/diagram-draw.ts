@@ -23,10 +23,15 @@ const unescaped = (css: string) =>
 
 /** `url(...)` of anything but a part of the drawing itself. */
 const OUTSIDE_URL = /url\(\s*(?!\s|["']?#)[^)]*\)?/gi;
+const IMAGE_SET = /(?:-webkit-)?image-set\s*\((?:[^()]|\([^()]*\))*\)?/gi;
 const tidyCss = (css: string) =>
 	unescaped(css)
 		.replace(/@import[^;]*;?/gi, "")
+		// names a picture by a bare text, without `url(`: gone with all its brackets
+		.replace(IMAGE_SET, "none")
 		.replace(OUTSIDE_URL, "none");
+
+const SVG = "http://www.w3.org/2000/svg";
 
 const DROPPED = new Set(
 	[
@@ -49,7 +54,11 @@ export function cleanSvg(source: string): string {
 	if (root.localName !== "svg" || parsed.querySelector("parsererror"))
 		return "";
 	for (const element of [root, ...root.querySelectorAll("*")]) {
-		if (DROPPED.has(element.localName.toLowerCase())) {
+		// An element of another language (XHTML in an SVG) loads and does things of its own.
+		if (
+			element.namespaceURI !== SVG ||
+			DROPPED.has(element.localName.toLowerCase())
+		) {
 			element.remove();
 			continue;
 		}
@@ -93,6 +102,8 @@ type Answer = {
 	width?: number;
 	error?: string;
 	line?: number;
+	/** A part of the worker could not be fetched. */
+	notLoaded?: boolean;
 };
 
 export function createDrawer(start: () => Worker) {
@@ -143,6 +154,12 @@ export function createDrawer(start: () => Worker) {
 					}
 					if (data.id !== id) return;
 					ready = true;
+					if (data.notLoaded) {
+						// The browser keeps a failed fetch for as long as the worker lives.
+						end();
+						done({ ok: false, reason: NOT_LOADED });
+						return;
+					}
 					const svg = data.svg ? cleanSvg(data.svg) : "";
 					if (svg) done({ ok: true, svg, width: data.width ?? 0 });
 					else

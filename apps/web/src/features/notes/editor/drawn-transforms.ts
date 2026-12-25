@@ -3,6 +3,7 @@
 // - a formula is an element without editable text whose text is its source, so that everything that reads a page reads it,
 // - a diagram is a code block in the language "mermaid",
 // - tabs are `tabs` > `tab` > a `tab_title` (its text is the name) and the blocks of the tab.
+
 import { DIFF_KEY } from "@neo/shared";
 import {
 	ElementApi,
@@ -13,6 +14,9 @@ import {
 	type SlateEditor,
 	type TElement,
 } from "platejs";
+import type { PlateEditor } from "platejs/react";
+import { makeRoom } from "@/features/notes/editor/room";
+import { outsideUndo } from "./block-ids";
 
 export const TABS = "tabs";
 export const TAB = "tab";
@@ -82,6 +86,8 @@ const NEW: Record<string, () => TElement> = {
 			children: [text(line)],
 		})),
 	}),
+	// The table of contents: nothing in it is typed, it lists the headings.
+	toc: () => ({ type: "toc", neoVoid: true, children: [text("")] }),
 	action_two_columns: () => columns(2),
 	action_three_columns: () => columns(3),
 	action_tabs: () => ({
@@ -92,6 +98,15 @@ const NEW: Record<string, () => TElement> = {
 
 /** Where the cursor goes in a new block; a formula is selected, so that its text is asked for. */
 function selectNew(editor: SlateEditor, type: string, at: Path) {
+	if (type === "toc") {
+		const after = PathApi.next(at);
+		const next = editor.api.node<TElement>(after)?.[0];
+		if (next?.type !== KEYS.p)
+			editor.tf.insertNodes(paragraph(), { at: after });
+		const start = editor.api.start(after);
+		if (start) editor.tf.select(start);
+		return;
+	}
 	const inside =
 		type === TABS
 			? editor.api.start([...at, 0, 1])
@@ -123,6 +138,7 @@ export const drawnBlockMap = Object.fromEntries(
 );
 
 export function insertInlineFormula(editor: SlateEditor, tex = "") {
+	makeRoom(editor, "inline");
 	editor.tf.insertNodes(
 		{
 			type: KEYS.inlineEquation,
@@ -151,6 +167,34 @@ export function sideOf(node: unknown, without: "added" | "removed"): string {
 export const sourceOf = (element: unknown): string =>
 	NodeApi.string(element as TElement);
 
+/** Where a sign as it is seen begins or ends: never between the two halves of one. */
+function signsOf(text: string): Set<number> {
+	const at = new Set([text.length]);
+	for (const { index } of new Intl.Segmenter().segment(text)) at.add(index);
+	return at;
+}
+
+/** How much the two texts share at their start and at their end, in whole signs. */
+function differing(now: string, next: string) {
+	let start = 0;
+	while (start < now.length && now[start] === next[start]) start++;
+	const signs = [signsOf(now), signsOf(next)] as const;
+	while (start > 0 && !signs.every((at) => at.has(start))) start--;
+	let end = 0;
+	while (
+		end < now.length - start &&
+		end < next.length - start &&
+		now[now.length - 1 - end] === next[next.length - 1 - end]
+	)
+		end++;
+	while (
+		end > 0 &&
+		!(signs[0].has(now.length - end) && signs[1].has(next.length - end))
+	)
+		end--;
+	return { start, end };
+}
+
 /**
  * Writes the text of an element without editable text. Only what differs is replaced, so that two devices that write at
  * the same time merge as they do in ordinary text.
@@ -163,15 +207,7 @@ export function writeSource(
 	const path = editor.api.findPath(element);
 	if (!path) return;
 	const now = sourceOf(element);
-	let start = 0;
-	while (start < now.length && now[start] === next[start]) start++;
-	let end = 0;
-	while (
-		end < now.length - start &&
-		end < next.length - start &&
-		now[now.length - 1 - end] === next[next.length - 1 - end]
-	)
-		end++;
+	const { start, end } = differing(now, next);
 	const at = [...path, 0];
 	const removed = now.slice(start, now.length - end);
 	const added = next.slice(start, next.length - end);
@@ -236,7 +272,11 @@ export function moveTab(
 ) {
 	const path = editor.api.findPath(tabs);
 	if (!path || from === to || to < 0 || to >= tabs.children.length) return;
-	editor.tf.moveNodes({ at: [...path, from], to: [...path, to] });
+	// In no step of undo: moving is taking out and putting back, and an undo of it would take along what anybody wrote
+	// in the tab since.
+	outsideUndo(editor as PlateEditor, () => {
+		editor.tf.moveNodes({ at: [...path, from], to: [...path, to] });
+	});
 }
 
 /** With everything in it. The last tab takes the block with it. */

@@ -1,6 +1,12 @@
 // Drawn things on two devices: typing at the same place, deleting while the other types, undo in one step.
 import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
-import { act, render, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { createPlatePlugin, type PlateEditor } from "platejs/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -15,7 +21,7 @@ import {
 	tab,
 	tabs,
 } from "./drawn-fixture";
-import { removeTab, writeSource } from "./drawn-transforms";
+import { moveTab, removeTab, renameTab, writeSource } from "./drawn-transforms";
 import { NoteEditor } from "./Editor";
 import { findMatches, replaceAll } from "./find";
 import { installEditorDom } from "./test-dom";
@@ -39,13 +45,21 @@ vi.mock("./plugins", async (original) => {
 
 const settle = () => act(() => new Promise((done) => setTimeout(done, 100)));
 const views: (() => void)[] = [];
+const views_: HTMLElement[] = [];
+
+const said: string[] = [];
 
 async function device(server: FakeNotesServer) {
 	const before = captured.editors.length;
 	const view = render(
-		<NoteEditor createSocket={server.createSocket} noteId="fixturenote1" />,
+		<NoteEditor
+			createSocket={server.createSocket}
+			noteId="fixturenote1"
+			notify={(message) => said.push(message)}
+		/>,
 	);
 	views.push(view.unmount);
+	views_.push(view.container);
 	await waitFor(() =>
 		expect(captured.editors[before]?.children.length).toBeTruthy(),
 	);
@@ -99,6 +113,7 @@ beforeEach(() => {
 afterEach(() => {
 	for (const unmount of views.splice(0)) unmount();
 	captured.editors = [];
+	views_.splice(0);
 });
 
 describe("drawn things on two devices", () => {
@@ -286,5 +301,308 @@ describe("two devices colour the same line", () => {
 			"twelve beans",
 		);
 		expect(JSON.stringify(first.children)).toMatch(/"text(Color|Bg)"/);
+	});
+});
+
+it("two devices each delete one of two tabs: the page stands and can be typed in", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const { server, first, second } = await two([
+		tabs(tab("one", p(t("a"))), tab("two", p(t("b")))),
+		p(t("after")),
+	]);
+	await atOnce(server, () => {
+		removeTab(first, first.children[0] as never, 0);
+		removeTab(second, second.children[0] as never, 1);
+	});
+	// opened anew: what is stored is drawn
+	const third = await device(server);
+	expect(words(third.children.at(-1) as Node)).toContain("after");
+	await act(async () => third.tf.insertText("!", { at: third.api.end([]) }));
+});
+
+describe("signs of two units in a name or a formula", () => {
+	it.each([
+		["two faces that share their first half", "a😀b", "a😁b", ["😀", "😁"]],
+		["two flags", "🇩🇪", "🇩🇰", ["🇩🇪", "🇩🇰"]],
+		["joined faces", "x👨‍👩‍👧y", "x👨‍👩‍👦y", ["👨‍👩‍👧", "👨‍👩‍👦"]],
+		["a letter more", "aaa", "aaaa", ["", "a"]],
+		["a letter in the middle", "ac", "abc", ["", "b"]],
+	])("%s is cut at whole signs for every device", async (_, from, to, cut) => {
+		const { server, first, second } = await two([tabs(tab(from, p(t("x"))))]);
+		const operations: { type: string; text?: string }[] = [];
+		const { apply } = first.tf;
+		first.tf.apply = (operation) => {
+			if (operation.type.endsWith("_text")) operations.push(operation as never);
+			apply(operation);
+		};
+		const [tabsElement] = first.children as never as [{ children: never[] }];
+		await act(async () =>
+			renameTab(first, tabsElement.children[0] as never, to),
+		);
+		await settle();
+		const named = (nodes: unknown) =>
+			words((nodes as Node[])[0]?.children?.[0]?.children?.[0] as Node);
+		expect(named(stored(server))).toBe(to);
+		expect(named(second.children)).toBe(to);
+		expect([
+			operations.find((o) => o.type === "remove_text")?.text ?? "",
+			operations.find((o) => o.type === "insert_text")?.text ?? "",
+		]).toEqual(cut);
+	});
+});
+
+describe("a menu, a field or a dialog that is open while another device changes the page", () => {
+	const three = [
+		tabs(tab("one", p(t("a"))), tab("two", p(t("b"))), tab("three", p(t("c")))),
+	];
+	const names = (editor: PlateEditor) =>
+		(editor.children[0] as never as Node).children?.map((each) =>
+			words(each.children?.[0] as Node),
+		);
+
+	/** The first device's view, with the tab "two" chosen. */
+	async function onTwo() {
+		const made = await two(three);
+		const page = within(views_[0] as HTMLElement);
+		await act(async () => page.getByRole("tab", { name: "two" }).click());
+		return { ...made, page };
+	}
+	const menu = async (page: ReturnType<typeof within>) => {
+		await act(async () => {
+			fireEvent.pointerDown(
+				page.getByRole("button", { name: /^Actions of the tab/ }),
+				{ button: 0, ctrlKey: false, pointerType: "mouse" },
+			);
+		});
+		return (name: RegExp) =>
+			within(document.body).getByRole("menuitem", { name });
+	};
+	const otherDoes = async (edit: () => void) => {
+		await act(async () => edit());
+		await settle();
+	};
+	const swap = (b: PlateEditor) => () =>
+		moveTab(b, b.children[0] as never, 0, 2);
+	const drop = (b: PlateEditor) => () =>
+		removeTab(b, b.children[0] as never, 1);
+	const confirm = () =>
+		act(async () =>
+			within(document.body).getByRole("button", { name: "Delete tab" }).click(),
+		);
+
+	it("Delete tab deletes the tab it asked about, wherever it went", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		await act(async () => item(/Delete tab/).click());
+		await settle();
+		await otherDoes(swap(second));
+		expect(within(document.body).getByRole("dialog").textContent).toContain(
+			"“two”",
+		);
+		await confirm();
+		await settle();
+		expect(names(first)).toEqual(["three", "one"]);
+	});
+
+	it("the dialog closes with a word when its tab is gone", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		await act(async () => item(/Delete tab/).click());
+		await settle();
+		said.length = 0;
+		await otherDoes(drop(second));
+		expect(within(document.body).queryByRole("dialog")).toBeNull();
+		expect(said).toEqual(["That tab is not there any more."]);
+		expect(names(first)).toEqual(["one", "three"]);
+	});
+
+	it("an open menu acts on the tab it was opened for", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		await otherDoes(swap(second));
+		await act(async () => item(/Move right/).click());
+		await settle();
+		expect(names(first)).toEqual(["three", "two", "one"]);
+	});
+
+	it("an open menu of a tab that is gone does nothing to another", async () => {
+		const { first, second, page } = await onTwo();
+		const item = await menu(page);
+		said.length = 0;
+		await otherDoes(drop(second));
+		await act(async () => item(/Move left/).click());
+		await settle();
+		expect(names(first)).toEqual(["one", "three"]);
+		expect(said).toEqual(["That tab is not there any more."]);
+	});
+
+	it("the name field goes when its tab is gone, and renames no other", async () => {
+		const { first, second, page } = await onTwo();
+		await act(async () => page.getByRole("tab", { name: "two" }).click());
+		page.getByRole("textbox", { name: "Name of the tab" });
+		said.length = 0;
+		await otherDoes(drop(second));
+		expect(page.queryByRole("textbox", { name: "Name of the tab" })).toBeNull();
+		expect(said).toEqual(["That tab is not there any more."]);
+		expect(names(first)).toEqual(["one", "three"]);
+	});
+
+	it("a day chosen in the open field goes into its own date", async () => {
+		const date = (day: string) => ({
+			type: "date",
+			neoInline: true,
+			neoVoid: true,
+			children: [t(day)],
+		});
+		const { server, second } = await two([
+			p(t("a "), date("2027-01-01"), t(" b "), date("2027-02-02"), t("")),
+		]);
+		const page = within(views_[0] as HTMLElement);
+		await act(async () =>
+			page.getByRole("button", { name: "Date 2 February 2027" }).click(),
+		);
+		const field = within(document.body).getByLabelText("Day");
+		await otherDoes(() => second.tf.removeNodes({ at: [0, 1], voids: true }));
+		const still = within(document.body).queryByLabelText("Day");
+		if (still)
+			await act(async () => {
+				fireEvent.change(still, { target: { value: "2027-03-03" } });
+				fireEvent.keyDown(still, { key: "Enter" });
+			});
+		await settle();
+		const text = words(stored(server)[0] as Node);
+		expect(text).not.toContain("2027-01-01");
+		expect(text).toContain(still ? "2027-03-03" : "2027-02-02");
+		expect(field).toBeTruthy();
+	});
+});
+
+describe("the day of a date", () => {
+	const page = () => [
+		p(
+			t("sow "),
+			{
+				type: "date",
+				neoInline: true,
+				neoVoid: true,
+				children: [t("2027-01-10")],
+			},
+			t(" early"),
+		),
+	];
+	const days = (nodes: unknown) =>
+		((nodes as Node[])[0]?.children ?? [])
+			.filter((each) => each.type === "date")
+			.map(words);
+	const choose = async (view: number, day: string) => {
+		// (the cursor of the choice before has gone on by now)
+		await settle();
+		const here = within(views_[view] as HTMLElement);
+		await act(async () => here.getByRole("button", { name: /^Date / }).click());
+		const field = within(document.body).getByLabelText("Day");
+		await act(async () => {
+			fireEvent.change(field, { target: { value: day } });
+		});
+		return field;
+	};
+	const enter = (field: HTMLElement) =>
+		act(async () => {
+			fireEvent.keyDown(field, { key: "Enter" });
+		});
+
+	it("chosen on two devices at once is two days somebody chose, never a third", async () => {
+		const { server, first, second } = await two(page());
+		const held: Parameters<FakeNotesServer["receive"]>[] = [];
+		const hold = vi
+			.spyOn(server, "receive")
+			.mockImplementation((...message) => void held.push(message));
+		await enter(await choose(0, "2027-01-15"));
+		await enter(await choose(1, "2027-01-20"));
+		await settle();
+		hold.mockRestore();
+		await act(async () => {
+			for (const message of held) server.receive(...message);
+		});
+		await settle();
+		expect(days(stored(server)).sort()).toEqual(["2027-01-15", "2027-01-20"]);
+		expect(days(first.children)).toEqual(days(second.children));
+		expect(
+			words(stored(server)[0] as Node).replaceAll(/\d{4}-\d\d-\d\d|\|/g, ""),
+		).toBe("sow  early");
+	});
+
+	it("is one step of undo, and the step is a whole day", async () => {
+		const { server, first } = await two(page());
+		await enter(await choose(0, "2027-02-28"));
+		await settle();
+		await act(async () => first.undo());
+		await settle();
+		expect(days(stored(server))).toEqual(["2027-01-10"]);
+	});
+
+	it("chosen and not closed is written when the page is left", async () => {
+		const { server } = await two(page());
+		await choose(0, "2027-04-05");
+		await act(async () => (views[0] as () => void)());
+		views[0] = () => {};
+		await settle();
+		expect(days(stored(server))).toEqual(["2027-04-05"]);
+	});
+});
+
+describe("an undo does not take what another device wrote", () => {
+	const act_ = async (edit: () => void) => {
+		await act(async () => edit());
+		await settle();
+	};
+	const all = (server: FakeNotesServer) => JSON.stringify(stored(server));
+	/** Types at the end of the line that `match` finds. */
+	const typeIn = (editor: PlateEditor, at: number[], text: string) => () =>
+		editor.tf.insertText(text, { at: editor.api.end(at) as never });
+
+	it("in a tab that was moved", async () => {
+		const { server, first, second } = await two([
+			tabs(tab("one", p(t("a"))), tab("two", p(t("b")))),
+		]);
+		await act_(() => moveTab(first, first.children[0] as never, 0, 1));
+		await act_(typeIn(second, [0, 1, 1], " theirs"));
+		await act_(() => first.undo());
+		expect(all(server)).toContain("a theirs");
+	});
+
+	it.each([
+		[
+			"a tab",
+			[tabs(tab("one", p(t("only"))), tab("two", p(t("b")))), p(t("end"))],
+			[0, 0, 1],
+			[1],
+		],
+	])(
+		"in the line put into %s that was emptied, and no line too many is left",
+		async (_, blocks, from, to) => {
+			const { server, first, second } = await two(blocks as Node[]);
+			await act_(() => first.tf.moveNodes({ at: from, to }));
+			const inside = () =>
+				(second.children[0] as never as Node).children?.[0]?.children ?? [];
+			expect(inside().length).toBe(2);
+			// somebody writes into the new line, the move is taken back
+			await act_(typeIn(second, [0, 0, 1], "theirs"));
+			await act_(() => first.undo());
+			expect(all(server)).toContain("theirs");
+			expect(all(server)).toContain("only");
+		},
+	);
+
+	it("and a line nobody wrote into goes again with the undo", async () => {
+		const { server, first } = await two([
+			tabs(tab("one", p(t("only"))), tab("two", p(t("b")))),
+			p(t("end")),
+		]);
+		await act_(() => first.tf.moveNodes({ at: [0, 0, 1], to: [1] }));
+		await act_(() => first.undo());
+		expect(
+			(stored(server)[0]?.children?.[0]?.children ?? []).map((n) => n.type),
+		).toEqual(["tab_title", "p"]);
+		expect(words(stored(server)[0]?.children?.[0] as Node)).toBe("one|only");
 	});
 });

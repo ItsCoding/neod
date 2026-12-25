@@ -2,6 +2,7 @@
 // not through a date or a formula, whose source is not text of the page.
 import type { Path, SlateEditor, TElement, TRange, TText } from "platejs";
 import { createPlatePlugin, type PlateEditor } from "platejs/react";
+import { asOwnStep } from "./undo-step";
 
 export const FindPlugin = createPlatePlugin({
 	key: "find",
@@ -109,21 +110,8 @@ function replaceOne(
 
 /** Replaces the matches, as one step of undo. */
 export function replaceAll(editor: PlateEditor, matches: TRange[], by: string) {
-	const yjs = editor as unknown as {
-		undoManager?: { stopCapturing(): void };
-		flushLocalChanges?: () => void;
-	};
-	const apart = () => {
-		// What was typed just before goes into the shared document as a step of its own.
-		yjs.flushLocalChanges?.();
-		yjs.undoManager?.stopCapturing();
-	};
-	apart();
-	editor.tf.withNewBatch(() => {
-		editor.tf.withoutNormalizing(() => {
-			// From the end, so that the places before stay where they are.
-			for (const match of [...matches].reverse()) replaceOne(editor, match, by);
-		});
+	asOwnStep(editor, () => {
+		// From the end, so that the places before stay where they are.
+		for (const match of [...matches].reverse()) replaceOne(editor, match, by);
 	});
-	apart();
 }

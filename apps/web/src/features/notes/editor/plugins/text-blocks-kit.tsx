@@ -1,6 +1,7 @@
 // What the text lane puts into a line or between blocks: the date chip and the table of contents.
 import { KEYS, type TElement } from "platejs";
 import { createPlatePlugin } from "platejs/react";
+import { guarded } from "@/features/notes/editor/ui/guard";
 import { RevealPlugin } from "../reveal";
 import { ContentsElement } from "../ui/contents";
 import { DateElement } from "../ui/date-node";
@@ -11,7 +12,7 @@ const DatePlugin = createPlatePlugin({
 		isElement: true,
 		isInline: true,
 		isVoid: true,
-		component: DateElement,
+		component: guarded(DateElement),
 	},
 	handlers: {
 		// Enter on a selected date opens its field.
@@ -33,7 +34,13 @@ const DatePlugin = createPlatePlugin({
 
 const ContentsPlugin = createPlatePlugin({
 	key: "toc",
-	node: { isElement: true, isVoid: true, component: ContentsElement },
-});
+	node: { isElement: true, isVoid: true, component: guarded(ContentsElement) },
+}).overrideEditor(({ api: { isEmpty } }) => ({
+	api: {
+		// It has no text, but it is something: it is not removed as an empty line.
+		isEmpty: (target, options) =>
+			(target as { type?: string }).type !== "toc" && isEmpty(target, options),
+	},
+}));
 
 export const TextBlocksKit = [DatePlugin, ContentsPlugin, RevealPlugin];

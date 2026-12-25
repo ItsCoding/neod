@@ -43,6 +43,8 @@ export function FindBar() {
 	const open = usePluginOption(FindPlugin, "open");
 	const query = usePluginOption(FindPlugin, "query");
 	const [chosen, setChosen] = useState(0);
+	// Counted up when the owner asks to be taken to the match: a change of the page alone never scrolls it.
+	const [asked, setAsked] = useState(0);
 	const [by, setBy] = useState("");
 	const bar = useRef<HTMLDivElement>(null);
 	const field = useRef<HTMLInputElement>(null);
@@ -60,8 +62,15 @@ export function FindBar() {
 	useEffect(() => {
 		setOption("current", current);
 		editor.api.redecorate();
-		if (current) reveal(editor, current.anchor.path);
 	}, [currentKey, open, query]);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only when asked for, with what matches then
+	useEffect(() => {
+		if (!open) return;
+		// read now: `matches` may still be those of the search before
+		const found = findMatches(editor, query);
+		const shown = found[Math.min(chosen, found.length - 1)];
+		if (shown) reveal(editor, shown.anchor.path);
+	}, [asked, open, query]);
 
 	useEffect(() => {
 		if (open) field.current?.select();
@@ -113,6 +122,13 @@ export function FindBar() {
 	const go = (step: number) => {
 		if (matches.length === 0) return;
 		setChosen((at + step + matches.length) % matches.length);
+		setAsked((n) => n + 1);
+	};
+	// The next match is shown after one was replaced.
+	const replaceOne = () => {
+		if (!current) return;
+		replaceAll(editor, [current], by);
+		setAsked((n) => n + 1);
 	};
 	const close = () => {
 		setOption("open", false);
@@ -189,9 +205,9 @@ export function FindBar() {
 						className="nt-find-field"
 						onChange={(event) => setBy(event.target.value)}
 						onKeyDown={(event) => {
-							if (event.key !== "Enter" || !current) return;
+							if (event.key !== "Enter") return;
 							event.preventDefault();
-							replaceAll(editor, [current], by);
+							replaceOne();
 						}}
 						placeholder="Replace with"
 						value={by}
@@ -199,7 +215,7 @@ export function FindBar() {
 					<Button
 						className="h-7 px-2"
 						disabled={!current}
-						onClick={() => current && replaceAll(editor, [current], by)}
+						onClick={replaceOne}
 						variant="outline"
 					>
 						Replace

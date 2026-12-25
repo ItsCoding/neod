@@ -8,11 +8,15 @@ import {
 	type TElement,
 } from "platejs";
 import { createPlatePlugin } from "platejs/react";
-
+import {
+	insertAutoLine,
+	keepingALine,
+} from "@/features/notes/editor/auto-lines";
 import {
 	FormulaElement,
 	InlineFormulaElement,
 } from "@/features/notes/editor/ui/formula-node";
+import { guarded } from "@/features/notes/editor/ui/guard";
 import {
 	TabElement,
 	TabsElement,
@@ -35,7 +39,7 @@ const holdsFormula = (node: unknown) =>
 
 const EquationPlugin = createPlatePlugin({
 	key: KEYS.equation,
-	node: { isElement: true, isVoid: true, component: FormulaElement },
+	node: { isElement: true, isVoid: true, component: guarded(FormulaElement) },
 	handlers: {
 		// Enter on a selected formula opens its field.
 		onKeyDown: ({ editor, event }) => {
@@ -65,7 +69,7 @@ const InlineEquationPlugin = createPlatePlugin({
 		isElement: true,
 		isInline: true,
 		isVoid: true,
-		component: InlineFormulaElement,
+		component: guarded(InlineFormulaElement),
 	},
 });
 
@@ -112,7 +116,22 @@ function atTabEdge(editor: SlateEditor, edge: "start" | "end") {
 
 const TabsPlugin = createPlatePlugin({
 	key: TABS,
-	node: { isElement: true, isContainer: true, component: TabsElement },
+	node: { isElement: true, isContainer: true, component: guarded(TabsElement) },
+	handlers: {
+		// Alt+F10, the usual key for a toolbar: from inside a tab to the bar of the nearest tabs.
+		onKeyDown: ({ editor, event }) => {
+			if (event.key !== "F10" || !event.altKey) return;
+			const [tabs] = editor.api.above({ match: { type: TABS } }) ?? [];
+			const shown = tabs
+				? editor.api
+						.toDOMNode(tabs)
+						?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+				: null;
+			if (!shown) return;
+			event.preventDefault();
+			shown.focus();
+		},
+	},
 }).overrideEditor(
 	({ editor, tf: { apply, deleteBackward, deleteForward } }) => ({
 		transforms: {
@@ -138,17 +157,24 @@ const TabsPlugin = createPlatePlugin({
 
 const TabPlugin = createPlatePlugin({
 	key: TAB,
-	node: { isElement: true, isContainer: true, component: TabElement },
-}).overrideEditor(({ editor, tf: { normalizeNode } }) => ({
+	node: { isElement: true, isContainer: true, component: guarded(TabElement) },
+}).overrideEditor(({ editor, tf: { apply, normalizeNode } }) => ({
 	transforms: {
+		apply: (operation) =>
+			keepingALine(editor as never, operation, apply, TAB, 2),
 		// A tab keeps a line to write in, also when its last block is moved out of it.
 		normalizeNode: (entry, options) => {
 			const [node, path] = entry as [TElement, number[]];
 			if (node.type === TAB && node.children.length === 1) {
-				editor.tf.insertNodes(editor.api.create.block(), {
-					at: [...path, 1],
-				});
-				return;
+				// The device that emptied it puts the line in (below); one only hears of it, and that line follows at
+				// once. Still without one after a while, this device puts it in.
+				const ref = editor.api.pathRef(path);
+				setTimeout(() => {
+					const at = ref.unref();
+					const [now] = at ? (editor.api.node<TElement>(at) ?? []) : [];
+					if (now?.type === TAB && now.children.length === 1)
+						insertAutoLine(editor as never, [...(at as number[]), 1]);
+				}, 300);
 			}
 			normalizeNode(entry, options);
 		},
@@ -157,7 +183,7 @@ const TabPlugin = createPlatePlugin({
 
 const TabTitlePlugin = createPlatePlugin({
 	key: TAB_TITLE,
-	node: { isElement: true, isVoid: true, component: TabTitleElement },
+	node: { isElement: true, isVoid: true, component: guarded(TabTitleElement) },
 });
 
 const BOX_TYPED = new RegExp(`^:::(${BOX_KINDS.join("|")})$`);

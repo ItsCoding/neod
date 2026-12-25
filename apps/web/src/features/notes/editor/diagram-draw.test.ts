@@ -3,6 +3,7 @@
 // and holds nothing that acts. The limit of time ends a drawing that never does.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanSvg, createDrawer, DRAW_LIMIT_MS } from "./diagram-draw";
+import { NOT_LOADED } from "./formula";
 
 const svg = (inside: string) =>
 	`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">${inside}</svg>`;
@@ -21,6 +22,11 @@ describe("cleanSvg", () => {
 		"<style>@import url(https://example.com/f.css); rect{fill:url('https://example.com/a')}</style>",
 		"<style>rect{fill:u\\72l(https://example.com/a)}</style>",
 		'<rect fill="url(https://example.com/p.svg#a)" width="1" height="1"/>',
+		'<img xmlns="http://www.w3.org/1999/xhtml" src="https://example.com/a.png"/>',
+		'<link xmlns="http://www.w3.org/1999/xhtml" rel="stylesheet" href="#x" data-at="https://example.com"/>',
+		'<video xmlns="http://www.w3.org/1999/xhtml" poster="https://example.com/a.png"/>',
+		'<rect style="fill:image-set(\'https://example.com/a.png\' 1x)" width="1" height="1"/>',
+		'<style>rect{background:-webkit-image-set("https://example.com/a.png" 1x)}</style>',
 	])("takes out %s", (inside) => {
 		const out = cleanSvg(svg(inside));
 		expect(out).not.toMatch(
@@ -131,4 +137,17 @@ describe("cleanSvg and the colours", () => {
 		expect(made).toContain('width="10"');
 		expect(made).toContain('height="20"');
 	});
+});
+
+it("a part of a kind of diagram that could not be fetched is said as such, and a new worker asks again", async () => {
+	FakeWorker.made = [];
+	const draw = createDrawer(() => new FakeWorker() as never);
+	const first = draw("mindmap", "light");
+	await vi.waitFor(() => expect(FakeWorker.made[0]?.asked.length).toBe(1));
+	const [worker] = FakeWorker.made as [FakeWorker];
+	worker.onmessage?.({ data: { id: worker.asked[0]?.id, notLoaded: true } });
+	expect(await first).toEqual({ ok: false, reason: NOT_LOADED });
+	expect(worker.ended).toBe(true);
+	void draw("mindmap", "light");
+	await vi.waitFor(() => expect(FakeWorker.made[1]?.asked.length).toBe(1));
 });

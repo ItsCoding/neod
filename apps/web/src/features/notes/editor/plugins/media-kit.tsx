@@ -6,6 +6,7 @@ import {
 	PlaceholderPlugin,
 } from "@platejs/media/react";
 import { KEYS } from "platejs";
+import { guarded } from "@/features/notes/editor/ui/guard";
 
 import { MediaEmbedElement } from "@/features/notes/editor/ui/media-embed-node";
 import { FileElement } from "@/features/notes/editor/ui/media-file-node";
@@ -29,8 +30,8 @@ export const MediaKit = [
 		options: { disableUploadInsert: true },
 		render: { afterEditable: MediaPreviewDialog, node: ImageElement },
 	}),
-	MediaEmbedPlugin.withComponent(MediaEmbedElement),
-	FilePlugin.withComponent(FileElement),
+	MediaEmbedPlugin.withComponent(guarded(MediaEmbedElement)),
+	FilePlugin.withComponent(guarded(FileElement)),
 	PlaceholderPlugin.configure({
 		options: {
 			disableEmptyPlaceholder: true,

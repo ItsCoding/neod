@@ -1,4 +1,5 @@
 // The block "Database": an element without text of its own that names a database and a view.
+
 import { PathApi, type PathRef } from "platejs";
 import {
 	createPlatePlugin,
@@ -7,6 +8,8 @@ import {
 	usePluginOption,
 } from "platejs/react";
 import { lazy, Suspense } from "react";
+import { makeRoom } from "@/features/notes/editor/room";
+import { guarded } from "@/features/notes/editor/ui/guard";
 import { useNoteEditorEnv } from "../context";
 import { DATABASE_BLOCK, insertDatabaseBlock } from "../database-element";
 import { DatabaseElement } from "../ui/database-node";
@@ -50,7 +53,7 @@ function PickerHost() {
 
 export const DatabasePlugin = createPlatePlugin({
 	key: DATABASE_BLOCK,
-	node: { isElement: true, isVoid: true, component: DatabaseElement },
+	node: { isElement: true, isVoid: true, component: guarded(DatabaseElement) },
 	options: { picking: null as Picking | null },
 	render: { afterEditable: PickerHost },
 	handlers: {
@@ -102,6 +105,7 @@ export const DatabaseKit = [DatabasePlugin];
 
 /** Asks which database to show after the block the cursor is in. */
 export function askForDatabase(editor: PlateEditor, start: Picking["start"]) {
+	makeRoom(editor, "database");
 	const at = editor.api.block()?.[1] ?? [editor.children.length - 1];
 	editor.setOption(DatabasePlugin, "picking", {
 		at: editor.api.pathRef(at),
