@@ -1,10 +1,15 @@
 import type { NoteNode } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { createKeeper, setPlace, unsentRecords } from "./editor/unsent";
+import {
+	createKeeper,
+	setNoChanges,
+	setPlace,
+	unsentRecords,
+} from "./editor/unsent";
 import { makeNote } from "./fake-api";
 import { UnsentNotice } from "./UnsentNotice";
 
@@ -93,6 +98,15 @@ describe("the notice about text that could not be sent", () => {
 		keep("huge", true);
 		show([page()]);
 		expect(screen.getByText(/too large/)).toBeTruthy();
+	});
+
+	it("shows what the server does not take from this window right now", () => {
+		keep("milk");
+		setNoChanges(NOTE, true);
+		show([page()]);
+		expect(screen.getByText(/only view/)).toBeTruthy();
+		act(() => setNoChanges(NOTE, false));
+		expect(screen.queryByText(/only view/)).toBeNull();
 	});
 
 	it("drops it only after a question", async () => {

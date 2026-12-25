@@ -2,27 +2,29 @@ import { useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { ago } from "@/lib/ago";
-import type { CollabState } from "./editor/collab";
+import type { LiveState } from "./editor/collab";
 import type { StatusView } from "./queries";
 
-const LIVE_LABEL: Record<CollabState, string> = {
+const LIVE_LABEL: Record<LiveState, string> = {
 	connecting: "Connecting",
 	synced: "Synced",
 	offline: "Offline",
 	gone: "Note gone",
 	"signed-out": "Signed out",
 	"too-big": "Too large to sync",
+	unconfirmed: "Not confirmed yet",
 };
 
 type Kind = "ok" | "warn" | "bad" | "dim";
 
-const LIVE_KIND: Record<CollabState, Kind> = {
+const LIVE_KIND: Record<LiveState, Kind> = {
 	connecting: "warn",
 	synced: "ok",
 	offline: "warn",
 	gone: "bad",
 	"signed-out": "bad",
 	"too-big": "bad",
+	unconfirmed: "warn",
 };
 
 /** How bad a line is, for the one icon of a narrow frame. */
@@ -106,7 +108,7 @@ export function StatusLine({
 }: {
 	status: StatusView | undefined;
 	failed: boolean;
-	live: CollabState | null;
+	live: LiveState | null;
 	now: number;
 	compact?: boolean;
 }) {
