@@ -219,6 +219,18 @@ Usually a database has no text of its own. It can get some when you type into it
 
 Type `/` in a page and choose "Show a database" or "New database". The block shows the database itself, not a copy: what you change there is changed everywhere. You can switch views, search, and give this one place an extra filter ("+ Filter for this place"), which changes nothing in the database. "Remove this block" in the block's menu takes it out of the note; the database stays. If the database is in the Trash or gone, the block says so. In a page's version history a block shows only the database's name.
 
+### A check list becomes a to-do list
+
+In a page with a check list, right-click a line (not the one the cursor is in; there the browser's own menu opens) and choose **Turn into to-do list**. On a phone, and anywhere else, put the cursor in the list and choose **To-do database** at the end of "Turn into" in the toolbar (on a narrow screen "Turn into" is under "More tools"). One line takes the whole list around it; with several lines selected, only those. The to-do list is a new database in the folder of the note, named after the heading above the list, else after the note, and its block stands where the lines were. Ticked lines are done.
+
+A line that holds more than a title can (bold and other formatting, links, lines under it, more than 200 characters) becomes an entry whose **page** has the whole of it, with the lines under it, their ticks and its pictures and files. Those files are copied, so the entry keeps them even when the note is deleted for good. Empty lines are left out.
+
+The page changes only after the database has been made. Nothing changes, and a message says why, when you are offline, the page is in the Trash, neod does not answer (try again: it does not make a second list), the list was changed while the database was being made (the new database then goes to the Trash), the list is in a table or in columns, it has nothing in it, or it has more than 1,000 items. A view-only page has no such menu entry. Before the lines go, neod keeps a version of the page.
+
+**Undo** (in the message, or Ctrl+Z) brings the lines back as they were and puts the database into the Trash, unless it or a page of its entries was changed since: then it stays. Redo does the turn again, unless the lines were changed in between.
+
+What another device types into the list in the last moment, after neod has answered this one and before the change reaches it, is deleted with the lines, as when a line is deleted while somebody types in it.
+
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
