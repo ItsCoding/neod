@@ -96,6 +96,17 @@ export const written = (texts: readonly string[]) => ({
 	usage: { input_tokens: 2000, output_tokens: 200 },
 });
 
+/** What the fake answers when it checks the owner's sentences: that one of them disagrees with one fact. */
+export const disagrees = (paragraph: number, fact: number) => ({
+	content: [
+		{
+			type: "text" as const,
+			text: JSON.stringify({ found: [{ paragraph, fact }] }),
+		},
+	],
+	usage: { input_tokens: 500, output_tokens: 20 },
+});
+
 /** A call to neod's own API with the signed-in session. */
 export async function neod<T>(
 	page: Page,
@@ -188,10 +199,16 @@ export async function writeNow(
 	minutes: number,
 ) {
 	const app = appFrame(page, "memory");
+	const done = async () =>
+		(await neod<{ state: string }[]>(page, "memory.writing.runs")).filter(
+			(run) => run.state === "done",
+		).length;
+	const before = await done();
 	await app.getByRole("button", { name: "Write now" }).click();
-	await expect(page.getByText("Writing has started.")).toBeVisible();
+	await expect(page.getByText("Writing has started.").first()).toBeVisible();
 	move(minutes);
-	await expect(app.getByText(/Wrote or changed/)).toBeVisible({
-		timeout: 150_000,
+	await expect.poll(done, { timeout: 150_000 }).toBeGreaterThan(before);
+	await expect(app.getByText(/Wrote or changed/).first()).toBeVisible({
+		timeout: 20_000,
 	});
 }

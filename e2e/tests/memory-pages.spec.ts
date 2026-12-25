@@ -1,7 +1,9 @@
 import {
+	disagrees,
 	expect,
 	FACTS,
 	filledMemory,
+	neod,
 	PARAGRAPHS,
 	switchOn,
 	test,
@@ -9,17 +11,21 @@ import {
 	written,
 } from "../fixtures/memory-pages.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { confirmWithPassword } from "../fixtures/session.ts";
 
 // Memory's written pages on the mock host, with a fake Anthropic: switching page writing on, a run, the map and deleting.
 
-test("switch on, write now, the map, and delete with its counts", async ({
+const MINE = " Only for customers in Germany.";
+const LATER = "A reminder goes out on the fifth day.";
+
+test("switch on, write, take a paragraph over, the map, and forget the project", async ({
 	page,
 	server,
 	fake,
 	ahead,
 }) => {
-	test.setTimeout(240_000);
-	await filledMemory(page, server);
+	test.setTimeout(360_000);
+	const { project } = await filledMemory(page, server);
 	fake.script([written(PARAGRAPHS)], { match: FACTS[0] });
 
 	// nothing goes to Anthropic before the owner confirmed what goes
@@ -40,17 +46,66 @@ test("switch on, write now, the map, and delete with its counts", async ({
 		app.getByText(/Counted from Anthropic’s own numbers/),
 	).toBeVisible();
 
-	await gotoApp(page, "/memory/check");
+	// the project's page in Notes: neod's words are drawn there, and the note itself has none
+	const pages = await neod<{ noteId: string; kind: string }[]>(
+		page,
+		"memory.pages.list?input=%7B%7D",
+	);
+	const noteId = pages.find((p) => p.kind === "project")?.noteId ?? "";
+	await gotoApp(page, `/notes/${noteId}`);
+	const notes = appFrame(page, "notes");
+	const text = notes.getByRole("textbox", { name: "Note text" });
+	await expect(text).toContainText(PARAGRAPHS[0]);
 	await expect(
-		app.getByText(/Nothing to check|Page with few links/).first(),
+		notes.getByText("from your conversations. Change anything"),
 	).toBeVisible();
+
+	// the keyboard reaches neod's paragraph from the line under it, and Tab its buttons
+	await text
+		.locator('p[data-slate-node="element"], div[data-slate-node="element"]')
+		.last()
+		.click();
+	await page.keyboard.press("ArrowUp");
+	// the editor takes the new place from the browser a moment later
+	await expect(text.locator(".mp-ref").last()).toHaveClass(/is-selected/);
+	await page.keyboard.press("Tab");
+	await expect(text.locator(".mp-ref").last().locator(":focus")).toHaveCount(1);
+
+	await text
+		.getByRole("button", { name: "Edit this paragraph" })
+		.first()
+		.click();
+	await page.keyboard.type(MINE);
+	await expect(text).toContainText("Changed by you. neod keeps your wording.");
+
+	// a later run writes something new and leaves the owner's paragraph as it is
+	await neod(page, "memory.facts.add", {
+		project,
+		kind: "fact",
+		text: "Reminders go out on the fifth day.",
+	});
+	// the run writes the page and, apart from that, checks the owner's sentence against the new fact
+	fake.script([written([LATER])], { match: "You keep the pages" });
+	fake.script([disagrees(1, 1)], { match: "You look for places where" });
+	await gotoApp(page, "/memory/writing");
+	await writeNow(page, ahead, 12);
+	await gotoApp(page, `/notes/${noteId}`);
+	await expect(text).toContainText(LATER);
+	await expect(text).toContainText(`${PARAGRAPHS[0]}${MINE}`);
+	await expect(text).toContainText("Changed by you. neod keeps your wording.");
+	await expect(text).toContainText("A newer fact says otherwise");
+
+	await gotoApp(page, "/memory/check");
+	// the same disagreement stands in the list of the weekly check
+	await expect(app.getByText("Page and fact disagree")).toBeVisible();
 
 	// the map: the list is an equal way, so the run goes through it on every width
 	await gotoApp(page, "/memory/map");
 	await app.getByRole("button", { name: "List", exact: true }).click();
 	const fact = app.getByRole("button", { name: FACTS[0] }).first();
 	await fact.click();
-	await expect(app.getByRole("link", { name: "Open the fact" })).toBeVisible();
+	await app.getByRole("link", { name: "Open the fact" }).click();
+	await expect(app.getByRole("button", { name: "Show in map" })).toBeVisible();
 
 	// deleting the project says what of the pages goes
 	await gotoApp(page, "/memory/projects");
@@ -63,5 +118,36 @@ test("switch on, write now, the map, and delete with its counts", async ({
 		.first()
 		.click();
 	const forget = page.getByRole("dialog", { name: /Forget invoice-tool/ });
-	await expect(forget).toContainText("2 paragraphs neod wrote, on 1 page");
+	await expect(forget).toContainText(
+		"3 paragraphs neod wrote, on 1 page in Notes (1 of them you took over)",
+	);
+	await expect(forget).toContainText(
+		"each becomes an ordinary note outside Memory, with only your text",
+	);
+	await forget.getByRole("button", { name: "Forget project" }).click();
+	// deleting for good asks for the password, unless it was given just before
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	const gone = page.getByRole("link", { name: /invoice-tool/ });
+	await expect
+		.poll(async () => (await confirm.isVisible()) || (await gone.count()) === 0)
+		.toBe(true);
+	if (await confirm.isVisible()) await confirmWithPassword(page);
+	await expect
+		.poll(
+			async () => (await neod<unknown[]>(page, "memory.projects.list")).length,
+		)
+		.toBe(0);
+
+	// what is left is an ordinary note with the owner's text, and nothing of neod's
+	await gotoApp(page, `/notes/${noteId}`);
+	await expect(text).toContainText(`${PARAGRAPHS[0]}${MINE}`);
+	await expect(text).not.toContainText(LATER);
+	await expect(text).not.toContainText(PARAGRAPHS[1]);
+	// an ordinary note: none of the parts of a page around it
+	await expect(
+		notes.getByText("from your conversations. Change anything"),
+	).toHaveCount(0);
+	await expect(notes.getByRole("button", { name: "Show in map" })).toHaveCount(
+		0,
+	);
 });
