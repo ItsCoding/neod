@@ -9,7 +9,7 @@ import {
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
-import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
@@ -304,6 +304,14 @@ export function createProjects(deps: {
 				lift.localId === localId ||
 				entryOf(lift.deviceId, lift.localId)?.projectId === projectId;
 			if (!itself && !(near && lift.level < level)) continue;
+			// written down before it counts: an older database must not bring the lift back
+			deps.record?.({
+				kind: "unlifted",
+				device: lift.deviceId,
+				folder: lift.localId,
+				by: lift.byDevice,
+				at: clock(),
+			});
 			db.delete(memoryLift)
 				.where(
 					and(
@@ -695,6 +703,14 @@ export function createProjects(deps: {
 							`This computer said ${holdsBack(entry) === 3 ? "No" : '"Only facts"'} after that answer`,
 						);
 					const lift = { level: now, revision: entry.revision };
+					deps.record?.({
+						kind: "lifted",
+						device: entry.deviceId,
+						folder: entry.localId,
+						by: deviceId,
+						level: now === 1 ? 1 : 2,
+						at: clock(),
+					});
 					db.insert(memoryLift)
 						.values({
 							deviceId: entry.deviceId,
@@ -854,8 +870,19 @@ export function createProjects(deps: {
 				>();
 				/** The folders each project had when it was blocked. */
 				const held = new Map<string, { device: string; folder: string }[]>();
+				/** The last word on each lift. */
+				const lifted = new Map<
+					string,
+					Extract<Decision, { kind: "lifted" | "unlifted" }>
+				>();
 				for (const d of decisions) {
-					if (d.kind === "no" || d.kind === "facts" || d.kind === "later") {
+					if (d.kind === "lifted" || d.kind === "unlifted")
+						lifted.set(`${d.device} ${d.folder} ${d.by}`, d);
+					else if (
+						d.kind === "no" ||
+						d.kind === "facts" ||
+						d.kind === "later"
+					) {
 						const key = `${d.device} ${d.folder}`;
 						if ((answers.get(key)?.revision ?? -1) < d.revision)
 							answers.set(key, d);
@@ -886,6 +913,7 @@ export function createProjects(deps: {
 							older: null,
 							revision: d.revision,
 							decidedAt: d.at,
+							takenAt: d.at,
 							keepPending:
 								entry.keepPending ||
 								(entry.answer === "yes" &&
@@ -895,6 +923,20 @@ export function createProjects(deps: {
 						})
 						.where(whereEntry(entry))
 						.run();
+				}
+				// an older database never counts more from the list: a lift it has goes, or counts as far as it did last
+				for (const d of lifted.values()) {
+					const lift = and(
+						eq(memoryLift.deviceId, d.device),
+						eq(memoryLift.localId, d.folder),
+						eq(memoryLift.byDevice, d.by),
+					);
+					if (d.kind === "unlifted") db.delete(memoryLift).where(lift).run();
+					else
+						db.update(memoryLift)
+							.set({ level: d.level })
+							.where(and(lift, lt(memoryLift.level, d.level)))
+							.run();
 				}
 				for (const d of blocks.values()) {
 					if (d.kind !== "blocked" && d.kind !== "unblocked") continue;

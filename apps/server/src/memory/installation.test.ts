@@ -1,6 +1,7 @@
 import type { MemoryAnswer } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { TokenService } from "../api-tokens/service.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
@@ -10,6 +11,8 @@ import {
 	memoryProject,
 	memorySame,
 } from "../db/schema.js";
+import { Decision } from "./decisions.js";
+import { createDevices } from "./devices.js";
 import { installationHash, installed, saidByComputer } from "./installation.js";
 import { mayWriteFrom } from "./pages/input.js";
 import { createProjects } from "./projects.js";
@@ -421,6 +424,123 @@ describe("the answer of now, counted for all the computer sent", () => {
 		projects().countNow("p", "again");
 		projects().setAnswer("p", "again", "facts");
 		expect(givenBy(db, "p", "old")).toBe("facts");
+	});
+});
+
+// An older database (a restored backup) knows nothing of what changed after it: the list beside it brings back that a
+// link or a lift is gone, and a link that was made. It never counts more for that.
+describe("the links, in the list that survives a restore", () => {
+	let list: Decision[] = [];
+	beforeEach(() => {
+		list = [];
+	});
+	const record = (decision: Decision) =>
+		void list.push(Decision.parse(decision));
+	const acting = () => createProjects({ db, clock: () => now, record });
+	const devices = () =>
+		createDevices({
+			db,
+			tokens: {} as TokenService,
+			clock: () => now,
+			record,
+		});
+	/** The older database is in place again: the list is applied to it. */
+	const restored = () => {
+		devices().enforce(list);
+		acting().enforce(list);
+	};
+	const no = (device: string) =>
+		acting().answer(device, {
+			v: 1,
+			localId: "folder",
+			name: "garden",
+			answer: "no",
+		});
+
+	const old = (answer: "no" | "facts" = "no") => {
+		computer("old", null);
+		computer("again", null);
+		answered("old", "p", answer, 10);
+		answered("again", "p", "yes", 20);
+		devices().same("again", "old");
+		now = 2000;
+	};
+
+	test("a lift that was ended does not come back", () => {
+		old();
+		acting().countNow("p", "again");
+		const saved = lifts();
+		now = 3000;
+		no("old");
+		expect(lifts()).toEqual([]);
+		db.insert(memoryLift).values(saved).run();
+		expect(givenBy(db, "p", "old")).toBe("all");
+		restored();
+		expect(lifts()).toEqual([]);
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test("a lift made again later counts no further than it did last", () => {
+		old();
+		acting().countNow("p", "again");
+		const saved = lifts();
+		now = 3000;
+		no("old");
+		now = 4000;
+		acting().setAnswer("p", "again", "facts");
+		acting().countNow("p", "again");
+		db.delete(memoryLift).run();
+		db.insert(memoryLift).values(saved).run();
+		restored();
+		expect(lifts()).toMatchObject([{ level: 2 }]);
+		expect(givenBy(db, "p", "old")).toBe("facts");
+	});
+
+	test("a lift the older database does not have is not made", () => {
+		old();
+		acting().countNow("p", "again");
+		db.delete(memoryLift).run();
+		restored();
+		expect(lifts()).toEqual([]);
+	});
+
+	test('"not the same" holds again, and with it what was counted over the link', () => {
+		old();
+		acting().countNow("p", "again");
+		const link = db.select().from(memorySame).all();
+		const saved = lifts();
+		now = 3000;
+		devices().notSame("again", "old");
+		db.insert(memorySame).values(link).run();
+		db.insert(memoryLift).values(saved).run();
+		restored();
+		expect(db.select().from(memorySame).all()).toEqual([]);
+		expect(lifts()).toEqual([]);
+	});
+
+	test('"same as" said after the backup is said again', () => {
+		old();
+		db.delete(memorySame).run();
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+		db.update(memoryAnswer)
+			.set({ answer: "yes" })
+			.where(eq(memoryAnswer.deviceId, "old"))
+			.run();
+		db.update(memoryAnswer)
+			.set({ answer: "no" })
+			.where(eq(memoryAnswer.deviceId, "again"))
+			.run();
+		expect(givenBy(db, "p", "old")).toBe("all");
+		restored();
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test("a link to a computer the older database does not have is left out", () => {
+		old();
+		db.delete(memorySame).run();
+		db.delete(memoryDevice).where(eq(memoryDevice.id, "again")).run();
+		restored();
+		expect(db.select().from(memorySame).all()).toEqual([]);
 	});
 });
 
