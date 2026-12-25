@@ -1,6 +1,7 @@
 import type { MemoryMapFilter } from "@neo/shared";
 import { useSyncExternalStore } from "react";
 import { sinceFor, type TimeFilter } from "../model";
+import type { Found } from "./model";
 
 // The map as it stands, kept while the app's pages change (a fact and back). Ids and choices only, never a name or a text.
 // One choice outlives the tab: whether the graph beside a search is hidden.
@@ -27,6 +28,8 @@ export interface MapViewState {
 	more: Readonly<Record<string, number>>;
 	/** The phone's search: which of its two tabs. */
 	tab: "results" | "graph";
+	/** "Show in map" asked for this item: its bubble is still to open. */
+	reveal: Found | null;
 	graphHidden: boolean;
 }
 
@@ -53,6 +56,7 @@ const start = (): MapViewState => ({
 	shut: {},
 	more: {},
 	tab: "results",
+	reveal: null,
 	graphHidden: storedHidden(),
 });
 

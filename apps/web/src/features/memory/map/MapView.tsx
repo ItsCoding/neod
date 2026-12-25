@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
@@ -14,7 +14,7 @@ import { Glyph } from "./glyph";
 import { MapGraph } from "./MapGraph";
 import { MapCard } from "./MapItem";
 import { MapList } from "./MapList";
-import { counts, FILTERED } from "./model";
+import { counts, FILTERED, openFor } from "./model";
 import type { UseMemoryMap } from "./source";
 import { setMapView, useMapView } from "./store";
 import { useMapActions, useMapIndex, usePhone } from "./use-map";
@@ -81,6 +81,14 @@ export function MapView({ useMap }: { useMap: UseMemoryMap }) {
 		view.selected && index?.byId.has(view.selected) ? view.selected : null;
 	const { kinds, project, days, old, open } = view;
 	const frameKey = JSON.stringify([kinds, project, days, old]);
+	// "Show in map": open the bubbles around the item, one step per map that is read
+	const { reveal } = view;
+	useEffect(() => {
+		if (!index || !reveal) return;
+		const step = openFor(index, reveal).filter((id) => !open.includes(id));
+		if (step.length > 0) setMapView({ open: [...open, ...step] });
+		else if (index.byId.has(reveal.id)) setMapView({ reveal: null });
+	}, [index, reveal, open]);
 	const scene = useMemo<EngineScene | null>(
 		() =>
 			index
