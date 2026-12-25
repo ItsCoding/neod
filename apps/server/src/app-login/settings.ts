@@ -18,6 +18,7 @@ import {
 	besideSentence,
 	publicForAnyone,
 	staysSentence,
+	toldBesideAnyone,
 } from "./public-rules.js";
 import {
 	assertNoGuestLeftNameless,
@@ -147,10 +148,7 @@ export function planSignIn(
 			assertNoGuestLeftNameless(db, routes, homePlace(db, route), route);
 		// as at a public name: no public address for anyone stands beside an app that is told a name
 		if (open?.samePort && !(route.auth === "login" && stored?.policy.tellApp))
-			throw new NeoError(
-				"INVALID",
-				`${open.host} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first, or do not tell the app who signed in.`,
-			);
+			throw new NeoError("INVALID", toldBesideAnyone(open.host));
 		const found = directPorts(db, route.owner);
 		if (found.seen && found.ports.length > 0)
 			throw new NeoError(

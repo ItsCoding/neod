@@ -1119,6 +1119,31 @@ describe("a guest at an app that is told a name", () => {
 		await movedTo(80);
 		expect(guestsAt(vm)).toEqual([]);
 	});
+
+	test("a sign-in does not come back to a told address beside a public name for anyone", async () => {
+		const { vm } = await twoWays();
+		await switchOn(vm);
+		confirmed = true;
+		await api().set({ id: vm, auth: "neo", widen: true });
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: MACHINE,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 80,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		await expect(
+			gateway.setRouteAuth(vm, "login", { allow: () => {} }),
+		).rejects.toThrow(
+			/vm\.example\.test is a public address for anyone and leads to the same app.*do not tell the app/,
+		);
+		expect(authOf(vm)).toBe("neo");
+	});
 });
 
 describe("an address's guests in the same Save", () => {

@@ -29,7 +29,11 @@ import {
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { storedClient } from "../app-login/clients.js";
-import { besideSentence, publicForAnyone } from "../app-login/public-rules.js";
+import {
+	besideSentence,
+	publicForAnyone,
+	toldBesideAnyone,
+} from "../app-login/public-rules.js";
 import {
 	assertNoGuestLeftNameless,
 	homePlace,
@@ -696,6 +700,8 @@ export class Gateway implements GatewayService {
 			previous !== "login" &&
 			storedClient(this.db, route.owner)?.policy.tellApp === true
 		) {
+			if (open?.samePort)
+				throw new NeoError("INVALID", toldBesideAnyone(open.host));
 			assertNoGuestLeftNameless(
 				this.db,
 				this.store.list(),

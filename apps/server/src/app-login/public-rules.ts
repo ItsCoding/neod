@@ -321,6 +321,10 @@ export const besideSentence = (
 		? `the public address ${name.host} lets anyone in without this sign-in`
 		: `the public address ${name.host}, open to anyone, reaches the same ${reached(route)} without this sign-in`;
 
+/** Why an address does not begin to tell while a name for anyone leads to its app. */
+export const toldBesideAnyone = (host: string): string =>
+	`${host} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first, or do not tell the app who signed in.`;
+
 /** The whole question, where a change opens nothing and such a name only stays as it was. */
 export const staysSentence = (
 	name: OpenName,

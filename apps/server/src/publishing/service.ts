@@ -27,7 +27,10 @@ import {
 	storedClient,
 } from "../app-login/clients.js";
 import { forgetPublicPortsWord } from "../app-login/public-names.js";
-import { publicNamesOfService } from "../app-login/public-rules.js";
+import {
+	publicNamesOfService,
+	toldBesideAnyone,
+} from "../app-login/public-rules.js";
 import { toldFields } from "../app-login/public-tell.js";
 import { assertNoGuestLeftNameless, toldOpening } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
@@ -919,6 +922,15 @@ export class Publishing {
 			next.port === previous.port
 		)
 			return;
+		const open =
+			back &&
+			publicNamesOfService(this.d.db, stackId, next.service).find(
+				(name) =>
+					name.enabled &&
+					name.port === next.port &&
+					(name.access as { mode?: unknown }).mode === "public",
+			);
+		if (open) throw new NeoError("INVALID", toldBesideAnyone(open.hostname));
 		assertNoGuestLeftNameless(
 			this.d.db,
 			this.d.gateway?.routes() ?? [],
