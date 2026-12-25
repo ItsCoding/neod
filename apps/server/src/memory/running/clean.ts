@@ -21,6 +21,8 @@ export interface IncomingNote {
 	id: string;
 	at: number;
 	kind: MemoryNoteKind;
+	/** The subagent whose run it is of. */
+	agent?: string;
 	title: string;
 	text: string;
 	files?: string[];

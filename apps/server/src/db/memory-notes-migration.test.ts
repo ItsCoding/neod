@@ -152,6 +152,24 @@ describe("the migration of Memory's running notes", () => {
 		}
 	});
 
+	test("takes one note for each subagent of a session, and any number without one", () => {
+		const db = fresh();
+		session(db, "a");
+		session(db, "b");
+		for (const id of ["n1", "n2"]) note(db, id, "a");
+		const of = (id: string, agent: string) =>
+			run(
+				db,
+				"update memory_running_note set agent = ? where id = ?",
+				agent,
+				id,
+			);
+		of("n1", "agent-1");
+		expect(() => of("n2", "agent-1")).toThrow(/UNIQUE/);
+		note(db, "n3", "b");
+		of("n3", "agent-1");
+	});
+
 	test("takes a computer's note id once, and one summary for a session", () => {
 		const db = fresh();
 		session(db, "a");

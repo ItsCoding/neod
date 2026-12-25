@@ -173,6 +173,7 @@ export function createRunningNotes(deps: {
 			device: row.deviceId,
 			by: row.madeBy,
 			kind: MemoryNoteKind.catch("found").parse(row.kind),
+			...(row.agent === null ? {} : { agent: row.agent }),
 			...content,
 			first: row.firstNumber,
 			last: row.lastNumber,
@@ -248,9 +249,19 @@ export function createRunningNotes(deps: {
 				result.known++;
 				continue;
 			}
-			const content = deps.deleted.goneNote(session.deviceId, note.id)
-				? null
-				: cleanNote(note);
+			// one note for each run of a subagent
+			const again =
+				note.agent !== undefined &&
+				countOf(
+					and(
+						eq(memoryRunningNote.sessionId, session.id),
+						eq(memoryRunningNote.agent, note.agent),
+					),
+				) > 0;
+			const content =
+				again || deps.deleted.goneNote(session.deviceId, note.id)
+					? null
+					: cleanNote(note);
 			const full =
 				inSession >= NOTES_PER_SESSION ||
 				(by === "computer" && today >= NOTES_PER_DAY);
@@ -267,6 +278,7 @@ export function createRunningNotes(deps: {
 					deviceId: session.deviceId,
 					madeBy: by,
 					noteId: note.id,
+					agent: note.agent ?? null,
 					kind: note.kind,
 					sealed: seal(key(), id, content),
 					firstNumber: note.first ?? null,

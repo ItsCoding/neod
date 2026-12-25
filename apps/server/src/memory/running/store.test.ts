@@ -171,6 +171,60 @@ describe("adding", () => {
 		expect(changes()).toBe(1);
 	});
 
+	test("takes one note for each run of a subagent", () => {
+		const { notes } = makeStore();
+		expect(
+			notes.add(
+				session,
+				[
+					note("n1", { agent: "agent-1" }),
+					note("n2", { agent: "agent-1" }),
+					note("n3", { agent: "agent-2" }),
+					note("n4"),
+					note("n5"),
+				],
+				undefined,
+				"computer",
+			),
+		).toEqual({ stored: 4, known: 0, refused: 1 });
+		expect(notes.ofSession("s1").notes.map((n) => n.agent)).toContain(
+			"agent-2",
+		);
+		// later, and in another session
+		expect(
+			notes.add(
+				session,
+				[note("n6", { agent: "agent-1" })],
+				undefined,
+				"computer",
+			).refused,
+		).toBe(1);
+		expect(
+			notes.add(
+				{ ...session, id: "s2" },
+				[note("n7", { agent: "agent-1" })],
+				undefined,
+				"computer",
+			).stored,
+		).toBe(1);
+	});
+
+	// made at the computer's next start, long after the session
+	test("takes the late summary of an older session", () => {
+		const { notes } = makeStore();
+		notes.add({ ...session, id: "s2" }, [], summary("m2"), "computer");
+		h.now.value += 3 * 86_400_000;
+		expect(
+			notes.add(session, [], summary("m1", { at: h.now.value }), "computer")
+				.stored,
+		).toBe(1);
+		// one with the time of its session's end is taken as well
+		const third = { id: "s3", projectId: "p2", deviceId: "d1" };
+		expect(
+			notes.add(third, [], summary("m3", { at: 1000 }), "computer").stored,
+		).toBe(1);
+	});
+
 	test("replaces the summary by a newer one only", () => {
 		const { notes } = makeStore();
 		notes.add(session, [], summary("m1", { done: "first" }), "computer");

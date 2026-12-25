@@ -3110,6 +3110,8 @@ export const memoryRunningNote = sqliteTable(
 		deviceId: text("device_id").notNull(),
 		madeBy: text("made_by").$type<"computer" | "neod">().notNull(),
 		noteId: text("note_id").notNull(),
+		/** The subagent whose run it is of; null: the main conversation. One note for each. */
+		agent: text("agent"),
 		/** `MemoryNoteKind`. */
 		kind: text("kind").notNull(),
 		sealed: blob("sealed", { mode: "buffer" }).notNull(),
@@ -3123,7 +3125,10 @@ export const memoryRunningNote = sqliteTable(
 			table.deviceId,
 			table.noteId,
 		),
-		index("memory_running_note_session_idx").on(table.sessionId),
+		uniqueIndex("memory_running_note_session_agent_unique").on(
+			table.sessionId,
+			table.agent,
+		),
 		index("memory_running_note_project_idx").on(table.projectId, table.at),
 	],
 );

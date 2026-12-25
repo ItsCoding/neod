@@ -26,6 +26,9 @@ export type MemoryNoteKind = z.infer<typeof MemoryNoteKind>;
 export const MemoryNoteBy = z.enum(["computer", "neod"]);
 export type MemoryNoteBy = z.infer<typeof MemoryNoteBy>;
 
+/** The id Claude Code gives a subagent. */
+export const MemoryAgentId = z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/);
+
 const At = z.number().int().nonnegative();
 const Number_ = z.number().int().positive().nullable();
 const from = {
@@ -40,6 +43,8 @@ const from = {
 /** A note as neod shows it. `first`, `last`: row numbers of its conversation, null when not known. */
 export const MemoryNote = z.strictObject({
 	...from,
+	/** Set when a finished subagent made it. */
+	agent: MemoryAgentId.optional(),
 	kind: MemoryNoteKind,
 	title: z.string().max(MEMORY_NOTE_TITLE_MAX),
 	text: z.string().max(MEMORY_NOTE_TEXT_MAX),
