@@ -26,13 +26,17 @@ export function renderAt(
 	});
 	const root = createRootRoute();
 	const history = createMemoryHistory({ initialEntries: [path] });
-	const screens = ["/settings", "/settings/guests", "/settings/guests/$id"].map(
-		(route) =>
-			createRoute({
-				getParentRoute: () => root,
-				path: route,
-				component: () => <>{page(history.location.pathname)}</>,
-			}),
+	const screens = [
+		"/settings",
+		"/settings/guests",
+		"/settings/guests/$id",
+		"/settings/sign-in-outside",
+	].map((route) =>
+		createRoute({
+			getParentRoute: () => root,
+			path: route,
+			component: () => <>{page(history.location.pathname)}</>,
+		}),
 	);
 	const router = createRouter({
 		routeTree: root.addChildren(screens),

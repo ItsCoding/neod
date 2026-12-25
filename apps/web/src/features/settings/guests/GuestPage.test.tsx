@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 	signOutEverywhere: vi.fn(),
 	signOutApp: vi.fn(),
 	removePasskey: vi.fn(),
+	outside: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
@@ -39,6 +40,7 @@ vi.mock("@/lib/trpc", () => ({
 		totp: { status: { query: mocks.totp } },
 		auth: { confirm: { mutate: mocks.confirm } },
 		network: { gateway: { route: { list: { query: mocks.signIn } } } },
+		signInProvider: { status: { query: mocks.outside } },
 		guests: {
 			list: { query: mocks.list },
 			apps: { query: mocks.apps },
@@ -445,5 +447,72 @@ describe("GuestPage", () => {
 		const { container } = show();
 		await screen.findByText("Passkeys and devices");
 		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	const outside = () => {
+		mocks.features.mockResolvedValue([
+			"app-login",
+			"app-login.provider",
+			"gateway",
+		]);
+		mocks.outside.mockResolvedValue({
+			apps: [
+				{
+					id: "cf",
+					name: "Cloudflare Access",
+					people: [ROBIN_ID],
+					cloudflare: true,
+				},
+				{ id: "photos", name: "Photos", people: [], cloudflare: false },
+			],
+			passkeys: [],
+		});
+	};
+
+	it("says which apps outside the guest may use, with a link to their page", async () => {
+		outside();
+		const { container } = show();
+		expect(await screen.findByText("Cloudflare Access")).toBeTruthy();
+		expect(screen.queryByText("Photos")).toBeNull();
+		expect(
+			screen
+				.getByRole("link", { name: "Change at Sign-in from outside" })
+				.getAttribute("href"),
+		).toBe("/settings/sign-in-outside");
+		expect(
+			screen.getByText(/stays signed in there until that ends/),
+		).toBeTruthy();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("says beside switching off what goes on at Cloudflare or in the app", async () => {
+		outside();
+		const { user } = show();
+		await screen.findByText("Cloudflare Access");
+		await click(user, "Switch off");
+		const ask = await screen.findByRole("dialog", {
+			name: "Switch off Robin Example?",
+		});
+		expect(ask.textContent).toMatch(
+			/Somebody who is already signed in at Cloudflare or in the app stays signed in there/,
+		);
+	});
+
+	it("says it has none of them for a guest who was given none", async () => {
+		outside();
+		const { user } = show(KIM_ID);
+		expect(await screen.findByText("None of the apps there.")).toBeTruthy();
+		await click(user, "Switch off");
+		const ask = await screen.findByRole("dialog");
+		expect(ask.textContent).not.toMatch(/Cloudflare or in the app/);
+	});
+
+	it("says nothing about outside without the feature", async () => {
+		show();
+		await screen.findByText("Passkeys and devices");
+		expect(
+			screen.queryByRole("link", { name: "Change at Sign-in from outside" }),
+		).toBeNull();
+		expect(mocks.outside).not.toHaveBeenCalled();
 	});
 });

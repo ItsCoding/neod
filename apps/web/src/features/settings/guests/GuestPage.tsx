@@ -25,6 +25,9 @@ import { useFeatures } from "@/lib/features";
 import { formatShortDate, formatShortDateTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { SettingsHead } from "../SettingsHead";
+import { GuestOutsideCard } from "../sign-in-outside/GuestOutsideCard";
+import { STILL_THERE } from "../sign-in-outside/model";
+import { appsOfGuest, useOutside } from "../sign-in-outside/queries";
 import { Avatar } from "./GuestsPage";
 import { LinkDialog } from "./LinkDialog";
 import {
@@ -83,6 +86,9 @@ function Guest({ guest }: { guest: GuestView }) {
 	const retry = useRetryAfterConfirm();
 	const queryClient = useQueryClient();
 	const appList = useGuestApps();
+	// the apps outside; nothing without the sign-in from outside
+	const outside = useOutside().data;
+	const outsideApps = appsOfGuest(outside, guest.id);
 	const choices = appList.data ?? [];
 	const addresses = useSignInList()?.addresses ?? [];
 	const [asking, setAsking] = useState<Asking>(null);
@@ -444,6 +450,10 @@ function Guest({ guest }: { guest: GuestView }) {
 				</ul>
 			</Card>
 
+			{outside && outside.apps.length > 0 ? (
+				<GuestOutsideCard apps={outsideApps} />
+			) : null}
+
 			<Card title="Access" flush>
 				<ul className="gs-rows">
 					{guest.state === "off" ? null : (
@@ -510,12 +520,13 @@ function Guest({ guest }: { guest: GuestView }) {
 				</ul>
 			</Card>
 			<p className="gs-note">{honest(guest.behindAccess)}</p>
+			{outsideApps.length > 0 ? <p className="gs-note">{STILL_THERE}</p> : null}
 
 			<ConfirmDialog
 				open={asking?.what === "off"}
 				onOpenChange={(open) => !open && setAsking(null)}
 				title={`Switch off ${guest.displayName}?`}
-				message={`${guest.behindAccess ? "They are signed out at neod and can’t sign in. At a public address neod refuses their e-mail address." : "They are signed out and can’t sign in."} A live connection that is already open, such as a video stream, may run on for a while.`}
+				message={`${guest.behindAccess ? "They are signed out at neod and can’t sign in. At a public address neod refuses their e-mail address." : "They are signed out and can’t sign in."} A live connection that is already open, such as a video stream, may run on for a while.${outsideApps.length > 0 ? ` ${STILL_THERE}` : ""}`}
 				confirmLabel="Switch off"
 				danger
 				onConfirm={() =>

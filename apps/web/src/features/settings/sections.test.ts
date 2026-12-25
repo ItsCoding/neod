@@ -18,6 +18,8 @@ const ALL: FeatureId[] = [
 	"terminal",
 	"updates",
 	"app-login",
+	"app-login.provider",
+	"gateway",
 ];
 
 describe("settings sections", () => {
@@ -46,6 +48,7 @@ describe("settings sections", () => {
 			"signin",
 			"keys",
 			"guests",
+			"sign-in-outside",
 			"names",
 			"tailscale",
 			"cloudflare",
@@ -66,7 +69,10 @@ describe("settings sections", () => {
 			visibleGroups(ALL).map((g) => [g.title, g.sections.map((s) => s.label)]),
 		).toEqual([
 			["General", ["Appearance & Dock", "This device"]],
-			["Account & security", ["Sign-in security", "Keys & tokens", "Guests"]],
+			[
+				"Account & security",
+				["Sign-in security", "Keys & tokens", "Guests", "Sign-in from outside"],
+			],
 			[
 				"Network & remote access",
 				["Names & DNS", "Tailscale", "Cloudflare", "Access by network"],
@@ -85,6 +91,7 @@ describe("settings sections", () => {
 			signin: "Two-factor, passkeys, known devices",
 			keys: "SSH keys, known hosts, API tokens",
 			guests: "People who can open your apps",
+			"sign-in-outside": "Passkeys for Cloudflare and apps",
 			names: "Names, certificate, private DNS",
 			tailscale: "Connection and advertised routes",
 			cloudflare: "Tunnel, API token, public addresses",
@@ -132,6 +139,15 @@ describe("settings sections", () => {
 	it("has no Guests without app-login", () => {
 		expect(visibleSections([]).map((s) => s.id)).not.toContain("guests");
 		expect(visibleSections(undefined).map((s) => s.id)).not.toContain("guests");
+	});
+
+	it("shows the sign-in from outside only with all of what it needs", () => {
+		const needs = ["app-login", "app-login.provider", "gateway"] as const;
+		for (const missing of needs)
+			expect(
+				visibleSections(ALL.filter((id) => id !== missing)).map((s) => s.id),
+				missing,
+			).not.toContain("sign-in-outside");
 	});
 
 	it("leaves out the pages whose feature is off, and keeps every group", () => {

@@ -22,6 +22,7 @@ import { NotificationsPage } from "./notifications/NotificationsPage";
 import { SignInPage } from "./SecurityKeysPage";
 import { SettingsPage } from "./SettingsPage";
 import { LEGACY_ADDRESSES } from "./sections";
+import { SignInOutsidePage } from "./sign-in-outside/SignInOutsidePage";
 import { TerminalSettingsPage } from "./terminal/TerminalSettingsPage";
 import { UpdatesPage } from "./updates/UpdatesPage";
 
@@ -116,4 +117,5 @@ export const settingsPages: AnyPageDef[] = [
 		render: ({ params }) => <GuestPage id={params.id} />,
 	}),
 	settingsPage("/settings/notifications", () => <NotificationsPage />),
+	settingsPage("/settings/sign-in-outside", () => <SignInOutsidePage />),
 ];
