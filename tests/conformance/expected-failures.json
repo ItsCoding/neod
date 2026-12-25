@@ -1,1 +1,18 @@
-[]
+[
+	{
+		"test-name": "oidcc-ensure-post-request-succeeds",
+		"variant": "*",
+		"configuration-filename": "config.json",
+		"current-block": "",
+		"condition": "WebRunner",
+		"expected-result": "failure"
+	},
+	{
+		"test-name": "oidcc-ensure-post-request-succeeds",
+		"variant": "*",
+		"configuration-filename": "config.json",
+		"current-block": "",
+		"condition": "oidcc-ensure-post-request-succeeds",
+		"expected-result": "failure"
+	}
+]

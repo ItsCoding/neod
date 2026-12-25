@@ -28,8 +28,7 @@ sign-in's refusal at the authorization address, which is plain text, on as HTML 
 why. A run that shows something not listed fails, and so does a listed thing that no longer happens.
 
 - A `POST` to the authorization address is not taken: the sign-in answers `GET` only there, so the plan's check of a `POST`
-  request is expected to fail. **The entry is not in the file yet**: the suite names the failing block and condition, and
-  those come from the first run's output.
+  request is expected to fail (`oidcc-ensure-post-request-succeeds`: the browser gets a 404).
 
 ## Not measured yet
 
