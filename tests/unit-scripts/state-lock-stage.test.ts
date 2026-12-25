@@ -1386,16 +1386,16 @@ describe("the locked-mode DNS (review I5)", () => {
 		const run = (f: ReturnType<typeof fixture>, docker: string) =>
 			String(f.run(`neo_expected_rw_paths ${docker}`).stdout).trim();
 		expect(run(locked, "1")).toBe(
-			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop /srv/stacks -/etc/neo/unlock-dns",
+			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/run/neo-signin /srv/stacks -/etc/neo/unlock-dns",
 		);
 		expect(run(locked, "0")).toBe(
-			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/etc/neo/unlock-dns",
+			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/run/neo-signin -/etc/neo/unlock-dns",
 		);
 		expect(run(plain, "1")).toBe(
-			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop /srv/stacks",
+			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/run/neo-signin /srv/stacks",
 		);
 		expect(run(plain, "0")).toBe(
-			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop",
+			"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/run/neo-signin",
 		);
 		// and verify.sh uses that function for both of its checks
 		expect(read("verify.sh")).toContain(

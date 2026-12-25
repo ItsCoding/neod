@@ -305,4 +305,23 @@ describe("checkPanelGate", () => {
 			await checkPanelGate(state, { host: `${HOST}:443`.toUpperCase() }),
 		).toMatchObject({ status: 401 });
 	});
+
+	test("a service token's pass does not open the panel: it stands for nobody", async () => {
+		const verifier = createJwtVerifier({
+			teamDomain: `${fake.team}.cloudflareaccess.com`,
+			certsUrl: fake.certs,
+		});
+		const state = { aud: PANEL_AUD, verifier, hostname: HOST };
+		const headers = {
+			host: HOST,
+			"cf-access-jwt-assertion": fake.issueJwt({
+				aud: PANEL_AUD,
+				commonName: "abc123.access",
+			}),
+		};
+		expect(await checkPanelGate(state, headers)).toMatchObject({
+			ok: false,
+			status: 401,
+		});
+	});
 });

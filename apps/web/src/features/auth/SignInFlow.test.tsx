@@ -1,5 +1,6 @@
 import {
 	APPROVAL_TIMEOUT,
+	BUTTON_QUIET,
 	PASSKEY_CANCELLED,
 	PASSKEY_FAILED,
 	PASSKEY_NO_BROWSER_SUPPORT,
@@ -238,6 +239,7 @@ describe("SignInFlow", () => {
 				kind: "approval",
 				challenge: "ch",
 				via,
+				code: "k7m2qx",
 				expiresAt: Date.now() + 120_000,
 			});
 			api.auth.approval.mutate.mockResolvedValue("waiting");
@@ -253,6 +255,7 @@ describe("SignInFlow", () => {
 			await toApproval("button");
 			expect(screen.getByText(PRESS_BUTTON)).toBeTruthy();
 			expect(screen.getByText(RUN_CLI)).toBeTruthy();
+			expect(screen.getByText(BUTTON_QUIET)).toBeTruthy();
 			expect(screen.getByTestId("approval-countdown").textContent).toBe("2:00");
 			await act(() => vi.advanceTimersByTimeAsync(61_000));
 			expect(screen.getByTestId("approval-countdown").textContent).toBe("0:59");
@@ -262,6 +265,12 @@ describe("SignInFlow", () => {
 			await toApproval("cli");
 			expect(screen.getByText(RUN_CLI)).toBeTruthy();
 			expect(screen.queryByText(PRESS_BUTTON)).toBeNull();
+			expect(screen.queryByText(BUTTON_QUIET)).toBeNull();
+		});
+
+		it("the waiting page shows the code, in the command that approves it", async () => {
+			await toApproval("cli");
+			expect(screen.getByText("sudo neo device approve k7m2qx")).toBeTruthy();
 		});
 
 		it("asks every 2 s and signs in once the device is approved", async () => {
@@ -480,6 +489,7 @@ describe("SignInFlow with a passkey", () => {
 			kind: "approval",
 			challenge: "ch",
 			via: "cli",
+			code: "k7m2qx",
 			expiresAt: Date.now() + 120_000,
 		});
 		api.auth.approval.mutate.mockResolvedValue("waiting");
@@ -643,6 +653,7 @@ describe("SignInFlow: the screen", () => {
 			kind: "approval",
 			challenge: "ch",
 			via: "button",
+			code: "k7m2qx",
 			expiresAt: Date.now() + 120_000,
 		});
 		api.auth.approval.mutate.mockResolvedValue("waiting");
@@ -652,7 +663,7 @@ describe("SignInFlow: the screen", () => {
 		expect(
 			screen.getByRole("img", { name: "The host, power button highlighted" }),
 		).toBeTruthy();
-		expect(screen.getByText("sudo neo device approve")).toBeTruthy();
+		expect(screen.getByText("sudo neo device approve k7m2qx")).toBeTruthy();
 		expect(screen.getByText("waiting for approval")).toBeTruthy();
 		expect(screen.getByText("New")).toBeTruthy();
 	});
@@ -662,6 +673,7 @@ describe("SignInFlow: the screen", () => {
 			kind: "approval",
 			challenge: "ch",
 			via: "cli",
+			code: "k7m2qx",
 			expiresAt: Date.now() + 120_000,
 		});
 		api.auth.approval.mutate.mockResolvedValue("waiting");
@@ -1075,7 +1087,13 @@ describe("SignInFlow asks for the passkey by itself", () => {
 		["code", { kind: "code", challenge: "c1" }],
 		[
 			"approval",
-			{ kind: "approval", challenge: "ch", via: "cli", expiresAt: 4e12 },
+			{
+				kind: "approval",
+				challenge: "ch",
+				via: "cli",
+				code: "k7m2qx",
+				expiresAt: 4e12,
+			},
 		],
 	])("not again after Back from the %s step", async (_, next) => {
 		api.auth.loginPasskey.mutate.mockResolvedValue(next);

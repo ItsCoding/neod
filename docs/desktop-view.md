@@ -109,16 +109,79 @@ never navigate the desktop) and the real address in a strip above it.
   `X-Original-URL` and `X-Rewrite-URL` go too: they could name another address than the one asked for. So do all `X-Neo-*`
   headers, which are neod's own. An nginx elsewhere (also SWAG or Nginx Proxy Manager) that asks Authelia or authentik
   through its neod name therefore gets no access: point that check at the app's own address and port instead.
-- **A second neod behind this gateway cannot be signed in to.** Publish another neod as an app here and its sign-in cookies
-  and `X-Neo-*` headers are removed, as for any app. Open it at its own address.
+- **A second neod behind this gateway** can be signed in to only at an address you marked for it, see
+  [A second neod](#a-second-neod). At any other address its sign-in cookies and `X-Neo-*` headers are removed, as for any
+  app.
 - **What Cloudflare Access sets.** `Cf-Access-*` headers and the `CF_Authorization` cookie are passed on only on a public
   name that neod knows to be protected: neod made the Access application for it (Publishing, Web address, "Only these e-mail
   addresses"). Everywhere else they are removed: on internal names, on public names open to everyone and on public names whose
   Access application neod does not know. So an app behind a policy you made by hand in the Cloudflare dashboard gets neither.
+  With [sign-in to apps](app-login.md#public-addresses-behind-cloudflare-access) on, neod checks Cloudflare's pass at the
+  public names of stacks and machines, and passes on only what it checked.
 - **Remote use.** Over the Cloudflare-published panel the desktop itself works, but the app windows load only where
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through
   the tunnel.
+
+## A second neod
+
+You can publish another neod under a name of this one, such as `second.lab.example.com`, and sign in to it there. That is
+two commands, one on each server.
+
+1. On this server, publish the other neod as usual: an app of your own (or a machine's web address) that leads to it over
+   **https, with the certificate check on**. Then mark that address, here `second`, and give the name of the other neod's
+   own panel, which its certificate is for:
+
+   ```
+   sudo neo gateway other-neod second --host neo.lab2.example.com
+   ```
+
+2. On the other server, add the address it is published under:
+
+   ```
+   sudo neo gateway also-at https://second.lab.example.com
+   ```
+
+The other server needs its own gateway with a certificate. The first command takes effect within a minute, the second
+with the next request. `sudo neo gateway status` lists, on each server, the addresses it marked and the other addresses
+its panel answers to.
+
+Do not mark the address of an app that is told who signed in (**Tell the app**): a marked address is told no name, and an
+ordinary app may take everybody without one for its owner. The command says so and asks for `--yes`. It does the same for
+an address that guests were given: they would reach the other neod's sign-in, which takes them for visitors from its home
+network.
+
+**What the mark changes, at that one internal address:** the request reaches the other neod under its own name (`Host`
+and the certificate's name), with its session and device cookie and its `X-Neo-*` headers. This server's own cookies for
+the address, its signed pass and every header that says who signed in are still removed, so with sign-in on that address
+the other neod is not told who you are. Public names through the tunnel are not affected: they keep removing all of it.
+
+With sign-in on a marked address, a guest gets through only when given that address, and nothing of their sign-in here goes
+on; the other neod asks them for its own. The Assistant is not given such an address.
+
+**Good to know:**
+
+- This server passes your sign-in on, so it sees everything you type and get there: publish only a neod that this server
+  may see that much of.
+- The mark goes when the address leads somewhere else or is removed. A renamed address keeps it: on the other server, run
+  `also-at` with the new name **and `also-at off` with the old one**. To take the mark away yourself:
+  `sudo neo gateway other-neod second off`. It holds once the gateway has loaded the change; an address with sign-in lets
+  nobody in until then. It is refused where the address would then leave a guest without a name at an app that is told
+  one, or tell its app a name beside a public address for anyone; the refusal says what to do first.
+- When you remove or repoint the address, also run `sudo neo gateway also-at off https://second.lab.example.com` on the
+  other server: until then it trusts pages of that address.
+- Do not use the name of a marked address again, for another neod or for an app. Your browser still holds what it got
+  there: the sign-in cookie of the first neod would go to the next one, and whatever the first one left running in the
+  browser would see its pages.
+- To add a box to the other server (**Add a box**), open that server at its own address: the setup command
+  points at the address you are using, and would otherwise go through this server.
+- The other neod sees every visitor with this server's address, so as **home network**. Whatever it allows the home
+  network, it allows everyone who reaches this address; choose who may open it accordingly. Its limits on failed
+  sign-ins also count all these visitors as one.
+- Passkeys of the other neod work there only if the new name is under its own base domain. Otherwise sign in with
+  password and code.
+- The mark is refused for an address over plain http or without the certificate check: the other neod's sign-in would
+  go to whoever answers there.
 
 ## App icons
 

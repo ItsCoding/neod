@@ -11,7 +11,11 @@ import {
 	type RouteUpstream,
 	zoneOf,
 } from "@neo/shared";
-import { COPIED_HEADERS } from "../app-login/identity.js";
+import {
+	COPIED_HEADERS,
+	PUBLIC_COPIED_HEADERS,
+} from "../app-login/identity.js";
+import { downPage } from "../app-login/pages.js";
 import {
 	IGNORE_PATH,
 	type SleepInput,
@@ -21,11 +25,14 @@ import {
 	sleepServerLogs,
 } from "./caddy-sleep.js";
 import { stripIdentity } from "./identity-headers.js";
+import { LEADS_TO_HEADER, leadsTo, publicLeadsTo } from "./leads-to.js";
+import { otherNeodProblem } from "./other-neod.js";
 import {
 	AUTH_DOWN,
 	authDownExpression,
 	type ClientKind,
 	NOT_FOUND,
+	type PageDef,
 	pageRoutes,
 	refusal,
 	SIGN_IN_DOWN,
@@ -42,18 +49,25 @@ import {
 /**
  * A public name the Cloudflare Tunnel serves (3.8): one label under the owner's base domain, never below the internal
  * zone. `upstream` goes to a stack on neo-proxy, `ingress` to neo's own tunnel listener (the hooks and the panel), `drop` to
- * neo Drop's public service (its links), which is its own process behind its own unix socket and never the panel's listener.
+ * neo Drop's public service (its links), which is its own process behind its own unix socket and never the panel's listener,
+ * and `signin` to the public sign-in for apps, a process of its own in the same way.
  */
 export interface TunnelRoute {
 	host: string;
 	to:
 		| { kind: "upstream"; upstream: RouteUpstream }
 		| { kind: "ingress" }
-		| { kind: "drop" };
+		| { kind: "drop" }
+		| { kind: "signin" };
 	/** `/hooks/` limits the route to the webhook paths (the hooks hostname). */
 	pathPrefix: "/hooks/" | null;
 	/** neod's data says a Cloudflare Access policy protects this name; without it what Cloudflare would set is removed. */
 	cloudflareAccess?: boolean;
+	/**
+	 * A stack's or a machine's name behind Cloudflare Access. With sign-in to apps neod is asked before every request
+	 * (`app-login/public-gate.ts`); without it a name that tells the app who signed in (`tellApp`) is closed.
+	 */
+	check?: { tellApp: boolean };
 }
 
 /**
@@ -69,6 +83,9 @@ export interface CaddyTunnelInput {
 	/** neo Drop's public hostname and the unix socket of its public service (an absolute path ending in .sock); both set when there is a `drop` route. */
 	dropHostname?: string | null;
 	dropSocket?: string;
+	/** As `dropHostname` and `dropSocket`, for the public sign-in (`neo-signin-public`). */
+	signinHostname?: string | null;
+	signinSocket?: string;
 }
 
 export const TUNNEL_DEFAULT_PORT = 8444;
@@ -86,6 +103,8 @@ export const SVC_AUTH_LISTENER = "svc-auth";
  * visitor sent under `X-Neo-*` and writes it itself. A check on plain `/check` comes with no address.
  */
 export const CHECK_PATH = "/check/address";
+/** The check of a public address behind Cloudflare Access, on the same socket (`app-login/public-gate.ts`). */
+export const PUBLIC_CHECK_PATH = "/check/public";
 
 /** The grant cookie of a desktop-only app (a `__Host-` cookie: Secure, host-only, Path=/). */
 export const SVC_COOKIE = "__Host-neo_svc";
@@ -108,6 +127,13 @@ export interface CaddyInput {
 	lanCidr?: string | null;
 	panelPort: number;
 	routes: GatewayRoute[];
+	/**
+	 * The id the passes of an address are made for; null: it has none. Given while sign-in to apps is on: every route
+	 * that asks neod then says what it was built for (`leads-to.ts`).
+	 */
+	audienceOf?: (route: GatewayRoute) => string | null;
+	/** The same for a checked public name of the tunnel: the id its route is built for. */
+	publicIdOf?: (host: string) => string;
 	issuer: "acme" | "internal";
 	acmeCa: "production" | "staging";
 	/** The file the DNS token is read from (`{file.<path>}`); only the path is in the configuration. */
@@ -138,6 +164,11 @@ export interface CaddyInput {
 	 * is without the feature.
 	 */
 	sleep?: SleepInput;
+	/**
+	 * The routes the owner marked by command as another neod, by route id: the name that neod answers to
+	 * (`other-neod.ts`). Absent, empty, or a mark that does not hold: the configuration is exactly what it is without.
+	 */
+	otherNeods?: ReadonlyMap<string, string>;
 }
 
 export type CaddyConfig = Record<string, unknown>;
@@ -216,7 +247,7 @@ export const CSP_HEADERS = [
 ] as const;
 
 /** `remote_ip` ranges of a route's access, or null for "anyone who reaches the listener". */
-function accessRanges(
+export function accessRanges(
 	access: RouteAccess,
 	lanCidr: string | null | undefined,
 ): string[] | null {
@@ -260,16 +291,33 @@ function upstreamTransport(
 
 // neod's cookies on an app's host, and those of the panel should a browser ever send them there. Each pair is taken out
 // wherever it stands in the line, also a second one of the same name.
-const NEOD_COOKIES =
-	"__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device";
-const NEOD_COOKIE_STRIP = [
+const HOST_COOKIE_NAMES = [
+	"svc",
+	"session",
+	"device",
+	"round",
+	"way",
+	"guest",
+	"(login|hop)_[A-Za-z0-9_-]*",
+];
+const cookiesNamed = (names: string[]) =>
+	`__Host-neo_(${names.join("|")})|neo_session|neo_device`;
+const NEOD_COOKIES = cookiesNamed(HOST_COOKIE_NAMES);
+// What a marked address still loses: everything but the panel's session and device cookie, which under this address are
+// the other neod's own. A name added above is in both.
+const NEOD_APP_COOKIES = cookiesNamed(
+	HOST_COOKIE_NAMES.filter((name) => name !== "session" && name !== "device"),
+);
+const cookieStrip = (names: string): HeaderReplacement[] => [
 	{
-		search_regexp: `(^|;)\\s*(${NEOD_COOKIES})\\s*=[^;]*`,
+		search_regexp: `(^|;)\\s*(${names})\\s*=[^;]*`,
 		replace: "",
 	},
 	// the separator left in front when the first pair went
 	{ search_regexp: "^\\s*;\\s*", replace: "" },
 ];
+const NEOD_COOKIE_STRIP = cookieStrip(NEOD_COOKIES);
+const NEOD_APP_COOKIE_STRIP = cookieStrip(NEOD_APP_COOKIES);
 
 /**
  * A reverse_proxy to one upstream. Caddy sets `X-Neo-Listener` itself and replaces whatever the client sent
@@ -280,16 +328,22 @@ function reverseProxy(
 	upstream: RouteUpstream,
 	/** The upstream is an app, not neod: none of neod's cookies reaches it, and neod says who may frame it. */
 	app = false,
+	/** A marked address: the name the other neod behind it answers to, sent as `Host` and checked in its certificate. */
+	neod?: string,
 ): Record<string, unknown> {
 	const requestHeaders: Record<string, unknown> = {
 		set: {
 			"X-Neo-Listener": ["internal"],
 			"X-Forwarded-For": ["{http.vars.client_ip}"],
+			...(neod === undefined ? {} : { Host: [neod] }),
 		},
 	};
 	const headers: Record<string, unknown> = { request: requestHeaders };
 	// Stripped from every `Cookie` line (spike 4.4), also on an open address: its app may have had grants before.
-	if (app) requestHeaders.replace = { Cookie: NEOD_COOKIE_STRIP };
+	if (app)
+		requestHeaders.replace = {
+			Cookie: neod === undefined ? NEOD_COOKIE_STRIP : NEOD_APP_COOKIE_STRIP,
+		};
 	if (app) {
 		// The app's own framing policy goes (an internal app is framed by the panel, FA): `X-Frame-Options` is removed and
 		// `frame-ancestors` is cut out of its Content-Security-Policy lines, every other directive stays. neo's own
@@ -308,7 +362,11 @@ function reverseProxy(
 		headers,
 		stream_close_delay: STREAM_CLOSE_DELAY,
 	};
-	const transport = upstreamTransport(upstream);
+	const transport = upstreamTransport(
+		neod === undefined || isUnixUpstream(upstream)
+			? upstream
+			: { ...upstream, serverName: neod },
+	);
 	if (transport) handler.transport = transport;
 	return handler;
 }
@@ -385,6 +443,7 @@ function appRoute(
 	ranges: string[] | null,
 	frameAncestors: string[],
 	sleep: Record<string, unknown>[],
+	neod?: string,
 ): Record<string, unknown> {
 	return {
 		match: [
@@ -394,10 +453,10 @@ function appRoute(
 			},
 		],
 		handle: [
-			stripIdentity(),
+			stripIdentity({ toNeod: neod !== undefined }),
 			frameAncestorsHeader(frameAncestors),
 			...sleep,
-			reverseProxy(upstream, true),
+			reverseProxy(upstream, true, neod),
 		],
 		terminal: true,
 	};
@@ -436,13 +495,35 @@ function signInRoute(host: string, socket: string): Record<string, unknown> {
  * The headers that say who signed in, copied from the check's 2xx answer onto the request, each only when the answer has
  * it (the shape Caddy's own `forward_auth` produces). What a visitor sent under these names is gone before.
  */
-const copyIdentity = COPIED_HEADERS.map((name) => {
-	const value = `{http.reverse_proxy.header.${name}}`;
-	return {
-		match: [{ not: [{ vars: { [value]: [""] } }] }],
-		handle: [{ handler: "headers", request: { set: { [name]: [value] } } }],
-	};
+const copyFromAnswer = (names: readonly string[]) =>
+	names.map((name) => {
+		const value = `{http.reverse_proxy.header.${name}}`;
+		return {
+			match: [{ not: [{ vars: { [value]: [""] } }] }],
+			handle: [{ handler: "headers", request: { set: { [name]: [value] } } }],
+		};
+	});
+const copyIdentity = copyFromAnswer(COPIED_HEADERS);
+
+/**
+ * Caddy's `reverse_proxy` takes off a request whatever its `Connection` header lists, also what was just copied from the
+ * check's answer. So no name neod writes stays listed there. A whole entry goes that holds one: taking out only the name
+ * could leave another one behind.
+ */
+const keepNames = (names: readonly string[]) => ({
+	handler: "headers",
+	request: {
+		replace: {
+			Connection: [
+				{
+					search_regexp: `(?i)[^,]*(${names.join("|")})[^,]*`,
+					replace: "",
+				},
+			],
+		},
+	},
 });
+const keepCopiedNames = keepNames(COPIED_HEADERS);
 
 /** The encoder of Caddy's default log: a line about a request keeps the method, the host, the status and what went wrong. */
 const LOG_FILTER = {
@@ -472,6 +553,7 @@ function caddyLogging(sleep: SleepInput | undefined): {
 function svcAuthProxy(
 	socket: string,
 	set: Record<string, string[]>,
+	remove: string[] = [],
 ): Record<string, unknown> {
 	return {
 		handler: "reverse_proxy",
@@ -484,6 +566,7 @@ function svcAuthProxy(
 					"X-Forwarded-Host": ["{http.request.host}"],
 					...set,
 				},
+				...(remove.length > 0 ? { delete: remove } : {}),
 			},
 		},
 		// A hung listener must not hold every request open (Caddy's default is no timeout); both fail closed (502/504).
@@ -514,6 +597,9 @@ function desktopOnlyRoute(
 	sleep: Record<string, unknown>[],
 	/** A `login` address: also neod's sign-in paths, and who signed in is handed to the app. */
 	login = false,
+	/** What the check is told this route was built for (`leads-to.ts`); null: nothing, undefined: not asked for. */
+	leads?: string | null,
+	neod?: string,
 ): Record<string, unknown> {
 	const wellKnown = {
 		match: [
@@ -524,17 +610,26 @@ function desktopOnlyRoute(
 				],
 			},
 		],
-		handle: [svcAuthProxy(svcAuthSocket, {})],
+		// A marked address keeps a visitor's `X-Neo-*` for the other neod: the one this listener reads goes here.
+		handle: [
+			svcAuthProxy(svcAuthSocket, {}, neod === undefined ? [] : ["X-Neo-Uri"]),
+		],
 		terminal: true,
 	};
 	const authCheck = {
-		...svcAuthProxy(svcAuthSocket, {
-			"X-Forwarded-Method": ["{http.request.method}"],
-			"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
-			// The address as it was asked for: open paths and where a sign-in ends go by it. Every protected route
-			// writes it, so an address whose sign-in changed is served rightly by the route that is still loaded.
-			"X-Neo-Uri": ["{http.request.uri}"],
-		}),
+		...svcAuthProxy(
+			svcAuthSocket,
+			{
+				"X-Forwarded-Method": ["{http.request.method}"],
+				"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
+				// The address as it was asked for: open paths and where a sign-in ends go by it. Every protected route
+				// writes it, so an address whose sign-in changed is served rightly by the route that is still loaded.
+				"X-Neo-Uri": ["{http.request.uri}"],
+				...(leads ? { [LEADS_TO_HEADER]: [leads] } : {}),
+			},
+			// a visitor's own never reaches the check: a marked address keeps a visitor's `X-Neo-*` for the other neod
+			!leads && (leads === null || neod !== undefined) ? [LEADS_TO_HEADER] : [],
+		),
 		rewrite: { method: "GET", uri: CHECK_PATH },
 		handle_response: [
 			{
@@ -543,7 +638,8 @@ function desktopOnlyRoute(
 				// depend on an unspecified edge of an empty `routes`.
 				routes: [
 					{ handle: [{ handler: "vars" }] },
-					...(login ? copyIdentity : []),
+					// this neod's pass and who it says signed in are not for another neod
+					...(login && neod === undefined ? copyIdentity : []),
 				],
 			},
 		],
@@ -556,7 +652,8 @@ function desktopOnlyRoute(
 			},
 		],
 		handle: [
-			stripIdentity(),
+			stripIdentity({ toNeod: neod !== undefined }),
+			...(login ? [keepCopiedNames] : []),
 			{
 				handler: "subroute",
 				routes: [
@@ -567,7 +664,7 @@ function desktopOnlyRoute(
 							frameAncestorsHeader(frameAncestors),
 							// Only after the grant check: whoever may not use the app cannot wake it either.
 							...sleep,
-							reverseProxy(upstream, true),
+							reverseProxy(upstream, true, neod),
 						],
 						terminal: true,
 					},
@@ -578,6 +675,18 @@ function desktopOnlyRoute(
 	};
 }
 
+/** The page of an address with neod's sign-in, for when neod or its app does not answer. */
+const appDown = (name: string): PageDef => ({
+	status: 502,
+	code: "502",
+	title: `${name} can’t be reached`,
+	host: "",
+	line: "neod may be restarting, or the app is stopped.",
+	next: "This page tries again by itself.",
+	plain: `${name} cannot be reached`,
+	html: downPage(name),
+});
+
 /** The server's `errors`: an app that does not answer (502, 503, 504) gets a page instead of Caddy's empty body. */
 function errorRoutes(
 	def: typeof UPSTREAM_DOWN,
@@ -586,6 +695,8 @@ function errorRoutes(
 	svcAuthSocket?: string,
 	/** The internal server's: the sign-in host has no app behind it. */
 	signInSocket?: string,
+	/** The internal server's: the addresses with neod's sign-in, which have one page for whatever does not answer. */
+	signInApps: ReadonlyArray<{ host: string; name: string }> = [],
 ): Record<string, unknown> {
 	return {
 		routes: [
@@ -594,6 +705,13 @@ function errorRoutes(
 				: pageRoutes(SIGN_IN_DOWN, null, {
 						expression: authDownExpression(signInSocket),
 					})),
+			// before the page about neod's check: to whoever uses the app it is one thing, that it cannot be reached
+			...signInApps.flatMap(({ host, name }) =>
+				pageRoutes(appDown(name), frameAncestors, {
+					host: [host],
+					expression: UPSTREAM_DOWN_EXPRESSION,
+				}),
+			),
 			...(svcAuthSocket === undefined
 				? []
 				: pageRoutes(AUTH_DOWN, frameAncestors, {
@@ -656,6 +774,56 @@ const HTTPS_ORIGIN =
 const TUNNEL_HOST =
 	/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
+/** A name that tells the app who signed in, while the feature that names anybody is off. */
+const CLOSED = {
+	handler: "static_response",
+	status_code: "403",
+	body: "neod does not serve this address right now.",
+};
+
+/**
+ * What a checked public address does before the app. Cloudflare's headers reach the check as Cloudflare set them, but for
+ * the e-mail: the check reads the signed pass alone. Only a 2xx answer goes on, and then everything of Cloudflare's and
+ * of neod's is taken off the request once more and written from the answer. Every other answer, and a listener that is
+ * down or hangs, ends there.
+ */
+function publicCheck(
+	svcAuthSocket: string,
+	/** What this route was built for (`leads-to.ts`); null: the header is taken off the question. */
+	leads: string | null,
+): Record<string, unknown>[] {
+	return [
+		stripIdentity({ cloudflareAccess: true }),
+		keepNames(PUBLIC_COPIED_HEADERS),
+		{
+			handler: "headers",
+			request: { delete: ["Cf-Access-Authenticated-User-Email"] },
+		},
+		{
+			...svcAuthProxy(
+				svcAuthSocket,
+				{
+					"X-Forwarded-Method": ["{http.request.method}"],
+					"X-Neo-Uri": ["{http.request.uri}"],
+					...(leads ? { [LEADS_TO_HEADER]: [leads] } : {}),
+				},
+				leads ? [] : [LEADS_TO_HEADER],
+			),
+			rewrite: { method: "GET", uri: PUBLIC_CHECK_PATH },
+			handle_response: [
+				{
+					match: { status_code: [2] },
+					routes: [
+						{ handle: [{ handler: "vars" }] },
+						{ handle: [stripIdentity()] },
+						...copyFromAnswer(PUBLIC_COPIED_HEADERS),
+					],
+				},
+			],
+		},
+	];
+}
+
 /**
  * The `tunnel` server: loopback only, trusting `Cf-Connecting-Ip` from cloudflared (and nowhere else), every route sets
  * `X-Neo-Listener: tunnel` and the one client address itself (a value the client sent is overwritten), the last route
@@ -664,9 +832,11 @@ const TUNNEL_HOST =
 function tunnelServer(
 	tunnel: CaddyTunnelInput,
 	names: GatewayNames,
-	/** Sign-in to apps is on: the panel's public name is held to https. */
+	/** Sign-in to apps is on: the panel's public name is held to https, and a checked name asks neod. */
 	signIn: boolean,
+	svcAuthSocket: string,
 	sleep?: SleepInput,
+	publicIdOf?: CaddyInput["publicIdOf"],
 ): Record<string, unknown> {
 	mustBe(
 		Number.isInteger(tunnel.port) && tunnel.port >= 1 && tunnel.port <= 65535,
@@ -694,24 +864,28 @@ function tunnelServer(
 				r.host === tunnel.hooksHostname || r.host === tunnel.panelHostname,
 				"an ingress route on a name that is neither the hooks nor the panel hostname",
 			);
-		if (r.to.kind === "drop") {
-			mustBe(
-				r.host === tunnel.dropHostname,
-				"a drop route on a name that is not the Drop hostname",
-			);
-			mustBe(
-				r.pathPrefix === null &&
-					typeof tunnel.dropSocket === "string" &&
-					/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(tunnel.dropSocket) &&
-					!tunnel.dropSocket.includes(".."),
-				"the Drop socket",
-			);
-		} else {
-			// The Drop name reaches neo-drop-public only: never the panel's listener, never a stack.
-			mustBe(
-				tunnel.dropHostname == null || r.host !== tunnel.dropHostname,
-				"the Drop hostname on a route that is not the Drop route",
-			);
+		// Each of the two public services has one name and one socket: the name reaches the socket, and nothing else does.
+		for (const [kind, hostname, socket, what] of [
+			["drop", tunnel.dropHostname, tunnel.dropSocket, "Drop"],
+			["signin", tunnel.signinHostname, tunnel.signinSocket, "sign-in"],
+		] as const) {
+			if (r.to.kind === kind) {
+				mustBe(
+					r.host === hostname,
+					`a ${what} route on a name that is not the ${what} hostname`,
+				);
+				mustBe(
+					r.pathPrefix === null &&
+						typeof socket === "string" &&
+						/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(socket) &&
+						!socket.includes(".."),
+					`the ${what} socket`,
+				);
+			} else
+				mustBe(
+					hostname == null || r.host !== hostname,
+					`the ${what} hostname on a route that is not the ${what} route`,
+				);
 		}
 		const key = `${r.host}${r.pathPrefix ?? ""}`;
 		mustBe(!seen.has(key), "a tunnel name twice");
@@ -745,41 +919,70 @@ function tunnelServer(
 				a.host.localeCompare(b.host) ||
 				(a.pathPrefix ?? "~").localeCompare(b.pathPrefix ?? "~"),
 		)
-		.map((r) => ({
-			match: [
+		.map((r) => {
+			const match = [
 				{
 					host: [r.host],
 					...(r.pathPrefix ? { path: [`${r.pathPrefix}*`] } : {}),
 				},
-			],
-			handle: [
-				// the panel's public name is the only one that leads to neod with neod's own page behind it
-				stripIdentity({
-					cloudflareAccess: r.cloudflareAccess === true,
-					toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
-				}),
-				// the panel's public name
-				...(signIn && r.to.kind === "ingress" && r.pathPrefix === null
-					? [HSTS]
-					: []),
-				...(r.to.kind === "upstream"
-					? sleepHandlers(sleep, `public:${r.host}`)
-					: []),
-				r.to.kind === "ingress"
-					? proxy(`127.0.0.1:${tunnel.ingressPort}`)
-					: r.to.kind === "drop"
-						? proxy(`unix/${tunnel.dropSocket}`)
-						: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
-			],
-			terminal: true,
-		}));
+			];
+			const asked = signIn && r.check !== undefined;
+			if (!signIn && r.check?.tellApp)
+				return { match, handle: [CLOSED], terminal: true };
+			return {
+				match,
+				handle: [
+					...(asked
+						? publicCheck(
+								svcAuthSocket,
+								publicIdOf && r.to.kind === "upstream"
+									? publicLeadsTo(publicIdOf(r.host), r.to.upstream)
+									: null,
+							)
+						: // the panel's public name is the only one that leads to neod with neod's own page behind it
+							[
+								stripIdentity({
+									cloudflareAccess: r.cloudflareAccess === true,
+									toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
+								}),
+							]),
+					// the panel's public name
+					...(signIn && r.to.kind === "ingress" && r.pathPrefix === null
+						? [HSTS]
+						: []),
+					// after the check: whoever may not use the app cannot wake it either
+					...(r.to.kind === "upstream"
+						? sleepHandlers(
+								sleep,
+								`public:${r.host}`,
+								asked ? PUBLIC_COPIED_HEADERS : [],
+							)
+						: []),
+					r.to.kind === "ingress"
+						? proxy(`127.0.0.1:${tunnel.ingressPort}`)
+						: r.to.kind === "drop"
+							? proxy(`unix/${tunnel.dropSocket}`)
+							: r.to.kind === "signin"
+								? proxy(`unix/${tunnel.signinSocket}`)
+								: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
+				],
+				terminal: true,
+			};
+		});
 	return {
 		listen: [`127.0.0.1:${tunnel.port}`],
 		automatic_https: { disable: true },
 		trusted_proxies: { source: "static", ranges: ["127.0.0.1/32", "::1/128"] },
 		client_ip_headers: ["Cf-Connecting-Ip"],
 		routes: [...routes, ...pageRoutes(TUNNEL_NOT_FOUND, null)],
-		errors: errorRoutes(TUNNEL_UPSTREAM_DOWN, null),
+		errors: errorRoutes(
+			TUNNEL_UPSTREAM_DOWN,
+			null,
+			// a failure of neod's check is not the app's
+			signIn && tunnel.routes.some((r) => r.check !== undefined)
+				? svcAuthSocket
+				: undefined,
+		),
 		...sleepServerLogs(
 			tunnel.routes
 				.filter((r) => sleep?.routes.has(`public:${r.host}`))
@@ -789,6 +992,15 @@ function tunnelServer(
 }
 
 /** Builds the whole configuration for Caddy's `POST /load`. */
+function leadsHeader(
+	audienceOf: NonNullable<CaddyInput["audienceOf"]>,
+	route: GatewayRoute,
+	neod: string | undefined,
+): string | null {
+	const audience = audienceOf(route);
+	return audience ? leadsTo(audience, route, neod) : null;
+}
+
 export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 	mustBe(FILE_PATH.test(input.tokenFile), "the token file path");
 	mustBe(FILE_PATH.test(input.storageRoot), "the storage path");
@@ -879,6 +1091,14 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 					},
 				];
 
+	// Looked at again here, whatever the store holds: a mark counts for an address that can be another neod only.
+	const neodOf = (r: GatewayRoute): string | undefined => {
+		const host = input.otherNeods?.get(r.id);
+		return host !== undefined && otherNeodProblem(r, host, zone) === null
+			? host
+			: undefined;
+	};
+
 	const routes: Array<Record<string, unknown>> = [
 		route(
 			panelHost(input.names),
@@ -912,6 +1132,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 							accessRanges(r.access, input.lanCidr),
 							frameAncestors,
 							sleepHandlers(sleep, `private:${r.id}`),
+							neodOf(r),
 						)
 					: desktopOnlyRoute(
 							internalHost(r.label, input.names),
@@ -919,8 +1140,15 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 							accessRanges(r.access, input.lanCidr),
 							svcAuthSocket,
 							frameAncestors,
-							sleepHandlers(sleep, `private:${r.id}`),
+							sleepHandlers(
+								sleep,
+								`private:${r.id}`,
+								r.auth === "login" ? COPIED_HEADERS : [],
+							),
 							r.auth === "login",
+							input.audienceOf &&
+								leadsHeader(input.audienceOf, r, input.otherNeods?.get(r.id)),
+							neodOf(r),
 						),
 			),
 		// A name whose access did not admit the client is a 403 that says so; only a name nobody serves is a 404.
@@ -975,6 +1203,15 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 				frameAncestors,
 				svcAuthSocket,
 				signInSocket,
+				input.appLogin
+					? input.routes
+							.filter((r) => r.auth === "login")
+							.sort((a, b) => a.label.localeCompare(b.label))
+							.map((r) => ({
+								host: internalHost(r.label, input.names),
+								name: r.label,
+							}))
+					: [],
 			),
 			...sleepServerLogs(
 				input.routes
@@ -989,7 +1226,9 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			input.tunnel,
 			input.names,
 			input.appLogin !== undefined,
+			svcAuthSocket,
 			sleep,
+			input.publicIdOf,
 		);
 	if (sleep)
 		servers.sleep_heartbeat = sleepHeartbeatServer(sleep.heartbeatSocket);

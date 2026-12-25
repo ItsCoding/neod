@@ -112,8 +112,13 @@ export interface FakeCloudflareOptions {
 
 export interface IssueJwtInput {
 	aud: string;
-	email?: string;
+	/** `null`: the claim is left out. */
+	email?: string | null;
 	sub?: string;
+	/** The claim `type`; an identity login and a service token both carry `app`. */
+	type?: string;
+	/** A service token: `common_name`, an empty `sub` and no `email`. */
+	commonName?: string;
 	/** Default: the fake's team issuer. */
 	iss?: string;
 	/** Seconds since the epoch. Default: now + 1 h. */
@@ -153,6 +158,8 @@ export interface FakeCloudflare {
 	requests: Array<{ method: string; path: string; authorization: string }>;
 	/** Makes the fake rotate to a new signing key; the old one disappears from the JWKS unless `keepOld`. */
 	rotateKey(keepOld?: boolean): string;
+	/** Makes the key address answer 500. */
+	setCertsDown(down: boolean): void;
 	issueJwt(input: IssueJwtInput): string;
 	/** Changes the ingress of a tunnel behind neo's back (drift). */
 	setConnections(tunnelId: string, count: number): void;
@@ -291,15 +298,21 @@ export async function startFakeCloudflare(
 					]
 				: opts.idps.map((i) => ({ id: hex(16), ...i }));
 
+	let certsDown = false;
 	const issueJwt = (input: IssueJwtInput): string => {
 		const now = Math.floor(Date.now() / 1000);
 		const key = input.foreignKey ? foreign : (keys[0] as SigningKey);
 		const alg = input.alg ?? "RS256";
 		const header = { alg, typ: "JWT", kid: input.kid ?? key.kid };
+		const service = input.commonName !== undefined;
+		const email =
+			input.email === undefined ? "owner@example.test" : input.email;
 		const payload = {
 			aud: [input.aud],
-			email: input.email ?? "owner@example.test",
-			sub: input.sub ?? "fake-user-1",
+			type: input.type ?? "app",
+			...(service || email === null ? {} : { email }),
+			...(service ? { common_name: input.commonName } : {}),
+			sub: input.sub ?? (service ? "" : "fake-user-1"),
 			iss: input.iss ?? `https://${team}.cloudflareaccess.com`,
 			iat: now,
 			exp: input.exp ?? now + 3600,
@@ -351,6 +364,7 @@ export async function startFakeCloudflare(
 			const method = req.method ?? "GET";
 			// ---- Access issuer (no token): the JWKS and a helper to issue test tokens ----
 			if (method === "GET" && url.pathname === "/__fake/access/certs") {
+				if (certsDown) return send(500, null);
 				res.writeHead(200, { "content-type": "application/json" });
 				return res.end(JSON.stringify({ keys: keys.map((k) => k.jwk) }));
 			}
@@ -708,6 +722,9 @@ export async function startFakeCloudflare(
 			const next = newKey();
 			keys = keepOld ? [next, ...keys] : [next];
 			return next.kid;
+		},
+		setCertsDown(down) {
+			certsDown = down;
 		},
 		issueJwt,
 		setConnections(tunnelId, count) {

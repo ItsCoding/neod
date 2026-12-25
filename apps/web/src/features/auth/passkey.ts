@@ -21,6 +21,7 @@ export type SignInAnswer =
 			kind: "approval";
 			challenge: string;
 			via: "button" | "cli";
+			code: string;
 			expiresAt: number;
 	  };
 
@@ -202,6 +203,27 @@ export async function addPasskey(
 	return trpcClient.passkeys.register.mutate({
 		name,
 		challenge: optionsJSON.challenge,
+		response: response as never,
+	});
+}
+
+/** The owner's passkey for the public sign-in page; it is no passkey of the panel. */
+export async function addOutsidePasskey(
+	name: string,
+	getOptions: () => Promise<
+		Awaited<
+			ReturnType<typeof trpcClient.signInProvider.ownerPasskeyOptions.mutate>
+		>
+	>,
+): Promise<void> {
+	const optionsJSON = await getOptions();
+	// as above: this prompt is the newest now
+	latest += 1;
+	const response = await startRegistration({
+		optionsJSON: asCreation(optionsJSON),
+	});
+	await trpcClient.signInProvider.ownerPasskeyAdd.mutate({
+		name,
 		response: response as never,
 	});
 }

@@ -38,10 +38,15 @@ export async function checkPanelGate(
 	const token = extractAccessToken(headers);
 	if (!token) return { ok: false, status: 401, reason: "no Access token" };
 	try {
-		return {
-			ok: true,
-			identity: await state.verifier.verify(token, state.aud),
-		};
+		const identity = await state.verifier.verify(token, state.aud);
+		// a service token's pass is valid, and the panel is for a person
+		if (!identity.subject)
+			return {
+				ok: false,
+				status: 401,
+				reason: "Access token refused: no person",
+			};
+		return { ok: true, identity };
 	} catch (error) {
 		const code = (error as { code?: string }).code ?? "invalid";
 		return { ok: false, status: 401, reason: `Access token refused: ${code}` };

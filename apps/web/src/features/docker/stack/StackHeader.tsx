@@ -195,7 +195,8 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 					</>
 				}
 				sub={
-					<span className="dkr-hsub">
+					// it may be narrower than a long address, which its pill then cuts off
+					<span className="dkr-hsub" style={{ minWidth: 0 }}>
 						<span className="dkr-src">
 							<Icon name={SOURCE_ICON[stack.source]} size="sm" />
 							{stack.source === "git"

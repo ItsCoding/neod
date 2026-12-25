@@ -72,6 +72,16 @@ describe("what the module may register", () => {
 		);
 	});
 
+	test("the description of custom_app_remove says where an app with sign-in is deleted", () => {
+		const description =
+			registryOf(settingsTools)
+				.tools()
+				.find((t) => t.name === "custom_app_remove")?.description ?? "";
+		expect(description).toMatch(
+			/asks for sign-in with neod is deleted by the owner in the panel, with the password/,
+		);
+	});
+
 	test("a name outside the allowed list fails this test (nothing for network, storage, gateway, Cloudflare account, updates, backups, SSH, TOTP or tokens)", () => {
 		const registry = registryOf(settingsTools);
 		const forbidden =
@@ -101,6 +111,8 @@ describe("what the module may register", () => {
 		const allowedReads = [
 			"desktop.prefs.get",
 			"desktop.apps.list",
+			// the id of an address, for app_signin_on
+			"desktop.services.list",
 			"network.tailscale.status",
 			"network.dns.status",
 			"network.gateway.status",
@@ -1670,6 +1682,100 @@ describe("publishing_set", () => {
 		await expect(
 			run({ action: "stack_lan_access", name: "web", enabled: true }, broken),
 		).rejects.not.toBeInstanceOf(ToolFailure);
+	});
+
+	test("an address with sign-in is shown as such, with the id app_signin_on takes", async () => {
+		const reg = registryOf(settingsTools, { appLogin: true });
+		const fake = publishingCaller().caller as unknown as {
+			stacks: { publishing: { get(): Promise<{ internal: object[] }> } };
+			machines: { webAddress: { get(): Promise<object[]> } };
+			desktop?: unknown;
+		};
+		const get = fake.stacks.publishing.get.bind(fake.stacks.publishing);
+		fake.stacks.publishing.get = async () => {
+			const view = await get();
+			return {
+				...view,
+				internal: view.internal.map((n) => ({ ...n, auth: "login" })),
+			};
+		};
+		fake.machines.webAddress.get = async () => [
+			{
+				slot: "a1",
+				label: "pi",
+				port: 80,
+				scheme: "http",
+				auth: "login",
+				url: "https://pi.lab.example.test",
+				ipMismatch: null,
+			},
+		];
+		fake.desktop = {
+			services: {
+				list: async () => [
+					{
+						routeId: "bbbbbbbbbbbb",
+						origin: "https://pi.lab.example.test",
+					},
+				],
+			},
+		};
+		const read = async (input: object) =>
+			JSON.parse(
+				(await callTool(reg, "publishing_get", input, toolCtx(fake))).result
+					.text,
+			);
+		expect((await read({ stack: "web" })).internalNames[0]).toMatchObject({
+			auth: "login",
+			routeId: "r1",
+		});
+		expect((await read({ machine: "vm1" })).webAddresses[0]).toMatchObject({
+			auth: "login",
+			routeId: "bbbbbbbbbbbb",
+		});
+	});
+
+	test("publishing_set cannot set it or take it off", async () => {
+		const reg = registryOf(settingsTools);
+		// setting it: no action and no custom app takes `login`
+		expect(() =>
+			riskOf(reg, "publishing_set", {
+				action: "stack_internal_update",
+				name: "web",
+				id: "slot1",
+				auth: "login",
+			}),
+		).toThrow();
+		for (const name of ["custom_app_add", "custom_app_edit"])
+			expect(() =>
+				riskOf(reg, name, {
+					id: "aaaaaaaaaaaa",
+					title: "NAS",
+					url: "http://192.168.1.50",
+					route: { label: "nas", auth: "login" },
+				}),
+			).toThrow(/auth/);
+		// taking it off: the server changes a `login` address only with `widen`, which the tool refuses to carry
+		const { caller, calls } = publishingCaller();
+		const off = {
+			action: "stack_internal_update",
+			name: "web",
+			id: "slot1",
+			auth: "none",
+		};
+		expect(
+			await failure(() =>
+				callTool(
+					reg,
+					"publishing_set",
+					{ ...off, widen: true },
+					toolCtx(caller),
+				),
+			),
+		).toBe("These fields do not belong to stack_internal_update: widen.");
+		expect(calls.updateInternal).not.toHaveBeenCalled();
+		await callTool(reg, "publishing_set", off, toolCtx(caller));
+		expect(calls.updateInternal.mock.calls[0]?.[0]).not.toHaveProperty("widen");
 	});
 
 	test("input that is not a call of this tool never parses", async () => {

@@ -13,6 +13,8 @@ import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
 import { DockerSettingsPage } from "./docker/DockerSettingsPage";
+import { GuestPage } from "./guests/GuestPage";
+import { GuestsPage } from "./guests/GuestsPage";
 import { KeysPage } from "./KeysPage";
 import { NamesPage } from "./network/NamesPage";
 import { TailscalePage } from "./network/TailscalePage";
@@ -20,6 +22,7 @@ import { NotificationsPage } from "./notifications/NotificationsPage";
 import { SignInPage } from "./SecurityKeysPage";
 import { SettingsPage } from "./SettingsPage";
 import { LEGACY_ADDRESSES } from "./sections";
+import { SignInOutsidePage } from "./sign-in-outside/SignInOutsidePage";
 import { TerminalSettingsPage } from "./terminal/TerminalSettingsPage";
 import { UpdatesPage } from "./updates/UpdatesPage";
 
@@ -103,5 +106,16 @@ export const settingsPages: AnyPageDef[] = [
 	settingsPage("/settings/updates", () => <UpdatesPage />),
 	connectivityRedirect,
 	settingsPage("/settings/device", () => <DevicePage />),
+	settingsPage("/settings/guests", () => <GuestsPage />),
+	// one guest, in the one Settings window; "up" is the list of guests
+	definePage({
+		path: "/settings/guests/$id",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: () => "/settings/guests",
+		render: ({ params }) => <GuestPage id={params.id} />,
+	}),
 	settingsPage("/settings/notifications", () => <NotificationsPage />),
+	settingsPage("/settings/sign-in-outside", () => <SignInOutsidePage />),
 ];

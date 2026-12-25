@@ -74,6 +74,13 @@ export const HealthFinding = z.object({
 	action: z.string().min(1).max(400),
 	/** A safe repair neo can do by itself when the owner presses the button; null when only the owner can fix it. */
 	fix: HealthFix.nullable(),
+	/**
+	 * Set where a rule neo did not make governs a public name behind Access, or a part of it: `what` the rule covers, and
+	 * whether visitors still have to sign in there.
+	 */
+	outside: z
+		.object({ what: z.string().max(200), signIn: z.boolean() })
+		.optional(),
 });
 export type HealthFinding = z.infer<typeof HealthFinding>;
 

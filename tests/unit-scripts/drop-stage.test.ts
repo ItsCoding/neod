@@ -506,7 +506,7 @@ describe("the other places that know the units", () => {
 		const text = read("release/verify-tarball.sh");
 		for (const path of [
 			"app/dist/drop/public/main.js",
-			"app/dist/drop/public/listen.js",
+			"app/dist/listen-fd.js",
 			"app/dist/drop/public/assets.js",
 			"app/dist/drop/public/assets-direct.js",
 			"app/dist/drop/public/assets-room.js",
@@ -533,6 +533,7 @@ describe("the other places that know the units", () => {
 		expect(text).not.toContain('"$NEO"/app/dist/drop/public/*.js');
 		expect(text).toContain("$NEO/app/dist/drop/internal-protocol.js");
 		expect(text).toContain("$NEO/app/dist/auth/ratelimit.js");
+		expect(text).toContain("$NEO/app/dist/listen-fd.js");
 		expect(text).toContain(
 			"imports code from outside its folder that is not checked",
 		);
@@ -554,6 +555,7 @@ function stage(dir: string, stages: string[] = ["74-drop.sh"]) {
 		`NEO_SYSTEMD_DIR='${sys}'`,
 		'NEO_UNIT="$NEO_SYSTEMD_DIR/neo.service"',
 		`NEO_DROP_TMPFILES='${join(dir, "tmpfiles.d", "neo-drop.conf")}'`,
+		`NEO_SIGNIN_TMPFILES='${join(dir, "tmpfiles.d", "neo-signin.conf")}'`,
 		`NEO_STATE='${join(dir, "var-lib-neo")}'`,
 		'NEO_DROP_DIR="$NEO_STATE/drop"',
 		'NEO_DROP_STAGING="$NEO_STATE/drop-staging"',

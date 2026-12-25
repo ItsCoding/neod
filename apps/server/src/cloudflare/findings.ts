@@ -209,6 +209,7 @@ export function evaluate(i: HealthInput): HealthFinding[] {
 		},
 		text: { title: string; message: string; action: string },
 		fix: HealthFix | null = null,
+		outside?: HealthFinding["outside"],
 	) => {
 		const hostname = where.row?.hostname ?? where.name ?? null;
 		out.push({
@@ -221,6 +222,7 @@ export function evaluate(i: HealthInput): HealthFinding[] {
 			message: cut(text.message, 500),
 			action: cut(text.action, 400),
 			fix: where.row || fix === "resync-ingress" ? fix : null,
+			...(outside ? { outside } : {}),
 		});
 	};
 
@@ -498,6 +500,14 @@ export function evaluate(i: HealthInput): HealthFinding[] {
 							action:
 								"Check it in Cloudflare Zero Trust (Access > Applications): narrow its destination or remove it if it should not cover this name, then press Re-check. neod never changes an application it did not create.",
 						},
+						null,
+						// (a wildcard without a path loses to neo's exact application, so it covers nothing of the name)
+						c.path
+							? {
+									what: cut(clean(c.pattern, 200), 200),
+									signIn: !policies?.some((p) => p.decision === "bypass"),
+								}
+							: undefined,
 					);
 				}
 				const byId = row.accessAppId
@@ -801,6 +811,9 @@ export function evaluate(i: HealthInput): HealthFinding[] {
 							: "Remove the extra rule or policy in Cloudflare Zero Trust (Access > Applications), then press Re-check. neod does not delete policies it did not create.",
 				},
 				ownFault && others.length === 0 ? "repair-access" : null,
+				[mine, ...others].some((p) => p?.decision === "bypass")
+					? { what: row.hostname, signIn: false }
+					: undefined,
 			);
 		if (differs.length > 0)
 			push(

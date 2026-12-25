@@ -10,6 +10,7 @@ import {
 	type ServiceProbeResult,
 } from "@neo/shared";
 import { SVC_WELL_KNOWN } from "../gateway/caddy-config.js";
+import type { AllowOpening } from "../gateway/routes.js";
 import type { GatewayService } from "../gateway/service.js";
 import { probeRoute } from "./frame-probe.js";
 import type { ServiceGrants } from "./grants.js";
@@ -32,6 +33,7 @@ export interface DesktopServicesDeps {
 		stackId: string,
 		slot: string,
 		auth: RouteAuth,
+		options?: { allow?: AllowOpening },
 	) => Promise<void>;
 	/** Replaces the dial of the frame probe (tests). */
 	probeGet?: Parameters<typeof probeRoute>[1]["get"];
@@ -320,14 +322,23 @@ export class DesktopServices {
 	}
 
 	/** Switching a route's access; the caller decided whether the routing check applies. */
-	async setAuth(routeId: string, auth: RouteAuth): Promise<void> {
+	async setAuth(
+		routeId: string,
+		auth: RouteAuth,
+		options: { allow?: AllowOpening } = {},
+	): Promise<void> {
 		const route = this.d.gateway.routes().find((r) => r.id === routeId);
 		if (!route || route.owner.kind === "panel")
 			throw new NeoError("NOT_FOUND", "No such app");
 		// A stack route is one of several: setStackAuth gets the slot of this very route.
 		if (route.owner.kind === "stack" && this.d.setStackAuth)
-			await this.d.setStackAuth(route.owner.id, ownerSlotOf(route.owner), auth);
-		else await this.d.gateway.setRouteAuth(routeId, auth);
+			await this.d.setStackAuth(
+				route.owner.id,
+				ownerSlotOf(route.owner),
+				auth,
+				options,
+			);
+		else await this.d.gateway.setRouteAuth(routeId, auth, options);
 		// `check` denies a grant of a route that is not `neo` anyway; this frees the memory at once.
 		if (auth !== "neo") this.d.grants.revokeRoute(routeId);
 	}

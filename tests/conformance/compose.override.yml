@@ -1,0 +1,5 @@
+# Lets the suite's server container reach the sign-in that harness.ts serves on the machine itself.
+services:
+  server:
+    extra_hosts:
+      - "op.example.com:host-gateway"
