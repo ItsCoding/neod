@@ -1,9 +1,10 @@
 import type { ApprovalView, CriticalReason } from "@neo/server";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
 import { diffFromStrings, UnifiedDiff } from "../cards/Diff";
 import { Folded } from "../cards/Folded";
+import { CardText, fitDock } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { Extras, FlagLines } from "./Extras";
@@ -147,10 +148,6 @@ export function EndedNote({
 	);
 }
 
-/** The choices under "Always…" open in the card's text, which may have scrolled: they are brought into view. */
-const reveal = (el: HTMLElement | null) =>
-	el?.scrollIntoView?.({ block: "nearest" });
-
 /** A permission dialog of Claude Code: what it will run, what it needs from you, and the buttons. */
 export function PermissionCard({
 	view,
@@ -181,8 +178,29 @@ export function PermissionCard({
 		}
 	};
 	const critical = view.class === "critical";
+	const card = useRef<HTMLElement>(null);
+	// "Always…" opens in the card's text: room is made for it, and its choices are brought into view and get the focus (the
+	// list, never a choice: a key press must not answer). A choice that warns is brought into view as a whole.
+	useEffect(() => {
+		const dock = card.current?.closest<HTMLElement>(".cv-dock");
+		if (dock) fitDock(dock);
+		const list = always
+			? card.current?.querySelector<HTMLElement>(".cv-always")
+			: null;
+		if (!list) return;
+		list.focus({ preventScroll: true });
+		// a frame later: the "More below" line has taken its room by then
+		const frame = requestAnimationFrame(() => {
+			list.scrollIntoView?.({ block: "nearest" });
+			list
+				.querySelector(".cv-always-warn")
+				?.parentElement?.scrollIntoView?.({ block: "nearest" });
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [always]);
 	return (
 		<section
+			ref={card}
 			className={`cv-approval${pending ? "" : " is-ended"}${critical ? " is-critical" : ""}`}
 			aria-label={`Permission for ${view.tool}`}
 		>
@@ -205,30 +223,25 @@ export function PermissionCard({
 					) : null}
 				</div>
 			</header>
-			<div className="cv-approval-body">
+			<CardText confirm={pending && critical}>
 				<FlagLines display={view.display} />
 				<Body view={view} />
 				<Extras display={view.display} />
 				{pending ? (
-					<>
-						{critical ? (
-							<div className="cv-cap cv-needs-factor">Asks you to confirm</div>
-						) : null}
-						<label className="cv-reason">
-							<span className="cv-cap">Reason for Claude (optional)</span>
-							<input
-								type="text"
-								className="input"
-								value={reason}
-								maxLength={MAX_REASON}
-								onChange={(e) => setReason(e.target.value)}
-							/>
-							<span className="cv-cap">{`${reason.length}/${MAX_REASON}`}</span>
-						</label>
-					</>
+					<label className="cv-reason">
+						<span className="cv-cap">Reason for Claude (optional)</span>
+						<input
+							type="text"
+							className="input"
+							value={reason}
+							maxLength={MAX_REASON}
+							onChange={(e) => setReason(e.target.value)}
+						/>
+						<span className="cv-cap">{`${reason.length}/${MAX_REASON}`}</span>
+					</label>
 				) : null}
 				{pending && always ? (
-					<ul className="cv-always" ref={reveal}>
+					<ul className="cv-always" aria-label="Always allow" tabIndex={-1}>
 						{view.suggestions.map((s) => (
 							<li key={s.index}>
 								<button
@@ -254,7 +267,7 @@ export function PermissionCard({
 						))}
 					</ul>
 				) : null}
-			</div>
+			</CardText>
 			{pending ? (
 				<div className="cv-approval-actions">
 					<Button

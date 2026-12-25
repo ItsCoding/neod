@@ -2,9 +2,10 @@ import type { ApprovalView } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
+import { CardText } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
-import { Extras, FactorNote, FlagLines } from "./Extras";
+import { Extras, FlagLines } from "./Extras";
 import { EndedNote } from "./PermissionCard";
 import { ShownInline } from "./ShownText";
 import type { AnswerParts } from "./useApprovals";
@@ -166,7 +167,7 @@ export function QuestionCard({
 			<header className="cv-approval-head">
 				<b>Claude has a question</b>
 			</header>
-			<div className="cv-approval-body">
+			<CardText confirm={open && view.class === "critical"}>
 				<FlagLines display={view.display} />
 				{open ? (
 					<>
@@ -181,7 +182,6 @@ export function QuestionCard({
 							/>
 						))}
 						<Extras display={view.display} />
-						<FactorNote view={view} />
 						{tooLong ? (
 							<div className="cv-warn">
 								An answer can have 500 characters at most.
@@ -189,7 +189,7 @@ export function QuestionCard({
 						) : null}
 					</>
 				) : null}
-			</div>
+			</CardText>
 			{open ? (
 				<div className="cv-approval-actions">
 					<Button

@@ -240,12 +240,17 @@
 		align-items: center;
 		padding-block: 4px;
 	}
-	.cv-dock:has(.cv-approval:not(.is-ended)) .is-ended > .cv-approval-body,
+	.cv-dock:has(.cv-approval:not(.is-ended)) .is-ended > .cv-approval-text,
 	.cv-dock:has(.cv-approval:not(.is-ended)) .is-ended .cv-chips {
 		display: none;
 	}
 }
 @container cv-chat (max-height: 340px) {
+	/* the card's own air gives way too */
+	.cv-dock .cv-approval {
+		gap: 2px;
+		padding-block: 4px;
+	}
 	.cv-dock:has(.cv-approval:not(.is-ended)) > .cv-slot:has(> .is-ended) {
 		display: none;
 	}
@@ -671,6 +676,12 @@
 	align-items: center;
 	gap: 8px;
 }
+/* the text and, below it, the "More below" line: the box that a low window makes smaller */
+.cv-approval-text {
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
 .cv-approval-body {
 	min-height: 0;
 	overflow-y: auto;
@@ -689,6 +700,36 @@
 }
 .cv-approval-body > * {
 	flex: none;
+}
+.cv-approval-body:focus-visible,
+.cv-always:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+/* inside the text, which would cut an outline off */
+.cv-always:focus-visible {
+	outline-offset: -2px;
+}
+/* as tall as `FOOT_HEIGHT` in `CardText.tsx` */
+.cv-card-foot {
+	flex: none;
+	display: flex;
+	align-items: center;
+	height: 20px;
+}
+.cv-more {
+	height: 100%;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.cv-more.is-end {
+	visibility: hidden;
 }
 .cv-reason {
 	display: flex;
@@ -746,6 +787,7 @@
 	margin-top: 2px;
 }
 .cv-needs-factor {
+	margin-left: auto;
 	color: var(--warn);
 }
 .cv-q {

@@ -2,6 +2,7 @@ import type { ApprovalView, FormField } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
+import { CardText } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { EndedNote } from "./PermissionCard";
@@ -85,7 +86,7 @@ export function FormCard({
 			<header className="cv-approval-head">
 				<b>{`${server} asks:`}</b>
 			</header>
-			<div className="cv-approval-body">
+			<CardText>
 				<ShownText value={message} />
 				{open
 					? fields.map((field) => {
@@ -152,7 +153,7 @@ export function FormCard({
 							);
 						})
 					: null}
-			</div>
+			</CardText>
 			{open ? (
 				<div className="cv-approval-actions">
 					<Button

@@ -4,7 +4,14 @@
 /** How long after the switch the pretend Claude Code asks. */
 export const ASK_AFTER_MS = 1_000;
 
-const request = (session: string, n: number) =>
+/** A server at this address asks with a long command and also offers a choice that warns: a card whose text is cut. */
+export const LONG_ASK_HOST = "192.168.1.58";
+const LONG_COMMAND = Array.from(
+	{ length: 30 },
+	(_, i) => `npm run build --workspace=package-${i + 1}`,
+).join(" &&\n");
+
+const request = (session: string, n: number, long: boolean) =>
 	JSON.stringify({
 		v: 1,
 		id: `${Math.floor(Date.now() / 1000)}-${n}-0123456789ab`,
@@ -13,7 +20,10 @@ const request = (session: string, n: number) =>
 		cwd: "/home/user",
 		tool: "Bash",
 		toolUse: `toolu_mock_${n}`,
-		input: { command: "npm run build", description: "Build the project" },
+		input: {
+			command: long ? LONG_COMMAND : "npm run build",
+			description: "Build the project",
+		},
 		suggestions: [
 			{
 				type: "addRules",
@@ -21,6 +31,15 @@ const request = (session: string, n: number) =>
 				behavior: "allow",
 				destination: "localSettings",
 			},
+			...(long
+				? [
+						{
+							type: "setMode",
+							mode: "bypassPermissions",
+							destination: "session",
+						},
+					]
+				: []),
 		],
 		mode: "default",
 		wait: 900,
@@ -58,7 +77,8 @@ export function createMockServerApprovals() {
 				asked.add(key);
 				const timer = setTimeout(() => {
 					n += 1;
-					say()?.(`q ${n} ${request(session, n)}`);
+					const long = address.includes(LONG_ASK_HOST);
+					say()?.(`q ${n} ${request(session, n, long)}`);
 				}, ASK_AFTER_MS);
 				timer.unref();
 			}

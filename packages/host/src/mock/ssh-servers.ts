@@ -68,6 +68,8 @@ const SERVERS: Record<string, MockServer> = {
 	"192.168.1.56": { ...ORDINARY, keys: false, after: "change" },
 	// its password is changed on the server once a session was opened: the first attach to it is refused
 	[CHANGING]: { ...ORDINARY },
+	// its Claude Code asks with a long command (`claude-server-approvals.ts`)
+	"192.168.1.58": ORDINARY,
 	[BASTION]: { ...ORDINARY, password: MOCK_JUMP_PASSWORD },
 };
 
