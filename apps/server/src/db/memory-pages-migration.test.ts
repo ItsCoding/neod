@@ -163,8 +163,6 @@ const OF_A_PROJECT = [
 	"memory_paragraph",
 	"memory_paragraph_version",
 	"memory_paragraph_fact",
-	"memory_run_request",
-	"memory_run_source",
 	"memory_page_cursor",
 	"memory_flag",
 	"memory_map_place",
@@ -210,7 +208,7 @@ describe("the migration of Memory's pages", () => {
 			expect(names(db, table)).toContain("sealed");
 	});
 
-	test("deleting a project row removes its paragraphs, versions, requests and cursor", () => {
+	test("deleting a project row removes its paragraphs, versions and cursor, and leaves its requests without its id", () => {
 		const db = fresh();
 		run(
 			db,
@@ -220,6 +218,18 @@ describe("the migration of Memory's pages", () => {
 		fill(db, "q");
 		run(db, "delete from memory_project where id = 'p'");
 		for (const table of OF_A_PROJECT) expect(count(db, table), table).toBe(1);
+		// a request that is out still counts against the month, and its batch is still known
+		expect(
+			db.$client
+				.prepare(
+					"select custom_id, project_id from memory_run_request order by custom_id",
+				)
+				.all(),
+		).toEqual([
+			{ custom_id: "c-p", project_id: null },
+			{ custom_id: "c-q", project_id: "q" },
+		]);
+		expect(count(db, "memory_run_source")).toBe(2);
 		// the page row stays: its note is moved or deleted by the removal, which needs the row
 		expect(count(db, "memory_page")).toBe(2);
 	});

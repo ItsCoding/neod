@@ -3255,6 +3255,10 @@ export const memoryParagraph = sqliteTable(
 		changedAt: integer("changed_at").notNull(),
 		/** When its reference was first seen in the page's note. */
 		insertedAt: integer("inserted_at"),
+		/** A run took it out: kept, with its versions, and not read. */
+		droppedAt: integer("dropped_at"),
+		/** When the facts of a dropped one were offered to a run again. */
+		againAt: integer("again_at"),
 	},
 	(table) => [
 		index("memory_paragraph_page_idx").on(table.pageId),
@@ -3315,7 +3319,10 @@ export const memoryRunRequest = sqliteTable(
 			.notNull()
 			.references(() => memoryRun.id, { onDelete: "cascade" }),
 		kind: text("kind").$type<"write" | "check">().notNull(),
-		projectId: ofProject(),
+		/** Null: the project was deleted while the request was out. */
+		projectId: text("project_id").references(() => memoryProject.id, {
+			onDelete: "set null",
+		}),
 		pageId: text("page_id"),
 		model: text("model").notNull(),
 		worstMicros: integer("worst_micros").notNull(),
@@ -3335,9 +3342,13 @@ export const memoryRunSource = sqliteTable(
 		customId: text("custom_id")
 			.notNull()
 			.references(() => memoryRunRequest.customId, { onDelete: "cascade" }),
-		kind: text("kind").$type<"fact" | "paragraph" | "page">().notNull(),
+		kind: text("kind")
+			.$type<"fact" | "paragraph" | "page" | "forget" | "again">()
+			.notNull(),
 		n: integer("n").notNull(),
 		ref: text("ref").notNull(),
+		/** A paragraph's, when it was sent. */
+		version: integer("version"),
 	},
 	(table) => [primaryKey({ columns: [table.customId, table.kind, table.n] })],
 );

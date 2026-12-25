@@ -6,7 +6,8 @@
 -- with every change. `gone_at`: the note was deleted for good, and is not made again.
 -- A paragraph shows while every fact of its current `version` holds; `written_by`: `run`, or `assistant`. Older versions
 -- are kept in `memory_paragraph_version`, the facts of every version in `memory_paragraph_fact`. No reference to a fact:
--- a missing one hides the paragraph.
+-- a missing one hides the paragraph. `dropped_at`: a run took it out; it is kept, with its versions, and not read.
+-- `again_at`: the facts of a dropped one were offered to a run again.
 CREATE TABLE IF NOT EXISTS `memory_page` (
 	`id` text PRIMARY KEY NOT NULL,
 	`note_id` text NOT NULL,
@@ -34,7 +35,9 @@ CREATE TABLE IF NOT EXISTS `memory_paragraph` (
 	`run_id` text,
 	`created_at` integer NOT NULL,
 	`changed_at` integer NOT NULL,
-	`inserted_at` integer
+	`inserted_at` integer,
+	`dropped_at` integer,
+	`again_at` integer
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_paragraph_page_idx` ON `memory_paragraph` (`page_id`);
@@ -77,12 +80,13 @@ CREATE TABLE IF NOT EXISTS `memory_run` (
 );
 --> statement-breakpoint
 -- One request of a run. `worst_micros` counts against the month's limit until `applied_at` is set. `cursor_at`,
--- `cursor_fact`: how far the project is read once this request is applied.
+-- `cursor_fact`: how far the project is read once this request is applied. A deleted project leaves its requests, without
+-- its id: the month's limit still counts them, and their batch is still known.
 CREATE TABLE IF NOT EXISTS `memory_run_request` (
 	`custom_id` text PRIMARY KEY NOT NULL,
 	`run_id` text NOT NULL REFERENCES `memory_run`(`id`) ON DELETE cascade,
 	`kind` text NOT NULL,
-	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
+	`project_id` text REFERENCES `memory_project`(`id`) ON DELETE set null,
 	`page_id` text,
 	`model` text NOT NULL,
 	`worst_micros` integer NOT NULL,
@@ -95,12 +99,14 @@ CREATE INDEX IF NOT EXISTS `memory_run_request_run_idx` ON `memory_run_request` 
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_run_request_project_idx` ON `memory_run_request` (`project_id`);
 --> statement-breakpoint
--- What the numbers of a request stand for (`kind`: `fact`, `paragraph`, `page`), to read the answer after a restart.
+-- What the numbers of a request stand for (`kind`: `fact`, `paragraph`, `page`), to read the answer after a restart;
+-- `version`: the paragraph's when it was sent. `forget` and `again`: paragraphs to tidy up once the answer is applied.
 CREATE TABLE IF NOT EXISTS `memory_run_source` (
 	`custom_id` text NOT NULL REFERENCES `memory_run_request`(`custom_id`) ON DELETE cascade,
 	`kind` text NOT NULL,
 	`n` integer NOT NULL,
 	`ref` text NOT NULL,
+	`version` integer,
 	PRIMARY KEY(`custom_id`, `kind`, `n`)
 );
 --> statement-breakpoint
