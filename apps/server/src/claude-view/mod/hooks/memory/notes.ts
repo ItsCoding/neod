@@ -189,17 +189,24 @@ async function nearLimit(
 	return true;
 }
 
+const callKey = (localId: string) => `note-claim:${localId}`;
+
+/** Whether another has the call of this minute, by what the store holds of it. */
+const callTaken = (value: unknown, now: number): boolean => {
+	const until = (value as { until?: unknown } | undefined)?.until;
+	// one further ahead than a claim lasts is of a clock that was set back
+	return (
+		typeof until === "number" && now < until && until - now <= CALL_EVERY_MS
+	);
+};
+
 /** Takes the one call of this minute for the project; false when another has it. */
 async function claimCall($: Api, localId: string): Promise<boolean> {
-	const key = `note-claim:${localId}`;
-	const held = await $.store.get(key, { isVersioned: true });
+	const held = await $.store.get(callKey(localId), { isVersioned: true });
 	const now = await $.clock.now();
-	const until = (held.value as { until?: unknown } | undefined)?.until;
-	// one further ahead than a claim lasts is of a clock that was set back
-	if (typeof until === "number" && now < until && until - now <= CALL_EVERY_MS)
-		return false;
+	if (callTaken(held.value, now)) return false;
 	const { isSet } = await $.store.set(
-		key,
+		callKey(localId),
 		{ until: now + CALL_EVERY_MS },
 		{ ifVersion: held.version },
 	);
@@ -757,6 +764,17 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 		for (const [index, entry] of waiting.entries()) {
 			const project = await yesProject($, rt, entry.localId);
 			if (!project || entry.yesAt !== project.yesAt) continue;
+			// what follows asks neod: not while there is no call to be had, and once a minute for each at most
+			const key = noteKey(entry.localId, entry.session);
+			const now = await $.clock.now();
+			if (
+				now - (noting.asked.get(key) ?? 0) < CALL_EVERY_MS ||
+				callTaken(await $.store.get(callKey(entry.localId)), now)
+			) {
+				taken = true;
+				continue;
+			}
+			noting.asked.set(key, now);
 			// before the call of this minute is taken: one that cannot be written keeps nobody waiting
 			const ready = await summaryInput($, rt, entry);
 			if (!ready) continue;

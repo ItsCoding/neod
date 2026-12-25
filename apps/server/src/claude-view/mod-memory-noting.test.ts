@@ -321,6 +321,33 @@ describe("what is kept in the store per session", () => {
 	});
 });
 
+describe("a summary whose call another session has", () => {
+	it("is asked about in neod only once it can be written, not at every retry", async () => {
+		const s = await open();
+		await s.turn(work(s.pc, "L_MARK1"));
+		await pass(s.pc, 150_000);
+		const [localId] = [...s.neod.answers.keys()];
+		const taken = () =>
+			s.pc.store.set(`note-claim:${localId}`, {
+				value: JSON.stringify({ until: s.pc.now + MINUTE }),
+				version: 1_000,
+			});
+		const asked = () => s.neod.paths().filter((p) => p === "summary").length;
+		const before = asked();
+		// another session takes the call of each minute, five times over
+		for (let minute = 0; minute < 5; minute++) {
+			taken();
+			await pass(s.pc, MINUTE - 1_000);
+			s.pc.now += 1_000;
+		}
+		taken();
+		expect(asked()).toBe(before);
+		await pass(s.pc, 2 * MINUTE);
+		expect(asked()).toBe(before + 1);
+		expect(s.neod.noted.some((r) => r.summary)).toBe(true);
+	});
+});
+
 /** A session opened in garden-planner on a computer that also knows the project billing, both answered Yes. */
 async function twoProjects() {
 	const pc = computer();

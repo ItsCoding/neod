@@ -37,6 +37,8 @@ export interface Noting {
 	failed: Set<string>;
 	/** The session neod was last told of that it gets no more notes of helper agents. */
 	full?: string;
+	/** When neod was last asked for the summary of an entry, by the entry's key. */
+	asked: Map<string, number>;
 	/** How far this process has read its own transcripts, by the project's cursor of each file. */
 	read: Map<string, ReadTo>;
 	/** Where each buffered row was read from, by its uuid: what another process would have to read again. */
@@ -74,6 +76,7 @@ export const newNoting = (): Noting => ({
 	done: new Set(),
 	agents: new Set(),
 	failed: new Set(),
+	asked: new Map(),
 	read: new Map(),
 	from: new Map(),
 	skipped: [],
