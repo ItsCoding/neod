@@ -81,6 +81,11 @@ export interface Removal {
 	 * not know. When it throws, nothing more is deleted now.
 	 */
 	onRemove(listener: RemovalListener): () => void;
+	/**
+	 * Called the moment the owner asks to delete or forget, before anything else, so that what would bring it back can stop.
+	 * Not for the keep time.
+	 */
+	onDelete(listener: (what: Deletion) => void): void;
 	/** Tells the listeners of rows that go without a deletion here (a restore takes them out), before they do. */
 	tell(going: Removing): Promise<void>;
 }
@@ -99,6 +104,7 @@ export function createRemoval(deps: {
 }): Removal {
 	const { db, raw, decisions, clock, drawn } = deps;
 	const listeners = new Set<RemovalListener>();
+	const asked = new Set<(what: Deletion) => void>();
 	let missed = false;
 	/** Listeners have not yet heard of what was noted before this process. */
 	let untold = true;
@@ -385,8 +391,9 @@ export function createRemoval(deps: {
 
 	return {
 		size: (what) => sizeOf(matching(what), drawn?.matching(what).length ?? 0),
-		delete: (what) =>
-			alone(async () => {
+		delete: (what) => {
+			for (const listener of asked) listener(what);
+			return alone(async () => {
 				if (deps.activity && what.by !== "age") {
 					const at = clock();
 					note([{ kind: "activity", what, at }]);
@@ -395,7 +402,8 @@ export function createRemoval(deps: {
 				const size = await deleteByOwner(what);
 				await eraseShared(what);
 				return size;
-			}),
+			});
+		},
 		counts: () =>
 			alone(async () => {
 				const at = clock();
@@ -405,8 +413,9 @@ export function createRemoval(deps: {
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
 			alone(() => deleteOld(found(endedBefore(before)))),
-		forget: (projectId) =>
-			alone(async () => {
+		forget: (projectId) => {
+			for (const listener of asked) listener({ forget: projectId });
+			return alone(async () => {
 				if (!projectOf(projectId))
 					throw new NeoError("NOT_FOUND", "No such project");
 				const what = { forget: projectId };
@@ -418,7 +427,8 @@ export function createRemoval(deps: {
 				]);
 				await drawn?.remove(what, facts, { whole: [projectId], touched: [] });
 				await drop(projectId);
-			}),
+			});
+		},
 		finish: () => alone(finishNow),
 		filesLeft: () => {
 			missed = true;
@@ -427,6 +437,7 @@ export function createRemoval(deps: {
 			tail = Promise.all([tail, work]);
 		},
 		tell,
+		onDelete: (listener) => void asked.add(listener),
 		onRemove(listener) {
 			listeners.add(listener);
 			return () => void listeners.delete(listener);
