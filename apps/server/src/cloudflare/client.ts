@@ -12,6 +12,8 @@ export class CloudflareError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		/** A try before this one got no answer or a server error: the work may have been done all the same. */
+		readonly maybeDone = false,
 	) {
 		super(message);
 		this.name = "CloudflareError";
@@ -76,6 +78,7 @@ export function createCloudflareClient(
 			// A retry of a POST could create a second object after a lost answer: only 429 (not processed) retries a POST.
 			const idempotent = method !== "POST";
 			let last: CloudflareError | null = null;
+			let maybeDone = false;
 			for (let attempt = 0; attempt <= RETRIES; attempt++) {
 				if (attempt > 0) await sleep(BACKOFF_MS[attempt - 1] ?? 2000);
 				let response: Response;
@@ -104,7 +107,9 @@ export function createCloudflareClient(
 						timeout
 							? "Cloudflare did not answer in time"
 							: "Could not reach Cloudflare",
+						maybeDone,
 					);
+					maybeDone = true;
 					opts.log?.(
 						`${method} ${url.pathname} ${timeout ? "timeout" : "failed"}`,
 					);
@@ -135,7 +140,8 @@ export function createCloudflareClient(
 					.join("***")
 					.replace(CONTROL, " ")
 					.slice(0, 200);
-				last = new CloudflareError(response.status, message);
+				last = new CloudflareError(response.status, message, maybeDone);
+				if (response.status >= 500) maybeDone = true;
 				const retry =
 					response.status === 429 || (response.status >= 500 && idempotent);
 				if (retry && attempt < RETRIES) continue;
