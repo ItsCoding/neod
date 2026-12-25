@@ -98,8 +98,8 @@ export function plainTextOf(
 				out += op.insert;
 				chars += op.insert.length;
 			} else if (op.insert instanceof Y.XmlText) {
-				// A mention or a formula in a line is part of that line.
-				if (op.insert.getAttribute("neoInline")) {
+				// A mention, a date or a formula in a line reads in its line.
+				if ((op.insert.getAttribute("neoInline") as unknown) === true) {
 					out += walk(op.insert, depth + 1);
 					continue;
 				}

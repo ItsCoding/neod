@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyAll, convertValue, dbState } from "./index.js";
 import { queryEntries } from "./notes-db-query.js";
 import {
+	asReminder,
 	DB_DAY_TIME,
 	dbReminderColumn,
 	dueInstant,
@@ -13,7 +14,7 @@ import {
 	repeatWords,
 } from "./notes-db-reminder.js";
 import type { DbColumn, DbEntry, DbSchema } from "./notes-db-types.js";
-import { checkValue, valueText } from "./notes-db-value.js";
+import { asDate, checkValue, valueText } from "./notes-db-value.js";
 import { instantOf, isoInZone } from "./notes-db-zone.js";
 
 const zone = "Europe/Berlin";
@@ -447,5 +448,61 @@ describe("what a cell says of a chosen time", () => {
 		expect(
 			reminderValueText({ remind: { at: at("2027-01-07", "08:30") } }, zone),
 		).toBe("Reminder Thu 7 Jan, 08:30");
+	});
+});
+
+describe("stored values that are nonsense", () => {
+	it("are no date, so that filters, sorts and calendars go on without them", () => {
+		for (const value of [
+			day("2027-99-99"),
+			day("2027-01-01", "2027-00-10"),
+			{ time: true, start: 1e300 },
+			{ time: true, start: 0, end: -1e18 },
+		])
+			expect(asDate(value)).toBeNull();
+		expect(asDate(day("2027-02-28"))).not.toBeNull();
+		expect(asDate({ time: true, start: -1 })).not.toBeNull();
+	});
+
+	it("are no rule and no reminder", () => {
+		for (const repeat of [
+			{ every: "week", days: [9], from: "due" },
+			{ every: "week", days: 3, from: "due" },
+			{ every: "month", day: "x", from: "due" },
+			{ every: "day", time: 5, from: "due" },
+		])
+			expect(asReminder({ repeat })?.repeat).toBeUndefined();
+		expect(asReminder({ remind: { at: 1e300 } })?.remind).toBeUndefined();
+		expect(
+			asReminder({ remind: { at: 1, time: "99:99" } })?.remind,
+		).toBeUndefined();
+	});
+});
+
+describe("a chosen reminder time on a repeat", () => {
+	it("keeps the wanted time over a night that does not have it", () => {
+		const daily = { every: "day", from: "due" };
+		const before = next(day("2027-03-27"), daily, "2027-03-27", {
+			at: at("2027-03-27", "02:30"),
+		});
+		expect(before?.value.remind).toEqual({
+			at: at("2027-03-28", "03:30"),
+			time: "02:30",
+		});
+		const after = next(
+			before?.due as never,
+			before?.value.repeat,
+			"2027-03-28",
+			before?.value.remind,
+		);
+		expect(after?.value.remind).toEqual({ at: at("2027-03-29", "02:30") });
+		// a time chosen by hand since counts instead
+		const moved = next(
+			before?.due as never,
+			before?.value.repeat,
+			"2027-03-28",
+			{ at: at("2027-03-28", "07:00"), time: "02:30" },
+		);
+		expect(moved?.value.remind).toEqual({ at: at("2027-03-29", "07:00") });
 	});
 });

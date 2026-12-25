@@ -48,3 +48,14 @@ function watchTheme(changed: () => void) {
 }
 
 export const useAppliedTheme = () => useSyncExternalStore(watchTheme, themeNow);
+
+/** Counts up when the browser has a connection again: what could not be loaded without one is asked for again. */
+export function useReconnects() {
+	const [count, setCount] = useState(0);
+	useEffect(() => {
+		const again = () => setCount((n) => n + 1);
+		window.addEventListener("online", again);
+		return () => window.removeEventListener("online", again);
+	}, []);
+	return count;
+}

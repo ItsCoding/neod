@@ -1,21 +1,25 @@
 // The buttons of the fixed toolbar. Based on the Plate playground template (MIT, see THIRD-PARTY-NOTICES.md) without its
 // AI, comment, export/import, font, colour, emoji, line-height, alignment and mode buttons.
 //
-// The toolbar never clips (P-93): the groups that do not fit move into a "⋯" menu, and a narrow frame (a phone) shows six
-// actions and the menu with everything.
+// The toolbar never clips (P-93): the groups that do not fit move into a "⋯" menu; in a narrow frame (a phone) it is one
+// row with everything that scrolls sideways.
 import {
 	BoldIcon,
 	Code2Icon,
 	EllipsisIcon,
 	HighlighterIcon,
 	ItalicIcon,
+	KeyboardIcon,
 	StrikethroughIcon,
+	SubscriptIcon,
+	SuperscriptIcon,
 	UnderlineIcon,
 } from "lucide-react";
 import { KEYS } from "platejs";
 import { useEditorReadOnly } from "platejs/react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { FindToolbarButton } from "./find-bar";
 import { RedoToolbarButton, UndoToolbarButton } from "./history-toolbar-button";
 import {
 	IndentToolbarButton,
@@ -33,14 +37,14 @@ import {
 	EmbedToolbarButton,
 	UploadToolbarButton,
 } from "./media-toolbar-button";
-import { MoreToolbarButton } from "./more-toolbar-button";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { TableToolbarButton } from "./table-toolbar-button";
+import { AlignToolbarButton, ColourToolbarButton } from "./text-style-buttons";
 import { ToggleToolbarButton } from "./toggle-toolbar-button";
 import { Toolbar, ToolbarButton, ToolbarGroup } from "./toolbar";
 import { TurnIntoToolbarButton } from "./turn-into-toolbar-button";
 
-/** Below this width the toolbar shows the compact set. */
+/** Below this width the toolbar is one scrolling row. */
 const COMPACT_BELOW_PX = 520;
 /** The room the "⋯" button needs. */
 const MENU_BUTTON_PX = 40;
@@ -89,6 +93,30 @@ const PARTS: Part[] = [
 				<MarkToolbarButton nodeType={KEYS.code} tooltip="Code (⌘+E)">
 					<Code2Icon />
 				</MarkToolbarButton>
+				<ColourToolbarButton />
+				<MarkToolbarButton
+					aria-label="Superscript"
+					clear={KEYS.sub}
+					nodeType={KEYS.sup}
+					tooltip="Superscript (⌘+.)"
+				>
+					<SuperscriptIcon />
+				</MarkToolbarButton>
+				<MarkToolbarButton
+					aria-label="Subscript"
+					clear={KEYS.sup}
+					nodeType={KEYS.sub}
+					tooltip="Subscript (⌘+,)"
+				>
+					<SubscriptIcon />
+				</MarkToolbarButton>
+				<MarkToolbarButton
+					aria-label="Keyboard key"
+					nodeType={KEYS.kbd}
+					tooltip="Keyboard key"
+				>
+					<KeyboardIcon />
+				</MarkToolbarButton>
 			</>
 		),
 	},
@@ -96,6 +124,7 @@ const PARTS: Part[] = [
 		id: "lists",
 		render: () => (
 			<>
+				<AlignToolbarButton />
 				<NumberedListToolbarButton />
 				<BulletedListToolbarButton />
 				<TodoListToolbarButton />
@@ -131,13 +160,15 @@ const PARTS: Part[] = [
 			</>
 		),
 	},
-	{ id: "more", render: () => <MoreToolbarButton /> },
 	{
 		id: "highlight",
 		render: () => (
-			<MarkToolbarButton nodeType={KEYS.highlight} tooltip="Highlight">
-				<HighlighterIcon />
-			</MarkToolbarButton>
+			<>
+				<FindToolbarButton />
+				<MarkToolbarButton nodeType={KEYS.highlight} tooltip="Highlight">
+					<HighlighterIcon />
+				</MarkToolbarButton>
+			</>
 		),
 	},
 ];
@@ -213,25 +244,22 @@ export function FixedToolbarButtons() {
 		);
 	}
 
-	const inMenu = layout.compact
-		? PARTS
-		: PARTS.filter((part) => layout.hidden.has(part.id));
+	const inMenu = PARTS.filter((part) => layout.hidden.has(part.id));
 
 	return (
 		<div className="flex w-full min-w-0 items-center" ref={bar}>
 			{layout.compact ? (
-				<ToolbarGroup data-tb-part="compact">
-					<UndoToolbarButton />
-					<InsertToolbarButton />
-					<MarkToolbarButton nodeType={KEYS.bold} tooltip="Bold (⌘+B)">
-						<BoldIcon />
-					</MarkToolbarButton>
-					<MarkToolbarButton nodeType={KEYS.italic} tooltip="Italic (⌘+I)">
-						<ItalicIcon />
-					</MarkToolbarButton>
-					<BulletedListToolbarButton />
-					<LinkToolbarButton />
-				</ToolbarGroup>
+				// A phone: one row with everything, moved by a finger.
+				<div
+					className="flex min-w-0 flex-1 items-center overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+					data-tb-scroll
+				>
+					{PARTS.map((part) => (
+						<ToolbarGroup className="shrink-0" key={part.id}>
+							{part.render()}
+						</ToolbarGroup>
+					))}
+				</div>
 			) : (
 				PARTS.filter((part) => !layout.hidden.has(part.id)).map((part) => (
 					<ToolbarGroup

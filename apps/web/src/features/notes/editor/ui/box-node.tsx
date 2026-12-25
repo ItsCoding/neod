@@ -15,6 +15,7 @@ import {
 	type PlateElementProps,
 	useEditorRef,
 	useEditorSelector,
+	usePluginOption,
 	useReadOnly,
 } from "platejs/react";
 import { useState } from "react";
@@ -26,6 +27,7 @@ import {
 	PopoverTrigger,
 } from "@/features/notes/editor/ui/popover";
 import { BOX_KINDS, type BoxKind, boxKind } from "../drawn-transforms";
+import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
 import "./drawn.css";
 
@@ -65,6 +67,10 @@ export function BoxElement({
 	const [choosing, setChoosing] = useState(false);
 	// Who may only look opens and closes it for themselves.
 	const [mine, setMine] = useState<boolean | null>(null);
+	// Gone to from the list of headings or the search: it is shown, without a write.
+	const revealed = usePluginOption(RevealPlugin, "open").includes(
+		keyOf(element),
+	);
 	// A cursor that is in a folded box (a search, an undo) has to be seen.
 	const holdsCursor = useEditorSelector(
 		(e) => {
@@ -76,13 +82,24 @@ export function BoxElement({
 	);
 	const stored = element.folded === true;
 	const folded =
-		!showsAll && (readOnly ? (mine ?? stored) : stored && !holdsCursor);
+		!showsAll &&
+		!revealed &&
+		(readOnly ? (mine ?? stored) : stored && !holdsCursor);
 
 	const set = (changes: Record<string, unknown>) => {
 		const at = editor.api.findPath(element);
 		if (at) editor.tf.setNodes(changes as Partial<TElement>, { at });
 	};
 	const fold = () => {
+		if (revealed) {
+			editor.setOption(
+				RevealPlugin,
+				"open",
+				editor
+					.getOption(RevealPlugin, "open")
+					.filter((key) => key !== keyOf(element)),
+			);
+		}
 		if (readOnly) {
 			setMine(!folded);
 			return;
@@ -116,16 +133,17 @@ export function BoxElement({
 				"data-plate-open-context-menu": true,
 				"data-box": kind,
 			}}
-			className={["nt-box my-1.5 rounded-md px-3 py-2.5", className ?? ""].join(
-				" ",
-			)}
+			className={[
+				"nt-callout my-1.5 rounded-md px-3 py-2.5",
+				className ?? "",
+			].join(" ")}
 			{...props}
 		>
 			{/* One row of its own: Plate may wrap what an element holds in another. */}
 			<div className="flex w-full gap-2.5">
 				<div className="select-none" contentEditable={false}>
 					{readOnly ? (
-						<span className="nt-box-symbol flex size-6 items-center justify-center">
+						<span className="nt-callout-symbol flex size-6 items-center justify-center">
 							{symbol}
 						</span>
 					) : (
@@ -133,7 +151,7 @@ export function BoxElement({
 							<PopoverTrigger asChild>
 								<Button
 									aria-label={`Change the kind of box (now ${name})`}
-									className="nt-box-symbol size-6 p-0"
+									className="nt-callout-symbol size-6 p-0"
 									variant="ghost"
 								>
 									{symbol}
@@ -146,7 +164,7 @@ export function BoxElement({
 										return (
 											<Button
 												aria-pressed={other === kind}
-												className="nt-box-choice h-8 justify-start gap-2 px-2"
+												className="nt-callout-choice h-8 justify-start gap-2 px-2"
 												data-box={other}
 												key={other}
 												onClick={() => choose(other)}
@@ -183,7 +201,7 @@ export function BoxElement({
 				<div className="min-w-0 flex-1">
 					<button
 						aria-expanded={!folded}
-						className="nt-box-head flex w-full select-none items-center gap-1.5 text-left font-semibold"
+						className="nt-callout-head flex w-full select-none items-center gap-1.5 text-left font-semibold"
 						contentEditable={false}
 						onClick={fold}
 						// The cursor stays where it is.

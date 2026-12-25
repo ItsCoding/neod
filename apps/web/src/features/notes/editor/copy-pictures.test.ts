@@ -369,3 +369,38 @@ it("copies a mention as its name in its line, and a card as the name of its thin
 		"secret",
 	);
 });
+
+describe("colours and alignment in another program", () => {
+	const styled = [
+		{
+			type: "p",
+			align: "center",
+			textBg: "yellow",
+			children: [
+				{ text: "plain " },
+				{ text: "red", textColor: "red", textBg: "gray" },
+				{ text: " bad", textColor: "url(x)" },
+			],
+		},
+	];
+
+	it("are copied as fixed values, the text as it is", () => {
+		expect(needsOwnCopy(styled)).toBe(true);
+		const { html, text } = buildCopy(styled, "x", () => null);
+		expect(text).toBe("plain red bad");
+		const made = new DOMParser().parseFromString(html, "text/html");
+		const line = made.querySelector("p") as HTMLElement;
+		expect(line.style.textAlign).toBe("center");
+		expect(line.style.backgroundColor).not.toBe("");
+		const spans = [...made.querySelectorAll("span")];
+		expect(spans.map((s) => s.textContent)).toEqual(["red"]);
+		expect((spans[0] as HTMLElement).style.color).toBe("rgb(179, 32, 42)");
+		expect(html).not.toContain("url(");
+	});
+
+	it("leave a plain line to the browser", () => {
+		expect(
+			needsOwnCopy([{ type: "p", align: "left", children: [{ text: "a" }] }]),
+		).toBe(false);
+	});
+});

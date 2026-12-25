@@ -5,41 +5,47 @@
 }
 
 /* ---- boxes: a colour per kind, the same words and symbols in both themes ---- */
-.nt-box,
-.nt-box-choice {
+.nt-callout,
+.nt-callout-choice {
 	--box: var(--accent);
 }
-[data-box="tip"].nt-box,
-[data-box="tip"].nt-box-choice {
+[data-box="tip"].nt-callout,
+[data-box="tip"].nt-callout-choice {
 	--box: #b18cff;
 }
-[data-box="warning"].nt-box,
-[data-box="warning"].nt-box-choice {
+[data-box="warning"].nt-callout,
+[data-box="warning"].nt-callout-choice {
 	--box: var(--warn);
 }
-[data-box="danger"].nt-box,
-[data-box="danger"].nt-box-choice {
+[data-box="danger"].nt-callout,
+[data-box="danger"].nt-callout-choice {
 	--box: var(--bad);
 }
-[data-box="success"].nt-box,
-[data-box="success"].nt-box-choice {
+[data-box="success"].nt-callout,
+[data-box="success"].nt-callout-choice {
 	--box: var(--ok);
 }
-html[data-theme="light"] [data-box="tip"].nt-box,
-html[data-theme="light"] [data-box="tip"].nt-box-choice {
+html[data-theme="light"] [data-box="tip"].nt-callout,
+html[data-theme="light"] [data-box="tip"].nt-callout-choice {
 	--box: #6b3fc4;
 }
-.nt-box {
-	border: 1px solid color-mix(in srgb, var(--box) 40%, transparent);
-	background: color-mix(in srgb, var(--box) 10%, transparent);
+/* as drawn: a frame of its own colour around the tint */
+.nt-callout,
+.notes-editor .nt-callout {
+	border: 1px solid color-mix(in srgb, var(--box) 55%, transparent);
+	background: color-mix(in srgb, var(--box) 16%, transparent);
 }
-.nt-box .nt-box-symbol,
-.nt-box .nt-box-head,
-.nt-box-choice svg {
+html[data-theme="light"] .nt-callout,
+html[data-theme="light"] .notes-editor .nt-callout {
+	background: color-mix(in srgb, var(--box) 9%, transparent);
+}
+.nt-callout .nt-callout-symbol,
+.nt-callout .nt-callout-head,
+.nt-callout-choice svg {
 	color: var(--box);
 }
 /* the words of the title stay readable on the tint in both themes */
-.nt-box .nt-box-head {
+.nt-callout .nt-callout-head {
 	color: color-mix(in srgb, var(--box) 70%, var(--fg));
 }
 
@@ -220,5 +226,21 @@ button.nt-math:hover {
 	}
 	.nt-tab {
 		min-height: 44px;
+	}
+}
+
+/* a phone: the head of a diagram stays one line */
+@media (max-width: 520px) {
+	.nt-diagram-head {
+		flex-wrap: nowrap;
+	}
+	.nt-diagram-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.nt-diagram-head button {
+		flex-shrink: 0;
 	}
 }

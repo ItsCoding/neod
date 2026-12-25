@@ -437,9 +437,17 @@ const DbRemind = z.union([
 			z.literal("day"),
 		]),
 	}),
-	z.looseObject({ at: Instant }),
+	z.looseObject({
+		at: Instant,
+		/** As a repeat's: the time of day that is wanted, kept over a night that does not have it. */
+		time: z
+			.string()
+			.regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+			.optional(),
+	}),
 ]);
-export type DbRemind = { before: 0 | 10 | 60 | "day" } | { at: number };
+export type DbRemind =
+	{ before: 0 | 10 | 60 | "day" } | { at: number; time?: string };
 
 export const DbRepeat = z.looseObject({
 	every: z.enum(["day", "week", "month", "year"]),

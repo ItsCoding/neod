@@ -350,6 +350,8 @@ describe("which column neod goes by", () => {
 			expect(api.state.schema.roles.reminder).toEqual({ column: PING }),
 		);
 		expect(text()).not.toContain("reminds and repeats only by the column");
+		// The button is gone: the keyboard stands on what comes next.
+		expect(document.activeElement).toBe(remind());
 	});
 
 	const todo = [{ id: "viewbbbbbbbb", name: "To do", kind: "todo" as const }];

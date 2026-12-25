@@ -6,13 +6,20 @@ import {
 	PlateElement,
 	type PlateElementProps,
 	useEditorSelector,
+	usePluginOption,
 } from "platejs/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import { type Drawing, drawDiagram } from "../diagram-draw";
 import { sideOf } from "../drawn-transforms";
-import { useAppliedTheme, useSeen, useShowsAll } from "../use-drawn";
+import { keyOf, RevealPlugin } from "../reveal";
+import {
+	useAppliedTheme,
+	useReconnects,
+	useSeen,
+	useShowsAll,
+} from "../use-drawn";
 import "./drawn.css";
 
 /** The pause in typing after which the drawing is made again. */
@@ -27,6 +34,8 @@ function Picture({ text }: { text: string }) {
 	>();
 	const first = useRef(true);
 
+	const again = useReconnects();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `again` asks once more
 	useEffect(() => {
 		if (!seen) return;
 		if (!text.trim()) {
@@ -57,7 +66,7 @@ function Picture({ text }: { text: string }) {
 			current = false;
 			clearTimeout(timer);
 		};
-	}, [text, theme, seen]);
+	}, [text, theme, seen, again]);
 
 	// The address of a picture that is no longer shown is given back.
 	const url = made?.ok ? made.url : undefined;
@@ -113,7 +122,11 @@ export function DiagramElement({
 		},
 		[element],
 	);
-	const textHidden = only && !holdsCursor && !showsAll;
+	// The search shows a match in the text.
+	const revealed = usePluginOption(RevealPlugin, "open").includes(
+		keyOf(element),
+	);
+	const textHidden = only && !holdsCursor && !showsAll && !revealed;
 	// The page as it is; a comparison of versions draws the newer of its two, or what was removed.
 	const linesOf = (without: "added" | "removed") =>
 		element.children
@@ -128,7 +141,7 @@ export function DiagramElement({
 		<PlateElement {...props} className="notes-code py-1.5">
 			<div className="nt-diagram">
 				<div className="nt-diagram-head" contentEditable={false}>
-					<span>Diagram (Mermaid)</span>
+					<span className="nt-diagram-name">Diagram (Mermaid)</span>
 					<span className="flex-1" />
 					<Button
 						className="h-6 px-2 text-xs"

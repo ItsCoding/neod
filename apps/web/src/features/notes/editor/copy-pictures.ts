@@ -4,6 +4,45 @@
 // address: nothing of the page is ever read as markup.
 import { NOTE_COPY } from "@neo/shared";
 import { isOwnFileUrl, LINK_SCHEMES } from "./embed";
+import { alignOf, type Colour, colourOf } from "./text-style";
+
+/** The colours of the light theme (ui/text.css): what is pasted elsewhere stands on white. */
+const INK: Record<Colour, string> = {
+	gray: "#5f5f5f",
+	brown: "#7a4f32",
+	orange: "#a84a00",
+	yellow: "#7a5c00",
+	green: "#156b3a",
+	blue: "#1556b8",
+	purple: "#6b32b8",
+	red: "#b3202a",
+};
+const TINT: Record<Colour, string> = {
+	gray: "rgba(120, 120, 120, 0.16)",
+	brown: "rgba(150, 100, 65, 0.18)",
+	orange: "rgba(247, 118, 30, 0.18)",
+	yellow: "rgba(245, 200, 20, 0.24)",
+	green: "rgba(45, 180, 100, 0.18)",
+	blue: "rgba(60, 130, 255, 0.16)",
+	purple: "rgba(140, 90, 240, 0.16)",
+	red: "rgba(240, 70, 80, 0.16)",
+};
+
+const isStyled = (node: CopyNode): boolean =>
+	colourOf(node.textColor) !== undefined ||
+	colourOf(node.textBg) !== undefined ||
+	alignOf(node.align) !== "left";
+
+/** A colour or alignment of the page as a style. Only values of the fixed sets get there. */
+function paint(element: Element, node: CopyNode) {
+	const { style } = element as HTMLElement;
+	const ink = colourOf(node.textColor);
+	const tint = colourOf(node.textBg);
+	if (ink) style.color = INK[ink];
+	if (tint) style.backgroundColor = TINT[tint];
+	const align = alignOf(node.align);
+	if (align !== "left") style.textAlign = align;
+}
 
 /** The parts of a Slate node that are read here. */
 export type CopyNode = {
@@ -37,16 +76,22 @@ const isDrawn = (node: CopyNode): boolean =>
 		"callout",
 		"mention",
 		"thing_card",
+		"date",
 	].includes(node.type ?? "") ||
 	(node.type === "code_block" && node.lang === "mermaid");
 
 /**
- * Whether the copy is made here and not from what the editor shows: there are own pictures, or something whose drawing is
- * not its text (a formula, a diagram, tabs, a box).
+ * Whether the copy is made here and not from what the editor shows: there are own pictures, something whose drawing is
+ * not its text (a formula, a diagram, tabs, a box), or colours and alignment, which another program does not get from
+ * the editor's own markup.
  */
 export const needsOwnCopy = (nodes: readonly CopyNode[]): boolean =>
 	nodes.some(
-		(n) => isPicture(n) || isDrawn(n) || needsOwnCopy(n.children ?? []),
+		(n) =>
+			isPicture(n) ||
+			isDrawn(n) ||
+			isStyled(n) ||
+			needsOwnCopy(n.children ?? []),
 	);
 
 const rawText = (node: CopyNode): string =>
@@ -81,7 +126,8 @@ const isBlock = (node: CopyNode) =>
 	node.text === undefined &&
 	node.type !== "a" &&
 	node.type !== "mention" &&
-	node.type !== "inline_equation";
+	node.type !== "inline_equation" &&
+	node.type !== "date";
 
 const MARKS: [string, string][] = [
 	["bold", "strong"],
@@ -136,6 +182,11 @@ export function buildCopy(
 			}
 			let at = parent;
 			for (const [mark, tag] of MARKS) if (node[mark]) at = element(tag, at);
+			if (isStyled(node)) {
+				const span = element("span", at);
+				paint(span, node);
+				at = span;
+			}
 			node.text.split("\n").forEach((part, i) => {
 				if (i > 0) element("br", at);
 				at.appendChild(doc.createTextNode(part));
@@ -297,6 +348,7 @@ export function buildCopy(
 		const at = listed ? (parent as HTMLElement) : element(tag, parent);
 		if (node.indent && !listed)
 			at.setAttribute("style", `margin-left: ${Number(node.indent) * 24}px`);
+		paint(at, node);
 		inline(children, at);
 		lines.push(...plainText(node).split("\n"));
 	};

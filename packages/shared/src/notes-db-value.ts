@@ -135,18 +135,23 @@ export function checkValue(
 
 const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** A day and an instant that can be worked with: an unreal month or an instant beyond the calendar throws later. */
+const REAL_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+export const usableInstant = (v: unknown): boolean =>
+	typeof v === "number" && v >= -6.3e13 && v <= 2.6e14;
+
 /**
- * A stored date, or null. A look at the shape only: what is stored went through `DbDateValue`, and this runs for every
- * entry at every filter and sort, where the full check costs too much.
+ * A stored date, or null. A look at the shape and at whether it can be worked with: what is stored went through
+ * `DbDateValue`, and this runs for every entry at every filter and sort, where the full check costs too much.
  */
 export function asDate(value: unknown): DbDate | null {
 	if (typeof value !== "object" || value === null) return null;
 	const { time, start, end } = value as Record<string, unknown>;
 	const fits =
 		time === true
-			? (v: unknown) => Number.isFinite(v)
+			? usableInstant
 			: time === false
-				? (v: unknown) => typeof v === "string" && PLAIN_DAY.test(v)
+				? (v: unknown) => typeof v === "string" && REAL_DAY.test(v)
 				: null;
 	return fits?.(start) && (end === undefined || fits(end))
 		? (value as DbDate)

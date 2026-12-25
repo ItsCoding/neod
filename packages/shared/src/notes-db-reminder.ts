@@ -7,6 +7,7 @@ import type {
 	DbRepeat,
 	DbSchema,
 } from "./notes-db-types.js";
+import { usableInstant } from "./notes-db-value.js";
 import { dayOfInstant, instantOf, timeOfInstant } from "./notes-db-zone.js";
 
 // Reminders and repeats of to-dos: the next date of a rule, when to remind, and the words for both. Pure: the zone, the
@@ -31,6 +32,12 @@ const object = (value: unknown): Record<string, unknown> | null =>
 const BEFORE: readonly unknown[] = [0, 10, 60, "day"];
 const EVERY: readonly unknown[] = ["day", "week", "month", "year"];
 const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const PLAIN_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const whole = (v: unknown, most: number): boolean =>
+	Number.isInteger(v) && (v as number) >= 1 && (v as number) <= most;
+const time = (v: unknown): boolean =>
+	v === undefined || (typeof v === "string" && PLAIN_TIME.test(v));
 
 /**
  * What of a stored value this neod understands, or null. A look at the shape only, as `asDate`: what is stored went through
@@ -42,12 +49,21 @@ export function asReminder(value: unknown): DbReminderValue | null {
 	const remind = object(found.remind);
 	const repeat = object(found.repeat);
 	const result: DbReminderValue = {};
-	if (remind && (BEFORE.includes(remind.before) || Number.isFinite(remind.at)))
+	// Nonsense in a stored rule would throw, or look for a weekday that is none for ever.
+	if (
+		remind &&
+		(BEFORE.includes(remind.before) ||
+			(usableInstant(remind.at) && time(remind.time)))
+	)
 		result.remind = remind as unknown as DbRemind;
 	if (
 		repeat &&
 		EVERY.includes(repeat.every) &&
-		(repeat.from === "due" || repeat.from === "done")
+		(repeat.from === "due" || repeat.from === "done") &&
+		(repeat.days === undefined ||
+			(Array.isArray(repeat.days) && repeat.days.every((d) => whole(d, 7)))) &&
+		(repeat.day === undefined || whole(repeat.day, 31)) &&
+		time(repeat.time)
 	)
 		result.repeat = repeat as unknown as DbRepeat;
 	return result;
@@ -120,6 +136,27 @@ function doneDay(rule: DbRepeat, done: string): string {
 	return dayIn(year, month + (rule.every === "month" ? 1 : 12), day);
 }
 
+/**
+ * An instant moved by calendar days at its wanted time of day: `kept` while that one still explains where it stands,
+ * else the time it has. `keep` is what to remember when the night it lands on does not have that time.
+ */
+function movedAt(
+	at: number,
+	days: number,
+	kept: string | undefined,
+	timeZone: string,
+): { at: number; keep?: string } {
+	const day = dayOfInstant(at, timeZone);
+	const wanted =
+		kept !== undefined && instantOf(day, kept, timeZone) === at
+			? kept
+			: timeOfInstant(at, timeZone);
+	const to = instantOf(addDays(day, days), wanted, timeZone);
+	return timeOfInstant(to, timeZone) === wanted
+		? { at: to }
+		: { at: to, keep: wanted };
+}
+
 /** An instant moved by whole calendar days, at the same time on the zone's clock. */
 const shifted = (at: number, days: number, timeZone: string): number =>
 	instantOf(
@@ -167,14 +204,9 @@ export function nextOccurrence({
 	/** The wanted time of day, when the night of the next one does not have it. */
 	let kept: string | undefined;
 	if (due.time) {
-		const old = due.end ?? due.start;
-		const oldDay = dayOfInstant(old, timeZone);
-		const wanted =
-			rule.time !== undefined && instantOf(oldDay, rule.time, timeZone) === old
-				? rule.time
-				: timeOfInstant(old, timeZone);
-		const at = instantOf(addDays(oldDay, days), wanted, timeZone);
-		if (timeOfInstant(at, timeZone) !== wanted) kept = wanted;
+		const moved = movedAt(due.end ?? due.start, days, rule.time, timeZone);
+		const at = moved.at;
+		kept = moved.keep;
 		next = { time: true, start: at };
 		if (due.end !== undefined) {
 			next.start = Math.min(at, shifted(due.start, days, timeZone));
@@ -193,11 +225,15 @@ export function nextOccurrence({
 			: {}),
 		...(kept === undefined ? {} : { time: kept }),
 	};
-	if (known.remind && "at" in known.remind)
+	if (known.remind && "at" in known.remind) {
+		const { time: wanted, ...remind } = known.remind;
+		const to = movedAt(remind.at, days, wanted, timeZone);
 		moved.remind = {
-			...known.remind,
-			at: shifted(known.remind.at, days, timeZone),
+			...remind,
+			at: to.at,
+			...(to.keep === undefined ? {} : { time: to.keep }),
 		};
+	}
 	return { due: next, value: moved };
 }
 

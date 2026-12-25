@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { keptApp } from "@/test/kept-app";
 import { type Backoff, NotesProvider } from "./collab";
+import { fill, p, readYjs, t, tab, tabs } from "./drawn-fixture";
 import { FakeNotesServer } from "./test-socket";
 import { stopSenders, unsentRecords, unsentText } from "./unsent";
 import { type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
@@ -62,6 +63,7 @@ async function open(
 				content.insert(content.length, text);
 			});
 		},
+		ydoc: doc.ydoc,
 		text: () => doc.ydoc.get("content", Y.XmlText).toString(),
 		/** An element with a text of its own, as a formula or the name of a tab is stored. */
 		embed(type: string, words: string, inline = false) {
@@ -296,5 +298,45 @@ describe("text of drawn things typed without a connection", () => {
 		tab.type(" now");
 		await wait(500);
 		expect(unsentText(NOTE)).toContain("see build-vm now");
+	});
+});
+
+describe("typed offline into a tab that was moved meanwhile", () => {
+	it("is not lost: the words are kept and offered", async () => {
+		const shared = server.doc.get("content", Y.XmlText);
+		fill(shared, [
+			tabs(tab("one", p(t("in one"))), tab("two", p(t("in two")))),
+		]);
+		const first = await open();
+		await wait();
+		const inside = (content: Y.XmlText, ...path: number[]) => {
+			let at = content;
+			for (const i of path)
+				at = (at.toDelta() as { insert: Y.XmlText }[])[i]?.insert as Y.XmlText;
+			return at;
+		};
+		lose();
+		act(() =>
+			inside(first.ydoc.get("content", Y.XmlText), 0, 0, 1).insert(
+				0,
+				"typed offline ",
+			),
+		);
+		await wait(500);
+		// The other device moves the tab: it is taken out and put in again.
+		const block = inside(shared, 0);
+		const moved = inside(block, 0).clone();
+		server.doc.transact(() => {
+			block.delete(0, 1);
+			block.insertEmbed(1, moved);
+		});
+		first.kill();
+
+		comeBack();
+		const again = await open();
+		await wait();
+		expect(JSON.stringify(readYjs(shared))).not.toContain("typed offline");
+		expect(unsentText(NOTE)).toContain("typed offline");
+		again.kill();
 	});
 });

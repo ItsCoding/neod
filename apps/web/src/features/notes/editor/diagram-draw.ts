@@ -1,5 +1,7 @@
 // The drawing of a diagram: asked from the worker, one at a time and with a limit of time, cleaned, and remembered.
 
+import { NOT_LOADED } from "./formula";
+
 export const DRAW_LIMIT_MS = 5000;
 /** For the worker to be fetched and started, once. */
 const LOAD_LIMIT_MS = 30_000;
@@ -126,8 +128,12 @@ export function createDrawer(start: () => Worker) {
 			try {
 				worker ??= start();
 				worker.onerror = () => {
+					// Before it said it is there: it could not be fetched.
+					const fault = ready
+						? FAILED
+						: { ok: false as const, reason: NOT_LOADED };
 					end();
-					done(FAILED);
+					done(fault);
 				};
 				worker.onmessage = ({ data }: MessageEvent<Answer>) => {
 					if (data.ready) {
@@ -147,7 +153,7 @@ export function createDrawer(start: () => Worker) {
 						});
 				};
 				if (ready) drawLimit();
-				else limit(LOAD_LIMIT_MS, NOT_MADE);
+				else limit(LOAD_LIMIT_MS, NOT_LOADED);
 				worker.postMessage({ id, text, theme });
 			} catch {
 				end();
@@ -165,7 +171,8 @@ export function createDrawer(start: () => Worker) {
 		if (known.size > KEPT) known.delete(known.keys().next().value as string);
 		// A fault of the moment (no network for the worker) is asked again.
 		void next.then((drawing) => {
-			if (!drawing.ok && drawing.reason === NOT_MADE) known.delete(key);
+			if (!drawing.ok && [NOT_MADE, NOT_LOADED].includes(drawing.reason))
+				known.delete(key);
 		});
 		return next;
 	};

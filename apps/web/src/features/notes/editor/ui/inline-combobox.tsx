@@ -449,3 +449,23 @@ export {
 	InlineComboboxItem,
 	InlineComboboxRow,
 };
+
+/** Runs `run` when what is typed into the menu is `when`, in place of the menu. */
+export function InlineComboboxShortcut({
+	when,
+	run,
+}: {
+	when: string;
+	run: () => void;
+}) {
+	const { removeInput } = React.useContext(InlineComboboxContext);
+	const value = useComboboxContext()?.useState("value");
+	const ran = React.useRef(false);
+	React.useEffect(() => {
+		if (value !== when || ran.current) return;
+		ran.current = true;
+		removeInput(true);
+		run();
+	}, [value, when, run, removeInput]);
+	return null;
+}

@@ -26,6 +26,15 @@ import { storedJson } from "./stored.js";
 // that are open and have a date, sorted by due time. It is made again when the database's revision changed. Titles are not
 // kept: only those of the few entries that are answered are read.
 
+/** What a cell holds as JSON text, or null when it cannot be read: a plain text is not JSON. */
+function cell<T>(text: string, id: string): T | null {
+	try {
+		return storedJson<T>(text, "values", id);
+	} catch {
+		return null;
+	}
+}
+
 /** How many of each group are answered. */
 const SHOWN = 50;
 
@@ -67,15 +76,18 @@ export function todoLists(db: Db): TodoList[] {
 	if (rows.length === 0) return [];
 	const found = new Map<string, TodoList>();
 	for (const row of rows) {
-		const schema = storedJson<DbSchema>(row.schema, "database", row.id);
-		const due = dbDueColumn(schema);
-		if (dbDone(schema).ok && due)
-			found.set(row.id, {
-				...row,
-				schema,
-				due: due.id,
-				reminder: dbReminderColumn(schema)?.id,
-			});
+		// A damaged list is not one of them: the others are still answered.
+		try {
+			const schema = storedJson<DbSchema>(row.schema, "database", row.id);
+			const due = dbDueColumn(schema);
+			if (dbDone(schema).ok && due)
+				found.set(row.id, {
+					...row,
+					schema,
+					due: due.id,
+					reminder: dbReminderColumn(schema)?.id,
+				});
+		} catch {}
 	}
 	// Depth first, as the sidebar shows it.
 	const children = new Map<string | null, string[]>();
@@ -143,8 +155,9 @@ export function createDbTodos(deps: {
 		const rows = client
 			.prepare(
 				`select id, sort, json_extract(data, @due) as due from note_entry
-					where database_id = @id and deleted_at is null and json_extract(data, @due) is not null
-						and json_extract(data, @done) is not @value`,
+					where database_id = @id and deleted_at is null
+						and case when json_valid(data) then json_extract(data, @due) is not null
+							and json_extract(data, @done) is not @value else 0 end`,
 			)
 			.all({
 				id: list.id,
@@ -156,7 +169,7 @@ export function createDbTodos(deps: {
 		const dayOf = dayCounter(timeZone);
 		const dated: (DbSpan & { id: string; sort: string })[] = [];
 		for (const row of rows) {
-			const span = spanOf(storedJson(row.due, "values", row.id), dayOf);
+			const span = spanOf(cell(row.due, row.id), dayOf);
 			if (span) dated.push({ ...span, id: row.id, sort: row.sort });
 		}
 		dated.sort(
@@ -276,6 +289,10 @@ export function createDbTodos(deps: {
 							reminder: string | null;
 							page: string | null;
 						};
+						const reminder =
+							row.reminder === null
+								? null
+								: cell<DbReminderValue>(row.reminder, item.id);
 						return {
 							databaseId: list.id,
 							list: list.title,
@@ -284,15 +301,7 @@ export function createDbTodos(deps: {
 							due: storedJson<DbDateValue>(row.due, "values", item.id),
 							overdueDays: Math.max(0, today - item.last),
 							pageId: row.page,
-							...(row.reminder === null
-								? {}
-								: {
-										reminder: storedJson<DbReminderValue>(
-											row.reminder,
-											"values",
-											item.id,
-										),
-									}),
+							...(reminder === null ? {} : { reminder }),
 						};
 					});
 			const adds = usualList(db, lists);

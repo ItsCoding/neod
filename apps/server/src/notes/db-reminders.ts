@@ -42,6 +42,8 @@ const MISSED_AFTER = 24 * HOUR;
 /** As the other messages: tried again so long after, three times. */
 const RETRY_MS = 15 * 60_000;
 const RETRIES = 3;
+/** Longer than one message can take: 20 devices, ten seconds each. What is claimed so long and not finished is lost. */
+const SENDING_MS = 5 * 60_000;
 /** Claimed rows that nothing wants any more are kept this long. */
 const KEPT_MS = 90 * 24 * HOUR;
 /** So many entries of a database are compared before others get their turn. */
@@ -222,28 +224,29 @@ export function createReminders(deps: {
 		row: EntryRow,
 		time: string,
 	): Wanted | null => {
-		let values: Record<string, unknown>;
 		try {
-			values = {
+			const values: Record<string, unknown> = {
 				...storedJson<Record<string, unknown>>(row.data, "values", row.id),
+			};
+			const date = asDate(values[list.due]);
+			const value = values[list.reminder];
+			const remind = asReminder(value)?.remind;
+			// Something is there and is no date, or no reminder: said once, as other damage.
+			if (!date) damaged("values", row.id);
+			if (!date || !remind) return null;
+			return {
+				key: remindKey(databaseId, row.id, date, remind),
+				at: remindAt(date, remind, time, timeZone),
+				dueAt: dueInstant(date, time, timeZone),
+				chosen: "at" in remind,
+				date,
+				value,
+				entryId: row.id,
 			};
 		} catch {
 			damaged("values", row.id);
 			return null;
 		}
-		const date = asDate(values[list.due]);
-		const value = values[list.reminder];
-		const remind = asReminder(value)?.remind;
-		if (!date || !remind) return null;
-		return {
-			key: remindKey(databaseId, row.id, date, remind),
-			at: remindAt(date, remind, time, timeZone),
-			dueAt: dueInstant(date, time, timeZone),
-			chosen: "at" in remind,
-			date,
-			value,
-			entryId: row.id,
-		};
 	};
 
 	/**
@@ -401,7 +404,7 @@ export function createReminders(deps: {
 	 * a time, so that fifty long lists do not hold up everything else.
 	 */
 	const retime = async () => {
-		const times = new Map<string, number>();
+		const times = new Map<string, { at: number; dueAt: number }>();
 		let after = "";
 		for (;;) {
 			await turn();
@@ -410,7 +413,8 @@ export function createReminders(deps: {
 			const rows = client.transaction(() => {
 				const rows = client
 					.prepare(
-						`select key, at, result from schedule_item where kind = ? and claimed_at is null
+						`select key, at, result from schedule_item where kind = ?
+							and (claimed_at is null or result = 'past')
 							and key > ? and key glob '*:????-??-??:b*' order by key limit ${SLICE}`,
 					)
 					.all(KIND, after) as {
@@ -418,21 +422,38 @@ export function createReminders(deps: {
 					at: number;
 					result: string | null;
 				}[];
+				const now = clock();
 				for (const row of rows) {
 					if (tries(row.result)) continue;
 					const [, , day = "", spec = ""] = row.key.split(":");
-					let at = times.get(`${time}${day}${spec}`);
-					if (at === undefined) {
+					let moved = times.get(`${time}${day}${spec}`);
+					if (!moved) {
 						const before = spec === "bday" ? "day" : Number(spec.slice(1));
-						at = remindAt(
-							{ time: false, start: day },
-							{ before: before as 0 | 10 | 60 | "day" },
-							time,
-							timeZone,
-						);
-						times.set(`${time}${day}${spec}`, at);
+						const date = { time: false as const, start: day };
+						moved = {
+							at: remindAt(
+								date,
+								{ before: before as 0 | 10 | 60 | "day" },
+								time,
+								timeZone,
+							),
+							dueAt: dueInstant(date, time, timeZone),
+						};
+						times.set(`${time}${day}${spec}`, moved);
 					}
-					if (at !== row.at) store.put(KIND, row.key, at, {});
+					const { at, dueAt } = moved;
+					if (row.result === "past") {
+						// A later time of day: what had passed is still to come.
+						if (dueAt > now) store.again(KIND, row.key, at, null);
+						continue;
+					}
+					if (at === row.at) continue;
+					store.put(KIND, row.key, at, {});
+					// An earlier one that is over already: nothing is sent, as the panel says. What was waiting from before
+					// (no device, neod off) is still to be said.
+					if (row.at > now && at <= now && dueAt <= now)
+						if (store.claim(KIND, row.key, now))
+							store.finish(KIND, row.key, "past");
 				}
 				return rows;
 			})();
@@ -531,8 +552,16 @@ export function createReminders(deps: {
 			const n = tries(row.result);
 			if (outcome === "sent")
 				store.finish(KIND, row.key, unsure ? "told" : said);
-			else if (unsure) continue;
-			else if (outcome === "nothing tried")
+			else if (unsure) {
+				// Three tries, as the others.
+				const told = Number(row.result?.split(":")[1] ?? 0);
+				if (outcome === "failed")
+					store.finish(
+						KIND,
+						row.key,
+						told < RETRIES ? `unsure:${told + 1}` : "failed",
+					);
+			} else if (outcome === "nothing tried")
 				store.again(KIND, row.key, row.at, row.result, payload);
 			else if (n < RETRIES)
 				store.again(
@@ -581,7 +610,25 @@ export function createReminders(deps: {
 
 	/** What was claimed before a stop and never finished may or may not have gone out: said once, not sent again. */
 	let unsure = false;
+	let lookAgain: NodeJS.Timeout | undefined;
+	const later = (ms: number) => {
+		clearTimeout(lookAgain);
+		lookAgain = setTimeout(() => {
+			void tellUnsure().catch((e) =>
+				deps.onError?.("a reminder could not be told of", e),
+			);
+		}, ms);
+		lookAgain.unref?.();
+	};
+	const findUnsure = () => {
+		store.unsettled(KIND, "unsure", clock(), SENDING_MS);
+		if (store.withResult(KIND, "unsure%").length) unsure = true;
+	};
 	const tellUnsure = async () => {
+		if (stopped) return;
+		findUnsure();
+		// Claimed a moment ago: another server may still be sending it.
+		if (store.unfinished(KIND)) later(SENDING_MS);
 		if (!unsure || !notify.deviceCount() || !notify.eventOn("notes.reminder"))
 			return;
 		const rows = store.withResult(KIND, "unsure%");
@@ -597,8 +644,9 @@ export function createReminders(deps: {
 			open.map((row) => ({ row, title: "", body: "", href: "", tag: "" })),
 			"unsure",
 		);
-		// What could not be told is told at the next look.
+		// What could not be told is told again after a while, also when nothing else is waiting.
 		unsure = store.withResult(KIND, "unsure%").length > 0;
+		if (unsure) later(RETRY_MS);
 	};
 
 	scheduler.register(KIND, async (due) => {
@@ -710,7 +758,10 @@ export function createReminders(deps: {
 		async start() {
 			stopped = false;
 			unfollow ??= deps.events?.subscribe(onNotes);
-			unheard ??= notify.onDeviceAdded(() => scheduler.poke());
+			unheard ??= notify.onDeviceAdded(() => {
+				scheduler.poke();
+				later(0);
+			});
 			await compare();
 			if (stopped) return;
 			const mark = readMark();
@@ -720,20 +771,20 @@ export function createReminders(deps: {
 					store.settle(KIND, mark, clock(), "restored");
 					saveSetting(MARK_KEY, mark);
 				}
-				store.unsettled(KIND, "unsure");
 			})();
-			unsure = true;
+			findUnsure();
 			scheduler.start();
 			await tellUnsure();
 		},
 		stop() {
 			stopped = true;
+			clearTimeout(lookAgain);
 			scheduler.stop();
 			unfollow?.();
 			unfollow = undefined;
 			unheard?.();
 			unheard = undefined;
 		},
-		run: () => retiming.then(() => scheduler.run()),
+		run: () => retiming.then(tellUnsure).then(() => scheduler.run()),
 	};
 }

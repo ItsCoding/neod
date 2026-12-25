@@ -70,7 +70,7 @@ describe("the note editor", () => {
 		const list = await screen.findByRole("listbox");
 		const items = within(list)
 			.getAllByRole("option")
-			.map((o) => o.textContent);
+			.map((o) => o.querySelector("[data-slot=label]")?.textContent);
 		for (const label of ["Heading 1", "Bulleted list", "Table", "Note box"]) {
 			expect(items).toContain(label);
 		}

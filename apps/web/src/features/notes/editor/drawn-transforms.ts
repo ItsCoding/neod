@@ -51,6 +51,15 @@ export const tabNode = (title: string): TElement => ({
 	],
 });
 
+const columns = (count: number): TElement => ({
+	type: KEYS.columnGroup,
+	children: Array.from({ length: count }, () => ({
+		type: KEYS.column,
+		width: `${100 / count}%`,
+		children: [paragraph()],
+	})),
+});
+
 const EXAMPLE = ["flowchart TD", "  A[Start] --> B[Done]"];
 
 const NEW: Record<string, () => TElement> = {
@@ -73,6 +82,8 @@ const NEW: Record<string, () => TElement> = {
 			children: [text(line)],
 		})),
 	}),
+	action_two_columns: () => columns(2),
+	action_three_columns: () => columns(3),
 	action_tabs: () => ({
 		type: TABS,
 		children: [tabNode("Tab 1"), tabNode("Tab 2")],
@@ -84,9 +95,11 @@ function selectNew(editor: SlateEditor, type: string, at: Path) {
 	const inside =
 		type === TABS
 			? editor.api.start([...at, 0, 1])
-			: type === KEYS.equation
-				? { path: [...at, 0], offset: 0 }
-				: editor.api.start(at);
+			: type === KEYS.columnGroup
+				? editor.api.start([...at, 0])
+				: type === KEYS.equation
+					? { path: [...at, 0], offset: 0 }
+					: editor.api.start(at);
 	if (inside) editor.tf.select(inside);
 }
 
