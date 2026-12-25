@@ -197,5 +197,12 @@ export const matchNumbers = (found: MemorySearchConversation) =>
 
 export type TimeFilter = "" | "7" | "30" | "365";
 
+export const TIME_OPTIONS: [TimeFilter, string][] = [
+	["", "Any time"],
+	["7", "Last 7 days"],
+	["30", "Last 30 days"],
+	["365", "Last 12 months"],
+];
+
 export const sinceFor = (days: TimeFilter, now: number) =>
 	days === "" ? undefined : now - Number(days) * DAY_MS;

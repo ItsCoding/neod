@@ -13,7 +13,14 @@ import { trpcClient } from "@/lib/trpc";
 import { AddComputerDialog } from "./AddComputerDialog";
 import { FilterChip } from "./filter-chip";
 import { MemoryFrame } from "./MemoryFrame";
-import { matchCount, nameOf, numberOf, plural, type TimeFilter } from "./model";
+import {
+	matchCount,
+	nameOf,
+	numberOf,
+	plural,
+	TIME_OPTIONS,
+	type TimeFilter,
+} from "./model";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
 import { SearchExtras } from "./SearchExtras";
 import { SafeText, visible } from "./safe-text";
@@ -32,13 +39,6 @@ export const KINDS: Record<
 };
 const kindOf = (kind: MemoryKind) =>
 	kind === "read" ? { label: "File read", icon: "eye" as const } : KINDS[kind];
-
-const TIMES: Record<TimeFilter, string> = {
-	"": "Any time",
-	"7": "Last 7 days",
-	"30": "Last 30 days",
-	"365": "Last 12 months",
-};
 
 const EXAMPLES = [
 	"caddy reload",
@@ -77,9 +77,7 @@ function FilterChips() {
 			/>
 			<FilterChip
 				value={filters.days}
-				options={Object.entries(TIMES).sort(
-					([a], [b]) => Number(a) - Number(b),
-				)}
+				options={TIME_OPTIONS}
 				onPick={(days) => set({ days: days as TimeFilter })}
 			/>
 			<FilterChip
