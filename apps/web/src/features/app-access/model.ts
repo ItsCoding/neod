@@ -57,6 +57,31 @@ export function sameStored(a: SignInAddress, b: SignInAddress): boolean {
 	return samePolicy(a.policy, b.policy);
 }
 
+/**
+ * What a save that failed left behind: `now` differs from where it started only by what `wanted` asked for. Then the save
+ * was stored, wholly or in part, and the screen goes on from there with the owner's choice still on it.
+ */
+export function storedOfDraft(
+	before: SignInAddress,
+	now: SignInAddress,
+	wanted: Draft,
+): boolean {
+	const rules = (policy: LoginPolicy | null) => policy ?? DEFAULT_LOGIN_POLICY;
+	return (
+		!sameStored(before, now) &&
+		(now.auth === before.auth || now.auth === wanted.auth) &&
+		(sameSet(now.guests, before.guests) ||
+			sameSet(now.guests, wanted.guests)) &&
+		(samePolicy(rules(now.policy), rules(before.policy)) ||
+			(wanted.auth === "login" &&
+				samePolicy(rules(now.policy), policyOf(wanted))))
+	);
+}
+
+/** The ticked guests the address does not have yet. */
+export const guestsStillToGive = (a: SignInAddress, d: Draft) =>
+	newGuests(a, d).length > 0;
+
 export function draftOf(a: SignInAddress): Draft {
 	const stored = a.policy ?? DEFAULT_LOGIN_POLICY;
 	const preset = (["immich", "nextcloud"] as const).find((name) =>

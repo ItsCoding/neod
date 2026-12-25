@@ -115,7 +115,7 @@ export function SignInPanel({
 				<div ref={problem} className="al-first">
 					<Banner
 						kind={sign.error === STALE ? "warn" : "error"}
-						title="Not saved"
+						title={sign.errorTitle}
 					>
 						{sign.error}
 					</Banner>

@@ -681,6 +681,44 @@ describe("SignInDialog", () => {
 		expect(screen.queryByText("Works at the next request.")).toBeNull();
 	});
 
+	it("keeps the ticked guests after a change that was stored but did not go live, and gives them with the next save", async () => {
+		withGuests([]);
+		stored = { ...stored, auth: "neo", policy: null, runs: "neo" };
+		mocks.set.mockImplementationOnce(async (body) => {
+			// the server stores the address and its rules, fails to load them, and gives nobody
+			stored = {
+				...stored,
+				auth: body.auth,
+				policy: body.policy ?? null,
+				live: false,
+			};
+			throw trpcError("Saved, but the gateway could not apply it yet", "X");
+		});
+		const { user, onOpenChange } = open();
+		await user.click(await choice("Sign in with neod"));
+		const kim = async () =>
+			(await screen.findByRole("checkbox", {
+				name: /Kim Example/,
+			})) as HTMLInputElement;
+		await user.click(await kim());
+		await user.click(save());
+		expect(
+			await screen.findByText(
+				"Saved, but the gateway could not apply it yet. The ticked guests are not given yet: save again to give them.",
+			),
+		).toBeTruthy();
+		expect(screen.getByText("Not all saved")).toBeTruthy();
+		expect((await kim()).checked).toBe(true);
+		await user.click(save());
+		await confirmWithPassword(user);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set.mock.calls.at(-1)?.[0]).toMatchObject({
+			guests: [KIM],
+			widen: true,
+		});
+		expect(screen.queryByText(/changed somewhere else/)).toBeNull();
+	});
+
 	it("says where guests are added while there are none", async () => {
 		withGuests([]);
 		mocks.guests.mockResolvedValue([]);

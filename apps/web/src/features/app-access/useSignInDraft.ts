@@ -15,11 +15,13 @@ import {
 	addedGuestsLine,
 	type Draft,
 	draftOf,
+	guestsStillToGive,
 	isDirty,
 	needsTick,
 	pathError,
 	sameStored,
 	signInChange,
+	storedOfDraft,
 } from "./model";
 import { signInAddressKey, signInListKey } from "./queries";
 import { useWidening } from "./widening";
@@ -30,6 +32,13 @@ export const STALE =
 	"This address was changed somewhere else. Look again before you save.";
 
 const FAILED = "The change did not apply. Try again.";
+const NOT_GIVEN =
+	"The ticked guests are not given yet: save again to give them.";
+
+/** The banner's title for a save that failed: how much of it was stored. */
+type Failure = "Not saved" | "Saved, but not live" | "Not all saved";
+
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /** Before the address is known: nothing is chosen, and nothing can be saved. */
 const BLANK: Draft = {
@@ -85,6 +94,7 @@ export function useSignInDraft(id: string | null) {
 	const [state, setState] = useState<State | null>(null);
 	const [seen, setSeen] = useState<SignInAddress>();
 	const [error, setError] = useState<string | null>(null);
+	const [errorTitle, setErrorTitle] = useState<Failure>("Not saved");
 	const [saving, setSaving] = useState(false);
 	const [applying, setApplying] = useState(false);
 	const running = useRef(false);
@@ -168,12 +178,23 @@ export function useSignInDraft(id: string | null) {
 				setError(STALE);
 				return "stale";
 			}
-			setError(errorText(cause, FAILED));
+			const why = errorText(cause, FAILED);
+			setError(why);
+			setErrorTitle("Not saved");
 			// a change can be stored although the call failed ("saved, but not live"): the screen goes on from there
 			const now = change ? await read().catch(() => null) : null;
 			if (now) {
 				queryClient.setQueryData(signInAddressKey(routeId), now);
-				if (!isDirty(now, wanted)) setState({ base: now, draft: wanted });
+				if (!isDirty(now, wanted)) {
+					setState({ base: now, draft: wanted });
+					if (!sameStored(base, now)) setErrorTitle("Saved, but not live");
+				} else if (storedOfDraft(base, now, wanted)) {
+					// the guests stay ticked: saving again gives them
+					setState({ base: now, draft: wanted });
+					setErrorTitle("Not all saved");
+					if (guestsStillToGive(now, wanted))
+						setError(`${sentence(why)} ${NOT_GIVEN}`);
+				}
 				refresh(now);
 			}
 			return "cancelled";
@@ -188,6 +209,7 @@ export function useSignInDraft(id: string | null) {
 		if (!state) return "unchanged";
 		if (running.current) return "cancelled";
 		setError(null);
+		setErrorTitle("Not saved");
 		const problem = pathError(state.draft);
 		if (problem) {
 			setError(problem);
@@ -208,6 +230,8 @@ export function useSignInDraft(id: string | null) {
 	const applyAgain = async () => {
 		setApplying(true);
 		setError(null);
+		// what is applied is what is stored already
+		setErrorTitle("Saved, but not live");
 		try {
 			const result = await retry(() =>
 				trpcClient.network.gateway.applyNow.mutate(),
@@ -232,6 +256,7 @@ export function useSignInDraft(id: string | null) {
 		dirty: state ? isDirty(state.base, state.draft) : false,
 		needsTick: state ? needsTick(state.base, state.draft) : false,
 		error,
+		errorTitle,
 		save,
 		/** Why the settings could not be read. */
 		loadError:
