@@ -1,4 +1,6 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +13,7 @@ import {
 	type MemoryTimeline,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { ORIGIN } from "../../../test/assistant-app.js";
 import {
 	type MemoryApp,
 	message,
@@ -522,6 +525,62 @@ describe("while it runs", () => {
 		expect((await upload(two())).statusCode).toBe(409);
 		await app.run("memory.imports.cancel");
 		await until("stopped", "done");
+	});
+});
+
+/** Over real HTTP: a request whose body stops coming, as when a laptop's lid is closed. */
+describe("a connection that stalls", () => {
+	async function stall() {
+		await app.h.app.listen({ port: 0, host: "127.0.0.1" });
+		const { port } = app.h.app.server.address() as AddressInfo;
+		const sent = request({
+			host: "127.0.0.1",
+			port,
+			method: "PUT",
+			path: URL_,
+			headers: {
+				...app.session.headers(),
+				host: new URL(ORIGIN).host,
+				"content-type": "application/zip",
+				"content-length": "100000",
+			},
+		});
+		const closed = new Promise<void>((resolve) => {
+			sent.on("error", () => resolve());
+			sent.on("close", () => resolve());
+			sent.on("response", (response) => response.resume());
+		});
+		sent.write(Buffer.alloc(1000, "x"));
+		await expect
+			.poll(async () => (await status()).percent, { timeout: 10_000 })
+			.toBe(1);
+		return { closed, sent };
+	}
+
+	test("cancel ends the request and takes the file away", async () => {
+		const { closed } = await stall();
+		expect(await staged()).toHaveLength(1);
+		await app.run("memory.imports.cancel");
+		await closed;
+		expect((await status()).state).toBe("idle");
+		expect(await staged()).toEqual([]);
+		expect((await upload(two())).statusCode).toBe(200);
+	});
+
+	test("deleting everything ends it", async () => {
+		const { closed } = await stall();
+		await remove({ by: "everything" });
+		expect(await staged()).toEqual([]);
+		await closed;
+	});
+
+	test("neod shuts down without waiting for it", async () => {
+		const { closed } = await stall();
+		const started = Date.now();
+		await app.h.app.close();
+		await closed;
+		expect(Date.now() - started).toBeLessThan(5000);
+		expect(await staged()).toEqual([]);
 	});
 });
 

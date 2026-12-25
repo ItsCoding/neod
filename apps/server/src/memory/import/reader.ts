@@ -6,7 +6,11 @@ import { type ReadEvent, type ReadRequest, readExport } from "./read.js";
 // reading of that file and nothing else. It is no process of its own: its memory counts as neod's. From the sources (tests,
 // no built files) it runs in the process.
 
-export type ExportReader = (request: ReadRequest) => AsyncGenerator<ReadEvent>;
+/** `signal`: ends the reading at once, also in the middle of a file. */
+export type ExportReader = (
+	request: ReadRequest,
+	signal?: AbortSignal,
+) => AsyncGenerator<ReadEvent>;
 
 /** The most a reading thread may hold: with what neod needs beside it, under 700 MB more than neod's own. */
 const HEAP_MB = 512;
@@ -15,7 +19,8 @@ export function threadReader(
 	file = new URL("./worker.js", import.meta.url),
 	heapMb = HEAP_MB,
 ): ExportReader {
-	return async function* (request) {
+	return async function* (request, signal) {
+		if (signal?.aborted) return;
 		const worker = new Worker(file, {
 			workerData: request,
 			resourceLimits: { maxOldGenerationSizeMb: heapMb },
@@ -35,6 +40,13 @@ export function threadReader(
 			end(new Error((error as NodeJS.ErrnoException).code ?? error.name)),
 		);
 		worker.on("exit", () => end(new Error("exit")));
+		const abort = () => {
+			end(new Error("aborted"));
+			// nobody waits for it: a thread in the middle of a chat ends when it can
+			worker.unref();
+			void worker.terminate();
+		};
+		signal?.addEventListener("abort", abort, { once: true });
 		try {
 			for (;;) {
 				const event = await new Promise<ReadEvent | null | Error>((resolve) => {
@@ -48,7 +60,8 @@ export function threadReader(
 			}
 		} finally {
 			waiting = undefined;
-			await worker.terminate();
+			signal?.removeEventListener("abort", abort);
+			if (!signal?.aborted) await worker.terminate();
 		}
 	};
 }

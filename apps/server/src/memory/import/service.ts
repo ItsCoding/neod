@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { mkdir, open, rm, statfs } from "node:fs/promises";
+import { type FileHandle, mkdir, open, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
 import {
@@ -28,14 +28,16 @@ import { monthsBefore } from "../keep.js";
 import type { RawSession, RawStore } from "../raw-store.js";
 import type { Deletion } from "../remove.js";
 import { SERVICE } from "./chat.js";
-import type { CutChat } from "./read.js";
+import type { CutChat, ReadRequest } from "./read.js";
 import type { ExportReader } from "./reader.js";
 
 // The import of web chats: one ZIP at a time, staged on neod's disk, looked through, then stored as conversations of a
 // "computer" that stands for the service. What the owner deleted is known again by the list of decisions and not taken. The
-// staged file holds chats as they came, secrets included: it goes as soon as the import ends, and at every start.
+// staged file holds chats as they came, secrets included: it goes as soon as the import ends, and at every start. Whatever
+// ends an import (cancel, a deletion, shutdown) waits for nothing that may hang: not for the browser, not for the reader.
 
-const FILE = "upload.zip";
+/** An upload of which no byte arrives for this long is given up. */
+const IDLE_MS = 60_000;
 /** A ZIP that waits for the owner goes after this time. */
 const WAITS_MS = 24 * 3600_000;
 /** What stays free on neod's disk beside an upload. */
@@ -77,6 +79,8 @@ export interface ChatImportDeps {
 	stored(session: RawSession): void;
 	/** The free bytes of the disk; tests replace it. */
 	free?: (dir: string) => Promise<number>;
+	/** See `IDLE_MS`; tests shorten it. */
+	uploadIdleMs?: number;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -94,7 +98,48 @@ interface Run {
 	message: string | null;
 	/** Set to end what runs, with why. */
 	ending: Reason | null;
+	/** Aborted with `ending`: what waits for the browser or the reader stops waiting. */
+	abort: AbortController;
+	/** The staged ZIP: one name for each upload, so that an ended one never touches the next. */
+	file: string;
+	total: number;
+	idle?: ReturnType<typeof setTimeout>;
 }
+
+/** `promise`, or a rejection as soon as `signal` is aborted, whatever `promise` does. */
+function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal) {
+	return new Promise<T>((resolve, reject) => {
+		const abort = () => reject(new Error("aborted"));
+		if (signal.aborted) abort();
+		else signal.addEventListener("abort", abort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", abort);
+				resolve(value);
+			},
+			(error) => {
+				signal.removeEventListener("abort", abort);
+				reject(error);
+			},
+		);
+	});
+}
+
+const writeAll = async (
+	handle: FileHandle,
+	chunk: Buffer,
+	position: number,
+) => {
+	for (let done = 0; done < chunk.length; ) {
+		const { bytesWritten } = await handle.write(
+			chunk,
+			done,
+			chunk.length - done,
+			position + done,
+		);
+		done += bytesWritten;
+	}
+};
 
 const freeOn = async (path: string) => {
 	const found = await statfs(path);
@@ -109,12 +154,11 @@ const BUSY = new Set<MemoryImportStatus["state"]>([
 
 export function createChatImports(deps: ChatImportDeps): ChatImports {
 	const { db, raw, decisions, clock, log } = deps;
-	const file = join(deps.dir, FILE);
 	let run: Run | null = null;
 	let work: Promise<void> = Promise.resolve();
 	let forgetting: ReturnType<typeof setTimeout> | undefined;
 
-	const discard = () => rm(file, { force: true });
+	const discard = (current: Run) => rm(current.file, { force: true });
 
 	const setting_ = (key: string): unknown =>
 		db.select().from(setting).where(eq(setting.key, key)).get()?.value;
@@ -289,19 +333,33 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 		forgetting = setTimeout(() => {
 			if (run === current && !BUSY.has(current.state)) {
 				run = null;
-				void discard();
+				void discard(current);
 			}
 		}, WAITS_MS);
 		forgetting.unref();
 	}
 
+	/** What the reader says, until the run is ended: then it throws, also when the reader says nothing any more. */
+	async function* reading(current: Run, mode: ReadRequest["mode"]) {
+		const { signal } = current.abort;
+		const events = deps.reader(
+			{ path: current.file, mode, now: clock() },
+			signal,
+		);
+		try {
+			for (;;) {
+				const next = await unlessAborted(events.next(), signal);
+				if (next.done) return;
+				yield next.value;
+			}
+		} finally {
+			// not awaited: a reader that hangs holds up nobody
+			void events.return(undefined).catch(() => {});
+		}
+	}
+
 	async function check(current: Run) {
-		for await (const event of deps.reader({
-			path: file,
-			mode: "check",
-			now: clock(),
-		})) {
-			if (current.ending) return;
+		for await (const event of reading(current, "check")) {
 			if (event.type === "progress") current.percent = event.percent;
 			else if (event.type === "refused") return refuse(current, event.message);
 			else if (event.type === "done") {
@@ -316,7 +374,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 	async function refuse(current: Run, message: string) {
 		current.state = "refused";
 		current.message = message;
-		await discard();
+		await discard(current);
 	}
 
 	async function importAll(current: Run, preview: MemoryImportPreview) {
@@ -340,11 +398,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 		let reason: Reason | null = null;
 		try {
 			const device = serviceDevice(preview.source);
-			for await (const event of deps.reader({
-				path: file,
-				mode: "import",
-				now: clock(),
-			})) {
+			for await (const event of reading(current, "import")) {
 				reason = current.ending;
 				// the check passed on the same file: a refusal now is a failure of neod's
 				if (event.type === "refused") reason ??= "failed";
@@ -356,7 +410,8 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			}
 			reason ??= current.ending;
 		} catch (error) {
-			log?.("memory: an import failed", { code: (error as Error).name });
+			if (!current.ending)
+				log?.("memory: an import failed", { code: (error as Error).name });
 			reason = current.ending ?? "failed";
 		}
 		report.at = clock();
@@ -365,12 +420,14 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 		if (!reason) current.percent = 100;
 		save(LAST_KEY, report);
 		// after a full disk or a share that left, the owner starts again without a new upload
-		if (reason !== "storage") await discard();
+		if (reason !== "storage") await discard(current);
 		else expire(current);
 	}
 
 	const background = (current: Run, task: () => Promise<void>) => {
 		work = task().catch(async (error) => {
+			// ended on purpose: the file is gone already
+			if (current.ending) return;
 			// the code or name only: a message could hold words of the file
 			log?.("memory: an export could not be read", {
 				code: (error as Error).name,
@@ -383,14 +440,77 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 	};
 
 	const end = (reason: Reason) => {
-		if (!run) return;
-		if (BUSY.has(run.state)) {
-			run.ending = reason;
-			return;
+		const current = run;
+		if (!current) return;
+		current.ending = reason;
+		clearTimeout(current.idle);
+		current.abort.abort();
+		// at once, in every state: whoever deletes finds the file gone
+		rmSync(current.file, { force: true });
+		// an import that runs says afterwards what it did
+		if (current.state !== "importing") run = null;
+	};
+
+	/** No byte for too long: the browser is gone, though nothing said so. */
+	const giveUp = (current: Run) => {
+		if (run !== current || current.state !== "uploading") return;
+		current.state = "refused";
+		current.message =
+			"The upload stopped: nothing arrived for a minute. Nothing was imported.";
+		current.abort.abort();
+		rmSync(current.file, { force: true });
+	};
+
+	/** The request's bytes into the staged file; then the look through it starts. */
+	async function receive(current: Run, body: AsyncIterable<Buffer>) {
+		const { signal } = current.abort;
+		const source = body[Symbol.asyncIterator]();
+		let handle: FileHandle | undefined;
+		try {
+			handle = await open(current.file, "w", 0o600);
+			// ended while the file was opened
+			if (signal.aborted) throw new Error("aborted");
+			let at = 0;
+			for (;;) {
+				const next = await unlessAborted(source.next(), signal);
+				if (next.done) break;
+				const chunk = next.value;
+				if (at + chunk.length > current.total)
+					throw new NeoError("INVALID", "The file is larger than it was said");
+				await writeAll(handle, chunk, at);
+				at += chunk.length;
+				current.percent = Math.floor((at * 100) / current.total);
+				current.idle?.refresh();
+			}
+			if (at !== current.total)
+				throw new NeoError("INVALID", "The upload was cut off");
+		} catch (error) {
+			if (signal.aborted) {
+				// the request still waits for bytes: it ends with its stream
+				(body as { destroy?: () => void }).destroy?.();
+				void source.return?.()?.catch(() => {});
+				// the file may have been made again after it was removed
+				await discard(current);
+				throw new NeoError("CONFLICT", "The upload was cancelled");
+			}
+			clearTimeout(current.idle);
+			await discard(current);
+			if (run === current) run = null;
+			if (error instanceof NeoError) throw error;
+			throw new NeoError("INVALID", "The upload was cut off");
+		} finally {
+			await handle?.close();
 		}
-		run = null;
-		// at once: whoever deletes finds the file gone
-		rmSync(file, { force: true });
+		clearTimeout(current.idle);
+		current.state = "checking";
+		current.percent = 0;
+		background(current, () => check(current));
+		return { id: current.id };
+	}
+
+	const taking = () => {
+		if (!deps.open())
+			throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
 	};
 
 	return {
@@ -406,20 +526,29 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 					reason: null,
 					message: null,
 				};
-			const { ending: _, ...shown } = run;
-			return { ...shown, report: run.report && { ...run.report } };
+			const { id, state, percent, preview, project, reason, message } = run;
+			return {
+				id,
+				state,
+				percent,
+				preview,
+				project,
+				report: run.report && { ...run.report },
+				reason,
+				message,
+			};
 		},
 
 		async upload(body, bytes) {
 			if (run && BUSY.has(run.state))
 				throw new NeoError("CONFLICT", "An import is running");
-			if (!deps.open())
-				throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
+			taking();
 			if (bytes <= 0) throw new NeoError("INVALID", "The file is empty");
 			if (bytes > MEMORY_IMPORT_ZIP_MAX)
 				throw new NeoError("INVALID", "The file is too large");
+			const id = randomUUID();
 			const current: Run = {
-				id: randomUUID(),
+				id,
 				state: "uploading",
 				percent: 0,
 				preview: null,
@@ -428,49 +557,33 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				reason: null,
 				message: null,
 				ending: null,
+				abort: new AbortController(),
+				file: join(deps.dir, `${id}.zip`),
+				total: bytes,
 			};
+			const before = run;
 			run = current;
 			clearTimeout(forgetting);
 			try {
 				await mkdir(deps.dir, { recursive: true, mode: 0o700 });
-				await discard();
+				if (before) await discard(before);
 				if ((await (deps.free ?? freeOn)(deps.dir)) < bytes + SPARE)
 					throw new NeoError(
 						"UNAVAILABLE",
 						"There is not enough free space on neod for this file",
 					);
-				const handle = await open(file, "wx", 0o600);
-				try {
-					let received = 0;
-					for await (const chunk of body) {
-						received += chunk.length;
-						if (received > bytes || current.ending) break;
-						await handle.write(chunk);
-						current.percent = Math.floor((received * 100) / bytes);
-					}
-					if (current.ending)
-						throw new NeoError("CONFLICT", "The upload was cancelled");
-					if (received !== bytes)
-						throw new NeoError("INVALID", "The upload was cut off");
-				} finally {
-					await handle.close();
-				}
+				if (current.abort.signal.aborted)
+					throw new NeoError("CONFLICT", "The upload was cancelled");
 			} catch (error) {
-				await discard();
 				if (run === current) run = null;
 				throw error;
 			}
-			current.state = "checking";
-			current.percent = 0;
-			background(current, async () => {
-				await check(current);
-				// cancelled while it was looked through
-				if (current.ending) {
-					await discard();
-					if (run === current) run = null;
-				}
-			});
-			return { id: current.id };
+			current.idle = setTimeout(
+				() => giveUp(current),
+				deps.uploadIdleMs ?? IDLE_MS,
+			);
+			current.idle.unref();
+			return receive(current, body);
 		},
 
 		start(id, project) {
@@ -484,8 +597,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 					!(current.state === "stopped" && current.reason === "storage"))
 			)
 				throw new NeoError("CONFLICT", "There is no upload ready to import");
-			if (!deps.open())
-				throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
+			taking();
 			const target = project === null ? webChats() : projectRow(project);
 			if (project !== null && !target)
 				throw new NeoError("NOT_FOUND", "No such project");
@@ -498,6 +610,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				project,
 				reason: null,
 				ending: null,
+				abort: new AbortController(),
 			});
 			background(current, () => importAll(current, preview));
 		},
