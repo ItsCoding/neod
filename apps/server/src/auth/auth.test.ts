@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
-import { login, signIn } from "../../test/signin.js";
+import { knownDevice, login, signIn } from "../../test/signin.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { audit as auditTable, owner, session } from "../db/schema.js";
@@ -186,27 +186,32 @@ describe("login", () => {
 
 	test("wrong password x5 locks that IP for the window", async () => {
 		const { clock, auth } = await setupOwner();
+		// one browser: each approved browser is counted for itself
+		const browser = knownDevice(auth, "Mine", true);
+		const from = (password: string, ip: string) =>
+			loginSession(auth, password, ip, undefined, true, "lan", browser);
 		for (let i = 0; i < 5; i++) {
-			expect((await codeOf(loginSession(auth, "bad", "9.9.9.9"))).code).toBe(
+			expect((await codeOf(from("bad", "9.9.9.9"))).code).toBe(
 				"UNAUTHENTICATED",
 			);
 		}
 		// even the right password is refused now
-		expect((await codeOf(loginSession(auth, PASSWORD, "9.9.9.9"))).code).toBe(
-			"FORBIDDEN",
-		);
+		expect((await codeOf(from(PASSWORD, "9.9.9.9"))).code).toBe("FORBIDDEN");
 		// another IP is unaffected
-		await loginSession(auth, PASSWORD, "8.8.8.8");
+		await from(PASSWORD, "8.8.8.8");
 		// after the window the IP may try again
 		clock.t += 15 * MIN;
-		await loginSession(auth, PASSWORD, "9.9.9.9");
+		await from(PASSWORD, "9.9.9.9");
 	});
 
 	test("parallel wrong logins from one IP are locked out, not all verified", async () => {
 		const { auth } = await setupOwner();
+		const browser = knownDevice(auth, "Mine", true);
 		const results = await Promise.all(
 			Array.from({ length: 10 }, () =>
-				codeOf(loginSession(auth, "bad", "6.6.6.6")).then((e) => e.code),
+				codeOf(
+					loginSession(auth, "bad", "6.6.6.6", undefined, true, "lan", browser),
+				).then((e) => e.code),
 			),
 		);
 		expect(

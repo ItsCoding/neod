@@ -2,7 +2,13 @@ import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, loginApproval, loginDevice, session } from "../db/schema.js";
+import {
+	audit,
+	loginApproval,
+	loginDevice,
+	session,
+	signinFailure,
+} from "../db/schema.js";
 import { createDevices } from "./devices.js";
 
 const T0 = 1_800_000_000_000;
@@ -193,6 +199,22 @@ describe("list, rename, revoke", () => {
 		expect(t.live("b1")).toBe(true);
 		expect(t.live("old")).toBe(true);
 		expect(t.actions()).toContain("device.revoked");
+	});
+
+	test("revoke removes that device's count of sign-in attempts and no other", () => {
+		const t = setup();
+		const a = t.devices.issue("A", "cli", true).device;
+		t.db
+			.insert(signinFailure)
+			.values([
+				{ key: `device:${a.id}`, failures: 3, lastAt: T0 },
+				{ key: "network:lan", failures: 2, lastAt: T0 },
+			])
+			.run();
+		t.devices.revoke(a.id);
+		expect(t.db.select().from(signinFailure).all()).toMatchObject([
+			{ key: "network:lan" },
+		]);
 	});
 
 	test("revoking twice keeps the first time; an unknown id is null", () => {

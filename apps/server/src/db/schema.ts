@@ -2101,6 +2101,13 @@ export const loginApproval = sqliteTable("login_approval", {
 	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
 });
 
+/** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
+export const signinFailure = sqliteTable("signin_failure", {
+	key: text("key").primaryKey(),
+	failures: integer("failures").notNull(),
+	lastAt: integer("last_at").notNull(),
+});
+
 // ---- notifications (refine round, B7) ----
 
 /** A browser of the owner that turned on push for neo. The endpoint is the push service's address for it. */
@@ -2614,7 +2621,7 @@ export const appGrant = sqliteTable(
 	],
 );
 
-// Drive health and disk use (migration 0160, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
+// Drive health and disk use (migration 0100, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
 // a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
 // the columns of its writer.
 
