@@ -51,6 +51,14 @@ function shArgv(remote: string): string[] {
 }
 
 const TMUX_PREFIX = ["-u", "-L", "neo", "-f", "/usr/share/neo/tmux.conf"];
+/** How the live settings reach a running server: each line run by tmux as it reads its settings file. */
+const SETTINGS_ARGV = TMUX_LIVE_SETTINGS.flatMap((line, i) => [
+	...(i === 0 ? [] : [";"]),
+	"if-shell",
+	"-F",
+	"1",
+	line,
+]);
 
 function fixture(replies: Array<Partial<ExecResult> | Error> = []) {
 	const calls: Array<{ file: string; args: string[] }> = [];
@@ -99,10 +107,7 @@ describe("real terminal driver: ssh invocation", () => {
 		const [call, settings] = calls;
 		expect(remoteArgv(remoteOf(settings))).toEqual([
 			...TMUX_PREFIX,
-			"set-option",
-			"-g",
-			"set-clipboard",
-			"external",
+			...SETTINGS_ARGV,
 		]);
 		expect(call?.file).toBe("ssh");
 		expect(call?.args.slice(0, -1)).toEqual([
@@ -139,15 +144,45 @@ describe("real terminal driver: ssh invocation", () => {
 		]);
 	});
 
-	test("the live settings are the ones in install/tmux.conf", () => {
+	test("the live settings are the ones in install/tmux.conf, in both directions", () => {
 		const conf = readFileSync(
 			new URL("../../../../install/tmux.conf", import.meta.url),
 			"utf8",
 		).split("\n");
 		expect(TMUX_LIVE_SETTINGS.length).toBeGreaterThan(0);
-		for (const [name, value] of TMUX_LIVE_SETTINGS) {
-			expect(conf).toContain(`set -g ${name} ${value}`);
+		for (const line of TMUX_LIVE_SETTINGS) expect(conf).toContain(line);
+		// a line added to the file only would not reach a server that is already up
+		const copying = conf.filter((line) =>
+			/^(if |bind |set -g @|set -g set-clipboard)/.test(line),
+		);
+		expect(copying).toEqual([...TMUX_LIVE_SETTINGS]);
+	});
+
+	test("copy bindings are only made on tmux 3.2 and newer, as one quoted command each", () => {
+		const bindings = TMUX_LIVE_SETTINGS.filter((line) =>
+			line.includes("bind "),
+		);
+		expect(bindings.length).toBeGreaterThan(0);
+		for (const line of bindings) {
+			// an older tmux (3.0, 3.1) takes the false branch and never reads what is inside the quotes
+			expect(line).toMatch(/^if -F '#\{>=:#\{version\},3\.2\}' 'bind [^']+'$/);
 		}
+	});
+
+	test("a drag's end goes through a user key: a `send -X` of a mouse binding would jump back to the pointer", () => {
+		for (const table of ["copy-mode", "copy-mode-vi"]) {
+			const of = (key: string) =>
+				TMUX_LIVE_SETTINGS.find((line) =>
+					line.includes(`bind -T ${table} ${key} {`),
+				);
+			expect(of("MouseDragEnd1Pane")).toContain("{ send-keys User990 }");
+			expect(of("User990")).toContain("pipe-and-cancel");
+			expect(of("User991")).toContain("send -X other-end");
+		}
+	});
+
+	test("the settings fit one tmux command (its client sends at most 16 KiB)", () => {
+		expect(Buffer.byteLength(SETTINGS_ARGV.join("\0"))).toBeLessThan(15_000);
 	});
 
 	test("a failing settings call does not fail ensure (the session works without it)", async () => {
@@ -192,7 +227,7 @@ describe("real terminal driver: ssh invocation", () => {
 			})) as unknown as typeof spawn,
 		});
 		const settings = (c: string[][]) =>
-			c.filter((argv) => argv.includes("set-option"));
+			c.filter((argv) => argv.includes("if-shell"));
 		try {
 			await driver.attach(ID, { mode: "control", cols: 80, rows: 24 });
 			expect(settings(calls)).toHaveLength(1);
@@ -297,7 +332,7 @@ describe("real terminal driver: ssh invocation", () => {
 			driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 }),
 			driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 }),
 		]);
-		expect(calls.filter((argv) => argv.includes("set-option"))).toHaveLength(1);
+		expect(calls.filter((argv) => argv.includes("if-shell"))).toHaveLength(1);
 	});
 
 	test("hostile cwd and command reach tmux as single, unchanged words", async () => {
@@ -1011,27 +1046,32 @@ describe("real terminal driver: machine targets (2b.6)", () => {
 			"neo",
 			"-f",
 			".config/neo/tmux.conf",
-			"set-option",
-			"-g",
-			"set-clipboard",
-			"external",
+			...SETTINGS_ARGV,
 		]);
-		// `sh -c <script> neo-conf <line> <file>`: the line and the file travel as parameters, never inside the script.
+		// `sh -c <script> neo-conf <file> <lines…>`: the file and the lines travel as parameters, never inside the script.
 		const remote = remoteOf(calls[2]);
-		const words = execFileSync(
-			"sh",
-			["-c", `sh() { printf '%s\\0' "$@"; }; ${remote}`],
-			{ encoding: "utf8" },
-		)
-			.split("\0")
-			.slice(0, -1);
+		const words = shArgv(remote);
 		expect(words.slice(0, 1)).toEqual(["-c"]);
 		expect(words.slice(2)).toEqual([
 			"neo-conf",
-			"set -g set-clipboard external",
 			".config/neo/tmux.conf",
+			...TMUX_LIVE_SETTINGS,
 		]);
 		expect(words[1]).not.toContain("set-clipboard");
+		// The script, run as the machine would: a missing line is appended as it is, one that is there is not.
+		const home = mkdtempSync(join(tmpdir(), "neo-conf-"));
+		try {
+			mkdirSync(join(home, ".config/neo"), { recursive: true });
+			const file = join(home, ".config/neo/tmux.conf");
+			writeFileSync(file, `set -g mouse on\n${TMUX_LIVE_SETTINGS[0]}\n`);
+			execFileSync("sh", ["-c", remote], { cwd: home });
+			execFileSync("sh", ["-c", remote], { cwd: home });
+			expect(readFileSync(file, "utf8")).toBe(
+				["set -g mouse on", ...TMUX_LIVE_SETTINGS, ""].join("\n"),
+			);
+		} finally {
+			rmSync(home, { recursive: true, force: true });
+		}
 		// Every new session does it again: it may have started a fresh tmux server.
 		const before = calls.length;
 		await driver.ensure({ id: ID, target: "dev-box" });
