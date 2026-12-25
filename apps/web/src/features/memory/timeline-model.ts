@@ -73,6 +73,10 @@ export function modelName(id: string): string {
 	return `${family[0]?.toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
 }
 
+/** This browser's time zone, told to neod with what it has to say by day. */
+export const browserZone = (): string =>
+	new Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export function tokensText(n: number): string {
 	if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)} M`;
 	return n >= 1000 ? `${Math.round(n / 1000)} k` : `${n}`;
@@ -150,9 +154,11 @@ export function totals(entries: readonly Entry[]): Totals {
 		tokens: 0,
 	};
 	const prs = new Set<string>();
+	// a session stands on each day it was at work: here it is one, with the tokens of all of them
+	const sessions = new Set<string>();
 	for (const entry of entries) {
 		if (entry.kind === "session") {
-			sum.sessions += 1;
+			sessions.add(sessionOf(entry.device, entry.project, entry.key));
 			sum.tokens += entry.tokens;
 		} else if (entry.kind === "commit") {
 			sum.commits += 1;
@@ -162,6 +168,7 @@ export function totals(entries: readonly Entry[]): Totals {
 		else if (entry.kind === "fact") sum.facts += 1;
 		else sum.notes += 1;
 	}
+	sum.sessions = sessions.size;
 	sum.prs = prs.size;
 	return sum;
 }

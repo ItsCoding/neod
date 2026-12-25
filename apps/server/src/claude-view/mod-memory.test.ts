@@ -2434,7 +2434,12 @@ describe("memory inside a session", () => {
 			from: "2026-12-01",
 			to: "2026-12-07",
 		});
-		expect(calls().at(-1)).toEqual({ from: "2026-12-01", to: "2026-12-07" });
+		// the computer's time zone goes with it, so that a day is the day there
+		expect(calls().at(-1)).toEqual({
+			from: "2026-12-01",
+			to: "2026-12-07",
+			zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+		});
 	});
 
 	it("an approved folder has its tools and the command", async () => {

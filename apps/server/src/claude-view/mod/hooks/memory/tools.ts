@@ -165,6 +165,9 @@ export async function callTool(
 			if (key === "name" && passed[at] !== value) return SECRET;
 		}
 		if (changes) return await askThenChange($, rt, localId, name, args);
+		// the days a person here means are those of this computer's clock
+		if (name === "memory_timeline")
+			args.zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 		if (name === "memory_remember") {
 			if (secret) return SECRET;
 			const { text, quote, replaces, kind } = args as Record<

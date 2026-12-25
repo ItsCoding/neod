@@ -206,6 +206,42 @@ describe("timeline", () => {
 		]);
 	});
 
+	test("a session over several days stands on each, with that day's tokens", () => {
+		conversation("s-1", "claude-1", NOW - 2 * DAY);
+		db.$client
+			.prepare("update memory_session set last_at = ? where id = 's-1'")
+			.run(NOW - HOUR);
+		send([
+			usage(NOW - 2 * DAY),
+			usage(NOW - DAY),
+			usage(NOW - DAY + 1),
+			usage(NOW - HOUR),
+		]);
+		const found = of(timeline({ zone: "UTC" }).entries, "session");
+		expect(found.map((e) => [e.at, e.tokens])).toEqual([
+			[NOW - HOUR, 150],
+			[NOW - DAY, 300],
+			[NOW - 2 * DAY, 150],
+		]);
+		expect(new Set(found.map((e) => e.session))).toEqual(new Set(["s-1"]));
+	});
+
+	test("which day a report belongs to is the asked zone's, and the day's end", () => {
+		// 23:30 UTC and 00:30 UTC are one day in Europe/Berlin, two in UTC
+		const at = Date.parse("2026-12-20T23:30:00Z");
+		clock = at + 4 * HOUR;
+		send([usage(at), usage(at + HOUR)]);
+		const sessions = (zone: string) =>
+			of(
+				views.timeline({ from: at - DAY, to: at + DAY, zone }).entries,
+				"session",
+			).map((e) => e.tokens);
+		expect(sessions("Europe/Berlin")).toEqual([300]);
+		expect(sessions("UTC")).toEqual([150, 150]);
+		views.setSettings({ ...MEMORY_TIMELINE_DEFAULTS, dayEnds: 4 });
+		expect(sessions("UTC")).toEqual([300]);
+	});
+
 	test("a late delivery is named, for a day", () => {
 		clock = NOW - 2 * HOUR;
 		send([commit("b", NOW - 3 * DAY)]);

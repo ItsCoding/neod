@@ -1,5 +1,51 @@
 import { describe, expect, test } from "vitest";
-import { dayOf, weekStartOf } from "./memory-timeline.js";
+import {
+	clockIn,
+	dayIn,
+	dayOf,
+	dayStartIn,
+	MemoryZone,
+	weekStartOf,
+} from "./memory-timeline.js";
+
+const utc = (text: string) => Date.parse(`${text}Z`);
+
+describe("days of a time zone", () => {
+	test("00:30 of a Monday in Europe is Monday there and Sunday in UTC", () => {
+		const at = utc("2026-12-20T23:30:00");
+		expect(dayIn(at, "Europe/Berlin", 0)).toBe("2026-12-21");
+		expect(dayIn(at, "UTC", 0)).toBe("2026-12-20");
+		expect(dayIn(at, "Europe/Berlin", 4)).toBe("2026-12-20");
+		expect(clockIn(at, "Europe/Berlin")).toMatchObject({
+			hour: 0,
+			minute: 30,
+		});
+	});
+
+	test("a day starts when the zone's clock says so, also where the clock moves", () => {
+		expect(dayStartIn("2026-12-21", "Europe/Berlin", 0)).toBe(
+			utc("2026-12-20T23:00:00"),
+		);
+		expect(dayStartIn("2026-12-21", "Europe/Berlin", 4)).toBe(
+			utc("2026-12-21T03:00:00"),
+		);
+		expect(dayStartIn("2026-03-29", "Europe/Berlin", 0)).toBe(
+			utc("2026-03-28T23:00:00"),
+		);
+		expect(dayStartIn("2026-03-30", "Europe/Berlin", 0)).toBe(
+			utc("2026-03-29T22:00:00"),
+		);
+		expect(dayStartIn("2026-12-21", "Asia/Kathmandu", 0)).toBe(
+			utc("2026-12-20T18:15:00"),
+		);
+	});
+
+	test("only a time zone's name is taken", () => {
+		expect(MemoryZone.safeParse("America/New_York").success).toBe(true);
+		for (const bad of ["Mars/Olympus", "", "x".repeat(65)])
+			expect(MemoryZone.safeParse(bad).success).toBe(false);
+	});
+});
 
 // Local times: `dayOf` counts in the zone of whoever calls it.
 const local = (y: number, m: number, d: number, h: number, min = 0) =>

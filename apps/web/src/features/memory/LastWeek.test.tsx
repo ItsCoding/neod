@@ -115,6 +115,7 @@ describe("what did I do last week", () => {
 		expect(api.memory.timeline.answer.mutate).toHaveBeenCalledWith({
 			from: at(14, 0),
 			to: at(21, 0),
+			zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
 		});
 		expect(card.textContent).toContain("3 sessions · 2 commits");
 		expect(within(card).getByText(`${HTML} You broke pages.`)).toBeTruthy();

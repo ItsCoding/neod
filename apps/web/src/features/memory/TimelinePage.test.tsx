@@ -106,10 +106,11 @@ describe("the timeline", () => {
 		expect(days()[0]).toContain("Wednesday, 23 December");
 		expect(days()[1]).toContain("Monday, 21 December");
 		expect(screen.getByText("Nothing on Tuesday.")).toBeTruthy();
-		// the week asked for is Monday to Monday
+		// the week asked for is Monday to Monday, with the zone its days are meant in
 		expect(api.memory.timeline.range.query).toHaveBeenCalledWith({
 			from: at(21, 0),
 			to: at(28, 0),
+			zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
 		});
 	});
 
@@ -170,6 +171,7 @@ describe("the timeline", () => {
 				from: at(21, 0),
 				to: at(28, 0),
 				project: "p-invoice",
+				zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
 			}),
 		);
 		await u.click(screen.getByRole("button", { name: "Clear filters" }));

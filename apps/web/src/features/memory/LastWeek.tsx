@@ -9,6 +9,7 @@ import { plural } from "./model";
 import { openable, visible } from "./safe-text";
 import {
 	addDays,
+	browserZone,
 	dayMonth,
 	dayStart,
 	rangeText,
@@ -217,6 +218,7 @@ export function LastWeek({
 			trpcClient.memory.timeline.answer.mutate({
 				from: dayStart(from, dayEnds),
 				to: dayStart(thisWeek, dayEnds),
+				zone: browserZone(),
 			}),
 		onError: (cause) => toast(errorText(cause), { kind: "error" }),
 	});

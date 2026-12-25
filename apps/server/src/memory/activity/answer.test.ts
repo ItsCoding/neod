@@ -28,7 +28,7 @@ beforeEach(() => {
 	on = true;
 });
 
-const answer = async () =>
+const answer = async (extra: { zone?: string } = {}) =>
 	MemoryWeek.parse(
 		await createWeekAnswer({
 			views: {
@@ -55,7 +55,7 @@ const answer = async () =>
 						: { ok: false, code: "api" };
 				},
 			}),
-		}).answer(range),
+		}).answer({ ...range, ...extra }),
 	);
 
 let serial = 0;
@@ -200,6 +200,25 @@ describe("what a model is given", () => {
 		expect(request?.prompt.trimEnd().endsWith("</neod-memory>")).toBe(true);
 		expect(request?.prompt).toContain('"n":1,"kind":"commit"');
 		expect(request?.prompt).toContain('"project":"garden"');
+	});
+
+	test("a session that stands on two days is counted and given once", async () => {
+		const first = session("Raise the beds");
+		entries = [{ ...first, at: first.at + 24 * HOUR }, first];
+		ready = "off";
+		const found = await answer();
+		expect(found.counts[0]).toMatchObject({ sessions: 1 });
+		expect(found.sources).toHaveLength(1);
+	});
+
+	test("days are those of the zone the page asks in", async () => {
+		entries = [
+			session("Raise the beds", "p1", Date.parse("2026-12-20T23:30Z")),
+		];
+		await answer({ zone: "Europe/Berlin" });
+		expect(asked[0]?.prompt).toContain('"day":"2026-12-21"');
+		await answer({ zone: "UTC" });
+		expect(asked[1]?.prompt).toContain('"day":"2026-12-20"');
 	});
 
 	test("a session without a conversation has no text to send", async () => {

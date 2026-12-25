@@ -1,5 +1,8 @@
 import { randomBytes } from "node:crypto";
 import {
+	clockIn,
+	dayIn,
+	dayStartIn,
 	fencedMemory,
 	formatAddress,
 	levelFromQuote,
@@ -135,9 +138,12 @@ export interface MemoryTools {
 		by: RememberBy,
 	): Remembered;
 	project(input: { project?: string }, scope: ToolScope): string;
-	/** A computer (a scope with a `device`) is told nothing that GitHub told. */
+	/**
+	 * A computer (a scope with a `device`) is told nothing that GitHub told. Days are those of `zone`, the computer's, and
+	 * without it of the owner's browser.
+	 */
 	timeline(
-		input: { from: string; to: string; project?: string },
+		input: { from: string; to: string; project?: string; zone?: string },
 		scope: ToolScope,
 	): string;
 }
@@ -150,6 +156,8 @@ export interface MemoryToolsDeps {
 	search?: Search;
 	/** What the timeline screen shows. Absent: the tool knows of nothing. */
 	timeline?: ActivityViews["timeline"];
+	/** The time zone of the owner's browser, as last told, and when the owner's day ends. */
+	days?(): { zone: string | undefined; dayEnds: number };
 	clock: () => number;
 }
 
@@ -158,7 +166,6 @@ const notFound = () => new NeoError("NOT_FOUND", "Not found");
 const fence = (projects: Iterable<string>, lines: string[]) =>
 	fencedMemory(randomBytes(6).toString("hex"), [...new Set(projects)], lines);
 
-const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 const cut = (text: string, max: number) => {
 	const chars = [...text];
 	return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
@@ -177,8 +184,14 @@ const TIMELINE_ENTRIES = 400;
 const ENTRY_CHARS = 300;
 
 /** The entry as one line, with where to read more of it. */
-function entryLine(entry: MemoryTimelineEntry, project: string): string {
-	const when = `${new Date(entry.at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+function entryLine(
+	entry: MemoryTimelineEntry,
+	project: string,
+	zone: string,
+): string {
+	const { hour, minute } = clockIn(entry.at, zone);
+	const two = (n: number) => String(n).padStart(2, "0");
+	const when = `${dayIn(entry.at, zone, 0)} ${two(hour)}:${two(minute)}`;
 	const line = (what: string[], text: string, at?: string) =>
 		`- ${when} [${[...what, ...(project ? [project] : [])].join(", ")}] ${cut(text, ENTRY_CHARS)}${at ? ` — ${at}` : ""}`;
 	const read = (session: string | null) =>
@@ -209,8 +222,12 @@ function entryLine(entry: MemoryTimelineEntry, project: string): string {
 	}
 }
 
-const factLine = (fact: MemoryFact, more: string[] = []) =>
-	`- [${[fact.kind, TRUST[fact.level], day(fact.happenedAt), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
+const factLine = (
+	fact: MemoryFact,
+	zone: string | undefined,
+	more: string[] = [],
+) =>
+	`- [${[fact.kind, TRUST[fact.level], dayIn(fact.happenedAt, zone ?? "UTC", 0), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
 
 /** The sentence after a fact was kept, or not. */
 export function rememberedText(
@@ -319,7 +336,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				"Conversations (memory_read with the address shows more):",
 				...reply.conversations.slice(0, CONVERSATIONS).map((c) => {
 					used.add(c.project);
-					return `- ${day(c.at)} "${c.title}", ${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
+					return `- ${dayIn(c.at, deps.days?.().zone ?? "UTC", 0)} "${c.title}",${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
 				}),
 			];
 		} catch (error) {
@@ -401,14 +418,17 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		const state = (f: MemoryFact) => (f.state === "current" ? [] : [f.state]);
 		return fence(fact.project ? [fact.project] : [], [
 			fact.project ? named(names, fact.project) : "Of no project",
-			factLine(fact, state(fact)),
+			factLine(fact, deps.days?.().zone, state(fact)),
 			...(fact.quote ? [`In these words: "${fact.quote}"`] : []),
 			...(address ? [`From the conversation at ${address}`] : []),
 			...(fact.contradicts && seenFact(scope, fact.contradicts)
 				? [`Speaks against fact ${fact.contradicts}`]
 				: []),
 			...(history.length > 0
-				? ["Its history:", ...history.map((f) => factLine(f, state(f)))]
+				? [
+						"Its history:",
+						...history.map((f) => factLine(f, deps.days?.().zone, state(f))),
+					]
 				: []),
 		]);
 	}
@@ -426,9 +446,18 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 
 	return {
 		timeline(input, scope) {
-			const from = Date.parse(input.from);
-			const to = Date.parse(input.to) + DAY_MS;
-			if (!(to > from) || to - from > TIMELINE_DAYS * DAY_MS)
+			const days = deps.days?.();
+			const zone = input.zone ?? days?.zone ?? "UTC";
+			const start = (date: number) =>
+				dayStartIn(
+					new Date(date).toISOString().slice(0, 10),
+					zone,
+					days?.dayEnds ?? 0,
+				);
+			const first = Date.parse(input.from);
+			const last = Date.parse(input.to);
+			const [from, to] = [start(first), start(last + DAY_MS)];
+			if (!(last >= first) || last - first >= TIMELINE_DAYS * DAY_MS)
 				throw new NeoError(
 					"INVALID",
 					`Give two days, the first not after the second, at most ${TIMELINE_DAYS} apart`,
@@ -436,7 +465,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			if (input.project !== undefined && !reaches(scope, input.project))
 				throw notFound();
 			const found = deps.timeline?.(
-				{ from, to, project: input.project },
+				{ from, to, project: input.project, zone },
 				{ github: scope.device === undefined },
 			);
 			const entries = (found?.entries ?? []).filter((entry) =>
@@ -446,12 +475,13 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			const projects = shown.flatMap((entry) => entry.project ?? []);
 			const names = namesOf(scope, [...new Set(projects)]);
 			return fence(projects, [
-				`From ${input.from} to ${input.to}:`,
+				`From ${input.from} to ${input.to}, times in ${zone}:`,
 				...(shown.length > 0
 					? shown.map((entry) =>
 							entryLine(
 								entry,
 								entry.project === null ? "" : named(names, entry.project),
+								zone,
 							),
 						)
 					: ["Nothing."]),
@@ -483,7 +513,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 							"Facts:",
 							...still.map(
 								(fact) =>
-									`${factLine(fact)}${fact.project ? ` (${named(names, fact.project)})` : ""}`,
+									`${factLine(fact, deps.days?.().zone)}${fact.project ? ` (${named(names, fact.project)})` : ""}`,
 							),
 						]
 					: ["No fact matches."]),
@@ -565,7 +595,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			).flatMap(([title, kind]) => {
 				const list = current(within, kind).slice(0, PER_KIND);
 				return list.length > 0
-					? [`${title}:`, ...list.map((f) => factLine(f))]
+					? [`${title}:`, ...list.map((f) => factLine(f, deps.days?.().zone))]
 					: [];
 			});
 			return fence(

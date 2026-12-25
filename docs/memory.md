@@ -331,7 +331,9 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 ## Timeline
 
 What happened over all computers, newest first: sessions, commits, pull requests, facts, and notes you write yourself. Days
-and weeks are counted in your browser's time zone; in the settings a day can end at 04:00. A computer that was not heard from
+and weeks are counted in your browser's time zone; in the settings a day can end at 04:00. A session that went over several
+days stands on each, with that day's tokens. What neod says by day on its own (the week's answer, the line on Home, the
+Assistant's answers) uses the time zone your browser last showed the timeline in; a computer is answered in its own. A computer that was not heard from
 for a day is said, so that an empty day is not taken for a day without work, and what arrives late is marked.
 
 A session without a stored conversation (Only facts, or a deleted one) is shown with its numbers only.

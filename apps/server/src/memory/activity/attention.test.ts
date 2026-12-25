@@ -9,7 +9,7 @@ import { runMigrations } from "../../db/migrate.js";
 import { type Db, openDb } from "../../db/open.js";
 import { SecretStore } from "../../secrets/store.js";
 import { createActivityKeys } from "../keys.js";
-import { limitAttention } from "./attention.js";
+import { inWords, limitAttention } from "./attention.js";
 import { type Activity, createActivity } from "./store.js";
 import { type ActivityViews, createActivityViews } from "./views.js";
 
@@ -106,6 +106,20 @@ describe("the limit under Attention", () => {
 		expect(items()).toEqual([]);
 		clock = RESET + DAY;
 		expect(items()).toEqual([]);
+	});
+
+	test("that it is reached stays said until the reset, however old the reading", () => {
+		read(100);
+		clock = NOW + 10 * HOUR;
+		expect(items()[0]?.title).toBe("The weekly Claude limit is reached");
+		clock = RESET + 1;
+		expect(items()).toEqual([]);
+	});
+
+	test("the day and time of day are the owner's", () => {
+		const at = Date.parse("2026-12-20T23:30:00Z");
+		expect(inWords(at, "Europe/Berlin")).toBe("on Monday night");
+		expect(inWords(at, "America/New_York")).toBe("on Sunday evening");
 	});
 
 	test("nothing while usage is not collected", () => {

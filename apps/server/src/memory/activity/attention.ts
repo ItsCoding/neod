@@ -1,4 +1,4 @@
-import type { AttentionItem, MemoryLimit } from "@neo/shared";
+import { type AttentionItem, clockIn, type MemoryLimit } from "@neo/shared";
 import type { ActivityViews } from "./views.js";
 
 // One line under Attention on Home about a Claude limit, as the owner asked to be told: when the forecast says it runs out
@@ -8,10 +8,13 @@ const HOUR = 3_600_000;
 const FRESH_MS = 2 * HOUR;
 const NAMES = { five_hour: "5-hour", seven_day: "weekly" } as const;
 
-/** "on Thursday evening", in the server's time. */
-function inWords(at: number): string {
-	const date = new Date(at);
-	const hour = date.getHours();
+/** "on Thursday evening", where the owner is; without a zone, in the server's time. */
+export function inWords(at: number, zone?: string): string {
+	const { hour } = clockIn(at, zone);
+	const weekday = new Intl.DateTimeFormat("en-GB", {
+		weekday: "long",
+		...(zone === undefined ? {} : { timeZone: zone }),
+	}).format(at);
 	const part =
 		hour < 5 || hour >= 22
 			? "night"
@@ -20,13 +23,14 @@ function inWords(at: number): string {
 				: hour < 17
 					? "afternoon"
 					: "evening";
-	return `on ${date.toLocaleDateString("en-GB", { weekday: "long" })} ${part}`;
+	return `on ${weekday} ${part}`;
 }
 
 function titleOf(
 	limit: MemoryLimit,
 	name: string,
 	warn: "runs-out" | "80" | "90",
+	zone: string | undefined,
 ): string | null {
 	const percent = limit.percent ?? 0;
 	const reached = percent >= 100;
@@ -34,7 +38,7 @@ function titleOf(
 		if (reached) return `The ${name} Claude limit is reached`;
 		const hits = limit.forecast?.hitsAt;
 		return limit.forecast?.verdict === "runs-out" && hits
-			? `The ${name} Claude limit is expected to be reached ${inWords(hits)}`
+			? `The ${name} Claude limit is expected to be reached ${inWords(hits, zone)}`
 			: null;
 	}
 	if (percent < Number(warn)) return null;
@@ -44,7 +48,7 @@ function titleOf(
 }
 
 export function limitAttention(
-	views: Pick<ActivityViews, "settings" | "limits">,
+	views: Pick<ActivityViews, "settings" | "limits" | "zone">,
 	clock: () => number,
 ): () => AttentionItem[] {
 	return () => {
@@ -54,8 +58,18 @@ export function limitAttention(
 		return views.limits(0).accounts.flatMap((account, index) =>
 			account.limits.flatMap((limit): AttentionItem[] => {
 				if (limit.window === "spend_limit") return [];
-				if (limit.percent === null || now - limit.asOf >= FRESH_MS) return [];
-				const title = titleOf(limit, NAMES[limit.window], warn);
+				// a limit that is reached stays reached until it resets, however old the reading
+				const reached =
+					limit.percent !== null &&
+					limit.percent >= 100 &&
+					limit.resetsAt !== null &&
+					limit.resetsAt > now;
+				if (
+					limit.percent === null ||
+					(!reached && now - limit.asOf >= FRESH_MS)
+				)
+					return [];
+				const title = titleOf(limit, NAMES[limit.window], warn, views.zone());
 				return title === null
 					? []
 					: [

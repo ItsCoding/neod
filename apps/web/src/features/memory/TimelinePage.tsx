@@ -35,6 +35,7 @@ import { CommitDialog, type Ctx, EntryRow, Lines } from "./TimelineEntry";
 import { Week } from "./TimelineWeek";
 import {
 	addDays,
+	browserZone,
 	clockText,
 	dayMonth,
 	dayStart,
@@ -84,6 +85,7 @@ export function TimelinePage() {
 		? {
 				from: dayStart(first, dayEnds),
 				to: dayStart(last, dayEnds),
+				zone: browserZone(),
 				...(state.project ? { project: state.project } : {}),
 				...(state.device ? { device: state.device } : {}),
 			}

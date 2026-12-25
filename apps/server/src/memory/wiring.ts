@@ -715,6 +715,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		views,
 		search,
 		timeline: activityViews.timeline,
+		days: () => ({
+			zone: activityViews.zone(),
+			dayEnds: activityViews.settings().dayEnds,
+		}),
 		clock,
 	});
 	const agentRights = createAgentRights(db, clock);

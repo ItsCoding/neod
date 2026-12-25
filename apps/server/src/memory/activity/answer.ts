@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	dayIn,
 	fencedMemory,
 	type MemoryTimelineEntry,
 	type MemoryWeek,
@@ -79,6 +80,18 @@ function sourceOf(entry: MemoryTimelineEntry): MemoryWeekSource | null {
 	}
 }
 
+/** A session that stands on several days, once: with the newest of its entries. */
+function once(entries: readonly MemoryTimelineEntry[]): MemoryTimelineEntry[] {
+	const sessions = new Set<string>();
+	return entries.filter((entry) => {
+		if (entry.kind !== "session") return true;
+		const key = `${entry.device} ${entry.project} ${entry.key}`;
+		if (sessions.has(key)) return false;
+		sessions.add(key);
+		return true;
+	});
+}
+
 function countsOf(entries: readonly MemoryTimelineEntry[]): MemoryWeekCount[] {
 	const counts = new Map<
 		string | null,
@@ -144,13 +157,14 @@ export function createWeekAnswer(deps: {
 	projectName(id: string): string;
 	model(): DrawModel;
 }): WeekAnswer {
-	const day = (at: number) => new Date(at).toISOString().slice(0, 10);
-
 	/** The entries as numbered lines; where they are too long, commit subjects go first, then the oldest. */
 	function prompt(
 		sources: readonly MemoryWeekSource[],
 		request: MemoryWeekRequest,
 	) {
+		// the day where the owner is, not where the server's clock stands
+		const day = (at: number) =>
+			dayIn(at, request.zone, deps.views.settings().dayEnds);
 		const lines = sources.map((source, index) => ({
 			source,
 			line: JSON.stringify({
@@ -220,7 +234,7 @@ export function createWeekAnswer(deps: {
 
 	return {
 		async answer(request) {
-			const { entries } = deps.views.timeline(request);
+			const entries = once(deps.views.timeline(request).entries);
 			const counts = countsOf(entries);
 			const sources = sourcesOf(entries);
 			const list = (why: NonNullable<MemoryWeek["why"]>): MemoryWeek => ({

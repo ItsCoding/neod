@@ -1,4 +1,5 @@
 import {
+	dayIn,
 	forecastLimit,
 	LIMIT_WINDOW_MS,
 	limitDrops,
@@ -19,6 +20,7 @@ import {
 	type MemoryTimelineRequest,
 	MemoryTimelineSettings,
 	type MemoryUsageBy,
+	MemoryZone,
 } from "@neo/shared";
 import { and, eq, gte, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
@@ -46,6 +48,7 @@ import type {
 
 const DAY = 24 * MEMORY_HOUR_MS;
 const SETTINGS_KEY = "memory.timeline";
+const ZONE_KEY = "memory.zone";
 const WINDOWS: MemoryLimitWindow[] = ["five_hour", "seven_day", "spend_limit"];
 const EVER = { from: 0, to: Number.MAX_SAFE_INTEGER };
 const PERIOD_MS = {
@@ -68,6 +71,9 @@ export interface ActivityViews {
 	limits(back: number): MemoryLimits;
 	spend(request: MemorySpendRequest): MemorySpend;
 	days(request: MemoryDaysRequest): MemoryDays;
+	/** The time zone of the owner's browser, as last told; what neod says by day on its own uses it. */
+	zone(): string | undefined;
+	rememberZone(zone: string | undefined): void;
 }
 
 const sessionKey = (device: string, project: string, session: string) =>
@@ -130,52 +136,77 @@ export function createActivityViews(deps: {
 			)
 			.get()?.id ?? null;
 
-	function sessionEntries(range: ActivityRange): MemoryTimelineEntry[] {
-		const spent = new Map<
-			string,
-			{
-				first: number;
-				tokens: number;
-				models: Map<string, number>;
-				late: number | null;
+	/** A session stands on each day it is known to have been at work, with that day's tokens. */
+	function sessionEntries(
+		range: ActivityRange,
+		zone: string | undefined,
+	): MemoryTimelineEntry[] {
+		interface Day {
+			first: number;
+			last: number;
+			tokens: number;
+			models: Map<string, number>;
+			late: number | null;
+		}
+		const { dayEnds } = settings();
+		const spent = new Map<string, Map<string, Day>>();
+		const dayOfSession = (days: Map<string, Day>, at: number) => {
+			const day = dayIn(at, zone, dayEnds);
+			let have = days.get(day);
+			if (!have) {
+				have = {
+					first: at,
+					last: at,
+					tokens: 0,
+					models: new Map(),
+					late: null,
+				};
+				days.set(day, have);
 			}
-		>();
+			have.first = Math.min(have.first, at);
+			have.last = Math.max(have.last, at);
+			return have;
+		};
 		for (const row of usageRows(range)) {
 			const key = sessionKey(row.device, row.project, row.session);
-			let have = spent.get(key);
-			if (!have) {
-				have = { first: row.at, tokens: 0, models: new Map(), late: null };
-				spent.set(key, have);
+			let days = spent.get(key);
+			if (!days) {
+				days = new Map();
+				spent.set(key, days);
 			}
+			const have = dayOfSession(days, row.at);
 			const tokens = row.input + row.output + row.cacheWrite;
 			have.tokens += tokens;
 			have.models.set(row.model, (have.models.get(row.model) ?? 0) + tokens);
 			have.late = lateness(row.receivedAt, row.at) ?? have.late;
 		}
+		const within = (at: number) => at >= range.from && at < range.to;
 		return activity.sessions(range).flatMap((session) => {
-			const used = spent.get(
-				sessionKey(session.device, session.project, session.session),
-			);
+			const days =
+				spent.get(
+					sessionKey(session.device, session.project, session.session),
+				) ?? new Map<string, Day>();
 			// known from its usage alone, and that is not collected
-			if (session.id === null && !used) return [];
-			const started =
-				session.startedAt >= range.from
-					? session.startedAt
-					: (used?.first ?? session.lastAt);
-			return {
+			if (session.id === null && days.size === 0) return [];
+			// the days it began and was last heard of count too, reports or not
+			if (within(session.startedAt)) dayOfSession(days, session.startedAt);
+			if (within(session.lastAt)) dayOfSession(days, session.lastAt);
+			// it spans the range and left no mark inside it
+			if (days.size === 0)
+				dayOfSession(days, Math.min(session.lastAt, range.to - 1));
+			return [...days.values()].map((day) => ({
 				kind: "session" as const,
-				at: Math.min(started, range.to - 1),
-				lastAt: session.lastAt,
+				at: day.first,
+				lastAt: day.last,
 				project: session.project,
 				device: session.device,
 				session: session.id,
 				key: session.session,
 				title: session.title,
-				tokens: used?.tokens ?? 0,
-				model:
-					[...(used?.models ?? [])].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
-				late: used?.late ?? null,
-			};
+				tokens: day.tokens,
+				model: [...day.models].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
+				late: day.late,
+			}));
 		});
 	}
 
@@ -408,7 +439,7 @@ export function createActivityViews(deps: {
 		const { git, prs } = settings().collect;
 		const wanted = (kind: MemoryTimelineKind) => !kinds || kinds.includes(kind);
 		const entries = [
-			...(wanted("session") ? sessionEntries(range) : []),
+			...(wanted("session") ? sessionEntries(range, request.zone) : []),
 			...(git && wanted("commit") ? commitEntries(range) : []),
 			...(prs && wanted("pr")
 				? [...prEntries(range, github), ...(github ? githubEntries(range) : [])]
@@ -688,6 +719,15 @@ export function createActivityViews(deps: {
 		};
 	}
 
+	const zone = (): string | undefined =>
+		MemoryZone.safeParse(
+			db
+				.select({ value: setting.value })
+				.from(setting)
+				.where(eq(setting.key, ZONE_KEY))
+				.get()?.value,
+		).data;
+
 	return {
 		settings,
 		setSettings(next) {
@@ -704,5 +744,16 @@ export function createActivityViews(deps: {
 		limits,
 		spend,
 		days,
+		zone,
+		rememberZone(next) {
+			if (next !== undefined && next !== zone())
+				db.insert(setting)
+					.values({ key: ZONE_KEY, value: next, updatedAt: clock() })
+					.onConflictDoUpdate({
+						target: setting.key,
+						set: { value: next, updatedAt: clock() },
+					})
+					.run();
+		},
 	};
 }

@@ -294,7 +294,11 @@ const timeline = router({
 	range: panelOnly
 		.input(MemoryTimelineRequest)
 		.output(MemoryTimeline)
-		.query(({ ctx, input }) => memoryOf(ctx).activityViews.timeline(input)),
+		.query(({ ctx, input }) => {
+			const views = memoryOf(ctx).activityViews;
+			views.rememberZone(input.zone);
+			return views.timeline(input);
+		}),
 	// a change, not a read: it may ask a model, which costs money
 	answer: panelOnly
 		.input(MemoryWeekRequest)

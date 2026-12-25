@@ -151,6 +151,28 @@ test("the timeline: what a computer may see, fenced, and no note of no project",
 		);
 });
 
+test("the days of the timeline are those of the computer's time zone", async () => {
+	const { laptop, garden } = await two();
+	// 00:30 on the 15th in Europe/Berlin, still the 14th in UTC
+	await app.run("memory.timeline.noteAdd", {
+		project: garden,
+		at: Date.parse("2027-01-14T23:30:00Z"),
+		text: "MARKERmidnight",
+	});
+	const on = (zone?: string) =>
+		call(laptop.token, "memory_timeline", {
+			from: "2027-01-15",
+			to: "2027-01-15",
+			...(zone === undefined ? {} : { zone }),
+		});
+	const berlin = (await on("Europe/Berlin")).text;
+	expect(berlin).toContain("times in Europe/Berlin");
+	expect(berlin).toContain("- 2027-01-15 00:30 [");
+	expect((await on("UTC")).text).not.toContain("MARKERmidnight");
+	// what is no zone is left aside, and the server's own days stand
+	expect((await on("Mars/Olympus")).isError).toBe(false);
+});
+
 const fileCalls = [
 	["agent_files_list", {}],
 	["agent_files_read", { name: "plan.md" }],

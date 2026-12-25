@@ -10,6 +10,7 @@ import {
 	MEMORY_TOOL_NAMES,
 	MEMORY_TOOLS,
 	type MemoryToolName,
+	MemoryZone,
 	NeoError,
 } from "@neo/shared";
 import { and, eq, inArray } from "drizzle-orm";
@@ -159,8 +160,15 @@ export async function callMemoryTool(
 				return ok(await tools.read(input, read));
 			case "memory_project":
 				return ok(tools.project(input, read));
-			case "memory_timeline":
-				return ok(tools.timeline(input, read));
+			case "memory_timeline": {
+				// the plugin's, never the model's: the zone whose days the person there means
+				const zone = MemoryZone.safeParse(
+					(args as { zone?: unknown } | null)?.zone,
+				).data;
+				return ok(
+					tools.timeline({ ...(parsed.data as object), zone } as never, read),
+				);
+			}
 			case "agent_files_list":
 			case "agent_files_read":
 			case "agent_files_write":

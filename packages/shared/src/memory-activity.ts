@@ -6,6 +6,7 @@ import {
 	MemoryTitle,
 } from "./memory.js";
 import { MemoryFactKind, MemoryFactLevel } from "./memory-facts.js";
+import { MemoryZone } from "./memory-timeline.js";
 
 // Memory: what a computer reports about its work besides the conversation (tokens, limits, cost, commits, pull requests), and the
 // token sums of folders answered No. Every object is strict: a field neod does not know is refused, so nothing more than what
@@ -209,13 +210,15 @@ export const MemoryTimelineRequest = z
 		project: MemoryId.optional(),
 		device: MemoryId.optional(),
 		kinds: z.array(MemoryTimelineKind).max(10).optional(),
+		/** The browser's time zone, for what neod says by day; without it, the server's. */
+		zone: MemoryZone.optional(),
 	})
 	.refine(inRange);
 export type MemoryTimelineRequest = z.infer<typeof MemoryTimelineRequest>;
 
 /** The week the answer is about. */
 export const MemoryWeekRequest = z
-	.strictObject({ from: At, to: At })
+	.strictObject({ from: At, to: At, zone: MemoryZone.optional() })
 	.refine((range) => inRange(range) && range.to - range.from <= 8 * 86_400_000);
 export type MemoryWeekRequest = z.infer<typeof MemoryWeekRequest>;
 
