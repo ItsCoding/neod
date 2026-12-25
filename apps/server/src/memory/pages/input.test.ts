@@ -249,6 +249,32 @@ describe("what a request holds", () => {
 		expect(input.removed).toEqual(["Taken over."]);
 	});
 
+	test("where what was removed does not all fit, the newest removed goes, whenever it was written", () => {
+		const page = own("p1");
+		const fact = h.fact("p1", "The pond is filled in May");
+		// some 500 characters each: twelve of them do not fit
+		const paragraphs = Array.from({ length: 12 }, (_, i) =>
+			h.paragraph(page.id, "p1", `Removed ${i + 1}: ${"pond ".repeat(100)}`, [
+				fact,
+			]),
+		);
+		// taken out of the note in the other order than written, as `ownerTook` notes it
+		for (const id of [...paragraphs].reverse()) {
+			h.now.value += 1000;
+			h.pages.observe(page.id, {
+				references: new Set(paragraphs.slice(0, paragraphs.indexOf(id))),
+				taken: new Set(),
+			});
+		}
+		h.fact("p1", "The pond is emptied in October");
+		const kept = must(null, paragraphs).input.removed.map(
+			(text) => text.split(":")[0],
+		);
+		// the last to be removed is the first written; what was removed first is left out
+		expect(kept).toContain("Removed 1");
+		expect(kept).not.toContain("Removed 12");
+	});
+
 	test("a secret does not leave: not of a fact, a paragraph, a title or a rule", () => {
 		const secret = `ghp_${"a1B2".repeat(9)}`;
 		const page = own("p1", `Keys ${secret}`);
