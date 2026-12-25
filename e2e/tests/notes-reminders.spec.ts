@@ -95,6 +95,8 @@ test("a to-do reminds by push, its message opens it, and ticking makes the next 
 	await page.locator('.db-day[aria-current="date"]').click();
 	await line.press("Enter");
 	await expect(line).toHaveValue("");
+	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
+	const list = new URL(page.url()).pathname;
 
 	// ---- reminder and repeat in the panel; nothing can arrive yet, and the panel says so ----
 	await page
@@ -126,7 +128,7 @@ test("a to-do reminds by push, its message opens it, and ticking makes the next 
 	).toBeVisible();
 
 	// ---- a time that comes within two minutes: what is over when it is set is not sent ----
-	await gotoApp(page, "/notes");
+	await gotoApp(page, list);
 	await page
 		.getByRole("button", { name: /Change the date of Water the plants/ })
 		.click();
