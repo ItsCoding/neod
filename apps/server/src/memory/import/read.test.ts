@@ -433,6 +433,19 @@ describe("hostile and broken files", () => {
 	});
 });
 
+describe("a refusal", () => {
+	test("names only fields of ours, never a key of the file", async () => {
+		const zip = exportZip([
+			chatgptChat("c", two, {
+				more: { mapping: { private_word_of_the_file: 5 } },
+			}),
+		]);
+		const message = await refusal(zip);
+		expect(message).toContain('"mapping"');
+		expect(message).not.toContain("private");
+	});
+});
+
 describe("the list of chats", () => {
 	const elements = async (text: string, size: number) => {
 		const chunks = async function* () {

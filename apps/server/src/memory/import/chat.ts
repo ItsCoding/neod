@@ -45,6 +45,17 @@ export const missing = (source: MemoryChatSource, field: string) =>
 		`A chat in this file has no readable "${field}", so neod cannot read this ${SERVICE[source]} export. Nothing was imported.`,
 	);
 
+/** The fields the readers ask for: the only words of a path that may stand in a sentence. */
+const FIELDS = new Set(
+	[
+		"id conversation_id title create_time update_time current_node mapping parent message author role content",
+		"content_type parts metadata attachments is_visually_hidden_from_conversation recipient weight uuid name",
+		"created_at chat_messages sender text type files",
+	]
+		.join(" ")
+		.split(" "),
+);
+
 /** A chat checked against what is read of it; more fields may be there. */
 export function checked<T>(
 	source: MemoryChatSource,
@@ -53,11 +64,10 @@ export function checked<T>(
 ): T {
 	const result = schema.safeParse(value);
 	if (result.success) return result.data;
-	// the last part of the path that is a field's name: the others are ids of the file
+	// the last part of the path that is a field of ours: the others are keys of the file
 	const field = result.error.issues[0]?.path
 		.filter(
-			(part): part is string =>
-				typeof part === "string" && /^[a-z_]{1,40}$/.test(part),
+			(part): part is string => typeof part === "string" && FIELDS.has(part),
 		)
 		.at(-1);
 	throw missing(source, field ?? "chat");
