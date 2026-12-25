@@ -81,6 +81,16 @@ export function useProject(id: string) {
 	});
 }
 
+/** How many files in "Agent files" came from this project; asked only while something on screen says it. */
+export function useAgentFilesFrom(project: string, enabled: boolean): number {
+	const { data } = useQuery({
+		queryKey: memoryKeys.agentFiles,
+		queryFn: () => trpcClient.memory.agentFiles.list.query(),
+		enabled,
+	});
+	return data?.files.filter((file) => file.projectId === project).length ?? 0;
+}
+
 /** `every`: how often, while the app is on screen (waiting for a new computer asks more often). */
 export function useComputers(every = POLL_MS) {
 	const interval = useInFrontInterval(every, memoryKeys.computers);

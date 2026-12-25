@@ -5,6 +5,8 @@ import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { drawStatus } from "./facts-fixtures";
 import {
+	agentFile,
+	agentFolder,
 	computer,
 	conversation,
 	DAY,
@@ -644,6 +646,58 @@ describe("projects", () => {
 			project: "p-invoice",
 			devices: ["d-laptop"],
 		});
+	});
+
+	const filesOfTheProject = () =>
+		agentFolder({
+			files: [
+				agentFile({ name: "plan.md" }),
+				agentFile({ name: "notes.md" }),
+				agentFile({ name: "other.md", projectId: "p-garden" }),
+			],
+		});
+
+	test("a No says how many Agent files came from the project, that they stay, and where they are", async () => {
+		const user = userEvent.setup();
+		api.memory.agentFiles.list.query.mockResolvedValue(filesOfTheProject());
+		api.memory.projects.get.query
+			.mockResolvedValueOnce(invoice)
+			.mockResolvedValue(
+				project({ computers: [part({ answer: "no", keepPending: true })] }),
+			);
+		api.memory.projects.setAnswer.mutate.mockResolvedValue({
+			project: "p-invoice",
+		});
+		renderMemory("/memory/projects/p-invoice");
+		await user.selectOptions(
+			await screen.findByRole("combobox", { name: "Answer for laptop" }),
+			"no",
+		);
+		const keep = await dialog();
+		await waitFor(() =>
+			expect(keep.textContent).toContain(
+				"2 Agent files came from this project. They stay",
+			),
+		);
+		expect(
+			within(keep)
+				.getByRole("link", { name: "Show Agent files" })
+				.getAttribute("href"),
+		).toBe("/memory/files");
+	});
+
+	test("the project's page says it too where no window asks, and only with a No", async () => {
+		api.memory.agentFiles.list.query.mockResolvedValue(filesOfTheProject());
+		api.memory.projects.get.query.mockResolvedValue(
+			project({ computers: [part({ answer: "no" })] }),
+		);
+		renderMemory("/memory/projects/p-invoice");
+		expect(await text(/2 Agent files came from this project/)).toBeDefined();
+		cleanup();
+		api.memory.projects.get.query.mockResolvedValue(invoice);
+		const { container } = renderMemory("/memory/projects/p-invoice");
+		await screen.findByRole("combobox", { name: "Answer for laptop" });
+		expect(container.textContent).not.toContain("Agent files came from");
 	});
 
 	test("No on all computers, and it says so once it is so", async () => {

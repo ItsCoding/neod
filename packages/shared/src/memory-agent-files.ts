@@ -17,6 +17,8 @@ export const MemoryAgentFile = z.strictObject({
 	by: z.enum(["assistant", "computer", "owner"]).nullable(),
 	computer: z.string().nullable(),
 	project: z.string().nullable(),
+	/** The project it came from: two may have one name. */
+	projectId: MemoryId.nullable(),
 	session: z.strictObject({ id: MemoryId, title: z.string() }).nullable(),
 	changedOutside: z.boolean(),
 });

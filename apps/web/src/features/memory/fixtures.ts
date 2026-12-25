@@ -106,6 +106,7 @@ export const agentFile = (
 	by: "computer",
 	computer: "laptop",
 	project: "invoice-tool",
+	projectId: "p-invoice",
 	session: {
 		id: "00000000-0000-4000-8000-000000000001",
 		title: "PDF export",

@@ -80,6 +80,7 @@ function shown(db: Db, file: AgentFile): MemoryAgentFolder["files"][number] {
 		by: file.by,
 		computer: computer?.name ?? null,
 		project: project?.name ?? null,
+		projectId: file.project,
 		session: session ?? null,
 		changedOutside: file.changedOutside,
 	};

@@ -62,6 +62,10 @@ app, per computer.
   **Only facts**, its facts go, without the quoted words and the conversation they come from. What you typed in neod always
   goes. You, in neod, and the Assistant still find everything that is kept. A session that was already told something keeps
   it until it ends; after a compaction it is given only what neod says then (see [Running notes](#running-notes)).
+- **[Agent files](#agent-files) are the exception.** A file that a session of the project put there, after the yes at its
+  terminal, stays when the answer becomes No or Only facts: it is a file in your home folder, and every computer you let
+  read Agent files can still read it. The project's page, and the window that asks about keeping what is stored, say how
+  many such files there are; delete the ones that should not be read under Memory, Agent files.
 - **A computer you connect again** (after a restore, say) is a new one to neod. Its installation keeps a random id, of which
   neod stores only the hash. Connections that said an id in common, or that you named the same computer, are one computer for
   one purpose, holding back: for a project, the strictest of what each of them says (No or No on all computers, then Only

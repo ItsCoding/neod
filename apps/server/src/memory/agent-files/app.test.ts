@@ -72,6 +72,7 @@ describe("memory.agentFiles", () => {
 				name: "MARKERplan.md",
 				by: null,
 				computer: null,
+				projectId: null,
 			}),
 		]);
 		expect(

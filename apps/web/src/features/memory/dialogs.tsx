@@ -275,10 +275,25 @@ export function ForgetDialog({
 }
 
 /** After a Yes turned into something else and something of that computer is stored. Closing it keeps everything. */
+/** The exception to a later No: what a session wrote into "Agent files" is a file of the owner's, and stays. */
+export function AgentFilesStay({ count }: { count: number }) {
+	const [files, stay, them] =
+		count === 1
+			? ["1 Agent file", "It stays", "it"]
+			: [`${count} Agent files`, "They stay", "them"];
+	return (
+		<p className="mm-p t12">
+			{files} came from this project. {stay}, and a computer you let read Agent
+			files can still read {them}. <a href="/memory/files">Show Agent files</a>
+		</p>
+	);
+}
+
 export function KeepDialog({
 	name,
 	computers,
 	holds,
+	agentFiles,
 	onDelete,
 	onKeep,
 	onClose,
@@ -287,6 +302,8 @@ export function KeepDialog({
 	computers: string[];
 	/** "3 sessions (2.1 MB) from laptop". */
 	holds: string;
+	/** How many files of "Agent files" came from the project. */
+	agentFiles: number;
 	onDelete: () => void;
 	onKeep: () => void;
 	onClose: () => void;
@@ -314,6 +331,7 @@ export function KeepDialog({
 				neod holds {holds}. Kept conversations can still be searched. Nothing
 				new arrives from {computers.join(" or ")} either way.
 			</p>
+			{agentFiles > 0 ? <AgentFilesStay count={agentFiles} /> : null}
 			<p className="mm-p dim t12">
 				If you close this, everything is kept until you answer.
 			</p>

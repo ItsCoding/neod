@@ -17,7 +17,13 @@ import { errorText, neoCode } from "@/lib/errors";
 import { formatShortDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { BlockedWay } from "./ComputerLinks";
-import { ALSO_GOES, DeleteDialog, ForgetDialog, KeepDialog } from "./dialogs";
+import {
+	AgentFilesStay,
+	ALSO_GOES,
+	DeleteDialog,
+	ForgetDialog,
+	KeepDialog,
+} from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
 import {
 	ANSWERS,
@@ -33,7 +39,13 @@ import {
 } from "./model";
 import { OnlyFactsBanner, ProjectFacts } from "./ProjectFacts";
 import { ProjectNumbers } from "./ProjectNumbers";
-import { memoryKeys, useComputers, useNames, useProject } from "./queries";
+import {
+	memoryKeys,
+	useAgentFilesFrom,
+	useComputers,
+	useNames,
+	useProject,
+} from "./queries";
 import { visible } from "./safe-text";
 import { NO_FILTERS, setSearch } from "./search-store";
 import { setTimeline } from "./timeline-store";
@@ -71,6 +83,11 @@ export function ProjectPage({ id }: { id: string }) {
 	).data;
 	const factsGoing = wholeSize?.facts;
 	const project = query.data;
+	/** A computer says No, or all of them do. */
+	const refused =
+		!!project &&
+		(project.blocked || project.computers.some((c) => c.answer === "no"));
+	const agentFiles = useAgentFilesFrom(id, refused || open?.type === "keep");
 	const back = { label: "Projects", href: "/memory/projects" };
 
 	if (!project) {
@@ -393,6 +410,11 @@ export function ProjectPage({ id }: { id: string }) {
 							})}
 						</div>
 					</div>
+					{refused && agentFiles > 0 ? (
+						<div className="card-b">
+							<AgentFilesStay count={agentFiles} />
+						</div>
+					) : null}
 					<div className="card-f">
 						<span className="t12 dim grow mm-foot-t">
 							Each computer asks once per project. No on all computers stops
@@ -536,6 +558,7 @@ export function ProjectPage({ id }: { id: string }) {
 				<KeepDialog
 					name={visible(project.name)}
 					computers={pendingNames}
+					agentFiles={agentFiles}
 					holds={pending
 						.map(
 							(c) =>
