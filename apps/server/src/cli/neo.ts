@@ -58,7 +58,7 @@ import { identityHeld } from "../app-login/settings.js";
 import { writeAudit } from "../auth/audit.js";
 import { createDevices } from "../auth/devices.js";
 import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
-import { hashPassword, MIN_PASSWORD_LENGTH } from "../auth/password.js";
+import { hashPassword, passwordProblem } from "../auth/password.js";
 import { endTimedOutOnPurpose } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { createSigninLimit } from "../auth/signin-limit.js";
@@ -166,11 +166,8 @@ export async function resetPassword(
 	now: number,
 	password: string,
 ): Promise<boolean> {
-	if (password.length < MIN_PASSWORD_LENGTH) {
-		throw new Error(
-			`The password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
-		);
-	}
+	const problem = passwordProblem(password);
+	if (problem) throw new Error(problem);
 	const passwordHash = await hashPassword(password);
 	return db.$client.transaction(() => {
 		const changed = db.update(owner).set({ passwordHash }).run().changes;

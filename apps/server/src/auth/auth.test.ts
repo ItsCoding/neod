@@ -1,3 +1,4 @@
+import { COMMON_PASSWORDS } from "./common-passwords.js";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { knownDevice, login, signIn } from "../../test/signin.js";
@@ -100,6 +101,17 @@ describe("setup token", () => {
 		expect((await codeOf(auth.setupWithToken(token, "short"))).code).toBe(
 			"INVALID",
 		);
+		await auth.setupWithToken(token, PASSWORD);
+	});
+
+	test("a common password is refused at setup and the token stays good", async () => {
+		const { db, clock, auth } = setup();
+		const token = issueSetupToken(db, clock.t);
+		const [common = ""] = COMMON_PASSWORDS;
+		const refused = await codeOf(auth.setupWithToken(token, common));
+		expect(refused.code).toBe("INVALID");
+		expect(refused.message).toMatch(/common/);
+		expect(refused.message).not.toContain(common);
 		await auth.setupWithToken(token, PASSWORD);
 	});
 

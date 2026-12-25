@@ -1,3 +1,4 @@
+import { COMMON_PASSWORDS } from "../auth/common-passwords.js";
 import {
 	chmodSync,
 	existsSync,
@@ -170,6 +171,17 @@ describe("neo reset-password", () => {
 				.map((r) => r.action),
 		).toContain("reset-password");
 		expect(out.join("\n")).not.toContain(NEW);
+	});
+
+	test("a common password changes nothing and is not printed", async () => {
+		const { db, run, err, setPassword } = await fixture();
+		const before = db.select().from(owner).get()?.passwordHash;
+		const [common = ""] = COMMON_PASSWORDS;
+		setPassword(common.toUpperCase());
+		expect(await run("reset-password")).toBe(EXIT.failed);
+		expect(db.select().from(owner).get()?.passwordHash).toBe(before);
+		expect(err.join("\n")).toMatch(/common/);
+		expect(err.join("\n").toLowerCase()).not.toContain(common);
 	});
 
 	test("a too short password changes nothing", async () => {

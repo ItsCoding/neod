@@ -50,7 +50,7 @@ import {
 import { createPasskeys, type Passkeys } from "./passkeys.js";
 import {
 	hashPassword,
-	MIN_PASSWORD_LENGTH,
+	passwordProblem,
 	verifyDummy,
 	verifyPassword,
 } from "./password.js";
@@ -844,12 +844,8 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			if (!checkSetupToken(db, token, t, false)) {
 				throw new NeoError("UNAUTHENTICATED", "Invalid or expired setup token");
 			}
-			if (password.length < MIN_PASSWORD_LENGTH) {
-				throw new NeoError(
-					"INVALID",
-					`Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
-				);
-			}
+			const problem = passwordProblem(password);
+			if (problem) throw new NeoError("INVALID", problem);
 			if (db.select().from(owner).get()) {
 				throw new NeoError("CONFLICT", "Owner already exists");
 			}
