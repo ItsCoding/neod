@@ -21,6 +21,7 @@ import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
 import { DrawnKit } from "@/features/notes/editor/plugins/drawn-kit";
 import { EmojiKit } from "@/features/notes/editor/plugins/emoji-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
+import { FindKit } from "@/features/notes/editor/plugins/find-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
 import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
 import {
@@ -67,6 +68,7 @@ export const NotesEditorKit = [
 
 	// Editing
 	...EmojiKit,
+	...FindKit,
 	...SlashKit,
 	...AutoformatKit,
 	...CursorOverlayKit,

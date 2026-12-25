@@ -231,3 +231,40 @@ html[data-theme="light"] {
 		display: block;
 	}
 }
+
+/* the search of the page */
+.nt-find {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface, Canvas);
+	font-size: 13px;
+}
+.nt-find-field {
+	width: 170px;
+	min-width: 0;
+	padding: 3px 8px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 6px;
+	background: transparent;
+}
+.nt-find-count {
+	min-width: 6ch;
+	color: var(--fg-2, var(--fg));
+}
+.nt-find-replace {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.notes-editor [data-find="match"] {
+	background: color-mix(in srgb, var(--warn, #d9a520) 30%, transparent);
+}
+.notes-editor [data-find="current"] {
+	background: var(--warn, #d9a520);
+	color: #111;
+}

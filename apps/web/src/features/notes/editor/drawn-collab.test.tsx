@@ -17,6 +17,7 @@ import {
 } from "./drawn-fixture";
 import { removeTab, writeSource } from "./drawn-transforms";
 import { NoteEditor } from "./Editor";
+import { findMatches, replaceAll } from "./find";
 import { installEditorDom } from "./test-dom";
 import { FakeNotesServer } from "./test-socket";
 import { insertBlock } from "./transforms";
@@ -181,5 +182,27 @@ describe("drawn things on two devices", () => {
 		});
 		await settle();
 		expect(stored(server)[0]?.id).toBe("boxid00001");
+	});
+});
+
+describe("replace all", () => {
+	it("is one step of undo, also right after typing, and reaches the other device", async () => {
+		const { server, first, second } = await two([
+			p(t("a bean, a bean")),
+			tabs(tab("one", p(t("bean in a tab")))),
+		]);
+		await act(async () => {
+			first.tf.insertText("!", { at: { path: [0, 0], offset: 14 } });
+		});
+		await settle();
+		await act(async () => replaceAll(first, findMatches(first, "bean"), "pea"));
+		await settle();
+		expect(words(stored(server)[0] as Node)).toBe("a pea, a pea!");
+		same(first, second, server);
+		await act(async () => first.tf.undo());
+		await settle();
+		expect(words(stored(server)[0] as Node)).toBe("a bean, a bean!");
+		expect(findMatches(second, "bean")).toHaveLength(3);
+		same(first, second, server);
 	});
 });

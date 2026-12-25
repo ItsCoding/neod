@@ -6,12 +6,14 @@ import {
 	PlateElement,
 	type PlateElementProps,
 	useEditorSelector,
+	usePluginOption,
 } from "platejs/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import { type Drawing, drawDiagram } from "../diagram-draw";
 import { sideOf } from "../drawn-transforms";
+import { keyOf, RevealPlugin } from "../reveal";
 import {
 	useAppliedTheme,
 	useReconnects,
@@ -120,7 +122,11 @@ export function DiagramElement({
 		},
 		[element],
 	);
-	const textHidden = only && !holdsCursor && !showsAll;
+	// The search shows a match in the text.
+	const revealed = usePluginOption(RevealPlugin, "open").includes(
+		keyOf(element),
+	);
+	const textHidden = only && !holdsCursor && !showsAll && !revealed;
 	// The page as it is; a comparison of versions draws the newer of its two, or what was removed.
 	const linesOf = (without: "added" | "removed") =>
 		element.children

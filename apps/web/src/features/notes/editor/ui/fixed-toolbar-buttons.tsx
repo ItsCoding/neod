@@ -19,6 +19,7 @@ import { KEYS } from "platejs";
 import { useEditorReadOnly } from "platejs/react";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { FindToolbarButton } from "./find-bar";
 import { RedoToolbarButton, UndoToolbarButton } from "./history-toolbar-button";
 import {
 	IndentToolbarButton,
@@ -162,9 +163,12 @@ const PARTS: Part[] = [
 	{
 		id: "highlight",
 		render: () => (
-			<MarkToolbarButton nodeType={KEYS.highlight} tooltip="Highlight">
-				<HighlighterIcon />
-			</MarkToolbarButton>
+			<>
+				<FindToolbarButton />
+				<MarkToolbarButton nodeType={KEYS.highlight} tooltip="Highlight">
+					<HighlighterIcon />
+				</MarkToolbarButton>
+			</>
 		),
 	},
 ];
