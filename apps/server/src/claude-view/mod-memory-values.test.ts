@@ -537,7 +537,7 @@ describe("values of the project's files of secrets", () => {
 						name: "other",
 						label: "other",
 						roots: [other],
-						localId: "b",
+						localId: "00000000-0000-4000-8000-00000000000b",
 						dirs: [],
 						answer: "no",
 						older: null,

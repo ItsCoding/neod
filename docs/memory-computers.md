@@ -23,8 +23,9 @@ The code is good once, for 10 minutes. The command adds neod's plugin list to Cl
 the computer its own access, which goes into Claude Code's plugin settings (the token in the Keychain on macOS, in
 `~/.claude/.credentials.json` on Linux). Besides, it writes one file, `~/.config/neo/installation`: a random id by which neod
 knows this computer again when you connect it once more, so that a later No also holds for what it sent before
-([The answer per folder](memory.md#the-answer-per-folder)). The plugin itself writes no file: where that one is missing (a
-machine neod manages), it keeps an id in its own store. The command runs nothing as administrator and changes nothing else.
+([The answer per folder](memory.md#the-answer-per-folder)). The plugin itself writes no file: it keeps an id in its own store,
+at first the one of that file, or one of its own where the file is missing (a machine neod manages), and neod knows the
+computer by each id it has said. The command runs nothing as administrator and changes nothing else.
 
 Machines neod manages (the host, VMs, boxes) do not need this: installing the Claude Code plugin from neod sets the address
 and an access of the machine's own while Memory is on.

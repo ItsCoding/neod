@@ -26,19 +26,24 @@ import { valueCutter } from "./memory-values.js";
 import { pauseBegins, pauseEnds, waitingStatus } from "./note-status.js";
 import {
 	changeNotes,
+	claimNoter,
 	collect,
 	dropAllNotes,
 	forgetRows,
+	heardSkips,
+	mayNote,
 	type Noting,
 	newNoting,
 	noteKeys,
 	older,
 	partsOf,
+	readMark,
 	readNotes,
 	type StoredNotes,
 	switchedOn,
 	uncovered,
 	unsentNotes,
+	writeMark,
 } from "./note-store.js";
 import {
 	type LogFile,
@@ -174,9 +179,11 @@ const helloRequest = (
 		waits?: boolean;
 	}[],
 	installation: string | undefined,
+	holds: NonNullable<HelloRequest["holds"]>,
 ): HelloRequest => ({
 	v: 1,
 	...(installation ? { installation } : {}),
+	...(holds.length > 0 ? { holds } : {}),
 	folders: folders
 		.slice(0, FOLDERS_MAX)
 		.map(({ localId, name, tooLarge, waits }) => ({
@@ -186,6 +193,42 @@ const helloRequest = (
 			...(waits ? { waits: true as const } : {}),
 		})),
 });
+
+/**
+ * The No and "Only facts" remembered here, said again: of the folders named, and all of them to a new connection, so that
+ * they hold after neod was restored or this computer was connected anew. A folder answered No is otherwise never named:
+ * only its random id goes.
+ */
+function holdsOf(
+	projects: Projects,
+	named: readonly Project[],
+	all: boolean,
+	now: number,
+): NonNullable<HelloRequest["holds"]> {
+	const ids = new Set(named.map((p) => p.localId));
+	return Object.values(projects)
+		.flatMap(({ localId, answer, closed }) =>
+			closed && answer !== "yes" && (all || ids.has(localId))
+				? [{ localId, ...closed }]
+				: [],
+		)
+		.sort((a, b) => b.at - a.at)
+		.slice(0, FOLDERS_MAX)
+		.map(({ localId, answer, revision, at }) => ({
+			localId,
+			answer,
+			revision,
+			age: Math.max(0, Math.round(now - at)),
+		}));
+}
+
+/** Which connection this is, as a number made of its address and token (FNV-1a): the token is not kept a second time. */
+function connectionOf({ base, token }: Config): string {
+	let hash = 0xcbf29ce484222325n;
+	for (const byte of new TextEncoder().encode(`${base}\n${token}`))
+		hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+	return hash.toString(16);
+}
 
 /**
  * One bad row makes neod refuse the whole delivery, so a row it would not take is left out here; and only these fields of a
@@ -668,21 +711,26 @@ async function sendNoteStatus($: Api, rt: Runtime): Promise<Reply["why"]> {
 /** Tells neod the folders and takes over its answers; then gives it those it has not had. */
 export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	const list = await named($, rt);
-	const open = rt.open ? (await loadProjects($))[rt.open] : undefined;
+	const all = await loadProjects($);
+	const open = rt.open ? all[rt.open] : undefined;
+	const connection = connectionOf(rt.config);
+	const fresh = (await $.store.get("connection")) !== connection;
+	const asked = await $.clock.now();
+	const holds = holdsOf(all, list, fresh, asked);
 	// only what neod answers now counts as its word. In a folder answered No nothing is named, and still something is to be
 	// heard: whether neod counts, and an answer changed there.
-	if (list.length === 0 && !(open && silent(open))) {
+	if (list.length === 0 && holds.length === 0 && !(open && silent(open))) {
 		rt.server = new Map();
 		return "ok";
 	}
-	const asked = await $.clock.now();
 	const reply = await post(
 		$,
 		rt,
 		"hello",
-		helloRequest(list, await installationId($)),
+		helloRequest(list, await installationId($), holds),
 	);
 	if (reply.why !== "ok") return reply.why;
+	if (fresh) await $.store.set("connection", connection);
 	await heardCounts($, reply.data.countNo === true);
 	const { runningNotes, notesFor } = reply.data;
 	// without the moment nothing tells an older conversation apart: nothing is noted then
@@ -1354,8 +1402,43 @@ async function gateOf(
 }
 
 /**
- * The rows of this session's own files that neod has and that were not read for notes yet, whoever sent them: every
- * process reads its own transcript through the gate once more, as far as the cursor says neod is.
+ * Saves how far one file is dealt with: up to the first of its rows that still waits for a note, else as far as it was
+ * read. `noted`: rows a note was looked for just now.
+ */
+export async function keepMark(
+	$: Api,
+	noting: Noting,
+	localId: string,
+	session: string,
+	path: string,
+	noted: readonly MemoryRow[] = [],
+): Promise<void> {
+	const key = cursorKey(localId, path);
+	const to = noting.read.get(key);
+	if (!to) return;
+	let first: { at: number; went?: Went } | undefined;
+	for (const [buffer, rows] of noting.rows) {
+		const of = partsOf(buffer);
+		if (of.localId !== localId || of.session !== session) continue;
+		for (const row of rows) {
+			const from = noting.from.get(row.uuid);
+			if (from?.key === key && (!first || from.at < first.at)) first = from;
+		}
+	}
+	const place = first
+		? {
+				at: first.at,
+				tail: first.at > 0 ? await tailOf($, path, first.at) : "",
+				went: first.went,
+			}
+		: to;
+	await writeMark($, localId, session, path, place, noted);
+}
+
+/**
+ * The rows of this session's own files that neod has and that were not read for notes yet, whoever sent them: the process
+ * that notes the session reads its transcript through the gate once more, as far as the cursor says neod is. `first`: from
+ * when the session is noted.
  */
 async function readOwnFile(
 	$: Api,
@@ -1363,19 +1446,33 @@ async function readOwnFile(
 	localId: string,
 	file: LogFile,
 	looks: Map<string, Known>,
+	first: number,
 ): Promise<void> {
 	const { noting } = rt;
 	const key = cursorKey(localId, file.path);
 	const cursor = (await $.store.get(key)) as Cursor | undefined;
 	if (!cursor) return;
-	let { at, went } = noting.read.get(key) ?? { at: 0, went: undefined };
-	// written anew: from the front again
-	if (at > cursor.at) {
+	const mark = await readMark($, localId, file.session, file.path);
+	const start = noting.read.get(key) ?? mark;
+	let at = start?.at ?? 0;
+	let went = start?.went;
+	// written anew, longer or shorter: what stands before the place is not what was read there
+	if (
+		at > 0 &&
+		(at > file.size ||
+			(await tailOf($, file.path, at).catch(() => "")) !== start?.tail)
+	) {
 		at = 0;
 		went = undefined;
+		for (const [buffer, rows] of noting.rows)
+			noting.rows.set(
+				buffer,
+				rows.filter((row) => noting.from.get(row.uuid)?.key !== key),
+			);
 	}
 	const near = new Set(cursor.near ?? []);
-	const since = Math.max(rt.started, noting.since);
+	const since = Math.max(first, noting.since, mark?.floor ?? 0);
+	const noted = new Set(mark?.noted.map(([id]) => id));
 	while (at < cursor.at) {
 		const projects = await loadProjects($);
 		const project = projects[localId];
@@ -1386,7 +1483,6 @@ async function readOwnFile(
 		if (end !== undefined && end <= cursor.at && read.newest < since) {
 			at = end;
 			went = undefined;
-			noting.read.set(key, { at });
 			continue;
 		}
 		let known = looks.get(localId);
@@ -1394,7 +1490,7 @@ async function readOwnFile(
 			known = await knownOf($, rt, project, projects);
 			looks.set(localId, known);
 		}
-		if (known.unclear !== undefined || known.look.unread.length > 0) return;
+		if (known.unclear !== undefined || known.look.unread.length > 0) break;
 		const { gate } = await gateOf($, rt, project, projects, known, near);
 		const { segments, more } = await readSegments(
 			$,
@@ -1409,7 +1505,11 @@ async function readOwnFile(
 		const from = at;
 		for (const segment of segments) {
 			if (segment.end > cursor.at) break;
-			rows.push(...segment.rows);
+			for (const row of segment.rows) {
+				if (noted.has(row.uuid)) continue;
+				rows.push(row);
+				noting.from.set(row.uuid, { key, at, ...(went ? { went } : {}) });
+			}
 			at = segment.end;
 			went = segment.went;
 		}
@@ -1421,9 +1521,16 @@ async function readOwnFile(
 			rows.filter(sendable).map(rowOf),
 			since,
 		);
-		noting.read.set(key, { at, ...(went ? { went } : {}) });
-		if (at === from || !more) return;
+		if (at === from || !more) break;
 	}
+	noting.read.set(key, {
+		at,
+		tail: at > 0 ? await tailOf($, file.path, at) : "",
+		...(went ? { went } : {}),
+		localId,
+		session: file.session,
+	});
+	await keepMark($, noting, localId, file.session, file.path);
 }
 
 /** Reads what a note of this session may be written of, in every project that is answered Yes. */
@@ -1431,15 +1538,24 @@ async function readOwn($: Api, rt: Runtime): Promise<void> {
 	if (!rt.noting.on || !rt.interactive || !rt.booted || rt.refused) return;
 	const current = await $.session.id();
 	const looks = new Map<string, Known>();
+	let noter: { since: number } | null | undefined;
 	for (const project of Object.values(await loadProjects($))) {
 		const { localId } = project;
 		const now = await $.clock.now();
 		if (grantOf(project, rt.server.get(localId), now)?.store !== "keep")
 			continue;
+		if (noter === undefined) {
+			noter = await claimNoter($, rt.noting, current, rt.owner, rt.started);
+			if (noter) await heardSkips($, rt.noting, current);
+		}
+		// open a second time, and the other one notes it
+		if (!noter) return;
 		for (const file of await filesOf($, project, current))
 			if (file.current)
 				// one that cannot be read does not cost the others
-				await readOwnFile($, rt, localId, file, looks).catch(() => {});
+				await readOwnFile($, rt, localId, file, looks, noter.since).catch(
+					() => {},
+				);
 	}
 }
 
@@ -1451,11 +1567,17 @@ async function hasOwnToRead(
 ): Promise<boolean> {
 	if (!rt.noting.on || !rt.interactive || project.answer !== "yes")
 		return false;
-	for (const file of await filesOf($, project, await $.session.id())) {
+	const session = await $.session.id();
+	if (!(await mayNote($, session, rt.owner))) return false;
+	for (const file of await filesOf($, project, session)) {
 		if (!file.current) continue;
 		const key = cursorKey(project.localId, file.path);
 		const cursor = (await $.store.get(key)) as Cursor | undefined;
-		if (cursor && cursor.at > (rt.noting.read.get(key)?.at ?? 0)) return true;
+		if (!cursor) continue;
+		const to =
+			rt.noting.read.get(key) ??
+			(await readMark($, project.localId, session, file.path));
+		if (cursor.at > (to?.at ?? 0)) return true;
 	}
 	return false;
 }

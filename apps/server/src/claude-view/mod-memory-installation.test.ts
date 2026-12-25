@@ -1,4 +1,4 @@
-// The id by which neod knows a computer again: made once, kept in a file of its own, said at hello and never shown. Made-up
+// The id by which neod knows a computer again: made once, kept in the plugin's store, said at hello and never shown. Made-up
 // values only.
 
 import { describe, expect, it } from "vitest";
@@ -43,7 +43,7 @@ const shown = (pc: Computer) =>
 	JSON.stringify([pc.logs, pc.toasts, pc.asked, pc.filled, pc.appended]);
 
 describe("the id of this installation", () => {
-	it("is the one the command that connected the computer wrote", async () => {
+	it("starts as the one the command that connected the computer wrote, and then stays", async () => {
 		const pc = computer();
 		const neod = new Neod();
 		write(pc, FILE, `${ID}\n`);
@@ -51,9 +51,22 @@ describe("the id of this installation", () => {
 		await session(pc, neod);
 		expect(said(neod).length).toBeGreaterThan(0);
 		expect(new Set(said(neod))).toEqual(new Set([ID]));
-		expect(inStore(pc)).toBeNull();
+		expect(inStore(pc)).toBe(ID);
 		expect(shown(pc)).not.toContain(ID);
 		expect(neod.refused).toEqual([]);
+	});
+
+	it("is the store's own where the command wrote another one later", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		pc.replies = ["Yes"];
+		await session(pc, neod);
+		const id = inStore(pc) ?? "";
+		// connected anew by the command, which made its own
+		write(pc, FILE, `${ID}\n`);
+		await session(pc, neod);
+		expect(new Set(said(neod))).toEqual(new Set([id]));
+		expect(inStore(pc)).toBe(id);
 	});
 
 	it("without that file is made once, 128 random bits, and kept in the plugin's store", async () => {

@@ -313,6 +313,11 @@ export interface Project extends Identity {
 	guests?: string[];
 	answer: MemoryAnswer | null;
 	older: boolean | null;
+	/**
+	 * The last No or "Only facts" of this folder, until a Yes: said to neod again, so that it holds after neod was restored
+	 * or this computer was connected anew. `at`: when it was first seen here.
+	 */
+	closed?: { answer: "no" | "facts"; at: number; revision: number };
 	/** Noted where nobody could be asked: neod is not told of the folder until someone is there. */
 	quiet?: boolean;
 	/** neod's counter of changes of the answer, as last heard. */
@@ -405,12 +410,27 @@ export async function updateStored(
 	throw new Error("the store is busy");
 }
 
+/** Keeps what was held back, whatever becomes of the answer besides a Yes that can no longer be undone. */
+function keepClosed(project: Project, now: number): void {
+	const { answer, revision } = project;
+	if (answer === "no" || answer === "facts") {
+		if (project.closed?.answer !== answer)
+			project.closed = { answer, at: now, revision };
+		else if (revision > project.closed.revision)
+			project.closed.revision = revision;
+	} else if (answer === "yes" && !isHeld(project, now)) delete project.closed;
+}
+
+/** Every change of the projects goes through here. */
 export async function updateProjects(
 	$: Api,
 	change: (projects: Projects) => void,
 ): Promise<Projects> {
+	const now = await $.clock.now();
 	return (await updateStored($, "projects", (value) => {
 		change(value as Projects);
+		for (const project of Object.values(value as Projects))
+			keepClosed(project, now);
 	})) as Projects;
 }
 
@@ -427,11 +447,14 @@ const isInstallationId = (value: unknown): value is string =>
 	typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 
 /**
- * The random id of this installation: the one in the file the command that connects a computer wrote, else one made once
- * and kept in the plugin's store (the plugin writes no file). By it neod knows the computer again when it is connected
- * anew, so that a later No holds for what it sent before. Never shown or logged.
+ * The random id of this installation, kept in the plugin's store (the plugin writes no file): at first the one in the file
+ * the command that connects a computer wrote, else one made here. neod keeps every id a connection said, the command's
+ * included, so both still link. By it neod knows the computer again when it is connected anew, so that a later No holds for
+ * what it sent before. Never shown or logged.
  */
 export async function installationId($: Api): Promise<string | undefined> {
+	const held = await $.store.get("installation", { isVersioned: true });
+	if (isInstallationId(held.value)) return held.value;
 	const home =
 		(await $.env.get("HOME")) ?? (await $.env.get("USERPROFILE")) ?? "";
 	const written = home
@@ -441,12 +464,11 @@ export async function installationId($: Api): Promise<string | undefined> {
 					.catch(() => "")
 			).trim()
 		: "";
-	if (isInstallationId(written)) return written;
-	const held = await $.store.get("installation", { isVersioned: true });
-	if (isInstallationId(held.value)) return held.value;
-	const made = [...crypto.getRandomValues(new Uint8Array(16))]
-		.map((byte) => byte.toString(16).padStart(2, "0"))
-		.join("");
+	const made = isInstallationId(written)
+		? written
+		: [...crypto.getRandomValues(new Uint8Array(16))]
+				.map((byte) => byte.toString(16).padStart(2, "0"))
+				.join("");
 	const { isSet } = await $.store.set("installation", made, {
 		ifVersion: held.version,
 	});
