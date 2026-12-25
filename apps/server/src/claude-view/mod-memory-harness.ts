@@ -3,6 +3,7 @@
 
 import {
 	AnswerRequest,
+	ClaudeMemImportRequest,
 	HelloRequest,
 	type MemoryActivityEvent,
 	MemoryActivityRequest,
@@ -53,6 +54,14 @@ export class Neod {
 	>();
 	/** neod's clock: the computer's, once one is attached. */
 	clock = () => START;
+	/** What `hello` says of the import from claude-mem; undefined: the owner has not asked for it. */
+	claudeMem: { names: string[]; skip?: string[]; run: number } | undefined =
+		undefined;
+	/** The owner asked for the names of the projects without a folder. */
+	showNames = false;
+	/** What arrived at `import`, and what it answers instead of counting. */
+	imports: ClaudeMemImportRequest[] = [];
+	importReply: Record<string, unknown> | undefined;
 	rows = new Map<string, MemoryRow[]>();
 	/** Rows that came twice. */
 	known = 0;
@@ -192,6 +201,7 @@ export class Neod {
 				summary: SummaryRequest,
 				notes: NotesRequest,
 				"note-status": NoteStatusRequest,
+				import: ClaudeMemImportRequest,
 				remember: RememberRequest,
 				activity: MemoryActivityRequest,
 				counts: MemoryCountsRequest,
@@ -252,6 +262,8 @@ export class Neod {
 			return {
 				...(this.countNo ? { countNo: true } : {}),
 				...(this.notes ? { runningNotes: true, notesFor: this.notesFor } : {}),
+				...(this.claudeMem ? { claudeMem: this.claudeMem } : {}),
+				...(this.showNames ? { claudeMemNames: true } : {}),
 				projects: named.map((localId) => this.view(localId)),
 				...(others.length > 0 ? { others } : {}),
 			};
@@ -276,6 +288,25 @@ export class Neod {
 					stored++;
 				}
 			return { stored, known, refused: 0 };
+		}
+		if (path === "import") {
+			const sent = data as ClaudeMemImportRequest;
+			this.imports.push(sent);
+			if (this.importReply) return this.importReply;
+			if ("found" in sent) return { wanted: this.claudeMem ?? null };
+			if (sent.localId !== undefined) {
+				const project = this.project(sent.localId);
+				if (project.answer !== "yes")
+					return { stop: true, answer: project.answer };
+				if (sent.yesAt !== project.yesAt) return null;
+			}
+			return {
+				stored: (sent.notes?.length ?? 0) + (sent.summaries?.length ?? 0),
+				known: 0,
+				deleted: 0,
+				old: 0,
+				refused: 0,
+			};
 		}
 		if (path === "note-status") {
 			const sent = data as NoteStatusRequest;
@@ -375,6 +406,11 @@ export interface Computer {
 	store: Map<string, { value: string; version: number }>;
 	now: number;
 	timers: { at: number; fn: () => unknown; cancelled: boolean }[];
+	/** A service that listens on this computer only. */
+	local?: (
+		url: string,
+		init: Record<string, unknown>,
+	) => Promise<{ status: number; ok: boolean; text: string }>;
 	dataRules: string[] | undefined;
 	version: string;
 	repo: { root: string; remote: string | null } | null;
@@ -663,7 +699,10 @@ export function claudeCode(
 		},
 		http: {
 			fetch: (url: string, init: Record<string, unknown>) =>
-				neod.fetch(url, init),
+				// a service on this computer, or neod
+				pc.local && url.startsWith("http://127.0.0.1:")
+					? pc.local(url, init)
+					: neod.fetch(url, init),
 		},
 		clock: {
 			now: async () => pc.now,

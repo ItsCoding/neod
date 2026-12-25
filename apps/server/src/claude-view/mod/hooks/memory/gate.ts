@@ -530,7 +530,10 @@ export function createGate($: Api, scope: Scope) {
 		});
 	};
 
-	return { pass, belongs, leaves, isStill, heldAt };
+	/** Whether a folder or a file named from `cwd` is the project's, as a file a tool names in a row is judged. */
+	const holds = (path: string, cwd: string) => own(absolute(path, cwd));
+
+	return { pass, belongs, holds, leaves, isStill, heldAt };
 }
 
 export type Gate = ReturnType<typeof createGate>;

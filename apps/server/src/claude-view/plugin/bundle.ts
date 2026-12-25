@@ -27,6 +27,7 @@ export const MOD_BUNDLE_PATH = "neo/hooks/register.ts";
 
 /** Modules of packages/shared the mod needs, kept as copies in `mod/hooks/memory/` (bundle.test.ts holds them equal). */
 export const SHARED_COPIES = [
+	"memory-claude-mem-map.ts",
 	"memory-code.ts",
 	"memory-diff.ts",
 	"memory-fence.ts",
@@ -46,6 +47,7 @@ const MEMORY_FILES = [
 	"activity.ts",
 	"agent-files.ts",
 	"ask.ts",
+	"claude-mem.ts",
 	"counts.ts",
 	"folders.ts",
 	"gate.ts",

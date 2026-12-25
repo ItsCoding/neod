@@ -2,9 +2,16 @@
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
 import { changeQueue, DROPPED, look, type Queued, queued } from "./activity.js";
+import {
+	heardImport,
+	type ImportHost,
+	type Importing,
+	importStep,
+	newImporting,
+} from "./claude-mem.js";
 import { batchCounts, countBatches, counting, heardCounts } from "./counts.js";
 import { floorOf, loadPlaces, lookAtPlaces, type Places } from "./folders.js";
-import { createGate, cutSecrets } from "./gate.js";
+import { createGate, cutSecrets, type Scope } from "./gate.js";
 import type {
 	ActivityRequest,
 	AnswerRequest,
@@ -85,6 +92,8 @@ const BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 900_000, 1_800_000];
 /** neod's "later" without a time, and the longest wait taken from it at once. */
 const LATER_S = 60;
 const LATER_MAX_S = 86_400;
+/** Between two pieces of an import. */
+const IMPORT_PAUSE_MS = 5_000;
 const ROW_ID = /^[A-Za-z0-9_.:-]{1,100}$/;
 const KINDS = ["message", "answer", "command", "change", "read"];
 
@@ -135,6 +144,10 @@ export interface Runtime {
 	warned: Set<string>;
 	/** The running notes of this process. */
 	noting: Noting;
+	/** The import from claude-mem, as this process knows it. */
+	importing: Importing;
+	/** neod was asked once more for a folder of the import. */
+	asked?: boolean;
 	timer?: { cancel: () => void };
 }
 
@@ -157,6 +170,7 @@ export const newRuntime = (config: Config): Runtime => ({
 	trees: new Map(),
 	warned: new Set(),
 	noting: newNoting(),
+	importing: newImporting(),
 });
 
 // ------------------------------------------------------------------------------------------------------------- requests
@@ -332,7 +346,8 @@ export async function post(
 		| "activity"
 		| "counts"
 		| "notes"
-		| "note-status",
+		| "note-status"
+		| "import",
 	body:
 		| HelloRequest
 		| AnswerRequest
@@ -612,7 +627,9 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 				(approved(project) &&
 					(project.tooLarge !== project.toldLarge ||
 						project.waits !== project.toldWaits ||
-						noted.has(project.localId))) ||
+						noted.has(project.localId) ||
+						// the import asks about each folder answered Yes
+						(rt.importing.wanted !== null && project.answer === "yes"))) ||
 				(approved(project) && (await hasWaiting($, project))))
 		)
 			list.push(project);
@@ -666,6 +683,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
 	await heardCounts($, reply.data.countNo === true);
+	heardImport(rt.importing, reply.data.claudeMem, reply.data.claudeMemNames);
 	const { runningNotes, notesFor } = reply.data;
 	// without the moment nothing tells an older conversation apart: nothing is noted then
 	await heardNotes(
@@ -947,7 +965,7 @@ const lastName = (path: string) => path.split("/").at(-1) ?? "";
 async function cutNear(
 	$: Api,
 	rt: Runtime,
-	known: Known,
+	known: Pick<Known, "cutters" | "places">,
 	folder: string,
 	names: readonly string[],
 ): Promise<void> {
@@ -995,6 +1013,114 @@ async function knownOf(
 	for (const root of [...lost, ...held.keys()])
 		await cutNear($, rt, known, root, names);
 	return known;
+}
+
+/**
+ * What the gate judges a project by, the same for its rows and for what is imported of it. `reached`: told of a folder
+ * outside the project that a row reached.
+ */
+async function scopeOf(
+	$: Api,
+	known: Known,
+	project: Project,
+	projects: Projects,
+	homes: string[],
+	reached: Scope["reached"],
+): Promise<Scope> {
+	const { stood, held, look, cutters } = known;
+	return {
+		roots: known.roots,
+		others: [
+			...Object.values(projects)
+				.filter((p) => p.localId !== project.localId)
+				.flatMap((p) => p.roots),
+			...known.lost,
+		],
+		held: [...held.keys()],
+		floor: (cwd) => floorOf(stood, cwd),
+		homes,
+		home: (
+			(await $.env.get("HOME")) ??
+			(await $.env.get("USERPROFILE")) ??
+			""
+		).replace(/[\\/]+$/, ""),
+		temps: await tempsOf($, homes),
+		since: project.since,
+		look,
+		cut: (text) => cutters.reduce((left, cut) => cut(left), text),
+		reached,
+	};
+}
+
+// ------------------------------------------------------------------------------------------------- the import from claude-mem
+
+/** What the import asks of the sender: the way to neod, and the gate of a folder answered Yes. */
+function importHost(
+	$: Api,
+	rt: Runtime,
+	looks: Map<string, Known>,
+): ImportHost {
+	/** Cuts what the files of secrets of the known projects hold, for what has no folder any more. */
+	let loose: Promise<Known["cutters"]> | undefined;
+	const looseCutters = async () => {
+		const known = { cutters: [], places: new Set<string>() };
+		const projects = Object.values(await loadProjects($))
+			.filter((p) => p.roots.length > 0)
+			.sort((a, b) => b.used - a.used)
+			.slice(0, NEAR_MAX);
+		for (const project of projects)
+			await cutNear($, rt, known, project.roots[0] as string, namesOf(project));
+		return known.cutters as Known["cutters"];
+	};
+	return {
+		post: (body) => post($, rt, "import", body),
+		async folder(localId) {
+			const projects = await loadProjects($);
+			const project = projects[localId];
+			if (project?.answer !== "yes") return null;
+			const now = await $.clock.now();
+			// a Yes just given, or one neod has not taken yet: in effect in a moment
+			if (project.pending || isHeld(project, now)) return "later";
+			const server = rt.server.get(localId);
+			// asked about once; where neod still says nothing of it, it waits for the next session
+			if (!server) return rt.asked ? "held" : "unheard";
+			const grant = grantOf(project, server, now);
+			if (grant?.store !== "keep") return null;
+			let known = looks.get(localId);
+			if (!known || (await $.clock.now()) - known.at > LOOK_MS) {
+				known = await knownOf($, rt, project, projects);
+				looks.set(localId, known);
+			}
+			// without what a file of secrets holds, nobody can say what a text shows of it
+			if (known.unclear !== undefined || known.look.unread.length > 0)
+				return "held";
+			const homes = await homesOf($);
+			const scope = await scopeOf(
+				$,
+				known,
+				project,
+				projects,
+				homes,
+				async () => {},
+			);
+			const gate = createGate($, scope);
+			return {
+				...(grant.yesAt === undefined ? {} : { yesAt: grant.yesAt }),
+				floor: (cwd) => Math.max(scope.since, scope.floor(cwd)),
+				holds: gate.holds,
+				cut: (text) => cutSecrets($, scope.cut, text),
+			};
+		},
+		async cut(text) {
+			loose ??= looseCutters();
+			const cutters = await loose;
+			return cutSecrets(
+				$,
+				(text) => cutters.reduce((left, cut) => cut(left), text),
+				text,
+			);
+		},
+	};
 }
 
 // --------------------------------------------------------------------------------------------- what leaves that is no row
@@ -1253,7 +1379,7 @@ async function sendFile(
 			known = await knownOf($, rt, project, projects);
 			looks.set(localId, known);
 		}
-		const { look, cutters, unclear } = known;
+		const { look, unclear } = known;
 		if (unclear !== undefined) {
 			const { name } = project;
 			warn(
@@ -1279,30 +1405,17 @@ async function sendFile(
 		const here = known;
 		for (const folder of near)
 			await cutNear($, rt, here, folder, namesOf(project));
+		const { held } = known;
 		const others = Object.values(projects).filter((p) => p !== project);
-		const { stood, held } = known;
-		const gate = createGate($, {
-			roots: known.roots,
-			others: [...others.flatMap((p) => p.roots), ...known.lost],
-			held: [...held.keys()],
-			floor: (cwd) => floorOf(stood, cwd),
-			homes,
-			home: (
-				(await $.env.get("HOME")) ??
-				(await $.env.get("USERPROFILE")) ??
-				""
-			).replace(/[\\/]+$/, ""),
-			temps: await tempsOf($, homes),
-			since: project.since,
-			look,
-			cut: (text) => cutters.reduce((left, cut) => cut(left), text),
-			reached: async (path) => {
+		const gate = createGate(
+			$,
+			await scopeOf($, known, project, projects, homes, async (path) => {
 				const place = await placeAround($, path, homes);
 				if (place === null) return;
 				near.add(place);
 				await cutNear($, rt, here, place, namesOf(project));
-			},
-		});
+			}),
+		);
 		/** Folders this session went on in. */
 		const elsewhere = new Set<string>();
 		const {
@@ -1908,6 +2021,25 @@ async function once($: Api, rt: Runtime): Promise<void> {
 		}
 		if (told === "wait") return later($, rt, 0);
 		rt.failures = 0;
+		// last, so that it is never in the way of what this session writes
+		const imported = await importStep(
+			$,
+			importHost($, rt, looks),
+			rt.importing,
+		);
+		if (imported === "away") {
+			away = true;
+			return;
+		}
+		if (imported === "wait") return later($, rt, 0);
+		if (imported === "again") {
+			// neod is asked about the folder, once
+			rt.again ||= !rt.asked;
+			rt.asked = true;
+			return;
+		}
+		rt.asked = false;
+		if (imported === "more") return later($, rt, IMPORT_PAUSE_MS);
 	} finally {
 		await release($, rt.owner);
 		if (away) {
