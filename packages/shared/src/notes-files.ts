@@ -78,6 +78,8 @@ export const NotesStatus = z.object({
 	backup: NotesBackupStatus,
 	/** Sum of the sizes of the stored attachments (from the database). */
 	filesBytes: z.number().int().nonnegative(),
+	/** A random id of this Notes, made once: a browser sends the text it kept only to the one it was typed into. */
+	place: z.string().optional(),
 });
 export type NotesStatus = z.infer<typeof NotesStatus>;
 

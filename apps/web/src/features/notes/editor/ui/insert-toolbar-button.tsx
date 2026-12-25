@@ -4,6 +4,7 @@ import type { DropdownMenuProps } from "@radix-ui/react-dropdown-menu";
 import {
 	ChevronRightIcon,
 	Columns3Icon,
+	DatabaseIcon,
 	FileCodeIcon,
 	FileUpIcon,
 	FilmIcon,
@@ -21,10 +22,12 @@ import {
 	QuoteIcon,
 	SquareIcon,
 	TableIcon,
+	TablePropertiesIcon,
 } from "lucide-react";
 import { KEYS } from "platejs";
 import { type PlateEditor, useEditorRef } from "platejs/react";
 import * as React from "react";
+import { askForDatabase } from "@/features/notes/editor/plugins/database-kit";
 import {
 	insertBlock,
 	insertInlineElement,
@@ -88,6 +91,26 @@ const groups: Group[] = [
 			blockItem(<ImageIcon />, "Image", KEYS.img),
 			blockItem(<FileUpIcon />, "File", KEYS.file),
 			blockItem(<FilmIcon />, "Embed", KEYS.mediaEmbed),
+		],
+	},
+	{
+		group: "Database",
+		items: [
+			{
+				icon: <TablePropertiesIcon />,
+				label: "Show a database",
+				value: "action_show_database",
+				// After the menu has closed, so that the dialog keeps the focus.
+				onSelect: (editor) =>
+					void setTimeout(() => askForDatabase(editor, "choose"), 0),
+			},
+			{
+				icon: <DatabaseIcon />,
+				label: "New database",
+				value: "action_new_database",
+				onSelect: (editor) =>
+					void setTimeout(() => askForDatabase(editor, "new"), 0),
+			},
 		],
 	},
 	{

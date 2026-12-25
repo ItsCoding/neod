@@ -10,6 +10,7 @@ import { PlateElement, withHOC } from "platejs/react";
 import { useState } from "react";
 import { Menu } from "@/components/ui/menu";
 import { useLongPress } from "@/features/home/grid/useLongPress";
+import { takeUp } from "@/features/notes/editor/block-ids-drag";
 
 import { isOwnFileUrl } from "@/features/notes/editor/embed";
 import { useImageActions } from "@/features/notes/editor/image-actions";
@@ -38,6 +39,7 @@ export const ImageElement = withHOC(
 
 		const { isDragging, handleRef } = useDraggable({
 			element: props.element,
+			drag: takeUp(props.editor, props.element.id),
 		});
 		// A finger has no right click and the block menu is off there: holding the picture opens the same entries.
 		const [sheet, setSheet] = useState(false);
@@ -97,6 +99,8 @@ export const ImageElement = withHOC(
 										focused && selected && "ring-2 ring-ring",
 										isDragging && "opacity-50",
 									)}
+									// a finger scrolls or opens the menu here, it does not drag
+									data-block-handle={finger ? undefined : true}
 									draggable={finger ? false : undefined}
 									ref={finger ? undefined : handleRef}
 								/>

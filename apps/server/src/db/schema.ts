@@ -972,6 +972,156 @@ export const noteDeleted = sqliteTable("note_deleted", {
 	deletedAt: integer("deleted_at").notNull(),
 });
 
+/**
+ * A kept version of a page (0141): `content` is the gzip of the canonical JSON of its blocks, `at` when that content was
+ * last changed, `device` who changed it, `keptAt` when the copy was taken. Thinning goes by `keptAt`, so that the state
+ * before today's edit of a page nobody touched for a year is not old at once. `name` is the owner's: never thinned.
+ */
+export const noteVersion = sqliteTable(
+	"note_version",
+	{
+		id: text("id").primaryKey(),
+		noteId: text("note_id")
+			.notNull()
+			.references(() => note.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		keptAt: integer("kept_at").notNull(),
+		device: text("device").notNull().default(""),
+		reason: text("reason", {
+			enum: ["edit", "deletion", "restore", "ai"],
+		}).notNull(),
+		name: text("name"),
+		unnamedAt: integer("unnamed_at"),
+		content: blob("content", { mode: "buffer" }).notNull(),
+		sha256: text("sha256").notNull(),
+		size: integer("size").notNull(),
+		fileIds: text("file_ids", { mode: "json" }).$type<string[]>().notNull(),
+	},
+	(table) => [index("note_version_note_idx").on(table.noteId, table.at)],
+);
+
+/** A version that was thinned (0141): only for these does the copy in the Notes storage go. */
+export const noteVersionRemoved = sqliteTable("note_version_removed", {
+	id: text("id").primaryKey(),
+	removedAt: integer("removed_at").notNull(),
+});
+
+/** The device that changed a page last (0141), written only when it changes. */
+export const noteLastEdit = sqliteTable("note_last_edit", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	device: text("device").notNull(),
+	at: integer("at").notNull(),
+});
+
+/**
+ * Notes databases (0142). A database is a `note` row of kind page plus one here; `note_id` is its id. Deleting that note for
+ * good takes all of the following along.
+ */
+export const noteDatabase = sqliteTable("note_database", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	/** Columns, views and roles (`DbSchema`), as it was written: unknown parts of a later neod stay. */
+	schema: text("schema", { mode: "json" }).$type<unknown>().notNull(),
+	rev: integer("rev").notNull().default(0),
+	schemaAt: integer("schema_at").notNull(),
+	schemaDevice: text("schema_device").notNull().default(""),
+	updatedAt: integer("updated_at").notNull(),
+	/** What the housekeeping has seen of values without a column (`notes/db-orphans.ts`). */
+	orphans: text("orphans", { mode: "json" }).$type<unknown>(),
+});
+
+export const noteEntry = sqliteTable(
+	"note_entry",
+	{
+		databaseId: text("database_id")
+			.notNull()
+			.references(() => noteDatabase.noteId, { onDelete: "cascade" }),
+		id: text("id").notNull(),
+		pageId: text("page_id").references(() => note.id, { onDelete: "set null" }),
+		title: text("title").notNull(),
+		data: text("data", { mode: "json" }).$type<unknown>().notNull(),
+		sort: text("sort").notNull(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+		deletedAt: integer("deleted_at"),
+		bytes: integer("bytes").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.databaseId, table.id] }),
+		index("note_entry_order_idx").on(
+			table.databaseId,
+			table.deletedAt,
+			table.sort,
+		),
+		uniqueIndex("note_entry_page_idx").on(table.pageId),
+	],
+);
+
+export const noteEntryChange = sqliteTable(
+	"note_entry_change",
+	{
+		seq: integer("seq").primaryKey({ autoIncrement: true }),
+		databaseId: text("database_id")
+			.notNull()
+			.references(() => noteDatabase.noteId, { onDelete: "cascade" }),
+		entryId: text("entry_id").notNull(),
+		at: integer("at").notNull(),
+		device: text("device").notNull().default(""),
+		what: text("what", { mode: "json" }).$type<unknown>().notNull(),
+	},
+	(table) => [
+		index("note_entry_change_idx").on(
+			table.databaseId,
+			table.entryId,
+			table.seq,
+		),
+	],
+);
+
+export const noteDatabaseVersion = sqliteTable(
+	"note_database_version",
+	{
+		id: text("id").primaryKey(),
+		databaseId: text("database_id")
+			.notNull()
+			.references(() => noteDatabase.noteId, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		keptAt: integer("kept_at").notNull(),
+		device: text("device").notNull().default(""),
+		reason: text("reason", {
+			enum: ["edit", "deletion", "restore"],
+		}).notNull(),
+		name: text("name"),
+		unnamedAt: integer("unnamed_at"),
+		content: blob("content", { mode: "buffer" }).notNull(),
+		sha256: text("sha256").notNull(),
+		size: integer("size").notNull(),
+	},
+	(table) => [
+		index("note_database_version_idx").on(table.databaseId, table.at),
+	],
+);
+
+export const noteDatabaseRequest = sqliteTable(
+	"note_database_request",
+	{
+		databaseId: text("database_id")
+			.notNull()
+			.references(() => noteDatabase.noteId, { onDelete: "cascade" }),
+		commandId: text("command_id").notNull(),
+		at: integer("at").notNull(),
+		/** Empty: the answer was dropped, the request is still done. */
+		result: blob("result", { mode: "buffer" }).notNull(),
+		holdsValues: integer("holds_values", { mode: "boolean" })
+			.notNull()
+			.default(true),
+	},
+	(table) => [primaryKey({ columns: [table.databaseId, table.commandId] })],
+);
+
 /** Settings > Updates: one run of an apt unit that neo started (0028). `result` is the parsed list of a check. */
 export const aptRun = sqliteTable(
 	"apt_run",

@@ -51,6 +51,10 @@ export const NoteNode = z.object({
 	createdAt: EpochMs,
 	updatedAt: EpochMs,
 	trashedAt: EpochMs.nullable(),
+	/** This page is a database (its row in the tree; `notes.db.*`). */
+	database: z.literal(true).optional(),
+	/** This page belongs to an entry of that database: not shown in the tree, the move targets or the trash. */
+	entryOf: NoteId.optional(),
 	/** The page uses the whole width of the window. */
 	fullWidth: z.boolean(),
 });

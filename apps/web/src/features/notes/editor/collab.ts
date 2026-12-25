@@ -12,7 +12,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
@@ -55,6 +55,16 @@ export type NotesProviderOptions = {
 	createSocket?: (url: string) => SocketLike;
 	backoff?: Backoff;
 	random?: () => number;
+	/** Hands over how to ask the server what it holds; the answer comes as `onHeld`. */
+	connected?: (ask: () => void) => void;
+	/** The server holds everything that is in the document. */
+	onHeld?: () => void;
+	/** What the server says it has: its whole state vector (`all`), or how far the changes it sent go. */
+	serverHas?: (
+		vector: Map<number, number>,
+		all: boolean,
+		deleted?: Map<number, { clock: number; len: number }[]>,
+	) => void;
 };
 
 type Handlers = {
@@ -73,6 +83,50 @@ export function notesSocketUrl(
 ): string {
 	const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
 	return `${scheme}//${loc.host}/ws/notes/${noteId}`;
+}
+
+/** The payload of a sync message. */
+function secondOf(message: Uint8Array): Uint8Array {
+	const decoder = decoding.createDecoder(message);
+	decoding.readVarUint(decoder);
+	decoding.readVarUint(decoder);
+	return decoding.readVarUint8Array(decoder);
+}
+
+/** Whether an answer to "what do you have beyond all but the last change of each writer" covers all that is in `doc`. */
+export function serverHolds(doc: Y.Doc, answer: Uint8Array): boolean {
+	const theirs = Y.decodeUpdate(answer);
+	const ends = new Map<number, number>();
+	for (const struct of theirs.structs) {
+		if (struct instanceof Y.Skip) continue;
+		const { client, clock } = struct.id;
+		ends.set(client, Math.max(ends.get(client) ?? 0, clock + struct.length));
+	}
+	const clocks = Y.decodeStateVector(Y.encodeStateVector(doc));
+	for (const [client, clock] of clocks) {
+		if ((ends.get(client) ?? 0) < clock) return false;
+	}
+	// Deletions do not move a clock: each one here must be in the server's list. Both lists are walked once, side by side:
+	// a page with a long past has tens of thousands of them, and this is asked after every pause in typing.
+	const mine = Y.createDeleteSetFromStructStore(doc.store);
+	for (const [client, items] of mine.clients) {
+		const held = [...(theirs.ds.clients.get(client) ?? [])].sort(
+			(a, b) => a.clock - b.clock,
+		);
+		let next = 0;
+		// how far the server's ranges that start at or before the place looked at reach
+		let to = 0;
+		for (const item of items) {
+			for (
+				let range = held[next];
+				range && range.clock <= Math.max(item.clock, to);
+				range = held[++next]
+			)
+				to = Math.max(to, range.clock + range.len);
+			if (to < item.clock + item.len) return false;
+		}
+	}
+	return true;
 }
 
 export class NotesProvider implements UnifiedProvider {
@@ -95,6 +149,8 @@ export class NotesProvider implements UnifiedProvider {
 	 * it would depend on data the server does not have yet.
 	 */
 	#answered = false;
+	/** A question about what the server holds is waiting for its answer. */
+	#asked = false;
 	#state: CollabState = "connecting";
 
 	constructor({
@@ -117,6 +173,7 @@ export class NotesProvider implements UnifiedProvider {
 		if (typeof window !== "undefined") {
 			window.addEventListener("online", this.#onOnline);
 		}
+		options.connected?.(this.#ask);
 	}
 
 	get isConnected() {
@@ -203,6 +260,7 @@ export class NotesProvider implements UnifiedProvider {
 		const wasConnected = this.#connected;
 		this.#connected = false;
 		this.#answered = false;
+		this.#asked = false;
 		this.#setSynced(false);
 		// The other devices' cursors are only valid while we hear from them.
 		const others = Array.from(this.awareness.getStates().keys()).filter(
@@ -339,6 +397,13 @@ export class NotesProvider implements UnifiedProvider {
 			case MESSAGE_SYNC: {
 				const encoder = encoding.createEncoder();
 				encoding.writeVarUint(encoder, MESSAGE_SYNC);
+				this.#note(message);
+				// A copy of the answer, before it is read away.
+				const answer =
+					this.#asked &&
+					decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2
+						? secondOf(message)
+						: null;
 				const syncType = syncProtocol.readSyncMessage(
 					decoder,
 					encoder,
@@ -354,6 +419,10 @@ export class NotesProvider implements UnifiedProvider {
 					this.#attempt = 0;
 					this.#setSynced(true);
 					this.#setState("synced");
+				}
+				if (answer) {
+					this.#asked = false;
+					if (serverHolds(this.document, answer)) this.#options.onHeld?.();
 				}
 				break;
 			}
@@ -373,6 +442,59 @@ export class NotesProvider implements UnifiedProvider {
 			// An unknown type is ignored (the server never sends one).
 		}
 	}
+
+	/** Tells what a sync message of the server says about what it has, before the message takes effect. */
+	#note(message: Uint8Array) {
+		if (!this.#options.serverHas) return;
+		const decoder = decoding.createDecoder(message);
+		decoding.readVarUint(decoder);
+		const type = decoding.readVarUint(decoder);
+		const payload = decoding.readVarUint8Array(decoder);
+		if (type === syncProtocol.messageYjsSyncStep1) {
+			const states = decoding.createDecoder(payload);
+			const vector = new Map<number, number>();
+			for (let n = decoding.readVarUint(states); n > 0; n--) {
+				const client = decoding.readVarUint(states);
+				vector.set(client, decoding.readVarUint(states));
+			}
+			this.#options.serverHas(vector, true);
+			return;
+		}
+		const ends = new Map<number, number>();
+		const end = (client: number, clock: number) =>
+			ends.set(client, Math.max(ends.get(client) ?? 0, clock));
+		const { structs, ds } = Y.decodeUpdate(payload);
+		for (const struct of structs) {
+			if (struct instanceof Y.Skip) continue;
+			end(struct.id.client, struct.id.clock + struct.length);
+		}
+		// What it says is deleted, it has had: it never keeps a deletion of something it does not know.
+		for (const [client, items] of ds.clients)
+			for (const item of items) end(client, item.clock + item.len);
+		this.#options.serverHas(ends, false, ds.clients);
+	}
+
+	/**
+	 * A sync step 1 that claims to lack the last change of every writer: the server's step 2 then carries it when it has it,
+	 * and its list of deletions, so that "it holds it" is read from what it says and not from what was sent to it.
+	 */
+	#ask = () => {
+		if (!this.#synced) return;
+		const clocks = Y.decodeStateVector(Y.encodeStateVector(this.document));
+		const vector = encoding.createEncoder();
+		encoding.writeVarUint(vector, clocks.size);
+		for (const [client, clock] of clocks) {
+			encoding.writeVarUint(vector, client);
+			encoding.writeVarUint(vector, Math.max(0, clock - 1));
+		}
+		this.#asked = true;
+		this.#send(
+			this.#syncMessage((encoder) => {
+				encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+				encoding.writeVarUint8Array(encoder, encoding.toUint8Array(vector));
+			}),
+		);
+	};
 
 	#onDocUpdate = (update: Uint8Array, origin: unknown) => {
 		if (origin === this || !this.#answered) return;

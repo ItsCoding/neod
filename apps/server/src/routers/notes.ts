@@ -15,8 +15,13 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { AttachmentFailure } from "../notes/attachments.js";
+import {
+	deleteNoteForever,
+	deletingOf,
+	withDescendants,
+} from "../notes/delete-note.js";
 import type { NotesChange } from "../notes/events.js";
+import { notesPlace } from "../notes/place.js";
 import {
 	chooseNotesShare,
 	listNotesShares,
@@ -24,6 +29,9 @@ import {
 	storeNotesShare,
 } from "../notes/storage.js";
 import { authedProcedure, router } from "../trpc.js";
+import { notesDbRouter } from "./notes-db.js";
+import { notesThingsRouter } from "./notes-things.js";
+import { notesVersionsRouter } from "./notes-versions.js";
 import { Ok } from "./stub.js";
 
 /** The Notes service of this request; with the feature off the whole router does not exist as far as the caller can tell. */
@@ -44,34 +52,6 @@ const audit = (ctx: Context, action: string, target: string) =>
 		ip: ctx.ip,
 	});
 
-/** The note and everything below it: a title or a place changes the path of all of it in the JSON backup. */
-function withDescendants(
-	tree: readonly { id: string; parentId: string | null }[],
-	id: string,
-): string[] {
-	const out = [id];
-	for (let i = 0; i < out.length; i += 1) {
-		for (const node of tree) {
-			if (node.parentId === out[i]) out.push(node.id);
-		}
-	}
-	return out;
-}
-
-/**
- * Notes being deleted for good right now, per store. A delete first removes the attachments (which waits for the storage) and
- * only then the rows; a restore in between would bring back a note whose files are gone, so while a note is in here neither it,
- * nor anything below it, nor an ancestor that would bring it back can be restored or deleted again.
- */
-const deleting = new WeakMap<object, Set<string>>();
-const deletingOf = (store: object): Set<string> => {
-	const known = deleting.get(store);
-	if (known) return known;
-	const set = new Set<string>();
-	deleting.set(store, set);
-	return set;
-};
-
 /** Runs the change, audits it, then tells whoever listens. */
 function done(
 	ctx: Context,
@@ -88,6 +68,10 @@ function done(
  * not here: it travels over `/ws/notes/:id`. Ordinary edits do not need a signed-in session.
  */
 export const notesRouter = router({
+	versions: notesVersionsRouter(notesOf),
+	db: notesDbRouter(notesOf),
+	things: notesThingsRouter(notesOf),
+
 	tree: authedProcedure
 		.output(z.array(NoteNode))
 		.query(({ ctx }) => notesOf(ctx).store.tree()),
@@ -163,46 +147,8 @@ export const notesRouter = router({
 		.input(NoteIdInput)
 		.output(Ok)
 		.mutation(async ({ ctx, input }) => {
-			const { store, files } = notesOf(ctx);
-			// The attachments of the note and of everything under it go first: a storage that cannot be reached stops the
-			// delete (the note stays in the trash) instead of leaving files nobody can reach. Only a trashed note is purged;
-			// a live one is left to the store, which answers CONFLICT.
-			const subtree = withDescendants(store.tree(), input.id);
-			const busy = deletingOf(store);
-			if (subtree.some((id) => busy.has(id)))
-				throw new NeoError("CONFLICT", "That note is already being deleted");
-			// An upload that started before the note went to the trash is still running: its file would land after the purge.
-			if (
-				files &&
-				subtree.some((id) => files.attachments.activeUploads(id) > 0)
-			)
-				throw new NeoError(
-					"CONFLICT",
-					"A file is still being uploaded into that note; try again in a moment",
-				);
-			// Marked until the rows are gone (or the delete failed): a restore meanwhile is refused, so the files of a note
-			// that comes back are never the ones removed here.
-			for (const id of subtree) busy.add(id);
-			try {
-				if (files && store.get(input.id)?.trashedAt != null) {
-					for (const id of subtree) {
-						try {
-							await files.attachments.purgeNote(id);
-						} catch (error) {
-							if (error instanceof AttachmentFailure)
-								throw new NeoError(
-									"UNAVAILABLE",
-									`The attachments could not be deleted, so the note was kept: ${error.message}`,
-								);
-							throw error;
-						}
-					}
-				}
-				const ids = store.deleteForever(input.id);
-				done(ctx, "delete", input.id, { kind: "deleted", ids });
-			} finally {
-				for (const id of subtree) busy.delete(id);
-			}
+			const ids = await deleteNoteForever(ctx.deps.db, notesOf(ctx), input.id);
+			done(ctx, "delete", input.id, { kind: "deleted", ids });
 			return { ok: true as const };
 		}),
 
@@ -218,14 +164,30 @@ export const notesRouter = router({
 	search: authedProcedure
 		.input(NoteSearchInput)
 		.output(z.array(NoteNode))
-		.query(({ ctx, input }) =>
-			notesOf(ctx).store.search(input.query, input.tag),
-		),
+		.query(async ({ ctx, input }) => {
+			const { store, databases } = notesOf(ctx);
+			// An API token and the Assistant cannot read what stands in the cells of a database (`notes_read` says "(empty)"),
+			// so their search does not find it either. Until it is decided whether they may read entries.
+			const outside =
+				ctx.apiToken !== undefined ||
+				ctx.assistant !== undefined ||
+				ctx.session.tokenId !== undefined;
+			if (outside) return store.search(input.query, input.tag);
+			// Read in pieces first, so that a large database does not hold up the server.
+			await databases?.warmTexts();
+			// A database is also found by what its entries say.
+			return store.search(input.query, input.tag, (term) =>
+				databases?.idsWithText(term),
+			);
+		}),
 
 	/** Where the files and the JSON backup are kept, how full that is, and how the copy is doing. */
-	status: authedProcedure.output(NotesStatus).query(({ ctx }) => {
+	status: authedProcedure.output(NotesStatus).query(async ({ ctx }) => {
 		const { files } = notesOf(ctx);
-		return files ? files.status() : NO_STORAGE;
+		return {
+			...(files ? await files.status() : NO_STORAGE),
+			place: notesPlace(ctx.deps.db, ctx.deps.clock()),
+		};
 	}),
 
 	/** The NAS shares the notes may be kept on (set up for Docker, writable) and the one chosen now. */

@@ -278,7 +278,7 @@ describe("NotesProvider", () => {
 describe("CollabBanner", () => {
 	it.each([
 		["connecting", /Connecting/],
-		["offline", /kept in this tab/],
+		["offline", /kept on this device/],
 		["gone", /moved to the trash or deleted/],
 		["signed-out", /Sign in again/],
 		["too-big", /too large/],
@@ -286,6 +286,12 @@ describe("CollabBanner", () => {
 		vi.useRealTimers();
 		render(<CollabBanner state={state} />);
 		expect(screen.getByText(text)).toBeTruthy();
+	});
+
+	it("says it is only in this tab when the device would not store it", () => {
+		vi.useRealTimers();
+		render(<CollabBanner onlyHere state="offline" />);
+		expect(screen.getByText(/only in this tab/)).toBeTruthy();
 	});
 
 	it("shows nothing while synced", () => {

@@ -14,6 +14,7 @@ import {
 	useSelected,
 } from "platejs/react";
 import * as React from "react";
+import { stillThere, takeUp } from "@/features/notes/editor/block-ids-drag";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -74,7 +75,12 @@ function Draggable(props: PlateElementProps) {
 	const { isAboutToDrag, isDragging, nodeRef, previewRef, handleRef } =
 		useDraggable({
 			element,
+			drag: takeUp(editor, element.id),
 			onDropHandler: (_, { dragItem }) => {
+				if (!stillThere(editor, dragItem)) {
+					resetPreview();
+					return true;
+				}
 				const id = (dragItem as { id: string[] | string }).id;
 
 				if (blockSelectionApi) {
@@ -146,6 +152,7 @@ function Draggable(props: PlateElementProps) {
 							<Button
 								className="absolute -left-0 h-6 w-full p-0"
 								aria-label="Drag to move the block"
+								data-block-handle
 								data-plate-prevent-deselect
 								ref={handleRef}
 								style={{ top: `${dragButtonTop + 3}px` }}
@@ -170,15 +177,7 @@ function Draggable(props: PlateElementProps) {
 				style={{ top: `${-previewTop}px` }}
 			/>
 
-			<div
-				className="slate-blockWrapper flow-root"
-				onContextMenu={(event) =>
-					editor
-						.getApi(BlockSelectionPlugin)
-						.blockSelection.addOnContextMenu({ element, event })
-				}
-				ref={nodeRef}
-			>
+			<div className="slate-blockWrapper flow-root" ref={nodeRef}>
 				<MemoizedChildren>{children}</MemoizedChildren>
 				<DropLine />
 			</div>

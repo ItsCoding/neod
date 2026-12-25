@@ -245,6 +245,7 @@ describe("notes router", () => {
 	test("status without a storage service answers an unconfigured one", async () => {
 		const t = await setup();
 		expect(await t.caller.notes.status()).toEqual({
+			place: expect.any(String),
 			storage: {
 				kind: "unconfigured",
 				share: null,

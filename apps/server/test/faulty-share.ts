@@ -106,6 +106,7 @@ export function faulty<T extends object>(module: T): T {
 				share.handles.push({ close: handle.close.bind(handle) });
 				for (const name of [
 					"close",
+					"read",
 					"readFile",
 					"stat",
 					"sync",
