@@ -95,6 +95,8 @@ export type EditorProps = {
 	notify(message: string): void;
 	/** The value now, for a save that ends later. */
 	current(): unknown;
+	/** The page goes elsewhere: the popup and the panel under it close first. */
+	away(): void;
 	/** For what a column says about others: a status follows thing columns. */
 	schema: DbSchema;
 };

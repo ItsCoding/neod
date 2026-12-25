@@ -645,6 +645,12 @@ export function DatabasePage({
 		setPanel({ entry, gone: false, ...next });
 	};
 
+	// On a phone the next screen would lie under the panel.
+	const leaveForElsewhere = () => {
+		setEditing(null);
+		closePanel();
+	};
+
 	/** The title cell of a row, or else the database. */
 	const toRow = (opener: CellRef | null, row: number) =>
 		focusSoon(() => {
@@ -1830,6 +1836,7 @@ export function DatabasePage({
 						</div>
 					) : null}
 					<CellEditor
+						away={leaveForElsewhere}
 						blocked={cellNotice !== null || locked}
 						schema={schema}
 						change={changeColumns}
@@ -1895,6 +1902,7 @@ export function DatabasePage({
 						const ref = { entry: of.id, column: column.id };
 						return (
 							<ReminderEditor
+								away={leaveForElsewhere}
 								blocked={!db.online}
 								column={column}
 								done={done.ok && isDone(done, of)}

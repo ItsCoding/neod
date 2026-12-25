@@ -173,6 +173,23 @@ describe("the reminder and the repeat in the entry panel", () => {
 		).toBe("/settings/notifications");
 	});
 
+	it("closes before its link to Settings is followed, so that nothing lies over them", async () => {
+		await mount({
+			[DUE]: { time: true, start: DUE_AT },
+			[PING]: { remind: { before: 0 } },
+		});
+		api.remindersNow = { dayTime: "09:00", devices: 0, on: true };
+		const panel = await openPanel();
+		await userEvent.click(
+			await within(panel).findByRole("link", {
+				name: "Settings › Notifications",
+			}),
+		);
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: /^Entry in/ })).toBeNull(),
+		);
+	});
+
 	it("takes a chosen time on the server's clock", async () => {
 		await mount();
 		await openPanel();

@@ -66,6 +66,8 @@ export type ReminderEditorProps = {
 	keptOf: Omit<Kept, "text" | "was">;
 	/** The entry or column is gone: there is no place to keep anything for. */
 	lost: boolean;
+	/** The page goes elsewhere: what lies over it, a panel or a sheet, closes first. */
+	away(): void;
 };
 
 /** What the owner types: the day and time of a chosen reminder, and the end of a repeat. */
@@ -99,7 +101,7 @@ function useReminderStatus(): NotesDbReminders | null {
 	return status;
 }
 
-function SettingsLink() {
+function SettingsLink({ away }: { away(): void }) {
 	const go = useGo();
 	const href = "/settings/notifications";
 	return (
@@ -108,6 +110,7 @@ function SettingsLink() {
 			onClick={(event) => {
 				if (event.defaultPrevented || !isPlainClick(event)) return;
 				event.preventDefault();
+				away();
 				go(href);
 			}}
 		>
@@ -138,6 +141,7 @@ export function ReminderEditor({
 	keptKey,
 	keptOf,
 	lost,
+	away,
 }: ReminderEditorProps) {
 	const say = useSayUnsaved();
 	const status = useReminderStatus();
@@ -465,12 +469,13 @@ export function ReminderEditor({
 			{remind && status && status.devices === 0 ? (
 				<p className="db-remind-note is-warn">
 					No device gets notifications yet, so this reminder cannot reach you.{" "}
-					<SettingsLink />
+					<SettingsLink away={away} />
 				</p>
 			) : null}
 			{remind && status && !status.on ? (
 				<p className="db-remind-note is-warn">
-					Reminders are switched off, so nothing is sent. <SettingsLink />
+					Reminders are switched off, so nothing is sent.{" "}
+					<SettingsLink away={away} />
 				</p>
 			) : null}
 			<label className="label" htmlFor={`${ids}-repeat`}>
