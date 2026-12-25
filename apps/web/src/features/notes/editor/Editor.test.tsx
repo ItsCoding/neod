@@ -71,7 +71,7 @@ describe("the note editor", () => {
 		const items = within(list)
 			.getAllByRole("option")
 			.map((o) => o.textContent);
-		for (const label of ["Heading 1", "Bulleted list", "Table", "Callout"]) {
+		for (const label of ["Heading 1", "Bulleted list", "Table", "Note box"]) {
 			expect(items).toContain(label);
 		}
 		// Nothing of the template's AI is in the menu.

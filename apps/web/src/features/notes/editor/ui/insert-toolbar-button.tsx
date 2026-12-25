@@ -12,7 +12,6 @@ import {
 	Heading2Icon,
 	Heading3Icon,
 	ImageIcon,
-	LightbulbIcon,
 	Link2Icon,
 	ListIcon,
 	ListOrderedIcon,
@@ -38,6 +37,7 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@/features/notes/editor/ui/dropdown-menu";
+import { drawnGroups } from "./drawn-items";
 
 import { ToolbarButton, ToolbarMenuGroup } from "./toolbar";
 
@@ -72,7 +72,6 @@ const groups: Group[] = [
 			blockItem(<TableIcon />, "Table", KEYS.table),
 			blockItem(<FileCodeIcon />, "Code", KEYS.codeBlock),
 			blockItem(<QuoteIcon />, "Quote", KEYS.blockquote),
-			blockItem(<LightbulbIcon />, "Callout", KEYS.callout),
 			blockItem(<MinusIcon />, "Divider", KEYS.hr),
 		],
 	},
@@ -85,6 +84,7 @@ const groups: Group[] = [
 			blockItem(<ChevronRightIcon />, "Toggle list", KEYS.toggle),
 		],
 	},
+	...drawnGroups,
 	{
 		group: "Media",
 		items: [

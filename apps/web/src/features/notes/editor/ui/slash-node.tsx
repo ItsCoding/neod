@@ -10,7 +10,6 @@ import {
 	Heading2Icon,
 	Heading3Icon,
 	ImageIcon,
-	LightbulbIcon,
 	LinkIcon,
 	ListIcon,
 	ListOrdered,
@@ -27,7 +26,7 @@ import type * as React from "react";
 
 import { askForDatabase } from "@/features/notes/editor/plugins/database-kit";
 import { insertBlock } from "@/features/notes/editor/transforms";
-
+import { drawnGroups } from "./drawn-items";
 import {
 	InlineCombobox,
 	InlineComboboxContent,
@@ -125,14 +124,9 @@ const groups: Group[] = [
 				label: "Blockquote",
 				value: KEYS.blockquote,
 			}),
-			block({
-				icon: <LightbulbIcon />,
-				keywords: ["note"],
-				label: "Callout",
-				value: KEYS.callout,
-			}),
 		],
 	},
+	...drawnGroups,
 	{
 		group: "Media",
 		items: [
