@@ -99,6 +99,8 @@ What the page says and what you can do:
   in Settings > Cloudflare while the feature is off.
 - **The name:** neod keeps the sign-in page's name while its login method stands, or while neod cannot see whether it
   is gone.
+- **When neod cannot read its own note** about the login method, the card says so and neod gives no new public name until
+  that is settled: remove the login method at Cloudflare, then press **Let neod forget it**.
 - **After a restore, and on another server** (a copy of the database), neod changes nothing at Cloudflare until you say
   so: **Repair** with the box ticked points the login method at this neod, **Let neod forget it** leaves it as it is.
 
