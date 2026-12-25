@@ -73,11 +73,15 @@ function world() {
 		...at(PANEL),
 		kinds: ["owner"],
 	});
+	let refused = 0;
 	const outside = createPublicPasskeys(db, {
 		now,
 		rpId: () => RP,
 		origin: () => OUTSIDE,
 		clients,
+		refused: () => {
+			refused += 1;
+		},
 	});
 
 	/** A guest with a passkey made at home, given the app. */
@@ -145,6 +149,7 @@ function world() {
 		signIn,
 		flow,
 		person,
+		refused: () => refused,
 	};
 }
 
@@ -221,6 +226,20 @@ describe("passkeys from outside", () => {
 				}) as never,
 			}),
 		).resolves.toEqual({ reason: "passkey" });
+	});
+
+	test("every refusal is counted, a sign-in is not", async () => {
+		const w = world();
+		const robin = await w.guest();
+		await w.signIn(robin.device);
+		expect(w.refused()).toBe(0);
+		await w.signIn(robin.device, { uv: false });
+		expect(w.refused()).toBe(1);
+		w.clients.take(w.app, robin.id, by);
+		await expect(w.signIn(robin.device)).resolves.toEqual({
+			reason: "no-access",
+		});
+		expect(w.refused()).toBe(2);
 	});
 
 	test("no user verification, no sign-in", async () => {

@@ -5,9 +5,10 @@ import {
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { publicHostname, stack } from "../db/schema.js";
+import { appPerson, publicHostname, stack } from "../db/schema.js";
 import { stackHref } from "../stacks/attention.js";
 import { clientOf } from "./clients.js";
+import type { OidcClients } from "./public/clients.js";
 import { heldOf, stateOfRow } from "./public-tell.js";
 import { identityHeld } from "./settings.js";
 
@@ -126,6 +127,68 @@ export function appLoginAttention(
 			href: name ? stackHref(name, "publishing") : null,
 		});
 	}
+	return items;
+}
+
+/** This many refused sign-ins from outside within an hour are told to the owner. */
+const MANY_REFUSED = 20;
+const HOUR_MS = 3_600_000;
+
+/** Counts refused sign-ins from outside, in memory: only the last ones are kept, so a flood of them costs nothing. */
+export function createRefusalCount(clock: () => number) {
+	const at: number[] = [];
+	return {
+		note: (): void => {
+			at.push(clock());
+			if (at.length > MANY_REFUSED) at.shift();
+		},
+		many: (): boolean =>
+			at.length === MANY_REFUSED && clock() - (at[0] as number) < HOUR_MS,
+	};
+}
+
+/**
+ * The overview, for the sign-in from outside: an app that nobody may sign in to, apps without a key to sign their tokens,
+ * and many refused sign-ins.
+ */
+export function signInAttention(
+	db: Db,
+	deps: {
+		clients: Pick<OidcClients, "list" | "mayUse">;
+		keysUsable: () => boolean;
+		manyRefused: () => boolean;
+	},
+): AttentionItem[] {
+	const apps = deps.clients.list();
+	const people = db.select({ id: appPerson.id }).from(appPerson).all();
+	const items: AttentionItem[] = apps
+		.filter((a) => !people.some((p) => deps.clients.mayUse(p.id, a.id)))
+		.map((a) => ({
+			id: `app-login-signin-unused:${a.id}`,
+			level: "warn",
+			title: `${a.name}: nobody may sign in to it from outside`,
+			detail:
+				"Give it to a guest (sudo neo app-login provider client give), or set your own e-mail address (sudo neo app-login owner --email <address>). Remove the app if you no longer use it.",
+			href: null,
+		}));
+	if (apps.length > 0 && !deps.keysUsable())
+		items.push({
+			id: "app-login-signin-key",
+			level: "warn",
+			title: "Nobody can sign in from outside: no usable signing key",
+			detail:
+				"neod cannot open the key that signs the tokens. If secret.key is missing, on the server: sudo neo secrets recover, then sudo systemctl restart neo. Make a new key only if this notice stays: sudo neo app-login provider rotate-key --now.",
+			href: null,
+		});
+	if (deps.manyRefused())
+		items.push({
+			id: "app-login-signin-refused",
+			level: "warn",
+			title: "Many sign-ins from outside were refused in the last hour",
+			detail:
+				"Somebody may be trying the sign-in at its public name. A refused try signs nobody in. See the apps and who may use them: sudo neo app-login provider client list.",
+			href: null,
+		});
 	return items;
 }
 

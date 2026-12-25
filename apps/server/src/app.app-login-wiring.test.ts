@@ -29,6 +29,7 @@ import {
 	appPassKey,
 	appPerson,
 	gatewayRoute,
+	oidcClient,
 	owner,
 	publicHostname,
 	setting,
@@ -779,6 +780,54 @@ describe("the socket for the public sign-in", () => {
 			rpId: "example.test",
 			userVerification: "required",
 		});
+	}, 30_000);
+
+	test("the overview names an app nobody may use and many refused sign-ins", async () => {
+		await startNamed(["home", "gateway", "app-login", "app-login.provider"]);
+		db.insert(oidcClient)
+			.values({
+				id: "photos-app",
+				name: "Photos",
+				redirectUris: ["https://photos.example.com/callback"],
+				createdAt: T0,
+			})
+			.run();
+		const session = sessionOn(db, "lan", T0);
+		const listed = async () => {
+			const answer = await (app as FastifyInstance).inject({
+				url: "/trpc/attention.list",
+				headers: { host: "127.0.0.1:8080", cookie: session.cookie },
+			});
+			const data = answer.json().result?.data as { id: string }[] | undefined;
+			return (data ?? []).map((item) => item.id);
+		};
+		expect(await listed()).toContain("app-login-signin-unused:photos-app");
+		expect(await listed()).not.toContain("app-login-signin-refused");
+		const refused = () =>
+			new Promise<number>((resolve, reject) => {
+				const req = request(
+					{
+						socketPath: api(),
+						path: "/passkey/verify",
+						method: "POST",
+						headers: { "content-type": "application/json" },
+					},
+					(res) => {
+						res.resume();
+						res.on("end", () => resolve(res.statusCode ?? 0));
+					},
+				);
+				req.on("error", reject);
+				req.end(
+					JSON.stringify({
+						interaction: "none",
+						client: "photos-app",
+						response: {},
+					}),
+				);
+			});
+		for (let n = 0; n < 20; n += 1) expect(await refused()).toBe(403);
+		expect(await listed()).toContain("app-login-signin-refused");
 	}, 30_000);
 
 	test("with a name it gives the configuration, the gateway's base domain as the passkey domain", async () => {

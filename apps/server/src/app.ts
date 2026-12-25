@@ -71,6 +71,8 @@ import {
 import {
 	appLoginAttention,
 	assistantAttention,
+	createRefusalCount,
+	signInAttention,
 } from "./app-login/attention.js";
 import { storedClient } from "./app-login/clients.js";
 import { applyGone, goneFileOf } from "./app-login/gone.js";
@@ -2474,6 +2476,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				const keys = createProviderKeys(deps.db, secrets, deps.clock);
 				// a key that left the list while neod was down
 				keys.sweep();
+				const signInRefusals = createRefusalCount(deps.clock);
+				attentionSources.push(() =>
+					signInAttention(deps.db, {
+						clients,
+						keysUsable: () => keys.usable(),
+						manyRefused: signInRefusals.many,
+					}),
+				);
 				const hostname =
 					deps.signIn?.hostname ??
 					(() => cloudflareRef?.signInHostname() ?? null);
@@ -2493,6 +2503,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							return host ? `https://${host}` : null;
 						},
 						clients,
+						refused: signInRefusals.note,
 					}),
 					onError: (name) =>
 						app.log.warn({ name }, "a call of the public sign-in failed"),

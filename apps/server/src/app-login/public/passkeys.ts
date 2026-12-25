@@ -21,6 +21,8 @@ export function createPublicPasskeys(
 		/** `https://<the public name>`, or null while there is none: the one origin a ceremony runs from. */
 		origin: () => string | null;
 		clients: OidcClients;
+		/** Told of every sign-in that was refused, with nothing about it. */
+		refused?: () => void;
 	},
 ): PublicPasskeys {
 	const keys = createGuestPasskeys(db, {
@@ -31,6 +33,33 @@ export function createPublicPasskeys(
 	});
 	/** One challenge per sign-in under way, oldest first. */
 	const open = new Map<string, { challenge: string; until: number }>();
+
+	const verify: PublicPasskeys["verify"] = async ({
+		interaction,
+		client,
+		response,
+	}) => {
+		const asked = open.get(interaction);
+		// once, whatever comes of it
+		open.delete(interaction);
+		if (!asked || deps.now() >= asked.until) return { reason: "passkey" };
+		const signed = await keys.signIn(
+			asked.challenge,
+			response as unknown as Parameters<typeof keys.signIn>[1],
+			"internet",
+		);
+		if (!signed) return { reason: "passkey" };
+		const person = db
+			.select({ state: appPerson.state, email: appPerson.email })
+			.from(appPerson)
+			.where(eq(appPerson.id, signed.personId))
+			.get();
+		if (person?.state !== "active") return { reason: "off" };
+		if (!person.email) return { reason: "no-email" };
+		if (!deps.clients.mayUse(signed.personId, client))
+			return { reason: "no-access" };
+		return { sub: signed.personId };
+	};
 
 	return {
 		async options(interaction) {
@@ -47,27 +76,10 @@ export function createPublicPasskeys(
 			return options;
 		},
 
-		async verify({ interaction, client, response }) {
-			const asked = open.get(interaction);
-			// once, whatever comes of it
-			open.delete(interaction);
-			if (!asked || deps.now() >= asked.until) return { reason: "passkey" };
-			const signed = await keys.signIn(
-				asked.challenge,
-				response as unknown as Parameters<typeof keys.signIn>[1],
-				"internet",
-			);
-			if (!signed) return { reason: "passkey" };
-			const person = db
-				.select({ state: appPerson.state, email: appPerson.email })
-				.from(appPerson)
-				.where(eq(appPerson.id, signed.personId))
-				.get();
-			if (person?.state !== "active") return { reason: "off" };
-			if (!person.email) return { reason: "no-email" };
-			if (!deps.clients.mayUse(signed.personId, client))
-				return { reason: "no-access" };
-			return { sub: signed.personId };
+		async verify(input) {
+			const outcome = await verify(input);
+			if ("reason" in outcome) deps.refused?.();
+			return outcome;
 		},
 	};
 }
