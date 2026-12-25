@@ -160,9 +160,13 @@ describe("the VS Code section of a saved server", () => {
 				onRemoved={() => {}}
 			/>,
 		);
-		expect(
-			await screen.findByText(/neod first stops the VS Code server on web-02/),
-		).toBeTruthy();
+		const said = await screen.findByText(
+			/neod first stops the VS Code server on web-02/,
+		);
+		// true also where the folders are kept for somebody else of the account (`docs/ssh-servers.md`)
+		expect(said.textContent).toContain(
+			"only when nothing else that uses the account of “user” needs them; otherwise, and when web-02 does not answer, they stay.",
+		);
 	});
 
 	it("asks nothing about VS Code in the removal question while the feature is off", async () => {

@@ -128,9 +128,10 @@ export function RemoveServerDialog({
 					) : null}
 					{vscode.data?.on || vscode.data?.left ? (
 						<p>
-							neod first stops the VS Code server on {server.name} and removes
-							what it installed for it there. When {server.name} does not
-							answer, it stays there.
+							neod first stops the VS Code server on {server.name}. It removes
+							its folders there only when nothing else that uses the account of
+							“{server.user}” needs them; otherwise, and when {server.name} does
+							not answer, they stay.
 						</p>
 					) : null}
 					{server.signIn.kind === "key" ? (
