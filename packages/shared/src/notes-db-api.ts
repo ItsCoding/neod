@@ -298,6 +298,10 @@ export const NotesDbRangeInput = z
 		search: z.string().max(200).optional(),
 		/** The date column the calendar places by. */
 		column: NotesDbId,
+		/** A filter not saved in the view: it takes the view's place. */
+		filter: DbFilter.optional(),
+		/** Also the first so many of the entries without a date. */
+		without: z.number().int().min(1).max(500).optional(),
 		from: DbDay,
 		to: DbDay,
 		limit: z.number().int().min(1).max(500).default(500),
@@ -407,6 +411,10 @@ export interface NotesDbRange {
 	more: boolean;
 	/** Entries that match and have no date in the column. */
 	undated: number;
+	/** The first of those, in their own order; only when asked for. */
+	without?: DbEntry[];
+	/** The server's present moment (epoch milliseconds). */
+	now: number;
 	/** Today, and the server's time zone: the days of instants are counted in it. */
 	day: string;
 	timeZone: string;

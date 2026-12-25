@@ -229,6 +229,25 @@ describe("range", () => {
 		expect(cut).toMatchObject({ more: true, undated: 1 });
 	});
 
+	test("an unsaved filter takes the view's place; the entries without a date come when asked", async () => {
+		const c = await calendar();
+		await c.put("alpha", day("2027-03-01"));
+		await c.put("gamma", day("2027-03-03"), true);
+		await c.put("delta");
+		await c.put("epsilon");
+		const done = (value: boolean) => ({
+			match: "all" as const,
+			conditions: [{ column: c.done, op: "is", value }],
+		});
+		expect(
+			(await c.range({ filter: done(true) })).entries.map((e) => e.title),
+		).toEqual(["gamma"]);
+		expect((await c.range()).without).toBeUndefined();
+		const asked = await c.range({ without: 1 });
+		expect(asked.without?.map((e) => e.title)).toEqual(["delta"]);
+		expect(asked.undated).toBe(2);
+	});
+
 	test("refuses a column that is gone or holds no date, a deleted view, and days the wrong way round", async () => {
 		const c = await calendar();
 		await expect(c.range({ column: c.done })).rejects.toThrow(/no dates/);

@@ -19,6 +19,8 @@ import type {
 	NotesDbKeepVersionInput,
 	NotesDbPage,
 	NotesDbPlanTypeInput,
+	NotesDbRange,
+	NotesDbRangeInput,
 	NotesDbRestored,
 	NotesDbRestoreVersionInput,
 	NotesDbTickInput,
@@ -52,6 +54,8 @@ export type NotesDbApi = {
 	create(input: NotesDbCreateInput): Promise<NoteNode>;
 	get(input: NotesDbIdInput): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
+	/** The entries of a calendar. */
+	range(input: NotesDbRangeInput): Promise<NotesDbRange>;
 	/** One entry, also a deleted one. */
 	entry(input: NotesDbEntryInput): Promise<DbEntry>;
 	/** Which entry a page belongs to. */
@@ -85,6 +89,7 @@ export const trpcNotesDbApi: NotesDbApi = {
 	create: (input) => trpcClient.notes.db.create.mutate(input),
 	get: (input) => trpcClient.notes.db.get.query(input),
 	entries: (input) => trpcClient.notes.db.entries.query(input),
+	range: (input) => trpcClient.notes.db.range.query(input),
 	entry: (input) => trpcClient.notes.db.entry.query(input),
 	// The router takes the commands as unknown and checks them itself; its answer types them a little looser.
 	change: (input) =>
