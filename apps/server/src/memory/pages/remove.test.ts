@@ -219,6 +219,16 @@ describe("forgetting a project", () => {
 		expect(node(shared)?.title).toBe(MEMORY_UNTITLED_TOPIC);
 	});
 
+	test("one that stays in the trash loses neod's title of it too", async () => {
+		const shared = topicPage("Garden sensors", "p1");
+		write(shared, "p1", "Read hourly.");
+		write(shared, "p2", "Also read here.");
+		store.trash(shared.noteId);
+		await forget("p1");
+		expect(node(shared)?.title).toBe(MEMORY_UNTITLED_TOPIC);
+		expect(node(shared)?.trashedAt).not.toBeNull();
+	});
+
 	test("taken paragraphs stay, unless the owner deletes them too; then out of the versions as well", async () => {
 		const run = async (takenToo: boolean) => {
 			const project = takenToo ? "p2" : "p1";
@@ -426,5 +436,45 @@ describe("a fact that goes", () => {
 		expect(rows().map((r) => r.id)).toEqual([stays]);
 		expect(blocks(own)).toEqual([reference(stays)]);
 		expect(node(topic)).toBeUndefined();
+	});
+
+	/** A topic page on one fact, and that fact deleted: by the keep time, by computer or with its conversation. */
+	async function emptied(
+		title: string,
+		then: (topic: { id: string; noteId: string }) => void,
+	) {
+		const topic = topicPage(title, "p1");
+		const fact = h.fact("p1", "The one fact.");
+		write(topic, "p1", "Rests on it.", fact);
+		then(topic);
+		h.facts.delete([fact.id]);
+		removal.reconcile([fact.id]);
+		await new Promise((done) => setImmediate(done));
+		return topic;
+	}
+
+	for (const where of ["in Notes", "in the trash"])
+		test(`a topic page ${where} that only the owner's words keep loses the title neod gave it`, async () => {
+			const topic = await emptied("Seed list", (page) => {
+				appendBlocks(store, page.noteId, [p("my own words")]);
+				if (where === "in the trash") store.trash(page.noteId);
+			});
+			expect(node(topic)?.title).toBe(MEMORY_UNTITLED_TOPIC);
+			expect(node(topic)?.trashedAt === null).toBe(where === "in Notes");
+			expect(blocks(topic)).toContainEqual(p("my own words"));
+		});
+
+	test("a title the owner gave such a page stays", async () => {
+		const topic = await emptied("Seed list", (page) =>
+			store.rename(page.noteId, "My seeds"),
+		);
+		expect(node(topic)?.title).toBe("My seeds");
+	});
+
+	test("a topic page that still holds something of another source keeps its title", async () => {
+		const topic = await emptied("Seed list", (page) => {
+			write(page, "p2", "From another project.");
+		});
+		expect(node(topic)?.title).toBe("Seed list");
 	});
 });

@@ -4,7 +4,6 @@ import {
 	MEMORY_UNTITLED_TOPIC,
 	type MemoryPageChoice,
 	memoryTextHash,
-	NOTES_YJS_CONTENT_KEY,
 } from "@neo/shared";
 import { and, eq, inArray, lte, or } from "drizzle-orm";
 import * as Y from "yjs";
@@ -21,6 +20,7 @@ import {
 	memoryParagraphOrigin,
 	memoryRunRequest,
 	memoryRunSource,
+	note,
 	noteVersion,
 	noteVersionRemoved,
 	setting,
@@ -270,15 +270,45 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 		);
 	};
 
-	/** A topic page goes once neither neod nor the owner has anything on it. */
-	async function topicDone(row: PageRow): Promise<boolean> {
-		const any = db
+	/** Whether neod holds anything for a paragraph of the page. */
+	const sourced = (page: string): boolean =>
+		db
 			.select({ id: memoryParagraph.id })
 			.from(memoryParagraph)
-			.where(eq(memoryParagraph.pageId, row.id))
-			.get();
-		if (any) return false;
-		if (ownWords(row)) return false;
+			.where(eq(memoryParagraph.pageId, page))
+			.get() !== undefined;
+
+	/**
+	 * A title neod made is drawn from what a page's sources said: it becomes a neutral one, also on a page in the trash. One
+	 * the owner gave is theirs. `madeBy`: whose run may name the page from here on.
+	 */
+	function unname(
+		page: PageRow,
+		madeBy: string | null,
+		taken: ReadonlySet<string>,
+	): void {
+		const title = store.get(page.noteId)?.title;
+		if (title === undefined || memoryTextHash(title) !== page.titleHash) return;
+		// written past the store, which renames no page in the trash
+		db.update(note)
+			.set({ title: MEMORY_UNTITLED_TOPIC, updatedAt: clock() })
+			.where(eq(note.id, page.noteId))
+			.run();
+		notes.events.emit({ kind: "tree", ids: [page.noteId] });
+		pages.retitle(page.id, MEMORY_UNTITLED_TOPIC, madeBy);
+		rewriteVersions(page.noteId, taken, true);
+	}
+
+	/**
+	 * A topic page goes once neither neod nor the owner has anything on it. One that only the owner's words or title keep
+	 * says no more what neod had on it.
+	 */
+	async function topicDone(row: PageRow): Promise<boolean> {
+		if (sourced(row.id)) return false;
+		if (ownWords(row)) {
+			unname(row, row.madeBy, new Set());
+			return false;
+		}
 		await forGood(row);
 		return true;
 	}
@@ -390,17 +420,9 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 			sync(page.id);
 			if (exists(page.noteId)) fold(page.noteId);
 			if (await topicDone(page)) continue;
-			if (page.madeBy !== project) continue;
-			const title = store.get(page.noteId)?.title;
-			// a title can say what the project is about; one the owner gave is theirs
-			if (title === undefined || memoryTextHash(title) !== page.titleHash)
-				continue;
-			if (store.get(page.noteId)?.trashedAt === null) {
-				store.rename(page.noteId, MEMORY_UNTITLED_TOPIC);
-				notes.events.emit({ kind: "tree", ids: [page.noteId] });
-				pages.retitle(page.id, MEMORY_UNTITLED_TOPIC, null);
-				rewriteVersions(page.noteId, taken, true);
-			}
+			// a title can say what the project is about, also beside what other projects wrote there
+			const left = pages.page(page.id);
+			if (left && left.madeBy === project) unname(left, null, taken);
 		}
 		// with no paragraph of it left the key opens nothing: a later one makes a new key
 		if (paragraphsOf(project, Number.MAX_SAFE_INTEGER).length === 0)
