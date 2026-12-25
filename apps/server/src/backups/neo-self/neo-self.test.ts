@@ -509,7 +509,7 @@ describe("Memory's conversations in neod's backup", () => {
 			const first = await newest();
 			let during: number | undefined;
 			rig.restic.onBackup = async () => {
-				rig.restic.onBackup = undefined;
+				rig.restic.onBackup = null;
 				await items.deletePoint(NEO_ITEM_ID, first);
 				during = archives().length;
 			};
