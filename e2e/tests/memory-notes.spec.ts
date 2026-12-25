@@ -249,9 +249,9 @@ test("running notes, the same computer, and the two imports", async ({
 		.selectOption({ label: "laptop" });
 	await expect(same.getByText(/Nothing that is stored/)).toBeVisible();
 	await same.getByRole("button", { name: "They are the same" }).click();
-	await expect(
-		towerCard.getByText("The same computer as laptop"),
-	).toBeVisible();
+	// a row of the card: the words are its label, the other computer stands beside them
+	const sameRow = towerCard.locator("dt:has-text('The same computer as') + dd");
+	await expect(sameRow).toContainText("laptop");
 	await towerCard.getByRole("button", { name: "Not the same" }).click();
 	const undo = page.getByRole("dialog", { name: "Not the same computer?" });
 	await expect(undo.getByText(/Nothing that is held back/)).toBeVisible();
@@ -260,7 +260,7 @@ test("running notes, the same computer, and the two imports", async ({
 		page,
 		towerCard.getByRole("button", { name: "Same computer as…" }),
 	);
-	await expect(towerCard.getByText("The same computer as")).toHaveCount(0);
+	await expect(sameRow).not.toContainText("laptop");
 
 	// a computer connected again, after "Only facts" on the old connection: held back until counted
 	const installation = "0123456789abcdef0123456789abcdef";

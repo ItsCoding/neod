@@ -81,12 +81,20 @@ test("switch on, write, take a paragraph over, the map, and forget the project",
 			memory.locator(`a.mm-hit[href="/notes/${noteId}"]`),
 		).toContainText(PARAGRAPHS[0], { timeout: 5_000 });
 	}).toPass({ timeout: 60_000 });
-	// with the graph beside the results the first press shows the page's dot, the second opens it
+	// with the graph beside the results the first press shows the page's dot, the second opens it; a phone shows results
+	// alone
 	const hit = appFrame(page, "memory").locator(
 		`a.mm-hit[href="/notes/${noteId}"]`,
 	);
+	if (test.info().project.name !== "phone") {
+		// the graph stands there before its button does
+		await expect(
+			appFrame(page, "memory").getByRole("button", { name: "Hide graph" }),
+		).toBeVisible();
+		await hit.click();
+		await expect(hit).toHaveAttribute("aria-current", "true");
+	}
 	await hit.click();
-	if ((await hit.getAttribute("aria-current")) === "true") await hit.click();
 	const notes = appFrame(page, "notes");
 	const text = notes.getByRole("textbox", { name: "Note text" });
 	await expect(text).toContainText(PARAGRAPHS[0]);

@@ -127,9 +127,18 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 		expect(request.body).toContain("rounding");
 	}
 
-	await app
-		.getByRole("link", { name: /Why is the rounding of the invoice total/ })
-		.click();
+	// with the graph beside the results the first press shows the conversation's dot, the second opens it
+	const result = app.getByRole("link", {
+		name: /Why is the rounding of the invoice total/,
+	});
+	// the graph stands there before its button does; a phone shows results alone
+	const phone = test.info().project.name === "phone";
+	if (!phone) {
+		await expect(app.getByRole("button", { name: "Hide graph" })).toBeVisible();
+		await result.click();
+		await expect(result).toHaveAttribute("aria-current", "true");
+	}
+	await result.click();
 	const found = app.locator(".is-found");
 	await expect(found).toContainText(
 		"Why is the rounding of the invoice total wrong?",
