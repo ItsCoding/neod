@@ -459,6 +459,21 @@ describe("the Claude Code switch of a saved server", () => {
 		expect(t.scripts.count("listen")).toBe(2);
 	});
 
+	it("answers the details of a silent server at once, without asking it", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.claude.drop(t.id);
+		t.session({ answering: silent });
+		const before = t.scripts.calls.length;
+		expect(await t.claude.view(t.id)).toMatchObject({
+			on: true,
+			check: null,
+			listening: false,
+			note: "web-02 does not answer. neod looks again when it does.",
+		});
+		expect(t.scripts.calls).toHaveLength(before);
+	});
+
 	it("looks at what runs there at most once a minute for an open tab", async () => {
 		const t = await setup();
 		await t.claude.enable(t.id, WHO);

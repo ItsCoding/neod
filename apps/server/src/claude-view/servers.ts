@@ -230,7 +230,10 @@ export class ClaudeServers {
 		}
 	}
 
-	/** The section of the server's details. Looks at the server once when it is on and nothing is known of it yet. */
+	/**
+	 * The section of the server's details. Looks at the server once when it is on and nothing is known of it yet; a silent one
+	 * is not looked at, so that the answer, and with it the switch, comes at once.
+	 */
 	async view(id: string): Promise<SshServerClaude> {
 		const row = this.#require(id);
 		const state = this.#read()[id];
@@ -238,7 +241,7 @@ export class ClaudeServers {
 		const listening = on && this.#listeners.has(id);
 		let check = on ? (this.#checks.get(id) ?? null) : null;
 		let failed: string | undefined;
-		if (on && !check && !this.#blocked(row))
+		if (on && !check && !this.#blocked(row) && !this.#silent(id))
 			try {
 				check = await this.#check(row, (o) => this.#script(o));
 			} catch (error) {
@@ -267,6 +270,8 @@ export class ClaudeServers {
 			return `neod asks nothing of ${row.name} until its sign-in is settled.`;
 		if (row.keep === "neod")
 			return `neod keeps the sessions of ${row.name} itself. Claude is seen only in sessions kept in tmux.`;
+		if (this.#silent(row.id))
+			return `${row.name} does not answer. neod looks again when it does.`;
 		if (check && !check.tmux)
 			return `tmux is missing on ${row.name}: neod cannot tell which session Claude runs in.`;
 		if (!this.#hasSession(row.id))
