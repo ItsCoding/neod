@@ -434,6 +434,77 @@ it was told and this session's summary and notes, from what it holds, and says s
 of this session again"). The facts come back also while there is no note or summary yet. Neither is read back as part of the conversation. That added text stays in Claude Code's own
 transcript on the computer, where deleting in neod does not reach it.
 
+## Moving from claude-mem
+
+What [claude-mem](https://github.com/thedotmack/claude-mem) collected on a computer can be brought into neod once. **neod only
+reads it**: claude-mem and its data stay as they are, and neod never switches it off. The screens for it are not there yet.
+
+1. **Connect the computer** to neod's memory (see [Computers](#computers)) and start Claude Code in each project you want to
+   bring. Answer **Yes** there; say Yes to the older sessions too, or what claude-mem noted before your Yes stays.
+2. **Leave claude-mem running.** The plugin finds it by the port in its `worker.pid` (`~/.claude-mem`, or
+   `CLAUDE_MEM_DATA_DIR`) and asks its service at `127.0.0.1`. Before you do anything, neod hears only that it is there and
+   about how many notes it holds.
+3. **Press Import** for the computer in neod (it asks for your password). You can leave out a folder.
+4. **Notes without a folder.** Claude Code keeps a conversation for a while only, and folders get renamed or removed. Then
+   nothing says which folder a note came from, only the name claude-mem has for its project. neod hears how many such names there
+   are. **Show names** (password) makes the computer tell them, never one that is the name of a folder you did not answer Yes.
+   Give a name a project of neod, or leave it out. A folder that still exists can be among them, when Claude Code no longer has
+   its conversations: what you give a project there comes in, also what was noted before your Yes.
+5. **Wait.** While Claude Code runs on that computer, notes and summaries go in pieces of 100 after what your sessions write
+   themselves; a restart goes on where it stopped. You see how far it is and, at the end, how many came in, how many neod
+   already had and how many stayed, and why. You can stop it at any time.
+6. **Switch claude-mem off** once the numbers are right, on each computer, so that nothing is noted twice:
+   `claude plugin disable claude-mem@thedotmack`, then `npx claude-mem stop`. Its data stays on the computer until you remove
+   it yourself (`npx claude-mem uninstall` takes it out of Claude Code).
+
+Start the import again at any time: everything is looked at anew and what neod has is not stored twice, also not when another
+computer brings the same.
+
+**What goes**, and only of a folder answered **Yes** (or under the name you gave a project): each note's kind, title, text
+(600 characters) and the files of the project it names, and each session's summary. Secrets are cut on the computer first:
+the known forms, and what the project's `.env` and key files hold. For a folder that is gone only the known forms and what the
+files of your other projects hold can be cut.
+
+**What stays on the computer:**
+
+- everything of a folder answered anything but Yes, also its name, and of a folder that was never asked about;
+- notes about how you work (claude-mem's kinds beside changes, findings, decisions and problems), empty ones, and ones that
+  read like a permission;
+- a note that names a file outside its project's folder, and what was written in a repository of its own below it;
+- what was written before your Yes where you did not take the older sessions (unless you give it a project by name, step 4),
+  and what is older than neod keeps;
+- what you deleted in neod: it does not come back with the next import.
+
+**Know before you press Import:** claude-mem's notes are a model's account of what it saw, not the conversation itself. neod
+leaves out a note that *names* a file outside the project, but it cannot know what a note tells of the output of a command that
+reached elsewhere. neod's own running notes are written only from what already passed the filter; these were not.
+
+An imported note is marked as imported, is never "You said", and nothing in it is a confirmed fact. It is searched and read
+like the other notes, under the same rules (a later No or "Only facts" keeps it from every computer), and is deleted with its
+conversation, computer, age and project. **Remove everything imported from claude-mem** takes all of it, or what one project
+has of it, for good.
+
+## Web chats from ChatGPT and Claude
+
+neod takes the export of your chats as the ZIP you download:
+
+- **ChatGPT:** Settings, Data controls, Export data. The link comes by mail.
+- **Claude** (claude.ai): Settings, Privacy, Export data. The link comes by mail.
+
+You give neod the ZIP (the screen for it is not there yet). neod looks through it first and says how many chats it holds and
+from when to when, then you choose where they belong: a project, or none, which is only your own memory that no computer sees.
+Importing a newer export later adds only what is new.
+
+- Chats become conversations with their titles and times, marked with the service they came from. In ChatGPT's export, only
+  the version of a chat that is shown last is taken.
+- **Left out:** attached files and pictures (counted), tool calls, tool results and reasoning, chats without a message, and
+  chats too large to read (counted).
+- Secrets are cut by neod by their known forms. neod has no `.env` file of yours to compare with here.
+- They are never "You said": nothing from an imported chat is a confirmed fact, and neod draws no facts from them by
+  itself.
+- They are searched, kept and deleted like conversations. A chat you delete does not come back with the next import.
+- The ZIP is at most 8 GB. neod removes its copy when the import ends.
+
 ## Timeline
 
 What happened over all computers, newest first: sessions, commits, pull requests, facts, and notes you write yourself. Days
