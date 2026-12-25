@@ -97,6 +97,18 @@ export const MemoryPage = z.strictObject({
 });
 export type MemoryPage = z.infer<typeof MemoryPage>;
 
+/** A line of the list of pages. */
+export const MemoryPageSummary = z.strictObject({
+	id: MemoryId,
+	noteId: z.string(),
+	kind: MemoryPageKind,
+	project: MemoryId.nullable(),
+	title: z.string().nullable(),
+	paragraphs: Count,
+	changedAt: At.nullable(),
+});
+export type MemoryPageSummary = z.infer<typeof MemoryPageSummary>;
+
 export const MemoryRunState = z.enum([
 	"collecting",
 	"submitting",
