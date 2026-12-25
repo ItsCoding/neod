@@ -805,17 +805,21 @@ export function createCurator(deps: CuratorDeps): Curator {
 				await cleanup();
 			}),
 
-		without: (projects) =>
+		async without(projects) {
 			// The whole run: a title of a deleted project's topic page can be in the request of another project.
-			serial(async () => {
+			await serial(async () => {
 				halt();
 				const now = Failing.safeParse(read(FAILING_KEY));
 				if (now.success) {
 					for (const project of projects) delete now.data[project];
 					write(FAILING_KEY, now.data);
 				}
-				await cleanup();
-			}),
+			});
+			// not waited for: a deletion does not wait for Anthropic to answer
+			void serial(cleanup).catch((error) =>
+				log("memory: a batch is still to be deleted", error),
+			);
+		},
 
 		attention() {
 			const found = Failing.safeParse(read(FAILING_KEY));

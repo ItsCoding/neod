@@ -137,8 +137,12 @@ const holds = (element: Y.XmlText, id: string): boolean =>
 const insertOf = (blocks: unknown[]) =>
 	slateNodesToInsertDelta(blocks as never) as unknown[];
 
-/** Takes the references out, wherever they sit. */
-function strip(parent: Y.XmlText, ids: ReadonlySet<string>, top: boolean) {
+/** Takes out the elements `drop` names, wherever they sit. */
+function strip(
+	parent: Y.XmlText,
+	drop: (element: Y.XmlText) => boolean,
+	top: boolean,
+) {
 	const cuts: number[] = [];
 	let at = 0;
 	for (const op of embeds(parent)) {
@@ -147,9 +151,8 @@ function strip(parent: Y.XmlText, ids: ReadonlySet<string>, top: boolean) {
 			continue;
 		}
 		if (op.insert instanceof Y.XmlText) {
-			const id = referenceAt(op.insert);
-			if (id !== null && ids.has(id)) cuts.push(at);
-			else strip(op.insert, ids, false);
+			if (drop(op.insert)) cuts.push(at);
+			else strip(op.insert, drop, false);
 		}
 		at += 1;
 	}
@@ -166,7 +169,10 @@ export function applyPlan(
 	content: Y.XmlText,
 	plan: Pick<DocPlan, "insert" | "remove">,
 ): void {
-	if (plan.remove.length > 0) strip(content, new Set(plan.remove), true);
+	if (plan.remove.length > 0) {
+		const ids = new Set(plan.remove);
+		strip(content, (e) => ids.has(referenceAt(e) ?? ""), true);
+	}
 	for (const { id, after } of plan.insert) {
 		let at = content.length;
 		if (after !== null) {
@@ -183,6 +189,54 @@ export function applyPlan(
 			...insertOf([reference(id)]),
 		] as never);
 	}
+}
+
+/**
+ * Takes out what the owner made theirs of these paragraphs. Only for a deletion the owner asked for with "Delete them too":
+ * nothing else of neod takes a word of theirs.
+ */
+export function removeTaken(content: Y.XmlText, ids: ReadonlySet<string>) {
+	strip(
+		content,
+		(element) => {
+			const { from } = element.getAttributes() as Node;
+			return typeof from === "string" && ids.has(from);
+		},
+		true,
+	);
+}
+
+/** `removeTaken` for the blocks of a kept version; the same blocks where there is nothing to take. */
+export function withoutTaken(
+	blocks: unknown[],
+	ids: ReadonlySet<string>,
+): unknown[] {
+	if (![...takenIn(blocks)].some((id) => ids.has(id))) return blocks;
+	const clean = (list: unknown[], top: boolean): unknown[] => {
+		const kept = list.flatMap((node) => {
+			if (!isNode(node)) return [node];
+			if (typeof node.from === "string" && ids.has(node.from)) return [];
+			return Array.isArray(node.children)
+				? [{ ...node, children: clean(node.children, false) }]
+				: [node];
+		});
+		return kept.length > 0 || top
+			? kept
+			: [{ type: "p", children: [{ text: "" }] }];
+	};
+	return clean(blocks, true);
+}
+
+/** Whether a page holds anything of the owner's: more than references and empty lines. */
+export function hasOwnContent(blocks: unknown[]): boolean {
+	return blocks.some((block) => {
+		if (referenceOf(block) !== null) return false;
+		if (!isNode(block) || block.type !== "p") return true;
+		const children = Array.isArray(block.children) ? block.children : [];
+		return children.some(
+			(child) => !isNode(child) || child.text !== "" || "type" in child,
+		);
+	});
 }
 
 /**

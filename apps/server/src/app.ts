@@ -3452,6 +3452,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					store: notes.store,
 					events: notes.events,
 					live: () => notes.live,
+					files: notes.files,
 				},
 			}),
 			...(deps.memory?.fetch && { githubFetch: deps.memory.fetch }),

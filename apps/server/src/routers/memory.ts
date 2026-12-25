@@ -26,6 +26,7 @@ import {
 	MemoryLocation,
 	MemoryNoteAdd,
 	MemoryOverview,
+	MemoryPageChoice,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
 	MemoryReceiving,
@@ -167,10 +168,11 @@ const projects = router({
 	// critical: the whole project goes, its name and answers too
 	forget: panelOnly
 		.use(criticalStep)
-		.input(Project)
+		.input(Project.extend(MemoryPageChoice.shape))
 		.mutation(async ({ ctx, input }) => {
-			await memoryOf(ctx).removal.forget(input.project);
-			audit(ctx, "memory.project.forget", input.project);
+			const { project, ...choice } = input;
+			await memoryOf(ctx).removal.forget(project, choice);
+			audit(ctx, "memory.project.forget", project);
 		}),
 });
 

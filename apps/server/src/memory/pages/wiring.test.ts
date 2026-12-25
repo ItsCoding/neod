@@ -31,18 +31,22 @@ const make = (more: Partial<MemoryPagesDeps> = {}) =>
 		},
 		ready: () => true,
 		deleted: () => false,
+		decisions: {
+			read: () => ({ decisions: [], damaged: false, missing: false }),
+		},
 		zone: () => undefined,
 		...more,
 	});
 
 describe("the pages' parts", () => {
-	test("without something to send with there is no run and no timer", () => {
+	test("without something to send with there is no run", async () => {
 		const parts = make();
 		expect(parts.curator).toBeUndefined();
 		parts.start();
-		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(60_000);
 		expect(parts.attention()).toEqual([]);
 		parts.stop();
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	test("the run looks every minute while the server runs", async () => {

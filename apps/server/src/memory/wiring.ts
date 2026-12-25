@@ -362,6 +362,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const factKeys = createFactKeys(deps.secrets);
 	/** A deleted fact leaves the search index at once; set once there is one. */
 	let leaveIndex = () => {};
+	/** And the pages; set once there are any. */
+	let factsGone = (_ids: string[]) => {};
 	/** Deleted since the Assistant last stored a step: that step may have been made before the deletion. */
 	const lately: { id: string; noteId: string | null }[] = [];
 	const facts = createFacts({
@@ -378,6 +380,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			lately.push(...gone);
 			scrubFacts(db, gone);
 			leaveIndex();
+			factsGone(gone.map((fact) => fact.id));
 		},
 		log,
 	});
@@ -450,6 +453,25 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 		log,
 	});
+	// Pages in Notes, written at night. A stand-in model (the mock host) sends nothing.
+	const pages =
+		deps.pageNotes &&
+		createMemoryPages({
+			db,
+			clock,
+			secrets: deps.secrets,
+			facts,
+			notes: deps.pageNotes,
+			send: pageSender(deps.draw),
+			ready: () => listed() && !restore.pending(),
+			deleted: (project) => deletedOf(decisions).projects.has(project),
+			decisions,
+			zone: activityViews.zone,
+			log,
+		});
+	/** A fact that went takes its paragraphs' text along at once. */
+	const offPages = (ids?: string[]) => pages?.removal.reconcile(ids);
+	factsGone = offPages;
 	/** What a deletion takes besides the conversations. */
 	const drawn: Drawn = {
 		matching: facts.matching,
@@ -464,6 +486,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			// what was drawn while the waiting text went
 			facts.removeFor(what);
 			facts.dropKeys(whole);
+			offPages();
 		},
 		aged: facts.unquote,
 		async finish({ facts: noted, projects, sessions, aged }) {
@@ -474,6 +497,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			scrubMemory(db, projects);
 			await Promise.all(waiting);
 			facts.dropKeys(projects);
+			offPages();
 		},
 	};
 	const removal = createRemoval({
@@ -484,8 +508,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activity,
 		drawn,
 		agentFiles,
+		pages: pages?.removal,
 	});
 	restore.follow(removal);
+	// the pages of a project whose data goes as a whole
+	if (pages) removal.onRemove(({ projects }) => pages.removal.remove(projects));
 	// a forgotten project's activity key goes with it
 	removal.onRemove(({ projects }) => {
 		for (const id of projects) if (!projectExists(id)) activity.forget(id);
@@ -786,21 +813,6 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		model: () => drawModel,
 	});
-	// Pages in Notes, written at night. A stand-in model (the mock host) sends nothing.
-	const pages =
-		deps.pageNotes &&
-		createMemoryPages({
-			db,
-			clock,
-			secrets: deps.secrets,
-			facts,
-			notes: deps.pageNotes,
-			send: pageSender(drawing),
-			ready: () => listed() && !restore.pending(),
-			deleted: (project) => deletedOf(decisions).projects.has(project),
-			zone: activityViews.zone,
-			log,
-		});
 	const limits = limitAttention(activityViews, clock);
 	return {
 		devices,

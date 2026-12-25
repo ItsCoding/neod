@@ -2,6 +2,7 @@ import { setImmediate as breathe } from "node:timers/promises";
 import {
 	type MemoryDelete,
 	type MemoryDeleteSize,
+	type MemoryPageChoice,
 	NeoError,
 } from "@neo/shared";
 import { and, eq, gt, inArray, lt, type SQL } from "drizzle-orm";
@@ -69,7 +70,7 @@ export interface Removal {
 	sizeBefore(before: number): MemoryDeleteSize;
 	deleteBefore(before: number): Promise<MemoryDeleteSize>;
 	/** The whole project: its name, answers, grants, conversations, files and key. */
-	forget(projectId: string): Promise<void>;
+	forget(projectId: string, choice?: MemoryPageChoice): Promise<void>;
 	/** Goes on with what was noted and did not happen: an interrupted deletion, files left on a share. */
 	finish(): Promise<void>;
 	/** Files of a deletion may still be there: `finish` tries them again. */
@@ -96,6 +97,11 @@ export function createRemoval(deps: {
 	drawn?: Drawn;
 	/** The shared folder: what computers wrote there goes like what they reported. */
 	agentFiles?: Pick<AgentFiles, "erase">;
+	/** Memory's pages: how much of them goes with whole projects, and what is noted for them beside the deletion. */
+	pages?: {
+		size(projects: string[]): Partial<MemoryDeleteSize>;
+		records(projects: string[], choice: MemoryPageChoice): Decision[];
+	};
 }): Removal {
 	const { db, raw, decisions, clock, drawn } = deps;
 	const listeners = new Set<RemovalListener>();
@@ -284,18 +290,40 @@ export function createRemoval(deps: {
 		const whole = wholeFolders(what);
 		// looked up now: by age, a fact goes with its conversation
 		const facts = drawn?.matching(what) ?? [];
-		note([...noted(list), ...factRecords(facts)]);
+		const size = sizeWith(what, sizeOf(list, facts.length));
+		note([
+			...noted(list),
+			...factRecords(facts),
+			...pageRecords([...whole], what),
+		]);
 		// first: a conversation that goes takes with it what its facts are found by
 		await drawn?.remove(what, facts, {
 			whole: [...whole],
 			touched: [...new Set(list.map((s) => s.projectId))],
 		});
 		await remove(list, whole);
-		return sizeOf(list, facts.length);
+		return size;
 	}
 
 	const projectOf = (id: string) =>
 		db.select().from(memoryProject).where(eq(memoryProject.id, id)).get();
+
+	/** With what of the pages goes, where whole projects do. */
+	function sizeWith(
+		what: MemoryDelete,
+		size: MemoryDeleteSize,
+	): MemoryDeleteSize {
+		const whole = [...wholeFolders(what)];
+		return whole.length > 0 && deps.pages
+			? { ...size, ...deps.pages.size(whole) }
+			: size;
+	}
+
+	const pageRecords = (projects: string[], choice: object): Decision[] => {
+		if (projects.length === 0 || !deps.pages) return [];
+		const { keepMine, takenToo } = choice as MemoryPageChoice;
+		return deps.pages.records(projects, { keepMine, takenToo });
+	};
 
 	/** Takes files of the shared folder; their names leave the database's old pages too. */
 	async function eraseFiles(what: AgentErasure) {
@@ -384,7 +412,8 @@ export function createRemoval(deps: {
 	}
 
 	return {
-		size: (what) => sizeOf(matching(what), drawn?.matching(what).length ?? 0),
+		size: (what) =>
+			sizeWith(what, sizeOf(matching(what), drawn?.matching(what).length ?? 0)),
 		delete: (what) =>
 			alone(async () => {
 				if (deps.activity && what.by !== "age") {
@@ -405,7 +434,7 @@ export function createRemoval(deps: {
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
 			alone(() => deleteOld(found(endedBefore(before)))),
-		forget: (projectId) =>
+		forget: (projectId, choice = {}) =>
 			alone(async () => {
 				if (!projectOf(projectId))
 					throw new NeoError("NOT_FOUND", "No such project");
@@ -413,6 +442,8 @@ export function createRemoval(deps: {
 				const facts = drawn?.matching(what) ?? [];
 				note([
 					...noted(found(eq(memorySession.projectId, projectId))),
+					// before the project's own record, so that the choice is there whenever the deletion is
+					...pageRecords([projectId], choice),
 					{ kind: "project", id: projectId, at: clock() },
 					...factRecords(facts),
 				]);

@@ -529,6 +529,17 @@ ask for your password.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
   and the key is gone).
 
+### Pages in Notes
+
+- Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
+  single fact that is deleted takes its paragraphs' text the same way.
+- **What you wrote stays.** The project's page becomes a note of yours, outside Memory, where you had written on it, unless
+  you choose not to keep that. A paragraph you took over with **Edit** is yours and stays, unless you choose to delete
+  those too; then they also leave the kept versions of the pages.
+- Not solved: your own words may name the project; older backups keep the pages until they expire; and Anthropic keeps
+  what it already received under its own retention rules (the batch itself is deleted). A paragraph you took over and
+  copied to a note outside Memory is that note's, and stays.
+
 ## When neod takes nothing
 
 The app says so at the top. A full disk or a NAS that does not answer passes by itself. After a restore without the list of
