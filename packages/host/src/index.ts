@@ -347,6 +347,7 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ServerHold,
 	ServerReportHandler,
 	ServerScriptOptions,
 	SessionPresence,

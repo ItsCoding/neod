@@ -72,6 +72,8 @@ interface Entry {
 	target: string;
 	/** A saved server's session that the real driver would keep in neod, not in tmux. */
 	kept: boolean;
+	/** The address of the saved server it is on. */
+	address?: string;
 }
 
 /** What tmux would name as the pane's program: the command's first word, without its path. */
@@ -130,7 +132,13 @@ export function createMockTerminal(
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
 	const serverFolder = createMockServerFolders(options.serverFiles);
-	const claudeOnServer = createMockClaudeServers();
+	const claudeOnServer = createMockClaudeServers({
+		now,
+		sessions: (address) =>
+			[...sessions]
+				.filter(([, entry]) => entry.address === address && !entry.kept)
+				.map(([id]) => id),
+	});
 	/** The listings `stuck-vm` still answers. */
 	let stuckAnswers = 1;
 	let resolver: TerminalTargetResolver | undefined;
@@ -177,8 +185,33 @@ export function createMockTerminal(
 		};
 	};
 
+	/**
+	 * The pretend saved server a script, a read or a forward is for; undefined: not one. Like the real driver it refuses a saved
+	 * server without `savedServer`, so that nothing of a machine's runs on this computer for one.
+	 */
+	const savedServerOf = async (
+		target: string | undefined,
+		savedServer: true | undefined,
+	): Promise<string | undefined> => {
+		if (target === undefined || !SERVER_TARGET.test(target)) return;
+		if (savedServer !== true)
+			throw new NeoError("UNAVAILABLE", "Not available on saved servers");
+		return (await reach(target, true))?.address;
+	};
+
 	return {
 		runsHere: true,
+
+		holdServer(target) {
+			return {
+				connect: async () => {
+					await reach(target, true);
+				},
+				release: () => {},
+			};
+		},
+
+		resetServer() {},
 
 		useResolver(next) {
 			resolver = next;
@@ -224,6 +257,7 @@ export function createMockTerminal(
 				command: spec.command ?? null,
 				ring: first ? Buffer.from(`${first.line}\r\n`) : Buffer.alloc(0),
 				kept: first?.kept ?? false,
+				...(first ? { address: first.address } : {}),
 				clients: 0,
 				paused: 0,
 				listeners: new Set(),
@@ -376,7 +410,10 @@ export function createMockTerminal(
 		},
 
 		// The same for the VS Code server's scripts.
-		async runScript({ script, args, stdin, timeoutMs, signal, onLine }) {
+		async runScript(run) {
+			const address = await savedServerOf(run.target, run.savedServer);
+			if (address !== undefined) return claudeOnServer.script(address, run);
+			const { script, args, stdin, timeoutMs, signal, onLine } = run;
 			return collectScript(
 				spawnChild("/bin/sh", ["-c", script, "neo-script", ...(args ?? [])], {
 					stdio: ["pipe", "pipe", "pipe"],
@@ -389,6 +426,8 @@ export function createMockTerminal(
 		// The same for the Claude transcript reader: the real script runs here, under the HOME of `options.env`.
 		async readClaudeTranscript(read) {
 			checkClaudeRead(read);
+			const address = await savedServerOf(read.target, read.savedServer);
+			if (address !== undefined) return claudeOnServer.read(address, read);
 			const result = await collectBytes(
 				spawnChild(
 					"/bin/sh",
@@ -406,11 +445,12 @@ export function createMockTerminal(
 
 		// The mock's machines are this machine: the "forward" is a small relay between two unix sockets of it, made the way
 		// ssh makes it (an old file replaced, mode 0660), so the VS Code service works in dev mode and in tests.
-		async openTunnel({ localSocket, remoteSocket }) {
+		async openTunnel({ target, localSocket, remoteSocket, savedServer }) {
 			for (const path of [localSocket, remoteSocket]) {
 				if (!SOCKET_PATH.test(path) || path.length > SOCKET_PATH_MAX)
 					throw new Error("not a socket path");
 			}
+			await savedServerOf(target, savedServer);
 			await rm(localSocket, { force: true });
 			const open = new Set<Socket>();
 			let said = "";
@@ -577,7 +617,7 @@ export function createMockTerminal(
 			const server = await reach(target, true);
 			if (!server)
 				throw new NeoError("INVALID", "Only a saved server takes this");
-			return claudeOnServer(server.address, script);
+			return claudeOnServer.spawn(server.address, script);
 		},
 
 		async removePaste(_target, name) {
