@@ -1,10 +1,11 @@
-import type { MemoryProjectDetail } from "@neo/shared";
+import { MEMORY_TOLD_MAX, type MemoryProjectDetail } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { formatDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { BannerLink } from "./draw-state";
@@ -141,42 +142,102 @@ function OnlyFacts({
 	);
 }
 
+// the lines that fence it for the model are not for reading
+const readable = (sent: string) =>
+	sent.replace(/^<\/?neod-memory\b.*>$\n?/gm, "").trim();
+
+const count = new Intl.NumberFormat("en-US");
+
+/** The text itself, as text, with how much of the room it takes. */
+const ToldText = ({ sent, after }: { sent: string; after?: boolean }) => (
+	<>
+		<pre className="mf-told">{visible(readable(sent))}</pre>
+		<p className="t12 dim mt8">
+			{count.format(sent.length)} of {count.format(MEMORY_TOLD_MAX)} characters.
+			You see nothing of it in the terminal
+			{after ? ", only one line that says it happened" : ""}.
+		</p>
+	</>
+);
+
 function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 	const asks = main === "yes" || main === "facts";
+	const [when, setWhen] = useState("start");
 	const told = useQuery({
 		queryKey: memoryKeys.told(project),
 		queryFn: () => trpcClient.memory.facts.told.query({ project }),
 		enabled: asks,
 	});
-	const sent = asks ? told.data?.text : "";
-	if (sent === undefined) return null;
-	// the lines that fence it for the model are not for reading
-	const text = sent.replace(/^<\/?neod-memory\b.*>$\n?/gm, "").trim();
+	if (asks && !told.data) return null;
+	const sent = told.data?.text ?? "";
+	const after = told.data?.after;
+	const start = asks && readable(sent) !== "";
 	return (
-		<section className="card" aria-label="What Claude is told at the start">
+		<section className="card" aria-label="What Claude is told">
 			<div className="card-h">
-				<h2 className="card-title">What Claude is told at the start</h2>
+				<h2 className="card-title">What Claude is told</h2>
+				{asks ? (
+					<Segmented
+						label="When"
+						value={when}
+						onValueChange={setWhen}
+						options={[
+							{ value: "start", label: "At the start" },
+							{ value: "after", label: "After a compaction" },
+						]}
+					/>
+				) : null}
 			</div>
 			<div className="card-b">
-				{text ? (
-					<>
-						<p className="mm-p">
-							Claude Code gets this text when a session starts in this project.
-							First what you confirmed. Then sentences you said in earlier
-							conversations and never confirmed, which Claude gets as background
-							only; guesses never. A computer that may not see what the others
-							sent gets only its own part. At most about one page.
-						</p>
-						<pre className="mf-told">{visible(text)}</pre>
-					</>
-				) : (
+				{!asks ? (
 					<p className="mm-p">
 						{main === "no"
 							? "Nothing. This project is answered No, and Claude can’t search the memory from there either."
-							: main === "waiting"
-								? "Nothing until you answer."
-								: "Nothing yet: there is no fact you said about this project."}
+							: "Nothing until you answer."}
 					</p>
+				) : when === "start" ? (
+					start ? (
+						<>
+							<p className="mm-p">
+								Claude Code gets this once, when a session starts in this
+								project. First what you confirmed, then sentences you said and
+								never confirmed, which it gets as background only; guesses
+								never. With running notes on, the last sessions and the titles
+								of recent notes follow. A computer that may not see what the
+								others sent gets only its own part.
+							</p>
+							<ToldText sent={sent} />
+						</>
+					) : (
+						<p className="mm-p">
+							Nothing yet: there is no fact you said and no note about this
+							project.
+						</p>
+					)
+				) : (
+					<>
+						<p className="mm-p">
+							When Claude Code compacts a long conversation, parts of it are
+							lost. neod then gives Claude this again: the facts that computer
+							sent and, with running notes written on the computer, the
+							session’s summary and notes. It works also when neod can’t be
+							reached, from what the computer holds.
+						</p>
+						{after ? (
+							<>
+								<p className="mm-p">
+									As it would be now for the newest noted session, on{" "}
+									<bdi>{visible(after.computer)}</bdi>. neod makes it from what
+									it holds; the computer makes its own from its copy.
+								</p>
+								<ToldText sent={after.text} after />
+							</>
+						) : (
+							<p className="mm-p">
+								No session of this project has notes written on a computer yet.
+							</p>
+						)}
+					</>
 				)}
 			</div>
 		</section>

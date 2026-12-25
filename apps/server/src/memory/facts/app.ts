@@ -30,7 +30,7 @@ import { readDrawSettings, writeDrawSettings } from "../draw/settings.js";
 import { readNotesSettings } from "../running/settings.js";
 import type { RunningNotes } from "../running/store.js";
 import { givenBy, type SearchScope, showsFrom } from "../search.js";
-import { summaryFor, toldNotes } from "../summary.js";
+import { summaryFor, toldAfter, toldNotes } from "../summary.js";
 import { heldBack } from "./permission.js";
 import { type Facts, factDevice } from "./store.js";
 
@@ -111,7 +111,14 @@ export interface FactsAppDeps {
 	/** The time zone of the owner's page, for the days a summary names. */
 	zone?: () => string | undefined;
 	/** The running notes, which a session is told of too. */
-	notes?: Pick<RunningNotes, "recent">;
+	notes?: Pick<RunningNotes, "recent" | "ofSession">;
+}
+
+/** What a project's session is told at its start, and what a computer gives again after a compaction. */
+export interface Told {
+	text: string;
+	/** Of the newest session a computer wrote notes of; null where there is none. */
+	after: { device: string; computer: string; text: string } | null;
 }
 
 export function createFactsApp(deps: FactsAppDeps) {
@@ -126,6 +133,54 @@ export function createFactsApp(deps: FactsAppDeps) {
 			.from(memoryDevice)
 			.where(eq(memoryDevice.id, id))
 			.get()?.name ?? "a computer that is gone";
+
+	function after(
+		project: { id: string; name: string },
+		scope: SearchScope,
+		tag: string,
+		zone: string | undefined,
+	): Told["after"] {
+		if (!deps.notes || readNotesSettings(db).who !== "computer") return null;
+		const { except } = readNotesSettings(db);
+		const held = (from: string) =>
+			!except.includes(from) &&
+			showsFrom(scope, project.id, from) &&
+			givenBy(db, project.id, from) === "all";
+		const recent = deps.notes.recent(project.id, held);
+		const newest = [...recent.summaries, ...recent.notes]
+			.filter((note) => note.by === "computer" && note.session)
+			.sort((a, b) => b.at - a.at)[0];
+		if (!newest?.session) return null;
+		// the computer holds only what it wrote itself
+		const of = deps.notes.ofSession(newest.session);
+		const session = {
+			summary: of.summary?.by === "computer" ? of.summary : null,
+			notes: of.notes.filter((note) => note.by === "computer"),
+		};
+		const own = summaryFor(
+			facts,
+			project,
+			tag,
+			(fact) =>
+				factDevice(fact) === newest.device &&
+				showsFrom(scope, project.id, factDevice(fact), "fact"),
+			zone,
+		);
+		const block = toldAfter(
+			session,
+			project.id,
+			tag,
+			MEMORY_TOLD_MAX - own.length - 1,
+			zone,
+		);
+		return block
+			? {
+					device: newest.device,
+					computer: computerName(newest.device),
+					text: [own, block].filter(Boolean).join("\n"),
+				}
+			: null;
+	}
 
 	function titleOf(fact: MemoryFact): string | null | undefined {
 		const { source } = fact;
@@ -308,11 +363,12 @@ export function createFactsApp(deps: FactsAppDeps) {
 		},
 		/**
 		 * What a session of the project gets at its start, on a computer that may see all of it: the facts, and the running
-		 * notes while they are on. Nothing of what a computer that says No now sent.
+		 * notes while they are on. Nothing of what a computer that says No now sent. `after`: what a computer gives again
+		 * after a compaction, of the newest session it wrote notes of.
 		 */
-		told(project: string): { text: string } {
+		told(project: string): Told {
 			const found = projectOf(project);
-			if (!found || found.blocked) return { text: "" };
+			if (!found || found.blocked) return { text: "", after: null };
 			const scope: SearchScope = {
 				projects: null,
 				given: (of, device) => givenBy(db, of, device),
@@ -339,7 +395,10 @@ export function createFactsApp(deps: FactsAppDeps) {
 							zone,
 						)
 					: "";
-			return { text: [known, notes].filter(Boolean).join("\n") };
+			return {
+				text: [known, notes].filter(Boolean).join("\n"),
+				after: after(found, scope, tag, zone),
+			};
 		},
 		setDraw(settings: MemoryDrawSettings): DrawStatusView {
 			writeDrawSettings(db, settings, clock());

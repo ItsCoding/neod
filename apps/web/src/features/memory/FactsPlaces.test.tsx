@@ -59,6 +59,7 @@ beforeEach(() => {
 	api.memory.facts.list.query.mockResolvedValue({ facts: [fact()], total: 3 });
 	api.memory.facts.told.query.mockResolvedValue({
 		text: '<neod-memory tag="ab12" projects="p-invoice">\nNotes from neod\'s memory about invoice-tool.\n- 21 Dec: <b>host</b>\n</neod-memory>',
+		after: null,
 	});
 	api.memory.storage.deleteSize.query.mockResolvedValue({
 		sessions: 2,
@@ -93,6 +94,33 @@ describe("a project's page", () => {
 		expect(api.memory.facts.list.query).toHaveBeenCalledWith(
 			expect.objectContaining({ project: "p-invoice" }),
 		);
+	});
+
+	test("shows the text after a compaction, or says that no session has notes", async () => {
+		renderMemory("/memory/projects/p-invoice");
+		await userEvent.click(await button("After a compaction"));
+		expect(
+			await text(/No session of this project has notes written on a computer/),
+		).toBeTruthy();
+	});
+
+	test("the newest noted session, as text, with its computer", async () => {
+		api.memory.facts.told.query.mockResolvedValue({
+			text: "",
+			after: {
+				device: "d-laptop",
+				computer: "laptop",
+				text: '<neod-memory tag="ab12" projects="p-invoice">\nThis session, before the conversation was compacted.\n- <img src=x>\n</neod-memory>',
+			},
+		});
+		const { container } = renderMemory("/memory/projects/p-invoice");
+		await userEvent.click(await button("After a compaction"));
+		expect(await text(/This session, before the conversation/)).toBeTruthy();
+		expect(container.querySelector("pre img")).toBeNull();
+		expect(container.querySelector("pre")?.textContent).not.toContain(
+			"neod-memory",
+		);
+		expect(await text(/of 8,000 characters/)).toBeTruthy();
 	});
 
 	test("names a single fact's history without “All 1”", async () => {

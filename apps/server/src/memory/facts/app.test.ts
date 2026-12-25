@@ -401,6 +401,7 @@ describe("the facts", () => {
 		const { project } = await folder("yes");
 		expect(await app.get("memory.facts.told", { project })).toEqual({
 			text: "",
+			after: null,
 		});
 		await add("Paint the shed green", project);
 		write({ text: "The door may stick", project });
@@ -455,9 +456,23 @@ describe("the facts", () => {
 		expect(await told()).toContain("COMPUTERfact");
 		expect(await told()).toContain("found: NOTEDshed door");
 		expect(await told()).toContain("The roof is new");
+		// after a compaction: that computer's own facts, then what it noted of the session
+		const after = async () =>
+			(
+				await app.get<{ after: { text: string } | null }>("memory.facts.told", {
+					project,
+				})
+			).after?.text;
+		expect(await after()).toContain(
+			"This session, before the conversation was compacted.",
+		);
+		expect(await after()).toContain("found: NOTEDshed door — The door sticks.");
+		expect(await after()).toContain("COMPUTERfact");
+		expect(await after()).not.toContain("The roof is new");
 		await work.answer("no");
 		expect(await told()).not.toContain("COMPUTERfact");
 		expect(await told()).not.toContain("NOTEDshed");
+		expect(await after()).toBeUndefined();
 		expect(await told()).toContain("The roof is new");
 	});
 
