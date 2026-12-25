@@ -92,6 +92,29 @@ export function cleanRow(row: MemoryRow, now: number): MemoryRow {
 	};
 }
 
+// The first line of a block of `fencedMemory`.
+const OWN_BLOCK =
+	/^\s*<neod-memory tag="[A-Za-z0-9_-]*" projects="[A-Za-z0-9_ -]*">\r?\n/;
+const BLOCK_END = "</neod-memory>";
+
+/**
+ * A row without the blocks of neod's own notes it begins with, or null when nothing else is in it. neod puts them into a
+ * conversation (at its start, and again after a compaction); they are never stored as what was said in it, so no fact and no
+ * note is made of them a second time. A block the person wrote something before stays: it is theirs to quote.
+ */
+export function withoutOwnNotes(row: MemoryRow): MemoryRow | null {
+	if (row.kind !== "message" && row.kind !== "answer") return row;
+	let text = row.text;
+	while (OWN_BLOCK.test(text)) {
+		// no line inside a block can close it (`fencedMemory`); one that was cut off has no end and goes whole
+		const end = text.indexOf(`\n${BLOCK_END}`);
+		text =
+			end < 0 ? "" : text.slice(end + BLOCK_END.length + 1).replace(/^\s+/, "");
+	}
+	if (text === row.text) return row;
+	return text === "" ? null : { ...row, text };
+}
+
 export async function cleanRows(
 	rows: MemoryRow[],
 	now: number,
@@ -99,7 +122,8 @@ export async function cleanRows(
 	const cleaned: MemoryRow[] = [];
 	let since = 0;
 	for (const row of rows) {
-		cleaned.push(cleanRow(row, now));
+		const said = withoutOwnNotes(row);
+		if (said) cleaned.push(cleanRow(said, now));
 		since += row.text.length + (row.output?.length ?? 0);
 		if (since >= BREATH) {
 			since = 0;
