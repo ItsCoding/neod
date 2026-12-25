@@ -1780,6 +1780,8 @@ fieldset.asst-sheet-g {
 	color: var(--fg);
 	font-size: 12.5px;
 }
-.asst-ap .grow {
-	flex: 1;
+.asst-ac-btns {
+	display: flex;
+	gap: 8px;
+	margin-left: auto;
 }

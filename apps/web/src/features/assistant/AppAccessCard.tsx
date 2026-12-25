@@ -153,19 +153,21 @@ function Question({
 								</option>
 							))}
 						</select>
-						<span className="grow" />
-						<Button size="sm" onClick={() => setDismissed(true)}>
-							Not now
-						</Button>
-						<Button
-							size="sm"
-							variant="primary"
-							loading={busy}
-							disabled={busy}
-							onClick={() => void allow()}
-						>
-							Allow
-						</Button>
+						{/* together, so that a narrow screen does not put them on two lines */}
+						<span className="asst-ac-btns">
+							<Button size="sm" onClick={() => setDismissed(true)}>
+								Not now
+							</Button>
+							<Button
+								size="sm"
+								variant="primary"
+								loading={busy}
+								disabled={busy}
+								onClick={() => void allow()}
+							>
+								Allow
+							</Button>
+						</span>
 					</div>
 				</>
 			)}
