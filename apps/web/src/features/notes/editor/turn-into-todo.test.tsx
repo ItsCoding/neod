@@ -382,6 +382,18 @@ describe("turning a check list into a to-do list", () => {
 		expect(types(page)).not.toContain("database");
 	});
 
+	it("says that a list too large for one request is too large", async () => {
+		const long = "x".repeat(20_000);
+		const page = await open(
+			Array.from({ length: 50 }, (_, i) =>
+				todo(`i${i}`, `${i} ${long}`, false, i + 1),
+			),
+		);
+		await fromMenu(page, `0 ${long}`);
+		await saidOnce(page, /too large to turn in one go\. Select fewer lines/);
+		expect(page.db.calls).toEqual([]);
+	}, 20_000);
+
 	it("says why a list in a table cannot be turned", async () => {
 		const page = await open([
 			{

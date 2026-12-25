@@ -38,6 +38,8 @@ export type TurnDeps = {
 };
 
 export const ANSWER_WITHIN_MS = 30_000;
+/** neod takes requests of 1 MiB; some of it is the wrapping. */
+const MAX_REQUEST_BYTES = 1_000_000;
 
 /** The lines a turn is about, as places among the blocks of the page. */
 export type TurnTarget = { first: number; last: number };
@@ -313,6 +315,16 @@ async function turn(editor: PlateEditor, target: TurnTarget, deps: TurnDeps) {
 			title: list.title,
 			items: list.items,
 		};
+		if (
+			new TextEncoder().encode(JSON.stringify(request)).length >
+			MAX_REQUEST_BYTES
+		) {
+			notify(
+				"This list is too large to turn in one go. Select fewer lines and do it in parts.",
+				"info",
+			);
+			return;
+		}
 		let input: NotesDbFromListInput = { ...request, commandId: commandId() };
 		let answer: NotesDbFromListResult;
 		try {
