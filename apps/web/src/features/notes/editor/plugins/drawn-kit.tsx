@@ -161,9 +161,17 @@ const TabTitlePlugin = createPlatePlugin({
 });
 
 const BOX_TYPED = new RegExp(`^:::(${BOX_KINDS.join("|")})$`);
+/** The shorter words of the "/" menu. */
+const BOX_WORD: Record<string, string> = {
+	"!note": "note",
+	"!tip": "tip",
+	"!warn": "warning",
+	"!danger": "danger",
+	"!ok": "success",
+};
 
 /**
- * Typing shortcuts: `:::tip` and a space makes a box, `$$` and a space on an empty line a formula block, `$$x^2$$` a formula
+ * Typing shortcuts: `!tip` or `:::tip` and a space makes a box, `+` and a space on an empty line a fold-out, `$$` and a space on an empty line a formula block, `$$x^2$$` a formula
  * in the line.
  */
 const ShortcutsPlugin = createPlatePlugin({
@@ -189,13 +197,18 @@ const ShortcutsPlugin = createPlatePlugin({
 				? editor.api.string({ anchor: from, focus: selection.anchor })
 				: "";
 			if (value === " ") {
-				const kind = BOX_TYPED.exec(before)?.[1];
+				const kind = BOX_TYPED.exec(before)?.[1] ?? BOX_WORD[before];
 				const whole =
 					node.type === KEYS.p && editor.api.string(path) === before;
-				if (!whole || (!kind && before !== "$$")) return run();
+				const fold = before === "+";
+				if (!whole || (!kind && !fold && before !== "$$")) return run();
 				editor.tf.delete({
 					at: { anchor: from as never, focus: selection.anchor },
 				});
+				if (fold) {
+					editor.tf.setNodes({ type: KEYS.toggle }, { at: path });
+					return;
+				}
 				if (kind) {
 					editor.tf.setNodes(
 						{ type: KEYS.callout, variant: kind } as Partial<TElement>,

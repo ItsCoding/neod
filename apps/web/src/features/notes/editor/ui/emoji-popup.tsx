@@ -15,22 +15,10 @@ import {
 	queryAt,
 	searchEmoji,
 } from "../emoji";
+import { cursorPlace } from "./cursor-place";
 import "./text.css";
 
 const PER_ROW = 8;
-
-/** The place of the cursor on the screen. */
-function cursorPlace() {
-	const selection = window.getSelection();
-	const box = selection?.rangeCount
-		? selection.getRangeAt(0).getBoundingClientRect?.()
-		: undefined;
-	if (!box) return {};
-	return {
-		"--x": `${Math.max(8, Math.min(box.left, window.innerWidth - 300))}px`,
-		"--y": `${Math.min(box.bottom + 6, window.innerHeight - 180)}px`,
-	} as React.CSSProperties;
-}
 
 export function EmojiPopup() {
 	const { editor, setOption } = useEditorPlugin(EmojiPlugin);

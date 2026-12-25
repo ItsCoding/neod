@@ -4,7 +4,13 @@ import {
 	PlateLeaf,
 	type PlateLeafProps,
 } from "platejs/react";
-import { alignOf, colourOf, STYLED_BLOCKS } from "../text-style";
+import {
+	alignOf,
+	colourOf,
+	STYLED_BLOCKS,
+	TextPanelPlugin,
+} from "../text-style";
+import { TextPanel } from "../ui/text-panel";
 import "../ui/text.css";
 
 const leaf = (kind: "textColor" | "textBg", attribute: string) =>
@@ -50,4 +56,5 @@ export const TextStyleKit = [
 	leaf("textColor", "data-text-color"),
 	leaf("textBg", "data-text-bg"),
 	BlockStylePlugin,
+	TextPanelPlugin.configure({ render: { afterEditable: TextPanel } }),
 ];

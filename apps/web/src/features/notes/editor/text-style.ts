@@ -10,6 +10,7 @@ import {
 	type SlateEditor,
 	type TElement,
 } from "platejs";
+import { createPlatePlugin } from "platejs/react";
 
 export const COLOURS = [
 	"gray",
@@ -84,3 +85,9 @@ export const setBlockColour = (
 
 export const setAlign = (editor: SlateEditor, align: Align, paths?: Path[]) =>
 	setOnBlocks(editor, "align", align === "left" ? null : align, paths);
+
+/** The small panel that the "/" menu opens for colours or alignment, at the cursor. */
+export const TextPanelPlugin = createPlatePlugin({
+	key: "textPanel",
+	options: { panel: null as "colour" | "align" | null },
+});

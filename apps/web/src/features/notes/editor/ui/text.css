@@ -268,3 +268,88 @@ html[data-theme="light"] {
 	background: var(--warn, #d9a520);
 	color: #111;
 }
+
+/* the "/" menu: three columns, on a phone a sheet from the bottom */
+.nt-slash.nt-slash {
+	width: min(640px, 94vw);
+	max-height: min(70vh, 440px);
+}
+.nt-slash-groups {
+	columns: 3;
+	column-gap: 0;
+}
+.nt-slash-groups > * {
+	break-inside: avoid;
+}
+.nt-slash-mark {
+	margin-left: auto;
+	padding-left: 8px;
+	font-size: 11px;
+	color: var(--fg-3, var(--fg));
+}
+.nt-slash-foot {
+	padding: 6px 12px 8px;
+	border-top: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--fg-3, var(--fg));
+}
+@media (max-width: 520px) {
+	/* the library places it with a style of its own, which only this outweighs */
+	:has(> .nt-slash) {
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		position: fixed !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		inset: auto 0 0 !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		transform: none !important;
+		/* biome-ignore lint/complexity/noImportantStyles: outweighs the library's own style */
+		min-width: 0 !important;
+	}
+	.nt-slash.nt-slash {
+		width: 100vw;
+		max-height: 55vh;
+		border-top: 1px solid var(--line-2, var(--line));
+		border-radius: 14px 14px 0 0;
+	}
+	.nt-slash-groups {
+		columns: 1;
+	}
+}
+
+/* colours or alignment, asked for from the "/" menu */
+.nt-panel {
+	position: fixed;
+	top: var(--y, 8px);
+	left: var(--x, 8px);
+	z-index: 1000;
+	padding: 8px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 9px;
+	background: var(--surface, Canvas);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+.nt-panel [role="menuitemradio"] {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 4px 8px;
+	border-radius: 6px;
+	font-size: 13px;
+}
+.nt-panel [role="menuitemradio"]:hover,
+.nt-panel [role="menuitemradio"][aria-checked="true"] {
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.nt-panel svg {
+	width: 16px;
+	height: 16px;
+}
+@media (max-width: 520px) {
+	.nt-panel {
+		top: auto;
+		right: 8px;
+		bottom: 72px;
+		left: 8px;
+	}
+}

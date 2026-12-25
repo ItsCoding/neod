@@ -115,8 +115,8 @@ function kindsOf(nodes: Node[], found = new Set<string>()): Set<string> {
 	return found;
 }
 
-/** Highlighting of code is a decoration worked out on screen; it is never stored. */
-const NEVER_STORED = ["code_syntax"];
+/** Highlighting of code and the marks of the search are worked out on screen; they are never stored. */
+const NEVER_STORED = ["code_syntax", "find"];
 
 beforeEach(() => installEditorDom());
 
@@ -137,6 +137,10 @@ describe("pages written before the upgrade, in the editor", () => {
 			"tabs",
 			"tab",
 			"tab_title",
+			"date",
+			"toc",
+			"textColor",
+			"textBg",
 		];
 		expect(
 			kit.filter((type) => !used.has(type) && !newer.includes(type)),
