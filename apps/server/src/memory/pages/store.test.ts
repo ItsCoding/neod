@@ -5,6 +5,7 @@ import {
 	memoryParagraphFact,
 	memoryParagraphVersion,
 } from "../../db/schema.js";
+import type { ParagraphChange } from "./store.js";
 import { makePages, type PagesHarness } from "./test-support.js";
 
 let h: PagesHarness;
@@ -207,7 +208,7 @@ describe("paragraphs", () => {
 	test("without a fact, without text or too long, nothing of the change is kept", () => {
 		const page = h.own("p1");
 		const fact = h.fact("p1", "The pond is filled in May");
-		const add = {
+		const add: ParagraphChange = {
 			type: "add",
 			page: page.id,
 			project: "p1",
@@ -215,7 +216,7 @@ describe("paragraphs", () => {
 			links: [],
 			facts: [fact.id],
 			level: "owner",
-		} as const;
+		};
 		for (const bad of [
 			{ ...add, facts: [] },
 			{ ...add, text: "" },

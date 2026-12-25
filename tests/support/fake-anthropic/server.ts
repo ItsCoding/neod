@@ -204,7 +204,7 @@ export async function startFakeAnthropic(
 	/** One request of a batch: answered from the same scripts as a single call. */
 	const batches = fakeBatches({
 		answer(params) {
-			const request = params as RecordedRequest["body"];
+			const request = params as unknown as RecordedRequest["body"];
 			const invalid =
 				validate(request) ??
 				(request.stream ? "stream: not supported in a batch" : undefined);
