@@ -217,10 +217,10 @@ export function createSearch(deps: {
 			).hits ?? [];
 
 		const facts: Found[] = [];
+		let factsTotal = 0;
 		if (kind !== "chat") {
 			const seen = new Set<string>();
 			for (const hit of await ask(FACT_DOCS)) {
-				if (facts.length === FACTS_SHOWN) break;
 				if (seen.has(hit.session)) continue;
 				seen.add(hit.session);
 				const fact = docs.fact(docId(hit.session));
@@ -229,8 +229,17 @@ export function createSearch(deps: {
 					fact.state !== "wrong" &&
 					(project === undefined || fact.project === project) &&
 					(device === undefined || factDevice(fact) === device)
-				)
-					facts.push(fact);
+				) {
+					factsTotal += 1;
+					if (facts.length < FACTS_SHOWN)
+						facts.push({
+							...fact,
+							// the index also gives what is only near: the screen keeps that apart
+							...(passageOf(fact.text, words).marks.length === 0 && {
+								nearest: true as const,
+							}),
+						});
+				}
 			}
 		}
 
@@ -252,17 +261,18 @@ export function createSearch(deps: {
 				});
 				chats.set(hit.session, passages);
 			}
+		const found = [...chats].flatMap(([session, [best, ...more]]) => {
+			const id = docId(session);
+			const chat = docs.chat(id);
+			return chat && best
+				? [{ chat: id, ...chat, best, more: more.slice(0, 20) }]
+				: [];
+		});
 		return {
 			facts,
-			chats: [...chats]
-				.flatMap(([session, [best, ...more]]) => {
-					const id = docId(session);
-					const chat = docs.chat(id);
-					return chat && best
-						? [{ chat: id, ...chat, best, more: more.slice(0, 20) }]
-						: [];
-				})
-				.slice(0, CHATS_SHOWN),
+			factsTotal,
+			chats: found.slice(0, CHATS_SHOWN),
+			chatsTotal: found.length,
 		};
 	}
 
@@ -384,6 +394,7 @@ export function createSearch(deps: {
 			return {
 				...empty,
 				...extra,
+				total: conversations.size,
 				conversations: page.map((entries) => {
 					const texts = new Set<string>();
 					const passages: Passage[] = [];

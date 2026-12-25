@@ -427,6 +427,8 @@ export type MemorySearchConversation = z.infer<typeof MemorySearchConversation>;
 
 export const MemorySearchReply = z.strictObject({
 	conversations: z.array(MemorySearchConversation).max(MEMORY_RESULTS_MAX),
+	/** How many conversations match in all, on every page. */
+	total: z.number().int().nonnegative().optional(),
 	/** The index is being rebuilt: older passages may be missing. */
 	rebuilding: z.boolean(),
 	/** Searched by words only: the model is loading, or not there. Absent: by words and meaning. */

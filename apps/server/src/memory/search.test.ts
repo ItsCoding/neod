@@ -459,6 +459,32 @@ describe("search in the app", () => {
 			chats: ["is nginx up?"],
 		};
 		await expect.poll(() => found()).toEqual(all);
+		// how many there are in all, beyond what is shown
+		for (let i = 0; i < 11; i++)
+			await app.run("memory.facts.add", {
+				project: project?.id,
+				kind: "fact",
+				text: `nginx note number ${i}`,
+			});
+		await expect
+			.poll(() => search({ q: "nginx" }))
+			.toMatchObject({
+				total: 1,
+				factsTotal: 12,
+				chatsTotal: 1,
+			});
+		const many = (await search({ q: "nginx" })) as MemoryAppSearchReply;
+		expect(many.facts).toHaveLength(10);
+		expect(many.facts?.every((f) => f.nearest === undefined)).toBe(true);
+		for (const one of (
+			await app.get<{ facts: { id: string; text: string }[] }>(
+				"memory.facts.list",
+				{},
+			)
+		).facts)
+			if (one.text.includes("note number"))
+				await app.run("memory.facts.delete", { ids: [one.id] });
+		await expect.poll(() => found()).toEqual(all);
 		expect(await found({ kind: "fact" })).toEqual({
 			...all,
 			conversations: 0,

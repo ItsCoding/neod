@@ -211,6 +211,8 @@ export type RememberReply = z.infer<typeof RememberReply>;
 
 /** A fact as the app lists it: with why the owner is asked to look at it, and where it comes from. */
 const FoundFact = MemoryFact.extend({
+	/** Found by meaning alone: none of the words stands in it. */
+	nearest: z.literal(true).optional(),
 	doubt: z.enum(["contradicts", "permission"]).nullable(),
 	/** The title of the conversation or chat it comes from; null: it is no longer kept. */
 	sourceTitle: z.string().nullable().optional(),
@@ -218,6 +220,9 @@ const FoundFact = MemoryFact.extend({
 
 /** The app's search: the conversations, and for the owner alone the facts and Assistant chats that match. */
 export const MemoryAppSearchReply = MemorySearchReply.extend({
+	/** How many there are in all; `facts` and `chats` hold the best of them. */
+	factsTotal: z.number().int().nonnegative().optional(),
+	chatsTotal: z.number().int().nonnegative().optional(),
 	facts: z.array(FoundFact).max(10).optional(),
 	chats: z
 		.array(
