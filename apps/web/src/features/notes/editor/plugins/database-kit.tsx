@@ -60,13 +60,15 @@ export const DatabasePlugin = createPlatePlugin({
 			const block = editor.api.block();
 			if (block?.[0].type !== DATABASE_BLOCK) return;
 			const [element, path] = block;
-			// Enter on the block goes into its table.
+			// Enter on the block goes into its table, board or list.
 			if (event.key === "Enter") {
-				const cell = editor.api
-					.toDOMNode(element)
-					?.querySelector<HTMLElement>(
-						'.db-table [tabindex="0"], .db-todo [data-row-main][tabindex="0"]',
-					);
+				const inside = editor.api.toDOMNode(element);
+				const cell =
+					inside?.querySelector<HTMLElement>(
+						'.db-table [tabindex="0"], .db-todo [data-row-main][tabindex="0"], .db-board [data-cell][tabindex="0"]',
+					) ??
+					// A board with no card yet.
+					inside?.querySelector<HTMLElement>(".db-board .db-newcard");
 				if (!cell) return;
 				event.preventDefault();
 				cell.focus();

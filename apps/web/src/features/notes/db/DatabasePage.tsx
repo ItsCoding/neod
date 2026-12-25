@@ -1524,6 +1524,7 @@ export function DatabasePage({
 						openPopup({ kind: "choices", anchor, column, option })
 					}
 					onColumn={(column) => groupBy(view.id, column)}
+					onLeave={place?.onLeave}
 					onOpen={(entry) =>
 						showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
 					}

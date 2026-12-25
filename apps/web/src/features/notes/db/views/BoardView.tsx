@@ -29,12 +29,11 @@ import { Skeleton } from "@/components/ui/empty";
 import { Menu } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
 import { deviceTimeZone } from "@/lib/format";
-import { statusThing } from "../../things/source";
 import { arrows } from "../CellEditor";
 import { CellPopup } from "../CellPopup";
 import { type CellContext, CellValue } from "../CellValue";
 import { newDbId } from "../ids";
-import { isShownType, type ShownColumn } from "../model";
+import type { ShownColumn } from "../model";
 import { moveBlocked } from "../query";
 import type { DbSnapshot, DbStore } from "../store";
 import {
@@ -48,6 +47,7 @@ import {
 	newCardValues,
 	withEmptyTarget,
 } from "./board-model";
+import { filled } from "./filled";
 import { GroupChooser } from "./GroupChooser";
 import { type CardDrag, useCardDrag } from "./use-card-drag";
 import "./board.css";
@@ -57,23 +57,6 @@ const keyOf = (lane: string): BoardKey => lane || null;
 const number = (n: number) => n.toLocaleString("en-GB");
 
 type Spot = { entry: string; lane: string };
-
-/** Whether a card has something to say under this column. */
-function filled(
-	entry: DbEntry,
-	column: DbColumn,
-	context: CellContext,
-): boolean {
-	if (!isShownType(column.type)) return false;
-	if (column.type === "status")
-		return statusThing(context.schema, entry, column) !== null;
-	const value = entry.values[column.id];
-	if (column.type === "checkbox") return value === true;
-	if (column.type === "choice")
-		return !!column.options?.some((o) => o.id === value);
-	if (Array.isArray(value)) return value.length > 0;
-	return value !== undefined && value !== "";
-}
 
 type CardActions = {
 	down(event: React.PointerEvent<HTMLElement>, spot: Spot): void;
@@ -190,6 +173,8 @@ export type BoardViewProps = {
 	onChoices(column: string, option: string, anchor: HTMLElement): void;
 	onColumn(column: string): void;
 	onStatus(): void;
+	/** A board in a note: the arrows leave it at the first and last card of a group. */
+	onLeave?(to: "up" | "down"): void;
 	/** Below the groups: what is said when there is nothing. */
 	children?: ReactNode;
 };
@@ -406,6 +391,7 @@ export function BoardView(props: BoardViewProps) {
 		if (step) {
 			const entry = group.entries[row + step];
 			if (entry) to = { entry: entry.id, lane: spot.lane };
+			else props.onLeave?.(step < 0 ? "up" : "down");
 		} else if (side) {
 			for (let i = at + side; groups[i]; i += side) {
 				const next = groups[i] as BoardGroup;

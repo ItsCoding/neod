@@ -34,6 +34,7 @@ import { MiniMonth } from "../MiniMonth";
 import type { ShownColumn } from "../model";
 import { moveSort } from "../query";
 import { PART } from "../store";
+import { filled } from "./filled";
 import {
 	type DueGroupView,
 	type DueView,
@@ -247,13 +248,7 @@ export function TodoView({
 			: null;
 		const at = group.entries.findIndex((e) => e.id === entry.id);
 		const stop = entry.id === tab ? 0 : -1;
-		const values = quiet.filter((c) =>
-			c.type === "status"
-				? true
-				: c.type === "checkbox"
-					? entry.values[c.id] === true
-					: entry.values[c.id] !== undefined,
-		);
+		const values = quiet.filter((c) => filled(entry, c, context));
 		return (
 			<li
 				className={clsx(
