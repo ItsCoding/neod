@@ -335,8 +335,12 @@ export const HelloReply = z.strictObject({
 			names: z.array(MemoryName).max(MEMORY_FOLDERS_MAX),
 			/** Folders answered Yes that are not to be imported. */
 			skip: z.array(MemoryLocalId).max(MEMORY_FOLDERS_MAX).optional(),
+			/** Another one for each time the owner starts the import: then the computer looks at everything again. */
+			run: Count,
 		})
 		.optional(),
+	/** The owner asked to see the names of this computer's claude-mem projects without a folder: it may tell them. */
+	claudeMemNames: z.literal(true).optional(),
 	/**
 	 * With `runningNotes`: how many milliseconds ago notes were switched on for this computer. Nothing written before that
 	 * moment is noted or summarised.

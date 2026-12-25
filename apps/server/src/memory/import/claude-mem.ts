@@ -39,6 +39,10 @@ const Computer = z.object({
 	names: z.record(z.string(), MemoryId),
 	/** Folders answered Yes that the owner unticked. */
 	skip: z.array(z.string()).default([]),
+	/** How many times the owner started the import. */
+	run: z.number().int().default(0),
+	/** The owner asked for the names of the projects without a folder. */
+	showNames: z.boolean().default(false),
 	found: ClaudeMemFound.nullable(),
 	progress: MemoryClaudeMemProgress.nullable(),
 });
@@ -49,8 +53,17 @@ const NEW: Computer = {
 	on: false,
 	names: {},
 	skip: [],
+	run: 0,
+	showNames: false,
 	found: null,
 	progress: null,
+};
+
+/** What a computer said, without the names of the projects it has no folder for. */
+const unnamed = (found: ClaudeMemFound | null): ClaudeMemFound | null => {
+	if (!found) return null;
+	const { names: _, ...rest } = found;
+	return rest;
 };
 
 /** What the route answers: the protocol's reply, or one of the two that are a status. */
@@ -60,6 +73,10 @@ export type ClaudeMemAnswer =
 export interface ClaudeMemImport {
 	/** For `hello`: what this computer is asked to import; undefined while the owner has not. */
 	wanted(device: string): ClaudeMemWanted | undefined;
+	/** For `hello`: whether the owner asked for the names of this computer's projects without a folder. */
+	namesAsked(device: string): boolean;
+	/** The computer tells the names from its next hello on. Throws `NeoError` as `start` does. */
+	showNames(device: string): void;
 	/** One request of a computer. `active`: whether it still has its access. */
 	receive(
 		device: string,
@@ -138,11 +155,27 @@ export function createClaudeMemImport(deps: {
 			.every((row) => row.answer === "yes");
 
 	const wanted = (device: string): ClaudeMemWanted | undefined => {
-		const { on, names, skip } = computer(device);
+		const { on, names, skip, run } = computer(device);
 		return on
-			? { names: Object.keys(names), ...(skip.length > 0 && { skip }) }
+			? { names: Object.keys(names), ...(skip.length > 0 && { skip }), run }
 			: undefined;
 	};
+
+	/** Throws unless this computer has its access and has said that claude-mem is there. */
+	function known(device: string): ClaudeMemFound {
+		const { found } = computer(device);
+		const has = db
+			.select({ id: memoryDevice.id })
+			.from(memoryDevice)
+			.where(and(eq(memoryDevice.id, device), isNull(memoryDevice.revokedAt)))
+			.get();
+		if (!has || !found)
+			throw new NeoError(
+				"NOT_FOUND",
+				"This computer has not said what claude-mem holds there",
+			);
+		return found;
+	}
 
 	type Batch = Extract<ClaudeMemImportRequest, { progress: unknown }>;
 	/** The project the batch goes into, or the answer that ends the request. Asked again after every wait. */
@@ -211,9 +244,19 @@ export function createClaudeMemImport(deps: {
 
 	return {
 		wanted,
+		namesAsked: (device) => computer(device).showNames,
+		showNames(device) {
+			known(device);
+			change(device, { showNames: true });
+		},
 		async receive(device, request, active) {
 			if ("found" in request) {
-				change(device, { found: request.found });
+				// names the owner did not ask for are not kept
+				change(device, {
+					found: computer(device).showNames
+						? request.found
+						: unnamed(request.found),
+				});
 				return { reply: { wanted: wanted(device) ?? null } };
 			}
 			const first = look(device, request);
@@ -271,6 +314,7 @@ export function createClaudeMemImport(deps: {
 									device: id,
 									found: of.found,
 									on: of.on,
+									showNames: of.showNames,
 									names: Object.entries(of.names).map(([name, project]) => ({
 										name,
 										project,
@@ -284,19 +328,9 @@ export function createClaudeMemImport(deps: {
 			return { computers, imported: running.imported.counts() };
 		},
 		start({ device, names, skip = [] }) {
-			const found = computer(device).found;
-			const has = db
-				.select({ id: memoryDevice.id })
-				.from(memoryDevice)
-				.where(and(eq(memoryDevice.id, device), isNull(memoryDevice.revokedAt)))
-				.get();
-			if (!has || !found)
-				throw new NeoError(
-					"NOT_FOUND",
-					"This computer has not said what claude-mem holds there",
-				);
+			const found = known(device);
 			for (const { name, project } of names) {
-				if (!found.unfiled.some((u) => u.name === name))
+				if (!found.names?.some((u) => u.name === name))
 					throw new NeoError("NOT_FOUND", "No such claude-mem project");
 				if (!mayTake(device, project))
 					throw new NeoError(
@@ -308,11 +342,17 @@ export function createClaudeMemImport(deps: {
 				on: true,
 				names: Object.fromEntries(names.map((n) => [n.name, n.project])),
 				skip,
+				run: computer(device).run + 1,
 				progress: null,
 			});
 		},
 		stop(device) {
-			if (read()[device]) change(device, { on: false });
+			if (read()[device])
+				change(device, {
+					on: false,
+					showNames: false,
+					found: unnamed(computer(device).found),
+				});
 		},
 		remove(project) {
 			offAll();

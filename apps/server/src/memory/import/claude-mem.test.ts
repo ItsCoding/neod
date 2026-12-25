@@ -90,17 +90,33 @@ async function computer({
 		(await folder.hello()).json() as {
 			projects: { yesAt?: number }[];
 			claudeMem?: { names: string[] };
+			claudeMemNames?: boolean;
 		};
 	const post = (body: unknown) => app.post("import", body, made.token);
-	const found = (unfiled: { name: string; notes: number }[] = []) =>
+	/** What the computer says it has; names as it sends them, asked for or not. */
+	const report = (names?: { name: string; notes: number }[]) =>
 		post({
 			v: 1,
 			found: {
 				total: 4,
 				folders: [{ localId: folder.localId, notes: 3 }],
-				unfiled,
+				unfiled: names?.length ?? 0,
+				...(names && { names }),
 			},
 		});
+	const showNames = async () => {
+		await app.confirm();
+		await app.run("memory.imports.claudeMem.showNames", {
+			device: made.device,
+		});
+	};
+	/** With names: the owner asked for them first. */
+	const found = async (names: { name: string; notes: number }[] = []) => {
+		if (names.length === 0) return report();
+		await report();
+		await showNames();
+		return report(names);
+	};
 	const send = async (body: Record<string, unknown> = {}) => {
 		const yesAt = (await heard()).projects[0]?.yesAt;
 		return post({
@@ -122,7 +138,17 @@ async function computer({
 			...(skip && { skip }),
 		});
 	};
-	return { ...made, folder, heard, post, found, send, start };
+	return {
+		...made,
+		folder,
+		heard,
+		post,
+		report,
+		showNames,
+		found,
+		send,
+		start,
+	};
 }
 
 /** A computer that said what it has and was switched on. */
@@ -174,8 +200,13 @@ describe("who is asked to import", () => {
 		});
 		expect(refused.status).not.toBe(200);
 		await laptop.start();
-		expect((await laptop.heard()).claudeMem).toEqual({ names: [] });
-		expect((await laptop.found()).json()).toEqual({ wanted: { names: [] } });
+		expect((await laptop.heard()).claudeMem).toEqual({ names: [], run: 1 });
+		expect((await laptop.found()).json()).toEqual({
+			wanted: { names: [], run: 1 },
+		});
+		// started anew, the computer is to look at everything again
+		await laptop.start();
+		expect((await laptop.heard()).claudeMem).toEqual({ names: [], run: 2 });
 		expect((await laptop.send(all)).json()).toEqual(counted({ stored: 3 }));
 		expect(rows()).toHaveLength(3);
 	});
@@ -196,6 +227,53 @@ describe("who is asked to import", () => {
 		expect((await laptop.send(all)).json()).toEqual({ off: true });
 		expect((await laptop.heard()).claudeMem).toBeUndefined();
 		expect(rows()).toHaveLength(0);
+	});
+});
+
+describe("names of projects without a folder", () => {
+	const named = [{ name: "old-pump", notes: 2 }];
+	const of = async (device: string) =>
+		(await status()).computers.find((c) => c.device === device);
+
+	test("are kept only after the owner asked for them, and asking takes the password", async () => {
+		const laptop = await computer();
+		// a computer that sends them unasked: they are not kept
+		await laptop.report(named);
+		expect((await of(laptop.device))?.found).toEqual({
+			total: 4,
+			folders: [{ localId: laptop.folder.localId, notes: 3 }],
+			unfiled: 1,
+		});
+		expect((await of(laptop.device))?.showNames).toBe(false);
+		expect((await laptop.heard()).claudeMemNames).toBeUndefined();
+		const refused = await app.session.mutate(
+			"memory.imports.claudeMem.showNames",
+			{ device: laptop.device },
+		);
+		expect(refused.status).not.toBe(200);
+		await laptop.showNames();
+		expect((await laptop.heard()).claudeMemNames).toBe(true);
+		await laptop.report(named);
+		expect((await of(laptop.device))?.found?.names).toEqual(named);
+	});
+
+	test("are forgotten and no longer asked for once the owner stops the import", async () => {
+		const laptop = await computer();
+		await laptop.found(named);
+		await laptop.start();
+		await app.run("memory.imports.claudeMem.stop", { device: laptop.device });
+		expect((await of(laptop.device))?.found).not.toHaveProperty("names");
+		expect((await laptop.heard()).claudeMemNames).toBeUndefined();
+	});
+
+	test("cannot be asked for of a computer that never said claude-mem is there", async () => {
+		const laptop = await computer();
+		await app.confirm();
+		const refused = await app.session.mutate(
+			"memory.imports.claudeMem.showNames",
+			{ device: laptop.device },
+		);
+		expect(refused.status).toBe(404);
 	});
 });
 
@@ -235,7 +313,10 @@ describe("only what the owner said Yes to", () => {
 			laptop.post({ v: 1, name: "old-pump", progress, notes: all.notes });
 		expect((await byName()).json()).toEqual({ stop: true, answer: null });
 		await laptop.start([{ name: "old-pump", project }]);
-		expect((await laptop.heard()).claudeMem).toEqual({ names: ["old-pump"] });
+		expect((await laptop.heard()).claudeMem).toEqual({
+			names: ["old-pump"],
+			run: 2,
+		});
 		expect((await byName()).json()).toEqual(counted({ stored: 2 }));
 		expect(rows().map((row) => row.projectId)).toEqual([project, project]);
 		// the owner said No to the folder of this project: nothing more comes into it by a name either
@@ -249,6 +330,7 @@ describe("only what the owner said Yes to", () => {
 		expect((await laptop.heard()).claudeMem).toEqual({
 			names: [],
 			skip: [laptop.folder.localId],
+			run: 2,
 		});
 		expect((await laptop.send(all)).json()).toEqual({
 			stop: true,

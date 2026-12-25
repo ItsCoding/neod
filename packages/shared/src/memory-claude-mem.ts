@@ -41,17 +41,23 @@ export const ClaudeMemSummaryInput = z.strictObject({
 export type ClaudeMemSummaryInput = z.infer<typeof ClaudeMemSummaryInput>;
 
 /**
- * What the computer has: all notes of claude-mem, those of each folder answered Yes, and the projects of claude-mem whose
- * folder it no longer finds, by name. Folders answered anything else are not named, here or anywhere.
+ * What the computer has: all notes of claude-mem, those of each folder answered Yes, and of the projects of claude-mem
+ * whose folder it no longer finds how many there are. Their names only after the owner asked for them (`claudeMemNames`
+ * in the hello), and never one of a folder the computer knows as not answered Yes. Folders answered anything else are not
+ * named, here or anywhere.
  */
 export const ClaudeMemFound = z.strictObject({
 	total: Count,
 	folders: z
 		.array(z.strictObject({ localId: MemoryLocalId, notes: Count }))
 		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX),
-	unfiled: z
+	unfiled: Count,
+	names: z
 		.array(z.strictObject({ name: MemoryName, notes: Count }))
-		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX),
+		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX)
+		.optional(),
+	/** claude-mem there answers in a way neod cannot read, so nothing is imported from it. */
+	stopped: z.literal(true).optional(),
 });
 export type ClaudeMemFound = z.infer<typeof ClaudeMemFound>;
 
@@ -63,6 +69,12 @@ export const ClaudeMemProgress = z.strictObject({
 	leftKind: Count,
 	/** Notes and summaries with nothing in them. */
 	leftEmpty: Count,
+	/** Written before what the folder's Yes takes. */
+	leftOlder: Count.optional(),
+	/** Notes that name a file outside the project's folder. */
+	leftOutside: Count.optional(),
+	/** Notes and summaries that read like a permission. */
+	leftUnsafe: Count.optional(),
 });
 export type ClaudeMemProgress = z.infer<typeof ClaudeMemProgress>;
 
@@ -143,6 +155,8 @@ export const MemoryClaudeMem = z.strictObject({
 			found: ClaudeMemFound.nullable(),
 			/** The import is switched on. */
 			on: z.boolean(),
+			/** The owner asked to see the names of the projects without a folder. */
+			showNames: z.boolean(),
 			/** Claude-mem projects without a folder that the owner gave a project. */
 			names: z.array(z.strictObject({ name: MemoryName, project: MemoryId })),
 			/** Folders answered Yes that the owner left out. */

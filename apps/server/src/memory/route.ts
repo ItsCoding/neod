@@ -166,7 +166,7 @@ export interface MemoryRouteDeps {
 	/** Where its notes and summaries go, and where a session's start takes them from. */
 	running: Pick<RunningNotes, "add" | "recent">;
 	/** The import of claude-mem; without it there is none. */
-	claudeMem?: Pick<ClaudeMemImport, "wanted" | "receive">;
+	claudeMem?: Pick<ClaudeMemImport, "wanted" | "namesAsked" | "receive">;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -279,6 +279,9 @@ export function registerMemoryRoute(
 				notesFor: Math.max(0, clock() - deps.notesSince(device.id)),
 			}),
 			...(wanted && { claudeMem: wanted }),
+			...(deps.claudeMem?.namesAsked(device.id) && {
+				claudeMemNames: true as const,
+			}),
 		} satisfies HelloReply);
 	}
 

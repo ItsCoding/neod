@@ -642,6 +642,14 @@ const claudeMem = router({
 	status: panelOnly
 		.output(MemoryClaudeMem)
 		.query(({ ctx }) => memoryOf(ctx).claudeMem.status()),
+	// the computer then tells the names of its projects without a folder: it sends more, so it asks for the password
+	showNames: panelOnly
+		.input(z.strictObject({ device: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			consumeConfirmation(ctx);
+			memoryOf(ctx).claudeMem.showNames(input.device);
+			audit(ctx, "memory.claudemem.names", input.device);
+		}),
 	// what sends more asks for the password
 	start: panelOnly.input(MemoryClaudeMemStart).mutation(({ ctx, input }) => {
 		consumeConfirmation(ctx);

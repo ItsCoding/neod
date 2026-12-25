@@ -1105,7 +1105,7 @@ test("what was imported from claude-mem is nowhere once its project's conversati
 		found: {
 			total: 2,
 			folders: [{ localId: folder.localId, notes: 2 }],
-			unfiled: [],
+			unfiled: 0,
 		},
 	});
 	await app.confirm();
