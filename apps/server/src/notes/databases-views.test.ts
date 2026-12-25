@@ -322,6 +322,46 @@ describe("tick", () => {
 		expect(await b.value(one)).toBe(b.doing);
 	});
 
+	test("a choice: the step to done by hand, within minutes of other steps, gives the one right before it", async () => {
+		const b = await board();
+		const one = await b.t.add(b.id, "one", { values: { [b.status]: b.idea } });
+		await b.set(one, b.doing);
+		await b.set(one, b.done);
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.doing);
+		// Again from another window, after going back and forth.
+		await b.set(one, b.idea);
+		await b.t.start().dbs.change({
+			id: b.id,
+			commandId: cid(),
+			commands: [
+				{ op: "entry.set", entry: one, column: b.status, value: b.done },
+			],
+		});
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.idea);
+	});
+
+	test("a choice: also after the step to done was undone and redone", async () => {
+		const b = await board();
+		const one = await b.t.add(b.id, "one", { values: { [b.status]: b.idea } });
+		await b.set(one, b.doing);
+		const undo = (inverses: unknown[]) =>
+			b.t.dbs.change({
+				id: b.id,
+				commandId: cid(),
+				commands: inverses,
+				undo: true,
+			});
+		const ticked = await b.set(one, b.done);
+		const undone = await undo(ticked.inverses);
+		expect(await b.value(one)).toBe(b.doing);
+		await undo(undone.inverses);
+		expect(await b.value(one)).toBe(b.done);
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.doing);
+	});
+
 	test("a choice: without one from before it is emptied", async () => {
 		const b = await board();
 		const fresh = await b.t.add(b.id, "made done", {

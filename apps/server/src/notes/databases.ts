@@ -1074,6 +1074,7 @@ export function createNoteDatabases(deps: {
 			} as NotesDbRestored;
 
 		const removed = touched.entries.filter((e) => !state.entries.has(e));
+		const toTick = dbDone(state.schema);
 		const pages = client.transaction(() => {
 			// An entry that is gone takes its list along.
 			changeLists.forget(id, removed);
@@ -1083,6 +1084,9 @@ export function createNoteDatabases(deps: {
 				touched.changes.filter((c) => !gone.has(c.entry)),
 				device,
 				typing && !undo,
+				toTick.ok
+					? { column: toTick.column.id, value: toTick.option ?? true }
+					: undefined,
 			);
 			for (const entryId of touched.entries) {
 				const entry = state.entries.get(entryId);
