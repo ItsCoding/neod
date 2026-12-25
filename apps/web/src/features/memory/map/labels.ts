@@ -61,6 +61,8 @@ export function short(text: string, limit: number): string {
 
 /** No name is wider: emoji and wide scripts take more room a character. */
 const WIDEST = 240;
+/** The shorter form of an important name that found no place. */
+const SHORT = 12;
 
 const CELL = 64;
 
@@ -117,35 +119,45 @@ export function placeLabels(
 		if (placed.length >= max && rank < 99) break;
 		if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
 		const strong = rank >= 80;
-		let text = whole;
-		let w = measure(text, strong);
-		for (let limit = [...graphemes.segment(whole)].length; w > WIDEST; ) {
-			limit = Math.floor(limit * 0.75);
-			if (limit < 2) break;
-			text = short(whole, limit);
-			w = measure(text, strong);
-		}
-		const inset = (v: number) => clamp(v, w / 2 + 4, size.w - w / 2 - 4);
-		const spots = (
-			[
-				[inset(x), y + r + 12],
-				[inset(x), y - r - 5],
-				[x + r + 4 + w / 2, y + 4],
-				[x - r - 4 - w / 2, y + 4],
-				...also.map(([ax, ay]) => [inset(ax), ay] as const),
-			] as const
-		).map(([sx, sy]) => ({
-			x: sx,
-			y: sy,
-			box: [sx - w / 2 - 3, sy - 11, sx + w / 2 + 3, sy + 4] as Box,
-		}));
+		/** The name cut to a width the map takes, with its places. */
+		const tried = (name: string) => {
+			let text = name;
+			let w = measure(text, strong);
+			for (let limit = [...graphemes.segment(name)].length; w > WIDEST; ) {
+				limit = Math.floor(limit * 0.75);
+				if (limit < 2) break;
+				text = short(name, limit);
+				w = measure(text, strong);
+			}
+			const inset = (v: number) => clamp(v, w / 2 + 4, size.w - w / 2 - 4);
+			const spots = (
+				[
+					[inset(x), y + r + 12],
+					[inset(x), y - r - 5],
+					[x + r + 4 + w / 2, y + 4],
+					[x - r - 4 - w / 2, y + 4],
+					...also.map(([ax, ay]) => [inset(ax), ay] as const),
+				] as const
+			).map(([sx, sy]) => ({
+				text,
+				x: sx,
+				y: sy,
+				box: [sx - w / 2 - 3, sy - 11, sx + w / 2 + 3, sy + 4] as Box,
+			}));
+			return spots;
+		};
 		const within = (box: Box) =>
 			box[0] >= 0 && box[2] <= size.w && box[1] >= 0 && box[3] <= size.h;
-		const free = spots.find(
-			(s) => within(s.box) && !texts.hits(s.box) && !solid.hits(s.box, id),
-		);
+		const spots = tried(whole);
+		const free = (some: typeof spots) =>
+			some.find(
+				(s) => within(s.box) && !texts.hits(s.box) && !solid.hits(s.box, id),
+			);
+		// a project's or a bubble's name is worth a shorter form before it is left out
+		const found =
+			free(spots) ?? (strong ? free(tried(short(whole, SHORT))) : undefined);
 		const spot =
-			free ??
+			found ??
 			(rank >= 99
 				? (spots.find((s) => within(s.box) && !texts.hits(s.box)) ?? spots[0])
 				: undefined);
@@ -153,12 +165,12 @@ export function placeLabels(
 		texts.add(spot.box);
 		placed.push({
 			id,
-			text,
+			text: spot.text,
 			x: spot.x,
 			y: spot.y,
 			box: spot.box,
 			strong: strong || rank >= 99,
-			plate: !free,
+			plate: !found,
 		});
 	}
 	return placed;
