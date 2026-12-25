@@ -4,6 +4,7 @@ import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
+import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { plural } from "./model";
 import { openable, visible } from "./safe-text";
@@ -212,6 +213,7 @@ export function LastWeek({
 	project: (id: string) => string;
 }) {
 	const toast = useToast();
+	const assistant = useFeatures()?.includes("assistant") ?? false;
 	const from = addDays(thisWeek, -7);
 	const ask = useMutation({
 		mutationFn: () =>
@@ -262,6 +264,13 @@ export function LastWeek({
 						</button>
 					</div>
 					<Answer week={week} project={project} />
+					{assistant ? (
+						<p className="mt8">
+							<a className="btn btn-link" href="/assistant/new">
+								Ask the Assistant something else
+							</a>
+						</p>
+					) : null}
 				</section>
 			) : null}
 		</div>

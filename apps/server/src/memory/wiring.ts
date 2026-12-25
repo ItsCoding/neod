@@ -355,6 +355,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		secrets: deps.secrets,
 		activity,
 		fetch: deps.githubFetch,
+		collected: () => activityViews.settings().collect.prs,
 		clock,
 		log,
 	});

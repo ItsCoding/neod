@@ -48,7 +48,7 @@ export function CountNoSwitch() {
 		<>
 			<Switch
 				label="Count tokens of folders you answered No"
-				desc="Sums per hour and model of each computer. No folder, no name, no path, no content. Folders you have not answered send nothing."
+				desc="Sums per hour and model of each computer. No folder, no name, no path, no content. Folders you have not answered send no counts."
 				checked={on}
 				onChange={(event) => void set(event.target.checked)}
 			/>

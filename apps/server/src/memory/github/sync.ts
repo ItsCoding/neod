@@ -50,6 +50,8 @@ export function createGithub(deps: {
 	activity: Activity;
 	/** Absent: nothing is ever asked (the mock host). */
 	fetch?: typeof fetch;
+	/** Whether the owner collects pull requests (Timeline's switch); while not, nothing is asked. */
+	collected?(): boolean;
 	clock: () => number;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }): Github {
@@ -255,7 +257,7 @@ export function createGithub(deps: {
 	}
 
 	async function round(all: boolean) {
-		if (!client) return;
+		if (!client || deps.collected?.() === false) return;
 		for (const repo of githubRepos(db)) {
 			if (!keys.state().on) return;
 			if (all || due(repo.project)) await check(repo);

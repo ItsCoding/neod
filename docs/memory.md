@@ -346,7 +346,7 @@ can be wrong: check the sources.
 
 ### Pull requests from GitHub
 
-Off until you switch it on. neod then asks `api.github.com` about the pull requests of the GitHub repositories of projects
+Off until you switch it on, and silent while "Pull requests" is switched off under Timeline. neod then asks `api.github.com` about the pull requests of the GitHub repositories of projects
 you answered **Yes**, with the token of a stack made from that repository, or with a key of your own: a fine-grained personal
 access token with the one permission **Pull requests: read**, for the repositories you choose (one key per account or
 organisation). Only pull requests the key's account opened or a computer saw are kept. Their titles and states are for you
@@ -370,7 +370,7 @@ A line under Attention on Home can say that a limit is expected to run out, or i
 
 While **Count tokens of folders you answered No** is on (it is, unless you switch it off), such a folder sends sums per hour
 and model, and nothing else: no folder, name, path, session or content. It does show neod when a computer was used. Switching
-it off works at once; neod then offers to delete what was counted. Folders you have not answered send nothing.
+it off works at once; neod then offers to delete what was counted. Folders you have not answered send no counts.
 
 ## Agent files
 

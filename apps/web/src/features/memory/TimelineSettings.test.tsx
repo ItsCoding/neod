@@ -115,7 +115,7 @@ describe("the settings of timeline and usage", () => {
 			name: "Count tokens of folders you answered No",
 		});
 		expect(usage.textContent).toContain(
-			"Sums per hour and model of each computer. No folder, no name, no path, no content. Folders you have not answered send nothing.",
+			"Sums per hour and model of each computer. No folder, no name, no path, no content. Folders you have not answered send no counts.",
 		);
 		expect((count as HTMLInputElement).checked).toBe(true);
 		await user.click(count);

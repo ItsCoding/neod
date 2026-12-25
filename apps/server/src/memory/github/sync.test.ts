@@ -25,6 +25,8 @@ const LOG: string[] = [];
 let dir: string;
 let db: Db;
 let clock: number;
+/** Pull requests are collected (Timeline's own switch). */
+let collected: boolean;
 let secrets: SecretStore;
 let activity: Activity;
 let github: Github;
@@ -58,9 +60,11 @@ beforeEach(() => {
 		secrets,
 		activity,
 		fetch: fake.fetch,
+		collected: () => collected,
 		clock: () => clock,
 		log: (message, detail) => LOG.push(`${message} ${JSON.stringify(detail)}`),
 	});
+	collected = true;
 	db.$client
 		.prepare(
 			"insert into memory_device (id, name, platform, token_id, created_at) values ('d1', 'laptop', 'linux', 't1', 1)",
@@ -134,6 +138,16 @@ describe("what is asked", () => {
 		await github.checkNow();
 		expect(fake.asked).toEqual([]);
 		expect(github.status().on).toBe(false);
+	});
+
+	test("with pull requests switched off under Timeline nothing is asked", async () => {
+		collected = false;
+		await on();
+		await github.checkNow();
+		expect(fake.asked).toEqual([]);
+		collected = true;
+		await later();
+		expect(fake.asked.length).toBeGreaterThan(0);
 	});
 
 	test("no key asks nothing, not even for a public repository", async () => {

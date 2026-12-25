@@ -151,6 +151,36 @@ describe("what did I do last week", () => {
 		expect(screen.getByText(text)).toBeTruthy();
 	});
 
+	test("beside the answer the Assistant can be asked something else", async () => {
+		api.features.list.query.mockResolvedValue(["memory", "assistant"]);
+		api.memory.timeline.answer.mutate.mockResolvedValue({
+			counts,
+			sources: [source("Break PDF pages by row")],
+			written: null,
+			why: "off",
+		});
+		await ask();
+		expect(
+			(
+				await screen.findByRole("link", {
+					name: "Ask the Assistant something else",
+				})
+			).getAttribute("href"),
+		).toBe("/assistant/new");
+	});
+
+	test("without the Assistant there is no such link", async () => {
+		api.memory.timeline.answer.mutate.mockResolvedValue({
+			counts,
+			sources: [source("Break PDF pages by row")],
+			written: null,
+			why: "off",
+		});
+		await ask();
+		expect(await screen.findByText("Break PDF pages by row")).toBeTruthy();
+		expect(screen.queryByText("Ask the Assistant something else")).toBeNull();
+	});
+
 	test("a week with nothing says so", async () => {
 		api.memory.timeline.answer.mutate.mockResolvedValue({
 			counts: [],

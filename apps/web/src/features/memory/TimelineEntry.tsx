@@ -302,8 +302,9 @@ export function EntryRow({
 				<div className="tl-meta">
 					<Who ctx={ctx} project={entry.project} device={null} />
 					<span>{FACT_KIND[entry.factKind]}</span>
-					{entry.level === "guess" ? <Badge kind="warn">A guess</Badge> : null}
-					{entry.level === "seen" ? <span>seen, not typed by you</span> : null}
+					{entry.level === "guess" ? (
+						<Badge kind="warn">A guess</Badge>
+					) : null}{" "}
 				</div>
 			</Row>
 		);
