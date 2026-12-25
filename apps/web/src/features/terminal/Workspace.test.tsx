@@ -58,6 +58,7 @@ const mocks = vi.hoisted(() => ({
 	clipList: vi.fn(),
 	clipClear: vi.fn(),
 	targets: vi.fn(),
+	create: vi.fn(),
 	kill: vi.fn(),
 	remove: vi.fn(),
 	accessMine: vi.fn(),
@@ -91,6 +92,7 @@ vi.mock("@/lib/trpc", () => ({
 				watch: { subscribe: mocks.watch },
 				kill: { mutate: mocks.kill },
 				remove: { mutate: mocks.remove },
+				create: { mutate: mocks.create },
 			},
 			settings: {
 				get: { query: mocks.settingsGet },
@@ -189,6 +191,7 @@ const vmTarget = (state: "available" | "stopped" | "unreachable") =>
 const ID = "abcde12345";
 const OTHER = "fghij67890";
 const SETTINGS = {
+	templates: [],
 	autoDetach: false,
 	autoDetachMin: 30,
 	scrollbackLines: 5000,
@@ -423,14 +426,39 @@ describe("in a desktop window", () => {
 		expect(screen.getByRole("button", { name: "Detach" })).toBeTruthy();
 	});
 
-	it("New session and Sessions in the title bar go through the window's own navigation, not a page load", async () => {
+	it("+ in the title bar starts at once on the target in front, and opens it in this window", async () => {
 		const user = userEvent.setup();
+		mocks.create.mockReset().mockResolvedValue(session({ id: "newsess000" }));
 		const router = renderWorkspace({}, fakeWindow());
 		await live();
 		const bar = within(screen.getByTestId("title-bar"));
-		await user.click(await bar.findByRole("link", { name: "New session" }));
-		expect(router.state.location.pathname).toBe("/terminal/new");
-		await user.click(bar.getByRole("link", { name: /^Sessions/ }));
+		await user.dblClick(
+			await bar.findByRole("button", { name: "New session" }),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/newsess000"),
+		);
+		// a double click starts one
+		expect(mocks.create).toHaveBeenCalledTimes(1);
+		expect(mocks.create).toHaveBeenCalledWith({
+			target: "host",
+			name: "This host",
+			named: false,
+		});
+	});
+
+	it("the arrow's list goes to the start screen and the options through the window's own navigation", async () => {
+		const user = userEvent.setup();
+		const router = renderWorkspace({}, fakeWindow());
+		await live();
+		const arrow = within(screen.getByTestId("title-bar")).getByRole("button", {
+			name: "Choose where to start a session",
+		});
+		await user.click(arrow);
+		expect(
+			await screen.findByRole("option", { name: /Same as this tab/ }),
+		).toBeTruthy();
+		await user.click(screen.getByRole("option", { name: "Start screen" }));
 		expect(router.state.location.pathname).toBe("/terminal/sessions");
 	});
 
@@ -2041,7 +2069,7 @@ describe("connection loss", () => {
 });
 
 describe("tabs and toolbar", () => {
-	it("lists the open sessions, links to the manager and opens another tab", async () => {
+	it("lists the open sessions, offers + and opens another tab", async () => {
 		const user = userEvent.setup();
 		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
 		const router = renderWorkspace();
@@ -2054,9 +2082,7 @@ describe("tabs and toolbar", () => {
 				.getByRole("img")
 				.getAttribute("aria-label"),
 		).toBe("Running: controlling here");
-		expect(
-			screen.getByRole("link", { name: /Sessions/ }).getAttribute("href"),
-		).toBe("/terminal/sessions");
+		expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
 		await user.click(tabs[0] as HTMLElement);
 		expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`);
 	});

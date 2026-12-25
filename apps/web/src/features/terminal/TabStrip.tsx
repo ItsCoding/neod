@@ -7,10 +7,10 @@ import {
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import clsx from "clsx";
 import {
-	type ComponentProps,
 	type CSSProperties,
 	type KeyboardEvent,
 	type PointerEvent,
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -19,12 +19,12 @@ import {
 } from "react";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import { isPlainClick, NavLink } from "@/components/shell/nav";
 import { useLayer } from "@/components/ui/layer";
 import { useToast } from "@/components/ui/toast";
 import { Tip } from "@/components/ui/tooltip";
 import { DRAG_THRESHOLD } from "@/features/desktop/limits";
 import { trpcClient } from "@/lib/trpc";
+import { useTerminalCommands } from "./commands";
 import { nameError } from "./names";
 import { useSessionContext, useSessionTitles } from "./session-info";
 import { type SessionEntry, sessionEntries } from "./session-menu";
@@ -100,32 +100,6 @@ export function SilentMark() {
 			<Icon name="alert-triangle" size="xs" />
 			<span className="sr-only">Not responding</span>
 		</span>
-	);
-}
-
-/** A link of the strip: the page's own navigation when it is given one (the strip is in a title bar), else a plain `NavLink`. */
-function StripLink({
-	href,
-	onNavigate,
-	onClick,
-	...props
-}: ComponentProps<"a"> & {
-	href: string;
-	onNavigate: ((href: string) => void) | undefined;
-}) {
-	if (!onNavigate) return <NavLink href={href} onClick={onClick} {...props} />;
-	return (
-		<a
-			href={href}
-			// `onClick` is the tooltip's (the link sits in a `Tip`): it runs first, then the click is the page's navigation.
-			onClick={(event) => {
-				onClick?.(event);
-				if (event.defaultPrevented || !isPlainClick(event)) return;
-				event.preventDefault();
-				onNavigate(href);
-			}}
-			{...props}
-		/>
 	);
 }
 
@@ -535,8 +509,8 @@ function MenuRow({
 }
 
 /**
- * Tabs of this window's sessions, a new-session link and the link to the sessions manager. Tabs are reordered by dragging,
- * renamed in place and have a context menu. Closing and killing ask (the page does). Nothing here ends a session.
+ * Tabs of this window's sessions and "+" with its arrow (`newTab`). Tabs are reordered by dragging, renamed in place and have
+ * a context menu. Closing and killing ask (the page does). Nothing here ends a session.
  */
 export function TabStrip({
 	currentId,
@@ -550,10 +524,9 @@ export function TabStrip({
 	onReorder,
 	moves,
 	windowNumber,
-	onNavigate,
 	colourOf,
-	newHref = "/terminal/new",
-	sessionsHref = "/terminal/sessions",
+	newTab,
+	commandWindow,
 }: {
 	currentId: string;
 	tabs: readonly string[];
@@ -574,15 +547,12 @@ export function TabStrip({
 	moves?: TabMoves | undefined;
 	/** This window's number, shown at the right of its title bar. */
 	windowNumber?: number | undefined;
-	/**
-	 * In a window's title bar the strip sits outside the window's router: its links go through the page's own `go`. Without
-	 * it (the classic view) they are ordinary links of the page.
-	 */
-	onNavigate?: (href: string) => void;
 	/** The colour of a target's tabs, by target id. */
 	colourOf?: (target: string) => Color | undefined;
-	newHref?: string;
-	sessionsHref?: string;
+	/** "+" and its arrow (`NewTabButton`). */
+	newTab?: ReactNode;
+	/** The Terminal window whose keyboard commands move and close these tabs; absent without desktop keys. */
+	commandWindow?: string | undefined;
 }) {
 	const toast = useToast();
 	const layer = useLayer();
@@ -606,6 +576,33 @@ export function TabStrip({
 				})
 			: [];
 	};
+	// The keys of card 14, 3.6. With no tab in front, next and previous open the first and the last.
+	const at = shown.indexOf(currentId);
+	const step = (to: number) => () => {
+		const id = shown.at(to % shown.length);
+		if (id && id !== currentId) onOpen(id);
+	};
+	useTerminalCommands(commandWindow ?? "", {
+		...(commandWindow && shown.length > 0
+			? { next: step(at + 1), previous: step(at < 0 ? -1 : at - 1) }
+			: undefined),
+		...(commandWindow && at >= 0
+			? {
+					close: () => onClose(currentId),
+					"move-left": () => {
+						const before = shown[at - 1];
+						if (before) onReorder(currentId, before);
+					},
+					"move-right": () => {
+						if (at < shown.length - 1)
+							onReorder(currentId, shown[at + 2] ?? null);
+					},
+					...(moves
+						? { undock: () => void moves.toNewWindow(currentId, undefined) }
+						: undefined),
+				}
+			: undefined),
+	});
 	const drag = useTabDrag(shown, onReorder, moves);
 	const dragged = drag.draggedId ? byId.get(drag.draggedId) : undefined;
 	const release = drag.release;
@@ -915,25 +912,7 @@ export function TabStrip({
 					<Icon name="chevron-right" size="sm" />
 				</button>
 			) : null}
-			<Tip text="New session">
-				<StripLink
-					href={newHref}
-					onNavigate={onNavigate}
-					className="btn btn-ghost btn-sm btn-icon trm-plus"
-					aria-label="New session"
-				>
-					<Icon name="plus" />
-				</StripLink>
-			</Tip>
-			<StripLink
-				href={sessionsHref}
-				onNavigate={onNavigate}
-				className="btn btn-sm trm-sess-btn"
-			>
-				<Icon name="list" size="sm" />
-				<span>Sessions</span>
-				{sessions ? <span className="count">{sessions.length}</span> : null}
-			</StripLink>
+			{newTab}
 			{windowNumber === undefined ? null : (
 				<span className="trm-winno">Window {windowNumber}</span>
 			)}

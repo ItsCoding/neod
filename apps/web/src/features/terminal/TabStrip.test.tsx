@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
+import { hasTerminalCommand, runTerminalCommand } from "./commands";
 import { TabStrip } from "./TabStrip";
 import { DEVICE, PHONE, session } from "./test-socket";
 
@@ -35,7 +42,6 @@ function renderStrip(over: Partial<ComponentProps<typeof TabStrip>> = {}) {
 		onClose: vi.fn(),
 		onKill: vi.fn(),
 		onReorder: vi.fn(),
-		onNavigate: vi.fn(),
 		...over,
 	} satisfies ComponentProps<typeof TabStrip>;
 	render(
@@ -466,19 +472,48 @@ describe("TabStrip reorder", () => {
 });
 
 describe("TabStrip window", () => {
-	it("says which window it is, and links where the page says", () => {
+	it("says which window it is, and shows the + it is given right of the tabs", () => {
 		renderStrip({
 			windowNumber: 2,
-			newHref: "/terminal/new?instance=w1",
-			sessionsHref: "/terminal/sessions?instance=w1",
+			newTab: <button type="button">New session</button>,
 		});
 		expect(screen.getByText("Window 2")).toBeTruthy();
 		const bar = screen.getByRole("tablist").parentElement as HTMLElement;
 		expect(
-			within(bar)
-				.getAllByRole("link")
-				.map((a) => a.getAttribute("href")),
-		).toEqual(["/terminal/new?instance=w1", "/terminal/sessions?instance=w1"]);
+			within(bar).getByRole("button", { name: "New session" }),
+		).toBeTruthy();
+		expect(within(bar).queryByRole("link")).toBeNull();
+	});
+
+	const keys = (over: Partial<ComponentProps<typeof TabStrip>> = {}) =>
+		renderStrip({ currentId: B, commandWindow: "main", ...over });
+
+	it("takes the keyboard commands of its window: next, previous, move and close", () => {
+		const props = keys();
+		runTerminalCommand("main", "next");
+		expect(props.onOpen).toHaveBeenLastCalledWith(C);
+		runTerminalCommand("main", "previous");
+		expect(props.onOpen).toHaveBeenLastCalledWith(A);
+		runTerminalCommand("main", "move-left");
+		expect(props.onReorder).toHaveBeenLastCalledWith(B, A);
+		runTerminalCommand("main", "move-right");
+		expect(props.onReorder).toHaveBeenLastCalledWith(B, null);
+		runTerminalCommand("main", "close");
+		expect(props.onClose).toHaveBeenCalledWith(B);
+		// no windows to move to: the key stays with the terminal
+		expect(hasTerminalCommand("main", "undock")).toBe(false);
+		expect(hasTerminalCommand("w9", "next")).toBe(false);
+	});
+
+	it("wraps at the ends, and with no tab in front opens the first or the last", () => {
+		const props = keys({ currentId: C });
+		runTerminalCommand("main", "next");
+		expect(props.onOpen).toHaveBeenLastCalledWith(A);
+		cleanup();
+		const start = keys({ currentId: "" });
+		runTerminalCommand("main", "previous");
+		expect(start.onOpen).toHaveBeenLastCalledWith(C);
+		expect(hasTerminalCommand("main", "close")).toBe(false);
 	});
 });
 

@@ -52,6 +52,7 @@ import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
 import { HistoryViewer } from "./HistoryViewer";
 import { targetsKey } from "./NewSessionDialog";
+import { NewTabButton } from "./NewTabButton";
 import { Banner, Card } from "./OverlayCard";
 import {
 	PhoneHeader,
@@ -88,6 +89,7 @@ import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
 import { useBackFromEnded } from "./useBackFromEnded";
+import { useNewSession } from "./useNewSession";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import {
@@ -582,6 +584,7 @@ export function Workspace({
 	const { settings, update } = useTerminalSettings();
 	const [renderer, setRenderer] = useRenderer();
 	const tw = useTerminalWindow();
+	const starter = useNewSession();
 	const { tabs, close, reorder } = useOpenTabs(sessionId, sessions.data);
 	const moves = useTabMoves(sessions.data);
 	const hostRef = useRef<HTMLDivElement>(null);
@@ -1417,8 +1420,13 @@ export function Workspace({
 		},
 		onReorder: reorder,
 		colourOf,
-		newHref: tw.href("/terminal/new"),
-		sessionsHref: tw.href("/terminal/sessions"),
+		commandWindow: starter.window,
+		newTab: (
+			<NewTabButton
+				starter={starter}
+				active={sessions.data?.find((s) => s.id === sessionId)}
+			/>
+		),
 	};
 
 	// In a window the open sessions are the window's title bar (each Terminal window has its own tabs).
@@ -1427,12 +1435,7 @@ export function Workspace({
 			? {
 					title: "Terminal",
 					titleBar: (
-						<TabStrip
-							{...strip}
-							moves={moves}
-							windowNumber={tw.number}
-							onNavigate={go}
-						/>
+						<TabStrip {...strip} moves={moves} windowNumber={tw.number} />
 					),
 				}
 			: null,
@@ -1611,6 +1614,7 @@ export function Workspace({
 			/>
 			{windowClose}
 			{actions.dialog}
+			{starter.dialog}
 			{discard ? (
 				<DiscardDialog
 					text="What you typed or attached for Claude and did not send is lost."

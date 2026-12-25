@@ -1,0 +1,438 @@
+/* The start screen, the options beside it, and the picker under the arrow of "+" (card 14, 3.5 and 3.9). */
+
+/* ---- the screen ---------------------------------------------------------------------------------------- */
+.trm-start {
+	container-type: inline-size;
+	display: flex;
+	align-items: flex-start;
+	gap: 16px;
+	min-width: 0;
+}
+.trm-start > .trm-mgr {
+	flex: 1;
+	min-width: 0;
+}
+.trm-sec {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.trm-sec h2 {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.trm-sec-h {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.trm-sec-h .grow {
+	flex: 1;
+}
+
+.trm-counts {
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.trm-search {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.trm-search-hit {
+	font-size: 12px;
+	color: var(--fg-2);
+}
+
+.trm-how-link {
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.trm-how-link > summary {
+	cursor: pointer;
+	width: fit-content;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.trm-how-link ul {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 8px;
+	padding-left: 18px;
+	list-style: disc;
+}
+
+/* ---- where --------------------------------------------------------------------------------------------- */
+.trm-where {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+	gap: 8px;
+}
+.trm-where.is-containers {
+	padding-left: 12px;
+	border-left: 2px solid var(--line-2);
+}
+.trm-where-t {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 56px;
+	padding: 8px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	min-width: 0;
+	border-left: 3px solid var(--c, var(--line));
+}
+.trm-where-t:hover {
+	background: var(--hover);
+}
+.trm-where-t.is-primary {
+	border-color: var(--accent);
+}
+.trm-where-t.is-off {
+	color: var(--fg-2);
+	background: var(--surface-2);
+	border-style: dashed;
+}
+.trm-where-t[aria-disabled="true"] {
+	cursor: default;
+}
+.trm-where-i {
+	display: grid;
+	place-items: center;
+	flex: none;
+	color: var(--accent);
+}
+.trm-where-t.is-off .trm-where-i {
+	color: var(--fg-3);
+}
+.trm-where-n {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.trm-where-n b {
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+.trm-where-n small {
+	font-size: 11.5px;
+	line-height: 1.35;
+	color: var(--fg-2);
+}
+
+/* ---- recent -------------------------------------------------------------------------------------------- */
+.trm-recent {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+}
+.trm-rec {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px 12px;
+	padding: 8px 12px;
+}
+.trm-rec + .trm-rec {
+	border-top: 1px solid var(--line);
+}
+.trm-rec-main {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	flex: 1 1 220px;
+	min-width: 0;
+}
+.trm-rec-n {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.trm-rec-d {
+	font-size: 11.5px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.trm-rec-a {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+/* ---- quick starts -------------------------------------------------------------------------------------- */
+.trm-qs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.trm-qs-i {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	max-width: 100%;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	padding-right: 4px;
+}
+.trm-qs-i.is-off {
+	border-style: dashed;
+	background: var(--surface-2);
+}
+.trm-qs-b {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	min-height: 44px;
+	padding: 6px 8px 6px 12px;
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.trm-qs-b[aria-disabled="true"] {
+	cursor: default;
+	color: var(--fg-2);
+}
+.trm-qs-t {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.trm-qs-t b {
+	font-size: 12.5px;
+}
+.trm-qs-t small {
+	max-width: 320px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+.trm-qs-ask {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.trm-qs-ask pre {
+	max-height: 40vh;
+	overflow: auto;
+	padding: 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface-2);
+	color: var(--fg);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* ---- the phone's sessions root ------------------------------------------------------------------------- */
+.trm-root-new {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+}
+.trm-root-new .btn {
+	min-height: 48px;
+	justify-content: center;
+}
+
+/* ---- new session with options -------------------------------------------------------------------------- */
+.trm-panel {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 340px;
+	position: sticky;
+	top: 0;
+	max-height: 100%;
+	min-width: 0;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+}
+.trm-panel-h {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 12px 12px 8px 14px;
+}
+.trm-panel-h h2 {
+	font-size: 14px;
+	font-weight: 600;
+}
+.trm-panel-h p {
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.trm-panel-b {
+	padding: 0 14px 12px;
+}
+.trm-panel-f {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 14px;
+	border-top: 1px solid var(--line);
+	position: sticky;
+	bottom: 0;
+	background: var(--surface);
+	border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+/* one column of fields and targets: the panel is narrow */
+.trm-panel .trm-nd-g,
+.trm-panel .trm-tgs {
+	grid-template-columns: 1fr;
+}
+/* a narrow window: the options come first, over the start screen */
+@container (max-width: 660px) {
+	.trm-start.has-panel > .trm-mgr {
+		display: none;
+	}
+	.trm-start.has-panel > .trm-panel {
+		flex: 1;
+	}
+}
+.trm-keep {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	font-size: 12.5px;
+}
+.trm-keep span {
+	display: flex;
+	flex-direction: column;
+}
+.trm-keep small {
+	color: var(--fg-2);
+}
+.trm-more > summary {
+	cursor: pointer;
+	min-height: 44px;
+	display: flex;
+	align-items: center;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.trm-nd-off {
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.trm-qs-row {
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.trm-qs-row:disabled {
+	cursor: default;
+	opacity: 0.6;
+}
+
+/* ---- the picker ---------------------------------------------------------------------------------------- */
+.menu.trm-pick-menu {
+	width: min(320px, calc(100vw - 16px));
+	max-height: min(460px, var(--radix-popover-content-available-height));
+	display: flex;
+	flex-direction: column;
+}
+.trm-pick {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-height: 0;
+}
+.trm-pick-q {
+	width: 100%;
+	height: 30px;
+	padding: 0 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+}
+.trm-pick-l {
+	overflow-y: auto;
+	min-height: 0;
+}
+.trm-pick-h {
+	padding: 8px 8px 2px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.trm-pick-i {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	min-height: 32px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	color: var(--fg);
+	font: inherit;
+	font-size: 12.5px;
+	text-align: left;
+	cursor: pointer;
+}
+.trm-pick-i[aria-selected="true"] {
+	background: var(--hover);
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+.trm-pick-i[aria-disabled="true"] {
+	cursor: default;
+	color: var(--fg-3);
+}
+.trm-pick-i > .i {
+	flex: none;
+	color: var(--c, var(--fg-3));
+}
+.trm-pick-t {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+}
+.trm-pick-t b {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.trm-pick-t small {
+	font-size: 11.5px;
+	line-height: 1.35;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.trm-pick-m {
+	flex: none;
+	font-size: 11px;
+	color: var(--fg-2);
+}
+.trm-pick-note {
+	padding: 6px 8px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+
+@media (pointer: coarse) {
+	.trm-pick-i {
+		min-height: 44px;
+	}
+}
