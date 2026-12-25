@@ -15,6 +15,8 @@ export const MEMORY_NEW_PAGES_PER_ANSWER = 3;
 export const MEMORY_PARAGRAPH_LINKS = 8;
 /** The map draws every item up to so many, then bubbles. */
 export const MEMORY_MAP_DOTS = 700;
+/** The title of a topic page whose own was taken away by a deletion, until a run names it. */
+export const MEMORY_UNTITLED_TOPIC = "Untitled topic";
 /** The void element of a page's note that stands for one of neod's paragraphs. */
 export const MEMORY_PARAGRAPH_ELEMENT = "memory_paragraph";
 

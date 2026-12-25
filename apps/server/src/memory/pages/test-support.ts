@@ -65,6 +65,7 @@ export async function makePages() {
 		},
 		/** A topic page as the run of `project` made it. */
 		topic(id: string, title: string, project: string) {
+			h.now.value += 1;
 			return pages.add({
 				noteId: `note-${id}`,
 				kind: "topic",

@@ -81,6 +81,8 @@ export interface Pages {
 		title?: string;
 	}): PageRow;
 	page(id: string): PageRow | null;
+	/** The page of a project, also a gone one: it is not made again. */
+	own(project: string): PageRow | null;
 	/** The pages that are not gone. */
 	rows(): PageRow[];
 	/** What is true now, oldest first. */
@@ -152,6 +154,16 @@ export function createPages(deps: PagesDeps): Pages {
 
 	const page = (id: string) => {
 		const row = db.select().from(memoryPage).where(eq(memoryPage.id, id)).get();
+		return row ? rowOf(row) : null;
+	};
+	const own = (project: string) => {
+		const row = db
+			.select()
+			.from(memoryPage)
+			.where(
+				and(eq(memoryPage.kind, "project"), eq(memoryPage.projectId, project)),
+			)
+			.get();
 		return row ? rowOf(row) : null;
 	};
 	const paragraphRow = (id: string) =>
@@ -303,17 +315,8 @@ export function createPages(deps: PagesDeps): Pages {
 	return {
 		add(input) {
 			if (input.kind === "project" && input.project !== null) {
-				const have = db
-					.select()
-					.from(memoryPage)
-					.where(
-						and(
-							eq(memoryPage.kind, "project"),
-							eq(memoryPage.projectId, input.project),
-						),
-					)
-					.get();
-				if (have) return rowOf(have);
+				const have = own(input.project);
+				if (have) return have;
 			}
 			const id = newId();
 			db.insert(memoryPage)
@@ -332,6 +335,7 @@ export function createPages(deps: PagesDeps): Pages {
 		},
 
 		page,
+		own,
 
 		rows: () =>
 			db

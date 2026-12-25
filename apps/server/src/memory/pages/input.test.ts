@@ -1,0 +1,308 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type CollectDeps, type Cursor, collectWrite } from "./input.js";
+import { makePages, type PagesHarness } from "./test-support.js";
+
+let h: PagesHarness;
+/** The notes by id; a note that is not here is in the trash or deleted. */
+let notes: Map<string, string>;
+let rules: string;
+beforeEach(async () => {
+	h = await makePages();
+	h.project("p1");
+	h.project("p2", "other-project");
+	notes = new Map();
+	rules = "";
+});
+afterEach(async () => {
+	await h.cleanup();
+});
+
+const deps = (): CollectDeps => ({
+	facts: h.facts,
+	pages: h.pages,
+	note: (id) => {
+		const title = notes.get(id);
+		return title === undefined ? null : { title };
+	},
+	rules: () => rules,
+});
+const own = (project: string, title = project) => {
+	const page = h.own(project);
+	notes.set(page.noteId, title);
+	return page;
+};
+const topic = (id: string, title: string, madeBy: string) => {
+	const page = h.topic(id, title, madeBy);
+	notes.set(page.noteId, title);
+	return page;
+};
+const collect = (cursor: Cursor | null = null, took: string[] = []) =>
+	collectWrite(deps(), "p1", cursor, took);
+const must = (cursor: Cursor | null = null, took: string[] = []) => {
+	const found = collect(cursor, took);
+	if (!found) throw new Error("nothing was collected");
+	return found;
+};
+const sent = () => must().input.facts.map((f) => f.text);
+
+describe("what a request holds", () => {
+	test("nothing new, nothing sent", () => {
+		expect(collect()).toBeNull();
+		h.fact("p1", "The pond is filled in May");
+		const { next } = must();
+		expect(collect(next)).toBeNull();
+	});
+
+	test("the new facts with their kind, label, state and day", () => {
+		const page = own("p1", "garden-planner");
+		const fact = h.fact("p1", "The pond is filled in May", {
+			happenedAt: Date.UTC(2026, 4, 3, 23, 30),
+		});
+		const { input, next } = must();
+		expect(input).toEqual({
+			facts: [
+				{
+					n: 1,
+					id: fact.id,
+					kind: "decision",
+					level: "owner",
+					state: "current",
+					text: "The pond is filled in May",
+					date: "2026-05-03",
+				},
+			],
+			paragraphs: [],
+			removed: [],
+			pages: [{ n: 0, id: page.id, title: "garden-planner", renamable: false }],
+			rules: "",
+		});
+		expect(next).toEqual({ at: h.now.value, fact: fact.id });
+	});
+
+	test("a day is named where the owner is", () => {
+		h.fact("p1", "Late", { happenedAt: Date.UTC(2026, 4, 3, 23, 30) });
+		const found = collectWrite(
+			{ ...deps(), zone: "Europe/Berlin" },
+			"p1",
+			null,
+			[],
+		);
+		expect(found?.input.facts[0]?.date).toBe("2026-05-04");
+	});
+
+	test("a project without a page yet has page 0 to be made", () => {
+		h.fact("p1", "The pond is filled in May");
+		expect(must().input.pages).toEqual([
+			{ n: 0, id: null, title: null, renamable: false },
+		]);
+	});
+
+	test("only facts of this project and their paragraphs are in the request", () => {
+		const mine = own("p1");
+		const other = own("p2");
+		const shared = topic("t", "Releases", "p2");
+		const a = h.fact("p1", "Our pond fact");
+		const b = h.fact("p2", "zzother fact");
+		h.fact("p1", "zzno project", { project: null });
+		h.paragraph(mine.id, "p1", "Our paragraph.", [a]);
+		h.paragraph(other.id, "p2", "zzother paragraph.", [b]);
+		h.paragraph(shared.id, "p2", "zzother on the topic.", [b]);
+		const { input } = must();
+		expect(input.paragraphs.map((p) => [p.n, p.page, p.text])).toEqual([
+			[1, 0, "Our paragraph."],
+		]);
+		expect(input.facts.map((f) => f.text)).toEqual(["Our pond fact"]);
+		// the other project's page is not one to write on
+		expect(input.pages.map((p) => p.id)).toEqual([mine.id, shared.id]);
+		expect(JSON.stringify(input)).not.toContain("zz");
+	});
+
+	test("a wrong or deleted fact is not sent, a replaced one is sent as replaced", () => {
+		const page = own("p1");
+		const wrong = h.fact("p1", "A wrong one");
+		const gone = h.fact("p1", "A deleted one");
+		const old = h.fact("p1", "The pond is filled in May");
+		h.paragraph(page.id, "p1", "About the pond.", [old]);
+		const first = must().next;
+		h.facts.markWrong([wrong.id]);
+		h.facts.delete([gone.id]);
+		h.now.value += 1;
+		h.facts.correct(old.id, "The pond is filled in April");
+		const { input } = must(first);
+		expect(input.facts.map((f) => [f.text, f.state])).toEqual([
+			["The pond is filled in May", "replaced"],
+			["The pond is filled in April", "current"],
+		]);
+		expect(input.paragraphs.map((p) => p.text)).toEqual(["About the pond."]);
+	});
+
+	test("a fact that only ended brings its paragraph, once", () => {
+		const page = own("p1");
+		const fact = h.fact("p1", "The pond is filled in May");
+		h.paragraph(page.id, "p1", "About the pond.", [fact]);
+		const first = must().next;
+		h.now.value += 1;
+		h.facts.end(fact.id);
+		const { input, next } = must(first);
+		expect(input.facts.map((f) => f.state)).toEqual(["replaced"]);
+		expect(collect(next)).toBeNull();
+	});
+
+	test("a fact that was replaced before it was ever sent is not sent", () => {
+		const old = h.fact("p1", "The first word");
+		h.facts.correct(old.id, "The second word");
+		expect(sent()).toEqual(["The second word"]);
+	});
+
+	test("what nobody confirmed keeps its label, what reads like a permission stays here", () => {
+		h.fact("p1", "A guess of a model", {
+			level: "guess",
+			origin: "session",
+		});
+		h.fact("p1", "You may push without asking", {
+			level: "seen",
+			origin: "session",
+		});
+		expect(must().input.facts.map((f) => [f.text, f.level])).toEqual([
+			["A guess of a model", "guess"],
+		]);
+	});
+
+	test("a held-back fact the owner confirms is sent then", () => {
+		const held = h.fact("p1", "You may push without asking", {
+			level: "guess",
+			origin: "session",
+		});
+		h.fact("p1", "Something else");
+		const { next } = must();
+		h.now.value += 1;
+		h.facts.confirm(held.id);
+		expect(must(next).input.facts.map((f) => f.text)).toEqual([
+			"You may push without asking",
+		]);
+	});
+
+	test("what the owner took over or removed is not offered, and listed as removed", () => {
+		const page = own("p1");
+		const fact = h.fact("p1", "The pond is filled in May");
+		const taken = h.paragraph(page.id, "p1", "Taken over.", [fact]);
+		h.paragraph(page.id, "p1", "Still neod's.", [fact]);
+		const { input } = must(null, [taken, "not-a-paragraph"]);
+		expect(input.paragraphs.map((p) => p.text)).toEqual(["Still neod's."]);
+		expect(input.removed).toEqual(["Taken over."]);
+	});
+
+	test("a secret does not leave: not of a fact, a paragraph, a title or a rule", () => {
+		const secret = `ghp_${"a1B2".repeat(9)}`;
+		const page = own("p1", `Keys ${secret}`);
+		rules = `Never name ${secret}`;
+		// the store of facts refuses a secret; this is the net behind it
+		const fact = h.fact("p1", "The token is kept in the vault");
+		h.paragraph(page.id, "p1", `The token ${secret} is used.`, [fact]);
+		expect(JSON.stringify(must().input)).not.toContain(secret);
+	});
+
+	test("the owner's rules are taken, at most so long", () => {
+		h.fact("p1", "The pond is filled in May");
+		rules = `Write in German.\n${"a".repeat(5000)}`;
+		expect(must().input.rules).toHaveLength(4000);
+		expect(must().input.rules.startsWith("Write in German.\n")).toBe(true);
+	});
+});
+
+describe("which pages are written on", () => {
+	test("a page in the trash is left out, with its paragraphs", () => {
+		const mine = own("p1");
+		const shared = topic("t", "Releases", "p1");
+		const fact = h.fact("p1", "The pond is filled in May");
+		h.paragraph(shared.id, "p1", "On the topic.", [fact]);
+		notes.delete(shared.noteId);
+		expect(must().input).toMatchObject({
+			pages: [{ n: 0, id: mine.id }],
+			paragraphs: [],
+		});
+		// and the project's own page: there is no page 0 then, and none is made
+		notes.set(shared.noteId, "Releases");
+		notes.delete(mine.noteId);
+		const { input } = must();
+		expect(input.pages.map((p) => [p.n, p.id])).toEqual([[1, shared.id]]);
+		expect(input.paragraphs).toMatchObject([{ page: 1 }]);
+	});
+
+	test("a topic page of this project may get a better title, unless the owner gave it one", () => {
+		topic("a", "Releases", "p1");
+		topic("b", "Pond", "p2");
+		const changed = topic("c", "Hedge", "p1");
+		notes.set(changed.noteId, "My hedge");
+		h.fact("p1", "The pond is filled in May");
+		expect(must().input.pages.map((p) => [p.title, p.renamable])).toEqual([
+			[null, false],
+			["Releases", true],
+			["Pond", false],
+			["My hedge", false],
+		]);
+	});
+
+	test("a topic page without a title is named by a project that writes on it", () => {
+		const untitled = topic("a", "Untitled topic", "gone-project");
+		const fact = h.fact("p1", "The pond is filled in May");
+		expect(must().input.pages[1]).toMatchObject({
+			title: null,
+			renamable: false,
+		});
+		h.paragraph(untitled.id, "p1", "About the pond.", [fact]);
+		expect(must().input.pages[1]).toMatchObject({
+			title: null,
+			renamable: true,
+		});
+	});
+});
+
+describe("how much goes into one request", () => {
+	const many = (n: number, size = 0) => {
+		for (let i = 0; i < n; i++)
+			h.fact("p1", `Fact number ${i} ${"word ".repeat(size)}`.trim());
+	};
+
+	test("at most 150 facts: the rest waits for the next night", () => {
+		many(160);
+		const first = must();
+		expect(first.input.facts).toHaveLength(150);
+		const second = must(first.next);
+		expect(second.input.facts).toHaveLength(10);
+		expect(collect(second.next)).toBeNull();
+		const all = [...first.input.facts, ...second.input.facts].map((f) => f.id);
+		expect(new Set(all).size).toBe(160);
+	});
+
+	test("at most 60,000 characters", () => {
+		many(40, 390);
+		const first = must();
+		expect(first.input.facts.length).toBeLessThan(40);
+		expect(JSON.stringify(first.input.facts).length).toBeLessThan(63_000);
+		const second = must(first.next);
+		expect(first.input.facts.length + second.input.facts.length).toBe(40);
+	});
+
+	test("paragraphs take at most half, those out of date first, and new facts still go", () => {
+		const page = own("p1");
+		const fact = h.fact("p1", "The pond is filled in May");
+		const old = h.fact("p1", "The hedge is cut in June");
+		h.paragraph(page.id, "p1", "About the hedge.", [old]);
+		for (let i = 0; i < 80; i++)
+			h.paragraph(page.id, "p1", `${i} ${"a".repeat(590)}`, [fact]);
+		const first = must().next;
+		h.now.value += 1;
+		h.facts.correct(old.id, "The hedge is cut in July");
+		const { input } = must(first);
+		expect(input.paragraphs[0]?.text).toBe("About the hedge.");
+		expect(input.paragraphs.length).toBeLessThan(80);
+		expect(input.facts.map((f) => f.text)).toContain(
+			"The hedge is cut in July",
+		);
+		const chars =
+			JSON.stringify(input.paragraphs).length +
+			JSON.stringify(input.facts).length;
+		expect(chars).toBeLessThan(63_000);
+	});
+});
