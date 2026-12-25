@@ -324,6 +324,7 @@ describe("guests from the panel", () => {
 				passkeys: [
 					{ id: passkeyId, name: "Phone", createdAt: T0, lastUsedAt: null },
 				],
+				signedIn: true,
 				sessions: [
 					{
 						grant: "grant-1",
@@ -392,8 +393,14 @@ describe("guests from the panel", () => {
 		await guests().signOutApp({ id, grant: "grant-1" });
 		expect(db.select().from(appGrant).all()).toEqual([]);
 		expect(db.select().from(appSession).all()).toHaveLength(1);
+		// no app is open, but the sign-in at the sign-in page stands: the list says so
+		expect((await guests().list())[0]).toMatchObject({
+			signedIn: true,
+			sessions: [],
+		});
 		await guests().signOutEverywhere({ id });
 		expect(db.select().from(appSession).all()).toEqual([]);
+		expect((await guests().list())[0]).not.toHaveProperty("signedIn");
 	});
 
 	test("removing a passkey, also the last one, ends what was signed in with it", async () => {

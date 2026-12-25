@@ -340,6 +340,8 @@ export const GuestView = z.strictObject({
 			lastUsedAt: z.number().int().nullable(),
 		}),
 	),
+	/** Set while a sign-in of theirs at the sign-in page stands: in that browser their apps open without a passkey. */
+	signedIn: z.literal(true).optional(),
 	/** Where the guest is signed in, one entry per app. */
 	sessions: z.array(
 		z.strictObject({

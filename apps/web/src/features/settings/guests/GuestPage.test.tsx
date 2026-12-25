@@ -196,6 +196,43 @@ describe("GuestPage", () => {
 		expect(screen.getByText(/Phone · Home network · since today/)).toBeTruthy();
 	});
 
+	it("says after signing out of one app that the sign-in page still has them", async () => {
+		stored = [guest({ apps: [SPOTIFY], signedIn: true })];
+		mocks.signOutApp.mockImplementation(async () => {
+			stored = [guest({ apps: [SPOTIFY], signedIn: true, sessions: [] })];
+			return ok;
+		});
+		const { user } = show();
+		await click(user, "Sign out of spotify");
+		expect(
+			await screen.findByText(
+				"spotify opens again without a passkey until you sign Robin out everywhere.",
+			),
+		).toBeTruthy();
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("button", { name: "Sign out of spotify" }),
+			).toBeNull(),
+		);
+		expect(screen.getByText("Signed in at the sign-in page")).toBeTruthy();
+		expect(screen.queryByText("Not signed in anywhere.")).toBeNull();
+		const all = screen.getByRole("button", {
+			name: "Sign out everywhere",
+		}) as HTMLButtonElement;
+		expect(all.disabled).toBe(false);
+	});
+
+	it("has nothing to sign out of everywhere only while no sign-in stands", async () => {
+		stored = [guest({ sessions: [] })];
+		show();
+		expect(await screen.findByText("Not signed in anywhere.")).toBeTruthy();
+		expect(screen.queryByText("Signed in at the sign-in page")).toBeNull();
+		const all = screen.getByRole("button", {
+			name: "Sign out everywhere",
+		}) as HTMLButtonElement;
+		expect(all.disabled).toBe(true);
+	});
+
 	it("says that an app without sign-in asks none", async () => {
 		show();
 		expect(

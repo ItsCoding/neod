@@ -390,6 +390,7 @@ function Guest({ guest }: { guest: GuestView }) {
 														grant: s.grant,
 													}),
 												`${first} is signed out of ${app.label}`,
+												`${app.label} opens again without a passkey until you sign ${first} out everywhere.`,
 											)
 										}
 									>
@@ -399,7 +400,18 @@ function Guest({ guest }: { guest: GuestView }) {
 							</li>
 						);
 					})}
-					{guest.sessions.length === 0 ? (
+					{guest.signedIn ? (
+						<li className="gs-row">
+							<Tile icon="lock" />
+							<div className="gs-main">
+								<b>Signed in at the sign-in page</b>
+								<span>
+									In that browser their apps open without a passkey, until you
+									sign them out everywhere.
+								</span>
+							</div>
+						</li>
+					) : guest.sessions.length === 0 ? (
 						<Row text="Not signed in anywhere." />
 					) : null}
 				</ul>
@@ -445,7 +457,7 @@ function Guest({ guest }: { guest: GuestView }) {
 						<Button
 							size="sm"
 							icon="log-out"
-							disabled={guest.sessions.length === 0}
+							disabled={guest.sessions.length === 0 && !guest.signedIn}
 							onClick={() => setAsking({ what: "all" })}
 						>
 							Sign out everywhere

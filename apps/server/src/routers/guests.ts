@@ -25,7 +25,7 @@ import {
 	takeAway,
 } from "../app-login/guest-access.js";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
-import { appSignIns } from "../app-login/guest-sessions.js";
+import { appSignIns, hasSignIn } from "../app-login/guest-sessions.js";
 import { createGuests } from "../app-login/guests.js";
 import { auditActor } from "../auth/audit.js";
 import type { Context } from "../context.js";
@@ -101,6 +101,7 @@ function view(w: ReturnType<typeof world>): GuestView[] {
 			inviteUntil: guest.inviteUntil,
 			...(guest.fromBackup && { fromBackup: true as const }),
 			...(away.length > 0 && { away }),
+			...(hasSignIn(w.db, w.now(), guest.id) && { signedIn: true as const }),
 			passkeys: passkeysOf(w, guest.id),
 			sessions: appSignIns(w.db, w.now(), guest.id).filter((row) =>
 				apps.includes(row.app),

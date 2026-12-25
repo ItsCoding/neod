@@ -145,6 +145,17 @@ export function createGuestSessions(
 	};
 }
 
+/** Whether a sign-in of this person at the sign-in page still stands. */
+export const hasSignIn = (db: Db, now: number, personId: string): boolean =>
+	db
+		.select({ id: appSession.id })
+		.from(appSession)
+		.where(
+			and(eq(appSession.personId, personId), gt(appSession.expiresAt, now)),
+		)
+		.limit(1)
+		.get() !== undefined;
+
 /**
  * The apps a guest is signed in to now, one line per grant: for the owner's list, and with `sessionId` for the guest's own
  * page, which shows what that one sign-in opened.
