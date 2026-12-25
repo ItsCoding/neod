@@ -314,10 +314,12 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 		const some = (names: string[]) =>
 			Object.fromEntries(names.map((name) => [name, expected[name]]));
 		/**
-		 * One limit of tmux: the end that follows the mouse does not light a wide character while the pointer is on its right
-		 * half (the copy has it, as it is under the mouse).
+		 * One limit of tmux: an end of the selection does not light a wide character when it is on its right half (the copy has
+		 * it, as it is under the mouse).
 		 */
 		const LIMITS: Record<string, string> = {
+			"from the right half of a wide character": "文c",
+			"from the right half of an emoji": "z",
 			"back to the right half of a wide character": "文c",
 			"back onto the right half of an emoji": "z",
 		};
@@ -381,6 +383,17 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 						);
 						expect(shown.status, shown.err).toBe(0);
 					}
+					// somebody else ends copy mode: here tmux itself, right after a mode was entered
+					if (name === "leaving")
+						expect(
+							tmux(
+								"set-hook",
+								"-g",
+								"pane-mode-changed",
+								// through a second tmux client: `run -C` would queue behind the click's own delay
+								"if -F '#{pane_in_mode}' 'run -b \"sleep 0.1; tmux send -X -t #{pane_id} cancel\"'",
+							).status,
+						).toBe(0);
 					if (name === "held") {
 						const held = decodeURIComponent(detail);
 						marked.push([held, highlight(held)]);
@@ -428,6 +441,8 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 
 		afterAll(() => {
 			viewer("kill-server");
+			// the sessions of these cases, and the `mode-keys vi` of the last one
+			tmux("kill-server");
 		});
 
 		it("copies exactly what is marked, on a server started with the installed settings", async () => {
@@ -441,6 +456,8 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 			expect(seen.result.keyboard).toEqual(["alpha"]);
 			// what a program copies itself arrives as it is, trailing space and newline included
 			expect(seen.result.loads).toEqual(LOADED);
+			// copy mode ended under a double click: no copy, and (below) no `mode-keys` left on the window
+			expect(seen.result.left).toEqual([]);
 			checkMarks(seen);
 			// scroll mode keeps its keys: Escape, q and PageUp as before, and the option is back
 			expect(seen.modes).toEqual({
@@ -462,6 +479,8 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 			expect(seen.result.scrolled).toEqual(some(SCROLLED));
 			expect(seen.result.keyboard).toEqual(["alpha"]);
 			expect(seen.result.loads).toEqual(LOADED);
+			expect(seen.result.left).toEqual([]);
+			expect(seen.windowModeKeys).toBe("");
 			checkMarks(seen);
 		}, 1_200_000);
 
@@ -472,6 +491,16 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 			expect(seen.result.normal).toEqual(some(SCROLLED));
 			checkMarks(seen);
 			expect(seen.windowModeKeys).toBe("");
+		}, 1_200_000);
+
+		it("leaves a window its own emacs keys where the server's are vi", async () => {
+			const seen = await selections(conf, "some", () => {
+				expect(tmux("set", "-g", "mode-keys", "vi").status).toBe(0);
+				// the server has one session, with one window
+				expect(tmux("set", "-w", "mode-keys", "emacs").status).toBe(0);
+			});
+			expect(seen.result.normal).toEqual(some(SCROLLED));
+			expect(seen.windowModeKeys).toBe("mode-keys emacs");
 		}, 1_200_000);
 	});
 });

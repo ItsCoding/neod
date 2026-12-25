@@ -283,6 +283,8 @@ if (mode === "one") {
 		result.scrolled = await drive.cases(cases.SCROLLED, true);
 		result.keyboard = await drive.keyboard();
 		result.loads = await drive.loads();
+		await checkpoint("leaving");
+		result.left = await drive.left();
 	} else result.normal = await drive.cases(cases.SCROLLED);
 	attachment.close();
 } else if (mode === "two") {

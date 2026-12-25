@@ -11,12 +11,12 @@
  * - the copy is made with `vi` too and goes through a shell (`$(cat)` drops newlines at the end) to
  *   `tmux load-buffer -w`, which fills tmux's buffer and sends the OSC 52 to the client that copied;
  * - an end of the selection on the right half of a wide character is moved to its start, or the copy would leave it out:
- *   the pressed end when the drag starts (so that it is highlighted too; `User991`), both ends when it is over
- *   (`User990`). Every `send -X` of a mouse binding first jumps to the pointer (`window_copy_command`), so these moves run
- *   behind user keys, whose bindings have no mouse event.
+ *   both ends when the drag is over (`User990`). Every `send -X` of a mouse binding first jumps to the pointer
+ *   (`window_copy_command`), so these moves run behind a user key, whose binding has no mouse event.
  *
- * All of it needs tmux 3.2; an older one keeps its own bindings. What tmux cannot show: the end that moves with the mouse
- * does not highlight a wide character while the pointer is on its right half.
+ * All of it needs tmux 3.2; an older one keeps its own bindings. What tmux cannot show: an end of the selection does not
+ * highlight a wide character when it is on its right half. Moving it earlier would need `set-mark`, which paints the line
+ * red for as long as the mode lives, so it is only used when the copy leaves the mode at once.
  */
 
 /** Only on tmux 3.2 and newer. The command is in single quotes, so it has none of its own. */
@@ -24,13 +24,17 @@ const since32 = (command: string) =>
 	`if -F '#{>=:#{version},3.2}' '${command}'`;
 const bind = (key: string, body: string) => since32(`bind ${key} { ${body} }`);
 
-/** Runs `commands` with `mode-keys vi`, then gives the window back what it had. */
+/**
+ * Runs `commands` with `mode-keys vi`, then gives the window back what it had: nothing of its own, or `emacs` of its own
+ * where the global option says `vi`.
+ */
 const asVi = (commands: string) =>
 	[
 		'set -pF @neo_keys "#{mode-keys}"',
 		'if -F "#{==:#{@neo_keys},emacs}" "set -w mode-keys vi"',
 		commands,
 		'if -F "#{==:#{@neo_keys},emacs}" "set -uw mode-keys"',
+		'if -F "#{!=:#{mode-keys},#{@neo_keys}}" "set -w mode-keys emacs"',
 	].join(" ; ");
 
 const COPY = asVi(
@@ -52,29 +56,23 @@ const SNAP = [
 const unlessTaken = (commands: string) =>
 	`if -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send -M } { ${commands} }`;
 
-const clicked = (select: string) => `${select} ; run -d0.3 ; ${COPY}`;
-
 /**
- * The pressed end of a drag that just began. Not in a view that is scrolled up: `jump-to-mark`, which `SNAP` needs behind
- * the end of a line, would move it.
+ * The copy of a double or triple click comes after a delay, and only while the pane is still in the mode: once it was left
+ * (another client, a tmux command), `send -X` fails and tmux drops the rest, the restore of `mode-keys` with it.
  */
-const SNAP_START = 'if -F "#{==:#{scroll_position},0}" "send-keys User991"';
+const IN_COPY_MODE =
+	"#{||:#{==:#{pane_mode},copy-mode},#{==:#{pane_mode},view-mode}}";
+const clicked = (select: string) =>
+	`${select} ; run -d0.3 ; if -F "${IN_COPY_MODE}" { ${COPY} }`;
 
 /** What both copy mode tables get: `copy-mode` is used with `mode-keys emacs`, `copy-mode-vi` with `vi`. */
 const inTable = (table: string) => [
-	bind(
-		`-T ${table} MouseDrag1Pane`,
-		`select-pane ; send -X begin-selection ; ${SNAP_START}`,
-	),
-	bind(
-		`-T ${table} User991`,
-		`send -X other-end ; ${SNAP} ; send -X other-end`,
-	),
-	bind(`-T ${table} MouseDragEnd1Pane`, "send-keys User990"),
+	// the user key first: a chain of settings that stops in between must not leave drags that copy nothing
 	bind(
 		`-T ${table} User990`,
 		`${SNAP} ; send -X other-end ; ${SNAP} ; ${COPY}`,
 	),
+	bind(`-T ${table} MouseDragEnd1Pane`, "send-keys User990"),
 	bind(
 		`-T ${table} DoubleClick1Pane`,
 		`select-pane ; ${clicked(asVi("send -X select-word"))}`,
@@ -93,10 +91,7 @@ export const TMUX_LIVE_SETTINGS: readonly string[] = [
 	// built-in terminal-features already include `clipboard`.
 	"set -g set-clipboard external",
 	`set -g @neo_copy 'printf %s "$(cat)" | tmux load-buffer -w'`,
-	bind(
-		"-n MouseDrag1Pane",
-		unlessTaken(`${asVi("copy-mode -M")} ; ${SNAP_START}`),
-	),
+	bind("-n MouseDrag1Pane", unlessTaken(asVi("copy-mode -M"))),
 	bind("-n WheelUpPane", unlessTaken(asVi("copy-mode -e"))),
 	bind('-N "Enter copy mode" [', asVi("copy-mode")),
 	bind('-N "Enter copy mode and scroll up" PPage', asVi("copy-mode -u")),

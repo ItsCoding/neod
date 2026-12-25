@@ -177,8 +177,45 @@ describe("real terminal driver: ssh invocation", () => {
 				);
 			expect(of("MouseDragEnd1Pane")).toContain("{ send-keys User990 }");
 			expect(of("User990")).toContain("pipe-and-cancel");
-			expect(of("User991")).toContain("send -X other-end");
 		}
+	});
+
+	test("the key a drag ends through is bound before the drag's end is", () => {
+		const at = (key: string) =>
+			TMUX_LIVE_SETTINGS.findIndex((line) =>
+				line.includes(`bind -T copy-mode ${key} {`),
+			);
+		expect(at("User990")).toBeGreaterThan(-1);
+		expect(at("User990")).toBeLessThan(at("MouseDragEnd1Pane"));
+	});
+
+	test("the mark is only set where the copy leaves the mode: it paints its line red until then", () => {
+		for (const line of TMUX_LIVE_SETTINGS.filter((l) => l.includes("set-mark")))
+			expect(line).toMatch(
+				/bind -T copy-mode(-vi)? User990 \{.*pipe-and-cancel/,
+			);
+	});
+
+	test("taking `mode-keys vi` back also brings back a window's own emacs keys", () => {
+		const unset = '"set -uw mode-keys"';
+		const restore =
+			'if -F "#{!=:#{mode-keys},#{@neo_keys}}" "set -w mode-keys emacs"';
+		const lines = TMUX_LIVE_SETTINGS.filter((l) => l.includes(unset));
+		expect(lines.length).toBeGreaterThan(0);
+		// every time, not only once in a line
+		for (const line of lines)
+			expect(line.split(`${unset} ; ${restore}`).length).toBe(
+				line.split(unset).length,
+			);
+	});
+
+	test("a click's delayed copy is only made while the pane is still in the mode, or mode-keys would stay vi", () => {
+		const clicks = TMUX_LIVE_SETTINGS.filter((line) => line.includes("run -d"));
+		expect(clicks).toHaveLength(6);
+		for (const line of clicks)
+			expect(line).toContain(
+				'run -d0.3 ; if -F "#{||:#{==:#{pane_mode},copy-mode},#{==:#{pane_mode},view-mode}}" {',
+			);
 	});
 
 	test("the settings fit one tmux command (its client sends at most 16 KiB)", () => {

@@ -268,6 +268,12 @@ export function copyDriver({ write, copies, sleep, held, mode }) {
 			return selection;
 		},
 
+		/**
+		 * A double click whose copy mode the test ends before the delayed copy: nothing is copied, and no `mode-keys` is left
+		 * on the window.
+		 */
+		left: () => clicked(CLICKS["double click a word"]),
+
 		/** One Enter for each of `LOADED`. */
 		async loads() {
 			const result = [];
@@ -277,10 +283,14 @@ export function copyDriver({ write, copies, sleep, held, mode }) {
 	};
 }
 
-/** The text of the highlighted cells (tmux's `mode-style`, yellow) in a `capture-pane -e` of a client; row 0 has the position. */
+/**
+ * The text of the highlighted cells (tmux's `mode-style`, yellow) in a `capture-pane -e` of a client; row 0 has the position.
+ * The screen has no colours of its own, so any other background (tmux's red mark line) is named behind the text.
+ */
 export function marked(captured) {
 	let on = false;
 	let out = "";
+	const others = new Set();
 	for (const [row, line] of captured.split("\n").entries()) {
 		// the captured group makes every second part an SGR sequence
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: the escape that begins one
@@ -290,9 +300,10 @@ export function marked(captured) {
 					if (code === 43) on = true;
 					else if (code === 0 || code === 49 || (code >= 40 && code <= 47))
 						on = false;
+					if (code !== 43 && code >= 40 && code <= 48) others.add(code);
 				}
 			} else if (on && row > 0) out += part;
 		}
 	}
-	return out;
+	return others.size ? `${out} [background ${[...others].join()}]` : out;
 }
