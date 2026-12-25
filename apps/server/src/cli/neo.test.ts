@@ -2258,4 +2258,49 @@ describe("neod app-login provider", () => {
 			expect(p.err.join("\n")).toContain("app-login provider");
 		}
 	});
+
+	test("says beside giving the Cloudflare app who decides there", async () => {
+		const p = await provider();
+		const added = await p.printed("client", "add-cloudflare", "example-team");
+		const id = /id:\s+(\S+)/.exec(added)?.[1] as string;
+		const sentence =
+			"Who may open which address is then decided by your policies at Cloudflare, not by neod. Write none that lets in anybody who signed in this way.";
+		expect(added).toContain(sentence);
+		expect(await p.printed("client", "give", id, "robin")).toContain(sentence);
+		const { id: own } = await p.add();
+		expect(await p.printed("client", "give", own, "robin")).not.toContain(
+			sentence,
+		);
+	});
+
+	test("shows the passkeys that wait after a restore, and confirms them", async () => {
+		const p = await provider();
+		p.db
+			.insert(appPasskey)
+			.values({
+				id: "key-1",
+				personId: p.db
+					.select()
+					.from(appPerson)
+					.where(eq(appPerson.kind, "owner"))
+					.get()?.id as string,
+				credentialId: "c",
+				publicKey: Buffer.from("x"),
+				counter: 0,
+				rpId: "example.net",
+				name: "Laptop",
+				createdAt: 1,
+			})
+			.run();
+		p.db
+			.update(appPerson)
+			.set({ restoredAt: 2 })
+			.where(eq(appPerson.kind, "owner"))
+			.run();
+		expect(await p.printed("passkey", "list")).toMatch(
+			/Laptop.*waits since a restore.*passkey confirm/s,
+		);
+		expect(await p.printed("passkey", "confirm")).toContain("works again");
+		expect(await p.printed("passkey", "list")).not.toContain("waits");
+	});
 });

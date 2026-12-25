@@ -9,7 +9,15 @@ import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
-import { createOidcClients } from "../app-login/public/clients.js";
+import { checkPublicName } from "../app-login/public/check.js";
+import {
+	createOidcClients,
+	isCloudflare,
+} from "../app-login/public/clients.js";
+import {
+	confirmOwnerPasskeys,
+	ownerRestoredAt,
+} from "../app-login/public/passkeys.js";
 import { createRecords } from "../app-login/public/records.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
@@ -35,23 +43,35 @@ const DONE = { ok: true } as const;
 /** How long the panel has for the passkey's answer. */
 const CEREMONY_MS = 5 * 60 * 1000;
 
+/** What the last check of the public name found. Kept while neod runs. */
+const checks = new WeakMap<
+	Db,
+	{ at: number; ok: boolean; problem: string | null }
+>();
+
 /** The registration under way, one for each session of the panel. */
 const ceremonies = new WeakMap<
 	Db,
 	Map<string, { challenge: string; until: number }>
 >();
 
-/** What the calls work with. UNAVAILABLE without the features, the gateway or its names. */
-function world(ctx: Context) {
-	const { db, clock, config, dataKey } = ctx.deps;
+/** Whether something can be given: both features, the gateway and its names. */
+function enabled(ctx: Context): boolean {
+	const { db, config } = ctx.deps;
+	return (
+		config.features.includes("app-login") &&
+		config.features.includes("app-login.provider") &&
+		!!ctx.services.gateway &&
+		!!readGatewaySettings(db).names
+	);
+}
+
+/** UNAVAILABLE when nothing can be given. What shows and what takes away always works. */
+function world(ctx: Context, gives = true) {
+	const { db, clock, dataKey } = ctx.deps;
 	const gateway = ctx.services.gateway;
 	const names = readGatewaySettings(db).names;
-	if (
-		!config.features.includes("app-login") ||
-		!config.features.includes("app-login.provider") ||
-		!gateway ||
-		!names
-	)
+	if (gives && !enabled(ctx))
 		throw new NeoError(
 			"UNAVAILABLE",
 			"The sign-in from outside needs the features app-login and app-login.provider, and the gateway's names.",
@@ -84,8 +104,8 @@ function world(ctx: Context) {
 		/** The owner's passkeys for outside: made in the panel, so their ceremony runs from the panel's own origin. */
 		passkeys: createGuestPasskeys(db, {
 			now: clock,
-			rpId: () => names.base,
-			origin: () => gateway.panelOrigin(),
+			rpId: () => names?.base ?? null,
+			origin: () => gateway?.panelOrigin() ?? null,
 			kinds: ["owner"],
 		}),
 		owner,
@@ -113,9 +133,10 @@ function world(ctx: Context) {
 
 export const signInProviderRouter = router({
 	status: authedProcedure.query(({ ctx }) => {
-		const w = world(ctx);
+		const w = world(ctx, false);
 		const name = w.name();
 		const issuer = name === null ? null : `https://${name}`;
+		const restoredAt = ownerRestoredAt(w.db);
 		const at = (path: string) => (issuer === null ? null : `${issuer}${path}`);
 		return {
 			name,
@@ -123,9 +144,46 @@ export const signInProviderRouter = router({
 			authorizeUrl: at("/authorize"),
 			tokenUrl: at("/token"),
 			keysUrl: at("/jwks"),
-			apps: w.clients.list(),
-			passkeys: w.passkeys.list(w.owner()),
+			apps: w.clients
+				.list()
+				.map((app) => ({ ...app, cloudflare: isCloudflare(app.redirectUris) })),
+			passkeys: w.passkeys.list(w.owner()).map((key) => ({
+				...key,
+				/** True: not usable until the owner has confirmed after a restore. */
+				waiting: restoredAt !== null && key.createdAt <= restoredAt,
+			})),
+			enabled: enabled(ctx),
+			/** Without one the owner cannot be named to an app. */
+			ownerEmail:
+				w.db
+					.select({ email: appPerson.email })
+					.from(appPerson)
+					.where(eq(appPerson.kind, "owner"))
+					.get()?.email !== "",
+			restoredAt,
+			/** What the last check of the public name found; null since neod started. */
+			checked: checks.get(w.db) ?? null,
 		};
+	}),
+
+	/** Asks the public name as Cloudflare would, and keeps what came back. */
+	check: authedProcedure.mutation(async ({ ctx }) => {
+		requirePanelSession(ctx);
+		const w = world(ctx);
+		const name = w.name();
+		if (name === null)
+			throw new NeoError("CONFLICT", "The sign-in is not published.");
+		const found = await checkPublicName(name);
+		const kept = { at: w.now(), ok: found.ok, problem: found.problem };
+		checks.set(w.db, kept);
+		return kept;
+	}),
+
+	/** Critical. The owner has looked through their passkeys after a restore. */
+	ownerPasskeysConfirm: criticalProcedure.mutation(({ ctx }) => {
+		const w = world(ctx);
+		confirmOwnerPasskeys(w.db, w.now(), w.by);
+		return DONE;
 	}),
 
 	/** Critical. Makes the public name `<label>.<base>`: from then on the sign-in can be reached from outside. */
@@ -138,7 +196,7 @@ export const signInProviderRouter = router({
 
 	unpublish: authedProcedure.mutation(async ({ ctx }) => {
 		requirePanelSession(ctx);
-		await world(ctx).cloudflare().unpublishSignIn();
+		await world(ctx, false).cloudflare().unpublishSignIn();
 		return DONE;
 	}),
 
@@ -170,14 +228,14 @@ export const signInProviderRouter = router({
 
 	clientRemove: authedProcedure.input(Ref).mutation(({ ctx, input }) => {
 		requirePanelSession(ctx);
-		const w = world(ctx);
+		const w = world(ctx, false);
 		w.clients.remove(input.id, w.by);
 		return DONE;
 	}),
 
 	clientTake: authedProcedure.input(Given).mutation(({ ctx, input }) => {
 		requirePanelSession(ctx);
-		const w = world(ctx);
+		const w = world(ctx, false);
 		w.clients.take(input.id, input.person, w.by);
 		return DONE;
 	}),
@@ -187,7 +245,7 @@ export const signInProviderRouter = router({
 		.input(z.strictObject({ person: Id }))
 		.mutation(({ ctx, input }) => {
 			requirePanelSession(ctx);
-			const w = world(ctx);
+			const w = world(ctx, false);
 			const known = w.db
 				.select({ id: appPerson.id })
 				.from(appPerson)
@@ -248,7 +306,7 @@ export const signInProviderRouter = router({
 
 	ownerPasskeyRemove: authedProcedure.input(Ref).mutation(({ ctx, input }) => {
 		requirePanelSession(ctx);
-		const w = world(ctx);
+		const w = world(ctx, false);
 		w.passkeys.remove(w.owner(), input.id, w.by, { keepOne: false });
 		return DONE;
 	}),

@@ -1,8 +1,17 @@
 import { NeoError, escapeUnsafeNameChars as printable } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
-import { createOidcClients } from "../app-login/public/clients.js";
+import { checkPublicName } from "../app-login/public/check.js";
+import {
+	CLOUDFLARE_DECIDES,
+	createOidcClients,
+	isCloudflare,
+} from "../app-login/public/clients.js";
 import { createProviderKeys } from "../app-login/public/keys.js";
+import {
+	confirmOwnerPasskeys,
+	ownerRestoredAt,
+} from "../app-login/public/passkeys.js";
 import { createRecords } from "../app-login/public/records.js";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
@@ -13,7 +22,14 @@ import { SecretStore } from "../secrets/store.js";
 // feature is off; what takes away always works.
 
 export type ProviderCommand =
-	| { action: "show" | "check" | "client-list" | "passkey-list" }
+	| {
+			action:
+				| "show"
+				| "check"
+				| "client-list"
+				| "passkey-list"
+				| "passkey-confirm";
+	  }
 	| { action: "rotate-key"; now: boolean }
 	| { action: "client-add"; name: string; redirectUris: string[] }
 	| { action: "client-add-cloudflare"; team: string }
@@ -23,7 +39,7 @@ export type ProviderCommand =
 	| { action: "passkey-remove"; id: string };
 
 export const PROVIDER_USAGE =
-	"app-login provider show | app-login provider check | app-login provider client list | app-login provider client add <name> --redirect <url> [--redirect <url>] | app-login provider client add-cloudflare <team name> | app-login provider client remove|secret <id> | app-login provider client give|take <id> <short name> | app-login provider passkey list | app-login provider passkey remove <id> | app-login provider signout <short name> | app-login provider rotate-key [--now]";
+	"app-login provider show | app-login provider check | app-login provider client list | app-login provider client add <name> --redirect <url> [--redirect <url>] | app-login provider client add-cloudflare <team name> | app-login provider client remove|secret <id> | app-login provider client give|take <id> <short name> | app-login provider passkey list|confirm | app-login provider passkey remove <id> | app-login provider signout <short name> | app-login provider rotate-key [--now]";
 
 /** Null: not one of the forms. */
 export function parseProvider(rest: string[]): ProviderCommand | null {
@@ -44,8 +60,8 @@ export function parseProvider(rest: string[]): ProviderCommand | null {
 	}
 	if (word === "passkey") {
 		const [action, id] = args;
-		if (action === "list" && args.length === 1)
-			return { action: "passkey-list" };
+		if ((action === "list" || action === "confirm") && args.length === 1)
+			return { action: `passkey-${action}` };
 		return action === "remove" && id !== undefined && args.length === 2
 			? { action: "passkey-remove", id }
 			: null;
@@ -85,10 +101,13 @@ const GIVES: ReadonlySet<ProviderCommand["action"]> = new Set([
 	"client-secret",
 	"client-give",
 	"rotate-key",
+	"passkey-confirm",
 ]);
 /** What cannot be done without the key file. */
 export const needsSecretKey = (command: ProviderCommand): boolean =>
-	GIVES.has(command.action) && command.action !== "client-give";
+	GIVES.has(command.action) &&
+	command.action !== "client-give" &&
+	command.action !== "passkey-confirm";
 
 /** The public name as the Cloudflare side stored it; null while there is none. */
 function signInName(db: Db): string | null {
@@ -114,36 +133,10 @@ async function check(
 	name: string,
 	io: { out(line: string): void; err(line: string): void },
 ): Promise<boolean> {
-	for (const path of ["/.well-known/openid-configuration", "/jwks"]) {
-		const url = `https://${name}${path}`;
-		let answer: Response;
-		try {
-			answer = await fetch(url, {
-				redirect: "manual",
-				signal: AbortSignal.timeout(10_000),
-			});
-		} catch {
-			io.err(`${url}: no answer`);
-			return false;
-		}
-		const to = answer.headers.get("location") ?? "";
-		if (
-			URL.canParse(to) &&
-			new URL(to).host.endsWith(".cloudflareaccess.com")
-		) {
-			// the address Cloudflare sends to carries tokens of its own: only that it is Access is said
-			io.err(
-				"A Cloudflare Access sign-in page stands in front of the name. No Access policy may cover it, a wildcard one included.",
-			);
-			return false;
-		}
-		if (answer.status !== 200) {
-			io.err(`${url}: ${answer.status}`);
-			return false;
-		}
-		io.out(`${url}: 200`);
-	}
-	return true;
+	const found = await checkPublicName(name);
+	for (const line of found.answered) io.out(line);
+	if (found.problem) io.err(found.problem);
+	return found.ok;
 }
 
 /** `done` and `failed` are the exit codes of the command line. */
@@ -248,6 +241,7 @@ export async function providerCommand(
 			const made = clients.addCloudflare(command.team, by);
 			io.out(`id: ${made.id}`);
 			secretSaid(made.secret);
+			io.out(CLOUDFLARE_DECIDES);
 			return exit.done;
 		}
 		case "client-secret":
@@ -260,6 +254,12 @@ export async function providerCommand(
 		case "client-give":
 			clients.give(command.id, personOfShort(command.short).id, by);
 			io.out(`${command.short} may sign in to it from outside.`);
+			if (
+				isCloudflare(
+					clients.list().find((a) => a.id === command.id)?.redirectUris ?? [],
+				)
+			)
+				io.out(CLOUDFLARE_DECIDES);
 			return exit.done;
 		case "client-take":
 			clients.take(command.id, personOfShort(command.short).id, by);
@@ -281,12 +281,21 @@ export async function providerCommand(
 		case "passkey-list": {
 			const keys = passkeys.list(owner());
 			if (keys.length === 0) io.out("The owner has no passkey for outside.");
+			const restoredAt = ownerRestoredAt(db);
 			for (const key of keys)
 				io.out(
-					`${key.id}  ${printable(key.name)}  added ${new Date(key.createdAt).toISOString()}`,
+					`${key.id}  ${printable(key.name)}  added ${new Date(key.createdAt).toISOString()}${restoredAt !== null && key.createdAt <= restoredAt ? "  waits since a restore" : ""}`,
+				);
+			if (restoredAt !== null && keys.length > 0)
+				io.out(
+					"neod was restored: remove what you no longer have, then: sudo neo app-login provider passkey confirm",
 				);
 			return exit.done;
 		}
+		case "passkey-confirm":
+			confirmOwnerPasskeys(db, now(), { actor });
+			io.out("Every passkey listed works again.");
+			return exit.done;
 		case "passkey-remove":
 			passkeys.remove(owner(), command.id, by, { keepOne: false });
 			io.out("That passkey is removed.");

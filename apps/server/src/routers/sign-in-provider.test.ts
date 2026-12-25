@@ -10,7 +10,7 @@ import {
 } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
@@ -346,14 +346,92 @@ describe("the sign-in from outside in the panel", () => {
 		await expect(calls().unpublish()).rejects.toThrow(/Cloudflare tunnel/);
 	});
 
-	test("without the feature every call is unavailable", async () => {
+	test("without the feature nothing is given, and what takes away still works", async () => {
+		const app = await added();
+		const { passkeyId } = await makePasskey();
+		const asked: string[] = [];
+		const cloudflare = {
+			signInHostname: () => null,
+			unpublishSignIn: async () => {
+				asked.push("unpublish");
+			},
+		};
+		const over = {
+			services: { gateway, cloudflare },
+		} as unknown as Partial<Context>;
 		for (const off of [["gateway", "app-login"], ["gateway"]]) {
 			features = off;
-			await expect(calls().status()).rejects.toThrow(/app-login\.provider/);
 			confirm();
 			await expect(calls().clientAdd(APP)).rejects.toThrow(
 				/app-login\.provider/,
 			);
+			confirm();
+			await expect(calls().ownerPasskeyOptions()).rejects.toThrow(
+				/app-login\.provider/,
+			);
+			await expect(calls().status()).resolves.toMatchObject({ enabled: false });
 		}
+		await calls(over).unpublish();
+		expect(asked).toEqual(["unpublish"]);
+		await calls().signOutPerson({ person: "guest-robin" });
+		await calls().clientTake({ id: app.id, person: "guest-robin" });
+		await calls().ownerPasskeyRemove({ id: passkeyId });
+		await calls().clientRemove({ id: app.id });
+		expect((await calls().status()).apps).toEqual([]);
+	});
+
+	test("status says what the settings page needs: the owner's e-mail, a restore, which app is Cloudflare", async () => {
+		await added();
+		confirm();
+		await calls().clientAddCloudflare({ team: "example-team" });
+		await makePasskey();
+		const before = await calls().status();
+		expect(before).toMatchObject({
+			enabled: true,
+			ownerEmail: true,
+			restoredAt: null,
+			checked: null,
+			passkeys: [{ name: "Laptop", waiting: false, lastUsedAt: null }],
+			apps: [{ name: "Photos", cloudflare: false }, { cloudflare: true }],
+		});
+		db.update(appPerson)
+			.set({ email: "", restoredAt: T0 + 1 })
+			.where(eq(appPerson.kind, "owner"))
+			.run();
+		await expect(calls().status()).resolves.toMatchObject({
+			ownerEmail: false,
+			restoredAt: T0 + 1,
+			passkeys: [{ waiting: true }],
+		});
+		await expect(calls().ownerPasskeysConfirm()).rejects.toThrow(NOT_CONFIRMED);
+		confirm();
+		await calls().ownerPasskeysConfirm();
+		await expect(calls().status()).resolves.toMatchObject({
+			restoredAt: null,
+			passkeys: [{ waiting: false }],
+		});
+	});
+
+	test("check asks the public name and keeps what it found, with the time", async () => {
+		const fetched: string[] = [];
+		vi.stubGlobal("fetch", async (url: string) => {
+			fetched.push(url);
+			return new Response("{}", { status: url.endsWith("/jwks") ? 502 : 200 });
+		});
+		await expect(calls().check()).resolves.toEqual({
+			at: T0,
+			ok: false,
+			problem: "https://signin.example.test/jwks: 502",
+		});
+		expect(fetched).toEqual([
+			"https://signin.example.test/.well-known/openid-configuration",
+			"https://signin.example.test/jwks",
+		]);
+		await expect(calls().status()).resolves.toMatchObject({
+			checked: { at: T0, ok: false },
+		});
+		name = null;
+		await expect(calls().check()).rejects.toThrow(/not published/);
+		vi.unstubAllGlobals();
 	});
 });
