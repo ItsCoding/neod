@@ -2,7 +2,9 @@ import { addDays } from "@neo/shared";
 import clsx from "clsx";
 import { type KeyboardEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { firstDayOfWeek } from "./views/calendar-model";
 
+/** From Monday. */
 const WEEK = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const MONTHS = [
 	"January",
@@ -41,8 +43,9 @@ const sameDay = (day: string, months: number): string => {
 		.slice(0, 10);
 };
 
-/** Monday is 0. */
-const weekday = (day: string) => (noonOf(day).getUTCDay() + 6) % 7;
+/** 0 is the day a week starts with, as the calendar has it. */
+const weekday = (day: string) =>
+	(noonOf(day).getUTCDay() + 7 - (firstDayOfWeek(navigator.language) % 7)) % 7;
 
 /**
  * A month to pick a day from, as a grid: one tab stop, the arrows move by days and weeks, Home and End to the ends of
@@ -58,6 +61,8 @@ export function MiniMonth({
 	onPick(day: string): void;
 }) {
 	const [focus, setFocus] = useState(value ?? today);
+	const from = firstDayOfWeek(navigator.language) - 1;
+	const headings = [...WEEK.slice(from), ...WEEK.slice(0, from)];
 	const month = focus.slice(0, 7);
 	const first = noonOf(`${month}-01`);
 	const start = addDays(`${month}-01`, -weekday(`${month}-01`));
@@ -116,7 +121,7 @@ export function MiniMonth({
 				{/* biome-ignore lint/a11y/useSemanticElements: see above */}
 				{/* biome-ignore lint/a11y/useFocusableInteractive: the days inside take the focus */}
 				<div className="db-week" role="row">
-					{WEEK.map((d) => (
+					{headings.map((d) => (
 						// biome-ignore lint/a11y/useSemanticElements: see above
 						// biome-ignore lint/a11y/useFocusableInteractive: a heading, not a stop
 						<span className="db-dow" key={d} role="columnheader">
