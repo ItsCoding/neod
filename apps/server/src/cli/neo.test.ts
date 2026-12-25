@@ -1599,6 +1599,17 @@ describe("neod app-login guest", () => {
 		expect(f.row()?.state).toBe("off");
 	});
 
+	test("says beside switching off and removing what lasts elsewhere", async () => {
+		const f = await guests();
+		await f.add();
+		const lasting =
+			"Switching someone off stops new sign-ins at once. A session that Cloudflare or an app already gave them lasts until it ends there: revoke it there as well (Cloudflare: Zero Trust, Users, Revoke).";
+		expect(await f.guest("off", "robin")).toContain(lasting);
+		expect(await f.guest("on", "robin")).not.toContain(lasting);
+		expect(await f.guest("remove", "robin")).toContain(lasting);
+		expect(await f.guest("undo", "robin")).not.toContain(lasting);
+	});
+
 	test("gives and takes an app by its address", async () => {
 		const f = await guests();
 		await f.add();

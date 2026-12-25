@@ -630,6 +630,10 @@ function guestCommand(
 	else if (command.action === "remove") guests.remove(guest.id, by);
 	else guests.undo(guest.id, by);
 	io.out(`${guest.shortName}: ${guests.get(guest.id)?.state}`);
+	if (command.action === "off" || command.action === "remove")
+		io.out(
+			"Switching someone off stops new sign-ins at once. A session that Cloudflare or an app already gave them lasts until it ends there: revoke it there as well (Cloudflare: Zero Trust, Users, Revoke).",
+		);
 	const kept = fromBackup ? passkeys.list(guest.id) : [];
 	if (kept.length > 0) {
 		io.out(
