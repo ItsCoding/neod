@@ -122,9 +122,7 @@ describe("the entries of a week", () => {
 
 	it("more than fit leave room for the number of the rest", () => {
 		const items = calendarOrder(
-			[1, 2, 3, 4, 5].map((n) =>
-				on(`E${n}`, "2026-12-22", undefined, `a${n}`),
-			),
+			[1, 2, 3, 4, 5].map((n) => on(`E${n}`, "2026-12-22", undefined, `a${n}`)),
 			DUE,
 			ZONE,
 		);
@@ -138,11 +136,7 @@ describe("the entries of a week", () => {
 describe("moving an entry", () => {
 	it("moves start and end by whole days", () => {
 		expect(
-			movedBy(
-				{ time: false, start: "2026-12-30", end: "2027-01-02" },
-				3,
-				ZONE,
-			),
+			movedBy({ time: false, start: "2026-12-30", end: "2027-01-02" }, 3, ZONE),
 		).toEqual({ time: false, start: "2027-01-02", end: "2027-01-05" });
 	});
 

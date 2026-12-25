@@ -6,11 +6,11 @@ import {
 	type DbDateValue,
 	type DbEntry,
 	type DbSchema,
+	type DbSort,
 	type DbView,
 	dayOfInstant,
 	instantOf,
 	queryEntries,
-	type DbSort,
 	timeOfInstant,
 } from "@neo/shared";
 
@@ -67,9 +67,7 @@ export function rangeOf(
 		addDays(day, -((weekdayOf(day) - firstDay + 7) % 7));
 	const first = period === "week" ? anchor : `${anchor.slice(0, 7)}-01`;
 	const last =
-		period === "week"
-			? anchor
-			: addDays(stepAnchor(anchor, "month", 1), -1);
+		period === "week" ? anchor : addDays(stepAnchor(anchor, "month", 1), -1);
 	const from = weekStart(first);
 	const to = addDays(weekStart(last), 6);
 	const weeks: string[][] = [];
