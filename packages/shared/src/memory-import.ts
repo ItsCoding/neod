@@ -279,8 +279,26 @@ export const importSourceOf = (device: string): MemoryChatSource | undefined =>
 
 /** The largest ZIP taken. */
 export const MEMORY_IMPORT_ZIP_MAX = 8 * 1024 ** 3;
-/** Where the signed-in browser sends the ZIP (`PUT`, the bytes as the body). The answer is `{ id }`. */
+/**
+ * Where the signed-in browser sends the ZIP (`PUT`, the bytes as the body), whole or in parts. A part: the first one to this
+ * address with the size of the whole file in the total header; each next one to `<this>/<id>` with the offset header, in
+ * order. Every answer is `MemoryImportReceived`. A part at a wrong offset gets 409 with `received`; a part that was cut off
+ * is sent again. When all is there neod looks through the file.
+ */
 export const MEMORY_IMPORT_PATH = "/api/memory/import";
+export const MEMORY_IMPORT_TOTAL_HEADER = "x-neo-total";
+export const MEMORY_IMPORT_OFFSET_HEADER = "x-neo-offset";
+/** What a browser sends at once: a Cloudflare tunnel takes about 100 MB in one request. */
+export const MEMORY_IMPORT_PART_BYTES = 8 * 1024 ** 2;
+/** The largest part neod takes. */
+export const MEMORY_IMPORT_PART_MAX = 64 * 1024 ** 2;
+
+export const MemoryImportReceived = z.strictObject({
+	id: MemoryId,
+	/** Bytes of the file neod has: where the next part starts. */
+	received: z.number().int().nonnegative(),
+});
+export type MemoryImportReceived = z.infer<typeof MemoryImportReceived>;
 
 const Number_ = z.number().int().nonnegative();
 

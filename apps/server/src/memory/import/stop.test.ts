@@ -81,7 +81,9 @@ describe("a stalled upload", () => {
 		expect(imports.status().state).toBe("idle");
 		expect(staged()).toEqual([]);
 		expect(await ended).toBe("CONFLICT");
-		await expect(imports.upload(all("12345"), 5)).resolves.toHaveProperty("id");
+		await expect(imports.upload(all("12345"), 5)).resolves.toMatchObject({
+			received: 5,
+		});
 	});
 
 	test("deleting everything takes its file in the same step", async () => {
@@ -130,7 +132,17 @@ describe("a stalled upload", () => {
 				yield Buffer.from("x");
 			}
 		}
-		await expect(imports.upload(slowly(), 8)).resolves.toHaveProperty("id");
+		await expect(imports.upload(slowly(), 8)).resolves.toMatchObject({
+			received: 8,
+		});
+	});
+
+	test("a part that never follows ends it too", async () => {
+		const imports = service({ uploadIdleMs: 60 });
+		await imports.upload(all("abc"), 3, 10);
+		expect(imports.status().state).toBe("uploading");
+		await expect.poll(() => imports.status().state).toBe("refused");
+		expect(staged()).toEqual([]);
 	});
 
 	test("shutdown does not wait for it", async () => {

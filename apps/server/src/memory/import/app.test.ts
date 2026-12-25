@@ -528,6 +528,83 @@ describe("while it runs", () => {
 	});
 });
 
+describe("in parts", () => {
+	const zip = two();
+	const third = Math.ceil(zip.length / 3);
+	const piece = (n: number) => zip.subarray(n * third, (n + 1) * third);
+	const send = (
+		url: string,
+		body: Buffer,
+		extra: Record<string, string>,
+		headers: Record<string, string> = app.session.headers(),
+	) =>
+		app.h.app.inject({
+			method: "PUT",
+			url,
+			headers: {
+				...headers,
+				"content-type": "application/octet-stream",
+				...extra,
+			},
+			payload: body,
+		});
+	const begin = () =>
+		send(URL_, piece(0), { "x-neo-total": String(zip.length) });
+	const part = (id: string, offset: number, body: Buffer) =>
+		send(`${URL_}/${id}`, body, { "x-neo-offset": String(offset) });
+
+	test("arrive in order and are looked through when all are there", async () => {
+		const first = (await begin()).json() as { id: string; received: number };
+		expect(first.received).toBe(third);
+		expect((await status()).state).toBe("uploading");
+		const second = await part(first.id, third, piece(1));
+		expect(second.json()).toEqual({ id: first.id, received: 2 * third });
+		const last = await part(first.id, 2 * third, piece(2));
+		expect(last.json()).toEqual({ id: first.id, received: zip.length });
+		expect(await until("ready", "refused")).toMatchObject({
+			state: "ready",
+			preview: { chats: 2 },
+		});
+		await app.run("memory.imports.start", { id: first.id, project: null });
+		expect((await until("done", "stopped")).report).toMatchObject({
+			added: 2,
+		});
+	});
+
+	test("a part at another place is told where the upload stands", async () => {
+		const { id } = (await begin()).json() as { id: string };
+		for (const offset of [0, third + 1, 2 * third]) {
+			const refused = await part(id, offset, piece(1));
+			expect(refused.statusCode).toBe(409);
+			expect(refused.json()).toMatchObject({ received: third });
+		}
+		expect((await part(id, third, piece(1))).statusCode).toBe(200);
+	});
+
+	test("a part is refused for no upload, past the end and from anyone else", async () => {
+		const { id } = (await begin()).json() as { id: string };
+		expect((await part("another", third, piece(1))).statusCode).toBe(404);
+		expect((await part(id, third, Buffer.alloc(zip.length))).statusCode).toBe(
+			400,
+		);
+		const { "x-neo-csrf": _, ...rest } = app.session.headers();
+		const stranger = await send(
+			`${URL_}/${id}`,
+			piece(1),
+			{ "x-neo-offset": String(third) },
+			rest as Record<string, string>,
+		);
+		expect(stranger.statusCode).toBe(403);
+		expect((await status()).state).toBe("uploading");
+		// a new file only after this one ends
+		expect((await begin()).statusCode).toBe(409);
+		await app.run("memory.imports.cancel");
+		expect(await staged()).toEqual([]);
+		expect((await part(id, third, piece(1))).statusCode).toBe(404);
+		expect((await begin()).statusCode).toBe(200);
+	});
+});
+
 /** Over real HTTP: a request whose body stops coming, as when a laptop's lid is closed. */
 describe("a connection that stalls", () => {
 	async function stall() {

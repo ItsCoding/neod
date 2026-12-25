@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
 import {
 	MEMORY_IMPORT_DEVICE,
+	MEMORY_IMPORT_PART_MAX,
 	MEMORY_IMPORT_ZIP_MAX,
 	type MemoryChatSource,
 	MemoryId,
 	type MemoryImportPreview,
+	type MemoryImportReceived,
 	MemoryImportReport,
 	type MemoryImportStatus,
 	NeoError,
@@ -50,8 +52,22 @@ const ROWS_AT_ONCE = 500;
 
 export interface ChatImports {
 	status(): MemoryImportStatus;
-	/** Stores the ZIP and starts to look through it. `bytes`: what the browser said it sends. Throws `NeoError`. */
-	upload(body: AsyncIterable<Buffer>, bytes: number): Promise<{ id: string }>;
+	/**
+	 * Takes the ZIP, or its first part: `bytes` of `total`, as the browser said them. When all of it is there it is looked
+	 * through. Throws `NeoError`.
+	 */
+	upload(
+		body: AsyncIterable<Buffer>,
+		bytes: number,
+		total?: number,
+	): Promise<MemoryImportReceived>;
+	/** The next part of an upload, from byte `offset` on. Throws `NeoError`; `WrongOffset` says where it is. */
+	append(
+		id: string,
+		offset: number,
+		body: AsyncIterable<Buffer>,
+		bytes: number,
+	): Promise<MemoryImportReceived>;
 	/** Stores the chats of the upload that was looked through. Throws `NeoError`. */
 	start(id: string, project: string | null): void;
 	/** Ends what runs and takes the file away. What is stored stays. */
@@ -109,7 +125,20 @@ interface Run {
 	/** The staged ZIP: one name for each upload, so that an ended one never touches the next. */
 	file: string;
 	total: number;
+	received: number;
+	/** A part is being taken. */
+	receiving: boolean;
 	idle?: ReturnType<typeof setTimeout>;
+}
+
+/** A part that does not start where the upload stands. */
+export class WrongOffset extends NeoError {
+	readonly received: number;
+
+	constructor(received: number) {
+		super("CONFLICT", "The part does not start where the upload stands");
+		this.received = received;
+	}
 }
 
 /** `promise`, or a rejection as soon as `signal` is aborted, whatever `promise` does. */
@@ -468,29 +497,36 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 		rmSync(current.file, { force: true });
 	};
 
-	/** The request's bytes into the staged file; then the look through it starts. */
-	async function receive(current: Run, body: AsyncIterable<Buffer>) {
+	/** One request's bytes into the staged file; the last one starts the look through it. */
+	async function receive(
+		current: Run,
+		body: AsyncIterable<Buffer>,
+		bytes: number,
+	): Promise<MemoryImportReceived> {
 		const { signal } = current.abort;
+		const offset = current.received;
+		const last = offset + bytes;
 		const source = body[Symbol.asyncIterator]();
 		let handle: FileHandle | undefined;
+		current.receiving = true;
+		current.idle?.refresh();
 		try {
-			handle = await open(current.file, "w", 0o600);
+			handle = await open(current.file, offset === 0 ? "w" : "r+", 0o600);
 			// ended while the file was opened
 			if (signal.aborted) throw new Error("aborted");
-			let at = 0;
+			let at = offset;
 			for (;;) {
 				const next = await unlessAborted(source.next(), signal);
 				if (next.done) break;
 				const chunk = next.value;
-				if (at + chunk.length > current.total)
+				if (at + chunk.length > last)
 					throw new NeoError("INVALID", "The file is larger than it was said");
 				await write(handle, chunk, at);
 				at += chunk.length;
 				current.percent = Math.floor((at * 100) / current.total);
 				current.idle?.refresh();
 			}
-			if (at !== current.total)
-				throw new NeoError("INVALID", "The upload was cut off");
+			if (at !== last) throw new NeoError("INVALID", "The upload was cut off");
 		} catch (error) {
 			if (signal.aborted) {
 				// the request still waits for bytes: it ends with its stream
@@ -501,10 +537,18 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				throw new NeoError("CONFLICT", "The upload was cancelled");
 			}
 			const code = (error as NodeJS.ErrnoException).code;
-			clearTimeout(current.idle);
-			await discard(current);
-			if (run === current) run = null;
-			if (code === "ENOSPC" || code === "EDQUOT")
+			const full = code === "ENOSPC" || code === "EDQUOT";
+			// a part that was cut off can be sent again; a whole file that was, not
+			if (!full && bytes < current.total && handle) {
+				await handle.truncate(offset);
+				current.percent = Math.floor((offset * 100) / current.total);
+				current.idle?.refresh();
+			} else {
+				clearTimeout(current.idle);
+				await discard(current);
+				if (run === current) run = null;
+			}
+			if (full)
 				throw new NeoError(
 					"UNAVAILABLE",
 					"There is not enough free space on neod for this file",
@@ -512,15 +556,28 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			if (error instanceof NeoError) throw error;
 			throw new NeoError("INVALID", "The upload was cut off");
 		} finally {
+			current.receiving = false;
 			await handle?.close();
+		}
+		current.received = last;
+		const received = { id: current.id, received: last };
+		if (last < current.total) {
+			current.idle?.refresh();
+			return received;
 		}
 		clearTimeout(current.idle);
 		current.state = "checking";
 		current.percent = 0;
 		background(current, () => check(current));
-		return { id: current.id };
+		return received;
 	}
 
+	/** The size of one request: all of the file, or a part of it. */
+	const sized = (bytes: number, total: number) => {
+		if (bytes <= 0) throw new NeoError("INVALID", "The file is empty");
+		if (bytes < total && bytes > MEMORY_IMPORT_PART_MAX)
+			throw new NeoError("INVALID", "The part is too large");
+	};
 	const taking = () => {
 		if (!deps.open())
 			throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
@@ -552,12 +609,14 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			};
 		},
 
-		async upload(body, bytes) {
+		async upload(body, bytes, total = bytes) {
 			if (run && BUSY.has(run.state))
 				throw new NeoError("CONFLICT", "An import is running");
 			taking();
-			if (bytes <= 0) throw new NeoError("INVALID", "The file is empty");
-			if (bytes > MEMORY_IMPORT_ZIP_MAX)
+			sized(bytes, total);
+			if (bytes > total)
+				throw new NeoError("INVALID", "The file is larger than it was said");
+			if (total > MEMORY_IMPORT_ZIP_MAX)
 				throw new NeoError("INVALID", "The file is too large");
 			const id = randomUUID();
 			const current: Run = {
@@ -572,7 +631,9 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				ending: null,
 				abort: new AbortController(),
 				file: join(deps.dir, `${id}.zip`),
-				total: bytes,
+				total,
+				received: 0,
+				receiving: true,
 			};
 			const before = run;
 			run = current;
@@ -580,7 +641,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			try {
 				await mkdir(deps.dir, { recursive: true, mode: 0o700 });
 				if (before) await discard(before);
-				if ((await (deps.free ?? freeOn)(deps.dir)) < bytes + SPARE)
+				if ((await (deps.free ?? freeOn)(deps.dir)) < total + SPARE)
 					throw new NeoError(
 						"UNAVAILABLE",
 						"There is not enough free space on neod for this file",
@@ -596,7 +657,21 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				deps.uploadIdleMs ?? IDLE_MS,
 			);
 			current.idle.unref();
-			return receive(current, body);
+			return receive(current, body, bytes);
+		},
+
+		async append(id, offset, body, bytes) {
+			const current = run;
+			if (!current || current.id !== id || current.state !== "uploading")
+				throw new NeoError("NOT_FOUND", "No such upload");
+			taking();
+			if (current.receiving)
+				throw new NeoError("CONFLICT", "A part is being received");
+			if (offset !== current.received) throw new WrongOffset(current.received);
+			sized(bytes, current.total);
+			if (offset + bytes > current.total)
+				throw new NeoError("INVALID", "The file is larger than it was said");
+			return receive(current, body, bytes);
 		},
 
 		start(id, project) {
