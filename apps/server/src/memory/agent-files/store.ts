@@ -181,6 +181,7 @@ export function createAgentFiles(deps: {
 		| "upload"
 		| "rename"
 		| "remove"
+		| "download"
 	>;
 	clock: () => number;
 }): AgentFiles {
@@ -255,6 +256,28 @@ export function createAgentFiles(deps: {
 		return found.kind === "text" ? found.content : null;
 	}
 
+	/** The hash of a file's bytes, whatever it holds and however large it is. */
+	async function hashOf(at: string): Promise<string> {
+		const download = await files.download(at).catch(plain);
+		const hash = createHash("sha256");
+		try {
+			for await (const chunk of download.body) hash.update(chunk as Buffer);
+		} catch (error) {
+			download.abort();
+			return plain(error);
+		} finally {
+			download.done();
+		}
+		return hash.digest("hex");
+	}
+
+	/** Whether the file at this path still holds what neod wrote there, by its bytes. */
+	const holds = async (
+		at: string,
+		info: FileEntry,
+		row: { size: number; sha256: string },
+	) => info.size === row.size && (await hashOf(at)) === row.sha256;
+
 	const versionRows = (name: string) =>
 		db
 			.select()
@@ -280,9 +303,9 @@ export function createAgentFiles(deps: {
 		await made(aside);
 		if ((await entry(aside))?.type !== "dir") throw notAFolder();
 		const id = randomUUID();
-		await files.rename(`${within}/${name}`, `${aside}/${id}`).catch(plain);
 		const row = rowOf(name);
-		const ours = row && row.size === info.size && row.at === info.mtime;
+		const ours = row && (await holds(`${within}/${name}`, info, row));
+		await files.rename(`${within}/${name}`, `${aside}/${id}`).catch(plain);
 		db.insert(memoryAgentVersion)
 			.values({
 				id,
@@ -327,9 +350,24 @@ export function createAgentFiles(deps: {
 			.run();
 	}
 
+	/** Past ten, a version goes. What no computer and not the Assistant wrote is the owner's: it goes to the trash. */
 	async function prune(within: string, name: string): Promise<void> {
-		for (const old of versionRows(name).slice(VERSIONS_KEPT))
+		for (const old of versionRows(name).slice(VERSIONS_KEPT)) {
+			const owners =
+				old.by !== "assistant" &&
+				old.deviceId === null &&
+				old.projectId === null;
+			const at = `${within}/${VERSIONS}/${old.id}`;
+			if (owners && (await entry(at))?.type === "file") {
+				const trash = `${within}/${TRASH}`;
+				await made(trash);
+				if ((await entry(trash))?.type !== "dir") throw notAFolder();
+				let when = clock();
+				while (await entry(`${trash}/${when}-${name}`)) when++;
+				await files.rename(at, `${trash}/${when}-${name}`).catch(plain);
+			}
 			await dropVersion(within, old.id);
+		}
 	}
 
 	async function now(name: string) {
@@ -431,12 +469,13 @@ export function createAgentFiles(deps: {
 					.where(eq(memoryAgentVersion.id, id))
 					.run();
 				const written = await entry(at);
+				// the owner's choice, so nobody is told it is unconfirmed; a computer's words stay that computer's data
 				const values = {
 					name,
 					by: "owner" as const,
-					deviceId: null,
-					projectId: null,
-					session: null,
+					deviceId: version.deviceId,
+					projectId: version.projectId,
+					session: version.session,
 					at: written?.mtime ?? clock(),
 					size: written?.size ?? version.size,
 					sha256: version.sha256,
@@ -626,10 +665,7 @@ export function createAgentFiles(deps: {
 					const at = `${within}/${row.name}`;
 					const info = within ? await entry(at) : null;
 					// a file that holds something else by now is the owner's: it stays
-					const theirs =
-						info?.type === "file" &&
-						sha256(Buffer.from((await textAt(at, info)) ?? "", "utf8")) ===
-							row.sha256;
+					const theirs = info?.type === "file" && (await holds(at, info, row));
 					if (theirs) await files.remove(at, false).catch(plain);
 					db.delete(memoryAgentFile)
 						.where(eq(memoryAgentFile.name, row.name))

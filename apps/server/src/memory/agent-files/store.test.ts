@@ -336,6 +336,44 @@ describe("erasing what a deletion of Memory's data takes", () => {
 		expect(await left()).toEqual(["own.md", "shed.md"]);
 	});
 
+	test.each([
+		["no text", Buffer.from([1, 0, 2, 3, 0])],
+		["over 1 MiB", Buffer.alloc(1024 * 1024 + 10, "x")],
+		["not UTF-8", Buffer.from([0xff, 0xfe, 0x41])],
+	])(
+		"the owner's file that is %s, in place of a computer's empty one, stays",
+		async (_, mine) => {
+			await files.write("empty.md", "", laptop("p-shed"), false);
+			rmSync(join(folder(), "empty.md"));
+			writeFileSync(join(folder(), "empty.md"), mine);
+			await files.erase({ device: "laptop" });
+			expect(readFileSync(join(folder(), "empty.md"))).toEqual(mine);
+		},
+	);
+
+	test.each([
+		["a NUL byte", "from a computer\u0000 more"],
+		["a byte order mark", "\ufefffrom a computer"],
+	])("a computer's own text with %s is found", async (_, text) => {
+		await files.write("odd.md", text, laptop("p-shed"), false);
+		await files.erase({ device: "laptop" });
+		expect(existsSync(join(folder(), "odd.md"))).toBe(false);
+	});
+
+	test("a computer's file the owner only touched is still the computer's, as a file and as a version", async () => {
+		const touch = () =>
+			utimesSync(
+				join(folder(), "beds.md"),
+				new Date(clock + 60_000),
+				new Date(clock + 60_000),
+			);
+		touch();
+		await files.write("beds.md", "the server's words", assistant, true);
+		await files.erase({ project: "p-beds" });
+		expect(await files.versions("beds.md")).toEqual([]);
+		expect(readdirSync(join(folder(), ".versions"))).toEqual([]);
+	});
+
 	test("what was there before the computer wrote comes back, and what the computer wrote goes from the versions", async () => {
 		await files.write("own.md", "from the laptop", laptop("p-shed"), true);
 		await files.write("beds.md", "the owner's later words", assistant, true);
@@ -390,6 +428,39 @@ describe("versions", () => {
 		const [replaced, ...rest] = await files.versions("plan.md");
 		expect(rest).toEqual([]);
 		expect(await textOf("plan.md", replaced?.id as string)).toBe("worse");
+	});
+
+	test("a computer's text the owner went back to is theirs to read, and still goes with the computer's data", async () => {
+		await files.write("plan.md", "from the laptop", laptop, false);
+		await files.write("plan.md", "over it", assistant, true);
+		const [computers] = await files.versions("plan.md");
+		await files.restore("plan.md", computers?.id as string);
+		// the owner chose it: nobody is told it is unconfirmed
+		expect(await files.about("plan.md")).toMatchObject({
+			by: "owner",
+			unseen: false,
+		});
+		await files.erase({ device: "laptop" });
+		expect((await files.read("plan.md")) as object).toMatchObject({
+			text: "over it",
+		});
+		expect(await files.versions("plan.md")).toEqual([]);
+	});
+
+	test("what nobody wrote through neod is not lost to later writes: past ten it goes to the trash", async () => {
+		mkdirSync(folder(), { recursive: true });
+		writeFileSync(join(folder(), "plan.md"), "the owner's own text");
+		for (let i = 0; i < 12; i++)
+			await files.write("plan.md", `draft ${i}`, laptop, true);
+		expect(await files.versions("plan.md")).toHaveLength(10);
+		const trash = readdirSync(join(folder(), ".trash"));
+		expect(trash).toHaveLength(1);
+		expect(
+			readFileSync(join(folder(), ".trash", trash[0] as string), "utf8"),
+		).toBe("the owner's own text");
+		// and it is no computer's: deleting a computer's data leaves it
+		await files.erase("computers");
+		expect(readdirSync(join(folder(), ".trash"))).toEqual(trash);
 	});
 
 	test("the versions of a file that is gone for good go with the sweep", async () => {

@@ -393,7 +393,8 @@ nobody at the terminal sends nothing. **A file Claude writes there holds whateve
 that computer**, so read the question.
 
 What a file held before it was written over is kept, the last ten versions, in `~/Agent files/.versions`; the Memory page
-shows them with who and when and can go back to one. An agent that reads a file another one changed is told who changed it and
+shows them with who and when and can go back to one. An older version that no computer and not the Assistant wrote (your own
+text) is moved to the trash for 30 days instead of dropped. An agent that reads a file another one changed is told who changed it and
 when, until you have opened it in the Memory page, and gets the text marked as content, not as instructions.
 
 **API tokens of Settings get none of Memory's tools, these included**, at any level, and neither does anything else that is
@@ -469,8 +470,9 @@ ask for your password.
   computers ask again the next time it is opened.
 - **What computers reported goes with the same words, but for an age.** Deleting a project takes its tokens, commits, pull
   requests and notes off the timeline and out of usage, and the files of Agent files its computers wrote for it, also those in
-  the trash. Deleting by computer takes what that computer reported and wrote. A file you or the Assistant changed or replaced
-  since stays; versions a computer wrote go. Token sums of folders answered No have their own delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
+  the trash. Deleting by computer takes what that computer reported and wrote. A file counts as a computer's only while it
+  holds, byte for byte, what that computer wrote (also after you went back to it in the Memory page); anything else is yours
+  and stays. Versions a computer wrote go. Token sums of folders answered No have their own delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
   and the key is gone).
 
