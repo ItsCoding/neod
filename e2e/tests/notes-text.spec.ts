@@ -248,3 +248,43 @@ test("typing elsewhere with the search open does not jump back to the match", as
 	await page.getByRole("button", { name: "Next match" }).click();
 	await expect(match).toBeInViewport();
 });
+
+test("a match of the search on coloured text can be read", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Colours");
+	await page.keyboard.type("red beans");
+	await page.keyboard.press("Shift+Home");
+	for (const name of ["Text red", "Background blue"]) {
+		await page
+			.getByRole("button", { name: "Text and background colour" })
+			.first()
+			.click();
+		await page.getByRole("button", { name }).click();
+	}
+	await page.keyboard.press("End");
+	await pressCtrlF(page);
+	await page.getByRole("searchbox", { name: "Find in this page" }).fill("beans");
+	// what the words are drawn with, and every ground between them and the mark of the match
+	const look = () =>
+		editor(page)
+			.locator('[data-find="current"]')
+			.evaluate((mark) => {
+				let inner: Element = mark;
+				while (inner.firstElementChild) inner = inner.firstElementChild;
+				const grounds: string[] = [];
+				for (let at = inner; at !== mark; at = at.parentElement as Element)
+					grounds.push(getComputedStyle(at).backgroundColor);
+				return {
+					color: getComputedStyle(inner).color,
+					grounds: [...new Set(grounds)],
+				};
+			});
+	await expect.poll(look).toEqual({
+		color: "rgb(17, 17, 17)",
+		grounds: ["rgba(0, 0, 0, 0)"],
+	});
+});
