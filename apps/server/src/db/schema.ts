@@ -2872,3 +2872,27 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	/** The counting's own state, parsed again when it is loaded. */
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });
+
+/** Which page names what (0144). Made from the content of the pages (`notes/mentions.ts`), so it can be made again. */
+export const noteMention = sqliteTable(
+	"note_mention",
+	{
+		noteId: text("note_id")
+			.notNull()
+			.references(() => note.id, { onDelete: "cascade" }),
+		kind: text("kind").notNull(),
+		ref: text("ref").notNull(),
+		snippet: text("snippet").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.noteId, table.kind, table.ref] }),
+		index("note_mention_ref_idx").on(table.kind, table.ref),
+	],
+);
+
+export const noteMentionPage = sqliteTable("note_mention_page", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	seq: integer("seq").notNull(),
+});
