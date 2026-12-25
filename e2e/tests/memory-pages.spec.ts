@@ -46,6 +46,23 @@ test("switch on, write, take a paragraph over, the map, and forget the project",
 		app.getByText(/Counted from Anthropic’s own numbers/),
 	).toBeVisible();
 
+	// the rules are the owner's to write, and stay where they are under their name
+	const section = await neod<{ rules: string }>(page, "memory.pages.section");
+	await gotoApp(page, `/notes/${section.rules}`);
+	const rules = appFrame(page, "notes");
+	await expect(rules.getByText("neod reads these rules")).toBeVisible();
+	await expect(
+		rules.getByRole("button", { name: "Rename", exact: true }),
+	).toHaveCount(0);
+	await rules.getByRole("button", { name: "Page actions" }).click();
+	// a menu on a wide screen, a sheet on a phone
+	const actions = page
+		.getByRole("menu")
+		.or(page.getByRole("dialog", { name: "Page actions" }));
+	await expect(actions.getByText("Version history")).toBeVisible();
+	await expect(actions.getByText("Move to trash")).toHaveCount(0);
+	await page.keyboard.press("Escape");
+
 	// the project's page in Notes: neod's words are drawn there, and the note itself has none
 	const pages = await neod<{ noteId: string; kind: string }[]>(
 		page,
