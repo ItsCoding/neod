@@ -8,14 +8,14 @@ import { Checkbox, Field, Input, Textarea } from "@/components/ui/fields";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
-import { lines } from "./model";
+import { HELD_WARNING, lines } from "./model";
 import type { OutsideApp } from "./queries";
 
 /**
  * One question with its fields. The button runs `go`; what the server says stays in the dialog, and a password step that
  * was closed leaves everything as it was.
  */
-function Ask({
+export function Ask({
 	title,
 	subtitle,
 	icon,
@@ -448,13 +448,17 @@ export function KeyDialog({
 
 export function TakeDownDialog({
 	apps,
+	method,
 	takeDown,
 	onClose,
 }: {
 	apps: number;
+	/** The login method neod made at Cloudflare, when there is one: whether to remove it too. */
+	method?: { held: boolean; remove: () => Promise<unknown> };
 	takeDown: () => Promise<void>;
 	onClose: () => void;
 }) {
+	const [too, setToo] = useState(false);
 	return (
 		<Ask
 			title="Take the sign-in page down?"
@@ -462,7 +466,11 @@ export function TakeDownDialog({
 			tone="bad"
 			action="Take down"
 			danger
-			go={takeDown}
+			go={async () => {
+				// first what needs the password: closing that step changes nothing
+				if (too) await method?.remove();
+				await takeDown();
+			}}
 			onClose={onClose}
 		>
 			<p className="so-p">
@@ -471,6 +479,29 @@ export function TakeDownDialog({
 				there stay so until that ends. Passkeys, apps and secrets are kept for
 				next time.
 			</p>
+			{method ? (
+				<RemoveToo checked={too} onChange={setToo} held={method.held} />
+			) : null}
 		</Ask>
+	);
+}
+
+/** "Remove the login method at Cloudflare too", with what that costs where neod holds back. */
+export function RemoveToo({
+	checked,
+	onChange,
+	held,
+}: {
+	checked: boolean;
+	onChange: (on: boolean) => void;
+	held: boolean;
+}) {
+	return (
+		<Checkbox
+			label="Remove the login method at Cloudflare too"
+			desc={held ? HELD_WARNING : "neod asks for your password for this."}
+			checked={checked}
+			onChange={(event) => onChange(event.currentTarget.checked)}
+		/>
 	);
 }

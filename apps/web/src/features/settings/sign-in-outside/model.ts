@@ -17,6 +17,10 @@ export const STILL_THERE =
 export const CLOUDFLARE_FORM =
 	"In Cloudflare, switch PKCE on (it is off at first). Put groups under OIDC Claims, not OIDC Scopes, one field per claim.";
 
+/** Said where neod holds back after a restore or on another server, at the box that lets it act. */
+export const HELD_WARNING =
+	"neod holds back: another neod may be using this login method. It stops working there.";
+
 export const STOPS_NEW =
 	"Switching a guest off, or taking an app away, stops new sign-ins at once.";
 

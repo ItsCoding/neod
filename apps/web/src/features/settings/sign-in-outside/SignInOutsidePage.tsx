@@ -23,6 +23,11 @@ import { when } from "../guests/model";
 import { useGuests } from "../guests/queries";
 import { SettingsHead } from "../SettingsHead";
 import {
+	CloudflareMethod,
+	RemoveAppDialog,
+	useRemoveAtCloudflare,
+} from "./CloudflareMethod";
+import {
 	AppDialog,
 	CloudflareDialog,
 	CopyBox,
@@ -41,7 +46,12 @@ import {
 	WAITING,
 	whoMayUse,
 } from "./model";
-import { type Outside, outsideKey, useOutside } from "./queries";
+import {
+	type Outside,
+	outsideKey,
+	useCloudflareMethod,
+	useOutside,
+} from "./queries";
 import "../settings.css";
 import "../guests/guests.css";
 import "./outside.css";
@@ -98,6 +108,11 @@ function Loaded({ status }: { status: Outside }) {
 		note?: string;
 	}>();
 	const [busy, setBusy] = useState(false);
+	const { data: method, refetch: reread } = useCloudflareMethod(true);
+	const removeAtCloudflare = useRemoveAtCloudflare();
+	/** The login method neod made, which goes or stays with the app and with the sign-in page. */
+	const made = method?.byNeod ? method : undefined;
+	const [removing, setRemoving] = useState<{ id: string; name: string }>();
 
 	const reload = () => client.invalidateQueries({ queryKey: outsideKey });
 	const close = () => setAsking(undefined);
@@ -140,17 +155,43 @@ function Loaded({ status }: { status: Outside }) {
 	const newSecret = (app: { id: string; name: string }) =>
 		act("No new secret", async () => {
 			// not a mutation of the query client: its cache would keep the secret
-			const made = await retry(
+			const answer = await retry(
 				() => trpcClient.signInProvider.clientNewSecret.mutate({ id: app.id }),
 				{
 					summary: [
-						"neod makes a new secret. The old one stops working at once, so the app needs the new one.",
+						made?.app === app.id
+							? "neod makes a new secret and gives it to Cloudflare. The old one stops working once Cloudflare has the new one."
+							: "neod makes a new secret. The old one stops working at once, so the app needs the new one.",
 					],
 				},
 			);
-			setSecret({ name: app.name, id: app.id, secret: made.secret });
+			// no secret in the answer: neod gave it to Cloudflare itself
+			if (answer.secret !== null)
+				setSecret({ name: app.name, id: app.id, secret: answer.secret });
+			else if (answer.applied)
+				toast("Cloudflare has the new secret", { kind: "success" });
+			else
+				toast("Cloudflare does not have the new secret yet", {
+					kind: "error",
+					sub: answer.problem ?? undefined,
+				});
 			void reload();
 		});
+
+	const removeApp = async (id: string) => {
+		await trpcClient.signInProvider.clientRemove.mutate({ id });
+		await reload();
+		setRemoving(undefined);
+		toast("Removed", { kind: "success" });
+	};
+
+	const cloudflare = method ? (
+		<CloudflareMethod
+			status={status}
+			method={method}
+			retryRead={() => void reread()}
+		/>
+	) : null;
 
 	const waitingNotice =
 		waiting.length === 0 ? null : (
@@ -446,13 +487,10 @@ function Loaded({ status }: { status: Outside }) {
 												disabled={busy}
 												aria-label={`Remove ${app.name}`}
 												onClick={() =>
-													void act("Not removed", async () => {
-														await trpcClient.signInProvider.clientRemove.mutate(
-															{ id: app.id },
-														);
-														await reload();
-														toast("Removed", { kind: "success" });
-													})
+													// with a login method at Cloudflare for it, neod asks about that one
+													made?.app === app.id
+														? setRemoving(app)
+														: void act("Not removed", () => removeApp(app.id))
 												}
 											>
 												Remove
@@ -463,6 +501,7 @@ function Loaded({ status }: { status: Outside }) {
 							)}
 						</ul>
 					</Card>
+					{cloudflare}
 					<Card
 						className="so-card"
 						title={<h2 className="so-h">For the app’s settings</h2>}
@@ -496,7 +535,21 @@ function Loaded({ status }: { status: Outside }) {
 					</p>
 				</>
 			) : null}
+			{/* with the page down, what neod made at Cloudflare can still be removed */}
+			{online ? null : cloudflare}
 
+			{removing ? (
+				<RemoveAppDialog
+					name={removing.name}
+					held={!!made?.held}
+					onClose={() => setRemoving(undefined)}
+					remove={async (too) => {
+						// first what needs the password: closing that step changes nothing
+						if (too) await removeAtCloudflare(!!made?.held);
+						await removeApp(removing.id);
+					}}
+				/>
+			) : null}
 			{asking?.what === "publish" ? (
 				<PublishDialog
 					base={status.base ?? ""}
@@ -608,6 +661,14 @@ function Loaded({ status }: { status: Outside }) {
 			{asking?.what === "down" ? (
 				<TakeDownDialog
 					apps={status.apps.length}
+					method={
+						made
+							? {
+									held: !!made.held,
+									remove: () => removeAtCloudflare(!!made.held),
+								}
+							: undefined
+					}
 					onClose={close}
 					takeDown={async () => {
 						await trpcClient.signInProvider.unpublish.mutate();

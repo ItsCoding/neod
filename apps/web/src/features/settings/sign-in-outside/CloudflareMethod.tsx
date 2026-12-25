@@ -1,0 +1,533 @@
+import { CF_METHOD_RIGHT, type CfMethodStatus } from "@neo/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/fields";
+import { useToast } from "@/components/ui/toast";
+import {
+	ConfirmCancelledError,
+	useRetryAfterConfirm,
+} from "@/features/auth/ConfirmDialog";
+import { errorText } from "@/lib/errors";
+import { trpcClient } from "@/lib/trpc";
+import { Ask, CopyBox, RemoveToo } from "./dialogs";
+import { CLOUDFLARE_FORM, HELD_WARNING } from "./model";
+import { type Outside, outsideKey } from "./queries";
+
+const takeOver = (held: boolean) => (held ? { takeOver: true } : {});
+
+/** Removes the login method neod made; the password step is part of it. */
+export function useRemoveAtCloudflare() {
+	const retry = useRetryAfterConfirm();
+	return (held: boolean) =>
+		retry(
+			() => trpcClient.signInProvider.cloudflareRemove.mutate(takeOver(held)),
+			{
+				summary: [
+					"neod removes its login method from your Cloudflare account.",
+				],
+			},
+		);
+}
+
+/** The applications as Cloudflare has them now: read again each time a window opens. */
+function useApplications() {
+	return useQuery({
+		queryKey: [...outsideKey, "cloudflare", "applications"],
+		queryFn: () => trpcClient.signInProvider.cloudflareApplications.query(),
+		retry: false,
+		gcTime: 0,
+		refetchOnWindowFocus: false,
+	});
+}
+
+const Names = ({ apps }: { apps: { id: string; name: string }[] }) => (
+	<ul className="so-names">
+		{apps.map((app) => (
+			<li key={app.id}>{app.name}</li>
+		))}
+	</ul>
+);
+
+const SHORT_LIST = "neod could not read all your applications.";
+
+function SetUpDialog({
+	app,
+	onClose,
+	done,
+}: {
+	app: string;
+	onClose: () => void;
+	done: () => Promise<void>;
+}) {
+	const retry = useRetryAfterConfirm();
+	const apps = useApplications();
+	const [seen, setSeen] = useState(false);
+	const found = apps.data;
+	const needsYes = !!found && (found.accepting.length > 0 || !found.complete);
+	return (
+		<Ask
+			title="Set it up at Cloudflare"
+			subtitle="neod adds itself to your account as a login method (OpenID Connect)."
+			icon="shield"
+			size="md"
+			action="Set it up"
+			disabled={!found || (needsYes && !seen)}
+			onClose={onClose}
+			go={async () => {
+				if (!found) return;
+				try {
+					await retry(
+						() =>
+							trpcClient.signInProvider.cloudflareSetUp.mutate({
+								id: app,
+								seen: found.accepting.map((a) => a.id),
+								partial: !found.complete,
+							}),
+						{
+							summary: [
+								"neod adds a login method to your Cloudflare account and gives it this app’s secret.",
+							],
+						},
+					);
+				} catch (cause) {
+					// the list may be why: look again, and ask again
+					if (!(cause instanceof ConfirmCancelledError)) {
+						setSeen(false);
+						void apps.refetch();
+					}
+					throw cause;
+				}
+				await done();
+			}}
+		>
+			{apps.isPending ? (
+				<p className="so-p" role="status">
+					Reading your applications from Cloudflare…
+				</p>
+			) : null}
+			{apps.error ? (
+				<Banner kind="error">{errorText(apps.error)}</Banner>
+			) : null}
+			{found?.accepting.length ? (
+				<div className="so-box">
+					<p className="so-p">
+						These applications accept every login method, so they accept this
+						one at once. neod does not change them. To keep it out of one,
+						choose that one’s login methods at Cloudflare first.
+					</p>
+					<Names apps={found.accepting} />
+				</div>
+			) : found?.complete ? (
+				<p className="so-p">No application accepts every login method.</p>
+			) : null}
+			{found && !found.complete ? (
+				<Banner kind="warn">
+					{SHORT_LIST} There may be more that accept every login method.
+				</Banner>
+			) : null}
+			{needsYes ? (
+				<Checkbox
+					label="They may accept it"
+					checked={seen}
+					onChange={(event) => setSeen(event.currentTarget.checked)}
+				/>
+			) : null}
+			<p className="so-p">{CF_METHOD_RIGHT}</p>
+		</Ask>
+	);
+}
+
+function RemoveDialog({
+	held,
+	onClose,
+	done,
+}: {
+	held: boolean;
+	onClose: () => void;
+	done: () => Promise<void>;
+}) {
+	const remove = useRemoveAtCloudflare();
+	const apps = useApplications();
+	const [sure, setSure] = useState(false);
+	return (
+		<Ask
+			title="Remove from Cloudflare?"
+			icon="alert-triangle"
+			tone="bad"
+			action="Remove from Cloudflare"
+			danger
+			disabled={held && !sure}
+			onClose={onClose}
+			go={async () => {
+				await remove(held);
+				await done();
+			}}
+		>
+			<p className="so-p">
+				Nobody can sign in at Cloudflare with neod after this. The app and its
+				secret stay in neod.
+			</p>
+			{apps.data?.naming.length ? (
+				<div className="so-box">
+					<p className="so-p">
+						These applications sign people in with it. Look at them at
+						Cloudflare afterwards and choose how they let people in.
+					</p>
+					<Names apps={apps.data.naming} />
+				</div>
+			) : null}
+			{apps.error || apps.data?.complete === false ? (
+				<Banner kind="warn">
+					{SHORT_LIST} Look at Cloudflare for any that use this login method.
+				</Banner>
+			) : null}
+			{held ? (
+				<Checkbox
+					label="Remove it from here"
+					desc={HELD_WARNING}
+					checked={sure}
+					onChange={(event) => setSure(event.currentTarget.checked)}
+				/>
+			) : null}
+		</Ask>
+	);
+}
+
+function HeldRepairDialog({
+	repair,
+	onClose,
+}: {
+	repair: () => Promise<void>;
+	onClose: () => void;
+}) {
+	const [sure, setSure] = useState(false);
+	return (
+		<Ask
+			title="Repair it for this neod?"
+			icon="alert-triangle"
+			tone="bad"
+			action="Repair"
+			disabled={!sure}
+			onClose={onClose}
+			go={repair}
+		>
+			<p className="so-p">
+				neod puts its values and this app’s secret into the login method at
+				Cloudflare.
+			</p>
+			<Checkbox
+				label="Point it at this neod"
+				desc={HELD_WARNING}
+				checked={sure}
+				onChange={(event) => setSure(event.currentTarget.checked)}
+			/>
+		</Ask>
+	);
+}
+
+/** Removing the app "Cloudflare" while neod's login method for it is there. */
+export function RemoveAppDialog({
+	name,
+	held,
+	remove,
+	onClose,
+}: {
+	name: string;
+	held: boolean;
+	/** `too`: the login method at Cloudflare as well, before the app. */
+	remove: (too: boolean) => Promise<void>;
+	onClose: () => void;
+}) {
+	const [too, setToo] = useState(!held);
+	return (
+		<Ask
+			title={`Remove ${name}?`}
+			icon="alert-triangle"
+			tone="bad"
+			action="Remove"
+			danger
+			onClose={onClose}
+			go={() => remove(too)}
+		>
+			<p className="so-p">
+				Its secret stops working, so nobody can sign in there with neod any
+				more.
+			</p>
+			<RemoveToo checked={too} onChange={setToo} held={held} />
+		</Ask>
+	);
+}
+
+interface Said {
+	kind: "warn" | "error";
+	title: string;
+	text: ReactNode;
+}
+
+/** What needs the owner's eye, one notice each. */
+function notices(method: CfMethodStatus): Said[] {
+	const said: Said[] = [];
+	const warn = (title: string, text: ReactNode) =>
+		said.push({ kind: "warn", title, text });
+	if (method.held === "restore")
+		warn(
+			"neod was restored",
+			"It changes nothing at Cloudflare until you say so.",
+		);
+	if (method.held === "other-server")
+		warn(
+			"Made on another server",
+			"This is a copy of its database, or the server was set up anew. neod changes nothing at Cloudflare until you say so.",
+		);
+	if (method.waiting)
+		said.push({
+			kind: "error",
+			title: "Cloudflare does not have the new secret yet",
+			text: (
+				<>
+					The old one stays in use. {method.problem} If the old one may be known
+					to somebody else, remove the app.
+				</>
+			),
+		});
+	if (method.orphan)
+		warn(
+			"The app it was made for is removed",
+			"The login method is still at Cloudflare.",
+		);
+	switch (method.state) {
+		case "changed":
+			warn(
+				"Changed at Cloudflare",
+				`${method.fields.join(", ")}. Repair puts neod’s values back.`,
+			);
+			break;
+		case "gone":
+			warn(
+				"Gone at Cloudflare",
+				"The login method neod made is not there any more.",
+			);
+			break;
+		case "not-ours":
+			warn(
+				"Changed at Cloudflare",
+				"Its app ID is not neod’s any more, so neod leaves it alone.",
+			);
+			break;
+		case "other-account":
+			warn(
+				"In another Cloudflare account",
+				"neod made it in another account than its key’s. It changes nothing there.",
+			);
+			break;
+		case "unfinished":
+			warn(
+				"Not finished",
+				"neod asked Cloudflare to make it and did not hear back.",
+			);
+			break;
+		case "unknown":
+			warn("Could not read Cloudflare", method.problem);
+			break;
+	}
+	return said;
+}
+
+/** The one line that says where things stand, when no notice says it already. */
+function line(method: CfMethodStatus): string | null {
+	switch (method.state) {
+		case "not-set-up":
+			return "Not set up. neod can add it to your Cloudflare account, so that you don’t have to fill in Cloudflare’s form.";
+		case "ready":
+			return `Set up by neod, as “${method.name}”. A secret changed by hand at Cloudflare cannot be seen from here: Repair puts neod’s back.`;
+		case "by-hand":
+			return "Set up by hand. neod leaves it as it is.";
+		default:
+			return null;
+	}
+}
+
+export function CloudflareMethod({
+	status,
+	method,
+	retryRead,
+}: {
+	status: Outside;
+	method: CfMethodStatus;
+	retryRead: () => void;
+}) {
+	const client = useQueryClient();
+	const retry = useRetryAfterConfirm();
+	const toast = useToast();
+	const [asking, setAsking] = useState<"set-up" | "remove" | "repair">();
+	const [busy, setBusy] = useState(false);
+	const close = () => setAsking(undefined);
+	const done = async (text: string) => {
+		await client.invalidateQueries({ queryKey: outsideKey });
+		close();
+		toast(text, { kind: "success" });
+	};
+	const online = status.name !== null;
+	const held = method.held !== null;
+	const { state, byNeod, orphan } = method;
+
+	const repair = async () => {
+		await retry(
+			() => trpcClient.signInProvider.cloudflareRepair.mutate(takeOver(held)),
+			{
+				summary: [
+					"neod puts its values and this app’s secret back into the login method at Cloudflare.",
+				],
+			},
+		);
+		await done("Cloudflare has neod’s values");
+	};
+	/** From a plain button, where a failure is said in a toast. */
+	const act = async (failed: string, call: () => Promise<void>) => {
+		setBusy(true);
+		try {
+			await call();
+		} catch (cause) {
+			if (!(cause instanceof ConfirmCancelledError))
+				toast(failed, { kind: "error", sub: errorText(cause) });
+			void client.invalidateQueries({ queryKey: outsideKey });
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const canSetUp =
+		!orphan &&
+		(state === "not-set-up" || state === "gone" || state === "unfinished");
+	const canRepair =
+		byNeod && !orphan && (state === "ready" || state === "changed");
+	const canRemove =
+		byNeod &&
+		(state === "ready" || state === "changed" || state === "unfinished");
+	const canForget =
+		byNeod &&
+		(held ||
+			state === "gone" ||
+			state === "not-ours" ||
+			state === "other-account");
+	const app = status.apps.find((a) => a.id === method.app);
+	const text = line(method);
+
+	return (
+		<Card
+			className="so-card"
+			title={<h2 className="so-h">Cloudflare’s login method</h2>}
+			subtitle="Cloudflare Access asks neod who somebody is through it."
+		>
+			<div className="so-form">
+				{notices(method).map((said) => (
+					<Banner key={said.title} kind={said.kind} title={said.title}>
+						{said.text}
+					</Banner>
+				))}
+				{text ? <p className="so-p">{text}</p> : null}
+				<div className="so-acts">
+					{canSetUp ? (
+						<Button
+							size="sm"
+							variant="primary"
+							icon="shield"
+							disabled={!online}
+							onClick={() => setAsking("set-up")}
+						>
+							{state === "not-set-up"
+								? "Set it up at Cloudflare"
+								: "Set it up again"}
+						</Button>
+					) : null}
+					{canRepair ? (
+						<Button
+							size="sm"
+							icon="refresh"
+							disabled={busy || !online}
+							onClick={() =>
+								held ? setAsking("repair") : void act("Not repaired", repair)
+							}
+						>
+							Repair
+						</Button>
+					) : null}
+					{state === "unknown" ? (
+						<Button size="sm" icon="refresh" onClick={retryRead}>
+							Try again
+						</Button>
+					) : null}
+					{canRemove ? (
+						<Button size="sm" onClick={() => setAsking("remove")}>
+							Remove from Cloudflare
+						</Button>
+					) : null}
+					{canForget ? (
+						<Button
+							size="sm"
+							disabled={busy}
+							onClick={() =>
+								void act("Not forgotten", async () => {
+									await trpcClient.signInProvider.cloudflareForget.mutate();
+									await done("neod forgot it. Cloudflare is as it was.");
+								})
+							}
+						>
+							Let neod forget it
+						</Button>
+					) : null}
+				</div>
+				{canSetUp && !online ? (
+					<p className="so-p">Put the sign-in page online first.</p>
+				) : null}
+				{!byNeod && app && online ? (
+					<details className="so-hand">
+						<summary>Do it by hand</summary>
+						<div className="so-form">
+							<p className="so-p">
+								In Cloudflare, add an OpenID Connect login method with these
+								values. New secret shows the secret once. {CLOUDFLARE_FORM}
+							</p>
+							<CopyBox label="App ID" what="the app ID" text={app.id} />
+							<CopyBox
+								label="Auth URL"
+								what="the Auth URL"
+								text={status.authorizeUrl as string}
+							/>
+							<CopyBox
+								label="Token URL"
+								what="the Token URL"
+								text={status.tokenUrl as string}
+							/>
+							<CopyBox
+								label="Certificate URL"
+								what="the Certificate URL"
+								text={status.keysUrl as string}
+							/>
+						</div>
+					</details>
+				) : null}
+			</div>
+			{asking === "set-up" && method.app ? (
+				<SetUpDialog
+					app={method.app}
+					onClose={close}
+					done={() => done("Cloudflare has the login method")}
+				/>
+			) : null}
+			{asking === "remove" ? (
+				<RemoveDialog
+					held={held}
+					onClose={close}
+					done={() => done("Removed from Cloudflare")}
+				/>
+			) : null}
+			{asking === "repair" ? (
+				<HeldRepairDialog onClose={close} repair={repair} />
+			) : null}
+		</Card>
+	);
+}

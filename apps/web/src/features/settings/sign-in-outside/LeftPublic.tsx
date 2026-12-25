@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
+import { useRemoveAtCloudflare } from "./CloudflareMethod";
 import { TakeDownDialog } from "./dialogs";
 import { outsideOn } from "./model";
-import { outsideKey } from "./queries";
+import { outsideKey, useCloudflareMethod } from "./queries";
 
 /**
  * A public name that is left while the sign-in from outside is switched off: its own page is gone then, so the Cloudflare
@@ -23,8 +24,13 @@ export function LeftPublic() {
 		queryFn: () => trpcClient.signInProvider.status.query(),
 		enabled: features !== undefined && !outsideOn(features),
 	});
+	const { data: method } = useCloudflareMethod(
+		features !== undefined && !outsideOn(features),
+	);
+	const removeAtCloudflare = useRemoveAtCloudflare();
 	if (features === undefined || outsideOn(features)) return null;
 	const name = status.data?.name ?? status.data?.broken;
+	const made = method?.byNeod ? method : undefined;
 	if (!status.data || !name) return null;
 	return (
 		<>
@@ -42,6 +48,14 @@ export function LeftPublic() {
 			{asking ? (
 				<TakeDownDialog
 					apps={status.data.apps.length}
+					method={
+						made
+							? {
+									held: !!made.held,
+									remove: () => removeAtCloudflare(!!made.held),
+								}
+							: undefined
+					}
 					onClose={() => setAsking(false)}
 					takeDown={async () => {
 						await trpcClient.signInProvider.unpublish.mutate();
