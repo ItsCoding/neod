@@ -99,7 +99,9 @@ describe("Settings > Devices", () => {
 		const phone = within(row("Chrome on Android"));
 		expect(phone.getByText(/last seen 2 hours ago on Tailscale/)).toBeTruthy();
 		expect(
-			phone.getByText(/approved at the host by its code, with sudo neo device approve/),
+			phone.getByText(
+				/approved at the host by its code, with sudo neo device approve/,
+			),
 		).toBeTruthy();
 	});
 
