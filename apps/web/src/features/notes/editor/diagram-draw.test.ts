@@ -110,6 +110,7 @@ describe("the drawer", () => {
 		const draw = drawer();
 		const one = draw("x", "dark");
 		await vi.waitFor(() => expect(FakeWorker.made).toHaveLength(1));
+		FakeWorker.made[0]?.answer({ ready: true });
 		FakeWorker.made[0]?.onerror?.({});
 		await expect(one).resolves.toEqual({
 			ok: false,

@@ -3,6 +3,9 @@
 // tenth of a second.
 
 export const MAX_FORMULA = 2000;
+/** Said in the place of a formula or diagram whose drawing part is not here and cannot be fetched. */
+export const NOT_LOADED =
+	"Not drawn: this part of neod has not been loaded on this device yet. It is drawn once the panel can be reached.";
 /** The largest a command may make anything, in em. */
 const MAX_SIZE = 10;
 const MAX_EXPAND = 100;
@@ -31,8 +34,10 @@ export async function renderFormula(
 	};
 	if (tex.length > MAX_FORMULA)
 		return fail(`The formula is longer than ${MAX_FORMULA} characters.`);
+	const loaded = await load().catch(() => null);
+	if (!loaded) return fail(NOT_LOADED);
 	try {
-		const { katex } = await load();
+		const { katex } = loaded;
 		katex.render(tex, target, {
 			displayMode: display,
 			throwOnError: true,

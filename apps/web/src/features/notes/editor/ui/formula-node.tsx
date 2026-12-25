@@ -17,7 +17,7 @@ import {
 } from "@/features/notes/editor/ui/popover";
 import { sideOf, sourceOf, writeSource } from "../drawn-transforms";
 import { MAX_FORMULA, renderFormula } from "../formula";
-import { useSeen } from "../use-drawn";
+import { useReconnects, useSeen } from "../use-drawn";
 import "./drawn.css";
 
 /** Draws `tex` into the returned element; the second value says why it could not. */
@@ -25,6 +25,8 @@ function useDrawnFormula(tex: string, display: boolean) {
 	const target = useRef<HTMLSpanElement>(null);
 	const seen = useSeen(target);
 	const [fault, setFault] = useState("");
+	const again = useReconnects();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `again` asks once more
 	useEffect(() => {
 		if (!seen || !target.current) return;
 		let current = true;
@@ -40,7 +42,7 @@ function useDrawnFormula(tex: string, display: boolean) {
 		return () => {
 			current = false;
 		};
-	}, [tex, display, seen]);
+	}, [tex, display, seen, again]);
 	return [target, fault] as const;
 }
 

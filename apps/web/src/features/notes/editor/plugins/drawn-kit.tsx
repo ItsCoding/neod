@@ -139,7 +139,21 @@ const TabsPlugin = createPlatePlugin({
 const TabPlugin = createPlatePlugin({
 	key: TAB,
 	node: { isElement: true, isContainer: true, component: TabElement },
-});
+}).overrideEditor(({ editor, tf: { normalizeNode } }) => ({
+	transforms: {
+		// A tab keeps a line to write in, also when its last block is moved out of it.
+		normalizeNode: (entry, options) => {
+			const [node, path] = entry as [TElement, number[]];
+			if (node.type === TAB && node.children.length === 1) {
+				editor.tf.insertNodes(editor.api.create.block(), {
+					at: [...path, 1],
+				});
+				return;
+			}
+			normalizeNode(entry, options);
+		},
+	},
+}));
 
 const TabTitlePlugin = createPlatePlugin({
 	key: TAB_TITLE,
