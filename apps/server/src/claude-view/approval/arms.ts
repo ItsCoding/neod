@@ -46,7 +46,8 @@ export interface ArmPlan {
 	root: string | null;
 }
 
-export type DisarmReason = "owner" | "expired" | "ended";
+/** `off`: the target takes no answers from neod any more (a saved server's switch, its removal or a new way there). */
+export type DisarmReason = "owner" | "expired" | "ended" | "off";
 
 export interface ApprovalArmsDeps {
 	run: RunScript;
@@ -171,6 +172,13 @@ export class ApprovalArms {
 		if (others && claudeSession !== null)
 			await this.#run(target, ["disarm", claudeSession]);
 		else await this.#sync(target);
+	}
+
+	/** Every arm of a target ends. The records go in this step, so that no answer finds one after it. */
+	disarmTarget(target: string): void {
+		for (const record of [...this.#records.values()])
+			if (record.target === target)
+				void this.disarm(record.terminalId, "off").catch(() => {});
 	}
 
 	/** The record for a request, or undefined: the session is not armed on this machine, or the arm is over. */

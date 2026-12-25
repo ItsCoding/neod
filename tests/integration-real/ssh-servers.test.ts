@@ -20,6 +20,7 @@ import {
 	expect,
 	it,
 } from "vitest";
+import { ApprovalService } from "../../apps/server/src/claude-view/approval/service.js";
 import { ClaudeServers } from "../../apps/server/src/claude-view/servers.js";
 import { runMigrations } from "../../apps/server/src/db/migrate.js";
 import { openDb } from "../../apps/server/src/db/open.js";
@@ -102,6 +103,22 @@ echo fake-claude-up
 while read -r event; do
 	printf '{"session_id":"${CLAUDE_SESSION}","hook_event_name":"%s"}' "$event" | sh "$HOME/.config/neo/claude-marketplace/neo/hooks/neo-event.sh"
 	echo "said-$event"
+done
+`;
+
+/**
+ * The same stand-in, for the approvals: each word typed to it is one permission dialog, asked through neod's decision hook as
+ * Claude Code would; what the hook printed (nothing: Claude Code's own dialog) is kept in `approve-<n>.json`.
+ */
+const FAKE_ASKING_SESSION = `mkdir -p "$HOME/.claude/sessions"
+printf '{"pid":%s,"sessionId":"${CLAUDE_SESSION}","cwd":"%s","startedAt":1,"status":"busy"}' "$$" "$HOME" >"$HOME/.claude/sessions/$$.json"
+echo fake-claude-up
+n=0
+while read -r word; do
+	n=$((n + 1))
+	printf '{"session_id":"${CLAUDE_SESSION}","hook_event_name":"PermissionRequest","cwd":"%s","tool_name":"Bash","tool_use_id":"toolu_%s","tool_input":{"command":"npm test"}}' "$HOME" "$n" |
+		sh "$HOME/.config/neo/claude-marketplace/neo/hooks/neo-approve.sh" >"$HOME/approve-$n.json"
+	echo "asked-$n-done"
 done
 `;
 
@@ -1323,6 +1340,160 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				await driver.kill(ID, TARGET);
 				runSecond(
 					["rm", "-f", `${home}/.local/bin/claude`, `${home}/fake-session.sh`],
+					as,
+				);
+			}
+		});
+
+		it("Claude Code there: the decision hook gets the owner's answer over the listener, and nothing after a cut", async () => {
+			const home = `/home/${LOGIN_USER}`;
+			const as = { user: LOGIN_USER };
+			const put = (path: string, content: string) => {
+				runSecond(["mkdir", "-p", dirname(path)], as);
+				runSecond(["tee", path], { ...as, input: content });
+				runSecond(["chmod", "755", path], as);
+			};
+			put(`${home}/.local/bin/claude`, STUB);
+			put(`${home}/fake-asking-session.sh`, FAKE_ASKING_SESSION);
+
+			const { driver } = driverFor("tmux");
+			await driver.ensure({ id: ID, target: TARGET });
+			const attached = await driver.attach(ID, {
+				target: TARGET,
+				mode: "control",
+				cols: 100,
+				rows: 30,
+			});
+			const terminal = watch(attached);
+			await terminal.until("$");
+
+			const db = openDb(":memory:");
+			runMigrations(db);
+			const row = {
+				id: TARGET,
+				name: "web-02",
+				user: LOGIN_USER,
+				address: "127.0.0.1",
+				port: Number(SECOND_SSH_PORT),
+				hostKey: serverHostKey,
+				keep: "tmux",
+				signIn: "key",
+				jumpId: null,
+				passwordEpoch: 0,
+				lastOk: true,
+				lastText: null,
+			} as unknown as SshServerRow;
+			const who = { actor: "owner1", ip: "192.168.1.10" };
+			let claude: ClaudeServers | undefined;
+			const servers = () => claude as ClaudeServers;
+			const approvals = new ApprovalService({
+				run: (options) => servers().run(options),
+				driverTarget: (target) => target,
+				link: {
+					acquire: (target) => servers().hub.acquire(target),
+					transport: (target) => servers().hub.transport(target),
+					pluginTrusted: (target) => servers().hub.pluginTrusted(target),
+				},
+				hookEvents: (target, cb) => servers().hub.subscribe(target, cb),
+				sessionName: () => "build",
+				terminalEnded: () => false,
+				audit: () => {},
+				auditKey: () => undefined,
+				clock: Date.now,
+			});
+			claude = new ClaudeServers({
+				db,
+				clock: Date.now,
+				store: { get: (id) => (id === TARGET ? row : undefined) },
+				connections: { endpoint: () => ({}) as never },
+				driver: () => driver,
+				sessions: () => [{ id: ID, target: TARGET, state: "running" }],
+				approvals,
+				limits: { reconnectMs: [2_000] },
+			});
+			const listening = (status: "on" | "away") =>
+				waitFor(
+					() => servers().status(TARGET) === status,
+					() => `the listener to be ${status}`,
+					60_000,
+				);
+			const card = async () => {
+				await waitFor(
+					() =>
+						approvals.message(ID).requests.some((r) => r.state === "pending"),
+					() => "a card for the dialog",
+					60_000,
+				);
+				return approvals.message(ID).requests.find((r) => r.state === "pending")
+					?.id as string;
+			};
+			/** What the hook of the n-th dialog printed, once it ended. */
+			const printed = async (n: number) => {
+				await terminal.until(`asked-${n}-done`);
+				return runSecond(["cat", `${home}/approve-${n}.json`]).out.trim();
+			};
+			try {
+				await servers().enable(TARGET, who);
+				servers().start();
+				await listening("on");
+				attached.write("sh ~/fake-asking-session.sh\n");
+				await terminal.until("fake-claude-up");
+				await approvals.commitArm(
+					await approvals.prepareArm(TARGET, ID),
+					"all",
+				);
+
+				attached.write("ask\n");
+				approvals.answer(ID, { request: await card(), verdict: "allow" });
+				expect(JSON.parse(await printed(1))).toMatchObject({
+					hookSpecificOutput: { decision: { behavior: "allow" } },
+				});
+
+				// the connection is cut while the dialog waits: the hook decides nothing and the card answers nobody
+				attached.write("ask\n");
+				const cut = await card();
+				runSecond([
+					"pkill",
+					"-u",
+					LOGIN_USER,
+					"-f",
+					"state/neo/claude/events.sock",
+				]);
+				expect(await printed(2)).toBe("");
+				await listening("away");
+				expect(() =>
+					approvals.answer(ID, { request: cut, verdict: "allow" }),
+				).toThrow("This dialog has closed.");
+
+				await listening("on");
+				attached.write("ask\n");
+				approvals.answer(ID, { request: await card(), verdict: "deny" });
+				expect(JSON.parse(await printed(3))).toMatchObject({
+					hookSpecificOutput: { decision: { behavior: "deny" } },
+				});
+
+				expect((await servers().disable(TARGET, who)).left).toBe(false);
+				expect(approvals.message(ID).arm).toBeNull();
+				expect(
+					runSecond(["test", "-e", `${home}/.local/state/neo/claude`]).status,
+				).not.toBe(0);
+				attached.write("\x04");
+			} finally {
+				await approvals.stop();
+				await servers().stop();
+				db.$client.close();
+				// the cases after this one meet the account as it was
+				await driver.kill(ID, TARGET);
+				runSecond(
+					[
+						"rm",
+						"-f",
+						`${home}/.local/bin/claude`,
+						`${home}/fake-asking-session.sh`,
+						`${home}/approve-1.json`,
+						`${home}/approve-2.json`,
+						`${home}/approve-3.json`,
+					],
 					as,
 				);
 			}

@@ -319,6 +319,22 @@ describe("ArmSwitch", () => {
 		expect(screen.getByText(/auto mode, so few dialogs/)).toBeTruthy();
 	});
 
+	it("speaks of the server, and of where its plugin is updated, for a session on a saved server", () => {
+		const { container } = render(
+			<ArmSwitch
+				arm={arm({ socket: "down", hook: "outdated", server: true })}
+				onArm={() => {}}
+				onDisarm={() => {}}
+			/>,
+		);
+		expect(container.textContent).toContain("cannot reach this server");
+		expect(container.textContent).toContain(
+			"plugin on this server is out of date and cannot ask neod. Update it in the server's details.",
+		);
+		expect(container.textContent).not.toContain("machine");
+		expect(container.textContent).not.toContain("Settings");
+	});
+
 	it("switches off", async () => {
 		const onDisarm = vi.fn();
 		render(<ArmSwitch arm={arm()} onArm={() => {}} onDisarm={onDisarm} />);

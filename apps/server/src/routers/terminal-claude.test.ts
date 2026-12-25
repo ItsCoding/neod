@@ -541,6 +541,7 @@ describe("terminal.claude", () => {
 		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
 		const probe = () => t.caller.terminal.claude.probe({ id });
 		await expect(probe()).resolves.toEqual({ present: false, state: "none" });
+		// its switch is off: with it on, the chat and the dialogs open (below, and `terminal-claude-approvals.test.ts`)
 		const chatOn = vi.fn(() => false);
 		Object.assign(t.ctx.services, { claudeServers: { chatOn } });
 		await expect(probe()).resolves.toEqual({ present: false, state: "none" });

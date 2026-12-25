@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { NeoError } from "@neo/shared";
+import { isServerTarget, NeoError } from "@neo/shared";
 import type { NotifyService } from "../../notify/service.js";
 import type { SpoolEvent } from "../plugin/spool.js";
 import type { RunScript } from "../probe.js";
@@ -282,14 +282,32 @@ export class ApprovalService {
 				if (this.#listeners.get(target) === pending)
 					this.#listeners.delete(target);
 			});
-			const subscribe = this.#deps.hookEvents;
-			if (subscribe && !this.#unsubscribe.has(target))
-				this.#unsubscribe.set(
-					target,
-					subscribe(target, (event) => this.#onHookEvent(target, event)),
-				);
+			this.follow(target);
 		}
 		return pending.then((listener) => listener.path);
+	}
+
+	/** The hook events of a target steer its cards from now on (a dialog answered in the terminal, the permission mode). */
+	follow(target: string): void {
+		const subscribe = this.#deps.hookEvents;
+		if (!subscribe || this.#stopped || this.#unsubscribe.has(target)) return;
+		this.#unsubscribe.set(
+			target,
+			subscribe(target, (event) => this.#onHookEvent(target, event)),
+		);
+	}
+
+	// ---- a saved server (`../server-listener.ts`: no forward, its listener passes the requests on) ------------------
+
+	/** A request of a decision hook on `target`; the caller says which target, never the line. */
+	take(target: string, line: string, connection: ApprovalConnection): void {
+		this.follow(target);
+		this.#intake(target, line, connection);
+	}
+
+	/** Nothing of a target is answered from neod any more: its switch went off, it was removed or is reached another way. */
+	endTarget(target: string): void {
+		this.#arms.disarmTarget(target);
 	}
 
 	// ---- intake ----------------------------------------------------------------------------------------------------
@@ -635,6 +653,7 @@ export class ApprovalService {
 							: trusted === false
 								? "outdated"
 								: "unknown",
+					...(isServerTarget(record.target) ? { server: true as const } : {}),
 				}
 			: null;
 		let requests = this.#inbox.views(terminalId);

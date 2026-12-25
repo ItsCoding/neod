@@ -66,14 +66,15 @@ export function ArmSwitch({
 					) : null}
 					{arm.socket === "down" ? (
 						<div className="cv-warn">
-							neod cannot reach this machine right now: dialogs appear in the
-							terminal.
+							neod cannot reach this {arm.server ? "server" : "machine"} right
+							now: dialogs appear in the terminal.
 						</div>
 					) : null}
 					{arm.hook === "outdated" ? (
 						<div className="cv-warn">
-							neod's plugin on this machine is out of date and cannot ask neod.
-							Update it in Settings.
+							neod's plugin on this {arm.server ? "server" : "machine"} is out
+							of date and cannot ask neod. Update it in{" "}
+							{arm.server ? "the server's details" : "Settings"}.
 						</div>
 					) : null}
 				</>

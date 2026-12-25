@@ -145,10 +145,10 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
 
 A saved server (`ssh-servers.md`, "Claude Code on a server") has a **Claude Code** switch in its details, off by default. With
 it on, neod shows the state of a session, sends the messages above and offers the **Chat | Terminal** switch: the conversation,
-agents, long outputs, pictures, slash commands, messages, files and Stop, as on a machine. What differs:
+agents, long outputs, pictures, slash commands, messages, files and Stop, as on a machine, and you can **answer its dialogs**
+from the panel. What differs:
 
-- A message is always typed into the terminal. neod's mod is not used there, and neod cannot answer dialogs: answer them in the
-  terminal. The plugin's approval hook does nothing there.
+- A message is always typed into the terminal. neod's mod is not used there.
 - neod reads and types over one ssh connection that it holds while a session in tmux runs on the server (OpenSSH connection
   multiplexing), so an open chat signs in no further time. A session kept in neod has no chat.
 - The server is asked less often than a machine: what the plugin's hooks say brings the next read forward, else a new answer
@@ -157,6 +157,24 @@ agents, long outputs, pictures, slash commands, messages, files and Stop, as on 
   away; it goes on by itself when the server is back. What you typed and did not send stays. A message is never sent twice: when
   the connection broke while it was being typed, neod says that it cannot know whether it arrived, and you look before you send
   it again.
+
+Answering works as on a machine ("Answer dialogs from the chat", above): you switch it on for one session, neod shows the cards
+for permissions, questions, plans and forms, "Always" offers what Claude Code suggested, critical requests are confirmed, the
+"needs you" push comes, one dialog waits 15 minutes and the switch lasts 24 hours. A dialog answered in the terminal closes its
+card. What differs is the way there, as neod does not forward a socket to the server for this:
+
+- The small program that neod runs on the server over ssh to hear the plugin's hooks also owns the socket the approval hook
+  uses (`~/.local/state/neo/claude/approve.sock`). It passes each request to neod over that connection and gives the hook neod's
+  one reply. neod writes the files that say which sessions are switched on over ssh as well.
+- A session can be switched on only while neod is connected to the server, and the server needs `jq` and `perl` (without `jq`
+  the hook does nothing and Claude asks in the terminal).
+- When the connection is lost (the computer sleeps, the network drops), the cards close and the dialog shows in the terminal there.
+  The session stays switched on, and the next dialog comes to neod again once it is connected. A reply that did not get there is
+  lost; it is never turned into a yes.
+- Switching "Claude Code" off for the server, removing the server, or changing how it is reached (address, user, jump host)
+  switches every one of its sessions off.
+- The server is not trusted: a request from it counts only for a session you switched on on that very server, and it can neither
+  switch a session on nor answer for you.
 
 ## Who may do this
 

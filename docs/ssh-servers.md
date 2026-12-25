@@ -134,20 +134,23 @@ sessions only: the shells neod holds on the same server work and do not carry it
 
 neod can tell you what a Claude Code on a saved server is doing. It is off for every server until you switch it on in the
 server's details (**Claude Code**), and switching asks for your password (and code). With it on, a session there has the chat
-view: you read the conversation and write to Claude (`claude-view.md`, "On a saved ssh server"). neod cannot answer Claude's
-dialogs there: you answer those in the terminal.
+view: you read the conversation, write to Claude, and answer its permission dialogs, questions and plans from neod
+(`claude-view.md`, "On a saved ssh server").
 
 - **What you need on the server:** `claude` for the server's user, `perl` and `tmux`, and sessions kept in tmux (not "keep
   sessions in neod"). neod checks and says what is missing. `jq` should be there too; without it neod learns less of each event.
 - **Switching on** installs neod's plugin for that user (`claude-view.md`, "Install the plugin") over the normal ssh
   connection. When neod has a newer plugin the section offers **Update**; neod never installs without your click.
-- **While a session runs there**, neod keeps one more ssh connection that runs a small Perl program. It listens on a socket only
-  that user can open (`~/.local/state/neo/claude/events.sock`) and passes on what the plugin's hooks say. neod's key stays as
+- **While a session runs there**, neod keeps one more ssh connection that runs a small Perl program. It listens on two sockets only
+  that user can open (`~/.local/state/neo/claude/events.sock` and `approve.sock`), passes on what the plugin's hooks say, and
+  gives the approval hook the answer you gave. neod's key stays as
   limited as it is: no forwarding, no other key, no new permission. The program ends with the connection.
 - **That connection is shared** (OpenSSH connection multiplexing): the program above and what an open chat reads and types are
   channels of it, so they sign in once. At most 8 run at once, more wait in line; a server whose `MaxSessions` is very low says
   so. Its control socket is in neod's private runtime folder on this computer. A process that uses the connection cannot sign in
   by itself. The connection ends when the last session or the switch goes, when the server's settings change, and with neod.
+- **Answering dialogs** is off until you switch it on for a session in its chat (**Answer dialogs from neod**), and needs `jq`
+  on the server. While the connection is down nothing can be answered: Claude asks in the terminal there.
 - **When the connection is down** (a server that sleeps), the hooks keep the events in a file there and neod reads them when it
   is back. A server that is away is not an error and sends you no message. neod tries again with growing pauses, up to 10
   minutes. It does not try at all while the sign-in is refused or the host key changed, and while the session list gets no
@@ -158,7 +161,8 @@ dialogs there: you answer those in the terminal.
   are those of Settings > Notifications: "needs you" for a permission dialog or a question that stayed open for 20 seconds
   ("waits for you" when only that switch is on), "finished" and "stopped with an error". They name the session and the server,
   never a command or a text, and open the session's chat. They share the 10 an hour of the other Claude Code messages, and
-  one server can send at most 5 of them.
+  one server can send at most 5 of them. A session switched on to answer dialogs sends the approval message instead, which
+  carries the first line of a Bash command, as on a machine (`claude-view.md`, "Push messages").
 - **Switching off** stops the listener and removes the plugin and `~/.local/state/neo/claude` from the server (not when the
   plugin was there before, see below). When the server cannot be reached, it is off in neod at once, and the section says that the plugin may still be there, with a button to remove
   it. **Removing a server from neod does not remove the plugin from it: switch off first.**
@@ -188,8 +192,8 @@ server; when that does not work, neod says which line to remove.
 - The Assistant and API tokens have no access to saved servers, and no tool of theirs takes one.
 - Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP and the Files app shows them (`docs/files-browser.md`, "Files on a saved server").
 - "Open in VS Code" is not offered for a session on a saved server.
-- No answering or arming of Claude's approvals, and no bridge into Claude Code. The plugin's approval hook does nothing there,
-  and Claude asks in the terminal as without neod.
+- No bridge into Claude Code (neod's mod): a message is typed into the terminal. With "Claude Code" switched off there is no
+  chat view and nothing can be answered.
 
 Saved servers follow the "Terminals and consoles" row of the network access rules, and the terminal's transport rule. Adding or
 removing a server, trusting a changed host key, putting the key on it and everything about its password ask for your password and
