@@ -74,9 +74,7 @@ describe("the worst a request can cost", () => {
 		const params = request(30_000);
 		const chars = JSON.stringify(params).length;
 		// $1 and $5 a million tokens in a batch
-		expect(worstCaseMicros("claude-sonnet-5-5", params)).toBe(
-			chars + 8000 * 5,
-		);
+		expect(worstCaseMicros("claude-sonnet-5-5", params)).toBe(chars + 8000 * 5);
 	});
 
 	test("text outside Latin counts by its bytes of UTF-8, not by its characters", () => {
