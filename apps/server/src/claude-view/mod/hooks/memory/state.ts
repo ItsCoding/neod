@@ -75,6 +75,26 @@ export interface Api {
 		repo: () => Promise<{ root: string; remote: string | null } | null>;
 		version: () => Promise<{ version: string }>;
 		redact: (text: string) => Promise<string>;
+		usage: () => Promise<{
+			rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[];
+			cost?: { usd: number; hasUnknownPrice?: true };
+		}>;
+		identity: () => Promise<{ accountId?: string }>;
+	};
+	process: {
+		run(
+			argv: string[],
+			init: {
+				cwd: string;
+				timeoutMs: number;
+				env: Record<string, string>;
+			},
+		): Promise<{
+			exitCode: number;
+			stdout: string;
+			/** Claude Code cut off what was past its limit. */
+			isStdoutTruncated?: boolean;
+		}>;
 	};
 	ui: {
 		ask: (
@@ -283,6 +303,8 @@ export interface Project extends Identity {
 	described: boolean;
 	/** Rows written before this are not sent; 0: all. */
 	since: number;
+	/** When the Yes in force was given: older sessions move `since` back, never this (`commitFloor`). */
+	saidAt?: number;
 	/** "Only facts": neod has taken it once, and `since` is that moment. */
 	taking?: true;
 	/** neod's `yesAt` for the Yes or "Only facts" this computer goes by. */
@@ -301,9 +323,30 @@ export interface Project extends Identity {
 		until: number;
 		before: Pick<
 			Project,
-			"answer" | "older" | "since" | "pending" | "described" | "yesAt"
+			| "answer"
+			| "older"
+			| "since"
+			| "saidAt"
+			| "pending"
+			| "described"
+			| "yesAt"
 		>;
 	};
+}
+
+/**
+ * From when on a commit is the owner's to send: the Yes itself, or the moment "Only facts" was first taken. "Send the older
+ * sessions" moves the start of the conversations back, never this. Where the moment is not known, neod's time for the Yes
+ * says it; without either, no commit goes.
+ */
+export function commitFloor(project: Project): number {
+	const said =
+		project.saidAt ??
+		(project.yesAt === undefined
+			? undefined
+			: project.yesAt + (project.heard?.offset ?? 0));
+	if (project.older === true) return said ?? Number.POSITIVE_INFINITY;
+	return Math.max(said ?? 0, project.since);
 }
 
 /** How long after the last question an answer that lets more leave takes effect. */

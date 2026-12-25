@@ -7,6 +7,8 @@ import {
 import { and, eq, gt, inArray, lt, type SQL } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { memoryAnswer, memoryProject, memorySession } from "../db/schema.js";
+import type { Activity } from "./activity/store.js";
+import type { AgentErasure, AgentFiles } from "./agent-files/store.js";
 import type { Decision, DecisionLog } from "./decisions.js";
 import { MemoryLater } from "./errors.js";
 import { monthsBefore } from "./keep.js";
@@ -61,6 +63,8 @@ export interface Removal {
 	size(what: MemoryDelete): MemoryDeleteSize;
 	/** Deletes it and returns how much that was. Throws `NeoError` UNAVAILABLE when it cannot be noted. */
 	delete(what: MemoryDelete): Promise<MemoryDeleteSize>;
+	/** The token sums of folders answered No. */
+	counts(): Promise<void>;
 	/** The conversations that ended before `before` (ms). */
 	sizeBefore(before: number): MemoryDeleteSize;
 	deleteBefore(before: number): Promise<MemoryDeleteSize>;
@@ -86,8 +90,12 @@ export function createRemoval(deps: {
 	raw: Pick<RawStore, "erase" | "purge">;
 	decisions: Pick<DecisionLog, "record" | "read">;
 	clock: () => number;
+	/** What computers reported about their work: it goes with the same words as the conversations, but for an age. */
+	activity?: Pick<Activity, "remove" | "removeCounts">;
 	/** Facts and what waits. The keep time leaves facts and only says which conversations it took. */
 	drawn?: Drawn;
+	/** The shared folder: what computers wrote there goes like what they reported. */
+	agentFiles?: Pick<AgentFiles, "erase">;
 }): Removal {
 	const { db, raw, decisions, clock, drawn } = deps;
 	const listeners = new Set<RemovalListener>();
@@ -289,6 +297,25 @@ export function createRemoval(deps: {
 	const projectOf = (id: string) =>
 		db.select().from(memoryProject).where(eq(memoryProject.id, id)).get();
 
+	/** Takes files of the shared folder; their names leave the database's old pages too. */
+	async function eraseFiles(what: AgentErasure) {
+		if (!deps.agentFiles) return;
+		await deps.agentFiles.erase(what);
+		checkpoint();
+	}
+
+	/** What the shared folder holds of what `what` deletes. After the rest: a folder that is away keeps none of it here. */
+	async function eraseShared(what: MemoryDelete) {
+		if (what.by === "age") return;
+		await eraseFiles(
+			what.by === "everything"
+				? "computers"
+				: what.by === "device"
+					? { device: what.device }
+					: { project: what.project, devices: what.devices },
+		);
+	}
+
 	/** The whole project, already noted. */
 	async function drop(projectId: string) {
 		await tell({
@@ -304,6 +331,7 @@ export function createRemoval(deps: {
 		checkpoint();
 		// once more: rows that arrived between the first telling and the project's end
 		await tell({ projects: [projectId], sessions: [] });
+		await eraseFiles({ project: projectId });
 	}
 
 	async function finishNow() {
@@ -330,7 +358,10 @@ export function createRemoval(deps: {
 				aged: [...aged],
 			});
 		if (projects.size === 0 && sessions.size === 0) return;
-		for (const id of projects) if (projectOf(id)) await drop(id);
+		for (const id of projects)
+			if (projectOf(id)) await drop(id);
+			// a shared folder that was away when its project went; still away, it is tried at the next start
+			else await eraseFiles({ project: id }).catch(() => {});
 		const present = found(undefined).filter((s) => sessions.has(s.id));
 		if (present.length > 0) await remove(present);
 		const gone = [...sessions].map(([id, projectId]) => ({ id, projectId }));
@@ -354,7 +385,23 @@ export function createRemoval(deps: {
 
 	return {
 		size: (what) => sizeOf(matching(what), drawn?.matching(what).length ?? 0),
-		delete: (what) => alone(() => deleteByOwner(what)),
+		delete: (what) =>
+			alone(async () => {
+				if (deps.activity && what.by !== "age") {
+					const at = clock();
+					note([{ kind: "activity", what, at }]);
+					deps.activity.remove(what, at);
+				}
+				const size = await deleteByOwner(what);
+				await eraseShared(what);
+				return size;
+			}),
+		counts: () =>
+			alone(async () => {
+				const at = clock();
+				note([{ kind: "counts", at }]);
+				deps.activity?.removeCounts(at);
+			}),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
 			alone(() => deleteOld(found(endedBefore(before)))),

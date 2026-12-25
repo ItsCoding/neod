@@ -21,12 +21,14 @@ import { formatBytes } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { AgentRightsCard } from "./AgentRights";
 import { DrawCard } from "./DrawCard";
-import { AskDialog, DeleteDialog } from "./dialogs";
+import { ALSO_GOES, AskDialog, DeleteDialog } from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
 import { deletedWords, memorySize, plural } from "./model";
 import { memoryKeys, useComputers, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { TimelineSettingsCards } from "./TimelineSettings";
 import { useDeleteSize } from "./use-facts-going";
 
 const Section = ({
@@ -71,6 +73,14 @@ function deletionOf(mode: Mode, value: string): MemoryDelete | null {
 		? { by: "everything" }
 		: { by: "age", months: Number(value) as 1 | 3 | 6 };
 }
+
+const KEEP_SENDING = "Computers that say Yes keep sending new conversations.";
+const noteOf: Record<MemoryDelete["by"], string | undefined> = {
+	project: `${ALSO_GOES.project} ${KEEP_SENDING}`,
+	device: `${ALSO_GOES.device} ${KEEP_SENDING}`,
+	everything: ALSO_GOES.everything,
+	age: undefined,
+};
 
 /** How often while a move or an export runs, and how long to look out for one after asking. */
 const BUSY_MS = 1_000;
@@ -599,6 +609,10 @@ function Cards({
 				</p>
 			</Section>
 
+			<TimelineSettingsCards />
+
+			<AgentRightsCard />
+
 			<Banner title="Secrets">
 				Known forms of keys, tokens, passwords and private keys, and what the
 				project’s .env files and key files hold, are removed on the computer
@@ -695,11 +709,7 @@ function Cards({
 					title={open.title}
 					{...open.size}
 					whole={open.what.by === "project"}
-					note={
-						open.what.by === "project" || open.what.by === "device"
-							? "Computers that say Yes keep sending new conversations."
-							: undefined
-					}
+					note={noteOf[open.what.by]}
 					typed={open.what.by === "everything"}
 					run={() => trpcClient.memory.storage.delete.mutate(open.what)}
 					onClose={() => setOpen(undefined)}

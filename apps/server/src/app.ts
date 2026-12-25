@@ -3236,6 +3236,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			nas: nasStorage,
 			jobs,
+			...(deps.files && { files: deps.files }),
+			...(deps.memory?.fetch && { githubFetch: deps.memory.fetch }),
 			nasBind: deps.memory?.nasBind
 				? createMemoryNasBind(deps.host.helper)
 				: undefined,
@@ -3254,6 +3256,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			holds: hwcheckHolds,
 		},
 	);
+	if (memory) attentionSources.push(() => memory.attention());
 	// The unlock log of the encrypted state (main.ts makes the service when the state lock is configured): Home hears of failed tries.
 	const unlockLog = deps.services?.statelock;
 	if (unlockLog?.configured) {
@@ -3544,6 +3547,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 				}),
 				...(apps && { apps }),
+				...(memory?.agentFiles && {
+					agentFiles: { files: memory.agentFiles, rights: memory.agentRights },
+				}),
 				...(machinesOn && { vmDriver: deps.host.vm }),
 				...(memory && {
 					memoryTools: memory.tools,

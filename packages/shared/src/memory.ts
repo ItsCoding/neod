@@ -322,6 +322,13 @@ const HelloProject = z.strictObject({
 
 export const HelloReply = z.strictObject({
 	projects: z.array(HelloProject).max(MEMORY_FOLDERS_MAX),
+	/** neod counts the tokens of folders answered No from this computer; absent: it does not. */
+	countNo: z.boolean().optional(),
+	/**
+	 * The computer's other folders that neod takes from: a folder answered No is not named again, so this is how it hears of
+	 * an answer changed in neod.
+	 */
+	others: z.array(HelloProject).max(MEMORY_FOLDERS_MAX).optional(),
 });
 export type HelloReply = z.infer<typeof HelloReply>;
 

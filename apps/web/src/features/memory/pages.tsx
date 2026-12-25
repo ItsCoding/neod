@@ -3,6 +3,11 @@ import { type AnyPageDef, definePage } from "@/page-def";
 
 /** The screens load only when a Memory window opens. */
 const Search = lazyRouteComponent(() => import("./SearchPage"), "SearchPage");
+const Usage = lazyRouteComponent(() => import("./UsagePage"), "UsagePage");
+const Timeline = lazyRouteComponent(
+	() => import("./TimelinePage"),
+	"TimelinePage",
+);
 const Conversation = lazyRouteComponent(
 	() => import("./ConversationPage"),
 	"ConversationPage",
@@ -18,6 +23,10 @@ const Project = lazyRouteComponent(
 const Computers = lazyRouteComponent(
 	() => import("./ComputersPage"),
 	"ComputersPage",
+);
+const AgentFiles = lazyRouteComponent(
+	() => import("./AgentFilesPage"),
+	"AgentFilesPage",
 );
 const Storage = lazyRouteComponent(
 	() => import("./StoragePage"),
@@ -47,6 +56,8 @@ const page = (
 // Memory: one window. The address holds ids and row numbers only, never what was typed or what a conversation says.
 export const memoryPages: AnyPageDef[] = [
 	page("/memory", "Search", () => <Search />),
+	page("/memory/timeline", "Timeline", () => <Timeline />),
+	page("/memory/usage", "Usage", () => <Usage />),
 	definePage({
 		path: "/memory/c/$id",
 		app: "memory",
@@ -84,5 +95,6 @@ export const memoryPages: AnyPageDef[] = [
 		render: ({ params }) => <Project id={params.id} />,
 	}),
 	page("/memory/computers", "Computers", () => <Computers />),
+	page("/memory/files", "Agent files", () => <AgentFiles />),
 	page("/memory/storage", "Storage", () => <Storage />),
 ];

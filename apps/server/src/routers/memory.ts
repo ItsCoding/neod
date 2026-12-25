@@ -1,31 +1,51 @@
 import {
 	JobId,
+	MemoryAgentContent,
+	MemoryAgentFileName,
+	MemoryAgentFolder,
+	MemoryAgentRights,
+	MemoryAgentVersionId,
+	MemoryAgentVersions,
 	MemoryAppSearchReply,
 	MemoryComputer,
 	MemoryConversation,
+	MemoryDays,
+	MemoryDaysRequest,
 	MemoryDelete,
 	MemoryDeleteSize,
 	MemoryDrawSettings,
 	MemoryExportLink,
 	MemoryFactKind,
 	MemoryFactState,
+	MemoryGithubOwner,
+	MemoryGithubStatus,
 	MemoryId,
 	MemoryInvite,
 	MemoryKeepMonths,
+	MemoryLimits,
 	MemoryLocation,
+	MemoryNoteAdd,
 	MemoryOverview,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
 	MemoryReceiving,
 	MemorySearchRequest,
 	MemorySessionPage,
+	MemorySpend,
+	MemorySpendRequest,
 	MemoryStorage,
+	MemoryTimeline,
+	MemoryTimelineRequest,
+	MemoryTimelineSettings,
+	MemoryWeek,
+	MemoryWeekRequest,
 	NeoError,
 	panelOrigin,
 } from "@neo/shared";
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { agentFolder, agentVersions } from "../memory/agent-files/views.js";
 import { MemoryLater } from "../memory/errors.js";
 import { MEMORY_EXPORT_PATH } from "../memory/export.js";
 import { IndexDown } from "../memory/index/client.js";
@@ -194,6 +214,205 @@ const computers = router({
 					memory.projects.grant(input.device, id, false);
 			audit(ctx, "memory.computer.grant", input.device);
 		}),
+});
+
+/** The shared folder "Agent files". No audit line carries a file name. */
+function shared(ctx: Context) {
+	const { agentFiles } = memoryOf(ctx);
+	if (!agentFiles)
+		throw new NeoError("UNAVAILABLE", "The shared folder is not available");
+	return agentFiles;
+}
+const AgentName = z.strictObject({ name: MemoryAgentFileName });
+
+const agentFiles = router({
+	list: panelOnly
+		.output(MemoryAgentFolder)
+		.query(({ ctx }) => agentFolder(ctx.deps.db, memoryOf(ctx).agentFiles)),
+	read: panelOnly
+		.input(AgentName.extend({ offset: z.number().int().min(0).optional() }))
+		.output(MemoryAgentContent)
+		.query(async ({ ctx, input }) => {
+			const files = shared(ctx);
+			const found = await files.read(input.name, input.offset);
+			// seen by the owner: what agents read no longer says that nobody looked
+			if (!input.offset) await files.looked(input.name);
+			return found;
+		}),
+	delete: panelOnly.input(AgentName).mutation(async ({ ctx, input }) => {
+		await shared(ctx).delete(input.name);
+		audit(ctx, "memory.agentFiles.delete");
+	}),
+	versions: panelOnly
+		.input(AgentName)
+		.output(MemoryAgentVersions)
+		.query(({ ctx, input }) =>
+			agentVersions(ctx.deps.db, shared(ctx), input.name),
+		),
+	readVersion: panelOnly
+		.input(
+			AgentName.extend({
+				id: MemoryAgentVersionId,
+				offset: z.number().int().min(0).optional(),
+			}),
+		)
+		.output(MemoryAgentContent)
+		.query(({ ctx, input }) =>
+			shared(ctx).readVersion(input.name, input.id, input.offset),
+		),
+	restore: panelOnly
+		.input(AgentName.extend({ id: MemoryAgentVersionId }))
+		.mutation(async ({ ctx, input }) => {
+			await shared(ctx).restore(input.name, input.id);
+			audit(ctx, "memory.agentFiles.restore");
+		}),
+	rights: panelOnly
+		.output(MemoryAgentRights)
+		.query(({ ctx }) => memoryOf(ctx).agentRights.get()),
+	setAssistant: panelOnly
+		.input(z.strictObject({ allowed: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			// more for the Assistant asks for the password, as a computer does
+			if (input.allowed && !memoryOf(ctx).agentRights.assistant())
+				consumeConfirmation(ctx);
+			memoryOf(ctx).agentRights.setAssistant(input.allowed);
+			audit(ctx, "memory.agentFiles.assistant", String(input.allowed));
+		}),
+	setComputer: panelOnly
+		.input(z.strictObject({ device: MemoryId, allowed: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			const rights = memoryOf(ctx).agentRights;
+			if (input.allowed && !rights.computer(input.device))
+				consumeConfirmation(ctx);
+			rights.setComputer(input.device, input.allowed);
+			audit(ctx, "memory.agentFiles.computer", input.device);
+		}),
+});
+
+/** What happened, over all computers. A note's text is in no audit line. */
+const timeline = router({
+	range: panelOnly
+		.input(MemoryTimelineRequest)
+		.output(MemoryTimeline)
+		.query(({ ctx, input }) => {
+			const views = memoryOf(ctx).activityViews;
+			views.rememberZone(input.zone);
+			return views.timeline(input);
+		}),
+	// a change, not a read: it may ask a model, which costs money
+	answer: panelOnly
+		.input(MemoryWeekRequest)
+		.output(MemoryWeek)
+		.mutation(({ ctx, input }) => {
+			audit(ctx, "memory.timeline.answer");
+			return reaching(() => memoryOf(ctx).weekAnswer.answer(input));
+		}),
+	place: panelOnly
+		.input(
+			z.strictObject({
+				session: MemoryId,
+				at: z.number().int().nonnegative(),
+			}),
+		)
+		.output(z.strictObject({ number: z.number().int().positive().nullable() }))
+		.query(({ ctx, input }) =>
+			reaching(async () => ({
+				number: await memoryOf(ctx).views.place(input.session, input.at),
+			})),
+		),
+	noteAdd: panelOnly
+		.input(MemoryNoteAdd)
+		.output(z.strictObject({ id: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			const id = memoryOf(ctx).activity.notes.add(
+				input.project,
+				input.at,
+				input.text,
+			);
+			audit(ctx, "memory.timeline.noteAdd", id);
+			return { id };
+		}),
+	noteDelete: panelOnly
+		.input(z.strictObject({ id: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).activity.notes.delete(input.id);
+			audit(ctx, "memory.timeline.noteDelete", input.id);
+		}),
+	settings: panelOnly
+		.output(MemoryTimelineSettings)
+		.query(({ ctx }) => memoryOf(ctx).activityViews.settings()),
+	setSettings: panelOnly
+		.input(MemoryTimelineSettings)
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).activityViews.setSettings(input);
+			audit(ctx, "memory.timeline.settings");
+		}),
+});
+
+/** How much of the Claude limits is used, and by what. */
+const usage = router({
+	limits: panelOnly
+		.input(z.strictObject({ back: z.number().int().min(0).max(4).optional() }))
+		.output(MemoryLimits)
+		.query(({ ctx, input }) =>
+			memoryOf(ctx).activityViews.limits(input.back ?? 0),
+		),
+	spend: panelOnly
+		.input(MemorySpendRequest)
+		.output(MemorySpend)
+		.query(({ ctx, input }) => memoryOf(ctx).activityViews.spend(input)),
+	days: panelOnly
+		.input(MemoryDaysRequest)
+		.output(MemoryDays)
+		.query(({ ctx, input }) => memoryOf(ctx).activityViews.days(input)),
+	/** Whether folders answered No are counted. */
+	countNo: panelOnly
+		.output(z.strictObject({ on: z.boolean() }))
+		.query(({ ctx }) => ({ on: memoryOf(ctx).counts.enabled() })),
+	setCountNo: panelOnly
+		.input(z.strictObject({ on: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).counts.setEnabled(input.on);
+			audit(ctx, "memory.usage.countNo", input.on ? "on" : "off");
+		}),
+	deleteCounts: panelOnly.mutation(async ({ ctx }) => {
+		await memoryOf(ctx).removal.counts();
+		audit(ctx, "memory.usage.deleteCounts");
+	}),
+});
+
+/** Pull requests asked from GitHub. A key goes in and is in no answer and no audit line. */
+const github = router({
+	status: panelOnly
+		.output(MemoryGithubStatus)
+		.query(({ ctx }) => memoryOf(ctx).github.status()),
+	setOn: panelOnly
+		.input(z.strictObject({ on: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			const { github } = memoryOf(ctx);
+			github.setOn(input.on);
+			audit(ctx, "memory.github.setOn", input.on ? "on" : "off");
+			void github.tick();
+		}),
+	setKey: panelOnly
+		.input(
+			z.strictObject({ owner: MemoryGithubOwner, key: z.string().max(300) }),
+		)
+		.mutation(({ ctx, input }) => {
+			const { github } = memoryOf(ctx);
+			github.setKey(input.owner, input.key);
+			audit(ctx, "memory.github.setKey", input.owner);
+			void github.tick();
+		}),
+	removeKey: panelOnly
+		.input(z.strictObject({ owner: MemoryGithubOwner }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).github.removeKey(input.owner);
+			audit(ctx, "memory.github.removeKey", input.owner);
+		}),
+	checkNow: panelOnly.mutation(async ({ ctx }) => {
+		await memoryOf(ctx).github.checkNow();
+	}),
 });
 
 const storage = router({
@@ -416,6 +635,10 @@ export const memoryRouter = router({
 		.query(({ ctx }) => memoryOf(ctx).views.overview()),
 	projects,
 	computers,
+	agentFiles,
+	timeline,
+	usage,
+	github,
 	storage,
 	facts,
 	draw,

@@ -677,3 +677,80 @@
 		min-height: 44px;
 	}
 }
+
+/* Agent files: names and contents are words of others, shown as text */
+.mm-af-name {
+	font-weight: 500;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+.mm-af-name:hover {
+	color: var(--accent);
+}
+.mm-af-where {
+	max-width: 300px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.mm-af-pre {
+	max-height: 46vh;
+	overflow: auto;
+	margin: 0 0 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.mm-af-versions {
+	margin-top: 16px;
+}
+.mm-af-version {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 12px;
+	padding: 6px 0;
+	border-top: 1px solid var(--line);
+}
+.mm-af-version > span {
+	flex: 1;
+	min-width: 180px;
+}
+
+/* a choice as a settings row */
+.mm-pick .select,
+.mm-pick .mm-keyrow {
+	flex: none;
+	width: 320px;
+}
+/* on a phone the choice stands below its words, and a banner's link below its text */
+@media (max-width: 719.98px) {
+	.mm-pick {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+	.mm-pick .select,
+	.mm-pick .mm-keyrow {
+		width: 100%;
+	}
+	.mm-af-ban .banner {
+		flex-wrap: wrap;
+	}
+	.mm-af-ban .banner .bt {
+		flex-basis: calc(100% - 36px);
+	}
+}
+.mm-keyrow {
+	display: flex;
+	gap: 8px;
+}
+.mm-keyrow .input {
+	min-width: 0;
+	flex: 1;
+}

@@ -25,6 +25,11 @@ most; it is kind **neod**, stays on neod's own disk and is **never in a backup**
 `/var/lib/neo/memory-restored/` is where a restore leaves the backup's copy of the conversations, until neod has taken what
 is missing from it; it is emptied then and is not backed up either. The installer makes that folder, and neod when it is gone. "Export everything" is made while it is downloaded and leaves no file on neod.
 
+"Agent files", the folder the owner, the Assistant and Claude Code share, is kind **yours**: `~/Agent files` of the login user,
+with what an agent or the Memory app deleted in `~/Agent files/.trash` for 30 days (deleting in Files is final). neod reaches it
+only as that user, through the file service. It is **not** part of neod's own backup: a folder backup of yours holds it when its
+paths cover it, and the page in Memory says whether one does. `neo.db` keeps only who last wrote each file under its name.
+
 **Fixed paths are never moved.** The installer, the root helper, `verify.sh` and the self-update expect `/opt/neo` (with
 `releases` and `current`), `/var/lib/neo` (with `neo.db`, `secret.key`, `jobs/`), `/etc/neo`, `/var/lib/neo-update`,
 `/var/lib/libvirt`, `/srv/stacks`, `/var/lib/neonotesnas`, `/var/lib/neomemorynas`, `/run/neo-*`, `/media/neo` and the `/mnt/neo/<name>` mount points

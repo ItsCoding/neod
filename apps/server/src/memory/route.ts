@@ -3,8 +3,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
 	AnswerRequest,
 	ConnectRequest,
+	type HelloReply,
 	HelloRequest,
 	MEMORY_BODY_MAX,
+	type MemoryTimelineSettings,
 	type RememberReply,
 	RememberRequest,
 	type RowsReply,
@@ -23,6 +25,9 @@ import type { Db } from "../db/open.js";
 import { memorySession } from "../db/schema.js";
 import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
+import type { Counts } from "./activity/counts.js";
+import { receiveActivity, receiveCounts } from "./activity/receive.js";
+import type { Activity } from "./activity/store.js";
 import { cleanFolder, cleanName, cleanRows, cleanTitle } from "./clean.js";
 import type { DeviceRow, Devices } from "./devices.js";
 import type { Pending } from "./draw/pending.js";
@@ -33,9 +38,9 @@ import type { RawSession, RawStore } from "./raw-store.js";
 import { deviceScope, shownName, showsFrom } from "./search.js";
 import { summaryFor } from "./summary.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,summary,remember,mcp}`. Like `/mcp` it is served on the panel's own
-// app only, never on the tunnel ingress app, and only when Caddy on loopback says the request came in on the internal
-// listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,summary,remember,mcp,activity,counts}`. Like
+// `/mcp` it is served on the panel's own app only, never on the tunnel ingress app, and only when Caddy on loopback says the
+// request came in on the internal listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
 
 export const MEMORY_DEVICE_PATH = "/api/memory/device";
@@ -47,6 +52,8 @@ const NAMES = [
 	"summary",
 	"remember",
 	"mcp",
+	"activity",
+	"counts",
 ] as const;
 type Name = (typeof NAMES)[number];
 
@@ -116,6 +123,11 @@ export interface MemoryRouteDeps {
 	tokens: TokenService;
 	devices: Devices;
 	projects: Projects;
+	activity: Pick<Activity, "add" | "lost">;
+	/** The token sums of folders answered No. */
+	counts: Pick<Counts, "counting" | "add">;
+	/** Which sources the owner collects. */
+	collect(): MemoryTimelineSettings["collect"];
 	raw: RawStore;
 	/** What `summary` tells and `remember` keeps. */
 	facts: Pick<Facts, "list" | "add">;
@@ -223,7 +235,16 @@ export function registerMemoryRoute(
 			...(folder.tooLarge ? { tooLarge: true as const } : {}),
 			...(folder.waits ? { waits: true as const } : {}),
 		}));
-		return reply.send({ projects: projects.hello(device.id, folders) });
+		const heard = projects.hello(device.id, folders);
+		const others = projects.others(
+			device.id,
+			folders.map((folder) => folder.localId),
+		);
+		return reply.send({
+			projects: heard,
+			...(others.length > 0 && { others }),
+			...(deps.counts.counting(device.id) && { countNo: true }),
+		} satisfies HelloReply);
 	}
 
 	function answer(body: unknown, device: DeviceRow, reply: FastifyReply) {
@@ -586,6 +607,10 @@ export function registerMemoryRoute(
 						if (!who.computer) return refuse(reply, 404, "not-found");
 						const { device, token } = who.computer;
 						if (name === "rows") return await rows(body, device, token, reply);
+						if (name === "activity")
+							return receiveActivity(deps, body, device, token, reply);
+						if (name === "counts")
+							return receiveCounts(deps, body, device, token, reply);
 						devices.seen(device.id);
 						if (name === "mcp") {
 							if (!deps.mcp) return refuse(reply, 404, "not-found");

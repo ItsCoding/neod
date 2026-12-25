@@ -51,3 +51,78 @@ export interface RowsRequest {
 	rows: MemoryRow[];
 	waiting?: number;
 }
+
+export type MemoryPrAction =
+	| "created"
+	| "edited"
+	| "merged"
+	| "commented"
+	| "closed"
+	| "reopened"
+	| "ready"
+	| "draft";
+
+export type MemoryActivityEvent =
+	| {
+			type: "usage";
+			key: string;
+			at: number;
+			model: string;
+			agent: boolean;
+			input: number;
+			output: number;
+			cacheRead: number;
+			cacheWrite: number;
+			cost?: number;
+	  }
+	| {
+			type: "limit";
+			at: number;
+			window: "five_hour" | "seven_day" | "spend_limit";
+			percent: number;
+			resetsAt?: number;
+			account: string;
+	  }
+	| {
+			type: "commit";
+			at: number;
+			author: string;
+			sha: string;
+			branch?: string;
+			added: number;
+			removed: number;
+			files: number;
+			subject?: string;
+			byClaude: boolean;
+	  }
+	| {
+			type: "pr";
+			at: number;
+			number: number;
+			action: MemoryPrAction;
+			url?: string;
+	  };
+
+export interface CountRow {
+	hour: number;
+	model: string;
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+}
+
+export interface CountsRequest {
+	v: 1;
+	batch: string;
+	hours: CountRow[];
+}
+
+export interface ActivityRequest {
+	v: 1;
+	localId: string;
+	session: string;
+	yesAt?: number;
+	events: MemoryActivityEvent[];
+	dropped?: number;
+}

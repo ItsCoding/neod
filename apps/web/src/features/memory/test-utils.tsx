@@ -32,6 +32,17 @@ export type Api = {
 		projects: Record<"list" | "get", Q> &
 			Record<"setAnswer" | "block" | "keep" | "forget", M>;
 		computers: { list: Q } & Record<"remove" | "setGrants", M>;
+		agentFiles: Record<
+			"list" | "read" | "rights" | "versions" | "readVersion",
+			Q
+		> &
+			Record<"delete" | "restore" | "setAssistant" | "setComputer", M>;
+		timeline: Record<"range" | "place" | "settings", Q> &
+			Record<"answer" | "noteAdd" | "noteDelete" | "setSettings", M>;
+		usage: Record<"limits" | "spend" | "days" | "countNo", Q> &
+			Record<"setCountNo" | "deleteCounts", M>;
+		github: Record<"status", Q> &
+			Record<"setOn" | "setKey" | "removeKey" | "checkNow", M>;
 		storage: Record<"get" | "keepSize" | "deleteSize", Q> &
 			Record<
 				"setKeep" | "delete" | "move" | "stopMove" | "export" | "rebuild",
@@ -77,6 +88,41 @@ export const makeApi = (): Api => ({
 			forget: mutate(),
 		},
 		computers: { list: query(), remove: mutate(), setGrants: mutate() },
+		agentFiles: {
+			list: query(),
+			read: query(),
+			rights: query(),
+			versions: query(),
+			readVersion: query(),
+			delete: mutate(),
+			restore: mutate(),
+			setAssistant: mutate(),
+			setComputer: mutate(),
+		},
+		timeline: {
+			range: query(),
+			place: query(),
+			settings: query(),
+			answer: mutate(),
+			noteAdd: mutate(),
+			noteDelete: mutate(),
+			setSettings: mutate(),
+		},
+		usage: {
+			limits: query(),
+			spend: query(),
+			days: query(),
+			countNo: query(),
+			setCountNo: mutate(),
+			deleteCounts: mutate(),
+		},
+		github: {
+			status: query(),
+			setOn: mutate(),
+			setKey: mutate(),
+			removeKey: mutate(),
+			checkNow: mutate(),
+		},
 		storage: {
 			rebuild: mutate(),
 			get: query(),

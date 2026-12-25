@@ -1,4 +1,6 @@
 import type {
+	MemoryAgentFile,
+	MemoryAgentFolder,
 	MemoryComputer,
 	MemoryConversation,
 	MemoryProjectComputer,
@@ -92,5 +94,34 @@ export const conversation = (
 	lastAt: NOW - DAY + 30 * MINUTE,
 	rows,
 	next: null,
+	...over,
+});
+
+export const agentFile = (
+	over: Partial<MemoryAgentFile> = {},
+): MemoryAgentFile => ({
+	name: "plan.md",
+	size: 2048,
+	at: NOW - DAY,
+	by: "computer",
+	computer: "laptop",
+	project: "invoice-tool",
+	session: {
+		id: "00000000-0000-4000-8000-000000000001",
+		title: "PDF export",
+	},
+	changedOutside: false,
+	...over,
+});
+
+export const agentFolder = (
+	over: Partial<MemoryAgentFolder> = {},
+): MemoryAgentFolder => ({
+	available: true,
+	blocked: false,
+	path: "/home/user/Agent files",
+	files: [agentFile()],
+	bytes: 2048,
+	backedUp: false,
 	...over,
 });

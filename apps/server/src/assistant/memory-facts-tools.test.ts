@@ -56,7 +56,7 @@ async function turn(text: string | object, ...script: unknown[]) {
 describe("with Memory on", () => {
 	beforeEach(() => start(["memory", "assistant"]));
 
-	test("there are the four tools, forgetting and the two that ask; what the owner said is kept as said", async () => {
+	test("there are the four tools, the timeline, forgetting and the two that ask; what the owner said is kept as said", async () => {
 		const chat = await turn(
 			"Note this: the shed key hangs behind the door.",
 			use("memory_remember", {
@@ -74,6 +74,7 @@ describe("with Memory on", () => {
 			"memory_read",
 			"memory_remember",
 			"memory_search",
+			"memory_timeline",
 		]);
 		expect(facts()).toMatchObject([
 			{ level: "said", origin: "assistant", chatId: chat, projectId: null },

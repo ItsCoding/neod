@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import {
 	type AnswerRequest,
+	type HelloReply,
 	MEMORY_BODY_MAX,
 	type MemoryRow,
 } from "@neo/shared";
@@ -211,6 +212,28 @@ describe("who is let in", () => {
 			rows: [message("u1")],
 		}),
 		mcp: () => ({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		activity: () => ({
+			v: 1,
+			localId: randomUUID(),
+			session: "s1",
+			events: [
+				{ type: "limit", at: 1, window: "five_hour", percent: 1, account: "" },
+			],
+		}),
+		counts: () => ({
+			v: 1,
+			batch: randomUUID(),
+			hours: [
+				{
+					hour: 0,
+					model: "claude-opus-5-6",
+					input: 1,
+					output: 1,
+					cacheRead: 0,
+					cacheWrite: 0,
+				},
+			],
+		}),
 		summary: () => ({ v: 1, localId: randomUUID() }),
 		remember: () => ({ v: 1, localId: randomUUID(), text: "x" }),
 	};
@@ -435,7 +458,48 @@ describe("before and without a Yes", () => {
 			projects: [
 				{ localId, answer: null, older: null, revision: 0, now: h.now.value },
 			],
+			countNo: true,
 		});
+	});
+
+	// a folder answered No is named no more, so a change made in the app has to reach its computer without being asked for
+	test("hello tells of this computer's other folders that send, and of no name", async () => {
+		const c = await computer();
+		const sends = await folder(c, "yes");
+		const facts = await folder(c, "facts");
+		const blocked = await folder(c, "yes");
+		await folder(c, "no");
+		await folder(c, "later");
+		await folder(await computer("tower"), "yes");
+		const project = memory.projects.gate(c.device, blocked);
+		if (!project.allowed) throw new Error("not allowed");
+		memory.projects.block(project.projectId, true);
+		const open = randomUUID();
+		const res = await post(
+			"hello",
+			{ v: 1, folders: [{ localId: open, name: "app" }] },
+			c.token,
+		);
+		const reply = res.json() as HelloReply;
+		expect(reply.projects.map((p) => p.localId)).toEqual([open]);
+		expect(reply.others?.map((p) => [p.localId, p.answer]).sort()).toEqual(
+			[
+				[sends, "yes"],
+				[facts, "facts"],
+			].sort(),
+		);
+		expect(res.body).not.toContain('"name"');
+
+		// what was named is not told twice, and with nothing left the field is absent
+		const again = await post(
+			"hello",
+			{
+				v: 1,
+				folders: [sends, facts].map((localId) => ({ localId, name: "app" })),
+			},
+			c.token,
+		);
+		expect(again.json()).not.toHaveProperty("others");
 	});
 
 	test("rows are answered with stop, and neither stored nor logged", async () => {

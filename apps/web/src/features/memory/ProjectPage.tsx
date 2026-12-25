@@ -11,7 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { errorText, neoCode } from "@/lib/errors";
 import { formatShortDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
-import { DeleteDialog, ForgetDialog, KeepDialog } from "./dialogs";
+import { ALSO_GOES, DeleteDialog, ForgetDialog, KeepDialog } from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
 import {
 	ANSWERS,
@@ -26,9 +26,11 @@ import {
 	summarize,
 } from "./model";
 import { OnlyFactsBanner, ProjectFacts } from "./ProjectFacts";
+import { ProjectNumbers } from "./ProjectNumbers";
 import { memoryKeys, useComputers, useNames, useProject } from "./queries";
 import { visible } from "./safe-text";
 import { NO_FILTERS, setSearch } from "./search-store";
+import { setTimeline } from "./timeline-store";
 import { useDeleteSize } from "./use-facts-going";
 
 type Choice = "yes" | "facts" | "no";
@@ -198,10 +200,12 @@ export function ProjectPage({ id }: { id: string }) {
 	const quoted = (list: MemoryProjectComputer[]) =>
 		list.map((c) => `${memorySize(c.bytes)} from ${nameOf(names, c.device)}`);
 
-	const askDelete = (targets: MemoryProjectComputer[]) => ({
+	const askDelete = (targets: MemoryProjectComputer[], alsoGoes: string) => ({
 		sessions: targets.reduce((n, c) => n + c.sessions, 0),
 		bytes: targets.reduce((n, c) => n + c.bytes, 0),
-		note: targets.some((c) => c.answer === "yes") ? KEEPS_SENDING : undefined,
+		note: targets.some((c) => c.answer === "yes")
+			? `${alsoGoes} ${KEEPS_SENDING}`
+			: alsoGoes,
 	});
 	const remove = (devicesOnly?: string[]) => async () => {
 		await trpcClient.memory.storage.delete.mutate({
@@ -379,6 +383,8 @@ export function ProjectPage({ id }: { id: string }) {
 
 				<ProjectFacts project={project} main={summary.main} />
 
+				<ProjectNumbers project={id} />
+
 				{hasStored ? (
 					<>
 						<section className="card">
@@ -406,9 +412,10 @@ export function ProjectPage({ id }: { id: string }) {
 													className="lrow is-link mm-session"
 													href={`/memory/c/${session.id}`}
 													key={session.id}
-													onClick={() =>
-														setSearch({ q: "", filters: NO_FILTERS })
-													}
+													onClick={() => {
+														setTimeline({ origin: "search" });
+														setSearch({ q: "", filters: NO_FILTERS });
+													}}
 												>
 													<div className="name-2">
 														<b>
@@ -513,7 +520,7 @@ export function ProjectPage({ id }: { id: string }) {
 						const targets = project.computers.filter((c) =>
 							open.devices.includes(c.device),
 						);
-						const size = askDelete(targets);
+						const size = askDelete(targets, ALSO_GOES.computers);
 						return (
 							<DeleteDialog
 								title={`Delete ${visible(project.name)} data from ${targets.map((c) => nameOf(names, c.device)).join(", ")}?`}
@@ -534,7 +541,7 @@ export function ProjectPage({ id }: { id: string }) {
 			{open?.type === "delete-project" ? (
 				<DeleteDialog
 					title={`Delete the data of ${visible(project.name)}?`}
-					{...askDelete(project.computers)}
+					{...askDelete(project.computers, ALSO_GOES.project)}
 					{...(wholeSize?.facts === undefined
 						? {}
 						: { facts: wholeSize.facts, whole: true })}

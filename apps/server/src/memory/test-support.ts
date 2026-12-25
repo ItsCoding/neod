@@ -135,9 +135,14 @@ export const row = (uuid: string, text = `text of ${uuid}`): MemoryRow => ({
 export async function filesBelow(dir: string): Promise<string[]> {
 	const names = await readdir(dir, { recursive: true }).catch(() => []);
 	const files: string[] = [];
-	for (const name of names)
-		if ((await stat(join(dir, name))).isFile())
-			files.push(name.split(sep).join("/"));
+	for (const name of names) {
+		// a deletion may be running: what went between the listing and here is not there
+		const found = await stat(join(dir, name)).catch((error) => {
+			if (error.code === "ENOENT") return null;
+			throw error;
+		});
+		if (found?.isFile()) files.push(name.split(sep).join("/"));
+	}
 	return files.sort();
 }
 

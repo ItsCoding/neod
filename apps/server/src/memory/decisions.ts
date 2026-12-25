@@ -11,8 +11,8 @@ import {
 	writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { MemoryId } from "@neo/shared";
-import { and, eq, not } from "drizzle-orm";
+import { MemoryDelete, MemoryId } from "@neo/shared";
+import { and, eq, ne, not } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
@@ -21,6 +21,7 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
+import type { Activity } from "./activity/store.js";
 import type { Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
 import { dropFactRows, factAskedFor } from "./facts/store.js";
@@ -89,6 +90,10 @@ export const Decision = z.discriminatedUnion("kind", [
 	}),
 	/** A computer's access was removed. */
 	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
+	/** What computers had reported by then was deleted, as `what` names it. */
+	z.object({ kind: z.literal("activity"), what: MemoryDelete, at: At }),
+	/** The counts of folders answered No were deleted. */
+	z.object({ kind: z.literal("counts"), at: At }),
 ]);
 export type Decision = z.infer<typeof Decision>;
 
@@ -253,6 +258,7 @@ export function applyDecisions(deps: {
 	decisions: Decision[];
 	projects: Pick<Projects, "enforce">;
 	devices: Pick<Devices, "enforce">;
+	activity?: Pick<Activity, "remove" | "removeCounts">;
 	/** Takes from the facts that stay what points into these sessions. */
 	unlink?: (sessions: string[]) => void;
 	/** Takes the quoted words from what was drawn from sessions the keep time took. */
@@ -339,6 +345,11 @@ export function applyDecisions(deps: {
 					.run();
 			}
 		}
+		for (const decision of deps.decisions)
+			if (decision.kind === "activity")
+				deps.activity?.remove(decision.what, decision.at);
+			else if (decision.kind === "counts")
+				deps.activity?.removeCounts(decision.at);
 		deps.devices.enforce(deps.decisions);
 		deps.projects.enforce(deps.decisions);
 	});

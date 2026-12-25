@@ -1,6 +1,6 @@
 import { MemoryKind, type Passage } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -18,6 +18,7 @@ import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
 import { SearchExtras } from "./SearchExtras";
 import { SafeText, visible } from "./safe-text";
 import { type Filters, NO_FILTERS, setSearch, useSearch } from "./search-store";
+import { setTimeline } from "./timeline-store";
 import { isNotReady, isNotRunning, useSearchResults } from "./use-search";
 
 export const KINDS: Record<
@@ -399,6 +400,8 @@ export function SearchPage() {
 	const { q } = useSearch();
 	const overview = useOverview();
 	const [adding, setAdding] = useState(false);
+	// a conversation opened from here leads back here
+	useEffect(() => setTimeline({ origin: "search" }), []);
 	const data = overview.data;
 
 	let body: React.ReactNode;

@@ -19,8 +19,10 @@ import {
 	summarize,
 	waits,
 } from "./model";
+import { useSpent30 } from "./ProjectNumbers";
 import { useNames, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { tokensText } from "./timeline-model";
 
 const SUBTITLE = "What neod may remember, per project.";
 
@@ -29,6 +31,11 @@ export function ProjectsPage() {
 	const names = useNames();
 	const wide = useWideLayout();
 	const go = useGo();
+	const spent = useSpent30().data;
+	const tokens = (id: string) => {
+		const row = spent?.rows.find((r) => r.key === id);
+		return row ? tokensText(row.tokens) : "—";
+	};
 	const [adding, setAdding] = useState(false);
 	const list = query.data;
 	const waiting = list?.filter(waits) ?? [];
@@ -85,6 +92,7 @@ export function ProjectsPage() {
 							<th>Answer</th>
 							<th className="mm-col-c">Computers</th>
 							<th className="r">Sessions</th>
+							<th className="r mm-col-c">Tokens, 30 days</th>
 							<th className="r">Size</th>
 							<th className="r">Last delivery</th>
 						</tr>
@@ -127,6 +135,7 @@ export function ProjectsPage() {
 									{summary.computers.join(", ")}
 								</td>
 								<td className="r num">{project.sessions || "—"}</td>
+								<td className="r num mm-col-c">{tokens(project.id)}</td>
 								<td className="r num">
 									{project.bytes ? memorySize(project.bytes) : "—"}
 								</td>

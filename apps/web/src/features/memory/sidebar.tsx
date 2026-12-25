@@ -22,6 +22,18 @@ export function MemorySidebar() {
 				{
 					id: "search",
 					items: [
+						{
+							id: "timeline",
+							label: "Timeline",
+							href: "/memory/timeline",
+							icon: "history",
+						},
+						{
+							id: "usage",
+							label: "Usage",
+							href: "/memory/usage",
+							icon: "gauge",
+						},
 						{ id: "search", label: "Search", href: "/memory", icon: "search" },
 						{
 							id: "facts",
@@ -50,6 +62,12 @@ export function MemorySidebar() {
 							href: "/memory/computers",
 							icon: "monitor-smartphone",
 							count: computers?.filter((c) => c.removedAt === null).length,
+						},
+						{
+							id: "files",
+							label: "Agent files",
+							href: "/memory/files",
+							icon: "file-text",
 						},
 						{
 							id: "storage",

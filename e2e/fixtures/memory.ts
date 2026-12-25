@@ -60,6 +60,21 @@ export async function connectComputer(
 			token,
 		) as Promise<{ projects: { yesAt?: number }[] }>;
 	return {
+		/** What the computer reports about its work: tokens, limits, commits, pull requests. */
+		activity: async (folder: string, session: string, events: unknown[]) => {
+			const yesAt = (await hello(folder)).projects[0]?.yesAt;
+			return send(
+				"activity",
+				{
+					v: 1,
+					localId: localId(folder),
+					session,
+					...(yesAt === undefined ? {} : { yesAt }),
+					events,
+				},
+				token,
+			);
+		},
 		/** Asks about a folder, as the computer does before an answer: its name only. */
 		ask: hello,
 		answer: (

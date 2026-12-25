@@ -12,8 +12,9 @@ import { DRAW_CHARS } from "./input.js";
 import { DRAW_SCHEMA, DRAW_SYSTEM, drawPrompt } from "./prompt.js";
 import type { DrawCall, DrawnFact } from "./types.js";
 
-// The one call that draws facts: no tools, a fixed answer shape, a monthly limit that is checked before anything is sent.
-// Nothing of a row or an answer is logged. This is the only place of Memory that sends text to Anthropic.
+// Memory's calls to the model, drawing facts and writing the answer about a week: no tools, a fixed answer shape, a monthly
+// limit that is checked before anything is sent. Nothing of a row or an answer is logged. This is the only place of Memory
+// that sends text to Anthropic.
 
 export type DrawFail =
 	"off" | "no-key" | "limit" | "refused" | "cut" | "invalid" | "api";
@@ -28,6 +29,17 @@ export interface DrawModel {
 		call: DrawCall,
 		signal?: AbortSignal,
 	): Promise<{ ok: true; facts: DrawnFact[] } | { ok: false; code: DrawFail }>;
+	/** Writes from data in a fixed shape (the answer about a week), under the same switch, key, limit and meter. */
+	write?(
+		request: WriteRequest,
+		signal?: AbortSignal,
+	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }>;
+}
+
+export interface WriteRequest {
+	system: string;
+	prompt: string;
+	schema: object;
 }
 
 const MAX_OUTPUT = 8000;
@@ -74,12 +86,11 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		return over(settings, chars) ? "limit" : null;
 	}
 
-	async function ask(
-		call: DrawCall,
+	async function send(
+		{ system, prompt, schema }: WriteRequest,
 		signal?: AbortSignal,
-	): ReturnType<DrawModel["draw"]> {
-		const prompt = drawPrompt(call);
-		const code = blocked(charsOf(call));
+	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }> {
+		const code = blocked(system.length + prompt.length);
 		if (code) return { ok: false, code };
 		const { model } = deps.settings();
 		let tokens: CountedTokens | undefined;
@@ -111,10 +122,10 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 			const timeout = AbortSignal.timeout(TIMEOUT_MS);
 			const result = await generateText({
 				model: provider(model),
-				system: DRAW_SYSTEM,
+				system,
 				prompt,
 				output: Output.object({
-					schema: jsonSchema(DRAW_SCHEMA as never),
+					schema: jsonSchema(schema as never),
 				}),
 				providerOptions: {
 					anthropic: { structuredOutputMode: "outputFormat", effort: "low" },
@@ -135,16 +146,37 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 			}
 		if (stop === "refusal") return { ok: false, code: "refused" };
 		if (stop === "max_tokens") return { ok: false, code: "cut" };
-		const facts = (output as { facts?: unknown } | undefined)?.facts;
-		if (failed === null && Array.isArray(facts))
-			return { ok: true, facts: facts as DrawnFact[] };
+		if (failed === null && typeof output === "object" && output !== null)
+			return { ok: true, output };
 		const fail = tokens ? "invalid" : "api";
-		log?.("memory: facts could not be drawn", {
+		log?.("memory: a model call gave nothing to use", {
 			code: fail,
 			error: failed,
 		});
 		return { ok: false, code: fail };
 	}
+
+	async function ask(
+		call: DrawCall,
+		signal?: AbortSignal,
+	): ReturnType<DrawModel["draw"]> {
+		const found = await send(
+			{ system: DRAW_SYSTEM, prompt: drawPrompt(call), schema: DRAW_SCHEMA },
+			signal,
+		);
+		if (!found.ok) return found;
+		const { facts } = found.output as { facts?: unknown };
+		if (Array.isArray(facts)) return { ok: true, facts: facts as DrawnFact[] };
+		log?.("memory: facts could not be drawn", { code: "invalid" });
+		return { ok: false, code: "invalid" };
+	}
+
+	/** One call at a time, so that two cannot pass the limit together. */
+	const alone = <T>(task: () => Promise<T>): Promise<T> => {
+		const run = tail.then(task);
+		tail = run.catch(() => {});
+		return run;
+	};
 
 	return {
 		ready() {
@@ -163,10 +195,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 				settings.limitUsd * 1_000_000
 			);
 		},
-		draw(call, signal) {
-			const run = tail.then(() => ask(call, signal));
-			tail = run.catch(() => {});
-			return run;
-		},
+		draw: (call, signal) => alone(() => ask(call, signal)),
+		write: (request, signal) => alone(() => send(request, signal)),
 	};
 }

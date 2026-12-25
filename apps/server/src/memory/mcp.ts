@@ -10,11 +10,15 @@ import {
 	MEMORY_TOOL_NAMES,
 	MEMORY_TOOLS,
 	type MemoryToolName,
+	MemoryZone,
 	NeoError,
 } from "@neo/shared";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { memoryAnswer } from "../db/schema.js";
+import { memoryAnswer, memoryDevice } from "../db/schema.js";
+import type { AgentRights } from "./agent-files/rights.js";
+import type { AgentFiles } from "./agent-files/store.js";
+import { changedBy, toldContent, toldList } from "./agent-files/told.js";
 import type { Projects } from "./projects.js";
 import { deviceScope } from "./search.js";
 import {
@@ -32,6 +36,9 @@ export interface MemoryMcpDeps {
 	db: Db;
 	tools: MemoryTools;
 	projects: Pick<Projects, "visible">;
+	/** The shared folder, and which computers the owner lets use it. */
+	agentFiles?: AgentFiles;
+	rights?: Pick<AgentRights, "computer">;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -41,6 +48,89 @@ interface Answer {
 }
 
 const refused = (text: string): Answer => ({ text, isError: true });
+
+/** The projects this computer sends to neod: those of its folders with such an answer, and in reach. */
+const ownProjects = (
+	db: Db,
+	device: string,
+	reach: readonly string[] | null,
+	answers: ("yes" | "facts")[] = ["yes", "facts"],
+) =>
+	db
+		.select({ project: memoryAnswer.projectId })
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.deviceId, device),
+				inArray(memoryAnswer.answer, answers),
+			),
+		)
+		.all()
+		.map((a) => a.project)
+		.filter((id) => reach?.includes(id));
+
+/** A tool of the shared folder, for a computer the owner lets use it. */
+async function fileTool(
+	deps: MemoryMcpDeps,
+	device: string,
+	tool: Extract<MemoryToolName, `agent_files_${string}`>,
+	input: unknown,
+	reach: readonly string[] | null,
+): Promise<Answer> {
+	const files = deps.agentFiles;
+	if (!files || !deps.rights?.computer(device))
+		return refused(
+			"The owner has not allowed this computer to use Agent files (in neod: Memory, Computers).",
+		);
+	const ok = (text: string): Answer => ({ text, isError: false });
+	const { name, text, offset, overwrite, project, preview, base } = input as {
+		name: string;
+		text?: string;
+		offset?: number;
+		overwrite?: boolean;
+		project?: string;
+		preview?: boolean;
+		base?: string | null;
+	};
+	const computerName = (id: string) =>
+		deps.db
+			.select({ name: memoryDevice.name })
+			.from(memoryDevice)
+			.where(eq(memoryDevice.id, id))
+			.get()?.name;
+	switch (tool) {
+		case "agent_files_list":
+			return ok(toldList((await files.list()).files));
+		case "agent_files_read": {
+			const found = await files.read(name, offset);
+			const about = await files.about(name);
+			return ok(toldContent(found, changedBy(about, { device }, computerName)));
+		}
+	}
+	// a change: the person at the computer was asked about what is there, and only a folder with a full Yes writes
+	if (preview) return ok(JSON.stringify(await files.now(name)));
+	if (
+		base === undefined ||
+		!project ||
+		!ownProjects(deps.db, device, reach, ["yes"]).includes(project)
+	)
+		return refused(
+			"Nothing was changed: a computer changes Agent files only from a folder with a full Yes, after asking the person there.",
+		);
+	if (tool === "agent_files_delete") {
+		await files.delete(name, base);
+		return ok("Deleted.");
+	}
+	if (text === undefined) return refused("The input does not fit this tool.");
+	const written = await files.write(
+		name,
+		text,
+		{ by: "computer", device, project },
+		overwrite === true,
+		base,
+	);
+	return ok(`Written (${written.size} bytes).`);
+}
 
 /** One tool call of a computer. Never throws. */
 export async function callMemoryTool(
@@ -70,23 +160,26 @@ export async function callMemoryTool(
 				return ok(await tools.read(input, read));
 			case "memory_project":
 				return ok(tools.project(input, read));
+			case "memory_timeline": {
+				// the plugin's, never the model's: the zone whose days the person there means
+				const zone = MemoryZone.safeParse(
+					(args as { zone?: unknown } | null)?.zone,
+				).data;
+				return ok(
+					tools.timeline({ ...(parsed.data as object), zone } as never, read),
+				);
+			}
+			case "agent_files_list":
+			case "agent_files_read":
+			case "agent_files_write":
+			case "agent_files_delete":
+				return await fileTool(deps, device, tool, input, read.projects);
 			case "memory_remember": {
 				const { project } = input as { project?: string };
 				if (!project)
 					return refused("Name a project this computer sends to neod.");
 				// its own folders with a Yes or Only facts: a project it was given is read only
-				const own = db
-					.select({ project: memoryAnswer.projectId })
-					.from(memoryAnswer)
-					.where(
-						and(
-							eq(memoryAnswer.deviceId, device),
-							inArray(memoryAnswer.answer, ["yes", "facts"]),
-						),
-					)
-					.all()
-					.map((a) => a.project)
-					.filter((id) => read.projects?.includes(id));
+				const own = ownProjects(db, device, read.projects);
 				return ok(
 					rememberedText(
 						tools.remember(

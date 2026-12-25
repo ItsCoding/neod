@@ -18,7 +18,14 @@ import "./memory.css";
 import "./facts.css";
 
 export type MemorySection =
-	"search" | "facts" | "projects" | "computers" | "storage";
+	| "search"
+	| "timeline"
+	| "usage"
+	| "facts"
+	| "projects"
+	| "computers"
+	| "files"
+	| "storage";
 
 /**
  * The frame of every Memory page. In the native shell the title bar or the navigation bar carries the title and the sidebar or

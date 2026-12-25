@@ -4,7 +4,10 @@
 import {
 	AnswerRequest,
 	HelloRequest,
+	type MemoryActivityEvent,
+	MemoryActivityRequest,
 	type MemoryAnswer,
+	MemoryCountsRequest,
 	type MemoryRow,
 	RememberRequest,
 	RowsRequest,
@@ -63,8 +66,25 @@ export class Neod {
 	outcome: "added" | "known" | "contradiction" | "secret" | "deleted" = "added";
 	/** A `summary` is not answered until the test says so. */
 	slow: Promise<void> | undefined;
-	/** The next reply is lost after the request was taken. */
-	lose = false;
+	/** The next reply is lost after the request was taken; a path: the next one of that path. */
+	lose: boolean | "counts" = false;
+	/** The switch "count folders answered No"; off, as on a neod that does not know it. */
+	countNo = false;
+	/** The count deliveries taken, one per batch. */
+	counted: MemoryCountsRequest[] = [];
+	/** What arrived about the work, by session. */
+	activity = new Map<string, MemoryActivityEvent[]>();
+	/** How many reports computers said they had no room for. */
+	dropped = 0;
+	/** What a preview of a file of the shared folder says of it. */
+	file: {
+		exists: boolean;
+		size: number | null;
+		text: string | null;
+		base: string | null;
+	} = { exists: false, size: null, text: null, base: null };
+	/** A neod from before the timeline: it has no activity or counts route. */
+	older = false;
 	/** neod is asked too often, or cannot write just now. */
 	busy: { status: 429 | 503; retryAfter: number } | null = null;
 	/** A row this neod does not know: it refuses the whole delivery. */
@@ -146,6 +166,8 @@ export class Neod {
 			body,
 		});
 		const reply = async () => {
+			if (this.older && /\/(activity|counts)$/.test(url))
+				return { status: 404, ok: false, text: "" };
 			if (this.status !== undefined)
 				return { status: this.status, ok: false, text: "" };
 			const path = url.split("/api/memory/device/")[1];
@@ -155,6 +177,8 @@ export class Neod {
 				rows: RowsRequest,
 				summary: SummaryRequest,
 				remember: RememberRequest,
+				activity: MemoryActivityRequest,
+				counts: MemoryCountsRequest,
 				// a JSON-RPC message of the tools
 				mcp: { safeParse: (data: unknown) => ({ success: true, data }) },
 			}[path as "hello"] as typeof HelloRequest;
@@ -185,7 +209,10 @@ export class Neod {
 			};
 		};
 		const answered = await reply();
-		if (this.lose) {
+		if (
+			this.lose === true ||
+			(this.lose === "counts" && url.endsWith("/counts"))
+		) {
 			this.lose = false;
 			throw new Error("socket hang up");
 		}
@@ -194,12 +221,40 @@ export class Neod {
 
 	/** The reply, or null for "later". */
 	private async take(path: string, data: unknown): Promise<unknown> {
-		if (path === "hello")
+		if (path === "hello") {
+			const named = (data as HelloRequest).folders.map((f) => f.localId);
+			// the computer's other folders that neod takes from
+			const others = [...this.answers]
+				.filter(
+					([localId, { answer }]) =>
+						!named.includes(localId) &&
+						(answer === "yes" || answer === "facts"),
+				)
+				.map(([localId]) => this.view(localId));
 			return {
-				projects: (data as HelloRequest).folders.map(({ localId }) =>
-					this.view(localId),
-				),
+				...(this.countNo ? { countNo: true } : {}),
+				projects: named.map((localId) => this.view(localId)),
+				...(others.length > 0 ? { others } : {}),
 			};
+		}
+		if (path === "counts") {
+			const sent = data as MemoryCountsRequest;
+			if (!this.countNo) return { stop: true };
+			if (!this.counted.some((known) => known.batch === sent.batch))
+				this.counted.push(sent);
+			return { stored: true };
+		}
+		if (path === "activity") {
+			const sent = data as MemoryActivityRequest;
+			const project = this.project(sent.localId);
+			if (project.answer !== "yes" && !this.told(sent.localId).take)
+				return { stop: true, answer: project.answer };
+			if (sent.yesAt !== project.yesAt) return null;
+			const have = this.activity.get(sent.session) ?? [];
+			this.activity.set(sent.session, [...have, ...sent.events]);
+			this.dropped += sent.dropped ?? 0;
+			return { stored: sent.events.length, known: 0 };
+		}
 		if (path === "answer") {
 			const request = data as AnswerRequest;
 			const project = this.project(request.localId);
@@ -223,13 +278,16 @@ export class Neod {
 				: { stop: true, answer };
 		}
 		if (path === "mcp") {
-			const { params } = data as { params: { name: string } };
+			const { params } = data as {
+				params: { name: string; arguments: { preview?: boolean } };
+			};
+			const text = params.arguments.preview
+				? JSON.stringify(this.file)
+				: `RESULT of ${params.name}`;
 			return {
 				jsonrpc: "2.0",
 				id: 1,
-				result: {
-					content: [{ type: "text", text: `RESULT of ${params.name}` }],
-				},
+				result: { content: [{ type: "text", text }] },
 			};
 		}
 		const request = data as RowsRequest;
@@ -295,6 +353,17 @@ export interface Computer {
 	unreadable: Set<string>;
 	/** A folder without an end: each of its folders holds this many more. */
 	endless?: { folder: string; folders: number };
+	rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[];
+	cost: { usd: number; hasUnknownPrice?: true } | undefined;
+	accountId: string | undefined;
+	/** Programs the mod ran; `git` answers them. */
+	ran: string[][];
+	git:
+		| ((
+				argv: string[],
+				cwd: string,
+		  ) => { exitCode: number; stdout: string; isStdoutTruncated?: boolean })
+		| undefined;
 }
 
 export function computer(): Computer {
@@ -322,6 +391,11 @@ export function computer(): Computer {
 		redactions: 0,
 		unreadable: new Set(),
 		folders: new Set(),
+		rateLimits: [],
+		cost: undefined,
+		accountId: undefined,
+		ran: [],
+		git: undefined,
 	};
 }
 
@@ -477,6 +551,14 @@ export function claudeCode(
 			},
 			keys: async () => [...pc.store.keys()],
 		},
+		process: {
+			run: async (argv: string[], init?: { cwd?: string }) => {
+				pc.ran.push(argv);
+				return (
+					pc.git?.(argv, init?.cwd ?? pc.root) ?? { exitCode: 1, stdout: "" }
+				);
+			},
+		},
 		http: {
 			fetch: (url: string, init: Record<string, unknown>) =>
 				neod.fetch(url, init),
@@ -500,6 +582,8 @@ export function claudeCode(
 			}),
 			id: async () => session,
 			root: async () => pc.root,
+			usage: async () => ({ rateLimits: pc.rateLimits, cost: pc.cost }),
+			identity: async () => ({ accountId: pc.accountId }),
 			repo: async () => pc.repo,
 			version: async () => ({ version: pc.version }),
 			redact: async (text: string) => {
@@ -557,7 +641,11 @@ export function claudeCode(
 	registerMemory(on as never, options);
 
 	/** Runs an event through the hooks that hear it, as Claude Code does. */
-	const emit = async (event: string, e: Record<string, unknown>) => {
+	const emit = async (
+		event: string,
+		e: Record<string, unknown>,
+		last?: unknown,
+	) => {
 		// a matcher that names a tool or a command hears that one only
 		const chain = hooks.filter(
 			(hook) =>
@@ -570,8 +658,8 @@ export function claudeCode(
 		);
 		const run = async (index: number, value: unknown): Promise<unknown> => {
 			const hook = chain[index];
-			// what the engine would do at the bottom: take the input as it arrived
-			if (!hook) return value;
+			// what the engine would do at the bottom: take the input as it arrived; a tool gives its result
+			if (!hook) return last ?? value;
 			return hook.handler($, value, (next) => run(index + 1, next));
 		};
 		return run(0, e);
@@ -580,6 +668,36 @@ export function claudeCode(
 	return {
 		hooks,
 		emit,
+		/** One model request, streamed through the hooks that hear it. */
+		step: async (e: Record<string, unknown>, result: unknown) => {
+			const chain = hooks.filter((hook) => hook.event === "turn.step");
+			const run = (index: number, value: unknown): AsyncGenerator => {
+				const hook = chain[index];
+				if (!hook)
+					// biome-ignore lint/correctness/useYield: a stream without pieces
+					return (async function* () {
+						return result;
+					})();
+				return hook.handler($, value, (next) =>
+					run(index + 1, next),
+				) as AsyncGenerator;
+			};
+			const stream = run(0, e);
+			let piece = await stream.next();
+			while (!piece.done) piece = await stream.next();
+			await settle();
+			return piece.value;
+		},
+		/** How many reports still wait on the computer. */
+		queued: async () =>
+			(JSON.parse(pc.store.get("activity.queue")?.value ?? "[]") as unknown[])
+				.length,
+		/** A tool call of Claude Code's own; `result` is what the tool gave. */
+		toolCall: async (e: Record<string, unknown>, result: unknown) => {
+			const answered = await emit("tool.call", e, result);
+			await settle();
+			return answered;
+		},
 		start: async () => {
 			pc.folders.add(real(pc.root));
 			// what Claude Code says of a repository stands in its files
@@ -652,8 +770,12 @@ export function claudeCode(
 
 /** Lets everything that is under way finish. */
 export async function settle() {
-	for (let i = 0; i < 20; i++)
-		await new Promise((resolve) => setImmediate(resolve));
+	// a digest is computed off the loop: one real moment in between lets it come back
+	for (let round = 0; round < 2; round++) {
+		for (let i = 0; i < 20; i++)
+			await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setTimeout(resolve, 1));
+	}
 }
 
 /** Time goes by: due timers fire, one after the other. */

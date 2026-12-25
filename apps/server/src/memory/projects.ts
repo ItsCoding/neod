@@ -3,11 +3,12 @@ import {
 	type AnswerReply,
 	type AnswerRequest,
 	type HelloRequest,
+	MEMORY_FOLDERS_MAX,
 	type MemoryAnswer,
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
-import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
@@ -62,6 +63,11 @@ export interface Projects {
 	/** The folders of which their computers hold something back, kept in the same way. */
 	waits(): { projectId: string; deviceId: string }[];
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
+	/**
+	 * This computer's folders that send and are not among those it named. A folder answered No is named no more by its
+	 * computer, so a change made here reaches it this way.
+	 */
+	others(deviceId: string, named: readonly string[]): AnswerReply[];
 	/**
 	 * The folder's project when it is answered Yes or Only facts and open to computers: what a session of it may be told and
 	 * may be asked to keep, whether or not anything can be drawn now.
@@ -458,6 +464,24 @@ export function createProjects(deps: {
 					tryJoin(own.id, deviceId, request.older, "device");
 				return view(deviceId, localId);
 			}),
+
+		others(deviceId, named) {
+			const skip = new Set(named);
+			return db
+				.select()
+				.from(memoryAnswer)
+				.where(eq(memoryAnswer.deviceId, deviceId))
+				.orderBy(desc(memoryAnswer.decidedAt))
+				.all()
+				.filter(
+					(entry) =>
+						!skip.has(entry.localId) &&
+						sends(entry.answer) &&
+						projectOf(entry.projectId)?.blocked === false,
+				)
+				.slice(0, MEMORY_FOLDERS_MAX)
+				.map((entry) => view(deviceId, entry.localId));
+		},
 
 		approved(deviceId, localId) {
 			const entry = entryOf(deviceId, localId);

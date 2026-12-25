@@ -24,6 +24,7 @@ import {
 import { memoryKeys, useFacts, useNames, useProjects } from "./queries";
 import { SafeText, visible, wordMarks } from "./safe-text";
 import { useSearch } from "./search-store";
+import { useTimelineState } from "./timeline-store";
 import { useSearchResults } from "./use-search";
 
 type PageParam = { at: number } | { from: number; until?: number };
@@ -335,12 +336,17 @@ export function ConversationPage({
 		void query.fetchPreviousPage();
 	};
 
-	const back = { label: "Search results", href: "/memory" };
+	const { origin } = useTimelineState();
+	const section = origin === "timeline" ? "timeline" : "search";
+	const back =
+		origin === "timeline"
+			? { label: "Timeline", href: "/memory/timeline" }
+			: { label: "Search results", href: "/memory" };
 
 	if (!head) {
 		const gone = neoCode(query.error) === "NOT_FOUND";
 		return (
-			<MemoryFrame section="search" title="Conversation" back={back} narrow>
+			<MemoryFrame section={section} title="Conversation" back={back} narrow>
 				{gone ? (
 					<Empty
 						icon="search-x"
@@ -394,7 +400,7 @@ export function ConversationPage({
 
 	return (
 		<MemoryFrame
-			section="search"
+			section={section}
 			title={visible(head.title) || "Untitled session"}
 			phoneTitle="Conversation"
 			subtitle={[project, nameOf(names, head.device), when]

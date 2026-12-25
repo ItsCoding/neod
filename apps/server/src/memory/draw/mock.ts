@@ -11,6 +11,21 @@ export const createMockDrawModel = (
 	ready: () => (settings().on ? "ready" : "off"),
 	keyed: () => true,
 	affords: () => true,
+	// the answer about a week: a part for each of the first entries, citing it
+	async write({ prompt }) {
+		if (!settings().on) return { ok: false, code: "off" };
+		const entries = [...prompt.matchAll(/^\{"n":(\d+),.*"text":(".*")\}$/gm)];
+		return {
+			ok: true,
+			output: {
+				parts: entries.slice(0, 3).map(([, n, text]) => ({
+					text: `You worked on ${JSON.parse(text as string)}`,
+					sources: [Number(n)],
+				})),
+				open: [],
+			},
+		};
+	},
 	async draw(call) {
 		if (!settings().on) return { ok: false, code: "off" };
 		const facts: DrawnFact[] = call.rows

@@ -481,7 +481,7 @@ export async function startTurn(
 				const checked = def.input.safeParse(call.input);
 				if (!checked.success) return "deny";
 				try {
-					card = def.card(checked.data, call.toolCallId);
+					card = await def.card(checked.data, call.toolCallId);
 				} catch (error) {
 					if (error instanceof NeoError || error instanceof ToolFailure)
 						return { deny: error.message };

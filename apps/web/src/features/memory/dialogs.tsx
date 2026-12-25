@@ -40,6 +40,21 @@ const Failure = ({ error }: { error: string | undefined }) =>
 		</Banner>
 	) : null;
 
+const OWN_STAYS = "A file you changed or replaced since stays.";
+const reported = (what: string, wrote: string) =>
+	`The timeline and usage numbers ${what} too, and the files ${wrote} into Agent files. ${OWN_STAYS}`;
+
+/**
+ * What a deletion takes besides conversations and facts, said in every dialog that deletes: the timeline and the files in
+ * Agent files. By age only conversations go. `computers`: some computers' part of one project.
+ */
+export const ALSO_GOES = {
+	project: reported("computers reported about it go", "they wrote"),
+	computers: reported("they reported about it go", "they wrote"),
+	device: reported("this computer reported go", "it wrote"),
+	everything: reported("computers reported go", "they wrote"),
+};
+
 /** "Delete conversations": what goes, and what stays. With `typed` the word `delete` has to be written first. */
 export function DeleteDialog({
 	title,
@@ -191,6 +206,7 @@ export function ForgetDialog({
 				its name, its folder and every answer. The computers ask again the next
 				time it is opened. A “No on all computers” is gone too.
 			</p>
+			<p className="mm-p">{ALSO_GOES.project}</p>
 			<p className="mm-p">
 				Older encrypted backups still contain it until those backups expire.
 			</p>

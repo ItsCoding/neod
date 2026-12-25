@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { chmod, cp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import {
 	fencedMemory,
 	type MemoryProjectSummary,
 	type MemoryStorage,
+	memoryActivityKeyName,
 	memoryFactKeyName,
 	memoryKeyName,
 } from "@neo/shared";
@@ -25,8 +26,11 @@ import {
 	sealedSecret,
 	setting,
 } from "../db/schema.js";
+import { createLocalExecutor } from "../files/executor.js";
+import { FilesService } from "../files/service.js";
 import { SecretStore } from "../secrets/store.js";
 import type { NasStorage } from "../stacks/nas.js";
+import { createAgentFiles } from "./agent-files/store.js";
 import { createPending } from "./draw/pending.js";
 import { createFacts } from "./facts/store.js";
 import { engine, engineBuilt } from "./index/engine.js";
@@ -71,6 +75,20 @@ let app: MemoryApp;
 let nas: ReturnType<typeof fakeNas>;
 let dataKey: Buffer;
 
+/** The login user's home, for the shared folder. */
+const homeFiles = () => {
+	mkdirSync(join(dir, "files", "home", "user"), { recursive: true });
+	return new FilesService({
+		user: "user",
+		maxUploadBytes: 8 * 1024 * 1024,
+		executor: createLocalExecutor({
+			root: join(dir, "files"),
+			home: "/home/user",
+			user: "user",
+		}),
+	});
+};
+
 /** neod over this test's database and folders; a second call is a restart. */
 const boot = () =>
 	startMemoryApp(join(dir, "memory"), {
@@ -78,6 +96,7 @@ const boot = () =>
 		logs,
 		appDeps: {
 			dataKey,
+			files: homeFiles(),
 			services: { nasStorage: nas as unknown as NasStorage },
 			// with the search database of a real host, so that the proof is about its files
 			memory: {
@@ -181,11 +200,14 @@ async function send() {
 			file: `src/${CONTENT.file}.ts`,
 		},
 	];
-	for (const [computer, session] of [
-		[laptop, "ext-1"],
-		[tower, "ext-9"],
+	const folders = [
+		{ computer: laptop, folder: laptop.folder(NAMES.name) },
+		{ computer: tower, folder: tower.folder(NAMES.name) },
+	] as const;
+	for (const [{ folder }, session] of [
+		[folders[0], "ext-1"],
+		[folders[1], "ext-9"],
 	] as const) {
-		const folder = computer.folder(NAMES.name);
 		const answered = await folder.answer("yes", {
 			repository,
 			folder: `~/code/${NAMES.folder}`,
@@ -203,7 +225,7 @@ async function send() {
 	const project = list.find((p) => p.name === NAMES.name)?.id as string;
 	const kept = list.find((p) => p.name === "keeps")?.id as string;
 	await indexed();
-	return { project, kept, laptop };
+	return { project, kept, laptop, folders };
 }
 
 /** Words and vectors of everything sent are in the search index. */
@@ -293,6 +315,162 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 		(await filesBelow(raw)).filter((f) => f.startsWith(kept)),
 	).toHaveLength(1);
 }, 60_000);
+
+/** What computers report about their work, a note, and what they put into the shared folder. */
+const WORK = {
+	subject: "MARKERsubject7qzibis",
+	branch: "MARKERbranch7qzteal",
+	note: "MARKERnote7qzrail",
+	shared: "MARKERshared7qzsmew",
+	trashed: "MARKERtrashed7qzruff",
+};
+/** A shared file's name, and the pull request's address. */
+const WORK_NAMES = {
+	file: "MARKERfile7qzwhimbrel.md",
+	trashedFile: "MARKERold7qzgodwit.md",
+	pull: "MARKERpull7qzsanderling",
+};
+
+/** How many rows of the project each table of reported work holds. */
+const workRows = (project: string) =>
+	Object.fromEntries(
+		["usage", "commit", "pr", "pr_seen", "note"].map((table) => [
+			table,
+			app.h.db.$client
+				.prepare(`select count(*) from memory_${table} where project_id = ?`)
+				.pluck()
+				.get(project) as number,
+		]),
+	);
+
+const activityKey = (project: string) =>
+	app.h.db
+		.select()
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, memoryActivityKeyName(project)))
+		.get();
+
+/** The work of both computers in the project and in the one that stays, through the receiving route and the app's calls. */
+async function work(sent: Awaited<ReturnType<typeof send>>) {
+	for (const { computer, folder } of sent.folders) {
+		const heard = (await folder.hello()).json() as {
+			projects: { yesAt?: number }[];
+		};
+		const res = await app.post(
+			"activity",
+			{
+				v: 1,
+				localId: folder.localId,
+				session: "ext-1",
+				yesAt: heard.projects[0]?.yesAt,
+				events: [
+					{
+						type: "usage",
+						key: "t1:main:0",
+						at: AT - 1000,
+						model: "claude-opus-5-6",
+						agent: false,
+						input: 1,
+						output: 2,
+						cacheRead: 3,
+						cacheWrite: 4,
+					},
+					{
+						type: "commit",
+						at: AT - 1000,
+						sha: "c".repeat(40),
+						author: "0123456789abcdef",
+						branch: WORK.branch,
+						added: 1,
+						removed: 0,
+						files: 1,
+						subject: WORK.subject,
+						byClaude: false,
+					},
+					{
+						type: "pr",
+						at: AT - 1000,
+						number: 4,
+						action: "created",
+						url: `https://git.example.com/user/${WORK_NAMES.pull}/pull/4`,
+					},
+				],
+			},
+			computer.token,
+		);
+		// the second computer's commit and pull request are the same ones: known, not stored again
+		expect(res.json().stored).toBeGreaterThanOrEqual(1);
+	}
+	for (const project of [sent.project, sent.kept])
+		await app.run("memory.timeline.noteAdd", {
+			project,
+			at: AT,
+			text: project === sent.project ? WORK.note : "a note that stays",
+		});
+	const shared = createAgentFiles({
+		db: app.h.db,
+		files: homeFiles(),
+		clock: () => app.h.clock.now,
+	});
+	const [first, second] = sent.folders;
+	await shared.write(
+		WORK_NAMES.trashedFile,
+		WORK.trashed,
+		{ by: "computer", device: first.computer.device, project: sent.project },
+		false,
+	);
+	await shared.delete(WORK_NAMES.trashedFile);
+	await shared.write(
+		WORK_NAMES.file,
+		WORK.shared,
+		{ by: "computer", device: second.computer.device, project: sent.project },
+		false,
+	);
+	await shared.write("stays.md", "of no project", { by: "assistant" }, false);
+}
+
+const homeFolder = () => join(dir, "files");
+
+test.each(["delete its data", "forget it"] as const)(
+	"a project's reported work and shared files go when the owner says %s",
+	async (how) => {
+		const sent = await send();
+		await work(sent);
+		const { project, kept } = sent;
+		const home: Place[] = [
+			{ name: "the home folder", read: () => bytesBelow(homeFolder()) },
+			{
+				name: "the file names of the home folder",
+				read: async () => (await filesBelow(homeFolder())).join("\n"),
+			},
+		];
+		expect(
+			await found({ shared: WORK.shared, trashed: WORK.trashed }, home),
+		).toEqual(["shared in the home folder", "trashed in the home folder"]);
+		expect(workRows(project)).toMatchObject({ usage: 2, commit: 1, note: 1 });
+		expect(activityKey(project)).toBeDefined();
+
+		await app.confirm();
+		if (how === "forget it")
+			await app.run("memory.projects.forget", { project });
+		else await app.run("memory.storage.delete", { by: "project", project });
+
+		expect(workRows(project)).toEqual({
+			usage: 0,
+			commit: 0,
+			pr: 0,
+			pr_seen: 0,
+			note: 0,
+		});
+		expect(await found(WORK, home)).toEqual([]);
+		expect(await found(WORK_NAMES, home)).toEqual([]);
+		if (how === "forget it") expect(activityKey(project)).toBeUndefined();
+		// what is of no project, and of the other one, stays
+		expect((await filesBelow(homeFolder())).join()).toContain("stays.md");
+		expect(workRows(kept).note).toBe(1);
+	},
+	60_000,
+);
 
 test("deleting by computer and by age, and forgetting, leave no text in the search index", async () => {
 	const laptop = await app.computer("laptop");

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +60,9 @@ async function indexed(page: Page) {
 function searches(page: Page) {
 	const asked: { url: string; body: string }[] = [];
 	page.on("request", (request) => {
-		if (request.url().includes("/trpc/memory.search"))
+		// calls made at the same moment go as one request, `/trpc/memory.warm,memory.search`
+		const { pathname } = new URL(request.url());
+		if (pathname.replace("/trpc/", "").split(",").includes("memory.search"))
 			asked.push({ url: request.url(), body: request.postData() ?? "" });
 	});
 	return asked;
@@ -325,4 +327,112 @@ test.describe("facts", () => {
 		await expect(app.getByText("Invoices are rounded once.")).toHaveCount(0);
 		await expect.poll(drawn).toBe(1);
 	});
+});
+
+test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetupWithNames(page, server, FAKE_CLOUDFLARE_TOKEN);
+	await gotoApp(page, "/memory");
+	const app = appFrame(page, "memory");
+	await app.getByRole("button", { name: "Add a computer" }).click();
+	const add = page.getByRole("dialog", { name: "Add a computer" });
+	const command = add.locator(".mm-cmdbox code");
+	await expect(command).toContainText("curl -fsS https://neo.lab.example.test");
+	const laptop = await connectComputer(
+		server,
+		(await command.textContent()) ?? "",
+		"laptop",
+	);
+	await page
+		.getByRole("dialog", { name: "laptop is connected" })
+		.getByRole("button", { name: "Done" })
+		.click();
+
+	await laptop.ask("invoice-tool");
+	await laptop.answer("invoice-tool", "yes");
+	await laptop.rows("invoice-tool", "session-1", "Invoice total", [
+		{ kind: "message", text: "Round the sum, not each line." },
+	]);
+	const at = Date.now() - 3_600_000;
+	await laptop.activity("invoice-tool", "session-1", [
+		{
+			type: "usage",
+			key: "t1:main:0",
+			at,
+			model: "claude-opus-5-6",
+			agent: false,
+			input: 200_000,
+			output: 40_000,
+			cacheRead: 900_000,
+			cacheWrite: 10_000,
+			cost: 3,
+		},
+		{
+			type: "limit",
+			at,
+			window: "seven_day",
+			percent: 40,
+			resetsAt: at + 3 * 86_400_000,
+			account: "0123456789abcdef",
+		},
+		{
+			type: "commit",
+			at,
+			sha: "a".repeat(40),
+			author: "0123456789abcdef",
+			branch: "main",
+			added: 12,
+			removed: 3,
+			files: 1,
+			subject: "fix(total): round the sum",
+			byClaude: true,
+		},
+	]);
+
+	await gotoApp(page, "/memory/usage");
+	const week = app.getByRole("region", { name: "Weekly limit" });
+	await expect(week.getByText("40 %", { exact: true })).toBeVisible();
+	// nothing reported a 5-hour limit: a dash, no 0 %
+	await expect(
+		app.getByRole("region", { name: "5-hour limit" }).getByText("Not known"),
+	).toBeVisible();
+	const who = app.getByRole("region", { name: "Who used it" });
+	await expect(who.getByText("laptop").first()).toBeVisible();
+	await expect(who.getByText(/250 k/).first()).toBeVisible();
+
+	await gotoApp(page, "/memory/timeline");
+	await expect(app.getByRole("link", { name: "Invoice total" })).toBeVisible();
+	await app
+		.getByRole("button", { name: /fix\(total\): round the sum/ })
+		.click();
+	await expect(app.locator(".is-found")).toBeVisible();
+
+	// the shared folder, with a file put there by hand: its text is shown
+	const shared = join(server.filesDir, "Agent files");
+	mkdirSync(shared, { recursive: true });
+	writeFileSync(join(shared, "open-points.txt"), "Ask about the export.\n");
+	await gotoApp(page, "/memory/files");
+	await app.getByRole("button", { name: "open-points.txt" }).first().click();
+	await expect(page.getByText("Ask about the export.")).toBeVisible();
+
+	await gotoApp(page, "/memory/storage");
+	await app.getByRole("combobox", { name: "What to delete" }).selectOption({
+		label: "invoice-tool",
+	});
+	await app.getByRole("button", { name: "Delete…" }).click();
+	const sure = page.getByRole("dialog", { name: /Delete conversations from/ });
+	await expect(sure).toContainText("the files they wrote into Agent files");
+	await sure.getByRole("button", { name: "Delete 1 session" }).click();
+	await confirmWithPassword(page);
+	await expect(sure).toHaveCount(0);
+
+	await gotoApp(page, "/memory/timeline");
+	await expect(app.getByText("Nothing yet")).toBeVisible();
+	await expect(app.getByText(/round the sum/)).toHaveCount(0);
+	await gotoApp(page, "/memory/usage");
+	await expect(app.getByRole("region", { name: "Who used it" })).toContainText(
+		"No tokens in this time.",
+	);
 });

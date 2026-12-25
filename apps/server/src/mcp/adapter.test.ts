@@ -67,17 +67,11 @@ const registryOf = (...tools: ToolDef<unknown>[]) => {
 };
 
 describe("the exclusion list", () => {
-	test("is the chat-only tools of the spec and all of Memory", () => {
+	// Memory is not named: its tools are refused by what they are (`isMemoryTool`), see `memory-owner-tools.test.ts`.
+	test("is the chat-only tools of the spec", () => {
 		expect([...MCP_EXCLUDED].sort()).toEqual([
 			"computer",
 			"machine_use",
-			"memory_correct",
-			"memory_delete",
-			"memory_forget",
-			"memory_project",
-			"memory_read",
-			"memory_remember",
-			"memory_search",
 			"web_access",
 		]);
 	});
@@ -107,7 +101,8 @@ describe("the exclusion list", () => {
 			db: {},
 			shellGate,
 			vm: { driver: {}, shellGate },
-			// Memory on: its tools are there, and none of them is offered
+			// Memory on: its tools are there, and none of them is offered, the shared folder's neither
+			agentFiles: {},
 			memoryTools: {},
 			memoryChanges: {},
 		};
@@ -1862,6 +1857,10 @@ describe("tokenToolCtx", () => {
 // ---- the real registry, pinned (see the test above) ----
 
 const EXCLUDED_IN_REAL_REGISTRY: string[] = [
+	"agent_files_delete",
+	"agent_files_list",
+	"agent_files_read",
+	"agent_files_write",
 	"computer",
 	"machine_use",
 	"machine_wait",
@@ -1872,6 +1871,7 @@ const EXCLUDED_IN_REAL_REGISTRY: string[] = [
 	"memory_read",
 	"memory_remember",
 	"memory_search",
+	"memory_timeline",
 	"web_access",
 ];
 const OFFERED: string[] = [

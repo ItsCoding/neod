@@ -1,6 +1,8 @@
 // The memory part of the mod: its hooks, and the question whether neod remembers a project. Without an address and a token it
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
+import { ran, spent, stepped } from "./activity.js";
+import { counted, counting, SAYS, SWITCH, saidCounts } from "./counts.js";
 import {
 	floorOf,
 	loadPlaces,
@@ -12,6 +14,7 @@ import {
 	updatePlaces,
 } from "./folders.js";
 import type { MemoryAnswer } from "./memory.js";
+import { choose } from "./question.js";
 import { logFiles } from "./rows.js";
 import {
 	countWaiting,
@@ -43,21 +46,18 @@ import {
 import { startContext } from "./summary.js";
 import { callTool, offerTools, rememberCommand } from "./tools.js";
 
-const HEADER = "neod memory";
-/** An answer that comes faster than anyone reads the question was a key meant for the prompt. */
-const READING_MS = 1_000;
 const SEND_AFTER_TURN_MS = 2_000;
 
 const ANSWERS = [
 	{
 		answer: "yes",
 		label: "Yes",
-		hint: "Messages, answers, commands and file changes. Files only read: the name. Commands that reach another folder: the program’s name. Known secrets and what .env and key files hold are cut here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic.",
+		hint: "Messages, answers, commands and file changes. Files only read: the name. Commands that reach another folder: the program’s name. Known secrets and what .env and key files hold are cut here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic. Also token counts, limits, commits and pull requests.",
 	},
 	{
 		answer: "facts",
 		label: "Only facts, no full conversation",
-		hint: "neod draws short facts from each session with your Assistant key, then deletes the conversation. Nothing is sent before “Draw facts” is on in neod.",
+		hint: "neod draws short facts from each session with your Assistant key, then deletes the conversation, and keeps numbers about the work (tokens, limits, commits, pull request numbers). Nothing is sent before “Draw facts” is on in neod.",
 	},
 	{
 		answer: "no",
@@ -88,40 +88,19 @@ const rank = (answer: MemoryAnswer | null) =>
 
 /** Keeps what stood before an answer that lets more leave, so that it can be undone. */
 function hold(project: Project): void {
-	const { answer, older, since, pending, described, yesAt } = project;
+	const { answer, older, since, saidAt, pending, described, yesAt } = project;
 	project.held = {
 		until: OPEN,
 		before: project.held?.before ?? {
 			answer,
 			older,
 			since,
+			saidAt,
 			pending,
 			described,
 			yesAt,
 		},
 	};
-}
-
-/** The number of the picked option, "esc", or null for no answer. */
-async function choose(
-	$: Api,
-	text: string,
-	options: string[],
-): Promise<number | "esc" | null> {
-	const shown = await $.clock.now();
-	let picked: string;
-	try {
-		picked = await $.ui.ask(text, { header: HEADER, options });
-	} catch (error) {
-		return String(error).includes("no answer") ? "esc" : null;
-	}
-	if ((await $.clock.now()) - shown < READING_MS) return null;
-	const index = options.indexOf(picked);
-	if (index >= 0) return index;
-	// typed into the dialog instead of the prompt: put it back
-	if (picked.trim() !== "")
-		await $.prompt.fill({ text: picked, mode: "insert" });
-	return null;
 }
 
 const MONTHS =
@@ -305,6 +284,10 @@ async function askProject(
 ): Promise<number> {
 	const project = (await loadProjects($))[localId];
 	if (!project) return 0;
+	const counts = await counting($);
+	const options = ANSWERS.map((a) =>
+		a.answer === "no" && counts ? { ...a, hint: `${a.hint} ${SAYS}` } : a,
+	);
 	const picked = await choose(
 		$,
 		question(
@@ -321,9 +304,9 @@ async function askProject(
 				"Until you answer, neod only knows the folder’s name.",
 				"Work projects may have rules against storing them privately.",
 			],
-			ANSWERS,
+			options,
 		),
-		ANSWERS.map((a) => a.label),
+		options.map((a) => a.label),
 	);
 	if (picked === null || (picked === "esc" && again)) return 0;
 	const answer = picked === "esc" ? "later" : ANSWERS[picked]?.answer;
@@ -339,7 +322,10 @@ async function askProject(
 		// "Only facts" starts anew: from when neod next takes it
 		if (answer !== before) delete mine.taking;
 		// what was written before the Yes stays here
-		if (answer === "yes" && before !== "yes") mine.since = now;
+		if (answer === "yes" && before !== "yes") {
+			mine.since = now;
+			mine.saidAt = now;
+		}
 		if (answer !== before || (answer !== "yes" && answer !== "facts")) {
 			// older sessions are asked about again under each Yes
 			mine.older = null;
@@ -358,11 +344,16 @@ async function askProject(
 	if (answer === "facts") {
 		$.ui.log("✓ Saved: only facts.");
 		$.ui.log(
-			"Sessions are sent from when “Draw facts” is on in neod. It draws short facts with your Assistant key and deletes the conversation.",
+			"Sessions are sent from when “Draw facts” is on in neod, with numbers about the work. It draws short facts with your Assistant key and deletes the conversation.",
 		);
 		$.ui.log(CHANGE);
 	} else if (answer === "no") {
 		$.ui.log("✓ Saved: no. No conversation from this project is sent.");
+		// asked again: the hello after the answer has said whether neod counts
+		if (await counting($)) {
+			$.ui.log(`${SAYS} ${SWITCH}`);
+			await saidCounts($);
+		}
 		$.ui.log(CHANGE);
 	} else {
 		$.ui.log(
@@ -613,6 +604,7 @@ async function boot(
 	tries = 0,
 ): Promise<void> {
 	try {
+		rt.interactive = interactive;
 		// Claude Code may not know yet which data rules apply
 		if (!(await mayLeave($))) {
 			// often a moment at first; where it never says so, a quiet look once a minute
@@ -682,6 +674,8 @@ export function registerMemory(on: On, options: unknown): void {
 			try {
 				if (await newEnough($)) {
 					rt.started = await $.clock.now();
+					// what a session that is taken up again cost before
+					await spent($, rt).catch(() => {});
 					await $.command.register({
 						name: "neo-memory",
 						description: "Ask again whether neod remembers this project",
@@ -762,6 +756,28 @@ export function registerMemory(on: On, options: unknown): void {
 		},
 	);
 
+	// what the work cost and did: noted here, sent with the conversation's next delivery. A model request streams: only an
+	// async generator hooks it, and it passes every piece on as it comes
+	on("turn.step", { turnId: /(?:)/ }, async function* ($, e, next) {
+		const result = yield* next(e) as AsyncGenerator<unknown, unknown>;
+		try {
+			await stepped($, rt, e, result);
+			await counted($, rt.open, rt.interactive, result);
+		} catch {
+			// never anything Claude Code would notice
+		}
+		return result;
+	});
+	on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+		const result = await next(e);
+		try {
+			await ran($, rt.open, result);
+		} catch {
+			// never anything Claude Code would notice
+		}
+		return result;
+	});
+
 	on("tool.call", { tool: "mcp__neo__memory_search" }, async ($, e) => ({
 		result: await callTool($, rt, "memory_search", e),
 	}));
@@ -773,6 +789,21 @@ export function registerMemory(on: On, options: unknown): void {
 	}));
 	on("tool.call", { tool: "mcp__neo__memory_project" }, async ($, e) => ({
 		result: await callTool($, rt, "memory_project", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__memory_timeline" }, async ($, e) => ({
+		result: await callTool($, rt, "memory_timeline", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_list" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_list", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_read" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_read", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_write" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_write", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_delete" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_delete", e),
 	}));
 
 	on("command.run", { command: "neo-memory" }, async ($) => ({

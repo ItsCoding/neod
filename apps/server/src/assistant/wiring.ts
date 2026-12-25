@@ -38,6 +38,7 @@ import { registerShotsRoute } from "./shots-route.js";
 import { sweepInterrupted } from "./slot.js";
 import { createStore } from "./store.js";
 import { registerChatStream } from "./stream.js";
+import type { AgentFilesDeps } from "./tools/agent-files.js";
 import { shellModule } from "./tools/shell.js";
 import type { VmToolDeps } from "./tools/vm.js";
 import { createUsage } from "./usage.js";
@@ -89,6 +90,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	/** The app builder's service: `container_exec` and the class of its calls need it. Given only while Docker is on. */
 	apps?: AppService;
 	vmDriver?: VmToolDeps["driver"];
+	/** Memory's shared folder; given only while Memory is on. */
+	agentFiles?: AgentFilesDeps;
 	/** What the memory tools answer; given only while Memory is on. */
 	memoryTools?: MemoryTools;
 	/** The notes with their facts; given with `memoryTools`. */
@@ -190,6 +193,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 			dockerSecretValues: deps.dockerSecretValues,
 		}),
 		...(deps.apps && { apps: deps.apps }),
+		...(deps.agentFiles && { agentFiles: deps.agentFiles }),
 		...(deps.memoryTools && { memoryTools: deps.memoryTools }),
 		...(deps.memoryNotes && { memoryNotes: deps.memoryNotes }),
 		...(deps.memoryChanges && { memoryChanges: deps.memoryChanges }),

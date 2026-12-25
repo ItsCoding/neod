@@ -639,11 +639,20 @@ describe("rows of a folder that is gone, empty or in doubt", () => {
 		neod.decide("no");
 		await other.turn();
 		await other.turn();
-		expect(waits(neod)).toBe(false);
+		// neod has the No: the folder is named no more, and neod shows nothing waiting for a folder it takes nothing from
+		const from = neod.sent.length;
+		await other.turn();
+		expect(
+			neod.sent
+				.slice(from)
+				.map((s) => s.body)
+				.join(),
+		).not.toContain('"garden-planner"');
 		neod.decide("yes");
 		move(pc, AWAY, ROOT);
 		const back = await start(pc, neod, [], { session: NEXT });
 		await back.says(typed("BACK again", pc.now));
+		expect(waits(neod)).toBe(false);
 		expect(neod.bytes()).toContain("BACK again");
 		expect(neod.bytes()).not.toMatch(/MESSAGE|PRINTED|VALUE/);
 	});

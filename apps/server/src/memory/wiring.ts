@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import {
+	type AttentionItem,
 	type MemoryInvite,
 	type MemoryLocation,
 	type MemoryReceiving,
@@ -13,15 +14,23 @@ import type { TokenService } from "../api-tokens/service.js";
 import { scrubFacts, scrubMemory } from "../assistant/scrub-memory.js";
 import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
-import { assistantChat } from "../db/schema.js";
+import { assistantChat, memoryProject } from "../db/schema.js";
+import type { FilesService } from "../files/service.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
+import { createWeekAnswer, type WeekAnswer } from "./activity/answer.js";
+import { limitAttention } from "./activity/attention.js";
+import { type Counts, createCounts } from "./activity/counts.js";
+import { type Activity, createActivity } from "./activity/store.js";
+import { type ActivityViews, createActivityViews } from "./activity/views.js";
 import {
 	type AfterRestore,
 	createAfterRestore,
 	createKeptRecord,
 } from "./after-restore.js";
+import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
+import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
 import { createMemoryChanges, type MemoryChanges } from "./changes.js";
 import {
 	applyDecisions,
@@ -43,12 +52,17 @@ import {
 	type FactNotes,
 } from "./facts/notes.js";
 import { createFacts, type Facts } from "./facts/store.js";
+import { createGithub, type Github } from "./github/sync.js";
 import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
 import type { Transport } from "./index/transport.js";
 import { createKeep, type Keep } from "./keep.js";
-import { createFactKeys, createProjectKeys } from "./keys.js";
+import {
+	createActivityKeys,
+	createFactKeys,
+	createProjectKeys,
+} from "./keys.js";
 import {
 	createLocations,
 	type LocationDeps,
@@ -84,6 +98,8 @@ import { createViews, type MemoryViews } from "./views.js";
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
 // route and no timer.
 
+/** How often neod looks whether a repository is due to be asked about. */
+const GITHUB_MS = 5 * 60_000;
 /** How often a restore that could not be finished is tried again. */
 const RETRY_MS = 60_000;
 
@@ -98,7 +114,10 @@ function deletedOf(decisions: Pick<DecisionLog, "read">) {
 
 export interface MemoryDeps {
 	db: Db;
-	secrets: Pick<SecretStore, "get" | "put" | "delete" | "mac">;
+	secrets: Pick<
+		SecretStore,
+		"get" | "put" | "delete" | "list" | "mac" | "updatedAt"
+	>;
 	tokens: TokenService;
 	clock: () => number;
 	/** `NEO_MEMORY_DIR` (`/var/lib/neo/memory`); the other folders of Memory are beside it. */
@@ -127,6 +146,10 @@ export interface MemoryDeps {
 	 * Fetches the search model. Absent: nothing is downloaded, and the index has what it needs (the mock host's stand-in).
 	 */
 	fetch?: typeof fetch;
+	/** The login user's files: the shared folder "Agent files" is one of them. */
+	files?: FilesService;
+	/** Asks GitHub about pull requests while the owner has it on. Absent: nothing is asked (the mock host). */
+	githubFetch?: typeof fetch;
 	/**
 	 * What drawing facts needs: the Assistant's key and cost meter. Absent: nothing is ever drawn. `model` stands in for the
 	 * API (the mock host, tests).
@@ -171,6 +194,18 @@ export interface Memory {
 	facts: Facts;
 	/** After a step of the Assistant was stored: what was deleted while it was made goes from it too. */
 	scrubAgain(): void;
+	activity: Activity;
+	activityViews: ActivityViews;
+	/** "What did I do last week?". */
+	weekAnswer: WeekAnswer;
+	/** The token sums of folders answered No. */
+	counts: Counts;
+	/** Pull requests asked from GitHub. */
+	github: Github;
+	/** The line about a Claude limit, as the settings ask for it. */
+	attention: () => AttentionItem[];
+	agentFiles?: AgentFiles;
+	agentRights: AgentRights;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -321,6 +356,37 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		log,
 	});
+	const agentFiles =
+		deps.files && createAgentFiles({ db, files: deps.files, clock });
+	// what has lain in the trash of the shared folder long enough goes, once a day
+	let sweeping: ReturnType<typeof setInterval> | undefined;
+	const activity = createActivity({
+		db,
+		keys: createActivityKeys(deps.secrets),
+		clock,
+	});
+	const activityViews = createActivityViews({ db, activity, facts, clock });
+	const github = createGithub({
+		db,
+		secrets: deps.secrets,
+		activity,
+		fetch: deps.githubFetch,
+		collected: () => activityViews.settings().collect.prs,
+		clock,
+		log,
+	});
+	let asking: ReturnType<typeof setInterval> | undefined;
+	const counts = createCounts({
+		db,
+		collect: () => activityViews.settings().collect,
+		clock,
+	});
+	const projectExists = (id: string) =>
+		db
+			.select({ id: memoryProject.id })
+			.from(memoryProject)
+			.where(eq(memoryProject.id, id))
+			.get() !== undefined;
 	/** The Assistant's notes, with their facts behind them. */
 	const notes = createNotes({
 		db,
@@ -348,6 +414,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			decisions: decisions.read().decisions,
 			projects,
 			devices,
+			activity,
 			unlink: facts.unlinkSessions,
 			unquote: facts.unquote,
 		});
@@ -384,8 +451,20 @@ export function createMemory(deps: MemoryDeps): Memory {
 			facts.dropKeys(projects);
 		},
 	};
-	const removal = createRemoval({ db, raw, decisions, clock, drawn });
+	const removal = createRemoval({
+		db,
+		raw,
+		decisions,
+		clock,
+		activity,
+		drawn,
+		agentFiles,
+	});
 	restore.follow(removal);
+	// a forgotten project's activity key goes with it
+	removal.onRemove(({ projects }) => {
+		for (const id of projects) if (!projectExists(id)) activity.forget(id);
+	});
 	const model = deps.fetch
 		? createModel({
 				dir: dirs.model,
@@ -448,6 +527,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		places,
 		clock,
 		keepMonths: keep.months,
+		activity,
 		facts,
 	});
 	const views = createViews({
@@ -651,10 +731,33 @@ export function createMemory(deps: MemoryDeps): Memory {
 					},
 				})
 			: undefined;
-	const tools = createMemoryTools({ db, facts, views, search, clock });
+	const tools = createMemoryTools({
+		db,
+		facts,
+		views,
+		search,
+		timeline: activityViews.timeline,
+		days: () => ({
+			zone: activityViews.zone(),
+			dayEnds: activityViews.settings().dayEnds,
+		}),
+		clock,
+	});
+	const agentRights = createAgentRights(db, clock);
 	const changes = createMemoryChanges({ db, facts });
+	const weekAnswer = createWeekAnswer({
+		views: activityViews,
+		projectName: (id) =>
+			db
+				.select({ name: memoryProject.name })
+				.from(memoryProject)
+				.where(eq(memoryProject.id, id))
+				.get()?.name ?? "a project",
+		model: () => drawModel,
+	});
 	return {
 		devices,
+		weekAnswer,
 		machines: createMemoryMachines({
 			db,
 			clock,
@@ -665,6 +768,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 		raw,
 		facts,
 		scrubAgain: () => void scrubFacts(db, lately.splice(0)),
+		activity,
+		activityViews,
+		counts,
+		github,
+		attention: limitAttention(activityViews, clock),
+		agentFiles,
+		agentRights,
 		notes,
 		draw: { model: drawModel, queue },
 		changes,
@@ -707,6 +817,20 @@ export function createMemory(deps: MemoryDeps): Memory {
 		start() {
 			stopped = false;
 			started = true;
+			if (agentFiles) {
+				const sweep = () =>
+					void agentFiles.sweep().catch(failed("memory: the trash stayed"));
+				clearInterval(sweeping);
+				sweeping = setInterval(sweep, 86_400_000);
+				sweeping.unref();
+				sweep();
+			}
+			clearInterval(asking);
+			// nothing is asked while a restore may still remove what was there
+			asking = setInterval(() => {
+				if (!restore.pending()) void github.tick();
+			}, GITHUB_MS);
+			asking.unref();
 			if (indexer) {
 				listeners.add(indexer.stored);
 				indexer.start();
@@ -716,6 +840,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		stop() {
 			stopped = true;
+			clearInterval(sweeping);
+			clearInterval(asking);
 			clearTimeout(retry);
 			queue.stop();
 			keep.stop();
@@ -729,6 +855,9 @@ export function createMemory(deps: MemoryDeps): Memory {
 			tokens,
 			devices,
 			projects,
+			activity,
+			counts,
+			collect: () => activityViews.settings().collect,
 			raw,
 			facts,
 			pending,
@@ -737,7 +866,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,
-			mcp: createMemoryMcp({ db, tools, projects, log }),
+			mcp: createMemoryMcp({
+				db,
+				tools,
+				projects,
+				agentFiles,
+				rights: agentRights,
+				log,
+			}),
 			stored(session) {
 				for (const listener of listeners)
 					try {

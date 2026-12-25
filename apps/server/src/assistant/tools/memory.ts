@@ -156,6 +156,15 @@ function factTools(
 	});
 
 	registry.registerTool({
+		name: "memory_timeline",
+		policy: view,
+		description: MEMORY_TOOLS.memory_timeline.description,
+		risk: "read",
+		input: MEMORY_INPUTS.memory_timeline,
+		execute: (input) => answer(() => tools.timeline(input, OWNER)),
+	});
+
+	registry.registerTool({
 		name: "memory_remember",
 		// a note on a project is a change in Memory too
 		policy: (input) => ({

@@ -15,6 +15,7 @@ import {
 import type { UIMessageChunk } from "ai";
 import { checkAccess } from "../access/enforce.js";
 import type { AuditEntry } from "../auth/audit.js";
+import { OWNER_ID } from "../auth/sessions.js";
 import type { Context } from "../context.js";
 import type { Db } from "../db/open.js";
 import type { ApiKeys } from "./apikey.js";
@@ -33,7 +34,12 @@ import {
 	type ShellGate,
 } from "./gates.js";
 import type { PastedPiece } from "./pasted.js";
-import { errorDetail, type Logger, type Registry } from "./registry.js";
+import {
+	errorDetail,
+	type Logger,
+	type Registry,
+	withoutMemory,
+} from "./registry.js";
 import type { Runner } from "./runner.js";
 import type { Shots } from "./shots.js";
 import { createSlot, type Slot, type SlotView } from "./slot.js";
@@ -225,6 +231,17 @@ interface ActiveRun {
 		AssistantDataPart,
 		{ type: "data-console-action" }
 	>["data"];
+}
+
+/** Whether a run acts for the owner's own sign-in: not an API token's, not a guest's, not one that has ended. */
+function ownRun(owner: RunOwner): boolean {
+	const { session, apiToken } = owner.context();
+	return (
+		session !== null &&
+		session.tokenId === undefined &&
+		session.ownerId === OWNER_ID &&
+		apiToken === undefined
+	);
 }
 
 export function createService(deps: AssistantDeps) {
@@ -521,7 +538,8 @@ export function createService(deps: AssistantDeps) {
 				},
 			},
 			runner: deps.runner,
-			registry,
+			// Memory is for the owner's own sign-in: a run of anyone else has none of its tools
+			registry: ownRun(run.owner) ? registry : withoutMemory(registry),
 			settings: () => deps.settings(),
 			log,
 			caller: ({ chatId }) =>

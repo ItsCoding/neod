@@ -45,6 +45,8 @@ export interface MemoryViews {
 	sessions(project: string, cursor?: string): MemorySessionPage;
 	computers(): MemoryComputer[];
 	conversation(session: string, from: number): Promise<MemoryConversation>;
+	/** The row a moment of the session opens at: the first from then on, else the last. */
+	place(session: string, at: number): Promise<number | null>;
 	storage(): Promise<MemoryStorage>;
 }
 
@@ -355,6 +357,18 @@ export function createViews(deps: {
 				next: rows.length > 0 && next <= found.rows ? next : null,
 			};
 		},
+		async place(session, at) {
+			const found = db
+				.select()
+				.from(memorySession)
+				.where(and(eq(memorySession.id, session), gt(memorySession.rows, 0)))
+				.get();
+			if (!found) return null;
+			const rows = await raw.read(found, 1, found.rows);
+			const index = rows.findIndex((row) => row.at >= at);
+			return index < 0 ? rows.length || null : index + 1;
+		},
+
 		async storage() {
 			const have = stored();
 			const { at, moving } = places.state();

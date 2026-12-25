@@ -52,7 +52,10 @@ export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
 export * from "./memory.js";
+export * from "./memory-activity.js";
+export * from "./memory-agent-files.js";
 export * from "./memory-facts.js";
+export * from "./memory-forecast.js";
 export { withoutSecretOutputs } from "./memory-outputs.js";
 export * from "./memory-quote.js";
 export {
@@ -68,6 +71,7 @@ export {
 	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
+export * from "./memory-timeline.js";
 export * from "./memory-tools.js";
 export { blankAssignments } from "./memory-values.js";
 export * from "./metrics.js";

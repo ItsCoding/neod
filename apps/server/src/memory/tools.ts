@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
 import {
+	clockIn,
+	dayIn,
+	dayStartIn,
 	fencedMemory,
 	formatAddress,
 	type MemoryFact,
 	MemoryFactKind,
 	type MemoryFactSource,
+	type MemoryTimelineEntry,
 	type MemoryToolName,
 	type MemoryViewRow,
 	NeoError,
@@ -15,6 +19,7 @@ import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import { memoryProject, memorySession } from "../db/schema.js";
+import type { ActivityViews } from "./activity/views.js";
 import { heldBack } from "./facts/permission.js";
 import { type FactOutcome, type Facts, factDevice } from "./facts/store.js";
 import { IndexDown } from "./index/client.js";
@@ -80,6 +85,35 @@ export const MEMORY_INPUTS = {
 		replaces: id.optional(),
 	}),
 	memory_project: z.object({ project: id.optional() }),
+	memory_timeline: z.object({
+		from: z.iso.date(),
+		to: z.iso.date(),
+		project: id.optional(),
+	}),
+	agent_files_list: z.object({}),
+	agent_files_read: z.object({
+		name: z.string().min(1).max(200),
+		offset: z.number().int().min(0).optional(),
+	}),
+	// `preview`, `base` and `project` are the plugin's, never the model's. A computer first asks what is there (`preview`), asks
+	// the person at its terminal, and names what it showed (`base`); `project` says whose deletion takes the file.
+	agent_files_write: z.object({
+		name: z.string().min(1).max(200),
+		text: z
+			.string()
+			.max(1024 * 1024)
+			.optional(),
+		overwrite: z.boolean().optional(),
+		project: id.optional(),
+		preview: z.boolean().optional(),
+		base: z.string().max(100).nullable().optional(),
+	}),
+	agent_files_delete: z.object({
+		name: z.string().min(1).max(200),
+		project: id.optional(),
+		preview: z.boolean().optional(),
+		base: z.string().max(100).nullable().optional(),
+	}),
 } satisfies Record<MemoryToolName, z.ZodType>;
 
 export interface Remembered {
@@ -110,6 +144,14 @@ export interface MemoryTools {
 		by: RememberBy,
 	): Remembered;
 	project(input: { project?: string }, scope: ToolScope): string;
+	/**
+	 * A computer (a scope with a `device`) is told nothing that GitHub told. Days are those of `zone`, the computer's, and
+	 * without it of the owner's browser.
+	 */
+	timeline(
+		input: { from: string; to: string; project?: string; zone?: string },
+		scope: ToolScope,
+	): string;
 }
 
 export interface MemoryToolsDeps {
@@ -118,6 +160,10 @@ export interface MemoryToolsDeps {
 	views: Pick<MemoryViews, "conversation">;
 	/** Absent: this server has no search index. */
 	search?: Search;
+	/** What the timeline screen shows. Absent: the tool knows of nothing. */
+	timeline?: ActivityViews["timeline"];
+	/** The time zone of the owner's browser, as last told, and when the owner's day ends. */
+	days?(): { zone: string | undefined; dayEnds: number };
 	clock: () => number;
 }
 
@@ -126,7 +172,6 @@ const notFound = () => new NeoError("NOT_FOUND", "Not found");
 const fence = (projects: Iterable<string>, lines: string[]) =>
 	fencedMemory(randomBytes(6).toString("hex"), [...new Set(projects)], lines);
 
-const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 const cut = (text: string, max: number) => {
 	const chars = [...text];
 	return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
@@ -141,11 +186,63 @@ const TRUST = {
 } as const;
 const UNSURE = `What is marked not confirmed is ${BACKGROUND.replace("Background", "background")}`;
 /** The line that says what "not confirmed" means, where a result lists such a fact. */
-const unsure = (facts: MemoryFact[]) =>
+const unsure = (facts: Pick<MemoryFact, "level">[]) =>
 	facts.some((fact) => fact.level !== "owner") ? [UNSURE] : [];
 
-const factLine = (fact: MemoryFact, more: string[] = []) =>
-	`- [${[fact.kind, TRUST[fact.level], day(fact.happenedAt), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
+const DAY_MS = 86_400_000;
+const TIMELINE_DAYS = 62;
+const TIMELINE_ENTRIES = 400;
+const ENTRY_CHARS = 300;
+
+/** The entry as one line, with where to read more of it. */
+function entryLine(
+	entry: MemoryTimelineEntry,
+	project: string,
+	zone: string,
+): string {
+	const { hour, minute } = clockIn(entry.at, zone);
+	const two = (n: number) => String(n).padStart(2, "0");
+	const when = `${dayIn(entry.at, zone, 0)} ${two(hour)}:${two(minute)}`;
+	const line = (what: string[], text: string, at?: string) =>
+		`- ${when} [${[...what, ...(project ? [project] : [])].join(", ")}] ${cut(text, ENTRY_CHARS)}${at ? ` — ${at}` : ""}`;
+	const read = (session: string | null) =>
+		session ? `memory_read ${formatAddress(session, 1)}` : undefined;
+	switch (entry.kind) {
+		case "session":
+			return line(
+				["session"],
+				entry.title || "(numbers only)",
+				read(entry.session),
+			);
+		case "commit":
+			return line(
+				["commit", `+${entry.added} -${entry.removed}`],
+				`${entry.subject ?? "(no subject kept)"} (${entry.sha.slice(0, 7)})`,
+				read(entry.session),
+			);
+		case "pr":
+			return line(
+				[`pull request ${entry.number}`, entry.state],
+				entry.title ?? "",
+				read(entry.session),
+			);
+		case "fact":
+			return line(
+				["fact", entry.factKind, TRUST[entry.level]],
+				entry.text,
+				`fact ${entry.id}`,
+			);
+		default:
+			return line(["the owner's note"], entry.text);
+	}
+}
+
+const factLine = (
+	fact: MemoryFact,
+	zone: string | undefined,
+	more: string[] = [],
+) =>
+	`- [${[fact.kind, TRUST[fact.level], dayIn(fact.happenedAt, zone ?? "UTC", 0), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
 
 /** The sentence after a fact was kept, or not. */
 export function rememberedText(
@@ -261,7 +358,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				"Conversations (memory_read with the address shows more):",
 				...reply.conversations.slice(0, CONVERSATIONS).map((c) => {
 					used.add(c.project);
-					return `- ${day(c.at)} "${c.title}", ${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
+					return `- ${dayIn(c.at, deps.days?.().zone ?? "UTC", 0)} "${c.title}",${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
 				}),
 			];
 		} catch (error) {
@@ -343,20 +440,82 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		const state = (f: MemoryFact) => (f.state === "current" ? [] : [f.state]);
 		return fence(fact.project ? [fact.project] : [], [
 			fact.project ? named(names, fact.project) : "Of no project",
-			factLine(fact, state(fact)),
+			factLine(fact, deps.days?.().zone, state(fact)),
 			...(fact.quote ? [`In these words: "${fact.quote}"`] : []),
 			...(address ? [`From the conversation at ${address}`] : []),
 			...(fact.contradicts && seenFact(scope, fact.contradicts)
 				? [`Speaks against fact ${fact.contradicts}`]
 				: []),
 			...(history.length > 0
-				? ["Its history:", ...history.map((f) => factLine(f, state(f)))]
+				? [
+						"Its history:",
+						...history.map((f) => factLine(f, deps.days?.().zone, state(f))),
+					]
 				: []),
 			...unsure([fact, ...history]),
 		]);
 	}
 
+	/** Whether an entry of the timeline is in reach: by the project and, where only its own shows, the computer. */
+	const inReach = (scope: ToolScope, entry: MemoryTimelineEntry) => {
+		if (entry.project === null) return scope.everywhere;
+		if (entry.kind === "fact") return seenFact(scope, entry.id) !== null;
+		return showsFrom(
+			scope,
+			entry.project,
+			entry.kind === "note" ? undefined : (entry.device ?? undefined),
+		);
+	};
+
 	return {
+		timeline(input, scope) {
+			const days = deps.days?.();
+			const zone = input.zone ?? days?.zone ?? "UTC";
+			const start = (date: number) =>
+				dayStartIn(
+					new Date(date).toISOString().slice(0, 10),
+					zone,
+					days?.dayEnds ?? 0,
+				);
+			const first = Date.parse(input.from);
+			const last = Date.parse(input.to);
+			const [from, to] = [start(first), start(last + DAY_MS)];
+			if (!(last >= first) || last - first >= TIMELINE_DAYS * DAY_MS)
+				throw new NeoError(
+					"INVALID",
+					`Give two days, the first not after the second, at most ${TIMELINE_DAYS} apart`,
+				);
+			if (input.project !== undefined && !reaches(scope, input.project))
+				throw notFound();
+			const found = deps.timeline?.(
+				{ from, to, project: input.project, zone },
+				{ github: scope.device === undefined },
+			);
+			const entries = (found?.entries ?? []).filter(
+				(entry) =>
+					inReach(scope, entry) && !(entry.kind === "fact" && entry.held),
+			);
+			const shown = entries.slice(0, TIMELINE_ENTRIES);
+			const projects = shown.flatMap((entry) => entry.project ?? []);
+			const names = namesOf(scope, [...new Set(projects)]);
+			return fence(projects, [
+				`From ${input.from} to ${input.to}, times in ${zone}:`,
+				...(shown.length > 0
+					? shown.map((entry) =>
+							entryLine(
+								entry,
+								entry.project === null ? "" : named(names, entry.project),
+								zone,
+							),
+						)
+					: ["Nothing."]),
+				...unsure(shown.flatMap((e) => (e.kind === "fact" ? [e] : []))),
+				...(entries.length > shown.length || found?.more
+					? [`Only the newest ${shown.length} are shown; ask for fewer days.`]
+					: []),
+			]);
+		},
+
 		async search(input, scope) {
 			const within = narrowed(scope, input.project);
 			const words = [
@@ -379,7 +538,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 							"Facts:",
 							...still.map(
 								(fact) =>
-									`${factLine(fact)}${fact.project ? ` (${named(names, fact.project)})` : ""}`,
+									`${factLine(fact, deps.days?.().zone)}${fact.project ? ` (${named(names, fact.project)})` : ""}`,
 							),
 						]
 					: ["No fact matches."]),
@@ -469,7 +628,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				const list = current(within, kind).slice(0, PER_KIND);
 				listed.push(...list);
 				return list.length > 0
-					? [`${title}:`, ...list.map((f) => factLine(f))]
+					? [`${title}:`, ...list.map((f) => factLine(f, deps.days?.().zone))]
 					: [];
 			});
 			return fence(

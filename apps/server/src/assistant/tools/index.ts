@@ -1,4 +1,5 @@
 import type { ToolModule } from "../registry.js";
+import { agentFilesTools } from "./agent-files.js";
 import { appTools } from "./apps.js";
 import { diskTools } from "./disk.js";
 import { dockerTools } from "./docker.js";
@@ -21,6 +22,7 @@ import { webTools } from "./web.js";
  * shell as its own argument, so that no other module can reach `host.shell` through the deps.
  */
 export const toolModules: ToolModule[] = [
+	agentFilesTools,
 	memoryTools,
 	machineModule(),
 	dockerTools,

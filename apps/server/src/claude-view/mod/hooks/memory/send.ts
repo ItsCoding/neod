@@ -1,12 +1,18 @@
 // Everything that leaves the computer goes through `post` here, and each request is built by one function that names every
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
+import { changeQueue, DROPPED, look, type Queued, queued } from "./activity.js";
+import { batchCounts, countBatches, counting, heardCounts } from "./counts.js";
 import { floorOf, loadPlaces, lookAtPlaces, type Places } from "./folders.js";
 import { createGate, cutSecrets } from "./gate.js";
 import type {
+	ActivityRequest,
 	AnswerRequest,
+	CountRow,
+	CountsRequest,
 	HelloProject,
 	HelloRequest,
+	MemoryActivityEvent,
 	MemoryAnswer,
 	MemoryRow,
 	RowsRequest,
@@ -33,6 +39,7 @@ import {
 	type Config,
 	type Cursor,
 	claim,
+	commitFloor,
 	cursorKey,
 	homesOf,
 	inside,
@@ -70,6 +77,12 @@ export interface Runtime {
 	running: boolean;
 	again: boolean;
 	failures: number;
+	/** Whether somebody reads what Claude Code says in this session. */
+	interactive: boolean;
+	/** This neod has no timeline yet: nothing more of it is sent by this process. */
+	activityMissing?: boolean;
+	/** The session's estimated cost as last read (`spent`). */
+	spent?: number;
 	/** neod refused the token: nothing more in this process. */
 	refused: boolean;
 	/** neod said "later": nothing is asked of it before this time. */
@@ -111,6 +124,7 @@ export const newRuntime = (config: Config): Runtime => ({
 	again: false,
 	failures: 0,
 	refused: false,
+	interactive: false,
 	holdUntil: 0,
 	asking: false,
 	booted: false,
@@ -260,7 +274,10 @@ const rowsRequest = (
 
 export type Reply =
 	| { why: "ok"; data: Record<string, unknown> }
-	| { why: "refused" | "away" | "wait" | "rejected" | "blocked" };
+	| {
+			why: "refused" | "away" | "wait" | "rejected" | "blocked";
+			status?: number;
+	  };
 
 function retryAfter(body: string): number {
 	let seconds: unknown;
@@ -282,8 +299,22 @@ export const REFUSED =
 export async function post(
 	$: Api,
 	rt: Runtime,
-	path: "hello" | "answer" | "rows" | "summary" | "remember" | "mcp",
-	body: HelloRequest | AnswerRequest | RowsRequest | Record<string, unknown>,
+	path:
+		| "hello"
+		| "answer"
+		| "rows"
+		| "summary"
+		| "remember"
+		| "mcp"
+		| "activity"
+		| "counts",
+	body:
+		| HelloRequest
+		| AnswerRequest
+		| RowsRequest
+		| ActivityRequest
+		| CountsRequest
+		| Record<string, unknown>,
 ): Promise<Reply> {
 	if (rt.refused || !(await mayLeave($))) return { why: "blocked" };
 	if ((await $.clock.now()) < rt.holdUntil) return { why: "wait" };
@@ -315,7 +346,8 @@ export async function post(
 		return { why: "wait" };
 	}
 	if ([400, 413, 415, 422].includes(reply.status)) return { why: "rejected" };
-	if (reply.status < 200 || reply.status >= 300) return { why: "away" };
+	if (reply.status < 200 || reply.status >= 300)
+		return { why: "away", status: reply.status };
 	try {
 		const data: unknown = JSON.parse(reply.text);
 		if (data !== null && typeof data === "object")
@@ -359,8 +391,10 @@ function adopt(project: Project, server: HelloProject, now: number): void {
 		delete project.taking;
 		delete project.yesAt;
 		// without neod's time for it, a Yes starts now
-		if (answer === "yes" && server.yesAt === undefined)
+		if (answer === "yes" && server.yesAt === undefined) {
 			project.since = Math.max(project.since, now);
+			project.saidAt = now;
+		}
 	}
 	if (answer !== "yes") {
 		// what lets less leave, decided in the app, ends the minute; a Yes there does not shorten it
@@ -388,6 +422,7 @@ function restart(project: Project, server: HelloProject, now: number): void {
 				)
 			: now;
 	project.since = Math.max(project.since, from);
+	project.saidAt = from;
 	project.yesAt = server.yesAt;
 	project.older = null;
 }
@@ -514,6 +549,10 @@ async function hasWaiting($: Api, project: Project): Promise<boolean> {
 	return false;
 }
 
+/** A folder answered No that neod has the No of: it is named no more, neither by its name nor by its id. */
+const silent = (project: Project): boolean =>
+	project.answer === "no" && !project.pending;
+
 /**
  * The folders neod is told of: the one that is open (not one only a script was started in), those with a Yes and something
  * left to send, and those with a No neod has not confirmed. No other name leaves the computer.
@@ -526,17 +565,23 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 			b.used - a.used,
 	);
 	const approved = (p: Project) => tells(p.answer) && !isHeld(p, now);
+	// folders with something noted about their work: asked about before any of it goes
+	const noted = new Set(
+		rt.activityMissing ? [] : (await queued($)).map((item) => item.localId),
+	);
 	const list: Project[] = [];
 	for (const project of all)
 		if (
-			(project.localId === rt.open && !project.quiet) ||
-			(project.pending && project.answer === "no") ||
-			// told that something waits, which a No ended
-			(project.toldWaits && !project.waits) ||
-			(approved(project) &&
-				(project.tooLarge !== project.toldLarge ||
-					project.waits !== project.toldWaits)) ||
-			(approved(project) && (await hasWaiting($, project)))
+			!silent(project) &&
+			((project.localId === rt.open && !project.quiet) ||
+				(project.pending && project.answer === "no") ||
+				// told that something waits, which is over
+				(project.toldWaits && !project.waits) ||
+				(approved(project) &&
+					(project.tooLarge !== project.toldLarge ||
+						project.waits !== project.toldWaits ||
+						noted.has(project.localId))) ||
+				(approved(project) && (await hasWaiting($, project))))
 		)
 			list.push(project);
 	return list.slice(0, FOLDERS_MAX);
@@ -545,21 +590,30 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 /** Tells neod the folders and takes over its answers; then gives it those it has not had. */
 export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	const list = await named($, rt);
-	// only what neod answers now counts as its word
-	if (list.length === 0) {
+	const open = rt.open ? (await loadProjects($))[rt.open] : undefined;
+	// only what neod answers now counts as its word. In a folder answered No nothing is named, and still something is to be
+	// heard: whether neod counts, and an answer changed there.
+	if (list.length === 0 && !(open && silent(open))) {
 		rt.server = new Map();
 		return "ok";
 	}
 	const asked = await $.clock.now();
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
-	const answers = Array.isArray(reply.data.projects) ? reply.data.projects : [];
-	rt.server = new Map(
-		answers
+	await heardCounts($, reply.data.countNo === true);
+	const answersIn = (value: unknown): HelloProject[] =>
+		(Array.isArray(value) ? value : [])
 			.map(heard)
-			.filter((p): p is HelloProject => p !== null)
-			.map((p) => [p.localId, p]),
+			.filter((p): p is HelloProject => p !== null);
+	rt.server = new Map(
+		answersIn(reply.data.projects).map((p) => [p.localId, p]),
 	);
+	// what neod takes from and was not named: it counts only for a folder that is silent here
+	const here = await loadProjects($);
+	for (const other of answersIn(reply.data.others)) {
+		const project = here[other.localId];
+		if (project && silent(project)) rt.server.set(other.localId, other);
+	}
 	const now = await $.clock.now();
 	const projects = await updateProjects($, (all) => {
 		for (const project of Object.values(all)) {
@@ -1313,18 +1367,279 @@ async function pending(
 	return work;
 }
 
+// -------------------------------------------------------------------------------------------------------------- activity
+
+const ACTIVITY_MAX = 500;
+
+/**
+ * Whether something noted in `cwd` at `at` may go, by the rules a row written there then has to pass: the folder still the
+ * one answered for, and nothing from before the answer or from before something else stood there.
+ */
+function standsFor(
+	known: Known,
+	project: Project,
+	elsewhere: readonly string[],
+	cwd: string,
+	event: MemoryActivityEvent,
+): "go" | "wait" | "never" {
+	// a commit never from before the Yes itself, whatever older sessions are sent
+	const from = event.type === "commit" ? commitFloor(project) : project.since;
+	if (event.at < Math.max(from, floorOf(known.stood, cwd))) return "never";
+	const nearest = (folders: Iterable<string>) =>
+		Math.max(
+			-1,
+			...[...folders]
+				.filter((folder) => inside(cwd, folder))
+				.map((folder) => normalPath(folder).length),
+		);
+	const own = nearest(known.roots);
+	const held = nearest(known.held.keys());
+	const other = nearest([...elsewhere, ...known.lost]);
+	if (held >= 0 && own <= held && other < held) return "wait";
+	return own < 0 || other >= own ? "never" : "go";
+}
+
+/** A subject, branch or address as it may leave: cut as a row is, one line, cut to fit. */
+async function cutText($: Api, known: Known, text: string): Promise<string> {
+	const cut = (value: string) =>
+		known.cutters.reduce((left, one) => one(left), value);
+	const one = (await cutSecrets($, cut, text))
+		.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
+		.slice(0, 200);
+	return /[\uD800-\uDBFF]$/.test(one) ? one.slice(0, -1) : one;
+}
+
+/** Only these fields of a report are sent; `full` false ("Only facts"): numbers only. */
+async function eventOf(
+	$: Api,
+	known: Known,
+	event: MemoryActivityEvent,
+	full: boolean,
+): Promise<MemoryActivityEvent> {
+	const { at } = event;
+	if (event.type === "usage") {
+		const { key, model, agent, input, output, cacheRead, cacheWrite } = event;
+		return {
+			type: "usage",
+			key,
+			at,
+			model,
+			agent,
+			input,
+			output,
+			cacheRead,
+			cacheWrite,
+			...(event.cost === undefined ? {} : { cost: event.cost }),
+		};
+	}
+	if (event.type === "limit")
+		return {
+			type: "limit",
+			at,
+			window: event.window,
+			percent: event.percent,
+			...(event.resetsAt === undefined ? {} : { resetsAt: event.resetsAt }),
+			account: event.account,
+		};
+	if (event.type === "commit") {
+		const { author, sha, branch, added, removed, files, subject, byClaude } =
+			event;
+		return {
+			type: "commit",
+			at,
+			author,
+			sha,
+			...(full && branch !== undefined
+				? { branch: await cutText($, known, branch) }
+				: {}),
+			added,
+			removed,
+			files,
+			...(full && subject !== undefined
+				? { subject: await cutText($, known, subject) }
+				: {}),
+			byClaude,
+		};
+	}
+	const { url } = event;
+	return {
+		type: "pr",
+		at,
+		number: event.number,
+		action: event.action,
+		// an address something had to be cut from is none
+		...(full && url !== undefined && (await cutText($, known, url)) === url
+			? { url }
+			: {}),
+	};
+}
+
+const activityRequest = (
+	grant: Grant,
+	session: string,
+	events: MemoryActivityEvent[],
+	dropped: number,
+): ActivityRequest => ({
+	v: 1,
+	localId: grant.localId,
+	session,
+	...(grant.yesAt === undefined ? {} : { yesAt: grant.yesAt }),
+	events,
+	...(dropped > 0 ? { dropped } : {}),
+});
+
+interface Report {
+	grant: Grant;
+	session: string;
+	ids: string[];
+	events: MemoryActivityEvent[];
+}
+
+/**
+ * Sends what was noted about the work, through the same gate as the rows: a Yes, or "Only facts" while neod takes it (numbers
+ * only), and each item by the folder and the time it was noted at. What is in doubt waits.
+ */
+async function sendActivity(
+	$: Api,
+	rt: Runtime,
+	looks: Map<string, Known>,
+): Promise<Reply["why"]> {
+	if (rt.activityMissing) return "ok";
+	const list = await queued($);
+	if (list.length === 0) return "ok";
+	const projects = await loadProjects($);
+	const now = await $.clock.now();
+	const done = new Set<string>();
+	const reports = new Map<string, Report>();
+	for (const item of list) {
+		const project = projects[item.localId];
+		if (!project || !tells(project.answer)) {
+			done.add(item.id);
+			continue;
+		}
+		// just chosen, not told yet, or nothing is taken of the folder now: it waits
+		const grant = grantOf(project, rt.server.get(item.localId), now);
+		if (!grant) continue;
+		let known = looks.get(item.localId);
+		if (!known) {
+			known = await knownOf($, rt, project, projects);
+			looks.set(item.localId, known);
+		}
+		// without what a file of secrets holds, nobody can say what a text shows of it
+		if (known.unclear !== undefined || known.look.unread.length > 0) continue;
+		const others = Object.values(projects)
+			.filter((p) => p.localId !== item.localId)
+			.flatMap((p) => p.roots);
+		const stands = standsFor(known, project, others, item.cwd, item.event);
+		if (stands === "never") done.add(item.id);
+		if (stands !== "go") continue;
+		const key = JSON.stringify([item.localId, item.session]);
+		let report = reports.get(key);
+		if (!report) {
+			report = { grant, session: item.session, ids: [], events: [] };
+			reports.set(key, report);
+		}
+		report.ids.push(item.id);
+		report.events.push(
+			await eventOf($, known, item.event, grant.store === "keep"),
+		);
+	}
+	let why: Reply["why"] = "ok";
+	sending: for (const { grant, session, ids, events } of reports.values()) {
+		for (let from = 0; from < events.length; from += ACTIVITY_MAX) {
+			if (!(await claim($, rt.owner))) {
+				why = "blocked";
+				break sending;
+			}
+			const lost = Number(await $.store.get(DROPPED)) || 0;
+			const reply = await post(
+				$,
+				rt,
+				"activity",
+				activityRequest(
+					grant,
+					session,
+					events.slice(from, from + ACTIVITY_MAX),
+					lost,
+				),
+			);
+			// neod has heard of it: only what was lost since is left to say
+			if (lost > 0 && reply.why === "ok" && "stored" in reply.data)
+				await $.store.set(
+					DROPPED,
+					Math.max(0, (Number(await $.store.get(DROPPED)) || 0) - lost),
+				);
+			if (reply.why === "away" && reply.status === 404) {
+				rt.activityMissing = true;
+				break sending;
+			}
+			if (reply.why !== "ok" && reply.why !== "rejected") {
+				why = reply.why;
+				break sending;
+			}
+			// taken, refused for good, or "stop": the next hello says why
+			for (const id of ids.slice(from, from + ACTIVITY_MAX)) done.add(id);
+		}
+	}
+	if (done.size > 0)
+		await changeQueue($, (waiting) =>
+			waiting.filter((item: Queued) => !done.has(item.id)),
+		);
+	return why;
+}
+
+// ---------------------------------------------------------------------------------------------------------------- counts
+
+const countsRequest = (batch: string, hours: CountRow[]): CountsRequest => ({
+	v: 1,
+	batch,
+	hours: hours.map(({ hour, model, input, output, cacheRead, cacheWrite }) => ({
+		hour,
+		model,
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+	})),
+});
+
+async function sendCounts($: Api, rt: Runtime): Promise<Reply["why"]> {
+	if (!(await counting($))) return "ok";
+	await batchCounts($);
+	for (const { key, batch, hours } of await countBatches($)) {
+		const reply = await post($, rt, "counts", countsRequest(batch, hours));
+		if (reply.why !== "ok" && reply.why !== "rejected") return reply.why;
+		if (reply.why === "ok" && reply.data.stop === true) {
+			await heardCounts($, false);
+			return "ok";
+		}
+		await $.store.delete(key);
+	}
+	return "ok";
+}
+
 async function once($: Api, rt: Runtime): Promise<void> {
 	if (rt.refused || !(await mayLeave($))) return;
 	if (!(await claim($, rt.owner))) return later($, rt, BACKOFF_MS[0] as number);
 	let away = false;
 	try {
 		const synced = await sync($, rt);
+		// noted on this computer also while neod is away
+		await look($, rt.open).catch(() => {});
 		if (synced === "away") away = true;
 		if (synced === "wait") return later($, rt, 0);
 		if (synced !== "ok") return;
-		const work = await pending($, rt);
 		/** What is known of each project, for this sending. */
 		const looks = new Map<string, Known>();
+		let outcome = await sendActivity($, rt, looks);
+		if (outcome === "ok") outcome = await sendCounts($, rt);
+		if (outcome === "away") {
+			away = true;
+			return;
+		}
+		if (outcome === "wait") return later($, rt, 0);
+		if (outcome !== "ok") return;
+		const work = await pending($, rt);
 		const waits = new Set<string>();
 		for (const [index, { localId, file }] of work.entries()) {
 			try {
