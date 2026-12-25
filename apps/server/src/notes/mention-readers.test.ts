@@ -11,10 +11,7 @@ import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { textOfSlate } from "../assistant/tools/notes-text.js";
-import {
-	parseBackup,
-	serializeBackup,
-} from "./backup-format.js";
+import { parseBackup, serializeBackup } from "./backup-format.js";
 import { plainTextOf } from "./sync.js";
 import { replaceBlocks } from "./version-restore.js";
 import { canonicalContent } from "./versions.js";
