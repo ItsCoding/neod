@@ -501,6 +501,8 @@ export interface TerminalDriver {
 	spawnServerScript?(
 		options: ServerScriptOptions,
 	): Promise<RemoteProcess & { signedIn?: Promise<void> }>;
+	/** Ends the shared connection of a saved server now: its settings or its key line changed, or it is gone. */
+	resetServer?(target: string): void;
 }
 
 export interface ServerScriptOptions {

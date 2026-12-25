@@ -31,7 +31,7 @@ export interface VsCodeServersDeps {
 	clock: () => number;
 	switches: VsCodeSwitches;
 	store: Pick<SshServerStore, "get">;
-	driver: () => Pick<TerminalDriver, "runScript">;
+	driver: () => Pick<TerminalDriver, "runScript" | "resetServer">;
 	keys: () => Pick<SshServerService, "keyTurn" | "keyForwarding">;
 	/** The VS Code servers; absent while the feature is off. */
 	vscode: () => Pick<VsCodeService, "has" | "stop" | "drop"> | undefined;
@@ -159,6 +159,7 @@ export class VsCodeServers {
 				on: true,
 				...(shared ? { shared: true } : {}),
 			});
+			this.#reset(id, outcome);
 			this.#note(row, outcome, true);
 			this.#audit(who, "vscode.server.enable", row, {
 				outcome: "on",
@@ -285,11 +286,20 @@ export class VsCodeServers {
 		if (row.signIn === "key" || row.keyInstalledAt !== null)
 			try {
 				const outcome = await this.#d.keys().keyForwarding(row, false);
+				this.#reset(row.id, outcome);
 				this.#note(row, outcome, false);
 			} catch {
 				return false;
 			}
 		return true;
+	}
+
+	/**
+	 * sshd reads a key line's options at sign-in: a connection that is open keeps the old ones, so it is ended and the next
+	 * one signs in anew.
+	 */
+	#reset(id: string, outcome: KeyForwardingOutcome | undefined): void {
+		if (outcome === "changed") this.#d.driver().resetServer?.(id);
 	}
 
 	/** What the owner has to know when neod did not change the key line. */

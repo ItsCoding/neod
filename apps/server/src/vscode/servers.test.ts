@@ -43,6 +43,7 @@ function setup() {
 	let unreachable = false;
 	const instances = new Set<string>();
 	const did: string[] = [];
+	const resets: string[] = [];
 	const sessions: { target: string; answering?: { state: string } }[] = [];
 	const vs = new VsCodeServers({
 		db: t.db,
@@ -50,6 +51,10 @@ function setup() {
 		switches: t.switches,
 		store: t.store,
 		driver: () => ({
+			resetServer: (id) => {
+				// what had been run there by then
+				resets.push(`${id} after ${scripts.length}`);
+			},
 			runScript: async (options) => {
 				scripts.push(options);
 				if (unreachable) throw new Error("web-02 does not answer");
@@ -100,6 +105,7 @@ function setup() {
 		answers,
 		instances,
 		did,
+		resets,
 		sessions,
 		keyCalls,
 		actions,
@@ -398,6 +404,30 @@ describe("key installs and changes of the sign-in keep the options of the switch
 		expect(
 			t.driver.calls.filter((c) => c.op === "installKey").at(-1),
 		).toMatchObject({ address: "192.168.1.51", forwarding: true });
+	});
+});
+
+describe("the shared connection", () => {
+	// sshd reads a key line's options at sign-in, so one that stays open would keep the old ones
+	test("is ended when neod's key line changed, both ways", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		await t.vs.enable(id, WHO);
+		expect(t.resets).toEqual([`${id} after 1`]);
+		await t.vs.disable(id, WHO);
+		// only after what has to run there (the removal) has run
+		expect(t.resets).toEqual([`${id} after 1`, `${id} after 2`]);
+	});
+
+	test("stays when no key line was changed", async () => {
+		const t = setup();
+		const { id } = await t.service.add(
+			t.addInput({ signIn: { kind: "password", password: PASSWORD } }),
+			WHO,
+		);
+		await t.vs.enable(id, WHO);
+		await t.vs.disable(id, WHO);
+		expect(t.resets).toEqual([]);
 	});
 });
 
