@@ -26,6 +26,7 @@ import {
 	type JsonValue,
 	LONG_SORT_KEY,
 	NeoError,
+	NOTES_DB_NEW_LIST,
 	NOTES_DB_WEEK_DAYS,
 	NOTES_LIMITS,
 	NOTES_YJS_CONTENT_KEY,
@@ -84,7 +85,12 @@ import {
 } from "../db/schema.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
-import { createDbTodos, todoLists } from "./db-todos.js";
+import {
+	createDbTodos,
+	LAST_LIST_KEY,
+	todoLists,
+	usualList,
+} from "./db-todos.js";
 import {
 	createDbVersions,
 	type StoredDbVersion,
@@ -114,10 +120,6 @@ const KEPT_EVENTS = 100;
 const KEPT_ENTRIES = 1_000;
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
-/** The setting that names the to-do list added to last without naming one; neod's, so that all devices agree. */
-const LAST_LIST_KEY = "notes.db.lastTodoList";
-/** A new list made by `quickAdd` when there is none. */
-const NEW_LIST_TITLE = "To-dos";
 /**
  * In front of the command ids of requests whose database the device does not name: no device can send a colon.
  */
@@ -159,6 +161,8 @@ export interface NoteDatabases {
 		audit: string[];
 		made: string[];
 	}>;
+	/** `listener` hears of every change of a database or of the tree, not of the text of a page. */
+	onChange(listener: () => void): () => void;
 	/** What is due over all to-do lists. */
 	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
 	/** The entries of a calendar. */
@@ -632,6 +636,12 @@ export function createNoteDatabases(deps: {
 	/** Whether a watched database's own page had text, as of its last change. */
 	const texted = new Map<string, boolean>();
 
+	/** Who only wants to know that something of some database, or of the tree, is different. */
+	const anyListeners = new Set<() => void>();
+	const tellChanged = () => {
+		for (const listener of [...anyListeners]) listener();
+	};
+
 	const publish = (id: string, event: NotesDbEvent) => {
 		if ("reset" in event) recent.delete(id);
 		else {
@@ -645,6 +655,7 @@ export function createNoteDatabases(deps: {
 			recent.set(id, kept);
 		}
 		for (const listener of [...(listeners.get(id) ?? [])]) listener(event);
+		tellChanged();
 	};
 
 	const changedEvent = (
@@ -802,6 +813,8 @@ export function createNoteDatabases(deps: {
 	};
 
 	const follow = (change: NotesChange) => {
+		// A name, a place, the trash: the lists may be others. The text of a page is not.
+		if (change.kind !== "content") tellChanged();
 		if (change.kind === "content")
 			for (const id of change.ids) {
 				// A failed read says nothing: the next change of the page tries again.
@@ -1345,28 +1358,17 @@ export function createNoteDatabases(deps: {
 		return last;
 	};
 
-	/** The list to add to when none is named: the one used last, else the first one. */
-	const usualList = (): string | undefined => {
-		const lists = todoLists(db);
-		const last = db
-			.select()
-			.from(setting)
-			.where(eq(setting.key, LAST_LIST_KEY))
-			.get()?.value;
-		return (lists.find((l) => l.id === last) ?? lists[0])?.id;
-	};
-
 	// All in one go, without waiting anywhere: two devices adding at once make one new list, not two.
 	const quickAdd: NoteDatabases["quickAdd"] = (input, device) => {
 		const commandId = `${QUICK}${input.commandId}`;
 		const before = requested<NotesDbQuickAdded>(commandId);
 		if (before) return { answer: before, audit: [], made: null };
-		let id = input.id ?? usualList();
+		let id = input.id ?? usualList(db, todoLists(db))?.id;
 		let made: string | null = null;
 		try {
 			return client.transaction(() => {
 				if (id === undefined) {
-					id = insertDatabase(null, NEW_LIST_TITLE, "todo", device).node.id;
+					id = insertDatabase(null, NOTES_DB_NEW_LIST, "todo", device).node.id;
 					made = id;
 				}
 				row(id);
@@ -1893,6 +1895,11 @@ export function createNoteDatabases(deps: {
 		history,
 		housekeeping,
 
+		onChange(listener) {
+			anyListeners.add(listener);
+			return () => void anyListeners.delete(listener);
+		},
+
 		watch(id, rev, listener) {
 			const current = row(id).rev;
 			// In memory, so that a change of an entry's page can be told as one.
@@ -1934,6 +1941,7 @@ export function createNoteDatabases(deps: {
 			stopped = true;
 			unfollow();
 			listeners.clear();
+			anyListeners.clear();
 		},
 
 		planType(input) {

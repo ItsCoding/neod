@@ -525,6 +525,7 @@ describe("todos", () => {
 			title: "passed",
 			due: at("2027-01-15T07:00:00Z"),
 			overdueDays: 0,
+			pageId: null,
 		});
 		expect(found.today.map((i) => i.title)).toEqual(["now", "tonight"]);
 		expect(found.week.map((i) => i.title)).toEqual(["in seven"]);

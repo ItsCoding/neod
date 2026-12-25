@@ -3,7 +3,7 @@ import { expect, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
-// The Add tile gallery and the twenty extra tiles on the mock host: every tile can be added in its default size, a tile whose feature
+// The Add tile gallery and the twenty-one extra tiles on the mock host: every tile can be added in its default size, a tile whose feature
 // is off gives its reason, Wake on the devices tile asks first, the globe draws, and the added tiles are there after a reload.
 // The Assistant is left out of the features on purpose: its card must say why it cannot be added.
 
@@ -100,6 +100,7 @@ const GALLERY = [
 	["sessions", "Sessions and devices", "Tall (1 × 2)"],
 	["tailscale", "Tailscale", "Small (1 × 1)"],
 	["notes", "Notes", "Large (2 × 2)"],
+	["today", "Today", "Large (2 × 2)"],
 	["drop", "Drop", "Small (1 × 1)"],
 	["quick-actions", "Quick actions", "Wide (2 × 1)"],
 	["web-apps", "Web apps", "Wide (2 × 1)"],
@@ -135,8 +136,8 @@ test("the gallery lists every tile; each can be added in its default size, a mis
 	await startEditing(page);
 
 	const dialog = await openGallery(page);
-	// thirty cards: the ten of the dashboard and the twenty of the gallery
-	await expect(dialog.locator("li.hm-gc")).toHaveCount(30);
+	// thirty-one cards: the ten of the dashboard and the twenty-one of the gallery
+	await expect(dialog.locator("li.hm-gc")).toHaveCount(31);
 	// the Assistant is off on this host: its card says why and has no way to add it
 	const assistant = dialog.locator('li[data-kind="assistant"]');
 	await expect(
