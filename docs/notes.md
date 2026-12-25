@@ -222,7 +222,7 @@ Type `/` in a page and choose "Show a database" or "New database". The block sho
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
-- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, or a search, is answered from what was already loaded; if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, and typing in a search field that is already open, are answered from what was already loaded (a search cannot be started offline); if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
 
 ### How much fits
