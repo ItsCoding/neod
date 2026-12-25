@@ -3550,6 +3550,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					memoryNotes: memory.notes,
 					memoryChanges: memory.changes,
 					chatRemoved: (chat: string) => void memory.facts.removeFor({ chat }),
+					stepStored: () => memory.scrubAgain(),
 				}),
 				options: deps.assistant,
 			})

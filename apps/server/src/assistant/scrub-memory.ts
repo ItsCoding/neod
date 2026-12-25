@@ -129,7 +129,8 @@ export function scrubFacts(
 	return scrub(db, ['"tool-memory_', ...(line ? ["[memory "] : [])], (part) => {
 		if (part.type === "text" && line) {
 			const text = String(part.text);
-			if (!text.startsWith("[memory ")) return undefined;
+			// the note may follow another one (the date) in the same part
+			if (!/(?:^|\n)\[memory /.test(text)) return undefined;
 			const next = text.replace(line, `- ($1) ${MEMORY_REMOVED}`);
 			return next === text ? undefined : { ...part, text: next };
 		}

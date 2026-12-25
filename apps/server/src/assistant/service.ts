@@ -82,6 +82,8 @@ export interface AssistantDeps {
 	settings(): AssistantSettings;
 	log: Logger;
 	clock(): number;
+	/** Told after a step was stored: what was deleted while it was made is taken from it then. */
+	stepStored?: () => void;
 	/** Told before a chat goes, so that what was drawn from it goes with it. Throws to keep the chat. */
 	chatRemoved?: (chatId: string) => void;
 	/** Writes an audit row (`writeAudit` of the app's database). */
@@ -561,6 +563,7 @@ export function createService(deps: AssistantDeps) {
 			onStep: ({ chatId, message }) => {
 				const part = message.content.find((item) => item.type === "data-step");
 				if (part) run.channel.push(part as unknown as AssistantDataPart);
+				deps.stepStored?.();
 				publishChat(chatId);
 			},
 			userContent: createUserContent(attachments),

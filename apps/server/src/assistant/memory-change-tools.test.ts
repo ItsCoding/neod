@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type MemoryApp, startMemoryApp } from "../../test/memory-app.js";
-import { audit } from "../db/schema.js";
+import { assistantMessage, audit } from "../db/schema.js";
 import type { FactList } from "../memory/facts/app.js";
 
 // The Assistant corrects and deletes facts, the owner's own too: only after a click that shows what changes. A made-up
@@ -165,6 +166,27 @@ describe("correcting and deleting a fact in a chat", () => {
 		await answer(await card(), "allow");
 		await sent;
 		expect(await facts()).toEqual([]);
+	});
+
+	test("what a call of the same step had read goes too, though the step is stored after", async () => {
+		const id = await add("Paint the shed green");
+		const { chat, sent } = await turn(
+			{
+				content: [
+					{ type: "tool_use", name: "memory_read", input: { fact: id } },
+					{ type: "tool_use", name: "memory_delete", input: { fact: id } },
+				],
+			},
+			say("done"),
+		);
+		await answer(await card(), "allow");
+		await sent;
+		const stored = app.h.db
+			.select({ content: assistantMessage.content })
+			.from(assistantMessage)
+			.where(eq(assistantMessage.chatId, chat))
+			.all();
+		expect(JSON.stringify(stored)).not.toContain("Paint the shed green");
 	});
 
 	test("a sentence in what was read that asks for a deletion leads to a card at most", async () => {

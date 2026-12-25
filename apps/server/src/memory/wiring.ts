@@ -169,6 +169,8 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	/** After a step of the Assistant was stored: what was deleted while it was made goes from it too. */
+	scrubAgain(): void;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -300,6 +302,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const factKeys = createFactKeys(deps.secrets);
 	/** A deleted fact leaves the search index at once; set once there is one. */
 	let leaveIndex = () => {};
+	/** Deleted since the Assistant last stored a step: that step may have been made before the deletion. */
+	const lately: { id: string; noteId: string | null }[] = [];
 	const facts = createFacts({
 		db,
 		keys: factKeys,
@@ -311,6 +315,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		mirror: createNoteMirror(db),
 		forgotten(gone) {
+			lately.push(...gone);
 			scrubFacts(db, gone);
 			leaveIndex();
 		},
@@ -659,6 +664,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		projects,
 		raw,
 		facts,
+		scrubAgain: () => void scrubFacts(db, lately.splice(0)),
 		notes,
 		draw: { model: drawModel, queue },
 		changes,

@@ -95,6 +95,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	memoryNotes?: Notes;
 	/** Corrections and deletions of facts; given with `memoryTools`. */
 	memoryChanges?: MemoryChanges;
+	/** See `AssistantDeps.stepStored`. */
+	stepStored?: () => void;
 	/** See `AssistantDeps.chatRemoved`. */
 	chatRemoved?: (chatId: string) => void;
 	options?: AssistantOptions;
@@ -152,6 +154,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 		db,
 		store,
 		...(deps.chatRemoved && { chatRemoved: deps.chatRemoved }),
+		...(deps.stepStored && { stepStored: deps.stepStored }),
 		usage,
 		shots,
 		attachments,
