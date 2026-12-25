@@ -33,6 +33,8 @@ class Scripts {
 	listeners: Listener[] = [];
 	tools = { tmux: true, cli: true, jq: true, perl: true };
 	installed = new Set<string>();
+	/** The next call of this kind answers once this is let go. */
+	held: { kind: Kind; until: Promise<void> } | undefined;
 	/** What the install script says last. */
 	installSays = "neo-cv:ok";
 	/** How the ssh of the next calls fails. */
@@ -124,6 +126,11 @@ class Scripts {
 			killed: false,
 		};
 		const failure = this.failure;
+		let until = Promise.resolve();
+		if (this.held?.kind === kind) {
+			until = this.held.until;
+			this.held = undefined;
+		}
 		if (failure !== undefined) {
 			stdout.end();
 			done({
@@ -133,11 +140,13 @@ class Scripts {
 			});
 		} else if (kind === "listen") {
 			this.listeners.push(listener);
-			stdout.write("ready\n");
+			void until.then(() => stdout.write("ready\n"));
 		} else {
 			stdin.on("end", () => {
-				stdout.end(this.#answer(target, kind));
-				done({ code: kind === "ping" ? 5 : 0, stderr: "" });
+				void until.then(() => {
+					stdout.end(this.#answer(target, kind));
+					done({ code: kind === "ping" ? 5 : 0, stderr: "" });
+				});
 			});
 		}
 		return {
@@ -487,6 +496,48 @@ describe("the Claude Code switch of a saved server", () => {
 		t.claude.reconcile();
 		expect(first?.killed).toBe(true);
 		await vi.waitFor(() => expect(t.scripts.live()).toHaveLength(1));
+	});
+
+	/** Holds the answer of the next call of a kind until it is let go. */
+	const hold = (scripts: Scripts, kind: Kind) => {
+		let go: () => void = () => {};
+		scripts.held = {
+			kind,
+			until: new Promise<void>((resolve) => {
+				go = resolve;
+			}),
+		};
+		return () => go();
+	};
+
+	it("does not take a listener that was starting to the old address for the new one", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		const go = hold(t.scripts, "listen");
+		t.claude.reconcile();
+		await vi.waitFor(() => expect(t.scripts.listeners).toHaveLength(1));
+		t.set({ address: "192.168.1.99" });
+		t.claude.reconcile();
+		go();
+		await vi.waitFor(() => expect(t.scripts.listeners).toHaveLength(2));
+		await vi.waitFor(() => expect(t.claude.status(t.id)).toBe("on"));
+		expect(t.scripts.listeners.map((l) => l.killed)).toEqual([true, false]);
+	});
+
+	it("does not keep what was found at the old address while the address changed", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.claude.drop(t.id);
+		const before = t.scripts.count("check");
+		const go = hold(t.scripts, "check");
+		const looking = t.claude.view(t.id);
+		await vi.waitFor(() => expect(t.scripts.count("check")).toBe(before + 1));
+		t.set({ address: "192.168.1.99" });
+		go();
+		await looking;
+		await t.claude.view(t.id);
+		expect(t.scripts.count("check")).toBe(before + 2);
 	});
 
 	it("off: stops the listener and removes plugin and state folder", async () => {

@@ -442,6 +442,7 @@ export class ClaudeServers {
 		onLine: (line: string) => boolean,
 	): Promise<Tunnel> {
 		const row = this.#require(target);
+		const way = this.#way(row);
 		if (!this.#wanted(row))
 			throw new NeoError("UNAVAILABLE", `${row.name} is not listened to`);
 		try {
@@ -461,9 +462,9 @@ export class ClaudeServers {
 				timers: this.#timers,
 				now: this.#deps.clock,
 			});
-			// switched off, or the last session ended, while it was starting
+			// switched off, the last session ended, or the way there changed while it was starting
 			const now = this.#deps.store.get(target);
-			if (!now || !this.#wanted(now)) {
+			if (!now || !this.#wanted(now) || this.#way(now) !== way) {
 				tunnel.close();
 				throw new NeoError("UNAVAILABLE", `${row.name} is not listened to`);
 			}
@@ -555,6 +556,7 @@ export class ClaudeServers {
 		row: SshServerRow,
 		run: (options: RunScriptOptions) => Promise<RunScriptResult>,
 	): Promise<SshServerClaudeCheck> {
+		const way = this.#way(row);
 		const { stdout } = await run({
 			target: row.id,
 			script: CHECK_SERVER_SCRIPT,
@@ -570,7 +572,9 @@ export class ClaudeServers {
 			tmux: stdout.split("\n").includes("tmux yes"),
 			plugin: judgePlugin(facts, BUNDLE, new Set()).state,
 		};
-		this.#checks.set(row.id, check);
+		// what an old way there answered is not kept for the new one
+		const now = this.#deps.store.get(row.id);
+		if (now && this.#way(now) === way) this.#checks.set(row.id, check);
 		return check;
 	}
 
