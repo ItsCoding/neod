@@ -308,9 +308,8 @@ export const signInProviderRouter = router({
 			);
 		}),
 
-	/** neod's own note only; Cloudflare is not called. */
-	cloudflareForget: authedProcedure.mutation(({ ctx }) => {
-		requirePanelSession(ctx);
+	/** neod's own note only; Cloudflare is not called. Critical: the name it kept is free afterwards. */
+	cloudflareForget: criticalProcedure.mutation(({ ctx }) => {
 		const w = world(ctx, false);
 		w.method.forget(w.by);
 		return DONE;

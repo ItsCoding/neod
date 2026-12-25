@@ -95,7 +95,7 @@ async function start(
 	cloudflare = new CloudflareService({
 		db,
 		secrets: new SecretStore(db, dataKey, () => T0),
-		clock: () => T0,
+		clock: () => at,
 		gateway: { names: () => NAMES },
 		refreshTunnel: async () => {},
 		api: fake.api,
@@ -276,6 +276,7 @@ describe("setting it up", () => {
 		const app = await addCloudflare();
 		const input = { id: app.id, seen: [], partial: false };
 		await expect(calls().cloudflareSetUp(input)).rejects.toThrow(/password/);
+		await expect(calls().cloudflareForget()).rejects.toThrow(/password/);
 		for (const over of [
 			{ apiToken: { id: "t1" } },
 			{ assistant: { sessionId: "s1" } },
@@ -522,11 +523,13 @@ describe("what is at Cloudflare", () => {
 		expect((await calls().cloudflareMethod())?.state).toBe("not-ours");
 		await expect(sure().cloudflareRepair({})).rejects.toThrow();
 		await expect(sure().cloudflareRemove({})).rejects.toThrow();
-		await sure().clientNewSecret({ id: app.id });
+		await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+			"no login method of neod’s",
+		);
 		expect(JSON.stringify(fake.idps)).toBe(before);
 		expect(writes()).toHaveLength(sent);
 
-		await calls().cloudflareForget();
+		await sure().cloudflareForget();
 		expect(record()).toBeUndefined();
 		expect(JSON.stringify(fake.idps)).toBe(before);
 	});
@@ -641,7 +644,7 @@ describe("a new secret", () => {
 		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = true;
 		// the login method is gone at Cloudflare and neod forgets it, then the app's secret is renewed by hand
 		fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
-		await calls().cloudflareForget();
+		await sure().cloudflareForget();
 		const byHand = await sure().clientNewSecret({ id: app.id });
 		await setUp(app.id);
 		expect(mine()?.config?.client_secret).toBe(byHand.secret);
@@ -908,7 +911,11 @@ describe("a new secret whose arrival neod does not know", () => {
 		at = T0 + DAY;
 		expect(given(app.id)?.client_secret).toBe(app.secret);
 		expect(given(app.id)?.client_secret_next).toBeUndefined();
-		expect(await state()).toMatchObject({ waiting: true, unsure: "old" });
+		// gone for good: a clock set back brings nothing back
+		expect(await state()).toMatchObject({ waiting: false, unsure: "old" });
+		at = T0 + 3_600_000;
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
+		expect(await state()).toMatchObject({ waiting: false, unsure: "old" });
 		expect(attention()).toMatchObject([
 			{ detail: expect.stringContaining("may fail until you press Repair") },
 		]);
@@ -980,7 +987,7 @@ describe("a new secret whose arrival neod does not know", () => {
 		const { app } = await made();
 		lose();
 		await sure().clientNewSecret({ id: app.id });
-		await calls().cloudflareForget();
+		await sure().cloudflareForget();
 		expect(given(app.id)?.client_secret).toBe(app.secret);
 		expect(given(app.id)?.client_secret_next).toBeUndefined();
 	});
@@ -1077,7 +1084,7 @@ describe("asked for, never heard of again, and different there", () => {
 		expect(added()).toHaveLength(1);
 		expect(record()).toBeDefined();
 
-		await calls().cloudflareForget();
+		await sure().cloudflareForget();
 		expect(record()).toBeUndefined();
 		expect(added()).toHaveLength(1);
 	});
@@ -1120,7 +1127,7 @@ describe("reading what is there", () => {
 		});
 		expect(added()).toHaveLength(1);
 
-		await calls().cloudflareForget();
+		await sure().cloudflareForget();
 		expect(record()).toBeUndefined();
 		expect(added()).toHaveLength(1);
 		untouched();
@@ -1348,5 +1355,185 @@ describe("the panel's public name and the login method's", () => {
 		expect((await cloudflare.status()).panel.hostname).toBe(
 			`front.${NAMES.base}`,
 		);
+	});
+});
+
+describe("after the day", () => {
+	const DAY = 24 * 3_600_000;
+	const lose = () =>
+		fake.failAfter.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "PUT",
+				path: "/identity_providers",
+			})),
+		);
+
+	test("Repair puts the one in use back, even where nobody had looked yet, and that settles it", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+		at = T0 + DAY + 1;
+
+		await sure().cloudflareRepair({});
+
+		expect(mine()?.config?.client_secret).toBe(app.secret);
+		expect(given(app.id)?.client_secret).toBe(app.secret);
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			waiting: false,
+			unsure: null,
+		});
+		expect(attention()).toEqual([]);
+	});
+
+	test("removing the method settles it too", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+		at = T0 + DAY + 1;
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
+
+		await sure().cloudflareRemove({});
+
+		expect((await calls().cloudflareMethod())?.unsure).toBeNull();
+	});
+});
+
+/** Set up with the answer to the POST and the look after it lost: asked for, and never heard of. */
+async function unheard(set: () => Promise<unknown>) {
+	fake.failAfter.push({ method: "POST", path: "/identity_providers" });
+	const real = cloudflare.withAccess.bind(cloudflare);
+	cloudflare.withAccess = (need, run) =>
+		real(need, (d) =>
+			run({
+				...d,
+				client: {
+					call: async (method, path, opts) =>
+						(await d.client.call(method, path, opts).catch((error: unknown) => {
+							if (method === "POST")
+								fake.failNext.push(
+									...[1, 2, 3, 4].map(() => ({
+										method: "GET",
+										path: "/identity_providers",
+									})),
+								);
+							throw error;
+						})) as never,
+				},
+			}),
+		);
+	await expect(set()).rejects.toThrow(/did not confirm/);
+	cloudflare.withAccess = real;
+}
+
+describe("setting it up again with a new secret that waits", () => {
+	/** A new secret Cloudflare refused, and then the entry is deleted there. */
+	const waiting = async () => {
+		const { app } = await made();
+		const token = fake.tokens.get(TOKEN) as FakeToken;
+		token.idpEdit = false;
+		await sure().clientNewSecret({ id: app.id });
+		token.idpEdit = true;
+		fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
+		return { app, token };
+	};
+
+	test("a lost answer leaves it unsure: both are right", async () => {
+		const { app } = await waiting();
+		await unheard(() => setUp(app.id));
+		expect(given(app.id)).toMatchObject({
+			client_secret: app.secret,
+			client_secret_next: mine()?.config?.client_secret,
+		});
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			unsure: "both",
+		});
+	});
+
+	test("a plain no from Cloudflare leaves only the one in use", async () => {
+		const { app, token } = await waiting();
+		token.idpEdit = false;
+		await expect(setUp(app.id)).rejects.toThrow(NARROW);
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
+		expect(await calls().cloudflareMethod()).toMatchObject({ unsure: null });
+	});
+});
+
+describe("a new secret where there is no login method of neod's to give it to", () => {
+	test.each([
+		[
+			"it is gone",
+			() => fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1),
+		],
+		[
+			"the one there has another app ID",
+			() => Object.assign(mine()?.config as object, { client_id: "other" }),
+		],
+	])("%s: it says so and nothing changes", async (_why, happen) => {
+		const { app } = await made();
+		happen();
+		const before = writes().length;
+		await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+			"no login method of neod’s",
+		);
+		expect(stored(app.id)).toBe(app.secret);
+		expect(given(app.id)?.client_secret).toBe(app.secret);
+		expect(await calls().cloudflareMethod()).toMatchObject({ waiting: false });
+		expect(writes()).toHaveLength(before);
+	});
+});
+
+describe("the names neod keeps", () => {
+	test("are those the method may point at, not the page's name of today", async () => {
+		await made();
+		expect((await calls().cloudflareMethod())?.keeps).toEqual([HOST]);
+		host = null;
+		expect((await calls().cloudflareMethod())?.keeps).toEqual([HOST]);
+		host = "moved.example.test";
+		fake.failAfter.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "PUT",
+				path: "/identity_providers",
+			})),
+		);
+		await expect(sure().cloudflareRepair({})).rejects.toThrow();
+		expect((await calls().cloudflareMethod())?.keeps).toEqual([
+			HOST,
+			"moved.example.test",
+		]);
+	});
+
+	test("with a note neod cannot read, no new name is given", async () => {
+		await cloudflare.createTunnel("neo-host");
+		await made();
+		db.update(setting)
+			.set({ value: { broken: true } })
+			.where(eq(setting.key, KEY))
+			.run();
+		await expect(cloudflare.publishDrop("drop")).rejects.toThrow(
+			"let neod forget it",
+		);
+		await sure().cloudflareForget();
+		await expect(cloudflare.publishDrop("drop")).resolves.toContain("drop.");
+	});
+
+	test("the first check of a name knows them too", async () => {
+		await made();
+		expect(() => cloudflare.assertNameFree("signin")).toThrow(
+			"Remove the login method from Cloudflare first",
+		);
+		expect(() => cloudflare.assertNameFree("drop")).not.toThrow();
+	});
+});
+
+describe("reading with a key that was checked a while ago", () => {
+	test("does not check it again, which would write beside the writes", async () => {
+		await made();
+		at = T0 + 3 * 3_600_000;
+		const before = fake.requests.length;
+		await calls().cloudflareMethod();
+		await calls().cloudflareApplications();
+		expect(
+			fake.requests.slice(before).filter((r) => r.path.includes("verify")),
+		).toEqual([]);
 	});
 });

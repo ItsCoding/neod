@@ -384,6 +384,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				byNeod: true,
 				fields: [],
 				added: [],
+				keeps: [],
 				name: null,
 				held: null,
 				waiting: false,
@@ -395,16 +396,19 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			made?.clientId ??
 			clients.list().find((a) => isCloudflare(a.redirectUris))?.id;
 		if (app === undefined) return null;
+		// asked first: a day that is over takes the waiting secret with it
+		const unsure = clients.secrets.unsure(app);
 		const known = {
 			app,
 			orphan: made !== null && !appOf(made.clientId),
 			byNeod: made !== null,
 			fields: [],
 			added: [],
+			keeps: made ? [...new Set([made.host, ...made.maybeAt])] : [],
 			name: made?.name ?? null,
 			held: made ? holdOf(made) : null,
 			waiting: clients.secrets.waiting(app),
-			unsure: clients.secrets.unsure(app),
+			unsure,
 			problem: made?.problem ?? null,
 		};
 		try {
@@ -531,11 +535,14 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				};
 				const secret = clients.secrets.latest(clientId);
 				save(asked);
+				// as in `send`: a new secret that waited goes out, and an unclear answer leaves both right
+				const began = clients.secrets.sending(clientId);
 				let id: string | null = null;
 				try {
 					id = await createEntry(d, body(asked, secret));
 				} catch (error) {
 					if (surelyNot(error)) {
+						if (began) clients.secrets.refused(clientId);
 						forgetStored();
 						throw error;
 					}
@@ -625,6 +632,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		clients.secrets.stage(clientId);
 		/** Removed or forgotten while this one waited its turn. */
 		let gone = false;
+		let nowhere = false;
 		try {
 			await access(["access_org_read"], async (d) => {
 				const now = readStored(db);
@@ -637,14 +645,15 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				// a click before this one has sent this secret already
 				if (!clients.secrets.waiting(clientId)) return;
 				const entry = await getEntry(d, now.idpId);
-				// an entry that is gone, or is another app's now, does not use this app's secret
-				if (entry?.clientId === clientId) {
-					await send(d, entry.id, now, by);
-					audit(by, "secret-sent", clientId);
+				// an entry that is gone, or is another app's now: nothing to give it to, and the owner would never see it
+				if (entry?.clientId !== clientId) {
+					clients.secrets.drop(clientId);
+					save({ ...now, problem: null });
+					nowhere = true;
 					return;
 				}
-				clients.secrets.use(clientId, clients.secrets.latest(clientId), by);
-				save({ ...now, problem: null });
+				await send(d, entry.id, now, by);
+				audit(by, "secret-sent", clientId);
 			});
 		} catch (error) {
 			if (!(error instanceof NeoError)) throw error;
@@ -656,6 +665,11 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			if (now) save({ ...now, problem: said });
 			return { applied: false, problem };
 		}
+		if (nowhere)
+			throw new NeoError(
+				"CONFLICT",
+				"There is no login method of neod’s at Cloudflare to give it to, so nothing changed. Set it up again, or let neod forget it.",
+			);
 		if (gone)
 			throw new NeoError(
 				"CONFLICT",
@@ -723,9 +737,10 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			}
 			forgetStored();
 			const { clientId } = made;
-			// nothing at Cloudflare needs the old one any more
+			// nothing at Cloudflare needs the old one any more, and no doubt about it is left
 			if (clients.secrets.waiting(clientId))
 				clients.secrets.use(clientId, clients.secrets.latest(clientId), by);
+			clients.secrets.drop(clientId);
 			audit(withTakeOver(by, takeOver), "removed", clientId);
 			return removed;
 		});
@@ -777,25 +792,52 @@ async function seenGone(d: AccessDeps, made: Stored): Promise<boolean> {
 	}
 }
 
+/** What the note alone says about `hostname`: why neod does not give it away, or nothing. */
+function kept(
+	db: Db,
+	hostname: string,
+): { made: Stored | null; refusal: NeoError } | null {
+	const row = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, CF_METHOD_KEY))
+		.get();
+	if (!row) return null;
+	const made = Stored.safeParse(row.value);
+	// which name it holds cannot be told then, so none is given
+	if (!made.success)
+		return {
+			made: null,
+			refusal: new NeoError(
+				"CONFLICT",
+				"neod cannot read what it stored about its login method at Cloudflare, so it gives no new public name. Remove the login method at Cloudflare, then let neod forget it (Sign-in from outside).",
+			),
+		};
+	if (![made.data.host, ...made.data.maybeAt].includes(hostname)) return null;
+	return {
+		made: made.data,
+		refusal: new NeoError(
+			"CONFLICT",
+			`neod keeps ${hostname} while its login method “${made.data.name}” at Cloudflare stands. Remove the login method from Cloudflare first (Sign-in from outside), or choose another name.`,
+		),
+	};
+}
+
+/** For a check that cannot ask Cloudflare: refused while neod has the note. */
+export function assertNameNotKept(db: Db, hostname: string): void {
+	const why = kept(db, hostname);
+	if (why) throw why.refusal;
+}
+
 /** neod keeps this name while the login method stands: asking for `hostname` is refused then. */
 export async function assertNotTheMethodsName(
 	db: Db,
 	d: AccessDeps,
 	hostname: string,
 ): Promise<void> {
-	const row = db
-		.select()
-		.from(setting)
-		.where(eq(setting.key, CF_METHOD_KEY))
-		.get();
-	const made = Stored.safeParse(row?.value);
-	if (!made.success) return;
-	if (![made.data.host, ...made.data.maybeAt].includes(hostname)) return;
-	if (await seenGone(d, made.data)) return;
-	throw new NeoError(
-		"CONFLICT",
-		`neod keeps ${hostname} while its login method “${made.data.name}” at Cloudflare stands. Remove the login method from Cloudflare first (Sign-in from outside), or choose another name.`,
-	);
+	const why = kept(db, hostname);
+	if (!why || (why.made && (await seenGone(d, why.made)))) return;
+	throw why.refusal;
 }
 
 /** Whether neod made a login method at Cloudflare that holds this app's secret. */
@@ -820,20 +862,21 @@ export function loginMethodAttention(db: Db, now: number): AttentionItem[] {
 		.get();
 	const made = Stored.safeParse(row?.value);
 	if (!made.success) return [];
+	// asked first: a day that is over takes the waiting secret with it, and the doubt stays
+	const unsure = unsureSecret(db, made.data.clientId, now);
 	// a waiting secret says it too: neod may have stopped before it could write down why
 	const waits = db
 		.select({ name: sealedSecret.name })
 		.from(sealedSecret)
 		.where(eq(sealedSecret.name, waitingSecretName(made.data.clientId)))
 		.get();
-	if (!waits && made.data.problem === null) return [];
+	if (!waits && !unsure && made.data.problem === null) return [];
 	const app = db
 		.select({ id: oidcClient.id })
 		.from(oidcClient)
 		.where(eq(oidcClient.id, made.data.clientId))
 		.get();
 	if (!app) return [];
-	const unsure = unsureSecret(db, made.data.clientId, now);
 	return [
 		{
 			id: "app-login-cloudflare-secret",

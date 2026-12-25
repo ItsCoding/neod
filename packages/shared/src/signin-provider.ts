@@ -216,6 +216,8 @@ export interface CfMethodStatus {
 	fields: string[];
 	/** Settings added at Cloudflare that neod does not send, so that Repair and a new secret drop them. Names only. */
 	added: string[];
+	/** The public names neod keeps while the login method stands. */
+	keeps: string[];
 	name: string | null;
 	/** neod changes nothing at Cloudflare by itself: it was restored, or this is another server. */
 	held: "restore" | "other-server" | null;
@@ -235,7 +237,7 @@ export const cfSecretDoubt = (unsure: CfSecretDoubt): string =>
 	`neod does not know whether Cloudflare has the new secret. ${
 		unsure === "both"
 			? "Press Repair to finish it. Until then, for at most 24 hours, neod accepts the old and the new secret."
-			: "Signing in may fail until you press Repair."
+			: "Signing in may fail until you press Repair, which puts the old secret back. Make a new one afterwards."
 	}`;
 
 /** An Access application, by the ID Cloudflare gave it. */

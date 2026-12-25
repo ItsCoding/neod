@@ -14,6 +14,7 @@ import {
 	appPerson,
 	oidcClient,
 	oidcClientAccess,
+	sealedSecret,
 	setting,
 } from "../../db/schema.js";
 import type { SecretStore } from "../../secrets/store.js";
@@ -46,20 +47,30 @@ const BOTH_MS = 24 * 3_600_000;
 /**
  * Whether neod knows which secret Cloudflare has. It does not after an answer that got lost, or when it stopped while it
  * sent one: `both` are right then, and after a day `old` alone (the one in use) until a later send gets a clear answer.
+ * The first look after the day deletes the waiting one, so the later send carries the one in use.
  */
 export function unsureSecret(
 	db: Db,
 	clientId: string,
 	now: number,
 ): "both" | "old" | null {
-	const row = db
-		.select()
-		.from(setting)
-		.where(eq(setting.key, UNSURE + clientId))
-		.get();
-	const since = (row?.value as { since?: unknown } | undefined)?.since;
+	const key = eq(setting.key, UNSURE + clientId);
+	const row = db.select().from(setting).where(key).get();
+	const value = row?.value as { since?: unknown; over?: unknown } | undefined;
+	const since = value?.since;
 	if (typeof since !== "number") return null;
-	return stillRuns(since + BOTH_MS, now, BOTH_MS) ? "both" : "old";
+	if (value?.over) return "old";
+	if (now < since + BOTH_MS)
+		return stillRuns(since + BOTH_MS, now, BOTH_MS) ? "both" : "old";
+	// seen to be over: the new one goes for good, so that no clock brings it back
+	db.delete(sealedSecret)
+		.where(eq(sealedSecret.name, waitingSecretName(clientId)))
+		.run();
+	db.update(setting)
+		.set({ value: { since, over: true }, updatedAt: now })
+		.where(key)
+		.run();
+	return "old";
 }
 
 /** Who acts, as `auditActor` says it. */
@@ -205,6 +216,8 @@ export function createOidcClients(
 			},
 			latest(id) {
 				unlocked();
+				// asked first: a day that is over takes the waiting one with it
+				unsureSecret(db, id, clock());
 				const secret = read(waitingName(id)) ?? read(SECRET_PREFIX + id);
 				if (!secret)
 					throw new NeoError("UNAVAILABLE", "this app's secret is gone");
@@ -232,7 +245,9 @@ export function createOidcClients(
 				unlocked();
 				// another one may have been staged while this one was on its way: that one keeps waiting
 				const settled = () => {
-					if (read(waitingName(id)) === secret) dropWaiting(id);
+					if (read(waitingName(id)) === secret) secrets.delete(waitingName(id));
+					// a send went through: with none waiting there is no doubt left
+					if (!secrets.has(waitingName(id))) settle(id);
 				};
 				if (!rowOf(id) || read(SECRET_PREFIX + id) === secret) return settled();
 				change(by, "secret-changed", id, () => {

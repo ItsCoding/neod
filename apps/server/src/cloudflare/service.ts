@@ -22,7 +22,10 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { assertNotTheMethodsName } from "../app-login/public/cf-method.js";
+import {
+	assertNameNotKept,
+	assertNotTheMethodsName,
+} from "../app-login/public/cf-method.js";
 import {
 	createAccessAudiences,
 	publicAudience,
@@ -299,12 +302,16 @@ export class CloudflareService {
 	/** Writes are allowed with a recent healthy token only (a stale result is checked again first). */
 	private async writable(
 		need: RequiredScope[],
+		{ olderCheckWillDo = false } = {},
 	): Promise<{ s: CloudflareSettings; client: CloudflareClient }> {
 		if (!this.hasToken)
 			throw new NeoError("UNAVAILABLE", "Set the Cloudflare token first");
 		let s = this.settings();
 		const h = s.health;
-		if (!h || this.o.clock() - h.checkedAt > HEALTH_MAX_AGE_MS) {
+		const stale =
+			!h ||
+			(!olderCheckWillDo && this.o.clock() - h.checkedAt > HEALTH_MAX_AGE_MS);
+		if (stale) {
 			await this.checkHealth();
 			s = this.settings();
 		}
@@ -359,7 +366,8 @@ export class CloudflareService {
 		need: RequiredScope[],
 		run: (d: access.AccessDeps) => Promise<T>,
 	): Promise<T> {
-		const { s, client } = await this.writable(need);
+		// an older check of the key will do: a new one would write beside the writes, and Cloudflare refuses a bad key
+		const { s, client } = await this.writable(need, { olderCheckWillDo: true });
 		return run(this.deps(s, client).access);
 	}
 
@@ -1115,6 +1123,7 @@ export class CloudflareService {
 		);
 		if (this.rows().some((r) => r.hostname === hostname))
 			throw new NeoError("CONFLICT", `${hostname} is already in use`);
+		assertNameNotKept(this.o.db, hostname);
 	}
 
 	/**
