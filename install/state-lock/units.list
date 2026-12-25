@@ -52,7 +52,7 @@ apt-daily-upgrade.service ondemand
 unattended-upgrades.service
 neo-helper.socket
 neo-helper.service ondemand
-# Memory's search index (stage 80, only with the feature on): the socket starts the process, which reads the index on the volume.
+# Memory's search index (stage 81, only with the feature on): the socket starts the process, which reads the index on the volume.
 neo-memory.socket
 neo-memory.service ondemand
 # The boot-time update recovery (install/update/recover.sh) rolls back /opt/neo/current and, for a with-db run, restores neo.db on the

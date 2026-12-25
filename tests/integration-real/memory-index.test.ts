@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { container, ok, root, run, sh, skipRealHost } from "./helpers.js";
 import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
 
-// Memory's search index as neo-memory.socket and neo-memory.service on a real systemd (install/stages/80-memory.sh): who
+// Memory's search index as neo-memory.socket and neo-memory.service on a real systemd (install/stages/81-memory.sh): who
 // may ask it, what the process can and cannot reach, and that it comes and goes without neod. No model is downloaded: the
 // index finds by words, and that the model's runtime loads inside the unit is checked without one.
 

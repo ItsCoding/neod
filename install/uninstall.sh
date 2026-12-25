@@ -217,7 +217,7 @@ fi
 rmdir "$NEO_NOTES_MOUNT" 2>/dev/null || true
 rmdir "$NEO_MEMORY_MOUNT" 2>/dev/null || true
 
-# Memory's search index (stage 80): its index and model are in /var/lib/neo and stay like the rest there.
+# Memory's search index (stage 81): its index and model are in /var/lib/neo and stay like the rest there.
 if [ -e "$NEO_SYSTEMD_DIR/neo-memory.socket" ] || [ -e "$NEO_SYSTEMD_DIR/neo-memory.service" ]; then
 	log "stopping and removing neo-memory"
 	systemctl disable --now neo-memory.socket 2>/dev/null || true

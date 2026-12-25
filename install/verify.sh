@@ -801,7 +801,7 @@ helper_answers_neo() {
 }
 check "the neo user gets an answer from neo-helper" "a helper.ping from the neo user failed (journalctl -u neo-helper)" helper_answers_neo
 
-# Memory's search index (stage 80). The socket listens on every host, as neod's alone; the process behind it is asked only with
+# Memory's search index (stage 81). The socket listens on every host, as neod's alone; the process behind it is asked only with
 # the feature on, so that a check starts nothing otherwise. All of it warns only: neod runs without, and an update is not undone
 # for a search.
 memory_warn() {

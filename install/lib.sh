@@ -17,7 +17,7 @@ NEO_MEMORY_BIND_UNIT=$NEO_SYSTEMD_DIR/var-lib-neomemorynas.mount
 # The unit of builds before the root-owned mount point: a bind onto /var/lib/neo/notesnas, a folder neo owns.
 NEO_LEGACY_NOTES_UNIT=$NEO_SYSTEMD_DIR/var-lib-neo-notesnas.mount
 NEO_HELPER_RUN=/run/neo-helper
-# The socket of Memory's search index (stage 80).
+# The socket of Memory's search index (stage 81).
 NEO_MEMORY_RUN=/run/neo-memory
 # The power button (stage 61): logind ignores the key, neo-power.service (root) reads it instead.
 NEO_POWER_LOGIND_DROPIN=/etc/systemd/logind.conf.d/neo-power.conf

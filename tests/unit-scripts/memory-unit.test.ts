@@ -201,7 +201,7 @@ systemctl() {
 	echo "systemctl $*" >>'${calls}'
 	${opts.startFails ? '[ "$1" != start ] || return 1' : ":"}
 }
-. "$INSTALL/stages/80-memory.sh"
+. "$INSTALL/stages/81-memory.sh"
 echo STAGE_DONE
 `;
 		const r = spawnSync("bash", ["-c", script], {
@@ -218,7 +218,7 @@ echo STAGE_DONE
 	return { dir, run };
 }
 
-describe("stage 80", () => {
+describe("stage 81", () => {
 	const installed = (dir: string) => readdirSync(join(dir, "systemd")).sort();
 
 	test("with the feature on: the folders, both units, and the socket listening", () => {
@@ -286,7 +286,7 @@ describe("stage 80", () => {
 			"bash",
 			[
 				"-c",
-				'. "$INSTALL/lib.sh"; neo_is_worker() { return 0; }; neo_stage_runs 80-memory.sh',
+				'. "$INSTALL/lib.sh"; neo_is_worker() { return 0; }; neo_stage_runs 81-memory.sh',
 			],
 			{ encoding: "utf8", env: { ...process.env, INSTALL } },
 		);
@@ -315,7 +315,7 @@ describe("the rest of the installer", () => {
 
 	test("uninstall removes both units", () => {
 		const text = read("uninstall.sh");
-		const start = text.indexOf("# Memory's search index (stage 80)");
+		const start = text.indexOf("# Memory's search index (stage 81)");
 		const end = text.indexOf("# neo-helper holds no state");
 		expect(start).toBeGreaterThan(0);
 		const dir = mkdtempSync(join(root, "uninstall-"));
@@ -415,7 +415,7 @@ memory_index_answers_neo`;
 	test("only warns about a search that does not work", () => {
 		const text = read("verify.sh");
 		const block = text.slice(
-			text.indexOf("# Memory's search index (stage 80)"),
+			text.indexOf("# Memory's search index (stage 81)"),
 			text.indexOf("# The power button (stage 61): logind"),
 		);
 		expect(block).toContain("memory_warn");
