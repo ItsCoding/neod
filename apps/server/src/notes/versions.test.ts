@@ -335,6 +335,48 @@ describe("what is kept", () => {
 		expect(texts((await env.contentsOf(id))[0] as [])[1]).toHaveLength(3000);
 	});
 
+	test("a line that goes with text the removing device never had is kept first", async () => {
+		const env = await setup();
+		const id = env.seed([p("title"), p("shopping"), p("end")]);
+		const desk = await env.app.open(id);
+		const phone = await env.app.open(id);
+		const line = block(desk, 1);
+		line.insert(line.length, " list");
+		await vi.waitFor(() =>
+			expect(texts(shown(phone))[1]).toBe("shopping list"),
+		);
+		await phone.cut();
+		line.insert(line.length, ": bread");
+		await env.until(id, (c) =>
+			expect(texts(c)[1]).toBe("shopping list: bread"),
+		);
+		const kept = await env.list(id);
+
+		env.later(1);
+		phone.content.delete(1, 1);
+		await env.app.open(id, phone.doc);
+		await env.until(id, (c) => expect(c).toHaveLength(2));
+		const list = await env.list(id);
+		expect(list).toHaveLength(kept.length + 1);
+		expect(list[0]?.reason).toBe("deletion");
+		expect(texts((await env.contentsOf(id))[0] as [])[1]).toBe(
+			"shopping list: bread",
+		);
+	});
+
+	test("a line that goes as the removing device saw it keeps nothing more", async () => {
+		const env = await setup();
+		const id = env.seed([p("title"), p("shopping"), p("end")]);
+		const desk = await env.app.open(id);
+		await type(env, id, desk, "!");
+		const kept = await env.list(id);
+		env.later(1);
+		block(desk, 1).insert(0, "my ");
+		desk.content.delete(1, 1);
+		await env.until(id, (c) => expect(c).toHaveLength(2));
+		expect(await env.list(id)).toEqual(kept);
+	});
+
 	test("the Assistant: what it removes is kept first, what it only adds goes by the interval", async () => {
 		const env = await setup();
 		const id = env.seed([p("mine")]);
