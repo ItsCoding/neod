@@ -121,10 +121,12 @@ describe("migration approve_browser", () => {
 		db.$client.exec(
 			"insert into login_approval_mark (id, code) values (1, 'abc234')",
 		);
+		db.$client.exec(
+			"insert into login_approval (id, challenge_hash, ip_hash, device_name, network, via, created_at, expires_at) values (1, 'h', 'h', 'Browser', 'lan', 'button', 1, 2)",
+		);
 		runMigrations(db);
-		expect(
-			db.$client.prepare("select * from login_approval_mark").all(),
-		).toEqual([]);
+		for (const table of ["login_approval", "login_approval_mark"])
+			expect(db.$client.prepare(`select * from ${table}`).all()).toEqual([]);
 	});
 
 	test("a home network saved as button or command gains the devices, the other networks stay, and the note is due", () => {

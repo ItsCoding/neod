@@ -41,6 +41,8 @@ ALTER TABLE `push_subscription` ADD `device_id` text;
 --> statement-breakpoint
 DELETE FROM `login_approval_mark`;
 --> statement-breakpoint
+DELETE FROM `login_approval`;
+--> statement-breakpoint
 INSERT OR IGNORE INTO `setting` (`key`, `value`, `updated_at`)
 SELECT 'signin.devicesNote', 'true', unixepoch() * 1000 FROM `owner`
 WHERE NOT EXISTS (
