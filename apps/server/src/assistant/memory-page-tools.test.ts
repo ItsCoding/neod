@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type MemoryApp, startMemoryApp } from "../../test/memory-app.js";
-import { memoryProject } from "../db/schema.js";
+import { assistantMessage, memoryProject } from "../db/schema.js";
 import { offeredTools } from "../mcp/adapter.js";
 import { createFacts } from "../memory/facts/store.js";
 import { createFactKeys, createPageKeys } from "../memory/keys.js";
@@ -134,6 +134,35 @@ describe("writing a page", () => {
 		await answer(await card(), "deny");
 		await sent;
 		expect(pages.paragraphs({})).toEqual([]);
+	});
+
+	test("what writing and reading put into a chat goes with the project", async () => {
+		const { fact, pages } = shed();
+		const written = await ask("memory_page_write", {
+			project: "p-shed",
+			paragraphs: [{ text: "The shed is green.", facts: [fact.id] }],
+		});
+		await answer(await card(), "allow");
+		await written.sent;
+		app.h.fake.script([
+			use("memory_page_read", { page: pages.paragraphs({})[0]?.page }),
+			say("read"),
+		] as never);
+		await app.session.send(written.chat, { text: "Show it to me." });
+		const stored = () =>
+			JSON.stringify(
+				app.h.db
+					.select()
+					.from(assistantMessage)
+					.all()
+					.flatMap((m) => m.content)
+					.filter((part) => part.type.startsWith("tool-memory_page_")),
+			);
+		expect(stored()).toContain("The shed is green.");
+		await app.confirm();
+		await app.run("memory.projects.forget", { project: "p-shed" });
+		expect(stored()).toContain("removed from Memory");
+		expect(stored()).not.toContain("The shed is green.");
 	});
 });
 
