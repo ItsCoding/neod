@@ -478,6 +478,19 @@ describe("paragraphs that are not read any more", () => {
 		expect(next).toEqual(read);
 	});
 
+	test("one the owner took over or removed is not written again", () => {
+		const { bad, id } = two();
+		const read = must().next;
+		h.now.value += 1;
+		h.facts.markWrong([bad.id]);
+		expect(collect(read, [id])).toBeNull();
+		h.fact("p1", "The hedge is cut in June");
+		expect(must(read, [id]).input.forget).toEqual([]);
+		expect(must(read, [id]).input.facts.map((f) => f.text)).toEqual([
+			"The hedge is cut in June",
+		]);
+	});
+
 	test("one that only cannot be opened stays", () => {
 		const { id } = two();
 		const read = must().next;

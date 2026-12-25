@@ -327,8 +327,10 @@ export function collectWrite(
 			if (given === 0 && item.facts.length > 0) return [];
 			return [{ id: item.id, given }];
 		});
-	// what disappeared from a page is news by itself
-	const forget = offerAgain(unshown.filter((p) => !p.dropped));
+	// what disappeared from a page is news by itself; what the owner took stays theirs, and is left alone
+	const forget = offerAgain(
+		unshown.filter((p) => !p.dropped && !took.has(p.id)),
+	);
 	for (const item of forget) news += item.given;
 
 	// then what changed since the last night, oldest first, as far as it fits
