@@ -232,9 +232,24 @@ export function assertPublicNameAllowed(
 /** The public names that lead to what the address of `route` leads to: a machine, or a stack's service. */
 function namesBeside(
 	db: Db,
-	route: Pick<GatewayRoute, "owner">,
+	route: Pick<GatewayRoute, "owner"> & Partial<Pick<GatewayRoute, "upstream">>,
 ): (typeof publicHostname.$inferSelect)[] {
 	const owner = route.owner;
+	// a custom app may lead to a machine that has public names of its own
+	if (owner.kind === "app") {
+		const to = route.upstream;
+		if (!to || !("host" in to)) return [];
+		return db
+			.select()
+			.from(publicHostname)
+			.where(
+				and(
+					eq(publicHostname.machineHost, to.host),
+					eq(publicHostname.port, to.port),
+				),
+			)
+			.all();
+	}
 	if (owner.kind === "machine")
 		return db
 			.select()
@@ -258,7 +273,7 @@ function namesBeside(
  */
 export function behindAccess(
 	db: Db,
-	route?: Pick<GatewayRoute, "owner">,
+	route?: Pick<GatewayRoute, "owner"> & Partial<Pick<GatewayRoute, "upstream">>,
 ): boolean {
 	const rows = route
 		? namesBeside(db, route)

@@ -24,6 +24,7 @@ import { SecretStore } from "../secrets/store.js";
 import { saveClient } from "./clients.js";
 import {
 	assertPublicNameAllowed,
+	behindAccess,
 	type PublicState,
 	publicForAnyone,
 } from "./public-rules.js";
@@ -134,6 +135,40 @@ const asked = (
 	});
 	return found;
 };
+
+describe("a custom app that leads to a machine with public names", () => {
+	test("has them beside it, one for anyone and one behind Access", () => {
+		const machine = {
+			kind: "machine",
+			stackId: null,
+			service: null,
+			machineId: MACHINE,
+			port: 3000,
+		} as const;
+		db.insert(publicHostname)
+			.values({
+				id: "vm-open",
+				...machine,
+				machineHost: "192.168.1.50",
+				hostname: `vm.${BASE}`,
+				zone: BASE,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		expect(publicForAnyone(db, toldApp)).toEqual({
+			host: `vm.${BASE}`,
+			samePort: true,
+		});
+		expect(behindAccess(db, toldApp)).toBe(false);
+		db.update(publicHostname)
+			.set({ access: { mode: "access", emails: ["sam@example.com"] } })
+			.run();
+		expect(behindAccess(db, toldApp)).toBe(true);
+		db.update(publicHostname).set({ port: 3001 }).run();
+		expect(behindAccess(db, toldApp)).toBe(false);
+	});
+});
 
 describe("a public address for anyone beside the sign-in with neod", () => {
 	test("is asked for, in the words of the other openings", () => {
