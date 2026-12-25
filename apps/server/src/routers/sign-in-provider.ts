@@ -1,4 +1,10 @@
-import { NeoError, OidcClientInput, PasskeyName, SIGNIN_ID } from "@neo/shared";
+import {
+	DnsLabel,
+	NeoError,
+	OidcClientInput,
+	PasskeyName,
+	SIGNIN_ID,
+} from "@neo/shared";
 import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -89,7 +95,19 @@ function world(ctx: Context) {
 			actor: auditActor(ctx).actor ?? "owner",
 			ip: ctx.ip,
 		},
-		name: () => ctx.deps.signIn?.hostname?.() ?? null,
+		name: () =>
+			ctx.deps.signIn?.hostname?.() ??
+			ctx.services.cloudflare?.signInHostname() ??
+			null,
+		cloudflare: () => {
+			const found = ctx.services.cloudflare;
+			if (!found)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"A public name needs the Cloudflare tunnel: set it up in Settings first.",
+				);
+			return found;
+		},
 	};
 }
 
@@ -108,6 +126,20 @@ export const signInProviderRouter = router({
 			apps: w.clients.list(),
 			passkeys: w.passkeys.list(w.owner()),
 		};
+	}),
+
+	/** Critical. Makes the public name `<label>.<base>`: from then on the sign-in can be reached from outside. */
+	publish: criticalProcedure
+		.input(z.strictObject({ label: DnsLabel }))
+		.mutation(async ({ ctx, input }) => {
+			const w = world(ctx);
+			return { name: await w.cloudflare().publishSignIn(input.label) };
+		}),
+
+	unpublish: authedProcedure.mutation(async ({ ctx }) => {
+		requirePanelSession(ctx);
+		await world(ctx).cloudflare().unpublishSignIn();
+		return DONE;
 	}),
 
 	/** Critical. The secret is in this answer and nowhere else. */

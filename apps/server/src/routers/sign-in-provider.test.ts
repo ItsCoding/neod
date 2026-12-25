@@ -318,6 +318,34 @@ describe("the sign-in from outside in the panel", () => {
 		);
 	});
 
+	test("publishing the name asks for the password, taking it down does not", async () => {
+		const asked: string[] = [];
+		const cloudflare = {
+			signInHostname: () => null,
+			publishSignIn: async (label: string) => {
+				asked.push(`publish ${label}`);
+				return `${label}.example.test`;
+			},
+			unpublishSignIn: async () => {
+				asked.push("unpublish");
+			},
+		};
+		const over = {
+			services: { gateway, cloudflare },
+		} as unknown as Partial<Context>;
+		await expect(calls(over).publish({ label: "signin" })).rejects.toThrow(
+			NOT_CONFIRMED,
+		);
+		expect(asked).toEqual([]);
+		confirm();
+		await expect(calls(over).publish({ label: "signin" })).resolves.toEqual({
+			name: "signin.example.test",
+		});
+		await calls(over).unpublish();
+		expect(asked).toEqual(["publish signin", "unpublish"]);
+		await expect(calls().unpublish()).rejects.toThrow(/Cloudflare tunnel/);
+	});
+
 	test("without the feature every call is unavailable", async () => {
 		for (const off of [["gateway", "app-login"], ["gateway"]]) {
 			features = off;
