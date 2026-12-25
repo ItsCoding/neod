@@ -2409,15 +2409,21 @@ describe("memory inside a session", () => {
 		await claude.prompt("Note: the hose is green.", "bridge");
 		await claude.tool("memory_remember", input);
 		expect(sent()).toEqual([0, 2]);
+		// pasted words are not the owner's own, however they are typed around
+		await claude.prompt(
+			'look\n<pasted_content id="p1">\nNote: the hose is green.\n</pasted_content>',
+		);
+		await claude.tool("memory_remember", input);
+		expect(sent()).toEqual([0, 3]);
 		await claude.prompt("Note: the hose is green.");
 		// a subagent's call, and one that would replace a fact
 		await claude.tool("memory_remember", input, { agentId: "a1" });
 		await claude.tool("memory_remember", { ...input, replaces: "f0" });
-		expect(sent()).toEqual([0, 4]);
+		expect(sent()).toEqual([0, 5]);
 		expect(await claude.tool("memory_remember", input)).toBe(
 			"✓ neod remembers: The hose is green",
 		);
-		expect(sent()).toEqual([1, 4]);
+		expect(sent()).toEqual([1, 5]);
 		// the tool call carries the folder's project and no quote
 		expect(after(neod, "mcp")[0].params).toEqual({
 			name: "memory_remember",
