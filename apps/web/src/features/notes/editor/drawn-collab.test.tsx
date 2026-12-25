@@ -18,6 +18,7 @@ import {
 import { removeTab, writeSource } from "./drawn-transforms";
 import { NoteEditor } from "./Editor";
 import { findMatches, replaceAll } from "./find";
+import { setBlockColour, setColour } from "./text-style";
 import { installEditorDom } from "./test-dom";
 import { FakeNotesServer } from "./test-socket";
 import { insertBlock } from "./transforms";
@@ -228,5 +229,62 @@ describe("a date chip", () => {
 		await settle();
 		expect(words(stored(server)[0] as Node)).toBe("sow |2027-02-15| indoors!");
 		same(first, second, server);
+	});
+});
+
+describe("two devices colour the same line", () => {
+	const range = (from: number, to: number) => ({
+		anchor: { path: [0, 0], offset: from },
+		focus: { path: [0, 0], offset: to },
+	});
+	/** What the editor shows: each piece of the line with its colours. */
+	const look = (nodes: unknown) =>
+		(nodes as Node[]).map((block) => {
+			const { id, children, ...own } = block as unknown as Record<
+				string,
+				unknown
+			> & { children: Record<string, unknown>[] };
+			return { own, children };
+		});
+
+	it.each([
+		[
+			"words of it",
+			(a: PlateEditor) => {
+				a.tf.select(range(0, 8));
+				setColour(a, "textColor", "red");
+			},
+			(b: PlateEditor) => {
+				b.tf.select(range(4, 12));
+				setColour(b, "textColor", "blue");
+			},
+		],
+		[
+			"one the letters, one the ground",
+			(a: PlateEditor) => {
+				a.tf.select(range(0, 8));
+				setColour(a, "textColor", "red");
+			},
+			(b: PlateEditor) => {
+				b.tf.select(range(4, 12));
+				setColour(b, "textBg", "yellow");
+			},
+		],
+		[
+			"the whole line",
+			(a: PlateEditor) => setBlockColour(a, "textColor", "red", [[0]]),
+			(b: PlateEditor) => setBlockColour(b, "textColor", "blue", [[0]]),
+		],
+	])("%s: both end alike, and no letter is lost", async (_, mine, theirs) => {
+		const { server, first, second } = await two([p(t("twelve beans"))]);
+		await atOnce(server, () => {
+			mine(first);
+			theirs(second);
+		});
+		expect(look(first.children)).toEqual(look(second.children));
+		expect(words(stored(server)[0] as Node).replaceAll("|", "")).toBe(
+			"twelve beans",
+		);
+		expect(JSON.stringify(first.children)).toMatch(/"text(Color|Bg)"/);
 	});
 });
