@@ -267,7 +267,9 @@ test("a match of the search on coloured text can be read", async ({
 	}
 	await page.keyboard.press("End");
 	await pressCtrlF(page);
-	await page.getByRole("searchbox", { name: "Find in this page" }).fill("beans");
+	await page
+		.getByRole("searchbox", { name: "Find in this page" })
+		.fill("beans");
 	// what the words are drawn with, and every ground between them and the mark of the match
 	const look = () =>
 		editor(page)
