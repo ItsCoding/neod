@@ -212,12 +212,14 @@ it("`..` behind a link goes up from where the link leads, not from where it stan
 	const { neod, got } = await sent(
 		null,
 		(at) => [
-			...ran("cat src/top/../billing/src/b.ts | sort", "GONE", at),
 			...ran("ls src/top/../billing/src", "GONE", at),
-			...ran("cat src/plain/../a.ts | sort", "KEEP", at),
+			// as it is written this stays in the project
+			...ran("ls src/deep/link/../../billing/src", "GONE", at),
+			...ran("ls src/plain/..", "KEEP", at),
 		],
 		(pc) => {
 			pc.links.set(`${ROOT}/src/top`, ROOT);
+			pc.links.set(`${ROOT}/src/deep/link`, `${ROOT}/src`);
 			write(pc, `${ROOT}/src/plain/c.ts`, "x");
 		},
 	);
