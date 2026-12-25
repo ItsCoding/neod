@@ -161,3 +161,48 @@ licensed as their packages say (`pnpm licenses list`); this file lists what is c
   version words replaced; they hold the interface texts of Claude Code as drawn on the screen and are used only to test the
   screen reader. No code of Claude Code is included.
 - Claude and Claude Code are products and trademarks of Anthropic, PBC. neod is not affiliated with or endorsed by Anthropic.
+
+## Emoji names (the ":" search in notes)
+
+- Not copied into the repository: installed from npm (`@emoji-mart/data` in `apps/web/package.json`) and built into the web
+  app, as a part of its own that is loaded when an emoji is first searched for. The pictures are the device's own.
+- emoji-mart, https://github.com/missive/emoji-mart: MIT, Copyright (c) Missive. The MIT text is the one above under the
+  Plate editor components, with this copyright line.
+
+## KaTeX and Mermaid (formulas and diagrams in notes)
+
+- Not copied into the repository: installed from npm (`katex`, `mermaid` in `apps/web/package.json`) and built into the web
+  app, so they ship inside neod. KaTeX's fonts are part of that build. Both are loaded only when a page has a formula or a
+  diagram, from the panel's own origin.
+- KaTeX, https://github.com/KaTeX/KaTeX: MIT, Copyright (c) 2013-2020 Khan Academy and other contributors.
+- Mermaid, https://github.com/mermaid-js/mermaid: MIT, Copyright (c) 2014 - 2026 Knut Sveidqvist. The MIT text is the one above
+  under the Plate editor components, with these copyright lines.
+- Mermaid's sankey diagram re-implements d3-sankey (https://github.com/d3/d3-sankey), used under the BSD 3-Clause License,
+  Copyright 2015, Mike Bostock. Its full text is in `THIRD_PARTY_NOTICES` of the `mermaid` package and repeated here:
+
+  ```text
+  Redistribution and use in source and binary forms, with or without modification,
+  are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice, this
+    list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+
+  * Neither the name of the author nor the names of contributors may be used to
+    endorse or promote products derived from this software without specific prior
+    written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+  DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+  (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+  ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  ```

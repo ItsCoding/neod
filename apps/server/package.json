@@ -20,7 +20,7 @@
 		"@neo/host": "workspace:*",
 		"@neo/shared": "workspace:*",
 		"@node-rs/argon2": "2.2.2",
-		"@simplewebauthn/server": "14.2.0",
+		"@simplewebauthn/server": "14.2.1",
 		"@slate-yjs/core": "^1.1.1",
 		"@trpc/server": "11.36.14",
 		"ai": "7.1.5",

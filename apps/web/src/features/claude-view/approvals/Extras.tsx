@@ -1,4 +1,4 @@
-import type { ApprovalDisplay, ApprovalView } from "@neo/server";
+import type { ApprovalDisplay } from "@neo/server";
 import { ShownInline, ShownText } from "./ShownText";
 
 // What a card shows beyond its known fields: the warnings of settings that widen what runs, and every other field of the
@@ -28,10 +28,4 @@ export function Extras({ display }: { display: ApprovalDisplay }) {
 			<ShownText value={display.extra} />
 		</div>
 	);
-}
-
-/** The note of a question or plan that asks for a confirmation after the tap because of what it carries. */
-export function FactorNote({ view }: { view: ApprovalView }) {
-	if (view.class !== "critical") return null;
-	return <div className="cv-cap cv-needs-factor">Asks you to confirm</div>;
 }

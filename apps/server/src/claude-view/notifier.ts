@@ -238,7 +238,8 @@ export class ClaudeNotifier {
 
 	#push(kind: Kind, o: Observation, turnMs?: number): void {
 		const { notify } = this.#deps;
-		// a saved server has no approvals that would say "needs you": a dialog there is that push, or the "waits for you" one
+		// a dialog on a saved server is the "needs you" push also for a session whose dialogs neod does not answer (one that it
+		// answers has its own push from the approvals, and is left out below)
 		const needsYou =
 			kind === "waiting" &&
 			isServerTarget(o.target) &&
@@ -271,8 +272,6 @@ export class ClaudeNotifier {
 			for (const [k, at] of this.#pushed)
 				if (now - at >= this.#limits.cooldownMs) this.#pushed.delete(k);
 		const text = pushText(kind, o, turnMs, this.#deps.serverName?.(o.target));
-		// a saved server has no chat view: the push opens the session's terminal
-		const view = isServerTarget(o.target) ? "" : "?view=chat";
 		try {
 			void notify
 				.send(
@@ -282,7 +281,7 @@ export class ClaudeNotifier {
 						kind: event,
 						title: needsYou ? "Claude Code needs you" : text.title,
 						body: text.body,
-						href: `/terminal/${o.terminalId}${view}`,
+						href: `/terminal/${o.terminalId}?view=chat`,
 					},
 					{ only: "push" },
 				)

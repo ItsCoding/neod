@@ -255,6 +255,67 @@ describe("databases in the Notes app", () => {
 		);
 	});
 
+	describe("an address that names an entry", () => {
+		const panel = () =>
+			screen.findByRole("dialog", { name: "Entry in House jobs" });
+		const page = (entry?: string, opened: (string | null)[] = []) => (
+			<QueryClientProvider client={client}>
+				<ToastProvider>
+					<NotesApp
+						api={api}
+						entry={entry}
+						noteId="jobs00000000"
+						now={() => 5_000}
+						onOpenNote={(id) => opened.push(id)}
+					/>
+				</ToastProvider>
+			</QueryClientProvider>
+		);
+		let client: QueryClient;
+		const start = () => {
+			client = new QueryClient({
+				defaultOptions: { queries: { retry: false, gcTime: 0 } },
+			});
+			api = new FakeNotesApi(jobs());
+			withEntry();
+			return api.db.entryList()[0]?.id as string;
+		};
+
+		it("opens it in the panel, and leaves the address once that is closed", async () => {
+			const id = start();
+			const opened: (string | null)[] = [];
+			render(page(id, opened));
+			await within(await panel()).findByRole("button", {
+				name: "Name: Order tiles",
+			});
+			expect(opened).toEqual([]);
+			await userEvent.click(
+				within(await panel()).getByRole("button", { name: "Close" }),
+			);
+			await waitFor(() => expect(opened).toEqual(["jobs00000000"]));
+		});
+
+		it("opens it also when the database is open already", async () => {
+			const id = start();
+			const shown = render(page());
+			await screen.findByRole("grid", { name: "House jobs" });
+			expect(screen.queryByRole("dialog")).toBeNull();
+			shown.rerender(page(id));
+			await within(await panel()).findByRole("button", {
+				name: "Name: Order tiles",
+			});
+			// Back: the address names the database again.
+			shown.rerender(page());
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		});
+
+		it("says when the entry is gone", async () => {
+			start();
+			render(page("nothingthere"));
+			await within(await panel()).findByText(/deleted or no longer exists/);
+		});
+	});
+
 	it("has the history and the deleted entries in the database's menu", async () => {
 		mount([makeNote("jobs", { title: "House jobs", database: true })], {
 			noteId: "jobs00000000",

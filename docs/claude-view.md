@@ -11,8 +11,8 @@ does not store its account or API key. Claude Code talks to Anthropic as usual, 
 
 ## What you need
 
-- A terminal session on the host or in a virtual machine that has tmux (the terminal sessions neod starts). Shells in containers
-  have no chat view.
+- A terminal session on the host, in a virtual machine or on a saved server ("On a saved ssh server", below) that has tmux (the
+  terminal sessions neod starts). Shells in containers have no chat view.
 - Claude Code installed for the machine's login user (the `claude` command). `~/.claude` of that user is what neod reads.
   Claude Code `2.1.353` is the version the view was tested with (`2.1.348` and `2.1.349` also have fixtures). With a newer
   version the chat still works but shows "View may be incomplete".
@@ -135,7 +135,9 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
 
 - **Needs you** is the push for an approval in a session you switched on. It is sent whether or not you have the chat open. It
   names the session and the machine and, for a Bash command, the first line of the command (cut at 80 characters, tokens and
-  passwords masked); for another tool it says which tool. Approvals have their own limit of 60 an hour.
+  passwords masked); for another tool it says which tool. Approvals have their own limit of 60 an hour. Of those, one saved
+  ssh server sends at most 30 and all saved servers together at most 45, so this host and the machines keep theirs; a request
+  whose message is held back still shows its card in the chat.
 - **Waits for you** (a permission prompt or question that stayed open for 20 seconds), **finished** (a turn of a minute or more)
   and **stopped with an error** (a rate limit or another API error) are not sent while you have that session's chat open. They
   carry only a session name and a machine, never the text of the conversation. Together they are limited to 10 an hour; the host
@@ -143,10 +145,43 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
 
 ## On a saved ssh server
 
-A saved server (`ssh-servers.md`, "Claude Code on a server") has no chat view. Its details have a **Claude Code** switch, off by
-default, that brings only the state of a session and the messages above to neod: nothing can be sent or approved from the panel,
-and the approval hook does nothing there. neod runs a small program on the server over ssh to hear the plugin's hooks, as no
-socket can be forwarded with neod's limited key. A dialog there is the "needs you" message, though neod cannot answer it.
+A saved server (`ssh-servers.md`, "Claude Code on a server") has a **Claude Code** switch in its details, off by default. With
+it on, neod shows the state of a session, sends the messages above and offers the **Chat | Terminal** switch: the conversation,
+agents, long outputs, pictures, slash commands, messages, files and Stop, as on a machine, and you can **answer its dialogs**
+from the panel. What differs:
+
+- A message is always typed into the terminal. neod's mod is not used there.
+- neod reads and types over one ssh connection that it holds while a session in tmux runs on the server (OpenSSH connection
+  multiplexing), so an open chat signs in no further time. A session kept in neod has no chat.
+- The server is asked less often than a machine: what the plugin's hooks say brings the next read forward, else a new answer
+  can take some seconds to show.
+- While the server does not answer (it sleeps, the network drops), the chat keeps what it shows and says that the server is
+  away; it goes on by itself when the server is back. What you typed and did not send stays. A message is never sent twice: when
+  the connection broke while it was being typed, neod says that it cannot know whether it arrived, and you look before you send
+  it again.
+
+Answering works as on a machine ("Answer dialogs from the chat", above): you switch it on for one session, neod shows the cards
+for permissions, questions, plans and forms, "Always" offers what Claude Code suggested, critical requests are confirmed, the
+"needs you" push comes, one dialog waits 15 minutes and the switch lasts 24 hours. A dialog answered in the terminal closes its
+card. What differs is the way there, as neod does not forward a socket to the server for this:
+
+- The small program that neod runs on the server over ssh to hear the plugin's hooks also owns the socket the approval hook
+  uses (`~/.local/state/neo/claude/approve.sock`). It passes each request to neod over that connection and gives the hook neod's
+  one reply. neod writes the files that say which sessions are switched on over ssh as well.
+- A session can be switched on only while neod is connected to the server, and the server needs `jq` and `perl` (without `jq`
+  the hook does nothing and Claude asks in the terminal).
+- When the connection is lost (the computer sleeps, the network drops), the cards close and the dialog shows in the terminal there.
+  The session stays switched on, and the next dialog comes to neod again once it is connected. A reply that did not get there is
+  lost; it is never turned into a yes. neod cannot know whether the hook took your answer, so the answered card says "Allow
+  sent" or "Deny sent", with the device.
+- Switching "Claude Code" off for the server, removing the server, or another way to it (address, port, user, jump host,
+  trusted host key or sign-in, also any of these of its jump host) switches every one of its sessions off. A server that only
+  slept keeps them.
+- The server is not trusted: a request from it counts only for a session you switched on on that very server, and it can neither
+  switch a session on nor answer for you.
+- One server can ask 16 times at once and after that once every 3 seconds. What comes above is left to the terminal there, and
+  one audit line a minute says so. A server that sends and does not read what neod answers is cut off when more than 1 MiB
+  waits for it.
 
 ## Who may do this
 
@@ -167,8 +202,7 @@ socket can be forwarded with neod's limited key. A dialog there is the "needs yo
 ## What it cannot do
 
 - It shows Claude Code sessions in neod's terminal sessions on the host and in VMs with tmux. Sessions started elsewhere (your
-  laptop, a container) are not found, and neod does not start or resume sessions. On a saved server only the state and the
-  messages come (above).
+  laptop, a container) are not found, and neod does not start or resume sessions. Saved servers: "On a saved ssh server", above.
 - It does not work with Claude Code's own remote features and does not use the claude.ai account.
 - It follows the transcript files Claude Code writes. A Claude Code version that changes that format can make parts of the view
   wrong or empty until the view is updated; unreadable lines are counted at the top. A new version shows a warning.

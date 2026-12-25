@@ -698,54 +698,68 @@
 		{
 			"idx": 99,
 			"version": "6",
+			"when": 1793500143000,
+			"tag": "0143_schedule",
+			"breakpoints": true
+		},
+		{
+			"idx": 100,
+			"version": "6",
+			"when": 1793500144000,
+			"tag": "0144_note_mentions",
+			"breakpoints": true
+		},
+		{
+			"idx": 101,
+			"version": "6",
 			"when": 1793500150000,
 			"tag": "0150_memory",
 			"breakpoints": true
 		},
 		{
-			"idx": 100,
+			"idx": 102,
 			"version": "6",
 			"when": 1793500151000,
 			"tag": "0151_memory_facts",
 			"breakpoints": true
 		},
 		{
-			"idx": 101,
+			"idx": 103,
 			"version": "6",
 			"when": 1793500152000,
 			"tag": "0152_memory_activity",
 			"breakpoints": true
 		},
 		{
-			"idx": 102,
+			"idx": 104,
 			"version": "6",
 			"when": 1793500153000,
 			"tag": "0153_memory_agent_file",
 			"breakpoints": true
 		},
 		{
-			"idx": 103,
+			"idx": 105,
 			"version": "6",
 			"when": 1793500154000,
 			"tag": "0154_memory_notes",
 			"breakpoints": true
 		},
 		{
-			"idx": 104,
+			"idx": 106,
 			"version": "6",
 			"when": 1793500155000,
 			"tag": "0155_memory_note_status",
 			"breakpoints": true
 		},
 		{
-			"idx": 105,
+			"idx": 107,
 			"version": "6",
 			"when": 1793500156000,
 			"tag": "0156_memory_pages",
 			"breakpoints": true
 		},
 		{
-			"idx": 106,
+			"idx": 108,
 			"version": "6",
 			"when": 1793500157000,
 			"tag": "0157_memory_imported",

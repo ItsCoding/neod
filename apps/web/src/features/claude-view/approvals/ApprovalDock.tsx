@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { ConfirmDialog } from "@/components/ui/dialog";
+import { fitDock } from "./CardText";
 import { useNow } from "./Countdown";
 import { AnswerLockContext } from "./context";
 import { FormCard } from "./FormCard";
@@ -144,6 +145,10 @@ export function ApprovalDock({
 		for (const child of Array.from(root.children)) watcher.observe(child);
 		return () => watcher.disconnect();
 	}, [ids]);
+	// after every render: the cards keep their buttons in a low window (`fitDock`)
+	useLayoutEffect(() => {
+		if (dock.current) fitDock(dock.current);
+	});
 	const { confirming } = approvals;
 	// Confirm ignores taps for LOCK_MS after the dialog opened, like the cards: the second tap of a double tap on Allow must not
 	// land on Confirm. The dialog counts as unlocked only once the timer ran for this very confirmation.

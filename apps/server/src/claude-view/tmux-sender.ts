@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { TerminalDriver } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { isServerTarget, NeoError } from "@neo/shared";
 import { opensPanel } from "./bridge/commands.js";
 import type { BridgeInbox, InboxKey, TmuxWork } from "./bridge/inbox.js";
 import type { SendTarget, TmuxRoute } from "./bridge/sender.js";
@@ -378,8 +378,12 @@ export class TmuxSender implements TmuxRoute {
 			cancelWatch?.();
 			const { outcome, held } = outcomeOf(sent.reason);
 			if (sent.reason === "unreachable" && sent.pasted) {
-				// what was typed stays typed: this is final, the owner finishes it in the terminal
-				mark("error:unreachable", true);
+				// what was typed stays typed: this is final, the owner finishes it in the terminal. A saved server's connection
+				// can be cut with the answer to the Enter on its way, so there neod says that it cannot know.
+				mark(
+					isServerTarget(target) ? "unconfirmed" : "error:unreachable",
+					true,
+				);
 				return false;
 			}
 			if (sent.reason === "stopped" && sent.pasted) {

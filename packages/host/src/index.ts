@@ -347,6 +347,7 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ServerHold,
 	ServerReportHandler,
 	ServerScriptOptions,
 	SessionPresence,
@@ -413,10 +414,13 @@ export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
 export {
 	type InstallServerKeyOptions,
 	installServerKey,
+	type KeyForwardingOutcome,
 	removeServerKey,
+	SERVER_FORWARD_KEY_OPTIONS,
 	SERVER_KEY_OPTIONS,
 	type ServerFacts,
 	type ServerTestDeps,
+	setServerKeyForwarding,
 	testServer,
 } from "./remote/server-key-install.js";
 export {

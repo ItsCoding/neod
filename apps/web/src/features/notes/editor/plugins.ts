@@ -2,6 +2,8 @@
 // its AI and copilot kits, comments/discussion/suggestions, docx import and export, Markdown paste/export, mentions, emoji,
 // date, equation, table of contents, fonts, colours, alignment and line height.
 import { TrailingBlockPlugin } from "platejs";
+import type { PlateEditor } from "platejs/react";
+import { outsideUndo } from "@/features/notes/editor/block-ids";
 
 import { AutoformatKit } from "@/features/notes/editor/plugins/autoformat-kit";
 import { BasicBlocksKit } from "@/features/notes/editor/plugins/basic-blocks-kit";
@@ -18,7 +20,10 @@ import {
 	DatabasePlugin,
 } from "@/features/notes/editor/plugins/database-kit";
 import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
+import { DrawnKit } from "@/features/notes/editor/plugins/drawn-kit";
+import { EmojiKit } from "@/features/notes/editor/plugins/emoji-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
+import { FindKit } from "@/features/notes/editor/plugins/find-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
 import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
 import {
@@ -30,8 +35,11 @@ import { LinkKit } from "@/features/notes/editor/plugins/link-kit";
 import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
 import { MemoryKit } from "@/features/notes/editor/plugins/memory-kit";
+import { MentionKit } from "@/features/notes/editor/plugins/mention-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
+import { TextBlocksKit } from "@/features/notes/editor/plugins/text-blocks-kit";
+import { TextStyleKit } from "@/features/notes/editor/plugins/text-style-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
 import { DatabaseCard } from "@/features/notes/editor/ui/database-card";
 
@@ -50,6 +58,9 @@ export const NotesEditorKit = [
 	...MediaKit,
 	...CalloutKit,
 	...ColumnKit,
+	...DrawnKit,
+	...MentionKit,
+	...TextBlocksKit,
 	...LinkKit,
 	...DatabaseKit,
 	// A paragraph neod wrote on a Memory page
@@ -57,18 +68,27 @@ export const NotesEditorKit = [
 
 	// Marks
 	...BasicMarksKit,
+	...TextStyleKit,
 
 	// Block style
 	...ListKit,
 
 	// Editing
+	...EmojiKit,
+	...FindKit,
 	...SlashKit,
 	...AutoformatKit,
 	...CursorOverlayKit,
 	...BlockMenuKit,
 	...DndKit,
 	...ExitBreakKit,
-	TrailingBlockPlugin,
+	// The line it adds is in no undo step: undoing it would take along what anybody typed into it since.
+	TrailingBlockPlugin.configure({
+		options: {
+			insert: (editor, { insert }) =>
+				outsideUndo(editor as PlateEditor, insert),
+		},
+	}),
 
 	// UI
 	...BlockPlaceholderKit,

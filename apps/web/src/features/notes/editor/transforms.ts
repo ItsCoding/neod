@@ -5,7 +5,7 @@
 import { MEMORY_PARAGRAPH_ELEMENT } from "@neo/shared";
 import { insertCallout } from "@platejs/callout";
 import { insertCodeBlock, toggleCodeBlock } from "@platejs/code-block";
-import { insertColumnGroup, toggleColumnGroup } from "@platejs/layout";
+import { toggleColumnGroup } from "@platejs/layout";
 import { triggerFloatingLink } from "@platejs/link/react";
 import { insertFilePlaceholder, insertMedia } from "@platejs/media";
 import { TablePlugin } from "@platejs/table/react";
@@ -18,7 +18,9 @@ import {
 	type TElement,
 } from "platejs";
 import type { PlateEditor } from "platejs/react";
+import { makeRoom } from "@/features/notes/editor/room";
 import { DATABASE_BLOCK } from "./database-element";
+import { DRAWN_BOXES, drawnBlockMap } from "./drawn-transforms";
 
 const ACTION_THREE_COLUMNS = "action_three_columns";
 
@@ -46,8 +48,6 @@ const insertBlockMap: Record<
 	[KEYS.listTodo]: insertList,
 	[KEYS.ol]: insertList,
 	[KEYS.ul]: insertList,
-	[ACTION_THREE_COLUMNS]: (editor) =>
-		insertColumnGroup(editor, { columns: 3, select: true }),
 	[KEYS.callout]: (editor) => insertCallout(editor, { select: true }),
 	[KEYS.codeBlock]: (editor) => insertCodeBlock(editor, { select: true }),
 	[KEYS.file]: (editor) => insertFilePlaceholder(editor, { select: true }),
@@ -56,6 +56,7 @@ const insertBlockMap: Record<
 		insertMedia(editor, { select: true, type: KEYS.mediaEmbed }),
 	[KEYS.table]: (editor) =>
 		editor.getTransforms(TablePlugin).insert.table({}, { select: true }),
+	...drawnBlockMap,
 };
 
 const insertInlineMap: Record<
@@ -74,6 +75,7 @@ export const insertBlock = (
 ) => {
 	const { upsert = false } = options;
 	editor.tf.withoutNormalizing(() => {
+		makeRoom(editor, type);
 		const block = editor.api.block();
 		if (!block) return;
 		const [currentNode, path] = block;
@@ -108,6 +110,7 @@ export const insertBlock = (
 };
 
 export const insertInlineElement = (editor: PlateEditor, type: string) => {
+	makeRoom(editor, "inline");
 	insertInlineMap[type]?.(editor, type);
 };
 
@@ -141,6 +144,7 @@ export const setBlockType = (
 	// A database, or a box of a later version, keeps its type and its place.
 	const isLaterBox = (path: Path) => {
 		const node = editor.api.node<TElement>(path)?.[0];
+		if (node && DRAWN_BOXES.has(node.type)) return true;
 		return (
 			!!node &&
 			editor.api.isVoid(node) &&

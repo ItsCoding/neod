@@ -204,7 +204,12 @@ export function TodoListToolbarButton(
 	const { props: buttonProps } = useIndentTodoToolBarButton(state);
 
 	return (
-		<ToolbarButton {...props} {...buttonProps} tooltip="Todo">
+		<ToolbarButton
+			{...props}
+			{...buttonProps}
+			aria-label="Check list"
+			tooltip="Check list"
+		>
 			<ListTodoIcon />
 		</ToolbarButton>
 	);

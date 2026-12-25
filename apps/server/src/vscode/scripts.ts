@@ -14,7 +14,9 @@ import { type CodeServerPin, PINNED_URL_PREFIX } from "./pins.js";
 // with `.neo-sha256` as the proof the hash was checked), `~/.local/share/neo/code-server-data/` (0700: the editor's user
 // data and extensions, a config that says `auth: none`, the log, and `state` with the socket, the mode and the process, so
 // a restarted neo finds the server again) and `~/.local/share/neo/code-server-run/s` (the server's unix socket, in a 0700
-// directory, mode 600).
+// directory, mode 600). `code-server-data/used-by/` holds one empty file for each user of these folders (`host`, a
+// machine's id, a saved server's id, and `before` for folders that were there without any), so that switching a saved
+// server off takes nothing that another one uses.
 //
 // The server listens on that socket and on nothing else: "--auth none" is safe only because no other process, of this
 // user's machine or the network, can open the socket. Only the login user (which neo's ssh is) can; neo reaches it with
@@ -62,7 +64,8 @@ field() { sed -n "s/^$1=//p" "$state" 2>/dev/null | head -n 1; }
 `;
 
 /** What the machine is and has: operating system, CPU, the tools the install needs, how a server could be kept running. */
-export const DETECT_SCRIPT = `${PROLOGUE}
+export const DETECT_SCRIPT = `# neo-vscode:detect
+${PROLOGUE}
 printf 'OS %s\\n' "$(uname -s 2>/dev/null)"
 printf 'ARCH %s\\n' "$(uname -m 2>/dev/null)"
 if command -v curl >/dev/null 2>&1; then echo 'FETCH curl'; elif command -v wget >/dev/null 2>&1; then echo 'FETCH wget'; else echo 'FETCH none'; fi
@@ -218,10 +221,23 @@ echo "OK $sock"
 `;
 
 /**
- * Is a server running, and how long has nobody used it. `sh -c <script> neo-script`. A state that is not ours or not alive
- * (the server idled out or crashed, the machine rebooted, something else answers there) is deleted and reported as stopped.
+ * Is a server running, and how long has nobody used it. `sh -c <script> neo-script [<user> [start]]`. A state that is not
+ * ours or not alive (the server idled out or crashed, the machine rebooted, something else answers there) is deleted and
+ * reported as stopped. A `user` of the folders is marked when it is about to start the server or finds it running.
  */
-export const PROBE_SCRIPT = `${PROLOGUE}${OURS}
+export const PROBE_SCRIPT = `# neo-vscode:probe
+${PROLOGUE}${OURS}
+mark() {
+  case \${1:-} in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
+  # Folders without any mark are from before there were marks, somebody's: that is written down first, and no own mark is
+  # made when it cannot be. A start marks before it installs, so what this user installs is never taken for that.
+  if [ ! -d "$data/used-by" ] && { [ -e "$data" ] || [ -e "$base/code-server" ]; }; then
+    ( umask 077; mkdir -p "$data/used-by" && : > "$data/used-by/before" ) 2>/dev/null || { rmdir "$data/used-by" 2>/dev/null; return 0; }
+  fi
+  ( umask 077; mkdir -p "$data/used-by" && : > "$data/used-by/$1" ) 2>/dev/null
+  return 0
+}
+if [ "\${2:-}" = start ]; then mark "\${1:-}"; fi
 [ -f "$state" ] || { echo STOPPED; exit 0; }
 version=$(field version)
 started=$(field started)
@@ -240,16 +256,105 @@ if [ -f "$hb" ]; then
 fi
 since=-1
 case $started in ""|*[!0-9]*) ;; *) since=$((now - started)) ;; esac
+mark "\${1:-}"
 echo "RUNNING $sock \${version:-unknown} $age $since"
 `;
 
 /** Stops whatever neo started (the user unit, the tmux session) and forgets the state and the socket. */
-export const STOP_SCRIPT = `${PROLOGUE}
+export const STOP_SCRIPT = `# neo-vscode:stop
+${PROLOGUE}
 systemctl --user stop neo-code-server >/dev/null 2>&1
 tmux -L neo kill-session -t =${VSCODE.TMUX_SESSION} >/dev/null 2>&1
 rm -f "$state" "$sock"
 echo 'OK stopped'
 `;
+
+// ---- saved servers ------------------------------------------------------------------------------------------------
+
+/**
+ * `DETECT_SCRIPT`, whether something of what neod installs is there already (`PRESENT yes`), and whether neod's own key line
+ * (`sh -c <script> neo-script <its comment>`) allows the forward already (`FORWARDS yes`).
+ */
+export const CHECK_SERVER_SCRIPT = `# neo-vscode:check
+line=\${1:-}
+${DETECT_SCRIPT}if [ -e "$base/code-server" ] || [ -e "$base/code-server-data" ]; then echo 'PRESENT yes'; fi
+case $line in neod-*)
+  if LC_ALL=C grep -a -q "^restrict,pty,port-forwarding .* $line[[:space:]]*\\$" "$HOME/.ssh/authorized_keys" 2>/dev/null; then echo 'FORWARDS yes'; fi ;;
+esac
+`;
+
+/**
+ * Stops the server and removes what neod installed for it in the user's home, and nothing else: the unpacked releases, the
+ * editor's data folder neod made and the socket's folder. A VS Code or code-server of the user's own lives elsewhere.
+ * `sh -c <script> neo-script <user>`: only what carries this user's mark and no other's is removed. Else it all stays, the
+ * server is left running, only the mark goes, and the answer is `OK kept`.
+ */
+export const REMOVE_SCRIPT = `# neo-vscode:remove
+${PROLOGUE}
+who=\${1:-}
+case $who in ""|*[!A-Za-z0-9-]*) fail ARGS "bad user of VS Code server" ;; esac
+if [ -e "$base/code-server" ] || [ -e "$data" ]; then
+  mine=no
+  others=no
+  for mark in "$data/used-by"/*; do
+    case \${mark##*/} in
+    "$who") mine=yes ;;
+    '*') ;;
+    *) others=yes ;;
+    esac
+  done
+  if [ $mine = no ] || [ $others = yes ]; then
+    rm -f -- "$data/used-by/$who"
+    echo 'OK kept'
+    exit 0
+  fi
+fi
+systemctl --user stop neo-code-server >/dev/null 2>&1
+tmux -L neo kill-session -t =${VSCODE.TMUX_SESSION} >/dev/null 2>&1
+rm -rf -- "$base/code-server" "$data" "$run" || fail DATA "cannot remove the folders of VS Code server"
+rmdir "$base" 2>/dev/null
+echo 'OK removed'
+`;
+
+/** What a machine needs to keep the server running; said by the start and by the switch of a saved server. */
+export const NO_KEEPER_MESSAGE =
+	"VS Code server needs tmux (or systemd --user with lingering) on the machine to keep running; install tmux and try again";
+
+/**
+ * A saved server is a computer neod does not manage: of what a script there said only the code is taken, the sentence is
+ * neod's (the machines' one, without the server's own words).
+ */
+const SERVER_SENTENCES: Readonly<Record<string, string>> = {
+	NOHOME: "the home directory of the user cannot be used",
+	ARGS: "the server refused what neod asked",
+	NOTINSTALLED: "VS Code server is not installed on the server",
+	PATH: "the path of the home directory is too long for a socket",
+	DATA: "a folder of VS Code server in the home directory of the user cannot be used",
+	BUSY: "the socket is in use on the server",
+	NOTMUX: "tmux is not installed on the server",
+	START:
+		"VS Code server did not come up; its log on the server is ~/.local/share/neo/code-server-data/code-server.log",
+	NOTAR: "tar is not installed on the server",
+	NOFETCH: "neither curl nor wget is installed on the server",
+	NOHASH: "neither sha256sum nor shasum is installed on the server",
+	NOSPACE: "less than 1.5 GB is free in the home directory of the user",
+	DOWNLOAD: "could not download it (does the server have internet access?)",
+	SIZE: "the download does not have the pinned size: refused",
+	HASH: "the download does not match the pinned SHA-256: refused",
+	UNPACK: "the download could not be unpacked",
+};
+
+/** A failure of reading a server script's answer, in neod's words. */
+export function serverRefusal(name: string, error: unknown): NeoError {
+	if (error instanceof ScriptRefusal) {
+		const sentence = SERVER_SENTENCES[error.scriptCode];
+		return new ScriptRefusal(
+			sentence ? error.scriptCode : "FAILED",
+			sentence ?? `VS Code server could not be run on ${name}`,
+		);
+	}
+	return new NeoError("UNAVAILABLE", `${name} gave no answer`);
+}
 
 // ---- what the machine said ----------------------------------------------------------------------------------------
 

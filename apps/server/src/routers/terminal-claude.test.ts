@@ -535,19 +535,17 @@ describe("terminal.claude", () => {
 		expect(t.fake.runScript).not.toHaveBeenCalled();
 	});
 
-	test("a session on a saved server gets its state and nothing else: no chat, no message, no approval", async () => {
+	test("a session on a saved server has no chat, no message and no approval while its switch is off", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
 		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
 		const probe = () => t.caller.terminal.claude.probe({ id });
 		await expect(probe()).resolves.toEqual({ present: false, state: "none" });
-		const state = vi.fn(async () => "waiting" as const);
-		Object.assign(t.ctx.services, { claudeServers: { state } });
-		await expect(probe()).resolves.toEqual({
-			present: false,
-			state: "waiting",
-		});
-		expect(state).toHaveBeenCalledWith("srv-0a1b2c3d", id);
+		// its switch is off: with it on, the chat and the dialogs open (below, and `terminal-claude-approvals.test.ts`)
+		const chatOn = vi.fn(() => false);
+		Object.assign(t.ctx.services, { claudeServers: { chatOn } });
+		await expect(probe()).resolves.toEqual({ present: false, state: "none" });
+		expect(chatOn).toHaveBeenCalledWith("srv-0a1b2c3d");
 		const first = async <T>(call: Promise<AsyncIterable<T>>) =>
 			(await call)[Symbol.asyncIterator]().next();
 		for (const run of [
@@ -568,9 +566,70 @@ describe("terminal.claude", () => {
 		])
 			await expect(run()).rejects.toMatchObject({
 				code: "FORBIDDEN",
-				message: "The chat view is not available for saved servers.",
+				message:
+					"Switch on “Claude Code” in the server's details to use the chat view.",
 			});
 		expect(t.fake.runScript).not.toHaveBeenCalled();
+	});
+
+	test("a switched-on saved server is probed by its own service, and its chat opens for the panel", async () => {
+		const t = await setup(["home", "terminal"], { bridge: true });
+		const id = await hostSession(t);
+		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
+		const found = { present: true, state: "waiting" as const };
+		const claudeServers = {
+			chatOn: vi.fn(() => true),
+			probe: vi.fn(async () => found),
+		};
+		Object.assign(t.ctx.services, { claudeServers });
+		await expect(t.caller.terminal.claude.probe({ id })).resolves.toEqual(
+			found,
+		);
+		expect(claudeServers.probe).toHaveBeenCalledWith("srv-0a1b2c3d", id);
+		await expect(
+			t.caller.terminal.claude.commands({ id }),
+		).resolves.toHaveProperty("commands");
+		// an API token or an Assistant run gets nothing of it, as of a machine's
+		for (const marker of [
+			{ apiToken: { id: "tok1", name: "ci" } },
+			{ assistant: { chatId: "c1" } },
+		]) {
+			const refused = appRouter.createCaller({
+				...t.ctx,
+				...marker,
+			} as Context);
+			await expect(
+				refused.terminal.claude.commands({ id }),
+			).rejects.toMatchObject({ code: "FORBIDDEN" });
+		}
+	});
+
+	test("what the owner does on a saved server's session is told to its service, to try an away server now", async () => {
+		const t = await setup(["home", "terminal"], { bridge: true });
+		const id = await hostSession(t);
+		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
+		const wake = vi.fn();
+		Object.assign(t.ctx.services, {
+			claudeServers: {
+				chatOn: () => true,
+				probe: async () => ({ present: false, state: "unreachable" as const }),
+				wake,
+			},
+		});
+		const kinds = () => wake.mock.calls.map(([, kind]) => kind);
+		// opening the page asks for the state
+		await t.caller.terminal.claude.probe({ id });
+		expect(wake.mock.calls).toEqual([["srv-0a1b2c3d", "look"]]);
+		wake.mockClear();
+		await t.caller.terminal.claude
+			.send({ id, kind: "stop", clientId: A })
+			.catch(() => undefined);
+		expect(kinds()).toEqual(["look", "press"]);
+		wake.mockClear();
+		await t.caller.terminal.claude
+			.closeOverlay({ id, sum: "1 1" })
+			.catch(() => undefined);
+		expect(kinds()).toEqual(["look", "press"]);
 	});
 
 	test("a chat that is closed and opened again within five minutes writes one row", async () => {

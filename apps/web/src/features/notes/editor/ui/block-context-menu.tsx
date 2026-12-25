@@ -15,6 +15,11 @@ import { useCallback } from "react";
 import { selectBlockForMenu } from "@/features/notes/editor/block-menu-target";
 import { isOwnFileUrl } from "@/features/notes/editor/embed";
 import { useImageActions } from "@/features/notes/editor/image-actions";
+import {
+	ALIGNS,
+	setAlign,
+	setBlockColour,
+} from "@/features/notes/editor/text-style";
 import { setBlockType } from "@/features/notes/editor/transforms";
 import {
 	ContextMenu,
@@ -27,7 +32,12 @@ import {
 	ContextMenuSubTrigger,
 	ContextMenuTrigger,
 } from "@/features/notes/editor/ui/context-menu";
+import {
+	ALIGN_LOOKS,
+	Swatches,
+} from "@/features/notes/editor/ui/text-style-buttons";
 import { useIsTouchDevice } from "@/features/notes/editor/use-is-touch-device";
+import { useTurnIntoTodo } from "@/features/notes/editor/use-turn-into-todo";
 
 /** The right-click menu of a block selection (delete, duplicate, turn into, indent, align). */
 export function BlockContextMenu({ children }: { children: React.ReactNode }) {
@@ -38,6 +48,14 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 	const isOpen = openId === BLOCK_CONTEXT_MENU_ID;
 	const selectedIds = usePluginOption(BlockSelectionPlugin, "selectedIds");
 	const imageActions = useImageActions();
+	const turnIntoTodo = useTurnIntoTodo();
+	const selectedPaths = () =>
+		editor
+			.getApi(BlockSelectionPlugin)
+			.blockSelection.getNodes()
+			.map(([, path]) => path);
+	// how many entries the lines of the menu would make; null when they are no check list
+	const entries = isOpen ? turnIntoTodo.count(selectedPaths()) : null;
 	// The picture the menu is about: the only selected block, and one the page shows.
 	const image = ((): TImageElement | undefined => {
 		if (!isOpen || selectedIds?.size !== 1) return undefined;
@@ -176,7 +194,7 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 							<ContextMenuSubTrigger>Turn into</ContextMenuSubTrigger>
 							<ContextMenuSubContent className="w-48">
 								<ContextMenuItem onClick={() => handleTurnInto(KEYS.p)}>
-									Paragraph
+									Text
 								</ContextMenuItem>
 								<ContextMenuItem onClick={() => handleTurnInto(KEYS.h1)}>
 									Heading 1
@@ -190,10 +208,41 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 								<ContextMenuItem
 									onClick={() => handleTurnInto(KEYS.blockquote)}
 								>
-									Blockquote
+									Quote
 								</ContextMenuItem>
 							</ContextMenuSubContent>
 						</ContextMenuSub>
+						<ContextMenuSub>
+							<ContextMenuSubTrigger>Colour</ContextMenuSubTrigger>
+							<ContextMenuSubContent className="w-auto p-2">
+								<Swatches
+									onPick={(kind, colour) => {
+										setBlockColour(editor, kind, colour, selectedPaths());
+										api.blockMenu.hide();
+									}}
+								/>
+							</ContextMenuSubContent>
+						</ContextMenuSub>
+						<ContextMenuSub>
+							<ContextMenuSubTrigger>Alignment</ContextMenuSubTrigger>
+							<ContextMenuSubContent className="w-48">
+								{ALIGNS.map((align) => (
+									<ContextMenuItem
+										key={align}
+										onClick={() => setAlign(editor, align, selectedPaths())}
+									>
+										{ALIGN_LOOKS[align].name}
+									</ContextMenuItem>
+								))}
+							</ContextMenuSubContent>
+						</ContextMenuSub>
+						{entries === null ? null : (
+							<ContextMenuItem
+								onClick={() => turnIntoTodo.run(selectedPaths())}
+							>
+								Turn into to-do list
+							</ContextMenuItem>
+						)}
 					</ContextMenuGroup>
 
 					<ContextMenuGroup>
@@ -216,6 +265,14 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 							Outdent
 						</ContextMenuItem>
 					</ContextMenuGroup>
+					{entries ? (
+						<p className="max-w-60 px-2 pt-1 pb-1.5 text-muted-foreground text-xs">
+							{entries === 1
+								? "“Turn into to-do list” makes a database with this line."
+								: `Makes a database with these ${entries} lines.`}{" "}
+							Due dates can then be set.
+						</p>
+					) : null}
 				</ContextMenuContent>
 			)}
 		</ContextMenu>

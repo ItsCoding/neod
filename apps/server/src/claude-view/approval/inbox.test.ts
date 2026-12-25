@@ -105,6 +105,22 @@ const added = (
 };
 
 describe("ApprovalInbox", () => {
+	it("keeps the given-up questions of each target apart", () => {
+		const { inbox, time } = setup();
+		const expire = (target: string) => {
+			const e = entry({ target, waitSeconds: 1 });
+			e.request.event = "PreToolUse";
+			added(inbox, e);
+			time.advance(1_000 + INBOX_LIMITS.graceMs);
+			return e.request.toolUse ?? "";
+		};
+		const kept = expire("host");
+		for (let i = 0; i <= INBOX_LIMITS.givenUpUses; i++) expire("srv-00000001");
+		expect(inbox.givenUp("host", SESSION, kept)).toBe(true);
+		inbox.forgetTarget("host");
+		expect(inbox.givenUp("host", SESSION, kept)).toBe(false);
+	});
+
 	it("the first answer wins and the second sees who answered", () => {
 		const { inbox } = setup();
 		const e = entry();
@@ -123,6 +139,14 @@ describe("ApprovalInbox", () => {
 			state: "answered",
 			answer: { verdict: "allow", always: "none", deviceLabel: "Phone" },
 		});
+	});
+
+	it("marks the cards of a saved server, and no machine's", () => {
+		const { inbox } = setup();
+		added(inbox, entry());
+		added(inbox, entry({ target: "srv-0123abcd", terminalId: "klmnopqrst" }));
+		expect(inbox.views("abcdefghij")[0]).not.toHaveProperty("server");
+		expect(inbox.views("klmnopqrst")[0]).toMatchObject({ server: true });
 	});
 
 	it("an unknown request, or one of another target, is unknown", () => {

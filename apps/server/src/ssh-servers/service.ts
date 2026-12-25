@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	closedAfterTyped,
 	type HostKeyProbe,
+	type KeyForwardingOutcome,
 	RemoteError,
 	type ServerEndpoint,
 	type ServerFacts,
@@ -39,6 +40,7 @@ import type { Db } from "../db/open.js";
 import { boundPassword, isMarked, type ServerConnections } from "./connect.js";
 import { notSignedIn, type ServerKeys, type ServerPasswords } from "./keys.js";
 import type { SshServerRow, SshServerStore } from "./store.js";
+import { wayOf } from "./way.js";
 
 // What the owner does with saved servers (Terminal > Servers). No method returns a password or a private key, and none puts one
 // into an error or the audit. A saved password reaches a server only through the getter of a connection (`connect.ts`); one that
@@ -67,6 +69,11 @@ export interface ServerSessions {
 	endKept(target: string): void;
 	/** The owner repaired the server: one that did not answer is asked again at the next round, not after its wait. */
 	askAgain(target: string): void;
+	/**
+	 * The server is reached another way now (`way.ts`): what is held open or was allowed for the old one ends. The terminals
+	 * are not touched by this.
+	 */
+	anotherWay(target: string): void;
 }
 
 export interface SshServerServiceDeps {
@@ -78,6 +85,11 @@ export interface SshServerServiceDeps {
 	sessions: () => ServerSessions | undefined;
 	db: Db;
 	clock: () => number;
+	/** Takes "VS Code" off a server that is being removed; what may still be there, or null. Runs in the account's key turn. */
+	beforeRemove?: (
+		row: SshServerRow,
+		who: ServerActor,
+	) => Promise<string | null>;
 }
 
 interface Endpoint {
@@ -381,6 +393,7 @@ export class SshServerService {
 	): Promise<SshServerUpdateResult> {
 		const { store, passwords, connections } = this.#o;
 		const { id } = input;
+		const ways = this.#watchWays(id);
 		const done = store.transaction(() => {
 			const row = store.require(id);
 			if (input.jumpId != null) {
@@ -446,6 +459,7 @@ export class SshServerService {
 			this.#o.sessions()?.endKept(id);
 			this.#o.sessions()?.closeTarget(id);
 		}
+		ways();
 		this.#audit(who, "ssh-server.edit", done.row.name, done.row);
 		const what = [
 			...(done.cleared.password ? ["saved password"] : []),
@@ -476,6 +490,7 @@ export class SshServerService {
 			row.signIn === "password",
 		);
 		if (hostKey.fingerprint !== input.fingerprint) throw otherHostKey(row.name);
+		const ways = this.#watchWays(row.id);
 		const saved = store.transaction(() => {
 			if (!sameEndpoint(store.require(row.id), row))
 				throw changedMeanwhile(row.name);
@@ -497,6 +512,7 @@ export class SshServerService {
 				behind,
 			};
 		});
+		ways();
 		this.#audit(
 			who,
 			"ssh-server.trust-host-key",
@@ -609,6 +625,7 @@ export class SshServerService {
 					comment: `neod-${row.id}`,
 					report,
 					signal,
+					...(keys.forwards(row.id) ? { forwarding: true as const } : {}),
 				});
 			} catch (error) {
 				if (!(error instanceof TypedPasswordError)) taken.back();
@@ -701,6 +718,7 @@ export class SshServerService {
 					publicKeyLine: key.publicKey,
 					comment: `neod-${row.id}`,
 					report: before.report,
+					...(keys.forwards(row.id) ? { forwarding: true as const } : {}),
 				});
 			} catch (error) {
 				this.#keyAudit(who, row, key.fingerprint, error);
@@ -724,6 +742,7 @@ export class SshServerService {
 				);
 			}
 			const now = this.#o.clock();
+			const ways = this.#watchWays(row.id);
 			const saved = store.transaction(() => {
 				const current = store.require(row.id);
 				if (
@@ -743,6 +762,7 @@ export class SshServerService {
 				passwords.forget(row.id);
 				return store.require(row.id);
 			});
+			ways();
 			this.#audit(who, "ssh-server.password-removed", saved.name, saved);
 			this.#o.sessions()?.askAgain(saved.id);
 			return this.#view(saved);
@@ -755,6 +775,7 @@ export class SshServerService {
 	 */
 	chooseKey(input: SshServerKeyInput, who: ServerActor): SshServerView {
 		const { store, keys } = this.#o;
+		const ways = this.#watchWays(input.id);
 		const saved = store.transaction(() => {
 			const row = store.require(input.id);
 			if (row.signIn !== "key")
@@ -776,6 +797,7 @@ export class SshServerService {
 				lastText: null,
 			});
 		});
+		ways();
 		this.#audit(
 			who,
 			"ssh-server.key-choose",
@@ -876,6 +898,7 @@ export class SshServerService {
 			connections.words(row, jumpRow),
 			who,
 		);
+		const ways = this.#watchWays(row.id);
 		const saved = store.transaction(() => {
 			const current = store.require(row.id);
 			if (!sameEndpoint(current, row) || current.hostKey !== row.hostKey)
@@ -884,6 +907,7 @@ export class SshServerService {
 			passwords.save(row.id, input.password);
 			return store.require(row.id);
 		});
+		ways();
 		this.#audit(who, "ssh-server.password-set", saved.name, saved);
 		this.#o.sessions()?.askAgain(saved.id);
 		return this.#view(saved);
@@ -898,8 +922,10 @@ export class SshServerService {
 
 	removePassword(id: string, who: ServerActor): SshServerView {
 		const row = this.#passwordServer(id);
+		const ways = this.#watchWays(id);
 		this.#o.passwords.forget(id);
 		this.#o.sessions()?.closeTarget(id);
+		ways();
 		this.#audit(who, "ssh-server.password-removed", row.name, row);
 		return this.get(id);
 	}
@@ -948,6 +974,51 @@ export class SshServerService {
 		}
 	}
 
+	/** Runs `fn` while no other key operation runs on the server's account. */
+	keyTurn<T>(id: string, fn: () => Promise<T>): Promise<T> {
+		return this.#inTurn(this.#o.store.require(id), fn);
+	}
+
+	/**
+	 * Sets whether neod's line on the server allows port forwarding, over the server's own sign-in; only that line's options
+	 * change. The caller is in the account's key turn.
+	 */
+	async keyForwarding(
+		row: SshServerRow,
+		forwarding: boolean,
+	): Promise<KeyForwardingOutcome> {
+		const { endpoint, words, report } = this.#o.connections.endpoint(row);
+		try {
+			return await this.#o.driver.keyForwarding(
+				endpoint,
+				`neod-${row.id}`,
+				forwarding,
+				report,
+			);
+		} catch (error) {
+			throw (row.signIn === "password" ? quietTextOf : textOf)(error, words);
+		}
+	}
+
+	/**
+	 * Called before a change that may change how `id` is reached; the returned call, after it, tells the session list of every
+	 * server that is reached another way now: `id` and the servers behind it.
+	 */
+	#watchWays(id: string): () => void {
+		const { store } = this.#o;
+		const way = (each: string): string => {
+			const row = store.get(each);
+			return row ? wayOf(row, (jump) => store.get(jump)) : "";
+		};
+		const before = [id, ...store.usedAsJumpBy(id).map((r) => r.id)].map(
+			(each) => [each, way(each)] as const,
+		);
+		return () => {
+			for (const [each, was] of before)
+				if (way(each) !== was) this.#o.sessions()?.anotherWay(each);
+		};
+	}
+
 	async remove(
 		input: SshServerRemoveInput,
 		who: ServerActor,
@@ -961,6 +1032,8 @@ export class SshServerService {
 		};
 		return this.#inTurn(unused(), async () => {
 			const row = unused();
+			// first: it needs the server's key, which may be taken off next
+			const left = (await this.#o.beforeRemove?.(row, who)) ?? null;
 			const result = input.removeKeyFromServer
 				? await this.#takeKeyOff(row)
 				: { keyRemoved: false, message: null };
@@ -980,7 +1053,11 @@ export class SshServerService {
 				row.name,
 				row,
 			);
-			return result;
+			if (left === null) return result;
+			return {
+				...result,
+				message: [result.message, left].filter(Boolean).join(" "),
+			};
 		});
 	}
 

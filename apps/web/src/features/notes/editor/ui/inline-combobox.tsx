@@ -21,8 +21,8 @@ import { cva } from "class-variance-authority";
 import type { PointRef, TElement } from "platejs";
 import { useComposedRef, useEditorRef } from "platejs/react";
 import * as React from "react";
-
 import { cn } from "@/lib/utils";
+import { useKeyboardBack } from "../use-keyboard-back";
 
 type FilterFn = (
 	item: { value: string; group?: string; keywords?: string[]; label?: string },
@@ -136,6 +136,7 @@ const InlineCombobox = ({
 		};
 	}, [editor, element]);
 
+	const keyboardBack = useKeyboardBack();
 	const { props: inputProps, removeInput } = useComboboxInput({
 		cancelInputOnBlur: true,
 		cursorState,
@@ -153,6 +154,8 @@ const InlineCombobox = ({
 					reverse: cause === "arrowLeft",
 				});
 			}
+			// Closed with a key: the keyboard was in the list's own field, which is gone now.
+			if (cause !== "blur" && cause !== "deselect") keyboardBack();
 		},
 	});
 
@@ -229,8 +232,23 @@ const InlineComboboxInput = ({
 
 	const store = useComboboxContext()!;
 	const value = store.useState("value");
+	const editor = useEditorRef();
 
 	const ref = useComposedRef(propRef, contextRef);
+
+	// The browser reports the caret of this field as a change of the document's selection, and the editor answers that by
+	// putting the selection back into the text: every letter after the first is lost. The editor does not hear of it, only
+	// that the keyboard is not in the text: else it would later not take it back, and Escape left it nowhere.
+	React.useEffect(() => {
+		const keep = (event: Event) => {
+			const input = contextRef.current;
+			if (!input || document.activeElement !== input) return;
+			event.stopImmediatePropagation();
+			editor.tf.blur();
+		};
+		window.addEventListener("selectionchange", keep, true);
+		return () => window.removeEventListener("selectionchange", keep, true);
+	}, [contextRef, editor]);
 
 	/**
 	 * To create an auto-resizing input, we render a visually hidden span
@@ -437,3 +455,23 @@ export {
 	InlineComboboxItem,
 	InlineComboboxRow,
 };
+
+/** Runs `run` when what is typed into the menu is `when`, in place of the menu. */
+export function InlineComboboxShortcut({
+	when,
+	run,
+}: {
+	when: string;
+	run: () => void;
+}) {
+	const { removeInput } = React.useContext(InlineComboboxContext);
+	const value = useComboboxContext()?.useState("value");
+	const ran = React.useRef(false);
+	React.useEffect(() => {
+		if (value !== when || ran.current) return;
+		ran.current = true;
+		removeInput(true);
+		run();
+	}, [value, when, run, removeInput]);
+	return null;
+}

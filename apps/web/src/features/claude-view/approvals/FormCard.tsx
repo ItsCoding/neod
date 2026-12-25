@@ -2,6 +2,7 @@ import type { ApprovalView, FormField } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
+import { CardText } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { EndedNote } from "./PermissionCard";
@@ -85,94 +86,96 @@ export function FormCard({
 			<header className="cv-approval-head">
 				<b>{`${server} asks:`}</b>
 			</header>
-			<ShownText value={message} />
+			<CardText>
+				<ShownText value={message} />
+				{open
+					? fields.map((field) => {
+							const id = `cv-f-${view.id}-${field.name}`;
+							const label = field.title ? (
+								<ShownInline value={field.title} />
+							) : (
+								field.name
+							);
+							return (
+								<div key={field.name} className="cv-field">
+									<label htmlFor={id}>
+										{label}
+										{field.required ? <span aria-hidden="true"> *</span> : null}
+									</label>
+									{field.type === "boolean" ? (
+										<input
+											id={id}
+											type="checkbox"
+											checked={values[field.name] === true}
+											onChange={(e) => set(field.name, e.target.checked)}
+										/>
+									) : field.type === "enum" ? (
+										<select
+											id={id}
+											className="input"
+											required={field.required}
+											value={(values[field.name] as string | undefined) ?? ""}
+											onChange={(e) => set(field.name, e.target.value)}
+										>
+											<option value="">Choose…</option>
+											{(field.options ?? []).map((option) => (
+												<option key={option} value={option}>
+													{option}
+												</option>
+											))}
+										</select>
+									) : (
+										<input
+											id={id}
+											className="input"
+											type={
+												field.type === "number" || field.type === "integer"
+													? "number"
+													: "text"
+											}
+											required={field.required}
+											{...(field.min !== undefined ? { min: field.min } : {})}
+											{...(field.max !== undefined ? { max: field.max } : {})}
+											{...(field.maxLength !== undefined
+												? { maxLength: field.maxLength }
+												: {})}
+											{...(field.type === "integer" ? { step: 1 } : {})}
+											value={(values[field.name] as string | undefined) ?? ""}
+											onChange={(e) => set(field.name, e.target.value)}
+										/>
+									)}
+									{field.description ? (
+										<div className="cv-cap">
+											<ShownInline value={field.description} />
+										</div>
+									) : null}
+								</div>
+							);
+						})
+					: null}
+			</CardText>
 			{open ? (
-				<>
-					{fields.map((field) => {
-						const id = `cv-f-${view.id}-${field.name}`;
-						const label = field.title ? (
-							<ShownInline value={field.title} />
-						) : (
-							field.name
-						);
-						return (
-							<div key={field.name} className="cv-field">
-								<label htmlFor={id}>
-									{label}
-									{field.required ? <span aria-hidden="true"> *</span> : null}
-								</label>
-								{field.type === "boolean" ? (
-									<input
-										id={id}
-										type="checkbox"
-										checked={values[field.name] === true}
-										onChange={(e) => set(field.name, e.target.checked)}
-									/>
-								) : field.type === "enum" ? (
-									<select
-										id={id}
-										className="input"
-										required={field.required}
-										value={(values[field.name] as string | undefined) ?? ""}
-										onChange={(e) => set(field.name, e.target.value)}
-									>
-										<option value="">Choose…</option>
-										{(field.options ?? []).map((option) => (
-											<option key={option} value={option}>
-												{option}
-											</option>
-										))}
-									</select>
-								) : (
-									<input
-										id={id}
-										className="input"
-										type={
-											field.type === "number" || field.type === "integer"
-												? "number"
-												: "text"
-										}
-										required={field.required}
-										{...(field.min !== undefined ? { min: field.min } : {})}
-										{...(field.max !== undefined ? { max: field.max } : {})}
-										{...(field.maxLength !== undefined
-											? { maxLength: field.maxLength }
-											: {})}
-										{...(field.type === "integer" ? { step: 1 } : {})}
-										value={(values[field.name] as string | undefined) ?? ""}
-										onChange={(e) => set(field.name, e.target.value)}
-									/>
-								)}
-								{field.description ? (
-									<div className="cv-cap">
-										<ShownInline value={field.description} />
-									</div>
-								) : null}
-							</div>
-						);
-					})}
-					<div className="cv-approval-actions">
-						<Button
-							size="sm"
-							variant="primary"
-							{...answerButton(
-								busy,
-								() => void send({ verdict: "allow", content }),
-								!ready,
-							)}
-						>
-							Send
-						</Button>
-						<Button
-							size="sm"
-							variant="secondary"
-							{...answerButton(busy, () => void send({ verdict: "deny" }))}
-						>
-							Decline
-						</Button>
-						<Countdown deadline={view.deadline} now={now} />
-					</div>
-				</>
+				<div className="cv-approval-actions">
+					<Button
+						size="sm"
+						variant="primary"
+						{...answerButton(
+							busy,
+							() => void send({ verdict: "allow", content }),
+							!ready,
+						)}
+					>
+						Send
+					</Button>
+					<Button
+						size="sm"
+						variant="secondary"
+						{...answerButton(busy, () => void send({ verdict: "deny" }))}
+					>
+						Decline
+					</Button>
+					<Countdown deadline={view.deadline} now={now} />
+				</div>
 			) : (
 				<EndedNote view={view} onShowTerminal={onShowTerminal} />
 			)}

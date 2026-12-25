@@ -210,6 +210,23 @@ describe("PermissionCard", () => {
 		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
 	});
 
+	it.each([
+		["allow" as const, "Allow sent from Phone"],
+		["deny" as const, "Deny sent from Phone"],
+	])(
+		"a saved server's answered card says only that %s was sent",
+		(verdict, text) => {
+			card(
+				view({
+					state: "answered",
+					server: true,
+					answer: { verdict, always: "none", deviceLabel: "Phone", at: NOW },
+				}),
+			);
+			expect(screen.getByText(text)).toBeTruthy();
+		},
+	);
+
 	it("a card ended by the terminal says so", () => {
 		card(view({ state: "superseded", endReason: "answered-elsewhere" }));
 		expect(screen.getByText("Answered in the terminal.")).toBeTruthy();
@@ -317,6 +334,22 @@ describe("ArmSwitch", () => {
 			screen.getByText(/plugin on this machine is out of date/),
 		).toBeTruthy();
 		expect(screen.getByText(/auto mode, so few dialogs/)).toBeTruthy();
+	});
+
+	it("speaks of the server, and of where its plugin is updated, for a session on a saved server", () => {
+		const { container } = render(
+			<ArmSwitch
+				arm={arm({ socket: "down", hook: "outdated", server: true })}
+				onArm={() => {}}
+				onDisarm={() => {}}
+			/>,
+		);
+		expect(container.textContent).toContain("cannot reach this server");
+		expect(container.textContent).toContain(
+			"plugin on this server is out of date and cannot ask neod. Update it in the server's details.",
+		);
+		expect(container.textContent).not.toContain("machine");
+		expect(container.textContent).not.toContain("Settings");
 	});
 
 	it("switches off", async () => {

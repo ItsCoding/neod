@@ -443,7 +443,7 @@ describe("ClaudeNotifier", () => {
 describe("pushes of saved servers", () => {
 	const server = (id: string) => ({ target: id, name: "work" });
 
-	it("names the server and opens the session's terminal, not a chat view", () => {
+	it("names the server and opens the session's chat", () => {
 		const time = fakeTime();
 		const sent: Array<{ body: string; href: string }> = [];
 		const notifier = new ClaudeNotifier({
@@ -473,7 +473,7 @@ describe("pushes of saved servers", () => {
 		expect(sent).toMatchObject([
 			{
 				body: "work on web-02 shows a dialog.",
-				href: "/terminal/abcdefghij",
+				href: "/terminal/abcdefghij?view=chat",
 			},
 		]);
 	});

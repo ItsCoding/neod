@@ -22,6 +22,8 @@ type Rule =
 	| { kind: "none" }
 	/** Where all of Notes is kept: neither a token's nor the Assistant's. */
 	| { kind: "owner" }
+	/** Shown or done on neod's screens only, across all notes: neither a token's nor the Assistant's. */
+	| { kind: "screen" }
 	/** Reads the notes named. */
 	| { kind: "read"; at: (look: Look) => Target[] }
 	/** Reads something of the whole folder named. */
@@ -47,6 +49,7 @@ const read = (at: (look: Look) => Target[]): Rule => ({ kind: "read", at });
 const write = (at: (look: Look) => Target[]): Rule => ({ kind: "write", at });
 const writeBelow: Rule = { kind: "writeBelow", at: by("id") };
 const none: Rule = { kind: "none" };
+const screen: Rule = { kind: "screen" };
 const filtered: Rule = { kind: "filtered" };
 
 export const NOTES_RULES: Readonly<Record<string, Rule>> = {
@@ -85,6 +88,16 @@ export const NOTES_RULES: Readonly<Record<string, Rule>> = {
 	"notes.db.planType": read(by("id")),
 	"notes.db.change": write(by("id")),
 	"notes.db.openPage": write(by("id")),
+	"notes.db.range": read(by("id")),
+	"notes.db.todos": screen,
+	"notes.db.todosChanged": screen,
+	"notes.db.reminders": screen,
+	"notes.db.setReminderTime": screen,
+	"notes.db.quickAdd": screen,
+	"notes.db.fromList": screen,
+	"notes.db.discardList": screen,
+	"notes.db.tick": screen,
+	"notes.mentions.naming": screen,
 	"notes.db.history.entry": read(by("id")),
 	"notes.db.history.deleted": read(by("id")),
 	"notes.db.history.versions": read(by("id")),
@@ -119,6 +132,7 @@ function refuse(rule: Rule | undefined, who: Outsider, look: Look): void {
 		if (who === "token") throw noNote();
 		throw onlyOwner("where Notes is kept");
 	}
+	if (rule.kind === "screen") throw who === "token" ? noNote() : notFromHere();
 	const reading = rule.kind === "read" || rule.kind === "readBelow";
 	if (reading && who === "assistant") return;
 	const reserved: Reserved = createReserved(look.ctx.deps.db);

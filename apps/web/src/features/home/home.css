@@ -1180,3 +1180,201 @@
 	font-size: 11px;
 	white-space: nowrap;
 }
+
+/* ---- the Today tile: its to-dos scroll between the number and the line that adds one ---- */
+.hm-today-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	/* room for the focus ring of the first and last column */
+	margin: 0 -4px;
+	padding: 0 4px;
+}
+.hm-tc .hm-today-scroll {
+	pointer-events: auto;
+	position: relative;
+	z-index: 1;
+}
+.hm-today h4 {
+	margin: 6px 0 1px;
+	font-size: 10.5px;
+	font-weight: 500;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--fg-3);
+}
+.hm-today h4.is-late {
+	color: var(--bad);
+}
+.hm-today ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.hm-today li {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-height: 28px;
+	font-size: 12.5px;
+}
+.hm-today li a {
+	color: inherit;
+	text-decoration: none;
+}
+.hm-today li a:hover {
+	text-decoration: underline;
+}
+.hm-today li.is-done a {
+	text-decoration: line-through;
+	color: var(--fg-3);
+}
+.hm-today-list {
+	max-width: 38%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.hm-today a.hm-more {
+	display: inline-block;
+}
+.hm-tick {
+	appearance: none;
+	-webkit-appearance: none;
+	display: grid;
+	place-content: center;
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	flex: none;
+	border: 1px solid var(--line-2);
+	border-radius: 4px;
+	background: var(--surface);
+	cursor: pointer;
+}
+.hm-tc .hm-tick {
+	pointer-events: auto;
+	position: relative;
+}
+.hm-tick:checked {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+.hm-tick:checked::after {
+	content: "";
+	width: 9px;
+	height: 5px;
+	border-left: 2px solid var(--on-accent);
+	border-bottom: 2px solid var(--on-accent);
+	transform: rotate(-45deg) translate(1px, -1px);
+}
+.hm-tick:disabled {
+	cursor: default;
+	opacity: 0.55;
+}
+.hm-today-add {
+	margin-top: 6px;
+}
+.hm-today-add > div {
+	display: flex;
+	gap: 6px;
+}
+.hm-today-add .control {
+	flex: 1;
+	min-width: 0;
+}
+.hm-tc .hm-today-add .control {
+	pointer-events: auto;
+	position: relative;
+	z-index: 1;
+}
+.hm-today-note {
+	margin: 4px 0 0;
+	font-size: 11px;
+	line-height: 1.35;
+	color: var(--fg-3);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.hm-today-note.is-reason,
+.hm-today-note.is-error,
+.hm-today-note.is-warn {
+	white-space: normal;
+}
+.hm-today-note.is-error {
+	color: var(--bad);
+}
+.hm-today-note.is-warn {
+	color: var(--warn);
+}
+.hm-today-closed {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	text-align: center;
+	font-size: 12.5px;
+}
+.hm-today-closed .i {
+	width: 22px;
+	height: 22px;
+	color: var(--fg-3);
+}
+.hm-today-closed p {
+	margin: 0;
+	max-width: 34ch;
+	color: var(--fg-3);
+}
+/* a finger needs more room */
+@media (pointer: coarse) {
+	.hm-today li {
+		min-height: 40px;
+		font-size: 13.5px;
+	}
+}
+/* One column of a phone: the list goes under the title, and the button under the field. */
+.hm-today {
+	container-type: inline-size;
+}
+@container (max-width: 230px) {
+	.hm-today .hm-big {
+		flex-wrap: wrap;
+		white-space: normal;
+		row-gap: 0;
+	}
+	.hm-today li {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		column-gap: 8px;
+		row-gap: 0;
+		align-content: center;
+		padding: 2px 0;
+		line-height: 1.3;
+	}
+	.hm-today li .hm-tick {
+		grid-area: 1 / 1 / 3 / 2;
+	}
+	.hm-today li a {
+		grid-area: 1 / 2;
+	}
+	.hm-today li .hm-today-list {
+		grid-area: 2 / 2 / 3 / 4;
+		max-width: none;
+		font-size: 11px;
+	}
+	.hm-today li .hm-rs:not(.hm-today-list) {
+		grid-area: 1 / 3;
+	}
+	.hm-today-add > div {
+		flex-direction: column;
+		gap: 4px;
+	}
+	.hm-today-add .control {
+		flex: none;
+		width: 100%;
+		text-overflow: ellipsis;
+	}
+}

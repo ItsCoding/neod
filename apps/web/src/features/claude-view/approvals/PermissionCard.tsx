@@ -1,9 +1,10 @@
 import type { ApprovalView, CriticalReason } from "@neo/server";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
 import { diffFromStrings, UnifiedDiff } from "../cards/Diff";
 import { Folded } from "../cards/Folded";
+import { CardText, fitDock } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { Extras, FlagLines } from "./Extras";
@@ -41,10 +42,12 @@ export const MAX_REASON = 500;
 /** Why a card is not waiting any more, in plain words; the terminal is where an unanswered dialog goes on. */
 export function endedText(view: ApprovalView): string {
 	if (view.state === "answered" && view.answer) {
-		const where = view.answer.deviceLabel
-			? ` on ${view.answer.deviceLabel}`
-			: "";
-		return `${view.answer.verdict === "allow" ? "Allowed" : "Denied"}${where}`;
+		const { verdict, deviceLabel } = view.answer;
+		// a saved server: written to a connection that may be dying, so neod says no more than that it was sent
+		if (view.server)
+			return `${verdict === "allow" ? "Allow" : "Deny"} sent${deviceLabel ? ` from ${deviceLabel}` : ""}`;
+		const where = deviceLabel ? ` on ${deviceLabel}` : "";
+		return `${verdict === "allow" ? "Allowed" : "Denied"}${where}`;
 	}
 	return END_TEXT[view.endReason ?? "closed"] ?? "This dialog closed.";
 }
@@ -175,8 +178,29 @@ export function PermissionCard({
 		}
 	};
 	const critical = view.class === "critical";
+	const card = useRef<HTMLElement>(null);
+	// "Always…" opens in the card's text: room is made for it, and its choices are brought into view and get the focus (the
+	// list, never a choice: a key press must not answer). A choice that warns is brought into view as a whole.
+	useEffect(() => {
+		const dock = card.current?.closest<HTMLElement>(".cv-dock");
+		if (dock) fitDock(dock);
+		const list = always
+			? card.current?.querySelector<HTMLElement>(".cv-always")
+			: null;
+		if (!list) return;
+		list.focus({ preventScroll: true });
+		// a frame later: the "More below" line has taken its room by then
+		const frame = requestAnimationFrame(() => {
+			list.scrollIntoView?.({ block: "nearest" });
+			list
+				.querySelector(".cv-always-warn")
+				?.parentElement?.scrollIntoView?.({ block: "nearest" });
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [always]);
 	return (
 		<section
+			ref={card}
 			className={`cv-approval${pending ? "" : " is-ended"}${critical ? " is-critical" : ""}`}
 			aria-label={`Permission for ${view.tool}`}
 		>
@@ -199,14 +223,11 @@ export function PermissionCard({
 					) : null}
 				</div>
 			</header>
-			<FlagLines display={view.display} />
-			<Body view={view} />
-			<Extras display={view.display} />
-			{pending ? (
-				<>
-					{critical ? (
-						<div className="cv-cap cv-needs-factor">Asks you to confirm</div>
-					) : null}
+			<CardText confirm={pending && critical}>
+				<FlagLines display={view.display} />
+				<Body view={view} />
+				<Extras display={view.display} />
+				{pending ? (
 					<label className="cv-reason">
 						<span className="cv-cap">Reason for Claude (optional)</span>
 						<input
@@ -218,68 +239,70 @@ export function PermissionCard({
 						/>
 						<span className="cv-cap">{`${reason.length}/${MAX_REASON}`}</span>
 					</label>
-					<div className="cv-approval-actions">
+				) : null}
+				{pending && always ? (
+					<ul className="cv-always" aria-label="Always allow" tabIndex={-1}>
+						{view.suggestions.map((s) => (
+							<li key={s.index}>
+								<button
+									type="button"
+									className="cv-always-item"
+									aria-disabled={busy || undefined}
+									onClick={
+										busy
+											? undefined
+											: () =>
+													void send({
+														verdict: "allow",
+														alwaysIndex: s.index,
+													})
+									}
+								>
+									{s.label}
+								</button>
+								{s.warning ? (
+									<b className="cv-always-warn">{s.warning}</b>
+								) : null}
+							</li>
+						))}
+					</ul>
+				) : null}
+			</CardText>
+			{pending ? (
+				<div className="cv-approval-actions">
+					<Button
+						size="sm"
+						variant="primary"
+						{...answerButton(busy, () => void send({ verdict: "allow" }))}
+					>
+						Allow
+					</Button>
+					<Button
+						size="sm"
+						variant="secondary"
+						{...answerButton(
+							busy,
+							() =>
+								void send({
+									verdict: "deny",
+									...(reason.trim() !== "" ? { message: reason.trim() } : {}),
+								}),
+						)}
+					>
+						Deny
+					</Button>
+					{view.suggestions.length > 0 ? (
 						<Button
 							size="sm"
-							variant="primary"
-							{...answerButton(busy, () => void send({ verdict: "allow" }))}
+							variant="ghost"
+							aria-expanded={always}
+							onClick={() => setAlways((open) => !open)}
 						>
-							Allow
+							Always…
 						</Button>
-						<Button
-							size="sm"
-							variant="secondary"
-							{...answerButton(
-								busy,
-								() =>
-									void send({
-										verdict: "deny",
-										...(reason.trim() !== "" ? { message: reason.trim() } : {}),
-									}),
-							)}
-						>
-							Deny
-						</Button>
-						{view.suggestions.length > 0 ? (
-							<Button
-								size="sm"
-								variant="ghost"
-								aria-expanded={always}
-								onClick={() => setAlways((open) => !open)}
-							>
-								Always…
-							</Button>
-						) : null}
-						<Countdown deadline={view.deadline} now={now} />
-					</div>
-					{always ? (
-						<ul className="cv-always">
-							{view.suggestions.map((s) => (
-								<li key={s.index}>
-									<button
-										type="button"
-										className="cv-always-item"
-										aria-disabled={busy || undefined}
-										onClick={
-											busy
-												? undefined
-												: () =>
-														void send({
-															verdict: "allow",
-															alwaysIndex: s.index,
-														})
-										}
-									>
-										{s.label}
-									</button>
-									{s.warning ? (
-										<b className="cv-always-warn">{s.warning}</b>
-									) : null}
-								</li>
-							))}
-						</ul>
 					) : null}
-				</>
+					<Countdown deadline={view.deadline} now={now} />
+				</div>
 			) : (
 				<EndedNote view={view} onShowTerminal={onShowTerminal} />
 			)}

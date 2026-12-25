@@ -48,7 +48,10 @@ import type {
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
-import type { ServerFacts } from "./remote/server-key-install.js";
+import type {
+	KeyForwardingOutcome,
+	ServerFacts,
+} from "./remote/server-key-install.js";
 import type {
 	HostKeyProbe,
 	ServerAuthReport,
@@ -492,12 +495,31 @@ export interface TerminalDriver {
 	openSftp?(target: string): Promise<RemoteProcess>;
 	/**
 	 * Runs one of neod's own fixed sh scripts on a saved server (the "Claude Code" switch of its details), with pipes, over the
-	 * same ssh and sign-in rules as its sessions. Only a saved server: `runScript` keeps refusing them, so nothing else that
-	 * works on machines reaches one. `signedIn`: a saved password is not yet accepted; a time limit counts from then.
+	 * same ssh and sign-in rules as its sessions. Only a saved server: `runScript` refuses them without `savedServer`, so nothing
+	 * else that works on machines reaches one. `signedIn`: a saved password is not yet accepted; a time limit counts from then.
+	 * While the server is held or in use it runs over the shared connection (`holdServer`).
 	 */
 	spawnServerScript?(
 		options: ServerScriptOptions,
 	): Promise<RemoteProcess & { signedIn?: Promise<void> }>;
+	/**
+	 * Holds the one shared connection of a saved server (OpenSSH multiplexing), reference counted. While it is held, every call
+	 * with `savedServer` and `spawnServerScript` runs over it and never signs in by itself: `connect` is what signs in. Without a
+	 * hold, such a call opens the connection for itself and lets it go. An open forward (`openTunnel`) keeps it too.
+	 */
+	holdServer?(target: string): ServerHold;
+	/**
+	 * Ends the shared connection of a saved server now: its settings or its key line changed, or it is gone. `unlessHeld`: a
+	 * connection that a holder still uses stays (for a change that only takes a right away, so that the others are not cut).
+	 */
+	resetServer?(target: string, options?: { unlessHeld?: boolean }): void;
+}
+
+export interface ServerHold {
+	/** Signs in and opens the connection unless it is there; rejects with why not, in neod's words. */
+	connect(): Promise<void>;
+	/** Lets go; the last one ends the connection. Safe to call twice. */
+	release(): void;
 }
 
 export interface ServerScriptOptions {
@@ -524,6 +546,8 @@ export interface SshServerKeyInstall {
 	publicKeyLine: string;
 	/** `neod-<id>`: how neod finds its line again. */
 	comment: string;
+	/** "VS Code" is on for the server: the line also allows port forwarding. */
+	forwarding?: true;
 	report?: ServerReportHandler;
 	/** Fires when whoever asked went away: a call that waits for another sign-in leaves. */
 	signal?: AbortSignal;
@@ -555,6 +579,13 @@ export interface SshServerDriver {
 		comment: string,
 		report?: ServerReportHandler,
 	): Promise<"removed" | "absent">;
+	/** Whether neod's line there allows port forwarding ("VS Code" of a server). Only that line's options change. */
+	keyForwarding(
+		endpoint: ServerEndpoint,
+		comment: string,
+		forwarding: boolean,
+		report?: ServerReportHandler,
+	): Promise<KeyForwardingOutcome>;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */

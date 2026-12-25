@@ -20,6 +20,7 @@ import {
 import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
+import { ClaudeServers } from "../claude-view/servers.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
@@ -1065,6 +1066,33 @@ describe("terminal websocket: sessions", () => {
 		const a = await t.connect(id);
 		await a.frame("hello");
 		await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(target));
+	});
+
+	test("typing into a session of a saved server is told to Claude Code's service, to try an away server now", async () => {
+		const spy = spyDriver();
+		const wake = vi.spyOn(ClaudeServers.prototype, "wake");
+		cleanup.push(() => wake.mockRestore());
+		const t = await setup({
+			features: ["home", "terminal", "terminal.servers"],
+			wrap: (driver) => anyServer(spy.wrap(driver)),
+		});
+		const target = "srv-0000abcd";
+		const id = (await t.registry.create({ target })).id;
+		cleanup.push(() => t.host.terminal.kill(id));
+		const a = await t.connect(id);
+		await a.frame("hello");
+		expect(wake).not.toHaveBeenCalled();
+		a.send("ls\n");
+		await vi.waitFor(() => expect(wake).toHaveBeenCalledWith(target, "press"));
+		// a session of this computer is nobody's saved server
+		wake.mockClear();
+		const local = await t.connect(await create(t));
+		await local.frame("hello");
+		local.send("ls\n");
+		await vi.waitFor(() =>
+			expect(spy.attachments.at(-1)?.writes).toHaveLength(1),
+		);
+		expect(wake).not.toHaveBeenCalled();
 	});
 
 	test("a newer socket of the same device replaces the older one with 4409 and stays open: no flapping", async () => {

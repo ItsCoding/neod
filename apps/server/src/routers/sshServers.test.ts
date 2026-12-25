@@ -75,6 +75,9 @@ describe("what a saved server call can answer", () => {
 			"trustHostKey",
 			"update",
 			"useKeyInstead",
+			"vscode",
+			"vscodeOff",
+			"vscodeOn",
 		]);
 		const all = procedures.flatMap(([name, procedure]) => {
 			const { output } = procedure._def;
@@ -161,6 +164,35 @@ describe("who may call about saved servers", () => {
 		}
 	});
 
+	test("VS Code for a session on a saved server is the panel's only, and needs terminal.servers", async () => {
+		const t = await setup();
+		const base = t.context({}).deps;
+		const over = (features: string[], more: object = {}) =>
+			t.context({
+				deps: { ...base, config: { ...base.config, features } },
+				services: { vscode: {} },
+				terminal: {
+					get: () => ({ state: "running", target: "srv-0a1b2c3d" }),
+				},
+				...more,
+			});
+		const status = (context: Context) =>
+			appRouter
+				.createCaller(context)
+				.vscode.status({ sessionId: "abcdefghij" });
+		const on = ["terminal", "terminal.servers", "vscode"];
+		for (const more of [
+			{ assistant: { chatId: "c1" } },
+			{ apiToken: { id: "t1", name: "code" } },
+		])
+			await expect(status(over(on, more))).rejects.toMatchObject({
+				message: "Saved servers are not available to the Assistant.",
+			});
+		await expect(status(over(["terminal", "vscode"]))).rejects.toMatchObject({
+			message: "Saved servers are not enabled",
+		});
+	});
+
 	test("what changes how a server signs in, or whom neod trusts, asks for password and code", async () => {
 		const t = await setup();
 		const caller = appRouter.createCaller(t.context({}))
@@ -186,6 +218,8 @@ describe("who may call about saved servers", () => {
 			"setPassword",
 			"trustHostKey",
 			"useKeyInstead",
+			"vscodeOff",
+			"vscodeOn",
 		]);
 	});
 });

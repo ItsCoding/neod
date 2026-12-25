@@ -43,9 +43,12 @@ export const BlockSelectionKit = [
 			// No selection area by finger (it would read the ids before they are repaired): a swipe scrolls.
 			areaOptions: { features: { touch: false, singleTap: { allow: false } } },
 			isSelectable: (element) =>
-				!getPluginTypes(editor, [KEYS.column, KEYS.codeLine, KEYS.td]).includes(
-					element.type,
-				),
+				![
+					...getPluginTypes(editor, [KEYS.column, KEYS.codeLine, KEYS.td]),
+					// a tab and its name are parts of their block of tabs
+					"tab",
+					"tab_title",
+				].includes(element.type),
 		},
 		render: {
 			belowRootNodes: (props) => {

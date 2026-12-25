@@ -49,6 +49,7 @@ import { RemoteError, type RemoteHostKey } from "./types.js";
 
 /** The alias of the server and of its jump host inside the generated file. Nothing else is ever a destination. */
 const DEST = "neo-dest";
+export const SERVER_ALIAS = DEST;
 const JUMP = "neo-jump";
 /** Where the jump host's ssh writes what it says, in the private folder. */
 const JUMP_LOG = "jump.log";
@@ -174,7 +175,7 @@ export function checkHostKey(hostKey: unknown): string {
 }
 
 /** Folders in a config line: plain characters only (ssh expands `%`, `~` and `${}` in a path). */
-const SAFE_PATH = /^\/[A-Za-z0-9_@+=:,./-]+$/;
+export const SAFE_PATH = /^\/[A-Za-z0-9_@+=:,./-]+$/;
 
 /** How a hop signs in and what it trusts. */
 type Mode =
@@ -577,7 +578,7 @@ const askedOf = (hop: ServerHop): Asked | undefined =>
 export const knownHostsLine = (place: ServerPlace, hostKey: string): string =>
 	`${hostPattern(place.address, place.port)} ${hostKey}\n`;
 
-const runtimeBase = (baseDir?: string): string =>
+export const runtimeBase = (baseDir?: string): string =>
 	baseDir ?? process.env.RUNTIME_DIRECTORY?.split(":")[0] ?? tmpdir();
 
 /** A private folder (0700, `neo-srv-*`) with these files (0600 at creation), shredded by `dispose`. */
@@ -675,6 +676,39 @@ export function serverSshArgs(
 		"--",
 		DEST,
 		...(call.remote === undefined ? [] : [call.remote]),
+	];
+}
+
+/**
+ * The argv of the master of a server's shared connection (`shared-ssh.ts`): the same generated config, and on the command line,
+ * which ssh reads first, that it listens on `socket` for followers and ends with its own command (`ControlPersist no`). A line
+ * that is gone is noticed after 30 to 40 seconds. The two socket options are for the forwards it is later asked for.
+ */
+export function serverMasterArgs(
+	files: Pick<ServerSshFiles, "configFile">,
+	socket: string,
+	remote: string,
+): string[] {
+	return [
+		"-F",
+		files.configFile,
+		"-M",
+		"-S",
+		socket,
+		"-o",
+		"ControlPersist=no",
+		"-o",
+		"ServerAliveInterval=10",
+		"-o",
+		"ServerAliveCountMax=3",
+		"-o",
+		"StreamLocalBindUnlink=yes",
+		"-o",
+		"StreamLocalBindMask=0117",
+		"-T",
+		"--",
+		DEST,
+		remote,
 	];
 }
 

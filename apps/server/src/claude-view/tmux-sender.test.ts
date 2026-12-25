@@ -629,6 +629,32 @@ describe("TmuxSender", () => {
 		sender.stop();
 	});
 
+	it("a saved server that was cut after the paste: neod says it cannot know, and never sends it again", async () => {
+		const sender = makeSender();
+		const target = "srv-0a1b2c3d";
+		const key: InboxKey = { target, claudeSession: A };
+		const sent = inbox.enqueue(key, {
+			source: "tmux",
+			kind: "prompt",
+			text: "hello",
+			clientId: "x",
+			owner: "login1",
+			audit: {},
+		});
+		expectCalls(lookStep(), [PASTE_SCRIPT], [LOOK_SCRIPT, new Error("ssh")]);
+		sender.kick({ target, terminalId: ID, claudeSession: A });
+		await settle();
+		expect(inbox.sends(key).find((v) => v.id === sent.id)).toMatchObject({
+			state: "unconfirmed",
+			pasted: true,
+		});
+		const asked = calls.length;
+		sender.kick({ target, terminalId: ID, claudeSession: A });
+		await settle();
+		expect(calls).toHaveLength(asked);
+		sender.stop();
+	});
+
 	it("uses the hook state of the session", async () => {
 		const sender = makeSender();
 		const sent = queuePrompt("hello");

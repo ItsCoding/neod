@@ -23,6 +23,7 @@ function mount(kept: string[] = []) {
 				context={{
 					schema: { titleName: "Name", columns: [], views: [], roles: {} },
 					today: "2026-12-24",
+					timeZone: "UTC",
 					pageTitle: () => undefined,
 				}}
 				foot={{}}

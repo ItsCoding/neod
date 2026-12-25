@@ -7,10 +7,12 @@ import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useMemoryNote } from "@/features/memory/pages/context";
 import { MemoryAbove, MemoryBelow } from "@/features/memory/pages/PageExtras";
-import type { CollabState, LiveState } from "./collab";
+import { PageGuard } from "@/features/notes/editor/ui/guard";
+import type { CollabState, LiveState, NotesProvider } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
 import { type Peer, watchPeers } from "./peers";
 import { NotesEditorKit } from "./plugins";
+import { Outline } from "./ui/contents";
 import { Editor, EditorContainer } from "./ui/editor";
 import { MemoryBridge } from "./ui/memory-bridge";
 import { RemoteCursors } from "./ui/remote-cursors";
@@ -94,6 +96,7 @@ function EditorSurface({
 			data-memory={memory?.kind}
 			{...copy}
 		>
+			<Outline />
 			{memory ? (
 				<>
 					<MemoryBridge />
@@ -126,6 +129,7 @@ export function LocalNoteEditor({
 	value = EMPTY_VALUE,
 	onChange,
 	onReady,
+	onHistory,
 	env,
 	readOnly,
 	fullWidth,
@@ -133,6 +137,7 @@ export function LocalNoteEditor({
 	value?: Value;
 	onChange?: (value: Value) => void;
 	onReady?: (editor: PlateEditor) => void;
+	onHistory?: () => void;
 	env?: Partial<NoteEditorEnv>;
 	readOnly?: boolean;
 	fullWidth?: boolean;
@@ -140,19 +145,27 @@ export function LocalNoteEditor({
 	const editor = usePlateEditor({ plugins: NotesEditorKit, value });
 	useEffect(() => onReady?.(editor), [editor, onReady]);
 	const context = useMemo<NoteEditorEnv>(
-		() => ({ noteId: env?.noteId ?? null, notify: env?.notify ?? (() => {}) }),
-		[env?.noteId, env?.notify],
+		() => ({
+			noteId: env?.noteId ?? null,
+			notify: env?.notify ?? (() => {}),
+			title: env?.title ?? "",
+			catchUp: env?.catchUp ?? (async () => "offline"),
+			left: env?.left,
+		}),
+		[env?.noteId, env?.notify, env?.title, env?.catchUp, env?.left],
 	);
 	return (
 		<NoteEditorContext.Provider value={context}>
 			<TooltipProvider delayDuration={300}>
-				<Plate
-					editor={editor}
-					onChange={({ value: next }) => onChange?.(next)}
-					readOnly={readOnly}
-				>
-					<EditorSurface fullWidth={fullWidth} />
-				</Plate>
+				<PageGuard onHistory={onHistory}>
+					<Plate
+						editor={editor}
+						onChange={({ value: next }) => onChange?.(next)}
+						readOnly={readOnly}
+					>
+						<EditorSurface fullWidth={fullWidth} />
+					</Plate>
+				</PageGuard>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
 	);
@@ -164,10 +177,12 @@ function CollabPlate({
 	env,
 	autoFocus,
 	onPage,
+	onHistory,
 	onEditorReady,
 	fullWidth,
 }: {
 	onPage?: (page: PageNow | null) => void;
+	onHistory?: () => void;
 	onEditorReady?: (editor: PlateEditor, keep: () => Kept) => void;
 	doc: NoteDoc;
 	fullWidth?: boolean;
@@ -265,18 +280,46 @@ function CollabPlate({
 		});
 	}, [ready, editable, editor, doc]);
 
+	const context = useMemo<NoteEditorEnv>(
+		() => ({
+			...env,
+			left: () => {
+				const provider = editor.getOption(
+					YjsPlugin,
+					"_providers",
+				)[0] as unknown as NotesProvider | undefined;
+				return !provider || provider.isDestroyed;
+			},
+			catchUp: async () => {
+				const provider = editor.getOption(
+					YjsPlugin,
+					"_providers",
+				)[0] as unknown as NotesProvider | undefined;
+				if (!provider) return "left";
+				const caught = provider.isDestroyed ? false : await provider.catchUp();
+				// (a page in the trash is closed by the app too: say which of the two it was)
+				if (provider.state === "gone") return "gone";
+				if (provider.isDestroyed) return "left";
+				return caught ? "ok" : "offline";
+			},
+		}),
+		[env, editor],
+	);
+
 	return (
-		<NoteEditorContext.Provider value={env}>
+		<NoteEditorContext.Provider value={context}>
 			<TooltipProvider delayDuration={300}>
-				<Plate
-					editor={editor}
-					onValueChange={() => {
-						for (const listener of listeners.current) listener();
-					}}
-					readOnly={readOnly}
-				>
-					<EditorSurface fullWidth={fullWidth} onDrawn={setEditable} />
-				</Plate>
+				<PageGuard onHistory={onHistory}>
+					<Plate
+						editor={editor}
+						onValueChange={() => {
+							for (const listener of listeners.current) listener();
+						}}
+						readOnly={readOnly}
+					>
+						<EditorSurface fullWidth={fullWidth} onDrawn={setEditable} />
+					</Plate>
+				</PageGuard>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
 	);
@@ -286,10 +329,12 @@ function CollabPlate({
 export function NoteEditor({
 	noteId,
 	notify,
+	title,
 	onState,
 	onLive,
 	onPeers,
 	onPage,
+	onHistory,
 	onEditorReady,
 	autoFocus,
 	fullWidth,
@@ -305,12 +350,16 @@ export function NoteEditor({
 	onEditorReady?: (editor: PlateEditor, keep: () => Kept) => void;
 	/** Told how to read the page as it is now (its version history compares with it). */
 	onPage?: (page: PageNow | null) => void;
+	/** Opens the page's earlier versions: offered when the page cannot be shown. */
+	onHistory?: () => void;
 	noteId: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
 	/** The text uses the whole width of the window. */
 	fullWidth?: boolean;
 	notify?: NoteEditorEnv["notify"];
+	/** The note's name. */
+	title?: string;
 	/** Told of every connection state (the app's status line). */
 	onState?: (state: CollabState) => void;
 	/** The same for the status line, which also says when something typed is not confirmed. */
@@ -329,8 +378,8 @@ export function NoteEditor({
 		unconfirmed,
 	} = useNoteDoc(noteId, { ...options, readOnly });
 	const env = useMemo<NoteEditorEnv>(
-		() => ({ noteId, notify: notify ?? (() => {}) }),
-		[noteId, notify],
+		() => ({ noteId, notify: notify ?? (() => {}), title: title ?? "" }),
+		[noteId, notify, title],
 	);
 
 	useEffect(() => {
@@ -387,6 +436,7 @@ export function NoteEditor({
 					key={doc.ydoc.guid}
 					onEditorReady={onEditorReady}
 					onPage={onPage}
+					onHistory={onHistory}
 					readOnly={readOnly || noChanges || FINAL.includes(state)}
 				/>
 			) : null}

@@ -347,6 +347,44 @@ describe("ClaudeViewService", () => {
 		svc.stop();
 	});
 
+	it("asks a saved server less often than a machine, and reads early after a hook event", async () => {
+		const events = fakeHub();
+		const { t, d, svc } = setup({ events: events.hub });
+		const target = "srv-0a1b2c3d";
+		const view = await svc.open(target, "abcdefghij");
+		const reads = d.readClaudeTranscript.mock.calls.length;
+		// Claude waits for a prompt: the next read is ten seconds away, the looks further
+		await t.run(9_000);
+		expect(d.readClaudeTranscript.mock.calls).toHaveLength(reads);
+		await t.run(1_000);
+		expect(d.readClaudeTranscript.mock.calls.length).toBeGreaterThan(reads);
+		expect([...new Set(t.delays)].sort((a, b) => a - b)).toEqual([
+			10_000, 15_000,
+		]);
+		events.emit(target, {
+			event: "UserPromptSubmit",
+			session: A,
+			at: 1,
+		} as SpoolEvent);
+		expect(t.delays.at(-1)).toBe(500);
+		// and after something was typed there, without waiting for an event
+		await t.run(500);
+		const armed = t.delays.length;
+		svc.watchDelivery(
+			target,
+			"abcdefghij",
+			{ sendId: "s1", text: "hello" },
+			() => {},
+		);
+		expect(t.delays.slice(armed)).toEqual([500]);
+		view.close();
+		// nobody watches: nothing more is asked
+		const asked = d.runScript.mock.calls.length;
+		await t.run(20_000);
+		expect(d.runScript.mock.calls).toHaveLength(asked);
+		svc.stop();
+	});
+
 	it("backs off after failures and resets after a success", async () => {
 		const { t, svc } = setup({ failProbes: 3 });
 		await svc.open("host", "abcdefghij");

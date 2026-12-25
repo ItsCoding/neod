@@ -86,8 +86,8 @@ export class ClipboardStore {
 	 * Adds a copy. `source` says which stream reported it (`tap` passes its own).
 	 *
 	 * - The same text as the newest entry, reported by ANOTHER stream within `DUPLICATE_WINDOW_MS` of the newest copy, is
-	 *   the same copy seen by another tmux client (every attached device is a client and tmux sends a selection to all of
-	 *   them): it counts once and says nothing.
+	 *   the same copy seen by another tmux client (every attached device is a client and tmux's own copy commands send a
+	 *   selection to all of them; neo's copy bindings and `load-buffer -w` send it to one): it counts once and says nothing.
 	 * - The same text as the newest entry otherwise (the same stream, or later) is a new copy of it: the owner may have put
 	 *   something else on their clipboard meanwhile. The list keeps one entry (no consecutive duplicates) but it moves to
 	 *   the new time and the copy is announced again, so the controller's browser writes its clipboard again.

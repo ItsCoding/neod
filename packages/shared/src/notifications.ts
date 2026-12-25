@@ -18,6 +18,7 @@ export const NotificationEvent = z.enum([
 	"claude.waiting",
 	"claude.finished",
 	"claude.failed",
+	"notes.reminder",
 ]);
 export type NotificationEvent = z.infer<typeof NotificationEvent>;
 export const NOTIFICATION_EVENTS = NotificationEvent.options;
@@ -67,15 +68,23 @@ export const NOTIFICATION_EVENT_LABEL: Record<
 		title: "Claude Code stopped with an error",
 		hint: "A turn ended on a rate limit or another API error. Push only.",
 	},
+	"notes.reminder": {
+		title: "A to-do is due",
+		hint: "The reminder of an entry in a to-do list of Notes. Push only.",
+	},
 };
 
 /** The kinds, grouped by where the owner switches them: the backups card shows `backups`, the Claude card `claude`. */
 export const NOTIFICATION_GROUPS: {
 	backups: NotificationEvent[];
 	claude: NotificationEvent[];
+	notes: NotificationEvent[];
 } = {
-	backups: NOTIFICATION_EVENTS.filter((e) => !e.startsWith("claude.")),
+	backups: NOTIFICATION_EVENTS.filter(
+		(e) => !e.startsWith("claude.") && !e.startsWith("notes."),
+	),
 	claude: NOTIFICATION_EVENTS.filter((e) => e.startsWith("claude.")),
+	notes: NOTIFICATION_EVENTS.filter((e) => e.startsWith("notes.")),
 };
 
 export const NotificationChannel = z.enum(["email", "push"]);
@@ -97,6 +106,13 @@ export const NOTIFY_APPROVAL_KEY_PREFIX = "claude.approval:";
 export const NOTIFY_CLAUDE_MAX_PER_HOUR = 20;
 /** Log keys of every Claude event start with this; those that are not approvals are counted in the Claude budget. */
 export const NOTIFY_CLAUDE_KEY_PREFIX = "claude.";
+/**
+ * Reminders of to-dos have a budget of their own, so they take nothing from backup messages and get nothing taken. What goes
+ * beyond it comes together in one message.
+ */
+export const NOTIFY_NOTES_MAX_PER_HOUR = 30;
+/** Log keys of reminders start with this; they are counted in their own budget. */
+export const NOTIFY_NOTES_KEY_PREFIX = "notes.reminder:";
 /** A condition that lasts is mentioned again after this long. */
 export const NOTIFY_REMINDER_MS = 24 * 60 * 60 * 1000;
 /** How many log rows the page shows. */

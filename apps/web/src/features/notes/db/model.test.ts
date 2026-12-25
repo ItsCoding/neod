@@ -5,14 +5,13 @@ import {
 	conditionLabel,
 	dateLabel,
 	dateTone,
-	dayOfInstant,
 	moveCell,
 	operatorsFor,
 	parseNumberInput,
 	sortLabel,
 	sumChoices,
 	sumLabel,
-	timeOfInstant,
+	typeInfo,
 	viewColumns,
 } from "./model";
 
@@ -71,36 +70,48 @@ describe("the columns of a view", () => {
 
 describe("dates", () => {
 	const today = "2026-12-24";
+	const zone = "Asia/Kolkata";
 
 	const short = (day: string) => formatShortDate(new Date(`${day}T12:00:00`));
 
 	it("writes a day short, with the year when it is another one", () => {
-		expect(dateLabel({ time: false, start: "2026-12-29" }, today)).toBe(
+		expect(dateLabel({ time: false, start: "2026-12-29" }, today, zone)).toBe(
 			short("2026-12-29"),
 		);
-		expect(dateLabel({ time: false, start: "2027-01-09" }, today)).toContain(
-			"2027",
-		);
+		expect(
+			dateLabel({ time: false, start: "2027-01-09" }, today, zone),
+		).toContain("2027");
 	});
 
 	it("writes a time and an end", () => {
-		const at = new Date(2026, 11, 29, 9, 5).getTime();
-		expect(dateLabel({ time: true, start: at }, today)).toBe(
-			`${short("2026-12-29")} ${formatTime(at)}`,
+		// 09:05 on the 29th in Kolkata.
+		const at = Date.parse("2026-12-29T03:35:00Z");
+		expect(dateLabel({ time: true, start: at }, today, zone)).toBe(
+			`${short("2026-12-29")} ${formatTime(at, zone)}`,
 		);
 		expect(
-			dateLabel({ time: false, start: "2026-12-29", end: "2026-12-31" }, today),
+			dateLabel(
+				{ time: false, start: "2026-12-29", end: "2026-12-31" },
+				today,
+				zone,
+			),
 		).toBe(`${short("2026-12-29")} – ${short("2026-12-31")}`);
-		expect(timeOfInstant(at)).toBe("09:05");
-		expect(dayOfInstant(at)).toBe("2026-12-29");
 	});
 
 	it("marks a past day and today", () => {
-		expect(dateTone({ time: false, start: "2026-12-22" }, today)).toBe("late");
-		expect(dateTone({ time: false, start: today }, today)).toBe("today");
-		expect(dateTone({ time: false, start: "2026-12-25" }, today)).toBe("");
+		expect(dateTone({ time: false, start: "2026-12-22" }, today, zone)).toBe(
+			"late",
+		);
+		expect(dateTone({ time: false, start: today }, today, zone)).toBe("today");
+		expect(dateTone({ time: false, start: "2026-12-25" }, today, zone)).toBe(
+			"",
+		);
 		expect(
-			dateTone({ time: false, start: "2026-12-22", end: "2026-12-26" }, today),
+			dateTone(
+				{ time: false, start: "2026-12-22", end: "2026-12-26" },
+				today,
+				zone,
+			),
 		).toBe("today");
 	});
 });
@@ -199,5 +210,28 @@ describe("moving in the grid", () => {
 
 	it("says nothing about other keys", () => {
 		expect(moveCell(at, "a", false, size)).toBeNull();
+	});
+});
+
+describe("a reminder column", () => {
+	const column: DbColumn = {
+		id: "remindaaaaaa",
+		name: "Reminder",
+		type: "reminder",
+	};
+	const with_: DbSchema = { ...schema, columns: [column] };
+
+	it("has a name and an icon, and filters for a reminder or a repeat", () => {
+		expect(typeInfo("reminder")).toEqual({ label: "Reminder", icon: "bell" });
+		expect(operatorsFor("reminder").map((o) => [o.op, o.label])).toEqual([
+			["is", "has"],
+			["isNot", "does not have"],
+			["empty", "is empty"],
+			["notEmpty", "is filled in"],
+		]);
+		const label = (op: string, value: string) =>
+			conditionLabel(with_, { column: column.id, op, value });
+		expect(label("is", "reminder")).toBe("Reminder has a reminder");
+		expect(label("isNot", "repeat")).toBe("Reminder does not have a repeat");
 	});
 });

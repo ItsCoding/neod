@@ -8,8 +8,11 @@ import { type Backoff, NotesProvider } from "./collab";
 import { FakeNotesServer } from "./test-socket";
 import {
 	onlyInWindow,
+	sendKept,
 	setPlace,
+	stopSender,
 	stopSenders,
+	takesNoChanges,
 	unsentRecords,
 	unsentText,
 } from "./unsent";
@@ -114,6 +117,37 @@ const stored = () =>
 		return raw + bytes;
 	}).join("\n");
 
+/** A block inside another, or in the page: with text, or with the blocks handed in. */
+function put(into: Y.XmlText, type: string, inside: string | Shape[]) {
+	const made = new Y.XmlText();
+	into.insertEmbed(into.length, made);
+	made.setAttribute("type", type);
+	if (typeof inside === "string") made.insert(0, inside);
+	else for (const [kind, more] of inside) put(made, kind, more);
+}
+type Shape = [string, string | Shape[]];
+/** The blocks in a block; none in a line of text. */
+const inside = (of: Y.XmlText): Y.XmlText[] =>
+	(of.toDelta() as { insert: unknown }[]).flatMap((op) =>
+		op.insert instanceof Y.XmlText ? [op.insert] : [],
+	);
+/** Every block of the page, at any depth, with where it is. */
+const everyBlock = (
+	of: Y.XmlText,
+): { parent: Y.XmlText; index: number; node: Y.XmlText }[] =>
+	inside(of).flatMap((node, index) => [
+		{ parent: of, index, node },
+		...everyBlock(node),
+	]);
+const linesOf = (doc: Y.Doc) =>
+	everyBlock(root(doc))
+		.map((b) => b.node)
+		.filter((node) => [undefined, "p"].includes(node.getAttribute("type")));
+const wordsIn = (doc: Y.Doc) => linesOf(doc).map((line) => line.toString());
+/** The block at a path of positions. */
+const at = (doc: Y.Doc, ...path: number[]) =>
+	path.reduce((of, i) => inside(of)[i] as Y.XmlText, root(doc));
+
 /** A server with its own page. */
 function serverWith(...lines: string[]) {
 	const made = new FakeNotesServer();
@@ -128,6 +162,21 @@ function restored(state: Uint8Array) {
 }
 
 describe("the kept copy", () => {
+	it("takes back its view-only mark when the sender of a closed page gives up", async () => {
+		server = serverWith("Keep");
+		server.viewOnly = true;
+		const tab = await open();
+		tab.type(" typed");
+		await wait(500);
+		tab.kill();
+		sendKept(NOTE, { createSocket: server.createSocket, backoff: FAST });
+		await wait();
+		expect(takesNoChanges(NOTE)).toBe(true);
+		stopSender(NOTE);
+		expect(takesNoChanges(NOTE)).toBe(false);
+		expect(unsentText(NOTE)).toBe("typed");
+	});
+
 	it("removes a copy of the old form, which held the whole page", () => {
 		localStorage.setItem(
 			"neo.notes.unsent.n00000000001.old",
@@ -202,6 +251,163 @@ describe("the kept copy", () => {
 		expect(textOf(server.doc)).toBe("Keep");
 		expect(unsentRecords(NOTE)).toMatchObject([{ stale: true }]);
 		expect(unsentText(NOTE)).toBe("typed offline");
+	});
+
+	it("does not take away a line that somebody wrote into after it was removed here", async () => {
+		server = serverWith("Keep", "shopping");
+		const tab = await open();
+		lose();
+		act(() => root(tab.doc).delete(1, 1));
+		await wait(500);
+		tab.kill();
+		const line = blocks(server.doc)[1] as Y.XmlText;
+		line.insert(line.length, ": bread");
+		server.reachable = true;
+		await open();
+		await wait();
+		expect(textOf(server.doc)).toBe("Keep\nshopping: bread");
+		// told, not silent
+		expect(unsentRecords(NOTE)).toMatchObject([{ stale: true, cut: true }]);
+	});
+
+	it("sends a kept copy as an exchange, not as typing: the server then keeps a version of a line it takes away", async () => {
+		server = serverWith("Keep", "shopping");
+		const tab = await open();
+		lose();
+		act(() => root(tab.doc).delete(1, 1));
+		await wait(500);
+		tab.kill();
+		const types: number[] = [];
+		const receive = server.receive.bind(server);
+		vi.spyOn(server, "receive").mockImplementation((socket, data) => {
+			// sync messages that change the page: a step 2 (1) or an update (2)
+			if (data[0] === 0 && data[1] !== 0) types.push(data[1] as number);
+			receive(socket, data);
+		});
+		server.reachable = true;
+		// as a real server: its own question comes before the answer to ours, so the copy goes in after the exchange
+		server.latency = 10;
+		await open();
+		await wait();
+		expect(textOf(server.doc)).toBe("Keep");
+		expect(new Set(types)).toEqual(new Set([1]));
+	});
+
+	it("removes a line that is as it was when it was removed here", async () => {
+		server = serverWith("Keep", "shopping");
+		const tab = await open();
+		lose();
+		act(() => root(tab.doc).delete(1, 1));
+		await wait(500);
+		tab.kill();
+		server.reachable = true;
+		await open();
+		await wait();
+		expect(textOf(server.doc)).toBe("Keep");
+		expect(unsentRecords(NOTE)).toEqual([]);
+	});
+
+	const two: Shape[] = [
+		["p", "shopping"],
+		["p", "other"],
+	];
+	const tabbed: Shape = [
+		"tabs",
+		[
+			["tab", [["p", "shopping"]]],
+			["tab", [["p", "other"]]],
+		],
+	];
+	/** What is on the page beside its first line, and how this tab takes "shopping" away. */
+	const within: [string, Shape, (doc: Y.Doc) => void][] = [
+		[
+			"a line in a tab",
+			["tabs", [["tab", two]]],
+			(doc) => at(doc, 1, 0).delete(0, 1),
+		],
+		["a line in a box", ["box", two], (doc) => at(doc, 1).delete(0, 1)],
+		[
+			"a line in a column",
+			[
+				"column_group",
+				[
+					["column", two],
+					["column", [["p", "right"]]],
+				],
+			],
+			(doc) => at(doc, 1, 0).delete(0, 1),
+		],
+		[
+			"a line in a table cell",
+			["table", [["tr", [["td", two]]]]],
+			(doc) => at(doc, 1, 0, 0).delete(0, 1),
+		],
+		["a removed tab", tabbed, (doc) => at(doc, 1).delete(0, 1)],
+		[
+			"a moved tab",
+			tabbed,
+			(doc) => {
+				at(doc, 1).delete(0, 1);
+				put(at(doc, 1), "tab", [["p", "shopping"]]);
+			},
+		],
+	];
+	const later: [string, () => Promise<unknown>][] = [
+		["the page is opened again", () => open()],
+		[
+			"the copy is sent in the background",
+			async () =>
+				sendKept(NOTE, { createSocket: server.createSocket, backoff: FAST }),
+		],
+	];
+	describe.each(later)("when %s", (_, again) => {
+		it.each(within)(
+			"%s that somebody wrote into since stays",
+			async (_name, shape, remove) => {
+				server = serverWith("Keep");
+				server.doc.transact(() => put(root(server.doc), ...shape));
+				const tab = await open();
+				lose();
+				act(() => remove(tab.doc));
+				await wait(500);
+				tab.kill();
+				const line = linesOf(server.doc).find(
+					(l) => l.toString() === "shopping",
+				) as Y.XmlText;
+				line.insert(line.length, ": bread");
+				const before = wordsIn(server.doc);
+				server.reachable = true;
+				await again();
+				await wait();
+				expect(wordsIn(server.doc)).toEqual(before);
+				expect(unsentRecords(NOTE)).toMatchObject([{ stale: true }]);
+			},
+		);
+
+		it.each([
+			["a tab", ["tabs", [["tab", two]]] as Shape, [1, 0]],
+			["a table", ["table", [["tr", [["td", two]]]]] as Shape, [1, 0, 0]],
+		])("ordinary edits inside %s still go in", async (_name, shape, path) => {
+			server = serverWith("Keep");
+			server.doc.transact(() => put(root(server.doc), ...shape));
+			const tab = await open();
+			lose();
+			act(() => {
+				const holder = at(tab.doc, ...path);
+				const first = at(tab.doc, ...path, 0);
+				first.insert(first.length, " list");
+				holder.delete(1, 1);
+			});
+			await wait(500);
+			tab.kill();
+			const top = at(server.doc, 0);
+			top.insert(top.length, " this");
+			server.reachable = true;
+			await again();
+			await wait();
+			expect(wordsIn(server.doc)).toEqual(["Keep this", "shopping list"]);
+			expect(unsentRecords(NOTE)).toEqual([]);
+		});
 	});
 
 	it("keeps the words when the block goes while the tab is still open", async () => {
@@ -290,9 +496,15 @@ describe("the kept copy", () => {
 	});
 
 	// 629: a letter one tab never heard the server take, deleted by another, and then the server was put back.
-	it.each([...Array.from({ length: RUNS }, (_, i) => i + 1), 629])(
-		"loses and doubles no letter over reloads, lost connections, old servers, a set clock and a full storage (%i)",
-		async (seed) => {
+	const flat = [...Array.from({ length: RUNS }, (_, i) => i + 1), 629];
+	it.each([
+		...flat.map((seed) => [seed, "flat"] as const),
+		// the same with tabs and tables made and taken away, and typed into
+		...flat.map((seed) => [seed, "nested"] as const),
+	])(
+		"loses and doubles no letter over reloads, lost connections, old servers, a set clock and a full storage (%i, %s)",
+		async (seed, pages) => {
+			const nested = pages === "nested";
 			let state = seed * 7919;
 			const random = (n: number) => {
 				state = (state * 48271) % 2147483647;
@@ -311,8 +523,10 @@ describe("the kept copy", () => {
 			let snapshot: Uint8Array | null = null;
 			let wentBack = false;
 			let full: ReturnType<typeof vi.spyOn> | null = null;
+			const textIn = (doc: Y.Doc) =>
+				nested ? wordsIn(doc).join("") : textOf(doc);
 			const look = () => {
-				for (const letter of textOf(server.doc)) had.add(letter);
+				for (const letter of textIn(server.doc)) had.add(letter);
 			};
 			/** After the last write: whether closing now loses nothing (else the browser asks first). */
 			const written = async () => {
@@ -323,10 +537,21 @@ describe("the kept copy", () => {
 				full?.mockRestore();
 				full = null;
 			};
+			if (nested) {
+				server = new FakeNotesServer();
+				put(root(server.doc), "p", "");
+				for (const tab of tabs) tab.kill();
+				tabs[0] = await open();
+				tabs[1] = await open();
+			}
+			/** Whatever a server holds, however briefly: a line it has taken may go again a moment later. */
+			const watched = () => server.doc.on("update", look);
+			watched();
 			for (let step = 0; step < 80; step++) {
 				const at = random(2);
 				const tab = tabs[at] as Tab;
-				const block = blocks(tab.doc)[0];
+				const lines = nested ? linesOf(tab.doc) : blocks(tab.doc).slice(0, 1);
+				const block = lines[nested ? random(lines.length || 1) : 0];
 				const action = random(14);
 				if (action < 5 && block) {
 					const letter = String.fromCharCode(next++);
@@ -356,15 +581,19 @@ describe("the kept copy", () => {
 					// The database goes back while no tab is open.
 					look();
 					// A deletion goes with the database that took it: what a tab still holds as not sent comes back with it.
-					const now = textOf(server.doc);
-					for (const record of unsentRecords(NOTE))
+					const now = textIn(server.doc);
+					for (const record of unsentRecords(NOTE).filter(
+						// (one marked like this is never sent again)
+						(r) => !r.stale && !r.refused,
+					))
 						for (const letter of record.text)
 							if (had.has(letter) && !now.includes(letter)) brought.add(letter);
 					for (const one of tabs) one.kill();
 					server = restored(snapshot);
+					watched();
 					snapshot = null;
 					wentBack = true;
-					for (const letter of textOf(server.doc)) brought.add(letter);
+					for (const letter of textIn(server.doc)) brought.add(letter);
 					tabs[0] = await open();
 					tabs[1] = await open();
 				} else if (action === 10) {
@@ -377,6 +606,35 @@ describe("the kept copy", () => {
 							.mockImplementation(() => {
 								throw new DOMException("full", "QuotaExceededError");
 							});
+				} else if (action === 12 && nested) {
+					const letter = String.fromCharCode(next++);
+					typed.add(letter);
+					// in one go, as the editor makes a block: never one without its type
+					act(() =>
+						tab.doc.transact(() =>
+							put(
+								root(tab.doc),
+								...(random(2)
+									? (["tabs", [["tab", [["p", letter]]]]] as Shape)
+									: (["table", [["tr", [["td", [["p", letter]]]]]]] as Shape)),
+							),
+						),
+					);
+				} else if (action === 13 && nested) {
+					// a line, a cell, a tab or all of them goes, never the first line of the page
+					const all = everyBlock(root(tab.doc)).slice(1);
+					const gone = all[random(all.length || 1)];
+					if (gone)
+						act(() => {
+							const lost = [
+								gone.node,
+								...everyBlock(gone.node).map((b) => b.node),
+							];
+							for (const line of lost)
+								if (line.getAttribute("type") === "p")
+									for (const letter of line.toString()) deleted.add(letter);
+							gone.parent.delete(gone.index, 1);
+						});
 				}
 				await wait([20, 300, 1500][random(3)]);
 				look();
@@ -385,6 +643,10 @@ describe("the kept copy", () => {
 			comeBack();
 			await wait(40_000);
 			look();
+			// What only the window holds goes with it (the browser asks first): it is offered until then.
+			const windows = onlyInWindow()
+				? unsentRecords(NOTE).flatMap((r) => [...r.text])
+				: [];
 			for (const tab of tabs) tab.kill();
 			for (let round = 0; round < 2; round++) {
 				const last = await open();
@@ -392,8 +654,13 @@ describe("the kept copy", () => {
 				last.kill();
 			}
 			look();
-			const page = [...textOf(server.doc)];
-			const kept = new Set(unsentRecords(NOTE).flatMap((r) => [...r.text]));
+			const page = [...textIn(server.doc)];
+			// A removal that was not made, because somebody had written there, says so.
+			const held = unsentRecords(NOTE).some((r) => r.stale || r.refused);
+			const kept = new Set([
+				...windows,
+				...unsentRecords(NOTE).flatMap((r) => [...r.text]),
+			]);
 			// none twice
 			expect(new Set(page).size).toBe(page.length);
 			// none lost: on the server, offered to be copied, or gone with the database that was put back
@@ -407,11 +674,13 @@ describe("the kept copy", () => {
 				),
 			).toEqual([]);
 			// none back, but what the old database itself brought
-			expect(
-				page.filter((letter) => deleted.has(letter) && !brought.has(letter)),
-			).toEqual([]);
+			if (!(nested && held))
+				expect(
+					page.filter((letter) => deleted.has(letter) && !brought.has(letter)),
+				).toEqual([]);
 			// Without a database that went back, everything arrives and nothing stays here.
-			if (!wentBack) {
+			// (nested: a line taken away while another tab typed into it takes that along, as in any shared page)
+			if (!wentBack && !nested) {
 				expect(page.sort()).toEqual(
 					[...typed].filter((letter) => !deleted.has(letter)).sort(),
 				);

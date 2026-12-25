@@ -1,3 +1,4 @@
+import { asReminder } from "./notes-db-reminder.js";
 import {
 	type DbColumn,
 	DbDay,
@@ -10,6 +11,7 @@ import {
 	TITLE_COLUMN,
 } from "./notes-db-types.js";
 import { asDate, valueText } from "./notes-db-value.js";
+import { dayCounter } from "./notes-db-zone.js";
 
 // Filter, sort, group and sums over the entries of a database. The same on server and web: the time zone and the present
 // moment are given, and texts are compared by a rule of our own, not by the locale of whoever runs it. Pure.
@@ -26,57 +28,11 @@ export interface DbContext {
 }
 
 const DAY = 86_400_000;
-/** Every offset of a time zone, and every change of one, falls on a quarter of an hour. */
-const QUARTER = 900_000;
 
-/** The number of the calendar day (from 1970-01-01) an instant is on in a time zone. */
-function dayCounter(timeZone: string): (at: number) => number {
-	const format = (zone: string) =>
-		new Intl.DateTimeFormat("en-US", {
-			timeZone: zone,
-			calendar: "gregory",
-			hourCycle: "h23",
-			era: "short",
-			year: "numeric",
-			month: "numeric",
-			day: "numeric",
-			hour: "numeric",
-			minute: "numeric",
-		});
-	let formatter: Intl.DateTimeFormat;
-	try {
-		formatter = format(timeZone);
-	} catch {
-		formatter = format("UTC");
-	}
-	// Asking Intl for 10,000 instants is slow; the offset is the same for a quarter of an hour.
-	const offsets = new Map<number, number>();
-	return (at) => {
-		const quarter = Math.floor(at / QUARTER);
-		let offset = offsets.get(quarter);
-		if (offset === undefined) {
-			const start = quarter * QUARTER;
-			const part: Record<string, string> = {};
-			for (const { type, value } of formatter.formatToParts(start))
-				part[type] = value;
-			const year = Number(part.year);
-			const wall = new Date(0);
-			wall.setUTCFullYear(
-				part.era === "BC" ? 1 - year : year,
-				Number(part.month) - 1,
-				Number(part.day),
-			);
-			wall.setUTCHours(Number(part.hour), Number(part.minute), 0, 0);
-			offset = wall.getTime() - start;
-			offsets.set(quarter, offset);
-		}
-		return Math.floor((at + offset) / DAY);
-	};
-}
+export const plainDay = (day: string): number =>
+	Date.parse(`${day}T00:00:00Z`) / DAY;
 
-const plainDay = (day: string): number => Date.parse(`${day}T00:00:00Z`) / DAY;
-
-interface Span {
+export interface DbSpan {
 	/** Day numbers. */
 	first: number;
 	last: number;
@@ -86,7 +42,10 @@ interface Span {
 	end: number;
 }
 
-function spanOf(value: unknown, dayOf: (at: number) => number): Span | null {
+export function spanOf(
+	value: unknown,
+	dayOf: (at: number) => number,
+): DbSpan | null {
 	const date = asDate(value);
 	if (!date) return null;
 	if (!date.time) {
@@ -163,7 +122,7 @@ function cellText(entry: DbEntry, column: DbColumn, ctx: DbContext): string {
 	const value = rawValue(entry, column);
 	if (column.type === "page")
 		return typeof value === "string" ? (ctx.pageTitle?.(value) ?? "") : "";
-	return valueText(column, value);
+	return valueText(column, value, ctx.timeZone);
 }
 
 /** The thing a status column is about: the first filled one of its thing columns. */
@@ -205,7 +164,8 @@ const texts = (value: unknown): string[] =>
  * Operators: empty, notEmpty for every column. Text, link, title, status, page, thing: is, isNot, contains, notContains
  * (page and thing: is/isNot take a page id or "kind:id"). Number: is, isNot, gt, gte, lt, lte. Checkbox: is. Choice:
  * is, isNot with one id or several. Several choices: contains, notContains. File: contains. Date: on, before, after,
- * between ([first, last]), today, tomorrow, yesterday, next7 (the 7 days after today), last7, overdue.
+ * between ([first, last]), today, tomorrow, yesterday, next7 (the 7 days after today), last7, overdue. Reminder: is, isNot
+ * with "reminder" or "repeat".
  */
 function predicate(
 	schema: DbSchema,
@@ -254,6 +214,13 @@ function predicate(
 		return (e) => (rawValue(e, column) === true) === value;
 	}
 	if (type === "date") return datePredicate(column, op, value, ctx, dayOf);
+	if (type === "reminder") {
+		const key =
+			value === "reminder" ? "remind" : value === "repeat" ? "repeat" : null;
+		if (!key) return null;
+		const has: Predicate = (e) => !!asReminder(rawValue(e, column))?.[key];
+		return op === "is" ? has : op === "isNot" ? not(has) : null;
+	}
 	if (type === "choice" || type === "choices") {
 		const wanted = new Set(texts(value));
 		if (!wanted.size) return null;
@@ -295,7 +262,7 @@ function datePredicate(
 ): Predicate | null {
 	const today = dayOf(ctx.now);
 	const span =
-		(check: (s: Span) => boolean): Predicate =>
+		(check: (s: DbSpan) => boolean): Predicate =>
 		(e) => {
 			const s = spanOf(rawValue(e, column), dayOf);
 			return s !== null && check(s);
@@ -596,6 +563,24 @@ export function groupEntries(
 	const shown =
 		column.type === "date" ? list.filter((g) => g.entries.length) : list;
 	return empty.entries.length ? [...shown, empty] : shown;
+}
+
+/**
+ * The groups as a board shows them: by a choice column, the cards without a choice come first, and that group is there
+ * also when it is empty, to drop a card into. A tick column has no such group.
+ */
+export function boardGroups(
+	schema: DbSchema,
+	groups: readonly DbGroup[],
+	ref: string,
+): DbGroup[] {
+	const type = refColumn(schema, ref)?.type;
+	if (type !== "choice" && type !== "choices") return [...groups];
+	const empty = groups.find((g) => g.key === null);
+	return [
+		empty ?? { key: null, label: "", entries: [] },
+		...groups.filter((g) => g !== empty),
+	];
 }
 
 /**

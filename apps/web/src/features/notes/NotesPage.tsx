@@ -2,17 +2,15 @@ import { useCallback } from "react";
 import { type GoState, useGo } from "@/components/shell/nav";
 import { Empty } from "@/components/ui/empty";
 import { useFeatures } from "@/lib/features";
+import { noteHref } from "./href";
 import { NotesApp } from "./NotesApp";
-
-/** The address of a page of the Notes app: `/notes/<id>`, or `/notes` for none. */
-export const noteHref = (id: string | null) => (id ? `/notes/${id}` : "/notes");
 
 /**
  * The page of the Notes app, for the classic view and for a Notes window alike: the open page is the one in the address
  * (`/notes/<id>`, so a deep link, a reload and a saved layout all return to it), and opening another page moves the address.
  * At plain `/notes` the app opens the page this browser had open last.
  */
-export function NotesPage({ id }: { id?: string }) {
+export function NotesPage({ id, entry }: { id?: string; entry?: string }) {
 	const go = useGo();
 	const features = useFeatures();
 	const open = useCallback(
@@ -30,5 +28,5 @@ export function NotesPage({ id }: { id?: string }) {
 			/>
 		);
 	}
-	return <NotesApp noteId={id} onOpenNote={open} />;
+	return <NotesApp entry={entry} noteId={id} onOpenNote={open} />;
 }
