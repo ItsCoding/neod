@@ -14,5 +14,75 @@
 		"current-block": "",
 		"condition": "oidcc-ensure-post-request-succeeds",
 		"expected-result": "failure"
+	},
+	{
+		"test-name": "oidcc-scope-profile",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json",
+		"current-block": "",
+		"condition": "VerifyScopesReturnedInUserInfoClaims",
+		"expected-result": "warning"
+	},
+	{
+		"test-name": "oidcc-scope-email",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json",
+		"current-block": "Verify authorization endpoint response",
+		"condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+		"expected-result": "warning"
+	},
+	{
+		"test-name": "oidcc-alternate-happy-flow",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json",
+		"current-block": "Verify authorization endpoint response",
+		"condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+		"expected-result": "warning"
+	},
+	{
+		"test-name": "oidcc-ensure-request-with-acr-values-succeeds",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json",
+		"current-block": "Verify authorization endpoint response",
+		"condition": "ValidateIdTokenACRClaimAgainstAcrValuesRequest",
+		"expected-result": "warning"
+	},
+	{
+		"test-name": "oidcc-claims-essential",
+		"variant": {
+			"client_auth_type": "client_secret_basic",
+			"client_registration": "static_client",
+			"response_mode": "default",
+			"response_type": "code",
+			"server_metadata": "discovery"
+		},
+		"configuration-filename": "config.json",
+		"current-block": "",
+		"condition": "EnsureUserInfoContainsName",
+		"expected-result": "warning"
 	}
 ]

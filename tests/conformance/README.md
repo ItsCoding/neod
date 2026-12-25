@@ -29,14 +29,26 @@ why. A run that shows something not listed fails, and so does a listed thing tha
 
 - A `POST` to the authorization address is not taken: the sign-in answers `GET` only there, so the plan's check of a `POST`
   request is expected to fail (`oidcc-ensure-post-request-succeeds`: the browser gets a 404).
+- Warning in `oidcc-scope-profile`, fewer `profile` claims: neod tells an app the name, the user name and the groups,
+  nothing it does not have.
+- Warning in `oidcc-scope-email` and `oidcc-alternate-happy-flow`, the e-mail address in the ID token: on purpose
+  (`conformIdTokenClaims: false`), because not every app asks userinfo.
+- Warning in `oidcc-ensure-request-with-acr-values-succeeds`, no `acr`: neod states no level of sign-in.
+- Warning in `oidcc-claims-essential`, no name: the `claims` parameter is off, an app gets what its scopes give.
+- Skipped, `oidcc-scope-address`, `oidcc-scope-phone` and `oidcc-scope-all`: the scopes `address` and `phone` are not
+  offered.
+- Skipped, `oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported`: request objects are not taken.
+- Skipped, `oidcc-refresh-token`: no refresh tokens are issued.
+
+Four results are `REVIEW` and need a person's look at a screenshot: in `oidcc-prompt-login` and `oidcc-max-age-1` the
+second visit must show the sign-in page again, and in `oidcc-ensure-registered-redirect-uri` and
+`oidcc-ensure-request-object-with-redirect-uri` the page must refuse with `invalid_redirect_uri`.
 
 ## Measured
 
 On GitHub's `ubuntu-latest` (2026-12-25): the suite takes the throwaway certificate (`CONFORMANCE_SERVER_MTLS` is not
 needed), and its browser finishes the one-button page. A run takes about 3 minutes, under 1 minute of it for the two plans
 (36 test modules).
-
-The warnings and skips the suite reports are not in the two lists yet, so a run still ends as failed.
 
 ## By hand
 
