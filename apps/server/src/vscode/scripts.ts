@@ -15,7 +15,8 @@ import { type CodeServerPin, PINNED_URL_PREFIX } from "./pins.js";
 // data and extensions, a config that says `auth: none`, the log, and `state` with the socket, the mode and the process, so
 // a restarted neo finds the server again) and `~/.local/share/neo/code-server-run/s` (the server's unix socket, in a 0700
 // directory, mode 600). `code-server-data/used-by/` holds one empty file for each user of these folders (`host`, a
-// machine's id, a saved server's id), so that switching a saved server off takes nothing that another one uses.
+// machine's id, a saved server's id, and `before` for folders that were there without any), so that switching a saved
+// server off takes nothing that another one uses.
 //
 // The server listens on that socket and on nothing else: "--auth none" is safe only because no other process, of this
 // user's machine or the network, can open the socket. Only the login user (which neo's ssh is) can; neo reaches it with
@@ -228,6 +229,11 @@ export const PROBE_SCRIPT = `# neo-vscode:probe
 ${PROLOGUE}${OURS}
 mark() {
   case \${1:-} in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
+  # Folders without any mark are from before there were marks, somebody's: that is written down first, and no own mark is
+  # made when it cannot be. A start marks before it installs, so what this user installs is never taken for that.
+  if [ ! -d "$data/used-by" ] && { [ -e "$data" ] || [ -e "$base/code-server" ]; }; then
+    ( umask 077; mkdir -p "$data/used-by" && : > "$data/used-by/before" ) 2>/dev/null || { rmdir "$data/used-by" 2>/dev/null; return 0; }
+  fi
   ( umask 077; mkdir -p "$data/used-by" && : > "$data/used-by/$1" ) 2>/dev/null
   return 0
 }

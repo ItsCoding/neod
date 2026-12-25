@@ -2202,7 +2202,15 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 
 			const neo = `${home}/.local/share/neo`;
 			const binary = `${neo}/code-server/${CODE_SERVER_VERSION}/bin/code-server`;
-			const install = () => {
+			const install = async () => {
+				// as a start does first: the mark, before anything is there (folders without one are taken for somebody's)
+				await claude?.connect();
+				await driver.runScript?.({
+					target: TARGET,
+					script: PROBE_SCRIPT,
+					args: [TARGET, "start"],
+					savedServer: true,
+				});
 				const arch = runSecond(["uname", "-m"]).out.trim();
 				put(binary, FAKE_CODE_SERVER);
 				runSecond(["chmod", "755", binary], as);
@@ -2317,7 +2325,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				expect(keyLine()).toBe(lineWith("restrict,pty,port-forwarding"));
 				await first.exited;
 
-				install();
+				await install();
 				const listener = await listen();
 				await running();
 				expect(serving()).toBe(true);
@@ -2357,7 +2365,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 
 				// the same account used by this computer's own VS Code as well: its folders stay, and it is said
 				expect((await servers.enable(TARGET, who)).on).toBe(true);
-				install();
+				await install();
 				await running();
 				await claude?.connect();
 				await driver.runScript?.({

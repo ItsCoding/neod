@@ -489,6 +489,7 @@ describe("the probe, start and stop scripts", () => {
 		);
 	}
 
+	// running from before there were marks: who else it belongs to is not known, and that is written down too
 	test("a server found running marks who attaches to it, a look without a name does not", async () => {
 		installFakeServer();
 		expect(
@@ -501,7 +502,7 @@ describe("the probe, start and stop scripts", () => {
 		expect(
 			parseAnswer((await run(PROBE_SCRIPT, ["host"], env())).stdout).kind,
 		).toBe("running");
-		expect(readdirSync(users)).toEqual(["host"]);
+		expect(readdirSync(users).sort()).toEqual(["before", "host"]);
 	});
 
 	test("probe says STOPPED with no state file", async () => {
@@ -925,6 +926,39 @@ describe("on a saved server", () => {
 		expect(existsSync(join(neo(), "code-server-data"))).toBe(true);
 	});
 
+	// this computer's or a machine's from before there were marks, or an older neod's: an entry that was pointed at this
+	// account after its switch-on may start VS Code here, and must not take them when it goes
+	test.each([
+		["the editor's data", "code-server-data/extensions"],
+		["only the program", "code-server/9.9.9"],
+	])(
+		"folders that were there without any mark stay, whoever starts and removes (%s)",
+		async (_, folder) => {
+			mkdirSync(join(neo(), folder), { recursive: true });
+			writeFileSync(join(neo(), folder, "theirs"), "x");
+			// twice: the second start finds the marks of the first
+			await run(PROBE_SCRIPT, [ME, "start"], own());
+			await run(PROBE_SCRIPT, [ME, "start"], own());
+			expect(readdirSync(users()).sort()).toEqual(["before", ME]);
+			const result = await run(REMOVE_SCRIPT, [ME], own());
+			expect(parseAnswer(result.stdout)).toMatchObject({ detail: "kept" });
+			expect(existsSync(join(neo(), folder, "theirs"))).toBe(true);
+			// its own mark is gone, the one for what was there stays for the next
+			expect(readdirSync(users())).toEqual(["before"]);
+		},
+	);
+
+	test("a first install that broke off is still this entry's own, and goes with it", async () => {
+		await run(PROBE_SCRIPT, [ME, "start"], own());
+		mkdirSync(join(neo(), "code-server/.tmp.4242"), { recursive: true });
+		// the next try: what lies there now is what this entry's first one left
+		await run(PROBE_SCRIPT, [ME, "start"], own());
+		expect(readdirSync(users())).toEqual([ME]);
+		const result = await run(REMOVE_SCRIPT, [ME], own());
+		expect(parseAnswer(result.stdout)).toMatchObject({ detail: "removed" });
+		expect(existsSync(neo())).toBe(false);
+	});
+
 	test("removal asks for whom", async () => {
 		await startedBy(ME);
 		for (const args of [[], [""], ["*"]]) {
@@ -959,9 +993,9 @@ describe("on a saved server", () => {
 		const elsewhere = join(root, "elsewhere");
 		mkdirSync(elsewhere);
 		writeFileSync(join(elsewhere, "keep"), "x");
-		mkdirSync(neo(), { recursive: true });
-		symlinkSync(elsewhere, join(neo(), "code-server"));
+		// the start's mark comes before anything is installed
 		await run(PROBE_SCRIPT, [ME, "start"], own());
+		symlinkSync(elsewhere, join(neo(), "code-server"));
 		await run(REMOVE_SCRIPT, [ME], own());
 		expect(existsSync(join(neo(), "code-server"))).toBe(false);
 		expect(readdirSync(elsewhere)).toEqual(["keep"]);

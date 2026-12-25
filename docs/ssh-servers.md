@@ -232,8 +232,9 @@ details (**VS Code**), and switching asks for your password (and code). "On this
   file is there and no other, and only when they were not there already as you switched it on. In every other case they
   stay, and the section (or the message of the removal) says so; delete them by hand if nothing needs them. Switching off
   still stops a VS Code that this entry has open, also when another one was using the same program: open it there again.
-  Another neod of an older version leaves no such file: if it first uses the folders after this entry did, neod cannot see
-  it.
+  Folders that are there without any such file (used before these files existed) get one that says so, also after you
+  changed the server's user or address, and no saved server removes them. Another neod of an older version leaves no such
+  file: if it first uses the folders after this entry did, neod cannot see it.
 
 ## What neod leaves on a server
 
