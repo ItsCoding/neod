@@ -58,10 +58,11 @@ export function createScheduleStore(db: Db) {
 		"update schedule_item set result = ? where kind = ? and key = ?",
 	);
 	const again = client.prepare(
-		"update schedule_item set claimed_at = null, at = ?, result = ? where kind = ? and key = ?",
+		"update schedule_item set claimed_at = null, at = ?, result = ?, payload = coalesce(?, payload) where kind = ? and key = ?",
 	);
 	const next = client.prepare(
-		"select min(at) from schedule_item where claimed_at is null",
+		`select min(at) from schedule_item where claimed_at is null
+			and (at > ? or kind not in (select value from json_each(?)))`,
 	);
 	const settle = client.prepare(
 		"update schedule_item set claimed_at = coalesce(claimed_at, ?), result = ? where kind = ? and at <= ? and (claimed_at is null or result is null)",
@@ -120,8 +121,15 @@ export function createScheduleStore(db: Db) {
 			key: string,
 			at: number,
 			result: string | null,
+			payload?: Record<string, string>,
 		): void => {
-			again.run(at, result, kind, key);
+			again.run(
+				at,
+				result,
+				payload ? JSON.stringify(payload) : null,
+				kind,
+				key,
+			);
 		},
 		/** All that was for up to `until` and is not finished counts as `result`. */
 		settle: (
@@ -136,7 +144,8 @@ export function createScheduleStore(db: Db) {
 		unsettled: (kind: string, result: string): void => {
 			unsettled.run(result, kind);
 		},
-		/** The earliest row that is still to be done, or null. */
-		nextAt: (): number | null => next.pluck().get() as number | null,
+		/** The earliest row that is still to be done, or null. Not counted: what `idle` kinds have due at `since`. */
+		nextAt: (since = 0, idle: readonly string[] = []): number | null =>
+			next.pluck().get(since, JSON.stringify(idle)) as number | null,
 	};
 }

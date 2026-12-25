@@ -103,6 +103,26 @@ describe("the scheduler", () => {
 		expect(calls).toBe(2);
 	});
 
+	test("sets no timer for what a handler cannot do now, and one for what comes later", async () => {
+		const { store, scheduler } = make();
+		let calls = 0;
+		scheduler.register("k", async () => {
+			calls++;
+			return false;
+		});
+		store.put("k", "a", 1_000_000, {});
+		scheduler.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(calls).toBe(1);
+		expect(vi.getTimerCount()).toBe(0);
+		store.put("k", "b", 1_000_000 + 30_000, {});
+		scheduler.poke();
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(calls).toBeGreaterThan(1);
+		expect(vi.getTimerCount()).toBe(0);
+		scheduler.stop();
+	});
+
 	test("sees a clock that was set forward within a minute", async () => {
 		const { store, scheduler } = make();
 		const got: string[] = [];
