@@ -63,8 +63,11 @@ export type PageChange =
 	| ({ type: "rewrite"; paragraph: string; version: number } & Written)
 	/** Kept, with its versions, and not read any more. */
 	| { type: "drop"; paragraph: string; version: number }
-	/** A paragraph that is not true any more goes, with its versions. */
-	| { type: "forget"; paragraph: string }
+	/**
+	 * The facts of a hidden paragraph were offered to a run (`mark`: a hash of them). Where each of them stands on a paragraph
+	 * that is read by now, the hidden one goes with its versions; else it is one more try that did not do.
+	 */
+	| { type: "forget"; paragraph: string; mark: string }
 	/** The facts of a dropped paragraph were offered again. */
 	| { type: "again"; paragraph: string }
 	/** `project`: whose run gave the title, and so whose answers say whether it may be sent. */
@@ -99,6 +102,9 @@ export interface UnshownParagraph {
 	dropped: boolean;
 	/** Its facts that are still true and current and that no paragraph that is read rests on. */
 	facts: string[];
+	/** How often they were offered and not written, and the hash of the ones offered then. */
+	missed: number;
+	mark: string | null;
 }
 
 export interface Pages {
@@ -254,6 +260,29 @@ export function createPages(deps: PagesDeps): Pages {
 			: null;
 	}
 
+	/** The facts that stand on a paragraph of the project that is read. */
+	const written = (rows: Row[], known: Known) =>
+		new Set(
+			rows.flatMap((row) =>
+				row.droppedAt === null && truth(row, known)
+					? factIds(row.id, row.version)
+					: [],
+			),
+		);
+	const rowsOf = (project: string) =>
+		db
+			.select()
+			.from(memoryParagraph)
+			.where(eq(memoryParagraph.projectId, project))
+			.orderBy(asc(memoryParagraph.createdAt), sql`rowid`)
+			.all();
+	/** Of a paragraph's facts those that are on no page: still true and current. */
+	const owed = (row: Row, read: Set<string>, known: Known) =>
+		factIds(row.id, row.version).filter(
+			(id) =>
+				holding(id, row.projectId, known)?.state === "current" && !read.has(id),
+		);
+
 	/** The facts of a paragraph; null: it is not true any more. */
 	function truth(row: Row, known: Known): MemoryFact[] | null {
 		const cited = factIds(row.id, row.version).flatMap(
@@ -376,8 +405,20 @@ export function createPages(deps: PagesDeps): Pages {
 		if (!row) return null;
 		const its = eq(memoryParagraph.id, row.id);
 		if (change.type === "forget") {
+			const known: Known = new Map();
 			// only one that is still hidden
-			if (row.droppedAt !== null || truth(row, new Map())) return null;
+			if (row.droppedAt !== null || truth(row, known)) return null;
+			const read = written(rowsOf(row.projectId), known);
+			if (owed(row, read, known).length > 0) {
+				db.update(memoryParagraph)
+					.set({
+						missed: row.missedMark === change.mark ? row.missed + 1 : 1,
+						missedMark: change.mark,
+					})
+					.where(its)
+					.run();
+				return null;
+			}
 			db.delete(memoryParagraph).where(its).run();
 			return row.pageId;
 		}
@@ -467,28 +508,22 @@ export function createPages(deps: PagesDeps): Pages {
 
 		unshown(project) {
 			const known: Known = new Map();
-			const rows = db
-				.select()
-				.from(memoryParagraph)
-				.where(eq(memoryParagraph.projectId, project))
-				.orderBy(asc(memoryParagraph.createdAt), sql`rowid`)
-				.all();
-			const read = new Set(
-				rows.flatMap((row) =>
-					row.droppedAt === null && truth(row, known)
-						? factIds(row.id, row.version)
-						: [],
-				),
-			);
+			const rows = rowsOf(project);
+			const read = written(rows, known);
 			return rows.flatMap((row) => {
 				const dropped = row.droppedAt !== null;
 				if (dropped ? row.againAt !== null : truth(row, known)) return [];
-				// one that stands on a paragraph that is read would be written twice
-				const still = factIds(row.id, row.version).filter(
-					(id) =>
-						holding(id, project, known)?.state === "current" && !read.has(id),
-				);
-				return [{ id: row.id, page: row.pageId, dropped, facts: still }];
+				return [
+					{
+						id: row.id,
+						page: row.pageId,
+						dropped,
+						// one that stands on a paragraph that is read would be written twice
+						facts: owed(row, read, known),
+						missed: row.missed,
+						mark: row.missedMark,
+					},
+				];
 			});
 		},
 
@@ -604,6 +639,9 @@ export function createPages(deps: PagesDeps): Pages {
 									links: [],
 								}),
 								changedAt: clock(),
+								// a hash of the facts that were offered may hold one that is gone
+								missed: 0,
+								missedMark: null,
 							})
 							.where(eq(memoryParagraph.id, id))
 							.run();

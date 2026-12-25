@@ -257,8 +257,15 @@ describe("paragraphs", () => {
 		h.facts.end(ended.id);
 		h.facts.delete([gone.id]);
 		expect(h.pages.unshown("p1")).toEqual([
-			{ id: a, page: page.id, dropped: false, facts: [good.id] },
-			{ id: b, page: page.id, dropped: false, facts: [] },
+			{
+				id: a,
+				page: page.id,
+				dropped: false,
+				facts: [good.id],
+				missed: 0,
+				mark: null,
+			},
+			expect.objectContaining({ id: b, dropped: false, facts: [] }),
 			expect.objectContaining({ facts: [] }),
 		]);
 		expect(h.pages.unshown("p2")).toEqual([]);
@@ -271,7 +278,7 @@ describe("paragraphs", () => {
 		h.paragraph(page.id, "p1", "Stays.", [shared]);
 		const id = h.paragraph(page.id, "p1", "Goes.", [alone, shared]);
 		h.pages.apply([{ type: "drop", paragraph: id, version: 1 }], "run2");
-		expect(h.pages.unshown("p1")).toEqual([
+		expect(h.pages.unshown("p1")).toMatchObject([
 			{ id, page: page.id, dropped: true, facts: [alone.id] },
 		]);
 		const version = h.pages.page(page.id)?.version;
@@ -293,7 +300,11 @@ describe("paragraphs", () => {
 		h.pages.apply([{ type: "drop", paragraph: dropped, version: 1 }], "run2");
 		h.facts.markWrong([a.id]);
 		const forget = [hidden, shown, dropped].map(
-			(paragraph): ParagraphChange => ({ type: "forget", paragraph }),
+			(paragraph): ParagraphChange => ({
+				type: "forget",
+				paragraph,
+				mark: "m1",
+			}),
 		);
 		expect(h.pages.apply(forget, "run3")).toEqual([page.id]);
 		expect(

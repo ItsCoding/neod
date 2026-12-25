@@ -309,9 +309,13 @@ describe("what is taken from an answer", () => {
 	});
 
 	test("hidden and dropped paragraphs whose facts were sent are tidied up", () => {
-		const input = { ...sent, forget: ["g-hidden"], again: ["g-dropped"] };
+		const input = {
+			...sent,
+			forget: [{ id: "g-hidden", mark: "m1" }],
+			again: ["g-dropped"],
+		};
 		expect(accept({}, input)).toEqual([
-			{ type: "forget", paragraph: "g-hidden" },
+			{ type: "forget", paragraph: "g-hidden", mark: "m1" },
 			{ type: "again", paragraph: "g-dropped" },
 		]);
 		// not after an answer of another shape

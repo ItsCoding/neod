@@ -26,7 +26,7 @@ export interface WriteSent {
 	>[];
 	removed: string[];
 	pages: WriteInput["pages"];
-	forget: string[];
+	forget: WriteInput["forget"];
 	again: string[];
 }
 
@@ -167,10 +167,10 @@ export function acceptWrite(
 		changes.push({ type: "title", page: page.id, project, title });
 	}
 
-	// paragraphs that are not read and whose facts were in the request: tidied up once it was answered
+	// paragraphs that are not read and whose facts were in the request: looked at once it was answered, after what it writes
 	if (Array.isArray(paragraphs)) {
-		for (const paragraph of input.forget)
-			changes.push({ type: "forget", paragraph });
+		for (const { id, mark } of input.forget)
+			changes.push({ type: "forget", paragraph: id, mark });
 		for (const paragraph of input.again)
 			changes.push({ type: "again", paragraph });
 	}

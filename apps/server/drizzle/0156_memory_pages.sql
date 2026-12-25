@@ -7,7 +7,8 @@
 -- A paragraph shows while every fact of its current `version` holds; `written_by`: `run`, or `assistant`. Older versions
 -- are kept in `memory_paragraph_version`, the facts of every version in `memory_paragraph_fact`. No reference to a fact:
 -- a missing one hides the paragraph. `dropped_at`: a run took it out; it is kept, with its versions, and not read.
--- `again_at`: the facts of a dropped one were offered to a run again.
+-- `again_at`: the facts of a dropped one were offered to a run again. `missed`: how often the facts of a hidden one were
+-- offered and not written; `missed_mark`: a hash of the facts offered then, so that a change of them counts anew.
 CREATE TABLE IF NOT EXISTS `memory_page` (
 	`id` text PRIMARY KEY NOT NULL,
 	`note_id` text NOT NULL,
@@ -37,7 +38,9 @@ CREATE TABLE IF NOT EXISTS `memory_paragraph` (
 	`changed_at` integer NOT NULL,
 	`inserted_at` integer,
 	`dropped_at` integer,
-	`again_at` integer
+	`again_at` integer,
+	`missed` integer DEFAULT 0 NOT NULL,
+	`missed_mark` text
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_paragraph_page_idx` ON `memory_paragraph` (`page_id`);
@@ -107,6 +110,7 @@ CREATE TABLE IF NOT EXISTS `memory_run_source` (
 	`n` integer NOT NULL,
 	`ref` text NOT NULL,
 	`version` integer,
+	`mark` text,
 	PRIMARY KEY(`custom_id`, `kind`, `n`)
 );
 --> statement-breakpoint

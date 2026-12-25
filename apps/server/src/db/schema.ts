@@ -3409,6 +3409,9 @@ export const memoryParagraph = sqliteTable(
 		droppedAt: integer("dropped_at"),
 		/** When the facts of a dropped one were offered to a run again. */
 		againAt: integer("again_at"),
+		/** How often the facts of a hidden one were offered and not written, and a hash of those facts. */
+		missed: integer("missed").notNull().default(0),
+		missedMark: text("missed_mark"),
 	},
 	(table) => [
 		index("memory_paragraph_page_idx").on(table.pageId),
@@ -3499,6 +3502,8 @@ export const memoryRunSource = sqliteTable(
 		ref: text("ref").notNull(),
 		/** A paragraph's, when it was sent. */
 		version: integer("version"),
+		/** Of a `forget`: a hash of the facts offered with it. */
+		mark: text("mark"),
 	},
 	(table) => [primaryKey({ columns: [table.customId, table.kind, table.n] })],
 );

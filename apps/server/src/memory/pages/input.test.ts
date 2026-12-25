@@ -6,6 +6,7 @@ import {
 	memoryParagraph,
 	memoryProject,
 } from "../../db/schema.js";
+import { acceptWrite } from "./accept.js";
 import {
 	type CollectDeps,
 	type Cursor,
@@ -14,6 +15,7 @@ import {
 	mayWriteFrom,
 } from "./input.js";
 import { writeRequest } from "./prompt.js";
+import type { ParagraphChange } from "./store.js";
 import { makePages, type PagesHarness } from "./test-support.js";
 
 let h: PagesHarness;
@@ -446,6 +448,31 @@ describe("paragraphs that are not read any more", () => {
 		const id = h.paragraph(page.id, "p1", "zzmarker both.", [bad, good]);
 		return { page, bad, good, id };
 	};
+	/** An answer that writes what is named and nothing else, taken and applied as a run does it. */
+	const answer = (
+		input: ReturnType<typeof must>["input"],
+		written: string[],
+		run = "run2",
+	) => {
+		const paragraphs = written.map((factId) => ({
+			page: 0,
+			newPage: null,
+			replaces: null,
+			text: `Again: ${factId}`,
+			sources: [input.facts.find((f) => f.id === factId)?.n],
+			links: [],
+		}));
+		const changes = acceptWrite(input, { paragraphs, drop: [] }, "p1");
+		h.pages.apply(changes as ParagraphChange[], run);
+	};
+	const rows = () =>
+		h.db
+			.select()
+			.from(memoryParagraph)
+			.all()
+			.map((row) => row.id);
+	const offered = (input: ReturnType<typeof must>["input"]) =>
+		input.forget.map((f) => f.id);
 	const cases: [string, (bad: string) => void][] = [
 		["wrong", (bad) => void h.facts.markWrong([bad])],
 		["deleted", (bad) => void h.facts.delete([bad])],
@@ -459,12 +486,97 @@ describe("paragraphs that are not read any more", () => {
 			spoil(bad.id);
 			const { input, next } = must(read);
 			expect(input.facts.map((f) => f.id)).toEqual([good.id]);
-			expect(input.forget).toEqual([id]);
+			expect(offered(input)).toEqual([id]);
 			expect(input.paragraphs).toEqual([]);
 			expect(JSON.stringify(input)).not.toContain("zzmarker");
-			h.pages.apply([{ type: "forget", paragraph: id }], "run2");
+			answer(input, [good.id]);
+			expect(rows()).not.toContain(id);
 			expect(collect(next)).toBeNull();
 		});
+
+	/** `count` paragraphs on a fact that is then wrong and one that holds, the project read up to then. */
+	const many = (count: number) => {
+		const page = own("p1");
+		const made = Array.from({ length: count }, (_, i) => {
+			const bad = h.fact("p1", `zzmarker bad ${i}`);
+			const good = h.fact("p1", `The bed number ${i} is planted`);
+			const id = h.paragraph(page.id, "p1", "zzmarker both.", [bad, good]);
+			return { bad, good, id };
+		});
+		const read = must().next;
+		h.now.value += 1;
+		h.facts.markWrong(made.map((m) => m.bad.id));
+		return { made, read };
+	};
+
+	test("at most six are offered at a time, the oldest first, and only those written again go", () => {
+		const { made, read } = many(8);
+		const first = must(read);
+		expect(offered(first.input)).toEqual(made.slice(0, 6).map((m) => m.id));
+		expect(first.input.facts).toHaveLength(6);
+		answer(first.input, [
+			made[0]?.good.id as string,
+			made[2]?.good.id as string,
+		]);
+		expect(rows()).not.toContain(made[0]?.id);
+		expect(rows()).not.toContain(made[2]?.id);
+		expect(rows()).toContain(made[1]?.id);
+		expect(offered(must(first.next).input)).toEqual(
+			[1, 3, 4, 5, 6, 7].map((i) => made[i]?.id),
+		);
+	});
+
+	test("what a model leaves out three times rests, until something about its facts changes", () => {
+		const { made, read } = many(1);
+		const only = made[0] as (typeof made)[number];
+		for (let night = 0; night < 3; night++)
+			answer(must(read).input, [], `run${night}`);
+		expect(rows()).toContain(only.id);
+		expect(collect(read)).toBeNull();
+		// it takes none of the places of the others
+		h.now.value += 1;
+		h.fact("p1", "The hedge is cut in June");
+		expect(must(read).input.forget).toEqual([]);
+		h.now.value += 1;
+		h.facts.correct(only.good.id, "The bed number 0 is sown");
+		expect(offered(must(read).input)).toEqual([only.id]);
+	});
+
+	test("an answer that never came counts as no try", () => {
+		const { made, read } = many(1);
+		for (let night = 0; night < 5; night++) must(read);
+		expect(offered(must(read).input)).toEqual([made[0]?.id]);
+	});
+
+	test("one with a fact that stays home waits for it, and offers the rest once", () => {
+		answered("d1", "yes");
+		answered("d2", "yes");
+		const page = own("p1");
+		const bad = h.fact("p1", "zzmarker bad");
+		const near = from("d1", "The pond is filled in May");
+		const far = from("d2", "The hedge is cut in June");
+		const id = h.paragraph(page.id, "p1", "All.", [bad, near, far]);
+		const read = must().next;
+		h.now.value += 1;
+		h.facts.markWrong([bad.id]);
+		const say = (now: "yes" | "no") =>
+			h.db
+				.update(memoryAnswer)
+				.set({ answer: now })
+				.where(eq(memoryAnswer.deviceId, "d2"))
+				.run();
+		say("no");
+		const first = must(read);
+		expect(first.input.facts.map((f) => f.id)).toEqual([near.id]);
+		answer(first.input, [near.id]);
+		expect(rows()).toContain(id);
+		expect(collect(first.next)).toBeNull();
+		say("yes");
+		const second = must(first.next);
+		expect(second.input.facts.map((f) => f.id)).toContain(far.id);
+		answer(second.input, [far.id], "run3");
+		expect(rows()).not.toContain(id);
+	});
 
 	test("one with a held-back fact too", () => {
 		const page = own("p1");
@@ -477,7 +589,7 @@ describe("paragraphs that are not read any more", () => {
 		const id = h.paragraph(page.id, "p1", "Both.", [held, good]);
 		const { input, next } = must(read);
 		expect(input.facts.map((f) => f.id)).toEqual([good.id]);
-		expect(input.forget).toEqual([id]);
+		expect(offered(input)).toEqual([id]);
 		expect(next).toEqual(read);
 	});
 
@@ -550,7 +662,7 @@ describe("paragraphs that are not read any more", () => {
 		notes.delete(page.noteId);
 		expect(collect(read)).toBeNull();
 		notes.set(page.noteId, "p1");
-		expect(must(read).input.forget).toEqual([id]);
+		expect(offered(must(read).input)).toEqual([id]);
 		// deleted for good, its facts have another page to go to
 		h.pages.gone(page.id);
 		notes.delete(page.noteId);
@@ -571,7 +683,7 @@ describe("paragraphs that are not read any more", () => {
 		h.now.value += 1;
 		const fresh = h.fact("p1", "The hedge is cut in June");
 		const { input } = must(read);
-		expect(input.forget).toEqual([id]);
+		expect(offered(input)).toEqual([id]);
 		// "shared" rides along with the paragraph it stands on
 		expect(input.paragraphs.map((p) => p.text)).toEqual(["About the pond."]);
 		expect(input.facts.map((f) => f.id)).toEqual([shared.id, fresh.id]);

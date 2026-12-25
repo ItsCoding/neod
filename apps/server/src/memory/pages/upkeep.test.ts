@@ -85,7 +85,7 @@ describe("facts that were deleted", () => {
 		expect(versions(id)).toEqual([]);
 		expect(h.pages.history(id).map((v) => v.text)).toEqual([""]);
 		// what still holds is offered again
-		expect(h.pages.unshown("p1")).toEqual([
+		expect(h.pages.unshown("p1")).toMatchObject([
 			{ id, page: page.id, dropped: false, facts: [two.id] },
 		]);
 		// and a second time changes nothing

@@ -1,6 +1,7 @@
 import {
 	dayIn,
 	MEMORY_PAGE_TITLE_MAX,
+	MEMORY_PARAGRAPHS_PER_ANSWER,
 	MEMORY_RULES_MAX,
 	MEMORY_UNTITLED_TOPIC,
 	type MemoryFact,
@@ -37,6 +38,10 @@ import type {
 
 export const PAGE_FACTS_MAX = 150;
 export const PAGE_CHARS_MAX = 60_000;
+/** Of the hidden paragraphs, how many one request offers the facts of: about half of what an answer may hold. */
+export const PAGE_HIDDEN_MAX = MEMORY_PARAGRAPHS_PER_ANSWER / 2;
+/** After so many answers that did not write them, the facts of a hidden paragraph rest until something about them changes. */
+export const PAGE_HIDDEN_TRIES = 3;
 /** Of the topic pages, how many titles go along. */
 const TOPICS_MAX = 100;
 const REMOVED_CHARS = 6000;
@@ -80,8 +85,11 @@ export interface WriteInput {
 		renamable: boolean;
 	}[];
 	rules: string;
-	/** Not sent: hidden paragraphs whose facts are in `facts` again. They go once the answer is applied. */
-	forget: string[];
+	/**
+	 * Not sent: hidden paragraphs whose facts are in `facts` again, `mark` a hash of those. One goes once its facts stand on a
+	 * page again.
+	 */
+	forget: { id: string; mark: string }[];
 	/** Not sent: dropped paragraphs whose facts are in `facts` again, so that they are offered once. */
 	again: string[];
 }
@@ -312,28 +320,52 @@ export function collectWrite(
 
 	// the facts of paragraphs that are not read any more, all of one or none
 	let news = 0;
-	const offerAgain = (items: UnshownParagraph[]) =>
-		items.flatMap((item) => {
-			const more = unchosen(item.facts);
+	/** What the facts of a paragraph that may go are now: a change of them, or of which may go, makes another. */
+	const markOf = (ids: string[]) =>
+		memoryTextHash(
+			JSON.stringify(
+				ids.flatMap((id) => {
+					const fact = factOf(id);
+					return fact && goes(fact) ? [[id, fact.level, fact.text]] : [];
+				}),
+			),
+		);
+	/** `most`: of those that bring facts, how many at most. */
+	const offerAgain = (items: UnshownParagraph[], most: number) => {
+		const offered: { id: string; mark: string; given: number }[] = [];
+		let bringing = 0;
+		for (const item of items) {
+			const mark = markOf(item.facts);
+			const may = item.facts.filter((id) => {
+				const fact = factOf(id);
+				return fact !== undefined && goes(fact);
+			});
+			// one whose facts all stay home is left, for the day they may go
+			if (item.facts.length > 0) {
+				if (may.length === 0 || bringing >= most) continue;
+				if (item.missed >= PAGE_HIDDEN_TRIES && item.mark === mark) continue;
+			}
+			const more = unchosen(may);
 			const cost = more.reduce((sum, fact) => sum + costOf(fact), 0);
 			if (
 				size + cost > PAGE_CHARS_MAX ||
 				chosen.size + more.length > PAGE_FACTS_MAX
 			)
-				return [];
+				continue;
 			size += cost;
 			for (const fact of more) chosen.set(fact.id, fact);
-			const given = item.facts.filter((id) => chosen.has(id)).length;
-			// one whose facts all stay home is left, for the day they may go
-			if (given === 0 && item.facts.length > 0) return [];
-			return [{ id: item.id, given }];
-		});
+			if (may.length > 0) bringing++;
+			offered.push({ id: item.id, mark, given: may.length });
+		}
+		return offered;
+	};
 	/** Its page is in the trash: left as it is, so that taking the page back brings it back. */
 	const away = (item: UnshownParagraph) =>
 		!numberOf.has(item.page) && pages.page(item.page)?.goneAt === null;
 	// what disappeared from a page is news by itself; what the owner took stays theirs, and is left alone
 	const forget = offerAgain(
 		unshown.filter((p) => !p.dropped && !took.has(p.id) && !away(p)),
+		PAGE_HIDDEN_MAX,
 	);
 	for (const item of forget) news += item.given;
 
@@ -374,6 +406,7 @@ export function collectWrite(
 	// last, in what room is left: they start no run and hold back nothing new
 	const again = offerAgain(
 		unshown.filter((p) => p.dropped && !took.has(p.id) && !away(p)),
+		Number.POSITIVE_INFINITY,
 	);
 
 	return {
@@ -393,7 +426,7 @@ export function collectWrite(
 			removed,
 			pages: listed,
 			rules,
-			forget: forget.map((item) => item.id),
+			forget: forget.map(({ id, mark }) => ({ id, mark })),
 			again: again.map((item) => item.id),
 		},
 		next: place,
