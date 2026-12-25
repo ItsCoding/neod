@@ -23,6 +23,7 @@ import {
 	notReached,
 	otherController,
 	useTurn,
+	watchForget,
 	whereOf,
 } from "./close-ask";
 import { sessionsKey } from "./queries";
@@ -259,10 +260,13 @@ export function useWindowClose({
 				);
 				continue;
 			}
+			const forgotten = watchForget(session.id);
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id: session.id });
 				killed.push(session.id);
 			} catch (error) {
+				// closed meanwhile: that it was not killed is what the owner chose
+				if (forgotten()) continue;
 				fail(session, killFailure(error));
 				if (notReached(error)) unreached.push(session.id);
 			}

@@ -42,10 +42,29 @@ export const whereOf = (
 	session: TerminalSession,
 ): string => context?.group.away ?? context?.group.label ?? session.target;
 
+/** How often each session was taken off the list in this page (or is being taken off). */
+const forgets = new Map<string, number>();
+
 /** Takes a running session off neod's list without ending it. Nothing is ended later either. */
 export const forgetSession = async (id: string): Promise<void> => {
-	await trpcClient.terminal.sessions.remove.mutate({ id, forget: true });
+	const before = forgets.get(id) ?? 0;
+	forgets.set(id, before + 1);
+	try {
+		await trpcClient.terminal.sessions.remove.mutate({ id, forget: true });
+	} catch (error) {
+		forgets.set(id, before);
+		throw error;
+	}
 };
+
+/**
+ * Asked before a kill: whether the session was taken off the list since. Such a kill, when it fails, has nothing left to
+ * say: the owner closed the session knowing that it may run on.
+ */
+export function watchForget(id: string): () => boolean {
+	const before = forgets.get(id) ?? 0;
+	return () => (forgets.get(id) ?? 0) !== before;
+}
 
 /**
  * Whether the question something was started for is still on screen when that comes back: `start()` gives the check,
@@ -91,11 +110,12 @@ export function useCloseCalls() {
 			failed: (error: unknown) => void,
 		): Promise<boolean> => {
 			const still = turn.start();
+			const forgotten = watchForget(id);
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id });
 			} catch (error) {
 				if (still()) failed(error);
-				else
+				else if (!forgotten())
 					toast(`“${name}” was not killed`, {
 						kind: "error",
 						sub: killFailure(error),

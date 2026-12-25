@@ -965,6 +965,45 @@ describe("closing a terminal window", () => {
 		JSON.parse(localStorage.getItem("neo-terminal-windows:v1") ?? "{}").windows
 			?.main?.tabs ?? [];
 
+	it("Close session after the window's hanging kill was left: no toast says later that it was not killed", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs([]);
+		let fail: (error: Error) => void = () => {};
+		mocks.kill.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		mocks.remove.mockResolvedValue({ ok: true });
+		const closing = w.requestClose();
+		await user.click(
+			await screen.findByRole("button", { name: "Kill session and close" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(await closing).toBe(false);
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, (list: TerminalSession[]) =>
+				list.map((s) =>
+					s.id === ID
+						? {
+								...s,
+								target: "vm-web",
+								answering: { state: "silent", retrySeconds: 30 },
+							}
+						: s,
+				),
+			);
+		});
+		await user.click(
+			await screen.findByRole("button", { name: "Close session" }),
+		);
+		await waitFor(() =>
+			expect(mocks.remove).toHaveBeenCalledWith({ id: ID, forget: true }),
+		);
+		await act(async () => fail(new Error("still no answer")));
+		expect(screen.queryByText("“build” was not killed")).toBeNull();
+	});
+
 	it("asks once about all sessions of the window, with Close window as the default", async () => {
 		const user = userEvent.setup();
 		const w = await twoTabs();
@@ -4030,5 +4069,29 @@ describe("a computer that does not answer", () => {
 		await act(async () => fail(new Error("still no answer")));
 		expect(await screen.findByText("“build” was not killed")).toBeTruthy();
 		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("Close session while the kill hangs: no toast says later that it was not killed", async () => {
+		mocks.list.mockResolvedValue(onVm());
+		const { router } = await open();
+		await screen.findByText(/^Connected/);
+		let fail: (error: Error) => void = () => {};
+		mocks.kill.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		await press("Close build");
+		await press("Kill session and close");
+		listNow(onVm({ answering: silent }));
+		// the dialog changes its buttons; what is behind it cannot be reached meanwhile
+		await userEvent
+			.setup()
+			.click(await screen.findByRole("button", { name: "Close session" }));
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+		);
+		await act(async () => fail(new Error("still no answer")));
+		expect(screen.queryByText("“build” was not killed")).toBeNull();
 	});
 });
