@@ -1336,7 +1336,7 @@ export async function runNeo(
 	if (
 		command === "device" &&
 		((sub === "list" && rest.length === 0) ||
-			(sub === "approve" && rest.length <= 1) ||
+			(sub === "approve" && (rest[0] !== "--button" || rest.length === 1)) ||
 			(sub === "revoke" && rest.length === 1 && rest[0] !== undefined))
 	) {
 		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
@@ -1362,10 +1362,11 @@ export async function runNeo(
 				return EXIT.done;
 			}
 			if (sub === "approve") {
+				// the page shows the code in two groups: typed with the space between, it comes as two arguments
 				const approved =
 					rest[0] === "--button"
 						? devices.approve("button")
-						: devices.approve("cli", rest[0]);
+						: devices.approve("cli", rest.join("") || undefined);
 				if (!approved) {
 					io.err("Nothing is waiting.");
 					return EXIT.nothing;

@@ -430,6 +430,15 @@ describe("neo device", () => {
 		).toBe("approved");
 	});
 
+	test("approve takes the code typed in the two groups the page shows", async () => {
+		const { db, run, out } = await fixture();
+		const { code } = waiting(db, "cli");
+		expect(
+			await run("device", "approve", code.slice(0, 3), code.slice(3)),
+		).toBe(EXIT.done);
+		expect(out).toEqual(["Approved Safari on macOS (tailscale)."]);
+	});
+
 	test("approve without or with a wrong code approves nothing", async () => {
 		const { db, run, out, err } = await fixture();
 		const { challenge, code } = waiting(db, "cli");
@@ -529,7 +538,7 @@ describe("neo device", () => {
 		const { run, err } = await fixture();
 		expect(await run("device")).toBe(EXIT.usage);
 		expect(await run("device", "list", "now")).toBe(EXIT.usage);
-		expect(await run("device", "approve", "a", "b")).toBe(EXIT.usage);
+		expect(await run("device", "approve", "--button", "b")).toBe(EXIT.usage);
 		expect(await run("device", "revoke")).toBe(EXIT.usage);
 		expect(await run("device", "revoke", "a", "b")).toBe(EXIT.usage);
 		expect(await run("device", "wipe")).toBe(EXIT.usage);
