@@ -16,6 +16,7 @@ import {
 	type KeptFor,
 	type Known,
 	sendKept,
+	setNoChanges,
 	stopSender,
 } from "./unsent";
 
@@ -35,6 +36,10 @@ export type NoteDocOptions = {
 
 /** How long the editor waits for the first connection before it says so and offers "Try again" (design rule 6). */
 export const CONNECT_TIMEOUT_MS = 15_000;
+
+/** How long typed text may stay unconfirmed before the status line says so, and how often it is asked for meanwhile. */
+const LATE_MS = 5_000;
+const BEAT_MS = 2_000;
 
 /** The Yjs document, awareness and the provider settings of one open note. */
 export type NoteDoc = {
@@ -79,6 +84,10 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	const [edited, setEdited] = useState(false);
 	/** This browser would not store the copy of what is not sent. */
 	const [onlyHere, setOnlyHere] = useState(false);
+	/** Something typed was not confirmed in time. */
+	const [late, setLate] = useState(false);
+	/** The server drops this page's changes, and whether some are waiting for that to end. */
+	const [dropped, setDropped] = useState<"kept" | "nothing" | null>(null);
 	const { createSocket, backoff, url, readOnly = false } = options;
 	const belongsTo = useRef(options.belongsTo);
 	belongsTo.current = options.belongsTo;
@@ -103,10 +112,35 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		if (!readOnly && before?.pending) keeper.typed();
 		let synced = false;
 		let ask = () => {};
+		let noChanges = false;
 		const asker = createAsker(
 			() => ask(),
-			() => synced && keeper.pending,
+			() => synced && (keeper.pending || noChanges),
 		);
+		// Typing puts the asker off again and again: this asks while it goes on, and says when no confirmation comes.
+		let lateTimer: ReturnType<typeof setTimeout> | undefined;
+		let beat: ReturnType<typeof setInterval> | undefined;
+		const settle = () => {
+			clearTimeout(lateTimer);
+			clearInterval(beat);
+			lateTimer = undefined;
+			setLate(false);
+		};
+		const watch = () => {
+			if (lateTimer !== undefined || noChanges) return;
+			lateTimer = setTimeout(() => setLate(true), LATE_MS);
+			beat = setInterval(() => ask(), BEAT_MS);
+		};
+		const access = (may: boolean) => {
+			noChanges = !may;
+			if (noChanges) {
+				settle();
+				keeper.flush();
+				asker.soon();
+			}
+			setNoChanges(noteId, noChanges);
+			setDropped(may ? null : keeper.pending ? "kept" : "nothing");
+		};
 		// an edit of this page, not what came from the server or from the document before
 		// What the server sends may take away what was typed here and it has not confirmed. Each check belongs to its
 		// transaction: the editor's binding opens one of its own while it applies what came.
@@ -123,7 +157,10 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			if (!transaction.local || readOnly) return;
 			setEdited(true);
 			keeper.typed();
-			if (synced) asker.soon();
+			if (synced) {
+				asker.soon();
+				watch();
+			}
 		});
 		window.addEventListener("pagehide", keeper.flush);
 		const awareness = new Awareness(ydoc);
@@ -144,6 +181,8 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 						synced = next === "synced";
 						if (!synced) {
 							asker.stop();
+							settle();
+							access(true);
 							if (next === "too-big") keeper.refused();
 							else keeper.flush();
 							return;
@@ -159,9 +198,15 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 						ask = question;
 					},
 					onHeld: () => {
-						asker.stop();
+						settle();
+						if (!noChanges) asker.stop();
 						keeper.confirmed();
 					},
+					onAnswer: (newer: boolean) => {
+						settle();
+						if (newer && keeper.pending) watch();
+					},
+					onAccess: access,
 					createSocket,
 					backoff,
 				},
@@ -176,6 +221,8 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 				held: keeper.held,
 			};
 			asker.stop();
+			settle();
+			setNoChanges(noteId, false);
 			window.removeEventListener("pagehide", keeper.flush);
 			keeper.flush();
 			// Closed before the server said it has it: sent without the editor.
@@ -208,7 +255,16 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	}, []);
 
 	return useMemo(
-		() => ({ doc, state, timedOut, retry, unsent, onlyHere }),
-		[doc, state, timedOut, retry, unsent, onlyHere],
+		() => ({
+			doc,
+			state,
+			timedOut,
+			retry,
+			unsent,
+			onlyHere,
+			noChanges: dropped !== null,
+			unconfirmed: late || dropped === "kept",
+		}),
+		[doc, state, timedOut, retry, unsent, onlyHere, late, dropped],
 	);
 }

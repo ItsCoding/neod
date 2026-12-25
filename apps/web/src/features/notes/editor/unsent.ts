@@ -70,6 +70,16 @@ const changed = () => {
 
 export { changed as notifyUnsent };
 
+/** Pages whose changes the server says it drops: what is kept of them is shown as not sent. */
+const noChanges = new Set<string>();
+export const takesNoChanges = (noteId: string) => noChanges.has(noteId);
+export function setNoChanges(noteId: string, on: boolean): void {
+	if (noChanges.has(noteId) === on) return;
+	if (on) noChanges.add(noteId);
+	else noChanges.delete(noteId);
+	changed();
+}
+
 /** What this window kept before it knew which Notes this is: told when it does, to say so on it. */
 const placed: ((place: string) => void)[] = [];
 export const whenPlaced = (stamp: (place: string) => void) =>
@@ -775,6 +785,7 @@ export function sendKept(noteId: string, options: SendOptions = {}): void {
 					ask = question;
 				},
 				serverHas: keeper.serverHas,
+				onAccess: (may) => setNoChanges(noteId, !may),
 				onHeld: () => {
 					keeper.confirmed();
 					stopSender(noteId);
