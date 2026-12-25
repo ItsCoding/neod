@@ -41,7 +41,8 @@ import {
 	useThing,
 } from "../../things/react";
 import { isSelf, THING_INFO } from "../../things/words";
-import { cardToMention, refocus, setCard } from "../mention-transforms";
+import { focusText } from "../focus-text";
+import { cardToMention, setCard } from "../mention-transforms";
 import "./mentions.css";
 
 const factText = (fact: NotesThingFact) =>
@@ -155,7 +156,7 @@ function CardBody({
 			onKeyDown={(event) => {
 				if (event.key !== "Escape" || event.defaultPrevented) return;
 				event.preventDefault();
-				refocus(editor as never);
+				focusText(editor as never);
 			}}
 			role="group"
 		>

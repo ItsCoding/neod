@@ -1,6 +1,7 @@
 // The chip of a date in a line, and the field that changes its day.
+
 import { CalendarIcon } from "lucide-react";
-import { type Path, PathApi, type TElement } from "platejs";
+import { PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
@@ -9,7 +10,6 @@ import {
 	useSelected,
 } from "platejs/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import {
 	Popover,
 	PopoverContent,
@@ -18,6 +18,7 @@ import {
 import { useNoteEditorEnv } from "../context";
 import { formatDay, fullDay, isDay, setDay } from "../date-chip";
 import { sideOf, sourceOf } from "../drawn-transforms";
+import { focusText } from "../focus-text";
 import "./text.css";
 
 export function DateElement(props: PlateElementProps) {
@@ -63,27 +64,20 @@ export function DateElement(props: PlateElementProps) {
 		};
 	}, []);
 
-	// Closed with a key: the cursor goes on after the date.
+	// Closed with a key: the cursor goes on after the date, at once. The popover is on the screen for a moment longer
+	// (it fades out) and only then would give the keyboard back, with what was typed meanwhile gone.
 	const byKey = useRef(false);
-	const goPast = (at: Path | undefined) => {
+	const leaveByKey = () => {
+		byKey.current = true;
+		const at = commit() ?? editor.api.findPath(element);
+		setOpen(false);
 		const after = at && editor.api.start(PathApi.next(at));
 		if (after) editor.tf.select(after);
-		editor.tf.focus();
-	};
-	const goOn = (event: Event) => {
-		if (!byKey.current) return;
-		byKey.current = false;
-		event.preventDefault();
-		goPast(editor.api.findPath(element));
+		focusText(editor);
 	};
 	const close = () => {
-		const at = commit();
+		commit();
 		setOpen(false);
-		// A new element stands there now: this one, with its field, is gone before it could move the cursor on.
-		if (at && byKey.current) {
-			byKey.current = false;
-			setTimeout(() => goPast(at), 0);
-		}
 	};
 
 	// Only a comparison of versions has two days.
@@ -121,7 +115,11 @@ export function DateElement(props: PlateElementProps) {
 				</span>
 			) : (
 				<Popover
-					onOpenChange={(next) => (next ? setOpen(true) : close())}
+					onOpenChange={(next) => {
+						if (!next) return close();
+						byKey.current = false;
+						setOpen(true);
+					}}
 					open={open}
 				>
 					<PopoverTrigger asChild>
@@ -137,9 +135,13 @@ export function DateElement(props: PlateElementProps) {
 					<PopoverContent
 						align="start"
 						className="w-auto p-2"
-						onCloseAutoFocus={goOn}
-						onEscapeKeyDown={() => {
-							byKey.current = true;
+						// The keyboard is in the text already: not back to the date's button.
+						onCloseAutoFocus={(event) => {
+							if (byKey.current) event.preventDefault();
+						}}
+						onEscapeKeyDown={(event) => {
+							event.preventDefault();
+							leaveByKey();
 						}}
 					>
 						<label className="block font-medium text-muted-foreground text-xs">
@@ -155,8 +157,7 @@ export function DateElement(props: PlateElementProps) {
 									event.stopPropagation();
 									if (event.key === "Enter") {
 										event.preventDefault();
-										byKey.current = true;
-										close();
+										leaveByKey();
 									}
 								}}
 								type="date"

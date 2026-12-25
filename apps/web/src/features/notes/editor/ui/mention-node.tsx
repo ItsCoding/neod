@@ -27,7 +27,7 @@ import { noteHref } from "../../href";
 import { usePages } from "../../mentions/scope";
 import { ThingCard, ThingDot, useThing } from "../../things/react";
 import { isSelf, THING_INFO } from "../../things/words";
-import { refocus } from "../mention-transforms";
+import { focusText } from "../focus-text";
 import "./mentions.css";
 
 type ThingRef = { kind: ThingKind; ref: string };
@@ -59,7 +59,7 @@ function Chip({
 	useEffect(() => {
 		if (open || !back.current) return;
 		back.current = false;
-		setTimeout(() => refocus(editor as never), 0);
+		focusText(editor as never);
 	}, [open, editor]);
 	const said = [name, label, words].filter(Boolean).join(", ");
 	const chip = (

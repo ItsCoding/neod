@@ -128,12 +128,3 @@ export function cardToMention(editor: PlateEditor, element: TElement) {
 		editor.tf.insertNodes(line as TElement, { at });
 	});
 }
-
-/**
- * The keyboard back into the text, after it was in something that is gone now. The editor may still think it has the
- * keyboard, and would then do nothing: it is told first that it has not.
- */
-export function refocus(editor: PlateEditor) {
-	editor.tf.blur();
-	editor.tf.focus();
-}
