@@ -10,6 +10,7 @@ import {
 	type DbEntry,
 	DbFilter,
 	type DbOption,
+	type DbReminderValue,
 	type DbSchema,
 	DbSort,
 	type JsonValue,
@@ -456,6 +457,8 @@ export interface NotesDbTodo {
 	overdueDays: number;
 	/** The entry's page, when it has one that is not in the trash. */
 	pageId: string | null;
+	/** What the cell of the list's reminder column holds: for the bell and repeat signs. */
+	reminder?: DbReminderValue;
 }
 
 /** `notes.db.todos`: over all to-do lists, what is not done and has a date. */

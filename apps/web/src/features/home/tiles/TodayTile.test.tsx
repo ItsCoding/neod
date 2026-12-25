@@ -182,17 +182,17 @@ describe("the Today tile", () => {
 			"Water the plantsHouse jobs18:00",
 		]);
 		expect(rows("Next 7 days")).toEqual(["Check the heatingTo-dosSat"]);
-		// An entry with a page opens it, another one its list.
+		// Every one opens its list with the entry in the panel, one with a page too.
 		expect(
 			screen
 				.getByRole("link", { name: "Water the plants" })
 				.getAttribute("href"),
-		).toBe("/notes/cccccccccccc");
+		).toBe("/notes/bbbbbbbbbbbb?entry=e-Watertheplants");
 		expect(
 			screen
 				.getByRole("link", { name: "Pay the water bill" })
 				.getAttribute("href"),
-		).toBe("/notes/aaaaaaaaaaaa");
+		).toBe("/notes/aaaaaaaaaaaa?entry=e-Paythewaterbill");
 	});
 
 	it("says times in the server's zone, and a time passed today", async () => {
@@ -317,6 +317,53 @@ describe("ticking one off", () => {
 		fireEvent.click(
 			screen.getByRole("checkbox", { name: "Done: Pay the water bill" }),
 		);
+
+	it("shows the bell and the repeat of a to-do, and opens it in its list", async () => {
+		api.todos.mockResolvedValue(
+			answer({
+				today: [
+					item("Water the plants", "2026-12-24", {
+						reminder: {
+							remind: { before: 0 },
+							repeat: { every: "week", days: [4, 7], from: "due" },
+						},
+					}),
+				],
+			}),
+		);
+		show();
+		const link = await screen.findByRole("link", { name: "Water the plants" });
+		expect(link.getAttribute("href")).toBe(
+			"/notes/aaaaaaaaaaaa?entry=e-Watertheplants",
+		);
+		const row = within(link.closest("li") as HTMLElement);
+		expect(row.getByRole("img", { name: "Reminder" })).toBeTruthy();
+		expect(row.getByRole("img", { name: "Repeats Thu and Sun" })).toBeTruthy();
+	});
+
+	it("names the next one after ticking a repeating to-do", async () => {
+		api.tick.mockResolvedValue({
+			inverses,
+			skipped: [],
+			repeated: [
+				{
+					entryId: "e-Paythewaterbill",
+					next: {
+						entryId: "n",
+						title: "Pay the water bill",
+						due: { time: false, start: "2027-01-21" },
+					},
+				},
+			],
+		});
+		show();
+		await screen.findByText("Pay the water bill");
+		tick();
+		expect(
+			await screen.findByText("Done: Pay the water bill. Next one: Thu 21 Jan"),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+	});
 
 	it("ticks it, says so with Undo, and Undo gives back exactly that", async () => {
 		api.tick.mockResolvedValue({ inverses, skipped: [] });
