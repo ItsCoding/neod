@@ -46,8 +46,7 @@ pieces that repeat an earlier one exactly.
 `models` runs one container per model and one that searches what they stored. Each model is used as its card says
 (`lib/embed.mjs` quotes it), and its vectors for five texts are compared with `reference.json`, which holds what the reference
 implementation (sentence-transformers, full precision) says: cosine at least 0.98 for a quantised file, 0.999 for full
-precision. `sh scripts/memory-bench/reference/run-reference.sh` makes that file again, in throwaway Python containers with
-network; the bench image has no Python.
+precision. The reference numbers in that file came from a separate run.
 
 | model          | numbers     | file                                    | licence                                 |
 | -------------- | ----------- | --------------------------------------- | --------------------------------------- |
