@@ -236,6 +236,10 @@ const TOOLS: readonly (readonly [string, object, unknown[] | null])[] = [
 		{ command: '$env:K="a/GONE"; aws s3 ls' },
 		["command", "a command"],
 	],
+	// signs that mean something else there than in a Unix shell
+	["PowerShell", { command: "cat ..\\clientx\\a.ts" }, ["command", "cat"]],
+	["PowerShell", { command: "npm test @rest" }, ["command", "npm"]],
+	["PowerShell", { command: "npm test `\n x" }, ["command", "npm"]],
 	["mcp__files__read", { path: "GONE" }, ["read", "mcp__files__read"]],
 	[
 		"ToolOfTomorrow",

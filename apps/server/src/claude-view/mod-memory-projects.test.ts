@@ -208,6 +208,23 @@ describe("the secrets of another project", () => {
 	});
 });
 
+it("`..` behind a link goes up from where the link leads, not from where it stands", async () => {
+	const { neod, got } = await sent(
+		null,
+		(at) => [
+			...ran("cat src/top/../billing/src/b.ts | sort", "GONE", at),
+			...ran("ls src/top/../billing/src", "GONE", at),
+			...ran("cat src/plain/../a.ts | sort", "KEEP", at),
+		],
+		(pc) => {
+			pc.links.set(`${ROOT}/src/top`, ROOT);
+			write(pc, `${ROOT}/src/plain/c.ts`, "x");
+		},
+	);
+	expect(neod.bytes()).not.toContain("GONE");
+	expect(got.map((r) => r.output)).toEqual([undefined, undefined, "KEEP"]);
+});
+
 describe("a session that goes on in another project", () => {
 	const moved = (at: number) => [
 		typed("HERE_BEFORE", at),
