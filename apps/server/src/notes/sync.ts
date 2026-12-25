@@ -97,6 +97,11 @@ export function plainTextOf(
 				out += op.insert;
 				chars += op.insert.length;
 			} else if (op.insert instanceof Y.XmlText) {
+				// A date or a formula in a line reads in its line.
+				if ((op.insert.getAttribute("neoInline") as unknown) === true) {
+					out += walk(op.insert, depth + 1);
+					continue;
+				}
 				if (out !== "" && !out.endsWith("\n")) out += "\n";
 				out += `${walk(op.insert, depth + 1)}\n`;
 			}
