@@ -624,6 +624,13 @@
 			"when": 1793500142000,
 			"tag": "0142_notes_databases",
 			"breakpoints": true
+		},
+		{
+			"idx": 89,
+			"version": "6",
+			"when": 1793500143000,
+			"tag": "0143_schedule",
+			"breakpoints": true
 		}
 	]
 }
