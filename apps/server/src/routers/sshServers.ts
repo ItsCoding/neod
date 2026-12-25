@@ -141,7 +141,7 @@ export const sshServersRouter = router({
 		.output(SshServerRemoveResult)
 		.mutation(({ ctx, input }) => serviceOf(ctx).remove(input, who(ctx))),
 
-	// "Claude Code" in a server's details: state and push only, off until the owner switches it on.
+	// "Claude Code" in a server's details: state, push and the chat view, off until the owner switches it on.
 	claude: act
 		.input(SshServerIdInput.extend({ look: z.boolean().optional() }))
 		.output(SshServerClaude)

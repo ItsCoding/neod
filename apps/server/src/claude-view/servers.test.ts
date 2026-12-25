@@ -885,7 +885,7 @@ describe("state and push from a saved server", () => {
 		expect(t.sent[0]).toMatchObject({
 			title: "Claude Code needs you",
 			body: "work on web-02 shows a permission prompt.",
-			href: `/terminal/${TERMINAL}`,
+			href: `/terminal/${TERMINAL}?view=chat`,
 		});
 		expect(await t.claude.state(t.id, TERMINAL)).toBe("waiting");
 		// a session that does not run on this server

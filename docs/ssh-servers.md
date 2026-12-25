@@ -157,7 +157,7 @@ dialogs there: you answer those in the terminal.
 - **What you see:** "Claude is working", "Claude needs you" or "Claude is finished" on the session. The messages to your devices
   are those of Settings > Notifications: "needs you" for a permission dialog or a question that stayed open for 20 seconds
   ("waits for you" when only that switch is on), "finished" and "stopped with an error". They name the session and the server,
-  never a command or a text, and open the session's terminal. They share the 10 an hour of the other Claude Code messages, and
+  never a command or a text, and open the session's chat. They share the 10 an hour of the other Claude Code messages, and
   one server can send at most 5 of them.
 - **Switching off** stops the listener and removes the plugin and `~/.local/state/neo/claude` from the server (not when the
   plugin was there before, see below). When the server cannot be reached, it is off in neod at once, and the section says that the plugin may still be there, with a button to remove
