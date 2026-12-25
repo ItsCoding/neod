@@ -113,6 +113,35 @@ describe("where new dots go", () => {
 	});
 });
 
+describe("the months of an opened project", () => {
+	const month = (n: number): NewDot => ({
+		id: `m_x_2026${String(n).padStart(2, "0")}`,
+		kind: "group",
+		project: "x",
+		near: [],
+	});
+	const months = Array.from({ length: 12 }, (_, i) => month(i + 1));
+
+	test("stand around its dots, with room for their names", () => {
+		// the server places them before the dots of the project
+		const places = placeNew(new Map(), [
+			project("x", 600),
+			...months,
+			...facts(600, "x"),
+		]);
+		const from = places.get("x") as { x: number; y: number };
+		const far = (id: string) => {
+			const at = places.get(id) as { x: number; y: number };
+			return Math.hypot(at.x - from.x, at.y - from.y);
+		};
+		const dots = Math.max(...facts(600, "x").map((f) => far(f.id)));
+		for (const m of months) expect(far(m.id)).toBeGreaterThan(dots * 0.95);
+		expect(
+			closest(new Map(months.map((m) => [m.id, places.get(m.id) as never]))),
+		).toBeGreaterThan(100);
+	});
+});
+
 describe("what the map is", () => {
 	test("a map with lines that are counted", () => {
 		const map = {

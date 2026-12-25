@@ -166,7 +166,13 @@ export function placeNew(
 					y: near.reduce((sum, p) => sum + p.y, 0) / near.length,
 				}
 			: ((dot.project ? at(dot.project) : undefined) ?? { x: 0, y: 0 });
-		const inner = near.length ? MAP_GAP : 40;
+		// a month's bubble stands around the dots of its project, not among them: there its name can be read
+		const inner =
+			dot.kind === "group" && dot.project && !near.length
+				? 40 + STEP * Math.sqrt(sizeOf(dot.project))
+				: near.length
+					? MAP_GAP
+					: 40;
 		const spot = `${Math.round(home.x)},${Math.round(home.y)},${inner}`;
 		for (let i = passed.get(spot) ?? 0; ; i++) {
 			const far = Math.sqrt(i + (inner / STEP) ** 2) * STEP;
