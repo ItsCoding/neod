@@ -94,9 +94,18 @@ export function createNotes(deps: NotesDeps): FactNotes {
 			"It looks like a key or password, so it was not stored.",
 		);
 
+	/** An entry as the pane shows it: with the fact it can be opened by. */
+	const shown = <T extends { id: string }>(entry: T) => {
+		const fact = factOf(entry.id);
+		return fact ? { ...entry, fact } : entry;
+	};
+
 	return {
-		list: plain.list,
-		get: plain.get,
+		list: () => plain.list().map(shown),
+		get(id) {
+			const entry = plain.get(id);
+			return entry && shown(entry);
+		},
 		prepare: plain.prepare,
 		findOwn: plain.findOwn,
 
@@ -137,14 +146,14 @@ export function createNotes(deps: NotesDeps): FactNotes {
 					})
 					.where(eq(assistantMemory.id, noteId))
 					.run();
-			return { entry: plain.get(noteId) as never, created: true };
+			return { entry: shown(plain.get(noteId) as never), created: true };
 		},
 
 		update(id, textIn) {
 			const fact = deps.ready() ? factOf(id) : undefined;
 			if (!fact) return plain.update(id, textIn);
 			facts.correct(fact, plain.checkEdit(textIn));
-			return plain.get(id) as never;
+			return shown(plain.get(id) as never);
 		},
 		checkEdit: plain.checkEdit,
 
