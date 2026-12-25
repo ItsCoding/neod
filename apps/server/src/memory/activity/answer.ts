@@ -170,6 +170,8 @@ function newest(sources: readonly MemoryWeekSource[]): MemoryWeekSource[] {
 export function createWeekAnswer(deps: {
 	views: Pick<ActivityViews, "timeline" | "settings">;
 	projectName(id: string): string;
+	/** A blocked project is in no part of the answer. */
+	blocked(project: string): boolean;
 	/** Whether a fact may still be sent: not where its computer no longer says yes to its project. */
 	mayGo(fact: string, project: string): boolean;
 	/** What of a session, commit or pull request may still be sent. */
@@ -258,7 +260,14 @@ export function createWeekAnswer(deps: {
 
 	return {
 		async answer(request) {
-			const entries = once(deps.views.timeline(request).entries);
+			// of a blocked project nothing: no line, no number, not the owner's own words either
+			const entries = once(
+				deps.views
+					.timeline(request)
+					.entries.filter(
+						(entry) => entry.project === null || !deps.blocked(entry.project),
+					),
+			);
 			const counts = countsOf(entries);
 			const sources = sourcesOf(entries);
 			const list = (

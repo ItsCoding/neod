@@ -13,14 +13,15 @@ import { mayWriteFrom } from "../pages/input.js";
  */
 export type Sendable = <T extends MemoryTimelineEntry>(entry: T) => T | null;
 
+/** A blocked project answers No for every computer; one neod no longer knows counts as blocked. */
+export const isBlocked = (db: Db, project: string): boolean =>
+	db
+		.select({ blocked: memoryProject.blocked })
+		.from(memoryProject)
+		.where(eq(memoryProject.id, project))
+		.get()?.blocked !== false;
+
 export function createSendable(db: Db): Sendable {
-	/** A blocked project answers No for every computer. */
-	const blocked = (project: string) =>
-		db
-			.select({ blocked: memoryProject.blocked })
-			.from(memoryProject)
-			.where(eq(memoryProject.id, project))
-			.get()?.blocked !== false;
 	const onlyFacts = (project: string, device: string) =>
 		db
 			.select({ answer: memoryAnswer.answer })
@@ -38,7 +39,8 @@ export function createSendable(db: Db): Sendable {
 		if (entry.kind === "note" || entry.kind === "fact" || !entry.device)
 			return entry;
 		const { project, device } = entry;
-		if (blocked(project) || !mayWriteFrom(db, project, device)) return null;
+		if (isBlocked(db, project) || !mayWriteFrom(db, project, device))
+			return null;
 		// which folder an entry came from is not kept: one that says "Only facts" counts for all of the computer's
 		if (!onlyFacts(project, device)) return entry;
 		if (entry.kind === "session") return { ...entry, title: "" };

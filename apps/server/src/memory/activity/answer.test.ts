@@ -20,8 +20,10 @@ let writes: boolean;
 let on: boolean;
 let goes: (fact: string, project: string) => boolean;
 let sendable: <T extends MemoryTimelineEntry>(entry: T) => T | null;
+let blocked: (project: string) => boolean;
 
 beforeEach(() => {
+	blocked = () => false;
 	goes = () => true;
 	sendable = (entry) => entry;
 	entries = [];
@@ -47,6 +49,7 @@ const answer = async (extra: { zone?: string } = {}) =>
 				settings: () => ({ ...MEMORY_TIMELINE_DEFAULTS, answer: on }),
 			},
 			projectName: (id) => (id === "p1" ? "garden" : "shed"),
+			blocked: (project) => blocked(project),
 			mayGo: (fact, project) => goes(fact, project),
 			sendable: (entry) => sendable(entry),
 			model: () => ({
@@ -233,6 +236,45 @@ describe("what may not go to a model", () => {
 		];
 		goes = () => false;
 		expect((await answer()).leftOut).toBe(true);
+	});
+
+	test("a blocked project is in no part of the answer: no line, no number, no word to the model", async () => {
+		blocked = (project) => project === "p2";
+		entries = [
+			session("Raise the beds"),
+			session("Oil the door", "p2"),
+			commit("feat: hinge", "p2"),
+			{
+				kind: "fact",
+				at: FROM + HOUR,
+				id: "f-shed",
+				project: "p2",
+				factKind: "decision",
+				level: "owner",
+				text: "The door opens inwards",
+			},
+			{
+				kind: "note",
+				at: FROM + HOUR,
+				id: "n-shed",
+				project: "p2",
+				text: "Buy a new latch",
+			},
+		];
+		written = { parts: [{ text: "You raised beds.", sources: [1] }], open: [] };
+		const found = await answer();
+		expect(
+			JSON.stringify([found, asked.map((request) => request.prompt)]),
+		).not.toMatch(/p2|shed|door|hinge|latch/i);
+		expect(found.counts.map((c) => c.project)).toEqual(["p1"]);
+		expect(found.leftOut).toBe(false);
+		// where only blocked projects have something, the week is empty
+		entries = entries.slice(1);
+		expect(await answer()).toMatchObject({
+			why: "empty",
+			counts: [],
+			sources: [],
+		});
 	});
 
 	test("asks no model at all where nothing is left", async () => {

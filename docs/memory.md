@@ -449,7 +449,8 @@ entries it rests on, from that week's session titles, commit messages, pull requ
 confirmed is marked so for the model, and one that reads like a permission is left out until you confirm it. What a computer
 sent goes only while it still answers Yes for that project; under **Only facts** its facts go, but no session title, commit
 message or pull request title of it. A line under the answer says when something was left out for that; your own list and the
-counts stay whole. On the timeline a fact links to its page, and one you never confirmed says so. It is asked only
+counts stay whole. A **blocked** project is in no part of the answer: not in what the model gets, not in the list, not in the
+counts, your own notes about it included. On the timeline a fact links to its page, and one you never confirmed says so. It is asked only
 when you press the button, needs the Assistant's key, counts against Memory's monthly limit, and is off while **Draw facts**
 is off or its own switch is (Storage and settings). Without it neod lists what happened. Nothing of the answer is kept, and it
 can be wrong: check the sources.
