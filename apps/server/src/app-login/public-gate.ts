@@ -34,8 +34,6 @@ export interface PublicGateDeps {
 	db: Db;
 	clock: () => number;
 	passKeys: PassKeys;
-	/** The running version, for the link to its source on the pages. */
-	version?: string;
 	routes: () => GatewayRoute[];
 	/** The sign-in host: the issuer of a pass, at home and at a public address alike. */
 	loginHost: () => string | null;
@@ -78,7 +76,8 @@ export function createPublicGate(deps: PublicGateDeps): PublicGate {
 		return {
 			status: page.status,
 			headers: { "content-type": "text/html; charset=utf-8" },
-			body: renderPage(page, { host, version: deps.version }),
+			// no version: these pages are open to the Internet, so their Source link names the repository alone
+			body: renderPage(page, { host }),
 		};
 	};
 

@@ -41,7 +41,6 @@ export function createAppLogin(
 			db: deps.db,
 			clock: deps.clock,
 			passKeys: deps.passKeys,
-			version: deps.version,
 			routes: deps.routes,
 			loginHost: state.loginHost,
 			accessFor: deps.accessFor ?? (async () => null),

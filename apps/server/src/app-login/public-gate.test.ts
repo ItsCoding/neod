@@ -3,6 +3,7 @@ import {
 	DEFAULT_LOGIN_POLICY,
 	type GatewayRoute,
 	type RouteUpstream,
+	repoUrl,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { createLocalJWKSet, jwtVerify } from "jose";
@@ -277,6 +278,27 @@ describe("what is refused", () => {
 		});
 		cloudflare = fresh;
 		await refused(await ask(withPass()), "public-pass-keys_unreachable");
+	});
+
+	test("the refusal page's Source link leads to the repository, not to the build that runs here", async () => {
+		// as it would be handed to the gate if it took one
+		const built = { version: "0.1.1-0123456" };
+		const answer = await createPublicGate({
+			...built,
+			db,
+			clock: () => now,
+			passKeys: keys,
+			routes: () => routes,
+			loginHost: () => `login.lab.${BASE}`,
+			accessFor: async () => null,
+			upstreamOf,
+		} as Parameters<typeof createPublicGate>[0]).check({
+			headers: {},
+			host: HOST,
+			ip: "203.0.113.5",
+		});
+		expect(answer.body).toContain(`<a href="${repoUrl()}" rel="noreferrer">`);
+		expect(answer.body).not.toContain("0123456");
 	});
 
 	test("no Cloudflare service", async () => {
