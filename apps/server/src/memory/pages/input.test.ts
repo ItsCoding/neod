@@ -523,6 +523,19 @@ describe("paragraphs that are not read any more", () => {
 		expect(then.again).toEqual([]);
 	});
 
+	test("a dropped one the owner took over is not offered again", () => {
+		const { id } = two();
+		const read = must().next;
+		h.pages.apply([{ type: "drop", paragraph: id, version: 1 }], "run2");
+		h.now.value += 1;
+		h.fact("p1", "The hedge is cut in June");
+		const { input } = must(read, [id]);
+		expect(input.again).toEqual([]);
+		expect(input.facts.map((f) => f.text)).toEqual([
+			"The hedge is cut in June",
+		]);
+	});
+
 	test("facts given again never take the place of new ones", () => {
 		const page = own("p1");
 		const read = (i: number) => {

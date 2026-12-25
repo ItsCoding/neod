@@ -368,7 +368,7 @@ export function collectWrite(
 	}
 	if (news === 0) return null;
 	// last, in what room is left: they start no run and hold back nothing new
-	const again = offerAgain(unshown.filter((p) => p.dropped));
+	const again = offerAgain(unshown.filter((p) => p.dropped && !took.has(p.id)));
 
 	return {
 		input: {
