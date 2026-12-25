@@ -22,6 +22,11 @@ describe("cleanSvg", () => {
 		"<style>@import url(https://example.com/f.css); rect{fill:url('https://example.com/a')}</style>",
 		"<style>rect{fill:u\\72l(https://example.com/a)}</style>",
 		'<rect fill="url(https://example.com/p.svg#a)" width="1" height="1"/>',
+		'<img xmlns="http://www.w3.org/1999/xhtml" src="https://example.com/a.png"/>',
+		'<link xmlns="http://www.w3.org/1999/xhtml" rel="stylesheet" href="#x" data-at="https://example.com"/>',
+		'<video xmlns="http://www.w3.org/1999/xhtml" poster="https://example.com/a.png"/>',
+		'<rect style="fill:image-set(\'https://example.com/a.png\' 1x)" width="1" height="1"/>',
+		'<style>rect{background:-webkit-image-set("https://example.com/a.png" 1x)}</style>',
 	])("takes out %s", (inside) => {
 		const out = cleanSvg(svg(inside));
 		expect(out).not.toMatch(
