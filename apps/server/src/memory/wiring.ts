@@ -61,6 +61,7 @@ import { createKeep, type Keep } from "./keep.js";
 import {
 	createActivityKeys,
 	createFactKeys,
+	createNoteKeys,
 	createProjectKeys,
 } from "./keys.js";
 import {
@@ -91,6 +92,7 @@ import {
 	type MemoryRouteDeps,
 	registerMemoryRoute,
 } from "./route.js";
+import { createRunningNotes, type RunningNotes } from "./running/store.js";
 import { createSearch, type Search } from "./search.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
 import { createViews, type MemoryViews } from "./views.js";
@@ -206,6 +208,10 @@ export interface Memory {
 	attention: () => AttentionItem[];
 	agentFiles?: AgentFiles;
 	agentRights: AgentRights;
+	/** Running notes of sessions and their summaries. */
+	running: RunningNotes;
+	/** The owner deletes notes or summaries: also out of the search index and the Assistant's chats. */
+	deleteNotes(ids: string[]): void;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -403,6 +409,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
+	const running = createRunningNotes({
+		db,
+		keys: createNoteKeys(deps.secrets),
+		clock,
+		record: (...list) => decisions.record(...list),
+		deleted: decisions,
+		log,
+	});
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
@@ -417,6 +431,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			activity,
 			unlink: facts.unlinkSessions,
 			unquote: facts.unquote,
+			dropNotes: (ids) => running.drop(ids),
 		});
 	const pending = createPending({
 		db,
@@ -461,6 +476,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		agentFiles,
 	});
 	restore.follow(removal);
+	// before the search index listens: the notes of what goes are out of the database when it looks
+	removal.onRemove(running.remove);
 	// a forgotten project's activity key goes with it
 	removal.onRemove(({ projects }) => {
 		for (const id of projects) if (!projectExists(id)) activity.forget(id);
@@ -505,6 +522,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 	if (indexer) removal.onRemove(indexer.remove);
 	// a corrected or deleted fact leaves the index at once
 	if (indexer) facts.onChange(() => indexer.changed());
+	if (indexer) running.onChange(() => indexer.changed());
 	if (indexer)
 		leaveIndex = () =>
 			void indexer
@@ -529,6 +547,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keepMonths: keep.months,
 		activity,
 		facts,
+		running,
 	});
 	const views = createViews({
 		db,
@@ -776,6 +795,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		attention: limitAttention(activityViews, clock),
 		agentFiles,
 		agentRights,
+		running,
+		deleteNotes(ids) {
+			const projects = running.delete(ids);
+			scrubMemory(db, projects);
+			leaveIndex();
+		},
 		notes,
 		draw: { model: drawModel, queue },
 		changes,

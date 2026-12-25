@@ -20,6 +20,7 @@ import { MemoryLater } from "./errors.js";
 import type { Facts } from "./facts/store.js";
 import type { MemoryLocations } from "./location.js";
 import type { RawStore } from "./raw-store.js";
+import type { RunningNotes } from "./running/store.js";
 
 // "Export everything": one zip with `memory/index.json` (computers, projects, sessions) and one file of JSON lines per
 // session, one line per row. It is made while it is downloaded: nothing of it is ever written to neod's disk. It holds every
@@ -56,6 +57,8 @@ export function createExport(deps: {
 	activity?: Pick<Activity, "exportLines">;
 	/** The facts with their history; what waits of "Only facts" sessions is no part of an export. */
 	facts?: Pick<Facts, "list">;
+	/** Running notes and the summaries of sessions, as a model wrote them. */
+	running?: Pick<RunningNotes, "all">;
 }): MemoryExport {
 	const { db, raw, places, clock } = deps;
 	const tickets = new Tickets<true>({ clock });
@@ -198,6 +201,16 @@ export function createExport(deps: {
 						name: "memory/facts.json",
 						mtime: now,
 						body: json({ version: 1, facts: everyFact(deps.facts) }),
+					};
+				if (deps.running)
+					yield {
+						name: "memory/notes.json",
+						mtime: now,
+						body: json({
+							version: 1,
+							writtenBy: "a model, from earlier conversations",
+							...deps.running.all(),
+						}),
 					};
 				for (const session of sessions)
 					yield {

@@ -295,6 +295,8 @@ export function applyDecisions(deps: {
 	unlink?: (sessions: string[]) => void;
 	/** Takes the quoted words from what was drawn from sessions the keep time took. */
 	unquote?: (sessions: string[]) => void;
+	/** Takes the running notes and summaries the owner had deleted. */
+	dropNotes?: (ids: string[]) => void;
 }): Promise<boolean> {
 	const projects: string[] = [];
 	const sessions: { id: string; projectId: string }[] = [];
@@ -323,6 +325,9 @@ export function applyDecisions(deps: {
 				.delete(assistantMemory)
 				.where(eq(assistantMemory.id, noteId))
 				.run();
+		deps.dropNotes?.(
+			deps.decisions.flatMap((d) => (d.kind === "note" ? [d.id] : [])),
+		);
 		// before the projects: a note goes with its fact
 		dropFactRows(deps.db, facts, dropNote);
 		// wrong, ended or current again: an older database does not know, and the last word holds

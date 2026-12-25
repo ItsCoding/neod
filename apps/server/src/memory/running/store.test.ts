@@ -10,7 +10,11 @@ import {
 	memorySession,
 	sealedSecret,
 } from "../../db/schema.js";
-import { createDecisionLog, type Decision } from "../decisions.js";
+import {
+	applyDecisions,
+	createDecisionLog,
+	type Decision,
+} from "../decisions.js";
 import { createNoteKeys } from "../keys.js";
 import { makeStorage, type StorageHarness } from "../test-support.js";
 import {
@@ -289,5 +293,35 @@ describe("deleting", () => {
 		notes.remove({ projects: ["p2"], sessions: [] });
 		expect(notes.refs()).toEqual({ notes: [], summaries: [] });
 		expect(keyRow("p2")).toBeUndefined();
+	});
+});
+
+test("an older database, put back, loses the notes the owner had deleted", async () => {
+	const { notes, recorded } = makeStore();
+	notes.add(session, [note("n1"), note("n2")], summary("m1"), "computer");
+	const rows = () => ({
+		notes: h.db.select().from(memoryRunningNote).all(),
+		summaries: h.db.select().from(memoryRunningSummary).all(),
+	});
+	const backup = rows();
+	const found = notes.ofSession("s1");
+	notes.delete([found.notes[0]?.id as string, found.summary?.id as string]);
+	// the restore brings both back
+	h.db.delete(memoryRunningNote).run();
+	for (const row of backup.notes)
+		h.db.insert(memoryRunningNote).values(row).run();
+	for (const row of backup.summaries)
+		h.db.insert(memoryRunningSummary).values(row).run();
+	await applyDecisions({
+		db: h.db,
+		raw: { purge: async () => {} },
+		decisions: recorded,
+		projects: { enforce: () => {} },
+		devices: { enforce: () => {} },
+		dropNotes: notes.drop,
+	});
+	expect(notes.ofSession("s1")).toMatchObject({
+		summary: null,
+		notes: [{ id: found.notes[1]?.id }],
 	});
 });
