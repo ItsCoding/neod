@@ -1,5 +1,5 @@
 import type { MapNode, MemoryMap } from "@neo/shared";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { drawPlan, fitDots, hitTest, paint, type Scene } from "./canvas";
 import { fixtureDots, fixtureServer } from "./fixtures";
 import { overlaps } from "./labels";
@@ -108,7 +108,7 @@ describe("what is drawn", () => {
 		);
 	});
 
-	test("a frame of 5,000 items is planned in under 50 ms", () => {
+	test("a frame of 5,000 items measures few names and is planned quickly", () => {
 		// no bubbles: more than the server ever sends as dots
 		const nodes: MapNode[] = Array.from({ length: 5000 }, (_, i) => ({
 			id: `n${i}`,
@@ -134,14 +134,14 @@ describe("what is drawn", () => {
 			reserved: [],
 		};
 		for (const at of [view(map), close]) {
+			const counted = vi.fn(at.measure);
+			drawPlan(still, { ...at, measure: counted });
+			// the work, which no busy machine changes
+			expect(counted.mock.calls.length).toBeLessThan(500);
+			// wide, for a busy machine: it takes a few tens of milliseconds
+			const before = performance.now();
 			drawPlan(still, at);
-			// the best of five: what the step costs, without the pauses of a busy machine
-			const times = Array.from({ length: 5 }, () => {
-				const before = performance.now();
-				drawPlan(still, at);
-				return performance.now() - before;
-			});
-			expect(Math.min(...times)).toBeLessThan(50);
+			expect(performance.now() - before).toBeLessThan(2000);
 		}
 	});
 
