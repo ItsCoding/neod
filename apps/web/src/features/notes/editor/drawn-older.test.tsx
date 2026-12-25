@@ -8,9 +8,12 @@ import * as Y from "yjs";
 import {
 	asStored,
 	DRAWN_PAGE,
+	el,
 	fill,
 	type Node,
+	p,
 	readYjs,
+	t,
 } from "./drawn-fixture";
 import { NoteEditor } from "./Editor";
 import { installEditorDom } from "./test-dom";
@@ -35,6 +38,15 @@ vi.mock("./plugins", async (original) => {
 		"tab",
 		"tab_title",
 		"drawnShortcuts",
+		// the text lane
+		"date",
+		"toc",
+		"textColor",
+		"textBg",
+		"blockStyle",
+		"textPanel",
+		"find",
+		"emojiSearch",
 	];
 	return {
 		NotesEditorKit: [
@@ -62,60 +74,99 @@ const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 beforeEach(() => installEditorDom());
 
-it("an older editor keeps every drawn thing through typing beside it", async () => {
-	const server = new FakeNotesServer();
-	const shared = server.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
-	fill(shared, DRAWN_PAGE);
-	const stored = () => asStored(readYjs(shared));
-	const before = stored();
-	let sent = 0;
-	server.doc.on("update", () => sent++);
-	const first = await device(server);
-	const second = await device(server);
-	expect(sent).toBe(0);
-	expect(
-		withoutOwnIds(asStored(copy(first.children) as Node[]), before),
-	).toEqual(before);
+const date = (day: string) =>
+	el("date", [t(day)], { neoInline: true, neoVoid: true });
+/** Colours, alignment, keys, scripts, date chips and a table of contents. */
+const TEXT_PAGE: Node[] = [
+	el("toc", [t("")], { neoVoid: true }),
+	el("h2", [t("coloured head")], { textColor: "red", align: "center" }),
+	p(
+		t("sow "),
+		date("2027-02-15"),
+		t(" the "),
+		{ text: "red beans", textColor: "red", textBg: "gray" },
+		t(" with "),
+		{ text: "Ctrl", kbd: true },
+		{ text: "2", subscript: true },
+		{ text: "3", superscript: true },
+	),
+	el("p", [t("right aligned")], { align: "right", textBg: "yellow" }),
+	p(date("2027-03-01")),
+	p(t("end")),
+];
 
-	// Typing at the start of every text that is not inside an element without editable text.
-	const words = [
-		" before",
-		" after",
-		"a note box",
-		"a warning box",
-		"a callout of today",
-		"second tab",
-		"column tab",
-		"a box in a tab",
-		"A[neo-host]",
-		"a fold-out ",
-		"item ",
-		"end",
-	];
-	let typed = 0;
-	for (const [i, word] of words.entries()) {
-		const who = i % 2 ? second : first;
-		const found = [
-			...who.api.nodes<{ text: string }>({
-				at: [],
-				match: (n) => !!(n as Node).text?.includes(word),
-			}),
-		];
-		expect(found.length).toBeGreaterThan(0);
-		for (const [, path] of found) {
-			await act(async () => {
-				who.tf.insertText("+", { at: { path, offset: 0 } });
-			});
-			typed++;
-		}
-	}
-	await settle();
-	const after = stored();
-	expect(JSON.stringify(after).match(/\+/g)).toHaveLength(typed);
-	// nothing else is different
-	expect(JSON.parse(JSON.stringify(after).replaceAll("+", ""))).toEqual(before);
-	for (const editor of [first, second])
+const DRAWN_WORDS = [
+	" before",
+	" after",
+	"a note box",
+	"a warning box",
+	"a callout of today",
+	"second tab",
+	"column tab",
+	"a box in a tab",
+	"A[neo-host]",
+	"a fold-out ",
+	"item ",
+	"end",
+];
+const TEXT_WORDS = [
+	"coloured head",
+	"sow ",
+	"red beans",
+	"Ctrl",
+	"right aligned",
+	"end",
+];
+
+it.each([
+	["drawn thing", DRAWN_PAGE, DRAWN_WORDS],
+	["thing of the text lane", TEXT_PAGE, TEXT_WORDS],
+])(
+	"an older editor keeps every %s through typing beside it",
+	async (_, page, words) => {
+		const server = new FakeNotesServer();
+		const shared = server.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
+		fill(shared, page);
+		const stored = () => asStored(readYjs(shared));
+		const before = stored();
+		let sent = 0;
+		server.doc.on("update", () => sent++);
+		const first = await device(server);
+		const second = await device(server);
+		expect(sent).toBe(0);
 		expect(
-			withoutOwnIds(asStored(copy(editor.children) as Node[]), after),
-		).toEqual(after);
-}, 60_000);
+			withoutOwnIds(asStored(copy(first.children) as Node[]), before),
+		).toEqual(before);
+
+		// Typing at the start of every text that is not inside an element without editable text.
+		let typed = 0;
+		for (const [i, word] of words.entries()) {
+			const who = i % 2 ? second : first;
+			const found = [
+				...who.api.nodes<{ text: string }>({
+					at: [],
+					match: (n) => !!(n as Node).text?.includes(word),
+				}),
+			];
+			expect(found.length).toBeGreaterThan(0);
+			for (const [, path] of found) {
+				await act(async () => {
+					who.tf.insertText("+", { at: { path, offset: 0 } });
+				});
+				typed++;
+			}
+		}
+		await settle();
+		const after = stored();
+		expect(JSON.stringify(after).match(/\+/g)).toHaveLength(typed);
+		// nothing else is different
+		expect(JSON.parse(JSON.stringify(after).replaceAll("+", ""))).toEqual(
+			before,
+		);
+		for (const editor of [first, second])
+			expect(
+				withoutOwnIds(asStored(copy(editor.children) as Node[]), after),
+			).toEqual(after);
+	},
+	60_000,
+);

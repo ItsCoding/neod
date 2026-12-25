@@ -206,3 +206,27 @@ describe("replace all", () => {
 		same(first, second, server);
 	});
 });
+
+describe("a date chip", () => {
+	it("changed on one device keeps what the other types beside it", async () => {
+		const date = (day: string) => ({
+			type: "date",
+			neoInline: true,
+			neoVoid: true,
+			children: [t(day)],
+		});
+		const { server, first, second } = await two([
+			p(t("sow "), date("2027-02-15"), t(" indoors")),
+		]);
+		await atOnce(server, () => {
+			writeSource(first, first.children[0]?.children[1] as never, "2027-03-01");
+			second.tf.insertText("!", { at: { path: [0, 2], offset: 8 } });
+		});
+		expect(words(stored(server)[0] as Node)).toBe("sow |2027-03-01| indoors!");
+		same(first, second, server);
+		await act(async () => first.tf.undo());
+		await settle();
+		expect(words(stored(server)[0] as Node)).toBe("sow |2027-02-15| indoors!");
+		same(first, second, server);
+	});
+});
