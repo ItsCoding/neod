@@ -24,6 +24,7 @@ import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import { appInvite, appPasskey, appPerson } from "../db/schema.js";
 import type { By } from "./guests.js";
+import { createRecords } from "./public/records.js";
 
 // The passkeys of guests. A table of their own (`app_passkey`): nothing here reads the owner's `passkey`, and the owner's
 // sign-in reads nothing here. The challenges are kept by whoever asks (the sign-in host), one per ceremony.
@@ -370,7 +371,9 @@ export function createGuestPasskeys(
 						"FORBIDDEN",
 						"This is the only passkey: it stays, or nothing could sign in.",
 					);
-				// its sessions and their grants go with the row
+				// its sessions and their grants go with the row; what the public sign-in gave out is ended here, since it
+				// does not say which passkey opened it
+				createRecords(db, deps.now).endFor(personId);
 				db.delete(appPasskey)
 					.where(
 						and(

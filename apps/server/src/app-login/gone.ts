@@ -21,6 +21,7 @@ import {
 	appPerson,
 	appSession,
 } from "../db/schema.js";
+import { createRecords } from "./public/records.js";
 
 // Who was switched off or removed, kept beside the database and in no backup. After a restore of an older database on the
 // same disk, neod puts these states back at its start. It only ever closes: nobody gets in through this file.
@@ -152,6 +153,7 @@ export function applyGone(db: Db, file: string, now: number): number {
 			db.delete(appGrant).where(eq(appGrant.personId, entry.id)).run();
 			db.delete(appSession).where(eq(appSession.personId, entry.id)).run();
 			db.delete(appInvite).where(eq(appInvite.personId, entry.id)).run();
+			createRecords(db, () => now).endFor(entry.id);
 			if (entry.state === "removed")
 				db.delete(appPasskey).where(eq(appPasskey.personId, entry.id)).run();
 			changed += 1;

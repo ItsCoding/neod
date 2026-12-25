@@ -15,6 +15,7 @@ import {
 	stackExposure,
 } from "../db/schema.js";
 import type { By } from "./guests.js";
+import { createRecords } from "./public/records.js";
 
 // Which guest may open which address. A right is kept by the owner of the route, not by the route's id: routes are deleted
 // and made again, and the ids of stacks, names, machines and apps are not given out twice. Read at every call, never kept in
@@ -111,6 +112,8 @@ export function takeAccess(
 	db.transaction(() => {
 		guestState(db, personId);
 		db.delete(appAccess).where(rightOf(personId, route.owner)).run();
+		// what the public sign-in gave them ends too: they sign in again for what they still have
+		createRecords(db, () => now).endFor(personId);
 		note(db, now, "guest.app.taken", personId, route, by);
 	});
 }
@@ -125,15 +128,19 @@ export function endAccess(
 	ref: string,
 	slot?: string,
 ): void {
-	db.delete(appAccess)
-		.where(
-			and(
-				eq(appAccess.ownerKind, kind),
-				eq(appAccess.ownerRef, ref),
-				...(slot === undefined ? [] : [eq(appAccess.ownerSlot, slot)]),
-			),
-		)
-		.run();
+	const theirs = and(
+		eq(appAccess.ownerKind, kind),
+		eq(appAccess.ownerRef, ref),
+		...(slot === undefined ? [] : [eq(appAccess.ownerSlot, slot)]),
+	);
+	const records = createRecords(db, Date.now);
+	const had = db
+		.selectDistinct({ personId: appAccess.personId })
+		.from(appAccess)
+		.where(theirs)
+		.all();
+	db.delete(appAccess).where(theirs).run();
+	for (const { personId } of had) records.endFor(personId);
 }
 
 /** Read at every call: the person is an active guest and has this address. */
@@ -266,6 +273,7 @@ export function takeAway(
 				),
 			)
 			.run();
+		createRecords(db, () => now).endFor(personId);
 		writeAudit(db, now, {
 			action: "guest.app.taken",
 			target: personId,

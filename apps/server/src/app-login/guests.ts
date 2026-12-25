@@ -16,6 +16,7 @@ import {
 	appPerson,
 	appSession,
 } from "../db/schema.js";
+import { createRecords } from "./public/records.js";
 
 // Guest accounts and their invitation links. A guest signs in to apps and never to neod: a row of `app_person` of kind
 // `guest`, never one of `owner` or `session`. Every function here takes the row by its id and that kind, so none of them can
@@ -153,9 +154,12 @@ export function createGuests(
 		return { secret, expiresAt };
 	};
 
+	const records = createRecords(db, clock);
+	/** At the gateway's addresses and at what the public sign-in gave out: both end at the next request. */
 	const endSignIns = (personId: string) => {
 		db.delete(appGrant).where(eq(appGrant.personId, personId)).run();
 		db.delete(appSession).where(eq(appSession.personId, personId)).run();
+		records.endFor(personId);
 	};
 	const endLinks = (personId: string) =>
 		db.delete(appInvite).where(eq(appInvite.personId, personId)).run();
