@@ -22,6 +22,7 @@ import {
 	PASSKEY_ONLY,
 	PASSKEY_ONLY_CONFIRM,
 	PASSWORD_CHANGE_PASSKEY,
+	PASSWORD_UNCHANGED,
 	PASSWORDLESS_CONFIRM,
 	PASSWORDLESS_ON,
 	SIGNIN_OFF,
@@ -1371,6 +1372,12 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				throw new NeoError("FORBIDDEN", PASSWORD_CHANGE_PASSKEY);
 			if (input.newPassword !== input.newPasswordAgain)
 				throw new NeoError("INVALID", NEW_PASSWORDS_DIFFER);
+			// A change to the same password would end the sessions and leave the password that was to go.
+			if (
+				input.newPassword.normalize("NFC") ===
+				input.currentPassword.normalize("NFC")
+			)
+				throw new NeoError("INVALID", PASSWORD_UNCHANGED);
 			const problem = passwordProblem(input.newPassword);
 			if (problem) throw new NeoError("INVALID", problem);
 			const before = await checkCredentials(

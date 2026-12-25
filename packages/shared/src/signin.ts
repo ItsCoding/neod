@@ -45,6 +45,8 @@ export const BROWSER_NETWORK: Record<Network, string> = {
 /** The panel cannot change a password that signs nobody in where the session is (passwordless, or Passkey only there). */
 export const PASSWORD_CHANGE_PASSKEY =
 	"The password is switched off here. To set a new one, run sudo neo reset-password --keep-devices on the server.";
+export const PASSWORD_UNCHANGED =
+	"The new password has to differ from the current one.";
 export const NEW_PASSWORDS_DIFFER = "The two new passwords are not the same.";
 
 /** A critical call (set up 2FA, save the access policy, create an API token) needs the password and a code first. */

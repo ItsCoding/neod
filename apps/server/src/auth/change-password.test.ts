@@ -2,6 +2,7 @@ import {
 	NEW_PASSWORDS_DIFFER,
 	type Network,
 	PASSWORD_CHANGE_PASSKEY,
+	PASSWORD_UNCHANGED,
 	PRESET,
 	refusalMessage,
 } from "@neo/shared";
@@ -123,6 +124,21 @@ describe("changing the password", () => {
 		await expect(t.signIn(NEW, "192.168.1.31")).resolves.toMatchObject({
 			answer: { kind: "approval" },
 		});
+	});
+
+	test("the new one has to differ from the current one", async () => {
+		const t = await setup();
+		const me = t.context();
+		const other = t.context("tailscale");
+		const before = t.hash();
+		await expect(
+			t.change(me, { newPassword: OLD, newPasswordAgain: OLD }),
+		).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+			message: PASSWORD_UNCHANGED,
+		});
+		expect(t.hash()).toBe(before);
+		expect(t.auth.isActive(other.session.id)).toBe(true);
 	});
 
 	test("ends what `neo reset-password` ends beside that: waiting browsers, approvals not picked up, sign-in from outside", async () => {
