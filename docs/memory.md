@@ -50,6 +50,12 @@ app, per computer.
   also ones that are added later.
 - Changing a Yes to something else stops sending at once. neod then asks whether to **keep or delete** what that computer sent;
   until you answer, it is kept.
+- **An answer also decides what Claude Code is given back**, on every computer, that one included. While a computer's answer
+  for a project is **No**, nothing that came from it goes to Claude Code: no fact, note, summary, conversation or commit,
+  neither at a session's start nor through `memory_search`, `memory_read`, `memory_project` or `memory_timeline`. While it is
+  **Only facts**, its facts go, without the quoted words and the conversation they come from. What you typed in neod always
+  goes. You, in neod, and the Assistant still find everything that is kept. A session that was already told something keeps
+  it until it ends.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
