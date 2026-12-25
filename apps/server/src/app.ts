@@ -3968,6 +3968,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		policy,
 		peerAddress: deps.terminal?.peerAddress,
 		revalidateMs: deps.terminal?.revalidateMs,
+		silentAskMs: deps.terminal?.silentAskMs,
 	});
 
 	if (notesOn && notesFiles) {

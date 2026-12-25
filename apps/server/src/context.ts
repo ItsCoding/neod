@@ -483,6 +483,8 @@ export interface AppDeps {
 		peerAddress?: (request: IncomingMessage) => string | undefined;
 		/** How often an open terminal socket re-checks its session. */
 		revalidateMs?: number;
+		/** How long a client of a silent saved server runs before the server is asked again. */
+		silentAskMs?: number;
 	};
 	/** The connectivity monitor: the mock host answers its probes itself; tests replace the probe and the timer. */
 	connectivity?: ConnectivityOptions;
