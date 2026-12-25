@@ -221,3 +221,30 @@ test("the toolbar scrolls and the menu is a sheet on the phone", async ({
 		.toBe(true);
 	expect(faults).toEqual([]);
 });
+
+test("typing elsewhere with the search open does not jump back to the match", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Long");
+	await page.keyboard.type("top");
+	for (let i = 0; i < 45; i++) await page.keyboard.press("Enter");
+	await page.keyboard.type("needle");
+	await pressCtrlF(page);
+	const field = page.getByRole("searchbox", { name: "Find in this page" });
+	await field.fill("needle");
+	const match = editor(page).getByText("needle");
+	await expect(match).toBeInViewport();
+	await editor(page).getByText("top", { exact: true }).click();
+	await page.keyboard.press("End");
+	await expect(match).not.toBeInViewport();
+	// every new line moves the match down the page, as another device's typing does
+	await page.keyboard.press("Enter");
+	await page.waitForTimeout(900);
+	await expect(match).not.toBeInViewport();
+	// asked for, it goes there, also when it is the only one
+	await page.getByRole("button", { name: "Next match" }).click();
+	await expect(match).toBeInViewport();
+});
