@@ -9,7 +9,7 @@ import {
 	startFakeAnthropic,
 } from "../../../../../tests/support/fake-anthropic/server.js";
 import { createUsage } from "../../assistant/usage.js";
-import { memoryProject } from "../../db/schema.js";
+import { memoryPageCursor, memoryProject } from "../../db/schema.js";
 import { createNotesEvents } from "../../notes/events.js";
 import { createNotesStore } from "../../notes/store.js";
 import { createPageAssist } from "./assist.js";
@@ -586,6 +586,25 @@ describe("smaller things", () => {
 			h.now.value += 24 * HOUR;
 		}
 		expect(run.last()).not.toBeNull();
+	});
+
+	test("after a clock that was ahead, what is newer than the last good night is sent", async () => {
+		h.project("p1", "garden-planner");
+		h.fact("p1", "The path is gravel.");
+		await night("gravel", answer([para("The path is gravel.")]));
+		const real = h.now.value;
+		h.now.value = real + 400 * 24 * HOUR;
+		h.fact("p1", "The gate is green.");
+		await night("gate", answer([para("The gate is green.")]));
+		// the clock is set right; a fact of that day, hours before its night
+		h.now.value = real + 48 * HOUR;
+		h.fact("p1", "The shed is red.");
+		h.now.value += 5 * HOUR;
+		await night("shed", answer([para("The shed is red.")]));
+		expect(texts()).toContain("The shed is red.");
+		// the place to go on from is one the clock has been at
+		const [cursor] = h.db.select().from(memoryPageCursor).all();
+		expect(cursor?.at).toBeLessThanOrEqual(h.now.value);
 	});
 
 	test("nor the weekly check", () => {

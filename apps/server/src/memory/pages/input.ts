@@ -160,6 +160,8 @@ export interface CollectDeps {
 	rules(): string;
 	/** The time zone of the owner's page: a fact's day is named in it. */
 	zone?: string;
+	/** A change stamped later than this is not read yet: its place would hide what comes before it. */
+	now?: number;
 }
 
 const titled = (title: string) =>
@@ -393,6 +395,10 @@ export function collectWrite(
 		);
 		more = found.length === READ;
 		for (const { id, fact, at } of found) {
+			if (at > (deps.now ?? at)) {
+				more = false;
+				break;
+			}
 			const tells =
 				fact !== null &&
 				!heldBack(fact) &&

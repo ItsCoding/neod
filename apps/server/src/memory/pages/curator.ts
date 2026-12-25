@@ -8,7 +8,17 @@ import {
 	type MemoryRunReason,
 	memoryTextHash,
 } from "@neo/shared";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+	and,
+	desc,
+	eq,
+	gt,
+	inArray,
+	isNotNull,
+	isNull,
+	lte,
+	sql,
+} from "drizzle-orm";
 import { z } from "zod";
 import { type Usage, usageFromMessage } from "../../assistant/usage.js";
 import { lastPlanned } from "../../backups/time.js";
@@ -295,6 +305,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 		note: section.note,
 		rules: section.rules,
 		zone: deps.zone?.(),
+		now: clock(),
 	});
 
 	/** Whether the owner put all of Memory's notes in the trash: then nothing is written. */
@@ -307,7 +318,45 @@ export function createCurator(deps: CuratorDeps): Curator {
 		);
 	};
 
+	/**
+	 * A place later than now was left by a clock that was ahead, and nothing made since would come after it. It goes back
+	 * to the last place a night reached that the clock has passed, or to the start.
+	 */
+	function setBack(now: number): void {
+		const ahead = db
+			.select()
+			.from(memoryPageCursor)
+			.where(gt(memoryPageCursor.at, now))
+			.all();
+		for (const { projectId } of ahead) {
+			const last = db
+				.select({
+					at: memoryRunRequest.cursorAt,
+					fact: memoryRunRequest.cursorFact,
+				})
+				.from(memoryRunRequest)
+				.where(
+					and(
+						eq(memoryRunRequest.projectId, projectId),
+						isNotNull(memoryRunRequest.appliedAt),
+						lte(memoryRunRequest.cursorAt, now),
+					),
+				)
+				.orderBy(desc(memoryRunRequest.cursorAt))
+				.limit(1)
+				.get();
+			const here = eq(memoryPageCursor.projectId, projectId);
+			if (last?.at != null && last.fact !== null)
+				db.update(memoryPageCursor)
+					.set({ at: last.at, factId: last.fact })
+					.where(here)
+					.run();
+			else db.delete(memoryPageCursor).where(here).run();
+		}
+	}
+
 	function prepare(model: string): Prepared[] {
+		setBack(clock());
 		const cursors = new Map(
 			db
 				.select()
