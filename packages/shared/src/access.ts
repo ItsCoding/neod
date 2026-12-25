@@ -28,9 +28,36 @@ export type AppId = (typeof APP_IDS)[number];
 export const LEVELS = ["hidden", "view", "full"] as const;
 export type Level = (typeof LEVELS)[number];
 
-/** Who may sign in from a network with a device the panel does not know yet: the NUC's button or CLI, the CLI only, nobody. */
-export const NEW_DEVICES = ["button", "cli", "none"] as const;
+/**
+ * What lets in a browser the panel does not know yet, per network: the owner's approved devices and the power button or the
+ * command (`device-button`), the button or the command (`button`), the devices or the command (`device-cli`), the command only
+ * (`cli`), or nothing (`none`). It is the setting of the network the new browser is on.
+ */
+export const NEW_DEVICES = [
+	"device-button",
+	"button",
+	"device-cli",
+	"cli",
+	"none",
+] as const;
 export type NewDevices = (typeof NEW_DEVICES)[number];
+
+/** Whether the owner's approved devices may approve a new browser under this choice. */
+export const offersDevices = (choice: NewDevices): boolean =>
+	choice === "device-button" || choice === "device-cli";
+
+/** What answers at the server under a choice that lets browsers in: the power button and the command, or the command only. */
+export const atServer = (
+	choice: Exclude<NewDevices, "none">,
+): "button" | "cli" =>
+	choice === "button" || choice === "device-button" ? "button" : "cli";
+
+/**
+ * The one rule for where an approved device may approve a new browser: the home network and Tailscale, also while Settings is
+ * view only there, so this call is left out of "Changes need your LAN". From the internet one can only refuse.
+ */
+export const mayApproveFrom = (network: Network): boolean =>
+	network === "lan" || network === "tailscale";
 
 /** How a session on one network starts and ends (docs/superpowers/specs/2026-12-12-sign-in-per-network-design.md, section 1). */
 export interface SignInRule {
@@ -55,7 +82,7 @@ export const MAX_HOURS_MAX = 720;
 export const SIGNIN_DEFAULTS: SignInRules = {
 	lan: {
 		allowed: true,
-		newDevices: "button",
+		newDevices: "device-button",
 		idleMinutes: null,
 		maxHours: 168,
 		passkeyOnly: false,

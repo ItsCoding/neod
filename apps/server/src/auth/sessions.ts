@@ -6,6 +6,7 @@ import {
 } from "node:crypto";
 import {
 	type ApprovalState,
+	atServer,
 	CONFIRM_CODE_NEEDED,
 	CONFIRM_MESSAGE,
 	DEVICE_UNKNOWN,
@@ -753,11 +754,12 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		// `beforeProof` refused "none" already; checked again so this can never open a session without a device.
 		if (rule.newDevices === "none")
 			throw new NeoError("FORBIDDEN", DEVICE_UNKNOWN);
+		const via = atServer(rule.newDevices);
 		const waiting = devices.startApproval({
 			deviceName: devices.deviceNameOf(userAgent),
 			network,
 			ip,
-			via: rule.newDevices,
+			via,
 			method: proof.method,
 			passkeyId: proof.passkeyId,
 			withCode: proof.withCode,
@@ -766,7 +768,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			answer: {
 				kind: "approval",
 				challenge: waiting.challenge,
-				via: rule.newDevices,
+				via,
 				code: waiting.code,
 				expiresAt: waiting.expiresAt,
 			},
@@ -1060,15 +1062,15 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			// The code is only looked at behind a valid challenge, so nobody can spend codes without having passed step one.
 			// A wrong code leaves the challenge alive (the limit per address bounds the guesses) and answers with another code.
 			// An unknown browser would only start to wait: while another one does, it is refused before a recovery code is used up.
-			const via = rule.newDevices;
+			const choice = rule.newDevices;
 			const wait =
-				device || via === "none"
+				device || choice === "none"
 					? undefined
 					: () =>
 							devices.refuseWhenBusy({
 								ip,
 								network,
-								via,
+								via: atServer(choice),
 								method: entry.method,
 								deviceName: devices.deviceNameOf(input.userAgent),
 							});

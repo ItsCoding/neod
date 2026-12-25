@@ -47,7 +47,9 @@ export const signInValid = (rules: SignInRules) =>
 	});
 
 const NEW_DEVICES: { value: NewDevices; label: string }[] = [
+	{ value: "device-button", label: "Devices, button or command" },
 	{ value: "button", label: "Button or CLI" },
+	{ value: "device-cli", label: "Devices or command" },
 	{ value: "cli", label: "CLI only" },
 	{ value: "none", label: "Not allowed" },
 ];

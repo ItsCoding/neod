@@ -22,7 +22,9 @@ export const LEVEL_LABELS: Record<Level, string> = {
 };
 
 const NEW_DEVICE_LABELS: Record<NewDevices, string> = {
+	"device-button": "Devices, button or command",
 	button: "Button or CLI",
+	"device-cli": "Devices or command",
 	cli: "CLI only",
 	none: "Not allowed",
 };
