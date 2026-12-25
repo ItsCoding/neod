@@ -109,6 +109,25 @@ describe("a date chip", () => {
 		expect(content()[0]?.children?.[1]).toMatchObject(date("2027-03-01"));
 	});
 
+	it("is written when the page is left, before what keeps unsent text hears of it", async () => {
+		// as useNoteDoc does: registered before the date is on the screen
+		let kept = "";
+		let page: { children: unknown } | undefined;
+		const keep = () => {
+			kept = JSON.stringify(page?.children);
+		};
+		window.addEventListener("pagehide", keep);
+		const { editor } = await open([p(t("on "), date("2027-02-15"), t(""))]);
+		page = editor;
+		fireEvent.click(screen.getByRole("button", { name: /^Date / }));
+		fireEvent.change(field(), { target: { value: "2027-03-20" } });
+		await act(async () => {
+			window.dispatchEvent(new Event("pagehide"));
+		});
+		window.removeEventListener("pagehide", keep);
+		expect(kept).toContain("2027-03-20");
+	});
+
 	it("has no field for someone who may only look", async () => {
 		await open(page, { readOnly: true });
 		expect(screen.queryByRole("button", { name: /^Date / })).toBeNull();

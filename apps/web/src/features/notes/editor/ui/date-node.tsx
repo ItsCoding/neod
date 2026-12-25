@@ -57,9 +57,10 @@ export function DateElement(props: PlateElementProps) {
 	// The page is left with the field open: before the connection to it is closed.
 	useLayoutEffect(() => {
 		const leave = () => void committing.current();
-		window.addEventListener("pagehide", leave);
+		// (captured: before what keeps the unsent text hears of it, which was registered earlier)
+		window.addEventListener("pagehide", leave, true);
 		return () => {
-			window.removeEventListener("pagehide", leave);
+			window.removeEventListener("pagehide", leave, true);
 			leave();
 		};
 	}, []);
