@@ -12,11 +12,13 @@ import {
 	DIR,
 	type ModelCall,
 	Neod,
+	OLDER,
 	OPTIONS,
 	pass,
 	ROOT,
 	SESSION,
 	START,
+	write,
 } from "./mod-memory-harness.js";
 
 const CURRENT = `${DIR}/${SESSION}.jsonl`;
@@ -191,6 +193,36 @@ describe.each(["no", "facts", "blocked"] as const)(
 			expect(holds(s.neod, from)).toEqual([]);
 			expect(lines(s.pc)).toHaveLength(1);
 			expect(delivered(s.neod)).toEqual([]);
+		});
+	},
+);
+
+describe.each([
+	["no", true],
+	["blocked", true],
+	["facts", false],
+] as const)(
+	"the question about older sessions after a hold (%s) the computer never heard of",
+	(answer, told) => {
+		it(`${told ? "says" : "does not say"} that it includes what was written under a No`, async () => {
+			const s = await open();
+			write(s.pc, `${DIR}/${OLDER}.jsonl`, "{}\n", EARLIER);
+			await s.turn("E_MARK1");
+			// it began and ended while nothing was heard here
+			s.neod.heldBack = holdOf(answer);
+			s.neod.release();
+			s.pc.replies = ["No, only from now on"];
+			const asked = s.pc.asked.length;
+			await s.start();
+			const question = s.pc.asked
+				.slice(asked)
+				.find((q) => q.question.startsWith("Send the older"))?.question;
+			expect(question).toContain("before your Yes");
+			if (told)
+				expect(question).toContain(
+					"This includes what was written while you had said No.",
+				);
+			else expect(question).not.toContain("you had said No");
 		});
 	},
 );

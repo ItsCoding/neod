@@ -199,6 +199,11 @@ function settle(
 			.set({ heldBy: level })
 			.where(whereAnswer(entry))
 			.run();
+	if (level === 3)
+		db.update(memoryAnswer)
+			.set({ wasNo: true })
+			.where(whereAnswer(entry))
+			.run();
 }
 
 const whereAnswer = (entry: { deviceId: string; localId: string }) =>
@@ -242,6 +247,10 @@ function beginAnew(
  * is known for one.
  */
 export function settleHolds(db: Db, now: number): void {
+	db.update(memoryAnswer)
+		.set({ wasNo: true })
+		.where(eq(memoryAnswer.answer, "no"))
+		.run();
 	const linked = linkedIn(db);
 	for (const entry of db.select().from(memoryAnswer).all())
 		if ((entry.heldBy ?? 0) > 0 || linked(entry.deviceId))

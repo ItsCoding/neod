@@ -361,6 +361,8 @@ const HelloProject = z.strictObject({
 	 */
 	yesAt: At.optional(),
 	heldBack: MemoryHeldBack.optional(),
+	/** A No held here once: the question about older sessions says that they include what was written under it. */
+	saidNo: z.literal(true).optional(),
 });
 
 export const HelloReply = z.strictObject({

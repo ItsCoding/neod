@@ -3032,6 +3032,8 @@ export const memoryAnswer = sqliteTable(
 		appAt: integer("app_at"),
 		/** How much the computer's other connections held this answer back when last looked at. */
 		heldBy: integer("held_by"),
+		/** A No held here once, this connection's own or another's. */
+		wasNo: integer("was_no", { mode: "boolean" }),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(

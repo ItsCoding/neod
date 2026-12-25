@@ -166,6 +166,7 @@ describe("a hold that ends", () => {
 		yesAt?: number;
 		revision: number;
 		older: boolean | null;
+		saidNo?: true;
 	}
 	const tick = () => {
 		app.h.clock.now += 60_000;
@@ -304,6 +305,35 @@ describe("a hold that ends", () => {
 		await app.confirm();
 		await app.run("memory.projects.forget", { project: w.oldProject });
 		await anew(w, ended);
+	});
+
+	test("is told as a No where one held in between, and not where Only facts did", async () => {
+		const w = await two();
+		expect(w.before.saidNo).toBeUndefined();
+		tick();
+		await w.a.answer("facts");
+		await w.hello();
+		await w.a.answer("yes", w.extra);
+		expect((await w.hello()).saidNo).toBeUndefined();
+		// this computer hears nothing while it holds
+		await w.a.answer("no");
+		tick();
+		await w.a.answer("yes", w.extra);
+		expect((await w.hello()).saidNo).toBe(true);
+	});
+
+	test("is told as a No after a No in neod that the computer never heard", async () => {
+		const w = await two({ repository: "" });
+		for (const answer of ["no", "yes"]) {
+			tick();
+			await app.confirm();
+			await app.run("memory.projects.setAnswer", {
+				project: w.project,
+				device: w.other.device,
+				answer,
+			});
+		}
+		expect((await w.hello()).saidNo).toBe(true);
 	});
 
 	// a folder that is no repository: the two are two projects, and a block of one holds the other

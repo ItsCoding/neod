@@ -244,6 +244,7 @@ export function createProjects(deps: {
 				? { yesAt: entry.yesAt }
 				: {}),
 			...(held && { heldBack: held }),
+			...(entry.wasNo && { saidNo: true as const }),
 		};
 	};
 

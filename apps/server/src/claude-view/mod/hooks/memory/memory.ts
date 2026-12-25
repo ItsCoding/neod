@@ -110,6 +110,8 @@ export interface HelloProject {
 	yesAt?: number;
 	/** What the same computer said over another connection, or a block on a project of its, which holds this one back. */
 	heldBack?: { answer: "no" | "facts" | "blocked"; at?: number };
+	/** A No held here once. */
+	saidNo?: true;
 }
 
 export interface AnswerRequest {
