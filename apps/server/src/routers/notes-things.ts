@@ -23,7 +23,8 @@ const APP_OF: Record<ThingKind, AppId> = {
 	server: "shells",
 };
 
-function hiddenKinds(ctx: Context): ReadonlySet<ThingKind> {
+/** The kinds whose app is closed on the network the request comes from. */
+export function hiddenKinds(ctx: Context): ReadonlySet<ThingKind> {
 	if (!ctx.network) return new Set(THING_KINDS);
 	const levels = levelsOn(ctx.deps.db, ctx.network);
 	return new Set(

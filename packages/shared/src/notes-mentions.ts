@@ -1,6 +1,7 @@
 // Mentions ("@") and live cards as a page stores them, and what a page names. The name is the element's text: everything
 // that reads a page (search, copy, versions, the Assistant) reads the name without knowing about mentions. `neoInline` and
 // `neoVoid` are what an editor that does not know the element goes by, so it is left as it is (editor/plugins/later-kit).
+import { z } from "zod";
 import { NoteId } from "./notes.js";
 import { DbThingValue, ThingKind } from "./notes-db-types.js";
 
@@ -111,4 +112,21 @@ export function namedIn(content: readonly unknown[]): NamedRef[] {
 		push(childrenOf(node));
 	}
 	return [...found.values()];
+}
+
+export const NotesNamingInput = z.strictObject({
+	kind: z.enum([...ThingKind.options, PAGE_TARGET]),
+	ref: DbThingValue.shape.id,
+});
+export type NotesNamingInput = z.infer<typeof NotesNamingInput>;
+
+/** A page (or a database, by one of its rows) that names a thing or another page. */
+export interface NotesNamer {
+	id: string;
+	title: string;
+	/** The title of the folder it is in; empty at the top. */
+	folder: string;
+	/** The line that names it, or the row. */
+	snippet: string;
+	updatedAt: number;
 }

@@ -256,6 +256,7 @@ import {
 	type NotesLive,
 	type NotesService,
 } from "./notes/events.js";
+import { createMentionIndex } from "./notes/mentions.js";
 import {
 	createNoteContentSource,
 	createNoteTreeReader,
@@ -2539,7 +2540,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				versions: noteVersions,
 				onError: (what, error) => failed(what)(error),
 			}),
+		mentions:
+			notesBase.mentions ??
+			createMentionIndex({
+				db: deps.db,
+				store: notesBase.store,
+				events: notesBase.events,
+				onError: (what, error) => failed(what)(error),
+			}),
 	};
+	if (notesOn) {
+		app.addHook("onReady", async () => notes.mentions?.start());
+		app.addHook("onClose", async () => notes.mentions?.stop());
+	}
 	if (notesOn && notesFiles) {
 		// The chosen share cannot be unmounted or removed while the notes keep their files on it.
 		nasStorage.registerUser(notesShareUser(deps.db));
