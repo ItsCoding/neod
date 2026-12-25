@@ -148,6 +148,13 @@ licensed as their packages say (`pnpm licenses list`); this file lists what is c
   screen reader. No code of Claude Code is included.
 - Claude and Claude Code are products and trademarks of Anthropic, PBC. neod is not affiliated with or endorsed by Anthropic.
 
+## Emoji names (the ":" search in notes)
+
+- Not copied into the repository: installed from npm (`@emoji-mart/data` in `apps/web/package.json`) and built into the web
+  app, as a part of its own that is loaded when an emoji is first searched for. The pictures are the device's own.
+- emoji-mart, https://github.com/missive/emoji-mart: MIT, Copyright (c) Missive. The MIT text is the one above under the
+  Plate editor components, with this copyright line.
+
 ## KaTeX and Mermaid (formulas and diagrams in notes)
 
 - Not copied into the repository: installed from npm (`katex`, `mermaid` in `apps/web/package.json`) and built into the web

@@ -143,3 +143,41 @@ html[data-theme="light"] {
 .nt-date.is-selected {
 	outline: 2px solid var(--accent);
 }
+
+/* the list of emojis at the cursor */
+.nt-emoji {
+	position: fixed;
+	top: var(--y, 8px);
+	left: var(--x, 8px);
+	z-index: 1000;
+	display: grid;
+	grid-template-columns: repeat(8, 34px);
+	gap: 2px;
+	max-height: 172px;
+	overflow-y: auto;
+	padding: 6px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 9px;
+	background: var(--surface, Canvas);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+}
+.nt-emoji button {
+	height: 34px;
+	border-radius: 6px;
+	font-size: 20px;
+	line-height: 1;
+}
+.nt-emoji button[aria-selected="true"] {
+	background: color-mix(in srgb, var(--accent) 22%, transparent);
+	outline: 1px solid var(--accent);
+}
+/* a phone: from the bottom */
+@media (max-width: 520px) {
+	.nt-emoji {
+		top: auto;
+		right: 8px;
+		bottom: 72px;
+		left: 8px;
+		grid-template-columns: repeat(8, 1fr);
+	}
+}

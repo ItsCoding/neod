@@ -139,9 +139,7 @@ describe("a date chip", () => {
 			fireEvent.change(field, { target: { value: "/ " } });
 		});
 		const made = [p(...(before ? [t(before)] : []), date(today()))];
-		await waitFor(() =>
-			expect(withoutOwnIds(content(), made)).toEqual(made),
-		);
+		await waitFor(() => expect(withoutOwnIds(content(), made)).toEqual(made));
 	});
 
 	it("leaves the two slashes of an address alone", async () => {
