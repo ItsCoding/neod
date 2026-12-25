@@ -1,3 +1,4 @@
+import { NoteTitle } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { collectCheckList, type ListBlock } from "./check-list";
 
@@ -197,4 +198,40 @@ it("keeps a list under another list where it was", () => {
 	];
 	expect(list(blocks, 1)).toMatchObject({ from: 1, to: 3, indent: 1 });
 	expect(list([todo("top")], 0).indent).toBe(0);
+});
+
+describe("characters nobody sees", () => {
+	// a joined emoji, a soft hyphen, a Persian joiner, direction marks
+	const odd = [
+		"Ask \u{1F468}\u200D\u{1F469}\u200D\u{1F467} round",
+		"Dahl\u00ADias",
+		"\u0645\u06CC\u200C\u0634\u0648\u062F",
+		"\u200Fright to left\u200E",
+		"\u0007bell",
+		"\u200B",
+	];
+
+	it("are left out of the title, and the line keeps them in a page of its own", () => {
+		const found = list(
+			odd.map((text) => todo(text)),
+			0,
+		);
+		expect(found.items.map((i) => i.title)).toEqual([
+			"Ask \u{1F468}\u{1F469}\u{1F467} round",
+			"Dahlias",
+			"\u0645\u06CC\u0634\u0648\u062F",
+			"right to left",
+			"bell",
+			"Untitled",
+		]);
+		for (const [i, item] of found.items.entries()) {
+			expect(NoteTitle.safeParse(item.title).success).toBe(true);
+			expect(item.content).toMatchObject([{ children: [{ text: odd[i] }] }]);
+		}
+	});
+
+	it("are left out of the name of the list too", () => {
+		expect(list([head("Be\u00ADfore"), todo("one")], 1).title).toBe("Before");
+		expect(list([head("\u200B"), todo("one")], 1).title).toBe("To-do list");
+	});
 });

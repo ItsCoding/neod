@@ -394,6 +394,22 @@ describe("turning a check list into a to-do list", () => {
 		expect(page.db.calls).toEqual([]);
 	}, 20_000);
 
+	it("never shows what a check of neod's says about the request", async () => {
+		const page = await open();
+		page.db.failNext.set(
+			"fromList",
+			Object.assign(new Error('[\n {\n "code": "invalid_format"'), {
+				data: { code: "BAD_REQUEST" },
+			}),
+		);
+		await fromMenu(page, "Wrap the fig");
+		await saidOnce(page, /neod did not accept this list/);
+		expect(page.said.map((s) => s.message).join()).not.toMatch(
+			/invalid_format/,
+		);
+		expect(page.stored()).toEqual(PAGE);
+	});
+
 	it("says why a list in a table cannot be turned", async () => {
 		const page = await open([
 			{

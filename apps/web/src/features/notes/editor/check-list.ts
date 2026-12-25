@@ -41,9 +41,16 @@ const textOf = (node: ListBlock): string =>
 		? node.value
 		: (node.children ?? []).map(textOf).join(""));
 
+/** What no title may have (`PLAIN_TEXT`): the joiner of an emoji, a soft hyphen, direction marks, control characters. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
 /** The words on one line, short enough for a title, never half a character. */
 function titleOf(text: string): string {
-	const line = text.replace(/\s+/g, " ").trim();
+	const line = text
+		.replace(/\s+/g, " ")
+		.replace(UNSEEN, "")
+		.replace(/ {2,}/g, " ")
+		.trim();
 	if (line.length <= TITLE_MAX) return line;
 	const cut = line.slice(0, TITLE_MAX);
 	return (/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut).trim();
@@ -69,7 +76,12 @@ function holdsMore(block: ListBlock): boolean {
 	)
 		return true;
 	const text = textOf(block);
-	return text.includes("\n") || text.trim().length > TITLE_MAX;
+	return (
+		text.includes("\n") ||
+		text.trim().length > TITLE_MAX ||
+		// left out of the title, so the page keeps them
+		text.replace(/\s+/g, "").search(UNSEEN) >= 0
+	);
 }
 
 /** The item's own line as a line of its page. */

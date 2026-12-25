@@ -130,6 +130,9 @@ const AGAIN = "Try again: it will not make a second list.";
 
 function failure(error: unknown): string {
 	const data = (error as { data?: unknown } | null)?.data;
+	// a failed check of the request reads as a piece of program
+	if (data && (error as Error).message.startsWith("["))
+		return "neod did not accept this list. Nothing on this page was changed.";
 	// what neod itself said; anything else did not come from it
 	return data
 		? `${(error as Error).message} Nothing on this page was changed.`
