@@ -884,6 +884,8 @@ export function createService(deps: AssistantDeps) {
 			await shots.removeChat(chatId);
 			await attachments.removeFilesOf(chatId);
 			store.deleteChat(chatId);
+			// again: a drawing that ended while the files went found the chat and may have stored a fact
+			deps.chatRemoved?.(chatId);
 			// The row leaves every open page's rail (a created or changed chat is a `chat` event).
 			publish({ type: "chat-removed", chatId });
 		},

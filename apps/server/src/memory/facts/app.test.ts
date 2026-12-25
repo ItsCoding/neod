@@ -593,6 +593,19 @@ describe("drawing", () => {
 });
 
 describe("Assistant chats", () => {
+	test("a drawing that ends while its chat is deleted leaves no fact", async () => {
+		const chat = await app.session.createChat();
+		// the drawing's fact lands after the facts went and before the chat did
+		app.h.db.$client.exec(
+			`CREATE TRIGGER late_draw BEFORE DELETE ON assistant_chat BEGIN
+			INSERT INTO memory_fact (id, kind, level, state, origin, sealed, hash, happened_at, chat_id, message_id, created_at, updated_at)
+			VALUES ('late', 'fact', 'guess', 'current', 'chat', x'00', 'h', 0, old.id, 'm1', 0, 0);
+			END`,
+		);
+		await app.run("assistant.chats.remove", { id: chat });
+		expect(app.h.db.select().from(memoryFact).all()).toEqual([]);
+	});
+
 	test("deleting a chat takes what was drawn from it", async () => {
 		await switchOn();
 		const chat = await app.session.createChat();
