@@ -5,7 +5,7 @@ import { gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
 // "Turn into to-do list" on the mock host: a check list of a page becomes a to-do list that stands where it stood, from the
-// block menu on the desktop and from the "Turn into" button (under "More tools") on the phone; Undo gives the list back.
+// block menu on the desktop and from the "Turn into" button of the toolbar on the phone; Undo gives the list back.
 // `NEO_TURN_SHOTS=<folder>` also writes pictures of it there.
 
 test.use({
@@ -75,12 +75,8 @@ test("a check list becomes a to-do list in its place, and Undo gives it back", a
 	const open = async () => {
 		if (phone) {
 			await line.click();
-			await page.getByRole("button", { name: "More tools" }).click();
-			await page
-				.getByRole("toolbar", { name: "More tools" })
-				.getByRole("button", { name: "Turn into" })
-				.first()
-				.click();
+			// the toolbar of a phone is one row that scrolls
+			await page.getByRole("button", { name: "Turn into" }).first().click();
 		} else {
 			// (with the cursor in the line, a right click there is the browser's own menu)
 			await text.getByText("The rest can wait.").click();
@@ -93,14 +89,10 @@ test("a check list becomes a to-do list in its place, and Undo gives it back", a
 	await open();
 	await expect(entry).toBeVisible();
 	await picture(page, "into", phone);
-	/** Chooses the entry; on the phone "More tools" stays open over the page until it is closed. */
+	/** Chooses the entry. */
 	const choose = async () => {
 		await entry.click();
 		await expect(list).toBeVisible();
-		if (phone) await page.keyboard.press("Escape");
-		await expect(page.getByRole("toolbar", { name: "More tools" })).toHaveCount(
-			0,
-		);
 	};
 	await choose();
 	await expect(
