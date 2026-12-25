@@ -547,7 +547,11 @@ describe("terminal.claude.approvals of a session on a saved server", () => {
 		t.db.update(terminalSession).set({ target: SERVER }).run();
 		if (state)
 			Object.assign(t.ctx.services as object, {
-				claudeServers: { status: () => state },
+				claudeServers: {
+					status: () => state,
+					// the switch itself, as the chat view's own check asks for it
+					chatOn: () => state !== "off",
+				},
 			});
 		return { ...t, id };
 	}
