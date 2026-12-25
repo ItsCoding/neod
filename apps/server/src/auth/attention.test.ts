@@ -54,7 +54,7 @@ describe("sign-in events the owner is told of", () => {
 				level: "warn",
 				title: "A new device was approved",
 				detail: expect.stringContaining("Safari on iOS"),
-				href: "/settings/security",
+				href: "/settings/sign-in",
 			},
 		]);
 		t.clock.t += 1000;
@@ -96,7 +96,9 @@ describe("sign-in events the owner is told of", () => {
 	test("a passkey for signing in from outside was added", () => {
 		const t = setup();
 		t.happened("signin.passkey.added", { passkey: "p1" });
-		expect(t.items().map((i) => i.id)).toEqual(["signin-outside-passkey"]);
+		expect(t.items()).toMatchObject([
+			{ id: "signin-outside-passkey", href: "/settings/sign-in-outside" },
+		]);
 	});
 
 	test("all of it is gone after 24 hours", () => {

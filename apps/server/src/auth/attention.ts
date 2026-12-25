@@ -9,7 +9,7 @@ import { audit, loginDevice } from "../db/schema.js";
 
 const DAY_MS = 24 * 3_600_000;
 const NAMES_SHOWN = 5;
-const HREF = "/settings/security";
+const HREF = "/settings/sign-in";
 
 /** The audit actions that are news, and what each says. */
 const CHANGES: Record<string, string> = {
@@ -22,12 +22,17 @@ const CHANGES: Record<string, string> = {
 const SLOWED = "login.slowed";
 const OUTSIDE = "signin.passkey.added";
 
-const item = (id: string, title: string, detail: string): AttentionItem => ({
+const item = (
+	id: string,
+	title: string,
+	detail: string,
+	href = HREF,
+): AttentionItem => ({
 	id,
 	level: "warn",
 	title,
 	detail,
-	href: HREF,
+	href,
 });
 
 export function signInEvents(db: Db, now: number): AttentionItem[] {
@@ -62,7 +67,7 @@ export function signInEvents(db: Db, now: number): AttentionItem[] {
 				fresh.length === 1
 					? "A new device was approved"
 					: `${fresh.length} new devices were approved`,
-				`${names.join(", ")}. If that was not you, revoke it in Settings > Security & keys and change your password.`,
+				`${names.join(", ")}. If that was not you, revoke it in Settings > Sign-in security and change your password.`,
 			),
 		);
 	}
@@ -86,7 +91,7 @@ export function signInEvents(db: Db, now: number): AttentionItem[] {
 			item(
 				"signin-factor-changed",
 				"The second factor or a passkey changed",
-				`In the last 24 hours ${changed.join(", ")}. If that was not you, change your password and look at Settings > Security & keys.`,
+				`In the last 24 hours ${changed.join(", ")}. If that was not you, change your password and look at Settings > Sign-in security.`,
 			),
 		);
 	if (happened.has(OUTSIDE))
@@ -94,7 +99,8 @@ export function signInEvents(db: Db, now: number): AttentionItem[] {
 			item(
 				"signin-outside-passkey",
 				"A passkey for signing in from outside was added",
-				"If that was not you, run sudo neo reset-password on the host: it removes these passkeys.",
+				"If that was not you, remove it in Settings > Sign-in from outside, or run sudo neo reset-password on the host, which removes them all.",
+				"/settings/sign-in-outside",
 			),
 		);
 	return items;
