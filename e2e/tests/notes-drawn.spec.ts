@@ -178,6 +178,18 @@ test("boxes, formulas, a diagram, tabs and columns are made, drawn and synced, w
 		.getByRole("tab", { name: "build-vm" })
 		.dragTo(page.getByRole("tab", { name: "Tab 2" }));
 	await expect(page.getByRole("tab").first()).toHaveText("build-vm");
+	// from the bar into the tab and back, with the keyboard alone
+	await page.getByRole("tab", { name: "build-vm" }).press("ArrowDown");
+	await page.keyboard.type("From the bar. ");
+	await expect(editor(page)).toContainText("From the bar.");
+	await page.keyboard.press("Alt+F10");
+	await expect(page.getByRole("tab", { name: "build-vm" })).toBeFocused();
+	await page.keyboard.press("ArrowRight");
+	await page.getByRole("tab", { name: "Tab 2" }).press("Escape");
+	await page.keyboard.type("Into the second. ");
+	await expect(editor(page)).toContainText("Into the second.");
+	await page.keyboard.press("Alt+F10");
+	await page.getByRole("tab", { name: "Tab 2" }).press("ArrowLeft");
 
 	await expect(status(page)).toContainText("Synced");
 	const other = await context.newPage();

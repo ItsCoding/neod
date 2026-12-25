@@ -18,6 +18,7 @@ import {
 	useReadOnly,
 } from "platejs/react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -124,6 +125,18 @@ export function TabsElement(props: PlateElementProps) {
 		if (index >= 0) show(index);
 	}, [revealed]);
 
+	/** The keyboard into a tab: where the cursor was if it is in it, else at its start. */
+	const into = (index: number) => {
+		const path = editor.api.findPath(element);
+		if (!path) return;
+		// at once, so that the next key already lands in the tab
+		flushSync(() => show(index));
+		const at = [...path, index];
+		const here = editor.selection?.anchor.path;
+		if (!here || !PathApi.isAncestor(at, here))
+			editor.tf.select(editor.api.start([...at, 1]) as never);
+		editor.tf.focus();
+	};
 	const focusTab = (index: number) =>
 		bar.current?.querySelectorAll<HTMLElement>('[role="tab"]')[index]?.focus();
 	const choose = (index: number) => {
@@ -216,7 +229,14 @@ export function TabsElement(props: PlateElementProps) {
 												: event.key === "ArrowLeft"
 													? -1
 													: 0;
-										if (step) {
+										const back =
+											event.key === "ArrowDown" ||
+											event.key === "Escape" ||
+											(event.key === "F10" && event.altKey);
+										if (back) {
+											event.preventDefault();
+											into(index);
+										} else if (step) {
 											event.preventDefault();
 											const to = index + step;
 											if (to < 0 || to >= tabs.length) return;

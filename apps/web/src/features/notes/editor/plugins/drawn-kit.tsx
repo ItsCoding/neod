@@ -117,6 +117,21 @@ function atTabEdge(editor: SlateEditor, edge: "start" | "end") {
 const TabsPlugin = createPlatePlugin({
 	key: TABS,
 	node: { isElement: true, isContainer: true, component: guarded(TabsElement) },
+	handlers: {
+		// Alt+F10, the usual key for a toolbar: from inside a tab to the bar of the nearest tabs.
+		onKeyDown: ({ editor, event }) => {
+			if (event.key !== "F10" || !event.altKey) return;
+			const [tabs] = editor.api.above({ match: { type: TABS } }) ?? [];
+			const shown = tabs
+				? editor.api
+						.toDOMNode(tabs)
+						?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+				: null;
+			if (!shown) return;
+			event.preventDefault();
+			shown.focus();
+		},
+	},
 }).overrideEditor(
 	({ editor, tf: { apply, deleteBackward, deleteForward } }) => ({
 		transforms: {
