@@ -801,9 +801,13 @@ export class VsCodeService {
 			// one sign-in for the whole start: the scripts and the forward are channels of this connection
 			await this.#connect(inst);
 			cancelled();
-			const known = await this.#run(machine, PROBE_SCRIPT, [], {
-				signal: inst.abort.signal,
-			});
+			// the owner id marks who uses the folders there (a saved server's removal looks at it)
+			const known = await this.#run(
+				machine,
+				PROBE_SCRIPT,
+				[machine.ownerId, "start"],
+				{ signal: inst.abort.signal },
+			);
 			cancelled();
 			if (known.kind === "running") {
 				await this.#attach(inst, known.socket);
@@ -1123,9 +1127,12 @@ export class VsCodeService {
 			let hold = this.#holdOf(machine);
 			try {
 				await hold?.connect();
-				const answer = await this.#run(machine, PROBE_SCRIPT, [], {
-					timeoutMs: 15_000,
-				});
+				const answer = await this.#run(
+					machine,
+					PROBE_SCRIPT,
+					[machine.ownerId],
+					{ timeoutMs: 15_000 },
+				);
 				// A start that began while the machine was asked has its own record and job: this look is moot.
 				if (answer.kind !== "running" || this.#insts.has(machine.ownerId))
 					return;

@@ -14,7 +14,8 @@ import { type CodeServerPin, PINNED_URL_PREFIX } from "./pins.js";
 // with `.neo-sha256` as the proof the hash was checked), `~/.local/share/neo/code-server-data/` (0700: the editor's user
 // data and extensions, a config that says `auth: none`, the log, and `state` with the socket, the mode and the process, so
 // a restarted neo finds the server again) and `~/.local/share/neo/code-server-run/s` (the server's unix socket, in a 0700
-// directory, mode 600).
+// directory, mode 600). `code-server-data/used-by/` holds one empty file for each user of these folders (`host`, a
+// machine's id, a saved server's id), so that switching a saved server off takes nothing that another one uses.
 //
 // The server listens on that socket and on nothing else: "--auth none" is safe only because no other process, of this
 // user's machine or the network, can open the socket. Only the login user (which neo's ssh is) can; neo reaches it with
@@ -219,11 +220,18 @@ echo "OK $sock"
 `;
 
 /**
- * Is a server running, and how long has nobody used it. `sh -c <script> neo-script`. A state that is not ours or not alive
- * (the server idled out or crashed, the machine rebooted, something else answers there) is deleted and reported as stopped.
+ * Is a server running, and how long has nobody used it. `sh -c <script> neo-script [<user> [start]]`. A state that is not
+ * ours or not alive (the server idled out or crashed, the machine rebooted, something else answers there) is deleted and
+ * reported as stopped. A `user` of the folders is marked when it is about to start the server or finds it running.
  */
 export const PROBE_SCRIPT = `# neo-vscode:probe
 ${PROLOGUE}${OURS}
+mark() {
+  case \${1:-} in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
+  ( umask 077; mkdir -p "$data/used-by" && : > "$data/used-by/$1" ) 2>/dev/null
+  return 0
+}
+if [ "\${2:-}" = start ]; then mark "\${1:-}"; fi
 [ -f "$state" ] || { echo STOPPED; exit 0; }
 version=$(field version)
 started=$(field started)
@@ -242,6 +250,7 @@ if [ -f "$hb" ]; then
 fi
 since=-1
 case $started in ""|*[!0-9]*) ;; *) since=$((now - started)) ;; esac
+mark "\${1:-}"
 echo "RUNNING $sock \${version:-unknown} $age $since"
 `;
 
@@ -256,17 +265,44 @@ echo 'OK stopped'
 
 // ---- saved servers ------------------------------------------------------------------------------------------------
 
-/** `DETECT_SCRIPT`, and whether something of what neod installs is there already (`PRESENT yes`). */
+/**
+ * `DETECT_SCRIPT`, whether something of what neod installs is there already (`PRESENT yes`), and whether neod's own key line
+ * (`sh -c <script> neo-script <its comment>`) allows the forward already (`FORWARDS yes`).
+ */
 export const CHECK_SERVER_SCRIPT = `# neo-vscode:check
+line=\${1:-}
 ${DETECT_SCRIPT}if [ -e "$base/code-server" ] || [ -e "$base/code-server-data" ]; then echo 'PRESENT yes'; fi
+case $line in neod-*)
+  if LC_ALL=C grep -a -q "^restrict,pty,port-forwarding .* $line[[:space:]]*\\$" "$HOME/.ssh/authorized_keys" 2>/dev/null; then echo 'FORWARDS yes'; fi ;;
+esac
 `;
 
 /**
  * Stops the server and removes what neod installed for it in the user's home, and nothing else: the unpacked releases, the
  * editor's data folder neod made and the socket's folder. A VS Code or code-server of the user's own lives elsewhere.
+ * `sh -c <script> neo-script <user>`: only what carries this user's mark and no other's is removed. Else it all stays, the
+ * server is left running, only the mark goes, and the answer is `OK kept`.
  */
 export const REMOVE_SCRIPT = `# neo-vscode:remove
 ${PROLOGUE}
+who=\${1:-}
+case $who in ""|*[!A-Za-z0-9-]*) fail ARGS "bad user of VS Code server" ;; esac
+if [ -e "$base/code-server" ] || [ -e "$data" ]; then
+  mine=no
+  others=no
+  for mark in "$data/used-by"/*; do
+    case \${mark##*/} in
+    "$who") mine=yes ;;
+    '*') ;;
+    *) others=yes ;;
+    esac
+  done
+  if [ $mine = no ] || [ $others = yes ]; then
+    rm -f -- "$data/used-by/$who"
+    echo 'OK kept'
+    exit 0
+  fi
+fi
 systemctl --user stop neo-code-server >/dev/null 2>&1
 tmux -L neo kill-session -t =${VSCODE.TMUX_SESSION} >/dev/null 2>&1
 rm -rf -- "$base/code-server" "$data" "$run" || fail DATA "cannot remove the folders of VS Code server"

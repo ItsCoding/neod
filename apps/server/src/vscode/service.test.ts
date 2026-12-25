@@ -2026,3 +2026,28 @@ describe("one reconnect at a time", () => {
 		expect(scheduled.filter((t) => !t.cancelled)).toEqual([]);
 	});
 });
+
+// Who uses the folders of VS Code on a machine: what a saved server's removal looks at.
+describe("the mark of who uses the folders", () => {
+	const probes = () =>
+		calls.filter((c) => c.script === PROBE_SCRIPT).map((c) => c.args);
+
+	test("a start names the owner, a look at a running server does not", async () => {
+		const { service } = make();
+		await service.start("host");
+		await settled(service, "host", "running");
+		expect(probes()).toEqual([["host", "start"]]);
+		calls.length = 0;
+		probe = () => `RUNNING ${RS} ${CODE_SERVER_VERSION} 10 500`;
+		await service.tick();
+		expect(probes()).toEqual([[]]);
+	});
+
+	test("a server found after a restart is marked as this owner's too", async () => {
+		running = true;
+		probe = () => `RUNNING ${RS} ${CODE_SERVER_VERSION} 10 500`;
+		const { service } = make();
+		await service.status("dev box");
+		expect(probes()).toEqual([[VM.ownerId]]);
+	});
+});
