@@ -173,6 +173,13 @@ export function heldBack(
 
 /** Every computer that is held back in a project, for the list of them and the owner's attention. */
 export function allHeldBack(db: Db) {
+	/** Only a computer of several connections can be held back by another one of them. */
+	const several = new Map<string, boolean>();
+	const linked = (device: string) => {
+		const known = several.get(device) ?? connectionsOf(db, device).size > 1;
+		several.set(device, known);
+		return known;
+	};
 	return db
 		.select({
 			device: memoryAnswer.deviceId,
@@ -189,7 +196,7 @@ export function allHeldBack(db: Db) {
 		.groupBy(memoryAnswer.deviceId, memoryAnswer.projectId)
 		.all()
 		.flatMap(({ device, project }) => {
-			const held = heldBack(db, project, device);
+			const held = linked(device) ? heldBack(db, project, device) : undefined;
 			return held ? [{ device, project, ...held }] : [];
 		});
 }
