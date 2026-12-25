@@ -341,11 +341,12 @@ key with `rotate-key --now` only if the notice stays.
 
 ## Public addresses behind Cloudflare Access
 
-While sign-in to apps is on, neod also checks the public names of stacks and machines that are behind Cloudflare Access
-(set in the Publishing tab). Cloudflare decides who gets in. Adding an e-mail address to the list of such a name, making
-it public for anyone, and adding an address to the list of a published panel ask for your password; taking somebody off
-does not. neod asks of every request that it carries Cloudflare's pass
-for exactly this address (the header `Cf-Access-Jwt-Assertion`), signed with the keys of your team, and refuses it
+At a public name behind Cloudflare Access (set in the Publishing tab), Cloudflare decides who gets in. Adding an e-mail
+address to the list of such a name, making it public for anyone, and adding an address to the list of a published panel
+ask for your password, with sign-in to apps on or off; taking somebody off does not.
+
+While sign-in to apps is on, neod also checks the public names of stacks and machines that are behind Cloudflare Access.
+neod asks of every request that it carries Cloudflare's pass for exactly this address (the header `Cf-Access-Jwt-Assertion`), signed with the keys of your team, and refuses it
 otherwise. It also refuses while it cannot read those keys or the Access application of the address; the overview says so
 for the latter.
 

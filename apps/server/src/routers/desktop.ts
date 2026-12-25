@@ -223,8 +223,7 @@ export const desktopRouter = router({
 				return app;
 			}),
 
-		/** Removes the app and, first, its route. */
-		/** An app with sign-in takes the owner's step (`widen` and the password). */
+		/** Removes the app and, first, its route. An app with sign-in takes the owner's step (`widen` and the password). */
 		delete: authedProcedure
 			.input(DesktopAppDeleteInput)
 			.output(Ok)
