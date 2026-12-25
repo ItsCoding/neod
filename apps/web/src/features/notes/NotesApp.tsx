@@ -319,8 +319,16 @@ function NotesShell({
 	);
 
 	const notify = useCallback(
-		(message: string, kind: "error" | "info" | "success") =>
-			toast(message, { kind }),
+		(
+			message: string,
+			kind: "error" | "info" | "success",
+			action?: { label: string; onClick: () => void },
+		) =>
+			toast(message, {
+				kind,
+				// long enough to read and to take it back
+				...(action ? { action, duration: 10_000 } : {}),
+			}),
 		[toast],
 	);
 	const problem = useCallback(
@@ -827,6 +835,7 @@ function NotesShell({
 												key={livePage.id}
 												label={label}
 												noteId={livePage.id}
+												title={livePage.title}
 												notify={notify}
 												onPage={setPageNow}
 												onPeers={setPeers}

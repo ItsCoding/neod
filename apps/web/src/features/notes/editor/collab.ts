@@ -75,6 +75,7 @@ type Handlers = {
 };
 
 const OPEN = 1;
+const CATCH_UP_MS = 10_000;
 
 /** The address of a note's socket, derived from where the panel is served (wss on https). */
 export function notesSocketUrl(
@@ -151,6 +152,10 @@ export class NotesProvider implements UnifiedProvider {
 	#answered = false;
 	/** A question about what the server holds is waiting for its answer. */
 	#asked = false;
+	/** Sync step 1s sent on this socket, and step 2s received: the server answers each with one, in order. */
+	#questions = 0;
+	#answers = 0;
+	#waiting: { ticket: number; done: (caught: boolean) => void }[] = [];
 	#state: CollabState = "connecting";
 
 	constructor({
@@ -217,6 +222,37 @@ export class NotesProvider implements UnifiedProvider {
 		}
 	};
 
+	/**
+	 * Resolves true once all that the server had when it got this question is in the document (and it has what was sent
+	 * before); false when there is no connection, or no answer in time.
+	 */
+	catchUp = (timeoutMs = CATCH_UP_MS): Promise<boolean> => {
+		if (!this.#synced) return Promise.resolve(false);
+		return new Promise((resolve) => {
+			const timer = setTimeout(() => done(false), timeoutMs);
+			const done = (caught: boolean) => {
+				clearTimeout(timer);
+				this.#waiting = this.#waiting.filter((w) => w.done !== done);
+				resolve(caught);
+			};
+			this.#waiting.push({ ticket: this.#questions + 1, done });
+			this.#question(
+				this.#syncMessage((encoder) =>
+					syncProtocol.writeSyncStep1(encoder, this.document),
+				),
+			);
+		});
+	};
+
+	get isDestroyed() {
+		return this.#destroyed;
+	}
+
+	#question(message: Uint8Array) {
+		this.#questions += 1;
+		this.#send(message);
+	}
+
 	#isFinal() {
 		return (
 			this.#state === "gone" ||
@@ -261,6 +297,9 @@ export class NotesProvider implements UnifiedProvider {
 		this.#connected = false;
 		this.#answered = false;
 		this.#asked = false;
+		this.#questions = 0;
+		this.#answers = 0;
+		for (const { done } of this.#waiting) done(false);
 		this.#setSynced(false);
 		// The other devices' cursors are only valid while we hear from them.
 		const others = Array.from(this.awareness.getStates().keys()).filter(
@@ -291,7 +330,7 @@ export class NotesProvider implements UnifiedProvider {
 			if (this.#socket !== socket) return;
 			this.#connected = true;
 			this.#handlers.onConnect?.();
-			this.#send(
+			this.#question(
 				this.#syncMessage((encoder) =>
 					syncProtocol.writeSyncStep1(encoder, this.document),
 				),
@@ -420,6 +459,11 @@ export class NotesProvider implements UnifiedProvider {
 					this.#setSynced(true);
 					this.#setState("synced");
 				}
+				if (syncType === syncProtocol.messageYjsSyncStep2) {
+					this.#answers += 1;
+					for (const { ticket, done } of this.#waiting)
+						if (ticket <= this.#answers) done(true);
+				}
 				if (answer) {
 					this.#asked = false;
 					if (serverHolds(this.document, answer)) this.#options.onHeld?.();
@@ -488,7 +532,7 @@ export class NotesProvider implements UnifiedProvider {
 			encoding.writeVarUint(vector, Math.max(0, clock - 1));
 		}
 		this.#asked = true;
-		this.#send(
+		this.#question(
 			this.#syncMessage((encoder) => {
 				encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
 				encoding.writeVarUint8Array(encoder, encoding.toUint8Array(vector));

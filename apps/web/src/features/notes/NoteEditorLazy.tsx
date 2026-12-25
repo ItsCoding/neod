@@ -13,6 +13,8 @@ const NoteEditor = lazy(() =>
 export type LazyNoteEditorProps = {
 	noteId: string;
 	notify: NoteEditorEnv["notify"];
+	/** The note's name. */
+	title?: string;
 	onState: (state: CollabState) => void;
 	onPeers?: (peers: Peer[]) => void;
 	/** Told how to read the page as it is now, once it is there; null when it is closed. */
