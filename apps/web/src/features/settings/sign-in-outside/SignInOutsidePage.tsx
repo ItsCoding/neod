@@ -426,7 +426,7 @@ function Loaded({ status }: { status: Outside }) {
 										<div className="gs-acts">
 											<Button
 												size="sm"
-												aria-label={`Who may use ${app.name}`}
+												aria-label={`Who may use it: ${app.name}`}
 												onClick={() => setAsking({ what: "who", id: app.id })}
 											>
 												Who may use it

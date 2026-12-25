@@ -69,3 +69,11 @@
 	margin: 0;
 	font: inherit;
 }
+/* the shared suffix is too faint on the light theme */
+.so-form .input-group .suf {
+	color: var(--fg-2);
+}
+/* the gap of the column is the whole space between two fields */
+.so-form > .field + .field {
+	margin-top: 0;
+}

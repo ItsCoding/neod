@@ -370,7 +370,7 @@ describe("Sign-in from outside", () => {
 		critical(mocks.clientGive);
 		const { user } = show();
 		await screen.findByText("You and Robin");
-		await press(user, "Who may use Cloudflare Access");
+		await press(user, "Who may use it: Cloudflare Access");
 		let dialog = await screen.findByRole("dialog", {
 			name: "Who may use Cloudflare Access",
 		});
@@ -390,7 +390,7 @@ describe("Sign-in from outside", () => {
 		expect(mocks.clientTake).not.toHaveBeenCalled();
 
 		mocks.clientGive.mockClear();
-		await press(user, "Who may use Cloudflare Access");
+		await press(user, "Who may use it: Cloudflare Access");
 		dialog = await screen.findByRole("dialog", {
 			name: "Who may use Cloudflare Access",
 		});
