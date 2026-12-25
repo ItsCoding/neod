@@ -127,6 +127,7 @@ export function PublishDialog({
 					id="so-label"
 					value={label}
 					suffix={`.${base}`}
+					autoCapitalize="none"
 					onChange={(event) => setLabel(event.target.value)}
 				/>
 			</Field>
@@ -172,6 +173,7 @@ export function CloudflareDialog({
 					value={team}
 					placeholder="your-team"
 					suffix=".cloudflareaccess.com"
+					autoCapitalize="none"
 					onChange={(event) => setTeam(event.target.value)}
 				/>
 			</Field>
@@ -232,6 +234,8 @@ export function AppDialog({
 					id="so-where"
 					rows={2}
 					spellCheck={false}
+					autoCapitalize="none"
+					inputMode="url"
 					autoComplete="off"
 					value={where}
 					onChange={(event) => setWhere(event.target.value)}
