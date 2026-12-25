@@ -51,6 +51,7 @@ const made = (app: string): Record<string, Page> => ({
 		apps: [{ name: app, host: HOST, picture: "data:image/png;base64,AAAA" }],
 		signedIn: [{ name: app, host: HOST, grant: "g" }],
 		passkeys: [{ id: "p", name: app, used: "Last used today" }],
+		access: false,
 	}),
 	expired: expiredPage(app, `https://${HOST}/`),
 	"signed out": signedOutPage(app, HOST, null),

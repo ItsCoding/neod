@@ -204,7 +204,8 @@ function Facts() {
 						The app can be told who it is.
 					</Fact>
 					<Fact icon="globe" title="An e-mail neod does not know">
-						Let in. An app that is told who signed in sees them marked as “external”.
+						Let in. An app that is told who signed in sees them marked as
+						“external”.
 					</Fact>
 					<Fact icon="ban" title="Switched off or removed in neod">
 						{blocked.length
