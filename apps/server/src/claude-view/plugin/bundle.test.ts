@@ -143,6 +143,10 @@ describe("the embedded bundle", () => {
 		]) {
 			expect(text).toContain("only for a project you answered Yes");
 			expect(text).toContain("Before an answer only the folder's name");
+			// what leaves a computer also without a Yes
+			expect(text).toContain(
+				"A No or Only facts you answered is remembered and said to neod again, by the folder's random id",
+			);
 			expect(text).not.toContain("metadata only");
 		}
 		expect(manifest.userConfig.memory_token.sensitive).toBe(true);

@@ -64,6 +64,9 @@ describe("the plugin a computer gets", () => {
 
 	it("says only what it does there", () => {
 		expect(manifest.description).toContain("Yes");
+		expect(manifest.description).toContain(
+			"A No or Only facts you answered is remembered and said to neod again",
+		);
 		expect(manifest.description).not.toMatch(/permission|chat view|waits for/i);
 	});
 
