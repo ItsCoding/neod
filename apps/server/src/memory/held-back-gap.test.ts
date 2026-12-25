@@ -102,12 +102,23 @@ interface Delivery {
 	reply: { stored?: number; projects?: { heldBack?: unknown }[] };
 }
 
-/** The plugin's computer, connected to neod itself, and the older connection of the same computer beside it. */
-async function world() {
+/**
+ * The plugin's computer, connected to neod itself, and the older connection of the same computer beside it. `byOwner`:
+ * the two are one computer because the owner said so, not by the installation's id.
+ */
+async function world({ byOwner = false } = {}) {
 	await app.confirm();
 	await app.run("memory.runningNotes.set", { who: "computer" });
-	const older = await app.computer("laptop", INSTALLATION);
+	const older = await app.computer(
+		"laptop",
+		byOwner ? undefined : INSTALLATION,
+	);
 	const newer = await app.computer("laptop again", INSTALLATION);
+	if (byOwner)
+		await app.run("memory.computers.same", {
+			device: newer.device,
+			as: older.device,
+		});
 	const pc = computer();
 	pc.now = app.h.clock.now + 1000;
 	pc.model = echo;
@@ -244,37 +255,82 @@ const ways = {
 	},
 };
 
+/** A hold comes after the Yes, something is written under it, and it ends. */
+async function keptThrough(
+	w: World,
+	hold: () => Promise<unknown>,
+	end: () => Promise<unknown>,
+) {
+	await w.say("BEFORE_MARK1");
+	expect(w.taken()).toContain("BEFORE_MARK1");
+	w.tick();
+	await hold();
+	w.tick();
+	// the plugin learns of the hold with its next delivery
+	await w.say("HELD_MARK1");
+	expect(
+		w.delivered.some((d) => JSON.stringify(d.reply).includes('"heldBack"')),
+	).toBe(true);
+	// written while held, and nothing told the plugin since: only the Yes that starts anew keeps it here
+	await w.say("HELD_MARK2", false);
+	w.tick();
+	const from = w.delivered.length;
+	await end();
+	w.tick();
+	await w.idle(20 * MINUTE);
+	await w.say("AFTER_MARK1");
+	expect(w.taken()).toContain("AFTER_MARK1");
+	expect(w.taken()).not.toContain("HELD_MARK");
+	expect(
+		w.delivered
+			.slice(from)
+			.map((d) => d.body)
+			.join("\n"),
+	).not.toContain("HELD_MARK");
+}
+
 describe.each(["no", "facts"] as const)("a %s after the Yes", (earlier) => {
 	test.each(Object.keys(ways) as (keyof typeof ways)[])(
 		"keeps what was written under it, also when the hold ends by this: %s",
 		async (way) => {
 			const w = await world();
-			await w.say("BEFORE_MARK1");
-			expect(w.taken()).toContain("BEFORE_MARK1");
-			w.tick();
-			await w.folder.answer(earlier);
-			w.tick();
-			// the plugin learns of the hold with its next delivery
-			await w.say("HELD_MARK1");
-			expect(
-				w.delivered.some((d) => JSON.stringify(d.reply).includes('"heldBack"')),
-			).toBe(true);
-			// written while held, and nothing told the plugin since: only the Yes that starts anew keeps it here
-			await w.say("HELD_MARK2", false);
-			w.tick();
-			const from = w.delivered.length;
-			await ways[way](w);
-			w.tick();
-			await w.idle(20 * MINUTE);
-			await w.say("AFTER_MARK1");
-			expect(w.taken()).toContain("AFTER_MARK1");
-			expect(w.taken()).not.toContain("HELD_MARK");
-			expect(
-				w.delivered
-					.slice(from)
-					.map((d) => d.body)
-					.join("\n"),
-			).not.toContain("HELD_MARK");
+			await keptThrough(
+				w,
+				() => w.folder.answer(earlier),
+				() => ways[way](w),
+			);
 		},
 	);
+
+	test("keeps what was written under it, also when the owner says the two are not the same computer", async () => {
+		const w = await world({ byOwner: true });
+		await keptThrough(
+			w,
+			() => w.folder.answer(earlier),
+			async () => {
+				await app.confirm();
+				await app.run("memory.computers.notSame", {
+					device: w.newer.device,
+					as: w.older.device,
+				});
+			},
+		);
+	});
+});
+
+describe("No on all computers after the Yes", () => {
+	test("on another project of the computer keeps what was written under it, also once lifted", async () => {
+		const w = await world();
+		// the folder is no repository: the older connection's Yes makes a project of its own
+		await w.folder.answer("yes");
+		const other = await w.projectOf(w.older.device);
+		expect(other).not.toBe(await w.projectOf(w.newer.device));
+		const block = (blocked: boolean) =>
+			app.run("memory.projects.block", { project: other, blocked });
+		await keptThrough(
+			w,
+			() => block(true),
+			() => block(false),
+		);
+	});
 });
