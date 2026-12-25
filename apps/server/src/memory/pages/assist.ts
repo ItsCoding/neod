@@ -336,7 +336,7 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 				)
 			)
 				refuse(
-					"The owner took that off this page: it is not written there again until the fact changes",
+					"The owner took that off this page: it is not written there again while the fact says the same",
 				);
 			if (old && old.project !== project)
 				refuse("A paragraph rests on facts of one project: its own");

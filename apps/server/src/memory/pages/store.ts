@@ -451,13 +451,10 @@ export function createPages(deps: PagesDeps): Pages {
 		);
 	}
 
-	/** A fact as it is now: another level or wording is another mark. */
-	const markOf = (factId: string) => {
-		const fact = facts.get(factId)?.fact;
-		return memoryTextHash(
-			JSON.stringify(fact ? [fact.level, fact.text] : null),
-		);
-	};
+	/** A fact's words. Its level is no part of it: said again, seen again or confirmed, it is the same fact. */
+	const markOf = (factId: string) =>
+		// the facts know a text again without regard to capitals, so the mark does too
+		memoryTextHash((facts.get(factId)?.fact.text ?? "").toLowerCase());
 	const offRows = (filter: {
 		page?: string;
 		project?: string;

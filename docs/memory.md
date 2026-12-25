@@ -700,8 +700,9 @@ ask for your password.
   these tools. What a page read put into a chat goes when its project's data is deleted.
 - **What you take off stays off.** Remove one of neod's paragraphs from a page, take it over with **Edit**, have the
   Assistant remove it, or delete it in the page's history: neod remembers that for good. The facts behind it are not written
-  on that page again until something about such a fact changes, and never while your own paragraph made from it is there.
-  **Show again** is the way back.
+  on that page again while they say the same: that a fact is said again, seen again or confirmed does not bring it back.
+  A fact whose words change may be written again, though never while your own paragraph made from it is there. **Show
+  again** is the way back.
 - **What a night takes out** is listed in the page's history with its date and can be brought back there. A night that would
   take out more than half of a project's paragraphs, and at least four, takes none out; the weekly check's list says so.
 - **A paragraph neod wrote**, at night or in a chat, says **You said** only where you confirmed every fact it rests on. A

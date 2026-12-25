@@ -235,28 +235,53 @@ describe("what the owner takes out or takes over stays so", () => {
 		expect(texts()).toEqual(["The shed is green."]);
 	});
 
-	test("not even a changed fact while their own paragraph stands; after it is gone, a changed one", async () => {
+	test("not while their own paragraph stands, and not after it is gone, while the words are the same", async () => {
 		const { note, oak, id, page } = bench();
 		edit(note, id, [takenBlock(id, "my own words on the bench")]);
 		ownerTook({ pages: h.pages, store }, [page]);
 		h.facts.confirm(oak.id);
 		await night("oak", answer([para("The bench is made of oak.")]));
 		expect(texts()).not.toContain("The bench is made of oak.");
-		// the owner deletes their paragraph; the fact is another one than when they took it over
 		clear(note);
 		expect(ownerTook({ pages: h.pages, store }, [page])).toEqual([id]);
 		h.facts.pin(oak.id, true);
 		await night("oak", answer([para("The bench is made of oak.")]));
-		expect(texts()).toContain("The bench is made of oak.");
+		expect(texts()).not.toContain("The bench is made of oak.");
 	});
 
-	test("removed, then the fact changes: written again", async () => {
-		const { note, oak, id, page } = bench();
-		edit(note, id, []);
-		ownerTook({ pages: h.pages, store }, [page]);
-		h.facts.confirm(oak.id);
-		await night("oak", answer([para("The bench is made of oak.")]));
-		expect(texts()).toContain("The bench is made of oak.");
+	for (const [first, again] of [
+		["said", "said"],
+		["guess", "seen"],
+		["seen", "owner"],
+	] as const)
+		test(`removed, then only said again (${first}, then ${again}) or confirmed: not written again`, async () => {
+			h.project("p1", "garden-planner");
+			const row = section.page({ kind: "project", project: "p1" });
+			if (!row) throw new Error("no page");
+			const oak = h.fact("p1", "The bench is oak.", { level: first });
+			const id = h.paragraph(row.id, "p1", "An oak bench.", [oak]);
+			sync(row.id);
+			edit(row.noteId, id, []);
+			expect(ownerTook({ pages: h.pages, store }, [row.id])).toEqual([id]);
+			const restated = h.fact("p1", "the bench is Oak.", { level: again });
+			expect(restated.id).toBe(oak.id);
+			h.facts.confirm(oak.id);
+			await night("oak", answer([para("The bench is made of oak.")]));
+			expect(texts()).not.toContain("The bench is made of oak.");
+		});
+
+	test("removed, then the fact gets other words: written again", async () => {
+		h.project("p1", "garden-planner");
+		const row = section.page({ kind: "project", project: "p1" });
+		if (!row) throw new Error("no page");
+		const oak = h.fact("p1", "The bench is oak.");
+		const id = h.paragraph(row.id, "p1", "An oak bench.", [oak]);
+		sync(row.id);
+		edit(row.noteId, id, []);
+		ownerTook({ pages: h.pages, store }, [row.id]);
+		h.facts.correct(oak.id, "The bench is larch.");
+		await night("larch", answer([para("The bench is made of larch.")]));
+		expect(texts()).toContain("The bench is made of larch.");
 	});
 
 	test("an undo is no removal", async () => {
