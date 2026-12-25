@@ -378,3 +378,9 @@ html[data-theme="light"] {
 		width: 100%;
 	}
 }
+
+.nt-emoji.is-missing {
+	display: block;
+	max-width: min(280px, 90vw);
+	font-size: 13px;
+}

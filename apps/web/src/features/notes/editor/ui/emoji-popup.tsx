@@ -30,6 +30,8 @@ export function EmojiPopup() {
 	);
 	const [found, setFound] = useState<{ query: string; list: Emoji[] }>();
 	const [active, setActive] = useState(0);
+	// The names could not be fetched (offline, and never used here before).
+	const [missing, setMissing] = useState(false);
 	const active_ = useRef(active);
 	active_.current = active;
 
@@ -56,8 +58,11 @@ export function EmojiPopup() {
 				if (!current) return;
 				setFound({ query, list });
 				setActive(0);
+				setMissing(false);
 			},
-			() => {},
+			() => {
+				if (current) setMissing(true);
+			},
 		);
 		return () => {
 			current = false;
@@ -113,6 +118,19 @@ export function EmojiPopup() {
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, [shown, editor]);
 
+	if (missing && asking && !readOnly && query !== null)
+		return createPortal(
+			<div
+				aria-label="Emoji"
+				className="nt-emoji is-missing"
+				role="status"
+				style={cursorPlace()}
+			>
+				The emoji names are not loaded on this device. Reload the page once the
+				panel can be reached.
+			</div>,
+			document.body,
+		);
 	if (list.length === 0) return null;
 	return createPortal(
 		<div
