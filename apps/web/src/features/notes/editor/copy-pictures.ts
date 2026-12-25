@@ -30,7 +30,7 @@ export const hasOwnPicture = (nodes: readonly CopyNode[]): boolean =>
 	nodes.some((n) => isPicture(n) || hasOwnPicture(n.children ?? []));
 
 const isDrawn = (node: CopyNode): boolean =>
-	["inline_equation", "equation", "tabs", "callout"].includes(
+	["inline_equation", "equation", "tabs", "callout", "date"].includes(
 		node.type ?? "",
 	) ||
 	(node.type === "code_block" && node.lang === "mermaid");
@@ -75,7 +75,8 @@ function link(href: string): string | null {
 const isBlock = (node: CopyNode) =>
 	node.text === undefined &&
 	node.type !== "a" &&
-	node.type !== "inline_equation";
+	node.type !== "inline_equation" &&
+	node.type !== "date";
 
 const MARKS: [string, string][] = [
 	["bold", "strong"],

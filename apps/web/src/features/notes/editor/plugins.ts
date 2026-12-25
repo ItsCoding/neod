@@ -32,6 +32,7 @@ import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
+import { TextBlocksKit } from "@/features/notes/editor/plugins/text-blocks-kit";
 import { TextStyleKit } from "@/features/notes/editor/plugins/text-style-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
 import { DatabaseCard } from "@/features/notes/editor/ui/database-card";
@@ -52,6 +53,7 @@ export const NotesEditorKit = [
 	...CalloutKit,
 	...ColumnKit,
 	...DrawnKit,
+	...TextBlocksKit,
 	...LinkKit,
 	...DatabaseKit,
 

@@ -23,7 +23,7 @@ import { KEYS, type TComboboxInputElement } from "platejs";
 import type { PlateEditor, PlateElementProps } from "platejs/react";
 import { PlateElement } from "platejs/react";
 import type * as React from "react";
-
+import { insertDate } from "@/features/notes/editor/date-chip";
 import { askForDatabase } from "@/features/notes/editor/plugins/database-kit";
 import { insertBlock } from "@/features/notes/editor/transforms";
 import { drawnGroups } from "./drawn-items";
@@ -35,6 +35,7 @@ import {
 	InlineComboboxGroupLabel,
 	InlineComboboxInput,
 	InlineComboboxItem,
+	InlineComboboxShortcut,
 } from "./inline-combobox";
 
 type Group = {
@@ -192,6 +193,14 @@ export function SlashInputElement(
 		<PlateElement {...props} as="span">
 			<InlineCombobox element={element} trigger="/">
 				<InlineComboboxInput />
+				{/* "//" and a space: today's date */}
+				<InlineComboboxShortcut
+					run={() => {
+						insertDate(editor);
+						editor.tf.focus();
+					}}
+					when="/ "
+				/>
 
 				<InlineComboboxContent>
 					<InlineComboboxEmpty>No results</InlineComboboxEmpty>
