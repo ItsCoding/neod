@@ -14,12 +14,14 @@ import {
 	type LoginAnswer,
 	NEED_2FA,
 	NETWORKS,
+	NEW_PASSWORDS_DIFFER,
 	NeoError,
 	type Network,
 	offersDevices,
 	PASSKEY_FAILED,
 	PASSKEY_ONLY,
 	PASSKEY_ONLY_CONFIRM,
+	PASSWORD_CHANGE_PASSKEY,
 	PASSWORDLESS_CONFIRM,
 	PASSWORDLESS_ON,
 	SIGNIN_OFF,
@@ -41,8 +43,16 @@ import {
 	type SQL,
 } from "drizzle-orm";
 import { readPolicy } from "../access/policy.js";
+import { createRecords } from "../app-login/public/records.js";
 import type { Db } from "../db/open.js";
-import { loginDevice, owner, type SessionEnd, session } from "../db/schema.js";
+import {
+	appPasskey,
+	appPerson,
+	loginDevice,
+	owner,
+	type SessionEnd,
+	session,
+} from "../db/schema.js";
 import { readGatewaySettings } from "../gateway/service.js";
 import { writeAudit } from "./audit.js";
 import {
@@ -59,7 +69,7 @@ import {
 	verifyPassword,
 } from "./password.js";
 import { RateLimiter } from "./ratelimit.js";
-import type { Confirmation } from "./requests.js";
+import type { Confirmation, Requests } from "./requests.js";
 import {
 	madeOverPlainHttp,
 	markPlainHttp,
@@ -251,6 +261,21 @@ export interface Auth {
 		input: { id: string; code: string; ip: string },
 	): ApproveBrowserResult;
 	/**
+	 * The password now (and, with 2FA on, a current code from the app), then the new one twice, under the rules of the setup and
+	 * behind the limits of the sign-in. Ends what `neo reset-password --keep-devices` ends, but keeps `session`. Refused where
+	 * the password signs nobody in from the session's network (passwordless, or Passkey only). The caller is the panel.
+	 */
+	changePassword(
+		session: Session,
+		input: {
+			currentPassword: string;
+			newPassword: string;
+			newPasswordAgain: string;
+			code?: string | undefined;
+		},
+		ip: string,
+	): Promise<void>;
+	/**
 	 * The password and, with 2FA on, a current 6-digit code, behind the shared failure throttle; then one critical call (set up 2FA,
 	 * save the access policy, create an API token) may run within 2 minutes (`consumeCritical`). Throws FORBIDDEN on a miss.
 	 */
@@ -384,6 +409,37 @@ export function endTimedOutOnPurpose(db: Db, where?: SQL): number {
 			),
 		)
 		.run().changes;
+}
+
+/**
+ * What a new password ends, by `neo reset-password` and by the change in the panel: every session but `keep` (those that had
+ * timed out count as ended on purpose), the sign-in waits, the browsers that wait, and what signs the owner in from outside.
+ * Known browsers, API tokens and passkeys of the panel stay. Call it inside the transaction that sets the hash.
+ */
+export function endSignInsForNewPassword(
+	db: Db,
+	now: number,
+	opts: { requests: Pick<Requests, "endOpen">; keep?: string },
+): void {
+	const others =
+		opts.keep === undefined ? undefined : ne(session.id, opts.keep);
+	db.update(session)
+		.set({ revokedAt: now, endedBy: "revoked" })
+		.where(and(isNull(session.revokedAt), others))
+		.run();
+	// A session that had already timed out is ended on purpose now too: its run stops.
+	endTimedOutOnPurpose(db, others);
+	createSigninLimit(db).clearAll();
+	// a browser that was waiting asks again, with the new password
+	opts.requests.endOpen();
+	const person = db
+		.select({ id: appPerson.id })
+		.from(appPerson)
+		.where(eq(appPerson.kind, "owner"))
+		.get();
+	if (!person) return;
+	db.delete(appPasskey).where(eq(appPasskey.personId, person.id)).run();
+	createRecords(db, () => now).endFor(person.id);
 }
 
 /**
@@ -669,7 +725,15 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			writeAudit(db, t, { action: "login.slowed", detail: { network } });
 	};
 
-	/** Password, and the code when TOTP is on, behind the same limits as `login`. Throws FORBIDDEN on a miss. */
+	/** Whether the password that was just checked is still the stored one: the check is slow and it may be changed meanwhile. */
+	const stillStored = (passwordHash: string): boolean =>
+		db.select({ hash: owner.passwordHash }).from(owner).get()?.hash ===
+		passwordHash;
+
+	/**
+	 * Password, and the code when TOTP is on, behind the same limits as `login`. Throws FORBIDDEN on a miss; answers the hash
+	 * the password was checked against.
+	 */
 	const checkCredentials = async (
 		action: string,
 		s: Session,
@@ -677,7 +741,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		code: string | undefined,
 		ip: string,
 		t: number,
-	) => {
+	): Promise<string> => {
 		const address = addressKey("password", ip, s.deviceId);
 		if (addressBlocked(address, t)) {
 			throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
@@ -694,13 +758,14 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		if (ok && totp.enabled()) {
 			ok = code !== undefined && totp.verify(code);
 		}
-		if (!row || !ok) {
+		if (!row || !ok || !stillStored(row.passwordHash)) {
 			writeAudit(db, t, { action: `${action}.failure`, target: s.id, ip });
 			// FORBIDDEN, not UNAUTHENTICATED: the caller is signed in, and the page treats 401 as signed out.
 			throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 		}
 		limiter.reset(address);
 		accountLimit.clear(key);
+		return row.passwordHash;
 	};
 
 	/**
@@ -977,7 +1042,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			const ok = row
 				? await verifyPassword(row.passwordHash, password)
 				: await verifyDummy(password);
-			if (!row || !ok) {
+			if (!row || !ok || !stillStored(row.passwordHash)) {
 				writeAudit(db, t, { action: "login.failure", ip });
 				throw new NeoError("UNAUTHENTICATED", BAD_CREDENTIALS);
 			}
@@ -1298,6 +1363,62 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		},
 
 		consumeCritical,
+
+		async changePassword(s, input, ip) {
+			const t = now();
+			// Where the password signs nobody in, the one who uses passkeys may not know it any more: set at the server instead.
+			if (passkeys.passwordOffIn(s.network))
+				throw new NeoError("FORBIDDEN", PASSWORD_CHANGE_PASSKEY);
+			if (input.newPassword !== input.newPasswordAgain)
+				throw new NeoError("INVALID", NEW_PASSWORDS_DIFFER);
+			const problem = passwordProblem(input.newPassword);
+			if (problem) throw new NeoError("INVALID", problem);
+			const before = await checkCredentials(
+				"password.change",
+				s,
+				input.currentPassword,
+				input.code !== undefined && /^\d{6}$/.test(input.code)
+					? input.code
+					: undefined,
+				ip,
+				t,
+			);
+			const passwordHash = await hashPassword(input.newPassword);
+			db.$client
+				.transaction(() => {
+					// the session may have been ended, or the password changed, while the two hashes were worked out
+					const live = db
+						.select({ id: session.id })
+						.from(session)
+						.where(and(eq(session.id, s.id), isNull(session.revokedAt)))
+						.get();
+					if (!live) throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					const changed = db
+						.update(owner)
+						.set({ passwordHash })
+						.where(eq(owner.passwordHash, before))
+						.run().changes;
+					if (changed === 0)
+						throw new NeoError("CONFLICT", "The password was just changed.");
+					// a confirmation made with the old password goes with it
+					db.update(session)
+						.set({ criticalAt: null })
+						.where(eq(session.id, s.id))
+						.run();
+					endSignInsForNewPassword(db, t, { requests: devices, keep: s.id });
+					writeAudit(db, t, {
+						actor: s.ownerId,
+						action: "password.changed",
+						target: s.id,
+						ip,
+					});
+				})
+				.immediate();
+			// a sign-in that gave the old password and waits for its code starts again
+			challenges.length = 0;
+			criticalHow.delete(s.id);
+			setAside.delete(s.id);
+		},
 
 		approveBrowser(s, input) {
 			return devices.approveFromDevice({

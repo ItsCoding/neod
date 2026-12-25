@@ -22,6 +22,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Turning the second factor on, confirming it or turning it off is a security setting: it follows the Settings row, or a network
 	// the policy distrusts could enrol its own authenticator and then unlock the apps that need a code.
 	["auth", "open"],
+	// The one thing under `auth` that is a setting: a view only network does not change the password.
+	["auth.changePassword", "settings"],
 	// Approving a new browser (`routers/approvals.ts`): seeing and refusing from every network. Approving is left out of
 	// "Changes need your LAN" on purpose, and judged by `mayApproveFrom` instead (home network and Tailscale). The rest of
 	// the feature (the list of approvals, the note) is a matter of Settings.

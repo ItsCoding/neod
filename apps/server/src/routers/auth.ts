@@ -21,6 +21,7 @@ import {
 import type { Context } from "../context.js";
 import { owner } from "../db/schema.js";
 import {
+	approvedBrowserProcedure,
 	authedProcedure,
 	logoutProcedure,
 	procedure,
@@ -247,6 +248,24 @@ export const authRouter = router({
 				...passkeyRequest(ctx),
 			});
 			return { csrfToken: ctx.csrf.token(ctx.session.id) };
+		}),
+
+	/**
+	 * A new password from the panel of an approved browser: the current one (and a current code with 2FA on), then the new one
+	 * twice. Every other session ends. It follows the Settings row of the policy: a view only network refuses it.
+	 */
+	changePassword: approvedBrowserProcedure
+		.input(
+			z.object({
+				currentPassword: password,
+				newPassword: password,
+				newPasswordAgain: password,
+				code: TotpCode.optional(),
+			}),
+		)
+		.mutation(async ({ ctx, input }) => {
+			await ctx.deps.auth.changePassword(ctx.session, input, ctx.ip);
+			return { ok: true as const };
 		}),
 
 	// Also the session of a cookie that already ended by time (`logoutProcedure`): a run that went on under another session stops.
