@@ -333,7 +333,8 @@ function rsyncComplaints(lines: readonly string[]): {
 		if (!complaint || seen.has(complaint.path)) continue;
 		const { what, path, reason } = complaint;
 		seen.add(path);
-		found.push({ text: what.replace(path, path.slice(0, 200)), reason });
+		// a function: as a string, a `$&` of a path would be read as a pattern
+		found.push({ text: what.replace(path, () => path.slice(0, 200)), reason });
 		if (found.length === 3) break;
 	}
 	return found;

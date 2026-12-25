@@ -856,6 +856,13 @@ describe("what a failed rsync says", () => {
 		);
 	});
 
+	test("a path with replacement patterns in it is shown as it is", () => {
+		const what = `opendir "/srv/a$&b$'c$$d" failed: Permission denied (13)`;
+		expect(
+			describeRsyncFailure(23, [`rsync: [sender] ${what}`], { elevate: false }),
+		).toContain(`rsync said: ${what}`);
+	});
+
 	// no complaint: the line is repeated as the server said it, with its `rsync: ` in front
 	test.each([
 		'rsync: [sender] opendir "/srv/x" failed',
