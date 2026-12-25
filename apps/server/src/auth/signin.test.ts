@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	APPROVAL_BUSY,
 	CONFIRM_MESSAGE,
 	DEVICE_UNKNOWN,
 	NEED_2FA,
@@ -8,7 +9,13 @@ import {
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
-import { knownDevice, login, loginTotp, signIn } from "../../test/signin.js";
+import {
+	approvalCode,
+	knownDevice,
+	login,
+	loginTotp,
+	signIn,
+} from "../../test/signin.js";
 import { type Policy, readPolicy, writePolicy } from "../access/policy.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -290,6 +297,7 @@ describe("a new device waits for its approval", () => {
 			kind: "approval",
 			challenge: expect.any(String),
 			via: "button",
+			code: expect.stringMatching(/^[a-z2-9]{6}$/),
 			expiresAt: T0 + 120_000,
 		});
 		if (result.answer.kind !== "approval") throw new Error("approval");
@@ -341,7 +349,7 @@ describe("a new device waits for its approval", () => {
 	});
 
 	test("on Tailscale it is the CLI only: the button does not approve it", async () => {
-		const { auth, code } = await setup({ totp: true });
+		const { auth, code, db } = await setup({ totp: true });
 		const first = await auth.login({
 			password: PASSWORD,
 			ip: IP,
@@ -370,7 +378,9 @@ describe("a new device waits for its approval", () => {
 			});
 		expect(auth.devices.approve("button")).toBeNull();
 		expect(poll().state).toBe("waiting");
-		expect(auth.devices.approve("cli")).toMatchObject({ network: "tailscale" });
+		expect(auth.devices.approve("cli", approvalCode(db))).toMatchObject({
+			network: "tailscale",
+		});
 		expect(poll().state).toBe("approved");
 		expect(auth.devices.list()[0]).toMatchObject({ approvedVia: "cli" });
 	});
@@ -384,8 +394,8 @@ describe("a new device waits for its approval", () => {
 			secure: false,
 		});
 		if (result.answer.kind !== "approval") throw new Error("approval");
-		const { challenge } = result.answer;
-		auth.devices.approve("cli");
+		const { challenge, code } = result.answer;
+		auth.devices.approve("cli", code);
 		for (const [c, ip] of [
 			[challenge, "10.0.0.2"],
 			["x".repeat(43), IP],
@@ -406,27 +416,23 @@ describe("a new device waits for its approval", () => {
 		expect(auth.devices.list()).toHaveLength(0);
 	});
 
-	test("one waiting approval at a time: the second device replaces the first", async () => {
+	test("one waiting approval at a time: a second device is refused and the first keeps its place", async () => {
 		const { auth } = await setup();
-		const a = await auth.login({
-			password: PASSWORD,
-			ip: "10.0.0.1",
-			network: "lan",
-			secure: false,
-		});
-		const b = await auth.login({
-			password: PASSWORD,
-			ip: "10.0.0.2",
-			network: "lan",
-			secure: false,
-		});
-		if (a.answer.kind !== "approval" || b.answer.kind !== "approval")
-			throw new Error("approval");
-		const stateOf = (challenge: string, ip: string) =>
-			auth.finishApproval({ challenge, ip, network: "lan", secure: false })
-				.state;
-		expect(stateOf(a.answer.challenge, "10.0.0.1")).toBe("expired");
-		expect(stateOf(b.answer.challenge, "10.0.0.2")).toBe("waiting");
+		const attempt = (ip: string) =>
+			auth.login({ password: PASSWORD, ip, network: "lan", secure: false });
+		const a = await attempt("10.0.0.1");
+		await expect(attempt("10.0.0.2")).rejects.toThrow(APPROVAL_BUSY);
+		if (a.answer.kind !== "approval") throw new Error("approval");
+		const { challenge } = a.answer;
+		expect(
+			auth.finishApproval({
+				challenge,
+				ip: "10.0.0.1",
+				network: "lan",
+				secure: false,
+			}).state,
+		).toBe("waiting");
+		expect(auth.devices.approve("button")).toBeNull();
 	});
 
 	test("sign-in switched off while the device waited: the approval makes no session", async () => {

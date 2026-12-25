@@ -761,6 +761,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				kind: "approval",
 				challenge: waiting.challenge,
 				via: rule.newDevices,
+				code: waiting.code,
 				expiresAt: waiting.expiresAt,
 			},
 			setCookies: [],

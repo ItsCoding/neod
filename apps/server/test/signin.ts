@@ -232,3 +232,10 @@ export function sessionOn(
 		csrf: createCsrf(db, now).token(id),
 	};
 }
+
+/** The code the page of the waiting device shows. */
+export const approvalCode = (db: Db): string =>
+	db.$client
+		.prepare("select code from login_approval_mark")
+		.pluck()
+		.get() as string;

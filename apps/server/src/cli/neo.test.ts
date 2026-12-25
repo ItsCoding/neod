@@ -1,4 +1,3 @@
-import { COMMON_PASSWORDS } from "../auth/common-passwords.js";
 import {
 	chmodSync,
 	existsSync,
@@ -29,6 +28,7 @@ import { saveClient } from "../app-login/clients.js";
 import { nameOwnerPerson } from "../app-login/ground.js";
 import { createRecords } from "../app-login/public/records.js";
 import { addStack } from "../app-login/test-harness.js";
+import { COMMON_PASSWORDS } from "../auth/common-passwords.js";
 import { createDevices } from "../auth/devices.js";
 import { type Auth, createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
@@ -349,13 +349,34 @@ describe("neo device", () => {
 
 	test("approve lets the waiting device in and says which one and from where", async () => {
 		const { db, run, out } = await fixture();
-		const { challenge } = waiting(db, "cli");
-		expect(await run("device", "approve")).toBe(EXIT.done);
+		const { challenge, code } = waiting(db, "cli");
+		expect(await run("device", "approve", code)).toBe(EXIT.done);
 		expect(out).toEqual(["Approved Safari on macOS (tailscale)."]);
 		const devices = createDevices(db, () => T + 1000);
 		expect(
 			devices.approvalState(challenge, "100.64.0.9", "tailscale").state,
 		).toBe("approved");
+	});
+
+	test("approve without or with a wrong code approves nothing", async () => {
+		const { db, run, out, err } = await fixture();
+		const { challenge, code } = waiting(db, "cli");
+		const wrong = code === "222222" ? "333333" : "222222";
+		expect(await run("device", "approve")).toBe(EXIT.failed);
+		expect(await run("device", "approve", wrong)).toBe(EXIT.failed);
+		expect(err).toEqual([
+			"Give the code that the waiting page shows: neo device approve <code>",
+			"That is not the code of the waiting device. Nothing was approved.",
+		]);
+		expect(out).toEqual([]);
+		expect(
+			createDevices(db, () => T + 1000).approvalState(
+				challenge,
+				"100.64.0.9",
+				"tailscale",
+			).state,
+		).toBe("waiting");
+		expect(await run("device", "approve", code.toUpperCase())).toBe(EXIT.done);
 	});
 
 	test("approve with nothing waiting says so and exits with its own code (3), not 1", async () => {
@@ -374,7 +395,7 @@ describe("neo device", () => {
 
 	test("approve --button refuses a row that waits for the CLI, which stays waiting", async () => {
 		const { db, run, out, err } = await fixture();
-		const { challenge } = waiting(db, "cli");
+		const { challenge, code } = waiting(db, "cli");
 		expect(await run("device", "approve", "--button")).toBe(EXIT.nothing);
 		expect(err).toEqual(["Nothing is waiting."]);
 		expect(out).toEqual([]);
@@ -385,7 +406,7 @@ describe("neo device", () => {
 				"tailscale",
 			).state,
 		).toBe("waiting");
-		expect(await run("device", "approve")).toBe(EXIT.done);
+		expect(await run("device", "approve", code)).toBe(EXIT.done);
 	});
 
 	test("approve does not approve a row that ran out", async () => {
@@ -436,11 +457,11 @@ describe("neo device", () => {
 		const { run, err } = await fixture();
 		expect(await run("device")).toBe(EXIT.usage);
 		expect(await run("device", "list", "now")).toBe(EXIT.usage);
-		expect(await run("device", "approve", "--force")).toBe(EXIT.usage);
+		expect(await run("device", "approve", "a", "b")).toBe(EXIT.usage);
 		expect(await run("device", "revoke")).toBe(EXIT.usage);
 		expect(await run("device", "revoke", "a", "b")).toBe(EXIT.usage);
 		expect(await run("device", "wipe")).toBe(EXIT.usage);
-		expect(err[0]).toContain("device approve [--button]");
+		expect(err[0]).toContain("device approve <code>");
 	});
 });
 

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import type { MockServer } from "./mock-server.ts";
@@ -16,6 +17,17 @@ const CLI_ENTRY = fileURLToPath(
  * approves a device whose network asks for the button). The approval row exists a moment after the browser sent the password, so this
  * asks until something is waiting. Returns what the CLI printed.
  */
+/** The code the waiting page shows; "none" while nothing waits, which the CLI answers like any unknown code. */
+function waitingCode(server: MockServer): string {
+	const db = new DatabaseSync(server.dbPath, { readOnly: true });
+	try {
+		const row = db.prepare("select code from login_approval_mark").get();
+		return String(row?.code ?? "none");
+	} finally {
+		db.close();
+	}
+}
+
 export async function approveNewDevice(
 	server: MockServer,
 	opts: { button?: boolean } = {},
@@ -25,7 +37,12 @@ export async function approveNewDevice(
 		try {
 			return execFileSync(
 				process.execPath,
-				[CLI_ENTRY, "device", "approve", ...(opts.button ? ["--button"] : [])],
+				[
+					CLI_ENTRY,
+					"device",
+					"approve",
+					opts.button ? "--button" : waitingCode(server),
+				],
 				{
 					env: { ...process.env, NEO_DB: server.dbPath },
 					encoding: "utf8",

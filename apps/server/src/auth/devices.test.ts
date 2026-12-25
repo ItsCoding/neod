@@ -1,3 +1,4 @@
+import { APPROVAL_BUSY } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
@@ -330,19 +331,77 @@ describe("the waiting approval", () => {
 		expect(t.db.select().from(loginApproval).get()?.method).toBe("passkey");
 	});
 
-	test("one at a time: a second start replaces the first", () => {
+	test("start answers a code of six characters that can be typed", () => {
+		const t = setup();
+		expect(start(t).code).toMatch(/^[a-hj-km-np-tv-z2-9]{6}$/);
+	});
+
+	test("approve without or with a wrong code approves nothing", () => {
+		const t = setup();
+		const { challenge, code } = start(t, { via: "cli" });
+		const wrong = code === "222222" ? "333333" : "222222";
+		expect(t.devices.approve("cli")).toBe("wrong-code");
+		expect(t.devices.approve("cli", "")).toBe("wrong-code");
+		expect(t.devices.approve("cli", wrong)).toBe("wrong-code");
+		expect(t.devices.approve("cli", code.slice(0, 5))).toBe("wrong-code");
+		expect(t.devices.approvalState(challenge, "192.168.1.5", "lan").state).toBe(
+			"waiting",
+		);
+		expect(t.devices.approve("cli", ` ${code.toUpperCase()} `)).toMatchObject({
+			deviceName: "Safari on macOS",
+		});
+	});
+
+	test("a second attempt does not take the slot", () => {
 		const t = setup();
 		const first = start(t);
 		clock.now += 1000;
-		const second = start(t, { deviceName: "Firefox on Linux", ip: "10.0.0.9" });
+		expect(() =>
+			start(t, { deviceName: "Firefox on Linux", ip: "10.0.0.9" }),
+		).toThrow(APPROVAL_BUSY);
 		expect(t.db.select().from(loginApproval).all()).toHaveLength(1);
 		expect(
 			t.devices.approvalState(first.challenge, "192.168.1.5", "lan").state,
-		).toBe("expired");
-		expect(
-			t.devices.approvalState(second.challenge, "10.0.0.9", "lan").state,
 		).toBe("waiting");
-		expect(t.devices.approve("cli")?.deviceName).toBe("Firefox on Linux");
+		expect(t.actions()).toContain("device.approval.contested");
+		expect(t.devices.approve("cli", first.code)).toMatchObject({
+			deviceName: "Safari on macOS",
+		});
+		// an approved one that was not fetched yet keeps its place too
+		expect(() => start(t, { ip: "10.0.0.9" })).toThrow(APPROVAL_BUSY);
+	});
+
+	test("the button refuses a contested one", () => {
+		const t = setup();
+		const first = start(t);
+		expect(() => start(t, { ip: "10.0.0.9" })).toThrow(APPROVAL_BUSY);
+		expect(t.devices.approve("button")).toBeNull();
+		expect(t.actions()).toContain("power.press");
+		expect(
+			t.devices.approvalState(first.challenge, "192.168.1.5", "lan").state,
+		).toBe("waiting");
+	});
+
+	test("once the first one ended, the next starts fresh, with its own code and uncontested", () => {
+		const t = setup();
+		start(t);
+		expect(() => start(t, { ip: "10.0.0.9" })).toThrow(APPROVAL_BUSY);
+		clock.now = T0 + 120_000;
+		const next = start(t, { deviceName: "Firefox on Linux", ip: "10.0.0.9" });
+		expect(t.devices.approve("button")).toMatchObject({
+			deviceName: "Firefox on Linux",
+		});
+		expect(
+			t.devices.approvalState(next.challenge, "10.0.0.9", "lan").state,
+		).toBe("approved");
+	});
+
+	test("a waiting row without a code is approved by nothing", () => {
+		const t = setup();
+		start(t);
+		t.db.$client.exec("delete from login_approval_mark");
+		expect(t.devices.approve("button")).toBeNull();
+		expect(t.devices.approve("cli", "222222")).toBe("wrong-code");
 	});
 
 	test("expires after 120 000 ms and nothing can approve it then", () => {
@@ -362,8 +421,8 @@ describe("the waiting approval", () => {
 
 	test("another IP or another challenge sees expired, never the state", () => {
 		const t = setup();
-		const { challenge } = start(t);
-		t.devices.approve("cli");
+		const { challenge, code } = start(t);
+		t.devices.approve("cli", code);
 		expect(t.devices.approvalState(challenge, "192.168.1.6", "lan").state).toBe(
 			"expired",
 		);
@@ -389,12 +448,15 @@ describe("the waiting approval", () => {
 			t.devices.approvalState(cli.challenge, "192.168.1.5", "tailscale").state,
 		).toBe("waiting");
 		expect(t.actions()).toContain("power.press");
-		expect(t.devices.approve("cli")).toEqual({
+		expect(t.devices.approve("cli", cli.code)).toEqual({
 			deviceName: "Safari on macOS",
 			network: "tailscale",
 		});
-		start(t);
-		expect(t.devices.approve("cli")?.deviceName).toBe("Safari on macOS");
+		// taken or ended: the slot is free again
+		clock.now += 30_000;
+		expect(t.devices.approve("cli", start(t).code)).toMatchObject({
+			deviceName: "Safari on macOS",
+		});
 		expect(t.actions()).toContain("device.approved cli");
 	});
 
@@ -419,8 +481,8 @@ describe("the waiting approval", () => {
 
 	test("an approved row that nobody takes ends too", () => {
 		const t = setup();
-		const { challenge } = start(t);
-		t.devices.approve("cli");
+		const { challenge, code } = start(t);
+		t.devices.approve("cli", code);
 		clock.now = T0 + 60_000;
 		expect(t.devices.takeApproved(challenge, "192.168.1.5", "lan")).toBe(false);
 	});

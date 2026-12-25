@@ -51,6 +51,7 @@ function seeded(): string {
 			('a3', 'Shortcut', 'h3', 'p3', 'read', 1, 'drop-upload', null);
 		insert into login_approval (id, challenge_hash, ip_hash, device_name, network, via, created_at, expires_at)
 			values (1, 'c', 'i', 'Tablet', 'lan', 'button', 1, 2);
+		insert into login_approval_mark (id, code, contested) values (1, 'k7m2qx', 0);
 		insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
 			select 'g1', 'g', 'login', id, 'live', 'r', 'app.example.com', 's', 'lan', 1, 2, 1 from app_person where kind = 'owner';
 		insert into signin_failure (key, failures, last_at) values ('network:lan', 12, 1);
@@ -112,6 +113,7 @@ const STILL_GOOD: Record<string, string> = {
 	app_session: "select count(*) as n from app_session",
 	app_pass_key: "select count(*) as n from app_pass_key",
 	login_approval: "select count(*) as n from login_approval",
+	login_approval_mark: "select count(*) as n from login_approval_mark",
 	login_device:
 		"select count(*) as n from login_device where revoked_at is null",
 	oidc_key: "select count(*) as n from oidc_key",
@@ -167,6 +169,7 @@ describe("signEverybodyOut", () => {
 		for (const table of [
 			"app_grant",
 			"login_approval",
+			"login_approval_mark",
 			"signin_failure",
 			"app_pass_key",
 			"oidc_record",

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	APPROVAL_BUSY,
 	APPROVAL_TIMEOUT,
+	BUTTON_QUIET,
 	CODE_LEVEL_GONE,
 	CONFIRM_MESSAGE,
 	DEVICE_UNKNOWN,
@@ -34,7 +36,15 @@ describe("the sign-in sentences", () => {
 			"This device is not known. Sign in on your LAN once.",
 		);
 		expect(PRESS_BUTTON).toBe("Press the host's power button briefly.");
-		expect(RUN_CLI).toBe("Run sudo neo device approve on the host.");
+		expect(RUN_CLI).toBe(
+			"Run this command on the host, with the code of this page.",
+		);
+		expect(BUTTON_QUIET).toBe(
+			"If a press does nothing, another device asked too: use the command.",
+		);
+		expect(APPROVAL_BUSY).toBe(
+			"Another device is waiting for approval. Try again in two minutes.",
+		);
 		expect(APPROVAL_TIMEOUT).toBe("The approval timed out. Sign in again.");
 		expect(CONFIRM_MESSAGE).toBe("Confirm with your password and code.");
 		expect(TOKEN_NEEDS_SESSION).toBe("Sign in to neod to use this token.");

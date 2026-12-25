@@ -2129,6 +2129,13 @@ export const loginApproval = sqliteTable("login_approval", {
 	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
 });
 
+/** Beside the one waiting approval: the code its page shows, and whether another device asked while it waited. */
+export const loginApprovalMark = sqliteTable("login_approval_mark", {
+	id: integer("id").primaryKey(),
+	code: text("code").notNull(),
+	contested: integer("contested", { mode: "boolean" }).notNull().default(false),
+});
+
 /** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
 export const signinFailure = sqliteTable("signin_failure", {
 	key: text("key").primaryKey(),

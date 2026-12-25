@@ -21,6 +21,7 @@ export type SignInAnswer =
 			kind: "approval";
 			challenge: string;
 			via: "button" | "cli";
+			code: string;
 			expiresAt: number;
 	  };
 

@@ -17,7 +17,7 @@ import { totpCode } from "../fixtures/totp.ts";
 // `neo device approve --button` stands in for a single press of the power button, `neo device approve` is the CLI.
 test.use({ serverEnv: { NEO_MOCK_NETWORK_HEADER: "1" } });
 
-const RUN_CLI = "Run sudo neo device approve on the host.";
+const RUN_CLI = "Run this command on the host, with the code of this page.";
 const SIGNIN_OFF_INTERNET = "Signing in from the Internet is switched off.";
 
 /** A browser on another network than the loopback's LAN: a context of its own (its own cookies, so its own device). */
@@ -162,6 +162,9 @@ test.describe("from Tailscale", () => {
 		await away.getByRole("button", { name: "Sign in" }).click();
 		await expect(away.getByText(RUN_CLI)).toBeVisible();
 		await expect(away.getByText(PRESS_BUTTON)).toHaveCount(0);
+		await expect(
+			away.getByText(/sudo neo device approve [a-z2-9]{6}$/),
+		).toBeVisible();
 
 		// The power button does not approve a device of a network that asks for the CLI.
 		expect(() => neoCli(server, "device", "approve", "--button")).toThrow();

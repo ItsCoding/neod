@@ -1,14 +1,17 @@
 // Known devices and the one waiting approval (docs/superpowers/specs/2026-12-12-sign-in-per-network-design.md, section 3).
 // A device is a browser the owner approved once; its cookie lets it sign in on every network that allows sign-in without another
-// approval. A new device waits (2 minutes, one at a time) for a press of the NUC's power button or `sudo neo device approve`.
+// approval. A new device waits (2 minutes, one at a time) for a press of the NUC's power button or
+// `sudo neo device approve <code>` with the code its page shows. While it waits, another device cannot take its place.
 // The waiting approval is a database row, so the server, the CLI and `neo-power` share it.
 import {
 	createHash,
 	randomBytes,
+	randomInt,
 	randomUUID,
 	timingSafeEqual,
 } from "node:crypto";
 import {
+	APPROVAL_BUSY,
 	type ApprovalState,
 	type DeviceView,
 	NeoError,
@@ -18,6 +21,7 @@ import { and, desc, eq, isNull, lte, or } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	loginApproval,
+	loginApprovalMark,
 	loginDevice,
 	session,
 	signinFailure,
@@ -32,6 +36,9 @@ export const INSECURE_DEVICE_COOKIE = "neo_device";
 const DEVICE_COOKIE_SECONDS = 400 * 24 * 60 * 60;
 /** How long a device waits to be approved. */
 export const APPROVAL_MS = 2 * 60 * 1000;
+/** The code of a waiting approval: six of the characters that are not mistaken for one another. */
+const CODE_ALPHABET = "23456789abcdefghjkmnpqrstvwxyz";
+const CODE_LENGTH = 6;
 /** How long an approved row waits for its browser's next poll (the poll runs every 2 s). */
 const APPROVED_GRACE_MS = 30_000;
 /** `last_seen_at` and `last_network` are written at most this often. */
@@ -60,7 +67,10 @@ export interface Devices {
 	rename(id: string, name: string): DeviceView | null;
 	/** Ends the device and its live sessions in one transaction; null for an unknown id. Revoking twice keeps the first time. */
 	revoke(id: string, by?: { actor?: string; ip?: string }): DeviceView | null;
-	/** Starts the one waiting approval, replacing any other. */
+	/**
+	 * Starts the one waiting approval and answers the code its page shows. While another one is live it keeps its place, is
+	 * marked as contested, and this throws.
+	 */
 	startApproval(input: {
 		deviceName: string;
 		network: Network;
@@ -71,7 +81,7 @@ export interface Devices {
 		/** The passkey that proved it, and whether a code followed: carried to the `login.success` row once the device is approved. */
 		passkeyId?: string | undefined;
 		withCode?: boolean;
-	}): { challenge: string; expiresAt: number };
+	}): { challenge: string; expiresAt: number; code: string };
 	/**
 	 * What the browser that holds `challenge` sees; another challenge, address or network (the row was started on another one: the
 	 * extra LAN ranges changed while it waited, or a loopback address stands for two networks), an ended or a taken row all read `expired`.
@@ -88,10 +98,14 @@ export interface Devices {
 		withCode?: boolean;
 	};
 	/**
-	 * Approves the waiting device (live, not approved). `by: "button"` only when the row's `via` is `button`; the CLI approves either.
-	 * Null when nothing matched; a press (`button`) that matched nothing is audited as `power.press`.
+	 * Approves the waiting device (live, not approved). The CLI approves it by its code. `by: "button"` only when the row's
+	 * `via` is `button` and no other device asked while it waited. Null when nothing matched; a press (`button`) that matched
+	 * nothing is audited as `power.press`.
 	 */
-	approve(by: By): { deviceName: string; network: Network } | null;
+	approve(
+		by: By,
+		code?: string,
+	): { deviceName: string; network: Network } | "wrong-code" | null;
 	/** True once for an approved row of this browser: the row is deleted. */
 	takeApproved(challenge: string, ip: string, network: Network): boolean;
 	/** "Safari on macOS" from a user agent; "Browser" when it says nothing. */
@@ -321,18 +335,46 @@ export function createDevices(db: Db, now: () => number): Devices {
 				approvedAt: null,
 				approvedVia: null,
 			};
-			db.$client.transaction(() => {
+			const code = Array.from(
+				{ length: CODE_LENGTH },
+				() => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)],
+			).join("");
+			const started = db.$client.transaction(() => {
+				const waiting = db
+					.select()
+					.from(loginApproval)
+					.where(eq(loginApproval.id, 1))
+					.get();
+				const detail = {
+					network,
+					via,
+					method,
+					deviceName: values.deviceName,
+				};
+				if (waiting && t < liveUntil(waiting)) {
+					db.update(loginApprovalMark).set({ contested: true }).run();
+					writeAudit(db, t, {
+						action: "device.approval.contested",
+						ip,
+						detail,
+					});
+					return false;
+				}
 				db.insert(loginApproval)
 					.values(values)
 					.onConflictDoUpdate({ target: loginApproval.id, set: values })
 					.run();
-				writeAudit(db, t, {
-					action: "device.approval.started",
-					ip,
-					detail: { network, via, method, deviceName: values.deviceName },
-				});
+				const mark = { id: 1, code, contested: false };
+				db.insert(loginApprovalMark)
+					.values(mark)
+					.onConflictDoUpdate({ target: loginApprovalMark.id, set: mark })
+					.run();
+				writeAudit(db, t, { action: "device.approval.started", ip, detail });
+				return true;
 			})();
-			return { challenge, expiresAt };
+			// thrown outside the transaction: the mark stays
+			if (!started) throw new NeoError("CONFLICT", APPROVAL_BUSY);
+			return { challenge, expiresAt, code };
 		},
 
 		approvalState(challenge, ip, network) {
@@ -348,7 +390,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 			return { state: "waiting", via: row.via, ...proof };
 		},
 
-		approve(by) {
+		approve(by, code) {
 			return db.$client.transaction(() => {
 				const t = now();
 				const row = db
@@ -356,15 +398,24 @@ export function createDevices(db: Db, now: () => number): Devices {
 					.from(loginApproval)
 					.where(eq(loginApproval.id, 1))
 					.get();
-				const allowed =
-					row !== undefined &&
-					row.approvedAt === null &&
-					t < row.expiresAt &&
-					(by === "cli" || row.via === "button");
-				if (!allowed || !row) {
+				const mark = db.select().from(loginApprovalMark).get();
+				const waiting =
+					row !== undefined && row.approvedAt === null && t < row.expiresAt;
+				if (
+					!waiting ||
+					!row ||
+					(by === "button" &&
+						(row.via !== "button" || mark?.contested !== false))
+				) {
 					if (by === "button") writeAudit(db, t, { action: "power.press" });
 					return null;
 				}
+				const typed = code?.trim().toLowerCase() ?? "";
+				if (
+					by === "cli" &&
+					(mark === undefined || !sameHash(sha256(typed), sha256(mark.code)))
+				)
+					return "wrong-code";
 				db.update(loginApproval)
 					.set({ approvedAt: t, approvedVia: by })
 					.where(eq(loginApproval.id, 1))
@@ -383,6 +434,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 				if (!row || row.approvedAt === null || now() >= liveUntil(row))
 					return false;
 				db.delete(loginApproval).where(eq(loginApproval.id, 1)).run();
+				db.delete(loginApprovalMark).run();
 				return true;
 			})();
 		},

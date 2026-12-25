@@ -135,7 +135,7 @@ sign-ins to apps end, approved browsers are forgotten, and **all API tokens end*
 database of the backup, the restore stops and nothing changes.
 
 - Sign in with your password and code, or with a passkey, and approve the browser: press the power button once at home, or run
-  `sudo neo device approve` on the server (over SSH works too).
+  `sudo neo device approve <code>` on the server with the code the waiting page shows (over SSH works too).
 - On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
   sure you have one where it can: your home network, or one whose new devices you approve over SSH.
 - With [sign-in to apps](app-login.md), neod makes a new key for the signed pass. Give an app with a copied list of keys
