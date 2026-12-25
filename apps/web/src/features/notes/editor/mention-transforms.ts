@@ -87,7 +87,8 @@ export function setCard(
 	const child = at.concat(0);
 	const old = NodeApi.string(element);
 	editor.tf.withoutNormalizing(() => {
-		editor.tf.setNodes({ kind, ref } as Partial<TElement>, { at });
+		// `name` says which of two names is the right one when two devices changed the card (mention-kit).
+		editor.tf.setNodes({ kind, ref, name } as Partial<TElement>, { at });
 		// The name is the text of a box that is not typed into, so it is written as operations.
 		if (old)
 			editor.tf.apply({

@@ -167,3 +167,21 @@ describe("mentions and cards on two devices", () => {
 		same(first, second, server);
 	});
 });
+
+describe("a card changed on two devices", () => {
+	it("has one name, not both run together", async () => {
+		const { server, first, second } = await two(page);
+		const set = (editor: PlateEditor, ref: string, name: string) =>
+			setCard(editor, editor.children[1] as never, "stack", ref, name);
+		await atOnce(server, () => {
+			set(first, "stack-2", "immich");
+			set(second, "stack-3", "nextcloud");
+		});
+		await settle();
+		const made = stored(server)[1] as Node & { ref: string };
+		expect(words(made).replaceAll("|", "")).toBe(
+			made.ref === "stack-2" ? "immich" : "nextcloud",
+		);
+		same(first, second, server);
+	});
+});

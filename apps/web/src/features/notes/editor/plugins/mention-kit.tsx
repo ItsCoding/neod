@@ -2,7 +2,13 @@
 
 import { MENTION, THING_CARD } from "@neo/shared";
 import { withTriggerCombobox } from "@platejs/combobox";
-import { ElementApi, KEYS, type SlateEditor, type TElement } from "platejs";
+import {
+	ElementApi,
+	KEYS,
+	NodeApi,
+	type SlateEditor,
+	type TElement,
+} from "platejs";
 import { createPlatePlugin } from "platejs/react";
 
 import { MentionInputElement } from "@/features/notes/editor/ui/mention-input-node";
@@ -61,7 +67,35 @@ const ThingCardPlugin = createPlatePlugin({
 			return true;
 		},
 	},
-}).overrideEditor(({ api: { isEmpty } }) => ({
+}).overrideEditor(({ editor, api: { isEmpty }, tf: { normalizeNode } }) => ({
+	transforms: {
+		// Two devices that chose another thing at once leave both names run together. Only what is not the name that won
+		// is removed: both devices remove the same letters, so nothing doubles again.
+		normalizeNode(entry, options) {
+			const [node, path] = entry;
+			if (isType(node, THING_CARD)) {
+				const { name } = node as TElement & { name?: unknown };
+				const text = NodeApi.string(node);
+				const at = typeof name === "string" ? text.indexOf(name) : -1;
+				if (typeof name === "string" && at >= 0 && text !== name) {
+					const child = path.concat(0);
+					const remove = (offset: number, gone: string) => {
+						if (gone)
+							editor.tf.apply({
+								type: "remove_text",
+								path: child,
+								offset,
+								text: gone,
+							});
+					};
+					remove(at + name.length, text.slice(at + name.length));
+					remove(0, text.slice(0, at));
+					return;
+				}
+			}
+			normalizeNode(entry, options);
+		},
+	},
 	api: {
 		// A card is something, also one whose name was lost: it is not removed as an empty block.
 		isEmpty: (target, options) =>
