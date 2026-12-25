@@ -27,6 +27,7 @@ import { ALSO_GOES, AskDialog, DeleteDialog } from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
 import { deletedWords, memorySize, plural } from "./model";
 import { memoryKeys, useComputers, useProjects } from "./queries";
+import { RunningNotesCard } from "./RunningNotes";
 import { visible } from "./safe-text";
 import { TimelineSettingsCards } from "./TimelineSettings";
 import { useDeleteSize } from "./use-facts-going";
@@ -359,6 +360,7 @@ function Cards({
 	return (
 		<div className="stack-16">
 			<DrawCard />
+			<RunningNotesCard />
 			<Section title="Size">
 				<div className="mm-stats">
 					<div>

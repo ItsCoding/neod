@@ -49,6 +49,8 @@ export type Api = {
 				M
 			>;
 		conversations: { get: Q };
+		runningNotes: Record<"get" | "usage" | "conversation", Q> &
+			Record<"set" | "except" | "delete" | "deleteAll", M>;
 		warm: M;
 		search: M;
 		invite: M;
@@ -135,6 +137,15 @@ export const makeApi = (): Api => ({
 			export: mutate(),
 		},
 		conversations: { get: query() },
+		runningNotes: {
+			get: refused(),
+			usage: refused(),
+			conversation: refused(),
+			set: mutate(),
+			except: mutate(),
+			delete: mutate(),
+			deleteAll: mutate(),
+		},
 		warm: mutate(),
 		search: mutate(),
 		invite: mutate(),

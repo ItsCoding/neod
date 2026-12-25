@@ -754,3 +754,16 @@
 	min-width: 0;
 	flex: 1;
 }
+
+/* Running notes: the settings card, a conversation's summary and notes */
+.mm-h3 {
+	margin: 18px 0 8px;
+	font-size: 13px;
+	font-weight: 600;
+}
+.mm-notes-opts {
+	margin: 12px 0;
+}
+.mm-notes-opts .rcards {
+	grid-template-columns: minmax(0, 1fr);
+}

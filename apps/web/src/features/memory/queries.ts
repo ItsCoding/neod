@@ -1,4 +1,8 @@
-import type { MemorySearchRequest, MemoryTimelineRequest } from "@neo/shared";
+import {
+	dayOf,
+	type MemorySearchRequest,
+	type MemoryTimelineRequest,
+} from "@neo/shared";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
@@ -32,6 +36,11 @@ export const memoryKeys = {
 	projectDraw: (id: string) => ["memory", "draw", id] as const,
 	told: (id: string) => ["memory", "told", id] as const,
 	estimate: (id: string) => ["memory", "estimate", id] as const,
+	notesStatus: ["memory", "notes", "status"] as const,
+	noteUsage: (from: string, to: string) =>
+		["memory", "notes", "usage", from, to] as const,
+	conversationNotes: (session: string) =>
+		["memory", "notes", "of", session] as const,
 };
 
 /** How often the lists are read again while the app is on screen: computers send by themselves. */
@@ -169,5 +178,36 @@ export function useTimeline(request: MemoryTimelineRequest | null) {
 		refetchInterval: interval,
 		// the week before stays on screen while another is read
 		placeholderData: (before) => before,
+	});
+}
+
+export function useNotesStatus() {
+	const key = memoryKeys.notesStatus;
+	const interval = useInFrontInterval(POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () => trpcClient.memory.runningNotes.get.query(),
+		refetchInterval: interval,
+	});
+}
+
+/** What the computers' note calls used, over the last days up to today (at most 92). */
+export function useNoteUsage(days = 90) {
+	const to = dayOf(Date.now(), 0);
+	const from = dayOf(Date.now() - (days - 1) * 86_400_000, 0);
+	return useQuery({
+		queryKey: memoryKeys.noteUsage(from, to),
+		queryFn: () => trpcClient.memory.runningNotes.usage.query({ from, to }),
+	});
+}
+
+export function useConversationNotes(session: string) {
+	const key = memoryKeys.conversationNotes(session);
+	const interval = useInFrontInterval(POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () =>
+			trpcClient.memory.runningNotes.conversation.query({ session }),
+		refetchInterval: interval,
 	});
 }
