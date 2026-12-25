@@ -1,4 +1,5 @@
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useCallback, useContext } from "react";
+import { followApproval } from "@/lib/approve-link";
 import type { DesktopController } from "./store";
 import type { WinId } from "./types";
 
@@ -33,7 +34,12 @@ const OpenHrefContext = createContext<OpenHref>(() => null);
 export const OpenHrefProvider = OpenHrefContext.Provider;
 
 export function useOpenHref(): OpenHref {
-	return useContext(OpenHrefContext);
+	const open = useContext(OpenHrefContext);
+	// the link of a waiting browser is no page: its popup comes forward
+	return useCallback(
+		(href: string) => (followApproval(href) ? null : open(href)),
+		[open],
+	);
 }
 
 /** The app's own icon (a same-origin picture) for the window of a gateway route (`svc`), or undefined. */

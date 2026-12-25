@@ -23,6 +23,9 @@ describe("attentionByApp", () => {
 
 	it("counts an item without a page for no app", () => {
 		expect(attentionByApp([item("x", null)])).toEqual({});
+		expect(
+			attentionByApp([item("signin-browser-waiting", "/?approve=abc")]),
+		).toEqual({});
 	});
 });
 
