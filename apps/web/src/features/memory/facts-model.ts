@@ -1,4 +1,8 @@
-import { type MemoryFactKind, removeSecrets } from "@neo/shared";
+import {
+	type MemoryFactKind,
+	memoryFactTold,
+	removeSecrets,
+} from "@neo/shared";
 import type { IconName } from "@/components/icons";
 import type { BadgeKind } from "@/components/ui/badge";
 import { formatDate, formatTime } from "@/lib/format";
@@ -19,24 +23,28 @@ export const FACT_ICON: IconName = "diamond";
 
 export const LEVELS: Record<HowSure, { label: string; badge: BadgeKind }> = {
 	said: { label: "You said", badge: "success" },
-	seen: { label: "Seen in a conversation", badge: "info" },
+	seen: { label: "Seen in a session", badge: "info" },
 	guess: { label: "Guess", badge: "neutral" },
 };
 
 /** The one place that decides which of the three labels a fact has. */
-export const howSure = (fact: FactRow): HowSure =>
-	fact.level !== "guess" ? "said" : fact.quote !== null ? "seen" : "guess";
+export function howSure(fact: FactRow): HowSure {
+	if (memoryFactTold(fact.level)) return "said";
+	return fact.level === "seen" ? "seen" : "guess";
+}
 
 export function levelWhy(fact: FactRow): string {
 	if (fact.level === "owner") return "You wrote this in neod.";
 	if (fact.level === "said") return "neod took this from your own words.";
-	return howSure(fact) === "seen"
+	return fact.level === "seen"
 		? "It stands in an answer or a command, not in words you typed."
 		: "neod worked it out. No sentence says it.";
 }
 
 export const toldAtStart = (fact: FactRow) =>
-	fact.state === "current" && fact.level !== "guess" && fact.project !== null;
+	fact.state === "current" &&
+	memoryFactTold(fact.level) &&
+	fact.project !== null;
 
 export function tellLine(fact: FactRow): string {
 	if (toldAtStart(fact))
@@ -45,6 +53,8 @@ export function tellLine(fact: FactRow): string {
 		return "Claude is not told this. Search can still find it in the history.";
 	if (fact.project === null)
 		return "It belongs to no project, so Claude Code is not told this. The Assistant knows it.";
+	if (fact.level === "seen")
+		return "Claude is not told this at the start of a session until you confirm it, because you did not type it.";
 	return "Claude is not told this at the start. Search finds it, marked as not said by you.";
 }
 
@@ -69,7 +79,7 @@ export function doubtOf(fact: FactRow): "contradicts" | "permission" | null {
 export function doubtText(fact: FactRow): string {
 	if (doubtOf(fact) === "permission")
 		return "It is not from you, and it asks for a permission.";
-	return fact.level === "guess"
+	return !memoryFactTold(fact.level)
 		? "It says the opposite of something you wrote. Nothing you said supports it."
 		: "It says the opposite of something you wrote.";
 }

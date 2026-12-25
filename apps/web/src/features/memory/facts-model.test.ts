@@ -2,9 +2,11 @@ import { describe, expect, test } from "vitest";
 import { fact } from "./facts-fixtures";
 import {
 	doubtOf,
+	doubtText,
 	historyOf,
 	howSure,
 	LEVELS,
+	levelWhy,
 	olderCost,
 	sourceShort,
 	tellLine,
@@ -12,22 +14,38 @@ import {
 } from "./facts-model";
 
 describe("how sure", () => {
-	test("written and said are You said, a quoted guess was seen, the rest is a guess", () => {
+	test("written and said are You said; seen and guess have their own labels", () => {
 		expect(howSure(fact({ level: "owner" }))).toBe("said");
 		expect(howSure(fact({ level: "said" }))).toBe("said");
-		expect(howSure(fact({ level: "guess" }))).toBe("seen");
-		expect(howSure(fact({ level: "guess", quote: null }))).toBe("guess");
+		expect(howSure(fact({ level: "seen" }))).toBe("seen");
+		expect(howSure(fact({ level: "seen", quote: null }))).toBe("seen");
+		expect(howSure(fact({ level: "guess" }))).toBe("guess");
 		expect(LEVELS.said.label).toBe("You said");
-		expect(LEVELS.seen.label).toBe("Seen in a conversation");
+		expect(LEVELS.seen.label).toBe("Seen in a session");
 		expect(LEVELS.guess.label).toBe("Guess");
 	});
 
 	test("only what was said about a project is told at the start", () => {
 		expect(toldAtStart(fact())).toBe(true);
 		expect(toldAtStart(fact({ level: "owner" }))).toBe(true);
+		expect(toldAtStart(fact({ level: "seen" }))).toBe(false);
 		expect(toldAtStart(fact({ level: "guess" }))).toBe(false);
 		expect(toldAtStart(fact({ state: "replaced" }))).toBe(false);
 		expect(toldAtStart(fact({ project: null }))).toBe(false);
+	});
+
+	test("a seen fact says why it is not told until it is confirmed", () => {
+		expect(tellLine(fact({ level: "seen" }))).toBe(
+			"Claude is not told this at the start of a session until you confirm it, because you did not type it.",
+		);
+		expect(levelWhy(fact({ level: "seen" }))).toContain("not in words you");
+		expect(levelWhy(fact({ level: "guess" }))).toContain("No sentence says");
+		expect(
+			doubtText(fact({ level: "seen", contradicts: "f-other" })),
+		).toContain("Nothing you said supports it");
+		expect(doubtText(fact({ contradicts: "f-other" }))).not.toContain(
+			"Nothing you said",
+		);
 	});
 
 	test("the sentence under a fact says why", () => {

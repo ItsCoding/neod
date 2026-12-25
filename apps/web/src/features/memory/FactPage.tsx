@@ -234,6 +234,16 @@ export function FactPage({ id }: { id: string }) {
 		void run(() => trpcClient.memory.facts.restore.mutate({ id: fact.id }), {
 			title: "Current again",
 		});
+	const confirm = () =>
+		void run(() => trpcClient.memory.facts.confirm.mutate({ id: fact.id }), {
+			title: "Saved as yours",
+			sub: fact.contradicts
+				? "What you wrote before is in the history."
+				: "It counts as “You said”.",
+		});
+	// seen only: the sentence above the buttons asks for this; a doubted one has it in its banner
+	const unconfirmed =
+		fact.state === "current" && fact.level === "seen" && !doubtOf(fact);
 	const action = (
 		label: string,
 		onClick: () => void,
@@ -259,17 +269,7 @@ export function FactPage({ id }: { id: string }) {
 						{other ? ` You wrote: “${visible(other.text)}”.` : ""}
 						<span className="row g8 wrap-f mt8">
 							{action("It is wrong", markWrong, { variant: "primary" })}
-							{action("It is true", () => {
-								void run(
-									() => trpcClient.memory.facts.confirm.mutate({ id: fact.id }),
-									{
-										title: "Saved as yours",
-										sub: fact.contradicts
-											? "What you wrote before is in the history."
-											: "It counts as “You said”.",
-									},
-								);
-							})}
+							{action("It is true", confirm)}
 							{fact.contradicts ? (
 								<a
 									className="btn btn-sm btn-ghost"
@@ -302,8 +302,11 @@ export function FactPage({ id }: { id: string }) {
 							action("Make it current again", restore)
 						) : (
 							<>
+								{unconfirmed
+									? action("It is true", confirm, { variant: "primary" })
+									: null}
 								{action("Correct…", () => setOpen("correct"), {
-									variant: "primary",
+									variant: unconfirmed ? undefined : "primary",
 								})}
 								{action("Replace with…", () => setOpen("replace"))}
 								{action(

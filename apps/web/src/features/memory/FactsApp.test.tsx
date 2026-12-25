@@ -57,7 +57,7 @@ describe("the list of facts", () => {
 								fact({
 									id: "f-seen",
 									text: "Certificates come by DNS.",
-									level: "guess",
+									level: "seen",
 								}),
 								fact({
 									id: "f-guess",
@@ -76,7 +76,7 @@ describe("the list of facts", () => {
 		expect(first.getAttribute("href")).toBe("/memory/facts/f-hosts");
 		expect(
 			within(screen.getByRole("link", { name: /Certificates/ })).getByText(
-				"Seen in a conversation",
+				"Seen in a session",
 			),
 		).toBeTruthy();
 		expect(
@@ -279,6 +279,25 @@ describe("one fact", () => {
 			}),
 		);
 		expect(await text(/The older fact is current again/)).toBeTruthy();
+	});
+
+	test("one that was only seen can be confirmed", async () => {
+		api.memory.facts.confirm.mutate.mockResolvedValue(undefined);
+		open(fact({ level: "seen" }), []);
+		expect(await text(/until you confirm it/)).toBeTruthy();
+		await click("It is true");
+		await waitFor(() =>
+			expect(api.memory.facts.confirm.mutate).toHaveBeenCalledWith({
+				id: "f-hosts",
+			}),
+		);
+		expect(await text("Saved as yours")).toBeTruthy();
+	});
+
+	test("what you said or neod guessed has no confirm button", async () => {
+		open(fact({ level: "guess", quote: null }), []);
+		expect(await text(/marked as not said by you/)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "It is true" })).toBeNull();
 	});
 
 	test("a replaced one can be made current again", async () => {
