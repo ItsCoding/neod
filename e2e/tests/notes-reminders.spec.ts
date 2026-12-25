@@ -112,6 +112,12 @@ test("a to-do reminds by push, its message opens it, and ticking makes the next 
 	await expect(
 		panel.getByText(/No device gets notifications yet/),
 	).toBeVisible();
+	// The editor is whole: no box of its own that scrolls its upper half out of sight.
+	expect(
+		await panel
+			.locator(".db-field-v.is-inline")
+			.evaluate((el) => el.scrollHeight - el.clientHeight),
+	).toBeLessThanOrEqual(0);
 	await panel
 		.getByRole("link", { name: "Settings › Notifications" })
 		.first()

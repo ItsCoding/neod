@@ -188,6 +188,9 @@ describe("the reminder and the repeat in the entry panel", () => {
 		await waitFor(() =>
 			expect(screen.queryByRole("dialog", { name: /^Entry in/ })).toBeNull(),
 		);
+		// Nothing goes back to the row afterwards: on the desktop that would bring the Notes window in front of Settings.
+		await new Promise((done) => setTimeout(done, 20));
+		expect(document.activeElement?.closest("[data-cell]")).toBeNull();
 	});
 
 	it("takes a chosen time on the server's clock", async () => {

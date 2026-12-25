@@ -648,7 +648,7 @@ export function DatabasePage({
 	// On a phone the next screen would lie under the panel.
 	const leaveForElsewhere = () => {
 		setEditing(null);
-		closePanel();
+		closePanel(false);
 	};
 
 	/** The title cell of a row, or else the database. */
@@ -662,14 +662,14 @@ export function DatabasePage({
 			return cell ?? root.current;
 		});
 
-	const closePanel = () => {
+	const closePanel = (back = true) => {
 		const at = panel;
 		if (!settle()) return;
 		setPanel(null);
 		setWide(false);
 		store.pin(null);
 		if (at?.follows) onLinkedClose?.();
-		toRow(at?.opener ?? null, 0);
+		if (back) toRow(at?.opener ?? null, 0);
 	};
 
 	/** Where the panel's entry stands among what next and previous go through. */
@@ -1881,7 +1881,7 @@ export function DatabasePage({
 					locked={locked}
 					name={name}
 					notice={db.online ? null : OFFLINE}
-					onClose={closePanel}
+					onClose={() => closePanel()}
 					onDelete={deleteEntry}
 					onField={(column) => {
 						if (panel?.entry) open({ entry: panel.entry, column, panel: true });
