@@ -45,6 +45,8 @@ const mocks = vi.hoisted(() => ({
 	panel: vi.fn(),
 	providers: vi.fn(),
 	setDefault: vi.fn(),
+	outside: vi.fn(),
+	takeDown: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -53,6 +55,10 @@ vi.mock("@/lib/trpc", () => ({
 		totp: { status: { query: vi.fn().mockResolvedValue({ enabled: false }) } },
 		host: { info: { query: vi.fn().mockResolvedValue({ timeZone: "UTC" }) } },
 		auth: { confirm: { mutate: mocks.confirm } },
+		signInProvider: {
+			status: { query: mocks.outside },
+			unpublish: { mutate: mocks.takeDown },
+		},
 		cloudflare: {
 			status: { query: mocks.status },
 			hostnames: { query: mocks.hostnames },
@@ -205,6 +211,7 @@ beforeEach(() => {
 	mocks.logs.mockResolvedValue({ lines: [] });
 	mocks.setToken.mockResolvedValue(status());
 	mocks.providers.mockResolvedValue(PROVIDERS);
+	mocks.outside.mockResolvedValue({ name: null, broken: null, apps: [] });
 });
 
 describe("Settings > Cloudflare", () => {
@@ -796,6 +803,40 @@ describe("Settings > Cloudflare", () => {
 		await user.click(screen.getByRole("button", { name: "Re-check" }));
 		await waitFor(() => expect(mocks.healthCheck).toHaveBeenCalledTimes(1));
 		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("a public name left behind a switched off sign-in from outside can be taken down", async () => {
+		mocks.outside.mockResolvedValue({
+			name: "signin.example.com",
+			broken: null,
+			apps: [],
+		});
+		const user = userEvent.setup();
+		renderAt("/settings/cloudflare");
+		await user.click(await screen.findByRole("button", { name: "Take down" }));
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Take down" }),
+		);
+		await waitFor(() => expect(mocks.takeDown).toHaveBeenCalled());
+		expect(await screen.findByText("The sign-in page is down")).toBeTruthy();
+	});
+
+	it("with the sign-in from outside switched on the page says nothing of it", async () => {
+		mocks.features.mockResolvedValue([
+			"home",
+			"settings",
+			"docker",
+			"docker.tunnel",
+			"gateway",
+			"app-login",
+			"app-login.provider",
+		]);
+		renderAt("/settings/cloudflare");
+		expect(
+			await screen.findByRole("heading", { name: "Connection" }),
+		).toBeTruthy();
+		expect(mocks.outside).not.toHaveBeenCalled();
 	});
 
 	it("the section is absent without docker.tunnel", async () => {

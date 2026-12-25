@@ -99,8 +99,16 @@ An app that checks a token itself, without asking neod, takes it for up to five 
 
 - `sudo neo app-login provider rotate-key` lists a new signing key at once and signs with it after an hour; `--now` signs
   with it at once, and an app that keeps an old list of keys refuses sign-ins until it has read it again.
-- **Take down** on Settings > Sign-in from outside takes the public name down. It works with the feature switched off too,
-  as everything that takes away does.
+- **Take down** on Settings > Sign-in from outside takes the public name down.
+
+### With the feature switched off
+
+Taking away still works. The page Sign-in from outside is gone then, so:
+
+- **The public name:** Settings > Cloudflare says that it is still there and has **Take down**.
+- **Apps and passkeys:** `sudo neo app-login provider client remove <app ID>` and
+  `sudo neo app-login provider passkey remove <passkey ID>` (`client list` and `passkey list` show the IDs).
+- **Guests:** `sudo neo app-login guest off <short name>`.
 
 ### After a restore
 
