@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { connectComputer, type FakeRow } from "../fixtures/memory.ts";
 import {
@@ -243,12 +245,21 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 		.click();
 	await expect(app.locator(".is-found")).toBeVisible();
 
+	// the shared folder, with a file put there by hand: its text is shown
+	const shared = join(server.filesDir, "Agent files");
+	mkdirSync(shared, { recursive: true });
+	writeFileSync(join(shared, "open-points.txt"), "Ask about the export.\n");
+	await gotoApp(page, "/memory/files");
+	await app.getByRole("button", { name: "open-points.txt" }).first().click();
+	await expect(page.getByText("Ask about the export.")).toBeVisible();
+
 	await gotoApp(page, "/memory/storage");
 	await app.getByRole("combobox", { name: "What to delete" }).selectOption({
 		label: "invoice-tool",
 	});
 	await app.getByRole("button", { name: "Delete…" }).click();
 	const sure = page.getByRole("dialog", { name: /Delete conversations from/ });
+	await expect(sure).toContainText("the files they wrote into Agent files");
 	await sure.getByRole("button", { name: "Delete 1 session" }).click();
 	await confirmWithPassword(page);
 	await expect(sure).toHaveCount(0);
