@@ -53,6 +53,8 @@ type Stored = Partial<KeptFor> & {
 	refused?: boolean;
 	/** It no longer fits the server's page: never applied, only offered to be copied. */
 	stale?: boolean;
+	/** The lines, by their place in the document, whose tick the server does not have. */
+	ticks?: [number, number][];
 };
 
 export type UnsentRecord = Stored & {
@@ -295,6 +297,47 @@ function typedBeyond(doc: Y.Doc, held: Vector) {
 	return { text, ranges };
 }
 
+type Tick = { line: [number, number]; words: string };
+
+/** The ticks and unticks beyond `held` on lines that the server had by then. */
+function ownTicks(doc: Y.Doc, held: Vector): Tick[] {
+	const ticks: Tick[] = [];
+	const had = ({ client, clock }: Item["id"]) =>
+		clock < (held.get(client) ?? 0);
+	const textOf = (type: object): string => {
+		let text = "";
+		let item = (type as unknown as { _start: Item | null })._start;
+		for (; item; item = item.right)
+			if (!item.deleted)
+				text +=
+					item.content.str ??
+					(item.content.type ? textOf(item.content.type) : "");
+		return text;
+	};
+	const walk = (type: object) => {
+		let item = (type as unknown as { _start: Item | null })._start;
+		for (; item; item = item.right) {
+			const nested = item.content.type;
+			if (item.deleted || !nested) continue;
+			const tick = (nested as unknown as Y.AbstractType<unknown>)._map.get(
+				"checked",
+			);
+			if (tick && !tick.deleted && !had(tick.id) && had(item.id))
+				ticks.push({
+					line: [item.id.client, item.id.clock],
+					words: `${tick.content.getContent()[0] ? "Ticked" : "Unticked"}: ${textOf(nested)}`,
+				});
+			walk(nested);
+		}
+	};
+	walk(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
+	return ticks;
+}
+
+/** Whether this line is gone from `doc`. */
+const tickGone = (doc: Y.Doc, [client, clock]: Tick["line"]) =>
+	Y.getItem(doc.store, Y.createID(client, clock)).deleted;
+
 /** Whether the line (or a block around it) that held this text is gone. Asked before Yjs clears what was deleted. */
 function lineGone(doc: Y.Doc, { client, clock }: Range): boolean {
 	let type = (
@@ -470,6 +513,13 @@ export function fits(doc: Y.Doc, server: Vector, record: Stored): boolean {
 			if (from < end && !covers(spans, { client, clock: from, end }))
 				return false;
 		}
+		// A tick says nothing in a line that was taken away elsewhere.
+		for (const line of record.ticks ?? [])
+			if (
+				tickGone(trial, line) &&
+				!covers(spans, { client: line[0], clock: line[1], end: line[1] + 1 })
+			)
+				return false;
 		return true;
 	} catch {
 		return false;
@@ -536,6 +586,7 @@ export function createKeeper(
 
 	const record = (text: string): Stored => {
 		const { update, cut } = beyond(ydoc, { vector: held, deleted });
+		const ticks = ownTicks(ydoc, held).map((tick) => tick.line);
 		return {
 			v: VERSION,
 			...owner,
@@ -545,6 +596,7 @@ export function createKeeper(
 			text,
 			at: Date.now(),
 			...(cut ? { cut } : null),
+			...(ticks.length > 0 ? { ticks } : null),
 		};
 	};
 
@@ -554,7 +606,14 @@ export function createKeeper(
 		wrote = Date.now();
 		const from = performance.now();
 		const stored = store(key, {
-			...record(typedBeyond(ydoc, held).text()),
+			...record(
+				[
+					typedBeyond(ydoc, held).text(),
+					...ownTicks(ydoc, held).map((tick) => tick.words),
+				]
+					.filter(Boolean)
+					.join("\n"),
+			),
 			...(refused ? { refused } : null),
 		});
 		gap = Math.min(
@@ -644,14 +703,20 @@ export function createKeeper(
 		watchLoss(inSync = false): (() => void) | undefined {
 			if (!own && absorbed.size === 0) return;
 			const was = typedBeyond(ydoc, inSync ? heldBefore : held);
-			if (was.ranges.length === 0) return;
+			const ticks = ownTicks(ydoc, inSync ? heldBefore : held);
+			if (was.ranges.length === 0 && ticks.length === 0) return;
 			// Read before the change: afterwards they may be gone.
 			const words = was.text();
 			return () => {
 				const now = spansOf(typedBeyond(ydoc, new Map()).ranges);
 				const lost = was.ranges.filter((range) => !covers(now, range));
-				if (lost.some((range) => !inSync || lineGone(ydoc, range)))
-					keepLost(words);
+				const textLost = lost.some((range) => !inSync || lineGone(ydoc, range));
+				const unticked = ticks.filter((tick) => tickGone(ydoc, tick.line));
+				keepLost(
+					[textLost ? words : "", ...unticked.map((tick) => tick.words)]
+						.filter(Boolean)
+						.join("\n"),
+				);
 			};
 		},
 		/** Something was typed. */

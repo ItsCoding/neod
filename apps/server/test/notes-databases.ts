@@ -79,6 +79,7 @@ export async function setup({ timeZone = "UTC" } = {}) {
 			store: app.store,
 			events: app.service.events,
 			versions,
+			files: attachments,
 			timeZone,
 		});
 		cleanup.push(() => databases.stop());
@@ -179,6 +180,8 @@ export async function setup({ timeZone = "UTC" } = {}) {
 		found,
 		audits,
 		attachments,
+		/** Where the files of pages lie. */
+		dir,
 		storage,
 		csrf,
 		session,

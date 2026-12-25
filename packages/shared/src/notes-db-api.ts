@@ -339,6 +339,11 @@ export const NOTES_DB_FROM_LIST_ITEMS = 1_000;
 /** `notes.db.fromList`: a new to-do list out of a check list, all of it or nothing. */
 export const NotesDbFromListInput = z.object({
 	parentId: NoteId.nullable(),
+	/**
+	 * The page the list comes from: a version of it is kept, and the database goes into its folder (`parentId` is then not
+	 * looked at). The new pages get copies of their own of the files they show.
+	 */
+	source: NoteId.optional(),
 	title: NoteTitle,
 	items: z
 		.array(
@@ -354,6 +359,13 @@ export const NotesDbFromListInput = z.object({
 	commandId: NotesDbCommandId,
 });
 export type NotesDbFromListInput = z.infer<typeof NotesDbFromListInput>;
+
+/** `notes.db.discardList`: undoes `fromList`, unless the database was touched since (`stamp` is what `fromList` said). */
+export const NotesDbDiscardListInput = z.object({
+	id: NoteId,
+	stamp: z.string().min(1).max(100),
+});
+export type NotesDbDiscardListInput = z.infer<typeof NotesDbDiscardListInput>;
 
 // --- what comes back --------------------------------------------------------------------------------------------------
 
@@ -469,6 +481,8 @@ export interface NotesDbFromListResult {
 	viewId: string;
 	/** The revision as made: the database was not changed since while it is still this. */
 	rev: number;
+	/** The database and its pages are untouched while this stays the same (`notes.db.discardList`). */
+	stamp: string;
 }
 
 /** `notes.db.change`. The procedure is not called `apply`: tRPC reserves that name. */

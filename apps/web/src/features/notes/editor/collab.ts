@@ -90,6 +90,9 @@ type Handlers = {
 };
 
 const OPEN = 1;
+const CATCH_UP_MS = 10_000;
+/** A little more than the server's least time between two questions. */
+const ASK_AGAIN_MS = 1_200;
 
 /** The address of a note's socket, derived from where the panel is served (wss on https). */
 export function notesSocketUrl(
@@ -166,6 +169,10 @@ export class NotesProvider implements UnifiedProvider {
 	#answered = false;
 	/** A question about what the server holds is waiting for its answer. */
 	#asked = false;
+	/** Whether no sync step 2 has come since the last question. */
+	#unanswered = false;
+	/** Who waits to be in step with the server; `asked`: their own question is out. */
+	#waiting: { asked: boolean; done: (caught: boolean) => void }[] = [];
 	/** How far this document's own writing went when the unanswered question was asked. */
 	#askedClock = 0;
 	#askedAt = 0;
@@ -242,6 +249,58 @@ export class NotesProvider implements UnifiedProvider {
 		}
 	};
 
+	/**
+	 * Resolves true once all that the server had when it got a question of this call is in the document (and it has what was
+	 * sent before); false when there is no connection, or no answer in time. The server ignores a question that comes within
+	 * a second of the one before (apps/server/src/notes/sync.ts), so one without an answer is asked again.
+	 */
+	catchUp = (timeoutMs = CATCH_UP_MS): Promise<boolean> => {
+		if (!this.#synced) return Promise.resolve(false);
+		return new Promise((resolve) => {
+			let again: ReturnType<typeof setTimeout> | undefined;
+			const done = (caught: boolean) => {
+				clearTimeout(end);
+				clearTimeout(again);
+				this.#waiting = this.#waiting.filter((w) => w !== waiter);
+				resolve(caught);
+			};
+			const end = setTimeout(() => done(false), timeoutMs);
+			const waiter = { asked: false, done };
+			const ask = () => {
+				// an answer to somebody else's question, still to come, must not pass for ours
+				// (never longer than one turn, also when the clock was set back)
+				const wait = this.#unanswered
+					? Math.min(ASK_AGAIN_MS, this.#askedAt + ASK_AGAIN_MS - Date.now())
+					: 0;
+				if (wait > 0) {
+					again = setTimeout(ask, wait);
+					return;
+				}
+				waiter.asked = true;
+				this.#expect(ANSWER_MS);
+				this.#question(
+					this.#syncMessage((encoder) =>
+						syncProtocol.writeSyncStep1(encoder, this.document),
+					),
+				);
+				again = setTimeout(ask, ASK_AGAIN_MS);
+			};
+			this.#waiting.push(waiter);
+			ask();
+		});
+	};
+
+	get isDestroyed() {
+		return this.#destroyed;
+	}
+
+	/** Sends a sync step 1. The server ignores one that comes too soon after the last (`#ask` waits for that). */
+	#question(message: Uint8Array) {
+		this.#askedAt = Date.now();
+		this.#unanswered = true;
+		this.#send(message);
+	}
+
 	#isFinal() {
 		return (
 			this.#state === "gone" ||
@@ -286,6 +345,8 @@ export class NotesProvider implements UnifiedProvider {
 		this.#connected = false;
 		this.#answered = false;
 		this.#asked = false;
+		this.#unanswered = false;
+		for (const { done } of this.#waiting) done(false);
 		this.#noChanges = false;
 		this.#answeredInTime();
 		if (this.#askLater !== null) clearTimeout(this.#askLater);
@@ -319,9 +380,8 @@ export class NotesProvider implements UnifiedProvider {
 		socket.onopen = () => {
 			if (this.#socket !== socket) return;
 			this.#connected = true;
-			this.#askedAt = Date.now();
 			this.#handlers.onConnect?.();
-			this.#send(
+			this.#question(
 				this.#syncMessage((encoder) =>
 					syncProtocol.writeSyncStep1(encoder, this.document),
 				),
@@ -490,6 +550,10 @@ export class NotesProvider implements UnifiedProvider {
 					this.#setSynced(true);
 					this.#setState("synced");
 				}
+				if (syncType === syncProtocol.messageYjsSyncStep2) {
+					this.#unanswered = false;
+					for (const { asked, done } of this.#waiting) if (asked) done(true);
+				}
 				if (answer) {
 					this.#asked = false;
 					const mine = Y.getState(this.document.store, this.document.clientID);
@@ -596,7 +660,7 @@ export class NotesProvider implements UnifiedProvider {
 		this.#asked = true;
 		// Before it is sent: the answer ends the wait.
 		this.#expect(within);
-		this.#send(
+		this.#question(
 			this.#syncMessage((encoder) => {
 				encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
 				encoding.writeVarUint8Array(encoder, encoding.toUint8Array(vector));

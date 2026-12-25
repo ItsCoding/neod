@@ -73,6 +73,9 @@ export class FakeNotesServer {
 	reachable = true;
 	/** As notes/sync.ts treats a client that may only view: its changes are dropped, the socket stays. */
 	viewOnly = false;
+	/** As notes/sync.ts: a question (sync step 1) this soon after the one before gets no answer. */
+	questionGapMs = 0;
+	private readonly questioned = new WeakMap<FakeSocket, number>();
 	/** Close code for new connections instead of opening them (4401, 4404, ...). */
 	refuseWith: number | null = null;
 
@@ -176,6 +179,12 @@ export class FakeNotesServer {
 			if (this.viewOnly && !question) {
 				this.tellAccess(socket);
 				return;
+			}
+			if (this.questionGapMs > 0 && question) {
+				const at = Date.now();
+				if (at - (this.questioned.get(socket) ?? 0) < this.questionGapMs)
+					return;
+				this.questioned.set(socket, at);
 			}
 			const encoder = encoding.createEncoder();
 			encoding.writeVarUint(encoder, MESSAGE_SYNC);

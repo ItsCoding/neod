@@ -1977,7 +1977,13 @@ export function DatabasePage({
 										online={db.online}
 										deleted={of.deletedAt !== null}
 										entryId={of.id}
-										notify={(message, kind) => toast(message, { kind })}
+										notify={(message, kind, action) =>
+											toast(message, {
+												kind,
+												...(action ? { action, duration: 10_000 } : {}),
+											})
+										}
+										title={of.title}
 										onPagesChanged={() => treeChanged.current?.()}
 										onPending={(waiting) => setWaiting(of.id, waiting)}
 										openPage={() => store.openPage(of.id)}

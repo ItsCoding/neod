@@ -122,4 +122,56 @@ describe("text neod has not confirmed, in a line that another device removes", (
 		await waitFor(() => expect(page.editor.children).toHaveLength(1));
 		expect(lost()).toEqual([]);
 	});
+
+	/** A line of a check list that this device ticks, or not. */
+	const tick = (page: Awaited<ReturnType<typeof open>>, line: number) =>
+		act(() => {
+			page.editor.tf.setNodes({ checked: true } as never, { at: [line] });
+			(
+				page.editor as unknown as { flushLocalChanges(): void }
+			).flushLocalChanges();
+		});
+
+	it("is a tick too, made offline on a line that went meanwhile", async () => {
+		const page = await open("first", "second");
+		page.server.reachable = false;
+		act(() => page.server.dropAll());
+		tick(page, 1);
+		page.remove(1);
+		page.server.reachable = true;
+		await waitFor(() => expect(lost()).toHaveLength(1));
+		expect(lost()[0]?.text).toBe("Ticked: second");
+	});
+
+	it("says nothing of a tick on a line that stays", async () => {
+		const page = await open("first", "second", "third");
+		page.server.reachable = false;
+		act(() => page.server.dropAll());
+		tick(page, 1);
+		page.remove(2);
+		page.server.reachable = true;
+		await waitFor(() => expect(unsentRecords(NOTE)).toEqual([]), {
+			timeout: 5_000,
+		});
+	});
+
+	it("is kept to be copied when the tick was made in a page closed before it was sent", async () => {
+		const page = await open("first", "second");
+		page.server.reachable = false;
+		act(() => page.server.dropAll());
+		tick(page, 1);
+		await waitFor(() => expect(unsentRecords(NOTE)).toHaveLength(1));
+		cleanup();
+		page.remove(1);
+		page.server.reachable = true;
+		render(
+			<NoteEditor
+				backoff={FAST}
+				createSocket={page.server.createSocket}
+				noteId={NOTE}
+			/>,
+		);
+		await waitFor(() => expect(lost()).toHaveLength(1));
+		expect(lost()[0]?.text).toBe("Ticked: second");
+	});
 });

@@ -5,7 +5,7 @@ import { Plate, type PlateEditor, usePlateEditor } from "platejs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
-import type { CollabState, LiveState } from "./collab";
+import type { CollabState, LiveState, NotesProvider } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
 import { type Peer, watchPeers } from "./peers";
 import { NotesEditorKit } from "./plugins";
@@ -124,8 +124,14 @@ export function LocalNoteEditor({
 	const editor = usePlateEditor({ plugins: NotesEditorKit, value });
 	useEffect(() => onReady?.(editor), [editor, onReady]);
 	const context = useMemo<NoteEditorEnv>(
-		() => ({ noteId: env?.noteId ?? null, notify: env?.notify ?? (() => {}) }),
-		[env?.noteId, env?.notify],
+		() => ({
+			noteId: env?.noteId ?? null,
+			notify: env?.notify ?? (() => {}),
+			title: env?.title ?? "",
+			catchUp: env?.catchUp ?? (async () => "offline"),
+			left: env?.left,
+		}),
+		[env?.noteId, env?.notify, env?.title, env?.catchUp, env?.left],
 	);
 	return (
 		<NoteEditorContext.Provider value={context}>
@@ -249,8 +255,34 @@ function CollabPlate({
 		});
 	}, [ready, editable, editor, doc]);
 
+	const context = useMemo<NoteEditorEnv>(
+		() => ({
+			...env,
+			left: () => {
+				const provider = editor.getOption(
+					YjsPlugin,
+					"_providers",
+				)[0] as unknown as NotesProvider | undefined;
+				return !provider || provider.isDestroyed;
+			},
+			catchUp: async () => {
+				const provider = editor.getOption(
+					YjsPlugin,
+					"_providers",
+				)[0] as unknown as NotesProvider | undefined;
+				if (!provider) return "left";
+				const caught = provider.isDestroyed ? false : await provider.catchUp();
+				// (a page in the trash is closed by the app too: say which of the two it was)
+				if (provider.state === "gone") return "gone";
+				if (provider.isDestroyed) return "left";
+				return caught ? "ok" : "offline";
+			},
+		}),
+		[env, editor],
+	);
+
 	return (
-		<NoteEditorContext.Provider value={env}>
+		<NoteEditorContext.Provider value={context}>
 			<TooltipProvider delayDuration={300}>
 				<Plate
 					editor={editor}
@@ -270,6 +302,7 @@ function CollabPlate({
 export function NoteEditor({
 	noteId,
 	notify,
+	title,
 	onState,
 	onLive,
 	onPeers,
@@ -295,6 +328,8 @@ export function NoteEditor({
 	/** The text uses the whole width of the window. */
 	fullWidth?: boolean;
 	notify?: NoteEditorEnv["notify"];
+	/** The note's name. */
+	title?: string;
 	/** Told of every connection state (the app's status line). */
 	onState?: (state: CollabState) => void;
 	/** The same for the status line, which also says when something typed is not confirmed. */
@@ -313,8 +348,8 @@ export function NoteEditor({
 		unconfirmed,
 	} = useNoteDoc(noteId, { ...options, readOnly });
 	const env = useMemo<NoteEditorEnv>(
-		() => ({ noteId, notify: notify ?? (() => {}) }),
-		[noteId, notify],
+		() => ({ noteId, notify: notify ?? (() => {}), title: title ?? "" }),
+		[noteId, notify, title],
 	);
 
 	useEffect(() => {

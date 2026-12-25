@@ -6,6 +6,7 @@ import {
 	NotesDbByPageInput,
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
+	NotesDbDiscardListInput,
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
 	type NotesDbEvent,
@@ -251,6 +252,18 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				for (const action of done.audit) audit(ctx, action, done.answer.id);
 				if (done.made.length > 0) events.emit({ kind: "tree", ids: done.made });
 				return done.answer;
+			}),
+
+		discardList: authedProcedure
+			.input(NotesDbDiscardListInput)
+			.mutation(({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const ids = databases.discardList(input);
+				if (ids.length > 0) {
+					audit(ctx, "trash", input.id);
+					events.emit({ kind: "trashed", ids });
+				}
+				return { trashed: ids.length > 0 };
 			}),
 
 		// A value of a cell: no audit line, as for any other.

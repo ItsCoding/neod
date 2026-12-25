@@ -9,11 +9,14 @@ import type {
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
 	NotesDbDeletedPage,
+	NotesDbDiscardListInput,
 	NotesDbEntriesInput,
 	NotesDbEntryChange,
 	NotesDbEntryInput,
 	NotesDbEntryOfPage,
 	NotesDbEvent,
+	NotesDbFromListInput,
+	NotesDbFromListResult,
 	NotesDbIdInput,
 	NotesDbInfo,
 	NotesDbKeepVersionInput,
@@ -52,6 +55,9 @@ export type NotesDbHistoryApi = {
 export type NotesDbApi = {
 	history: NotesDbHistoryApi;
 	create(input: NotesDbCreateInput): Promise<NoteNode>;
+	/** A to-do list out of a check list, and what takes it back and brings it back again. */
+	fromList(input: NotesDbFromListInput): Promise<NotesDbFromListResult>;
+	discardList(input: NotesDbDiscardListInput): Promise<{ trashed: boolean }>;
 	get(input: NotesDbIdInput): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
 	/** The entries of a calendar. */
@@ -87,6 +93,8 @@ export const trpcNotesDbApi: NotesDbApi = {
 			) as Promise<NotesDbRestored>,
 	},
 	create: (input) => trpcClient.notes.db.create.mutate(input),
+	fromList: (input) => trpcClient.notes.db.fromList.mutate(input),
+	discardList: (input) => trpcClient.notes.db.discardList.mutate(input),
 	get: (input) => trpcClient.notes.db.get.query(input),
 	entries: (input) => trpcClient.notes.db.entries.query(input),
 	range: (input) => trpcClient.notes.db.range.query(input),

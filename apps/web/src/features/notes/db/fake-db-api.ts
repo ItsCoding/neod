@@ -23,10 +23,13 @@ import {
 	type NotesDbCreateInput,
 	type NotesDbDeletedInput,
 	type NotesDbDeletedPage,
+	type NotesDbDiscardListInput,
 	type NotesDbEntriesInput,
 	type NotesDbEntryChange,
 	type NotesDbEntryInput,
 	type NotesDbEvent,
+	type NotesDbFromListInput,
+	type NotesDbFromListResult,
 	type NotesDbIdInput,
 	type NotesDbInfo,
 	type NotesDbKeepVersionInput,
@@ -249,6 +252,45 @@ export class FakeNotesDbApi implements NotesDbApi {
 		return this.called<NotesDbApplyInput>("change").flatMap(
 			(input) => input.commands as DbCommand[],
 		);
+	}
+
+	/** Lists made with `fromList`, by their command id, as the server remembers them. */
+	lists = new Map<
+		string,
+		NotesDbFromListResult & { title: string; trashed: boolean }
+	>();
+
+	async fromList(input: NotesDbFromListInput): Promise<NotesDbFromListResult> {
+		this.record("fromList", input);
+		let made = this.lists.get(input.commandId);
+		if (!made || made.trashed) {
+			const n = this.lists.size + 1;
+			made = {
+				id: `list${String(n).padStart(8, "0")}`,
+				viewId: "viewaaaaaaaa",
+				rev: 1,
+				stamp: `stamp${n}`,
+				title: input.title,
+				trashed: false,
+			};
+			this.lists.set(input.commandId, made);
+		}
+		const { title: _, trashed: __, ...answer } = made;
+		return answer;
+	}
+
+	private listOf(id: string) {
+		const list = [...this.lists.values()].find((l) => l.id === id);
+		if (!list) throw new Error("no such list");
+		return list;
+	}
+
+	async discardList(input: NotesDbDiscardListInput) {
+		this.record("discardList", { id: input.id, stamp: input.stamp });
+		const list = this.listOf(input.id);
+		const untouched = !list.trashed && list.stamp === input.stamp;
+		if (untouched) list.trashed = true;
+		return { trashed: untouched };
 	}
 
 	async create(input: NotesDbCreateInput): Promise<NoteNode> {
