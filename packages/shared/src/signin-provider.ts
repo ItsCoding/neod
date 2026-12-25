@@ -152,3 +152,61 @@ export const SIGNIN_BODY_LIMIT = 16 * 1024;
 /** Said beside giving out the Cloudflare app: the rights of neod end at Cloudflare's door. */
 export const CLOUDFLARE_DECIDES =
 	"Who may open which address is then decided by your policies at Cloudflare, not by neod. Write none that lets in anybody who signed in this way.";
+
+// The login method neod makes in the owner's Cloudflare account, so that nobody has to fill in Cloudflare's form.
+
+/** The right the Cloudflare key needs for it. Not one neod asks for otherwise; only this uses it. */
+export const CF_METHOD_RIGHT =
+	"This needs one more right on neod’s Cloudflare key: Account > Access: Identity Providers: Edit. Add it in Cloudflare where you made the key (My Profile, API Tokens, or Manage account, Account API tokens). With it the key can add, change and delete every login method of your account; neod touches only the one it made. If Cloudflare still refuses, it wants Account > Access: Organizations, Identity Providers, and Groups: Edit, which also lets the key change your Zero Trust organisation’s settings and your Access groups. You can take the right away again afterwards: only Repair, a new secret and Remove need it.";
+
+export const CF_METHOD_STATES = [
+	"not-set-up",
+	/** neod made it and it holds neod's values (the secret cannot be read back). */
+	"ready",
+	/** One with this app's ID that neod did not make. */
+	"by-hand",
+	"changed",
+	"gone",
+	/** The entry neod made has another app ID now: neod leaves it alone. */
+	"not-ours",
+	/** Made in another Cloudflare account than the key's. */
+	"other-account",
+	/** neod asked Cloudflare to make it and does not know yet whether it did. */
+	"unfinished",
+	/** Cloudflare could not be read. */
+	"unknown",
+] as const;
+export type CfMethodState = (typeof CF_METHOD_STATES)[number];
+
+export interface CfMethodStatus {
+	state: CfMethodState;
+	/** The app it is for. */
+	app: string | null;
+	/** neod made one for an app that has been removed here. */
+	orphan: boolean;
+	/** neod holds the ID of one it made (or asked for). */
+	byNeod: boolean;
+	/** What differs, as Cloudflare's form calls it. Never a value. */
+	fields: string[];
+	name: string | null;
+	/** neod changes nothing at Cloudflare by itself: it was restored, or this is another server. */
+	held: "restore" | "other-server" | null;
+	/** Cloudflare does not have neod's newest secret yet. */
+	waiting: boolean;
+	problem: string | null;
+}
+
+/** An Access application, by the ID Cloudflare gave it. */
+export interface CfApplication {
+	id: string;
+	name: string;
+}
+
+export interface CfApplications {
+	/** Those that accept every login method: they accept a new one at once. */
+	accepting: CfApplication[];
+	/** Those that name neod's login method. */
+	naming: CfApplication[];
+	/** False: neod could not read every application. */
+	complete: boolean;
+}

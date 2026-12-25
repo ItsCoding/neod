@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import {
 	DnsLabel,
 	NeoError,
@@ -10,6 +11,7 @@ import type { RegistrationResponseJSON } from "@simplewebauthn/server";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
+import { createLoginMethod } from "../app-login/public/cf-method.js";
 import { checkPublicName } from "../app-login/public/check.js";
 import {
 	createOidcClients,
@@ -25,7 +27,9 @@ import type { Context } from "../context.js";
 import type { Db } from "../db/open.js";
 import { appPerson } from "../db/schema.js";
 import { readGatewaySettings } from "../gateway/service.js";
+import { LookStore } from "../look/store.js";
 import { SecretStore } from "../secrets/store.js";
+import { thisMachine } from "../stacks/hand-over.js";
 import {
 	authedProcedure,
 	criticalProcedure,
@@ -43,6 +47,8 @@ const Given = z.strictObject({ id: Id, person: Id });
 /** Several at once: one confirmation covers them. */
 const GivenTo = z.strictObject({ id: Id, persons: z.array(Id).min(1).max(20) });
 const DONE = { ok: true } as const;
+/** The owner's yes for a login method that neod holds back from: it was restored, or runs on another server. */
+const TakeOver = z.strictObject({ takeOver: z.boolean().optional() });
 /** How long the panel has for the passkey's answer. */
 const CEREMONY_MS = 5 * 60 * 1000;
 
@@ -94,16 +100,31 @@ function world(ctx: Context, gives = true) {
 		pending = new Map();
 		ceremonies.set(db, pending);
 	}
+	const clients = createOidcClients(
+		db,
+		new SecretStore(db, dataKey, clock),
+		clock,
+		records,
+	);
+	const name = () =>
+		ctx.deps.signIn?.hostname?.() ??
+		ctx.services.cloudflare?.signInHostname() ??
+		null;
 	return {
 		db,
 		now: clock,
 		records,
-		clients: createOidcClients(
+		clients,
+		/** The login method neod keeps in the owner's Cloudflare account. */
+		method: createLoginMethod({
 			db,
-			new SecretStore(db, dataKey, clock),
 			clock,
-			records,
-		),
+			clients,
+			cloudflare: ctx.services.cloudflare,
+			host: name,
+			serverName: () => new LookStore(db).local().name ?? hostname(),
+			machine: thisMachine,
+		}),
 		/** The owner's passkeys for outside: made in the panel, so their ceremony runs from the panel's own origin. */
 		passkeys: createGuestPasskeys(db, {
 			now: clock,
@@ -118,10 +139,7 @@ function world(ctx: Context, gives = true) {
 			actor: auditActor(ctx).actor ?? "owner",
 			ip: ctx.ip,
 		},
-		name: () =>
-			ctx.deps.signIn?.hostname?.() ??
-			ctx.services.cloudflare?.signInHostname() ??
-			null,
+		name,
 		cloudflare: () => {
 			const found = ctx.services.cloudflare;
 			if (!found)
@@ -226,9 +244,73 @@ export const signInProviderRouter = router({
 			return w.clients.addCloudflare(input.team, w.by);
 		}),
 
-	clientNewSecret: criticalProcedure.input(Ref).mutation(({ ctx, input }) => {
-		const w = world(ctx);
-		return { secret: w.clients.newSecret(input.id, w.by) };
+	/**
+	 * Critical. Where neod made the app's login method at Cloudflare, the new secret goes there and is in no answer.
+	 */
+	clientNewSecret: criticalProcedure
+		.input(Ref)
+		.mutation(async ({ ctx, input }) => {
+			const w = world(ctx);
+			const sent = await w.method.changeSecret(input.id, w.by);
+			if (sent) return { secret: null, ...sent };
+			return {
+				secret: w.clients.newSecret(input.id, w.by),
+				applied: true,
+				problem: null,
+			};
+		}),
+
+	/** What is at Cloudflare for the app "Cloudflare". Null: nothing to say, and Cloudflare was not asked. */
+	cloudflareMethod: authedProcedure.query(({ ctx }) => {
+		requirePanelSession(ctx);
+		return world(ctx, false).method.status();
+	}),
+
+	/** The Access applications the owner is shown before a login method is added or removed. */
+	cloudflareApplications: authedProcedure.query(({ ctx }) => {
+		requirePanelSession(ctx);
+		return world(ctx, false).method.applications();
+	}),
+
+	/** Critical. Makes the login method at Cloudflare. */
+	cloudflareSetUp: criticalProcedure
+		.input(
+			z.strictObject({
+				id: Id,
+				seen: z.array(z.string().max(100)).max(2000),
+				partial: z.boolean(),
+			}),
+		)
+		.mutation(async ({ ctx, input }) => {
+			const w = world(ctx);
+			await w.method.setUp(input, w.by);
+			return w.method.status();
+		}),
+
+	/** Critical. Puts neod's values back. */
+	cloudflareRepair: criticalProcedure
+		.input(TakeOver)
+		.mutation(async ({ ctx, input }) => {
+			const w = world(ctx);
+			await w.method.repair(input.takeOver ?? false, w.by);
+			return w.method.status();
+		}),
+
+	/** Critical. Also with the feature off: it takes something away. */
+	cloudflareRemove: criticalProcedure
+		.input(TakeOver)
+		.mutation(async ({ ctx, input }) => {
+			const w = world(ctx, false);
+			await w.method.remove(input.takeOver ?? false, w.by);
+			return DONE;
+		}),
+
+	/** neod's own note only; Cloudflare is not called. */
+	cloudflareForget: authedProcedure.mutation(({ ctx }) => {
+		requirePanelSession(ctx);
+		const w = world(ctx, false);
+		w.method.forget(w.by);
+		return DONE;
 	}),
 
 	clientGive: criticalProcedure.input(GivenTo).mutation(({ ctx, input }) => {

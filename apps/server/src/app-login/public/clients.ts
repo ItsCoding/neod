@@ -28,6 +28,9 @@ export const isCloudflare = (redirectUris: readonly string[]): boolean =>
 			new URL(uri).pathname === "/cdn-cgi/access/callback",
 	);
 const SECRET_PREFIX = "app-login/client/";
+/** After an app's secret name: its new secret that Cloudflare does not have yet. */
+export const WAITING = "/next";
+export const waitingSecretName = (id: string) => SECRET_PREFIX + id + WAITING;
 
 /** Who acts, as `auditActor` says it. */
 export interface By {
@@ -49,6 +52,18 @@ export interface OidcClients {
 	/** Cloudflare Access of the Zero Trust team `teamName` (`<teamName>.cloudflareaccess.com`). */
 	addCloudflare(teamName: string, by: By): { id: string; secret: string };
 	newSecret(id: string, by: By): string;
+	/**
+	 * For an app whose secret neod also keeps at Cloudflare: a new one waits beside the one in use until Cloudflare has it.
+	 * `latest` is the newest (the waiting one, else the one in use); `use` makes one of them the one in use; `drop` forgets
+	 * the waiting one.
+	 */
+	secrets: {
+		stage(id: string): void;
+		latest(id: string): string;
+		waiting(id: string): boolean;
+		use(id: string, secret: string, by: By): void;
+		drop(id: string): void;
+	};
 	remove(id: string, by: By): void;
 	give(clientId: string, personId: string, by: By): void;
 	take(clientId: string, personId: string, by: By): void;
@@ -131,7 +146,42 @@ export function createOidcClients(
 		return { id, secret };
 	};
 
+	const read = (name: string) => secrets.get(name)?.reveal();
+	const waitingName = (id: string) => SECRET_PREFIX + id + WAITING;
+
 	return {
+		secrets: {
+			stage(id) {
+				unlocked();
+				known(id);
+				secrets.put(waitingName(id), random(32));
+			},
+			latest(id) {
+				unlocked();
+				const secret = read(waitingName(id)) ?? read(SECRET_PREFIX + id);
+				if (!secret)
+					throw new NeoError("UNAVAILABLE", "this app's secret is gone");
+				return secret;
+			},
+			waiting: (id) => secrets.has(waitingName(id)),
+			use(id, secret, by) {
+				unlocked();
+				// another one may have been staged while this one was on its way: that one keeps waiting
+				const settled = () => {
+					if (read(waitingName(id)) === secret) secrets.delete(waitingName(id));
+				};
+				if (!rowOf(id) || read(SECRET_PREFIX + id) === secret) return settled();
+				change(by, "secret-changed", id, () => {
+					secrets.put(SECRET_PREFIX + id, secret);
+					settled();
+					records.endClient(id);
+				});
+			},
+			drop: (id) => {
+				secrets.delete(waitingName(id));
+			},
+		},
+
 		list() {
 			const given = db.select().from(oidcClientAccess).all();
 			return db
@@ -181,6 +231,7 @@ export function createOidcClients(
 				known(id);
 				db.delete(oidcClient).where(eq(oidcClient.id, id)).run();
 				secrets.delete(SECRET_PREFIX + id);
+				secrets.delete(SECRET_PREFIX + id + WAITING);
 				records.endClient(id);
 			});
 		},

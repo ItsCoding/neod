@@ -1,0 +1,688 @@
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	createMockAddresses,
+	createMockCaddy,
+	createMockTailscale,
+	createMockUnits,
+} from "@neo/host";
+import { NeoError } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	type FakeCloudflare,
+	type FakeCloudflareOptions,
+	type FakeIdp,
+	type FakeToken,
+	startFakeCloudflare,
+} from "../../../../../tests/fakes/fake-cloudflare.js";
+import { CloudflareService } from "../../cloudflare/service.js";
+import { readCloudflareSettings } from "../../cloudflare/settings.js";
+import type { Context } from "../../context.js";
+import { runMigrations } from "../../db/migrate.js";
+import { openDb } from "../../db/open.js";
+import { audit, setting } from "../../db/schema.js";
+import { Gateway } from "../../gateway/service.js";
+import { appRouter } from "../../routers/index.js";
+import { SecretStore } from "../../secrets/store.js";
+import { loginMethodAttention } from "./cf-method.js";
+
+// The login method neod makes in the owner's Cloudflare account, against a fake Cloudflare that holds others: whatever
+// neod does, those stay byte for byte as they were.
+
+const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+const NAMES = { base: "example.test", sub: "lab" };
+const PANEL = "https://neo.lab.example.test";
+const HOST = "signin.example.test";
+const T0 = 1_800_000_000_000;
+const KEY = "signin-cloudflare-method";
+const NARROW = "Access: Identity Providers: Edit";
+const WIDE = "Access: Organizations, Identity Providers, and Groups: Edit";
+
+let dir: string;
+let fake: FakeCloudflare;
+let db: ReturnType<typeof openDb>;
+let gateway: Gateway;
+let cloudflare: CloudflareService;
+let confirmed: boolean;
+let host: string | null;
+/** The entries of the account that are not neod's, as they were at the start. */
+let others: string;
+let otherIds: string[];
+const dataKey = randomBytes(32);
+
+async function start(
+	options: {
+		token?: Partial<FakeToken>;
+		idps?: FakeCloudflareOptions["idps"];
+	} = {},
+) {
+	dir = mkdtempSync(join(tmpdir(), "neo-cf-method-"));
+	fake = await startFakeCloudflare({
+		zones: [NAMES.base],
+		tokens: { [TOKEN]: options.token ?? {} },
+		idps: options.idps ?? "full",
+	});
+	db = openDb(join(dir, "neo.db"));
+	runMigrations(db);
+	db.$client
+		.prepare("UPDATE app_person SET email = ? WHERE kind = 'owner'")
+		.run("sam@example.com");
+	gateway = new Gateway({
+		db,
+		clock: () => T0,
+		caddy: createMockCaddy(),
+		units: createMockUnits(["neo-caddy.service"]),
+		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
+		panelPort: 8080,
+		issuer: "internal",
+		acmeCa: "production",
+		tokenFile: join(dir, "caddy", "cf-dns-token"),
+		cloudflare: { api: fake.api },
+		debounceMs: 1,
+		probe: async () => null,
+		visitorRequest: async () => null,
+		appLoginSocket: "/run/neo/app-login.sock",
+	});
+	await gateway.configure({ names: NAMES, token: TOKEN });
+	cloudflare = new CloudflareService({
+		db,
+		secrets: new SecretStore(db, dataKey, () => T0),
+		clock: () => T0,
+		gateway: { names: () => NAMES },
+		refreshTunnel: async () => {},
+		api: fake.api,
+		certsUrl: fake.certs,
+		caddyPort: 8444,
+		stacks: { byName: () => null, byId: () => null, list: () => [] },
+		sleep: async () => {},
+		audit: () => {},
+		onError: () => {},
+	});
+	await cloudflare.setToken(TOKEN);
+	confirmed = false;
+	host = HOST;
+	otherIds = fake.idps.map((i) => i.id);
+	others = JSON.stringify(fake.idps);
+}
+
+beforeEach(() => start());
+
+afterEach(async () => {
+	gateway.stop();
+	await fake.close();
+	db.$client.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const ctx = (over: Partial<Context> = {}): Context =>
+	({
+		session: { id: "s1", ownerId: "owner", expiresAt: T0 + 3_600_000 },
+		ip: "192.168.1.9",
+		network: "lan",
+		peer: "127.0.0.1",
+		forwardedProto: "https",
+		listener: "internal",
+		origin: PANEL,
+		policy: { transportMode: () => "gateway" },
+		services: { gateway, cloudflare },
+		deps: {
+			db,
+			dataKey,
+			clock: () => T0,
+			config: { features: ["gateway", "app-login", "app-login.provider"] },
+			signIn: { hostname: () => host },
+			auth: {
+				isActive: () => true,
+				consumeCritical: () => {
+					if (!confirmed)
+						throw new NeoError("FORBIDDEN", "Confirm with your password");
+					confirmed = false;
+				},
+			},
+		},
+		csrf: { valid: () => true },
+		csrfHeader: "csrf",
+		...over,
+	}) as unknown as Context;
+
+const calls = (over: Partial<Context> = {}) =>
+	appRouter.createCaller(ctx(over)).signInProvider;
+/** The next call that asks for the password gets it. */
+const sure = (over: Partial<Context> = {}) => {
+	confirmed = true;
+	return calls(over);
+};
+
+const addCloudflare = (team = fake.team) =>
+	sure().clientAddCloudflare({ team });
+
+const setUp = async (id: string) => {
+	const seen = await calls().cloudflareApplications();
+	return sure().cloudflareSetUp({
+		id,
+		seen: seen.accepting.map((a) => a.id),
+		partial: !seen.complete,
+	});
+};
+
+/** A Cloudflare app at neod and the login method for it. */
+const made = async () => {
+	const app = await addCloudflare();
+	await setUp(app.id);
+	return { app, entry: mine() as FakeIdp };
+};
+
+/** The entries the fake did not have at the start. */
+const added = () => fake.idps.filter((i) => !otherIds.includes(i.id));
+const mine = () => added()[0];
+const untouched = () =>
+	expect(JSON.stringify(fake.idps.filter((i) => otherIds.includes(i.id)))).toBe(
+		others,
+	);
+const writes = () =>
+	fake.requests.filter(
+		(r) => r.method !== "GET" && r.path.includes("identity_providers"),
+	);
+const record = () =>
+	db.select().from(setting).where(eq(setting.key, KEY)).get()?.value as
+		| Record<string, unknown>
+		| undefined;
+const patchRecord = (change: Record<string, unknown>) =>
+	db
+		.update(setting)
+		.set({ value: { ...record(), ...change } })
+		.where(eq(setting.key, KEY))
+		.run();
+const stored = (id: string) =>
+	new SecretStore(db, dataKey, () => T0)
+		.get(`app-login/client/${id}`)
+		?.reveal();
+const attention = () => loginMethodAttention(db);
+
+describe("setting it up", () => {
+	test("makes one login method with neod's values and leaves the others as they are", async () => {
+		const app = await addCloudflare();
+		expect((await calls().cloudflareMethod())?.state).toBe("not-set-up");
+
+		const after = await setUp(app.id);
+
+		expect(added()).toHaveLength(1);
+		const entry = mine() as FakeIdp;
+		expect(entry.type).toBe("oidc");
+		expect(entry.name).toMatch(/^neod \S/);
+		expect(entry.config).toEqual({
+			client_id: app.id,
+			client_secret: app.secret,
+			auth_url: `https://${HOST}/authorize`,
+			token_url: `https://${HOST}/token`,
+			certs_url: `https://${HOST}/jwks`,
+			pkce_enabled: true,
+			scopes: ["openid", "email", "profile"],
+			claims: ["preferred_username", "groups"],
+			email_claim_name: "email",
+		});
+		expect(after).toMatchObject({
+			state: "ready",
+			byNeod: true,
+			app: app.id,
+			fields: [],
+			held: null,
+			waiting: false,
+			problem: null,
+		});
+		untouched();
+	});
+
+	test("the secret is in no answer and in no line of the activity log", async () => {
+		const app = await addCloudflare();
+		const answers = [
+			await setUp(app.id),
+			await calls().cloudflareMethod(),
+			await calls().cloudflareApplications(),
+			await calls().status(),
+		];
+		const rest = JSON.stringify([
+			answers,
+			db.select().from(audit).all(),
+			db.select().from(setting).all(),
+		]);
+		expect(rest).not.toContain(app.secret);
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.map((a) => a.action),
+		).toContain("signin.cloudflare.created");
+	});
+
+	test("asks for the password, and an API token or the Assistant cannot", async () => {
+		const app = await addCloudflare();
+		const input = { id: app.id, seen: [], partial: false };
+		await expect(calls().cloudflareSetUp(input)).rejects.toThrow(/password/);
+		for (const over of [
+			{ apiToken: { id: "t1" } },
+			{ assistant: { sessionId: "s1" } },
+		] as unknown as Partial<Context>[]) {
+			for (const run of [
+				() => sure(over).cloudflareSetUp(input),
+				() => sure(over).cloudflareRepair({}),
+				() => sure(over).cloudflareRemove({}),
+				() => calls(over).cloudflareForget(),
+				() => calls(over).cloudflareMethod(),
+				() => calls(over).cloudflareApplications(),
+			])
+				await expect(run()).rejects.toThrow(/password/);
+		}
+		expect(writes()).toHaveLength(0);
+	});
+
+	test("without the right it says which one, where, and what else it allows, and keeps nothing", async () => {
+		const app = await addCloudflare();
+		const token = fake.tokens.get(TOKEN) as FakeToken;
+		token.idpEdit = false;
+
+		const refused = await setUp(app.id).catch((e: Error) => e.message);
+
+		for (const word of [NARROW, WIDE, "API Tokens", "take", "organisation"])
+			expect(refused).toContain(word);
+		expect(added()).toHaveLength(0);
+		expect(record()).toBeUndefined();
+
+		token.idpEdit = true;
+		expect((await setUp(app.id)).state).toBe("ready");
+	});
+
+	test("names the applications that accept every login method, and waits for the owner to see them", async () => {
+		const app = await addCloudflare();
+		const open = (id: string, name: string, type: string, idps: string[]) =>
+			fake.apps.set(id, {
+				id,
+				aud: id,
+				name,
+				domain: `${id}.example.test`,
+				type,
+				session_duration: "24h",
+				allowed_idps: idps,
+				policies: [],
+			});
+		open("wiki", "Wiki", "self_hosted", []);
+		open("named", "Named", "self_hosted", [otherIds[0] as string]);
+		open("link", "Link", "bookmark", []);
+
+		const seen = await calls().cloudflareApplications();
+		expect(seen.complete).toBe(true);
+		expect(seen.accepting.map((a) => a.name)).toEqual(["Wiki"]);
+
+		// one more since the owner looked
+		open("late", "Late", "self_hosted", []);
+		await expect(
+			sure().cloudflareSetUp({ id: app.id, seen: ["wiki"], partial: false }),
+		).rejects.toThrow(/changed/);
+		expect(added()).toHaveLength(0);
+
+		const before = JSON.stringify([...fake.apps.values()]);
+		await setUp(app.id);
+		expect(added()).toHaveLength(1);
+		expect(JSON.stringify([...fake.apps.values()])).toBe(before);
+	});
+
+	test("says when it cannot read all applications, and the owner's OK has to say it too", async () => {
+		const app = await addCloudflare();
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({ method: "GET", path: "/access/apps" })),
+		);
+		const seen = await calls().cloudflareApplications();
+		expect(seen).toMatchObject({ complete: false, accepting: [] });
+
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({ method: "GET", path: "/access/apps" })),
+		);
+		await expect(
+			sure().cloudflareSetUp({ id: app.id, seen: [], partial: false }),
+		).rejects.toThrow(/changed/);
+
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({ method: "GET", path: "/access/apps" })),
+		);
+		const after = await sure().cloudflareSetUp({
+			id: app.id,
+			seen: [],
+			partial: true,
+		});
+		expect(after.state).toBe("ready");
+	});
+
+	test("needs the sign-in page online and an app of this account's team", async () => {
+		const app = await addCloudflare();
+		host = null;
+		await expect(setUp(app.id)).rejects.toThrow(/online/);
+		host = HOST;
+		const other = await addCloudflare("another-team");
+		await expect(setUp(other.id)).rejects.toThrow(/team/);
+		expect(writes()).toHaveLength(0);
+	});
+
+	test("two clicks at once make one", async () => {
+		const app = await addCloudflare();
+		const input = { id: app.id, seen: [], partial: false };
+		// both clicks come with their own confirmation
+		const both = ctx();
+		both.deps.auth.consumeCritical = () => {};
+		const caller = appRouter.createCaller(both).signInProvider;
+		await Promise.all([
+			caller.cloudflareSetUp(input),
+			caller.cloudflareSetUp(input),
+		]);
+		expect(added()).toHaveLength(1);
+		expect(writes()).toHaveLength(1);
+	});
+
+	test("an answer lost after Cloudflare made it: the one that is there is taken, no second", async () => {
+		const app = await addCloudflare();
+		fake.failAfter.push({ method: "POST", path: "/identity_providers" });
+		const after = await setUp(app.id);
+		expect(after.state).toBe("ready");
+		expect(added()).toHaveLength(1);
+	});
+
+	test("lost and unreadable, then neod restarts: the next click finds it", async () => {
+		const app = await addCloudflare();
+		fake.failAfter.push({ method: "POST", path: "/identity_providers" });
+		// the look right after fails too
+		const seen = await calls().cloudflareApplications();
+		const real = cloudflare.withAccess.bind(cloudflare);
+		cloudflare.withAccess = (need, run) =>
+			real(need, (d) =>
+				run({
+					...d,
+					client: {
+						call: async (method, path, opts) => {
+							const out = await d.client
+								.call(method, path, opts)
+								.catch((error: unknown) => {
+									if (method === "POST")
+										fake.failNext.push(
+											...[1, 2, 3, 4].map(() => ({
+												method: "GET",
+												path: "/identity_providers",
+											})),
+										);
+									throw error;
+								});
+							return out as never;
+						},
+					},
+				}),
+			);
+		await expect(
+			sure().cloudflareSetUp({
+				id: app.id,
+				seen: seen.accepting.map((a) => a.id),
+				partial: false,
+			}),
+		).rejects.toThrow(/did not confirm/);
+		cloudflare.withAccess = real;
+		expect(added()).toHaveLength(1);
+		expect((await calls().cloudflareMethod())?.state).toBe("unfinished");
+
+		await setUp(app.id);
+		expect(added()).toHaveLength(1);
+		expect((await calls().cloudflareMethod())?.state).toBe("ready");
+	});
+
+	test("one made by hand is never taken over", async () => {
+		const app = await addCloudflare();
+		fake.idps.push({
+			id: "0".repeat(32),
+			name: "By hand",
+			type: "oidc",
+			config: { client_id: app.id, auth_url: `https://${HOST}/authorize` },
+		});
+		const before = JSON.stringify(fake.idps);
+
+		expect((await calls().cloudflareMethod())?.state).toBe("by-hand");
+		await expect(setUp(app.id)).rejects.toThrow(/by hand/);
+		await expect(sure().cloudflareRepair({})).rejects.toThrow();
+		await expect(sure().cloudflareRemove({})).rejects.toThrow();
+		expect(JSON.stringify(fake.idps)).toBe(before);
+		expect(writes()).toHaveLength(0);
+	});
+
+	test("an installation that never chose a default keeps the one it had", async () => {
+		await fake.close();
+		gateway.stop();
+		db.$client.close();
+		await start({ idps: "otp" });
+		await calls().cloudflareMethod();
+		await made();
+		expect(readCloudflareSettings(db).idps.defaultIds).toEqual(otherIds);
+	});
+});
+
+describe("what is at Cloudflare", () => {
+	test("changed there: the fields are named, without a value, and Repair puts neod's back", async () => {
+		const { app, entry } = await made();
+		entry.name = "Renamed";
+		entry.config = {
+			...entry.config,
+			token_url: "https://evil.example.com/token",
+			pkce_enabled: false,
+			claims: ["groups"],
+		};
+
+		const state = await calls().cloudflareMethod();
+		expect(state?.state).toBe("changed");
+		expect(state?.fields).toEqual(["Name", "Token URL", "PKCE", "OIDC claims"]);
+		expect(JSON.stringify(state)).not.toContain("evil.example.com");
+
+		expect((await sure().cloudflareRepair({})).state).toBe("ready");
+		expect(mine()?.id).toBe(entry.id);
+		expect(mine()?.config).toMatchObject({
+			client_secret: app.secret,
+			token_url: `https://${HOST}/token`,
+			pkce_enabled: true,
+			claims: ["preferred_username", "groups"],
+		});
+		untouched();
+	});
+
+	test("gone there: said so, and setting it up again makes it anew", async () => {
+		const { app, entry } = await made();
+		fake.idps.splice(fake.idps.indexOf(entry), 1);
+		expect((await calls().cloudflareMethod())?.state).toBe("gone");
+		await expect(sure().cloudflareRepair({})).rejects.toThrow(/gone/);
+		await setUp(app.id);
+		expect(added()).toHaveLength(1);
+		expect(mine()?.id).not.toBe(entry.id);
+	});
+
+	test("an entry that lost neod's app ID is not neod's to change any more", async () => {
+		const { app, entry } = await made();
+		entry.config = { ...entry.config, client_id: "somebody-elses" };
+		const before = JSON.stringify(fake.idps);
+		const sent = writes().length;
+
+		expect((await calls().cloudflareMethod())?.state).toBe("not-ours");
+		await expect(sure().cloudflareRepair({})).rejects.toThrow();
+		await expect(sure().cloudflareRemove({})).rejects.toThrow();
+		await sure().clientNewSecret({ id: app.id });
+		expect(JSON.stringify(fake.idps)).toBe(before);
+		expect(writes()).toHaveLength(sent);
+
+		await calls().cloudflareForget();
+		expect(record()).toBeUndefined();
+		expect(JSON.stringify(fake.idps)).toBe(before);
+	});
+
+	test("an answer neod does not understand is an error, never 'set up'", async () => {
+		await made();
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "GET",
+				path: "/identity_providers",
+			})),
+		);
+		const state = await calls().cloudflareMethod();
+		expect(state).toMatchObject({ state: "unknown", byNeod: true });
+		expect(state?.problem).toBeTruthy();
+	});
+
+	test("in another Cloudflare account nothing is changed", async () => {
+		await made();
+		patchRecord({ accountId: "f".repeat(32) });
+		const sent = writes().length;
+		expect((await calls().cloudflareMethod())?.state).toBe("other-account");
+		await expect(sure().cloudflareRepair({})).rejects.toThrow(/account/);
+		await expect(sure().cloudflareRemove({})).rejects.toThrow(/account/);
+		expect(writes()).toHaveLength(sent);
+	});
+
+	test("with nothing of Cloudflare's to show, Cloudflare is not asked", async () => {
+		const asked = fake.requests.length;
+		expect(await calls().cloudflareMethod()).toBeNull();
+		expect(fake.requests.length).toBe(asked);
+	});
+});
+
+describe("a new secret", () => {
+	test("goes to Cloudflare at once and is not shown", async () => {
+		const { app } = await made();
+		const answer = await sure().clientNewSecret({ id: app.id });
+		expect(answer).toEqual({ secret: null, applied: true, problem: null });
+		const now = stored(app.id);
+		expect(now).not.toBe(app.secret);
+		expect(mine()?.config?.client_secret).toBe(now);
+		expect(
+			JSON.stringify([answer, db.select().from(audit).all()]),
+		).not.toContain(now);
+		untouched();
+	});
+
+	test("Cloudflare cannot take it: the old one stays, the page and the overview say so, Repair sends it", async () => {
+		const { app } = await made();
+		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = false;
+
+		const answer = await sure().clientNewSecret({ id: app.id });
+
+		expect(answer).toMatchObject({ secret: null, applied: false });
+		expect(answer.problem).toContain(NARROW);
+		expect(stored(app.id)).toBe(app.secret);
+		expect(mine()?.config?.client_secret).toBe(app.secret);
+		expect((await calls().cloudflareMethod())?.waiting).toBe(true);
+		expect(attention()).toMatchObject([
+			{ id: "app-login-cloudflare-secret", level: "warn" },
+		]);
+
+		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = true;
+		expect((await sure().cloudflareRepair({})).waiting).toBe(false);
+		expect(stored(app.id)).not.toBe(app.secret);
+		expect(mine()?.config?.client_secret).toBe(stored(app.id));
+		expect(attention()).toEqual([]);
+	});
+
+	test("taken at Cloudflare but the answer is lost: Repair brings both to the same one", async () => {
+		const { app } = await made();
+		fake.failAfter.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "PUT",
+				path: "/identity_providers",
+			})),
+		);
+		const answer = await sure().clientNewSecret({ id: app.id });
+		expect(answer.applied).toBe(false);
+		expect(stored(app.id)).toBe(app.secret);
+
+		await sure().cloudflareRepair({});
+		expect(mine()?.config?.client_secret).toBe(stored(app.id));
+		expect(stored(app.id)).not.toBe(app.secret);
+	});
+
+	test("an app set up by hand shows its secret as before", async () => {
+		const app = await addCloudflare();
+		const answer = await sure().clientNewSecret({ id: app.id });
+		expect(answer.secret).toBe(stored(app.id));
+		expect(writes()).toHaveLength(0);
+	});
+});
+
+describe("after a restore, and on a second server", () => {
+	for (const [held, mark] of [
+		// what `auth/sign-outs.ts` writes into the restored database
+		["restore", { afterRestore: true }],
+		["other-server", { machine: "another-machine" }],
+	] as const) {
+		test(`${held}: nothing at Cloudflare changes without the owner's yes`, async () => {
+			const { app } = await made();
+			const before = JSON.stringify(fake.idps);
+			patchRecord(mark);
+
+			expect((await calls().cloudflareMethod())?.held).toBe(held);
+			await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+				/Repair/,
+			);
+			await expect(sure().cloudflareRepair({})).rejects.toThrow();
+			await expect(sure().cloudflareRemove({})).rejects.toThrow();
+			expect(JSON.stringify(fake.idps)).toBe(before);
+			expect(stored(app.id)).toBe(app.secret);
+
+			const after = await sure().cloudflareRepair({ takeOver: true });
+			expect(after).toMatchObject({ state: "ready", held: null });
+			untouched();
+		});
+	}
+});
+
+describe("removing it", () => {
+	test("removes neod's and nothing else", async () => {
+		const { entry } = await made();
+		fake.apps.set("uses", {
+			id: "uses",
+			aud: "uses",
+			name: "Uses it",
+			domain: "uses.example.test",
+			type: "self_hosted",
+			session_duration: "24h",
+			allowed_idps: [entry.id],
+			policies: [],
+		});
+		expect((await calls().cloudflareApplications()).naming).toEqual([
+			{ id: "uses", name: "Uses it" },
+		]);
+		await expect(calls().cloudflareRemove({})).rejects.toThrow(/password/);
+
+		await sure().cloudflareRemove({});
+
+		expect(added()).toHaveLength(0);
+		expect(record()).toBeUndefined();
+		untouched();
+	});
+
+	test("the app removed here first: it can still be removed there", async () => {
+		const { app } = await made();
+		await calls().clientRemove({ id: app.id });
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			orphan: true,
+			byNeod: true,
+		});
+		await sure().cloudflareRemove({});
+		expect(added()).toHaveLength(0);
+		untouched();
+	});
+
+	test("an answer lost after Cloudflare removed it is not a failure", async () => {
+		await made();
+		fake.failAfter.push(
+			...[1, 2, 3, 4].map(() => ({
+				method: "DELETE",
+				path: "/identity_providers",
+			})),
+		);
+		await sure().cloudflareRemove({});
+		expect(added()).toHaveLength(0);
+		expect(record()).toBeUndefined();
+	});
+});
