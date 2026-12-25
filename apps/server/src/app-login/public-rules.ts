@@ -137,7 +137,7 @@ function assertStaysNamed(
 		(after === null || placeOf(after) !== placeOf(before))
 	) {
 		label = toldAt = before.hostname;
-		what = `${label} tells the app who signed in, and without it the app can get requests that name nobody`;
+		what = `At ${label} the app knows who is there. Without that name as it is, it can get visitors with no name, and may treat them as its owner`;
 	} else if (
 		after?.enabled &&
 		!after.tellApp &&
@@ -147,7 +147,7 @@ function assertStaysNamed(
 		if (told) {
 			label = after.hostname;
 			toldAt = told.hostname;
-			what = `${told.hostname} tells the app who signed in, and at ${label} the same app would be told nobody`;
+			what = `At ${told.hostname} the app knows who is there. At ${label} neod tells it no name, and it may treat a visitor as its owner`;
 		}
 	}
 	if (what === null) return;

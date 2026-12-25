@@ -499,7 +499,20 @@ describe("a told app is not left without a name", () => {
 			.all()
 			.map((r) => `${r.hostname} ${r.service}:${r.port} ${r.enabled}`)
 			.sort();
-	const refused = /tells the app who signed in/;
+	const refused = /the app knows who is there/;
+
+	test("the questions say in two short sentences what happens at which name", async () => {
+		const said: string[] = [];
+		const allow = ({ what }: { what: string }) => {
+			said.push(what);
+		};
+		await svc.addHostname("music", { ...MUSIC, label: "second" }, { allow });
+		await svc.removeHostname(told, { allow });
+		expect(said).toEqual([
+			"At music.example.test the app knows who is there. At second.example.test neod tells it no name, and it may treat a visitor as its owner",
+			"At music.example.test the app knows who is there. Without that name as it is, it can get visitors with no name, and may treat them as its owner",
+		]);
+	});
 
 	test("removing the told name is asked for", async () => {
 		const before = names();

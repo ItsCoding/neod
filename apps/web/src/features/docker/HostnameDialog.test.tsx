@@ -226,7 +226,7 @@ describe("HostnameDialog for a machine", () => {
 
 describe("HostnameDialog: a change that would open an app beside its sign-in", () => {
 	const WHAT =
-		"ha.example.org tells the app who signed in, and at web.example.org the same app would be told nobody";
+		"At ha.example.org the app knows who is there. At web.example.org neod tells it no name, and it may treat a visitor as its owner";
 	const refusing = async (input: { widen?: boolean }) => {
 		if (!input.widen)
 			throw trpcError(
