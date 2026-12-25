@@ -46,13 +46,49 @@ short name) and `groups`: `owner` or `guest`.
 ### Cloudflare Access
 
 **Add Cloudflare** on the settings page registers it by the team name (on the server:
-`sudo neo app-login provider client add-cloudflare <team name>`).
+`sudo neo app-login provider client add-cloudflare <team name>`). Cloudflare then needs a login method that asks neod:
+neod makes it for you, or you add it by hand.
 
-**First look at the Access applications neod did not make.** Where one of them has **Accept all available identity
-providers** on, it accepts a new login method at once: choose its login methods by hand before you add this one. neod's own
-applications name their login methods and never accept all.
+**An Access application with "Accept all available identity providers" on accepts a new login method at once.** neod
+lists those before it adds its own; it does not change them. To keep this method out of one, choose that application's
+login methods at Cloudflare first. neod's own applications name their login methods and never accept all.
 
-Then, in Cloudflare (Zero Trust, the login methods under Authentication), add an **OpenID Connect** login method:
+#### Set it up at Cloudflare
+
+Press **Set it up at Cloudflare** under **Cloudflare’s login method**, look at the list of applications, and give your
+password or passkey. neod adds an OpenID Connect login method called `neod <name of the server>` with the three
+addresses, the app ID, the secret, PKCE on, the scopes `openid email profile`, the claims `preferred_username` and
+`groups` and the e-mail claim `email`. The secret goes from neod to Cloudflare and is not shown.
+
+**The right it needs.** neod's Cloudflare key does not have it unless you add it: **Account > Access: Identity Providers:
+Edit** (where you made the key: My Profile, API Tokens, or Manage account, Account API tokens). With it the key can add,
+change and delete **every** login method of your account; neod touches only the one it made. If Cloudflare still refuses,
+it wants **Account > Access: Organizations, Identity Providers, and Groups: Edit**, which also lets the key change your
+Zero Trust organisation's settings and your Access groups. You can take the right away again afterwards: only **Repair**,
+a new secret and **Remove from Cloudflare** need it. Everything else in neod works without it.
+
+What the page says and what you can do:
+
+- **Set up by neod**: **Repair** sends neod's values and the secret again. A secret somebody changed at Cloudflare cannot
+  be seen (neod does not read it back), so press Repair when signing in fails although nothing else is wrong.
+- **Changed at Cloudflare**: the fields that differ are named. **Repair** puts them back.
+- **Gone at Cloudflare**: **Set it up again**.
+- **Set up by hand**, or an entry whose app ID is not neod's any more: neod leaves it alone. It changes and deletes only
+  the entry it made itself.
+- **A new secret** (**New secret** beside the app) goes to Cloudflare at once. The old one stays in use until Cloudflare
+  has the new one; if that fails, the page and the overview say so and **Repair** tries again. If the old secret may be
+  known to somebody else and Cloudflare cannot be reached, remove the app: that ends it at once. On the server,
+  `provider client secret` refuses such an app.
+- **Removing** the app, or taking the sign-in page down, asks whether to remove the login method too. **Remove from
+  Cloudflare** first names the applications that sign people in with it: look at how they let people in afterwards.
+- **After a restore, and on another server** (a copy of the database), neod changes nothing at Cloudflare until you say
+  so: **Repair** with the box ticked points the login method at this neod, **Let neod forget it** leaves it as it is.
+
+Cloudflare's own **Test** button, at the login method, shows what arrives.
+
+#### By hand
+
+In Cloudflare (Zero Trust, the login methods under Authentication), add an **OpenID Connect** login method:
 
 | Field | Value |
 | --- | --- |
@@ -135,7 +171,9 @@ what you no longer have, then `sudo neo app-login provider passkey confirm`). On
 
 The apps you registered come back as the backup had them: an app you removed after the backup is there again, a secret you
 made anew after the backup is the old one again, and who may use which app is as it was then. Look at
-`sudo neo app-login provider client list`, and make a new secret where one may be known to somebody else.
+`sudo neo app-login provider client list`, and make a new secret where one may be known to somebody else. Where neod made
+the [login method at Cloudflare](#set-it-up-at-cloudflare), Cloudflare may hold a newer secret than the restored one:
+press **Repair** there first.
 
 ## How it is built
 
