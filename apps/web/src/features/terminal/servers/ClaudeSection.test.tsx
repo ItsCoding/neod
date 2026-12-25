@@ -8,6 +8,7 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { ClaudeSection } from "./ClaudeSection";
 import { server } from "./fixtures.test.support";
+import { RemoveServerDialog } from "./RemoveServerDialog";
 
 const mocks = vi.hoisted(() => ({
 	claude: vi.fn(),
@@ -49,18 +50,26 @@ const ON: SshServerClaude = { ...OFF, on: true, check: CHECK, listening: true };
 
 const web = server();
 
-function open() {
+function open(children = <ClaudeSection server={web} />) {
 	const client = new QueryClient();
 	render(
 		<QueryClientProvider client={client}>
 			<ToastProvider>
-				<ConfirmProvider>
-					<ClaudeSection server={web} />
-				</ConfirmProvider>
+				<ConfirmProvider>{children}</ConfirmProvider>
 			</ToastProvider>
 		</QueryClientProvider>,
 	);
 }
+
+const remove = () =>
+	open(
+		<RemoveServerDialog
+			server={web}
+			servers={[web]}
+			onClose={() => {}}
+			onRemoved={() => {}}
+		/>,
+	);
 
 const toggle = () => screen.getByRole("switch", { name: "Claude Code" });
 const isChecked = () => (toggle() as HTMLInputElement).checked;
@@ -146,6 +155,28 @@ describe("the Claude Code section of a saved server", () => {
 			expect(screen.queryByRole("button", { name: "Update" })).toBeNull(),
 		);
 		expect(mocks.claudeUpdate).toHaveBeenCalledWith({ id: web.id });
+	});
+
+	const stays = `neod's Claude Code plugin stays on ${web.name} for the user “${web.user}”: removing the server does not take it off.`;
+	const sentence = () =>
+		screen.queryAllByText(/Claude Code plugin stays/).map((p) => p.textContent);
+
+	it.each([
+		["on", ON],
+		["left behind", { ...OFF, left: true }],
+	])(
+		"the removal question says that the plugin stays when the switch is %s",
+		async (_what, state) => {
+			mocks.claude.mockResolvedValue(state);
+			remove();
+			await waitFor(() => expect(sentence()).toEqual([stays]));
+		},
+	);
+
+	it("the removal question says nothing of a plugin when the switch was never on", async () => {
+		remove();
+		await waitFor(() => expect(mocks.claude).toHaveBeenCalled());
+		expect(sentence()).toEqual([]);
 	});
 
 	it("says what stays on a server that was away, and removes it on request", async () => {
