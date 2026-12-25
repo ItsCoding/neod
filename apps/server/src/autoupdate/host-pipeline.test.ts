@@ -718,6 +718,68 @@ describe("the host pipeline", () => {
 			expect(t.held[0]?.detail).toMatch(/unlock/);
 		});
 
+		test("M-e: an encryption armed while the machines stop holds the reboot back; the state is read fresh right before it and the machines start again", async () => {
+			const t = rig({
+				rebootRequired: true,
+				overrides: { allowReboot: true },
+				running: ["haos"],
+			});
+			// nothing is armed when the run decides, the request arrives while the machine goes down
+			let asked = 0;
+			t.deps.stateLockedFresh = async () => {
+				asked += 1;
+				return asked >= 2;
+			};
+			// the poll-based answer is stale (nothing armed): only the fresh read can know
+			t.deps.stateLocked = () => false;
+			const out = await t.go();
+			expect(asked).toBe(2);
+			expect(out).toMatchObject({ outcome: "updated", rebootWaiting: true });
+			expect(t.calls).not.toContain("reboot");
+			expect(
+				t.calls.some((c) => c.startsWith("audit autoupdate.host.reboot")),
+			).toBe(false);
+			expect(t.calls).toContain("power start haos");
+			expect(t.held[0]?.detail).toMatch(/armed|locked/);
+		});
+
+		test("M-e: a fresh read that throws after the machines stopped holds the reboot back and starts them again (M4 fix 2, Minor 2)", async () => {
+			const t = rig({
+				rebootRequired: true,
+				overrides: { allowReboot: true },
+				running: ["haos"],
+			});
+			let asked = 0;
+			t.deps.stateLockedFresh = async () => {
+				asked += 1;
+				if (asked >= 2) throw new Error("the helper did not answer");
+				return false;
+			};
+			const out = await t.go();
+			expect(asked).toBe(2);
+			expect(out).toMatchObject({ outcome: "updated", rebootWaiting: true });
+			expect(t.calls).not.toContain("reboot");
+			expect(
+				t.calls.some((c) => c.startsWith("audit autoupdate.host.reboot")),
+			).toBe(false);
+			expect(t.calls).toContain("power start haos");
+			expect(t.held[0]?.detail).toMatch(/could not be read|locked/);
+		});
+
+		test("M-e: the fresh answer is used instead of the last one at the first decision too", async () => {
+			const t = rig({
+				rebootRequired: true,
+				overrides: { allowReboot: true },
+				running: ["haos"],
+			});
+			t.deps.stateLocked = () => false;
+			t.deps.stateLockedFresh = async () => true;
+			const out = await t.go();
+			expect(out).toMatchObject({ outcome: "updated", rebootWaiting: true });
+			expect(t.calls).not.toContain("reboot");
+			expect(t.calls.some((c) => c.startsWith("power"))).toBe(false);
+		});
+
 		test("when no reboot is needed the run ends as it always did, lock or no lock", async () => {
 			const t = rig({ rebootRequired: false });
 			t.deps.stateLocked = () => true;

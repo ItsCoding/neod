@@ -31,7 +31,11 @@ vi.mock("./PasskeysCard", () => ({
 	PasskeysCard: card("passkeys"),
 	PASSKEYS_QUERY_KEY: ["passkeys", "list"],
 }));
-vi.mock("./DevicesCard", () => ({ DevicesCard: card("devices") }));
+vi.mock("./DevicesCard", () => ({
+	DevicesCard: card("devices"),
+	DEVICES_QUERY_KEY: ["devices", "list"],
+}));
+vi.mock("./EncryptionCard", () => ({ EncryptionCard: card("encryption") }));
 vi.mock("./UnlockLogCard", () => ({ UnlockLogCard: card("unlock-log") }));
 vi.mock("./KeyTable", () => ({
 	KeyTable: card("key-vault"),
@@ -109,7 +113,7 @@ const ALL: FeatureId[] = [
 const PAGES = {
 	"Sign-in security": {
 		component: SignInPage,
-		cards: ["two-factor", "passkeys", "devices", "unlock-log"],
+		cards: ["two-factor", "passkeys", "devices", "encryption", "unlock-log"],
 	},
 	"Keys & tokens": {
 		component: KeysPage,
@@ -130,13 +134,13 @@ const PAGES = {
 	},
 } as const;
 
-function renderPage(component: () => React.ReactNode) {
+function renderPage(component: () => React.ReactNode, at = "/page") {
 	const root = createRootRoute();
 	const router = createRouter({
 		routeTree: root.addChildren([
 			createRoute({ getParentRoute: () => root, path: "/page", component }),
 		]),
-		history: createMemoryHistory({ initialEntries: ["/page"] }),
+		history: createMemoryHistory({ initialEntries: [at] }),
 	});
 	const queries = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
@@ -242,4 +246,22 @@ describe("the cards of the pages that changed", () => {
 			).toBeTruthy();
 		},
 	);
+});
+
+describe("the address of the Encryption card", () => {
+	it("goes to the card and focuses it by /settings/sign-in#encryption", async () => {
+		const scrolled: string[] = [];
+		Element.prototype.scrollIntoView = function (this: Element) {
+			scrolled.push(this.id);
+		};
+		try {
+			renderPage(SignInPage, "/page#encryption");
+			await waitFor(() => expect(scrolled).toContain("encryption"));
+			const target = document.getElementById("encryption");
+			await waitFor(() => expect(document.activeElement).toBe(target));
+			expect(target?.textContent).toBe("encryption");
+		} finally {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	});
 });

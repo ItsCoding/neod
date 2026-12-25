@@ -9,7 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
 import { TitleDialog } from "../dialogs";
@@ -727,6 +727,10 @@ it("has the keyboard in the editor after a double click, also without a text fie
 });
 
 it("moves through the days of a month as a grid does", async () => {
+	// Where the week starts on Monday.
+	const language = vi
+		.spyOn(navigator, "language", "get")
+		.mockReturnValue("en-GB");
 	entries[0] = {
 		...(entries[0] as DbEntry),
 		values: { [TEXT]: { time: false, start: "2026-12-16" } },
@@ -756,6 +760,7 @@ it("moves through the days of a month as a grid does", async () => {
 	);
 	expect(stops).toHaveLength(1);
 	expect(within(grid).getAllByRole("row").length).toBeGreaterThanOrEqual(6);
+	language.mockRestore();
 });
 
 it("asks neod nothing more about an entry that was deleted for good", async () => {

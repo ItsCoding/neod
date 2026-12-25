@@ -141,6 +141,13 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
   carry only a session name and a machine, never the text of the conversation. Together they are limited to 10 an hour; the host
   has no share of its own, each VM can use at most 5 of the 10, so one VM cannot use up the hour. Backup alerts have their own room.
 
+## On a saved ssh server
+
+A saved server (`ssh-servers.md`, "Claude Code on a server") has no chat view. Its details have a **Claude Code** switch, off by
+default, that brings only the state of a session and the messages above to neod: nothing can be sent or approved from the panel,
+and the approval hook does nothing there. neod runs a small program on the server over ssh to hear the plugin's hooks, as no
+socket can be forwarded with neod's limited key. A dialog there is the "needs you" message, though neod cannot answer it.
+
 ## Who may do this
 
 - Everything uses the Terminal app's access level, per network, like the terminal itself (the per-network access levels in
@@ -160,7 +167,8 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
 ## What it cannot do
 
 - It shows Claude Code sessions in neod's terminal sessions on the host and in VMs with tmux. Sessions started elsewhere (your
-  laptop, a container) are not found, and neod does not start or resume sessions.
+  laptop, a container) are not found, and neod does not start or resume sessions. On a saved server only the state and the
+  messages come (above).
 - It does not work with Claude Code's own remote features and does not use the claude.ai account.
 - It follows the transcript files Claude Code writes. A Claude Code version that changes that format can make parts of the view
   wrong or empty until the view is updated; unreadable lines are counted at the top. A new version shows a warning.

@@ -50,6 +50,7 @@ function ItemBody({ item }: { item: SidebarItem }) {
 			</span>
 			{item.tag ? <span className="nv-tag">{item.tag}</span> : null}
 			{/* The state is a dot at the end of the row, after the icon (design rule 1). */}
+			{item.mark}
 			{item.dot && (item.icon || item.lead) ? (
 				<StatusDot kind={item.dot} />
 			) : null}

@@ -37,6 +37,11 @@ export const SERVER_RECONCILE_MAX_MS = 10 * 60_000;
 /** Saved servers asked at once: sshd drops connections that arrive together (`MaxStartups`), so also at a jump host. */
 const SERVERS_AT_ONCE = 5;
 const SWEEP_MS = 5_000;
+/** How long "Forget" waits for a target to say that the session runs there; then it counts as one that does not answer. */
+export const FORGET_WAIT_MS = 3_000;
+/** A target that took longer the last time gets that time and this much more, at most `FORGET_WAIT_MAX_MS`. */
+export const FORGET_SLACK_MS = 1_000;
+export const FORGET_WAIT_MAX_MS = 10_000;
 /** How long a start waits for this host's sessions; well under the 10 s Fastify gives an `onReady` hook. */
 const START_WAIT_MS = 3_000;
 /** At most this many devices attached to one session. */
@@ -612,7 +617,9 @@ export class TerminalRegistry {
 	/**
 	 * Takes the row of a session out of the list (its attachments go with it). An ended session just goes. A running
 	 * one needs `forget` and a machine that cannot be asked (stopped, or not answering): the remote session is left
-	 * alone and may still exist. A running session on a machine that answers must be killed first.
+	 * alone and may still exist. A running session on a machine that answers must be killed first. A target neod knows
+	 * as silent, or does not sign in to, is not asked; any other has `FORGET_WAIT_MS` to say that the session runs, and a
+	 * slow one a little more than it took the last time.
 	 */
 	async remove(id: string, options?: { forget?: boolean }): Promise<void> {
 		const session = this.#require(id);
@@ -663,16 +670,34 @@ export class TerminalRegistry {
 	 * does not; one that answers without the session proves it gone.
 	 */
 	async #answers(session: TerminalSession, id: string): Promise<boolean> {
-		if (session.target !== "host") {
-			const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
-			const machine = targets.find((t) => t.id === session.target);
-			if (!machine || machine.state === "stopped") return false;
-		}
-		try {
+		if (
+			session.answering?.state === "silent" ||
+			this.#serverBlocked(session.target)
+		)
+			return false;
+		const ask = async () => {
+			if (session.target !== "host") {
+				const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
+				const machine = targets.find((t) => t.id === session.target);
+				if (!machine || machine.state === "stopped") return false;
+			}
 			const remote = await this.#driver.list(forDriver(session.target));
 			return remote.some((r) => r.id === id);
-		} catch {
-			return false;
+		};
+		// a slow computer could else never answer in time, and its running session be taken off the list
+		const took = this.#timing.get(session.target)?.took ?? 0;
+		const wait = Math.min(
+			Math.max(FORGET_WAIT_MS, took + FORGET_SLACK_MS),
+			FORGET_WAIT_MAX_MS,
+		);
+		let limit: ReturnType<typeof setTimeout> | undefined;
+		const tooLong = new Promise<boolean>((resolve) => {
+			limit = setTimeout(resolve, wait, false);
+		});
+		try {
+			return await Promise.race([ask().catch(() => false), tooLong]);
+		} finally {
+			clearTimeout(limit);
 		}
 	}
 
@@ -830,18 +855,39 @@ export class TerminalRegistry {
 	}
 
 	/**
+	 * Asks the one computer a session is on, now: for a PTY that just ended there. A round that hangs on another computer
+	 * does not hold this up. A machine that is switched off is not asked.
+	 */
+	async look(target: string): Promise<void> {
+		if (isServerTarget(target)) return this.#askServer(target);
+		if (target !== "host") {
+			const targets = await this.#driver.targets?.().catch(() => undefined);
+			if (targets?.find((t) => t.id === target)?.state === "stopped") return;
+		}
+		const startedAt = this.#clock();
+		const known = this.#known();
+		// a container's shells live in neod: there is nothing to say about how it answers
+		const { changed } = await (ContainerId.safeParse(target).success
+			? this.#reconcileTarget(target, startedAt, known)
+			: this.#ask(target, startedAt, known));
+		if (changed) this.#changed();
+	}
+
+	/**
 	 * Brings the sessions in line with the host's: vanished ones end, unknown ones are adopted. Calls share the one in
 	 * flight; `fresh` is for a caller that knows something changed on the host just now (a PTY exited): the in-flight
 	 * list may predate that, so it waits for it and lists again.
 	 */
 	async reconcile(options?: {
 		fresh?: boolean;
-		/** false: the saved servers are neither asked nor waited for. An id: only that one, without waiting for the others. */
+		/** false: the saved servers are neither asked nor waited for. An id: only that server, nothing else is asked or waited for. */
 		servers?: boolean | string;
 		/** Called once this host's own sessions are in line; the other targets may still be asked then. */
 		hostListed?: () => void;
 	}): Promise<void> {
 		const servers = options?.servers ?? true;
+		// always a listing from after this call; a machine that is silent holds up nobody who asks about a server
+		if (typeof servers === "string") return this.#askServer(servers);
 		const all = servers === true;
 		if (options?.fresh) {
 			await this.#reconciling?.catch(() => {});
@@ -856,7 +902,6 @@ export class TerminalRegistry {
 			});
 		await this.#reconciling;
 		if (all) await this.#askingServers;
-		else if (servers) await this.#askServer(servers);
 	}
 
 	// Internals
@@ -867,7 +912,9 @@ export class TerminalRegistry {
 		// A failing host listing is an error for the caller, as before.
 		const host = await this.#ask("host", startedAt, known);
 		if (host.failure) this.#onError(host.failure.error);
-		let { changed } = host;
+		// said at once: a machine further down that is silent does not hold this back
+		if (host.changed) this.#changed();
+		let changed = false;
 		hostListed?.();
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
 		const listed = await this.#driver.targets?.().catch(() => undefined);
@@ -888,14 +935,17 @@ export class TerminalRegistry {
 			}
 			this.#announceAnswers();
 		}
-		for (const target of machinesUp) {
-			try {
-				const round = await this.#ask(target.id, startedAt, known);
-				changed ||= round.changed;
-			} catch {
-				// it counts as not reached
-			}
-		}
+		// side by side: one that does not answer does not delay what is asked of the next
+		await Promise.all(
+			machinesUp.map(async (target) => {
+				try {
+					const round = await this.#ask(target.id, startedAt, known);
+					if (round.changed) this.#changed();
+				} catch {
+					// it counts as not reached
+				}
+			}),
+		);
 		// A shell in a container lives in this process, in no tmux: it is gone with the container (which is then no target) or when
 		// its process exits. So the containers asked are those the running sessions are in, not the targets.
 		const machines = new Set(

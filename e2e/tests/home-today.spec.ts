@@ -96,10 +96,34 @@ test("the tile makes the first list, ticks one off with Undo, follows another wi
 	).toBeVisible();
 
 	await today(page).getByRole("link", { name: "Call the sweep" }).click();
+	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}\?entry=[a-z0-9]{12}$/);
+	// The list, with the to-do at its side; closing it leaves the list's address.
+	const panel = page.getByRole("dialog", { name: "Entry in To-dos" });
+	await expect(
+		panel.getByRole("button", { name: "Name: Call the sweep" }),
+	).toBeVisible();
+	await panel.getByRole("button", { name: "Close" }).click();
 	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
 	await expect(
 		appFrame(page, "notes").getByRole("checkbox", {
 			name: "Done: Call the sweep",
 		}),
 	).toBeVisible();
+});
+
+test("the tile asks for the to-dos once when it is drawn", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await addTile(page);
+	let asked = 0;
+	page.on("request", (request) => {
+		if (/notes\.db\.todos(\?|$)/.test(request.url())) asked++;
+	});
+	await page.reload();
+	await today(page).scrollIntoViewIfNeeded(DATA);
+	await expect(line(page)).toBeVisible(DATA);
+	await page.waitForLoadState("networkidle");
+	expect(asked).toBe(1);
 });

@@ -11,7 +11,7 @@ import {
 	rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createRealDocker } from "@neo/host";
 import {
 	DEFAULT_DOCKER_BACKUP_FOLDER,
@@ -23,6 +23,7 @@ import {
 	StorageLayout,
 } from "@neo/shared";
 import Database from "better-sqlite3";
+import { signEverybodyOut } from "../auth/sign-outs.js";
 import {
 	type ResticSetup,
 	resticFailure,
@@ -257,6 +258,66 @@ export function hasOwner(path: string): boolean {
 	}
 }
 
+/** The calls of `process` that `runAs` uses (a stand-in in a test). */
+export interface UserSwitch {
+	geteuid?(): number;
+	getegid?(): number;
+	seteuid?(id: number): void;
+	setegid?(id: number): void;
+	getgroups?(): number[];
+	setgroups?(ids: number[]): void;
+}
+
+/** Runs `work` (synchronous) as the user `uid`:`gid`, in no other group, then goes back. */
+export function runAs<T>(
+	uid: number,
+	gid: number,
+	work: () => T,
+	ids: UserSwitch = process,
+): T {
+	const user = ids.geteuid?.();
+	const group = ids.getegid?.();
+	if (user === undefined || group === undefined || user === uid) return work();
+	const groups = ids.getgroups?.();
+	// the groups first: once the user is switched, they cannot be
+	ids.setgroups?.([gid]);
+	ids.setegid?.(gid);
+	try {
+		ids.seteuid?.(uid);
+		return work();
+	} finally {
+		ids.seteuid?.(user);
+		ids.setegid?.(group);
+		if (groups) ids.setgroups?.(groups);
+	}
+}
+
+/** What may help when the database of a backup cannot be prepared, by the error code; "" where nothing is known to. */
+export function prepareAdvice(why: string, stagingRoot: string): string {
+	if (/^(NOT_A_FILE|SQLITE_(CORRUPT|NOTADB|ERROR))/.test(why))
+		return " Try an older backup with --snapshot.";
+	if (/^(EACCES|EPERM|ENOSPC|SQLITE_(CANTOPEN|READONLY|FULL|IOERR))/.test(why))
+		return ` neod's user must be able to write in ${stagingRoot}, and there must be free space.`;
+	return "";
+}
+
+/**
+ * Makes the staging folder where it is missing. What it makes is `uid:gid`'s, the folders above it included; a folder that was
+ * there already keeps its owner.
+ */
+export async function makeStagingRoot(
+	root: string,
+	uid: number,
+	gid: number,
+	own: (path: string, uid: number, gid: number) => Promise<void> = lchown,
+): Promise<void> {
+	const made = await mkdir(root, { recursive: true, mode: 0o750 });
+	if (made === undefined) return;
+	const top = resolve(made).length;
+	for (let dir = resolve(root); dir.length >= top; dir = dirname(dir))
+		await own(dir, uid, gid);
+}
+
 /** Gives a restored tree to neo: no devices, sockets or pipes, no set-uid bits, every entry owned by `uid:gid`. */
 export async function giveTreeTo(
 	dir: string,
@@ -335,23 +396,6 @@ async function findRepoFolder(
 	}
 	if (found.length > 1) return { ambiguous: found };
 	return { folder: found[0] ?? legacy };
-}
-
-/**
- * Sign-ins to apps are not taken over from a backup: the restored neod starts without any. Done on the staged database,
- * before it is put in place. False: they could not be taken out; a database without them (an older neod's) is fine.
- */
-export function endAppSignIns(database: string): boolean {
-	let client: Database.Database | null = null;
-	try {
-		client = new Database(database, { fileMustExist: true });
-		client.prepare("delete from app_grant").run();
-		return true;
-	} catch (error) {
-		return /no such table/i.test(String(error));
-	} finally {
-		client?.close();
-	}
 }
 
 export async function restoreSelf(
@@ -548,7 +592,7 @@ export async function restoreSelf(
 
 		const swapDeps = await deps.swapDeps(env, (line) => io.out(line));
 		const stagingBase = stagingBaseOf(paths.stagingRoot);
-		await mkdir(paths.stagingRoot, { recursive: true, mode: 0o750 });
+		await makeStagingRoot(paths.stagingRoot, swapDeps.neoUid, swapDeps.neoGid);
 		await mkdir(stagingBase, { recursive: true, mode: 0o700 });
 		await chown(stagingBase, swapDeps.neoUid, swapDeps.neoGid);
 		await chmod(stagingBase, 0o700);
@@ -592,18 +636,32 @@ export async function restoreSelf(
 			mounted = null;
 		}
 
+		// Before the database is put in place, everybody is signed out of it, as neod's user. A backup without a database is
+		// refused by the swap.
 		const database = SELF_MOUNTS.find((m) => m.swap === "database");
-		if (
-			database &&
-			!endAppSignIns(join(restoredPathOf(staged, database), "neo.db"))
-		)
+		const stagedDb =
+			database && join(restoredPathOf(staged, database), "neo.db");
+		const why =
+			stagedDb && existsSync(stagedDb)
+				? runAs(swapDeps.neoUid, swapDeps.neoGid, () =>
+						signEverybodyOut(stagedDb, deps.now()),
+					)
+				: null;
+		if (why !== null) {
+			await rm(staged, { recursive: true, force: true });
 			io.err(
-				"The sign-ins to apps in the backup could not be ended; each ends by itself within 12 hours.",
+				`The database of this backup could not be prepared (${why}); nothing was changed.${prepareAdvice(why, paths.stagingRoot)}`,
 			);
+			return X.failed;
+		}
 		const result = await swapIn(stagingId, { ...swapDeps, settleMs: 0 });
 		io.out(result.message);
 		if (result.keptAside)
 			io.out(`What was replaced is kept in ${result.keptAside}`);
+		if (result.ok)
+			io.out(
+				"Everybody is signed out; each browser is approved again (the power button, or sudo neo device approve). All API tokens are ended: connect Claude Code and the iPhone upload again.",
+			);
 		if (result.ok && result.healthy) {
 			io.out(
 				"neod is restored. Open it in the browser and sign in with your own password (the backup's owner).",

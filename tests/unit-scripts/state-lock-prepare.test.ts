@@ -251,6 +251,17 @@ describe("prepare-usb.sh refuses, and changes nothing", () => {
 			"not on a plain partition",
 		],
 		[
+			"a root that is a partition of a RAID array on one disk",
+			() => {
+				h.set("findmnt/SOURCE_", "/dev/md0p1");
+				h.set("lsblk/md0p1.TYPE", "part");
+				h.set("lsblk/md0p1.PKNAME", "md0");
+				h.set("lsblk/md0.TYPE", "raid1");
+				h.set("lsblk/md0.PKNAME", "sda");
+			},
+			"not on a plain partition",
+		],
+		[
 			"a swap partition",
 			() =>
 				h.put("etc/fstab", "UUID=1 / ext4 d 0 1\nUUID=9 none swap sw 0 0\n"),

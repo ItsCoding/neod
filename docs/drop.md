@@ -51,6 +51,8 @@ ChromeOS, where neod is installed as an app, neod appears in the share menu by i
 3. The address is `https://<the panel's name>/api/drop/inbox`, on the LAN or over Tailscale. It is **not** served through the
    public tunnel, so the Shortcut works only on your own network or over Tailscale.
 
+**A restore of neod ends this token** (as every API token): make a new one in Drop > Settings and put it into the Shortcut.
+
 The token can only add things to Drop. It cannot read the history, use MCP or do anything else. Revoke it in Drop > Settings when the
 phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.
 

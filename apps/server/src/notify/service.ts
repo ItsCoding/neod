@@ -178,6 +178,19 @@ export class NotifyService {
 		return this.d.store.deviceCount();
 	}
 
+	private readonly deviceListeners = new Set<() => void>();
+
+	/** Told when a device that was not known gets push messages from now on. Returns how to stop being told. */
+	onDeviceAdded(listener: () => void): () => void {
+		this.deviceListeners.add(listener);
+		return () => this.deviceListeners.delete(listener);
+	}
+
+	/** How many reminders were tried since `since`, for their own limit. */
+	notesSentSince(since: number): number {
+		return this.d.store.attemptsSince("push", since, "notes");
+	}
+
 	/** Whether the owner left this event's switch on. */
 	eventOn(event: NotificationEvent): boolean {
 		return this.d.store.events()[event] !== false;
@@ -237,7 +250,9 @@ export class NotifyService {
 				"INVALID",
 				`At most ${MAX_DEVICES} devices can get push messages. Remove one first.`,
 			);
-		return deviceView(this.d.store.upsertDevice(input));
+		const device = deviceView(this.d.store.upsertDevice(input));
+		if (!known) for (const listener of this.deviceListeners) listener();
+		return device;
 	}
 
 	unsubscribe(input: {
@@ -359,6 +374,8 @@ export class NotifyService {
 		at: number,
 		event: NotifyEvent,
 	): boolean {
+		// Reminders keep their own limit (notes/db-reminders.ts): what is beyond it comes together in one message.
+		if (event.kind === "notes.reminder") return false;
 		return event.kind === "claude.approval"
 			? this.d.store.attemptsSince(channel, at - HOUR, "approval") >=
 					NOTIFY_APPROVAL_MAX_PER_HOUR

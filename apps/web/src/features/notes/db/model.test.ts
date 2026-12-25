@@ -11,6 +11,7 @@ import {
 	sortLabel,
 	sumChoices,
 	sumLabel,
+	typeInfo,
 	viewColumns,
 } from "./model";
 
@@ -209,5 +210,28 @@ describe("moving in the grid", () => {
 
 	it("says nothing about other keys", () => {
 		expect(moveCell(at, "a", false, size)).toBeNull();
+	});
+});
+
+describe("a reminder column", () => {
+	const column: DbColumn = {
+		id: "remindaaaaaa",
+		name: "Reminder",
+		type: "reminder",
+	};
+	const with_: DbSchema = { ...schema, columns: [column] };
+
+	it("has a name and an icon, and filters for a reminder or a repeat", () => {
+		expect(typeInfo("reminder")).toEqual({ label: "Reminder", icon: "bell" });
+		expect(operatorsFor("reminder").map((o) => [o.op, o.label])).toEqual([
+			["is", "has"],
+			["isNot", "does not have"],
+			["empty", "is empty"],
+			["notEmpty", "is filled in"],
+		]);
+		const label = (op: string, value: string) =>
+			conditionLabel(with_, { column: column.id, op, value });
+		expect(label("is", "reminder")).toBe("Reminder has a reminder");
+		expect(label("isNot", "repeat")).toBe("Reminder does not have a repeat");
 	});
 });

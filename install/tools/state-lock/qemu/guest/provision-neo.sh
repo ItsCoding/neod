@@ -26,7 +26,7 @@ api mutate backups.docker.initRepository '{}' | sed 's/"password":"[^"]*"/"passw
 
 mkstack() { # name volume1 volume2
 	local name="$1" compose
-	compose="$(printf '%s\n' 'services:' '  web:' '    image: busybox:1.37' "    command: sh -c 'touch /data/up; sleep 86400'" '    volumes:' '      - data:/data' '      - bulk:/bulk' 'volumes:' '  data: {}' '  bulk: {}')"
+	compose="$(printf '%s\n' 'services:' '  web:' '    image: busybox:1.37' '    restart: unless-stopped' "    command: sh -c 'touch /data/up; sleep 86400'" '    volumes:' '      - data:/data' '      - bulk:/bulk' 'volumes:' '  data: {}' '  bulk: {}')"
 	say "stack $name"
 	api mutate stacks.create "$(jq -nc --arg n "$name" --arg c "$compose" '{opId:"auto",name:$n,source:{kind:"inline"},compose:$c,tags:[],description:"",env:[],internal:null,publicHostname:null,deploy:false}')" | cut -c1-200
 	job "$(api mutate stacks.deploy "$(jq -nc --arg n "$name" '{name:$n,opId:"auto",acknowledge:[]}')")" 900

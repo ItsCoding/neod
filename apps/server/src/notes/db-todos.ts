@@ -1,12 +1,15 @@
 import {
+	addDays,
 	compareDue,
 	type DbDateValue,
+	type DbReminderValue,
 	type DbSchema,
 	type DbSpan,
 	dayCounter,
 	dayOfInstant,
 	dbDone,
 	dbDueColumn,
+	dbReminderColumn,
 	instantOf,
 	type NotesDbTodo,
 	type NotesDbTodos,
@@ -46,6 +49,8 @@ export interface TodoList {
 	schema: DbSchema;
 	/** The id of the date column. */
 	due: string;
+	/** The id of the reminder column, if the list has one. */
+	reminder?: string;
 }
 
 /**
@@ -65,7 +70,12 @@ export function todoLists(db: Db): TodoList[] {
 		const schema = storedJson<DbSchema>(row.schema, "database", row.id);
 		const due = dbDueColumn(schema);
 		if (dbDone(schema).ok && due)
-			found.set(row.id, { ...row, schema, due: due.id });
+			found.set(row.id, {
+				...row,
+				schema,
+				due: due.id,
+				reminder: dbReminderColumn(schema)?.id,
+			});
 	}
 	// Depth first, as the sidebar shows it.
 	const children = new Map<string | null, string[]>();
@@ -188,9 +198,7 @@ export function createDbTodos(deps: {
 			const today = plainDay(day);
 			const counts = { overdue: 0, today: 0, week: 0 };
 			// The next midnight, or before it the next time of today that passes.
-			const tomorrow = new Date((today + 1) * 86_400_000)
-				.toISOString()
-				.slice(0, 10);
+			const tomorrow = addDays(day, 1);
 			let nextChange = instantOf(tomorrow, "00:00", timeZone);
 			const found: Record<keyof typeof counts, Found[]> = {
 				overdue: [],
@@ -242,7 +250,8 @@ export function createDbTodos(deps: {
 			}
 
 			const read = client.prepare(
-				`select e.title, json_extract(e.data, ?) as due, n.id as page from note_entry e
+				`select e.title, json_extract(e.data, ?) as due, json_extract(e.data, ?) as reminder,
+					n.id as page from note_entry e
 					left join note n on n.id = e.page_id and n.trashed_at is null
 					where e.database_id = ? and e.id = ?`,
 			);
@@ -255,9 +264,16 @@ export function createDbTodos(deps: {
 					.slice(0, SHOWN)
 					.map((item) => {
 						const list = lists[item.list] as TodoList;
-						const row = read.get(`$."${list.due}"`, list.id, item.id) as {
+						const row = read.get(
+							`$."${list.due}"`,
+							// No column of that name: a list without reminders.
+							`$."${list.reminder ?? "none"}"`,
+							list.id,
+							item.id,
+						) as {
 							title: string;
 							due: string;
+							reminder: string | null;
 							page: string | null;
 						};
 						return {
@@ -268,6 +284,15 @@ export function createDbTodos(deps: {
 							due: storedJson<DbDateValue>(row.due, "values", item.id),
 							overdueDays: Math.max(0, today - item.last),
 							pageId: row.page,
+							...(row.reminder === null
+								? {}
+								: {
+										reminder: storedJson<DbReminderValue>(
+											row.reminder,
+											"values",
+											item.id,
+										),
+									}),
 						};
 					});
 			const adds = usualList(db, lists);

@@ -1,5 +1,6 @@
 // The page of an entry, below its columns. There is none until something is typed: looking at an entry makes nothing.
 // What is typed meanwhile stays in the box (and in this browser) until it is in the page.
+
 import type { PlateEditor } from "platejs/react";
 import {
 	type KeyboardEvent,
@@ -15,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/hooks";
 import { useKeepMounted } from "@/lib/window";
 import type { SocketLike } from "../editor/collab";
+import type { NoteEditorEnv } from "../editor/context";
 import { unsentRecords, watchUnsent } from "../editor/unsent";
 import type { Kept } from "../editor/useNoteDoc";
 import { LazyNoteEditor } from "../NoteEditorLazy";
@@ -52,6 +54,7 @@ export function EntryPage({
 	onPagesChanged,
 	onPending,
 	notify,
+	title,
 	createSocket,
 	history,
 	onHistory,
@@ -74,7 +77,9 @@ export function EntryPage({
 	onPagesChanged(): void;
 	/** Whether typed text is not in the page yet. */
 	onPending(pending: boolean): void;
-	notify(message: string, kind: "error" | "info" | "success"): void;
+	notify: NoteEditorEnv["notify"];
+	/** The entry's title, which is its page's. */
+	title?: string;
 	createSocket?: (url: string) => SocketLike;
 	/** The version history of the page is shown in place of it. */
 	history: boolean;
@@ -396,6 +401,7 @@ export function EntryPage({
 						key={pageId}
 						noteId={pageId}
 						notify={notify}
+						title={title}
 						onEditorReady={takeOver}
 						onPage={setPageNow}
 						onState={ignore}

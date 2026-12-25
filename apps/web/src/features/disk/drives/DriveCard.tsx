@@ -4,6 +4,7 @@ import {
 	type DriveHealthView,
 	type DrivePartition,
 	driveLayoutDigest,
+	type SystemMoveInfo,
 } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -22,6 +23,7 @@ import {
 	neoMountOf,
 	useDriveRunner,
 } from "./actions";
+import { EraseOldDiskDialog } from "./EraseOldDiskDialog";
 import { FormatDialog } from "./FormatDialog";
 import {
 	barSummary,
@@ -272,21 +274,32 @@ export interface CardHealth {
 export function DriveCard({
 	drive,
 	formats,
+	systemMove,
 	health,
 }: {
 	drive: Drive;
 	/** The file systems the host can make (from the list); absent: ext4 only. */
 	formats?: readonly DriveFs[] | undefined;
+	/** The system move of the host (the record), when there is one: it decides whether this card offers to erase the old system disk. */
+	systemMove?: SystemMoveInfo | undefined;
 	health?: CardHealth | undefined;
 }) {
 	const runner = useDriveRunner();
 	const [dialog, setDialog] = useState<
-		{ kind: "format"; target?: DrivePartition } | { kind: "partition" } | null
+		| { kind: "format"; target?: DrivePartition }
+		| { kind: "partition" }
+		| { kind: "erase-old" }
+		| null
 	>(null);
 	const unused = !drive.removable && drive.changeable && drive.use.length === 0;
 	const noMedium = drive.sizeBytes <= 0;
 	const handle = canHandle(drive);
 	const anyMounted = drive.partitions.some((p) => p.mountpoints.length > 0);
+	// The helper decides (the record, the date, the identity); this only chooses whether to show the button.
+	const erasable =
+		systemMove?.canErase === true &&
+		systemMove.oldDriveId === drive.id &&
+		drive.use.includes("old-system");
 	const view = health?.view;
 	// the health's title says what kind of drive it is; the model stays beside it
 	const model = view && drive.model ? driveTitle(drive) : null;
@@ -312,6 +325,19 @@ export function DriveCard({
 						/>
 					) : null}
 					{drive.removable ? <Badge kind="outline">Removable</Badge> : null}
+					{drive.use.includes("old-system") ? (
+						<Badge kind="warn">Old system disk</Badge>
+					) : null}
+					{drive.use.includes("move-target") ? (
+						<Badge kind="warn">
+							{systemMove?.state === "way-back"
+								? "Newer system disk"
+								: "New system disk (move in progress)"}
+						</Badge>
+					) : null}
+					{drive.use.includes("encrypting") ? (
+						<Badge kind="warn">Being encrypted</Badge>
+					) : null}
 					{unused ? <Badge kind="outline">Not in use</Badge> : null}
 				</div>
 			}
@@ -361,6 +387,18 @@ export function DriveCard({
 					<p className="dim dsk-note">
 						Unmount every partition before you format or partition the drive.
 					</p>
+				) : null}
+				{erasable ? (
+					<div className="dsk-actions row g8 wrap-f">
+						<Button
+							variant="danger"
+							{...lock(runner)}
+							aria-label={`Erase the old system disk ${deviceName(drive.path)}`}
+							onClick={() => setDialog({ kind: "erase-old" })}
+						>
+							Erase the old system disk…
+						</Button>
+					</div>
 				) : null}
 				{health || handle || drive.changeable ? (
 					<div className="dsk-actions row g8 wrap-f">
@@ -429,6 +467,9 @@ export function DriveCard({
 					runner={runner}
 					onClose={() => setDialog(null)}
 				/>
+			) : null}
+			{dialog?.kind === "erase-old" ? (
+				<EraseOldDiskDialog drive={drive} onClose={() => setDialog(null)} />
 			) : null}
 			{dialog?.kind === "partition" ? (
 				<PartitionDialog

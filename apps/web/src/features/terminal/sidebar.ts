@@ -6,7 +6,7 @@ import {
 	type TerminalSession,
 	type TerminalTarget,
 } from "@neo/shared";
-import type { ReactElement, ReactNode } from "react";
+import { createElement, type ReactElement, type ReactNode } from "react";
 import type { StatusKind } from "@/components/ui/status-dot";
 import type {
 	SidebarItem,
@@ -16,7 +16,7 @@ import { ANSWER_LABEL } from "./answer-words";
 import { groupAnswer, groupSessions, type SessionGroup } from "./groups";
 import { ownState, serverState } from "./servers/server-state";
 import { labelFrom } from "./session-info";
-import { dotKind } from "./TabStrip";
+import { dotKind, SilentMark } from "./TabStrip";
 
 /** Why a machine's sessions cannot be opened right now (the manager says the same under the group). */
 const OFFLINE_NOTE: Record<Exclude<SessionGroup["state"], "online">, string> = {
@@ -137,7 +137,10 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			href: href(`/terminal/${s.id}`),
 			icon: "terminal" as const,
 			colour: colourOf(s.target),
-			dot: dotOf(s, device),
+			// no dot of one that runs well for a session whose computer does not answer
+			...(s.answering?.state === "silent"
+				? { mark: createElement(SilentMark) }
+				: { dot: dotOf(s, device) }),
 			...(count > 0 ? { count } : {}),
 			...(window === undefined ? {} : { tag: `Win ${window}` }),
 			...(input.menus ? { menu: input.menus.session(s) } : {}),
@@ -181,7 +184,9 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 					href: href(`/terminal/servers?server=${server.id}`),
 					icon: "server" as const,
 					colour: server.colour,
-					dot: state.dot,
+					...(answering?.state === "silent"
+						? { mark: createElement(SilentMark) }
+						: { dot: state.dot }),
 					...(answering ? { sub: ANSWER_LABEL[answering.state] } : {}),
 					...(own ? { children: own.map(item) } : {}),
 					...(input.menus ? { menu: input.menus.place(server.id) } : {}),

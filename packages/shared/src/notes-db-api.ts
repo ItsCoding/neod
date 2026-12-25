@@ -10,6 +10,7 @@ import {
 	type DbEntry,
 	DbFilter,
 	type DbOption,
+	type DbReminderValue,
 	type DbSchema,
 	DbSort,
 	type JsonValue,
@@ -42,7 +43,7 @@ export const NOTES_DB_TEMPLATES: readonly {
 	{
 		id: "todo",
 		name: "To-do list",
-		description: "Done and due date. Shows what is left to do.",
+		description: "Done, due date and reminder. Shows what is left to do.",
 	},
 	{
 		id: "board",
@@ -88,11 +89,16 @@ export function notesDbTemplate(
 		case "todo": {
 			const done = column("Done", "checkbox");
 			const due = column("Due", "date");
+			const reminder = column("Reminder", "reminder");
 			return {
 				titleName: "Name",
-				columns: [done, due],
+				columns: [done, due, reminder],
 				views: [{ ...table("To do"), kind: "todo" }, table("All")],
-				roles: { done: { column: done.id }, due: { column: due.id } },
+				roles: {
+					done: { column: done.id },
+					due: { column: due.id },
+					reminder: { column: reminder.id },
+				},
 			};
 		}
 		case "board": {
@@ -298,6 +304,10 @@ export const NotesDbRangeInput = z
 		search: z.string().max(200).optional(),
 		/** The date column the calendar places by. */
 		column: NotesDbId,
+		/** A filter not saved in the view: it takes the view's place. */
+		filter: DbFilter.optional(),
+		/** Also the first so many of the entries without a date. */
+		without: z.number().int().min(1).max(500).optional(),
 		from: DbDay,
 		to: DbDay,
 		limit: z.number().int().min(1).max(500).default(500),
@@ -335,6 +345,11 @@ export const NOTES_DB_FROM_LIST_ITEMS = 1_000;
 /** `notes.db.fromList`: a new to-do list out of a check list, all of it or nothing. */
 export const NotesDbFromListInput = z.object({
 	parentId: NoteId.nullable(),
+	/**
+	 * The page the list comes from: a version of it is kept, and the database goes into its folder (`parentId` is then not
+	 * looked at). The new pages get copies of their own of the files they show.
+	 */
+	source: NoteId.optional(),
 	title: NoteTitle,
 	items: z
 		.array(
@@ -351,7 +366,42 @@ export const NotesDbFromListInput = z.object({
 });
 export type NotesDbFromListInput = z.infer<typeof NotesDbFromListInput>;
 
+/** `notes.db.discardList`: undoes `fromList`, unless the database was touched since (`stamp` is what `fromList` said). */
+export const NotesDbDiscardListInput = z.object({
+	id: NoteId,
+	stamp: z.string().min(1).max(100),
+});
+export type NotesDbDiscardListInput = z.infer<typeof NotesDbDiscardListInput>;
+
+/** `notes.db.setReminderTime`: the time a date without a time counts as, "09:00". */
+export const NotesDbReminderTimeInput = z.object({
+	time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Not a time of day"),
+});
+export type NotesDbReminderTimeInput = z.infer<typeof NotesDbReminderTimeInput>;
+
 // --- what comes back --------------------------------------------------------------------------------------------------
+
+/** `notes.db.reminders`, and what `notes.db.setReminderTime` gives back. */
+export interface NotesDbReminders {
+	/** The time a date without a time counts as. */
+	dayTime: string;
+	/** Devices that get push messages; with none, no reminder can reach anybody. */
+	devices: number;
+	/** The switch of reminders in Settings > Notifications. */
+	on: boolean;
+	/** The server's zone. */
+	timeZone: string;
+}
+
+/** A repeating entry that was ticked by the request, and what came of it. */
+export interface NotesDbRepeated {
+	/** The one that was ticked. */
+	entryId: string;
+	/** The next one, made in the same change; null when there is none. */
+	next: { entryId: string; title: string; due: DbDateValue } | null;
+	/** With no next one: its rule is over ("That was the last one."), or the database is full. */
+	why?: "until" | "full";
+}
 
 /** `notes.db.get` */
 export interface NotesDbInfo {
@@ -407,6 +457,10 @@ export interface NotesDbRange {
 	more: boolean;
 	/** Entries that match and have no date in the column. */
 	undated: number;
+	/** The first of those, in their own order; only when asked for. */
+	without?: DbEntry[];
+	/** The server's present moment (epoch milliseconds). */
+	now: number;
 	/** Today, and the server's time zone: the days of instants are counted in it. */
 	day: string;
 	timeZone: string;
@@ -423,6 +477,8 @@ export interface NotesDbTodo {
 	overdueDays: number;
 	/** The entry's page, when it has one that is not in the trash. */
 	pageId: string | null;
+	/** What the cell of the list's reminder column holds: for the bell and repeat signs. */
+	reminder?: DbReminderValue;
 }
 
 /** `notes.db.todos`: over all to-do lists, what is not done and has a date. */
@@ -461,6 +517,8 @@ export interface NotesDbFromListResult {
 	viewId: string;
 	/** The revision as made: the database was not changed since while it is still this. */
 	rev: number;
+	/** The database and its pages are untouched while this stays the same (`notes.db.discardList`). */
+	stamp: string;
 }
 
 /** `notes.db.change`. The procedure is not called `apply`: tRPC reserves that name. */
@@ -474,6 +532,8 @@ export interface NotesDbApplied {
 	entries: DbEntry[];
 	/** Entries the request named or changed that are not there at all any more. */
 	gone: string[];
+	/** Repeating entries the request ticked. The next ones are in `entries`, and `inverses` take them back too. */
+	repeated?: NotesDbRepeated[];
 	/** The own order got new keys: for commands kept that name old ones (`renumberCommands`). */
 	renumbered?: DbRenumbered;
 	/** Only when the columns, views or roles changed. */

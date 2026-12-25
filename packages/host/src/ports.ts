@@ -490,6 +490,22 @@ export interface TerminalDriver {
 	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
 	 */
 	openSftp?(target: string): Promise<RemoteProcess>;
+	/**
+	 * Runs one of neod's own fixed sh scripts on a saved server (the "Claude Code" switch of its details), with pipes, over the
+	 * same ssh and sign-in rules as its sessions. Only a saved server: `runScript` keeps refusing them, so nothing else that
+	 * works on machines reaches one. `signedIn`: a saved password is not yet accepted; a time limit counts from then.
+	 */
+	spawnServerScript?(
+		options: ServerScriptOptions,
+	): Promise<RemoteProcess & { signedIn?: Promise<void> }>;
+}
+
+export interface ServerScriptOptions {
+	/** `srv-...`. */
+	target: string;
+	script: string;
+	/** The words after `neo-script` (`$1`, `$2`, ...). */
+	args?: string[];
 }
 
 /** What a login with a saved password of one of these calls came to; see `ServerAuthReport`. */

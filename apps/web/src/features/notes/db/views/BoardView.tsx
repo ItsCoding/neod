@@ -2,12 +2,14 @@
 // The board view: the entries as cards in the groups of one column. A card is moved with the pointer, with Alt and the
 // arrows, or from its menu; each way makes one change, so that one Undo takes it back.
 import {
+	asReminder,
 	type DbColumn,
 	type DbCommand,
 	type DbEntry,
 	type DbFilter,
 	type DbSort,
 	type DbView,
+	dbReminderColumn,
 	orderBetween,
 	TITLE_COLUMN,
 } from "@neo/shared";
@@ -34,6 +36,7 @@ import { type CellContext, CellValue } from "../CellValue";
 import { newDbId } from "../ids";
 import type { ShownColumn } from "../model";
 import { moveBlocked } from "../query";
+import { ReminderSigns } from "../ReminderSigns";
 import type { DbSnapshot, DbStore } from "../store";
 import {
 	type BoardGroup,
@@ -85,7 +88,13 @@ const Card = memo(function Card({
 	actions: CardActions;
 }) {
 	const spot = { entry: entry.id, lane };
-	const values = columns.filter((c) => filled(entry, c, context));
+	const reminder = dbReminderColumn(context.schema);
+	const rule = reminder ? asReminder(entry.values[reminder.id]) : null;
+	// Its bell and repeat signs say the reminder.
+	const values = columns.filter(
+		(c) => c.id !== reminder?.id && filled(entry, c, context),
+	);
+	const signed = !!(rule?.remind || rule?.repeat);
 	return (
 		<li
 			className={clsx("db-card", dragged && "is-dragged")}
@@ -108,8 +117,9 @@ const Card = memo(function Card({
 					</button>
 				)}
 			</div>
-			{values.length ? (
+			{values.length || signed ? (
 				<div className="db-card-meta">
+					<ReminderSigns value={rule} />
 					{values.map((column) => (
 						<span className="db-card-value" key={column.id} title={column.name}>
 							{column.type === "checkbox" ? (

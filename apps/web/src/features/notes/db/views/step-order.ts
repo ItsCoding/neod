@@ -4,6 +4,7 @@ import type { DbEntry, DbSchema, DbSort, DbView } from "@neo/shared";
 import type { CellContext } from "../CellValue";
 import type { DbSnapshot, DbStore } from "../store";
 import { boardColumn, groupsNow } from "./board-model";
+import { calendarOrder } from "./calendar-model";
 
 export type StepOrder = {
 	list: readonly DbEntry[];
@@ -45,7 +46,17 @@ export function stepOrder({
 			entries: g.entries,
 			more: g.more ? () => store.loadGroup(g.key) : undefined,
 		}));
-	else if (db.due)
+	else if (view?.kind === "calendar" && view.dateBy) {
+		// By date, then those without one.
+		const dated = calendarOrder(
+			db.rows,
+			view.dateBy,
+			db.timeZone,
+			sorts?.length ? { schema, sorts } : undefined,
+		).map((d) => d.entry);
+		const has = new Set(dated);
+		groups = [{ entries: [...dated, ...db.rows.filter((e) => !has.has(e))] }];
+	} else if (db.due)
 		groups = db.due.groups.map((g) => ({
 			entries: g.entries,
 			more: g.more ? () => store.loadDueGroup(g.key) : undefined,

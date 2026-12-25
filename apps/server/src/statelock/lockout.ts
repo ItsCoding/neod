@@ -12,7 +12,11 @@ import {
 
 export const LOCKOUT_FIRST_RUN_MS = 60_000;
 export const LOCKOUT_INTERVAL_MS = 6 * 3600_000;
+/** How often a watch with `enabled` looks whether the host has become encrypted. */
+export const LOCKOUT_FOLLOW_MS = 60_000;
 const HREF = "/settings/sign-in";
+/** On a preboot host the problems are about the unlock environment: that is the Encryption card on the same page. */
+const PREBOOT_HREF = `${HREF}#encryption`;
 const TITLE =
 	"After a reboot this host may not be reachable while it is locked";
 
@@ -24,6 +28,16 @@ export interface LockoutWatchDeps {
 	}) => Promise<LockoutCheckResult>;
 	/** The ssh login user (NEO_LOGIN_USER), or undefined when none is known. */
 	login: () => string | undefined;
+	/**
+	 * False on a preboot host: its check (the pinned unlock environment passes `neo-preboot check` and holds an ssh key) needs neither the
+	 * login user nor the addresses, so neither is asked for nor required. Default: true (the bind lock's check).
+	 */
+	needsLogin?: boolean | (() => boolean);
+	/**
+	 * Whether the host is encrypted right now. Asked before every check and every minute: a host that gets its preboot.conf while neod
+	 * runs is checked at once, not at the next 6 h round. Absent: always.
+	 */
+	enabled?: () => boolean;
 	/** The LAN and Tailscale addresses of this host (as far as there are any). */
 	addresses: () => Promise<string[]>;
 	log: { warn: (o: object, m: string) => void };
@@ -42,8 +56,18 @@ export class LockoutWatch {
 	/** Failed checks in a row (review 3, p10). */
 	private failures = 0;
 	private timers: unknown[] = [];
+	private wasEnabled = false;
 	private running: Promise<void> = Promise.resolve();
 	constructor(private readonly d: LockoutWatchDeps) {}
+
+	/** False on a preboot host (`needsLogin` of the deps). */
+	private needsLogin(): boolean {
+		return (
+			(typeof this.d.needsLogin === "function"
+				? this.d.needsLogin()
+				: this.d.needsLogin) !== false
+		);
+	}
 
 	/**
 	 * One check now. Serialised. A single failure after an answer keeps that answer (a helper restart is not news); a failure with no
@@ -52,23 +76,32 @@ export class LockoutWatch {
 	 */
 	run(): Promise<void> {
 		const next = this.running.then(async () => {
+			if (this.d.enabled && !this.d.enabled()) {
+				this.problems = null;
+				return;
+			}
 			const login = this.d.login();
-			if (login === undefined || login === "") {
+			const needsLogin = this.needsLogin();
+			if (needsLogin && (login === undefined || login === "")) {
 				this.problems = [
 					"no login user is known (NEO_LOGIN_USER in neo.env), so ssh while the host is locked cannot be checked",
 				];
 				return;
 			}
 			// What the helper's op accepts (the schema it validates with): anything else is not sent (review 4, m3).
-			if (!LockoutLogin.safeParse(login).success) {
+			if (needsLogin && !LockoutLogin.safeParse(login).success) {
 				this.problems = [
 					"the login user in neo.env (NEO_LOGIN_USER) is not a plain lower-case user name of at most 32 characters, so ssh while the host is locked cannot be checked here: run install/verify.sh on the host",
 				];
 				return;
 			}
 			try {
-				const addresses = (await this.d.addresses()).slice(0, 3);
-				this.problems = (await this.d.check({ login, addresses })).problems;
+				const addresses = needsLogin
+					? (await this.d.addresses()).slice(0, 3)
+					: [];
+				this.problems = (
+					await this.d.check({ login: login ?? "", addresses })
+				).problems;
 				this.failures = 0;
 			} catch {
 				this.failures++;
@@ -108,7 +141,7 @@ export class LockoutWatch {
 				level: "warn",
 				title: TITLE,
 				detail: detail.slice(0, 500),
-				href: HREF,
+				href: this.needsLogin() ? HREF : PREBOOT_HREF,
 			},
 		];
 	}
@@ -118,6 +151,18 @@ export class LockoutWatch {
 		const every = this.d.setRepeat ?? ((f, m) => setInterval(f, m).unref());
 		this.timers.push(once(() => void this.run(), LOCKOUT_FIRST_RUN_MS));
 		this.timers.push(every(() => void this.run(), LOCKOUT_INTERVAL_MS));
+		if (this.d.enabled) {
+			const enabled = this.d.enabled;
+			this.wasEnabled = enabled();
+			this.timers.push(
+				every(() => {
+					const now = enabled();
+					if (now && !this.wasEnabled) void this.run();
+					if (!now) this.problems = null;
+					this.wasEnabled = now;
+				}, LOCKOUT_FOLLOW_MS),
+			);
+		}
 	}
 
 	stop(): void {

@@ -9,16 +9,23 @@ import type {
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
 	NotesDbDeletedPage,
+	NotesDbDiscardListInput,
 	NotesDbEntriesInput,
 	NotesDbEntryChange,
 	NotesDbEntryInput,
 	NotesDbEntryOfPage,
 	NotesDbEvent,
+	NotesDbFromListInput,
+	NotesDbFromListResult,
 	NotesDbIdInput,
 	NotesDbInfo,
 	NotesDbKeepVersionInput,
 	NotesDbPage,
 	NotesDbPlanTypeInput,
+	NotesDbRange,
+	NotesDbRangeInput,
+	NotesDbReminders,
+	NotesDbReminderTimeInput,
 	NotesDbRestored,
 	NotesDbRestoreVersionInput,
 	NotesDbTickInput,
@@ -50,8 +57,13 @@ export type NotesDbHistoryApi = {
 export type NotesDbApi = {
 	history: NotesDbHistoryApi;
 	create(input: NotesDbCreateInput): Promise<NoteNode>;
+	/** A to-do list out of a check list, and what takes it back and brings it back again. */
+	fromList(input: NotesDbFromListInput): Promise<NotesDbFromListResult>;
+	discardList(input: NotesDbDiscardListInput): Promise<{ trashed: boolean }>;
 	get(input: NotesDbIdInput): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
+	/** The entries of a calendar. */
+	range(input: NotesDbRangeInput): Promise<NotesDbRange>;
 	/** One entry, also a deleted one. */
 	entry(input: NotesDbEntryInput): Promise<DbEntry>;
 	/** Which entry a page belongs to. */
@@ -60,6 +72,9 @@ export type NotesDbApi = {
 	/** Ticks or unticks an entry of a to-do list; answered as `change`. */
 	tick(input: NotesDbTickInput): Promise<NotesDbApplied>;
 	planType(input: NotesDbPlanTypeInput): Promise<NotesDbTypePlan>;
+	/** What reminders go by: the time for dates without one, and whether anybody can get them. */
+	reminders(): Promise<NotesDbReminders>;
+	setReminderTime(input: NotesDbReminderTimeInput): Promise<NotesDbReminders>;
 	/** The entry's page, made if it has none. */
 	openPage(input: NotesDbEntryInput): Promise<{ pageId: string }>;
 	/** Adds a file to the database's note, for a cell. */
@@ -83,8 +98,11 @@ export const trpcNotesDbApi: NotesDbApi = {
 			) as Promise<NotesDbRestored>,
 	},
 	create: (input) => trpcClient.notes.db.create.mutate(input),
+	fromList: (input) => trpcClient.notes.db.fromList.mutate(input),
+	discardList: (input) => trpcClient.notes.db.discardList.mutate(input),
 	get: (input) => trpcClient.notes.db.get.query(input),
 	entries: (input) => trpcClient.notes.db.entries.query(input),
+	range: (input) => trpcClient.notes.db.range.query(input),
 	entry: (input) => trpcClient.notes.db.entry.query(input),
 	// The router takes the commands as unknown and checks them itself; its answer types them a little looser.
 	change: (input) =>
@@ -94,6 +112,8 @@ export const trpcNotesDbApi: NotesDbApi = {
 		}) as Promise<NotesDbApplied>,
 	tick: (input) =>
 		trpcClient.notes.db.tick.mutate(input) as Promise<NotesDbApplied>,
+	reminders: () => trpcClient.notes.db.reminders.query(),
+	setReminderTime: (input) => trpcClient.notes.db.setReminderTime.mutate(input),
 	planType: (input) => trpcClient.notes.db.planType.query(input),
 	entryByPage: (input) => trpcClient.notes.db.entryByPage.query(input),
 	openPage: (input) => trpcClient.notes.db.openPage.mutate(input),

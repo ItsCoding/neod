@@ -228,6 +228,8 @@ export const ServerFrame = z.discriminatedUnion("t", [
 	z.object({ t: z.literal("redrawn") }),
 	/** A saved server: the attach waits for another sign-in with the same password (`on`), or has stopped waiting. */
 	z.object({ t: z.literal("waiting"), on: z.boolean() }),
+	/** The line to the session's computer broke (or none was made): the close that follows may take a while. */
+	z.object({ t: z.literal("lost") }),
 	z.object({ t: z.literal("pong") }),
 	/** The history so far, right after `hello` (also on every reconnect). */
 	z.object({ t: z.literal("clipboard-history"), history: ClipboardHistory }),

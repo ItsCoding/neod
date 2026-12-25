@@ -1,0 +1,11 @@
+[Unit]
+Description=Rebuild the unlock environment's initramfs images when an input changed
+Documentation=file:///usr/local/lib/neo/preboot/neo-preboot
+ConditionPathExists=/etc/neo/preboot.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/neo-preboot refresh
+Nice=10
+IOSchedulingClass=idle
+# neo-preboot rebuilds with update-initramfs, which writes /boot and the ESP's GRUB files

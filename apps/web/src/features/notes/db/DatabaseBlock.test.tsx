@@ -398,6 +398,56 @@ describe("the database block in a note", () => {
 		);
 	});
 
+	it("goes into a calendar on Enter, leaves it with the arrows and selects it with Escape", async () => {
+		await mount([
+			paragraph("text"),
+			block({ id: "block00001" }),
+			paragraph("after"),
+		]);
+		await grid();
+		act(() =>
+			db.remote([
+				{
+					op: "column.add",
+					column: { id: "due000000001", name: "Due", type: "date" },
+				},
+				{
+					op: "view.change",
+					view: TABLE,
+					patch: { kind: "calendar", dateBy: "due000000001" },
+				},
+			]),
+		);
+		const text = screen.getByRole("textbox", { name: "Note text" });
+		await waitFor(() =>
+			expect(document.querySelector("[data-cal-day]")).toBeTruthy(),
+		);
+		const day = () =>
+			document.querySelector<HTMLElement>(
+				'[data-cal-day][tabindex="0"]',
+			) as HTMLElement;
+		const { BlockSelectionPlugin } = await import("@platejs/selection/react");
+		const selected = () => [
+			...(editor.getOption(BlockSelectionPlugin, "selectedIds") ?? []),
+		];
+		const enter = async () => {
+			act(() => text.focus());
+			act(() => editor.tf.select({ path: [1, 0], offset: 0 }));
+			await userEvent.keyboard("{Enter}");
+			await waitFor(() => expect(document.activeElement).toBe(day()));
+		};
+		await enter();
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(selected()).toEqual([editor.children[1]?.id]));
+		await enter();
+		// Down, week by week, and past the last one out of the block.
+		for (let i = 0; i < 6; i++) {
+			if (document.activeElement === text) break;
+			await userEvent.keyboard("{ArrowDown}");
+		}
+		await waitFor(() => expect(editor.selection?.anchor.path[0]).toBe(2));
+	});
+
 	it("goes into a board on Enter, leaves it with the arrows and selects it with Escape", async () => {
 		await mount([
 			paragraph("text"),

@@ -8,7 +8,7 @@
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
 	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
 		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR \
-		NEO_UPDATE_AGENT
+		NEO_UPDATE_AGENT NEO_UPDATE_PREBOOT_CONF NEO_UPDATE_PREBOOT_BIN
 fi
 
 NEO_UPDATE_ROOT="${NEO_UPDATE_ROOT:-/var/lib/neo-update}"
@@ -17,6 +17,8 @@ NEO_UPDATE_STATE="${NEO_UPDATE_STATE:-/var/lib/neo}"
 NEO_UPDATE_ENV="${NEO_UPDATE_ENV:-/etc/neo/neo.env}"
 NEO_UPDATE_SYSTEMD="${NEO_UPDATE_SYSTEMD:-/etc/systemd/system}"
 NEO_UPDATE_USER="${NEO_UPDATE_USER:-neo}"
+NEO_UPDATE_PREBOOT_CONF="${NEO_UPDATE_PREBOOT_CONF:-/etc/neo/preboot.conf}"
+NEO_UPDATE_PREBOOT_BIN="${NEO_UPDATE_PREBOOT_BIN:-/usr/local/sbin/neo-preboot}"
 # The forced command of box 1's key on a worker (install stage 59): `neo-agent` says hello with the release it runs, then waits.
 NEO_UPDATE_AGENT="${NEO_UPDATE_AGENT:-/opt/neo/bin/neo-agent}"
 NEO_UPDATE_RUN_ID_RE='^[0-9a-f]{16}$'
@@ -25,6 +27,26 @@ NEO_UPDATE_VERSION_RE='^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$'
 
 update_say() {
 	printf '%s neo-update: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
+}
+
+# update_preboot_refresh: on an encrypted host the initramfs images carry a copy of neod's node and of the unlock program (docs/encrypted-state.md).
+# Called once the new release answers with its own version: an image built earlier would carry a program that was never proven. A rebuild that
+# fails never fails the update: neo-preboot holds a reboot back where it has to, and the refresh timer tries again.
+update_preboot_refresh() {
+	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
+	update_say "rebuilding the unlock environment's initramfs images for $1"
+	"$NEO_UPDATE_PREBOOT_BIN" refresh --now ||
+		update_say "the unlock environment's images could not be rebuilt or did not pass their check; look at the Encryption card (Settings > Sign-in security) before a reboot. The daily check tries again (sudo neo-preboot refresh --now)"
+	return 0
+}
+
+# update_preboot_hold <release>: after a rollback the images may carry the node and unlock program of the release that was left, which can be the reason
+# for the rollback. The hold keeps the reboot button back and makes the next refresh build every image; it ends when each one was built and passed.
+update_preboot_hold() {
+	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
+	"$NEO_UPDATE_PREBOOT_BIN" build-failed "neod was rolled back to $1: the initramfs images are being built again" ||
+		update_say "the reboot could not be held back; look at the Encryption card (Settings > Sign-in security) before a reboot (sudo neo-preboot refresh --now)"
+	return 0
 }
 
 # update_json_text <text>: the text with what would break a JSON string taken out (quotes, backslashes, control characters).
@@ -260,14 +282,22 @@ update_undo() {
 		umask 022
 		printf '%s\n' "$run_id" >"$marker"
 	) 2>/dev/null || true
-	if bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag"; then
+	local rc=0 again="sudo neo update rollback $from"
+	# an older release on the newer database would not start where the two differ
+	[ "$mode" != with-db ] || again="$again --with-db"
+	bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag" || rc=$?
+	if [ "$rc" -eq 0 ]; then
 		UPDATE_REASON="$reason"
 		update_status "$run_id" update rolled-back - "$version" "The update was undone and $from is running again"
 		rm -f "$marker"
 		return 0
 	fi
-	UPDATE_REASON="$reason; going back failed: run 'sudo neo update rollback $from'"
-	update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
+	UPDATE_REASON="$reason; going back failed: run '$again'"
+	if [ "$rc" -eq 6 ]; then
+		update_status "$run_id" update failed - "$version" "The update failed, and going back could not switch the release: $version still runs, on the database from before the update. Run: $again"
+	else
+		update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
+	fi
 	rm -f "$marker"
 	return 1
 }

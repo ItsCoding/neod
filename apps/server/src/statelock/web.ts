@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { createServer as createHttpsServer, type Server } from "node:https";
-import type { NetworkInterfaceInfo } from "node:os";
+
 import Fastify, { type FastifyInstance, LogController } from "fastify";
 import { z } from "zod";
+import { isLoopback, isWildcard } from "./addresses.js";
 import {
 	parseCheckingNote,
 	parseStartFailure,
@@ -10,74 +11,31 @@ import {
 } from "./config.js";
 import type { OpenRequest, OpenResponse } from "./open.js";
 import { LOCK_PAGE_HTML } from "./page.js";
+import { createRateLimiter } from "./rate.js";
+
+// The limiter and the address rules moved to rate.ts and addresses.ts (the unlock environment uses them too); web.ts keeps the names.
+export {
+	defaultRouteInterface,
+	resolveListenAddresses,
+} from "./addresses.js";
+export {
+	BACKOFF_AFTER,
+	BACKOFF_MAX_S,
+	createRateLimiter,
+	RATE_MAX_PER_IP,
+	RATE_WINDOW_MS,
+	type RateDecision,
+} from "./rate.js";
 
 // neo-unlock-web: the lock page (docs/superpowers/specs/2026-11-26-state-encryption-design.md, 3). An unprivileged process
 // with no key material beyond its TLS key. It serves one page, forwards the password to the root socket and reports the
 // progress of the start. It listens only on the LAN and Tailscale addresses, never on a wildcard and never on loopback.
 
 export const UNLOCK_BODY_LIMIT = 1024;
-export const RATE_WINDOW_MS = 15 * 60 * 1000;
-export const RATE_MAX_PER_IP = 5;
-export const BACKOFF_AFTER = 10;
-export const BACKOFF_MAX_S = 60;
 
 /** start-failed: the volume is open and the wait is over, but the state is not bound into place (neo and Caddy cannot start: ssh in). */
 export type LockState =
 	"locked" | "opening" | "starting" | "start-failed" | "ready";
-
-// ---------------------------------------------------------------- rate limit
-
-export type RateDecision =
-	{ allowed: true } | { allowed: false; retryAfterS: number };
-
-/**
- * 5 wrong passwords per source address per 15 minutes, plus a global back-off: from the 10th wrong password in 15
- * minutes every request waits 1 s after the last failure, then 2 s, 4 s ... up to 60 s. Only `wrong` answers count.
- */
-export function createRateLimiter(now: () => number = Date.now) {
-	let failures: { at: number; ip: string }[] = [];
-	const prune = () => {
-		const cutoff = now() - RATE_WINDOW_MS;
-		failures = failures.filter((f) => f.at > cutoff);
-	};
-	return {
-		check(ip: string): RateDecision {
-			prune();
-			const t = now();
-			const mine = failures.filter((f) => f.ip === ip);
-			if (mine.length >= RATE_MAX_PER_IP) {
-				const first = mine[0] as { at: number };
-				return {
-					allowed: false,
-					retryAfterS: Math.max(
-						1,
-						Math.ceil((first.at + RATE_WINDOW_MS - t) / 1000),
-					),
-				};
-			}
-			if (failures.length >= BACKOFF_AFTER) {
-				const delayS = Math.min(
-					BACKOFF_MAX_S,
-					2 ** (failures.length - BACKOFF_AFTER),
-				);
-				const last = failures[failures.length - 1] as { at: number };
-				const waitMs = last.at + delayS * 1000 - t;
-				if (waitMs > 0)
-					return {
-						allowed: false,
-						retryAfterS: Math.max(1, Math.ceil(waitMs / 1000)),
-					};
-			}
-			return { allowed: true };
-		},
-		fail(ip: string): void {
-			prune();
-			failures.push({ at: now(), ip });
-		},
-		/** For tests. */
-		size: () => failures.length,
-	};
-}
 
 // ----------------------------------------------------------------- the app
 
@@ -319,52 +277,6 @@ export function createLockApp(deps: LockDeps): {
 	});
 
 	return { app, state };
-}
-
-// --------------------------------------------------------------- addresses
-
-/** The interface of the default route in /proc/net/route text (lowest metric), or null. */
-export function defaultRouteInterface(routeText: string): string | null {
-	let best: { iface: string; metric: number } | null = null;
-	for (const line of routeText.split("\n").slice(1)) {
-		const f = line.trim().split(/\s+/);
-		if (f.length < 8) continue;
-		const [iface, dest, , flags, , , metric, mask] = f;
-		if (dest !== "00000000" || mask !== "00000000") continue;
-		const up = (Number.parseInt(flags as string, 16) & 1) === 1;
-		if (!up) continue;
-		const m = Number(metric);
-		if (!best || m < best.metric) best = { iface: iface as string, metric: m };
-	}
-	return best?.iface ?? null;
-}
-
-const isWildcard = (a: string) =>
-	a === "0.0.0.0" || a === "::" || a === "::0" || a === "";
-const isLoopback = (a: string) => a === "::1" || a.startsWith("127.");
-const isLinkLocalV6 = (a: string) => /^fe[89ab]/i.test(a);
-
-/**
- * The addresses the lock page may listen on: the IPv4 address of the default-route interface (the LAN) and the IPv4 and
- * (non link-local) IPv6 addresses of tailscale0. Never a wildcard, never loopback. With the default route via tailscale0 (an exit node)
- * there is no LAN address: only tailscale0 listens then (known edge case, review M10; the LAN stays reachable by ssh).
- */
-export function resolveListenAddresses(
-	interfaces: Record<string, NetworkInterfaceInfo[] | undefined>,
-	routeText: string,
-): string[] {
-	const out: string[] = [];
-	const add = (a: string) => {
-		if (isWildcard(a) || isLoopback(a) || isLinkLocalV6(a)) return;
-		if (!out.includes(a)) out.push(a);
-	};
-	const lan = defaultRouteInterface(routeText);
-	if (lan && lan !== "tailscale0") {
-		for (const i of interfaces[lan] ?? [])
-			if (i.family === "IPv4" && !i.internal) add(i.address);
-	}
-	for (const i of interfaces.tailscale0 ?? []) add(i.address);
-	return out;
 }
 
 // -------------------------------------------------------------- listeners

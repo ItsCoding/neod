@@ -165,3 +165,20 @@ describe("word of a change", () => {
 		await expect(listening(t)).rejects.toMatchObject({ code: "FORBIDDEN" });
 	});
 });
+
+describe("what a to-do says about its reminder", () => {
+	test("the cell of the reminder column comes along, and nothing without one", async () => {
+		const t = await setup();
+		const list = await todoList(t, "Jobs");
+		const reminder = (await t.schemaOf(list.id)).roles.reminder
+			?.column as string;
+		const value = { repeat: { every: "day", from: "due" } };
+		await t.add(list.id, "Water", {
+			values: { [list.due]: day(TODAY), [reminder]: value },
+		});
+		await list.task("Sweep", day("2027-01-16"));
+		const todos = await t.dbs.todos({});
+		expect(todos.today[0]?.reminder).toEqual(value);
+		expect(todos.week[0]).not.toHaveProperty("reminder");
+	});
+});

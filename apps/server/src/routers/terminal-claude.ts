@@ -9,6 +9,7 @@ import {
 	ClaudePeek,
 	ClaudeProbe,
 	ClaudeSendInput,
+	isServerTarget,
 	NeoError,
 	type NeoErrorCode,
 	SessionIdInput,
@@ -156,8 +157,15 @@ export const terminalClaudeRouter = router({
 		.output(ClaudeProbe)
 		.query(async ({ ctx, input }) => {
 			const found = await checked(ctx, input.id, true);
-			if (found === "container") return { present: false, state: "none" };
-			return found.service.probe(found.target, input.id);
+			if (found !== "container")
+				return found.service.probe(found.target, input.id);
+			// a saved server whose "Claude Code" switch is on says the state, and nothing else of the chat view
+			const target = ctx.terminal?.get(input.id)?.target;
+			const state =
+				target && isServerTarget(target)
+					? await ctx.services.claudeServers?.state(target, input.id)
+					: undefined;
+			return { present: false, state: state ?? "none" };
 		}),
 
 	/** The snapshot of the thread, then its patches and the status, until the client leaves. */

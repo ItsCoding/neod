@@ -28,6 +28,8 @@ import { type ToastFn, useToast } from "@/components/ui/toast";
 import { viewOnlyOf } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
 import { newDbId } from "@/features/notes/db/ids";
+import { ReminderSigns } from "@/features/notes/db/ReminderSigns";
+import { repeatedWords } from "@/features/notes/db/repeated";
 import { errorText, trpcCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { TileHead, TileLoading } from "./parts";
@@ -173,7 +175,13 @@ function AddLine({ todos, online }: { todos: NotesDbTodos; online: boolean }) {
 const keyOf = (item: NotesDbTodo) => `${item.databaseId}:${item.entryId}`;
 
 /** Ticks it and says so, with an Undo that gives back exactly what was there. */
-async function tickOff(item: NotesDbTodo, client: QueryClient, toast: ToastFn) {
+async function tickOff(
+	item: NotesDbTodo,
+	timeZone: string,
+	client: QueryClient,
+	toast: ToastFn,
+	undone: () => void,
+) {
 	const id = item.databaseId;
 	try {
 		const done = await trpcClient.notes.db.tick.mutate({
@@ -184,20 +192,22 @@ async function tickOff(item: NotesDbTodo, client: QueryClient, toast: ToastFn) {
 		});
 		const undo = async () => {
 			try {
-				const undone = await trpcClient.notes.db.change.mutate({
+				const result = await trpcClient.notes.db.change.mutate({
 					id,
 					commandId: newDbId(),
 					commands: done.inverses,
 					undo: true,
 				});
-				const skipped = undone.skipped[0];
+				const skipped = result.skipped[0];
 				if (skipped) toast(skipped.message, { kind: "warn" });
 			} catch (error) {
 				toast.error(`Could not undo “${item.title}”`, error);
 			}
 			await reread(client);
+			undone();
 		};
-		toast(`Done: ${item.title}`, {
+		const next = repeatedWords(done.repeated, timeZone);
+		toast(next ? `Done: ${item.title}. ${next}` : `Done: ${item.title}`, {
 			kind: "success",
 			duration: UNDO_MS,
 			...(done.inverses.length > 0
@@ -230,6 +240,7 @@ function Row({
 			<input
 				type="checkbox"
 				className="hm-tick"
+				data-todo={keyOf(item)}
 				aria-label={`Done: ${item.title}`}
 				checked={ticking}
 				disabled={locked}
@@ -240,11 +251,12 @@ function Row({
 				}}
 			/>
 			<NavLink
-				href={`/notes/${item.pageId ?? item.databaseId}`}
+				href={`/notes/${item.databaseId}?entry=${item.entryId}`}
 				className="hm-rn"
 			>
 				{item.title}
 			</NavLink>
+			<ReminderSigns value={item.reminder} />
 			<span className="hm-rs hm-today-list">{item.list}</span>
 			{when ? (
 				<span className={clsx("hm-rs", group === "overdue" && "is-error")}>
@@ -255,16 +267,39 @@ function Row({
 	);
 }
 
-/** Reads again when the server says something changed, and at the moment from which the answer is another one. */
+/** How long the first read waits for the first word of the subscription. */
+const WORD_MS = 3_000;
+
+/**
+ * Reads again when the server says something changed. It says so once at the start too, for what a device missed: the
+ * first read waits for that word, so that it is the only one.
+ */
+function useWord() {
+	const client = useQueryClient();
+	const [heard, setHeard] = useState(false);
+	useEffect(() => {
+		let first = true;
+		const start = () => {
+			first = false;
+			setHeard(true);
+		};
+		// Without a word the tile reads by itself.
+		const late = setTimeout(start, WORD_MS);
+		const subscription = trpcClient.notes.db.todosChanged.subscribe(undefined, {
+			onData: () => (first ? start() : void reread(client)),
+			onError: start,
+		});
+		return () => {
+			clearTimeout(late);
+			subscription.unsubscribe();
+		};
+	}, [client]);
+	return heard;
+}
+
+/** Reads again at the moment from which the answer is another one. */
 function useFollow(data: NotesDbTodos | undefined, readAt: number) {
 	const client = useQueryClient();
-	useEffect(() => {
-		const subscription = trpcClient.notes.db.todosChanged.subscribe(undefined, {
-			onData: () => void reread(client),
-			onError: () => {},
-		});
-		return () => subscription.unsubscribe();
-	}, [client]);
 	const next = data?.nextChange;
 	const now = data?.now;
 	useEffect(() => {
@@ -283,9 +318,11 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 	const client = useQueryClient();
 	const toast = useToast();
 	const online = useOnline();
+	const heard = useWord();
 	const query = useQuery({
 		queryKey: TODOS,
 		queryFn: readTodos,
+		enabled: heard,
 		staleTime: 0,
 		refetchOnWindowFocus: true,
 	});
@@ -293,14 +330,24 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 	useFollow(todos, query.dataUpdatedAt);
 	const [ticking, setTicking] = useState<ReadonlySet<string>>(new Set());
 	const body = useRef<HTMLDivElement>(null);
-	/** The place of the box the keyboard was in when its line was ticked. */
-	const [refocus, setRefocus] = useState<number | null>(null);
+	/** The place of the box the keyboard was in when its line was ticked, or the line "Undo" brought back. */
+	const [refocus, setRefocus] = useState<number | string | null>(null);
 	useEffect(() => {
 		if (refocus === null) return;
 		setRefocus(null);
 		const tile = body.current;
+		if (!tile) return;
+		const at = document.activeElement;
+		if (typeof refocus === "string") {
+			// The keyboard was on the message's "Undo", which goes away.
+			if (at === document.body || at?.closest(".toast"))
+				[...tile.querySelectorAll<HTMLElement>(".hm-tick")]
+					.find((box) => box.dataset.todo === refocus)
+					?.focus();
+			return;
+		}
 		// Only when the keyboard fell out of the page with its line.
-		if (!tile || document.activeElement !== document.body) return;
+		if (at !== document.body) return;
 		const boxes = tile.querySelectorAll<HTMLElement>(".hm-tick");
 		(
 			boxes[Math.min(refocus, boxes.length - 1)] ??
@@ -331,7 +378,7 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 		const boxes = [...(body.current?.querySelectorAll(".hm-tick") ?? [])];
 		const at = boxes.indexOf(document.activeElement as Element);
 		setTicking((set) => new Set(set).add(key));
-		await tickOff(item, client, toast);
+		await tickOff(item, todos.timeZone, client, toast, () => setRefocus(key));
 		// Also after a failure: the list or the entry may be gone.
 		await reread(client);
 		setTicking((set) => new Set([...set].filter((k) => k !== key)));

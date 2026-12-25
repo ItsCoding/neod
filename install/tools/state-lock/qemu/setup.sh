@@ -19,7 +19,8 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Darwin ] || [ "$(uname -s)" = Linux ] || die "unsupported host"
-qc_require_tools qemu-system-x86_64 qemu-img curl shasum ssh-keygen hdiutil expect
+qc_require_tools qemu-system-x86_64 qemu-img curl ssh-keygen expect
+if [ "$(uname -s)" = Darwin ]; then qc_require_tools shasum hdiutil; else qc_require_tools sha512sum genisoimage; fi
 qc_mkdirs
 
 fetch() {
@@ -32,7 +33,7 @@ fetch() {
 	local want got
 	want="$(awk -v n="$IMG_NAME" '$2 == n { print $1 }' "$DL/SHA512SUMS")"
 	[ -n "$want" ] || die "SHA512SUMS has no line for $IMG_NAME"
-	got="$(shasum -a 512 "$DL/$IMG_NAME" | awk '{ print $1 }')"
+	got="$(if command -v sha512sum >/dev/null 2>&1; then sha512sum "$DL/$IMG_NAME"; else shasum -a 512 "$DL/$IMG_NAME"; fi | awk '{ print $1 }')"
 	[ "$want" = "$got" ] || die "$IMG_NAME does not match Debian's SHA512SUMS (want $want, got $got): deleted, run setup.sh again"
 	say "verified: sha512 $got"
 }
@@ -65,12 +66,23 @@ seed() {
 		printf 'package_update: false\n'
 	} >"$d/user-data"
 	rm -f "$QC/seed.iso" "$QC/seed.iso.dmg"
-	hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata -o "$QC/seed.iso" "$d"
+	if [ "$(uname -s)" = Darwin ]; then
+		hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata -o "$QC/seed.iso" "$d"
+	else
+		genisoimage -quiet -output "$QC/seed.iso" -volid cidata -joliet -rock "$d"
+	fi
 	[ -f "$QC/seed.iso" ] || mv "$QC/seed.iso.iso" "$QC/seed.iso"
 }
 
 firmware() {
 	say "UEFI firmware: edk2-x86_64-code.fd (read only) and a variable store"
+	if [ "$(uname -s)" = Linux ]; then
+		# the ovmf package (Debian, Ubuntu): the 4M images; copied under the names run.sh and the Mac use, into $QEMU_SHARE (= $QC/firmware)
+		mkdir -p "$QEMU_SHARE"
+		[ -f /usr/share/OVMF/OVMF_CODE_4M.fd ] || die "/usr/share/OVMF/OVMF_CODE_4M.fd is missing (apt install ovmf)"
+		cp /usr/share/OVMF/OVMF_CODE_4M.fd "$QEMU_SHARE/edk2-x86_64-code.fd"
+		cp /usr/share/OVMF/OVMF_VARS_4M.fd "$QEMU_SHARE/edk2-i386-vars.fd"
+	fi
 	[ -f "$QEMU_SHARE/edk2-x86_64-code.fd" ] || die "$QEMU_SHARE/edk2-x86_64-code.fd is missing (brew install qemu)"
 	cp "$QEMU_SHARE/edk2-i386-vars.fd" "$QC/OVMF_VARS.template.fd"
 }

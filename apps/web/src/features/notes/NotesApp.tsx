@@ -25,7 +25,7 @@ import { NewDatabaseDialog } from "./db/NewDatabaseDialog";
 import { useForgetKept } from "./db/useForgetKept";
 import { getDeviceLabel } from "./device";
 import { MoveDialog, TitleDialog } from "./dialogs";
-import type { CollabState, SocketLike } from "./editor/collab";
+import type { LiveState, SocketLike } from "./editor/collab";
 import type { Peer } from "./editor/peers";
 import { setPlace } from "./editor/unsent";
 import { LazyNoteEditor } from "./NoteEditorLazy";
@@ -83,6 +83,8 @@ type Dialogs =
 	| null;
 
 export type NotesAppProps = {
+	/** An entry of the open database, named by the address: it opens in the panel. */
+	entry?: string;
 	/** The open page when the host owns that (a deep link `/notes/<id>`); leave out to let the app remember it. */
 	noteId?: string | null;
 	/** Told when the person opens or closes a page. */
@@ -116,6 +118,7 @@ export function NotesApp({ api, ...props }: NotesAppProps) {
 
 function NotesShell({
 	noteId,
+	entry,
 	onOpenNote,
 	createSocket,
 	now,
@@ -152,7 +155,7 @@ function NotesShell({
 	const pane = host ? (noteId ? "note" : "tree") : paneState;
 	// The page that was just made: its editor puts the cursor in the page when it opens.
 	const [justMade, setJustMade] = useState<string | null>(null);
-	const [live, setLive] = useState<CollabState | null>(null);
+	const [live, setLive] = useState<LiveState | null>(null);
 	const [peers, setPeers] = useState<Peer[]>([]);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [label, setLabel] = useState(getDeviceLabel);
@@ -195,9 +198,10 @@ function NotesShell({
 		[onOpenNote, queryClient],
 	);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: an entry named by the address shows the page too
 	useEffect(() => {
 		if (noteId) setPane("note");
-	}, [noteId]);
+	}, [noteId, entry]);
 
 	useEffect(() => {
 		if (noteId !== madeHere) madeHere = null;
@@ -319,8 +323,16 @@ function NotesShell({
 	);
 
 	const notify = useCallback(
-		(message: string, kind: "error" | "info" | "success") =>
-			toast(message, { kind }),
+		(
+			message: string,
+			kind: "error" | "info" | "success",
+			action?: { label: string; onClick: () => void },
+		) =>
+			toast(message, {
+				kind,
+				// long enough to read and to take it back
+				...(action ? { action, duration: 10_000 } : {}),
+			}),
 		[toast],
 	);
 	const problem = useCallback(
@@ -801,6 +813,8 @@ function NotesShell({
 											onLive={setLive}
 											createSocket={createSocket}
 											linked={linked}
+											linkedEntry={entry}
+											onEntryLinkEnd={() => open(database.id, DONE)}
 											onLinkedClose={() => open(database.id, DONE)}
 											onLinkedMove={(pageId) => {
 												const named = nodes.some(
@@ -827,10 +841,11 @@ function NotesShell({
 												key={livePage.id}
 												label={label}
 												noteId={livePage.id}
+												title={livePage.title}
 												notify={notify}
 												onPage={setPageNow}
 												onPeers={setPeers}
-												onState={setLive}
+												onLive={setLive}
 												readOnly={readOnly}
 											/>
 										</div>

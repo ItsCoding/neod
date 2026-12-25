@@ -1,0 +1,36 @@
+#!/bin/sh
+# initramfs-tools local-top script of the unlock environment (installed by stage 80): runs the unlock program in the foreground until the
+# encrypted volume is open. It never drops to a shell by itself: the console prompt, the lock page and ssh stay up, and a crash of the program
+# only makes it start again after 5 seconds. POSIX sh (busybox ash).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+R=""
+[ "${NEO_CONV_TESTING:-}" = 1 ] && R="${NEO_PREBOOT_ROOT:-}"
+[ -d "$R/neo-preboot" ] || exit 0
+
+# The in-place encryption (docs/encrypt-in-place.md): the step record on the ESP says whether this boot splits /boot off the root partition or
+# starts the encryption. It runs before anything else, offline, and never stops the boot: a refusal is written to the record and the system starts
+# as it was. A step that needs a password (set-password mode) is finished by the unlock program below.
+if [ -f "$R/neo-preboot/inplace-boot.sh" ]; then
+	sh "$R/neo-preboot/inplace-boot.sh" run || echo "neo-preboot: the in-place step ended with an error; the boot goes on" >&2
+fi
+# an image of the split alone has no unlock program
+[ -f "$R/neo-preboot/conf.json" ] || exit 0
+# the volume is open already (an earlier run of this script, or a manual open)
+[ -e "$R/dev/mapper/neo-root" ] && exit 0
+
+while :; do
+	if "$R/neo-preboot/bin/node" "$R/neo-preboot/preboot/main.js" "$R/neo-preboot/conf.json"; then
+		break
+	fi
+	echo "neo-preboot: the unlock program ended without opening the volume; starting it again in 5 seconds" >&2
+	sleep 5
+done
+exit 0

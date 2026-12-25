@@ -51,7 +51,7 @@ Everything you type is sent to the server as you type and appears on every other
 
 - **Device name.** The gear at the bottom of the sidebar opens "Notes settings". "This device's name" is what the other devices show for you (Mac, PC, Phone, or anything you type, up to 24 characters); it is kept in this browser, and empty goes back to the automatic name.
 - **Offline.** When the connection drops a banner says so; you can keep typing, and what you typed is merged into the page when the connection is back. A page you open while offline cannot be read until then. Notes itself does not start without the server, so reloading the tab only works once the server can be reached.
-- **Text that has not arrived yet** is also kept in the browser of the device you typed it on, for every page, until neod has it. Only what neod does not have is kept, never a copy of the page. Closing or reloading the tab does not lose it, except the last moment (about a quarter of a second, a little longer on a page with a very long past) before a crash: it is sent when you open that page again on that device (for the page of a database entry: when you open its database). What you typed for a new entry before its page was there waits the same way. **Signing out does not remove it**, so on a computer you share, what you typed and neod did not get stays readable in that browser. That includes words you typed and deleted again while neod was not there. It is removed once neod has it, or when you discard it. A notice says "Text on this device was not sent", with "Copy text" and "Discard", when it cannot or should not be sent by itself: the page or entry is in the Trash or deleted (the notice says where to bring it back), you may only view it, it is too large, the part of the page you typed in was removed elsewhere, or neod was put back to an older state, for example from a backup. Where such a notice speaks of text you typed, deletions made there were not made either; a change with no words to show is listed as "Changes without text". Text for a page this neod does not have, typed into another neod that was reachable at the same address, is neither sent nor shown; you can only discard it. If the browser refuses to store it (its storage is full or blocked), it is only in the open window: a warning says so, the browser asks before the window closes, and closing it loses the text. Clearing the browser's data for neod removes it too. A tab that was left open and connects to a neod put back to an older state sends its page again: close or reload every neod tab before restoring a backup, else look in Version history, which still has the restored page.
+- **Text that has not arrived yet** is also kept in the browser of the device you typed it on, for every page, until neod has it. Only what neod does not have is kept, never a copy of the page. Closing or reloading the tab does not lose it, except the last moment (about a quarter of a second, a little longer on a page with a very long past) before a crash: it is sent when you open that page again on that device (for the page of a database entry: when you open its database). What you typed for a new entry before its page was there waits the same way. **Signing out does not remove it**, so on a computer you share, what you typed and neod did not get stays readable in that browser. That includes words you typed and deleted again while neod was not there. It is removed once neod has it, or when you discard it. A notice says "Text on this device was not sent", with "Copy text" and "Discard", when it cannot or should not be sent by itself: the page or entry is in the Trash or deleted (the notice says where to bring it back), you may only view it, it is too large, the part of the page you typed in was removed elsewhere, or neod was put back to an older state, for example from a backup. A tick you set or took off on a line that was removed elsewhere, for example because the check list was turned into a to-do list on another device, is listed there as "Ticked: …" or "Unticked: …". Where such a notice speaks of text you typed, deletions made there were not made either; a change with no words to show is listed as "Changes without text". Text for a page this neod does not have, typed into another neod that was reachable at the same address, is neither sent nor shown; you can only discard it. If the browser refuses to store it (its storage is full or blocked), it is only in the open window: a warning says so, the browser asks before the window closes, and closing it loses the text. Clearing the browser's data for neod removes it too. A tab that was left open and connects to a neod put back to an older state sends its page again: close or reload every neod tab before restoring a backup, else look in Version history, which still has the restored page.
 - **A value or name typed in a database and not saved** (no connection, or neod does not take it) is kept in the open tab only: leave the field and open it again to find it, marked "Not saved yet". Only Enter, Save or typing on saves it then, so it never replaces something newer by itself. The browser asks before such a tab is closed or reloaded; if you close it anyway, it is gone. When the entry, column, view or choice it belongs to is deleted, a notice says so and offers "Copy text".
 - **A page that is trashed or deleted** on another device switches to read-only with a message.
 - A page is limited to 32 MiB of text and edits; a bigger one is refused ("This note is too large to sync"): split it.
@@ -109,7 +109,7 @@ Press the arrow beside "New page", choose "New database", type a name and pick w
 | Start with | What you get |
 |---|---|
 | Empty table | One column, "Name". |
-| To-do list | "Done" (a checkbox) and "Due" (a date). The view "To do" is a to-do list (see below); "All" is a table of everything. |
+| To-do list | "Done" (a checkbox), "Due" (a date) and "Reminder". The view "To do" is a to-do list (see below); "All" is a table of everything. |
 | Project board | "Status", "Area" and "Due". It opens as a board by status ("By status"); "Table" shows the same entries as lines. |
 | Reading list | "Title", "Author", "Status", "Link" and "Rating" (a number). |
 
@@ -137,6 +137,7 @@ The "+" after the last column adds one. A column's header opens its menu: rename
 | Reference to a page | One of your other pages. |
 | neod thing | A virtual machine (or this server), a stack, a container, a share, a backup or a saved server. |
 | Status of a neod thing | How that thing is doing now. neod fills it in; you cannot type into it. |
+| Reminder | When neod reminds you of the entry, and how it repeats (see "Reminders and repeats"). A filter finds the entries that have a reminder, or a repeat. |
 
 A column of an unknown kind, made by a newer neod, says "Needs a newer neod". It is kept as it is.
 
@@ -171,15 +172,16 @@ The old values are not thrown away at once: "Undo" brings the column back as it 
 
 ### Views, filter, sort, search and sums
 
-A **view** is one way of looking at the same entries. There are three kinds:
+A **view** is one way of looking at the same entries. There are four kinds:
 
 | Kind | What it shows |
 |---|---|
 | Table | Lines and columns, to read and change values. |
 | Board | Cards in groups by one column, moved from group to group. |
+| Calendar | A month or a week, each entry on the days of a date column. |
 | To-do list | Lines to tick off, in groups by when they are due. |
 
-The tabs above switch between views. "+" beside them adds one of the three, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). There you also change a view into another kind ("Change to table", "Change to board…", "Change to to-do list"): filter, sort and column widths stay, also those the new kind does not use. Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
+The tabs above switch between views. "+" beside them adds one of the four, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). There you also change a view into another kind ("Change to table", "Change to board…", "Change to calendar", "Change to to-do list"): filter, sort and column widths stay, also those the new kind does not use. Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
 
 - **Filter**: one or more conditions on columns; all of them or any of them have to fit. What can be asked depends on the column (contains, is more than, is before, is overdue, is empty and so on).
 - **Sort**: by up to five columns (not in a to-do list, where the date decides).
@@ -202,18 +204,47 @@ A board shows the entries as cards, in groups by one column: a choice, several c
 
 If another device moves or deletes a card while you drag it, or deletes its column or choice, the drag ends with a message. If the column a board is grouped by is deleted or changes to a kind that cannot group, the board says so and asks for another; no entry changes.
 
+### A calendar
+
+A calendar shows the entries on the days of one date column, a month or a week at a time. A new calendar, or a view changed into one, asks which column, or offers to add a "Date" column; "By “Due”" above the days changes it. An entry with an end spans its days, also over the end of a week or month, and a time of day stands before its name. Days and times are the server's, and so is "Today". The week starts on the day the language of your browser says. Month or week is kept with the view.
+
+- **Going through**: the arrows go a month or a week back and on; "Today" comes back.
+- **Entries**: click one to open it; "next" and "previous" there go by date. "+" on a day (it shows under the mouse) makes an entry on that day, filled in to fit the view's filter, and opens it. Filter, search and sort work as in a table; a sort orders the entries within a day.
+- **Moving**: drag an entry to another day with the mouse, or press and hold it on a touch screen. Start and end move by whole days and the time of day stays, also over a change of the clock. One "Undo" takes it back. Escape, or letting go outside the days, changes nothing. A right click on an entry (or the menu key, or Shift+F10) has "Move to…", which picks the new first day from a small month.
+- **Keyboard**: the arrows move from day to day, Page up and Page down by a month or week, Enter adds an entry on the day; Tab reaches the entries. After "Move to…" or closing an entry the keyboard is back on it (or on its day, when it is not drawn).
+- **Entries without a date** are counted above the days. The count opens a list of the first 100, from which each can be given a day.
+- **A full day** shows as many entries as fit and "+3" for the rest, which lists all of the day.
+- **Very many entries**: a month or week shows at most 500; if there are more, the calendar says so, with the last day it got to. From that day on a day may have more than are shown: it says "Not all entries of this day are shown", and its number of further entries ends in "…".
+- **On a phone** the month shows a dot for each entry and, below, the list of the day you tap; a week is a list of its days. "⋯" on a line is "Move to…".
+
+Without a connection another month is worked out from what was read, if that was everything; if not, the calendar says that it cannot be read.
+
 ### A to-do list
 
 A to-do list shows the entries to tick off, in groups by when they are due: **Overdue**, **Today**, **Next 7 days**, **Later**, **No date** and **Done**. Empty groups are not shown; each heading has its count. "Done" is folded, and its entries are read only when you open it. Inside a group the entries are ordered by when they are due, then by your own order. A date with an end is due at its end. "Today" is the day on the server, as everywhere in a database, and the list moves on by itself at the server's midnight.
 
 - **Adding**: type a title in the line on top, pick a date with the calendar button if you like, and press Enter; the cursor stays in the line. Words such as "tomorrow" are not read, they stay part of the title. A new entry is filled in to fit the view's filter.
 - **Ticking** ticks the checkbox, or sets the choice that means done. The line stays for a few seconds, so that a slip can be taken back, then moves to Done. "Undo" in the message and Ctrl+Z take it back too. Unticking puts back the choice the entry had before (empty if neod does not know it).
-- **A line** shows the title, the date (red when it has passed, with how many days) and the other columns the view shows. Click it to open the entry. Click the date to change it. "⋯" has "Change the date", "Move up", "Move down" and "Delete".
+- **A line** shows the title, the date (red when it has passed, with how many days), a bell for a reminder, a repeat sign for a repeat, and the other columns the view shows. Click it to open the entry. Click the date to change it. "⋯" has "Change the date", "Move up", "Move down" and "Delete".
 - **Your own order** counts only among entries due at the same time (for example all of one day, or all without a date): drag such a line by its title with the mouse, or press Alt+Up and Alt+Down.
 - **Keyboard**: up and down move between lines, Space ticks, Enter opens, Delete deletes (with "Undo"), N goes to the line on top.
-- **Which column is "done", which "due"**: the "To-do list" template sets both. A list made in another database asks for them first, as it does when one of the two is deleted or changed: it guesses, or offers to add a column. Choosing changes no entry.
+- **Which column is "done", which "due", which "reminder"**: the "To-do list" template sets all three. A list made in another database asks for them first, as it does when "done" or "due" is deleted or changed: it guesses, or offers to add a column. Choosing changes no entry. A to-do list made before reminders existed is not changed by itself: it has no reminder column, and neod neither reminds nor repeats there until you choose "Add reminders and repeats" in the options of its to-do view, which takes the reminder column that is there or adds one. The same menu entry helps when the chosen column was deleted. A second reminder column can be chosen from one of its entries with "Use this column for reminders".
 
-Filter, search and the columns of the view work as in a table. In a database inside a note, "+ Add a to-do" opens the line. There are no reminders and no repeats.
+Filter, search and the columns of the view work as in a table. In a database inside a note, "+ Add a to-do" opens the line.
+
+### Reminders and repeats
+
+Open a to-do (or click its cell in the "Reminder" column) and choose **Remind me**: at the due time, 10 minutes, 1 hour or 1 day before, or at a day and time you choose. neod reminds only of entries that are not done and have a due date, in a list outside the trash, and only by the column chosen for the list. A date without a time counts as 09:00; change that under "Notes settings". A date with an end is due at its end. "1 day before" is the same time on the day before. All times are the server's. A time that has passed when you set it is not caught up on (a chosen time, or today's set time for a date without one): the editor says that nothing is sent.
+
+The reminder is a push message with the name of the to-do, when it is due and the name of the list, never text of its page. A tap opens the to-do (`/notes/<list>?entry=<entry>`). Turn on push on a device in Settings > Notifications; the switch "A to-do is due" there turns reminders off. The editor says so when no device gets notifications or the switch is off. Reminders are not sent by e-mail.
+
+- A changed due date or reminder reminds again; an unchanged one never twice.
+- **neod was off** at the time: at the next start it sends what was due in the last 24 hours one by one ("Was due at 18:00"), and older ones together in one message ("3 to-dos are overdue"). A message that no device took is tried again, three times.
+- At most 30 reminders an hour, counted apart from other messages; the rest come together in one message. Each such message stands on its own and replaces no earlier one, and a second reminder of the same to-do is heard again.
+- **After a restore** from a backup on the same machine, what was sent before is not sent again. A restore on another machine knows nothing of what was sent.
+- A damaged entry is left out and noted in neod's log by its id; the other reminders go on.
+
+**Repeat**: daily, weekly, chosen weekdays, monthly or yearly, with an end date if you like, counted from the due date or from the day you did it. When you tick a repeating to-do, in any view, or on the Overview, neod makes the next one in the same step, and one "Undo" takes both back. The repeat moves to the new one, so unticking and ticking the old one makes no second one. However long it was overdue, one is made, not one for every missed day. "Monthly" on the 31st takes the last day of a shorter month, and the 31st again after it. The new one has the values of the old and the same time of day, **not its page**; a due time that the night of a clock change does not have is an hour later that once, and as before after it. After the end date no next one is made. A full list (10,000 entries) makes none either: the tick stays, and the repeat stays on the done entry; delete entries, then untick and tick it again. A version of neod from before reminders keeps the column and its values, but ticks without making the next one.
 
 ### The Today tile on the Overview
 
@@ -221,7 +252,7 @@ The Overview has a tile **Today** that shows what is due over all to-do lists. I
 
 - **What it shows**: **Overdue**, **Today** and the **Next 7 days**, the earliest first, each with the name of its list, and above them how many there are. It takes every database outside the trash that has a "done" and a "due", whether or not it has a to-do view. Entries without a date and entries due later are not in it. Each group shows at most 20; "+ … more" opens Notes.
 - **Ticking** one off says so, with "Undo" for a few seconds. Undo puts back what was there, and leaves alone what somebody changed since.
-- **Opening**: a title opens the entry, if the entry has a page of its own, else its list.
+- **Opening**: a title opens its list with the entry at the side. A bell and a repeat sign say which to-dos remind and repeat.
 - **Adding**: the line at the bottom adds a to-do for today. It goes into the list added to last, else into the first one; the tile says which. With no list yet it makes one, "To-dos", at the top level. What you typed stays if adding fails.
 - **Days and times** are the server's. The tile follows changes made elsewhere and moves on at the server's midnight, and when a time of today has passed.
 - **View only** from your network: it shows the to-dos, without ticking and adding. **Notes closed** from your network: it says so and shows nothing. With Notes switched off on the host, the tile is not shown.
@@ -253,11 +284,25 @@ Usually a database has no text of its own. It can get some when you type into it
 
 Type `/` in a page and choose "Show a database" or "New database". The block shows the database itself, not a copy: what you change there is changed everywhere. You can switch views, search, and give this one place an extra filter ("+ Filter for this place"), which changes nothing in the database. "Remove this block" in the block's menu takes it out of the note; the database stays. If the database is in the Trash or gone, the block says so. In a page's version history a block shows only the database's name.
 
+### A check list becomes a to-do list
+
+In a page with a check list, right-click a line (not the one the cursor is in; there the browser's own menu opens) and choose **Turn into to-do list**. On a phone, and anywhere else, put the cursor in the list and choose **To-do database** at the end of "Turn into" in the toolbar (on a narrow screen "Turn into" is under "More tools"). One line takes the whole list around it; with several lines selected, only those. The to-do list is a new database in the folder of the note, named after the heading above the list, else after the note, and its block stands where the lines were. Ticked lines are done.
+
+A line that holds more than a title can (bold and other formatting, links, lines under it, more than 200 characters, characters nobody sees such as the joiner inside some emoji or a soft hyphen, which a title leaves out) becomes an entry whose **page** has the whole of it, with the lines under it, their ticks and its pictures and files. Those files are copied, so the entry keeps them even when the note is deleted for good. A picture or file that is not there any more does not stop the list: the entry says that it is missing. Empty lines are left out. Several spaces become one in a title.
+
+The page changes only after the database has been made. Nothing changes, and a message says why, when you are offline, the page is in the Trash, neod does not answer (a list with this name may be in your notes already; try again: it does not make a second list, unless the first one was changed in the meantime; that one stays and a new one is made), the list was changed while the database was being made (the new database then goes to the Trash), the list is in a table or in columns, it has nothing in it, or it has more than 1,000 items. A view-only page has no such menu entry. Before the lines go, neod keeps a version of the page.
+
+**Undo** (in the message, or Ctrl+Z) brings the lines back as they were and puts the database into the Trash, unless it or a page of its entries was changed since, or another device has moved its block so that it is still in the page: then it stays, and a message says so. Redo never turns the list again (that would delete lines another device may have typed into): choose **Turn into to-do list** once more. If the list stood at the end of the page, the empty line made below it stays. If two people turn the same list at the same moment, it is made into two lists.
+
+What another device types into the list in the last moment, after neod has answered this one and before the change reaches it, is deleted with the lines, as when a line is deleted while somebody types in it.
+
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
-- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, and typing in a search field that is already open, are answered from what was already loaded (a search cannot be started offline); if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **Offline**: you can read what is on the screen, not change the database, and cards and calendar entries cannot be moved. Another view, and typing in a search field that is already open, are answered from what was already loaded (a search cannot be started offline); if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
+
+While a page is open, the status line says "Not confirmed yet" instead of "Synced" when neod has not confirmed something you typed for a few seconds, and a connection that no longer answers is made anew. If neod stops taking changes while you are in a page (the network is view only now, or an unlock ended), the page becomes read only and says why; what it did not take is kept, shown as not sent, and goes in when you may change the page again, if the place you typed in is still there.
 
 ### How much fits
 

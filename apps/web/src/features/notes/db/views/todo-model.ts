@@ -14,6 +14,7 @@ import {
 	dayOfInstant,
 	dbDone,
 	dbDueColumn,
+	dbReminderColumn,
 	groupDue,
 	type NotesDbGroupInfo,
 	plainDay,
@@ -253,7 +254,18 @@ export const dueChoices = (schema: DbSchema): DbColumn[] =>
 	schema.columns.filter((c) => c.type === "date");
 
 /** What is most likely meant; what still works is kept. */
-export function guessRoles(schema: DbSchema): { due: string; done: string } {
+export function guessRoles(schema: DbSchema): TodoRoles {
+	const reminder =
+		dbReminderColumn(schema)?.id ?? reminderChoices(schema)[0]?.id ?? NEW;
+	return { ...guessDueDone(schema), reminder };
+}
+
+export type TodoRoles = { due: string; done: string; reminder: string };
+
+export const reminderChoices = (schema: DbSchema): DbColumn[] =>
+	schema.columns.filter((c) => c.type === "reminder");
+
+function guessDueDone(schema: DbSchema): { due: string; done: string } {
 	const dates = dueChoices(schema);
 	const due =
 		dbDueColumn(schema)?.id ??
@@ -288,11 +300,11 @@ const freeName = (schema: DbSchema, base: string) => {
 /** The commands of the answer: only the columns and roles, never an entry. */
 export function roleCommands(
 	schema: DbSchema,
-	chosen: { due: string; done: string },
+	chosen: TodoRoles,
 	newId: () => string,
 ): DbCommand[] {
 	const commands: DbCommand[] = [];
-	const add = (name: string, type: "date" | "checkbox") => {
+	const add = (name: string, type: "date" | "checkbox" | "reminder") => {
 		const column = { id: newId(), name: freeName(schema, name), type };
 		commands.push({ op: "column.add", column });
 		return column.id;
@@ -301,11 +313,18 @@ export function roleCommands(
 	const [column = "", option] = (
 		chosen.done === NEW ? add("Done", "checkbox") : chosen.done
 	).split(":");
+	const reminder =
+		chosen.reminder === NEW ? add("Reminder", "reminder") : chosen.reminder;
 	commands.push({ op: "role.set", role: "due", value: { column: due } });
 	commands.push({
 		op: "role.set",
 		role: "done",
 		value: option ? { column, option } : { column },
+	});
+	commands.push({
+		op: "role.set",
+		role: "reminder",
+		value: { column: reminder },
 	});
 	return commands;
 }
@@ -326,4 +345,28 @@ export function missingWords(schema: DbSchema): string[] {
 		);
 	}
 	return words;
+}
+
+/** Gives a list without a column for reminders one: the first that is there, or a new one. */
+export function reminderCommands(
+	schema: DbSchema,
+	newId: () => string,
+): DbCommand[] {
+	const there = reminderChoices(schema)[0]?.id;
+	const id = there ?? newId();
+	return [
+		...(there
+			? []
+			: [
+					{
+						op: "column.add" as const,
+						column: {
+							id,
+							name: freeName(schema, "Reminder"),
+							type: "reminder" as const,
+						},
+					},
+				]),
+		{ op: "role.set", role: "reminder", value: { column: id } },
+	];
 }

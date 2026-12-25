@@ -53,6 +53,8 @@ type Stored = Partial<KeptFor> & {
 	refused?: boolean;
 	/** It no longer fits the server's page: never applied, only offered to be copied. */
 	stale?: boolean;
+	/** The lines, by their place in the document, whose tick the server does not have. */
+	ticks?: [number, number][];
 };
 
 export type UnsentRecord = Stored & {
@@ -69,6 +71,16 @@ const changed = () => {
 };
 
 export { changed as notifyUnsent };
+
+/** Pages whose changes the server says it drops: what is kept of them is shown as not sent. */
+const noChanges = new Set<string>();
+export const takesNoChanges = (noteId: string) => noChanges.has(noteId);
+export function setNoChanges(noteId: string, on: boolean): void {
+	if (noChanges.has(noteId) === on) return;
+	if (on) noChanges.add(noteId);
+	else noChanges.delete(noteId);
+	changed();
+}
 
 /** What this window kept before it knew which Notes this is: told when it does, to say so on it. */
 const placed: ((place: string) => void)[] = [];
@@ -285,6 +297,60 @@ function typedBeyond(doc: Y.Doc, held: Vector) {
 	return { text, ranges };
 }
 
+type Tick = { line: [number, number]; words: string };
+
+/** The ticks and unticks beyond `held` on lines that the server had by then. */
+function ownTicks(doc: Y.Doc, held: Vector): Tick[] {
+	const ticks: Tick[] = [];
+	const had = ({ client, clock }: Item["id"]) =>
+		clock < (held.get(client) ?? 0);
+	const textOf = (type: object): string => {
+		let text = "";
+		let item = (type as unknown as { _start: Item | null })._start;
+		for (; item; item = item.right)
+			if (!item.deleted)
+				text +=
+					item.content.str ??
+					(item.content.type ? textOf(item.content.type) : "");
+		return text;
+	};
+	const walk = (type: object) => {
+		let item = (type as unknown as { _start: Item | null })._start;
+		for (; item; item = item.right) {
+			const nested = item.content.type;
+			if (item.deleted || !nested) continue;
+			const tick = (nested as unknown as Y.AbstractType<unknown>)._map.get(
+				"checked",
+			);
+			if (tick && !tick.deleted && !had(tick.id) && had(item.id))
+				ticks.push({
+					line: [item.id.client, item.id.clock],
+					words: `${tick.content.getContent()[0] ? "Ticked" : "Unticked"}: ${textOf(nested)}`,
+				});
+			walk(nested);
+		}
+	};
+	walk(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
+	return ticks;
+}
+
+/** Whether this line is gone from `doc`. */
+const tickGone = (doc: Y.Doc, [client, clock]: Tick["line"]) =>
+	Y.getItem(doc.store, Y.createID(client, clock)).deleted;
+
+/** Whether the line (or a block around it) that held this text is gone. Asked before Yjs clears what was deleted. */
+function lineGone(doc: Y.Doc, { client, clock }: Range): boolean {
+	let type = (
+		Y.getItem(doc.store, Y.createID(client, clock)) as unknown as Y.Item
+	).parent;
+	for (;;) {
+		const item = (type as { _item?: Y.Item | null } | null)?._item;
+		if (!item) return false;
+		if (item.deleted) return true;
+		type = item.parent;
+	}
+}
+
 /** The places of each writer, sorted, and joined where they touch: each question then is one search. */
 type Spans = Map<number, Range[]>;
 
@@ -447,6 +513,13 @@ export function fits(doc: Y.Doc, server: Vector, record: Stored): boolean {
 			if (from < end && !covers(spans, { client, clock: from, end }))
 				return false;
 		}
+		// A tick says nothing in a line that was taken away elsewhere.
+		for (const line of record.ticks ?? [])
+			if (
+				tickGone(trial, line) &&
+				!covers(spans, { client: line[0], clock: line[1], end: line[1] + 1 })
+			)
+				return false;
 		return true;
 	} catch {
 		return false;
@@ -476,6 +549,8 @@ export function createKeeper(
 	const absorbed = new Map<string, string>();
 	/** What the server has had at any time, as far as this document knows. */
 	const held = new Map<number, number>(before?.vector);
+	/** `held` as it was before the message now being applied, which already says what it takes away. */
+	let heldBefore = held;
 	/** The same for deletions, joined now and then. */
 	let deleted: Range[] = [...(before?.deleted ?? [])];
 	let joined = deleted.length;
@@ -511,6 +586,7 @@ export function createKeeper(
 
 	const record = (text: string): Stored => {
 		const { update, cut } = beyond(ydoc, { vector: held, deleted });
+		const ticks = ownTicks(ydoc, held).map((tick) => tick.line);
 		return {
 			v: VERSION,
 			...owner,
@@ -520,6 +596,7 @@ export function createKeeper(
 			text,
 			at: Date.now(),
 			...(cut ? { cut } : null),
+			...(ticks.length > 0 ? { ticks } : null),
 		};
 	};
 
@@ -529,7 +606,14 @@ export function createKeeper(
 		wrote = Date.now();
 		const from = performance.now();
 		const stored = store(key, {
-			...record(typedBeyond(ydoc, held).text()),
+			...record(
+				[
+					typedBeyond(ydoc, held).text(),
+					...ownTicks(ydoc, held).map((tick) => tick.words),
+				]
+					.filter(Boolean)
+					.join("\n"),
+			),
 			...(refused ? { refused } : null),
 		});
 		gap = Math.min(
@@ -558,6 +642,7 @@ export function createKeeper(
 	return {
 		/** The state or the changes the server sent. `all`: its whole state vector. */
 		serverHas(vector: Vector, all: boolean, removed?: Deleted) {
+			heldBefore = new Map(held);
 			if (removed) gone(rangesOf(removed));
 			const now = all || !server ? new Map<number, number>() : server;
 			for (const [client, clock] of vector)
@@ -610,16 +695,28 @@ export function createKeeper(
 			}
 			return any;
 		},
-		/** A change from the server is about to take effect; answers what to call after it. */
-		watchLoss(): (() => void) | undefined {
+		/**
+		 * A change from the server is about to take effect; answers what to call after it. `inSync`: what counts is what was
+		 * confirmed before this message, and only text that goes with its whole line: letters another device takes out of a
+		 * line that stays are its ordinary editing.
+		 */
+		watchLoss(inSync = false): (() => void) | undefined {
 			if (!own && absorbed.size === 0) return;
-			const was = typedBeyond(ydoc, held);
-			if (was.ranges.length === 0) return;
+			const was = typedBeyond(ydoc, inSync ? heldBefore : held);
+			const ticks = ownTicks(ydoc, inSync ? heldBefore : held);
+			if (was.ranges.length === 0 && ticks.length === 0) return;
 			// Read before the change: afterwards they may be gone.
 			const words = was.text();
 			return () => {
 				const now = spansOf(typedBeyond(ydoc, new Map()).ranges);
-				if (!was.ranges.every((range) => covers(now, range))) keepLost(words);
+				const lost = was.ranges.filter((range) => !covers(now, range));
+				const textLost = lost.some((range) => !inSync || lineGone(ydoc, range));
+				const unticked = ticks.filter((tick) => tickGone(ydoc, tick.line));
+				keepLost(
+					[textLost ? words : "", ...unticked.map((tick) => tick.words)]
+						.filter(Boolean)
+						.join("\n"),
+				);
 			};
 		},
 		/** Something was typed. */
@@ -753,6 +850,7 @@ export function sendKept(noteId: string, options: SendOptions = {}): void {
 					ask = question;
 				},
 				serverHas: keeper.serverHas,
+				onAccess: (may) => setNoChanges(noteId, !may),
 				onHeld: () => {
 					keeper.confirmed();
 					stopSender(noteId);
