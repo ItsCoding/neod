@@ -40,9 +40,11 @@ function itemsFor(
 	row: Row,
 	actions: TreeActions,
 	reorder: (delta: -1 | 1) => void,
+	/** Memory keeps it in place: nothing that renames, moves or trashes it. */
+	fixed: boolean,
 ): MenuItem[] {
 	const folder = node.kind === "folder";
-	return [
+	const items: MenuItem[] = [
 		{
 			label: "Open",
 			icon: "file-text",
@@ -98,6 +100,12 @@ function itemsFor(
 			onSelect: () => actions.onTrash(node),
 		},
 	];
+	if (!fixed) return items;
+	// what comes before the first line: opening it and making something in it
+	return items.slice(
+		0,
+		items.findIndex((item) => "divider" in item),
+	);
 }
 
 function ContextItems({ items }: { items: MenuItem[] }) {
@@ -204,6 +212,13 @@ export function TreeSidebar({
 		};
 		const node = row.node;
 		if (
+			memory?.fixed.has(node.id) &&
+			(event.key === "F2" || event.key === "Delete" || event.altKey)
+		) {
+			event.preventDefault();
+			return;
+		}
+		if (
 			event.altKey &&
 			(event.key === "ArrowUp" || event.key === "ArrowDown")
 		) {
@@ -295,8 +310,13 @@ export function TreeSidebar({
 				const { node } = row;
 				const isFolder = node.kind === "folder";
 				const zone = over?.id === node.id ? over.zone : null;
-				const items = itemsFor(node, row, actions, (delta) =>
-					reorder(row, delta),
+				const fixed = !!memory?.fixed.has(node.id);
+				const items = itemsFor(
+					node,
+					row,
+					actions,
+					(delta) => reorder(row, delta),
+					fixed,
 				);
 				const line: ReactNode = (
 					<div
@@ -312,7 +332,7 @@ export function TreeSidebar({
 							zone && `is-drop-${zone}`,
 						)}
 						data-note-row={node.id}
-						draggable
+						draggable={!fixed}
 						onClick={() => {
 							setFocusId(node.id);
 							if (isFolder) onToggle(node.id);

@@ -288,6 +288,8 @@ function NotesShell({
 		);
 	}, [selectedId]);
 	const shownPage = livePage ?? historyNote;
+	// "Rules for writing": Memory keeps it where it is, under its name
+	const kept = !!livePage && !!memoryTree?.fixed.has(livePage.id);
 	const versionShown =
 		historyNote !== undefined && (narrow || history?.versionId != null);
 	const selectVersion = useCallback(
@@ -688,16 +690,18 @@ function NotesShell({
 														variant="ghost"
 													/>
 												)}
-												<Button
-													aria-label="Rename"
-													icon="edit"
-													iconOnly
-													onClick={() =>
-														setDialog({ kind: "rename", node: livePage })
-													}
-													size="sm"
-													variant="ghost"
-												/>
+												{kept ? null : (
+													<Button
+														aria-label="Rename"
+														icon="edit"
+														iconOnly
+														onClick={() =>
+															setDialog({ kind: "rename", node: livePage })
+														}
+														size="sm"
+														variant="ghost"
+													/>
+												)}
 												<Menu
 													align="end"
 													items={[
@@ -740,7 +744,7 @@ function NotesShell({
 																		},
 																	},
 																]),
-														...(readOnly
+														...(readOnly || kept
 															? []
 															: [
 																	{
