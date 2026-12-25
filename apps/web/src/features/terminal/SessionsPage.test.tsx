@@ -1968,9 +1968,7 @@ describe("the start screen", () => {
 	it("shows a quick start in full before it runs one this browser has not seen", async () => {
 		renderPage();
 		const quick = await screen.findByRole("region", { name: "Quick starts" });
-		await userEvent.click(
-			within(quick).getByRole("button", { name: /^Logs/ }),
-		);
+		await userEvent.click(within(quick).getByRole("button", { name: /^Logs/ }));
 		const ask = await screen.findByRole("dialog", { name: "Run “Logs”?" });
 		expect(within(ask).getByText("docker compose logs -f")).toBeTruthy();
 		expect(mocks.create).not.toHaveBeenCalled();
@@ -1987,9 +1985,7 @@ describe("the start screen", () => {
 		);
 		// seen now: the next press runs it at once
 		mocks.create.mockClear();
-		await userEvent.click(
-			within(quick).getByRole("button", { name: /^Logs/ }),
-		);
+		await userEvent.click(within(quick).getByRole("button", { name: /^Logs/ }));
 		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
 		expect(screen.queryByRole("dialog", { name: "Run “Logs”?" })).toBeNull();
 	});
@@ -2052,7 +2048,7 @@ describe("the start screen", () => {
 		expect(within(recent).getAllByRole("listitem")).toHaveLength(7);
 	});
 
-	it("from a network that may only look, says so and offers no way to start", async () => {
+	it("from a network that may only look, says so once and draws the ways to start switched off", async () => {
 		mocks.accessMine.mockResolvedValue({
 			network: "tailscale",
 			ip: "100.101.102.103",
@@ -2070,8 +2066,13 @@ describe("the start screen", () => {
 				"Not available from here: this network can only look at the session list.",
 			),
 		).toBeTruthy();
-		expect(screen.queryByRole("region", { name: "Where" })).toBeNull();
-		expect(screen.queryByRole("region", { name: "Quick starts" })).toBeNull();
+		const where = await screen.findByRole("region", { name: "Where" });
+		const host = within(where).getByRole("button", { name: /^neo-host/ });
+		expect(host.getAttribute("aria-disabled")).toBe("true");
+		// the line is on the screen once, not under every tile
+		expect(screen.getAllByText(/this network can only look/)).toHaveLength(1);
+		fireEvent.click(host);
+		expect(mocks.create).not.toHaveBeenCalled();
 	});
 });
 

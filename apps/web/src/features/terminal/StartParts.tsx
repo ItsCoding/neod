@@ -97,7 +97,7 @@ export function WhereTiles({
 				</span>
 				<span className="trm-where-n">
 					<b>{target.label}</b>
-					{reason ? <small>{reason}</small> : null}
+					{reason && !starter.viewOnly ? <small>{reason}</small> : null}
 					{!reason && target.warning ? <small>{target.warning}</small> : null}
 				</span>
 			</button>
@@ -304,7 +304,9 @@ export function QuickStarts({
 												.filter(Boolean)
 												.join(" · ")}
 										</small>
-										{reason ? <small>{reason}</small> : null}
+										{reason && !starter.viewOnly ? (
+											<small>{reason}</small>
+										) : null}
 									</span>
 								</button>
 								<Kebab items={menu} label={`More actions for ${quick.name}`} />

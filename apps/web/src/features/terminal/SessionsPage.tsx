@@ -411,29 +411,27 @@ export function SessionsPage({
 					</Banner>
 				) : null}
 				{phone ? (
-					starter.viewOnly ? null : (
-						<div className="trm-root-new">
-							<Button
-								variant="primary"
-								icon="plus"
-								aria-disabled={lastReason ? true : undefined}
-								onClick={(event) => {
-									if (event.detail <= 1) said(starter.start(lastPlace.target));
-								}}
-							>
-								{lastPlace.target === "host"
-									? "New session on this host"
-									: `New session on ${lastPlace.label}`}
-							</Button>
-							{lastReason ? <p className="dim">{lastReason}</p> : null}
-							<NavLink
-								href={win.href("/terminal/new")}
-								className="btn btn-ghost"
-							>
-								Choose where…
-							</NavLink>
-						</div>
-					)
+					<div className="trm-root-new">
+						<Button
+							variant="primary"
+							icon="plus"
+							aria-disabled={lastReason ? true : undefined}
+							onClick={(event) => {
+								if (event.detail <= 1) said(starter.start(lastPlace.target));
+							}}
+						>
+							{lastPlace.target === "host"
+								? "New session on this host"
+								: `New session on ${lastPlace.label}`}
+						</Button>
+						{/* "Look only" above says this one already */}
+						{lastReason && !starter.viewOnly ? (
+							<p className="dim">{lastReason}</p>
+						) : null}
+						<NavLink href={win.href("/terminal/new")} className="btn btn-ghost">
+							Choose where…
+						</NavLink>
+					</div>
 				) : (
 					<div className="trm-search">
 						<Input
@@ -460,7 +458,7 @@ export function SessionsPage({
 						Reload the page to try again.
 					</Banner>
 				) : null}
-				{phone || starter.viewOnly ? null : (
+				{phone ? null : (
 					<WhereTiles
 						starter={starter}
 						targets={whereTargets}
@@ -551,9 +549,7 @@ export function SessionsPage({
 						/>
 					</>
 				) : null}
-				{starter.viewOnly ? null : (
-					<QuickStarts starter={starter} shown={quickShown} />
-				)}
+				<QuickStarts starter={starter} shown={quickShown} />
 				{hosted ? <WelcomeTiles groups={groups} device={device} /> : null}
 			</section>
 
