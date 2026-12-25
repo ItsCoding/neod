@@ -32,6 +32,7 @@ export function ClaudeChatView({
 	active = true,
 	sessionName,
 	unsentRef,
+	computer,
 }: {
 	terminalId: string;
 	onShowTerminal: () => void;
@@ -40,6 +41,8 @@ export function ClaudeChatView({
 	sessionName?: string;
 	/** Set while a message is typed and not sent, or a file is uploading, for the screen that can take this view away. */
 	unsentRef?: { current: boolean };
+	/** The name of the saved server the session is on: what is said to be away is that computer, not "the machine". */
+	computer?: string;
 }) {
 	const { state, error, historyError, loadOlder, loadingOlder, reconnecting } =
 		useClaudeView(terminalId, active);
@@ -144,6 +147,7 @@ export function ClaudeChatView({
 							onShowScreen={() => setScreen(true)}
 							onSearch={() => setSearching(true)}
 							answerButton={!waitingShown}
+							computer={computer}
 						/>
 						<NeedsYouBanner
 							terminalId={terminalId}
@@ -191,6 +195,7 @@ export function ClaudeChatView({
 						onCancel={(id) => void send.cancel(id)}
 						onRetry={setDraft}
 						onShowTerminal={onShowTerminal}
+						computer={computer}
 					/>
 					{screen ? (
 						<ScreenSheet
