@@ -168,7 +168,13 @@ export function NotesUsageCard({ project }: { project: string }) {
 					))}
 				</ul>
 				<h3 className="mm-h3">By computer, {monthName}</h3>
-				<div className="tbl-scroll">
+				{/* it scrolls on a narrow screen: the keyboard reaches it */}
+				<section
+					className="tbl-scroll"
+					aria-label="Calls by computer"
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: a part that scrolls has to take the focus
+					tabIndex={0}
+				>
 					<table className="tbl compact">
 						<thead>
 							<tr>
@@ -193,7 +199,7 @@ export function NotesUsageCard({ project }: { project: string }) {
 							))}
 						</tbody>
 					</table>
-				</div>
+				</section>
 				<p className="t12 dim mt8">
 					Counted from Claude’s own numbers.
 					{usage.pauses
