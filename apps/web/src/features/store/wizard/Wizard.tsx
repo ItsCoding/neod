@@ -4,7 +4,9 @@ import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
+import { useAppLogin } from "@/features/app-access/queries";
 import { offerPrefill } from "@/features/docker/wizard/prefill";
+import { useGatewayStatus } from "@/features/settings/network/queries";
 import { useKeepMounted } from "@/lib/window";
 import { useCatalogApp, useCatalogContext, useStackNames } from "../queries";
 import { StoreShell } from "../StoreShell";
@@ -53,6 +55,11 @@ export function Wizard({ appKey }: { appKey: string }) {
 	const app = useCatalogApp(appKey);
 	const context = useCatalogContext();
 	const names = useStackNames();
+	const appLogin = useAppLogin();
+	const certificate = useGatewayStatus(appLogin).data?.certificate.state;
+	// what the server itself takes for "neod's sign-in is offered"
+	const signInOffered =
+		appLogin && (certificate === "valid" || certificate === "expiring");
 	const failed = app.error ?? context.error ?? names.error;
 	const retry = () => {
 		app.refetch();
@@ -85,7 +92,12 @@ export function Wizard({ appKey }: { appKey: string }) {
 			: undefined;
 	return (
 		<Steps
-			ctx={{ app: app.data, context: context.data, taken: names.data }}
+			ctx={{
+				app: app.data,
+				context: context.data,
+				taken: names.data,
+				signInOffered,
+			}}
 			setup={setup}
 		/>
 	);

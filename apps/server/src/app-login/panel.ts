@@ -47,7 +47,7 @@ export function registerPanelHop(
 			reply
 				.code(page.status)
 				.type("text/html; charset=utf-8")
-				.send(renderPage(page));
+				.send(renderPage(page, { host: panel, version: state.version }));
 		const hop = one(request.query, "hop");
 		if (!TOKEN.test(hop) || !state.hops.get(hop))
 			return send(expiredPage(null, null));
@@ -59,6 +59,9 @@ export function registerPanelHop(
 				panelSignInPage(
 					`https://${panel}/`,
 					`https://${panel}/app-login/confirm?hop=${hop}`,
+					state.anyGuestPasskey()
+						? `https://${login}/start?app=${state.hops.get(hop)?.state ?? ""}&choose=1`
+						: null,
 				),
 			);
 		const code = state.hopCodes.issue({ hop, sessionId: session.id, network });

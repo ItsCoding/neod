@@ -852,13 +852,13 @@ power_selfcheck_result() {
 }
 if host_is_vm; then
 	check "a VM leaves the power key to the hypervisor (no neo-power.service, no logind drop-in)" "neo-power.service or $NEO_POWER_LOGIND_DROPIN exists on a VM: run the installer again (stage 61 removes them)" power_absent_on_vm
-	info "neo-power: this host is a VM (new devices are approved with sudo neo device approve)"
+	info "neo-power: this host is a VM (new devices are approved with sudo neo device approve <code>, with the code the waiting page shows)"
 else
 	check "logind ignores the power key (neo-power.conf)" "$NEO_POWER_LOGIND_DROPIN is missing or lacks HandlePowerKey=ignore or HandlePowerKeyLongPress=ignore" power_dropin_is_neos
 	check "neo-power.service starts at boot" "neo-power.service is not enabled" unit_enabled neo-power.service
 	if ! systemctl is-active --quiet neo-power.service; then
 		if journalctl -u neo-power.service --no-pager -n 20 2>/dev/null | grep -q 'no power button'; then
-			info "neo-power: this host has no power button (new devices are approved with sudo neo device approve)"
+			info "neo-power: this host has no power button (new devices are approved with sudo neo device approve <code>, with the code the waiting page shows)"
 		else
 			warn_check "neo-power.service is not running (journalctl -u neo-power)"
 		fi
@@ -1001,6 +1001,29 @@ check "neo-drop-public: none of the test switches (NEO_DROP_ORIGIN_HTTP, NEO_DRO
 check "neo-drop-public: /run inside the unit holds only neo-drop and systemd (no D-Bus, journald, libvirt, Docker or service-auth socket)" "the unit sees more of /run (TemporaryFileSystem=/run:ro did not apply)" drop_public_run_is_neo_drop_only
 check "neo-drop-public.socket is enabled and listening" "not enabled or not active (systemctl status neo-drop-public.socket)" unit_is_up neo-drop-public.socket
 check "the socket Caddy dials, $NEO_DROP_PUBLIC_SOCKET, is 0600 $NEO_CADDY_USER:$NEO_CADDY_USER" "missing, or wrong mode or owner (neo-drop-public.socket makes it)" mode_is "$NEO_DROP_PUBLIC_SOCKET" 600 "$NEO_CADDY_USER:$NEO_CADDY_USER"
+# The public sign-in (stage 74, 74-signin.sh): the same throwaway user with no IP address. Its service runs only once a
+# connection came, so what systemd would apply to it is read, and the socket is what must be up.
+signin_ip_filter_is_deny_all() {
+	local deny allow
+	deny="$(systemctl show neo-signin-public.service --property IPAddressDeny --value)"
+	allow="$(systemctl show neo-signin-public.service --property IPAddressAllow --value)"
+	[[ "$deny" == *"0.0.0.0/0"* && "$deny" == *"::/0"* && -z "$allow" ]]
+}
+signin_has_no_test_switch() {
+	# NEO_SIGNIN_PUBLIC_PORT makes the service listen on a TCP port (tests only)
+	[[ "$(systemctl show neo-signin-public.service --property Environment --value)" != *NEO_SIGNIN_PUBLIC_PORT* ]]
+}
+check "neo-signin-public.socket is enabled and listening" "not enabled or not active (systemctl status neo-signin-public.socket)" unit_is_up neo-signin-public.socket
+check "the socket Caddy dials, $NEO_SIGNIN_PUBLIC_SOCKET, is 0600 $NEO_CADDY_USER:$NEO_CADDY_USER" "missing, or wrong mode or owner (neo-signin-public.socket makes it)" mode_is "$NEO_SIGNIN_PUBLIC_SOCKET" 600 "$NEO_CADDY_USER:$NEO_CADDY_USER"
+check "neo-signin-public: DynamicUser=yes" "systemd applies a different value (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service DynamicUser yes
+check "neo-signin-public: ProtectSystem=strict" "systemd applies a different value (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service ProtectSystem strict
+check "neo-signin-public: CapabilityBoundingSet is empty" "systemd applies a different value (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service CapabilityBoundingSet ""
+check "neo-signin-public: NoNewPrivileges=yes" "systemd applies a different value (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service NoNewPrivileges yes
+check "neo-signin-public: the only group is $NEO_SIGNIN_GROUP" "SupplementaryGroups differs (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service SupplementaryGroups "$NEO_SIGNIN_GROUP"
+check "neo-signin-public: IPAddressDeny=any and no IPAddressAllow" "systemd applies a different filter (systemctl show neo-signin-public.service)" signin_ip_filter_is_deny_all
+check "neo-signin-public: RestrictAddressFamilies=AF_UNIX" "systemd applies a different value (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service RestrictAddressFamilies AF_UNIX
+check "neo-signin-public: PrivateNetwork=yes" "systemd applies a different value (systemctl show neo-signin-public.service)" unit_prop_is neo-signin-public.service PrivateNetwork yes
+check "neo-signin-public: the test switch NEO_SIGNIN_PUBLIC_PORT is not set" "a drop-in sets it (systemctl show neo-signin-public.service --property Environment)" signin_has_no_test_switch
 check "neo-drop-files: no capabilities" "systemd applies a different value (systemctl show neo-drop-files.service)" unit_prop_is neo-drop-files.service CapabilityBoundingSet ""
 # The file process runs as uid neo, like neo itself: without these it could reach neo through /proc/<pid>/root, a signal, shared
 # memory or a key, and neo's own files with it. A PID namespace of its own (PrivatePIDs) leaves it only itself in /proc.

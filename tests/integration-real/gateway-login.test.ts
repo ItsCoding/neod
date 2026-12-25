@@ -5,22 +5,65 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { COPIED_HEADERS } from "../../apps/server/src/app-login/identity.js";
 import { buildCaddyConfig } from "../../apps/server/src/gateway/caddy-config.js";
+import { leadsTo } from "../../apps/server/src/gateway/leads-to.js";
 import { DEFAULT_TOKEN_FILE } from "../../apps/server/src/gateway/placeholders.js";
 import { container, releaseTarball, run, sh, skipRealHost } from "./helpers.js";
 
 // A `login` app on a real Caddy: who signed in reaches the app from neod's answer to the check and from nowhere else.
 // The app and neod are shell scripts: the app answers with the header lines exactly as it got them, neod answers the
 // check by a cookie the test sends. Only Caddy is needed in the target (from the release, or NEO_TEST_CADDY).
+// The same Caddy also publishes a second neod, a stand-in behind https with a certificate of a test authority.
 
 const DIR = "/var/tmp/neo-login-test";
 const UNITS = [
 	"neo-login-app",
 	"neo-login-auth",
 	"neo-login-signin",
+	"neo-login-neod",
 	"neo-login-caddy",
 ];
 const APP_PORT = 3000;
 const APP = "immich.lab.example.test";
+/** A desktop-only address and an open one, in front of the same app. */
+const DESKTOP = "grafana.lab.example.test";
+const OPEN = "wiki.lab.example.test";
+/** What the scripted check hands out as the signed pass; Caddy does not look into it. */
+const PASS = "eyJhbGciOiJFUzI1NiJ9.eyJhdWQiOlsiYXBwIl19.c2lnbmF0dXJl";
+const NEOD_PORT = 3443;
+/** The name the second neod answers to, and the two addresses it is published under: one marked, one not. */
+const NEOD_HOST = "neo.lab2.example.test";
+const MARKED = "second.lab.example.test";
+const UNMARKED = "plain.lab.example.test";
+/** Marked with a name the second neod's certificate does not carry. */
+const WRONG = "third.lab.example.test";
+
+// The second neod: it takes a request only with its session cookie, under its own name and from the origin it was told
+// about (`neo gateway also-at`), and a change also only with its anti-forgery header. A websocket, as its terminals use,
+// carries no such header: its origin is what counts. The answer is the header lines it got; after a websocket upgrade it
+// sends them and then every byte back.
+const NEOD_SCRIPT = `#!/bin/sh
+cr=$(printf '\\r')
+read -r method path version
+head=$(while IFS= read -r line; do
+	line=\${line%"$cr"}
+	[ -z "$line" ] && break
+	printf '%s\\n' "$line"
+done)
+has() { printf '%s\\n' "$head" | grep -qiE "$1"; }
+ok=yes
+has '^cookie:.*__Host-neo_session=s1' || ok=no
+has '^host: ${NEOD_HOST}$' || ok=no
+has '^origin: https://${MARKED}$' || ok=no
+if [ "$method" = POST ]; then has '^x-neo-csrf: c1$' || ok=no; fi
+answer() { printf 'HTTP/1.1 %s\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: %s\\r\\n\\r\\n%s' "$1" "\${#head}" "$head"; }
+if [ "$ok" = no ]; then answer '403 Forbidden'
+elif has '^upgrade: websocket$'; then
+	printf 'HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n'
+	printf '%s\\nend-of-head\\n' "$head"
+	exec cat
+else answer '200 OK'
+fi
+`;
 
 const APP_SCRIPT = `#!/bin/sh
 cr=$(printf '\\r')
@@ -31,6 +74,10 @@ body=$(while IFS= read -r line; do
 	[ -z "$line" ] && break
 	printf '%s\\n' "$line"
 done)
+# an answer that stops before its length
+case "$request" in
+	*' /broken'*) printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: 4096\\r\\n\\r\\nhalf'; exit 0 ;;
+esac
 printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: %s\\r\\n\\r\\n%s' "\${#body}" "$body"
 `;
 
@@ -51,7 +98,7 @@ while IFS= read -r line; do
 	esac
 done
 answer() { printf 'HTTP/1.1 %s\\r\\n%bConnection: close\\r\\nContent-Length: 0\\r\\n\\r\\n' "$1" "$2"; }
-who='Remote-User: owner\\r\\nRemote-Email: owner@example.test\\r\\nRemote-Name: Ren%C3%A9\\r\\nRemote-Groups: owner\\r\\n'
+who='Remote-User: owner\\r\\nRemote-Email: owner@example.test\\r\\nRemote-Name: Ren%C3%A9\\r\\nRemote-Groups: owner\\r\\nX-Neo-Jwt-Assertion: ${PASS}\\r\\n'
 forged='Remote-User: from-a-refusal\\r\\nRemote-Groups: owner\\r\\n'
 case "$path" in
 	/.well-known/neo-login/*) answer '204 No Content' 'X-Answered-By: neod\\r\\n' ;;
@@ -76,17 +123,49 @@ done
 printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: 7\\r\\n\\r\\nsign-in'
 `;
 
+const toNeod = (
+	id: string,
+	label: string,
+	auth: "none" | "login",
+	serverName?: string,
+) => ({
+	id,
+	label,
+	listener: "internal" as const,
+	owner: { kind: "app" as const, id },
+	upstream: {
+		host: "127.0.0.1",
+		port: NEOD_PORT,
+		scheme: "https" as const,
+		tlsInsecure: false,
+		...(serverName ? { serverName } : {}),
+	},
+	access: { kind: "any" as const },
+	auth,
+	createdAt: 1,
+	updatedAt: 1,
+});
+
+const MARKED_ROUTE = toNeod("secondsecond", "second", "login");
+const AUDIENCE = "audience-of-the-second";
+
 const config = () =>
 	buildCaddyConfig({
 		names: { base: "example.test", sub: "lab" },
 		listen: { lan: "127.0.0.1", tailscale: null },
 		panelPort: APP_PORT,
 		routes: [
-			{
-				id: "immichimmich",
-				label: "immich",
+			...(
+				[
+					["immichimmich", "immich", "login"],
+					["grafanagrafa", "grafana", "neo"],
+					["wikiwikiwiki", "wiki", "none"],
+				] as const
+			).map(([id, label, auth]) => ({
+				id,
+				label,
 				listener: "internal",
-				owner: { kind: "stack", id: "immich" },
+				owner: { kind: "stack", id: label },
 				upstream: {
 					host: "127.0.0.1",
 					port: APP_PORT,
@@ -94,11 +173,20 @@ const config = () =>
 					tlsInsecure: false,
 				},
 				access: { kind: "any" },
-				auth: "login",
+				auth,
 				createdAt: 1,
 				updatedAt: 1,
-			},
+			})),
+			MARKED_ROUTE,
+			// an address whose owner typed the name, so its certificate is checked for it, and marked nothing
+			toNeod("plainplainpl", "plain", "none", NEOD_HOST),
+			toNeod("thirdthirdth", "third", "none"),
 		],
+		otherNeods: new Map([
+			["secondsecond", NEOD_HOST],
+			["thirdthirdth", "neo.lab3.example.test"],
+		]),
+		audienceOf: (route) => (route.id === MARKED_ROUTE.id ? AUDIENCE : null),
 		issuer: "internal",
 		acmeCa: "staging",
 		tokenFile: DEFAULT_TOKEN_FILE,
@@ -155,7 +243,7 @@ const copied = new Set(COPIED_HEADERS.map((n) => n.toLowerCase()));
 const identityIn = (lines: string[]) =>
 	lines.filter((l) => copied.has(read(l))).sort();
 
-/** The same four names as a visitor can write them himself. */
+/** The same names as a visitor can write them himself. */
 const FORGED = COPIED_HEADERS.flatMap((name) => [
 	`${name}: forged`,
 	`${name.toLowerCase()}: forged`,
@@ -167,12 +255,29 @@ const WHO = [
 	"Remote-Groups: owner",
 	"Remote-Name: Ren%C3%A9",
 	"Remote-User: owner",
+	`X-Neo-Jwt-Assertion: ${PASS}`,
 ];
+
+/** The pass under any spelling a visitor can send it in, and twice. */
+const FORGED_PASS = [
+	"X-Neo-Jwt-Assertion: forged",
+	"X_Neo_Jwt_Assertion: forged",
+	"x-nEO-jWT-aSSERTION: forged",
+	"X-Neo-Jwt_Assertion: forged",
+	"X-Neo-Jwt-Assertion: forged-twice",
+];
+const passIn = (lines: string[]) =>
+	lines.filter((l) => read(l) === "x-neo-jwt-assertion");
 
 const visit = (test: string, headers: string[] = [], version = "--http2") =>
 	ask(APP, "/photos", [`Cookie: test=${test}`, ...headers], [version]);
 
 const reached = () => sh(`cat ${DIR}/app.log 2>/dev/null | wc -l`).trim();
+
+const startApp = () =>
+	sh(
+		`systemctl reset-failed neo-login-app.service 2>/dev/null; systemd-run --unit=neo-login-app socat TCP-LISTEN:${APP_PORT},bind=127.0.0.1,fork,reuseaddr EXEC:${DIR}/app.sh`,
+	);
 
 const stopUnits = () =>
 	sh(
@@ -195,6 +300,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 				"app.sh": APP_SCRIPT,
 				"auth.sh": AUTH_SCRIPT,
 				"signin.sh": SIGN_IN_SCRIPT,
+				"neod.sh": NEOD_SCRIPT,
 				"caddy.json": JSON.stringify(config()),
 			};
 			for (const [name, text] of Object.entries(files))
@@ -212,9 +318,20 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 			rmSync(work, { recursive: true, force: true });
 		}
 		sh(`chmod 755 ${DIR}/caddy ${DIR}/*.sh`);
+		const key = "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes";
 		sh(
-			`systemd-run --unit=neo-login-app socat TCP-LISTEN:${APP_PORT},bind=127.0.0.1,fork,reuseaddr EXEC:${DIR}/app.sh`,
+			[
+				`openssl req -x509 ${key} -days 2 -subj /CN=neo-test-ca -keyout ${DIR}/ca.key -out ${DIR}/ca.pem`,
+				`openssl req ${key} -subj /CN=${NEOD_HOST} -keyout ${DIR}/neod.key -out ${DIR}/neod.csr`,
+				// the name alone: a check against the address instead of the name would fail
+				`printf 'subjectAltName=DNS:${NEOD_HOST}\\n' > ${DIR}/neod.ext`,
+				`openssl x509 -req -days 2 -in ${DIR}/neod.csr -CA ${DIR}/ca.pem -CAkey ${DIR}/ca.key -CAcreateserial -extfile ${DIR}/neod.ext -out ${DIR}/neod.pem`,
+			].join(" && "),
 		);
+		sh(
+			`systemd-run --unit=neo-login-neod socat OPENSSL-LISTEN:${NEOD_PORT},bind=127.0.0.1,fork,reuseaddr,cert=${DIR}/neod.pem,key=${DIR}/neod.key,verify=0 EXEC:${DIR}/neod.sh`,
+		);
+		startApp();
 		sh(
 			`systemd-run --unit=neo-login-auth socat UNIX-LISTEN:${DIR}/auth.sock,fork EXEC:${DIR}/auth.sh`,
 		);
@@ -222,7 +339,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 			`systemd-run --unit=neo-login-signin socat UNIX-LISTEN:${DIR}/signin.sock,fork EXEC:${DIR}/signin.sh`,
 		);
 		sh(
-			`systemd-run --unit=neo-login-caddy --setenv=XDG_CONFIG_HOME=${DIR}/config --setenv=HOME=${DIR} ${DIR}/caddy run --config ${DIR}/caddy.json`,
+			`systemd-run --unit=neo-login-caddy --setenv=XDG_CONFIG_HOME=${DIR}/config --setenv=HOME=${DIR} --setenv=SSL_CERT_FILE=${DIR}/ca.pem ${DIR}/caddy run --config ${DIR}/caddy.json`,
 		);
 		sh(
 			`for i in $(seq 1 60); do curl -sk --noproxy '*' --resolve ${APP}:443:127.0.0.1 -o /dev/null https://${APP}/ && exit 0; sleep 1; done; journalctl -u neo-login-caddy --no-pager | tail -30; exit 1`,
@@ -254,11 +371,11 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 		});
 	}
 
-	it("a Connection header naming them gives the visitor no name of his own", () => {
+	it("what neod says arrives whole, whatever the visitor lists in Connection", () => {
 		const trick = `Connection: ${COPIED_HEADERS.join(", ")}`;
 		const got = visit("full", [...FORGED, trick], "--http1.1");
 		expect(got.status).toBe(200);
-		for (const line of identityIn(got.body)) expect(WHO).toContain(line);
+		expect(identityIn(got.body)).toEqual(WHO);
 		const silent = visit("silent", [...FORGED, trick], "--http1.1");
 		expect(identityIn(silent.body)).toEqual([]);
 	});
@@ -287,7 +404,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 	it("neod's cookies stay with neod, also a second one of the same name", () => {
 		const got = ask(APP, "/", [
 			"Cookie: __Host-neo_svc=a; keep=1; test=full; __Host-neo_svc=b; __Host-neo_round=1; __Host-neo_login_x=2",
-			"Cookie: neo_session=c; __Host-neo_way=owner; __Host-neo_session=d; more=2",
+			"Cookie: neo_session=c; __Host-neo_way=owner; __Host-neo_session=d; more=2; __Host-neo_guest=g",
 		]);
 		const cookies = got.body
 			.filter((l) => read(l) === "cookie")
@@ -316,6 +433,45 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 		expect(visit("full").head).not.toContain("strict-transport-security");
 	});
 
+	it("the pass reaches the app as the check wrote it", () => {
+		expect(passIn(visit("full").body)).toEqual([
+			`X-Neo-Jwt-Assertion: ${PASS}`,
+		]);
+	});
+
+	it("a pass a visitor sends never reaches an app", () => {
+		const cases = [
+			[APP, "full", [`X-Neo-Jwt-Assertion: ${PASS}`]],
+			[APP, "silent", []],
+			// neither the desktop-only address nor the open one copies anything from a check
+			[DESKTOP, "full", []],
+			[OPEN, "full", []],
+		] as const;
+		for (const [host, test, passes] of cases) {
+			const got = ask(host, "/", [`Cookie: test=${test}`, ...FORGED_PASS]);
+			expect(got.status, host).toBe(200);
+			expect(passIn(got.body), `${host} ${test}`).toEqual(passes);
+		}
+	});
+
+	it("the log of an answer that stops early holds neither the names nor the pass", () => {
+		const since = sh("date +%s").trim();
+		const journal = `journalctl -u neo-login-caddy --no-pager --since=@${since}`;
+		for (const version of ["--http1.1", "--http2"])
+			curl(APP, "/broken", [version, "-H", "Cookie: test=full"]);
+		sh(
+			`for i in $(seq 1 20); do ${journal} | grep -q 'aborting with incomplete response' && break; sleep 0.5; done`,
+		);
+		const written = sh(journal);
+		// the line is there, or this proves nothing
+		expect(written).toContain("aborting with incomplete response");
+		for (const value of [PASS, "owner@example.test", "Ren%C3%A9"])
+			expect(written).not.toContain(value);
+		expect(written.toLowerCase()).not.toMatch(
+			/"(remote[-_](user|email|name|groups)|x[-_]neo[-_]jwt[-_]assertion)"/,
+		);
+	});
+
 	// What neod's hosts refuse they refuse with a page of their own, so Caddy must hand all of it to them.
 	// curl sends no more than 64 KB of headers over HTTP/2, so only HTTP/1.1 takes the whole jar of one browser.
 	for (const [version, cookies] of [
@@ -339,6 +495,112 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 				cookies * 4000,
 			);
 		});
+
+	/** A sign-in as the second neod's page posts it, with what this gateway and a stranger add. */
+	const signInAt = (host: string, headers: string[]) =>
+		ask(
+			host,
+			"/trpc/auth.login",
+			[
+				...headers,
+				`Origin: https://${MARKED}`,
+				"X-Neo-Leads-To: forged",
+				...FORGED,
+			],
+			["-X", "POST"],
+		);
+	const SESSION =
+		"Cookie: __Host-neo_session=s1; __Host-neo_svc=grant; test=full";
+	const CSRF = "x-neo-csrf: c1";
+
+	it("a marked address reaches the second neod with its cookie, its header, its name and its origin", () => {
+		const got = signInAt(MARKED, [SESSION, CSRF]);
+		expect(got.status).toBe(200);
+		const lines = got.body.join("\n");
+		expect(lines).toContain("__Host-neo_session=s1");
+		expect(lines.toLowerCase()).toContain(`host: ${NEOD_HOST}`);
+		// this gateway's own grant and what it or the visitor says about who signed in stay here
+		expect(lines).not.toContain("__Host-neo_svc");
+		expect(identityIn(got.body)).toEqual([]);
+		// what the second neod asks for is the visitor's to bring: the gateway adds none of it
+		expect(signInAt(MARKED, [SESSION]).status).toBe(403);
+		expect(signInAt(MARKED, ["Cookie: test=full", CSRF]).status).toBe(403);
+	});
+
+	it("an address that is not marked loses the cookie, the header and the name", () => {
+		const got = signInAt(UNMARKED, [SESSION, CSRF]);
+		expect(got.status).toBe(403);
+		const lines = got.body.join("\n").toLowerCase();
+		expect(lines).not.toContain("__host-neo_session");
+		expect(lines).not.toContain("x-neo-csrf");
+		expect(lines).not.toContain(`host: ${NEOD_HOST}`);
+	});
+
+	it("a marked address whose certificate does not carry the name is not reached", () => {
+		expect(signInAt(WRONG, [SESSION, CSRF]).status).toBe(502);
+	});
+
+	it("the marked address says of itself what it was built for, over what a visitor says", () => {
+		sh(`: > ${DIR}/auth.log`);
+		signInAt(MARKED, [SESSION, CSRF]);
+		const said = sh(`cat ${DIR}/auth.log`)
+			.split("\n")
+			.filter((line) => line.toLowerCase().startsWith("x-neo-leads-to:"));
+		expect(said).toEqual([
+			`X-Neo-Leads-To: ${leadsTo(AUDIENCE, MARKED_ROUTE, NEOD_HOST)}`,
+		]);
+	});
+
+	/** A websocket as a terminal opens it: the upgrade, then what is typed. */
+	const terminal = (host: string) => {
+		const request = [
+			"GET /ws/terminal/one HTTP/1.1",
+			`Host: ${host}`,
+			"Upgrade: websocket",
+			"Connection: Upgrade",
+			"Sec-WebSocket-Version: 13",
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+			`Origin: https://${MARKED}`,
+			SESSION,
+		]
+			.map((line) => `${line}\\r\\n`)
+			.join("");
+		return sh(
+			`(printf '${request}\\r\\n'; sleep 2; printf 'typed-into-it\\n'; sleep 2) | timeout 10 openssl s_client -quiet -servername ${host} -connect 127.0.0.1:443 2>/dev/null; true`,
+		);
+	};
+
+	it("a terminal's websocket goes through the marked address, both ways", () => {
+		const got = terminal(MARKED);
+		expect(got).toContain("101 Switching Protocols");
+		const [head = "", after = ""] = got.split("end-of-head");
+		expect(head).toContain("__Host-neo_session=s1");
+		expect(head).not.toContain("__Host-neo_svc");
+		expect(after).toContain("typed-into-it");
+	});
+
+	it("and through no other address", () => {
+		const got = terminal(UNMARKED);
+		expect(got).toContain("403 Forbidden");
+		expect(got).not.toContain("101 Switching Protocols");
+	});
+
+	it("a dead app behind the sign-in: the visitor gets a page that says so, under a policy of its own", () => {
+		sh("systemctl stop neo-login-app.service");
+		try {
+			const got = visit("full", ["Accept: text/html"]);
+			expect(got.status).toBe(502);
+			expect(got.head).toContain("content-type: text/html");
+			expect(got.head).toContain("content-security-policy:");
+			// the app's page, not the one about neod's check
+			expect(got.body.join("\n")).toContain("immich can’t be reached");
+		} finally {
+			startApp();
+		}
+		sh(
+			`for i in $(seq 1 20); do curl -sk --noproxy '*' --resolve ${APP}:443:127.0.0.1 -H 'Cookie: test=full' -f -o /dev/null https://${APP}/ && exit 0; sleep 0.5; done; exit 1`,
+		);
+	});
 
 	it("neod down: the app is not reached and the visitor gets a page", () => {
 		const before = reached();

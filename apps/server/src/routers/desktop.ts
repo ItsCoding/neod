@@ -3,6 +3,7 @@ import {
 	DesktopAppCheckInput,
 	DesktopAppCheckResult,
 	DesktopAppCreateInput,
+	DesktopAppDeleteInput,
 	DesktopAppIdInput,
 	DesktopAppUpdateInput,
 	DesktopPrefs,
@@ -22,6 +23,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { levelsOn } from "../access/enforce.js";
+import { homePlace, toldOpening } from "../app-login/told.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import {
@@ -30,14 +32,14 @@ import {
 	writeDesktopPrefs,
 } from "../desktop/prefs.js";
 import type { DesktopServices } from "../desktop/service.js";
-import { assertOpeningAllowed, protectedBy } from "../gateway/routes.js";
-import { onNotLive } from "../gateway/service.js";
 import {
-	allowOpening,
-	authedProcedure,
-	isPanelSession,
-	router,
-} from "../trpc.js";
+	assertOpeningAllowed,
+	assertStaysProtected,
+	protectedBy,
+	together,
+} from "../gateway/routes.js";
+import { onNotLive } from "../gateway/service.js";
+import { allowOpening, authedProcedure, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
 import { Ok } from "./stub.js";
 import { gateVsCodeTicket } from "./vscode.js";
@@ -221,21 +223,15 @@ export const desktopRouter = router({
 				return app;
 			}),
 
-		/** Removes the app and, first, its route. */
+		/** Removes the app and, first, its route. An app with sign-in takes the owner's step (`widen` and the password). */
 		delete: authedProcedure
-			.input(DesktopAppIdInput)
+			.input(DesktopAppDeleteInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				const apps = appsOf(ctx);
-				const existing = apps.get(input.id);
-				// No password: deleting stays possible. But once it is gone, nothing is left to ask for one when the same app
-				// is added again without sign-in.
-				if (existing.route?.auth === "login" && !isPanelSession(ctx))
-					throw new NeoError(
-						"FORBIDDEN",
-						`${existing.title} has sign-in with neod, so only you, signed in to the panel, can delete it. No password is asked, and added again in the panel it starts without a sign-in.`,
-					);
-				const removed = await apps.delete(input.id);
+				const removed = await apps.delete(input.id, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				audit(
 					ctx,
 					removed.route
@@ -355,6 +351,8 @@ export const desktopRouter = router({
 				if (!route || route.owner.kind === "panel")
 					throw new NeoError("NOT_FOUND", "No such app");
 				const gateway = ctx.services.gateway;
+				// before anything asks for the password: an address with sign-in is not taken off it from here
+				assertStaysProtected(route.auth, input.auth);
 				if (
 					route.auth !== input.auth &&
 					input.auth === "none" &&
@@ -371,19 +369,32 @@ export const desktopRouter = router({
 									ownerSlotOf(route.owner),
 								)
 							: null);
+					const found = beside
+						? {
+								what: `${beside} asks for sign-in with neod, and ${route.label} would be open beside it`,
+								label: beside,
+							}
+						: null;
+					// open, it names nobody: beside what tells the app, said with the rest and under the same password
+					const nameless = toldOpening(
+						ctx.deps.db,
+						gateway?.routes() ?? [],
+						homePlace(ctx.deps.db, route),
+						route.label,
+						{ owner: route.owner },
+					);
+					const [first, ...rest] = [found, nameless].filter((o) => o !== null);
 					assertOpeningAllowed(
-						beside
-							? {
-									what: `${beside} asks for sign-in with neod, and ${route.label} would be open beside it`,
-									label: beside,
-								}
-							: null,
+						first ? together([first, ...rest]) : null,
 						allowOpening(ctx, input.widen),
 					);
 				}
 				if (route.auth !== input.auth) {
 					try {
-						await desktop.setAuth(input.routeId, input.auth);
+						// switched on beside a public name for anyone, the gateway asks for the owner's step
+						await desktop.setAuth(input.routeId, input.auth, {
+							allow: allowOpening(ctx, input.widen),
+						});
 					} catch (error) {
 						// Stored but not live ("Saved, but the gateway could not apply it yet"): that is a change too.
 						if (

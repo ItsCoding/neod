@@ -2,17 +2,26 @@ import { lstatSync } from "node:fs";
 import Database from "better-sqlite3";
 
 // A database of neod that was restored from a backup is signed out before it is used: no session, approved browser, app
-// sign-in or API token of it counts. The password, the second factor, recovery codes, passkeys and Drop links stay as they
+// sign-in (also one from outside, and the key that signs for those) or API token of it counts. The password, the second factor, recovery codes, passkeys and Drop links stay as they
 // are in the backup. Both ways of restoring neod call this on the staged file (`cli/restore-self.ts`,
 // `backups/neo-self/restore.ts`). Plain SQL, each step only where its table is there: the backup may be older than this neod.
 
-/** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the pass keys). */
+/** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the signing keys). */
 export const ENDED_TABLES: readonly string[] = [
 	"api_token",
+	// the Assistant's leaves end; their record stays
+	"app_assistant_access",
 	"app_grant",
+	"app_invite",
 	"app_pass_key",
+	// guests are switched off, never removed; the owner's row is left alone
+	"app_person",
+	"app_session",
 	"login_approval",
+	"login_approval_mark",
 	"login_device",
+	"oidc_key",
+	"oidc_record",
 	"sealed_secret",
 	"session",
 	"signin_failure",
@@ -21,13 +30,19 @@ export const ENDED_TABLES: readonly string[] = [
 /** Tables with such names that stay as they are in the backup. */
 export const KEPT_TABLES: readonly string[] = [
 	"api_token_call",
+	"app_access",
+	"app_assistant_request",
 	"app_client",
-	"app_person",
+	"app_passkey",
+	"app_public",
 	"drop_device",
 	"drop_link",
 	"lan_device",
+	"oidc_client",
+	"oidc_client_access",
 	"passkey",
 	"push_subscription",
+	"session_transport",
 	"ssh_key",
 	"terminal_session",
 	"totp_recovery_code",
@@ -54,18 +69,49 @@ export function signEverybodyOut(database: string, now: number): string | null {
 		const has = (table: string) => columns(table).size > 0;
 		open.transaction(() => {
 			for (const table of [
+				// the grants first: a guest's hang on the sessions
 				"app_grant",
+				"app_session",
+				"app_invite",
 				"login_approval",
+				"login_approval_mark",
 				"signin_failure",
 				"app_pass_key",
+				"oidc_record",
+				"oidc_key",
 			])
 				if (has(table)) open.prepare(`delete from ${table}`).run();
 			if (has("sealed_secret"))
 				open
 					.prepare(
-						"delete from sealed_secret where name like 'app-login/pass-key/%'",
+						"delete from sealed_secret where name like 'app-login/pass-key/%' or name like 'app-login/provider-key/%'",
 					)
 					.run();
+			// a guest gets in again when the owner says so; the owner's row is not a guest's and stays as it is
+			if (columns("app_person").has("kind"))
+				open
+					.prepare(
+						"update app_person set state = 'off', updated_at = ? where kind = 'guest' and state in ('invited', 'active')",
+					)
+					.run(now);
+			// their passkeys are as the backup had them, one removed since included: switching them on says so
+			if (columns("app_person").has("restored_at"))
+				open
+					.prepare(
+						"update app_person set restored_at = ? where kind = 'guest' and state != 'removed'",
+					)
+					.run(now);
+			// the owner stays as they are; their passkeys for outside wait until they have looked through them
+			if (columns("app_person").has("restored_at"))
+				open
+					.prepare("update app_person set restored_at = ? where kind = 'owner'")
+					.run(now);
+			if (has("app_assistant_access"))
+				open
+					.prepare(
+						"update app_assistant_access set ended_at = ? where ended_at is null",
+					)
+					.run(now);
 			const sessions = columns("session");
 			if (sessions.size > 0) {
 				// Also a session that had ended by time: it is ended on purpose now, so no run goes on under it.

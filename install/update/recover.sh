@@ -56,7 +56,7 @@ main() {
 			# the new release did run, and what neod saved while it ran is gone with the copy. Not "nothing was changed".
 			update_say "the update to $version was installed and undone; a restart came in the middle of the undo"
 			UPDATE_REASON="interrupted by a restart during the undo"
-			update_status "$run_id" update rolled-back - "$version" "The update was undone and $UPDATE_FROM is running again"
+			update_status "$run_id" update rolled-back - "$version" "The update was undone and $UPDATE_FROM is running again$(update_signed_out_text "$run_id")"
 			rm -f "$NEO_UPDATE_ROOT/undoing"
 		else
 			update_say "the update to $version was interrupted before the switch; nothing was changed"
@@ -78,7 +78,7 @@ main() {
 			update_say "a rollback to $version was interrupted by a restart of the host: running it again ($mode)"
 			local rc=0 again="sudo neo update rollback $version" left=""
 			[ "$mode" != with-db ] || again="$again --with-db"
-			bash "$HERE/rollback.sh" "$run_id" "$version" "$mode" --boot || rc=$?
+			bash "$HERE/rollback.sh" "$run_id" "$version" "$mode" --boot-again || rc=$?
 			if [ "$rc" -eq 0 ]; then
 				update_status "$run_id" rollback succeeded 0 "$version" -
 			else

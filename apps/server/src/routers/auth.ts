@@ -93,6 +93,7 @@ export const authRouter = router({
 					cookie: ctx.cookie,
 					userAgent: ctx.userAgent,
 					secure: ctx.secureCookie,
+					plainHttp: ctx.plainHttp,
 				}),
 			);
 		}),
@@ -110,6 +111,7 @@ export const authRouter = router({
 				cookie: ctx.cookie,
 				userAgent: ctx.userAgent,
 				secure: ctx.secureCookie,
+				plainHttp: ctx.plainHttp,
 			}),
 		);
 	}),
@@ -148,6 +150,7 @@ export const authRouter = router({
 					cookie: ctx.cookie,
 					userAgent: ctx.userAgent,
 					secure: ctx.secureCookie,
+					plainHttp: ctx.plainHttp,
 					...passkeyRequest(ctx),
 				}),
 			);
@@ -167,6 +170,7 @@ export const authRouter = router({
 				network: ctx.network,
 				userAgent: ctx.userAgent,
 				secure: ctx.secureCookie,
+				plainHttp: ctx.plainHttp,
 			});
 			for (const cookie of result.setCookies) ctx.setCookie(cookie);
 			return result.state;

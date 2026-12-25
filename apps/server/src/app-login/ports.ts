@@ -1,4 +1,4 @@
-import type { RouteOwner } from "@neo/shared";
+import type { LoginPolicy, RouteOwner } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { parse } from "yaml";
 import type { Db } from "../db/open.js";
@@ -86,4 +86,22 @@ export function directPorts(db: Db, owner: RouteOwner): DirectPorts {
 	// a port neod does know of is said even so: no word of the owner covers it
 	if (doubt && ports.size === 0) return UNSEEN;
 	return { seen: true, ports: [...ports].sort((a, b) => a - b) };
+}
+
+/** Why an app that should be told who signed in is not: null when nothing stands against telling it. */
+export type Held =
+	{ reason: "direct-port"; ports: number[] } | { reason: "unconfirmed" };
+
+export function identityHeld(
+	db: Db,
+	owner: RouteOwner,
+	client: { policy: LoginPolicy; portsConfirmed: boolean },
+): Held | null {
+	if (!client.policy.tellApp) return null;
+	const found = directPorts(db, owner);
+	if (!found.seen)
+		return client.portsConfirmed ? null : { reason: "unconfirmed" };
+	return found.ports.length > 0
+		? { reason: "direct-port", ports: found.ports }
+		: null;
 }

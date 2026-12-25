@@ -2,10 +2,10 @@ import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appClient, appPerson } from "../db/schema.js";
-import { clientOf, saveClient } from "./clients.js";
+import { appClient, appGrant, appPerson } from "../db/schema.js";
+import { clientOf, renewClient, saveClient } from "./clients.js";
 import { CODE_TTL_MS, Codes } from "./codes.js";
-import { headerValue, identityHeaders } from "./identity.js";
+import { headerValue, identityHeaders, personOf } from "./identity.js";
 import { askPage, renderPage } from "./pages.js";
 import {
 	PENDING_PER_APP,
@@ -16,6 +16,7 @@ import {
 	pendingCookie,
 	TOKEN,
 } from "./pending.js";
+import { PAGE_STYLE } from "./style.js";
 
 // The small parts of signing in to apps: pending sign-ins, codes, the rules of an address, the identity headers, pages.
 
@@ -172,6 +173,55 @@ describe("the sign-in rules of an address", () => {
 		expect(clientOf(db, { kind: "app", id: "immich" })).toBeNull();
 	});
 
+	test("an address that leads elsewhere gets a new id, its sign-ins end, and the old id can be put back", () => {
+		const db = memoryDb();
+		const id = saveClient(db, 1, owner, input);
+		const other = saveClient(db, 1, { ...owner, slot: "b" }, input);
+		const person = db.select().from(appPerson).get();
+		const grant = (clientId: string) =>
+			db
+				.insert(appGrant)
+				.values({
+					id: `g-${clientId}`,
+					tokenHash: `h-${clientId}`,
+					kind: "login",
+					personId: person?.id as string,
+					routeId: "r",
+					clientId,
+					host: "immich.lab.example.net",
+					subject: "s",
+					network: "lan",
+					createdAt: 1,
+					expiresAt: 2,
+					lastSeenAt: 1,
+				} as typeof appGrant.$inferInsert)
+				.run();
+		grant(id);
+		grant(other);
+
+		const undo = renewClient(db, "stack", "immich", "");
+		const renewed = clientOf(db, owner);
+		expect(renewed?.id).not.toBe(id);
+		expect(renewed).toMatchObject({ name: "Immich", policy });
+		// only this address, its grants with it
+		expect(clientOf(db, { ...owner, slot: "b" })?.id).toBe(other);
+		expect(
+			db
+				.select()
+				.from(appGrant)
+				.all()
+				.map((g) => g.clientId),
+		).toEqual([other]);
+
+		undo();
+		expect(clientOf(db, owner)?.id).toBe(id);
+
+		// without a slot, every address of the owner
+		renewClient(db, "stack", "immich");
+		expect(clientOf(db, owner)?.id).not.toBe(id);
+		expect(clientOf(db, { ...owner, slot: "b" })?.id).not.toBe(other);
+	});
+
 	test("switched off or unreadable: none", () => {
 		const db = memoryDb();
 		saveClient(db, 1, owner, { ...input, enabled: false });
@@ -215,6 +265,32 @@ describe("the identity headers", () => {
 		});
 	});
 
+	test("a guest has the group guest, and each is nobody under the other's kind", () => {
+		const db = memoryDb();
+		const guest = "b".repeat(32);
+		db.insert(appPerson)
+			.values({
+				id: guest,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		expect(personOf(db, guest, "guest")).toMatchObject({
+			shortName: "robin",
+			groups: ["guest"],
+		});
+		expect(personOf(db, guest, "owner")).toBeNull();
+		expect(personOf(db, ownerId(db), "guest")).toBeNull();
+		for (const state of ["invited", "off", "removed"] as const) {
+			db.update(appPerson).set({ state }).where(eq(appPerson.id, guest)).run();
+			expect(personOf(db, guest, "guest"), state).toBeNull();
+		}
+	});
+
 	test("nothing for somebody unknown or a short name that is none", () => {
 		const db = memoryDb();
 		expect(identityHeaders(db, "0".repeat(32))).toBeNull();
@@ -240,7 +316,7 @@ describe("the identity headers", () => {
 });
 
 describe("pages", () => {
-	test("every value is escaped, and there is no script and no style element", () => {
+	test("every value is escaped, and there is no script and no style of its own", () => {
 		const html = renderPage(
 			askPage(
 				'<script>alert(1)</script>"',
@@ -249,7 +325,10 @@ describe("pages", () => {
 			),
 		);
 		expect(html).not.toContain("<script");
-		expect(html).not.toContain("<style");
+		// the one stylesheet every page carries, and no other
+		expect(html.replace(`<style>${PAGE_STYLE}</style>`, "")).not.toContain(
+			"<style",
+		);
 		expect(html).not.toContain("<i>");
 		expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;&quot;");
 		expect(html).toContain("a&amp;b&#39;&lt;i&gt;");

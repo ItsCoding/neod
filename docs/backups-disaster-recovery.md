@@ -135,17 +135,29 @@ sign-ins to apps end, approved browsers are forgotten, and **all API tokens end*
 database of the backup, the restore stops and nothing changes.
 
 - Sign in with your password and code, or with a passkey, and approve the browser: press the power button once at home, or run
-  `sudo neo device approve` on the server (over SSH works too).
+  `sudo neo device approve <code>` on the server with the code the waiting page shows (over SSH works too).
 - On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
   sure you have one where it can: your home network, or one whose new devices you approve over SSH.
+- With [sign-in to apps](app-login.md), neod makes a new key for the signed pass. Give an app with a copied list of keys
+  the new one (`sudo neo app-login show --keys`).
+- With sign-in for apps from outside, open sign-ins end too and neod makes a new key for them. The registered apps and
+  their secrets are those of the backup: an app you removed since then is back, so remove it once more, and a secret made
+  anew since then is the old one again. Your own passkeys for outside wait until you confirm them
+  ([app-login-provider.md](app-login-provider.md#after-a-restore)).
 - **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
   token in Settings > Keys & tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
+- Guests of your apps are switched off: switch on those who should get in again, and remove the passkeys of theirs that
+  you had removed since the backup
+  ([app-login.md](app-login.md#after-a-restore)).
 - Password, second factor, recovery codes, passkeys, Drop links and the browsers that get notifications are those of the
   backup. What you changed or removed since then, change or remove once more.
 - The same holds for what neod keeps for other things: the tokens of machines for the Claude view, webhook secrets, the keys for
   other boxes, open box adoptions and Drop rooms are those of the backup. Remove once more what you had removed, and give a
   machine or a webhook changed since then its new value again.
+- So are the further addresses the panel answers to (`neo gateway also-at`) and the addresses marked as another neod
+  ([desktop-view.md](desktop-view.md)). Take away once more what you had taken away: `sudo neo gateway also-at off <url>`,
+  `sudo neo gateway other-neod <label> off`.
 - If the backup asks for a passkey only (or is passwordless) and you have no passkey it knows, `sudo neo passkey only-off` turns
   password and code on. If you have changed your authenticator since the backup, `sudo neo disable-2fa` removes the second
   factor and you set it up anew.

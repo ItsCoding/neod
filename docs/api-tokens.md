@@ -85,7 +85,8 @@ Without the switch these tools are not listed and a call is refused ("This token
 ### Tools that are never offered
 
 The chat-only tools are not offered over MCP: the Assistant's memory (`memory_remember`, `memory_forget`), the web gate
-(`web_access`), and the computer toolset (`computer`, `machine_use`, and anything that returns screenshots). Web access is
+(`web_access`), the computer toolset (`computer`, `machine_use`, and anything that returns screenshots), and using an
+app you allowed for one conversation (`app_list`, `app_request`; see `docs/app-login.md`). Web access is
 never allowed for a token. A tool whose class neod cannot tell is refused.
 
 ## The 12-hour rule

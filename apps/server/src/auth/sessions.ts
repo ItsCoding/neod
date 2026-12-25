@@ -40,6 +40,7 @@ import {
 import { readPolicy } from "../access/policy.js";
 import type { Db } from "../db/open.js";
 import { loginDevice, owner, type SessionEnd, session } from "../db/schema.js";
+import { readGatewaySettings } from "../gateway/service.js";
 import { writeAudit } from "./audit.js";
 import {
 	createDevices,
@@ -50,11 +51,17 @@ import {
 import { createPasskeys, type Passkeys } from "./passkeys.js";
 import {
 	hashPassword,
-	MIN_PASSWORD_LENGTH,
+	passwordProblem,
 	verifyDummy,
 	verifyPassword,
 } from "./password.js";
 import { RateLimiter } from "./ratelimit.js";
+import {
+	madeOverPlainHttp,
+	markPlainHttp,
+	PLAIN_HTTP_MAX_MS,
+	plainByCookie,
+} from "./session-transport.js";
 import { checkSetupToken } from "./setup-token.js";
 import {
 	createSigninLimit,
@@ -95,6 +102,8 @@ export const OWNER_ID = "owner";
 export const CRITICAL_MS = 2 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
+/** How far back the clock may be put without that alone ending a sign-in made over plain http. */
+const CLOCK_SLACK_MS = 60_000;
 const MINUTE_MS = 60 * 1000;
 
 export interface Session {
@@ -132,6 +141,8 @@ export interface LoginInput {
 	userAgent?: string | undefined;
 	/** `__Host-neo_session; Secure` (true) or the plain-HTTP `neo_session` fallback (false). */
 	secure: boolean;
+	/** `overPlainHttp` of the request. Without it, a cookie without `Secure` from another machine counts as plain http. */
+	plainHttp?: boolean | undefined;
 }
 
 export interface LoginTotpInput extends Omit<LoginInput, "password"> {
@@ -158,6 +169,7 @@ export interface FinishApprovalInput {
 	network: Network;
 	userAgent?: string | undefined;
 	secure: boolean;
+	plainHttp?: boolean | undefined;
 }
 
 export interface Auth {
@@ -235,8 +247,11 @@ export interface Auth {
 		code: string | undefined,
 		ip: string,
 	): Promise<void>;
-	/** Throws FORBIDDEN with `CONFIRM_MESSAGE` unless `confirm` ran within 2 minutes and no critical call used it yet; clears it. */
-	consumeCritical(session: Session): void;
+	/**
+	 * Throws FORBIDDEN with `CONFIRM_MESSAGE` unless `confirm` ran within 2 minutes and no critical call used it yet; clears
+	 * it. With `require`, the confirmation must have been made with a passkey; one made another way stays unspent.
+	 */
+	consumeCritical(session: Session, require?: "passkey"): void;
 	/**
 	 * Where the password path is allowed: needs the password and a current 6-digit code (INVALID without them). Where it is switched
 	 * off (passwordless, or the session's network is Passkey only): needs one confirmation by passkey (`confirmPasskey`, spent here;
@@ -371,6 +386,23 @@ function addressKey(
 	return deviceId ? `${key} device:${deviceId}` : key;
 }
 
+/**
+ * TypeScript lets a function with fewer parameters stand for one with more: a wrapper `(s) => inner(s)` for
+ * `consumeCritical(session, require?)` compiles, and the argument is gone. These are the methods of `Impl` that take fewer
+ * parameters than `Declared` gives them.
+ */
+type ShortOfArguments<Impl, Declared> = {
+	[K in keyof Declared & keyof Impl]: Declared[K] extends (
+		...args: infer Wanted
+	) => unknown
+		? Impl[K] extends (...args: infer Taken) => unknown
+			? Required<Wanted>["length"] extends Required<Taken>["length"]
+				? never
+				: K
+			: never
+		: never;
+}[keyof Declared & keyof Impl];
+
 export function createAuth(db: Db, opts: AuthOptions): Auth {
 	const { now } = opts;
 	const limiter = new RateLimiter(opts.maxFailures, opts.windowMs);
@@ -418,6 +450,15 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 	const liveTime = (row: OwnedRow, rule: SignInRule | null): number | null => {
 		const t = Math.max(now(), row.lastSeenAt);
 		let ended: SessionEnd | undefined;
+		// A session made over plain http ends with the move to https. When that cannot be told, the request is refused.
+		let plain: boolean;
+		let gone: boolean;
+		try {
+			plain = madeOverPlainHttp(db, row.id);
+			gone = plain && readGatewaySettings(db).locked;
+		} catch {
+			return null;
+		}
 		// The device is read again here: one that was revoked while its sign-in ran (or by another process) has no live session.
 		const device = db
 			.select({ revokedAt: loginDevice.revokedAt })
@@ -426,8 +467,11 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			.get();
 		if (device === undefined || device.revokedAt !== null) ended = "revoked";
 		else if (rule === null || !rule.allowed) ended = "signin-off";
+		else if (gone) ended = "signin-off";
 		else if (
-			t >= Math.min(row.expiresAt, row.createdAt + rule.maxHours * HOUR_MS)
+			t >= Math.min(row.expiresAt, row.createdAt + rule.maxHours * HOUR_MS) ||
+			// its few hours would not be few if it was made while the clock was ahead; a small correction is let pass
+			(plain && row.createdAt - now() > CLOCK_SLACK_MS)
 		)
 			ended = "expired";
 		else if (
@@ -532,9 +576,14 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		device: DeviceRow;
 		rule: SignInRule;
 		proof: Pick<Proof, "method"> & Partial<Proof>;
+		plainHttp: boolean | undefined;
 	}): { cookie: string; session: Session } => {
 		const { ownerId, ip, userAgent, secure, t, network, device, rule, proof } =
 			input;
+		const plain = input.plainHttp ?? plainByCookie(secure, ip);
+		const lasts = plain
+			? Math.min(rule.maxHours * HOUR_MS, PLAIN_HTTP_MAX_MS)
+			: rule.maxHours * HOUR_MS;
 		const token = randomBytes(32).toString("hex");
 		const created = db.$client.transaction(() => {
 			// The device may have been revoked while the password was checked (the panel, `neo device revoke`): no session for it then.
@@ -559,7 +608,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					ownerId,
 					createdAt: t,
 					lastSeenAt: t,
-					expiresAt: t + rule.maxHours * HOUR_MS,
+					expiresAt: t + lasts,
 					ip,
 					userAgent: userAgent ?? null,
 					lastLoginAt: t,
@@ -569,6 +618,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				})
 				.returning()
 				.get() as OwnedRow;
+			if (plain) markPlainHttp(db, row.id);
 			writeAudit(db, t, {
 				actor: ownerId,
 				action: "login.success",
@@ -590,7 +640,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			// A browser-session cookie when the session has an idle limit; else it lives as long as the session may.
 			cookie: cookieOf(
 				token,
-				rule.idleMinutes === null ? rule.maxHours * 3600 : null,
+				rule.idleMinutes === null ? lasts / 1000 : null,
 				secure,
 			),
 			session: toSession(created),
@@ -678,7 +728,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		t: number,
 		proof: Proof,
 	): LoginResult => {
-		const { ip, network, userAgent, secure, cookie } = input;
+		const { ip, network, userAgent, secure, cookie, plainHttp } = input;
 		if (device) {
 			const started = startSession({
 				ownerId: OWNER_ID,
@@ -690,6 +740,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				device,
 				rule,
 				proof,
+				plainHttp,
 			});
 			// The device cookie is renewed with every sign-in.
 			const renewed = devices.renew(cookie ?? "", secure);
@@ -716,6 +767,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				kind: "approval",
 				challenge: waiting.challenge,
 				via: rule.newDevices,
+				code: waiting.code,
 				expiresAt: waiting.expiresAt,
 			},
 			setCookies: [],
@@ -815,7 +867,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		return best ? toSession(best) : null;
 	};
 
-	return {
+	const made = {
 		devices,
 		passkeys,
 
@@ -824,12 +876,8 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			if (!checkSetupToken(db, token, t, false)) {
 				throw new NeoError("UNAUTHENTICATED", "Invalid or expired setup token");
 			}
-			if (password.length < MIN_PASSWORD_LENGTH) {
-				throw new NeoError(
-					"INVALID",
-					`Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
-				);
-			}
+			const problem = passwordProblem(password);
+			if (problem) throw new NeoError("INVALID", problem);
 			if (db.select().from(owner).get()) {
 				throw new NeoError("CONFLICT", "Owner already exists");
 			}
@@ -1011,7 +1059,20 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			}
 			// The code is only looked at behind a valid challenge, so nobody can spend codes without having passed step one.
 			// A wrong code leaves the challenge alive (the limit per address bounds the guesses) and answers with another code.
-			if (!totp.verify(code)) {
+			// An unknown browser would only start to wait: while another one does, it is refused before a recovery code is used up.
+			const via = rule.newDevices;
+			const wait =
+				device || via === "none"
+					? undefined
+					: () =>
+							devices.refuseWhenBusy({
+								ip,
+								network,
+								via,
+								method: entry.method,
+								deviceName: devices.deviceNameOf(input.userAgent),
+							});
+			if (!totp.verify(code, wait)) {
 				writeAudit(db, t, { action: "login.totp-failure", ip });
 				throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 			}
@@ -1064,6 +1125,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				network,
 				device: issued.device,
 				rule,
+				plainHttp: input.plainHttp,
 				// The passkey and the code step were recorded with the approval, so the audit row says which key let this device in.
 				proof: {
 					method: seen.method ?? "password",
@@ -1174,7 +1236,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			});
 		},
 
-		consumeCritical: (s) => consumeCritical(s),
+		consumeCritical,
 
 		async disableTotp(s, password, code, ip, panel) {
 			if (!totp.enabled()) {
@@ -1363,5 +1425,10 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		},
 
 		clearCookie: (secure = true) => cookieOf("", 0, secure),
-	};
+	} satisfies Auth;
+	// does not compile when a method above takes fewer parameters than `Auth` declares; the error names it
+	const whole: [ShortOfArguments<typeof made, Auth>] extends [never]
+		? Auth
+		: ShortOfArguments<typeof made, Auth> = made;
+	return whole;
 }

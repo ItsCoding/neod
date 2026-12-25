@@ -284,6 +284,17 @@ if [ -e "$NEO_SYSTEMD_DIR/neo-drop-files.service" ] || [ -e "$NEO_SYSTEMD_DIR/ne
 	systemctl daemon-reload
 fi
 
+# The public sign-in's socket and service hold no state either (stage 74). The group neo-signin stays, as neo-drop does.
+if [ -e "$NEO_SYSTEMD_DIR/neo-signin-public.service" ] || [ -e "$NEO_SYSTEMD_DIR/neo-signin-public.socket" ]; then
+	log "stopping and removing the sign-in services"
+	# the socket first: while it listens, a connection would start the service again
+	systemctl disable --now neo-signin-public.socket 2>/dev/null || true
+	systemctl stop neo-signin-public.service 2>/dev/null || true
+	rm -f "$NEO_SYSTEMD_DIR/neo-signin-public.service" "$NEO_SYSTEMD_DIR/neo-signin-public.socket" "$NEO_SIGNIN_TMPFILES"
+	rm -rf "${NEO_SIGNIN_RUN:?}"
+	systemctl daemon-reload
+fi
+
 # The Network tab's capture units (stage 79) hold no state and serve only neo: stop them, take the owner marks out of the
 # firewall, remove the units and the two files that load modules and set sysctls at boot. The packages (conntrack, tcpdump),
 # the account neo-flows and the settings that are live now stay (bridged VM traffic may depend on them since).

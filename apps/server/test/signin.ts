@@ -122,6 +122,8 @@ export async function login(
 		cookie: deviceCookie,
 		userAgent,
 		secure,
+		// a panel session for tests of other things; sign-ins over plain http are in `auth/plain-http.test.ts`
+		plainHttp: false,
 	});
 	if (result.answer.kind === "code")
 		return { challenge: result.answer.challenge };
@@ -148,6 +150,7 @@ export function loginTotp(
 			cookie: deviceCookie,
 			userAgent,
 			secure,
+			plainHttp: false,
 		}),
 		deviceCookie,
 	);
@@ -229,3 +232,10 @@ export function sessionOn(
 		csrf: createCsrf(db, now).token(id),
 	};
 }
+
+/** The code the page of the waiting device shows. */
+export const approvalCode = (db: Db): string =>
+	db.$client
+		.prepare("select code from login_approval_mark")
+		.pluck()
+		.get() as string;

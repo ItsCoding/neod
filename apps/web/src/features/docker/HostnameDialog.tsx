@@ -17,7 +17,8 @@ import {
 	Select,
 	Switch,
 } from "@/components/ui/fields";
-import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { useWidening } from "@/features/app-access/widening";
+import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { serviceTargets } from "@/features/docker/targets";
 import {
 	refreshPublishing,
@@ -66,7 +67,7 @@ export function HostnameDialog({
 	};
 }) {
 	const queryClient = useQueryClient();
-	const retryAfterConfirm = useRetryAfterConfirm();
+	const widening = useWidening();
 	const [stack, setStack] = useState(
 		machine ? "" : (edit?.stack ?? stackName ?? stacks[0]?.name ?? ""),
 	);
@@ -192,12 +193,13 @@ export function HostnameDialog({
 			if (machine) {
 				const ack = acknowledge ? { acknowledgeInfrastructure: true } : {};
 				// an edit sends the target only when it re-pins the machine's address; a change of the access alone does not
-				await retryAfterConfirm(() =>
+				await widening((extra) =>
 					edit
 						? trpcClient.machines.hostnames.update.mutate({
 								id: edit.id,
 								access,
 								...(repin ? { target: machineTarget, ...ack } : {}),
+								...extra,
 							})
 						: trpcClient.machines.hostnames.add.mutate({
 								machine: machine.name,
@@ -206,21 +208,23 @@ export function HostnameDialog({
 								access,
 								target: machineTarget,
 								...ack,
+								...extra,
 							}),
 				);
 				void refreshPublishing(queryClient, { machine: machine.name });
 			} else if (chosen) {
 				if (edit) {
-					await retryAfterConfirm(() =>
+					await widening((extra) =>
 						trpcClient.stacks.publishing.hostnames.update.mutate({
 							id: edit.id,
 							access,
 							service: chosen.service,
 							port: chosen.port,
+							...extra,
 						}),
 					);
 				} else {
-					await retryAfterConfirm(() =>
+					await widening((extra) =>
 						trpcClient.stacks.publishing.hostnames.add.mutate({
 							name: stack,
 							spec: {
@@ -230,6 +234,7 @@ export function HostnameDialog({
 								port: chosen.port,
 								access,
 							},
+							...extra,
 						}),
 					);
 				}
@@ -237,7 +242,9 @@ export function HostnameDialog({
 			}
 			onOpenChange(false);
 		} catch (cause) {
-			setError(messageOf(cause, "The address could not be saved."));
+			// the question was cancelled: nothing was saved, and the dialog stays as it is
+			if (!(cause instanceof ConfirmCancelledError))
+				setError(messageOf(cause, "The address could not be saved."));
 		} finally {
 			setBusy(false);
 		}

@@ -617,6 +617,69 @@
 			"when": 1793500124000,
 			"tag": "0124_signin_failure",
 			"breakpoints": true
+		},
+		{
+			"idx": 88,
+			"version": "6",
+			"when": 1793500125000,
+			"tag": "0125_app_pass_key",
+			"breakpoints": true
+		},
+		{
+			"idx": 89,
+			"version": "6",
+			"when": 1793500126000,
+			"tag": "0126_guests",
+			"breakpoints": true
+		},
+		{
+			"idx": 90,
+			"version": "6",
+			"when": 1793500127000,
+			"tag": "0127_guest_columns",
+			"breakpoints": true
+		},
+		{
+			"idx": 91,
+			"version": "6",
+			"when": 1793500128000,
+			"tag": "0128_assistant_access",
+			"breakpoints": true
+		},
+		{
+			"idx": 92,
+			"version": "6",
+			"when": 1793500129000,
+			"tag": "0129_app_public",
+			"breakpoints": true
+		},
+		{
+			"idx": 93,
+			"version": "6",
+			"when": 1793500130000,
+			"tag": "0130_gateway_neod",
+			"breakpoints": true
+		},
+		{
+			"idx": 94,
+			"version": "6",
+			"when": 1793500131000,
+			"tag": "0131_signin_provider",
+			"breakpoints": true
+		},
+		{
+			"idx": 95,
+			"version": "6",
+			"when": 1793500132000,
+			"tag": "0132_session_transport",
+			"breakpoints": true
+		},
+		{
+			"idx": 96,
+			"version": "6",
+			"when": 1793500133000,
+			"tag": "0133_login_approval_code",
+			"breakpoints": true
 		}
 	]
 }

@@ -1,5 +1,6 @@
 import {
 	APPROVAL_TIMEOUT,
+	BUTTON_QUIET,
 	NETWORK_LABELS,
 	type Network,
 	PASSKEY_NO_BROWSER_SUPPORT,
@@ -73,6 +74,7 @@ type Step =
 			kind: "approval";
 			challenge: string;
 			via: "button" | "cli";
+			code: string;
 			expiresAt: number;
 	  };
 
@@ -159,6 +161,7 @@ export function SignInFlow({
 			kind: "approval",
 			challenge: answer.challenge,
 			via: answer.via,
+			code: answer.code,
 			expiresAt: answer.expiresAt,
 		});
 	};
@@ -287,6 +290,7 @@ export function SignInFlow({
 			<ApprovalWait
 				challenge={step.challenge}
 				via={step.via}
+				code={step.code}
 				expiresAt={step.expiresAt}
 				network={network}
 				overlay={signedOut}
@@ -547,13 +551,14 @@ function SessionNote({ text }: { text: string }) {
 }
 
 /**
- * The device is new: the host approves it (its power button, or `sudo neo device approve`), whichever the network's rule and the
+ * The device is new: the host approves it (its power button, or `sudo neo device approve <code>`), whichever the network's rule and the
  * hardware allow: `via` is the server's word. The page counts down to the end of the approval and asks the server every 2 s;
  * `approved` carries the cookies, then `auth.me` hands over the CSRF token. `expired` goes back to the password.
  */
 export function ApprovalWait({
 	challenge,
 	via,
+	code,
 	expiresAt,
 	network,
 	overlay = false,
@@ -563,6 +568,8 @@ export function ApprovalWait({
 }: {
 	challenge: string;
 	via: "button" | "cli";
+	/** What `neo device approve` takes: it approves this device and no other. */
+	code: string;
 	expiresAt: number;
 	/** Shown in the host panel when known. */
 	network?: Network;
@@ -645,6 +652,7 @@ export function ApprovalWait({
 							</span>
 							<div className="b">
 								<p>{PRESS_BUTTON}</p>
+								<p className="auth-hint">{BUTTON_QUIET}</p>
 							</div>
 						</div>
 						<div className="auth-rule" />
@@ -658,7 +666,7 @@ export function ApprovalWait({
 					) : null}
 					<div className="b">
 						<p>{RUN_CLI}</p>
-						<CommandLine command={APPROVE_COMMAND} />
+						<CommandLine command={`${APPROVE_COMMAND} ${code}`} />
 					</div>
 				</div>
 				<div>

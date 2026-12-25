@@ -8,18 +8,26 @@ import {
 	createMockUnits,
 	type MockCaddy,
 } from "@neo/host";
-import { DEFAULT_LOGIN_POLICY, NeoError, type TcpUpstream } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
+	NeoError,
+	type TcpUpstream,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
-import { clientOf } from "../app-login/clients.js";
+import { clientOf, saveClient, storedClient } from "../app-login/clients.js";
+import { giveAccess, mayOpen } from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import {
+	appPerson,
+	appPublic,
 	audit,
 	desktopApp,
 	publicHostname,
@@ -27,6 +35,7 @@ import {
 } from "../db/schema.js";
 import { AppTargets, disabledAppAttention } from "../desktop/app-target.js";
 import { DesktopApps } from "../desktop/apps.js";
+import { RouteStore } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { appRouter } from "./index.js";
 
@@ -222,6 +231,186 @@ describe("desktop.apps while Caddy does not load", () => {
 			expect.stringContaining("desktop.app.create routed nas"),
 			expect.stringContaining("desktop.app.update routed disk"),
 		]);
+	});
+});
+
+describe("desktop.apps: the id an address's passes are made for", () => {
+	test("is new for another origin saved together with the address's settings", async () => {
+		const c = caller();
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		confirmed = true;
+		const { id } = await c.desktop.apps.create({
+			title: "NAS",
+			url: "http://192.168.1.50:5000",
+			route: address,
+		});
+		const owner = { kind: "app", id } as const;
+		saveClient(db, 1, owner, {
+			name: "nas",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const first = storedClient(db, owner)?.id;
+		confirmed = true;
+		await c.desktop.apps.update({
+			id,
+			url: "http://192.168.1.50:5001",
+			route: address,
+		});
+		expect(storedClient(db, owner)?.id).not.toBe(first);
+	});
+
+	test("is new for another origin or a removed address, and stays for another path, name or a new look", async () => {
+		const c = caller();
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		const confirm = () => {
+			confirmed = true;
+		};
+		confirm();
+		const { id } = await c.desktop.apps.create({
+			title: "NAS",
+			url: "http://192.168.1.50:5000",
+			route: address,
+		});
+		const owner = { kind: "app", id } as const;
+		saveClient(db, 1, owner, {
+			name: "nas",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const client = () => storedClient(db, owner)?.id;
+		const first = client();
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5000/docs" });
+		confirm();
+		await c.desktop.apps.update({ id, route: { ...address, label: "disk" } });
+		confirm();
+		await c.desktop.apps.recheck({ id });
+		expect(client()).toBe(first);
+
+		// refused: an address of this host is no app, and nothing moved
+		confirm();
+		await expect(
+			c.desktop.apps.update({ id, url: "http://192.168.1.2:9000" }),
+		).rejects.toBeDefined();
+		expect(client()).toBe(first);
+
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5001" });
+		const second = client();
+		expect(second).not.toBe(first);
+		confirm();
+		await c.desktop.apps.update({ id, route: null });
+		expect(client()).not.toBe(second);
+	});
+});
+
+describe("desktop.apps: what a guest was given", () => {
+	test("is lost for another origin or a removed address, and kept for another path or name", async () => {
+		const c = caller();
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		const confirm = () => {
+			confirmed = true;
+		};
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		confirm();
+		const { id } = await c.desktop.apps.create({
+			title: "NAS",
+			url: "http://192.168.1.50:5000",
+			route: address,
+		});
+		const owner = { kind: "app", id } as const;
+		const give = () => {
+			const route = new RouteStore(db, () => 1)
+				.list()
+				.find((r) => r.owner.kind === "app") as GatewayRoute;
+			giveAccess(db, 1, "guest", route, {});
+		};
+		const has = () => mayOpen(db, "guest", owner);
+		give();
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5000/docs" });
+		confirm();
+		await c.desktop.apps.update({ id, route: { ...address, label: "disk" } });
+		expect(has()).toBe(true);
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5001" });
+		expect(has()).toBe(false);
+		give();
+		confirm();
+		await c.desktop.apps.update({ id, route: null });
+		expect(has()).toBe(false);
+		confirm();
+		await c.desktop.apps.update({ id, route: address });
+		expect(has()).toBe(false);
+	});
+});
+
+describe("desktop.apps: a desktop-only address that guests have", () => {
+	test("takes a sign-in with `widen` and the password, and nothing of the change without", async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const { id } = await caller().desktop.apps.create({
+			title: "NAS",
+			url: NAS,
+			route,
+		});
+		giveAccess(db, 1, "guest", appRoutes()[0] as GatewayRoute, {});
+		const change = (widen?: boolean) =>
+			caller().desktop.apps.update({
+				id,
+				title: "Disk",
+				route: { ...route, auth: "login" },
+				...(widen ? { widen } : {}),
+			});
+		await expect(change()).rejects.toThrow(
+			/the guests you gave this address get in.*widen: true/s,
+		);
+		await expect(change(true)).rejects.toThrow(/Confirm with your password/);
+		expect(appRoutes()[0]?.auth).toBe("neo");
+		expect(rows()[0]?.title).toBe("NAS");
+		confirmed = true;
+		await change(true);
+		expect(appRoutes()[0]?.auth).toBe("login");
+		expect(rows()[0]?.title).toBe("Disk");
+		expect(confirmed).toBe(false);
 	});
 });
 
@@ -1247,8 +1436,9 @@ describe("desktop.apps: routes that must not be left behind (R3 I1)", () => {
 		const link = await apps.create({ title: "NAS", url: NAS }, {});
 		// update() adds a route; the process dies before the row is updated
 		const realUpdate = db.update.bind(db);
-		db.update = (() => {
-			throw new Error("crash");
+		db.update = ((table: Parameters<typeof db.update>[0]) => {
+			if (table === desktopApp) throw new Error("crash");
+			return realUpdate(table);
 		}) as never;
 		await expect(
 			apps.update({ id: link.id, route: { ...route, auth: "none" } }, {}),
@@ -1619,6 +1809,55 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		await expect(second("neo")).resolves.toMatchObject({ title: "Beside" });
 	});
 
+	const told = /may treat a visitor as its owner/;
+	const tells = (id: string) =>
+		saveClient(
+			db,
+			1,
+			{ kind: "app", id },
+			{
+				name: "nas",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+				portsConfirmed: true,
+			},
+		);
+
+	test("a second address with sign-in that tells nobody takes the step once the first one tells", async () => {
+		tells((await made()).id);
+		const another = {
+			title: "Beside",
+			url: NAS,
+			route: { ...login, label: "beside" },
+		};
+		await expect(caller().desktop.apps.create(another)).rejects.toThrow(told);
+		expect(rows()).toHaveLength(1);
+		confirmed = true;
+		await caller().desktop.apps.create({ ...another, widen: true });
+		expect(confirmed).toBe(false);
+		expect(rows()).toHaveLength(2);
+	});
+
+	test("an open address beside a public name that tells takes the step", async () => {
+		db.insert(publicHostname)
+			.values({
+				id: "p-told",
+				kind: "machine",
+				machineId: "11111111-2222-4333-8444-555555555555",
+				machineHost: "192.168.1.50",
+				port: 8123,
+				hostname: "house.example.test",
+				zone: "example.test",
+				access: { mode: "access", emails: ["sam@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		db.insert(appPublic).values({ hostnameId: "p-told", tellApp: true }).run();
+		await expect(second("none")).rejects.toThrow(told);
+		expect(rows()).toHaveLength(0);
+		await expect(second("neo")).resolves.toMatchObject({ title: "Beside" });
+	});
+
 	test("the Assistant is refused whatever it sends; the panel goes on with widen and the password", async () => {
 		const app = await made();
 		const off = { id: app.id, route: null, widen: true };
@@ -1640,18 +1879,56 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		expect(appRoutes()).toEqual([]);
 	});
 
-	test("deleting it takes the panel session and no password", async () => {
+	test("nor does the Assistant open it beside itself, in any way, whatever it sends", async () => {
+		const app = await made();
+		confirmed = true;
+		const assistant = caller(true, {
+			assistant: { chatId: "c1" },
+		} as never).desktop.apps;
+		for (const call of [
+			() =>
+				assistant.create({
+					title: "Beside",
+					url: NAS,
+					route: { ...route, label: "beside", auth: "none" },
+					widen: true,
+				} as never),
+			() =>
+				assistant.update({
+					id: app.id,
+					url: "http://192.168.1.50:9999",
+					widen: true,
+				}),
+		])
+			await expect(call()).rejects.toSatisfy(isCode("FORBIDDEN"));
+		expect(confirmed).toBe(true);
+		expect(rows()).toHaveLength(1);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+	});
+
+	test("deleting it takes the owner's step: `widen` and the password", async () => {
 		const app = await made();
 		for (const over of [
 			{ assistant: { chatId: "c1" } },
 			{ apiToken: { id: "t1", scope: "control" } },
 		])
 			await expect(
-				caller(true, over as never).desktop.apps.delete({ id: app.id }),
-			).rejects.toThrow(/signed in to the panel.*starts without a sign-in/s);
-		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+				caller(true, over as never).desktop.apps.delete({
+					id: app.id,
+					widen: true,
+				}),
+			).rejects.toSatisfy(isCode("FORBIDDEN"));
+		await expect(caller().desktop.apps.delete({ id: app.id })).rejects.toThrow(
+			/added again would start without it.*widen: true/s,
+		);
 		confirmed = false;
-		await caller().desktop.apps.delete({ id: app.id });
+		await expect(
+			caller().desktop.apps.delete({ id: app.id, widen: true }),
+		).rejects.toThrow(/password/i);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+		confirmed = true;
+		await caller().desktop.apps.delete({ id: app.id, widen: true });
+		expect(confirmed).toBe(false);
 		expect(appRoutes()).toEqual([]);
 	});
 

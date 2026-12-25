@@ -28,6 +28,12 @@ export async function waitFor<T>(
 	}
 }
 
+const NODE = "/opt/neo/node/bin/node";
+/** The code the waiting page shows, read from neod's database in place of reading the page. */
+const READ_CODE =
+	"const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/var/lib/neo/neo.db',{readOnly:true});console.log(db.prepare('select code from login_approval_mark').get()?.code??'none')";
+const approval = (code: string) => ["neo", "device", "approve", code];
+
 /** `neo device approve` exits with this when no sign-in waits for an approval (apps/server/src/cli/exit.ts, EXIT.nothing). */
 const NOTHING_WAITING = 3;
 /**
@@ -44,7 +50,7 @@ const approveError = (r: Result) =>
 	);
 
 /**
- * What the owner does on the NUC for a device that waits for its approval: `neo device approve` (root's way to run the CLI, installed
+ * What the owner does on the NUC for a device that waits for its approval: `neo device approve <code>` (root's way to run the CLI, installed
  * by the release) inside the dev target. A device the server does not know yet waits for it after the password (docs/superpowers/specs/
  * sign-in-per-network-as-built.md), and every curl login of these tests is such a device. The approval row exists as soon as
  * `auth.login` answered, but the CLI is asked for up to `timeoutSeconds` anyway: it is tried again only while it says that nothing waits
@@ -54,7 +60,11 @@ const approveError = (r: Result) =>
 export function approveWaitingDevice(timeoutSeconds = 20): string {
 	const deadline = Date.now() + timeoutSeconds * 1000;
 	for (;;) {
-		const r = run(["neo", "device", "approve"], undefined, 60_000);
+		const read = run([NODE, "-e", READ_CODE], undefined, 60_000);
+		const r =
+			read.status === 0
+				? run(approval(read.out.trim()), undefined, 60_000)
+				: read;
 		if (r.status === 0) return r.out.trim();
 		if (!approveIsTransient(r) || Date.now() > deadline) throw approveError(r);
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
@@ -67,7 +77,11 @@ export async function approveWaitingDeviceAsync(
 ): Promise<string> {
 	const deadline = Date.now() + timeoutSeconds * 1000;
 	for (;;) {
-		const r = await runAsync(["neo", "device", "approve"], undefined, 60_000);
+		const read = await runAsync([NODE, "-e", READ_CODE], undefined, 60_000);
+		const r =
+			read.status === 0
+				? await runAsync(approval(read.out.trim()), undefined, 60_000)
+				: read;
 		if (r.status === 0) return r.out.trim();
 		if (!approveIsTransient(r) || Date.now() > deadline) throw approveError(r);
 		await sleep(250);

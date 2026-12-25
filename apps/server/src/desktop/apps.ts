@@ -26,6 +26,7 @@ import {
 	zoneOf,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
+import { homePlace, toldOpening } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
 import { desktopApp, publicHostname, stackExposure } from "../db/schema.js";
 import {
@@ -33,6 +34,7 @@ import {
 	assertOpeningAllowed,
 	assertStaysProtected,
 	protectedBy,
+	together,
 } from "../gateway/routes.js";
 import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import type { StackRow } from "../stacks/store.js";
@@ -472,6 +474,8 @@ export class DesktopApps {
 		request: RequestContext,
 		keepAuth: boolean,
 		allow?: AllowOpening,
+		/** The app was given another origin: what its address leads to is another app. */
+		elsewhere = false,
 	): Promise<GatewayRoute> {
 		const { gateway, targets } = this.requireGateway();
 		const cls = this.classify(url, request);
@@ -495,6 +499,9 @@ export class DesktopApps {
 			access: route.access,
 			// A route that exists keeps its choice here; a change goes through `setRouteAuth` (narrowing must be applied).
 			...(keepAuth ? {} : { auth: route.auth }),
+			...(elsewhere ? { elsewhere: true } : {}),
+			// a sign-in that lets guests in takes the owner's step, as beside an open way
+			...(allow ? { allow } : {}),
 		});
 	}
 
@@ -532,20 +539,24 @@ export class DesktopApps {
 			existing.upstream.port === to.port
 		)
 			return;
-		const beside = protectedBy(routes, owner, {
-			...to,
-			scheme: "http",
-			tlsInsecure: false,
-		});
-		assertOpeningAllowed(
-			beside
-				? {
-						what: `${beside.label} asks for sign-in with neod, and this address would reach it without that`,
-						label: beside.label,
-					}
-				: null,
-			allow,
+		const upstream = { ...to, scheme: "http" as const, tlsInsecure: false };
+		const nameless = toldOpening(
+			this.d.db,
+			routes,
+			homePlace(this.d.db, { owner, upstream }),
+			"this address",
+			{ owner },
 		);
+		const beside = protectedBy(routes, owner, upstream);
+		const found = beside
+			? {
+					what: `${beside.label} asks for sign-in with neod, and this address would reach it without that`,
+					label: beside.label,
+				}
+			: null;
+		// the one password covers both sentences
+		const [first, ...rest] = [found, nameless].filter((o) => o !== null);
+		assertOpeningAllowed(first ? together([first, ...rest]) : null, allow);
 	}
 
 	// ---- changes ----
@@ -604,15 +615,13 @@ export class DesktopApps {
 		const url = input.url ?? existing.url;
 		const urlChanged = url !== existing.url;
 		if (urlChanged) this.classify(url, request);
+		const elsewhere =
+			urlChanged && new URL(url).origin !== new URL(existing.url).origin;
 		// Before anything is stored: the route's access is applied last, and its refusal must not leave half a save.
 		if (input.route && existing.route)
 			assertStaysProtected(existing.route.auth, input.route.auth);
 		// Taking the address away, or to another place, leaves what it protected to whoever adds an address next.
-		if (
-			existing.route?.auth === "login" &&
-			(input.route === null ||
-				(urlChanged && new URL(url).origin !== new URL(existing.url).origin))
-		)
+		if (existing.route?.auth === "login" && (input.route === null || elsewhere))
 			assertOpeningAllowed(
 				{
 					what: `${existing.route.label} asks for sign-in with neod, and an address made after this change would be open`,
@@ -636,7 +645,15 @@ export class DesktopApps {
 					(existing.route.auth === "none" && input.route.auth === "neo"));
 			const keepAuth = existing.route !== null && !narrowing;
 			const put = await this.kept(
-				this.putRoute(existing.id, url, input.route, request, keepAuth, allow),
+				this.putRoute(
+					existing.id,
+					url,
+					input.route,
+					request,
+					keepAuth,
+					allow,
+					elsewhere,
+				),
 			);
 			notLive = put.notLive;
 			routeId = put.route.id;
@@ -657,6 +674,7 @@ export class DesktopApps {
 					request,
 					true,
 					allow,
+					elsewhere,
 				),
 			);
 			notLive = put.notLive;
@@ -683,10 +701,23 @@ export class DesktopApps {
 	}
 
 	/** Deletes the route first (so the name stops answering), then the row. */
-	async delete(id: string): Promise<DesktopApp> {
+	async delete(
+		id: string,
+		{ allow }: { allow?: AllowOpening } = {},
+	): Promise<DesktopApp> {
 		const existing = this.get(id);
 		const row = this.rowOf(id);
 		this.requireGatewayForRoute(row);
+		// nothing would be left to ask when the same app is added again: the step is taken now, as for a machine's address
+		if (existing.route?.auth === "login")
+			assertOpeningAllowed(
+				{
+					what: `${existing.route.label} asks for sign-in with neod, and the same app added again would start without it`,
+					label: existing.route.label,
+					instead: "leave it as it is",
+				},
+				allow,
+			);
 		if (row.routeId)
 			await this.d.gateway?.removeRoute({ kind: "app", id: existing.id });
 		this.d.db.delete(desktopApp).where(eq(desktopApp.id, id)).run();

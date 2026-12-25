@@ -9,9 +9,12 @@ import fastify, {
 	type FastifyRequest,
 } from "fastify";
 import type { GateAnswer, LoginGate } from "../app-login/gate.js";
+import type { PublicGate } from "../app-login/public-gate.js";
+import { STYLE_SOURCE } from "../app-login/style.js";
 import {
 	CHECK_PATH,
 	LOGIN_WELL_KNOWN,
+	PUBLIC_CHECK_PATH,
 	SVC_AUTH_LISTENER,
 	SVC_COOKIE,
 	SVC_WELL_KNOWN,
@@ -28,6 +31,8 @@ export interface ServiceAuthDeps {
 	audit: (reason: string, ip: string) => void;
 	/** Signing in to apps (feature `app-login`); without it a `login` address is refused. */
 	login?: LoginGate;
+	/** The check of a public address behind Cloudflare Access (feature `app-login`); without it there is none. */
+	publicGate?: PublicGate;
 	/** The network a request was made from, which a `login` address asks for. */
 	network?: (headers: IncomingHttpHeaders, ip: string) => Network;
 }
@@ -54,15 +59,22 @@ const sha256 = (text: string) =>
 function policyHeaders(
 	origins: readonly string[],
 	withScript: boolean,
+	/** A page of signing in: it carries the one stylesheet, and may be a page for any frame. */
+	signIn?: { anyFrame: boolean },
 ): Record<string, string> {
-	const ancestors = origins.length > 0 ? origins.join(" ") : "'none'";
+	const ancestors = signIn?.anyFrame
+		? "*"
+		: origins.length > 0
+			? origins.join(" ")
+			: "'none'";
+	const style = signIn ? `style-src ${STYLE_SOURCE}; ` : "";
 	const script = withScript
 		? `script-src 'sha256-${sha256(denyScript(origins))}'; `
 		: "";
 	return {
 		"cache-control": "no-store",
 		// style-src-attr: the pages of pages.ts are styled by style attributes only (no <style> block, no script of theirs)
-		"content-security-policy": `default-src 'none'; ${script}style-src-attr 'unsafe-inline'; frame-ancestors ${ancestors}`,
+		"content-security-policy": `default-src 'none'; ${script}${style}style-src-attr 'unsafe-inline'; frame-ancestors ${ancestors}`,
 		"x-content-type-options": "nosniff",
 		"referrer-policy": "no-referrer",
 	};
@@ -82,6 +94,8 @@ const header = (value: string | string[] | undefined): string | undefined =>
  * - `GET /.well-known/neo-desktop/enter?t=<ticket>&next=<path>` exchanges a ticket for the grant cookie.
  * - With `login`, `/check` of a `login` address also sends a page view without a grant to the sign-in host, names who
  *   signed in on its 2xx answer, and `/.well-known/neo-login/{callback,logout}` are served (`app-login/gate.ts`).
+ * - With `publicGate`, `GET /check/public` is Caddy's subrequest for a public address behind Cloudflare Access
+ *   (`app-login/public-gate.ts`).
  * - Everything else is 404.
  */
 export async function createServiceAuthApp(
@@ -95,6 +109,9 @@ export async function createServiceAuthApp(
 		http: { maxHeaderSize: 1024 * 1024 },
 		routerOptions: { maxParamLength: 200 },
 	});
+
+	/** The answers that are pages of signing in (`app-login/pages.ts`), made by a gate. */
+	const signInPages = new WeakMap<FastifyReply, { anyFrame: boolean }>();
 
 	app.addHook("onRequest", async (request, reply) => {
 		if (request.headers["x-neo-listener"] !== SVC_AUTH_LISTENER)
@@ -110,7 +127,7 @@ export async function createServiceAuthApp(
 		);
 		const withScript = reply.statusCode === 401 && page;
 		for (const [name, value] of Object.entries(
-			policyHeaders(deps.panelOrigins(), withScript),
+			policyHeaders(deps.panelOrigins(), withScript, signInPages.get(reply)),
 		))
 			reply.header(name, value);
 		return payload;
@@ -160,8 +177,11 @@ export async function createServiceAuthApp(
 			.send(page.plain);
 	};
 
-	const passOn = (reply: FastifyReply, answer: GateAnswer) =>
-		reply.code(answer.status).headers(answer.headers).send(answer.body);
+	const passOn = (reply: FastifyReply, answer: GateAnswer) => {
+		if (String(answer.headers["content-type"]).startsWith("text/html"))
+			signInPages.set(reply, { anyFrame: answer.anyFrame === true });
+		return reply.code(answer.status).headers(answer.headers).send(answer.body);
+	};
 
 	const check = async (
 		request: FastifyRequest,
@@ -174,7 +194,7 @@ export async function createServiceAuthApp(
 		if (!host || !HOST.test(host) || !method || upgrade === undefined)
 			return send(reply, 403, "bad-request", false);
 		const ip = clientIp(request);
-		const login = deps.login?.check({
+		const login = await deps.login?.check({
 			headers: request.headers,
 			host,
 			ip,
@@ -204,6 +224,22 @@ export async function createServiceAuthApp(
 	app.get(CHECK_PATH, (request, reply) =>
 		check(request, reply, header(request.headers["x-neo-uri"]) ?? ""),
 	);
+
+	app.get(PUBLIC_CHECK_PATH, async (request, reply) => {
+		const gate = deps.publicGate;
+		if (!gate) return send(reply, 404, "not-found", false);
+		const host = header(request.headers["x-forwarded-host"])?.toLowerCase();
+		if (!host || !HOST.test(host))
+			return send(reply, 403, "bad-request", false);
+		return passOn(
+			reply,
+			await gate.check({
+				headers: request.headers,
+				host,
+				ip: clientIp(request),
+			}),
+		);
+	});
 
 	app.get(`${SVC_WELL_KNOWN}enter`, async (request, reply) => {
 		const refuse = (reason: string) => {

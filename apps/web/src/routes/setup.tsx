@@ -45,10 +45,11 @@ function SetupPage() {
 	const [step, setStep] = useState<"password" | "approval" | "names">(
 		"password",
 	);
-	// The first browser is a new device like any other: the host approves it (its power button, or `sudo neo device approve`).
+	// The first browser is a new device like any other: the host approves it (its power button, or `sudo neo device approve <code>`).
 	const [approval, setApproval] = useState<{
 		challenge: string;
 		via: "button" | "cli";
+		code: string;
 		expiresAt: number;
 	}>();
 
@@ -106,6 +107,7 @@ function SetupPage() {
 			<ApprovalWait
 				challenge={approval.challenge}
 				via={approval.via}
+				code={approval.code}
 				expiresAt={approval.expiresAt}
 				onSignedIn={(me) => void signedIn(me)}
 				onExpired={() => void navigate({ to: "/login" })}

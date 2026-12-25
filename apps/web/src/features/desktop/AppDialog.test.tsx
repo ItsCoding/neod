@@ -1,10 +1,14 @@
 import type { DesktopApp, UrlContext } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
+import {
+	address as signInAddress,
+	list as signInList,
+} from "@/features/app-access/fixtures";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { AppDialog } from "./AppDialog";
@@ -21,12 +25,22 @@ const mocks = vi.hoisted(() => ({
 	addInternal: vi.fn(),
 	confirm: vi.fn(),
 	totp: vi.fn(),
+	signInList: vi.fn(),
+	signInGet: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
 		totp: { status: { query: mocks.totp } },
 		auth: { confirm: { mutate: mocks.confirm } },
+		network: {
+			gateway: {
+				route: {
+					list: { query: mocks.signInList },
+					get: { query: mocks.signInGet },
+				},
+			},
+		},
 		desktop: {
 			apps: {
 				check: { mutate: mocks.check },
@@ -114,6 +128,11 @@ beforeEach(() => {
 		candidates: [],
 	});
 });
+
+async function fillDevice(user: ReturnType<typeof userEvent.setup>) {
+	await user.type(name(), "Home Assistant");
+	await user.type(address(), "http://192.168.1.50:8123");
+}
 
 describe("Add app: the address as it is typed", () => {
 	it("says what an external address, an address of neod and a home device will do", async () => {
@@ -215,11 +234,6 @@ describe("Add app: a link", () => {
 });
 
 describe("Add app: routing a device through neod", () => {
-	async function fillDevice(user: ReturnType<typeof userEvent.setup>) {
-		await user.type(name(), "Home Assistant");
-		await user.type(address(), "http://192.168.1.50:8123");
-	}
-
 	it("offers 'Route through neod' by default, with a name from the app's name and the desktop-only choice", async () => {
 		const user = userEvent.setup();
 		renderDialog();
@@ -423,7 +437,7 @@ describe("Add app: routing a device through neod", () => {
 		expect(await screen.findByText(/Routes to/)).toBeTruthy();
 	});
 
-	it("cancelling the confirm dialog says why nothing happened", async () => {
+	it("cancelling the confirm dialog shows no error", async () => {
 		const user = userEvent.setup();
 		renderDialog();
 		await fillDevice(user);
@@ -431,9 +445,18 @@ describe("Add app: routing a device through neod", () => {
 		await user.click(primary("Check address"));
 		await screen.findByRole("dialog", { name: "Confirm it's you" });
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-		expect(
-			await screen.findByText(/Confirm your password to check this address/),
-		).toBeTruthy();
+		await vi.waitFor(() =>
+			expect(
+				screen.queryByRole("dialog", { name: "Confirm it's you" }),
+			).toBeNull(),
+		);
+		await vi.waitFor(() =>
+			expect((primary("Check address") as HTMLButtonElement).disabled).toBe(
+				false,
+			),
+		);
+		expect(screen.queryByText(/Confirm your password to/)).toBeNull();
+		expect(screen.queryByText("Not saved")).toBeNull();
 		expect(mocks.check).toHaveBeenCalledTimes(1);
 	});
 
@@ -454,6 +477,28 @@ describe("Add app: routing a device through neod", () => {
 });
 
 describe("Add app: stacks that could get an address", () => {
+	it("a cancelled password for 'Make available' shows no error", async () => {
+		const user = userEvent.setup();
+		mocks.sources.mockResolvedValue({
+			publicNames: [],
+			direct: [],
+			candidates: [{ stack: "media_server", service: "web", port: 8096 }],
+		});
+		mocks.addInternal.mockRejectedValue(confirmRequiredError());
+		renderDialog();
+		const make = async () =>
+			screen.getByRole("button", {
+				name: "Make available in the desktop",
+			}) as HTMLButtonElement;
+		await screen.findByText("From your stacks");
+		await user.click(await make());
+		await screen.findByRole("dialog", { name: "Confirm it's you" });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await vi.waitFor(async () => expect((await make()).disabled).toBe(false));
+		expect(screen.queryByText(/Confirm your password to/)).toBeNull();
+		expect(document.body.textContent).not.toContain("cancelled");
+	});
+
 	it("lists them and 'Make available' publishes with auth neod (the confirm step applies)", async () => {
 		const user = userEvent.setup();
 		mocks.sources.mockResolvedValue({
@@ -693,6 +738,146 @@ describe("Edit app", () => {
 	});
 });
 
+describe("Edit app: sign-in for apps (app-login)", () => {
+	const routed: DesktopApp = {
+		...SAVED,
+		route: {
+			routeId: "cccccccccccc",
+			label: "nas",
+			origin: "https://nas.lab.example.test",
+			auth: "neo",
+			access: { kind: "any" },
+			tlsInsecure: false,
+			ip: "192.168.1.50",
+			port: 8123,
+			scheme: "http",
+			disabled: null,
+		},
+	};
+	const stored = () =>
+		signInAddress({
+			id: "cccccccccccc",
+			label: "nas",
+			owner: { kind: "app", id: SAVED.id },
+			auth: "login",
+			ports: { seen: false, direct: [] },
+		});
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue([
+			"desktop",
+			"desktop.services",
+			"gateway",
+			"app-login",
+		]);
+		mocks.signInList.mockImplementation(async () => signInList(stored()));
+		mocks.signInGet.mockImplementation(async () => stored());
+	});
+
+	it("shows the badges and the sign-in settings instead of the choice", async () => {
+		renderDialog({ app: routed });
+		expect(
+			await screen.findByRole("button", { name: "Sign-in settings" }),
+		).toBeTruthy();
+		expect(
+			await screen.findByRole("button", { name: "Sign in with neod" }),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("combobox", { name: "Who may open it" }),
+		).toBeNull();
+		await userEvent
+			.setup()
+			.click(screen.getByRole("button", { name: "Sign-in settings" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Edit nas" }),
+		).toBeTruthy();
+	});
+
+	it("saving after the sign-in dialog keeps what it saved", async () => {
+		const user = userEvent.setup();
+		// the list of apps still says "neo": the sign-in was saved after this dialog opened
+		renderDialog({ app: routed });
+		await screen.findByRole("button", { name: "Sign-in settings" });
+		await user.clear(name());
+		await user.type(name(), "Renamed");
+		await user.click(primary("Save"));
+		await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
+		expect(mocks.update.mock.calls[0]?.[0].route.auth).toBe("login");
+	});
+
+	it("saves nothing when what the address asks cannot be read", async () => {
+		const user = userEvent.setup();
+		mocks.signInGet.mockRejectedValue(
+			trpcError("No such address", "NOT_FOUND"),
+		);
+		renderDialog({ app: routed });
+		await screen.findByRole("button", { name: "Sign-in settings" });
+		await user.click(primary("Save"));
+		expect(await screen.findByText("No such address")).toBeTruthy();
+		expect(mocks.update).not.toHaveBeenCalled();
+	});
+
+	it("a removal the sign-in asks the password for: cancelled, it shows no error and advises nothing", async () => {
+		const user = userEvent.setup();
+		mocks.update.mockImplementation(async (input) => {
+			if (!input.widen)
+				throw trpcError(
+					"nas asks for sign-in with neod, and an address made after this change would be open. Send widen: true (your password is asked), or open nas itself first with `sudo neo gateway route-auth nas none` on the server.",
+					"INVALID",
+				);
+			return routed;
+		});
+		renderDialog({ app: routed });
+		await user.click(
+			await screen.findByRole("radio", { name: /Open in a browser tab/ }),
+		);
+		await user.click(primary("Save"));
+		await screen.findByRole("dialog", { name: "Confirm it's you" });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await vi.waitFor(() =>
+			expect(
+				screen.queryByRole("dialog", { name: "Confirm it's you" }),
+			).toBeNull(),
+		);
+		// the refusal has arrived at the dialog by now
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(screen.queryByText("Not saved")).toBeNull();
+		expect(document.body.textContent).not.toContain("Send widen");
+		expect(document.body.textContent).not.toContain("No sign-in at neod");
+		expect(mocks.update).toHaveBeenCalledOnce();
+	});
+
+	it("an address that is not reached is reported without advice to open the app", async () => {
+		const user = userEvent.setup();
+		mocks.update.mockRejectedValue(
+			trpcError("192.168.1.50 does not answer.", "BAD_REQUEST"),
+		);
+		renderDialog({ app: routed });
+		await user.click(
+			await screen.findByRole("radio", { name: /Open in a browser tab/ }),
+		);
+		await user.click(primary("Save"));
+		expect(
+			await screen.findByText("192.168.1.50 does not answer."),
+		).toBeTruthy();
+		expect(document.body.textContent).not.toContain("No sign-in at neod");
+	});
+
+	it("keeps the choice for a new app and for an app without the feature", async () => {
+		mocks.features.mockResolvedValue([
+			"desktop",
+			"desktop.services",
+			"gateway",
+		]);
+		renderDialog({ app: routed });
+		expect(await screen.findByLabelText("Who may open it")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "Sign-in settings" }),
+		).toBeNull();
+		expect(mocks.signInList).not.toHaveBeenCalled();
+	});
+});
+
 describe("Edit app: accessibility of the icon and Open in controls", () => {
 	it("has no violations for a routed app", async () => {
 		const routed: DesktopApp = {
@@ -713,5 +898,91 @@ describe("Edit app: accessibility of the icon and Open in controls", () => {
 		renderDialog({ app: routed });
 		await screen.findByLabelText("Open in");
 		expect((await axe(screen.getByRole("dialog"))).violations).toEqual([]);
+	});
+});
+
+describe("Add and edit app: a save that would open an app beside its sign-in", () => {
+	const WHAT =
+		"wiki.lab.example.test asks for sign-in with neod, and nas would be open beside it";
+	const refusing = async (input: { widen?: boolean }) => {
+		if (!input.widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or switch that sign-in off first.`,
+				"INVALID",
+			);
+		return SAVED;
+	};
+
+	/** The question names what would open; after the password the same call runs once more, with `widen`. */
+	async function confirms(
+		user: ReturnType<typeof userEvent.setup>,
+		call: typeof mocks.create,
+	) {
+		const question = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		expect(within(question).getByText(`${WHAT}.`)).toBeTruthy();
+		expect(call).toHaveBeenCalledTimes(1);
+		await user.type(within(question).getByLabelText("Password"), "pw");
+		await user.click(within(question).getByRole("button", { name: "Confirm" }));
+		await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+		expect(call.mock.calls[1]?.[0]).toEqual({
+			...(call.mock.calls[0]?.[0] as object),
+			widen: true,
+		});
+	}
+
+	it("a new app", async () => {
+		mocks.create.mockImplementation(refusing);
+		const user = userEvent.setup();
+		const { onSaved } = renderDialog();
+		await fillDevice(user);
+		await user.click(primary("Check address"));
+		await screen.findByText(/Routes to 192.168.1.50:8123/);
+		await user.click(primary("Add app"));
+		await confirms(user, mocks.create);
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+	});
+
+	it("a change of a routed app", async () => {
+		mocks.update.mockImplementation(refusing);
+		const user = userEvent.setup();
+		const { onSaved } = renderDialog({
+			app: {
+				...SAVED,
+				route: {
+					routeId: "cccccccccccc",
+					label: "nas",
+					origin: "https://nas.lab.example.test",
+					auth: "neo",
+					access: { kind: "any" },
+					tlsInsecure: false,
+					ip: "192.168.1.50",
+					port: 8123,
+					scheme: "http",
+					disabled: null,
+				},
+			},
+		});
+		await user.click(await screen.findByRole("button", { name: "Save" }));
+		await confirms(user, mocks.update);
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+	});
+
+	it("a stack's service made available in the desktop", async () => {
+		mocks.sources.mockResolvedValue({
+			publicNames: [],
+			direct: [],
+			candidates: [{ stack: "media", service: "web", port: 8096 }],
+		});
+		mocks.addInternal.mockImplementation(refusing);
+		const user = userEvent.setup();
+		renderDialog();
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Make available in the desktop",
+			}),
+		);
+		await confirms(user, mocks.addInternal);
 	});
 });

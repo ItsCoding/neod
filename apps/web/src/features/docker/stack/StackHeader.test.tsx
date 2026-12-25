@@ -301,6 +301,25 @@ describe("StackHeader as a hero card", () => {
 	});
 });
 
+describe("StackHeader address pills", () => {
+	it("lets their row shrink to the card, so a long address is cut off and not run off a phone", async () => {
+		renderHeader(
+			{
+				...JELLYFIN_DETAIL,
+				publicHostnames: [
+					"films-and-series-for-the-whole-family-and-their-friends.example.test",
+				],
+			},
+			PHONE,
+		);
+		const hero = await heroOf();
+		const pill = within(hero).getByRole("link", { name: /films-and-series/ });
+		const row = pill.closest(".dkr-hsub") as HTMLElement;
+		// without it a flex child is never narrower than its longest unbroken text
+		expect(row.style.minWidth).toBe("0px");
+	});
+});
+
 describe("StackHeader icon", () => {
 	const withIcon = (kind: "own" | "store") => ({
 		...JELLYFIN_DETAIL,
