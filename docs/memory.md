@@ -233,30 +233,54 @@ what a fact replaced, with the date.
 - A monthly limit, 10 dollars unless you change it. At the limit nothing more is sent until the next month or until you raise
   it. The model is the one neod uses for the Assistant by default; you can choose another.
 - **"Only facts" folders:** their text waits on neod, sealed, only until the facts are drawn and is then deleted, after 24
-  hours at the latest, drawn or not. It is in no search, no export and no backup. These facts keep no quoted sentence.
+  hours at the latest, drawn or not. It is in no search, no export and no backup. These facts keep no quoted sentence beside
+  them; a fact marked **You said** is itself your sentence, and stays.
+- Switching `memory` off deletes the text that still waits, when neod starts.
 
 ### How far a fact is trusted
 
-- **You said** (or you wrote it): neod found the quoted words in a message you typed, and they say most of what the fact says.
-- **Seen in a session:** there is a sentence it comes from, but neod could not take it as your own words: it stands in an
-  answer, an output or pasted text, or what you typed is too short or says too little of the fact.
-  It is trusted no more than a guess, and it stays "seen" also when the quoted sentence is no longer kept. No new session is
-  told it until you confirm it with **It is true** on the fact's page.
-- **Guess:** no sentence in the conversation was found for it.
+**What neod tells a new session as your word is your word.** A model that notes something (the drawing, the Assistant, or
+Claude in a session) writes its own wording. neod does not pass that wording on as yours:
 
-Whether you typed something is decided by how it arrived, never by what it claims about itself. The check of the quote
-compares words, it does not understand them: a quote can be real and the fact still wrong.
+- **You said:** neod found one sentence that you typed and that carries the whole fact. That sentence, word for word and with
+  its date, is the fact, and it is what sessions are told. The model's wording is at most a title beside it on the screen.
+- **Seen in a conversation:** there is a sentence it comes from, but it is not enough to speak for you. This is so when the
+  sentence stands in an answer, an output or pasted text; when it is a question; when the fact has a name, a number, a "not"
+  or another telling word that your sentence does not have (or your sentence a "not" that the fact does not have); or when
+  what you typed is too short or too long to quote. No new session is told it until you confirm it with **It is true** on the
+  fact's page.
+- **Guess:** no sentence in the conversation was found for it. Search and the memory tools find it, marked as a guess.
+- **Written by you:** what you write or correct in neod, confirm with **It is true**, or type as `/neo-remember`.
 
-Only what you said or wrote is told to a new session: at its start Claude Code gets up to 4,000 characters of such facts of
-the project, marked as notes from earlier work. Claude can look further with the memory tools, which show every level and say
-which it is. **No fact gives a permission.** Facts are text to read, not instructions.
+Whether you typed something is decided by how it arrived, never by what it claims about itself. What you paste or drag into
+the Assistant's message box does not count as typed, nor does pasted text in Claude Code. The rule is strict on purpose: it
+compares words and does not understand them, so it rather says "seen" for something you did say.
+
+Each fact's page says which way it came in: you typed `/neo-remember`, you wrote it on the page, Claude or the Assistant
+noted it from your words, or neod drew it from a conversation.
+
+At its start Claude Code gets up to 4,000 characters of the facts of the project that are yours in this sense, marked as
+notes from earlier work. Claude can look further with the memory tools, which show every level and say which it is.
+
+**No fact gives a permission.** Facts are text to read, not instructions. A fact that reads like a permission ("you may …",
+"no need to ask", "skip the checks"), also one you said, is told to no model until you have confirmed it: not at the start of
+a session, not through the memory tools and not in the Assistant's notes. It is listed under **For you to look at**. The
+check knows common English and German wordings, not every way to say it.
 
 ### A fact that is wrong
 
 The Facts page lists every fact with its source. **Mark wrong** takes it out and brings back what it had replaced; neod does not
 take it again. You can also correct its text, add facts, pin them or delete them, and put another fact of the project in its
-place (**Replace with…**), which is also how two that say the same become one. A fact that speaks against what you said, or
+place (**Replace with…**), which is also how two that say the same become one. A fact that speaks against what you wrote, or
 that reads like a permission, is listed for you to look at.
+
+- **A new wording makes the fact yours**, and sessions are told it. Changing only its kind changes nothing else.
+- A model can put a newer fact in the place of an older one only where the older one is trusted no more than the new one, and
+  never in the place of one you wrote: that is listed for you as a contradiction.
+- **A deleted fact does not come back by itself:** not when the conversation goes on, not from being drawn or remembered
+  again, and not after a restore of neod. neod keeps a keyed mark to know it again, no words. The same thing said in other
+  words, in a new message, can become a fact again. When you delete a fact that had replaced another, the older one counts
+  again.
 
 In a chat, the Assistant can correct or delete **any** fact, also one you wrote, when you ask it to. Each change is its own
 card: the fact as it is, what becomes of it, its project and who said it, and nothing happens until you click Allow. There is
@@ -273,6 +297,9 @@ the ones marked wrong) and your Assistant chats and shows them above the convers
 a hit opens the fact or the chat. A chat belongs to no project and no computer, so those two filters leave chats out, and a
 kind of message leaves out both; the kinds **Facts** and **Assistant chats** show only those. Computers are given neither by
 this search.
+
+Hits that none of your words stand in are only the nearest neod has; they are shown apart, under **Not an exact match**.
+Where not all hits are shown, the page says how many there are.
 
 - A word is found wherever it stands. A search by meaning also finds what says the same in other words, in German and
   English. Of a very long output, only the beginning and the end are found by meaning; words find all of it.
@@ -357,8 +384,9 @@ ask for your password.
 - **The keep time deletes conversations only.** Facts stay. A fact drawn from a conversation that goes loses its quoted
   sentence; one you wrote or asked neod to remember keeps it. Delete facts on the Facts page if you want them gone. A drawn
   fact counts as drawn also after you said it is true.
-- Copies that the Assistant's memory tools put into a chat are replaced by a short note that they were removed. What the
-  Assistant wrote in its own words stays, and so does a fact of no project that mentions a deleted project.
+- Copies that the Assistant's memory tools put into a chat are replaced by a short note that they were removed. This also
+  holds when you delete a single fact. What you or the Assistant wrote in a chat stays, and so does a fact of no project that
+  mentions a deleted project.
 - **Older encrypted backups of neod still contain it** (names, answers, keys, facts and conversations), each for as long as that backup
   is kept. That can be much longer than the schedule's rule says: one you keep until you delete it stays, the newest backup that
   has all conversations stays while later ones lack some, and while the backup of neod is off, none goes by itself. To be rid of
@@ -390,7 +418,8 @@ not replace them. The same holds for both places:
 
 - **Only what is missing is put back.** A file that is there is never written over; where it holds more than the older
   database counts, the newer messages count again.
-- **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup.
+- **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup. Facts you marked wrong or
+  that had ended since then are that again. A wording you corrected and facts you confirmed after the backup are lost with it.
 - **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
   conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.
   **No** leaves the files as they are and takes conversations without a file out of the lists. Until you answer, nothing is
