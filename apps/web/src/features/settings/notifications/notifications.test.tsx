@@ -432,6 +432,41 @@ describe("Settings > Notifications > Claude Code sessions", () => {
 	});
 });
 
+describe("Settings > Notifications > Reminders of to-dos", () => {
+	beforeEach(() => mockViewport(true));
+	const found = () =>
+		screen.findByRole("region", { name: "Reminders of to-dos" });
+
+	it("switches them, and says push needs a device", async () => {
+		api.features.list.query.mockResolvedValue(["home", "notes"]);
+		const user = userEvent.setup();
+		renderIn(<NotificationsPage />);
+		const card = await found();
+		expect(
+			within(card).getByText("Turn on push on a device first"),
+		).toBeTruthy();
+		await user.click(
+			within(card).getByRole("switch", { name: "A to-do is due" }),
+		);
+		await waitFor(() =>
+			expect(api.notifications.events.set.mutate).toHaveBeenCalledWith({
+				event: "notes.reminder",
+				enabled: false,
+			}),
+		);
+	});
+
+	it("is not shown without the notes feature", async () => {
+		api.features.list.query.mockResolvedValue(["home"]);
+		renderIn(<NotificationsPage />);
+		await screen.findByRole("region", { name: "Delivery log" });
+		await waitFor(() => expect(api.features.list.query).toHaveBeenCalled());
+		expect(
+			screen.queryByRole("region", { name: "Reminders of to-dos" }),
+		).toBeNull();
+	});
+});
+
 describe("Backups > Settings > Notifications card", () => {
 	beforeEach(() => mockViewport(true));
 
