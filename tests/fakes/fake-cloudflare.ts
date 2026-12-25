@@ -36,6 +36,8 @@ export interface FakeToken {
 	accessEdit?: boolean;
 	/** Account > Access: Organizations, Identity Providers, and Groups: Read. */
 	accessOrgRead?: boolean;
+	/** Account > Access: Identity Providers: Edit (or the wider one): adds, changes and deletes login methods. */
+	idpEdit?: boolean;
 }
 
 export interface FakeRecord {
@@ -153,6 +155,8 @@ export interface FakeCloudflare {
 	failCreate: Set<string>;
 	/** Make the next requests with this `METHOD path-prefix` answer 500 (consumed one by one). */
 	failNext: Array<{ method: string; path: string }>;
+	/** As `failNext`, but the call is carried out first: an answer that got lost on the way back. */
+	failAfter: Array<{ method: string; path: string }>;
 	/** Every record that was ever created, whether or not it was deleted again. */
 	created: FakeRecord[];
 	requests: Array<{ method: string; path: string; authorization: string }>;
@@ -254,6 +258,7 @@ export async function startFakeCloudflare(
 			tunnelEdit: true,
 			accessEdit: true,
 			accessOrgRead: true,
+			idpEdit: true,
 			...flags,
 		});
 	const records = new Map<string, FakeRecord[]>();
@@ -262,6 +267,7 @@ export async function startFakeCloudflare(
 	const failDelete = new Set<string>();
 	const failCreate = new Set<string>();
 	const failNext: FakeCloudflare["failNext"] = [];
+	const failAfter: FakeCloudflare["failAfter"] = [];
 	const created: FakeRecord[] = [];
 	const requests: FakeCloudflare["requests"] = [];
 	let keys: SigningKey[] = [newKey()];
@@ -345,12 +351,17 @@ export async function startFakeCloudflare(
 				path: req.url ?? "",
 				authorization,
 			});
+			let lost = false;
 			const send = (
 				status: number,
 				result: unknown,
 				success = status < 400,
 				message = "request failed",
 			) => {
+				if (lost) {
+					lost = false;
+					return send(500, null, false, "internal error");
+				}
 				res.writeHead(status, { "content-type": "application/json" });
 				res.end(
 					JSON.stringify({
@@ -379,6 +390,13 @@ export async function startFakeCloudflare(
 			if (failure >= 0) {
 				failNext.splice(failure, 1);
 				return send(500, null, false, "internal error");
+			}
+			const after = failAfter.findIndex(
+				(f) => f.method === method && url.pathname.includes(f.path),
+			);
+			if (after >= 0) {
+				failAfter.splice(after, 1);
+				lost = true;
 			}
 			const token = tokens.get(authorization.replace(/^Bearer /, ""));
 			const path = url.pathname.replace(/^\/client\/v4/, "");
@@ -605,6 +623,35 @@ export async function startFakeCloudflare(
 				if (token.accessOrgRead === false) return denied();
 				return send(200, idps);
 			}
+			if (
+				sub === "/access/identity_providers" ||
+				sub.startsWith("/access/identity_providers/")
+			) {
+				const id = sub.split("/")[3];
+				const at = idps.findIndex((i) => i.id === id);
+				if (method === "GET") {
+					if (token.accessOrgRead === false) return denied();
+				} else if (token.idpEdit === false) return denied();
+				if (id !== undefined && at < 0)
+					return send(404, null, false, "identity provider not found");
+				if (method === "GET") return send(200, idps[at]);
+				if (method === "DELETE" && id !== undefined) {
+					idps.splice(at, 1);
+					return send(200, { id });
+				}
+				// PUT replaces what is there: a field that is left out is gone.
+				const input = json();
+				const entry: FakeIdp = {
+					id: id ?? hex(16),
+					name: String(input.name),
+					type: String(input.type),
+					config: input.config as Record<string, unknown>,
+				};
+				if (method === "PUT" && id !== undefined) idps[at] = entry;
+				else if (method === "POST" && id === undefined) idps.push(entry);
+				else return send(405, null, false, "method not allowed");
+				return send(method === "POST" ? 201 : 200, entry);
+			}
 			if (sub === "/access/apps" || sub.startsWith("/access/apps/")) {
 				if (token.accessEdit === false) return denied();
 				if (sub === "/access/apps" && method === "GET") {
@@ -716,6 +763,7 @@ export async function startFakeCloudflare(
 		failDelete,
 		failCreate,
 		failNext,
+		failAfter,
 		created,
 		requests,
 		rotateKey(keepOld = false) {
