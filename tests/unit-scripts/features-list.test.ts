@@ -251,6 +251,14 @@ describe("the stage's feature migration, executed", () => {
 			.filter((n) => !names.includes(n))
 			.join(",");
 
+	test("of two NEO_FEATURES lines the last one counts, as for systemd", () => {
+		const { after } = runStage(
+			`NEO_FEATURES=home,files,desktop\nNEO_FEATURES=home,settings\nNEO_FEATURES_OFFERED=${all}\n`,
+		);
+		expect(after.match(/^NEO_FEATURES=.*$/gm)).toEqual([
+			"NEO_FEATURES=home,settings,desktop",
+		]);
+	});
 	test("a fresh install gets the Desktop view", () => {
 		expect(featuresAfter(null)).toBe(all);
 		expect(all.split(",")).toEqual(expect.arrayContaining(DESKTOP));
