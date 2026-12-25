@@ -1,0 +1,17 @@
+# The libraries behind the sign-ins, watched every week. Their versions stay exact: tests/conformance/README.md says what to
+# do with an update.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "oidc-provider"
+      - dependency-name: "koa"
+      - dependency-name: "jose"
+      - dependency-name: "@simplewebauthn/*"
+    versioning-strategy: increase
+    commit-message:
+      prefix: chore
+      include: scope
