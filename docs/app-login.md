@@ -57,9 +57,9 @@ while you are at home it does not open: use a tab.
 Only a path written plainly counts as an open path: with `%` escapes, `.` or `..` parts or doubled slashes it is not one.
 
 Whatever makes an address let more in needs `widen: true` and your password: opening it, making it desktop-only, no longer
-asking a passkey, letting the home network pass, adding an open path. An old browser tab, a renamed address and a deploy of
-the stack never open it. If you cannot open an address from the panel: `sudo neo gateway route-auth <name> none` on the
-server does, and prints what it was before.
+asking a passkey, letting the home network pass, adding an open path, no longer telling the app who signed in. An old
+browser tab, a renamed address and a deploy of the stack never open it. If you cannot open an address from the panel: `sudo neo gateway route-auth <name> none` on the
+server does, and prints what it was before (see below for an app that is told who signed in).
 
 The same holds for what would open such an app beside its address: removing the address, or moving it to another service or
 another custom app's address; adding an open address for the same service, machine or custom app, or pointing one there; and
@@ -381,6 +381,13 @@ the change. A change made with the command line is loaded within a minute.
 Such an app may take a request without a name for its owner's. So these take your password too, as `tell off` does, and
 an API token or the Assistant cannot make them: removing a told name or pointing it at another service, port or machine,
 and adding, switching on or pointing beside it a name that is not told (in the calls: `widen: true`).
+
+The same holds for an address at home that tells the app. Your password is asked to switch "Tell the app" off, and to add
+beside a told address or name one that tells nothing: an address with sign-in, an open address, a direct port or a public
+name. An address for the neod desktop only is just you and asks nothing. An address at home does not begin to tell while
+a public address for anyone leads to the same app. On the server, `sudo neo gateway route-auth <name> none` asks for
+`--yes` where it would open such an app.
+
 "Beside" means the same service and port. A service that also answers on a second port can be given a name there that
 does not tell the app, behind Access or, where no address asks for sign-in at that port, for anyone, and nothing is asked.
 

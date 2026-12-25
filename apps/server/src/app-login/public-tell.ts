@@ -49,6 +49,7 @@ export function stateOfRow(
 		machineId: row.machineId,
 		service: row.service,
 		port: row.port,
+		host: row.machineHost,
 		hostname: row.hostname,
 		// (a stored value neod cannot read counts as the closed kind)
 		mode: AccessPolicy.safeParse(row.access).data?.mode ?? "access",

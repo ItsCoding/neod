@@ -26,6 +26,7 @@ import {
 	zoneOf,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
+import { homePlace, toldOpening } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
 import { desktopApp, publicHostname, stackExposure } from "../db/schema.js";
 import {
@@ -33,6 +34,7 @@ import {
 	assertOpeningAllowed,
 	assertStaysProtected,
 	protectedBy,
+	together,
 } from "../gateway/routes.js";
 import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import type { StackRow } from "../stacks/store.js";
@@ -537,20 +539,24 @@ export class DesktopApps {
 			existing.upstream.port === to.port
 		)
 			return;
-		const beside = protectedBy(routes, owner, {
-			...to,
-			scheme: "http",
-			tlsInsecure: false,
-		});
-		assertOpeningAllowed(
-			beside
-				? {
-						what: `${beside.label} asks for sign-in with neod, and this address would reach it without that`,
-						label: beside.label,
-					}
-				: null,
-			allow,
+		const upstream = { ...to, scheme: "http" as const, tlsInsecure: false };
+		const nameless = toldOpening(
+			this.d.db,
+			routes,
+			homePlace(this.d.db, { owner, upstream }),
+			"this address",
+			{ owner },
 		);
+		const beside = protectedBy(routes, owner, upstream);
+		const found = beside
+			? {
+					what: `${beside.label} asks for sign-in with neod, and this address would reach it without that`,
+					label: beside.label,
+				}
+			: null;
+		// the one password covers both sentences
+		const [first, ...rest] = [found, nameless].filter((o) => o !== null);
+		assertOpeningAllowed(first ? together([first, ...rest]) : null, allow);
 	}
 
 	// ---- changes ----

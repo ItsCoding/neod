@@ -42,7 +42,8 @@ describe("an address that guests have", () => {
 			{ name: "Robin", email: "robin@example.com", shortName: "robin" },
 			{},
 		);
-		const plan = () => planSignIn(db, route, { id: route.id, auth: "login" });
+		const plan = () =>
+			planSignIn(db, route, { id: route.id, auth: "login" }, []);
 		return { db, route, id, plan };
 	}
 

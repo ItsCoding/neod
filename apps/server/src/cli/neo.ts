@@ -56,6 +56,7 @@ import {
 	toldFields,
 } from "../app-login/public-tell.js";
 import { identityHeld } from "../app-login/settings.js";
+import { homePlace, toldAt, toldSentence } from "../app-login/told.js";
 import { writeAudit } from "../auth/audit.js";
 import { createDevices } from "../auth/devices.js";
 import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
@@ -110,7 +111,7 @@ import {
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
-const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | signin sign-out-database <file> | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
+const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | signin sign-out-database <file> | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none [--yes] | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -382,7 +383,13 @@ export function ensureDefaultSshKey(
 }
 
 /** `gateway route-auth <label> none`: opens one address, and says what it asked before. */
-function openAddress(db: Db, now: number, label: string, io: CliIo): number {
+function openAddress(
+	db: Db,
+	now: number,
+	label: string,
+	yes: boolean,
+	io: CliIo,
+): number {
 	const routes = new RouteStore(db, () => now);
 	const route = routes.list().find((r) => r.label === label);
 	// a stack keeps the choice in its own row too, and alone while the name is switched off
@@ -403,6 +410,31 @@ function openAddress(db: Db, now: number, label: string, io: CliIo): number {
 	if (was === "none" && (name?.auth ?? "none") === "none") {
 		io.out(`${label}: already none; nothing to do.`);
 		return EXIT.done;
+	}
+	// open, it names nobody: where that reaches an app that is told who is there, the owner says so
+	const owner =
+		route?.owner ??
+		(name
+			? ({ kind: "stack", id: name.stackId, slot: name.id } as const)
+			: undefined);
+	if (!yes && owner) {
+		const tells = storedClient(db, owner)?.policy.tellApp === true;
+		const told = toldAt(
+			db,
+			routes.list(),
+			homePlace(db, { owner, upstream: route?.upstream }),
+			{ owner },
+		);
+		const warning = tells
+			? `${label} tells its app who signed in. Open, it tells nobody, and the app may treat a visitor as its owner.`
+			: told
+				? `${toldSentence(told, label)}.`
+				: null;
+		if (warning !== null) {
+			io.err(warning);
+			io.err("To open it all the same, run the command again with --yes.");
+			return EXIT.failed;
+		}
 	}
 	if (name)
 		db.update(stackExposure)
@@ -1138,14 +1170,14 @@ export async function runNeo(
 	if (
 		command === "gateway" &&
 		sub === "route-auth" &&
-		rest.length === 2 &&
-		rest[1] === "none"
+		rest[1] === "none" &&
+		(rest.length === 2 || (rest.length === 3 && rest[2] === "--yes"))
 	) {
 		// The way out when an address cannot be opened from the panel: from the host itself (root).
 		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
 		try {
 			runMigrations(db);
-			return openAddress(db, now(), rest[0] ?? "", io);
+			return openAddress(db, now(), rest[0] ?? "", rest.length === 3, io);
 		} catch (error) {
 			io.err(error instanceof Error ? error.message : "The command failed.");
 			return EXIT.failed;

@@ -1446,6 +1446,77 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		expect(asked).toBe(1);
 	});
 
+	const TOLD = /may treat a visitor as its owner/;
+	/** `blog` tells its app who signed in. */
+	const tells = (slot: string) =>
+		saveClient(
+			h.db,
+			h.now.value,
+			{
+				kind: "stack",
+				id: h.service.store.byName("blog")?.id ?? "",
+				slot,
+			},
+			{
+				name: "blog",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+				portsConfirmed: true,
+			},
+		);
+
+	test("beside an address that tells, a name that tells nothing takes the step", async () => {
+		const { login, open } = await guarded();
+		tells(login);
+		const before = await names();
+		for (const call of [
+			// with sign-in too: its visitors would arrive with no name
+			() => addName("blog", { label: "second", auth: "login" }),
+			() => publishing.updateInternal({ name: "blog", id: login, port: 8081 }),
+		])
+			await expect(call()).rejects.toThrow(TOLD);
+		expect(await names()).toEqual(before);
+		const asked: string[] = [];
+		const allow = ({ what }: { what: string }) => {
+			asked.push(what);
+		};
+		await publishing.addInternal(
+			{
+				name: "blog",
+				label: "second",
+				service: "web",
+				port: 8080,
+				auth: "login",
+			},
+			{ allow },
+		);
+		expect(asked).toEqual([
+			"At blog the app knows who is there. At second neod tells it no name, and it may treat a visitor as its owner",
+		]);
+		// another port is another app
+		asked.length = 0;
+		await publishing.updateInternal(
+			{ name: "blog", id: open, port: 8082 },
+			{ allow },
+		);
+		expect(asked).toEqual([]);
+	});
+
+	test("beside a public name that tells, an open address or a direct port takes the step", async () => {
+		await guarded();
+		openName();
+		h.db
+			.update(publicHostname)
+			.set({ access: { mode: "access", emails: ["sam@example.com"] } })
+			.run();
+		h.db.insert(appPublic).values({ hostnameId: "p-api", tellApp: true }).run();
+		for (const call of [
+			() => addName("blog", { label: "side", service: "api" }),
+			() => publishing.setDirect({ ...direct, service: "api" }),
+		])
+			await expect(call()).rejects.toThrow(TOLD);
+	});
+
 	test("a direct port takes back the owner's word about what reaches a public name", async () => {
 		await guarded();
 		openName();

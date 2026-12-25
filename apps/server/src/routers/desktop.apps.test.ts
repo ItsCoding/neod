@@ -27,6 +27,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import {
 	appPerson,
+	appPublic,
 	audit,
 	desktopApp,
 	publicHostname,
@@ -1805,6 +1806,55 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		expect(rows()).toHaveLength(1);
 		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
 		// for the desktop only it is no way around
+		await expect(second("neo")).resolves.toMatchObject({ title: "Beside" });
+	});
+
+	const told = /may treat a visitor as its owner/;
+	const tells = (id: string) =>
+		saveClient(
+			db,
+			1,
+			{ kind: "app", id },
+			{
+				name: "nas",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+				portsConfirmed: true,
+			},
+		);
+
+	test("a second address with sign-in that tells nobody takes the step once the first one tells", async () => {
+		tells((await made()).id);
+		const another = {
+			title: "Beside",
+			url: NAS,
+			route: { ...login, label: "beside" },
+		};
+		await expect(caller().desktop.apps.create(another)).rejects.toThrow(told);
+		expect(rows()).toHaveLength(1);
+		confirmed = true;
+		await caller().desktop.apps.create({ ...another, widen: true });
+		expect(confirmed).toBe(false);
+		expect(rows()).toHaveLength(2);
+	});
+
+	test("an open address beside a public name that tells takes the step", async () => {
+		db.insert(publicHostname)
+			.values({
+				id: "p-told",
+				kind: "machine",
+				machineId: "11111111-2222-4333-8444-555555555555",
+				machineHost: "192.168.1.50",
+				port: 8123,
+				hostname: "house.example.test",
+				zone: "example.test",
+				access: { mode: "access", emails: ["sam@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		db.insert(appPublic).values({ hostnameId: "p-told", tellApp: true }).run();
+		await expect(second("none")).rejects.toThrow(told);
+		expect(rows()).toHaveLength(0);
 		await expect(second("neo")).resolves.toMatchObject({ title: "Beside" });
 	});
 

@@ -14,6 +14,13 @@ import {
 	assertOpeningAllowed,
 } from "../gateway/routes.js";
 import { publicName } from "./public-names.js";
+import {
+	endTelling,
+	publicPlace,
+	type Told,
+	toldAt,
+	toldSentence,
+} from "./told.js";
 
 // What may stand beside what, between the public names of an app and its sign-in with neod. "The same app": the same
 // service of a stack, or the same machine. A name that tells the app who signed in holds to it by port.
@@ -31,6 +38,8 @@ export interface PublicState {
 	mode: "public" | "access";
 	enabled: boolean;
 	tellApp: boolean;
+	/** The pinned address of a machine's name, where it is known: a custom app's address may lead there too. */
+	host?: string | null;
 }
 
 const SIGN_IN: Reach = { auth: "login", policy: DEFAULT_LOGIN_POLICY };
@@ -66,11 +75,22 @@ function signInBeside(
 		routes.find(
 			(r) =>
 				r.auth === "login" &&
-				r.owner.kind === "machine" &&
-				r.owner.uuid === name.machineId,
+				((r.owner.kind === "machine" && r.owner.uuid === name.machineId) ||
+					(r.owner.kind === "app" &&
+						sameHost(r.upstream, name.host, name.port))),
 		)?.label ?? null
 	);
 }
+
+const sameHost = (
+	upstream: GatewayRoute["upstream"] | undefined,
+	host: string | null | undefined,
+	port: number | null,
+) =>
+	upstream !== undefined &&
+	"host" in upstream &&
+	upstream.host === host &&
+	upstream.port === port;
 
 /** The enabled public names of the same app, without `name` itself. */
 function others(db: Db, name: PublicState) {
@@ -100,23 +120,6 @@ const placeOf = (name: PublicState) =>
 		? `stack:${name.stackId}:${name.service}:${name.port}`
 		: `machine:${name.machineId}:${name.port}`;
 
-/** A told name of the same app and port as `name`, switched off or not. */
-const toldBeside = (db: Db, name: PublicState) =>
-	db
-		.select()
-		.from(publicHostname)
-		.all()
-		.find(
-			(row) =>
-				row.id !== name.id &&
-				row.kind === name.kind &&
-				row.port === name.port &&
-				(name.kind === "stack"
-					? row.stackId === name.stackId && row.service === name.service
-					: row.machineId === name.machineId) &&
-				publicName(db, row.id).tellApp,
-		);
-
 /**
  * An app that is told who signed in may take a request without a name for its owner's. So what takes the told name away
  * from it, or puts a name beside it at which it is told nobody, needs the owner's step, as switching "Tell the app" off
@@ -124,33 +127,35 @@ const toldBeside = (db: Db, name: PublicState) =>
  */
 function assertStaysNamed(
 	db: Db,
+	routes: readonly GatewayRoute[],
 	after: PublicState | null,
 	before: PublicState | null,
 	allow: AllowOpening | undefined,
 ): void {
 	let what: string | null = null;
 	let label = "";
-	let toldAt = "";
+	let told: Told | null = null;
 	if (
 		before?.id &&
 		publicName(db, before.id).tellApp &&
 		(after === null || placeOf(after) !== placeOf(before))
 	) {
-		label = toldAt = before.hostname;
+		label = before.hostname;
+		told = { at: before.hostname, home: false };
 		what = `At ${label} the app knows who is there. Without that name as it is, it can get visitors with no name, and may treat them as its owner`;
 	} else if (
 		after?.enabled &&
 		!after.tellApp &&
 		(!before?.enabled || placeOf(before) !== placeOf(after))
 	) {
-		const told = toldBeside(db, after);
+		// at home too: an address with sign-in that tells the app, at the same place
+		told = toldAt(db, routes, publicPlace(after), { id: after.id });
 		if (told) {
 			label = after.hostname;
-			toldAt = told.hostname;
-			what = `At ${told.hostname} the app knows who is there. At ${label} neod tells it no name, and it may treat a visitor as its owner`;
+			what = toldSentence(told, label);
 		}
 	}
-	if (what === null) return;
+	if (what === null || told === null) return;
 	if (!allow)
 		throw new NeoError(
 			"INVALID",
@@ -159,7 +164,7 @@ function assertStaysNamed(
 	allow({
 		what,
 		label,
-		instead: `end the telling first (sudo neo app-login public ${toldAt} tell off), or leave it as it is`,
+		instead: endTelling(told),
 	});
 }
 
@@ -169,7 +174,7 @@ export function assertPublicNameRemovable(
 	name: PublicState,
 	allow?: AllowOpening,
 ): void {
-	assertStaysNamed(db, null, name, allow);
+	assertStaysNamed(db, [], null, name, allow);
 }
 
 /**
@@ -208,7 +213,7 @@ export function assertPublicNameAllowed(
 				`${open.hostname} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first.`,
 			);
 	}
-	assertStaysNamed(db, after, before, once);
+	assertStaysNamed(db, routes, after, before, once);
 	if (!opens(after)) return;
 	const label = signInBeside(db, routes, after);
 	if (label === null) return;

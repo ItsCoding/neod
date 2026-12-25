@@ -28,7 +28,9 @@ import {
 	type VisitorCheck,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import { storedClient } from "../app-login/clients.js";
 import { besideSentence, publicForAnyone } from "../app-login/public-rules.js";
+import { homePlace, toldOpening } from "../app-login/told.js";
 import { endPlainHttpSessions } from "../auth/session-transport.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
@@ -681,6 +683,22 @@ export class Gateway implements GatewayService {
 					"remove that public address or put it behind Cloudflare Access first",
 			});
 		}
+		// an address that was open let visitors in with no name already
+		const nameless =
+			previous !== "none" &&
+			storedClient(this.db, route.owner)?.policy.tellApp !== true
+				? toldOpening(
+						this.db,
+						this.store.list(),
+						homePlace(this.db, route),
+						route.label,
+						{ owner: route.owner },
+					)
+				: null;
+		if (nameless) {
+			if (!allow) assertOpeningAllowed(nameless);
+			openings.push(nameless);
+		}
 		const guests = guestsSaid
 			? null
 			: guestsOpening(this.db, route, previous, "login");
@@ -712,6 +730,15 @@ export class Gateway implements GatewayService {
 			existing.upstream.port === upstream.port &&
 			existing.upstream.scheme === upstream.scheme;
 		if (stays) return;
+		assertOpeningAllowed(
+			toldOpening(
+				this.db,
+				this.store.list(),
+				homePlace(this.db, { owner, upstream }),
+				"this address",
+				{ owner },
+			),
+		);
 		const beside = protectedBy(this.store.list(), owner, upstream);
 		if (beside)
 			assertOpeningAllowed({

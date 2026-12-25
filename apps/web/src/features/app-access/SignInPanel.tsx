@@ -363,6 +363,12 @@ function TellBlock({
 					onChange={(e) => set({ tell: e.target.checked })}
 				/>
 			</div>
+			{address.auth === "login" && address.policy?.tellApp && !draft.tell ? (
+				<p className="al-note al-gap" role="status">
+					Told no name, the app may treat a visitor as its owner. Saving asks
+					for your password.
+				</p>
+			) : null}
 			{neod ? (
 				<p className="al-note al-gap">
 					{`${app} is marked as another neod, which is told no name. It is unmarked on the server: sudo neo gateway other-neod ${app} off`}

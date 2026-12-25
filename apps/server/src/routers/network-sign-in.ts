@@ -80,7 +80,7 @@ async function change(ctx: Context, input: SignInSet) {
 			"UNAVAILABLE",
 			"Guests need sign-in with neod (the feature app-login)",
 		);
-	const plan = planSignIn(ctx.deps.db, route, input);
+	const plan = planSignIn(ctx.deps.db, route, input, gateway.routes());
 	const widen = plan.openings.length > 0;
 	if (widen) {
 		if (!input.widen) {
@@ -237,10 +237,15 @@ export const signInRouter = router({
 		.input(RouteRef)
 		.output(SignInSettings)
 		.mutation(({ ctx, input }) => {
-			const { route } = routeOf(ctx, input.id);
+			const { gateway, route } = routeOf(ctx, input.id);
 			if (route.auth === "login") return signInSettings(ctx.deps.db, route);
 			const asked: SignInSet = { id: input.id, auth: "login" };
-			const { openings } = planSignIn(ctx.deps.db, route, asked);
+			const { openings } = planSignIn(
+				ctx.deps.db,
+				route,
+				asked,
+				gateway.routes(),
+			);
 			if (openings.length > 0)
 				throw new NeoError(
 					"FORBIDDEN",

@@ -242,6 +242,109 @@ describe("beside a name that tells the app", () => {
 	});
 });
 
+/** A home address of the stack that tells the app who signed in. */
+const toldHome = (id = "music", over: Parameters<typeof home>[1] = {}) => {
+	home(id, over);
+	saveClient(
+		db,
+		1,
+		{ kind: "stack", id: STACK, slot: id },
+		{
+			name: id,
+			policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+			enabled: true,
+		},
+	);
+};
+
+/** A custom app's address that tells, at a host of the home network. */
+const toldApp = {
+	id: "route0000001",
+	label: "wiki",
+	owner: { kind: "app", id: "wikiwikiwiki" },
+	auth: "login",
+	upstream: {
+		host: "192.168.1.50",
+		port: 3000,
+		scheme: "http",
+		tlsInsecure: false,
+	},
+} as unknown as GatewayRoute;
+const tellingApp = () =>
+	saveClient(db, 1, toldApp.owner, {
+		name: "wiki",
+		policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+		enabled: true,
+	});
+
+describe("beside a home address that tells the app", () => {
+	const sentence = (told: string, at: string) =>
+		`At ${told} the app knows who is there. At ${at} neod tells it no name, and it may treat a visitor as its owner`;
+	const added = (over: Partial<PublicState> = {}) =>
+		name({ id: null, mode: "access", ...over });
+
+	test("a public name that is told none is added with the owner's step only", () => {
+		toldHome();
+		expect(asked(added())).toEqual([sentence("music", `music.${BASE}`)]);
+		expect(() => assertPublicNameAllowed(db, [], added(), null)).toThrow(
+			/treat a visitor as its owner/,
+		);
+	});
+
+	test("so is one switched on later, or pointed at that port", () => {
+		toldHome();
+		expect(
+			asked(name({ mode: "access" }), name({ mode: "access", enabled: false })),
+		).toHaveLength(1);
+		expect(
+			asked(name({ mode: "access" }), name({ mode: "access", port: 9000 })),
+		).toHaveLength(1);
+	});
+
+	test("one for another port or service opens nothing, nor beside an address that tells nothing", () => {
+		toldHome();
+		expect(asked(added({ port: 9000 }))).toEqual([]);
+		expect(asked(added({ service: "db" }))).toEqual([]);
+		db.delete(appPublic).run();
+		home("plain", { port: 9000 });
+		expect(asked(added({ port: 9000 }))).toEqual([]);
+	});
+
+	test("a machine's public name beside a custom app that tells about the same host and port", () => {
+		tellingApp();
+		const machine = added({
+			kind: "machine",
+			stackId: null,
+			service: null,
+			machineId: MACHINE,
+			host: "192.168.1.50",
+			port: 3000,
+			hostname: `vm.${BASE}`,
+		});
+		expect(asked(machine, null, [toldApp])).toEqual([
+			sentence("wiki", `vm.${BASE}`),
+		]);
+		expect(asked({ ...machine, port: 3001 }, null, [toldApp])).toEqual([]);
+	});
+
+	test("a public address for anyone to a machine is asked beside the sign-in of a custom app to the same place", () => {
+		const open = name({
+			id: null,
+			kind: "machine",
+			stackId: null,
+			service: null,
+			machineId: MACHINE,
+			host: "192.168.1.50",
+			port: 3000,
+			hostname: `vm.${BASE}`,
+		});
+		expect(asked(open, null, [toldApp])).toEqual([
+			expect.stringContaining("wiki asks for sign-in with neod"),
+		]);
+		expect(asked({ ...open, port: 3001 }, null, [toldApp])).toEqual([]);
+	});
+});
+
 describe("the public address first, the sign-in second", () => {
 	const route = (slot: string, port = 8080) =>
 		({
@@ -267,14 +370,14 @@ describe("the public address first, the sign-in second", () => {
 		home("music", { auth: "none" });
 		stored();
 		const address = { ...route("music"), auth: "none" } as GatewayRoute;
-		const plan = planSignIn(db, address, { id: "x", auth: "login" });
+		const plan = planSignIn(db, address, { id: "x", auth: "login" }, []);
 		expect(plan.openings).toEqual([
 			`the public address other.${BASE} lets anyone in without this sign-in`,
 		]);
 		// an address that has its sign-in already asks nothing for another change of it
 		const signedIn = { ...address, auth: "login" } as GatewayRoute;
 		expect(
-			planSignIn(db, signedIn, { id: "x", auth: "login" }).openings,
+			planSignIn(db, signedIn, { id: "x", auth: "login" }, []).openings,
 		).toEqual([]);
 	});
 

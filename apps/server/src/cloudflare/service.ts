@@ -1199,6 +1199,7 @@ export class CloudflareService {
 					machineId: a.machineId ?? null,
 					service: a.service,
 					port: a.port,
+					host: a.machineHost ?? null,
 					hostname,
 					mode: a.policy.mode,
 					enabled: true,
@@ -1415,7 +1416,11 @@ export class CloudflareService {
 					);
 			}
 			// Once more, with no wait left before the first write: the sign-in may have been switched on since.
-			this.checkPublic(after, before, allow);
+			this.checkPublic(
+				target?.machineHost ? { ...after, host: target.machineHost } : after,
+				before,
+				allow,
+			);
 			try {
 				if (input.service !== undefined || input.port !== undefined) {
 					this.o.db.transaction(() => {

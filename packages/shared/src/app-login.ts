@@ -59,12 +59,21 @@ const covered = (path: string, open: readonly string[]) =>
 			(rule.endsWith("/*") && path.startsWith(rule.slice(0, -1))),
 	);
 
+/** What a change says that leaves an app, told who signed in before, with visitors it is told nothing about. */
+export const TOLD_NO_MORE =
+	"the app is no longer told who signed in, and may treat a visitor as its owner";
+
 /** In which ways `after` lets more in than `before`; empty: in none. The server asks `widen` by this, the web too. */
 export function openings(before: Reach, after: Reach): string[] {
+	// an app that was told a name may take a request without one for its owner's
+	const told = before.auth === "login" && before.policy?.tellApp === true;
 	if (after.auth === "none")
 		return before.auth === "none"
 			? []
-			: ["anyone who reaches the address gets in without a sign-in"];
+			: [
+					"anyone who reaches the address gets in without a sign-in",
+					...(told ? [TOLD_NO_MORE] : []),
+				];
 	// an open address cannot be opened more
 	if (before.auth === "none") return [];
 	if (after.auth === "neo")
@@ -77,6 +86,7 @@ export function openings(before: Reach, after: Reach): string[] {
 			: DEFAULT_LOGIN_POLICY;
 	const will = after.policy ?? DEFAULT_LOGIN_POLICY;
 	const found: string[] = [];
+	if (told && !will.tellApp) found.push(TOLD_NO_MORE);
 	if (was.require === "passkey" && will.require === "session")
 		found.push("a passkey is no longer asked for");
 	if (will.skipLan && !was.skipLan)

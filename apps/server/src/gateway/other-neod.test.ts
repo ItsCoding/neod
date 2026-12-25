@@ -391,12 +391,17 @@ describe("telling the app at a marked address who signed in", () => {
 		});
 		markOtherNeod(db, 1000, owner, HOST);
 		const save = (tellApp: boolean) =>
-			planSignIn(db, made, {
-				id: made.id,
-				auth: "login",
-				policy: { ...DEFAULT_LOGIN_POLICY, tellApp },
-				confirmUnknown: true,
-			});
+			planSignIn(
+				db,
+				made,
+				{
+					id: made.id,
+					auth: "login",
+					policy: { ...DEFAULT_LOGIN_POLICY, tellApp },
+					confirmUnknown: true,
+				},
+				[],
+			);
 		expect(() => save(true)).toThrow(/another neod/);
 		expect(() => save(false)).not.toThrow();
 		saveClient(db, 1000, owner, {

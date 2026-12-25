@@ -1170,6 +1170,45 @@ describe("neo gateway route-auth", () => {
 		return { ...made, routes, put, name, stored };
 	}
 
+	test("where that leaves a told app without a name, it takes --yes", async () => {
+		const { db, put, stored, name, run, err } = await routed();
+		put({ kind: "app", id: "nasappnasapp" }, "nas");
+		saveClient(
+			db,
+			T,
+			{ kind: "app", id: "nasappnasapp" },
+			{
+				name: "nas",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			},
+		);
+		expect(await run("gateway", "route-auth", "nas", "none")).toBe(EXIT.failed);
+		expect(err.join("\n")).toMatch(/may treat a visitor as its owner.*--yes/s);
+		expect(new RouteStore(db, () => T).list()[0]?.auth).toBe("login");
+		expect(await run("gateway", "route-auth", "nas", "none", "--yes")).toBe(
+			EXIT.done,
+		);
+		expect(new RouteStore(db, () => T).list()[0]?.auth).toBe("none");
+		// a name beside one that tells, the same
+		name("slota", "paperless", true);
+		name("slotb", "second", false);
+		saveClient(
+			db,
+			T,
+			{ kind: "stack", id: "paperless", slot: "slota" },
+			{
+				name: "paperless",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			},
+		);
+		expect(await run("gateway", "route-auth", "second", "none")).toBe(
+			EXIT.failed,
+		);
+		expect(stored("slotb")).toBe("login");
+	});
+
 	test("the way out: an address is opened, the old value printed, and it is audited", async () => {
 		const { db, routes, put, name, stored, run, out } = await routed();
 		name("slota", "paperless", true);

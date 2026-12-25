@@ -22,6 +22,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { levelsOn } from "../access/enforce.js";
+import { homePlace, toldOpening } from "../app-login/told.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import {
@@ -34,6 +35,7 @@ import {
 	assertOpeningAllowed,
 	assertStaysProtected,
 	protectedBy,
+	together,
 } from "../gateway/routes.js";
 import { onNotLive } from "../gateway/service.js";
 import {
@@ -377,13 +379,23 @@ export const desktopRouter = router({
 									ownerSlotOf(route.owner),
 								)
 							: null);
+					const found = beside
+						? {
+								what: `${beside} asks for sign-in with neod, and ${route.label} would be open beside it`,
+								label: beside,
+							}
+						: null;
+					// open, it names nobody: beside what tells the app, said with the rest and under the same password
+					const nameless = toldOpening(
+						ctx.deps.db,
+						gateway?.routes() ?? [],
+						homePlace(ctx.deps.db, route),
+						route.label,
+						{ owner: route.owner },
+					);
+					const [first, ...rest] = [found, nameless].filter((o) => o !== null);
 					assertOpeningAllowed(
-						beside
-							? {
-									what: `${beside} asks for sign-in with neod, and ${route.label} would be open beside it`,
-									label: beside,
-								}
-							: null,
+						first ? together([first, ...rest]) : null,
 						allowOpening(ctx, input.widen),
 					);
 				}

@@ -162,7 +162,8 @@ async function setWebAddress(ctx: Context, input: WebAddressSetInput) {
 		return web.set(input, who);
 	await gateway.assertLoginOffered(route.auth);
 	// beside a public name for anyone a machine takes no sign-in: said before anything is asked or saved
-	gateway.confirmSignIn(route, undefined);
+	// (as of an open address: what this switch itself opens is asked about below, or refused by the save)
+	gateway.confirmSignIn(route, "none");
 	// on another port it is another app, and the guests stay with the old one: then nobody new gets in
 	const stay = "port" in route.upstream && route.upstream.port === input.port;
 	if (stay)

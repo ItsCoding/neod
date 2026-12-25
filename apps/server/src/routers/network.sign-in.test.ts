@@ -12,6 +12,7 @@ import {
 	type GatewayRoute,
 	type LoginPolicy,
 	NeoError,
+	type SignInSet,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -29,7 +30,13 @@ import {
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { appPerson, audit, publicHostname, stack } from "../db/schema.js";
+import {
+	appPerson,
+	appPublic,
+	audit,
+	publicHostname,
+	stack,
+} from "../db/schema.js";
 import { markOtherNeod } from "../gateway/other-neod.js";
 import { Gateway } from "../gateway/service.js";
 import { appRouter } from "./index.js";
@@ -772,6 +779,88 @@ describe("the owner's word about ports", () => {
 		expect(authOf(id)).toBe("none");
 		await api().set(word);
 		expect(authOf(id)).toBe("login");
+	});
+});
+
+describe("an app that is told who signed in", () => {
+	const telling = policy({ tellApp: true });
+	/** Never by a token or the Assistant, and by the owner only with `widen` and the password. */
+	async function onlyTheOwner(change: SignInSet, why: RegExp) {
+		await expect(api().set(change)).rejects.toThrow(why);
+		await expect(api().set(change)).rejects.toThrow(/widen: true/);
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(
+				api(over as Partial<Context>).set({ ...change, widen: true }),
+			).rejects.toBeDefined();
+		expect(confirmed).toBe(true);
+		confirmed = false;
+		await expect(api().set({ ...change, widen: true })).rejects.toThrow(
+			/Confirm with your password/,
+		);
+		confirmed = true;
+		await api().set({ ...change, widen: true });
+		expect(confirmed).toBe(false);
+	}
+
+	/** A public name of the machine `vm`, to the port its address leads to. */
+	function machineName(mode: "access" | "public", tellApp: boolean) {
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: MACHINE,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 80,
+				access:
+					mode === "public" ? { mode } : { mode, emails: ["sam@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		if (tellApp)
+			db.insert(appPublic).values({ hostnameId: "p1", tellApp }).run();
+	}
+
+	test("switching that off takes the owner's step, and the step says why", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({
+			id,
+			auth: "login",
+			policy: telling,
+			confirmUnknown: true,
+		});
+		await onlyTheOwner(
+			{ id, auth: "login", policy: policy() },
+			/no longer told who signed in, and may treat a visitor as its owner/,
+		);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			policy: { tellApp: false },
+		});
+	});
+
+	test("a sign-in that tells nothing, beside a public name that tells, takes it too", async () => {
+		const id = await addressOf("machine", "vm");
+		await api().set({ id, auth: "neo" });
+		machineName("access", true);
+		await onlyTheOwner(
+			{ id, auth: "login" },
+			/At vm\.example\.test the app knows who is there\. At vm neod tells it no name/,
+		);
+		expect(authOf(id)).toBe("login");
+	});
+
+	test("it is not switched on beside a public address for anyone", async () => {
+		const id = await addressOf("machine", "vm");
+		machineName("public", false);
+		confirmed = true;
+		await api().set({ id, auth: "login", widen: true });
+		await expect(
+			api().set({ id, auth: "login", policy: telling, confirmUnknown: true }),
+		).rejects.toThrow(/vm\.example\.test is a public address for anyone/);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			policy: { tellApp: false },
+		});
 	});
 });
 

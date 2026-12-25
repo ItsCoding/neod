@@ -13,6 +13,7 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import type { Context } from "../context.js";
+import { appPublic, publicHostname } from "../db/schema.js";
 import { AppTargets } from "../desktop/app-target.js";
 import { DesktopApps } from "../desktop/apps.js";
 import { DesktopServices } from "../desktop/service.js";
@@ -246,6 +247,44 @@ describe("what a tab from before the sign-in sends", {
 		).rejects.toBeDefined();
 		expect(authOf("blog")).toBe("login");
 		expect(confirmed).toBe(true);
+	});
+
+	test("the desktop switch does not open an address beside a public name that tells the app", async () => {
+		const { routeId } = await stackName();
+		// the sign-in is gone on the server, the public name still tells
+		const owner = gateway.routes().find((r) => r.id === routeId)?.owner;
+		if (owner?.kind !== "stack") throw new Error("not a stack's address");
+		await publishing.setAuth(owner.id, owner.slot ?? "", "neo", {
+			widen: true,
+		});
+		h.db
+			.insert(publicHostname)
+			.values({
+				id: "p-told",
+				stackId: h.service.store.byName("blog")?.id ?? "",
+				kind: "stack",
+				service: "web",
+				port: 8080,
+				hostname: "blog.example.test",
+				zone: "example.test",
+				access: { mode: "access", emails: ["sam@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		h.db
+			.insert(appPublic)
+			.values({ hostnameId: "p-told", tellApp: true })
+			.run();
+		await expect(
+			api().desktop.services.setAuth({ routeId, auth: "none" }),
+		).rejects.toThrow(/may treat a visitor as its owner.*widen: true/s);
+		confirmed = true;
+		await api().desktop.services.setAuth({
+			routeId,
+			auth: "none",
+			widen: true,
+		});
+		expect(confirmed).toBe(false);
 	});
 
 	test("the app dialog cannot narrow or open it", async () => {

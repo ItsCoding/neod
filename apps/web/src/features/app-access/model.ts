@@ -226,10 +226,15 @@ export function openingLines(
 		const guests = (a.auth === "login" ? a.guests : []).map(
 			(id) => names.guests.get(id) ?? "a guest",
 		);
+		const nameless =
+			a.auth === "login" && a.policy?.tellApp
+				? `${a.behindAccess ? "At home and over Tailscale the" : "The"} app is no longer told who is using it, and may treat a visitor as its owner.`
+				: null;
 		if (guests.length > 0)
 			lines.push(
-				`It is then not only for ${guests.join(" and ")}: your choice of guests stops counting.${a.policy?.tellApp ? ` ${a.behindAccess ? "At home and over Tailscale the" : "The"} app no longer learns who is using it.` : ""}`,
+				`It is then not only for ${guests.join(" and ")}: your choice of guests stops counting.${nameless ? ` ${nameless}` : ""}`,
 			);
+		else if (nameless) lines.push(nameless);
 	} else if (d.auth === "neo") {
 		// behind Cloudflare Access the public address stays as Cloudflare has it
 		lines.push(
@@ -246,6 +251,10 @@ export function openingLines(
 		if (will.skipLan && !was.skipLan)
 			lines.push(
 				`${app} opens without sign-in for every device on your home network. The guests you chose don’t matter there. Tailscale still asks.`,
+			);
+		if (was.tellApp && !will.tellApp)
+			lines.push(
+				"The app is no longer told who signed in, and may treat a visitor as its owner.",
 			);
 		if (was.require === "passkey" && will.require === "session")
 			lines.push("A sign-in with your password is enough for you again.");

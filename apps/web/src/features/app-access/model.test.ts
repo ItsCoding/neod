@@ -154,6 +154,16 @@ describe("openingLines", () => {
 		]);
 	});
 
+	it("says that an app told no name may treat a visitor as its owner", () => {
+		const told = address({ policy: policy({ tellApp: true }) });
+		expect(lines(told, { tell: false })).toEqual([
+			"The app is no longer told who signed in, and may treat a visitor as its owner.",
+		]);
+		expect(lines(told, { auth: "none" })[1]).toBe(
+			"The app is no longer told who is using it, and may treat a visitor as its owner.",
+		);
+	});
+
 	it("says that the guests stop counting", () => {
 		const a = address({
 			guests: ["g1", "g2"],
@@ -171,7 +181,7 @@ describe("openingLines", () => {
 			},
 		);
 		expect(out[1]).toBe(
-			"It is then not only for Robin and Kim: your choice of guests stops counting. The app no longer learns who is using it.",
+			"It is then not only for Robin and Kim: your choice of guests stops counting. The app is no longer told who is using it, and may treat a visitor as its owner.",
 		);
 	});
 
@@ -299,13 +309,13 @@ describe("what a change ends, with a public address behind Cloudflare Access", (
 
 	it("claims the end only at home and over Tailscale", () => {
 		expect(lines("none", true)).toContain(
-			"At home and over Tailscale the app no longer learns who is using it.",
+			"At home and over Tailscale the app is no longer told who is using it, and may treat a visitor as its owner.",
 		);
 		expect(lines("neo", true)).toContain(
 			"At home and over Tailscale, spotify opens only inside neod’s desktop instead: guests can no longer open it there, and neod’s sign-in page no longer guards it. At a public address Cloudflare decides who gets in.",
 		);
 		expect(lines("none")).toContain(
-			" The app no longer learns who is using it.",
+			" The app is no longer told who is using it, and may treat a visitor as its owner.",
 		);
 		expect(lines("neo")).toContain(
 			"spotify opens only inside neod’s desktop instead. Guests can no longer open it, and neod’s sign-in page no longer guards it.",

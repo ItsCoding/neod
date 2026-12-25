@@ -19,6 +19,7 @@ import {
 	publicForAnyone,
 	staysSentence,
 } from "./public-rules.js";
+import { homePlace, toldAt, toldSentence } from "./told.js";
 
 // What an address's sign-in may be set to, and what a change opens.
 
@@ -83,6 +84,8 @@ export function planSignIn(
 	db: Db,
 	route: GatewayRoute,
 	input: SignInSet,
+	/** The addresses of the gateway: another one may tell the same app who is there. */
+	routes: readonly GatewayRoute[],
 ): SignInPlan {
 	const had = guestsOf(db, route.owner);
 	const wanted = input.guests ? [...new Set(input.guests)] : had;
@@ -100,10 +103,20 @@ export function planSignIn(
 	// named wherever something is opened: whoever reads the step sees that this name stays open to anyone
 	const open = publicForAnyone(db, route);
 	const stays = open && besideSentence(open, route);
+	// beside an address or a name that tells the app: said when this one is opened to others and tells nobody
+	const nameless = (tells: boolean): string[] => {
+		if (tells || input.auth === "neo") return [];
+		if (route.auth !== "neo" && give.length === 0) return [];
+		const told = toldAt(db, routes, homePlace(db, route), {
+			owner: route.owner,
+		});
+		return told ? [toldSentence(told, route.label)] : [];
+	};
 	if (input.auth !== "login") {
 		const opened = [
 			...openings(before, { auth: input.auth, policy: null }),
 			...more,
+			...nameless(false),
 		];
 		if (stays && opened.length > 0) opened.push(stays);
 		return {
@@ -125,6 +138,12 @@ export function planSignIn(
 			`${route.label} is marked as another neod, which is told no name. Leave "Tell the app" off, or unmark it on the server: sudo neo gateway other-neod ${route.label} off`,
 		);
 	if (policy.tellApp) {
+		// as at a public name: no public address for anyone stands beside an app that is told a name
+		if (open?.samePort && !(route.auth === "login" && stored?.policy.tellApp))
+			throw new NeoError(
+				"INVALID",
+				`${open.host} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first, or do not tell the app who signed in.`,
+			);
 		const found = directPorts(db, route.owner);
 		if (found.seen && found.ports.length > 0)
 			throw new NeoError(
@@ -141,7 +160,7 @@ export function planSignIn(
 	// a desktop-only address takes nobody but the owner; with a sign-in it takes whoever was given it
 	if (route.auth === "neo" && had.length > take.length)
 		found.push(GUESTS_GET_IN);
-	found.push(...more);
+	found.push(...more, ...nameless(policy.tellApp));
 	// the other order of "no public address for anyone beside a sign-in" (`public-rules.ts`): the address was there first
 	// Taking a sign-in there is a question by itself; for an address that has one already it is only named.
 	const onlyStays =

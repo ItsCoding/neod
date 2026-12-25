@@ -29,6 +29,7 @@ import {
 import { forgetPublicPortsWord } from "../app-login/public-names.js";
 import { publicNamesOfService } from "../app-login/public-rules.js";
 import { toldFields } from "../app-login/public-tell.js";
+import { toldOpening } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
 import {
 	gatewayRoute,
@@ -640,6 +641,12 @@ export class Publishing {
 		);
 		if (input.auth === "login")
 			this.sayPublicBeside(row.id, input.service, input.label, allow);
+		// not for the neod desktop only: that is the owner
+		if (input.auth !== "neo")
+			assertOpeningAllowed(
+				this.nameless(row.id, input.service, input.port, input.label),
+				allow,
+			);
 		const before = new Set(servedServices(this.d.db, row.id));
 		const id = randomBytes(6).toString("hex");
 		this.d.db
@@ -746,6 +753,10 @@ export class Publishing {
 			options.allow && ((opening) => opened.push(opening));
 		assertOpeningAllowed(
 			this.openedByChange(row.id, previous, next, input.auth ?? previous.auth),
+			note,
+		);
+		assertOpeningAllowed(
+			this.namelessByChange(row.id, previous, next, input.auth),
 			note,
 		);
 		const signsIn = (input.auth ?? previous.auth) === "login";
@@ -878,6 +889,65 @@ export class Publishing {
 		}
 		if (refused) throw refused.error;
 		return this.get(input.name);
+	}
+
+	/** The owner's step for a way to this port of a service that tells nobody, beside one that tells the app. */
+	private nameless(
+		stackId: string,
+		service: string,
+		port: number,
+		at: string,
+		slot?: string,
+	): Opening | null {
+		return toldOpening(
+			this.d.db,
+			this.d.gateway?.routes() ?? [],
+			{ stack: stackId, service, port },
+			at,
+			slot === undefined ? {} : { owner: { kind: "stack", id: stackId, slot } },
+		);
+	}
+
+	/** What a change of one name leaves without a told name; null: nothing. */
+	private namelessByChange(
+		stackId: string,
+		previous: {
+			id: string;
+			label: string;
+			service: string;
+			port: number;
+			enabled: boolean;
+			auth: string;
+		},
+		next: { label: string; service: string; port: number; enabled: boolean },
+		wanted: RouteAuth | undefined,
+	): Opening | null {
+		const auth = wanted ?? previous.auth;
+		const moved =
+			next.service !== previous.service || next.port !== previous.port;
+		const tells =
+			previous.auth === "login" &&
+			storedClient(this.d.db, ownerOf(stackId, previous.id))?.policy.tellApp ===
+				true;
+		// (taking it off the service is asked about already)
+		if (tells)
+			return next.service === previous.service && next.port !== previous.port
+				? {
+						what: `${previous.label} tells its app who signed in. Pointed at another port it no longer does where it led, and the app may treat a visitor as its owner`,
+						label: previous.label,
+						instead: 'switch "Tell the app" off first, or leave it as it is',
+					}
+				: null;
+		// one that is off, or for the desktop only, lets nobody else in
+		if (!next.enabled || auth === "neo") return null;
+		if (!moved && previous.enabled && previous.auth !== "neo") return null;
+		return this.nameless(
+			stackId,
+			next.service,
+			next.port,
+			next.label,
+			previous.id,
+		);
 	}
 
 	async removeInternal(
@@ -1022,15 +1092,22 @@ export class Publishing {
 				row.direct.containerPort === input.containerPort
 					? null
 					: this.loginName(row.id, input.service);
-			assertOpeningAllowed(
-				beside
-					? {
-							what: `${beside} asks for sign-in with neod, and a direct port reaches the same service without it`,
-							label: beside,
-						}
-					: null,
-				allow,
+			const nameless = this.nameless(
+				row.id,
+				input.service,
+				input.containerPort,
+				`port ${input.hostPort}`,
 			);
+			// the one password covers both sentences
+			const found = beside
+				? {
+						what: `${beside} asks for sign-in with neod, and a direct port reaches the same service without it`,
+						label: beside,
+					}
+				: null;
+			const opened = [found, nameless].filter((o) => o !== null);
+			const [first, ...rest] = opened;
+			assertOpeningAllowed(first ? together([first, ...rest]) : null, allow);
 			this.d.stacks.store.update(
 				row.id,
 				{
