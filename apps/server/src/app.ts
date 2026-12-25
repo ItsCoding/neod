@@ -77,7 +77,10 @@ import { applyGone, goneFileOf } from "./app-login/gone.js";
 import { createGuestSessions } from "./app-login/guest-sessions.js";
 import { createPassKeys } from "./app-login/keys.js";
 import { createOidcClients } from "./app-login/public/clients.js";
-import { createSignInDoor } from "./app-login/public/internal-api.js";
+import {
+	createSignInDoor,
+	SIGNIN_PUBLIC_SOCKET,
+} from "./app-login/public/internal-api.js";
 import { createProviderKeys } from "./app-login/public/keys.js";
 import { createPublicPasskeys } from "./app-login/public/passkeys.js";
 import { createRecords } from "./app-login/public/records.js";
@@ -1846,6 +1849,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						port: tunnelPort,
 						ingressPort: deps.git.ingress.port,
 						dropSocket: deps.drop?.publicSocket ?? DROP_PUBLIC_SOCKET,
+						...(config.features.includes("app-login") &&
+						config.features.includes("app-login.provider")
+							? {
+									signinSocket:
+										deps.signIn?.publicSocket ?? SIGNIN_PUBLIC_SOCKET,
+								}
+							: {}),
 					}
 				: undefined,
 			// the web address of a machine is published only where the machines feature is wired in
@@ -2464,7 +2474,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				const keys = createProviderKeys(deps.db, secrets, deps.clock);
 				// a key that left the list while neod was down
 				keys.sweep();
-				const hostname = deps.signIn?.hostname ?? (() => null);
+				const hostname =
+					deps.signIn?.hostname ??
+					(() => cloudflareRef?.signInHostname() ?? null);
 				const door = createSignInDoor({
 					db: deps.db,
 					clock: deps.clock,

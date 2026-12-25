@@ -20,6 +20,8 @@ export interface TunnelInputDeps {
 	ingressPort: number;
 	/** The unix socket of neo-drop-public; a `drop` row is served only when it is known. */
 	dropSocket?: string;
+	/** The unix socket of neo-signin-public; given only with the feature on, and a `signin` row is served only then. */
+	signinSocket?: string;
 	/** The upstream of a machine's public name (see `machineUpstream`), or null when it must not be served now. */
 	machineRoute: (row: MachineTargetRow) => RouteUpstream | null;
 }
@@ -146,6 +148,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	let hooksHostname: string | null = null;
 	let panelHostname: string | null = null;
 	let dropHostname: string | null = null;
+	let signinHostname: string | null = null;
 	for (const row of rows) {
 		const access = behindAccess(row) ? { cloudflareAccess: true } : {};
 		if (row.kind === "drop") {
@@ -155,6 +158,15 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 			routes.push({
 				host: row.hostname,
 				to: { kind: "drop" },
+				pathPrefix: null,
+			});
+		} else if (row.kind === "signin") {
+			// Public, never behind Access: apps and Cloudflare sign people in there. To neo-signin-public's socket only.
+			if (d.signinSocket === undefined) continue;
+			signinHostname = row.hostname;
+			routes.push({
+				host: row.hostname,
+				to: { kind: "signin" },
 				pathPrefix: null,
 			});
 		} else if (row.kind === "hooks") {
@@ -194,6 +206,9 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 		// only when there is a Drop name: every other input stays exactly as it was
 		...(dropHostname !== null && d.dropSocket !== undefined
 			? { dropHostname, dropSocket: d.dropSocket }
+			: {}),
+		...(signinHostname !== null && d.signinSocket !== undefined
+			? { signinHostname, signinSocket: d.signinSocket }
 			: {}),
 	};
 }

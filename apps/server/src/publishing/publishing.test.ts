@@ -2284,6 +2284,64 @@ describe("tunnelInput for neod Drop's name", { timeout: 30_000 }, () => {
 	});
 });
 
+describe("tunnelInput for the sign-in's name", { timeout: 30_000 }, () => {
+	const SOCKET = "/run/neo-signin-public.sock";
+	const signin = (v: Partial<typeof publicHostname.$inferInsert> = {}) =>
+		h.db
+			.insert(publicHostname)
+			.values({
+				id: "signin1",
+				kind: "signin",
+				zone: "example.test",
+				hostname: "signin.example.test",
+				access: { mode: "public" },
+				createdAt: h.now.value,
+				...v,
+			})
+			.run();
+	const input = (signinSocket?: string) =>
+		tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			signinSocket,
+			machineRoute: () => null,
+		});
+
+	test("the name is a route to the sign-in's socket", () => {
+		signin();
+		const built = input(SOCKET);
+		expect(built).toMatchObject({
+			signinHostname: "signin.example.test",
+			signinSocket: SOCKET,
+		});
+		expect(built?.routes).toEqual([
+			{
+				host: "signin.example.test",
+				to: { kind: "signin" },
+				pathPrefix: null,
+			},
+		]);
+	});
+
+	test("without the feature, which gives no socket, a stored name is not served", () => {
+		signin();
+		const built = input(undefined);
+		expect(built?.routes).toEqual([]);
+		expect(built).not.toHaveProperty("signinHostname");
+	});
+
+	test("a name that is off or whose DNS is a conflict is not served", () => {
+		signin({ enabled: false });
+		expect(input(SOCKET)).toBeNull();
+		h.db.delete(publicHostname).run();
+		signin({ dnsState: "conflict" });
+		expect(input(SOCKET)).toBeNull();
+	});
+});
+
 describe("tunnelInput for machine names", { timeout: 30_000 }, () => {
 	const WEB = {
 		host: "192.168.122.41",

@@ -586,6 +586,76 @@ describe("public hostnames", () => {
 		]);
 	});
 
+	describe("the public name of the sign-in", () => {
+		test("publishing makes one public name without Access", async () => {
+			expect(svc.signInHostname()).toBeNull();
+			expect(await svc.publishSignIn("signin")).toBe(`signin.${BASE}`);
+			expect(svc.signInHostname()).toBe(`signin.${BASE}`);
+			expect(fake.apps.size).toBe(0);
+			expect(tunnelOf()?.ingress.map((e) => e.hostname)).toContain(
+				`signin.${BASE}`,
+			);
+			expect(db.select().from(publicHostname).all()[0]).toMatchObject({
+				kind: "signin",
+				hostname: `signin.${BASE}`,
+				access: { mode: "public" },
+				accessAppId: null,
+				dnsState: "ok",
+			});
+			expect(audit.some((a) => a.includes("add signin"))).toBe(true);
+			// not a name of a stack, and there is one only
+			expect(svc.list()).toEqual([]);
+			await expect(svc.publishSignIn("other")).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			expect(db.select().from(publicHostname).all()).toHaveLength(1);
+		});
+
+		test("a taken or foreign name leaves nothing behind", async () => {
+			await svc.addHostname("blog", spec("blog"));
+			await expect(svc.publishSignIn("blog")).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			fake.records.set(fake.zones.get(BASE) as string, [
+				{
+					id: "ab".repeat(8),
+					type: "A",
+					name: `foreign.${BASE}`,
+					content: "192.0.2.1",
+				},
+			]);
+			await expect(svc.publishSignIn("foreign")).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			await expect(svc.publishSignIn("Bad.Name")).rejects.toMatchObject({
+				code: "INVALID",
+			});
+			expect(
+				db
+					.select()
+					.from(publicHostname)
+					.all()
+					.map((r) => r.kind),
+			).toEqual(["stack"]);
+			expect(svc.signInHostname()).toBeNull();
+		});
+
+		test("unpublishing takes the tunnel entry and the record, and Drop's name stays", async () => {
+			await svc.publishDrop("drop");
+			await svc.publishSignIn("signin");
+			await svc.unpublishSignIn();
+			expect(svc.signInHostname()).toBeNull();
+			expect(svc.dropHostname()).toBe(`drop.${BASE}`);
+			expect(tunnelOf()?.ingress.map((e) => e.hostname)).not.toContain(
+				`signin.${BASE}`,
+			);
+			const records = fake.records.get(fake.zones.get(BASE) as string) ?? [];
+			expect(records.map((r) => r.name)).not.toContain(`signin.${BASE}`);
+			// nothing happens when there is none
+			await svc.unpublishSignIn();
+		});
+	});
+
 	describe("neod Drop's public hostname", () => {
 		test("publishing makes DNS and the tunnel entry, with no Access application, and names it", async () => {
 			expect(svc.dropHostname()).toBeNull();

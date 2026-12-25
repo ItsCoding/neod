@@ -449,6 +449,8 @@ export interface AppDeps {
 	signIn?: {
 		/** The socket neo-signin-public asks; without one nothing listens. */
 		apiSocket?: string;
+		/** neo-signin-public's own socket, where the tunnel sends the public name (default /run/neo-signin-public.sock). */
+		publicSocket?: string;
 		/** The public name the sign-in is published under; null or absent: none yet, and the public part serves nothing. */
 		hostname?: () => string | null;
 	};

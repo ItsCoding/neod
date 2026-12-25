@@ -1160,7 +1160,7 @@ export class CloudflareService {
 	}
 
 	private async addRow(a: {
-		kind: "stack" | "machine" | "panel" | "hooks" | "drop";
+		kind: "stack" | "machine" | "panel" | "hooks" | "drop" | "signin";
 		stackId: string | null;
 		/** The UUID of the machine (kind `machine`). */
 		machineId?: string;
@@ -1765,6 +1765,41 @@ export class CloudflareService {
 	 * is taken (a stack's, the panel's, a record that is not neo's) is refused and nothing is left behind. Returns the hostname.
 	 */
 	async publishDrop(label: string): Promise<string> {
+		return this.publishOwnName("drop", label);
+	}
+
+	/** Removes the Drop name: the tunnel entry first (nothing reaches it), then the record. Nothing happens when there is none. */
+	async unpublishDrop(): Promise<void> {
+		return this.unpublishOwnName("drop");
+	}
+
+	// ---- the public sign-in's hostname ----
+
+	/**
+	 * `<label>.<base>`: the public name of the sign-in for apps (`app-login.provider`). Public, never behind Access (it is
+	 * what Access signs people in with); it goes to neo-signin-public, never to the panel's listener. Null until it exists
+	 * and answers.
+	 */
+	signInHostname(): string | null {
+		const row = this.rows().find((r) => r.kind === "signin");
+		return row?.enabled && row.dnsState === "ok" ? row.hostname : null;
+	}
+
+	/** As `publishDrop`, for the sign-in. */
+	async publishSignIn(label: string): Promise<string> {
+		return this.publishOwnName("signin", label);
+	}
+
+	async unpublishSignIn(): Promise<void> {
+		return this.unpublishOwnName("signin");
+	}
+
+	/** The one name of a public service of neod's own. */
+	private async publishOwnName(
+		kind: "drop" | "signin",
+		label: string,
+	): Promise<string> {
+		const what = kind === "drop" ? "Drop" : "The sign-in";
 		const checked = DnsLabel.safeParse(label);
 		if (!checked.success)
 			throw new NeoError(
@@ -1772,10 +1807,10 @@ export class CloudflareService {
 				"A name is lowercase letters, digits and dashes, up to 63 characters",
 			);
 		return this.serial(async () => {
-			if (this.rows().some((r) => r.kind === "drop"))
-				throw new NeoError("CONFLICT", "Drop already has a public hostname");
+			if (this.rows().some((r) => r.kind === kind))
+				throw new NeoError("CONFLICT", `${what} already has a public hostname`);
 			const view = await this.addRow({
-				kind: "drop",
+				kind,
 				stackId: null,
 				label: checked.data,
 				service: null,
@@ -1784,7 +1819,7 @@ export class CloudflareService {
 				stackName: null,
 			});
 			if (view.dns !== "ok") {
-				// A foreign DNS record: the row would stay unrouted. Drop does not keep it; the owner picks another name.
+				// A foreign DNS record: the row would stay unrouted. It is not kept; the owner picks another name.
 				const { s, client } = await this.writable(["tunnel_edit", "dns_edit"]);
 				await this.dropRow(this.deps(s, client), this.row(view.id));
 				throw new NeoError(
@@ -1796,14 +1831,13 @@ export class CloudflareService {
 		});
 	}
 
-	/** Removes the Drop name: the tunnel entry first (nothing reaches it), then the record. Nothing happens when there is none. */
-	async unpublishDrop(): Promise<void> {
+	private async unpublishOwnName(kind: "drop" | "signin"): Promise<void> {
 		await this.serial(async () => {
-			const row = this.rows().find((r) => r.kind === "drop");
+			const row = this.rows().find((r) => r.kind === kind);
 			if (!row) return;
 			const { s, client } = await this.writable(["tunnel_edit", "dns_edit"]);
 			await this.dropRow(this.deps(s, client), row);
-			this.o.audit("cloudflare.hostname.remove drop", row.hostname);
+			this.o.audit(`cloudflare.hostname.remove ${kind}`, row.hostname);
 		});
 	}
 

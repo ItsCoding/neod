@@ -49,14 +49,16 @@ import {
 /**
  * A public name the Cloudflare Tunnel serves (3.8): one label under the owner's base domain, never below the internal
  * zone. `upstream` goes to a stack on neo-proxy, `ingress` to neo's own tunnel listener (the hooks and the panel), `drop` to
- * neo Drop's public service (its links), which is its own process behind its own unix socket and never the panel's listener.
+ * neo Drop's public service (its links), which is its own process behind its own unix socket and never the panel's listener,
+ * and `signin` to the public sign-in for apps, a process of its own in the same way.
  */
 export interface TunnelRoute {
 	host: string;
 	to:
 		| { kind: "upstream"; upstream: RouteUpstream }
 		| { kind: "ingress" }
-		| { kind: "drop" };
+		| { kind: "drop" }
+		| { kind: "signin" };
 	/** `/hooks/` limits the route to the webhook paths (the hooks hostname). */
 	pathPrefix: "/hooks/" | null;
 	/** neod's data says a Cloudflare Access policy protects this name; without it what Cloudflare would set is removed. */
@@ -81,6 +83,9 @@ export interface CaddyTunnelInput {
 	/** neo Drop's public hostname and the unix socket of its public service (an absolute path ending in .sock); both set when there is a `drop` route. */
 	dropHostname?: string | null;
 	dropSocket?: string;
+	/** As `dropHostname` and `dropSocket`, for the public sign-in (`neo-signin-public`). */
+	signinHostname?: string | null;
+	signinSocket?: string;
 }
 
 export const TUNNEL_DEFAULT_PORT = 8444;
@@ -859,24 +864,28 @@ function tunnelServer(
 				r.host === tunnel.hooksHostname || r.host === tunnel.panelHostname,
 				"an ingress route on a name that is neither the hooks nor the panel hostname",
 			);
-		if (r.to.kind === "drop") {
-			mustBe(
-				r.host === tunnel.dropHostname,
-				"a drop route on a name that is not the Drop hostname",
-			);
-			mustBe(
-				r.pathPrefix === null &&
-					typeof tunnel.dropSocket === "string" &&
-					/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(tunnel.dropSocket) &&
-					!tunnel.dropSocket.includes(".."),
-				"the Drop socket",
-			);
-		} else {
-			// The Drop name reaches neo-drop-public only: never the panel's listener, never a stack.
-			mustBe(
-				tunnel.dropHostname == null || r.host !== tunnel.dropHostname,
-				"the Drop hostname on a route that is not the Drop route",
-			);
+		// Each of the two public services has one name and one socket: the name reaches the socket, and nothing else does.
+		for (const [kind, hostname, socket, what] of [
+			["drop", tunnel.dropHostname, tunnel.dropSocket, "Drop"],
+			["signin", tunnel.signinHostname, tunnel.signinSocket, "sign-in"],
+		] as const) {
+			if (r.to.kind === kind) {
+				mustBe(
+					r.host === hostname,
+					`a ${what} route on a name that is not the ${what} hostname`,
+				);
+				mustBe(
+					r.pathPrefix === null &&
+						typeof socket === "string" &&
+						/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(socket) &&
+						!socket.includes(".."),
+					`the ${what} socket`,
+				);
+			} else
+				mustBe(
+					hostname == null || r.host !== hostname,
+					`the ${what} hostname on a route that is not the ${what} route`,
+				);
 		}
 		const key = `${r.host}${r.pathPrefix ?? ""}`;
 		mustBe(!seen.has(key), "a tunnel name twice");
@@ -953,7 +962,9 @@ function tunnelServer(
 						? proxy(`127.0.0.1:${tunnel.ingressPort}`)
 						: r.to.kind === "drop"
 							? proxy(`unix/${tunnel.dropSocket}`)
-							: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
+							: r.to.kind === "signin"
+								? proxy(`unix/${tunnel.signinSocket}`)
+								: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
 				],
 				terminal: true,
 			};

@@ -27,6 +27,8 @@ import type { Records } from "./records.js";
 // or token of neod's is read here: being able to connect is the right to ask. Every id is checked before it is used, and an
 // error answers with a code and nothing else.
 
+/** The socket of neo-signin-public: where the tunnel sends the public name of the sign-in. */
+export const SIGNIN_PUBLIC_SOCKET = "/run/neo-signin-public.sock";
 /** The longest a record of the provider may live, whatever is asked for: the sign-in session's own ten minutes. */
 const MAX_RECORD_S = 10 * 60;
 const EVENT_EVERY_MS = 60_000;

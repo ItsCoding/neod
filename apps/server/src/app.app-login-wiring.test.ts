@@ -25,8 +25,10 @@ import { CloudflareService } from "./cloudflare/service.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import {
+	appClient,
 	appPassKey,
 	appPerson,
+	gatewayRoute,
 	owner,
 	publicHostname,
 	setting,
@@ -73,6 +75,8 @@ async function start(
 	probe: () => Promise<CertProbe | null> = async () => null,
 	hostname?: () => string | null,
 	apiSocket = join(dir, "signin.sock"),
+	/** The tunnel listener's port: with it neod writes the tunnel's routes. */
+	ingress?: number,
 ) {
 	db.insert(setting)
 		.values({
@@ -139,6 +143,7 @@ async function start(
 		desktop: { svcAuth: { socket: check } },
 		appLogin: { socket: signIn },
 		signIn: { apiSocket, hostname },
+		...(ingress === undefined ? {} : { git: { ingress: { port: ingress } } }),
 	});
 	await app.ready();
 }
@@ -702,6 +707,49 @@ describe("the socket for the public sign-in", () => {
 		expect((await app?.inject("/api/health"))?.statusCode).toBeDefined();
 		expect((await atSignIn("/")).status).toBeLessThan(500);
 	});
+
+	test("a name published for it is served to neo-signin-public's socket and said to it, with the feature only", async () => {
+		db.insert(publicHostname)
+			.values({
+				id: "s1",
+				kind: "signin",
+				hostname: "signin.example.test",
+				zone: "example.test",
+				access: { mode: "public" },
+				dnsState: "ok",
+				createdAt: 1,
+			})
+			.run();
+		const tunnel = async () => {
+			const caddy = host.caddy as MockCaddy;
+			return JSON.stringify(
+				((await caddy.config()) as any)?.apps?.http?.servers?.tunnel ?? null,
+			);
+		};
+		const run = (features: string[]) =>
+			start(features, undefined, undefined, undefined, api(), 8091);
+
+		await run(["home", "docker", "gateway", "app-login"]);
+		await loadedRoutes();
+		expect(await tunnel()).not.toContain("neo-signin-public");
+		await app?.close();
+		app = undefined;
+		db.delete(owner).run();
+		db.delete(setting).run();
+		db.delete(stack).run();
+		db.delete(appClient).run();
+		db.delete(gatewayRoute).run();
+
+		await run(["home", "docker", "gateway", "app-login", "app-login.provider"]);
+		await vi.waitFor(
+			async () =>
+				expect(await tunnel()).toContain("unix//run/neo-signin-public.sock"),
+			{ timeout: 10_000 },
+		);
+		expect(JSON.parse((await config()).body)).toMatchObject({
+			hostname: "signin.example.test",
+		});
+	}, 60_000);
 
 	test("it asks for passkeys of the base domain once there is a name", async () => {
 		await startNamed(["home", "gateway", "app-login", "app-login.provider"]);

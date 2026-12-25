@@ -102,7 +102,13 @@ export interface PublishingDeps {
 	/** The LAN address of this host (`NEO_LAN_IP`), for the direct-port URL. */
 	lanIp: () => string | null;
 	/** The tunnel server's port and the tunnel ingress listener's port; absent: no tunnel server is ever built. */
-	tunnel?: { port: number; ingressPort: number; dropSocket?: string };
+	tunnel?: {
+		port: number;
+		ingressPort: number;
+		dropSocket?: string;
+		/** Given only with `app-login.provider` on. */
+		signinSocket?: string;
+	};
 	/**
 	 * The machines whose web address can be published. Absent where the machines feature (or its web address) is off: no
 	 * machine name is then served, whatever route is stored. A machine that is gone is not served either.
