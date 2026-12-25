@@ -6,7 +6,7 @@ import { fact } from "../facts-fixtures";
 import { computer, project } from "../fixtures";
 import { resetSearch, setSearch } from "../search-store";
 import { type Api, makeApi, renderMemory } from "../test-utils";
-import { fixtureDots, fixtureSource } from "./fixtures";
+import { fixtureDots, fixtureServer, fixtureSource } from "./fixtures";
 import type { UseMemoryMap } from "./source";
 import { resetMapView } from "./store";
 
@@ -174,6 +174,44 @@ describe("the graph beside a search", () => {
 				"garden-planner is open",
 			),
 		);
+	});
+
+	test("another search lets go of the chosen result", async () => {
+		const user = userEvent.setup();
+		renderMemory("/memory");
+		await canvas();
+		const row = await hit();
+		await followed(user, row);
+		expect(row.hasAttribute("data-map-selected")).toBe(true);
+		await user.type(screen.getByRole("searchbox"), "ing");
+		await waitFor(() =>
+			expect(document.querySelector("[data-map-selected]")).toBeNull(),
+		);
+		// so the first press selects again
+		expect(await followed(user, await hit())).toBe(false);
+	});
+
+	test("a group is asked to open once while its map is on the way", async () => {
+		const server = fixtureServer(
+			fixtureDots({ projects: 4, facts: 200, conversations: 30, pages: 2 }),
+		);
+		const closed = server({
+			kinds: ["page", "fact", "conversation"],
+			old: true,
+		});
+		let asked = 0;
+		// the map with the group open never arrives: the one before it stays
+		holder.use = (filter: { open?: string[] }) => {
+			if (filter.open?.length) asked++;
+			return { map: closed, error: null };
+		};
+		const user = userEvent.setup();
+		renderMemory("/memory");
+		await canvas();
+		await followed(user, await hit());
+		await new Promise((done) => setTimeout(done, 200));
+		expect(asked).toBeGreaterThan(0);
+		expect(asked).toBeLessThan(20);
 	});
 
 	test("what is typed stays out of the address", async () => {

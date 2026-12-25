@@ -20,8 +20,11 @@ export type Chosen = "pointer" | "keys" | "list";
 
 export function useMapActions(index: MapIndex | null, view: MapViewState) {
 	const go = useGo();
-	const openBubble = (id: string) =>
-		setMapView({ open: toggleOpen(view.open, id, true) });
+	// an open bubble is not asked for again: its map may still be on the way
+	const openBubble = (id: string) => {
+		if (!view.open.includes(id))
+			setMapView({ open: toggleOpen(view.open, id, true) });
+	};
 	const open = (node: MapNode) => {
 		const href = hrefOf(node);
 		if (href) go(href);

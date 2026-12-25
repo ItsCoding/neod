@@ -68,6 +68,8 @@ export class MapEngine {
 	private want: Want | null = null;
 	private size: Size = FALLBACK;
 	private dpr = 1;
+	/** Whether the canvas was given its size yet. */
+	private sized = false;
 	private hover: string | null = null;
 	private ring: string | null = null;
 	private frame = 0;
@@ -229,14 +231,18 @@ export class MapEngine {
 	}
 
 	resize(): void {
-		const w = this.host.clientWidth || FALLBACK.w;
-		const h = this.host.clientHeight || FALLBACK.h;
+		const { clientWidth, clientHeight } = this.host;
+		// a minimised window has no size: the view waits as it is
+		if (this.sized && (!clientWidth || !clientHeight)) return;
+		const w = clientWidth || FALLBACK.w;
+		const h = clientHeight || FALLBACK.h;
 		this.dpr = window.devicePixelRatio || 1;
-		if (w === this.size.w && h === this.size.h && this.canvas.width > 0) {
+		if (this.sized && w === this.size.w && h === this.size.h) {
 			this.wake();
 			return;
 		}
-		const first = !this.canvas.width || this.size === FALLBACK;
+		const first = !this.sized;
+		this.sized = true;
 		this.size = { w, h };
 		this.canvas.width = Math.round(w * this.dpr);
 		this.canvas.height = Math.round(h * this.dpr);

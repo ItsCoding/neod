@@ -264,6 +264,14 @@ describe("the graph", () => {
 		);
 	});
 
+	test("the canvas is as large as its box", async () => {
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+		renderMemory("/memory/map");
+		const drawing = (await canvas()) as HTMLCanvasElement;
+		expect([drawing.width, drawing.height]).toEqual([800, 600]);
+	});
+
 	test("a double press on a dot opens it", async () => {
 		const view = renderMemory("/memory/map");
 		const drawing = await canvas();

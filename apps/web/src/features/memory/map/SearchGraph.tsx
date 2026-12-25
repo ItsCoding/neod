@@ -177,6 +177,16 @@ export function SearchGraph({
 	const box = useRef<HTMLDivElement>(null);
 	const beside = !phone && !view.graphHidden;
 
+	// another search lets go of the chosen result, so that the new ones are bright
+	const { q, filters } = useSearch();
+	const asked = JSON.stringify([q, filters]);
+	const before = useRef(asked);
+	useEffect(() => {
+		if (before.current === asked) return;
+		before.current = asked;
+		setMapView({ selected: null, card: false });
+	}, [asked]);
+
 	// the chosen result is marked; one chosen on the graph is brought into view
 	const shown = useRef<string | null>(null);
 	useEffect(() => {
