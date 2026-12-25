@@ -757,10 +757,13 @@ export function Workspace({
 	const chatTarget =
 		sessionTarget === "host" ||
 		targets.data?.find((target) => target.id === sessionTarget)?.kind === "vm";
+	// A saved server has no chat view: its probe says only what Claude does there, while the server's switch is on.
+	const serverSession = isServerTarget(sessionTarget);
 	const claude = useClaudeProbe(
 		sessionId,
-		session?.state === "running" && chatTarget,
+		session?.state === "running" && (chatTarget || serverSession),
 	);
+	const claudeState = serverSession ? (claude.state ?? undefined) : undefined;
 	const [chosen, setChosen] = useState<{ id: string; view: ViewChoice }>(
 		() => ({
 			id: sessionId,
@@ -1221,6 +1224,7 @@ export function Workspace({
 						onAttach={(files) => onFilesRef.current(files)}
 						view={toggle?.view}
 						onView={toggle?.onView}
+						claudeState={claudeState}
 					/>
 				</div>
 			) : (
@@ -1244,6 +1248,7 @@ export function Workspace({
 					onAttach={(files) => onFilesRef.current(files)}
 					view={toggle?.view}
 					onView={toggle?.onView}
+					claudeState={claudeState}
 				/>
 			)}
 			<div className="trm-main">

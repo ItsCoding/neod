@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 	targets: vi.fn(),
 	servers: vi.fn(),
 	features: vi.fn(),
+	probe: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -45,7 +46,7 @@ vi.mock("@/lib/trpc", () => ({
 			clipboard: { list: { query: vi.fn() }, clear: { mutate: vi.fn() } },
 			targets: { list: { query: mocks.targets } },
 			claude: {
-				probe: { query: vi.fn().mockResolvedValue({ present: false }) },
+				probe: { query: mocks.probe },
 				watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 			},
 		},
@@ -124,6 +125,7 @@ beforeEach(() => {
 	mockViewport(true);
 	localStorage.setItem("neo-device-id", DEVICE.id);
 	for (const mock of Object.values(mocks)) mock.mockReset();
+	mocks.probe.mockResolvedValue({ present: false, state: "none" });
 	mocks.features.mockResolvedValue(["terminal", "terminal.servers"]);
 	mocks.list.mockResolvedValue([onServer()]);
 	mocks.servers.mockResolvedValue([server()]);
@@ -161,6 +163,15 @@ describe("a session on a saved server", () => {
 			),
 		);
 		expect(router.state.location.href).toContain(`&session=${ID}`);
+	});
+
+	it("says what Claude does there, and offers no chat view", async () => {
+		mocks.probe.mockResolvedValue({ present: false, state: "waiting" });
+		renderWorkspace();
+		await live();
+		expect(await screen.findByText("Claude needs you")).toBeTruthy();
+		expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
 	});
 
 	it("does not open a socket while the saved password is refused, and connects once the mark is gone", async () => {

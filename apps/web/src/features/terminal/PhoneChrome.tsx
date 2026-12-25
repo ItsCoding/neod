@@ -1,9 +1,15 @@
-import type { Color, DeviceInfo, TerminalSession } from "@neo/shared";
+import type {
+	ClaudeProbe,
+	Color,
+	DeviceInfo,
+	TerminalSession,
+} from "@neo/shared";
 import { type TouchEvent, useEffect, useRef, useState } from "react";
 import { ColourDot } from "@/components/ColourDot";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { claudeStateWords } from "@/features/claude-view/ClaudeStateChip";
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { onResume } from "@/features/native/resume";
@@ -42,6 +48,7 @@ export function PhoneHeader({
 	onAttach,
 	view,
 	onView,
+	claudeState,
 	unlisted,
 	session,
 	colour,
@@ -72,12 +79,16 @@ export function PhoneHeader({
 	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
 	view?: ViewChoice;
 	onView?: (view: ViewChoice) => void;
+	/** What Claude does in a session on a saved server: the line under its name while the terminal is live. */
+	claudeState?: ClaudeProbe["state"];
 	/** A tmux session neod stopped listing (`connection`). */
 	unlisted?: boolean;
 }) {
 	const [switching, setSwitching] = useState(false);
 	const current = sessions?.find((s) => s.id === sessionId);
 	const { tone, text } = connection(socket, unlisted);
+	const claude =
+		socket.state === "live" ? claudeStateWords(claudeState) : undefined;
 	return (
 		<div className="trm-ph">
 			{onBack ? (
@@ -105,7 +116,9 @@ export function PhoneHeader({
 				)}
 				<span className="trm-ph-n">
 					<b>{name}</b>
-					{tagTakesPlace(tone, session) ? null : <small>{text}</small>}
+					{tagTakesPlace(tone, session) ? null : (
+						<small>{claude ?? text}</small>
+					)}
 				</span>
 				<Icon name="chevrons-up-down" size="sm" />
 			</button>
