@@ -23,7 +23,8 @@ const AAD_PENDING = "owner-totp-pending";
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 // 30 symbols without i, l, o, u, 0, 1; 240 = 8 * 30 is the cut-off that keeps `byte % 30` uniform.
 const RECOVERY_ALPHABET = "23456789abcdefghjkmnpqrstvwxyz";
-const RECOVERY_RE = /^[a-z2-9]{5}-[a-z2-9]{5}$/;
+/** Five groups of five; codes of two groups, shown before, stay good until they are used. */
+const RECOVERY_RE = /^[a-z2-9]{5}(?:-[a-z2-9]{5}|(?:-[a-z2-9]{5}){4})$/;
 
 /** RFC 4648 base32 without padding (20 bytes is exactly 32 characters). */
 export function base32(bytes: Buffer): string {
@@ -69,17 +70,19 @@ export function matchStep(
 	return match;
 }
 
-/** `xxxxx-xxxxx`, lowercase, 30 symbols without look-alikes. */
+const RECOVERY_LENGTH = 25;
+
+/** `xxxxx-xxxxx-xxxxx-xxxxx-xxxxx`, lowercase, 30 symbols without look-alikes: about 122 bits. */
 export function newRecoveryCode(): string {
 	let chars = "";
-	while (chars.length < 10) {
-		for (const byte of randomBytes(16)) {
-			if (byte < 240 && chars.length < 10) {
+	while (chars.length < RECOVERY_LENGTH) {
+		for (const byte of randomBytes(32)) {
+			if (byte < 240 && chars.length < RECOVERY_LENGTH) {
 				chars += RECOVERY_ALPHABET[byte % 30];
 			}
 		}
 	}
-	return `${chars.slice(0, 5)}-${chars.slice(5)}`;
+	return (chars.match(/.{5}/g) as string[]).join("-");
 }
 
 export const isRecoveryCode = (code: string) => RECOVERY_RE.test(code);
