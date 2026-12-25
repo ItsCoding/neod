@@ -82,7 +82,7 @@ export function AgentRightsCard() {
 					<Switch
 						key={computer.id}
 						label={computerLabel(computer.name)}
-						desc="Only this folder, through the neod plugin. It asks you in the terminal before it writes or deletes."
+						desc="Only this folder, through the neod plugin. It asks you in the terminal before it writes or deletes; what it writes can come from any folder there."
 						checked={computer.allowed}
 						onChange={(event) => void set(event.target.checked, computer.id)}
 					/>
