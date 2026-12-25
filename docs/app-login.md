@@ -114,7 +114,7 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
 - **What an app is told:** the guest's short name, e-mail and name, and the group `guest`.
 - **Signing out of one app** ends that app only. The guest stays signed in at `login.<zone>`, so the same browser opens the
   app again without the passkey; the page says so and leads to "Sign out everywhere".
-- **At a public address** behind Cloudflare Access, Cloudflare decides who gets in, not the apps you gave. an app that is
+- **At a public address** behind Cloudflare Access, Cloudflare decides who gets in, not the apps you gave. An app that is
   told who signed in sees a guest there as `external`, and neod refuses one who is switched off or removed.
 - **Taking away works at the next request, at home and over Tailscale:** an app taken, a guest switched off or removed, a
   passkey removed. At a public address only switching off and removing count, and "Sign out everywhere" ends nothing that
