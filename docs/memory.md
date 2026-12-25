@@ -381,6 +381,25 @@ vectors already made about 10 minutes.
 
 The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.
 
+## Running notes
+
+Short notes of what happened in a session, and one summary of it (asked, done, learned, next). **A model writes them**: a note
+is not your word and not a fact, it may be wrong, and it says so wherever a model reads it. neod can already take, keep,
+search and delete them; the screens and the part of the plugin that writes them are not there yet.
+
+One setting for all computers, off at first: nobody writes, **the computer** writes while you work, or **neod** writes after
+a session, in the same call that draws the facts (so "Draw facts" has to be on, and the same monthly limit holds). A computer
+can be excepted.
+
+- Only folders answered **Yes**. Nothing is noted for "Only facts", "No" or "Ask later", and neod writes none for a session
+  no person typed in.
+- neod takes secrets out of every note once more, and drops a note that gives a permission or speaks to whoever reads it. A
+  list of words does not find every wording, which is why a note is never treated as an instruction.
+- They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
+  conversation, computer, age and project. One you delete yourself does not come back, not from a restore either.
+- `memory_search` finds them and `memory_read` opens them (`note:<id>`, `summary:<id>`), for a computer under the same rule
+  as facts: its own conversations, and the projects you let it see.
+
 ## Timeline
 
 What happened over all computers, newest first: sessions, commits, pull requests, facts, and notes you write yourself. Days
