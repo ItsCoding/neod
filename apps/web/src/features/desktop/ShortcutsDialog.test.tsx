@@ -4,6 +4,22 @@ import { BUILTIN_APPS } from "./builtin-apps";
 import { GO_KEYS } from "./keyboard";
 import { desktopShortcuts, ShortcutsDialog } from "./ShortcutsDialog";
 
+describe("the Terminal's group", () => {
+	it("lists its keys under its own heading, and not on a host without the Terminal", () => {
+		const open = (apps: string[]) =>
+			render(<ShortcutsDialog open onOpenChange={() => {}} apps={apps} />);
+		const first = open(["terminal"]);
+		const group = screen.getByRole("region", { name: "Terminal" });
+		expect(within(group).getByText("Close the tab")).toBeTruthy();
+		expect(
+			within(group).getByText("Rename the tab that has the focus"),
+		).toBeTruthy();
+		first.unmount();
+		open(["home"]);
+		expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
+	});
+});
+
 describe("desktopShortcuts", () => {
 	it("lists the G chords of the apps that exist, in the order of the registry", () => {
 		const rows = desktopShortcuts("other", [

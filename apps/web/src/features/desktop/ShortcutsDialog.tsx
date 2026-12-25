@@ -49,6 +49,39 @@ export function desktopShortcuts(
 	];
 }
 
+/** The Terminal's tab keys (card 14, 3.6): they act only while a Terminal window is in front. */
+export function terminalShortcuts(
+	platform = detectPlatform(),
+): [string, string[]][] {
+	const chord = (key: string) => chordKeys(key, platform);
+	return [
+		["New session where the terminal in front runs", chord("T")],
+		["Choose where to start a session", chord("P")],
+		["Next tab", chord("]")],
+		["Previous tab", chord("[")],
+		["Move the tab right", chord("Page Down")],
+		["Move the tab left", chord("Page Up")],
+		["Move the tab to a new window", chord("U")],
+		["Close the tab", chord("X")],
+		["Rename the tab that has the focus", ["F2"]],
+		["Close the window", chord("W")],
+	];
+}
+
+function Rows({ rows }: { rows: readonly [string, string[]][] }) {
+	return rows.map(([label, keys]) => (
+		<div
+			key={label}
+			className="flex min-h-9 items-center justify-between border-b border-line"
+		>
+			<span className="muted">{label}</span>
+			<span className="row g4">
+				<Kbd keys={[...keys]} />
+			</span>
+		</div>
+	));
+}
+
 export function ShortcutsDialog({
 	open,
 	onOpenChange,
@@ -74,17 +107,13 @@ export function ShortcutsDialog({
 			}
 		>
 			<div className="col">
-				{desktopShortcuts(undefined, apps).map(([label, keys]) => (
-					<div
-						key={label}
-						className="flex min-h-9 items-center justify-between border-b border-line"
-					>
-						<span className="muted">{label}</span>
-						<span className="row g4">
-							<Kbd keys={[...keys]} />
-						</span>
-					</div>
-				))}
+				<Rows rows={desktopShortcuts(undefined, apps)} />
+				{apps === undefined || apps.includes("terminal") ? (
+					<section aria-label="Terminal" className="col">
+						<h3 className="mt-3 font-semibold">Terminal</h3>
+						<Rows rows={terminalShortcuts()} />
+					</section>
+				) : null}
 			</div>
 		</Dialog>
 	);

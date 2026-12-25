@@ -123,6 +123,34 @@ describe("matchShortcut: window chords", () => {
 		).toEqual({ type: "cycle", dir: 1 });
 	});
 
+	it.each([
+		["KeyT", "new"],
+		["KeyP", "picker"],
+		["BracketRight", "next"],
+		["BracketLeft", "previous"],
+		["PageDown", "move-right"],
+		["PageUp", "move-left"],
+		["KeyU", "undock"],
+		["KeyX", "close"],
+	])(
+		"Alt+Shift+%s is the Terminal's %s, also in a terminal",
+		(code, command) => {
+			for (const platform of ["mac", "other"] as const) {
+				expect(matchShortcut(chord(code), platform)).toEqual({
+					type: "terminal",
+					command,
+				});
+				expect(
+					matchShortcut({ ...chord(code), terminal: true }, platform),
+				).toEqual({ type: "terminal", command });
+				// with Ctrl or Cmd it is the browser's or the shell's
+				expect(
+					matchShortcut({ ...chord(code), ctrlKey: true }, platform),
+				).toBeNull();
+			}
+		},
+	);
+
 	it("does not take Digit0 or other Alt+Shift keys", () => {
 		expect(matchShortcut(chord("Digit0"), "other")).toBeNull();
 		expect(matchShortcut(chord("KeyZ"), "other")).toBeNull();
