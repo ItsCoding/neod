@@ -1565,6 +1565,21 @@ describe("the names neod keeps", () => {
 		await agree(true);
 	});
 
+	test("the refusal says where the way out is, also with the sign-in switched off", async () => {
+		await made();
+		await expect(cloudflare.assertNameFree("signin")).rejects.toThrow(
+			"Settings > Cloudflare while that is switched off",
+		);
+	});
+
+	test("a new secret for one never made names a way out that is there", async () => {
+		await madeNothing();
+		const app = (await calls().cloudflareMethod())?.app as string;
+		await expect(sure().clientNewSecret({ id: app })).rejects.toThrow(
+			"let neod forget it",
+		);
+	});
+
 	test("in doubt both refuse", async () => {
 		await madeNothing();
 		noLook();

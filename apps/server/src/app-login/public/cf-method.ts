@@ -615,7 +615,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		if (!made.idpId)
 			throw new NeoError(
 				"CONFLICT",
-				"Finish setting up the login method at Cloudflare first, or remove it.",
+				"Finish setting up the login method at Cloudflare first, or remove it or let neod forget it.",
 			);
 		if (holdOf(made))
 			throw new NeoError(
@@ -810,7 +810,7 @@ function kept(
 			made: null,
 			refusal: new NeoError(
 				"CONFLICT",
-				"neod cannot read what it stored about its login method at Cloudflare, so it gives no new public name. Remove the login method at Cloudflare, then let neod forget it (Sign-in from outside).",
+				"neod cannot read what it stored about its login method at Cloudflare, so it gives no new public name. Remove the login method at Cloudflare, then let neod forget it (Sign-in from outside; Settings > Cloudflare while that is switched off).",
 			),
 		};
 	if (![made.data.host, ...made.data.maybeAt].includes(hostname)) return null;
@@ -818,7 +818,7 @@ function kept(
 		made: made.data,
 		refusal: new NeoError(
 			"CONFLICT",
-			`neod keeps ${hostname} while its login method “${made.data.name}” at Cloudflare stands. Remove the login method from Cloudflare first (Sign-in from outside), or choose another name.`,
+			`neod keeps ${hostname} while its login method “${made.data.name}” at Cloudflare stands. Remove the login method from Cloudflare first (Sign-in from outside; Settings > Cloudflare while that is switched off), or choose another name.`,
 		),
 	};
 }
