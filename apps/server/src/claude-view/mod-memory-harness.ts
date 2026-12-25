@@ -9,6 +9,7 @@ import {
 	type MemoryAnswer,
 	MemoryCountsRequest,
 	type MemoryRow,
+	NoteStatusRequest,
 	NotesRequest,
 	RememberRequest,
 	RowsRequest,
@@ -66,6 +67,8 @@ export class Neod {
 	recent = "";
 	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
 	notes = false;
+	/** What arrived at `note-status`. */
+	noteStatus: NoteStatusRequest[] = [];
 	/** How long ago they were switched on: long ago, unless a test says otherwise. */
 	notesFor: number | undefined = 31_536_000_000;
 	/** The note deliveries that arrived, and what neod keeps of them by id. */
@@ -188,6 +191,7 @@ export class Neod {
 				rows: RowsRequest,
 				summary: SummaryRequest,
 				notes: NotesRequest,
+				"note-status": NoteStatusRequest,
 				remember: RememberRequest,
 				activity: MemoryActivityRequest,
 				counts: MemoryCountsRequest,
@@ -272,6 +276,11 @@ export class Neod {
 					stored++;
 				}
 			return { stored, known, refused: 0 };
+		}
+		if (path === "note-status") {
+			const sent = data as NoteStatusRequest;
+			this.noteStatus.push(sent);
+			return { stored: sent.calls.length + sent.pauses.length, refused: 0 };
 		}
 		if (path === "counts") {
 			const sent = data as MemoryCountsRequest;

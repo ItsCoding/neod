@@ -422,6 +422,12 @@ your Claude plan pays, or your API key where Claude Code runs with one. It asks:
 - not while neod is away or the plan is at 90 percent; after "too many requests" or an overloaded service it pauses, and
   when the model is not to be had it stops for that session.
 
+**The computer also tells neod**, in numbers and fixed words only, why notes are paused or stopped there and since when (the
+plan nearly used up, too many requests, an overloaded service, repeated failures, neod out of reach, the sign-in or the model
+refused), and for each call how many tokens it read and wrote, by the answer's own numbers, and whether a plan's limits were
+shown. neod keeps them by project and computer for about a year (400 days); they go when the project's or the computer's
+data is deleted.
+
 **At its start** a session is told the facts as before, then the last three sessions of the project and the titles of its
 newest twenty notes, together at most 8,000 characters. **After a compaction** the computer gives Claude again the facts
 it was told and this session's summary and notes, from what it holds, and says so in one line ("neod gave Claude 4 notes

@@ -50,6 +50,7 @@ const MEMORY_FILES = [
 	"folders.ts",
 	"gate.ts",
 	"memory.ts",
+	"note-status.ts",
 	"note-store.ts",
 	"notes.ts",
 	...SHARED_COPIES,

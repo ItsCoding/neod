@@ -142,6 +142,117 @@ export const NotesReply = z.union([
 ]);
 export type NotesReply = z.infer<typeof NotesReply>;
 
+// ------------------------------------------------------------------------------------ what a computer sends to `note-status`
+
+// Why notes are paused or stopped on a computer and since when, and what its calls took: numbers and fixed words only, no
+// text of any kind. Times are how long ago, so that a computer's clock does not matter.
+
+/**
+ * Paused: `plan` (a limit of the plan is nearly used up), `limited` (too many requests), `busy` (the service is
+ * overloaded), `failing` (calls failed twice), `away` (neod could not be reached). Stopped for a session: `refused` (the
+ * sign-in may not), `model` (the model is not to be had).
+ */
+export const MEMORY_NOTE_WHY = [
+	"plan",
+	"limited",
+	"busy",
+	"failing",
+	"away",
+	"refused",
+	"model",
+] as const;
+export const MemoryNoteWhy = z.enum(MEMORY_NOTE_WHY);
+export type MemoryNoteWhy = z.infer<typeof MemoryNoteWhy>;
+
+export const MEMORY_NOTE_CALLS_PER_REQUEST = 200;
+export const MEMORY_NOTE_PAUSES_PER_REQUEST = 50;
+
+/** One call of the model for a note or a summary, answered or not. */
+export const MemoryNoteCallInput = z.strictObject({
+	/** Made on the computer; neod counts it once. */
+	id: z.uuid(),
+	localId: MemoryLocalId,
+	/** How many milliseconds ago. */
+	ago: Count,
+	/** Tokens, as the answer itself counts them: read (also from and into the cache) and written. */
+	input: Count,
+	output: Count,
+	/** Whether Claude Code showed limits of a plan then: else the call is billed some other way. */
+	plan: z.boolean(),
+});
+export type MemoryNoteCallInput = z.infer<typeof MemoryNoteCallInput>;
+
+export const MemoryNotePauseInput = z.strictObject({
+	/** Sent again when its end is known: the newer word takes the place of the older one. */
+	id: z.uuid(),
+	/** The folder of the session it stopped; absent: it holds for the whole computer. */
+	localId: MemoryLocalId.optional(),
+	why: MemoryNoteWhy,
+	/** How many milliseconds ago it began. */
+	ago: Count,
+	/** How long it lasts from its beginning, as planned or as it was; absent: until a later call is answered. */
+	lasts: Count.optional(),
+});
+export type MemoryNotePauseInput = z.infer<typeof MemoryNotePauseInput>;
+
+export const NoteStatusRequest = z.strictObject({
+	v: z.literal(1),
+	calls: z.array(MemoryNoteCallInput).max(MEMORY_NOTE_CALLS_PER_REQUEST),
+	pauses: z.array(MemoryNotePauseInput).max(MEMORY_NOTE_PAUSES_PER_REQUEST),
+});
+export type NoteStatusRequest = z.infer<typeof NoteStatusRequest>;
+
+/** `refused`: of a folder neod does not take from, or past a day's limit; dropped. */
+export const NoteStatusReply = z.strictObject({
+	stored: Count,
+	refused: Count,
+});
+export type NoteStatusReply = z.infer<typeof NoteStatusReply>;
+
+// ------------------------------------------------------------------------------------------------- what the screens show of it
+
+/** A pause or stop of one computer. `until` null: until a call of it is answered again. */
+export const MemoryNotePause = z.strictObject({
+	device: MemoryId,
+	/** Null: of the computer, not of one project. */
+	project: MemoryId.nullable(),
+	why: MemoryNoteWhy,
+	since: At,
+	until: At.nullable(),
+});
+export type MemoryNotePause = z.infer<typeof MemoryNotePause>;
+
+/** The most days one question of usage covers. */
+export const MEMORY_NOTE_USAGE_DAYS = 92;
+
+export const MemoryNoteUsageRequest = z.strictObject({
+	/** Days as the owner's browser counts them, both included. */
+	from: z.iso.date(),
+	to: z.iso.date(),
+});
+export type MemoryNoteUsageRequest = z.infer<typeof MemoryNoteUsageRequest>;
+
+export const MemoryNoteUsage = z.strictObject({
+	/** One for each day, computer, project and way of paying that had calls, the oldest day first. */
+	calls: z.array(
+		z.strictObject({
+			day: z.iso.date(),
+			device: MemoryId,
+			project: MemoryId,
+			plan: z.boolean(),
+			calls: Count,
+			input: Count,
+			output: Count,
+		}),
+	),
+	/** The pauses and stops that reach into these days, the newest first. */
+	pauses: z.array(MemoryNotePause),
+	/** Notes computers wrote in these days that neod still has, and of how many conversations. */
+	notes: Count,
+	sessions: Count,
+});
+export type MemoryNoteUsage = z.infer<typeof MemoryNoteUsage>;
+
 // ------------------------------------------------------------------------------------------------------------- the setting
 
 /** Who writes running notes: nobody (at first), the computers while you work, or neod after a session. */
@@ -158,6 +269,8 @@ export type MemoryNotesSettings = z.infer<typeof MemoryNotesSettings>;
 /** The setting, and whether neod can make notes at all: "Draw facts" is on and there is an API key. */
 export const MemoryNotesStatus = MemoryNotesSettings.extend({
 	draws: z.boolean(),
+	/** The computers whose notes are paused or stopped now, as they last said: at most one of each. */
+	paused: z.array(MemoryNotePause),
 });
 export type MemoryNotesStatus = z.infer<typeof MemoryNotesStatus>;
 

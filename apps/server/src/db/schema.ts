@@ -10,6 +10,7 @@ import type {
 	MemoryFactLevel,
 	MemoryFactOrigin,
 	MemoryFactState,
+	MemoryNoteWhy,
 	Network,
 	PasswordRefusal,
 	RunStep,
@@ -3154,6 +3155,51 @@ export const memoryRunningSummary = sqliteTable(
 	(table) => [
 		uniqueIndex("memory_running_summary_session_unique").on(table.sessionId),
 		index("memory_running_summary_project_idx").on(table.projectId, table.at),
+	],
+);
+
+/** One call of a computer's model for its running notes: numbers only (migration 0155). */
+export const memoryNoteCall = sqliteTable(
+	"memory_note_call",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		id: text("id").notNull(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		inputTokens: integer("input_tokens").notNull(),
+		outputTokens: integer("output_tokens").notNull(),
+		plan: integer("plan", { mode: "boolean" }).notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.id] }),
+		index("memory_note_call_at_idx").on(table.at),
+	],
+);
+
+/** Why a computer's notes are paused or stopped, and since when (migration 0155). */
+export const memoryNotePause = sqliteTable(
+	"memory_note_pause",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		id: text("id").notNull(),
+		/** Null: of the whole computer. */
+		projectId: text("project_id").references(() => memoryProject.id, {
+			onDelete: "cascade",
+		}),
+		why: text("why").$type<MemoryNoteWhy>().notNull(),
+		since: integer("since").notNull(),
+		/** Null: until a later call is answered. */
+		until: integer("until"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.id] }),
+		index("memory_note_pause_since_idx").on(table.since),
 	],
 );
 

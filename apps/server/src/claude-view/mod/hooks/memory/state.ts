@@ -90,6 +90,13 @@ export interface Api {
 			text?: string;
 			reason?: string;
 			status?: number | null;
+			/** The answer's own numbers; zeros where none arrived. */
+			usage?: {
+				input_tokens?: number;
+				output_tokens?: number;
+				cache_read_input_tokens?: number | null;
+				cache_creation_input_tokens?: number | null;
+			};
 		}>;
 	};
 	process: {

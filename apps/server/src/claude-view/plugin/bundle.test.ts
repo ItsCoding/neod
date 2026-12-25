@@ -65,7 +65,7 @@ describe("the embedded bundle", () => {
 			"1.5.0":
 				"8e7a859ddad048bc536c3ac5725eecea06b532d1090de415617fdaf2cdfc3035",
 			"1.6.0":
-				"db175649234c1c6d4da0dbf19f0a62b1aadce63824421d7ce73c7da4b90bfe59",
+				"a13867922aa50f0b01e9b18e0ac47ab1d8dd1106d79deb5f2ada54d569028ab6",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -89,6 +89,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/folders.ts", 0o644],
 			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
+			["neo/hooks/memory/note-status.ts", 0o644],
 			["neo/hooks/memory/note-store.ts", 0o644],
 			["neo/hooks/memory/notes.ts", 0o644],
 			["neo/hooks/memory/memory-code.ts", 0o644],

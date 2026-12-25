@@ -17,11 +17,13 @@ import type {
 	MemoryNoteInput,
 	MemoryRow,
 	MemorySummaryInput,
+	NoteStatusRequest,
 	NotesRequest,
 	RowsRequest,
 } from "./memory.js";
 import { prepareRow, splitRow, tildePath, titleOf } from "./memory-rows.js";
 import { valueCutter } from "./memory-values.js";
+import { pauseBegins, pauseEnds, waitingStatus } from "./note-status.js";
 import {
 	changeNotes,
 	collect,
@@ -329,7 +331,8 @@ export async function post(
 		| "mcp"
 		| "activity"
 		| "counts"
-		| "notes",
+		| "notes"
+		| "note-status",
 	body:
 		| HelloRequest
 		| AnswerRequest
@@ -337,6 +340,7 @@ export async function post(
 		| ActivityRequest
 		| CountsRequest
 		| NotesRequest
+		| NoteStatusRequest
 		| Record<string, unknown>,
 ): Promise<Reply> {
 	if (rt.refused || !(await mayLeave($))) return { why: "blocked" };
@@ -629,6 +633,23 @@ async function heardNotes(
 		return switchedOn(rt.noting, (await $.clock.now()) - forMs);
 	forgetRows(rt.noting);
 	await dropAllNotes($);
+	// nothing is paused where nothing is written
+	await pauseEnds($);
+}
+
+/** The pauses and the numbers of the calls, after the notes; what neod has is forgotten. */
+async function sendNoteStatus($: Api, rt: Runtime): Promise<Reply["why"]> {
+	const waiting = await waitingStatus($);
+	if (!waiting) return "ok";
+	const reply = await post($, rt, "note-status", waiting.request);
+	// a neod that does not know it (404) gets none of it
+	const taken =
+		reply.why === "ok" ||
+		reply.why === "rejected" ||
+		(reply.why === "away" && reply.status === 404);
+	if (!taken) return reply.why;
+	await waiting.sent();
+	return "ok";
 }
 
 /** Tells neod the folders and takes over its answers; then gives it those it has not had. */
@@ -1878,10 +1899,19 @@ async function once($: Api, rt: Runtime): Promise<void> {
 			return;
 		}
 		if (notes === "wait") return later($, rt, 0);
+		// neod is reached again
+		await pauseEnds($, "away");
+		const told = await sendNoteStatus($, rt);
+		if (told === "away") {
+			away = true;
+			return;
+		}
+		if (told === "wait") return later($, rt, 0);
 		rt.failures = 0;
 	} finally {
 		await release($, rt.owner);
 		if (away) {
+			if (rt.noting.on) await pauseBegins($, "away");
 			const delay = BACKOFF_MS[Math.min(rt.failures, BACKOFF_MS.length - 1)];
 			rt.failures++;
 			await later($, rt, delay as number);

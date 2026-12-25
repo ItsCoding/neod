@@ -94,6 +94,7 @@ import {
 } from "./route.js";
 import { createRunningApp, type RunningApp } from "./running/app.js";
 import { notesBy, notesSince, readNotesSettings } from "./running/settings.js";
+import { createNoteStatus } from "./running/status.js";
 import { createRunningNotes, type RunningNotes } from "./running/store.js";
 import { createSearch, type Search } from "./search.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
@@ -376,6 +377,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 	});
 	const activityViews = createActivityViews({ db, activity, facts, clock });
+	const noteStatus = createNoteStatus({ db, clock });
 	const github = createGithub({
 		db,
 		secrets: deps.secrets,
@@ -433,6 +435,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			devices,
 			activity,
+			noteStatus,
 			unlink: facts.unlinkSessions,
 			unquote: facts.unquote,
 			dropNotes: (ids) => running.drop(ids),
@@ -476,6 +479,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		decisions,
 		clock,
 		activity,
+		noteStatus,
 		drawn,
 		agentFiles,
 	});
@@ -815,6 +819,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 			clock,
 			draws: () => readDrawSettings(db).on && drawModel.keyed(),
 			running,
+			status: noteStatus,
+			zone: () => activityViews.zone(),
 			deleteNotes,
 		}),
 		notes,
@@ -910,6 +916,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			notesSince: (device) => notesSince(db, device),
 			notesOn: () => readNotesSettings(db).who !== "off",
 			running,
+			status: noteStatus,
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,

@@ -8,6 +8,8 @@ import {
 	MEMORY_BODY_MAX,
 	MEMORY_TOLD_MAX,
 	type MemoryTimelineSettings,
+	type NoteStatusReply,
+	NoteStatusRequest,
 	type NotesReply,
 	NotesRequest,
 	type RememberReply,
@@ -38,11 +40,12 @@ import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Facts, factDevice } from "./facts/store.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
+import type { NoteStatus } from "./running/status.js";
 import type { RunningNotes } from "./running/store.js";
 import { deviceScope, shownName, showsFrom } from "./search.js";
 import { summaryFor, toldNotes } from "./summary.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,summary,remember,mcp,activity,counts}`. Like
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,note-status,summary,remember,mcp,activity,counts}`. Like
 // `/mcp` it is served on the panel's own app only, never on the tunnel ingress app, and only when Caddy on loopback says the
 // request came in on the internal listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
@@ -54,6 +57,7 @@ const NAMES = [
 	"answer",
 	"rows",
 	"notes",
+	"note-status",
 	"summary",
 	"remember",
 	"mcp",
@@ -151,6 +155,8 @@ export interface MemoryRouteDeps {
 	notesSince(device: string): number;
 	/** Whether anybody writes them: then a session is told of the recent ones at its start. */
 	notesOn(): boolean;
+	/** Where what a computer says of its notes' pauses and calls goes. */
+	status: Pick<NoteStatus, "add">;
 	/** Where its notes and summaries go, and where a session's start takes them from. */
 	running: Pick<RunningNotes, "add" | "recent">;
 	/** Rows of this session were stored (the search index listens). */
@@ -319,6 +325,19 @@ export function registerMemoryRoute(
 			project: found.id,
 			...(notes && { notes }),
 		} satisfies SummaryReply);
+	}
+
+	/** Numbers and fixed words about a computer's running notes: of folders neod takes from, else of no folder. */
+	function noteStatus(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = NoteStatusRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		return reply.send(
+			deps.status.add(
+				device.id,
+				request.data,
+				(localId) => projects.approved(device.id, localId)?.id,
+			) satisfies NoteStatusReply,
+		);
 	}
 
 	function computerName(id: string): string {
@@ -739,6 +758,7 @@ export function registerMemoryRoute(
 						devices.seen(device.id);
 						if (name === "notes")
 							return await notes(body, device, token, reply);
+						if (name === "note-status") return noteStatus(body, device, reply);
 						if (name === "mcp") {
 							if (!deps.mcp) return refuse(reply, 404, "not-found");
 							reply.hijack();

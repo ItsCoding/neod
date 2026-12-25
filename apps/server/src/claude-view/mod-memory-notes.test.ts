@@ -631,6 +631,161 @@ describe("older conversations get no notes", () => {
 	});
 });
 
+describe("what neod is told of the pauses and the calls", () => {
+	const calls = (neod: Neod) => neod.noteStatus.flatMap((r) => r.calls);
+	/** Each pause as it was told last. */
+	const pauses = (neod: Neod) => [
+		...new Map(
+			neod.noteStatus.flatMap((r) => r.pauses).map((p) => [p.id, p]),
+		).values(),
+	];
+
+	it("each call with the answer's own numbers, once, and no word of anything", async () => {
+		const s = await session();
+		s.pc.model = () => ({
+			...answered(noteOf()),
+			usage: {
+				input_tokens: 900,
+				output_tokens: 70,
+				cache_read_input_tokens: 80,
+				cache_creation_input_tokens: 20,
+			},
+		});
+		await s.turn();
+		await pass(s.pc, MINUTE);
+		await s.claude.turn();
+		expect(calls(s.neod)).toEqual([
+			{
+				id: expect.any(String),
+				localId: s.neod.noted[0]?.localId,
+				ago: expect.any(Number),
+				input: 1000,
+				output: 70,
+				plan: false,
+			},
+		]);
+		expect(pauses(s.neod)).toEqual([]);
+		expect(s.neod.refused).toEqual([]);
+		expect(JSON.stringify(s.neod.noteStatus)).not.toMatch(/plants|slow query/);
+	});
+
+	it("says when a call was made on a plan", async () => {
+		const s = await session();
+		s.pc.rateLimits = [{ kind: "five_hour", percentUsed: 10 }];
+		await s.turn();
+		expect(calls(s.neod)).toMatchObject([{ plan: true }]);
+	});
+
+	it("says nothing while notes are off", async () => {
+		const s = await session({ notes: false });
+		await s.turn();
+		await pass(s.pc, PAUSE + MINUTE);
+		expect(s.neod.paths()).not.toContain("note-status");
+	});
+
+	it("a full plan, once, until its limit is new", async () => {
+		const s = await session();
+		s.pc.rateLimits = [
+			{
+				kind: "five_hour",
+				percentUsed: 92,
+				resetsAt: new Date(s.pc.now + 60 * MINUTE).toISOString(),
+			},
+		];
+		await s.turn();
+		await pass(s.pc, 2 * MINUTE);
+		await s.turn();
+		expect(noteCalls(s.pc)).toEqual([]);
+		expect(pauses(s.neod)).toEqual([
+			{
+				id: expect.any(String),
+				localId: expect.any(String),
+				why: "plan",
+				ago: expect.any(Number),
+				lasts: expect.any(Number),
+			},
+		]);
+		expect(pauses(s.neod)[0]?.lasts).toBeGreaterThan(50 * MINUTE);
+		expect(pauses(s.neod)[0]?.lasts).toBeLessThanOrEqual(60 * MINUTE);
+	});
+
+	it.each([
+		[429, "limited", 15 * MINUTE],
+		[529, "busy", 5 * MINUTE],
+	])("a pause after %s", async (status, why, lasts) => {
+		const s = await session();
+		s.pc.model = () => failedWith(status);
+		await s.turn();
+		expect(pauses(s.neod)).toMatchObject([{ why, lasts }]);
+		s.pc.model = () => answered(noteOf());
+		await pass(s.pc, lasts + MINUTE);
+		await s.turn();
+		await pass(s.pc, MINUTE);
+		await s.claude.turn();
+		// it was over when it was planned to be, though the call came later
+		expect(pauses(s.neod)).toMatchObject([{ why, lasts }]);
+		expect(calls(s.neod).length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("two failures pause, and an earlier answer ends the pause earlier", async () => {
+		const s = await session();
+		s.pc.model = () => failedWith(500);
+		await s.turn();
+		expect(pauses(s.neod)).toEqual([]);
+		await pass(s.pc, 2 * MINUTE);
+		await s.turn();
+		expect(pauses(s.neod)).toMatchObject([
+			{ why: "failing", lasts: 10 * MINUTE },
+		]);
+	});
+
+	it.each([
+		[403, "refused"],
+		[404, "model"],
+	])("a stop after %s, until a later answer", async (status, why) => {
+		const s = await session();
+		s.pc.model = () => failedWith(status);
+		await s.turn();
+		expect(pauses(s.neod)).toMatchObject([{ why }]);
+		expect(pauses(s.neod)[0]).not.toHaveProperty("lasts");
+		await s.claude.end("other");
+		s.pc.timers = [];
+		await pass(s.pc, 3 * MINUTE);
+		s.pc.model = () => answered(noteOf());
+		const next = claudeCode(s.pc, s.neod, undefined, OTHER);
+		await next.start();
+		await next.turn();
+		await pass(s.pc, 2 * MINUTE);
+		await next.turnStart();
+		write(
+			s.pc,
+			work(s.pc).map((r) => ({ ...r, sessionId: OTHER })),
+			`${DIR}/${OTHER}.jsonl`,
+		);
+		await next.turn("answer");
+		await pass(s.pc, MINUTE);
+		await next.turn();
+		expect(pauses(s.neod)).toMatchObject([{ why, lasts: expect.any(Number) }]);
+	});
+
+	it("that neod could not be reached, once it can", async () => {
+		const s = await session();
+		await s.turn();
+		s.neod.away = true;
+		await pass(s.pc, 2 * MINUTE);
+		await s.turn();
+		await pass(s.pc, 10 * MINUTE);
+		expect(pauses(s.neod)).toEqual([]);
+		s.neod.away = false;
+		await pass(s.pc, 20 * MINUTE);
+		expect(pauses(s.neod)).toEqual([
+			expect.objectContaining({ why: "away", lasts: expect.any(Number) }),
+		]);
+		expect(pauses(s.neod)[0]).not.toHaveProperty("localId");
+		expect(pauses(s.neod)[0]?.lasts).toBeGreaterThan(5 * MINUTE);
+	});
+});
+
 describe("the summary of a session", () => {
 	it("is written after a pause, once, and again only when there is more", async () => {
 		const s = await session();

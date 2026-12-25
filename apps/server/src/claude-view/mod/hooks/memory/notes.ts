@@ -10,6 +10,7 @@ import {
 	cleanSummary,
 	MEMORY_NOTE_KINDS,
 } from "./memory-note-clean.js";
+import { noteCall, pauseBegins, pauseEnds } from "./note-status.js";
 import {
 	bufferKey,
 	changeNotes,
@@ -121,14 +122,41 @@ async function yesProject($: Api, rt: Runtime): Promise<Project | undefined> {
 	return project?.answer === "yes" ? project : undefined;
 }
 
-/** Whether the plan is nearly used up, as far as Claude Code says; where it says nothing, it is not. */
-async function nearLimit($: Api): Promise<boolean> {
+/** What Claude Code says of the limits of the plan; where it says nothing, none is near. */
+async function limits(
+	$: Api,
+): Promise<{ plan: boolean; near: boolean; resetsAt?: number }> {
 	try {
 		const { rateLimits } = await $.session.usage();
-		return (rateLimits ?? []).some((limit) => limit.percentUsed >= NEAR_LIMIT);
+		const all = rateLimits ?? [];
+		const near = all.filter((limit) => limit.percentUsed >= NEAR_LIMIT);
+		const resets = near.map((limit) => Date.parse(limit.resetsAt ?? ""));
+		return {
+			plan: all.length > 0,
+			near: near.length > 0,
+			...(resets.length > 0 && resets.every((at) => !Number.isNaN(at))
+				? { resetsAt: Math.max(...resets) }
+				: {}),
+		};
 	} catch {
-		return false;
+		return { plan: false, near: false };
 	}
+}
+
+/** Whether the plan is nearly used up: then no call, and neod is told once. */
+async function nearLimit(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+): Promise<boolean> {
+	const { near, resetsAt } = await limits($);
+	if (!near) return false;
+	const lasts =
+		resetsAt === undefined
+			? undefined
+			: Math.max(0, resetsAt - (await $.clock.now()));
+	if (await pauseBegins($, "plan", localId, lasts)) void send($, rt);
+	return true;
 }
 
 /** Takes the one call of this minute for the project; false when another has it. */
@@ -319,17 +347,13 @@ async function filesOf(
 async function ask(
 	$: Api,
 	rt: Runtime,
+	localId: string,
 	system: string,
 	schema: object,
 	input: string,
 ): Promise<Record<string, unknown> | null> {
 	const { noting } = rt;
-	let result: {
-		isAnswered: boolean;
-		text?: string;
-		reason?: string;
-		status?: number | null;
-	};
+	let result: Awaited<ReturnType<Api["model"]["complete"]>>;
 	try {
 		result = await $.model.complete({
 			model: "haiku",
@@ -341,10 +365,13 @@ async function ask(
 		});
 	} catch {
 		noting.stopped = true;
+		await pauseBegins($, "model", localId);
 		return null;
 	}
+	await counted($, localId, result.usage);
 	const now = await $.clock.now();
 	if (result.isAnswered) {
+		await pauseEnds($);
 		try {
 			const value: unknown = JSON.parse(result.text ?? "");
 			if (value !== null && typeof value === "object") {
@@ -356,17 +383,48 @@ async function ask(
 		}
 	} else if (result.status === 403 || result.status === 404) {
 		noting.stopped = true;
+		await pauseBegins($, result.status === 403 ? "refused" : "model", localId);
 		return null;
 	} else if (result.status === 429 || result.status === 529) {
-		noting.pausedUntil = now + (result.status === 429 ? LIMITED_MS : BUSY_MS);
+		const [why, lasts] =
+			result.status === 429
+				? (["limited", LIMITED_MS] as const)
+				: (["busy", BUSY_MS] as const);
+		noting.pausedUntil = now + lasts;
+		await pauseBegins($, why, localId, lasts);
 		return null;
 	}
 	noting.failures++;
 	if (noting.failures >= 2) {
 		noting.failures = 0;
 		noting.pausedUntil = now + FAILING_MS;
+		await pauseBegins($, "failing", localId, FAILING_MS);
 	}
 	return null;
+}
+
+/** Keeps what one call took, by the answer's own numbers, for neod. */
+async function counted(
+	$: Api,
+	localId: string,
+	usage: {
+		input_tokens?: number;
+		output_tokens?: number;
+		cache_read_input_tokens?: number | null;
+		cache_creation_input_tokens?: number | null;
+	} = {},
+): Promise<void> {
+	const number = (value: number | null | undefined) =>
+		typeof value === "number" && value > 0 ? Math.round(value) : 0;
+	await noteCall($, {
+		localId,
+		input:
+			number(usage.input_tokens) +
+			number(usage.cache_read_input_tokens) +
+			number(usage.cache_creation_input_tokens),
+		output: number(usage.output_tokens),
+		plan: (await limits($)).plan,
+	});
 }
 
 const string = (value: unknown) => (typeof value === "string" ? value : "");
@@ -393,7 +451,7 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 			noting.rows.delete(key);
 			return;
 		}
-		if (await nearLimit($)) return;
+		if (await nearLimit($, rt, project.localId)) return;
 		if (!(await claimCall($, project.localId))) return again($, rt);
 		noting.calling = true;
 		try {
@@ -401,6 +459,8 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 		} finally {
 			noting.calling = false;
 		}
+		// the note, and what the call took
+		void send($, rt);
 		if (noting.due.size > 0) again($, rt);
 	} catch {
 		// never anything Claude Code would notice
@@ -419,7 +479,14 @@ async function writeNote(
 	const rows = [...(noting.rows.get(key) ?? [])];
 	const given = await input($, rt, rows.map(shown));
 	if (given === null) return;
-	const answer = await ask($, rt, NOTE_SYSTEM, NOTE_SCHEMA, given);
+	const answer = await ask(
+		$,
+		rt,
+		project.localId,
+		NOTE_SYSTEM,
+		NOTE_SCHEMA,
+		given,
+	);
 	noting.due.delete(key);
 	// a failed call keeps its rows: they go into the next one
 	if (!answer) return;
@@ -471,7 +538,6 @@ async function writeNote(
 		entry.notes.push(made);
 		entry.asks = [...(entry.asks ?? []), ...asks].slice(-ASKS_KEPT);
 	});
-	void send($, rt);
 }
 
 // ------------------------------------------------------------------------------------------------------------ summaries
@@ -518,7 +584,7 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 		const session = await $.session.id();
 		const entry = await toSummarise($, project.localId, session, noting);
 		if (!entry || entry.yesAt !== project.yesAt) return;
-		if (await nearLimit($)) return;
+		if (await nearLimit($, rt, project.localId)) return;
 		if (!(await claimCall($, project.localId))) {
 			cancelPause(rt);
 			noting.pause = $.clock.after(CALL_EVERY_MS, () => {
@@ -532,6 +598,7 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 		} finally {
 			noting.calling = false;
 		}
+		void send($, rt);
 		// notes that waited for this call
 		if (noting.due.size > 0) again($, rt);
 	} catch {
@@ -550,7 +617,14 @@ async function writeSummary(
 	];
 	const given = await input($, rt, lines);
 	if (given === null) return;
-	const answer = await ask($, rt, SUMMARY_SYSTEM, SUMMARY_SCHEMA, given);
+	const answer = await ask(
+		$,
+		rt,
+		entry.localId,
+		SUMMARY_SYSTEM,
+		SUMMARY_SCHEMA,
+		given,
+	);
 	if (!answer) return;
 	const passed = await passTexts(
 		$,
