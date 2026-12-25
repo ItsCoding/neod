@@ -143,9 +143,11 @@ export const sshServersRouter = router({
 
 	// "Claude Code" in a server's details: state and push only, off until the owner switches it on.
 	claude: act
-		.input(SshServerIdInput)
+		.input(SshServerIdInput.extend({ look: z.boolean().optional() }))
 		.output(SshServerClaude)
-		.query(({ ctx, input }) => claudeOf(ctx).view(input.id)),
+		.query(({ ctx, input }) =>
+			claudeOf(ctx).view(input.id, { look: input.look }),
+		),
 	claudeOn: critical
 		.input(SshServerIdInput)
 		.output(SshServerClaude)

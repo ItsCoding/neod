@@ -459,6 +459,19 @@ describe("the Claude Code switch of a saved server", () => {
 		expect(t.scripts.count("listen")).toBe(2);
 	});
 
+	it("says the switch without asking the server, when only that is wanted", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.claude.drop(t.id);
+		const before = t.scripts.calls.length;
+		expect(await t.claude.view(t.id, { look: false })).toMatchObject({
+			on: true,
+			left: false,
+			check: null,
+		});
+		expect(t.scripts.calls).toHaveLength(before);
+	});
+
 	it("answers the details of a silent server at once, without asking it", async () => {
 		const t = await setup();
 		await t.claude.enable(t.id, WHO);

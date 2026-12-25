@@ -232,16 +232,20 @@ export class ClaudeServers {
 
 	/**
 	 * The section of the server's details. Looks at the server once when it is on and nothing is known of it yet; a silent one
-	 * is not looked at, so that the answer, and with it the switch, comes at once.
+	 * is not looked at, so that the answer, and with it the switch, comes at once. `look: false`: only what neod knows (the
+	 * removal question wants the switch, and must not sign in to say it).
 	 */
-	async view(id: string): Promise<SshServerClaude> {
+	async view(
+		id: string,
+		{ look = true }: { look?: boolean } = {},
+	): Promise<SshServerClaude> {
 		const row = this.#require(id);
 		const state = this.#read()[id];
 		const on = onState(state);
 		const listening = on && this.#listeners.has(id);
 		let check = on ? (this.#checks.get(id) ?? null) : null;
 		let failed: string | undefined;
-		if (on && !check && !this.#blocked(row) && !this.#silent(id))
+		if (look && on && !check && !this.#blocked(row) && !this.#silent(id))
 			try {
 				check = await this.#check(row, (o) => this.#script(o));
 			} catch (error) {

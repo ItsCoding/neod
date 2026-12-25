@@ -33,13 +33,13 @@ export function RemoveServerDialog({
 	const behind = servers
 		.filter((s) => server.usedAsJumpBy.includes(s.id))
 		.map((s) => s.name);
-	// the same look as the details' "Claude Code" section: removing a server takes nothing of the plugin off it
+	// removing a server takes nothing of the "Claude Code" plugin off it. The switch alone says so: no look at the server, which
+	// would sign in to it and hold the sentence back while it sleeps
 	const claude = useQuery({
-		queryKey: [...serversKey, "claude", server.id],
-		queryFn: () => trpcClient.sshServers.claude.query({ id: server.id }),
+		queryKey: [...serversKey, "claude", server.id, "switch"],
+		queryFn: () =>
+			trpcClient.sshServers.claude.query({ id: server.id, look: false }),
 		enabled: behind.length === 0,
-		staleTime: 60_000,
-		refetchOnWindowFocus: false,
 		retry: false,
 	});
 

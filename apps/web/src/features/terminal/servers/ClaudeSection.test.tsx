@@ -179,6 +179,14 @@ describe("the Claude Code section of a saved server", () => {
 		expect(sentence()).toEqual([]);
 	});
 
+	// a look is a sign-in, and to a server that sleeps the answer takes long: opening the question does neither
+	it("the removal question asks for the switch alone, not for a look at the server", async () => {
+		mocks.claude.mockResolvedValue(ON);
+		remove();
+		await waitFor(() => expect(sentence()).toEqual([stays]));
+		expect(mocks.claude.mock.calls).toEqual([[{ id: web.id, look: false }]]);
+	});
+
 	it("says what stays on a server that was away, and removes it on request", async () => {
 		mocks.claude.mockResolvedValue({ ...OFF, left: true });
 		mocks.claudeOff.mockResolvedValue(OFF);
