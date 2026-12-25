@@ -5,11 +5,14 @@ import { Plate, type PlateEditor, usePlateEditor } from "platejs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
+import { useMemoryNote } from "@/features/memory/pages/context";
+import { MemoryAbove, MemoryBelow } from "@/features/memory/pages/PageExtras";
 import type { CollabState, LiveState } from "./collab";
 import { NoteEditorContext, type NoteEditorEnv } from "./context";
 import { type Peer, watchPeers } from "./peers";
 import { NotesEditorKit } from "./plugins";
 import { Editor, EditorContainer } from "./ui/editor";
+import { MemoryBridge } from "./ui/memory-bridge";
 import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
 import { useUndoStaysOutside } from "./undo-stays-outside";
@@ -83,13 +86,26 @@ function EditorSurface({
 }) {
 	const copy = useCopyPictures();
 	useUndoStaysOutside();
+	// a note of Memory has parts above and under its text
+	const memory = useMemoryNote();
 	return (
-		<EditorContainer className="notes-editor" {...copy}>
+		<EditorContainer
+			className="notes-editor"
+			data-memory={memory?.kind}
+			{...copy}
+		>
+			{memory ? (
+				<>
+					<MemoryBridge />
+					<MemoryAbove />
+				</>
+			) : null}
 			<Editor
 				aria-label="Note text"
 				data-width={fullWidth ? "full" : "normal"}
 				ref={onDrawn}
 			/>
+			{memory ? <MemoryBelow /> : null}
 		</EditorContainer>
 	);
 }

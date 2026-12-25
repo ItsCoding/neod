@@ -29,6 +29,7 @@ import {
 import { LinkKit } from "@/features/notes/editor/plugins/link-kit";
 import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
+import { MemoryKit } from "@/features/notes/editor/plugins/memory-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
@@ -51,6 +52,8 @@ export const NotesEditorKit = [
 	...ColumnKit,
 	...LinkKit,
 	...DatabaseKit,
+	// A paragraph neod wrote on a Memory page
+	...MemoryKit,
 
 	// Marks
 	...BasicMarksKit,

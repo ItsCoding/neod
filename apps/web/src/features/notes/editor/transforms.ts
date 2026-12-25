@@ -1,6 +1,8 @@
 // Block transforms of the editor's menus (slash, "Insert", "Turn into"). Vendored from the Plate playground template
 // (MIT, see THIRD-PARTY-NOTICES.md) and cut down: the template's date, footnote, equation, table of contents, drawing and
 // suggestion blocks are not part of the notes app.
+
+import { MEMORY_PARAGRAPH_ELEMENT } from "@neo/shared";
 import { insertCallout } from "@platejs/callout";
 import { insertCodeBlock, toggleCodeBlock } from "@platejs/code-block";
 import { insertColumnGroup, toggleColumnGroup } from "@platejs/layout";
@@ -143,6 +145,7 @@ export const setBlockType = (
 			!!node &&
 			editor.api.isVoid(node) &&
 			(node.type === DATABASE_BLOCK ||
+				node.type === MEMORY_PARAGRAPH_ELEMENT ||
 				!getPluginByType(editor, node.type)?.node.isElement)
 		);
 	};

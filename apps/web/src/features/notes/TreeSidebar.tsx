@@ -6,6 +6,7 @@ import * as ContextMenu from "@radix-ui/react-context-menu";
 import clsx from "clsx";
 import {
 	type DragEvent,
+	Fragment,
 	type KeyboardEvent,
 	type ReactNode,
 	useMemo,
@@ -13,6 +14,7 @@ import {
 } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Menu, type MenuItem } from "@/components/ui/menu";
+import type { MemoryTree } from "@/features/memory/pages/tree";
 import { buildTree, dropIndex, flatten, iconOfNote, type Row } from "./tree";
 
 export type TreeActions = {
@@ -132,12 +134,15 @@ export function TreeSidebar({
 	onToggle,
 	actions,
 	onProblem,
+	memory,
 }: {
 	nodes: readonly NoteNode[];
 	selectedId: string | null;
 	expanded: ReadonlySet<string>;
 	onToggle(id: string, open?: boolean): void;
 	actions: TreeActions;
+	/** The Memory section: its folder has its own symbol, and a page with something to look at a dot. */
+	memory?: MemoryTree | null;
 	/** A drop the server refused (for instance a folder into itself). */
 	onProblem(message: string): void;
 }) {
@@ -350,8 +355,19 @@ export function TreeSidebar({
 								/>
 							) : null}
 						</span>
-						<Icon name={iconOfNote(node)} size="sm" />
+						<Icon
+							name={memory?.root === node.id ? "brain" : iconOfNote(node)}
+							size="sm"
+						/>
 						<span className="nt-title truncate">{node.title}</span>
+						{memory?.root === node.id ? (
+							<span className="nt-bywhom">written by neod</span>
+						) : null}
+						{memory?.open.has(node.id) ? (
+							<span className="nt-check" title="Something to check">
+								<span className="sr-only">, something to check</span>
+							</span>
+						) : null}
 						{node.tags.length > 0 ? (
 							<span className="nt-tagcount" title={node.tags.join(", ")}>
 								<Icon name="tag" size="xs" />
@@ -382,14 +398,39 @@ export function TreeSidebar({
 					</div>
 				);
 				return (
-					<ContextMenu.Root key={node.id}>
-						<ContextMenu.Trigger asChild>{line}</ContextMenu.Trigger>
-						<ContextMenu.Portal>
-							<ContextMenu.Content className="menu rx" collisionPadding={8}>
-								<ContextItems items={items} />
-							</ContextMenu.Content>
-						</ContextMenu.Portal>
-					</ContextMenu.Root>
+					<Fragment key={node.id}>
+						<ContextMenu.Root>
+							<ContextMenu.Trigger asChild>{line}</ContextMenu.Trigger>
+							<ContextMenu.Portal>
+								<ContextMenu.Content className="menu rx" collisionPadding={8}>
+									<ContextItems items={items} />
+								</ContextMenu.Content>
+							</ContextMenu.Portal>
+						</ContextMenu.Root>
+						{memory?.root === node.id && row.expanded ? (
+							<div
+								aria-level={row.depth + 2}
+								aria-selected={selectedId === node.id}
+								className={clsx(
+									"nt-row",
+									selectedId === node.id && "is-current",
+								)}
+								onClick={() => actions.onOpen(node.id)}
+								onKeyDown={(event) => {
+									if (event.key !== "Enter" && event.key !== " ") return;
+									event.preventDefault();
+									actions.onOpen(node.id);
+								}}
+								role="treeitem"
+								style={{ paddingLeft: 6 + (row.depth + 1) * 16 }}
+								tabIndex={0}
+							>
+								<span className="nt-chev" aria-hidden="true" />
+								<Icon name="list" size="sm" />
+								<span className="nt-title truncate">All pages</span>
+							</div>
+						) : null}
+					</Fragment>
 				);
 			})}
 			<div

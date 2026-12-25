@@ -2,6 +2,7 @@
 // devices, so it must leave them as they are. It goes by the marks a later element carries, never by its type:
 // `neoInline: true` for an element inside a line, `neoVoid: true` for one without editable text.
 
+import { MEMORY_PARAGRAPH_ELEMENT } from "@neo/shared";
 import {
 	ElementApi,
 	getPluginByType,
@@ -27,7 +28,8 @@ const isLaterVoid = (editor: SlateEditor, node: unknown) =>
 /** A block without text that the shortcuts must not turn into something else. */
 const isBox = (editor: SlateEditor, node: unknown) =>
 	isLaterVoid(editor, node) ||
-	(ElementApi.isElement(node) && node.type === DATABASE_BLOCK);
+	(ElementApi.isElement(node) &&
+		(node.type === DATABASE_BLOCK || node.type === MEMORY_PARAGRAPH_ELEMENT));
 
 export const LaterKit = [
 	createPlatePlugin({ key: "neoLater" }).overrideEditor(
