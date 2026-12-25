@@ -3028,6 +3028,8 @@ export const memoryAnswer = sqliteTable(
 		held: text("held", { enum: ["facts"] }),
 		/** When neod last took an answer in, by its own clock. */
 		takenAt: integer("taken_at"),
+		/** When the owner last answered in neod. */
+		appAt: integer("app_at"),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(

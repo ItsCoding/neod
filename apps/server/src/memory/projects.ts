@@ -346,6 +346,7 @@ export function createProjects(deps: {
 					folder: answer === "no" ? null : entry.folder,
 					...(changed ? { revision, decidedAt: clock(), decidedIn: by } : {}),
 					...(changed || said ? { takenAt: clock() } : {}),
+					...(by === "app" && said ? { appAt: clock() } : {}),
 				})
 				.where(whereEntry(entry))
 				.run();
@@ -518,7 +519,21 @@ export function createProjects(deps: {
 					const made = !entry;
 					const level = answer === "no" ? 3 : 2;
 					overtake(deviceId, localId, entry?.projectId, level);
+					const given = Math.max(0, clock() - age);
+					// the owner answered in neod after the computer did: that stands
+					const settled = db
+						.select({ at: memoryAnswer.appAt })
+						.from(memoryAnswer)
+						.where(
+							and(
+								eq(memoryAnswer.localId, localId),
+								inArray(memoryAnswer.deviceId, group),
+								gt(memoryAnswer.appAt, given),
+							),
+						)
+						.get();
 					if (!entry) {
+						if (settled) continue;
 						// the project of another connection's same folder, one with conversations first
 						const known = db
 							.select()
@@ -557,11 +572,11 @@ export function createProjects(deps: {
 						continue;
 					}
 					// what neod has decided since counts
-					if (!made && entry.revision >= revision) continue;
+					if (settled || (!made && entry.revision >= revision)) continue;
 					const next = Math.max(revision, entry.revision + 1);
 					const decided = {
 						revision: next,
-						decidedAt: Math.max(0, clock() - age),
+						decidedAt: given,
 						decidedIn: "device" as const,
 						takenAt: clock(),
 					};

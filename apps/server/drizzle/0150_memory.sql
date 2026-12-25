@@ -35,6 +35,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device
 -- `held`: "facts" where a computer connected again said "Only facts" before it was asked here: it holds back, and lets
 -- nothing leave the computer.
 -- `taken_at`: when neod last took an answer in, by its own clock: what says which of two answers came first.
+-- `app_at`: when the owner last answered in neod. A No the computer only remembers from before that does not beat it.
 CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
@@ -48,7 +49,8 @@ CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`folder` text,
 	`yes_at` integer,
 	`held` text,
-	`taken_at` integer
+	`taken_at` integer,
+	`app_at` integer
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_answer_device_local_unique` ON `memory_answer` (`device_id`, `local_id`);

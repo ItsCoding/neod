@@ -484,6 +484,82 @@ describe("what a computer says again", () => {
 		expect(entry("a")?.answer).toBe("yes");
 	});
 
+	/** The computer said No at 1000 over `old`; the owner made it Yes in neod at 2000; now it is 3000. */
+	const clicked = (answer: "yes" | "later" = "yes") => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "yes", 10);
+		projects().answer("old", {
+			v: 1,
+			localId: "folder",
+			name: "garden",
+			answer: "no",
+		});
+		now = 2000;
+		projects().setAnswer("p", "old", answer);
+		now = 3000;
+	};
+	const remembered = (
+		age: number,
+		answer: "no" | "facts" = "no",
+		device = "again",
+	) =>
+		projects().hold(device, [{ localId: "folder", answer, revision: 9, age }]);
+
+	test.each(["no", "facts"] as const)(
+		"a remembered %s does not beat what the owner clicked in neod after it",
+		(answer) => {
+			clicked();
+			remembered(2_000, answer);
+			expect(entry("again")).toBeUndefined();
+			expect(givenBy(db, "p", "old")).toBe("all");
+		},
+	);
+
+	test("also on the connection the owner clicked, and for Ask later", () => {
+		clicked("later");
+		remembered(2_000, "no", "old");
+		expect(entry("old")?.answer).toBe("later");
+	});
+
+	test.each([
+		["after the click", 500],
+		["at the same moment as the click", 1_000],
+	])("a No said at the computer %s holds", (_, age) => {
+		clicked();
+		remembered(age);
+		expect(entry("again")?.answer).toBe("no");
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test("an unchanged answer clicked in neod is a click too", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "yes", 10);
+		now = 2000;
+		projects().setAnswer("p", "old", "yes");
+		now = 3000;
+		remembered(2_000);
+		expect(givenBy(db, "p", "old")).toBe("all");
+	});
+
+	test("another computer's Yes is no click of the owner", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "no", 10);
+		now = 2000;
+		projects().answer("old", {
+			v: 1,
+			localId: "folder",
+			name: "garden",
+			answer: "yes",
+		});
+		now = 3000;
+		remembered(2_000);
+		expect(entry("again")?.answer).toBe("no");
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
 	test("a folder nobody of this computer has is left alone", () => {
 		computer("a");
 		computer("other", installationHash("f".repeat(32)));
