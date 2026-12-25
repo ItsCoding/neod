@@ -882,6 +882,28 @@ describe("on a saved server", () => {
 		expect(readdirSync(elsewhere)).toEqual(["keep"]);
 	});
 
+	test("none of the sentences for a saved server speaks of a machine", () => {
+		for (const code of [
+			"NOTINSTALLED",
+			"BUSY",
+			"NOTMUX",
+			"START",
+			"NOTAR",
+			"NOFETCH",
+			"NOHASH",
+			"DOWNLOAD",
+		]) {
+			let said = "";
+			try {
+				parseAnswer(`ERR ${code} x\n`);
+			} catch (error) {
+				said = serverRefusal("web-02", error).message;
+			}
+			expect(said).toContain("server");
+			expect(said).not.toContain("machine");
+		}
+	});
+
 	test("of what a script there said only the code counts: the sentence is neod's", () => {
 		let refused: unknown;
 		try {

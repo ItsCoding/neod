@@ -1337,6 +1337,16 @@ describe("closeOverlay", () => {
 		});
 	});
 
+	it.each([
+		["vm-1", "The machine did not answer."],
+		["srv-0123abcd", "The server did not answer."],
+	])("names what did not answer on %s", async (target, hint) => {
+		expectCalls([LOOK_SCRIPT, new NeoError("UNAVAILABLE", "ssh down")]);
+		expect(
+			await closeOverlay(io(target), { ...keyInput, sum: "2 10" }),
+		).toEqual({ ok: false, reason: "unreachable", hint });
+	});
+
 	it("does not close a screen that reads as a dialog even when the registry says dialog open", async () => {
 		expectCalls(overlay({ screen: screens.dialog }));
 		expect(
