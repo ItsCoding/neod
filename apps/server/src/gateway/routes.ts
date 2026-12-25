@@ -193,6 +193,8 @@ export interface Opening {
 	label: string;
 	/** What to do instead where the call cannot carry the password step; default: `openFirst(label)`. */
 	instead?: string;
+	/** The same for a refusal that was given no step to ask, where `openFirst(label)` would not be the way. */
+	refusal?: string;
 }
 
 /** The owner's password step for such a call: it throws when the call may not go on. */
@@ -222,7 +224,7 @@ export function assertOpeningAllowed(
 	if (!allow)
 		throw new NeoError(
 			"INVALID",
-			`${opening.what}. That is not done from here: ${openFirst(opening.label)}.`,
+			`${opening.what}. That is not done from here: ${opening.refusal ?? openFirst(opening.label)}.`,
 		);
 	allow(opening);
 }

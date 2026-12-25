@@ -935,7 +935,7 @@ export class Publishing {
 				? {
 						what: `${previous.label} tells its app who signed in. Pointed at another port it no longer does where it led, and the app may treat a visitor as its owner`,
 						label: previous.label,
-						instead: 'switch "Tell the app" off first, or leave it as it is',
+						refusal: 'switch "Tell the app" off first, or leave it as it is',
 					}
 				: null;
 		// one that is off, or for the desktop only, lets nobody else in

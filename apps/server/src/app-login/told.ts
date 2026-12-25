@@ -188,7 +188,12 @@ export function toldOpening(
 ): Opening | null {
 	const told = toldAt(db, routes, place, self);
 	return told
-		? { what: toldSentence(told, at), label: at, instead: endTelling(told) }
+		? {
+				what: toldSentence(told, at),
+				label: at,
+				instead: endTelling(told),
+				refusal: endTelling(told),
+			}
 		: null;
 }
 
