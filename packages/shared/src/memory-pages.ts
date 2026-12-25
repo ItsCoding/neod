@@ -253,7 +253,14 @@ export const memoryPageKeyName = (project: string) => `memory/pages/${project}`;
 
 const WEAKEST_FIRST: MemoryFactLevel[] = ["guess", "seen", "said", "owner"];
 
-/** The label of a paragraph; without a source it is a guess. */
+/**
+ * A paragraph is neod's wording, at night or on the owner's click. "You said" stands on one only where the owner confirmed
+ * every fact: a sentence they typed and never confirmed counts as seen in a conversation there.
+ */
+export const paragraphLevel = (level: MemoryFactLevel): MemoryFactLevel =>
+	level === "said" ? "seen" : level;
+
+/** The weakest of what a paragraph rests on; without a source it is a guess. */
 export function weakestLevel(
 	levels: readonly MemoryFactLevel[],
 ): MemoryFactLevel {

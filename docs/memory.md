@@ -664,6 +664,8 @@ ask for your password.
   your own paragraphs or the rules for writing, what it writes rests on facts and passes the same checks as the night's
   text, and the night does not write it over without a newer fact. No API token, computer, guest or run without you has
   these tools. What a page read put into a chat goes when its project's data is deleted.
+- **A paragraph neod wrote**, at night or in a chat, says **You said** only where you confirmed every fact it rests on. A
+  sentence you typed and never confirmed counts as seen in a conversation there.
 - **Your sentences against newer facts.** With "Also check my own paragraphs" on (it is, when you switch page writing on),
   the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
   asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,

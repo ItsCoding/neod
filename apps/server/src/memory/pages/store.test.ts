@@ -91,6 +91,39 @@ describe("paragraphs", () => {
 		expect(h.pages.paragraphs({ project: "p1" })[0]?.level).toBe("owner");
 	});
 
+	// a paragraph is neod's wording: a typed sentence the owner never confirmed is not their saying there, whoever wrote it
+	test("is never 'You said' for a sentence nobody confirmed, a night's paragraph neither", () => {
+		const page = h.own("p1");
+		const typed = h.fact("p1", "The gate is painted green", { level: "said" });
+		const id = h.paragraph(page.id, "p1", "The gate is green.", [typed]);
+		expect(h.pages.paragraphs({ page: page.id })[0]?.level).toBe("seen");
+		// the wordings as they were noted, also an older one, say no more
+		for (const version of [1, 2])
+			h.pages.apply(
+				[
+					{
+						type: "rewrite",
+						paragraph: id,
+						version,
+						text: `The gate is painted green, wording ${version}.`,
+						links: [],
+						facts: [typed.id],
+						level: "said",
+					},
+				],
+				`run${version + 1}`,
+			);
+		expect(h.pages.paragraphs({ page: page.id })[0]?.level).toBe("seen");
+		expect(
+			h.pages
+				.history(id)
+				.slice(0, 2)
+				.map((v) => v.level),
+		).toEqual(["seen", "seen"]);
+		h.facts.confirm(typed.id);
+		expect(h.pages.paragraphs({ page: page.id })[0]?.level).toBe("owner");
+	});
+
 	test("one with a deleted or wrong fact is not read", () => {
 		const page = h.own("p1");
 		const a = h.fact("p1", "The pond is filled in May");

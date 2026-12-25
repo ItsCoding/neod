@@ -13,6 +13,7 @@ import {
 	type MemoryPageWriter,
 	type MemoryParagraph,
 	memoryTextHash,
+	paragraphLevel,
 	weakestLevel,
 } from "@neo/shared";
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -340,14 +341,9 @@ export function createPages(deps: PagesDeps): Pages {
 			})
 			.run();
 
-	/**
-	 * The weakest of its facts. What the Assistant wrote is the owner's saying only where every fact is one they confirmed:
-	 * a typed sentence they never confirmed counts as seen in a conversation there.
-	 */
-	function labelled(row: Row, cited: MemoryFact[]): MemoryFactLevel {
-		const level = weakestLevel(cited.map((fact) => fact.level));
-		return row.writtenBy === "assistant" && level === "said" ? "seen" : level;
-	}
+	/** The weakest of its facts, as a paragraph may say it. */
+	const labelled = (cited: MemoryFact[]): MemoryFactLevel =>
+		paragraphLevel(weakestLevel(cited.map((fact) => fact.level)));
 
 	/** The paragraph as it may be shown and sent; null: dropped, not true any more, or not readable. */
 	function read(row: Row, known: Known): PageParagraph | null {
@@ -362,7 +358,7 @@ export function createPages(deps: PagesDeps): Pages {
 			project: row.projectId,
 			text: content.text,
 			links: content.links,
-			level: labelled(row, cited),
+			level: labelled(cited),
 			outdated: cited.some((fact) => fact.state === "replaced"),
 			facts: cited.map((fact) => fact.id),
 			changedAt: row.changedAt,
@@ -735,7 +731,8 @@ export function createPages(deps: PagesDeps): Pages {
 							{
 								n: v.n,
 								...content,
-								level: v.level,
+								// what was noted when it was written, said as a paragraph may
+								level: paragraphLevel(v.level),
 								writtenBy: v.writtenBy,
 								at: v.at,
 							},
