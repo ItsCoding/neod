@@ -339,8 +339,12 @@ export function TodoView({
 						onPointerMove={(event) => {
 							const from = press.current;
 							if (!from || from.off || event.buttons === 0 || locked) return;
-							from.moved ||= Math.abs(event.clientY - from.y) > 4;
+							const started =
+								!from.moved && Math.abs(event.clientY - from.y) > 4;
+							from.moved ||= started;
 							if (!from.moved) return;
+							// What was marked elsewhere would be pulled along.
+							if (started) window.getSelection()?.removeAllRanges();
 							setDragged({
 								id: entry.id,
 								over: rowAt(event.clientX, event.clientY) ?? "",

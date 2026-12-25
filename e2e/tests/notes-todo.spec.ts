@@ -104,3 +104,55 @@ test("a time is typed and shown as the server's clock has it", async ({
 	await due.click();
 	await expect(time).toHaveValue("00:30");
 });
+
+test("a title is never marked as text, so that the next drag moves it", async ({
+	page,
+	server,
+}, testInfo) => {
+	test.skip(testInfo.project.name === "phone", "a finger scrolls the list");
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await page.getByRole("button", { name: "More kinds of page" }).click();
+	await page
+		.getByRole("menuitem", { name: "New database" })
+		.or(page.getByRole("button", { name: "New database", exact: true }))
+		.click();
+	const dialog = page.getByRole("dialog", { name: "New database" });
+	await dialog.getByLabel("Name").fill("Chores");
+	await dialog.getByRole("button", { name: /^To-do list/ }).click();
+	const line = page.getByRole("textbox", { name: "Add a to-do" });
+	for (const title of ["Water the plants", "Put out the bin"]) {
+		await line.fill(title);
+		await line.press("Enter");
+		await expect(line).toHaveValue("");
+	}
+	const titles = page.locator(".db-ttitle");
+	await expect(titles).toHaveCount(2);
+
+	// A pull that starts beside the titles and ends behind the last one marks none of them.
+	const head = await page
+		.getByRole("region", { name: /^No date/ })
+		.getByRole("heading")
+		.boundingBox();
+	const last = await titles.last().boundingBox();
+	if (!head || !last) throw new Error("nothing to drag over");
+	await page.mouse.move(head.x + 2, head.y + head.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(last.x + last.width / 2, last.y + last.height / 2, {
+		steps: 8,
+	});
+	await page.mouse.up();
+	expect(await page.evaluate(() => String(window.getSelection()))).not.toMatch(
+		/Water|bin/,
+	);
+
+	// What was marked before goes with the start of a drag, and the drag moves the line.
+	const order = await titles.allTextContents();
+	await page.evaluate(() => {
+		const note = document.querySelector("h1, h2, h3");
+		if (note) window.getSelection()?.selectAllChildren(note);
+	});
+	await titles.first().dragTo(titles.last());
+	await expect(titles).toHaveText([...order].reverse());
+	expect(await page.evaluate(() => String(window.getSelection()))).toBe("");
+});

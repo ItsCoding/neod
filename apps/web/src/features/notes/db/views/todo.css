@@ -92,6 +92,12 @@
 	flex: 1;
 	min-width: 0;
 }
+.db-ttitle,
+.db-tmeta {
+	/* A pull moves the line, as on the board: it marks no words. */
+	-webkit-user-select: none;
+	user-select: none;
+}
 .db-ttitle {
 	display: block;
 	width: 100%;
