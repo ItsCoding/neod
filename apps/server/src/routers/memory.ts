@@ -652,7 +652,9 @@ const claudeMem = router({
 			memoryOf(ctx).claudeMem.stop(input.device);
 			audit(ctx, "memory.claudemem.stop", input.device);
 		}),
+	// critical: gone for good, and no import brings it back
 	remove: panelOnly
+		.use(criticalStep)
 		.input(z.strictObject({ project: MemoryId.optional() }))
 		.output(z.strictObject({ removed: z.number().int().nonnegative() }))
 		.mutation(({ ctx, input }) => {

@@ -530,15 +530,26 @@ describe("removing", () => {
 			.poll(async () => (await search("pump session")).notes ?? [])
 			.toEqual([]);
 
+	const removeImported = async (what: { project?: string }) => {
+		await app.confirm();
+		await app.run("memory.imports.claudeMem.remove", what);
+	};
+
+	test("removing asks for the password", async () => {
+		await imported();
+		const refused = await app.session.mutate(
+			"memory.imports.claudeMem.remove",
+			{},
+		);
+		expect(refused.status).toBe(403);
+		expect(rows()).toHaveLength(3);
+	});
+
 	test.each([
-		[
-			"everything imported",
-			() => app.run("memory.imports.claudeMem.remove", {}),
-		],
+		["everything imported", () => removeImported({})],
 		[
 			"what one project has of it",
-			() =>
-				app.run("memory.imports.claudeMem.remove", { project: projectId() }),
+			() => removeImported({ project: projectId() }),
 		],
 		[
 			"the project's conversations",
