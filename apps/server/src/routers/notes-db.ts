@@ -34,6 +34,8 @@ import { authedProcedure, router, sessionActive } from "../trpc.js";
 
 /** More unsent events than this and the device reads anew. */
 const QUEUED_MAX = 50;
+/** Changes within this time after a first one are said with it: the to-dos are read once. */
+const BURST_MS = 250;
 
 // `notes.db.*`: Notes databases. Reading needs view on Notes, everything else change (the access map goes by query and
 // mutation). The audit gets the id of the database, never a title, a column or a value.
@@ -173,6 +175,43 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				audit(ctx, "reminderTime", "notes");
 				return status;
 			}),
+
+		// A word, without a value: the to-dos may be others now. Also once at the start, for what a device missed.
+		todosChanged: authedProcedure.subscription(async function* ({
+			ctx,
+			signal,
+		}) {
+			const { databases } = of(ctx);
+			let changed = true;
+			let wake = () => {};
+			const stop = databases.onChange(() => {
+				changed = true;
+				wake();
+			});
+			const abort = () => wake();
+			signal?.addEventListener("abort", abort);
+			try {
+				let burst = 0;
+				while (!signal?.aborted) {
+					if (!changed) {
+						await new Promise<void>((resolve) => {
+							wake = resolve;
+						});
+						continue;
+					}
+					if (burst) await new Promise((resolve) => setTimeout(resolve, burst));
+					burst = BURST_MS;
+					changed = false;
+					// The context was built when the socket opened: a revoked or expired session must not keep receiving.
+					if (!ctx.session || !sessionActive(ctx, ctx.session))
+						throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					yield {};
+				}
+			} finally {
+				signal?.removeEventListener("abort", abort);
+				stop();
+			}
+		}),
 
 		range: authedProcedure
 			.input(NotesDbRangeInput)

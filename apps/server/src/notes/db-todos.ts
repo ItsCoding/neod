@@ -7,12 +7,15 @@ import {
 	dayOfInstant,
 	dbDone,
 	dbDueColumn,
+	instantOf,
 	type NotesDbTodo,
 	type NotesDbTodos,
 	plainDay,
 	spanOf,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
+import { setting } from "../db/schema.js";
 import { storedJson } from "./stored.js";
 
 // What is due over all to-do lists, for the lists' overview and the Today tile. Reading 50 databases of 10,000 entries for
@@ -22,6 +25,19 @@ import { storedJson } from "./stored.js";
 
 /** How many of each group are answered. */
 const SHOWN = 50;
+
+/** The setting that names the to-do list added to last without naming one; neod's, so that all devices agree. */
+export const LAST_LIST_KEY = "notes.db.lastTodoList";
+
+/** The list to add to when none is named: the one used last, else the first one. */
+export function usualList(db: Db, lists: TodoList[]): TodoList | undefined {
+	const id = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, LAST_LIST_KEY))
+		.get()?.value;
+	return lists.find((l) => l.id === id) ?? lists[0];
+}
 
 export interface TodoList {
 	id: string;
@@ -171,6 +187,11 @@ export function createDbTodos(deps: {
 			const day = dayOfInstant(now, timeZone);
 			const today = plainDay(day);
 			const counts = { overdue: 0, today: 0, week: 0 };
+			// The next midnight, or before it the next time of today that passes.
+			const tomorrow = new Date((today + 1) * 86_400_000)
+				.toISOString()
+				.slice(0, 10);
+			let nextChange = instantOf(tomorrow, "00:00", timeZone);
 			const found: Record<keyof typeof counts, Found[]> = {
 				overdue: [],
 				today: [],
@@ -192,6 +213,9 @@ export function createDbTodos(deps: {
 					times +
 					firstWhere(to - times, (i) => (end[times + i] as number) >= now);
 				const week = firstWhere(length, (i) => l(i) > today + days);
+				// Overdue from the millisecond after its end.
+				if (open < to && timed[open] === 1)
+					nextChange = Math.min(nextChange, (end[open] as number) + 1);
 				const take = (
 					group: keyof typeof counts,
 					...parts: [number, number][]
@@ -218,7 +242,9 @@ export function createDbTodos(deps: {
 			}
 
 			const read = client.prepare(
-				`select title, json_extract(data, ?) as due from note_entry where database_id = ? and id = ?`,
+				`select e.title, json_extract(e.data, ?) as due, n.id as page from note_entry e
+					left join note n on n.id = e.page_id and n.trashed_at is null
+					where e.database_id = ? and e.id = ?`,
 			);
 			const items = (group: Found[]): NotesDbTodo[] =>
 				group
@@ -232,6 +258,7 @@ export function createDbTodos(deps: {
 						const row = read.get(`$."${list.due}"`, list.id, item.id) as {
 							title: string;
 							due: string;
+							page: string | null;
 						};
 						return {
 							databaseId: list.id,
@@ -240,11 +267,16 @@ export function createDbTodos(deps: {
 							title: row.title,
 							due: storedJson<DbDateValue>(row.due, "values", item.id),
 							overdueDays: Math.max(0, today - item.last),
+							pageId: row.page,
 						};
 					});
+			const adds = usualList(db, lists);
 			return {
 				day,
 				timeZone,
+				now,
+				nextChange,
+				addsTo: adds ? { id: adds.id, title: adds.title } : null,
 				lists: lists.map(({ id, title }) => ({ id, title })),
 				overdue: items(found.overdue),
 				today: items(found.today),

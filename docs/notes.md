@@ -193,6 +193,18 @@ A to-do list shows the entries to tick off, in groups by when they are due: **Ov
 
 Filter, search and the columns of the view work as in a table. In a database inside a note, "+ Add a to-do" opens the line. There are no reminders and no repeats.
 
+### The Today tile on the Overview
+
+The Overview has a tile **Today** that shows what is due over all to-do lists. It is not there by itself: add it with "Edit", then "Add tile". It comes in two sizes, large and tall.
+
+- **What it shows**: **Overdue**, **Today** and the **Next 7 days**, the earliest first, each with the name of its list, and above them how many there are. It takes every database outside the trash that has a "done" and a "due", whether or not it has a to-do view. Entries without a date and entries due later are not in it. Each group shows at most 20; "+ … more" opens Notes.
+- **Ticking** one off says so, with "Undo" for a few seconds. Undo puts back what was there, and leaves alone what somebody changed since.
+- **Opening**: a title opens the entry, if the entry has a page of its own, else its list.
+- **Adding**: the line at the bottom adds a to-do for today. It goes into the list added to last, else into the first one; the tile says which. With no list yet it makes one, "To-dos", at the top level. What you typed stays if adding fails.
+- **Days and times** are the server's. The tile follows changes made elsewhere and moves on at the server's midnight, and when a time of today has passed.
+- **View only** from your network: it shows the to-dos, without ticking and adding. **Notes closed** from your network: it says so and shows nothing. With Notes switched off on the host, the tile is not shown.
+- API tokens and the Assistant do not get anything from it.
+
 ### Entries and their pages
 
 "Open" beside a name (or Shift+Enter) opens the entry at the side; on a phone tap the name. There you see and change every column, go to the previous or next entry, delete the entry, and below the columns write its **page**. On a computer a button makes the panel fill the window.
