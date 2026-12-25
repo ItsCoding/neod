@@ -272,6 +272,8 @@ export type ApprovalView = {
 	web: { reason: string; queries: string[] } | null;
 	/** "Allow for this conversation" is offered: the web gate, still waiting, in Normal. In Ask the owner is asked every time. */
 	canGrantWeb: boolean;
+	/** The change the server composed for the card, line by line, while the question is open. It stands in place of the input. */
+	change?: string[] | null;
 	/** The output of a host shell command, once it ran. */
 	output: string | null;
 	/** The failure sentence of a call that failed. */
@@ -358,6 +360,7 @@ export function approvalView(
 		details: !gate && detailText && detailText !== "{}" ? detailText : null,
 		web: gate ? { reason: asString(record?.reason) ?? "", queries } : null,
 		canGrantWeb: gate && status === "wait" && level === "normal",
+		change: info?.card?.change ?? null,
 		machine,
 		risk,
 		canGrant: status === "wait" && risk === "control" && machine !== null,

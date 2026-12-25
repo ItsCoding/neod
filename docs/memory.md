@@ -383,11 +383,14 @@ only after you allowed it (Memory, Computers; this asks for your password). Agen
 with known secrets removed; the folder holds at most 500 files and 200 MiB. What an agent or the Memory app deletes waits in
 `~/Agent files/.trash` for 30 days. The Memory page shows the files as plain text and who wrote each.
 
-**Writing and deleting are asked first, each time.** The Assistant shows its confirming card with the file's name, its size and
-the lines that change. Claude Code on a computer asks the person in the terminal, with the name, the size and how many lines
-change, and the text leaves the computer only after a yes, for exactly that text. Only a folder answered **Yes** that is still
-the same folder writes; a session with nobody at the terminal sends nothing. **A file Claude writes there holds whatever Claude
-puts into it, from any folder of that computer**, so read the question.
+**Writing and deleting are asked first, each time, and a write shows the change itself**: every line that goes (`-`) and
+comes (`+`), a moved line as both, under the line that stays above it. Characters you would not see, or that turn the reading
+direction, stand as `<U+202E>`. The Assistant shows its confirming card with the file's name, its size and the whole change,
+folded after 20 lines. Claude Code on a computer asks the person in the terminal with up to 40 lines of it; past that, **Show
+all** stands before Yes and prints the rest, and Yes says how many lines were not shown. The text leaves the computer only
+after a yes, for exactly the text shown. Only a folder answered **Yes** that is still the same folder writes; a session with
+nobody at the terminal sends nothing. **A file Claude writes there holds whatever Claude puts into it, from any folder of
+that computer**, so read the question.
 
 What a file held before it was written over is kept, the last ten versions, in `~/Agent files/.versions`; the Memory page
 shows them with who and when and can go back to one. An agent that reads a file another one changed is told who changed it and

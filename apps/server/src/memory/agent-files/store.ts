@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable } from "node:stream";
-import { type FileEntry, NeoError, removeSecrets } from "@neo/shared";
+import {
+	type FileEntry,
+	NeoError,
+	removeSecrets,
+	shownChange,
+} from "@neo/shared";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memoryAgentFile, memoryAgentVersion } from "../../db/schema.js";
@@ -73,9 +78,8 @@ export interface AgentPreview {
 	size: number;
 	added: number;
 	removed: number;
-	/** The first lines that would be new, and that would be gone. */
-	plus: string[];
-	minus: string[];
+	/** The whole change as it is shown (`shownChange`): every line that goes or comes. */
+	change: string[];
 	/** False where what is there now is not text that could be compared. */
 	compared: boolean;
 	base: string | null;
@@ -129,49 +133,6 @@ const sha256 = (data: Buffer) =>
 
 const baseOf = (info: FileEntry | null) =>
 	info ? `${info.size}:${info.mtime}` : null;
-
-const EXCERPT_LINES = 20;
-const EXCERPT_CHARS = 200;
-
-const lines = (text: string) =>
-	text === "" ? [] : text.replace(/\n$/, "").split("\n");
-
-/** The lines only one of two texts has, once the start and the end they share are left aside. */
-function changed(was: string, is: string) {
-	const [a, b] = [lines(was), lines(is)];
-	let from = 0;
-	while (from < a.length && from < b.length && a[from] === b[from]) from++;
-	let end = 0;
-	while (
-		end < a.length - from &&
-		end < b.length - from &&
-		a[a.length - 1 - end] === b[b.length - 1 - end]
-	)
-		end++;
-	const only = (of: string[], other: string[]) => {
-		const have = new Map<string, number>();
-		for (const line of other) have.set(line, (have.get(line) ?? 0) + 1);
-		return of.filter((line) => {
-			const left = have.get(line) ?? 0;
-			have.set(line, left - 1);
-			return left <= 0;
-		});
-	};
-	const [middleA, middleB] = [
-		a.slice(from, a.length - end),
-		b.slice(from, b.length - end),
-	];
-	const plus = only(middleB, middleA);
-	const minus = only(middleA, middleB);
-	const excerpt = (of: string[]) =>
-		of.slice(0, EXCERPT_LINES).map((line) => line.slice(0, EXCERPT_CHARS));
-	return {
-		added: plus.length,
-		removed: minus.length,
-		plus: excerpt(plus),
-		minus: excerpt(minus),
-	};
-}
 
 function part(content: string, offset: number): AgentRead {
 	let from = Math.max(0, Math.min(offset, content.length));
@@ -419,11 +380,14 @@ export function createAgentFiles(deps: {
 		async preview(name, text) {
 			const next = removeSecrets(text).text;
 			const there = await now(name);
+			const { lines, added, removed } = shownChange(there.text ?? "", next);
 			return {
 				exists: there.exists,
 				was: there.size,
 				size: Buffer.byteLength(next),
-				...changed(there.text ?? "", next),
+				added,
+				removed,
+				change: lines,
 				compared: !there.exists || there.text !== null,
 				base: there.base,
 			};

@@ -439,6 +439,7 @@ describe("writing what was shown", () => {
 			size: 8,
 			added: 2,
 			removed: 1,
+			change: ["  a", "- b", "+ B", "  c", "+ d"],
 		});
 		await files.write("plan.md", "a\nB\nc\nd\n", assistant, true, shown.base);
 		expect(await files.read("plan.md")).toMatchObject({

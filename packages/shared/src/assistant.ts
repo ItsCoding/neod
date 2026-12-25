@@ -265,6 +265,8 @@ const approvalFields = {
 		.object({
 			title: z.string(),
 			lines: z.array(z.object({ label: z.string(), text: z.string() })),
+			/** The change of a text: "- " removed, "+ " added, "  " the line above it. The card draws it in place of the input. */
+			change: z.array(z.string()).optional(),
 		})
 		.optional(),
 };

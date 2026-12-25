@@ -2318,6 +2318,86 @@ describe("memory inside a session", () => {
 			expect(sent(neod).at(-1)).toMatchObject({ base: null });
 		});
 
+		const numbered = (count: number) =>
+			Array.from({ length: count }, (_, i) => `step ${i + 1}`).join("\n");
+
+		it("the question shows the change itself, a moved line as removed and added", async () => {
+			const { pc, neod, claude } = await answered();
+			neod.file = {
+				exists: true,
+				size: 30,
+				text: "Never:\n- push\nAlways:\n- test\n",
+				base: "30:1",
+			};
+			pc.replies.push("No");
+			await claude.tool("agent_files_write", {
+				...PLAN,
+				text: "Never:\nAlways:\n- push\n- test\n",
+			});
+			expect(pc.asked.at(-1)?.question).toContain(
+				"\n\n  Never:\n- - push\n  Always:\n+ - push\n\n",
+			);
+			expect(pc.asked.at(-1)?.question).toContain("1 line added, 1 removed");
+			expect(pc.asked.at(-1)?.options).toEqual(["Yes, write it", "No"]);
+		});
+
+		it("past 40 lines, Show all stands before Yes, prints the rest, and Yes says what was not shown", async () => {
+			const { pc, neod, claude } = await answered();
+			const asked = pc.asked.length;
+			pc.replies.push("Show all", "Yes, write it");
+			await claude.tool("agent_files_write", {
+				...PLAN,
+				text: numbered(100),
+			});
+			const [first, second] = pc.asked.slice(asked);
+			expect(first?.options).toEqual([
+				"Show all",
+				"Yes, write it (60 lines not shown)",
+				"No",
+			]);
+			expect(first?.question).toContain("+ step 40\n");
+			expect(first?.question).not.toContain("+ step 41");
+			expect(first?.question).toContain("60 more lines are not shown.");
+			expect(pc.logs).toEqual(
+				expect.arrayContaining(["+ step 41", "+ step 100"]),
+			);
+			expect(pc.logs).not.toContain("+ step 40");
+			expect(second?.options).toEqual(["Yes, write it", "No"]);
+			expect(second?.question).toContain("printed above");
+			expect(sent(neod).at(-1)).toMatchObject({ text: numbered(100) });
+		});
+
+		it("Yes without Show all writes too", async () => {
+			const { pc, neod, claude } = await answered();
+			pc.replies.push("Yes, write it (1 line not shown)");
+			await claude.tool("agent_files_write", {
+				...PLAN,
+				text: numbered(41),
+			});
+			expect(sent(neod).at(-1)).toMatchObject({ text: numbered(41) });
+		});
+
+		it("characters the eye would miss are made visible, and the text goes as it was", async () => {
+			const { pc, neod, claude } = await answered();
+			pc.replies.push("Yes, write it");
+			const text = "run\u200b this\u202e now\n";
+			await claude.tool("agent_files_write", { ...PLAN, text });
+			const question = pc.asked.at(-1)?.question ?? "";
+			expect(question).toContain("+ run<U+200B> this<U+202E> now");
+			expect(question).not.toMatch(/[\u200b\u202e]/);
+			expect(sent(neod).at(-1)).toMatchObject({ text });
+		});
+
+		it("says where nothing but the line break at the end changes", async () => {
+			const { pc, neod, claude } = await answered();
+			neod.file = { exists: true, size: 4, text: "one\n", base: "4:1" };
+			pc.replies.push("No");
+			await claude.tool("agent_files_write", { ...PLAN, text: "one" });
+			expect(pc.asked.at(-1)?.question).toContain(
+				"the line break at the end goes",
+			);
+		});
+
 		it.each([
 			["No", "No"],
 			[

@@ -100,6 +100,8 @@ export interface ToolPolicy {
 export interface ApprovalCardData {
 	title: string;
 	lines: { label: string; text: string }[];
+	/** The change of a text, line by line (`shownChange`), shown below the lines. It is not part of the one-line summary. */
+	change?: string[];
 }
 
 /** A tool as the registry takes it. `I` is the parsed input. */
