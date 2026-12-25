@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
 	mkdtempSync,
 	readdirSync,
@@ -21,7 +21,20 @@ import {
 	it,
 } from "vitest";
 import { ApprovalService } from "../../apps/server/src/claude-view/approval/service.js";
+import { createClaudeBridge } from "../../apps/server/src/claude-view/bridge/services.js";
+import { EventHub } from "../../apps/server/src/claude-view/events.js";
+import {
+	routeClaudeDriver,
+	routeClaudeEvents,
+} from "../../apps/server/src/claude-view/routed.js";
+import {
+	followListener,
+	LISTENER_SCRIPT,
+	listenerArgs,
+} from "../../apps/server/src/claude-view/server-listener.js";
 import { ClaudeServers } from "../../apps/server/src/claude-view/servers.js";
+import { ClaudeViewService } from "../../apps/server/src/claude-view/service.js";
+import { TmuxSender } from "../../apps/server/src/claude-view/tmux-sender.js";
 import { runMigrations } from "../../apps/server/src/db/migrate.js";
 import { openDb } from "../../apps/server/src/db/open.js";
 import { FilesService } from "../../apps/server/src/files/service.js";
@@ -57,6 +70,7 @@ import {
 } from "../../packages/host/src/remote/shared-ssh.js";
 import { parseHostKey } from "../../packages/host/src/remote/ssh.js";
 import { STUB } from "./claude-plugin-common.js";
+import { prepareContainer, WORK } from "./claude-tmux-host.js";
 import {
 	container,
 	releaseTarball,
@@ -1499,6 +1513,320 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				);
 			}
 		});
+
+		/** sshd's accepted key sign-ins of the login user so far. */
+		const signIns = () =>
+			Number(
+				runSecond([
+					"sh",
+					"-c",
+					`journalctl --sync; journalctl --merge --no-pager -o cat | grep -c '^Accepted publickey for ${LOGIN_USER} ' || true`,
+				]).out.trim(),
+			);
+
+		it("Claude Code there: the chat view reads the conversation, and what it sends is typed into Claude's pane over the shared connection", async () => {
+			const home = `/home/${LOGIN_USER}`;
+			const as = { user: LOGIN_USER };
+			const chat = "/var/tmp/cv-chat";
+			const put = (path: string, content: string) => {
+				runSecond(["mkdir", "-p", dirname(path)], as);
+				runSecond(["tee", path], { ...as, input: content });
+				runSecond(["chmod", "755", path], as);
+			};
+			put(`${home}/.local/bin/claude`, STUB);
+			// a Claude Code TUI for a real pane, and the Node that runs it
+			prepareContainer();
+			execFileSync("docker", [
+				"cp",
+				`${container}:${WORK}/node`,
+				join(work, "node"),
+			]);
+			runSecond(["mkdir", "-p", `${chat}/proj`]);
+			execFileSync("docker", [
+				"cp",
+				join(work, "node"),
+				`${SECOND_NAME}:${chat}/node`,
+			]);
+			execFileSync("docker", [
+				"cp",
+				join(root, "apps/server/src/claude-view/harness/fake-tui.mjs"),
+				`${SECOND_NAME}:${chat}/fake-tui.mjs`,
+			]);
+			runSecond(["sh", "-c", `: >${chat}/log && : >${chat}/ctl`]);
+			runSecond(["chown", "-R", LOGIN_USER, chat]);
+			runSecond(["chmod", "755", `${chat}/node`]);
+
+			const { driver } = driverFor("tmux");
+			await driver.ensure({ id: ID, target: TARGET });
+			const attached = await driver.attach(ID, {
+				target: TARGET,
+				mode: "control",
+				cols: 100,
+				rows: 30,
+			});
+			const terminal = watch(attached);
+			await terminal.until("$");
+
+			const db = openDb(":memory:");
+			runMigrations(db);
+			const row = {
+				id: TARGET,
+				name: "web-02",
+				user: LOGIN_USER,
+				address: "127.0.0.1",
+				port: Number(SECOND_SSH_PORT),
+				hostKey: serverHostKey,
+				keep: "tmux",
+				signIn: "key",
+				jumpId: null,
+				passwordEpoch: 0,
+				lastOk: true,
+				lastText: null,
+			} as unknown as SshServerRow;
+			const claude = new ClaudeServers({
+				db,
+				clock: Date.now,
+				store: { get: (id) => (id === TARGET ? row : undefined) },
+				connections: { endpoint: () => ({}) as never },
+				driver: () => driver,
+				sessions: () => [{ id: ID, target: TARGET, state: "running" }],
+			});
+			// wired as the app wires the chat of a saved server
+			const chatDriver = () => routeClaudeDriver(driver, () => claude);
+			const chatEvents = routeClaudeEvents(
+				new EventHub({ driver: () => driver }),
+				() => claude.hub,
+			);
+			const bridge = createClaudeBridge({
+				db,
+				now: Date.now,
+				run: (options) => claude.runScript(options),
+			});
+			const view = new ClaudeViewService({
+				driver: chatDriver,
+				events: chatEvents,
+				bridge: bridge.inbox,
+				limits: { pollMs: 250 },
+			});
+			const tmux = new TmuxSender({
+				inbox: bridge.inbox,
+				service: view,
+				driver: chatDriver,
+				hub: chatEvents,
+			});
+			view.enableTmuxRoute();
+			bridge.sender.setTmux(tmux);
+			let handle: Awaited<ReturnType<typeof view.open>> | undefined;
+			try {
+				await claude.enable(TARGET, { actor: "owner1", ip: "192.168.1.10" });
+				claude.start();
+				await waitFor(
+					() => claude.status(TARGET) === "on",
+					() => "the listener",
+					60_000,
+				);
+				attached.write(
+					`cd ${chat}/proj && env FAKE_TUI_LOG=${chat}/log FAKE_TUI_CTL=${chat}/ctl ${chat}/node ${chat}/fake-tui.mjs\n`,
+				);
+				await waitFor(
+					async () => (await claude.probe(TARGET, ID)).present,
+					() => "Claude in the pane",
+					60_000,
+				);
+				const before = signIns();
+
+				handle = await view.open(TARGET, ID);
+				const thread: unknown[] = [...handle.drain()];
+				await waitFor(
+					() => view.live(TARGET, ID) !== null,
+					() => "the view to follow the session",
+					30_000,
+				);
+				const claudeSession = (
+					view.live(TARGET, ID)?.sessionId ?? ""
+				).toLowerCase();
+				const sent = bridge.sender.send(
+					"owner-login",
+					{ target: TARGET, terminalId: ID, claudeSession },
+					{
+						kind: "prompt",
+						text: "typed from neod",
+						clientId: randomUUID(),
+					},
+					{},
+				).view;
+				expect(sent.source).toBe("tmux");
+				const state = () =>
+					bridge.inbox
+						.sends({ target: TARGET, claudeSession })
+						.find((v) => v.id === sent.id)?.state;
+				await waitFor(
+					() => state() === "submitted",
+					() => `the message to be typed and confirmed, now ${state()}`,
+					30_000,
+				);
+				// once, into the real pane
+				const submitted = runSecond(["cat", `${chat}/log`])
+					.out.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line) as { ev: string; text?: string })
+					.filter((e) => e.ev === "submit");
+				expect(submitted.map((e) => e.text)).toEqual(["typed from neod"]);
+				// and read back from the transcript by the view
+				await waitFor(
+					() => {
+						thread.push(...(handle?.drain() ?? []));
+						return JSON.stringify(thread).includes("typed from neod");
+					},
+					() => "the message in the thread",
+					30_000,
+				);
+				// all of it went over the connection that was there
+				expect(signIns()).toBe(before);
+				attached.write("\x04");
+			} finally {
+				handle?.close();
+				tmux.stop();
+				view.stop();
+				await claude.disable(TARGET, { actor: "owner1", ip: "192.168.1.10" });
+				await claude.stop();
+				db.$client.close();
+				await driver.kill(ID, TARGET);
+				runSecond([
+					"sh",
+					"-c",
+					`rm -rf ${chat} ${home}/.local/bin/claude ${home}/.claude/projects/-var-tmp-cv-chat-proj; grep -l -F '"cwd":"${chat}/proj"' ${home}/.claude/sessions/*.json | xargs -r rm -f`,
+				]);
+			}
+		}, 300_000);
+
+		// The listener, what the chat asks and VS Code's forward are on one connection. `MaxSessions` counts the first two, not the
+		// forward: with sshd's usual ten everything waits its turn, with very few neod says so and the listener stays.
+		it.each([
+			["sshd's own limit", null],
+			["a MaxSessions of 3", 3],
+		] as const)(
+			"listener, chat and a forward on one connection, with %s",
+			async (_what, maxSessions) => {
+				const conf = "/etc/ssh/sshd_config.d/00-neod-sessions-test.conf";
+				const remoteSocket = "/tmp/neod-shared-standin.sock";
+				const short = mkdtempSync("/tmp/neo-mux-test-");
+				const localSocket = join(short, "f.sock");
+				if (maxSessions !== null) {
+					runSecond(["tee", conf], { input: `MaxSessions ${maxSessions}\n` });
+					runSecond(["systemctl", "reload", "ssh"]);
+				}
+				// stands in for code-server: a program of the account that answers on a unix socket
+				const started = runSecond([
+					"systemd-run",
+					"--collect",
+					"--unit=neod-test-shared-standin",
+					`--uid=${LOGIN_USER}`,
+					"socat",
+					`UNIX-LISTEN:${remoteSocket},fork,mode=600`,
+					"EXEC:cat",
+				]);
+				expect(started.status, started.err).toBe(0);
+				const { driver } = driverFor("tmux");
+				const hold = driver.holdServer?.(TARGET);
+				const script = async (text: string) => {
+					const done = await driver.runScript?.({
+						target: TARGET,
+						script: text,
+						savedServer: true,
+					});
+					return done?.stdout.trim();
+				};
+				/** What the forward brings back for "ping". */
+				const through = () =>
+					new Promise<string>((resolve) => {
+						let got = "";
+						const socket = connect(localSocket, () => socket.write("ping"));
+						socket.setTimeout(10_000, () => socket.destroy());
+						socket.on("data", (chunk) => {
+							got += chunk.toString("utf8");
+							if (got.length >= 4) socket.destroy();
+						});
+						socket.on("error", () => {});
+						socket.on("close", () => resolve(got));
+					});
+				/** An event as a hook on the server hands it to the listener, and what the hook is told. */
+				const event = () =>
+					script(
+						`perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die; print $s "an event\\n"; print scalar <$s>' "$HOME/.local/state/neo/claude/events.sock"`,
+					);
+				const lines: string[] = [];
+				try {
+					await waitFor(
+						() => runSecond(["test", "-S", remoteSocket]).status === 0,
+						() => "the stand-in's socket",
+					);
+					await hold?.connect();
+					const before = signIns();
+					const child = await driver.spawnServerScript?.({
+						target: TARGET,
+						script: LISTENER_SCRIPT,
+						args: listenerArgs(),
+					});
+					if (!child) throw new Error("no listener");
+					const listener = await followListener(child, {
+						onLine: (line) => {
+							lines.push(line);
+							return true;
+						},
+					});
+					const tunnel = await driver.openTunnel?.({
+						target: TARGET,
+						localSocket,
+						remoteSocket,
+						savedServer: true,
+					});
+					try {
+						expect(await through()).toBe("ping");
+						expect(await event()).toBe("ok");
+						if (maxSessions === null) {
+							// more at once than the connection has places: they wait, none is refused
+							const many = await Promise.all(
+								Array.from({ length: 20 }, (_, i) =>
+									script(`sleep 0.3; echo ${i}`),
+								),
+							);
+							expect(many).toEqual(
+								Array.from({ length: 20 }, (_, i) => `${i}`),
+							);
+						} else {
+							// the master and the listener hold two of the three: one more fits, two do not
+							const two = await Promise.allSettled([
+								script("sleep 2; echo a"),
+								script("sleep 2; echo b"),
+							]);
+							const refused = two.filter((r) => r.status === "rejected");
+							expect(refused).toHaveLength(1);
+							expect(
+								String((refused[0] as PromiseRejectedResult).reason),
+							).toContain("has no session left on the shared connection");
+							expect(await script("echo after")).toBe("after");
+						}
+						// the listener and the forward are as they were, on the one sign-in
+						expect(await event()).toBe("ok");
+						expect(await through()).toBe("ping");
+						expect(lines.length).toBe(2);
+						expect(signIns()).toBe(before);
+					} finally {
+						tunnel?.close();
+						listener.close();
+					}
+				} finally {
+					hold?.release();
+					await driver.drain?.();
+					runSecond(["systemctl", "stop", "neod-test-shared-standin"]);
+					runSecond(["rm", "-f", remoteSocket, conf]);
+					runSecond(["systemctl", "reload", "ssh"]);
+					rmSync(short, { recursive: true, force: true });
+				}
+			},
+			300_000,
+		);
 
 		it("sftp: the subsystem answers the version request", async () => {
 			const { driver } = driverFor("tmux");
