@@ -69,6 +69,12 @@ had other database migrations than the old one; otherwise the database is left a
 fails too, the page shows the command to run on the host: `sudo neo update rollback <version>` (with `--with-db` when the update
 migrated the database).
 
+**Signing in after a rollback with the database.** A rollback that puts a database copy back signs everybody out in it before the
+release is switched, as a restore does: sign in again, approve each browser again (with the code its page shows, or the power
+button), make new API tokens, switch your guests on again, and confirm your passkeys for outside. When that signing out fails,
+a rollback you asked for changes neither the release nor the database. The undo of an update that did not stay up goes on and
+says so in the log (`journalctl -u neo-update`): end the sign-ins in neod then.
+
 **Roll back** on the page goes back to the release the last update left, and asks you to type the version. Going back to
 v0.1.0-beta.2 or older: first set every box and saved ssh server to one of the eight colours that release knows (see "Names and
 colours" in `second-box.md`).

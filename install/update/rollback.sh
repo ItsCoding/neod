@@ -8,6 +8,10 @@
 # the only way back to a release with fewer migrations than the database has: migrations only go forward. The data written
 # since the update is lost with it; neo kept a copy of it (pre-rollback-<version>.db) before the helper was asked.
 #
+# The copy holds sign-ins of its own time, so everybody is signed out in the restored file before the release moves: by the
+# running release's command, as neo. When that fails, the database stays as it was and so does the release; only the undo of
+# an update goes on, because the release that stayed down must not stay.
+#
 # Nothing here is chosen by a client: the helper checked that <release> is an installed release folder other than the running one
 # and that the copy exists; this script checks the same again, as root, before it stops anything.
 #
@@ -15,7 +19,8 @@
 # written by the caller, not here, and `with-db` takes the newest copy stage 40 made with neod stopped
 # (backup-pre-upgrade/<time>-<release>/, restored through the neo user like the other copy) before the online
 # `pre-update-<release>.db`. `--boot` is `--auto` at boot, before neo.service starts (recover.sh): neod is neither stopped nor
-# started nor waited for, because the unit that runs this one is ordered before it.
+# started nor waited for, because the unit that runs this one is ordered before it. `--boot-again` is `--boot` for a
+# rollback the owner asked for, run again by recover.sh.
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +29,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 AUTO=0
 BOOT=0
+# whether a failure to sign out stops the rollback: not in the undo of an update
+STRICT=1
 
 fail() {
 	update_say "$1"
@@ -52,6 +59,41 @@ restore_file() {
 		rm -f "$2.restore"
 		return 1
 	fi
+}
+
+# The database as it is now, with its -wal and -shm, waits beside under this name until the restored one is signed out.
+KEPT=.before-rollback
+
+# set_aside <database>: a database that is already aside (a run that was interrupted) is left as it is.
+set_aside() {
+	local suffix
+	[ -e "$1" ] || return 0
+	rm -f "$1-wal$KEPT" "$1-shm$KEPT"
+	mv -f -T "$1" "$1$KEPT" || return 1
+	for suffix in -wal -shm; do
+		if [ -e "$1$suffix" ]; then mv -f -T "$1$suffix" "$1$suffix$KEPT" || return 1; fi
+	done
+}
+
+put_back() {
+	local suffix
+	for suffix in "" -wal -shm; do
+		rm -f "$1$suffix"
+		if [ -e "$1$suffix$KEPT" ]; then mv -f -T "$1$suffix$KEPT" "$1$suffix" || update_say "neo.db$suffix stays at $1$suffix$KEPT"; fi
+	done
+}
+
+# sign_out <database>: asks the running release; one from before this command (exit 2) leaves it to another installed one.
+sign_out() {
+	local release result running
+	running="$NEO_UPDATE_OPT/$(readlink "$NEO_UPDATE_OPT/current" 2>/dev/null)"
+	for release in "$NEO_UPDATE_OPT/current" "$NEO_UPDATE_OPT"/releases/*; do
+		if [ "$release" = "$running" ] || [ ! -x "$release/node/bin/node" ]; then continue; fi
+		runuser -u "$NEO_UPDATE_USER" -- "$release/node/bin/node" "$release/app/dist/cli/neo.js" signin sign-out-database "$1"
+		result=$?
+		[ "$result" -eq 2 ] || return "$result"
+	done
+	return 1
 }
 
 wait_for_neo() {
@@ -94,8 +136,16 @@ main() {
 	local mode="${3:-}" target active copy db upgrade_copy="" file
 	case "${4:-}" in
 	'') ;;
-	--auto) AUTO=1 ;;
+	--auto)
+		AUTO=1
+		STRICT=0
+		;;
 	--boot)
+		AUTO=1
+		BOOT=1
+		STRICT=0
+		;;
+	--boot-again)
 		AUTO=1
 		BOOT=1
 		;;
@@ -150,6 +200,12 @@ main() {
 
 	if [ "$mode" = with-db ]; then
 		update_say "restoring the database copy"
+		if ! set_aside "$db"; then
+			put_back "$db"
+			if [ "$BOOT" -eq 0 ]; then start_neo; fi
+			fail "the database could not be set aside; nothing was changed" 4
+			return 4
+		fi
 		rm -f "$db-wal" "$db-shm"
 		# The copy and the folder belong to neo, which could swap the file for a link between the check above and here: neo
 		# itself reads it and writes the new file (umask 077), so root never opens a path that neo controls. Whatever stood
@@ -157,6 +213,7 @@ main() {
 		if [ -n "$upgrade_copy" ]; then
 			# neo.db, and the -wal and -shm of the same moment when the copy has them
 			if ! restore_file "$upgrade_copy/neo.db" "$db"; then
+				put_back "$db"
 				if [ "$BOOT" -eq 0 ]; then start_neo; fi
 				fail "the database copy could not be restored; the release was not changed" 4
 				return 4
@@ -167,10 +224,22 @@ main() {
 				fi
 			done
 		elif ! restore_file "$copy" "$db"; then
+			put_back "$db"
 			if [ "$BOOT" -eq 0 ]; then start_neo; fi
 			fail "the database copy could not be restored; the release was not changed" 4
 			return 4
 		fi
+		update_say "signing everybody out in the restored database"
+		if ! sign_out "$db"; then
+			if [ "$STRICT" -eq 1 ]; then
+				put_back "$db"
+				if [ "$BOOT" -eq 0 ]; then start_neo; fi
+				fail "the sign-ins of the database copy could not be ended; nothing was changed" 4
+				return 4
+			fi
+			update_say "the sign-ins of the database copy could not be ended: end them in neod (Settings, Security)"
+		fi
+		rm -f "$db$KEPT" "$db-wal$KEPT" "$db-shm$KEPT"
 	fi
 
 	# The Node is part of the release (<release>/node, and /opt/neo/node is a link to current/node): this is its switch as well.

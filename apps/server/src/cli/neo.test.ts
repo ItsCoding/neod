@@ -2405,3 +2405,50 @@ describe("neod app-login provider", () => {
 		expect(await p.printed("passkey", "list")).not.toContain("waits");
 	});
 });
+
+describe("neo signin sign-out-database", () => {
+	test("signs everybody out in the file it names, and nothing in the database in use", async () => {
+		const f = await fixture();
+		createDevices(f.db, () => T).issue("Chrome on Linux", "cli", false);
+		const { cookie } = await loginSession(f.auth, OLD, "1.1.1.1");
+		const copy = `${f.db.$client.name}.copy`;
+		await f.db.$client.backup(copy);
+		expect(await f.run("signin", "sign-out-database", copy)).toBe(EXIT.done);
+		expect(f.auth.validate(cookie, "lan")).not.toBeNull();
+		const restored = openDb(copy);
+		cleanup.push(() => restored.$client.close());
+		const count = (query: string) =>
+			restored.$client.prepare(`select count(*) from ${query}`).pluck().get();
+		expect(count("session where revoked_at is null")).toBe(0);
+		expect(count("login_device where revoked_at is null")).toBe(0);
+	});
+
+	test("a file without the newer tables is signed out all the same", async () => {
+		const f = await fixture();
+		const old = `${f.db.$client.name}.old`;
+		const made = openDb(old);
+		made.$client.exec(
+			`create table session (id text primary key, revoked_at integer);
+			 insert into session (id) values ('s');`,
+		);
+		made.$client.close();
+		expect(await f.run("signin", "sign-out-database", old)).toBe(EXIT.done);
+		const read = openDb(old);
+		cleanup.push(() => read.$client.close());
+		expect(
+			read.$client.prepare("select revoked_at from session").pluck().get(),
+		).toBeGreaterThanOrEqual(T);
+	});
+
+	test("a file it cannot sign out in is exit 1 with the code, and no file is made", async () => {
+		const f = await fixture();
+		const none = `${f.db.$client.name}.none`;
+		expect(await f.run("signin", "sign-out-database", none)).toBe(EXIT.failed);
+		expect(f.err).toEqual(["Nobody was signed out: ENOENT."]);
+		expect(existsSync(none)).toBe(false);
+		expect(await f.run("signin", "sign-out-database")).toBe(EXIT.usage);
+		expect(await f.run("signin", "sign-out-database", none, "x")).toBe(
+			EXIT.usage,
+		);
+	});
+});

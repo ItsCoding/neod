@@ -62,6 +62,7 @@ import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
 import { hashPassword, passwordProblem } from "../auth/password.js";
 import { endTimedOutOnPurpose } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
+import { signEverybodyOut } from "../auth/sign-outs.js";
 import { createSigninLimit } from "../auth/signin-limit.js";
 import { clearTotp, createTotp } from "../auth/totp.js";
 import { runMigrations } from "../db/migrate.js";
@@ -109,7 +110,7 @@ import {
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
-const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
+const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | signin sign-out-database <file> | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -1275,6 +1276,22 @@ export async function runNeo(
 		} finally {
 			db.$client.close();
 		}
+	}
+	// Run by `neo update rollback --with-db` on the restored file: neod's own database is not opened, and the file's schema
+	// stays as it is.
+	if (command === "signin" && sub === "sign-out-database") {
+		const [file, ...more] = rest;
+		if (file === undefined || more.length > 0) {
+			io.err(USAGE);
+			return EXIT.usage;
+		}
+		const why = signEverybodyOut(file, now());
+		if (why !== null) {
+			io.err(`Nobody was signed out: ${why}.`);
+			return EXIT.failed;
+		}
+		io.out("Everybody is signed out in that database.");
+		return EXIT.done;
 	}
 	if (
 		command === "device" &&
