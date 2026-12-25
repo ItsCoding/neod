@@ -2614,7 +2614,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => notesFiles.backup.scheduleAll());
 		// a backup that has not got through for a while is on Home, like the other failing backups
 		attentionSources.push(() =>
-			notesBackupAttention(notesFiles.backup, deps.clock()),
+			notesBackupAttention(notesFiles.backup, deps.clock(), deps.db),
 		);
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
 		// Page versions follow the page backup into the storage.

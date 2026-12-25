@@ -306,6 +306,8 @@ async function writeText(
 	if (!live) throw new ToolFailure("Editing text is not available.");
 	const blocks = slateBlocksOf(text);
 	if (blocks.length === 0 && mode === "append") return;
+	// The live editor is no call of the router, so what the router would refuse is asked first.
+	await asOwner(ctx, () => ctx.caller.notes.writable({ id }));
 	await asOwner(ctx, () =>
 		live.edit(id, ASSISTANT_AUTHOR, (content) => {
 			// Each block becomes an embedded XmlText, the shape the editor's binding (slate-yjs) reads and writes.

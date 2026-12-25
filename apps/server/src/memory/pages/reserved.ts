@@ -1,8 +1,9 @@
 import { NoteId } from "@neo/shared";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
-import { memoryPage, setting } from "../../db/schema.js";
+import { memoryPage, note, setting } from "../../db/schema.js";
+import { segmentOf } from "../../notes/backup.js";
 
 // Which notes are Memory's: only the owner sees them. Known by ids, never by a name: the four of the section (its folder,
 // the two below it and "Rules for writing") and every page's note, with all that is below any of them, wherever the owner
@@ -36,7 +37,14 @@ export interface Reserved {
 	/** Whether the note or anything below it is: what is done to it is done to the section. */
 	within(noteId: string): boolean;
 	isRules(noteId: string): boolean;
+	/**
+	 * A message that may name a note of the section (a backup that failed names the page, or its file), without the name:
+	 * for those who may not see the section.
+	 */
+	mask(message: string): string;
 }
+
+const MASKED = "A Memory page";
 
 export function createReserved(db: Db): Reserved {
 	const ids = () => {
@@ -80,5 +88,28 @@ export function createReserved(db: Db): Reserved {
 				.some((row) => held.has(row.id));
 		},
 		isRules: (noteId) => readSectionIds(db)?.rules === noteId,
+		mask(message) {
+			const held = ids();
+			if (held.size === 0) return message;
+			const titles = db
+				.select({ title: note.title })
+				.from(note)
+				.where(inArray(note.id, [...held]))
+				.all()
+				.map((row) => row.title)
+				.filter((title) => title.trim() !== "");
+			// A character no title and no message has, so that a folder called "Memory" does not find itself in what is put in.
+			let out = message;
+			for (const title of titles) out = out.replaceAll(`"${title}"`, "\u0000");
+			const low = out.toLowerCase();
+			const still = titles.some(
+				(title) =>
+					low.includes(title.toLowerCase()) ||
+					low.includes(segmentOf(title).toLowerCase()),
+			);
+			return still
+				? `${MASKED} could not be copied`
+				: out.replaceAll("\u0000", MASKED);
+		},
 	};
 }

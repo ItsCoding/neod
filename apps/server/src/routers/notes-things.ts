@@ -9,7 +9,8 @@ import type { AppId } from "../access/policy.js";
 import type { AppServices, Context } from "../context.js";
 import { createThings, type Things } from "../notes/things.js";
 import { thingParts } from "../notes/things-sources.js";
-import { authedProcedure, router } from "../trpc.js";
+import { router } from "../trpc.js";
+import { notesProcedure } from "./notes-reserved.js";
 
 // `notes.things.*`: names and status of neod's own things. Reading Notes is what it takes (the access map judges it under
 // `notes`); on top, a thing is told nothing about while its own app is closed on the network the request comes from.
@@ -49,14 +50,14 @@ function thingsOf(ctx: Context): Things {
 /** `notesOn`: throws NOT_FOUND while Notes is off. */
 export function notesThingsRouter(notesOn: (ctx: Context) => unknown) {
 	return router({
-		search: authedProcedure
+		search: notesProcedure
 			.input(NotesThingsSearchInput)
 			.query(({ ctx, input }) => {
 				notesOn(ctx);
 				return thingsOf(ctx).search(input, hiddenKinds(ctx));
 			}),
 
-		status: authedProcedure
+		status: notesProcedure
 			.input(NotesThingsStatusInput)
 			.query(async ({ ctx, input }) => {
 				notesOn(ctx);

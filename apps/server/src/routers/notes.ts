@@ -28,8 +28,9 @@ import {
 	readNotesStorageSettings,
 	storeNotesShare,
 } from "../notes/storage.js";
-import { authedProcedure, router } from "../trpc.js";
+import { router } from "../trpc.js";
 import { notesDbRouter } from "./notes-db.js";
+import { notesProcedure, seenBy, toldTo } from "./notes-reserved.js";
 import { notesThingsRouter } from "./notes-things.js";
 import { notesVersionsRouter } from "./notes-versions.js";
 import { Ok } from "./stub.js";
@@ -72,11 +73,17 @@ export const notesRouter = router({
 	db: notesDbRouter(notesOf),
 	things: notesThingsRouter(notesOf),
 
-	tree: authedProcedure
+	tree: notesProcedure
 		.output(z.array(NoteNode))
-		.query(({ ctx }) => notesOf(ctx).store.tree()),
+		.query(({ ctx }) => seenBy(ctx, notesOf(ctx).store.tree())),
 
-	create: authedProcedure
+	/** Whether this caller may write the note's text. The Assistant's tools ask before the live editor, which is no call. */
+	writable: notesProcedure.input(NoteIdInput).query(({ ctx }) => {
+		notesOf(ctx);
+		return { ok: true as const };
+	}),
+
+	create: notesProcedure
 		.input(NoteCreateInput)
 		.output(NoteNode)
 		.mutation(({ ctx, input }) => {
@@ -85,7 +92,7 @@ export const notesRouter = router({
 			return node;
 		}),
 
-	rename: authedProcedure
+	rename: notesProcedure
 		.input(NoteRenameInput)
 		.output(NoteNode)
 		.mutation(({ ctx, input }) => {
@@ -99,7 +106,7 @@ export const notesRouter = router({
 		}),
 
 	/** How the page is shown. No event: its text, place and date are the same, so the backup has nothing to do. */
-	setWidth: authedProcedure
+	setWidth: notesProcedure
 		.input(NoteSetWidthInput)
 		.output(NoteNode)
 		.mutation(({ ctx, input }) => {
@@ -108,7 +115,7 @@ export const notesRouter = router({
 			return node;
 		}),
 
-	move: authedProcedure
+	move: notesProcedure
 		.input(NoteMoveInput)
 		.output(NoteNode)
 		.mutation(({ ctx, input }) => {
@@ -121,7 +128,7 @@ export const notesRouter = router({
 			return node;
 		}),
 
-	trash: authedProcedure
+	trash: notesProcedure
 		.input(NoteIdInput)
 		.output(Ok)
 		.mutation(({ ctx, input }) => {
@@ -130,7 +137,7 @@ export const notesRouter = router({
 			return { ok: true as const };
 		}),
 
-	restore: authedProcedure
+	restore: notesProcedure
 		.input(NoteIdInput)
 		.output(Ok)
 		.mutation(({ ctx, input }) => {
@@ -143,7 +150,7 @@ export const notesRouter = router({
 			return { ok: true as const };
 		}),
 
-	deleteForever: authedProcedure
+	deleteForever: notesProcedure
 		.input(NoteIdInput)
 		.output(Ok)
 		.mutation(async ({ ctx, input }) => {
@@ -152,7 +159,7 @@ export const notesRouter = router({
 			return { ok: true as const };
 		}),
 
-	setTags: authedProcedure
+	setTags: notesProcedure
 		.input(NoteSetTagsInput)
 		.output(NoteNode)
 		.mutation(({ ctx, input }) => {
@@ -161,7 +168,7 @@ export const notesRouter = router({
 			return node;
 		}),
 
-	search: authedProcedure
+	search: notesProcedure
 		.input(NoteSearchInput)
 		.output(z.array(NoteNode))
 		.query(async ({ ctx, input }) => {
@@ -172,7 +179,7 @@ export const notesRouter = router({
 				ctx.apiToken !== undefined ||
 				ctx.assistant !== undefined ||
 				ctx.session.tokenId !== undefined;
-			if (outside) return store.search(input.query, input.tag);
+			if (outside) return seenBy(ctx, store.search(input.query, input.tag));
 			// Read in pieces first, so that a large database does not hold up the server.
 			await databases?.warmTexts();
 			// A database is also found by what its entries say.
@@ -182,16 +189,22 @@ export const notesRouter = router({
 		}),
 
 	/** Where the files and the JSON backup are kept, how full that is, and how the copy is doing. */
-	status: authedProcedure.output(NotesStatus).query(async ({ ctx }) => {
+	status: notesProcedure.output(NotesStatus).query(async ({ ctx }) => {
 		const { files } = notesOf(ctx);
+		const status = files ? await files.status() : NO_STORAGE;
 		return {
-			...(files ? await files.status() : NO_STORAGE),
+			...status,
+			// A failed copy names its page.
+			backup: {
+				...status.backup,
+				lastError: toldTo(ctx, status.backup.lastError),
+			},
 			place: notesPlace(ctx.deps.db, ctx.deps.clock()),
 		};
 	}),
 
 	/** The NAS shares the notes may be kept on (set up for Docker, writable) and the one chosen now. */
-	shares: authedProcedure
+	shares: notesProcedure
 		.output(NotesShares)
 		.query(({ ctx }) =>
 			listNotesShares({ db: ctx.deps.db, nas: notesOf(ctx).nas ?? null }),
@@ -201,7 +214,7 @@ export const notesRouter = router({
 	 * Chooses the NAS share for the files and the copy (null: this machine's data directory). Needs a signed-in session. Files
 	 * already stored are not moved, so it is refused once there are attachments; the copy is written anew to the new place.
 	 */
-	chooseShare: authedProcedure
+	chooseShare: notesProcedure
 		.input(NotesChooseShareInput)
 		.output(NotesStatus)
 		.mutation(async ({ ctx, input }) => {

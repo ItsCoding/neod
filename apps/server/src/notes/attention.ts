@@ -1,4 +1,6 @@
 import type { AttentionItem } from "@neo/shared";
+import type { Db } from "../db/open.js";
+import { createReserved } from "../memory/pages/reserved.js";
 import type { BackupWriter } from "./backup.js";
 
 // Home's item for a Notes backup that does not get through. The status line in Notes says it at once; Home only when it
@@ -13,11 +15,14 @@ export const NOTES_FAILING_AFTER_MS = 30 * 60_000;
 export function notesBackupAttention(
 	backup: Pick<BackupWriter, "status" | "failingSince">,
 	now: number,
+	db?: Db,
 ): AttentionItem[] {
 	const since = backup.failingSince();
-	const reason = backup.status().lastError;
-	if (since === null || reason === null || now - since < NOTES_FAILING_AFTER_MS)
+	const told = backup.status().lastError;
+	if (since === null || told === null || now - since < NOTES_FAILING_AFTER_MS)
 		return [];
+	// Home's items are also what a token's `attention_list` answers: they never name a page of Memory.
+	const reason = db ? createReserved(db).mask(told) : told;
 	const detail = `${reason.replace(/\.$/, "")}. The pages are safe in neod; their backup copies are behind.`;
 	return [
 		{

@@ -19,7 +19,8 @@ import type { NotesService } from "../notes/events.js";
 import { createNoteContentSource } from "../notes/readers.js";
 import { restoreVersion } from "../notes/version-restore.js";
 import { canonicalContent, type StoredVersion } from "../notes/versions.js";
-import { authedProcedure, router } from "../trpc.js";
+import { router } from "../trpc.js";
+import { notesProcedure } from "./notes-reserved.js";
 import { Ok } from "./stub.js";
 
 // `notes.versions.*`: the kept versions of pages. Looking needs view on Notes, everything else change (the access map goes by
@@ -88,7 +89,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 	};
 
 	return router({
-		list: authedProcedure
+		list: notesProcedure
 			.input(NoteVersionPageInput)
 			.output(z.array(NoteVersionInfo))
 			.query(({ ctx, input }) => {
@@ -96,7 +97,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				return shown(ctx, of(ctx).versions.list(input.noteId));
 			}),
 
-		get: authedProcedure
+		get: notesProcedure
 			.input(NoteVersionIdInput)
 			.output(NoteVersionContent)
 			.query(({ ctx, input }) => ({
@@ -105,7 +106,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 			})),
 
 		/** How many versions go when this note is deleted for good (a folder: with everything below it). */
-		count: authedProcedure
+		count: notesProcedure
 			.input(NoteVersionPageInput)
 			.output(z.object({ count: z.number(), named: z.number() }))
 			.query(({ ctx, input }) => {
@@ -118,17 +119,17 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				return versions.count(ids);
 			}),
 
-		keep: authedProcedure
+		keep: notesProcedure
 			.input(NoteVersionKeepInput)
 			.output(NoteVersionInfo)
 			.mutation(({ ctx, input }) => rename(ctx, input.id, input.name)),
 
-		unname: authedProcedure
+		unname: notesProcedure
 			.input(NoteVersionIdInput)
 			.output(NoteVersionInfo)
 			.mutation(({ ctx, input }) => rename(ctx, input.id, null)),
 
-		keepNow: authedProcedure
+		keepNow: notesProcedure
 			.input(NoteVersionKeepNowInput)
 			.output(NoteVersionInfo)
 			.mutation(async ({ ctx, input }) => {
@@ -155,7 +156,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				return one(ctx, id);
 			}),
 
-		restore: authedProcedure
+		restore: notesProcedure
 			.input(NoteVersionIdInput)
 			.output(z.object({ keptId: z.string().nullable() }))
 			.mutation(({ ctx, input }) => {
@@ -176,11 +177,11 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 			}),
 
 		settings: router({
-			get: authedProcedure
+			get: notesProcedure
 				.output(NotesVersionsState)
 				.query(({ ctx }) => of(ctx).versions.state()),
 
-			set: authedProcedure
+			set: notesProcedure
 				.input(NotesVersionsSettings)
 				.output(Ok)
 				.mutation(({ ctx, input }) => {

@@ -21,6 +21,7 @@ import {
 import { authedProcedure, router } from "../trpc.js";
 import { requireOwnerSession } from "./auth.js";
 import { featureOn } from "./machines.js";
+import { notesProcedure } from "./notes-reserved.js";
 
 /** The most characters of a note the Notes tile gets; the tile shows a few lines of it. */
 const NOTE_TILE_CHARS = 2000;
@@ -94,7 +95,7 @@ export const homeRouter = router({
 	 * The text of one page for the Notes tile: the Markdown-ish text the Assistant's `notes_read` returns, cut to a tile's worth. A
 	 * read of Notes (the access map judges it under `notes`); a folder, a trashed page and an unknown id are not found.
 	 */
-	noteText: authedProcedure
+	noteText: notesProcedure
 		.input(NoteIdInput)
 		.output(z.strictObject({ text: z.string(), cut: z.boolean() }))
 		.query(async ({ ctx, input }) => {
