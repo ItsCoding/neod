@@ -322,6 +322,46 @@ describe("tick", () => {
 		expect(await b.value(one)).toBe(b.doing);
 	});
 
+	test("a choice: the step to done by hand, within minutes of other steps, gives the one right before it", async () => {
+		const b = await board();
+		const one = await b.t.add(b.id, "one", { values: { [b.status]: b.idea } });
+		await b.set(one, b.doing);
+		await b.set(one, b.done);
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.doing);
+		// Again from another window, after going back and forth.
+		await b.set(one, b.idea);
+		await b.t.start().dbs.change({
+			id: b.id,
+			commandId: cid(),
+			commands: [
+				{ op: "entry.set", entry: one, column: b.status, value: b.done },
+			],
+		});
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.idea);
+	});
+
+	test("a choice: also after the step to done was undone and redone", async () => {
+		const b = await board();
+		const one = await b.t.add(b.id, "one", { values: { [b.status]: b.idea } });
+		await b.set(one, b.doing);
+		const undo = (inverses: unknown[]) =>
+			b.t.dbs.change({
+				id: b.id,
+				commandId: cid(),
+				commands: inverses,
+				undo: true,
+			});
+		const ticked = await b.set(one, b.done);
+		const undone = await undo(ticked.inverses);
+		expect(await b.value(one)).toBe(b.doing);
+		await undo(undone.inverses);
+		expect(await b.value(one)).toBe(b.done);
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.doing);
+	});
+
 	test("a choice: without one from before it is emptied", async () => {
 		const b = await board();
 		const fresh = await b.t.add(b.id, "made done", {
@@ -875,7 +915,7 @@ describe("fromList", () => {
 		const before = counts(t);
 		// The second page cannot be saved.
 		t.db.$client.exec(
-			`create trigger full before insert on note_update
+			`create trigger full before insert on note_snapshot
 				when (select count(*) from note_snapshot) >= 1
 				begin select raise(abort, 'the disk is full'); end`,
 		);
@@ -890,6 +930,39 @@ describe("fromList", () => {
 		expect(await contentOf(t, entries[2]?.pageId as string)).toEqual([
 			blocks[1],
 		]);
+	});
+
+	test("many pages are made in slices that let others work, and still all at once", async () => {
+		const t = await setup();
+		const items = Array.from({ length: 200 }, (_, i) => ({
+			title: `${i}`,
+			done: false,
+			content: [blocks[1]],
+		}));
+		const sent = request({ items });
+		/** What another request would have found each time it got its turn. */
+		const seen: number[] = [];
+		let done = false;
+		const other = () => {
+			if (done) return;
+			seen.push(t.count("note"));
+			setImmediate(other);
+		};
+		setImmediate(other);
+		const [first, second] = await Promise.all([
+			t.dbs.fromList(sent),
+			t.dbs.fromList(sent),
+		]);
+		done = true;
+		expect(seen.length).toBeGreaterThan(5);
+		expect(new Set(seen)).toEqual(new Set([0]));
+		// Sent twice at once it is made once.
+		expect(second).toEqual(first);
+		expect(t.count("note_database")).toBe(1);
+		const { entries } = await t.list(first.id);
+		const page = entries[0]?.pageId as string;
+		expect(await contentOf(t, page)).toEqual([blocks[1]]);
+		expect(await t.found("secret detail")).toContain(page);
 	});
 
 	test("changes something", () => {

@@ -27,6 +27,8 @@ import {
 	LONG_SORT_KEY,
 	NeoError,
 	NOTES_DB_WEEK_DAYS,
+	NOTES_LIMITS,
+	NOTES_YJS_CONTENT_KEY,
 	type NoteNode,
 	type NotesDbApplied,
 	type NotesDbApplyInput,
@@ -71,6 +73,7 @@ import {
 } from "@neo/shared";
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
 import { and, eq, inArray, lt } from "drizzle-orm";
+import * as Y from "yjs";
 import type { Db } from "../db/open.js";
 import {
 	note,
@@ -88,10 +91,11 @@ import {
 	schemaHash,
 } from "./db-versions.js";
 import { deletingOf } from "./delete-note.js";
-import type { NotesChange, NotesEvents, NotesLive } from "./events.js";
+import type { NotesChange, NotesEvents } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
 import { storedJson, undamaged } from "./stored.js";
+import { plainTextOf } from "./sync.js";
 import { createNoteVersions, type NoteVersions } from "./versions.js";
 
 // Notes databases on the server. A database is a `note` page plus a row in `note_database`; its entries are rows of their own.
@@ -119,6 +123,8 @@ const NEW_LIST_TITLE = "To-dos";
  */
 const QUICK = "q:";
 const FROM_LIST = "f:";
+/** So many pages of a new list are made before others get their turn. */
+const PAGES_AT_ONCE = 20;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const newId = (): string =>
@@ -148,8 +154,11 @@ export interface NoteDatabases {
 	fromList(
 		input: NotesDbFromListInput,
 		device: string,
-		live: NotesLive | undefined,
-	): { answer: NotesDbFromListResult; audit: string[]; made: string[] };
+	): Promise<{
+		answer: NotesDbFromListResult;
+		audit: string[];
+		made: string[];
+	}>;
 	/** What is due over all to-do lists. */
 	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
 	/** The entries of a calendar. */
@@ -954,6 +963,8 @@ export function createNoteDatabases(deps: {
 			typing = true,
 			/** Entries to send back also when no command names them. */
 			also = [] as string[],
+			/** True: the pages of the entries that are added already are as their entries say. */
+			pagesAsMade = false,
 		},
 	): NotesDbDone => {
 		const now = clock();
@@ -1074,6 +1085,7 @@ export function createNoteDatabases(deps: {
 			} as NotesDbRestored;
 
 		const removed = touched.entries.filter((e) => !state.entries.has(e));
+		const toTick = dbDone(state.schema);
 		const pages = client.transaction(() => {
 			// An entry that is gone takes its list along.
 			changeLists.forget(id, removed);
@@ -1083,6 +1095,9 @@ export function createNoteDatabases(deps: {
 				touched.changes.filter((c) => !gone.has(c.entry)),
 				device,
 				typing && !undo,
+				toTick.ok
+					? { column: toTick.column.id, value: toTick.option ?? true }
+					: undefined,
 			);
 			for (const entryId of touched.entries) {
 				const entry = state.entries.get(entryId);
@@ -1150,7 +1165,7 @@ export function createNoteDatabases(deps: {
 					),
 				})
 				.run();
-			return followPages(id, changes, forGood);
+			return followPages(id, pagesAsMade ? [] : changes, forGood);
 		})();
 
 		// Only after the tables have it.
@@ -1401,19 +1416,44 @@ export function createNoteDatabases(deps: {
 		}
 	};
 
-	// All or nothing: one transaction around the database, its entries and the text of their pages, without waiting anywhere.
-	const fromList: NoteDatabases["fromList"] = (input, device, live) => {
+	/**
+	 * The stored form of the pages, made before anything is written: it is the slow part, so it lets others work between
+	 * two slices of it. Nothing of it is in the database yet.
+	 */
+	const pagesOf = async (items: NotesDbFromListInput["items"]) => {
+		const made = new Map<number, { bytes: Uint8Array; text: string }>();
+		for (const [i, { content }] of items.entries()) {
+			if (!content) continue;
+			if (made.size % PAGES_AT_ONCE === 0)
+				await new Promise((resolve) => setImmediate(resolve));
+			const doc = new Y.Doc();
+			doc
+				.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)
+				.applyDelta(slateNodesToInsertDelta(content as never) as never);
+			const bytes = Y.encodeStateAsUpdate(doc);
+			if (bytes.byteLength > NOTES_LIMITS.maxDocBytes)
+				fail("INVALID", "A page of this list is too big.");
+			made.set(i, { bytes, text: plainTextOf(doc) });
+			doc.destroy();
+		}
+		return made;
+	};
+
+	// All or nothing: one transaction around the database, its entries and the text of their pages.
+	const fromList: NoteDatabases["fromList"] = async (input, device) => {
 		const commandId = `${FROM_LIST}${input.commandId}`;
-		const before = requested<NotesDbFromListResult>(commandId);
-		if (before) return { answer: before, audit: [], made: [] };
+		const sent = requested<NotesDbFromListResult>(commandId);
+		if (sent) return { answer: sent, audit: [], made: [] };
 		for (const { content } of input.items)
 			if (content && !isPageContent(content))
 				fail("INVALID", "The content of an item cannot be a page.");
-		if (input.items.some((i) => i.content) && !live)
-			fail("UNAVAILABLE", "Pages cannot be written here, so nothing was made.");
 		let id: string | undefined;
 		try {
-			return client.transaction(() => {
+			const written = await pagesOf(input.items);
+			// From here on in one go. The same request may have been done while the pages were made.
+			const before = requested<NotesDbFromListResult>(commandId);
+			if (before) return { answer: before, audit: [], made: [] };
+			const made = client.transaction(() => {
 				const { node, schema } = insertDatabase(
 					input.parentId,
 					input.title,
@@ -1423,15 +1463,17 @@ export function createNoteDatabases(deps: {
 				id = node.id;
 				const done = dbDone(schema);
 				if (!done.ok) throw new Error("the to-do template has no done");
-				const pages: { id: string; content: unknown[] }[] = [];
+				const withPage = input.items.flatMap(({ title }, i) => {
+					const page = written.get(i);
+					return page ? [{ i, title, ...page }] : [];
+				});
+				const pages = store.createEntryPages(node.id, withPage);
+				const pageOf = new Map(
+					withPage.map((p, n) => [p.i, pages[n] as string]),
+				);
 				let sort: string | null = null;
-				const commands = input.items.map((item): DbCommand => {
+				const commands = input.items.map((item, i): DbCommand => {
 					sort = orderBetween(sort, null);
-					let pageId: string | null = null;
-					if (item.content) {
-						pageId = store.createEntryPage(node.id, item.title).id;
-						pages.push({ id: pageId, content: item.content });
-					}
 					return {
 						op: "entry.add",
 						entry: {
@@ -1443,22 +1485,14 @@ export function createNoteDatabases(deps: {
 							sort,
 							createdAt: clock(),
 							deletedAt: null,
-							pageId,
+							pageId: pageOf.get(i) ?? null,
 						},
 					};
 				});
-				const added = commit(node.id, commandId, commands, device, {});
-				for (const page of pages)
-					live?.edit(
-						page.id,
-						null,
-						(content) =>
-							content.applyDelta(
-								slateNodesToInsertDelta(page.content as never) as never,
-							),
-						// Written by this device, not by the Assistant; there is nothing before to keep.
-						{ device, before: () => {} },
-					);
+				// Their pages were made just above, live and named as the entry: nothing of them has to follow.
+				const added = commit(node.id, commandId, commands, device, {
+					pagesAsMade: true,
+				});
 				const answer: NotesDbFromListResult = {
 					id: node.id,
 					viewId: schema.views[0]?.id as string,
@@ -1468,9 +1502,13 @@ export function createNoteDatabases(deps: {
 				return {
 					answer,
 					audit: ["create", ...added.audit],
-					made: [node.id, ...pages.map((p) => p.id)],
+					made: [node.id, ...pages],
+					pages,
 				};
 			})();
+			const { pages, ...result } = made;
+			if (pages.length > 0) events.emit({ kind: "content", ids: pages });
+			return result;
 		} catch (error) {
 			if (id !== undefined) cache.delete(id);
 			if (error instanceof NeoError) throw error;
