@@ -1,6 +1,6 @@
 import { MemoryPageSettings, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import {
@@ -9,7 +9,13 @@ import {
 	startFakeAnthropic,
 } from "../../../../../tests/support/fake-anthropic/server.js";
 import { createUsage } from "../../assistant/usage.js";
-import { memoryPageCursor, memoryProject } from "../../db/schema.js";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryPageCursor,
+	memoryParagraph,
+	memoryProject,
+} from "../../db/schema.js";
 import { createNotesEvents } from "../../notes/events.js";
 import { createNotesStore } from "../../notes/store.js";
 import { createPageAssist } from "./assist.js";
@@ -682,6 +688,73 @@ describe("smaller things", () => {
 		expect(sent).toContain("A line I wrote about the kitchen.");
 		expect(sent).not.toContain("My own words on the soup");
 	});
+
+	for (const [when, gone] of [
+		["its paragraph is there", false],
+		["its paragraph's row is gone", true],
+	] as const)
+		test(`a taken block stays home once a computer behind it says No, ${when}`, async () => {
+			h.project("p1", "garden-planner");
+			for (const [device, folder] of [
+				["d1", "f1"],
+				["d2", "f2"],
+			] as const) {
+				h.db
+					.insert(memoryDevice)
+					.values({
+						id: device,
+						name: device,
+						platform: "linux",
+						tokenId: `t-${device}`,
+						createdAt: 1,
+					})
+					.run();
+				h.db
+					.insert(memoryAnswer)
+					.values({
+						deviceId: device,
+						localId: folder,
+						projectId: "p1",
+						answer: "yes",
+						revision: 1,
+					})
+					.run();
+			}
+			const row = section.page({ kind: "project", project: "p1" });
+			if (!row) throw new Error("no page");
+			const from = (device: string) => ({
+				source: { type: "none", device } as const,
+			});
+			const soup = h.fact("p1", "Soup is made on Friday.", from("d2"));
+			const bread = h.fact("p1", "Bread is made on Monday.", from("d1"));
+			const theirs = h.paragraph(row.id, "p1", "Soup on Fridays.", [soup]);
+			const mine = h.paragraph(row.id, "p1", "Bread on Mondays.", [bread]);
+			sync(row.id);
+			edit(row.noteId, theirs, [
+				takenBlock(theirs, "zzsoup is what I wrote about Fridays."),
+			]);
+			edit(row.noteId, mine, [
+				takenBlock(mine, "zzbread is what I wrote about Mondays."),
+			]);
+			ownerTook({ pages: h.pages, store }, [row.id]);
+			if (gone)
+				h.db
+					.delete(memoryParagraph)
+					.where(inArray(memoryParagraph.id, [theirs, mine]))
+					.run();
+			h.db
+				.update(memoryAnswer)
+				.set({ answer: "no" })
+				.where(eq(memoryAnswer.deviceId, "d2"))
+				.run();
+			h.fact("p1", "The beds were dug over.", from("d1"));
+			await night("dug over", answer([]));
+			const sent = JSON.stringify(
+				fake.batches.list().flatMap((b) => b.requests),
+			);
+			expect(sent).toContain("zzbread");
+			expect(sent).not.toContain("zzsoup");
+		});
 
 	test("a batch that may still be stored after the key changed is said", async () => {
 		h.project("p1", "garden-planner");

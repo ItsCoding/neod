@@ -177,7 +177,9 @@ export interface Pages {
 	pagesWith(project: string): string[];
 	/** The project a paragraph came from, also once it is gone; null: neod never had it, or the project is deleted. */
 	origin(paragraph: string): string | null;
-	/** Whether the owner took this fact off the page, and nothing about the fact changed since. */
+	/** The facts a paragraph rests on; once it is gone, those of what the owner took off. Empty: not known. */
+	restsOn(paragraph: string): string[];
+	/** Whether the owner took this fact off the page, and the fact says the same still. */
 	blocked(page: string, fact: string): boolean;
 	takenOff(filter: { project?: string; page?: string }): TakenOff[];
 	offPage(page: string): OffPage[];
@@ -808,6 +810,13 @@ export function createPages(deps: PagesDeps): Pages {
 		offByOwner,
 		blocked,
 		pageOf: (paragraph) => paragraphRow(paragraph)?.pageId ?? null,
+
+		restsOn(paragraph) {
+			const row = paragraphRow(paragraph);
+			return row
+				? factIds(row.id, row.version)
+				: offRows({ paragraph }).map((record) => record.factId);
+		},
 		pagesWith: (project) => [
 			...new Set([
 				...rowsOf(project).map((row) => row.pageId),

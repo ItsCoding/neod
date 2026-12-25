@@ -711,7 +711,9 @@ ask for your password.
   the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
   asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,
   shows it at the sentence while the sentence still reads so and the fact still holds, and does not ask again once you say
-  your sentence is right. Code blocks and tables are not sent; secrets are removed first.
+  your sentence is right. Code blocks and tables are not sent; secrets are removed first. A paragraph you took over from
+  neod goes only while its project may be sent and every computer behind the facts it was made from still says Yes or Only
+  facts there; where neod can no longer tell, it stays home.
 - **The search** of Memory finds neod's paragraphs too, for you and your Assistant: one hit for each page. A computer's
   search, an API token and a guest never get them.
 - **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and

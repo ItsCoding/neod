@@ -281,11 +281,27 @@ export function createCurator(deps: CuratorDeps): Curator {
 		]);
 	};
 
-	/** A block the owner took over is words of the project it came from: it goes only while that one may be sent. */
+	/** Whether the computer a fact came from may still give it. */
+	const goesFrom = (project: string, fact: MemoryFact) => {
+		const device = factDevice(fact);
+		return device === undefined || deps.allowedFrom(project, device);
+	};
+	/**
+	 * A block the owner took over is words of the project it came from: it goes only while that one may be sent, and every
+	 * computer behind what it was made from may still give that. Where this cannot be told, it stays home.
+	 */
 	const mayBeSent = (from: ReadonlySet<string>) =>
 		[...from].every((id) => {
 			const project = pages.origin(id);
-			return project !== null && deps.allowed(project);
+			if (project === null || !deps.allowed(project)) return false;
+			const rests = pages.restsOn(id);
+			return (
+				rests.length > 0 &&
+				rests.every((factId) => {
+					const fact = facts.get(factId)?.fact;
+					return !!fact && goesFrom(project, fact);
+				})
+			);
 		});
 
 	const sync = (ids: Iterable<string>) => {
@@ -647,10 +663,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 			.sort((a, b) => a.n - b.n);
 		const of = (kind: (typeof sources)[number]["kind"]) =>
 			sources.filter((s) => s.kind === kind);
-		const goes = (fact: MemoryFact) => {
-			const device = factDevice(fact);
-			return device === undefined || deps.allowedFrom(project, device);
-		};
+		const goes = (fact: MemoryFact) => goesFrom(project, fact);
 
 		const sent: WriteSent = {
 			facts: [],
