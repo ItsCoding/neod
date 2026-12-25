@@ -90,6 +90,11 @@ test("boxes, formulas, a diagram, tabs and columns are made, drawn and synced, w
 	await expect(
 		editor(page).getByRole("button", { name: "Warning", exact: true }),
 	).toBeVisible();
+	// its own frame, not the look of anything else of the app
+	await expect(editor(page).locator("[data-box=warning]")).toHaveCSS(
+		"border-top-width",
+		"1px",
+	);
 
 	// the symbol stands beside the title, not above it
 	const top = async (name: string | RegExp) =>

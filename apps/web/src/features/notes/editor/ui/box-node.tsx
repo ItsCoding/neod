@@ -133,7 +133,7 @@ export function BoxElement({
 				"data-plate-open-context-menu": true,
 				"data-box": kind,
 			}}
-			className={["nt-box my-1.5 rounded-md px-3 py-2.5", className ?? ""].join(
+			className={["nt-callout my-1.5 rounded-md px-3 py-2.5", className ?? ""].join(
 				" ",
 			)}
 			{...props}
@@ -142,7 +142,7 @@ export function BoxElement({
 			<div className="flex w-full gap-2.5">
 				<div className="select-none" contentEditable={false}>
 					{readOnly ? (
-						<span className="nt-box-symbol flex size-6 items-center justify-center">
+						<span className="nt-callout-symbol flex size-6 items-center justify-center">
 							{symbol}
 						</span>
 					) : (
@@ -150,7 +150,7 @@ export function BoxElement({
 							<PopoverTrigger asChild>
 								<Button
 									aria-label={`Change the kind of box (now ${name})`}
-									className="nt-box-symbol size-6 p-0"
+									className="nt-callout-symbol size-6 p-0"
 									variant="ghost"
 								>
 									{symbol}
@@ -163,7 +163,7 @@ export function BoxElement({
 										return (
 											<Button
 												aria-pressed={other === kind}
-												className="nt-box-choice h-8 justify-start gap-2 px-2"
+												className="nt-callout-choice h-8 justify-start gap-2 px-2"
 												data-box={other}
 												key={other}
 												onClick={() => choose(other)}
@@ -200,7 +200,7 @@ export function BoxElement({
 				<div className="min-w-0 flex-1">
 					<button
 						aria-expanded={!folded}
-						className="nt-box-head flex w-full select-none items-center gap-1.5 text-left font-semibold"
+						className="nt-callout-head flex w-full select-none items-center gap-1.5 text-left font-semibold"
 						contentEditable={false}
 						onClick={fold}
 						// The cursor stays where it is.
