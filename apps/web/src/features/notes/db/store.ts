@@ -1067,6 +1067,8 @@ export class DbStore {
 		const known = new Map<string, DbEntry>(this.extras);
 		for (const entry of this.list) known.set(entry.id, entry);
 		let state = dbState(this.info.schema, [...known.values()], this.info.stats);
+		// Days and times are turned into text as the server will do it.
+		state.timeZone = this.timeZone();
 		const added: string[] = [];
 		let moved = false;
 		for (const job of this.queue) {

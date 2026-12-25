@@ -71,6 +71,33 @@ describe("the store of a database", () => {
 		await vi.waitFor(() => expect(store.getSnapshot().sums[COST]).toBe(7));
 	});
 
+	it("turns a date into text in the server's zone before neod has answered", async () => {
+		const DATE = "dateaaaaaaaa";
+		const TEXT = "textaaaaaaaa";
+		// 00:30 on 16 January in Berlin, still the 15th in UTC.
+		const at = Date.parse("2027-01-15T23:30:00Z");
+		const api = new FakeNotesDbApi(
+			{ ...schema(), columns: [{ id: DATE, name: "Due", type: "date" }] },
+			[fakeEntry("Call", { [DATE]: { time: true, start: at } }, "1")],
+		);
+		api.zone = "Europe/Berlin";
+		const store = new DbStore(api, DB_ID, {});
+		stores.push(store);
+		store.start();
+		await vi.waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
+		api.holding = new Promise<void>(() => {});
+		store.send([
+			{
+				op: "column.changeType",
+				column: DATE,
+				to: { id: TEXT, name: "Due", type: "text" },
+			},
+		]);
+		expect(store.getSnapshot().rows[0]?.values[TEXT]).toMatch(
+			/2027-01-16.*00:30/,
+		);
+	});
+
 	it("puts a refused change back and says why", async () => {
 		const { api, store, value, set, messages } = await setup();
 		api.failNext.set("change", new Error("This database is full."));
