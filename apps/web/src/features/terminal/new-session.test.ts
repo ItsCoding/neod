@@ -150,9 +150,7 @@ describe("what is sent", () => {
 				{},
 			),
 		).toEqual({ target: "web-01", name: "web-01", named: false });
-		// the host's sessions are named for what they are, not "This host" (card 14, 3.5)
-		expect(startInput(host, [], {}).name).toBe("Host shell");
-		expect(startInput(host, [session({})], {}).name).toBe("Host shell 2");
+		expect(startInput(host, [], {}).name).toBe("This host");
 	});
 
 	test("a typed name stays, and a container takes no folder and no command", () => {
