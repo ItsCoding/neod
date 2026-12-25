@@ -442,7 +442,7 @@ describe("in a desktop window", () => {
 		expect(mocks.create).toHaveBeenCalledTimes(1);
 		expect(mocks.create).toHaveBeenCalledWith({
 			target: "host",
-			name: "This host",
+			name: "Host shell",
 			named: false,
 		});
 	});

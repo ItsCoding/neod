@@ -93,7 +93,7 @@ export function startInput(
 	const name =
 		extra.name ??
 		autoName(
-			target.label,
+			target.kind === "host" ? "Host shell" : target.label,
 			sessions
 				.filter((s) => s.target === target.id && s.state === "running")
 				.map((s) => s.name),

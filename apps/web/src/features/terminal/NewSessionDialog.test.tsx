@@ -178,7 +178,7 @@ describe("New terminal session: containers", () => {
 				target: "host",
 				command: "ls",
 				// nothing typed: the automatic name, which gives way to what runs there (card 14, 3.5)
-				name: "This host",
+				name: "Host shell",
 				named: false,
 			}),
 		);
