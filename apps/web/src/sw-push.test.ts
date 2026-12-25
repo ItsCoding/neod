@@ -71,6 +71,17 @@ const pushEvent = (payload: unknown, raw = false) => {
 };
 
 describe("sw.js push", () => {
+	it("is heard again when a reminder of a to-do replaces one, and no other message is", () => {
+		const sw = load();
+		const of = (tag?: string) =>
+			sw.notificationOf({ json: () => ({ title: "x", tag }) }).options as {
+				renotify?: boolean;
+			};
+		expect(of("notes.reminder:db:entry").renotify).toBe(true);
+		expect(of("backup.failed:stack-1").renotify).toBeUndefined();
+		expect(of().renotify).toBeUndefined();
+	});
+
 	it("shows the title, text and tag of a message, with its path as the click target", async () => {
 		const sw = load();
 		const { event, waits } = pushEvent({
