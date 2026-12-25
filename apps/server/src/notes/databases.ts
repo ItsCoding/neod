@@ -3,6 +3,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	applyAll,
 	boardGroups,
+	compareOwnOrder,
 	convertValue,
 	type DbColumn,
 	type DbCommand,
@@ -12,6 +13,7 @@ import {
 	type DbSchema,
 	type DbState,
 	type DbStats,
+	dayCounter,
 	dayOfInstant,
 	dbDone,
 	dbDueColumn,
@@ -68,6 +70,7 @@ import {
 	sameJson,
 	searchable,
 	shortenSorts,
+	spanOf,
 	sumColumn,
 	valueText,
 } from "@neo/shared";
@@ -1846,12 +1849,22 @@ export function createNoteDatabases(deps: {
 				schema,
 				loaded.entries.values(),
 				{
-					...(view?.filter ? { filter: view.filter } : {}),
+					filter: input.filter ?? view?.filter,
 					...(input.extra ? { extra: input.extra } : {}),
 					...(input.search ? { search: input.search } : {}),
 				},
 				contextOf(timeZone, now),
 			);
+			const dayOf = dayCounter(timeZone);
+			const without = input.without
+				? matching
+						.filter(
+							(e) =>
+								e.deletedAt === null && !spanOf(e.values[input.column], dayOf),
+						)
+						.sort(compareOwnOrder)
+						.slice(0, input.without)
+				: undefined;
 			const found = entriesInRange(matching, input.column, {
 				from: input.from,
 				to: input.to,
@@ -1863,6 +1876,7 @@ export function createNoteDatabases(deps: {
 				entries: found.entries.slice(0, limit),
 				more: found.entries.length > limit,
 				undated: found.undated,
+				...(without ? { without } : {}),
 				day: dayOfInstant(now, timeZone),
 				timeZone,
 			};
