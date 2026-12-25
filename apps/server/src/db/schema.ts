@@ -5,6 +5,7 @@ import type {
 	HeldPart,
 	HistoryNas,
 	LanDeviceKind,
+	MapKind,
 	MemoryAnswer,
 	MemoryFactKind,
 	MemoryFactLevel,
@@ -3391,9 +3392,7 @@ export const memoryCheckItem = sqliteTable(
 export const memoryMapPlace = sqliteTable(
 	"memory_map_place",
 	{
-		kind: text("kind")
-			.$type<"project" | "page" | "fact" | "conversation" | "group">()
-			.notNull(),
+		kind: text("kind").$type<MapKind>().notNull(),
 		ref: text("ref").notNull(),
 		projectId: memoryProjectRef(),
 		x: real("x").notNull(),
