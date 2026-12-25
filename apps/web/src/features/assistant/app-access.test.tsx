@@ -260,9 +260,7 @@ describe("the row of an app request", () => {
 
 	it("says in words that nothing was sent, never neod's raw answer", () => {
 		const view = row(needsOwner(ROUTE));
-		expect(toolResult(view)).toBe(
-			"Nothing sent: needs your OK.",
-		);
+		expect(toolResult(view)).toBe("Nothing sent: needs your OK.");
 		expect(toolDetail(view)).not.toContain("needsOwner");
 		expect(toolDetail(view)).toContain(ROUTE);
 	});
