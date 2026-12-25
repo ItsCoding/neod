@@ -46,12 +46,32 @@ function setup() {
 	const resets: string[] = [];
 	const resetOptions: unknown[] = [];
 	const sessions: { target: string; answering?: { state: string } }[] = [];
+	/** The server's shared connection as somebody else holds it: down, a script is refused until a sign-in. */
+	const line = {
+		down: false,
+		refuse: null as string | null,
+		held: 0,
+		connects: 0,
+	};
 	const vs = new VsCodeServers({
 		db: t.db,
 		clock: () => t.clock.now,
 		switches: t.switches,
 		store: t.store,
 		driver: () => ({
+			holdServer: () => {
+				line.held += 1;
+				return {
+					connect: async () => {
+						line.connects += 1;
+						if (line.refuse) throw new Error(line.refuse);
+						line.down = false;
+					},
+					release: () => {
+						line.held -= 1;
+					},
+				};
+			},
 			resetServer: (id, options) => {
 				resetOptions.push(options);
 				// what had been run there by then
@@ -59,7 +79,7 @@ function setup() {
 			},
 			runScript: async (options) => {
 				scripts.push(options);
-				if (unreachable) throw new Error("web-02 does not answer");
+				if (unreachable || line.down) throw new Error("web-02 does not answer");
 				const lines =
 					options.script === CHECK_SERVER_SCRIPT
 						? answers.check()
@@ -110,6 +130,7 @@ function setup() {
 		resets,
 		resetOptions,
 		sessions,
+		line,
 		keyCalls,
 		actions,
 		setUnreachable: (value: boolean) => {
@@ -231,7 +252,8 @@ describe("switching on", () => {
 		expect(t.keyCalls()).toEqual([]);
 	});
 
-	test("a key line that could not be changed leaves it off", async () => {
+	// the connection may have been lost after the server had written the line
+	test("a key line that may or may not have been changed leaves it off, and is remembered", async () => {
 		const t = setup();
 		const { id } = await withKey(t);
 		t.driver.hosts["192.168.1.50"] = {
@@ -239,8 +261,31 @@ describe("switching on", () => {
 			forwarding: "fails",
 		};
 		await expect(t.vs.enable(id, WHO)).rejects.toThrow();
-		expect(t.vs.view(id)).toEqual({ on: false, left: false, note: null });
+		expect(t.vs.view(id)).toEqual({
+			on: false,
+			left: true,
+			note: "neod could not finish switching VS Code on. neod's line in authorized_keys on web-02 may already allow port forwarding.",
+		});
 		expect(t.actions()).toEqual([["vscode.server.enable", "failed"]]);
+		// a removal that leaves neod's key there still narrows the line
+		t.driver.hosts["192.168.1.50"] = { password: PASSWORD };
+		t.driver.calls.length = 0;
+		await expect(
+			t.service.remove({ id, removeKeyFromServer: false }, WHO),
+		).resolves.toMatchObject({ message: null });
+		expect(t.keyCalls()).toEqual([false]);
+	});
+
+	test("a failure while it is on already leaves it on", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		await t.vs.enable(id, WHO);
+		t.driver.hosts["192.168.1.50"] = {
+			password: PASSWORD,
+			forwarding: "fails",
+		};
+		await expect(t.vs.enable(id, WHO)).rejects.toThrow();
+		expect(t.vs.view(id)).toEqual({ on: true, left: false, note: null });
 	});
 
 	test.each(["absent", "link", "edited"] as const)(
@@ -425,6 +470,37 @@ describe("the shared connection", () => {
 		expect(t.resetOptions).toEqual([undefined, { unlessHeld: true }]);
 	});
 
+	// the server's "ok" also says that nothing had to change: nothing is ended then, and no open card is closed
+	test("stays when the line allowed the forward already", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		t.answers.check = () => [...LINUX, "OK detected", "FORWARDS yes"];
+		await t.vs.enable(id, WHO);
+		expect(t.scripts[0]?.args).toEqual([`neod-${id}`]);
+		expect(t.resets).toEqual([]);
+		expect(t.vs.view(id).on).toBe(true);
+		expect(
+			t.rows().find((r) => r.action === "vscode.server.enable")?.detail,
+		).toMatchObject({ keyLine: "unchanged" });
+	});
+
+	test("is ended after a switch-on that broke off, although the line allows the forward by now", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		t.driver.hosts["192.168.1.50"] = {
+			password: PASSWORD,
+			forwarding: "fails",
+		};
+		await expect(t.vs.enable(id, WHO)).rejects.toThrow();
+		t.driver.hosts["192.168.1.50"] = { password: PASSWORD };
+		t.answers.check = () => [...LINUX, "OK detected", "FORWARDS yes"];
+		await t.vs.enable(id, WHO);
+		expect(t.resets).toHaveLength(1);
+		// and only once
+		await t.vs.enable(id, WHO);
+		expect(t.resets).toHaveLength(1);
+	});
+
 	test("stays when no key line was changed", async () => {
 		const t = setup();
 		const { id } = await t.service.add(
@@ -434,6 +510,70 @@ describe("the shared connection", () => {
 		await t.vs.enable(id, WHO);
 		await t.vs.disable(id, WHO);
 		expect(t.resets).toEqual([]);
+	});
+});
+
+// Claude Code holds the server and waits out a pause: a script is refused until somebody signs in
+describe("while another holder's connection is down", () => {
+	test("switching on and off sign in first, and let go again", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		t.line.down = true;
+		await expect(t.vs.enable(id, WHO)).resolves.toMatchObject({ on: true });
+		t.line.down = true;
+		await expect(t.vs.disable(id, WHO)).resolves.toMatchObject({
+			on: false,
+			left: false,
+		});
+		expect(t.scripts.map((s) => s.script)).toEqual([
+			CHECK_SERVER_SCRIPT,
+			REMOVE_SCRIPT,
+		]);
+		expect(t.line.held).toBe(0);
+		expect(t.line.connects).toBe(2);
+	});
+
+	test("a sign-in that fails is what the owner is told, and nothing is run", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		t.line.refuse = "web-02 did not answer in time";
+		await expect(t.vs.enable(id, WHO)).rejects.toThrow(
+			"web-02 did not answer in time",
+		);
+		expect(t.scripts).toEqual([]);
+		expect(t.line.held).toBe(0);
+	});
+});
+
+// Minor 4: the same account may be somebody else's too
+describe("folders somebody else may use", () => {
+	test("stay when the server says so, and the section says it", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		await t.vs.enable(id, WHO);
+		t.answers.remove = () => ["OK kept"];
+		t.scripts.length = 0;
+		const view = await t.vs.disable(id, WHO);
+		expect(t.scripts[0]?.args).toEqual([id]);
+		expect(view).toMatchObject({ on: false, left: false });
+		expect(view.note).toContain("so it stays there");
+		expect(view.note).toContain("another saved server");
+		expect(t.switches.get(id)).toEqual({ on: false, shared: true });
+		// the key line is this entry's own, and is narrowed all the same
+		expect(t.keyCalls()).toEqual([true, false]);
+		expect(t.actions().at(-1)).toEqual(["vscode.server.disable", "kept"]);
+	});
+
+	test("are told when the server is removed from neod", async () => {
+		const t = setup();
+		const { id } = await withKey(t);
+		await t.vs.enable(id, WHO);
+		t.answers.remove = () => ["OK kept"];
+		const result = await t.service.remove(
+			{ id, removeKeyFromServer: false },
+			WHO,
+		);
+		expect(result.message).toContain("so it stays there");
 	});
 });
 

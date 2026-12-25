@@ -31,7 +31,10 @@ export interface VsCodeServersDeps {
 	clock: () => number;
 	switches: VsCodeSwitches;
 	store: Pick<SshServerStore, "get">;
-	driver: () => Pick<TerminalDriver, "runScript" | "resetServer">;
+	driver: () => Pick<
+		TerminalDriver,
+		"runScript" | "resetServer" | "holdServer"
+	>;
 	keys: () => Pick<SshServerService, "keyTurn" | "keyForwarding">;
 	/** The VS Code servers; absent while the feature is off. */
 	vscode: () => Pick<VsCodeService, "has" | "stop" | "drop"> | undefined;
@@ -57,6 +60,10 @@ const FOLDERS =
 const usesOwnKeyOfNeod = (row: SshServerRow): boolean =>
 	row.signIn === "key" && row.keySource === "own";
 
+/** Why the folders are still there although VS Code was switched off. */
+const keptText = (row: SshServerRow): string =>
+	`neod cannot tell that only this entry uses VS Code server on ${row.name} for the user “${row.user}” (this computer, a machine, another saved server or another neod may use the same account), so it stays there: ${FOLDERS}.`;
+
 /** What may still be on a server that VS Code could not be taken off. */
 function leftText(row: SshServerRow, shared: boolean): string {
 	const key = usesOwnKeyOfNeod(row)
@@ -75,6 +82,11 @@ export class VsCodeServers {
 	readonly #d: VsCodeServersDeps;
 	/** What the last change of a server's key line came to, when the owner has to know. In memory only. */
 	readonly #notes = new Map<string, string>();
+	/**
+	 * Servers whose key line may have been changed by a call that failed: an open connection may have signed in before, so
+	 * it is ended at the next switch-on although the line allows the forward by then. In memory, as the connections are.
+	 */
+	readonly #unfinished = new Set<string>();
 
 	constructor(deps: VsCodeServersDeps) {
 		this.#d = deps;
@@ -132,7 +144,7 @@ export class VsCodeServers {
 				(left
 					? leftText(row, state?.shared === true)
 					: !on && state?.shared
-						? `A VS Code server of neod's was on ${row.name} for the user “${row.user}” already when VS Code was switched on, so it stays there: this computer, a machine or another neod may use the same account.`
+						? keptText(row)
 						: null),
 		};
 	}
@@ -146,7 +158,7 @@ export class VsCodeServers {
 					"CONFLICT",
 					`neod asks nothing of ${row.name} until its sign-in is settled (Servers › ${row.name}).`,
 				);
-			const { present } = await this.#check(row);
+			const { present, forwards } = await this.#check(row);
 			const before = this.#d.switches.get(id);
 			const shared =
 				before?.shared === true || (present && !before?.on && !before?.left);
@@ -155,6 +167,19 @@ export class VsCodeServers {
 				if (usesOwnKeyOfNeod(row))
 					outcome = await this.#d.keys().keyForwarding(row, true);
 			} catch (error) {
+				// the server may have written the line before the connection was lost: a removal has to narrow it
+				this.#unfinished.add(id);
+				if (!before?.on) {
+					this.#d.switches.set(id, {
+						on: false,
+						left: true,
+						...(shared ? { shared: true } : {}),
+					});
+					this.#notes.set(
+						id,
+						`neod could not finish switching VS Code on. neod's line in authorized_keys on ${row.name} may already allow port forwarding.`,
+					);
+				}
 				this.#audit(who, "vscode.server.enable", row, { outcome: "failed" });
 				throw error;
 			}
@@ -162,11 +187,15 @@ export class VsCodeServers {
 				on: true,
 				...(shared ? { shared: true } : {}),
 			});
-			this.#reset(id, outcome, true);
+			// the server's "ok" also says that nothing had to change
+			const same =
+				outcome === "changed" && forwards && !this.#unfinished.has(id);
+			if (!same) this.#reset(id, outcome, true);
+			this.#unfinished.delete(id);
 			this.#note(row, outcome, true);
 			this.#audit(who, "vscode.server.enable", row, {
 				outcome: "on",
-				...(outcome ? { keyLine: outcome } : {}),
+				...(outcome ? { keyLine: same ? "unchanged" : outcome } : {}),
 			});
 		});
 		return this.view(id);
@@ -182,39 +211,42 @@ export class VsCodeServers {
 			this.#d.switches.set(id, { on: false, left: true, shared });
 			this.#notes.delete(id);
 			const done = await this.#clean(row, shared === true, who);
-			if (done)
+			if (done !== "left")
 				this.#d.switches.set(
 					id,
-					shared ? { on: false, shared: true } : undefined,
+					done === "kept" ? { on: false, shared: true } : undefined,
 				);
 			this.#audit(who, "vscode.server.disable", row, {
-				outcome: done ? (shared ? "kept" : "removed") : "failed",
+				outcome: done === "left" ? "failed" : done,
 			});
 		});
 		return this.view(id);
 	}
 
 	/**
-	 * The server is being removed (the caller is in its key turn): the same as switching off, and the sentence about what may
-	 * still be there when it could not all be taken off; else null.
+	 * The server is being removed (the caller is in its key turn): the same as switching off, and the sentence about what
+	 * stays or may still be there when it was not all taken off; else null.
 	 */
 	async removing(row: SshServerRow, who: Who): Promise<string | null> {
 		const state = this.#d.switches.get(row.id);
-		let done = true;
+		let said: string | null = null;
 		if (state?.on || state?.left) {
 			this.#d.switches.set(row.id, {
 				on: false,
 				left: true,
 				shared: state.shared,
 			});
-			done = await this.#clean(row, state.shared === true, who);
+			const done = await this.#clean(row, state.shared === true, who);
+			if (done === "left") said = leftText(row, state.shared === true);
+			else if (done === "kept") said = keptText(row);
 			this.#audit(who, "vscode.server.disable", row, {
-				outcome: done ? (state.shared ? "kept" : "removed") : "failed",
+				outcome: done === "left" ? "failed" : done,
 			});
 		} else await this.#d.vscode()?.drop(row.id);
 		this.#d.switches.set(row.id, undefined);
 		this.#notes.delete(row.id);
-		return done ? null : leftText(row, state?.shared === true);
+		this.#unfinished.delete(row.id);
+		return said;
 	}
 
 	/** The server's settings changed or its sessions are let go: what neod holds open for its VS Code ends. */
@@ -225,23 +257,40 @@ export class VsCodeServers {
 
 	// ---- the server -----------------------------------------------------------------------------------------------------
 
-	#run(id: string, script: string, timeoutMs: number) {
+	/**
+	 * One script on the server. It signs in first, as somebody else (Claude Code) may hold the shared connection and wait out
+	 * a pause, and a script alone would be refused until then.
+	 */
+	async #run(id: string, script: string, args: string[], timeoutMs: number) {
 		const driver = this.#d.driver();
 		if (!driver.runScript)
 			throw new NeoError("UNAVAILABLE", "Not available on this host");
-		return driver.runScript({
-			target: id,
-			script,
-			timeoutMs,
-			savedServer: true,
-		});
+		const hold = driver.holdServer?.(id);
+		try {
+			await hold?.connect();
+			return await driver.runScript({
+				target: id,
+				script,
+				args,
+				timeoutMs,
+				savedServer: true,
+			});
+		} finally {
+			hold?.release();
+		}
 	}
 
-	/** Whether VS Code can run there at all, with the machines' sentences; and whether neod's folders are there already. */
-	async #check(row: SshServerRow): Promise<{ present: boolean }> {
+	/**
+	 * Whether VS Code can run there at all, with the machines' sentences; whether neod's folders are there already; and
+	 * whether neod's own key line allows the forward already.
+	 */
+	async #check(
+		row: SshServerRow,
+	): Promise<{ present: boolean; forwards: boolean }> {
 		const { stdout } = await this.#run(
 			row.id,
 			CHECK_SERVER_SCRIPT,
+			[`neod-${row.id}`],
 			CHECK_TIMEOUT_MS,
 		);
 		try {
@@ -259,31 +308,40 @@ export class VsCodeServers {
 			missing = SERVER_PLATFORMS_MESSAGE;
 		}
 		if (missing) throw new NeoError("CONFLICT", `Not switched on. ${missing}.`);
-		return { present: /^PRESENT yes$/m.test(stdout) };
+		return {
+			present: /^PRESENT yes$/m.test(stdout),
+			forwards: /^FORWARDS yes$/m.test(stdout),
+		};
 	}
 
-	/** Stops and removes what can be; false when something of neod's may still be there. */
+	/**
+	 * Stops and removes what can be. `kept`: the folders stay, as somebody else may use them; `left`: something of neod's
+	 * may still be there.
+	 */
 	async #clean(
 		row: SshServerRow,
 		shared: boolean,
 		who: VsCodeWho,
-	): Promise<boolean> {
+	): Promise<"removed" | "kept" | "left"> {
 		const vscode = this.#d.vscode();
 		// a silent or refusing server is asked nothing: off at once, the rest on the owner's click later
 		const reachable = !this.#blocked(row) && !this.#away(row.id);
 		if (vscode?.has(row.id) && reachable) await vscode.stop(row.id, who);
 		else await vscode?.drop(row.id);
-		if (!reachable) return false;
+		if (!reachable) return "left";
+		let kept = shared;
 		if (!shared)
 			try {
 				const { stdout } = await this.#run(
 					row.id,
 					REMOVE_SCRIPT,
+					[row.id],
 					REMOVE_TIMEOUT_MS,
 				);
-				parseAnswer(stdout);
+				const answer = parseAnswer(stdout);
+				kept = answer.kind === "ok" && answer.detail === "kept";
 			} catch {
-				return false;
+				return "left";
 			}
 		// only ever narrows: a line neod did not write stays, none is added
 		if (row.signIn === "key" || row.keyInstalledAt !== null)
@@ -292,9 +350,9 @@ export class VsCodeServers {
 				this.#reset(row.id, outcome, false);
 				this.#note(row, outcome, false);
 			} catch {
-				return false;
+				return "left";
 			}
-		return true;
+		return kept ? "kept" : "removed";
 	}
 
 	/**

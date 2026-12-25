@@ -489,6 +489,21 @@ describe("the probe, start and stop scripts", () => {
 		);
 	}
 
+	test("a server found running marks who attaches to it, a look without a name does not", async () => {
+		installFakeServer();
+		expect(
+			parseAnswer((await run(START_SCRIPT, startWith("tmux"), env())).stdout)
+				.kind,
+		).toBe("ok");
+		const users = join(home, ".local/share/neo/code-server-data/used-by");
+		await run(PROBE_SCRIPT, [], env());
+		expect(existsSync(users)).toBe(false);
+		expect(
+			parseAnswer((await run(PROBE_SCRIPT, ["host"], env())).stdout).kind,
+		).toBe("running");
+		expect(readdirSync(users)).toEqual(["host"]);
+	});
+
 	test("probe says STOPPED with no state file", async () => {
 		expect(parseAnswer((await run(PROBE_SCRIPT, [], env())).stdout)).toEqual({
 			kind: "stopped",
@@ -845,13 +860,82 @@ describe("on a saved server", () => {
 		expect(parseDetected(found.stdout).os).not.toBe("");
 	});
 
+	const users = () => join(neo(), "code-server-data", "used-by");
+	const ME = "srv-0a1b2c3d";
+	/** What a start of VS Code by `who` leaves: the mark of who uses the folders. */
+	const startedBy = async (who: string) => {
+		const probe = await run(PROBE_SCRIPT, [who, "start"], own());
+		expect(parseAnswer(probe.stdout)).toEqual({ kind: "stopped" });
+		mkdirSync(join(neo(), "code-server/9.9.9"), { recursive: true });
+		mkdirSync(join(neo(), "code-server-run"), { recursive: true });
+	};
+
+	test("the check says whether neod's own key line allows the forward already", async () => {
+		const check = async () =>
+			(await run(CHECK_SERVER_SCRIPT, [`neod-${ME}`], own())).stdout;
+		expect(await check()).not.toContain("FORWARDS");
+		mkdirSync(join(home, ".ssh"));
+		const write = (line: string) =>
+			writeFileSync(join(home, ".ssh/authorized_keys"), `${line}\n`);
+		write(`restrict,pty ssh-ed25519 AAAA neod-${ME}`);
+		expect(await check()).not.toContain("FORWARDS");
+		write("restrict,pty,port-forwarding ssh-ed25519 AAAA neod-srv-99999999");
+		expect(await check()).not.toContain("FORWARDS");
+		write(`restrict,pty,port-forwarding ssh-ed25519 AAAA neod-${ME}`);
+		const found = await run(CHECK_SERVER_SCRIPT, [`neod-${ME}`], own());
+		expect(found.stdout).toContain("FORWARDS yes\n");
+		expect(found.code).toBe(0);
+		expect(parseAnswer(found.stdout)).toMatchObject({ kind: "ok" });
+	});
+
+	test("a look marks nothing, and a user that is no id is not written down", async () => {
+		await run(PROBE_SCRIPT, [], own());
+		await run(PROBE_SCRIPT, [ME], own());
+		await run(PROBE_SCRIPT, ["../../x", "start"], own());
+		expect(existsSync(neo())).toBe(false);
+	});
+
+	test.each([
+		["another saved server of the same account", ["srv-99999999"]],
+		["this computer's own VS Code, started later", ["host"]],
+		["a machine's", ["7d4a1c52-0b7e-4c3f-9a55-3c1f0e2b8a10"]],
+	])(
+		"removal keeps what %s uses, and takes only its own mark",
+		async (_, more) => {
+			for (const who of [ME, ...more]) await startedBy(who);
+			writeFileSync(join(neo(), "code-server-data", "settings"), "theirs");
+			const result = await run(REMOVE_SCRIPT, [ME], own());
+			expect(parseAnswer(result.stdout)).toEqual({
+				kind: "ok",
+				detail: "kept",
+			});
+			expect(readdirSync(users())).toEqual(more);
+			expect(readdirSync(neo()).sort()).toEqual([
+				"code-server",
+				"code-server-data",
+				"code-server-run",
+			]);
+		},
+	);
+
+	test("removal keeps folders that nothing shows to be this entry's own", async () => {
+		mkdirSync(join(neo(), "code-server-data"), { recursive: true });
+		const result = await run(REMOVE_SCRIPT, [ME], own());
+		expect(parseAnswer(result.stdout)).toMatchObject({ detail: "kept" });
+		expect(existsSync(join(neo(), "code-server-data"))).toBe(true);
+	});
+
+	test("removal asks for whom", async () => {
+		await startedBy(ME);
+		for (const args of [[], [""], ["*"]]) {
+			const result = await run(REMOVE_SCRIPT, args, own());
+			expect(() => parseAnswer(result.stdout)).toThrow();
+		}
+		expect(existsSync(join(neo(), "code-server"))).toBe(true);
+	});
+
 	test("removal takes neod's three folders and nothing else of the user's", async () => {
-		for (const folder of [
-			"code-server/9.9.9",
-			"code-server-data",
-			"code-server-run",
-		])
-			mkdirSync(join(neo(), folder), { recursive: true });
+		await startedBy(ME);
 		const own_ = [
 			join(home, ".local/share/code-server"),
 			join(home, ".vscode-server"),
@@ -859,7 +943,7 @@ describe("on a saved server", () => {
 			join(neo(), "something-else"),
 		];
 		for (const folder of own_) mkdirSync(folder, { recursive: true });
-		const result = await run(REMOVE_SCRIPT, [], own());
+		const result = await run(REMOVE_SCRIPT, [ME], own());
 		expect(parseAnswer(result.stdout)).toEqual({
 			kind: "ok",
 			detail: "removed",
@@ -867,8 +951,8 @@ describe("on a saved server", () => {
 		expect(readdirSync(neo())).toEqual(["something-else"]);
 		for (const folder of own_) expect(existsSync(folder)).toBe(true);
 		// again, and on a computer that never had it
-		const again = await run(REMOVE_SCRIPT, [], own());
-		expect(parseAnswer(again.stdout)).toMatchObject({ kind: "ok" });
+		const again = await run(REMOVE_SCRIPT, [ME], own());
+		expect(parseAnswer(again.stdout)).toMatchObject({ detail: "removed" });
 	});
 
 	test("a linked folder is unlinked, what it points to stays", async () => {
@@ -877,7 +961,8 @@ describe("on a saved server", () => {
 		writeFileSync(join(elsewhere, "keep"), "x");
 		mkdirSync(neo(), { recursive: true });
 		symlinkSync(elsewhere, join(neo(), "code-server"));
-		await run(REMOVE_SCRIPT, [], own());
+		await run(PROBE_SCRIPT, [ME, "start"], own());
+		await run(REMOVE_SCRIPT, [ME], own());
 		expect(existsSync(join(neo(), "code-server"))).toBe(false);
 		expect(readdirSync(elsewhere)).toEqual(["keep"]);
 	});
