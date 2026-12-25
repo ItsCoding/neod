@@ -7,6 +7,7 @@ import {
 	MemoryAgentVersionId,
 	MemoryAgentVersions,
 	MemoryAppSearchReply,
+	MemoryChatReminder,
 	MemoryClaudeMem,
 	MemoryClaudeMemStart,
 	MemoryComputer,
@@ -742,6 +743,19 @@ const imports = router({
 	cancel: panelOnly.mutation(async ({ ctx }) => {
 		await memoryOf(ctx).imports.cancel();
 		audit(ctx, "memory.import.cancel");
+	}),
+	reminder: panelOnly
+		.output(MemoryChatReminder)
+		.query(({ ctx }) => memoryOf(ctx).chatReminder.status()),
+	// nothing leaves neod for it, so it asks for no password
+	setReminder: panelOnly
+		.input(z.strictObject({ on: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).chatReminder.set(input.on);
+			audit(ctx, "memory.import.reminder", input.on ? "on" : "off");
+		}),
+	reminderDone: panelOnly.mutation(({ ctx }) => {
+		memoryOf(ctx).chatReminder.done();
 	}),
 });
 

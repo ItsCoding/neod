@@ -61,6 +61,7 @@ import {
 	createClaudeMemImport,
 } from "./import/claude-mem.js";
 import { defaultReader, type ExportReader } from "./import/reader.js";
+import { type ChatReminder, createChatReminder } from "./import/reminder.js";
 import { type ChatImports, createChatImports } from "./import/service.js";
 import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
@@ -255,6 +256,8 @@ export interface Memory {
 	runningApp: RunningApp;
 	/** The import of web chats. */
 	imports: ChatImports;
+	/** The monthly reminder to import web chats again. */
+	chatReminder: ChatReminder;
 	/** The import of what claude-mem collected on the computers. */
 	claudeMem: ClaudeMemImport;
 	/** The computers the owner named the same, and what a change would do. */
@@ -923,6 +926,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		model: () => drawModel,
 	});
 	const limits = limitAttention(activityViews, clock);
+	const chatReminder = createChatReminder({
+		db,
+		clock,
+		lastImportAt: () => imports.status().report?.at,
+	});
 	return {
 		devices,
 		pages,
@@ -950,7 +958,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		counts,
 		github,
 		attention: withAnswersLine(
-			() => [...limits(), ...(pages?.attention() ?? [])],
+			() => [
+				...limits(),
+				...(pages?.attention() ?? []),
+				...chatReminder.attention(),
+			],
 			restore,
 		),
 		agentFiles,
@@ -969,6 +981,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			deleteNotes,
 		}),
 		imports,
+		chatReminder,
 		notes,
 		draw: { model: drawModel, queue },
 		changes,

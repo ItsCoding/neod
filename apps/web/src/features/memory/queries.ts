@@ -38,6 +38,7 @@ export const memoryKeys = {
 	estimate: (id: string) => ["memory", "estimate", id] as const,
 	claudeMem: ["memory", "claudeMem"] as const,
 	imports: ["memory", "imports"] as const,
+	reminder: ["memory", "imports", "reminder"] as const,
 	links: ["memory", "links"] as const,
 	preview: (change: object | undefined) =>
 		["memory", "preview", change ?? null] as const,

@@ -261,3 +261,10 @@ export const MemoryImportStart = z.strictObject({
 	project: MemoryId.nullable(),
 });
 export type MemoryImportStart = z.infer<typeof MemoryImportStart>;
+
+/** The monthly reminder to import web chats again: off at first; `due` while a month has passed. */
+export const MemoryChatReminder = z.strictObject({
+	on: z.boolean(),
+	due: z.boolean(),
+});
+export type MemoryChatReminder = z.infer<typeof MemoryChatReminder>;

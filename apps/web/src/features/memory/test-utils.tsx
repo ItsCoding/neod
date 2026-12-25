@@ -54,8 +54,8 @@ export type Api = {
 			Record<"set" | "except" | "delete" | "deleteAll", M>;
 		warm: M;
 		search: M;
-		imports: Record<"status", Q> &
-			Record<"start" | "cancel", M> & {
+		imports: Record<"status" | "reminder", Q> &
+			Record<"start" | "cancel" | "setReminder" | "reminderDone", M> & {
 				claudeMem: Record<"status", Q> &
 					Record<"showNames" | "start" | "stop" | "remove", M>;
 			};
@@ -173,6 +173,9 @@ export const makeApi = (): Api => ({
 		search: mutate(),
 		imports: {
 			status: refused(),
+			reminder: refused(),
+			setReminder: mutate(),
+			reminderDone: mutate(),
 			start: mutate(),
 			cancel: mutate(),
 			claudeMem: {

@@ -1,4 +1,5 @@
 import { Banner } from "@/components/ui/banner";
+import { ChatImportCard } from "./ChatImport";
 import { ClaudeMemCard, importedAll } from "./ClaudeMemImport";
 import { MemoryFrame } from "./MemoryFrame";
 import { useClaudeMem } from "./queries";
@@ -18,6 +19,7 @@ export function ImportPage() {
 					</Banner>
 				) : null}
 				<ClaudeMemCard />
+				<ChatImportCard />
 				<p className="t12 dim">
 					Imported notes were written by a model. neod never shows them as
 					something you said. They are found by searching; a session is not told
