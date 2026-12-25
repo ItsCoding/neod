@@ -1,6 +1,8 @@
 // What a session is told at its start: the notes neod built of this project, handed to the model beside the first prompt. It
-// is content of the conversation, never part of the system prompt, and it is not sent back to neod.
+// is content of the conversation, never part of the system prompt, and it is not sent back to neod. neod is asked again
+// after a compaction.
 
+import type { SummaryRequest } from "./memory.js";
 import { approvedFolder, post, type Runtime } from "./send.js";
 import type { Api } from "./state.js";
 
@@ -10,12 +12,16 @@ const SUMMARY_MAX = 4_000;
 /** The facts and the running notes together. */
 const TOLD_MAX = 8_000;
 
-/** What neod tells a session of this folder: the facts, and the running notes of it; "" for what it has not. */
-interface Told {
+/** What neod tells a session of this folder: "" for what it has not. */
+export interface Told {
 	facts: string;
+	/** The facts of this computer alone. */
+	own: string;
+	/** The running notes of earlier sessions. */
 	notes: string;
+	/** Of the notes the computer named: those the owner deleted. */
+	gone: string[];
 }
-const NOTHING: Told = { facts: "", notes: "" };
 
 const fenced = (text: unknown, max: number): string =>
 	typeof text === "string" &&
@@ -24,16 +30,31 @@ const fenced = (text: unknown, max: number): string =>
 		? text
 		: "";
 
-/** Asks neod for the folder's summary; also says which project of neod the folder is. */
-async function ask($: Api, rt: Runtime, localId: string): Promise<Told> {
-	const reply = await post($, rt, "summary", { v: 1, localId });
-	if (reply.why !== "ok") return NOTHING;
-	const { text, notes, project } = reply.data;
-	if (typeof project === "string") rt.project = { localId, id: project };
+/**
+ * Asks neod what it tells of a folder now. "nothing": it tells this computer nothing of it. Undefined: it cannot be asked.
+ * Also says which project of neod the folder is.
+ */
+export async function askNow(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+	had?: SummaryRequest["had"],
+): Promise<Told | "nothing" | undefined> {
+	const request: SummaryRequest = { v: 1, localId, ...(had ? { had } : {}) };
+	const reply = await post($, rt, "summary", { ...request });
+	if (reply.why === "refused" || reply.why === "blocked") return "nothing";
+	if (reply.why !== "ok") return;
+	const { text, own, notes, gone, project } = reply.data;
+	if (typeof project !== "string") return "nothing";
+	if (localId === rt.open) rt.project = { localId, id: project };
 	const facts = fenced(text, SUMMARY_MAX);
 	return {
 		facts,
+		own: fenced(own, SUMMARY_MAX),
 		notes: fenced(notes, TOLD_MAX - (facts ? facts.length + 1 : 0)),
+		gone: Array.isArray(gone)
+			? gone.filter((id): id is string => typeof id === "string")
+			: [],
 	};
 }
 
@@ -43,7 +64,7 @@ export async function projectOf(
 	rt: Runtime,
 	localId: string,
 ): Promise<string | undefined> {
-	if (rt.project?.localId !== localId) await ask($, rt, localId);
+	if (rt.project?.localId !== localId) await askNow($, rt, localId);
 	return rt.project?.localId === localId ? rt.project.id : undefined;
 }
 
@@ -55,18 +76,19 @@ export async function startContext($: Api, rt: Runtime): Promise<string> {
 	rt.told = true;
 	let timer: { cancel: () => void } | undefined;
 	const told = await Promise.race([
-		ask($, rt, localId).catch(() => NOTHING),
-		new Promise<Told>((resolve) => {
-			timer = $.clock.after(WAIT_MS, () => resolve(NOTHING));
+		askNow($, rt, localId).catch(() => undefined),
+		new Promise<undefined>((resolve) => {
+			timer = $.clock.after(WAIT_MS, () => resolve(undefined));
 		}),
 	]);
 	timer?.cancel();
-	// told again after a compaction of this session
-	if (told.facts)
+	if (!told || told === "nothing") return "";
+	// given again after a compaction of this session, should neod not answer then
+	if (told.own)
 		rt.noting.facts = {
 			session: await $.session.id(),
 			localId,
-			text: told.facts,
+			own: told.own,
 		};
 	return [told.facts, told.notes].filter(Boolean).join("\n");
 }

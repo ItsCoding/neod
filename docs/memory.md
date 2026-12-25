@@ -55,7 +55,7 @@ app, per computer.
   neither at a session's start nor through `memory_search`, `memory_read`, `memory_project` or `memory_timeline`. While it is
   **Only facts**, its facts go, without the quoted words and the conversation they come from. What you typed in neod always
   goes. You, in neod, and the Assistant still find everything that is kept. A session that was already told something keeps
-  it until it ends.
+  it until it ends; after a compaction it is given only what neod says then (see [Running notes](#running-notes)).
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
@@ -403,10 +403,16 @@ can be excepted.
 - **Older conversations get no notes.** Only what is written after notes were switched on (for a computer that was taken
   out and in again: after that) is noted or summarised, on a computer and on neod alike. A session that goes on across that
   moment is noted from there on; one that ended before it gets no late summary.
-- neod takes secrets out of every note once more, and drops a note that gives a permission or speaks to whoever reads it. A
-  list of words does not find every wording, which is why a note is never treated as an instruction.
+- neod takes secrets out of every note once more, and drops a note that gives a permission, gives an order, speaks to
+  whoever reads it or claims what you want or allow. A list of words does not find every wording, which is why a note is
+  never treated as an instruction.
+- What is told of them at a start and after a compaction is told as a report: each line with its date and kind ("Noted on
+  2026-12-20, change: …", and what a summary names as next as "was open at the end: …"). A line that begins like an order is
+  left out there, also where it is stored; you and `memory_search` still find it.
 - They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
-  conversation, computer, age and project. One you delete yourself does not come back, not from a restore either.
+  conversation, computer, age and project. One you delete yourself does not come back, not from a restore either. A computer
+  that still holds it hears so at its next compaction and before it writes its next summary, and drops it, with the summary
+  it had written from it.
 - `memory_search` finds them and `memory_read` opens them (`note:<id>`, `summary:<id>`), for a computer under the same rule
   as facts: its own conversations, and the projects you let it see.
 
@@ -414,25 +420,33 @@ can be excepted.
 your Claude plan pays, or your API key where Claude Code runs with one. It asks:
 
 - only about rows neod already has, so what left the computer past its secret filter is all the model is given, and the
-  answer goes through that filter again;
+  answer goes through that filter again. Each session notes its own rows, whoever sent them (a second session of the
+  project, or a `claude -p` beside it);
+- a session that goes on in another folder is noted and summarised there on its own: under that folder's answer and with its
+  files of secrets as they are at the moment of writing, never in one note with the folder it began in;
 - after a turn that used a tool and ended with an answer, once a subagent has finished, and for the summary after five
-  minutes without a turn (else at the next start of the project). At most one call a minute for each project of a computer,
-  and no turn waits for it;
+  minutes without a turn (else at the next start of a session). At most one call a minute for each project of a computer,
+  and no turn waits for it. Nothing of a turn that still goes on is noted;
+- at most 20 notes of subagents in one session; a subagent's note whose call failed is tried once more;
 - never in `claude -p`, not for a turn you stopped, not for less than 400 characters;
 - not while neod is away or the plan is at 90 percent; after "too many requests" or an overloaded service it pauses, and
   when the model is not to be had it stops for that session.
 
 **The computer also tells neod**, in numbers and fixed words only, why notes are paused or stopped there and since when (the
 plan nearly used up, too many requests, an overloaded service, repeated failures, neod out of reach, the sign-in or the model
-refused), and for each call how many tokens it read and wrote, by the answer's own numbers, and whether a plan's limits were
+refused, no more notes of subagents in a session), and for each call how many tokens it read and wrote, by the answer's own numbers, and whether a plan's limits were
 shown. neod keeps them by project and computer for about a year (400 days); they go when the project's or the computer's
 data is deleted.
 
 **At its start** a session is told the facts as before, then the last three sessions of the project and the titles of its
-newest twenty notes, together at most 8,000 characters. **After a compaction** the computer gives Claude again the facts
-it was told and this session's summary and notes, from what it holds, and says so in one line ("neod gave Claude 4 notes
-of this session again"). The facts come back also while there is no note or summary yet. Neither is read back as part of the conversation. That added text stays in Claude Code's own
-transcript on the computer, where deleting in neod does not reach it.
+newest twenty notes, together at most 8,000 characters. **After a compaction** the computer asks neod again and gives
+Claude the facts as neod tells them then, and this session's summary and notes, those of each folder it worked in as a
+block of its own, and says so in one line ("neod gave Claude 4 notes of this session again"). The facts come back also
+while there is no note or summary yet. Where neod says it has nothing for this computer (your No, say), nothing is given.
+While neod cannot be reached, or does not answer within a second and a half, only what this computer itself said comes
+back: its own notes of the session and the facts that came from it, never those of others. Neither is read back as part of
+the conversation. That added text stays in Claude Code's own transcript on the computer, where deleting in neod does not
+reach it.
 
 ## Timeline
 

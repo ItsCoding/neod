@@ -457,7 +457,9 @@ export async function claim($: Api, owner: string): Promise<boolean> {
 	const held = await $.store.get("sender", { isVersioned: true });
 	const now = await $.clock.now();
 	const by = object(held.value);
-	if (by.owner !== owner && Number(by.until) > now) return false;
+	const left = Number(by.until) - now;
+	// one further ahead than a claim lasts is of a clock that was set back
+	if (by.owner !== owner && left > 0 && left <= CLAIM_MS) return false;
 	return (
 		await $.store.set(
 			"sender",

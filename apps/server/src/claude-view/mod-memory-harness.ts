@@ -65,6 +65,10 @@ export class Neod {
 	/** What `summary` tells an approved folder, and the running notes of it. */
 	summary = "";
 	recent = "";
+	/** The facts `summary` says are this computer's own. */
+	own = "";
+	/** Ids of notes and summaries the owner deleted in neod. */
+	deleted = new Set<string>();
 	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
 	notes = false;
 	/** What arrived at `note-status`. */
@@ -314,11 +318,15 @@ export class Neod {
 			const approved = answer === "yes" || answer === "facts";
 			if (path === "summary") {
 				await this.slow;
+				const { had } = data as SummaryRequest;
+				const gone = had?.ids.filter((id) => this.deleted.has(id)) ?? [];
 				return approved
 					? {
 							text: this.summary,
 							project: "p-garden",
 							...(this.recent ? { notes: this.recent } : {}),
+							...(this.own ? { own: this.own } : {}),
+							...(gone.length > 0 ? { gone } : {}),
 						}
 					: { text: "" };
 			}

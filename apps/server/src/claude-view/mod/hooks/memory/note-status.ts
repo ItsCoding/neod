@@ -80,6 +80,18 @@ export async function noteCall(
 	});
 }
 
+/** Something is over for a session while the rest goes on: told once, as ended the moment it began. */
+export async function noteStop(
+	$: Api,
+	why: MemoryNoteWhy,
+	localId: string,
+): Promise<void> {
+	const at = await $.clock.now();
+	await change($, (status) => {
+		put(status, { id: randomId(), why, localId, at, lasts: 0 });
+	});
+}
+
 /**
  * A pause or stop begins; while one of the same reason is in force it goes on. `lasts`: how long it is to take. Whether
  * it is news.
@@ -95,6 +107,8 @@ export async function pauseBegins(
 		const { open } = status;
 		return (
 			open?.why === why &&
+			// a clock set back: one that begins after now is not in force
+			open.at <= at &&
 			(open.lasts === undefined || at < open.at + open.lasts)
 		);
 	};

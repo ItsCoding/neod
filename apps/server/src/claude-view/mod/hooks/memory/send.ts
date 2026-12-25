@@ -33,6 +33,7 @@ import {
 	newNoting,
 	noteKeys,
 	older,
+	partsOf,
 	readNotes,
 	type StoredNotes,
 	switchedOn,
@@ -596,11 +597,14 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 	const noted = new Set(
 		rt.activityMissing ? [] : (await queued($)).map((item) => item.localId),
 	);
-	// and those with a note that waits
+	// and those with a note or a summary that waits, to be written or to be sent
 	for (const key of await noteKeys($)) {
 		const entry = await readNotes($, key);
-		if (entry && unsentNotes(entry)) noted.add(entry.localId);
+		if (entry && (unsentNotes(entry) || uncovered(entry)))
+			noted.add(entry.localId);
 	}
+	for (const [key, rows] of rt.noting.rows)
+		if (rows.length > 0) noted.add(partsOf(key).localId);
 	const list: Project[] = [];
 	for (const project of all)
 		if (
@@ -613,7 +617,8 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 					(project.tooLarge !== project.toldLarge ||
 						project.waits !== project.toldWaits ||
 						noted.has(project.localId))) ||
-				(approved(project) && (await hasWaiting($, project))))
+				(approved(project) && (await hasWaiting($, project))) ||
+				(approved(project) && (await hasOwnToRead($, rt, project))))
 		)
 			list.push(project);
 	return list.slice(0, FOLDERS_MAX);
@@ -1021,19 +1026,48 @@ export async function approvedFolder(
 }
 
 /**
- * A text of the session that is no row, a tool's argument or what `/neo-remember` got, as it may leave: cut as a row is, the
- * values in the files of secrets too. Null when nothing of the project may be sent now.
+ * The record of a project while something of it may be written of or told: the folder the session works in by
+ * `approvedFolder`, another one by its own record, which must say the same as neod, and whose folders must still be the
+ * ones that were answered for.
+ */
+export async function approvedProject(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+): Promise<Project | undefined> {
+	if (rt.refused) return;
+	if (localId === rt.open && (await approvedFolder($, rt)) !== localId) return;
+	const project = (await loadProjects($))[localId];
+	if (!project || localId === rt.open) return project;
+	const now = await $.clock.now();
+	if (!tellsNow(project, rt.server.get(localId), now)) return;
+	return (await stillStands($, rt, project)) ? project : undefined;
+}
+
+/** Whether the folders of a project this session did not begin in are still the ones that were answered for. */
+export async function stillStands(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+): Promise<boolean> {
+	const { roots, lost, unclear } = await rootsNow($, rt, project);
+	return unclear === undefined && lost.length === 0 && roots.length > 0;
+}
+
+/**
+ * A text of the session that is no row, a tool's argument, a note or what `/neo-remember` got, as it may leave: cut as a
+ * row is, the values in the files of secrets too. `of`: the project it is of, else the folder the session works in. Null
+ * when nothing of that project may be sent now.
  */
 export async function passTexts(
 	$: Api,
 	rt: Runtime,
 	texts: readonly string[],
+	of: string | undefined = rt.open,
 ): Promise<string[] | null> {
-	const localId = await approvedFolder($, rt);
-	if (!localId) return null;
-	const projects = await loadProjects($);
-	const project = projects[localId];
+	const project = of ? await approvedProject($, rt, of) : undefined;
 	if (!project) return null;
+	const projects = await loadProjects($);
 	const known = await knownOf($, rt, project, projects);
 	// without what a file of secrets holds, nobody can say what a text shows of it
 	if (known.unclear !== undefined || known.look.unread.length > 0) return null;
@@ -1203,6 +1237,157 @@ async function lend(
 	rt.again = true;
 }
 
+/**
+ * The gate of one project as its folders stand: what of a transcript is its own, and how that may leave. `near`: places
+ * outside it that the conversation reached, noted as it is read.
+ */
+async function gateOf(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+	projects: Projects,
+	known: Known,
+	near: Set<string>,
+) {
+	const homes = await homesOf($);
+	for (const folder of near)
+		await cutNear($, rt, known, folder, namesOf(project));
+	const others = Object.values(projects).filter(
+		(p) => p.localId !== project.localId,
+	);
+	const { stood, held, look, cutters } = known;
+	const gate = createGate($, {
+		roots: known.roots,
+		others: [...others.flatMap((p) => p.roots), ...known.lost],
+		held: [...held.keys()],
+		floor: (cwd) => floorOf(stood, cwd),
+		homes,
+		home: (
+			(await $.env.get("HOME")) ??
+			(await $.env.get("USERPROFILE")) ??
+			""
+		).replace(/[\\/]+$/, ""),
+		temps: await tempsOf($, homes),
+		since: project.since,
+		look,
+		cut: (text) => cutters.reduce((left, cut) => cut(left), text),
+		reached: async (path) => {
+			const place = await placeAround($, path, homes);
+			if (place === null) return;
+			near.add(place);
+			await cutNear($, rt, known, place, namesOf(project));
+		},
+	});
+	return { gate, others };
+}
+
+/**
+ * The rows of this session's own files that neod has and that were not read for notes yet, whoever sent them: every
+ * process reads its own transcript through the gate once more, as far as the cursor says neod is.
+ */
+async function readOwnFile(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+	file: LogFile,
+	looks: Map<string, Known>,
+): Promise<void> {
+	const { noting } = rt;
+	const key = cursorKey(localId, file.path);
+	const cursor = (await $.store.get(key)) as Cursor | undefined;
+	if (!cursor) return;
+	let { at, went } = noting.read.get(key) ?? { at: 0, went: undefined };
+	// written anew: from the front again
+	if (at > cursor.at) {
+		at = 0;
+		went = undefined;
+	}
+	const near = new Set(cursor.near ?? []);
+	const since = Math.max(rt.started, noting.since);
+	while (at < cursor.at) {
+		const projects = await loadProjects($);
+		const project = projects[localId];
+		if (!project) return;
+		const read = await readLines($, file, at);
+		const end = read.lines.at(-1)?.end;
+		// nothing from before is written of: passed over without the gate
+		if (end !== undefined && end <= cursor.at && read.newest < since) {
+			at = end;
+			went = undefined;
+			noting.read.set(key, { at });
+			continue;
+		}
+		let known = looks.get(localId);
+		if (!known || read.newest >= known.at) {
+			known = await knownOf($, rt, project, projects);
+			looks.set(localId, known);
+		}
+		if (known.unclear !== undefined || known.look.unread.length > 0) return;
+		const { gate } = await gateOf($, rt, project, projects, known, near);
+		const { segments, more } = await readSegments(
+			$,
+			file,
+			at,
+			read,
+			gate,
+			undefined,
+			went,
+		);
+		const rows: MemoryRow[] = [];
+		const from = at;
+		for (const segment of segments) {
+			if (segment.end > cursor.at) break;
+			rows.push(...segment.rows);
+			at = segment.end;
+			went = segment.went;
+		}
+		collect(
+			noting,
+			localId,
+			file.session,
+			file.lane ?? "",
+			rows.filter(sendable).map(rowOf),
+			since,
+		);
+		noting.read.set(key, { at, ...(went ? { went } : {}) });
+		if (at === from || !more) return;
+	}
+}
+
+/** Reads what a note of this session may be written of, in every project that is answered Yes. */
+async function readOwn($: Api, rt: Runtime): Promise<void> {
+	if (!rt.noting.on || !rt.interactive || !rt.booted || rt.refused) return;
+	const current = await $.session.id();
+	const looks = new Map<string, Known>();
+	for (const project of Object.values(await loadProjects($))) {
+		const { localId } = project;
+		const now = await $.clock.now();
+		if (grantOf(project, rt.server.get(localId), now)?.store !== "keep")
+			continue;
+		for (const file of await filesOf($, project, current))
+			if (file.current)
+				// one that cannot be read does not cost the others
+				await readOwnFile($, rt, localId, file, looks).catch(() => {});
+	}
+}
+
+/** Whether neod has rows of this session in a project that no note was looked for in yet. */
+async function hasOwnToRead(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+): Promise<boolean> {
+	if (!rt.noting.on || !rt.interactive || project.answer !== "yes")
+		return false;
+	for (const file of await filesOf($, project, await $.session.id())) {
+		if (!file.current) continue;
+		const key = cursorKey(project.localId, file.path);
+		const cursor = (await $.store.get(key)) as Cursor | undefined;
+		if (cursor && cursor.at > (rt.noting.read.get(key)?.at ?? 0)) return true;
+	}
+	return false;
+}
+
 /** Sends what is new in one file, piece by piece. */
 async function sendFile(
 	$: Api,
@@ -1253,7 +1438,7 @@ async function sendFile(
 			known = await knownOf($, rt, project, projects);
 			looks.set(localId, known);
 		}
-		const { look, cutters, unclear } = known;
+		const { look, unclear } = known;
 		if (unclear !== undefined) {
 			const { name } = project;
 			warn(
@@ -1276,33 +1461,15 @@ async function sendFile(
 		rt.warned.delete(localId);
 		if ((project.tooLarge === true) === look.whole)
 			await tellLarge($, rt, project, !look.whole);
-		const here = known;
-		for (const folder of near)
-			await cutNear($, rt, here, folder, namesOf(project));
-		const others = Object.values(projects).filter((p) => p !== project);
-		const { stood, held } = known;
-		const gate = createGate($, {
-			roots: known.roots,
-			others: [...others.flatMap((p) => p.roots), ...known.lost],
-			held: [...held.keys()],
-			floor: (cwd) => floorOf(stood, cwd),
-			homes,
-			home: (
-				(await $.env.get("HOME")) ??
-				(await $.env.get("USERPROFILE")) ??
-				""
-			).replace(/[\\/]+$/, ""),
-			temps: await tempsOf($, homes),
-			since: project.since,
-			look,
-			cut: (text) => cutters.reduce((left, cut) => cut(left), text),
-			reached: async (path) => {
-				const place = await placeAround($, path, homes);
-				if (place === null) return;
-				near.add(place);
-				await cutNear($, rt, here, place, namesOf(project));
-			},
-		});
+		const { held } = known;
+		const { gate, others } = await gateOf(
+			$,
+			rt,
+			project,
+			projects,
+			known,
+			near,
+		);
 		/** Folders this session went on in. */
 		const elsewhere = new Set<string>();
 		const {
@@ -1343,16 +1510,6 @@ async function sendFile(
 					final ? 0 : undefined,
 				);
 				if (outcome !== "ok") return outcome;
-				// what neod has of this session may be written of: it went through the gate
-				if (file.current && rt.noting.on && rt.interactive)
-					if (mine.store === "keep")
-						collect(
-							rt.noting,
-							file.session,
-							file.lane ?? "",
-							rows.filter(sendable).map(rowOf),
-							Math.max(rt.started, rt.noting.since),
-						);
 				rows = [];
 				bytes = 0;
 			}
@@ -1930,6 +2087,8 @@ export async function send($: Api, rt: Runtime): Promise<void> {
 		do {
 			rt.again = false;
 			await once($, rt);
+			// here, so that two never read at once; also when another process did the sending
+			await readOwn($, rt);
 		} while (rt.again);
 	} catch {
 		// never anything Claude Code would notice
