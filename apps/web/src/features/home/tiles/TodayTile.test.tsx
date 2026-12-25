@@ -393,6 +393,48 @@ describe("ticking one off", () => {
 	});
 });
 
+describe("in the grid", () => {
+	it("a finger that rests on the line or a to-do does not start the grid's edit mode", async () => {
+		const down = vi.fn();
+		const Tile = todayTile.component;
+		render(
+			<QueryClientProvider client={client}>
+				<ToastProvider>
+					<div onPointerDown={down}>
+						<Tile size="2x2" config={undefined} editing={false} />
+					</div>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		const link = await screen.findByRole("link", {
+			name: "Pay the water bill",
+		});
+		fireEvent.pointerDown(field());
+		fireEvent.pointerDown(link);
+		expect(down).not.toHaveBeenCalled();
+		// Elsewhere it still does.
+		fireEvent.pointerDown(screen.getByText("from 2 lists"));
+		expect(down).toHaveBeenCalled();
+	});
+
+	it("keeps the keyboard in the tile when the ticked line goes", async () => {
+		api.tick.mockResolvedValue({ inverses: [], skipped: [] });
+		show();
+		await screen.findByText("Pay the water bill");
+		api.todos.mockResolvedValue(answer({ overdue: [] }));
+		const box = screen.getByRole("checkbox", {
+			name: "Done: Pay the water bill",
+		});
+		box.focus();
+		fireEvent.click(box);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("checkbox", { name: "Done: Put out the paper bin" }),
+			),
+		);
+	});
+});
+
 describe("adding one", () => {
 	const added = (more: object = {}) => ({
 		databaseId: "aaaaaaaaaaaa",

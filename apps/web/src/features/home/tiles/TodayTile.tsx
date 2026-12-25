@@ -14,7 +14,9 @@ import {
 import clsx from "clsx";
 import {
 	type FormEvent,
+	type PointerEvent,
 	useEffect,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -97,6 +99,9 @@ function useDraft() {
 const reason = (error: unknown) =>
 	trpcCode(error) ? errorText(error) : "neod could not be reached.";
 
+/** A finger that rests here is writing or reading a to-do, not asking to move the tile. */
+const keepFromGrid = (event: PointerEvent) => event.stopPropagation();
+
 function AddLine({ todos, online }: { todos: NotesDbTodos; online: boolean }) {
 	const client = useQueryClient();
 	const toast = useToast();
@@ -131,7 +136,7 @@ function AddLine({ todos, online }: { todos: NotesDbTodos; online: boolean }) {
 	};
 
 	return (
-		<form className="hm-today-add" onSubmit={add}>
+		<form className="hm-today-add" onSubmit={add} onPointerDown={keepFromGrid}>
 			<div>
 				<Input
 					aria-label="Add a to-do for today"
@@ -221,14 +226,18 @@ function Row({
 }) {
 	const when = whenWords(item, group, todos);
 	return (
-		<li className={clsx(ticking && "is-done")}>
+		<li className={clsx(ticking && "is-done")} onPointerDown={keepFromGrid}>
 			<input
 				type="checkbox"
 				className="hm-tick"
 				aria-label={`Done: ${item.title}`}
 				checked={ticking}
-				disabled={locked || ticking}
-				onChange={onTick}
+				disabled={locked}
+				// Not `disabled` while it is sent: that would take the keyboard away.
+				aria-disabled={ticking || undefined}
+				onChange={() => {
+					if (!ticking) onTick();
+				}}
 			/>
 			<NavLink
 				href={`/notes/${item.pageId ?? item.databaseId}`}
@@ -283,6 +292,21 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 	const todos = query.data;
 	useFollow(todos, query.dataUpdatedAt);
 	const [ticking, setTicking] = useState<ReadonlySet<string>>(new Set());
+	const body = useRef<HTMLDivElement>(null);
+	/** The place of the box the keyboard was in when its line was ticked. */
+	const [refocus, setRefocus] = useState<number | null>(null);
+	useEffect(() => {
+		if (refocus === null) return;
+		setRefocus(null);
+		const tile = body.current;
+		// Only when the keyboard fell out of the page with its line.
+		if (!tile || document.activeElement !== document.body) return;
+		const boxes = tile.querySelectorAll<HTMLElement>(".hm-tick");
+		(
+			boxes[Math.min(refocus, boxes.length - 1)] ??
+			tile.querySelector<HTMLElement>("input")
+		)?.focus();
+	}, [refocus]);
 
 	if (!todos && query.isError)
 		return (
@@ -304,17 +328,20 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 
 	const tick = async (item: NotesDbTodo) => {
 		const key = keyOf(item);
+		const boxes = [...(body.current?.querySelectorAll(".hm-tick") ?? [])];
+		const at = boxes.indexOf(document.activeElement as Element);
 		setTicking((set) => new Set(set).add(key));
 		await tickOff(item, client, toast);
 		// Also after a failure: the list or the entry may be gone.
 		await reread(client);
 		setTicking((set) => new Set([...set].filter((k) => k !== key)));
+		if (at >= 0) setRefocus(at);
 	};
 	const { counts, lists } = todos;
 	const now = counts.overdue + counts.today;
 	const nothing = now + counts.week === 0;
 	return (
-		<div className="hm-body hm-today">
+		<div className="hm-body hm-today" ref={body}>
 			<TileHead
 				icon="list-todo"
 				title="Today"
