@@ -570,3 +570,25 @@ describe("small things of a list", () => {
 		screen.getByRole("checkbox", { name: "Done: Fresh" });
 	});
 });
+
+describe("ticking by keyboard", () => {
+	it("says which one comes next", async () => {
+		await mount();
+		api.repeats = [
+			{
+				entryId: "x",
+				next: {
+					entryId: "y",
+					title: "Next",
+					due: { time: false, start: "2026-12-31" },
+				},
+			},
+		];
+		const line = screen
+			.getAllByRole("listitem")[0]
+			?.querySelector<HTMLElement>("[data-row-main]") as HTMLElement;
+		line.focus();
+		await userEvent.keyboard(" ");
+		await screen.findByText("Next one: Thu 31 Dec");
+	});
+});

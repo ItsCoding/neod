@@ -49,6 +49,7 @@ async function mount(
 	values: Record<string, unknown> = { [DUE]: { time: true, start: DUE_AT } },
 	views: DbSchema["views"] = schema.views,
 	other: Partial<DbSchema> = {},
+	readOnly = false,
 ) {
 	api = new FakeNotesDbApi({ ...schema, views, ...other }, [
 		fakeEntry("Water the plants", values as never, "1"),
@@ -63,7 +64,7 @@ async function mount(
 					id={DB_ID}
 					now={() => at("2027-01-05", "12:00")}
 					pages={[]}
-					readOnly={false}
+					readOnly={readOnly}
 				/>
 			</NotesApiContext.Provider>
 		</ToastProvider>,
@@ -459,5 +460,28 @@ describe("whether a message can arrive", () => {
 		await waitFor(() =>
 			expect(text()).not.toContain("No device gets notifications yet"),
 		);
+	});
+});
+
+describe("somebody who may only look", () => {
+	it("sees the reminder, and nothing to change it with", async () => {
+		await mount(
+			{ [PING]: { remind: { before: 0 } } },
+			[{ id: "viewbbbbbbbb", name: "To do", kind: "todo" }],
+			{},
+			true,
+		);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Water the plants" }),
+		);
+		const panel = await screen.findByRole("dialog", { name: /^Entry in/ });
+		expect(within(panel).getByText("At the due time")).toBeTruthy();
+		expect(within(panel).queryByLabelText("Remind me")).toBeNull();
+		expect(
+			within(panel).queryByRole("button", {
+				name: "Use this column for reminders",
+			}),
+		).toBeNull();
+		expect(api.called("change")).toHaveLength(0);
 	});
 });
