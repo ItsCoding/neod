@@ -603,6 +603,42 @@ describe("Cloudflare’s login method", () => {
 		expect(inside.queryByText(/press Repair/i)).toBeNull();
 	});
 
+
+	for (const [where, open] of [
+		["on its page", () => show()],
+		[
+			"with the feature off",
+			() => {
+				mocks.features.mockResolvedValue(["gateway", "app-login"]);
+				mocks.status.mockResolvedValue({ ...status, name: null });
+				return renderAt("/settings", () => <LeftPublic />);
+			},
+		],
+	] as const) {
+		it(`lets neod forget one that setting up never made, ${where}`, async () => {
+			method = at({ state: "not-set-up" });
+			critical(mocks.forget);
+			const { user } = open();
+			await user.click(
+				await (await card()).findByRole("button", {
+					name: "Let neod forget it",
+				}),
+			);
+			await password(user);
+			await waitFor(() => expect(mocks.forget).toHaveBeenCalledTimes(2));
+		});
+	}
+
+	it("keeps the card beside the banner where a name is left and the feature is off", async () => {
+		mocks.features.mockResolvedValue(["gateway", "app-login"]);
+		method = at();
+		renderAt("/settings", () => <LeftPublic />);
+		await screen.findByText("The sign-in page still has a public name");
+		expect(
+			(await card()).getByRole("button", { name: "Remove from Cloudflare" }),
+		).toBeTruthy();
+	});
+
 	it("shows the card where the page is down and neod's login method is left", async () => {
 		mocks.features.mockResolvedValue(["gateway", "app-login"]);
 		mocks.status.mockResolvedValue({ ...status, name: null });

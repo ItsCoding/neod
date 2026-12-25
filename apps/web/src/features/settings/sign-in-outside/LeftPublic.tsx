@@ -32,16 +32,16 @@ export function LeftPublic() {
 	const name = status.data?.name ?? status.data?.broken;
 	const made = removable(method);
 	if (!status.data) return null;
-	// the page is down and neod's login method is still there: here is where it goes away
-	if (!name)
-		return method?.byNeod ? (
-			<CloudflareMethod
-				status={status.data}
-				method={method}
-				retryRead={() => void reread()}
-				leftOver
-			/>
-		) : null;
+	// wherever neod's login method is left, here is where it goes away: its own page is switched off
+	const left = method?.byNeod ? (
+		<CloudflareMethod
+			status={status.data}
+			method={method}
+			retryRead={() => void reread()}
+			leftOver
+		/>
+	) : null;
+	if (!name) return left;
 	return (
 		<>
 			<Banner
@@ -79,6 +79,7 @@ export function LeftPublic() {
 					}}
 				/>
 			) : null}
+			{left}
 		</>
 	);
 }

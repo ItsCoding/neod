@@ -443,7 +443,9 @@ function notices(method: CfMethodStatus, repairs: boolean): Said[] {
 function line(method: CfMethodStatus): string | null {
 	switch (method.state) {
 		case "not-set-up":
-			return "Not set up. neod can add it to your Cloudflare account, so that you don’t have to fill in Cloudflare’s form.";
+			return method.byNeod
+				? "Not set up. neod asked Cloudflare for one before, and none is there."
+				: "Not set up. neod can add it to your Cloudflare account, so that you don’t have to fill in Cloudflare’s form.";
 		case "ready":
 			return `Set up by neod, as “${method.name}”. A secret changed by hand at Cloudflare cannot be seen from here: Repair puts neod’s back.`;
 		case "by-hand":
@@ -528,7 +530,9 @@ export function CloudflareMethod({
 			state === "not-ours" ||
 			state === "other-account" ||
 			state === "by-hand" ||
-			state === "unknown");
+			state === "unknown" ||
+			// asked for and never made: only the note is left, and it can keep a new secret from being made
+			state === "not-set-up");
 	const forget = async () => {
 		await retry(() => trpcClient.signInProvider.cloudflareForget.mutate(), {
 			summary: ["neod forgets its login method. Cloudflare is not changed."],
@@ -591,7 +595,9 @@ export function CloudflareMethod({
 							disabled={busy}
 							onClick={() =>
 								// what is gone there loses nothing by being forgotten; anything else is said first
-								state === "gone" && !method.waiting && !method.unsure
+								(state === "gone" || state === "not-set-up") &&
+								!method.waiting &&
+								!method.unsure
 									? void act("Not forgotten", forget)
 									: setAsking("forget")
 							}
