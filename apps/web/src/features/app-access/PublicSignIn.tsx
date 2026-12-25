@@ -201,7 +201,7 @@ function Facts() {
 			<div className="al-box">
 				<div className="al-facts">
 					<Fact icon="users" title="You or a guest, known by e-mail">
-						The app can be told who it is.
+						The app can be told who it is (in the group “external” too).
 					</Fact>
 					<Fact icon="globe" title="An e-mail neod does not know">
 						Let in. An app that is told who signed in sees them marked as

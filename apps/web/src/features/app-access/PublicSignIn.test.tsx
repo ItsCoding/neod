@@ -149,6 +149,10 @@ describe("PublicSignInCard", () => {
 			"Who gets in here is decided in your Cloudflare Access policy, not in neod. neod checks Cloudflare’s pass on every request.",
 		);
 		within(dialog).getByText("You or a guest, known by e-mail");
+		// at a public address everybody is in that group, you and a guest too
+		within(dialog).getByText(
+			"The app can be told who it is (in the group “external” too).",
+		);
 		within(dialog).getByText(
 			"Let in. An app that is told who signed in sees them marked as “external”.",
 		);
