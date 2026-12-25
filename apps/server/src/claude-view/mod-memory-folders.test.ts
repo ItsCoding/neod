@@ -108,9 +108,15 @@ async function start(
 	{
 		root = ROOT,
 		dir = DIR,
-		remote = null as string | null,
+		remote = null,
 		session = SESSION,
 		git = remote !== null,
+	}: {
+		root?: string;
+		dir?: string;
+		remote?: string | null;
+		session?: string;
+		git?: boolean;
 	} = {},
 ) {
 	pc.root = root;
@@ -273,7 +279,7 @@ describe("a folder told by its path only, at the start of Claude Code", () => {
 			{ "util.py": "x" },
 			{ "main.py": "import util" },
 			{ "test.py": "y", "util.py": "xx" },
-		]) {
+		] as Files[]) {
 			fill(pc, files);
 			await pass(pc, 5_000);
 		}
