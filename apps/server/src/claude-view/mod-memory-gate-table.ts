@@ -295,6 +295,22 @@ export const OUTSIDE: readonly Row[] = [
 	],
 	["curl -s -F file=@../clientx/a.ts http://localhost:8080/", "only curl"],
 	[
+		"curl -s --variable %TOKEN --expand-data '{{TOKEN}}' http://localhost:3000/echo",
+		"only curl",
+	],
+	[
+		"curl -s --variable=%TOKEN --expand-url 'http://localhost:3000/{{TOKEN}}'",
+		"only curl",
+	],
+	[
+		"curl -s --variable k@../clientx/a.ts --expand-data '{{k}}' http://localhost:3000/echo",
+		"only curl",
+	],
+	[
+		"curl -s --varia %TOKEN --expand-header 'x: {{TOKEN}}' http://localhost:3000/echo",
+		"only curl",
+	],
+	[
 		"curl -s --data-binary @%H/work/clientx/a.ts http://localhost:8080/",
 		"only curl",
 	],

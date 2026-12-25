@@ -1986,7 +1986,8 @@ const TABLE: readonly (readonly [string, Rule])[] = [
 	[
 		"curl",
 		download(
-			/^(?:-[a-zA-Z]*[Kn]|--config|--netrc\S*|--libcurl)$/,
+			// `--variable %NAME` takes a variable of the environment; older versions take a long name's beginning too
+			/^(?:-[a-zA-Z]*[Kn]|--(?:conf|netr|libc|va|expa)\S*)$/,
 			/^(?:-[a-zA-Z]*o|--output|-D|--dump-header|-c|--cookie-jar)$/,
 		),
 	],
