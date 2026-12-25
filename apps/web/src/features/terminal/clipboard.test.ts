@@ -173,6 +173,27 @@ describe("copyText", () => {
 		expect(writeText).toHaveBeenCalledWith("hello");
 	});
 
+	it("puts a copy on the clipboard to its last character, by either way", async () => {
+		const text = "two lines\nending in a space and 😀 ";
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { clipboard: { writeText } });
+		await copyText(text);
+		expect(writeText.mock.calls).toEqual([[text]]);
+
+		let copied = "";
+		Object.defineProperty(document, "execCommand", {
+			value: () => {
+				copied = (document.activeElement as HTMLTextAreaElement).value;
+				copied ||= document.querySelector("textarea")?.value ?? "";
+				return true;
+			},
+			configurable: true,
+		});
+		vi.stubGlobal("navigator", {});
+		await copyText(text);
+		expect(copied).toBe(text);
+	});
+
 	it("falls back to execCommand when the API refuses or is missing, and leaves no element behind", async () => {
 		const exec = vi.fn().mockReturnValue(true);
 		Object.defineProperty(document, "execCommand", {

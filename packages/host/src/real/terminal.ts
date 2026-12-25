@@ -73,6 +73,7 @@ import {
 	SOCKET_PATH_MAX,
 	type Tunnel,
 } from "../script.js";
+import { TMUX_LIVE_SETTINGS } from "./tmux-settings.js";
 
 /** The host's tmux settings (installed by the installer) and a VM's (written there by the enrolment, relative to its home). */
 export const HOST_TMUX_CONF = "/usr/share/neo/tmux.conf";
@@ -80,27 +81,18 @@ export const VM_TMUX_CONF = ".config/neo/tmux.conf";
 const tmuxWords = (conf: string) => ["tmux", "-u", "-L", "neo", "-f", conf];
 
 /**
- * tmux settings that must hold in a server that was started before they were added to `install/tmux.conf` (an upgraded
- * host, a machine enrolled earlier): neo sets them on the running server when it creates a session and on its first
- * attach to a target, so nothing has to be restarted (the owner's sessions live on). Each one is also a line of
- * `install/tmux.conf` (a test keeps the two in step).
- *
- * - `set-clipboard external`: tmux passes its own copies (copy mode, `set-buffer -w`, `load-buffer -w -`) on to the terminal
- *   as OSC 52, which is how a copy in the browser terminal reaches neo's clipboard history. Not `on`: with `on` tmux also
- *   answers an OSC 52 read query from any program in the pane with its top paste buffer (checked on tmux 3.5a), and a
- *   query must never be answered. It is tmux's default; setting it explicitly also undoes an `on` set by hand. The outer
- *   TERM is xterm-256color, whose built-in terminal-features already include `clipboard`.
+ * `TMUX_LIVE_SETTINGS` (`tmux-settings.ts`) must hold in a server that was started before they were added to
+ * `install/tmux.conf` (an upgraded host, a machine enrolled earlier): neo runs them on the running server when it creates a
+ * session and on its first attach to a target, so nothing has to be restarted (the owner's sessions live on).
  */
-export const TMUX_LIVE_SETTINGS: ReadonlyArray<readonly [string, string]> = [
-	["set-clipboard", "external"],
-];
+export { TMUX_LIVE_SETTINGS };
 
 /**
- * Appends a line to a machine's copy of the tmux settings unless it is there (the copy is only read when its tmux server
+ * Appends each line to a machine's copy of the tmux settings unless it is there (the copy is only read when its tmux server
  * starts, which a new session of neo always follows with the live settings above; this keeps the file honest too).
  */
-const ENSURE_CONF_LINE =
-	'[ -f "$2" ] || exit 0; grep -qxF "$1" "$2" || printf \'%s\\n\' "$1" >> "$2"';
+const ENSURE_CONF_LINES =
+	'f="$1"; shift; [ -f "$f" ] || exit 0; for l; do grep -qxF -e "$l" "$f" || printf \'%s\\n\' "$l" >> "$f"; done';
 const LOGIN_USER = /^[a-z_][a-z0-9_.-]*$/;
 const SSH_PORT = 22;
 /** How much of a remote command's standard error is kept (for a message about why it failed). */
@@ -1299,42 +1291,41 @@ export function createRealTerminal(
 	/** True when the settings are on the running server (and in a machine's file). */
 	async function applySettings(ep: Endpoint): Promise<boolean> {
 		try {
-			const args = TMUX_LIVE_SETTINGS.flatMap(([name, value], i) => [
+			// `if-shell -F 1 <line>`: tmux reads the line as it reads its settings file.
+			const args = TMUX_LIVE_SETTINGS.flatMap((line, i) => [
 				...(i === 0 ? [] : [";"]),
-				"set-option",
-				"-g",
-				name,
-				value,
+				"if-shell",
+				"-F",
+				"1",
+				line,
 			]);
 			const applied = await tmuxAt(ep, ...args);
 			if (applied.code !== 0) return false;
 			if (ep.vm || ep.server) {
-				for (const [name, value] of TMUX_LIVE_SETTINGS) {
-					// files of their own for each call: a folder with a saved password is for one ssh
-					const files = await openIdentity(ep);
-					try {
-						const result = await execOn(
+				// a folder with a saved password is for one ssh
+				const files = await openIdentity(ep);
+				try {
+					const result = await execOn(
+						files,
+						sshArgsFor(
+							ep,
 							files,
-							sshArgsFor(
-								ep,
-								files,
-								false,
-								remoteCommand(
-									"sh",
-									"-c",
-									ENSURE_CONF_LINE,
-									"neo-conf",
-									`set -g ${name} ${value}`,
-									VM_TMUX_CONF,
-								),
+							false,
+							remoteCommand(
+								"sh",
+								"-c",
+								ENSURE_CONF_LINES,
+								"neo-conf",
+								VM_TMUX_CONF,
+								...TMUX_LIVE_SETTINGS,
 							),
-						);
-						// a refused password is marked wherever it shows up
-						if (ep.server)
-							failureOf(ep, files, result.code, result.stderr, silent(result));
-					} finally {
-						await files.dispose();
-					}
+						),
+					);
+					// a refused password is marked wherever it shows up
+					if (ep.server)
+						failureOf(ep, files, result.code, result.stderr, silent(result));
+				} finally {
+					await files.dispose();
 				}
 			}
 			return true;
