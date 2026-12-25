@@ -382,7 +382,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			});
 			if (found.length === 0) return [];
 			return [
-				"Memory pages:",
+				"Memory pages (memory_page_read with the id shows one):",
 				...found.map((page) => {
 					used.add(page.project);
 					return `- "${page.title ?? ""}" (page ${page.page}), ${named(names, page.project)}: ${cut(page.best.text, PASSAGE_CHARS)}`;

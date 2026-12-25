@@ -17,6 +17,7 @@ import type {
 import { MemoryPageSettings } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AppHarnessOptions } from "../../test/assistant-app.js";
 import { type MemoryApp, startMemoryApp } from "../../test/memory-app.js";
 import { createAccessService } from "../access/service.js";
 import { tokenContext } from "../api-tokens/session.js";
@@ -43,7 +44,7 @@ let dir: string;
 let app: MemoryApp;
 let dataKey: Buffer;
 
-const start = async (features: string[]) => {
+const start = async (features: AppHarnessOptions["features"]) => {
 	app = await startMemoryApp(join(dir, "memory"), {
 		features,
 		appDeps: { dataKey },

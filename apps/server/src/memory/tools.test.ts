@@ -213,6 +213,7 @@ describe("searching conversations", () => {
 					asked.push(request, scope());
 					return reply;
 				},
+				pages: async () => [],
 			},
 		});
 		const found = await tools.search(

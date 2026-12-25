@@ -131,8 +131,15 @@ export interface Pages {
 	onChange(listener: () => void): void;
 	/** Of one project, oldest first: the hidden ones, and the dropped ones whose facts were not offered again. */
 	unshown(project: string): UnshownParagraph[];
-	/** All of them or none. Returns the pages whose paragraphs changed. */
-	apply(changes: ParagraphChange[], run: string | null): string[];
+	/**
+	 * All of them or none. Returns the pages whose paragraphs changed. A run leaves what the Assistant wrote unless there is
+	 * news about it: a fact of it that is not current any more, or, for a new wording, a fact neod learned since.
+	 */
+	apply(
+		changes: ParagraphChange[],
+		run: string | null,
+		writer?: MemoryPageWriter,
+	): string[];
 	/** What the note of a page should hold a reference to: what is true now, in order. */
 	wanted(
 		page: string,
@@ -333,6 +340,15 @@ export function createPages(deps: PagesDeps): Pages {
 			})
 			.run();
 
+	/**
+	 * The weakest of its facts. What the Assistant wrote is the owner's saying only where every fact is one they confirmed:
+	 * a typed sentence they never confirmed counts as seen in a conversation there.
+	 */
+	function labelled(row: Row, cited: MemoryFact[]): MemoryFactLevel {
+		const level = weakestLevel(cited.map((fact) => fact.level));
+		return row.writtenBy === "assistant" && level === "said" ? "seen" : level;
+	}
+
 	/** The paragraph as it may be shown and sent; null: dropped, not true any more, or not readable. */
 	function read(row: Row, known: Known): PageParagraph | null {
 		if (row.droppedAt !== null) return null;
@@ -346,7 +362,7 @@ export function createPages(deps: PagesDeps): Pages {
 			project: row.projectId,
 			text: content.text,
 			links: content.links,
-			level: weakestLevel(cited.map((fact) => fact.level)),
+			level: labelled(row, cited),
 			outdated: cited.some((fact) => fact.state === "replaced"),
 			facts: cited.map((fact) => fact.id),
 			changedAt: row.changedAt,
@@ -375,8 +391,25 @@ export function createPages(deps: PagesDeps): Pages {
 		});
 	};
 
+	/** Whether a run may take over what the Assistant wrote, after the owner saw it. */
+	function news(row: Row, offered: string[]): boolean {
+		const cited = factIds(row.id, row.version);
+		return (
+			cited.some((id) => facts.get(id)?.fact.state !== "current") ||
+			offered.some(
+				(id) =>
+					!cited.includes(id) &&
+					(facts.get(id)?.fact.createdAt ?? 0) > row.changedAt,
+			)
+		);
+	}
+
 	/** The page it touched; null: what it names is not there any more, or is another project's. */
-	function one(change: ParagraphChange, run: string | null): string | null {
+	function one(
+		change: ParagraphChange,
+		run: string | null,
+		writer: MemoryPageWriter,
+	): string | null {
 		const at = clock();
 		if (change.type === "add") {
 			check(change);
@@ -398,6 +431,7 @@ export function createPages(deps: PagesDeps): Pages {
 						links: change.links,
 					}),
 					level: change.level,
+					writtenBy: writer,
 					runId: run,
 					createdAt: at,
 					changedAt: at,
@@ -436,6 +470,12 @@ export function createPages(deps: PagesDeps): Pages {
 			return null;
 		}
 		if (row.droppedAt !== null || row.version !== change.version) return null;
+		if (
+			writer === "run" &&
+			row.writtenBy === "assistant" &&
+			!news(row, change.type === "rewrite" ? change.facts : [])
+		)
+			return null;
 		if (change.type === "drop") {
 			db.update(memoryParagraph).set({ droppedAt: at }).where(its).run();
 			return row.pageId;
@@ -449,7 +489,7 @@ export function createPages(deps: PagesDeps): Pages {
 					links: change.links,
 				}),
 				level: change.level,
-				writtenBy: "run",
+				writtenBy: writer,
 				version: row.version + 1,
 				runId: run,
 				changedAt: at,
@@ -550,11 +590,11 @@ export function createPages(deps: PagesDeps): Pages {
 			});
 		},
 
-		apply(changes, run) {
+		apply(changes, run, writer = "run") {
 			const changed = db.transaction(() => {
 				const touched = new Set<string>();
 				for (const change of changes) {
-					const on = one(change, run);
+					const on = one(change, run, writer);
 					if (on) touched.add(on);
 				}
 				bump(touched);

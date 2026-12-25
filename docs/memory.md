@@ -531,6 +531,12 @@ ask for your password.
 
 ### Pages in Notes
 
+- **The Assistant** reads the pages, and when you ask it to in a chat it writes one, rewrites neod's paragraphs or puts a
+  page in the trash of Notes. Each time is one card that shows the lines added and removed (or all that goes, your own
+  paragraphs too), and only what the card showed is done: if the page changed in between, nothing happens. It cannot change
+  your own paragraphs or the rules for writing, what it writes rests on facts and passes the same checks as the night's
+  text, and the night does not write it over without a newer fact. No API token, computer, guest or run without you has
+  these tools. What a page read put into a chat goes when its project's data is deleted.
 - **Your sentences against newer facts.** With "Also check my own paragraphs" on (it is, when you switch page writing on),
   the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
   asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,

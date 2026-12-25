@@ -8,6 +8,7 @@ import type { SecretStore } from "../../secrets/store.js";
 import type { DecisionLog } from "../decisions.js";
 import type { Facts } from "../facts/store.js";
 import { createPageKeys } from "../keys.js";
+import { createPageAssist, type PageAssist } from "./assist.js";
 import { createBatches } from "./batches.js";
 import { createFlags, type Flags } from "./check-mine.js";
 import { type Curator, createCurator } from "./curator.js";
@@ -60,6 +61,8 @@ export interface MemoryPages {
 	section: Section;
 	/** What the owner's screens read. */
 	views: PageViews;
+	/** What the owner's Assistant may do with pages, on the owner's click. */
+	assist: PageAssist;
 	/** Absent where nothing can be sent. */
 	curator?: Curator;
 	/** The weekly check and its list. */
@@ -154,9 +157,21 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		weekly.tick();
 		await curator?.tick();
 	};
+	const sync = (page: string) =>
+		syncPage({ pages, store: deps.notes.store, editor }, page);
 	return {
 		pages,
 		section,
+		assist: createPageAssist({
+			db,
+			pages,
+			section,
+			facts,
+			notes: deps.notes,
+			sync,
+			allowed: (project) => mayWrite(db, project) && !deps.deleted(project),
+			allowedFrom: (project, device) => mayWriteFrom(db, project, device),
+		}),
 		views: createPageViews({
 			section,
 			pages,
@@ -167,7 +182,7 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		weekly,
 		flags,
 		removal,
-		sync: (page) => syncPage({ pages, store: deps.notes.store, editor }, page),
+		sync,
 		keyed: () => Boolean(send?.apiKey()),
 		attention: () => curator?.attention() ?? [],
 		start() {

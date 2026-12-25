@@ -6,6 +6,7 @@ import {
 	type MemoryFlag,
 	type MemoryPage,
 	type MemoryPageSummary,
+	type MemoryPageWriter,
 	memoryTextHash,
 	type NoteKind,
 	NoteTitle,
@@ -46,7 +47,11 @@ export interface Section {
 	/** The page to write on, made if need be; null: it is in the trash, or deleted for good. */
 	page(input: EnsureInput): PageRow | null;
 	/** What an accepted answer changes, all of it or none. Returns the pages whose paragraphs changed. */
-	apply(changes: PageChange[], run: string | null): string[];
+	apply(
+		changes: PageChange[],
+		run: string | null,
+		writer?: MemoryPageWriter,
+	): string[];
 	read(id: string): MemoryPage | null;
 	list(filter: { project?: string }): MemoryPageSummary[];
 }
@@ -211,7 +216,7 @@ export function createSection(deps: {
 		note,
 		page,
 
-		apply(changes, run) {
+		apply(changes, run, writer) {
 			return together(() => {
 				const paragraphs: ParagraphChange[] = [];
 				for (const change of changes) {
@@ -234,7 +239,7 @@ export function createSection(deps: {
 						if (row) paragraphs.push({ ...change, page: row.id });
 					}
 				}
-				return pages.apply(paragraphs, run);
+				return pages.apply(paragraphs, run, writer);
 			});
 		},
 

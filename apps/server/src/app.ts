@@ -3803,6 +3803,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					memoryChanges: memory.changes,
 					chatRemoved: (chat: string) => void memory.facts.removeFor({ chat }),
 					stepStored: () => memory.scrubAgain(),
+					...(memory.pages && { memoryPages: memory.pages.assist }),
 				}),
 				options: deps.assistant,
 			})
