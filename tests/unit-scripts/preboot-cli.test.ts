@@ -1189,7 +1189,7 @@ describe("the image build lock (conf.d/neo-preboot.conf, which mkinitramfs sourc
 			readFileSync(CONF, "utf8").replaceAll("/run", join(h.dir, "run")),
 		);
 		const building = join(h.state, "building");
-		const script = `${vars}\n. "${conf}"\nmkdir "${building}" 2>/dev/null || echo OVERLAP >>"${h.state}/calls"\n/bin/sleep 1\nrmdir "${building}" 2>/dev/null\necho "built MODULES=$MODULES"`;
+		const script = `${vars}\n. "${conf}"\n(set -C && : >"${building}") 2>/dev/null || echo OVERLAP >>"${h.state}/calls"\n/bin/sleep 1\nrm -f "${building}"\necho "built MODULES=$MODULES"`;
 		return new Promise<string>((resolve) => {
 			const child = spawn("/bin/sh", ["-c", script], { env: h.env() });
 			let out = "";
