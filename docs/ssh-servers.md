@@ -154,15 +154,17 @@ sent to Claude or approved from neod: you answer in the terminal.
   ("waits for you" when only that switch is on), "finished" and "stopped with an error". They name the session and the server,
   never a command or a text, and open the session's terminal. They share the 10 an hour of the other Claude Code messages, and
   one server can send at most 5 of them.
-- **Switching off** stops the listener and removes the plugin and `~/.local/state/neo/claude` from the server. When the server
-  cannot be reached, it is off in neod at once, and the section says that the plugin may still be there, with a button to remove
+- **Switching off** stops the listener and removes the plugin and `~/.local/state/neo/claude` from the server (not when the
+  plugin was there before, see below). When the server cannot be reached, it is off in neod at once, and the section says that the plugin may still be there, with a button to remove
   it. **Removing a server from neod does not remove the plugin from it: switch off first.**
 
 neod hears only Claude Code running in its own terminal sessions. What the server says is not trusted: it can speak only for the
 sessions that run on it.
 
 If the same account is also this computer or one of neod's machines, do not switch it on as a saved server too: both would want
-the same socket, and switching off would remove the plugin for both.
+the same socket. When neod's plugin is there already as you switch it on, switching off only stops the listener and leaves the
+plugin and the state folder, and the section says so; that is also so for a server you removed from neod and added again. A
+plugin that the other side installs later cannot be told apart, and switching off removes it.
 
 ## What neod leaves on a server
 

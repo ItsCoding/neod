@@ -48,9 +48,14 @@ import type { Timers } from "./service.js";
 // it can speak only for the neod sessions that run on it.
 
 const KEY = "claude.servers";
-/** `left`: off, and neod's plugin may still be on the server. */
-const Switches = z.record(z.string(), z.enum(["on", "left"]));
+/**
+ * `left`: off, and neod's plugin may still be on the server. `shared`: on, and the plugin was there before the switch: the
+ * account is also this host's, a machine's or another neod's. `kept`: off again, and that plugin stays there.
+ */
+const Switches = z.record(z.string(), z.enum(["on", "shared", "left", "kept"]));
 type Switch = z.infer<typeof Switches>[string];
+const onState = (state: Switch | undefined) =>
+	state === "on" || state === "shared";
 
 /** Fewer questions than a machine gets, and longer waits: a saved server may sleep, and each question is an ssh login. */
 export const SERVER_EVENT_LIMITS: Partial<EventLimits> = {
@@ -192,7 +197,7 @@ export class ClaudeServers {
 
 	/** Whether any server is switched on. */
 	anyOn(): boolean {
-		return Object.values(this.#read()).includes("on");
+		return Object.values(this.#read()).some(onState);
 	}
 
 	/** What the owner calls the server. */
@@ -229,7 +234,7 @@ export class ClaudeServers {
 	async view(id: string): Promise<SshServerClaude> {
 		const row = this.#require(id);
 		const state = this.#read()[id];
-		const on = state === "on";
+		const on = onState(state);
 		const listening = on && this.#listeners.has(id);
 		let check = on ? (this.#checks.get(id) ?? null) : null;
 		let failed: string | undefined;
@@ -244,7 +249,12 @@ export class ClaudeServers {
 			left: state === "left",
 			check,
 			listening,
-			note: on && !listening ? this.#note(row, check, failed) : null,
+			note:
+				state === "kept"
+					? `neod's plugin was on ${row.name} already when Claude Code was switched on, so it stays there with its state folder: this computer, a machine or another neod may use the same account.`
+					: on && !listening
+						? this.#note(row, check, failed)
+						: null,
 		};
 	}
 
@@ -290,8 +300,14 @@ export class ClaudeServers {
 					"CONFLICT",
 					`Not switched on. Missing on ${row.name} for the user “${row.user}”: ${missing.join(", ")}.`,
 				);
-			await this.#install(row, who);
-			this.#write(id, "on");
+			// a plugin that neod neither has on for this server nor left there is somebody else's as well
+			const before = this.#read()[id];
+			const shared =
+				check.plugin !== "not-installed" &&
+				before !== "on" &&
+				before !== "left";
+			await this.#install(row, who, shared);
+			this.#write(id, shared ? "shared" : "on");
 			this.#why.delete(id);
 			this.reconcile();
 			return this.view(id);
@@ -313,9 +329,15 @@ export class ClaudeServers {
 	disable(id: string, who: Who): Promise<SshServerClaude> {
 		return this.#turn(id, async () => {
 			const row = this.#require(id);
-			if (!this.#read()[id]) return this.view(id);
-			this.#write(id, "left");
+			const state = this.#read()[id];
+			if (!state || state === "kept") return this.view(id);
+			this.#write(id, state === "shared" ? "kept" : "left");
 			this.drop(id);
+			if (state === "shared") {
+				// only neod's listener ends: the plugin and the state folder are in use by another
+				this.#audit(who, "claude.plugin.remove", row, { outcome: "kept" });
+				return this.view(id);
+			}
 			let outcome = "removed";
 			try {
 				await removePlugin(
@@ -335,14 +357,14 @@ export class ClaudeServers {
 		});
 	}
 
-	async #install(row: SshServerRow, who: Who): Promise<void> {
+	async #install(row: SshServerRow, who: Who, shared = false): Promise<void> {
 		const version = BUNDLE.version;
 		try {
 			await installPlugin((o) => this.#script(o), row.id, row.name);
 		} catch (error) {
 			const step = error instanceof InstallFailure ? error.step : undefined;
 			// the script ran and may have left files behind
-			if (step && step !== "no-cli" && !this.#isOn(row.id))
+			if (step && step !== "no-cli" && !shared && !this.#isOn(row.id))
 				this.#write(row.id, "left");
 			this.#audit(who, "claude.plugin.install", row, {
 				version,
@@ -655,7 +677,7 @@ export class ClaudeServers {
 	}
 
 	#isOn(id: string): boolean {
-		return this.#read()[id] === "on" && this.#deps.store.get(id) !== undefined;
+		return onState(this.#read()[id]) && this.#deps.store.get(id) !== undefined;
 	}
 
 	#write(id: string, state: Switch | undefined): void {

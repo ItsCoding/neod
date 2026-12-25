@@ -33,6 +33,8 @@ class Scripts {
 	listeners: Listener[] = [];
 	tools = { tmux: true, cli: true, jq: true, perl: true };
 	installed = new Set<string>();
+	/** What the install script says last. */
+	installSays = "neo-cv:ok";
 	/** How the ssh of the next calls fails. */
 	failure: string | undefined;
 	/** What Claude says of itself in the registry file. */
@@ -44,7 +46,7 @@ class Scripts {
 	#answer(target: string, kind: Kind): string {
 		if (kind === "install") {
 			this.installed.add(target);
-			return "neo-cv:ok\n";
+			return `${this.installSays}\n`;
 		}
 		if (kind === "remove") {
 			this.installed.delete(target);
@@ -521,6 +523,46 @@ describe("the Claude Code switch of a saved server", () => {
 			left: false,
 		});
 		expect(t.scripts.installed.size).toBe(0);
+	});
+
+	it("off where the plugin was there before: the listener stops, plugin and state folder stay, and it says so", async () => {
+		const t = await setup();
+		// this host, a machine or another neod installed it for the same account
+		t.scripts.installed.add(t.id);
+		await t.claude.enable(t.id, WHO);
+		// switching on twice does not make it neod's own
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		const view = await t.claude.disable(t.id, WHO);
+		expect(view).toMatchObject({ on: false, left: false, listening: false });
+		expect(view.note).toMatch(/so it stays there with its state folder/);
+		expect(t.scripts.live()).toEqual([]);
+		expect(t.pluginRows().at(-1)).toMatchObject({
+			action: "claude.plugin.remove",
+			detail: { outcome: "kept" },
+		});
+		await t.claude.disable(t.id, WHO);
+		await t.claude.enable(t.id, WHO);
+		await t.claude.disable(t.id, WHO);
+		expect(t.scripts.count("remove")).toBe(0);
+		expect(t.scripts.installed.has(t.id)).toBe(true);
+	});
+
+	it("still removes a plugin it installed itself after it was switched on twice", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		await t.claude.enable(t.id, WHO);
+		await t.claude.disable(t.id, WHO);
+		expect(t.scripts.count("remove")).toBe(1);
+	});
+
+	it("offers no removal when the install over another's plugin failed", async () => {
+		const t = await setup();
+		t.scripts.installed.add(t.id);
+		t.scripts.installSays = "neo-cv:fail=install";
+		await expect(t.claude.enable(t.id, WHO)).rejects.toThrow();
+		expect(await t.claude.view(t.id)).toMatchObject({ on: false, left: false });
 	});
 
 	it("forgets the switch of a removed server", async () => {

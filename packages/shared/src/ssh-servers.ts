@@ -467,7 +467,7 @@ export const SshServerClaude = z.strictObject({
 	check: SshServerClaudeCheck.nullable(),
 	/** neod hears from the server now. */
 	listening: z.boolean(),
-	/** Why nothing is shown at the moment, in neod's words; null while listening or off. */
+	/** Why nothing is shown at the moment, or why off left the plugin there, in neod's words; else null. */
 	note: z.string().nullable(),
 });
 export type SshServerClaude = z.infer<typeof SshServerClaude>;
