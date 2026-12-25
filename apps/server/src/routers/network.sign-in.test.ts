@@ -819,7 +819,13 @@ describe("an app that is told who signed in", () => {
 			})
 			.run();
 		if (tellApp)
-			db.insert(appPublic).values({ hostnameId: "p1", tellApp }).run();
+			db.insert(appPublic)
+				.values({
+					hostnameId: "p1",
+					tellApp,
+					confirmedTarget: `machine:${MACHINE}:80`,
+				})
+				.run();
 	}
 
 	test("switching that off takes the owner's step, and the step says why", async () => {

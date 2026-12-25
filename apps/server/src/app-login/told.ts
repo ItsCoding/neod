@@ -1,4 +1,5 @@
 import {
+	DEFAULT_LOGIN_POLICY,
 	type GatewayRoute,
 	NeoError,
 	ownerSlotOf,
@@ -13,7 +14,8 @@ import { otherNeodsOf } from "../gateway/other-neod.js";
 import { type Opening, sameOwner } from "../gateway/routes.js";
 import { storedClient } from "./clients.js";
 import { guestsOf } from "./guest-access.js";
-import { publicName } from "./public-names.js";
+import { identityHeld } from "./ports.js";
+import { publicName, targetOf } from "./public-names.js";
 
 // Where an app is told who signed in. Such an app may take a request without a name for its owner's, so a second way to it
 // that tells none is the owner's to open: at a home address as at a public name.
@@ -105,6 +107,8 @@ export interface Told {
 	/** The label at home, or the hostname of a public name. */
 	at: string;
 	home: boolean;
+	/** It is set to tell and is held: a word about its ports is missing, or it has a direct port. */
+	held?: boolean;
 }
 
 /**
@@ -119,7 +123,7 @@ export function toldAt(
 ): Told | null {
 	if (!place) return null;
 	const home = homeAt(db, routes, place, self.owner);
-	if (home !== null) return { at: home, home: true };
+	if (home !== null) return { ...home, home: true };
 	const row = db
 		.select()
 		.from(publicHostname)
@@ -129,19 +133,39 @@ export function toldAt(
 			const there = publicPlace({ ...row, host: row.machineHost });
 			return there !== null && samePlace(place, there);
 		});
-	return row ? { at: row.hostname, home: false } : null;
+	if (!row) return null;
+	return { at: row.hostname, home: false, held: nameHeld(db, row) };
 }
+
+/** Whether a name that is set to tell does not now. */
+function nameHeld(db: Db, row: typeof publicHostname.$inferSelect): boolean {
+	const owner: RouteOwner =
+		row.kind === "machine"
+			? { kind: "machine", uuid: row.machineId ?? "" }
+			: { kind: "stack", id: row.stackId ?? "" };
+	return (
+		identityHeld(db, owner, {
+			policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+			portsConfirmed: publicName(db, row.id).confirmedTarget === targetOf(row),
+		}) !== null
+	);
+}
+
+const homeHeld = (db: Db, owner: RouteOwner): boolean => {
+	const stored = storedClient(db, owner);
+	return stored !== null && identityHeld(db, owner, stored) !== null;
+};
 
 const tells = (db: Db, owner: RouteOwner) =>
 	storedClient(db, owner)?.policy.tellApp === true;
 
-/** The label of the home address with sign-in that tells the app at `place`. */
+/** The home address with sign-in that tells the app at `place`. */
 function homeAt(
 	db: Db,
 	routes: readonly GatewayRoute[],
 	place: AppPlace,
 	self: RouteOwner | undefined,
-): string | null {
+): { at: string; held: boolean } | null {
 	if (place.stack !== undefined) {
 		// the rows, not the routes: a name has its row before the gateway has its route
 		const rows = db
@@ -156,35 +180,37 @@ function homeAt(
 				),
 			)
 			.all();
-		return (
-			rows.find((row) => {
-				const owner = {
-					kind: "stack",
-					id: row.stackId,
-					slot: row.id,
-				} as const;
-				return !(self && sameOwner(owner, self)) && tells(db, owner);
-			})?.label ?? null
+		const ownerOf = (row: (typeof rows)[number]) =>
+			({ kind: "stack", id: row.stackId, slot: row.id }) as const;
+		const found = rows.find(
+			(row) =>
+				!(self && sameOwner(ownerOf(row), self)) && tells(db, ownerOf(row)),
 		);
+		return found
+			? { at: found.label, held: homeHeld(db, ownerOf(found)) }
+			: null;
 	}
 	const marked = otherNeodsOf(db, routes);
-	return (
-		routes.find((route) => {
-			if (route.auth !== "login" || marked.has(route.id)) return false;
-			if (route.owner.kind !== "machine" && route.owner.kind !== "app")
-				return false;
-			if (self && sameOwner(route.owner, self)) return false;
-			const there = homePlace(db, route);
-			return (
-				there !== null && samePlace(place, there) && tells(db, route.owner)
-			);
-		})?.label ?? null
-	);
+	const found = routes.find((route) => {
+		if (route.auth !== "login" || marked.has(route.id)) return false;
+		if (route.owner.kind !== "machine" && route.owner.kind !== "app")
+			return false;
+		if (self && sameOwner(route.owner, self)) return false;
+		const there = homePlace(db, route);
+		return there !== null && samePlace(place, there) && tells(db, route.owner);
+	});
+	return found ? { at: found.label, held: homeHeld(db, found.owner) } : null;
 }
+
+/** What is so at the telling address. */
+const toldAbout = (told: Told): string =>
+	told.held
+		? `${told.at} is set to tell the app who signed in`
+		: `At ${told.at} the app knows who is there`;
 
 /** What the step says of a way beside `told` that names nobody. */
 export const toldSentence = (told: Told, at: string): string =>
-	`At ${told.at} the app knows who is there. At ${at} neod tells it no name, and it may treat a visitor as its owner`;
+	`${toldAbout(told)}. At ${at} neod tells it no name, and it may treat a visitor as its owner`;
 
 /** The owner's step for a way to `place` that tells nobody, named `at`; null: nothing tells the app there. */
 export function toldOpening(
@@ -245,9 +271,15 @@ export function assertGuestIsNamed(
 		route.auth === "login"
 			? `Switch "Tell the app" on at ${route.label} too`
 			: `Give ${route.label} the sign-in with "Tell the app" first`;
+	// while it is held, telling here too may be refused for what holds it: switching it off there is the other way
+	const ways = [
+		way,
+		...(told.held ? [`or ${switchOff(told)}`] : []),
+		...(has ? [`or take ${route.label} from them`] : []),
+	].join(", ");
 	throw new NeoError(
 		"INVALID",
-		`At ${told.at} the app knows who is there. At ${route.label} neod tells it no name, and it may treat a guest as its owner. ${way}${has ? `, or take ${route.label} from them` : ""}.`,
+		`${toldAbout(told)}. At ${route.label} neod tells it no name, and it may treat a guest as its owner. ${ways}.`,
 	);
 }
 
@@ -314,7 +346,7 @@ export function assertMarkMayGo(
 	if (!told) return;
 	throw new NeoError(
 		"INVALID",
-		`At ${told.at} the app knows who is there. Without the mark neod tells ${route.label} no name, and a guest has it, whom the app may treat as its owner. Take ${route.label} from the guests first (sudo neo app-login guest take <short name> ${route.label}), or ${switchOff(told)}.`,
+		`${toldAbout(told)}. Without the mark neod tells ${route.label} no name, and a guest has it, whom the app may treat as its owner. Take ${route.label} from the guests first (sudo neo app-login guest take <short name> ${route.label}), or ${switchOff(told)}.`,
 	);
 }
 

@@ -290,6 +290,7 @@ const toldHome = (id = "music", over: Parameters<typeof home>[1] = {}) => {
 			name: id,
 			policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
 			enabled: true,
+			portsConfirmed: true,
 		},
 	);
 };
@@ -312,6 +313,7 @@ const tellingApp = () =>
 		name: "wiki",
 		policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
 		enabled: true,
+		portsConfirmed: true,
 	});
 
 describe("beside a home address that tells the app", () => {
@@ -843,7 +845,13 @@ describe("a told app is not left without a name", () => {
 				createdAt: 1,
 			})
 			.run();
-		db.insert(appPublic).values({ hostnameId: "vm1", tellApp: true }).run();
+		db.insert(appPublic)
+			.values({
+				hostnameId: "vm1",
+				tellApp: true,
+				confirmedTarget: `machine:${MACHINE}:3000`,
+			})
+			.run();
 		const state = (over: Partial<PublicState> = {}): PublicState => ({
 			id: null,
 			kind: "machine",

@@ -1827,6 +1827,7 @@ describe("neod app-login guest", () => {
 				name: label,
 				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
 				enabled: true,
+				portsConfirmed: true,
 			});
 		await f.guest("give", "robin", "nas");
 		await f.guest("off", "robin");

@@ -385,7 +385,7 @@ describe("guests from the panel", () => {
 	});
 
 	/** `immich` and `grafana` lead to one app here; this address tells it who signed in. */
-	const tellsAt = (machine: 1 | 2, label: string) =>
+	const tellsAt = (machine: 1 | 2, label: string, portsConfirmed = true) =>
 		saveClient(
 			db,
 			T0,
@@ -397,8 +397,21 @@ describe("guests from the panel", () => {
 				name: label,
 				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
 				enabled: true,
+				portsConfirmed,
 			},
 		);
+
+	test("where the telling address is held, the refusal says what is so and names switching it off", async () => {
+		immich();
+		const other = grafana();
+		const { id } = await added();
+		// nobody has said yet that only neod reaches this machine
+		tellsAt(1, "immich", false);
+		confirm();
+		await expect(guests().give({ id, app: other })).rejects.toThrow(
+			'immich is set to tell the app who signed in. At grafana neod tells it no name, and it may treat a guest as its owner. Switch "Tell the app" on at grafana too, or switch "Tell the app" off at immich.',
+		);
+	});
 
 	test("an address that tells nothing is not given beside one that tells the app", async () => {
 		const app = immich();

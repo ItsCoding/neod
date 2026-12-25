@@ -5,7 +5,6 @@ import {
 	NeoError,
 	openings,
 	type Reach,
-	type RouteOwner,
 	type SignInSet,
 	type SignInSettings,
 } from "@neo/shared";
@@ -13,7 +12,7 @@ import type { Db } from "../db/open.js";
 import { otherNeodsOf } from "../gateway/other-neod.js";
 import { saveClient, storedClient } from "./clients.js";
 import { assertGuests, GUESTS_GET_IN, guestsOf } from "./guest-access.js";
-import { directPorts } from "./ports.js";
+import { directPorts, type Held, identityHeld } from "./ports.js";
 import {
 	besideSentence,
 	publicForAnyone,
@@ -29,23 +28,7 @@ import {
 
 // What an address's sign-in may be set to, and what a change opens.
 
-/** Why an app that should be told who signed in is not: null when nothing stands against telling it. */
-export type Held =
-	{ reason: "direct-port"; ports: number[] } | { reason: "unconfirmed" };
-
-export function identityHeld(
-	db: Db,
-	owner: RouteOwner,
-	client: { policy: LoginPolicy; portsConfirmed: boolean },
-): Held | null {
-	if (!client.policy.tellApp) return null;
-	const found = directPorts(db, owner);
-	if (!found.seen)
-		return client.portsConfirmed ? null : { reason: "unconfirmed" };
-	return found.ports.length > 0
-		? { reason: "direct-port", ports: found.ports }
-		: null;
-}
+export { type Held, identityHeld };
 
 export function signInSettings(db: Db, route: GatewayRoute): SignInSettings {
 	const stored = storedClient(db, route.owner);
