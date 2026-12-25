@@ -270,6 +270,39 @@ describe("GuestPage", () => {
 		expect(document.body.textContent).not.toContain("signed out everywhere");
 	});
 
+	it("does not say a removed passkey signs that device out of a public address", async () => {
+		stored = [guest({ behindAccess: true })];
+		const { user } = show();
+		await click(user, "Remove Robin’s phone");
+		expect(
+			await screen.findByText(
+				"Robin can no longer sign in with it, and that device is signed out. At a public address Cloudflare decides who gets in; this does not end it there. It is their only passkey: they will need a new link.",
+			),
+		).toBeTruthy();
+	});
+
+	it("says what it knows of sign-ins as neod's own, and what home and Tailscale still open", async () => {
+		stored = [guest({ apps: [SPOTIFY], sessions: [], behindAccess: true })];
+		const first = show();
+		expect(await screen.findByText("Not signed in at neod.")).toBeTruthy();
+		expect(screen.queryByText("Not signed in anywhere.")).toBeNull();
+		first.unmount();
+
+		stored = [guest({ apps: [SPOTIFY], signedIn: true, behindAccess: true })];
+		const { user } = show();
+		expect(
+			await screen.findByText(
+				"At home and over Tailscale their apps open in that browser without a passkey, until you sign them out everywhere.",
+			),
+		).toBeTruthy();
+		await click(user, "Sign out of spotify");
+		expect(
+			await screen.findByText(
+				"At home and over Tailscale, spotify opens again without a passkey until you sign Robin out everywhere.",
+			),
+		).toBeTruthy();
+	});
+
 	it("does not call an app gone before the list of apps is read", async () => {
 		stored = [guest({ apps: [SPOTIFY], sessions: [] })];
 		mocks.apps.mockReturnValue(new Promise(() => {}));

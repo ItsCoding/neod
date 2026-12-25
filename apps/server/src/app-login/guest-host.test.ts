@@ -538,8 +538,15 @@ describe("a guest's own page", () => {
 
 	test("beside a public name behind Cloudflare Access, no page promises that a sign-out ends it there", async () => {
 		const w = await world();
-		const { browser } = await joined(w);
+		const { id, browser } = await joined(w);
+		// a second passkey, so that the page offers to remove one
+		await acceptInvitation(
+			browser,
+			w.guests.newLink(id, {}).secret,
+			createSoftAuthenticator(),
+		);
 		const note = "At a public address Cloudflare decides who gets in";
+		const removal = "and that device is signed out.";
 		const pages = () =>
 			Promise.all(
 				["/", "/signout"].map(
@@ -561,6 +568,9 @@ describe("a guest's own page", () => {
 			})
 			.run();
 		const [own, asks] = await pages();
+		expect(own).toContain(
+			`${removal} At a public address Cloudflare decides who gets in; this does not end it there.</p>`,
+		);
 		expect(own).toContain(note);
 		expect(own).not.toContain("every app");
 		expect(asks).toContain(note);

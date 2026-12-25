@@ -407,7 +407,9 @@ function Guest({ guest }: { guest: GuestView }) {
 														grant: s.grant,
 													}),
 												`${first} is signed out of ${app.label}`,
-												`${app.label} opens again without a passkey until you sign ${first} out everywhere.`,
+												guest.behindAccess
+													? `At home and over Tailscale, ${app.label} opens again without a passkey until you sign ${first} out everywhere.`
+													: `${app.label} opens again without a passkey until you sign ${first} out everywhere.`,
 											)
 										}
 									>
@@ -423,13 +425,21 @@ function Guest({ guest }: { guest: GuestView }) {
 							<div className="gs-main">
 								<b>Signed in at the sign-in page</b>
 								<span>
-									In that browser their apps open without a passkey, until you
-									sign them out everywhere.
+									{guest.behindAccess
+										? "At home and over Tailscale their apps open in that browser without a passkey, until you sign them out everywhere."
+										: "In that browser their apps open without a passkey, until you sign them out everywhere."}
 								</span>
 							</div>
 						</li>
 					) : guest.sessions.length === 0 ? (
-						<Row text="Not signed in anywhere." />
+						// what Cloudflare holds for them, neod cannot see
+						<Row
+							text={
+								guest.behindAccess
+									? "Not signed in at neod."
+									: "Not signed in anywhere."
+							}
+						/>
 					) : null}
 				</ul>
 			</Card>
@@ -556,7 +566,7 @@ function Guest({ guest }: { guest: GuestView }) {
 				open={asking?.what === "key"}
 				onOpenChange={(open) => !open && setAsking(null)}
 				title={`Remove “${asking?.what === "key" ? asking.name : ""}”?`}
-				message={`${first} can no longer sign in with it, and that device is signed out.${guest.passkeys.length === 1 ? " It is their only passkey: they will need a new link." : ""}`}
+				message={`${first} can no longer sign in with it, and that device is signed out.${guest.behindAccess ? " At a public address Cloudflare decides who gets in; this does not end it there." : ""}${guest.passkeys.length === 1 ? " It is their only passkey: they will need a new link." : ""}`}
 				confirmLabel="Remove passkey"
 				danger
 				onConfirm={() =>

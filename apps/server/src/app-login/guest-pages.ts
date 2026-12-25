@@ -222,7 +222,9 @@ export function ownPage(of: OwnPage): Page {
 				dialog(
 					`remove-${at}`,
 					`Remove “${safe(key.name)}”?`,
-					"You can no longer sign in with it, and that device is signed out.",
+					of.access
+						? "You can no longer sign in with it, and that device is signed out. At a public address Cloudflare decides who gets in; this does not end it there."
+						: "You can no longer sign in with it, and that device is signed out.",
 					button(
 						`data-remove="${safe(key.id)}"`,
 						"Remove passkey",
