@@ -1,4 +1,4 @@
-import { RECORD_MODELS, type RecordModel } from "@neo/shared";
+import { RECORD_MODELS, type RecordModel, roomFor } from "@neo/shared";
 import {
 	type AdapterFactory,
 	type AdapterPayload,
@@ -9,8 +9,10 @@ import { NeodUnavailable, type SignInApi } from "./api-client.js";
 // The provider writes a record for every anonymous call and never cleans up. So what is nobody's stays here, in memory and
 // with a limit: every sign-in in progress, and every session before somebody signed in. The rest goes to neod.
 
-/** How many records of nobody are kept; the oldest goes first. */
+/** How many records of nobody are kept, in all and of one network; what happens when full is `roomFor`'s to say. */
 export const MEMORY_RECORDS_MAX = 1000;
+export const MEMORY_RECORDS_PER_NETWORK = 100;
+const QUIET = 10;
 
 const inNeod = (name: string): name is RecordModel =>
 	(RECORD_MODELS as readonly string[]).includes(name);
@@ -23,7 +25,24 @@ export class NeodFull extends NeodUnavailable {
 	}
 }
 
+/** No room for one more sign-in of this network. */
+export class SignInsFull extends NeodUnavailable {
+	constructor() {
+		super();
+		this.name = "SignInsFull";
+	}
+}
+
+export interface Memory {
+	max?: number;
+	perNetwork?: number;
+	quiet?: number;
+	/** The network of the request being answered. */
+	network?: () => string;
+}
+
 interface Held {
+	network: string;
 	model: string;
 	payload: AdapterPayload;
 	until: number;
@@ -31,8 +50,13 @@ interface Held {
 
 export function createAdapter(
 	api: Pick<SignInApi, "client" | "records">,
-	memory: { max: number } = { max: MEMORY_RECORDS_MAX },
+	memory: Memory = {},
 ): AdapterFactory {
+	const limits = {
+		max: memory.max ?? MEMORY_RECORDS_MAX,
+		perNetwork: memory.perNetwork ?? MEMORY_RECORDS_PER_NETWORK,
+		quiet: memory.quiet ?? QUIET,
+	};
 	/** In the order written, so the first is the oldest. */
 	const held = new Map<string, Held>();
 	const key = (model: string, id: string) => `${model} ${id}`;
@@ -49,14 +73,26 @@ export function createAdapter(
 		expiresIn: number,
 	) => {
 		const at = key(model, id);
+		const there = live(at);
+		const network = there?.network ?? memory.network?.() ?? "";
+		if (!there) {
+			for (const [other, row] of held)
+				if (row.until <= Date.now()) held.delete(other);
+			const room = roomFor(
+				[...held].map(([other, row]) => [other, row.network] as const),
+				network,
+				limits,
+			);
+			if (room === "no") throw new SignInsFull();
+			if (room !== "yes") held.delete(room.drop);
+		}
 		held.delete(at);
 		held.set(at, {
 			model,
+			network,
 			payload: structuredClone(payload),
 			until: Date.now() + expiresIn * 1000,
 		});
-		while (held.size > memory.max)
-			held.delete(held.keys().next().value as string);
 	};
 
 	return (model) => ({

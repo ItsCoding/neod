@@ -1,6 +1,6 @@
 import { errors } from "oidc-provider";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createAdapter, MEMORY_RECORDS_MAX } from "./adapter.js";
+import { createAdapter, MEMORY_RECORDS_MAX, SignInsFull } from "./adapter.js";
 import { NeodUnavailable } from "./api-client.js";
 import { fakeNeod, ONE } from "./test-support.js";
 
@@ -46,16 +46,67 @@ describe("where the provider's records go", () => {
 		});
 	});
 
-	test("the 1001st pushes out the oldest", async () => {
+	test("full, a newcomer of the only network is refused and nobody is pushed out", async () => {
 		expect(MEMORY_RECORDS_MAX).toBe(1000);
-		const { adapter, state } = setup();
+		const { adapter, state } = setup(3);
 		const interaction = adapter("Interaction");
-		for (let i = 0; i <= MEMORY_RECORDS_MAX; i++)
+		for (let i = 0; i < 3; i++)
 			await interaction.upsert(`i${i}`, { jti: `i${i}` }, 600);
-		expect(await interaction.find("i0")).toBeUndefined();
-		expect(await interaction.find("i1")).toEqual({ jti: "i1" });
-		expect(await interaction.find(`i${MEMORY_RECORDS_MAX}`)).toBeDefined();
+		await expect(
+			interaction.upsert("i3", { jti: "i3" }, 600),
+		).rejects.toBeInstanceOf(SignInsFull);
+		expect(await interaction.find("i0")).toEqual({ jti: "i0" });
+		// one that is under way goes on
+		await interaction.upsert("i0", { jti: "i0", step: 2 }, 600);
+		expect(await interaction.find("i0")).toEqual({ jti: "i0", step: 2 });
 		expect(state.calls).toEqual([]);
+	});
+
+	test("one network cannot push out the sign-ins of others", async () => {
+		const neod = fakeNeod();
+		let network = "";
+		const interaction = createAdapter(neod.api, {
+			max: 10,
+			perNetwork: 8,
+			quiet: 2,
+			network: () => network,
+		})("Interaction");
+		const start = (from: string, id: string) => {
+			network = from;
+			return interaction.upsert(id, { jti: id }, 600);
+		};
+		await start("home", "mine");
+		for (let i = 0; i < 8; i++) await start("flood", `f${i}`);
+		// a network holds so many and no more, also while there is room
+		await expect(start("flood", "f8")).rejects.toBeInstanceOf(SignInsFull);
+		await start("cafe", "theirs");
+		// full: the busiest network's newcomer is refused, a quiet one gets the place of the busiest one's oldest
+		await expect(start("flood", "f9")).rejects.toBeInstanceOf(SignInsFull);
+		await start("train", "new");
+		expect(await interaction.find("f0")).toBeUndefined();
+		for (const id of ["mine", "theirs", "new", "f1"])
+			expect(await interaction.find(id), id).toBeDefined();
+	});
+
+	test("full of networks that hold little, nobody is pushed out", async () => {
+		const neod = fakeNeod();
+		let network = "";
+		const interaction = createAdapter(neod.api, {
+			max: 4,
+			perNetwork: 8,
+			quiet: 2,
+			network: () => network,
+		})("Interaction");
+		for (let i = 0; i < 4; i++) {
+			network = `n${i}`;
+			await interaction.upsert(`i${i}`, { jti: `i${i}` }, 600);
+		}
+		network = "late";
+		await expect(
+			interaction.upsert("x", { jti: "x" }, 600),
+		).rejects.toBeInstanceOf(SignInsFull);
+		for (let i = 0; i < 4; i++)
+			expect(await interaction.find(`i${i}`)).toBeDefined();
 	});
 
 	test("a record in memory ends with its time", async () => {

@@ -71,6 +71,7 @@ export * from "./rows.js";
 export * from "./settings.js";
 export * from "./signin.js";
 export * from "./signin-provider.js";
+export * from "./signin-room.js";
 export * from "./sleep.js";
 export * from "./snapshot-access.js";
 export * from "./snapshot-paths.js";
