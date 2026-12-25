@@ -266,6 +266,7 @@ const OPEN_ROUTES = new Map<string, number>([
 		"POST",
 		"/passkey/options",
 		"/passkey/verify",
+		"/signed-in",
 		"/event",
 	),
 	...answers("signin-api", 404, "GET POST", "/no-such-address"),
