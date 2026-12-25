@@ -436,7 +436,7 @@ The index keeps one file per project, one for all facts and one for all Assistan
 files and takes its facts out of the shared one; a damaged file costs that part of the index only, which neod then makes
 again from what it stores. A large project gets a faster index for the search by
 meaning, made in the background. As measured on a test machine with a million pieces (many years of heavy use): a search
-over all projects took about 0.1 s, at worst 0.5 s, the index took about 3.7 GB of disk, and building it again from
+over all projects took about 0.2 s, at worst 0.7 s, the first one after a start about 3 s, the index took about 3.7 GB of disk, and building it again from
 vectors already made about 10 minutes.
 
 The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.

@@ -117,14 +117,14 @@ export const SQLITE_PER_PROJECT = {
  * shared model: IVF with about the square root of the pieces as buckets, trained on 100 pieces per bucket, and "opq"
  * ("if using modern embeddings from a neural network, use opq") with codes of 32 bytes (the recommended start). vec1 does
  * not rank again on its own; `rerank × k` are ranked by the full vectors, the documentation's "usually essential", its
- * example being 100 for 10. `nprobe` is vec1's default share of buckets looked at.
+ * example being 100 for 10; more of both found clearly more in a large project (see `RERANK` in memory/index/vec1.ts).
  */
 export const VEC1 = {
 	trainRows: 20_000,
 	quantizer: "opq",
 	codesize: 32,
-	rerank: 10,
-	nprobe: 0.05,
+	rerank: 100,
+	nprobe: 0.3,
 	trainThreads: 4,
 };
 

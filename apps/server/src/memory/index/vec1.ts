@@ -23,9 +23,12 @@ export const VEC1_EXTENSION = fileURLToPath(
 const TRAIN_ROWS = 20_000;
 /** vec1 refuses to train on fewer. */
 const MIN_TRAIN_ROWS = 512;
-/** Candidates ranked again for each result asked for, and the share of the buckets looked at. */
-const RERANK = 10;
-const PROBE = 0.05;
+/**
+ * Candidates ranked again for each result asked for, and the share of the buckets looked at. Measured with a million pieces: in a
+ * project of 300,000 these find 94 % of the exact ten nearest (10 and 0.05, vec1's own share, find 69 %) for 5 ms more.
+ */
+const RERANK = 100;
+const PROBE = 0.3;
 /** A number of buckets that is all of any index. */
 const ALL_BUCKETS = 65_536;
 const FLAT = '{index: "flat", distance: "cos"}';
