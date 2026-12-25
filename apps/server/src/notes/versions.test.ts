@@ -389,6 +389,36 @@ describe("what is kept", () => {
 		);
 	});
 
+	test("a line inside a tab that goes with text the removing device never had is kept first", async () => {
+		const env = await setup();
+		const tabs = {
+			type: "tabs",
+			children: [{ type: "tab", children: [p("shopping"), p("other")] }],
+		};
+		const id = env.seed([p("title"), tabs as never, p("end")]);
+		const desk = await env.app.open(id);
+		const phone = await env.app.open(id);
+		await vi.waitFor(() => expect(shown(phone)).toHaveLength(3));
+		await phone.cut();
+		const tab = block(desk, 1).toDelta()[0].insert as Y.XmlText;
+		const line = tab.toDelta()[0].insert as Y.XmlText;
+		line.insert(line.length, ": bread");
+		await env.until(id, (c) => expect(JSON.stringify(c)).toContain(": bread"));
+		const kept = await env.list(id);
+		env.later(1);
+		(block(phone, 1).toDelta()[0].insert as Y.XmlText).delete(0, 1);
+		await env.app.open(id, phone.doc);
+		await env.until(id, (c) =>
+			expect(JSON.stringify(c)).not.toContain("shopping"),
+		);
+		const list = await env.list(id);
+		expect(list).toHaveLength(kept.length + 1);
+		expect(list[0]?.reason).toBe("deletion");
+		expect(JSON.stringify((await env.contentsOf(id))[0])).toContain(
+			"shopping: bread",
+		);
+	});
+
 	test("a line that goes as the removing device saw it keeps nothing more", async () => {
 		const env = await setup();
 		const id = env.seed([p("title"), p("shopping"), p("end")]);

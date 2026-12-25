@@ -483,38 +483,39 @@ const contains = (has: Vector, wanted: Iterable<[number, number]>) => {
 };
 
 /**
- * Whether these deletions take away a line that holds something they do not name: somebody's text that the removing tab
- * never saw would go with it. (The server asks the same of a socket's update, version-keeper.ts.)
+ * Whether these deletions take away a block, at any depth (a line in a tab or a table cell, a whole tab), that holds
+ * something they do not name: somebody's text that the removing tab never saw would go with it. (The server asks the
+ * same of a socket's update, version-keeper.ts.)
  */
 function takesUnseen(
 	doc: Y.Doc,
 	ds: ReturnType<typeof Y.decodeUpdate>["ds"],
 ): boolean {
+	if (ds.clients.size === 0) return false;
+	const spans = spansOf(
+		[...ds.clients].flatMap(([client, items]) =>
+			items.map((d) => ({ client, clock: d.clock, end: d.clock + d.len })),
+		),
+	);
 	const named = ({ client }: Y.ID, clock: number) =>
-		ds.clients
-			.get(client)
-			?.some((r) => r.clock <= clock && clock < r.clock + r.len);
-	const holdsUnseen = (type: Y.AbstractType<unknown>): boolean => {
+		covers(spans, { client, clock, end: clock + 1 });
+	// What goes: all of it must be named. What stays: only its blocks are looked into.
+	const look = (type: Y.AbstractType<unknown>, goes: boolean): boolean => {
 		for (let item = type._start; item; item = item.right) {
 			if (item.deleted || !item.countable) continue;
 			const { id, length } = item;
-			if (!named(id, id.clock) || !named(id, id.clock + length - 1))
+			if (goes && !(named(id, id.clock) && named(id, id.clock + length - 1)))
 				return true;
 			if (
 				item.content instanceof Y.ContentType &&
-				holdsUnseen(item.content.type)
+				look(item.content.type, goes || named(id, id.clock))
 			)
 				return true;
 		}
 		return false;
 	};
-	const top = doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
-	for (let item = top._start; item; item = item.right) {
-		if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
-		if (named(item.id, item.id.clock) && holdsUnseen(item.content.type))
-			return true;
-	}
-	return false;
+	const page = doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
+	return look(page as unknown as Y.AbstractType<unknown>, false);
 }
 
 /**
