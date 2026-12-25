@@ -42,6 +42,7 @@ import {
 	memorySession,
 	memoryUsage,
 } from "../../db/schema.js";
+import { ofComputers } from "../import/devices.js";
 import type { FactKeys } from "../keys.js";
 
 // What computers report about their work: tokens, limit readings, commits and pull requests, and the owner's notes. Subjects,
@@ -473,6 +474,8 @@ export function createActivity(deps: {
 			.from(memorySession)
 			.where(
 				and(
+					// imported web chats are no work of the timeline
+					ofComputers(),
 					lt(memorySession.startedAt, range.to),
 					gte(memorySession.lastAt, range.from),
 					range.project === undefined

@@ -36,6 +36,7 @@ import {
 } from "../../db/schema.js";
 import { heldBack } from "../facts/permission.js";
 import type { Facts } from "../facts/store.js";
+import { ofComputers } from "../import/devices.js";
 import type {
 	Activity,
 	ActivityRange,
@@ -406,6 +407,7 @@ export function createActivityViews(deps: {
 			db
 				.select({ at: sql<number | null>`min(${memorySession.startedAt})` })
 				.from(memorySession)
+				.where(ofComputers())
 				.get(),
 			db
 				.select({ at: sql<number | null>`min(${memoryUsage.at})` })
