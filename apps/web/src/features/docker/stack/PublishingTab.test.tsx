@@ -975,6 +975,21 @@ describe("PublishingTab: a change that would open an app beside its sign-in", ()
 			},
 		},
 		{
+			change: "removing an internal name",
+			call: mocks.removeInternal,
+			act: async (user: ReturnType<typeof userEvent.setup>) => {
+				mocks.get.mockResolvedValue({ ...EXPOSURE, internal: TWO_NAMES });
+				renderTab();
+				const second = await itemOf("webapp-api.lab.example.org");
+				await user.click(
+					within(second).getByRole("button", { name: "Remove" }),
+				);
+				await user.click(
+					await screen.findByRole("button", { name: "Remove address" }),
+				);
+			},
+		},
+		{
 			change: "removing a public name",
 			call: mocks.remove,
 			act: async (user: ReturnType<typeof userEvent.setup>) => {

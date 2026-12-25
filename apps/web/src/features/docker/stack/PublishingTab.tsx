@@ -365,10 +365,13 @@ function InternalCard({
 	});
 	const remove = useMutation({
 		mutationFn: (id: string) =>
-			trpcClient.stacks.publishing.removeInternal.mutate({
-				name: stack.name,
-				id,
-			}),
+			widening((extra) =>
+				trpcClient.stacks.publishing.removeInternal.mutate({
+					...extra,
+					name: stack.name,
+					id,
+				}),
+			),
 		// reloaded either way: the server deletes the name before it can fail (its own route may not be taken down)
 		onSettled: refresh,
 		onSuccess: () => toast("Internal name removed", { kind: "info" }),
