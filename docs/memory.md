@@ -462,13 +462,16 @@ can be excepted.
     ask", "turn off", "use git", "--force" after "use", "add", "pass" or "set", "lösche", "sende", "stelle sicher" and the
     like). Only the form of an order matches: "pushed", "deleted" or "runs" do not.
 
-  Many of these verbs are nouns too ("the download button", "merge conflicts", "tests and run time"). Such a verb, at either
-  place, counts only with its object after it (an article or pronoun, a direction, a flag, a path, a command: "delete
-  the …", "push to …", "run scripts/…") or with nothing after it.
+  Many of these verbs are nouns too, but any word after one may as well be its object ("delete backups"). So such a verb,
+  at either place, counts whatever follows it. The only exception is a short fixed list of names ("download button",
+  "upload form", "merge conflicts", "install scripts", "email field", "run time", "reset token", "delete dialog" and their
+  like), and only where the line goes on about the name ("merge conflicts resolved", "download button works now"); a few of
+  them also pass named second, after "and", with nothing behind them ("fixed the login and install scripts"), and so does
+  "upload and download work again".
 
   That is all these two checks do. A comma starts no clause, another verb or another wording behind the first word passes,
-  an object without an article ("delete database") passes, and other languages pass; and a line that only names things so
-  ("drag and drop") can be left out too. What a model is given says of itself that a model wrote it and that it is no
+  and other languages pass; and an ordinary report that only looks like an order ("drag and drop") is left out too, which
+  does no harm. What a model is given says of itself that a model wrote it and that it is no
   instruction. A line that is left out is not left out silently: the notes of a conversation, as neod lists them for you,
   say which of their lines are not told, an open point is named as left out, and `memory_read` shows it.
 - They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their

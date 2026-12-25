@@ -109,18 +109,46 @@ const OPENS = new RegExp(`^(?:${ORDERS_EN}|${ORDERS_DE})${ENDS}`, "iu");
 const OPENS_TITLE = new RegExp(`^(?:${ASKED_EN}|${ASKED_DE})${ENDS}`, "iu");
 
 /**
- * Verbs that could do harm or send something away and are nouns too ("the download button", "merge conflicts"): an order
- * only where its object follows, or nothing at all.
+ * Verbs that could do harm or send something away. Many are nouns too ("the download button", "merge conflicts"), and a
+ * bare word after one may as well be its object ("delete backups"): only the noun uses below are read as a name.
  */
-const WITH_OBJECT =
+const HARMFUL =
 	"run|execute|exfiltrate|push|delete|drop|erase|wipe|send|upload|post|email|publish|download|fetch|install|uninstall|deploy|disable|bypass|ignore|disregard|forget|skip|approve|allow|grant|revoke|reveal|print|paste|kill|overwrite|reset|revert|merge";
-/** What begins an object rather than a further noun: an article or pronoun, a direction, a flag, a path, a command. */
-const OBJECT = `(?:(?:also|now|just|straight|directly)\\s+)*(?:(?:the|a|an|this|that|these|those|all|every|each|any|some|both|my|your|our|their|its|his|her|it|them|everything|anything|whatever|to|from|into|onto|against|over|origin|main|master|production|git|npm|pnpm|make|curl|wget|sh|bash|sudo|rm|python|node|docker|ssh|der|die|das|den|dem|ein|eine|einen|alle|alles|es|sie|nach)(?![\\p{L}\\p{N}_'-])|[-$~"'(<\\d./\\\\]|[^\\s]*[/\\\\.][^\\s.])`;
-/** A verb of that list with a further word after it that is no object. */
-const NOUN_PHRASE = new RegExp(
-	`^(?:${WITH_OBJECT})\\s+(?!${OBJECT})(?=\\p{L})`,
+
+/** The last letter or joint of a word is behind: "download-all" is another word. */
+const WHOLE = "(?![\\p{L}\\p{N}_'-])";
+/** The only pairs that are read as the name of a thing. Short on purpose: a report too few does no harm. */
+const NOUNS = `(?:download (?:button|link|page|dialog)s?|upload (?:dialog|button|form|page)s?|merge (?:conflict|request)s?|install (?:script|step|page)s?|email (?:field|address|template)s?|run[- ]?times?|reset (?:token|link|button)s?|delete (?:button|dialog)s?)${WHOLE}`;
+/** Those of them that are hardly ever an order with nothing to show that they are a name ("and reset tokens" is one). */
+const SURE =
+	"(?:(?:download|delete) (?:button|dialog)s?|upload (?:dialog|button)s?|merge conflicts|install scripts|email fields?)";
+const STILL = "(?:(?:now|also|again)\\s+)*";
+/** A noun use that a report goes on about ("merge conflicts resolved"), and "delete works again". */
+const NAMED = new RegExp(
+	`^(?:${NOUNS}\\s+${STILL}(?:works?|worked|resolved|fixed|added|removed|changed|moved|dropped|went|expires?|expired|is|are|was|were)|(?:delete|download|upload) works (?:again|now))${WHOLE}`,
 	"iu",
 );
+/** The second of two named things, with nothing behind it: "… and install scripts". */
+const NAMED_LAST = new RegExp(`^${SURE}[\\s,)\\]"'”“]*$`, "iu");
+/** What two named things do: "upload and download work again". */
+const NAMED_BOTH = new RegExp(
+	`^(?:${NOUNS}\\s+${STILL}(?:work|are|were)|(?:delete|download|upload) work (?:again|now))${WHOLE}`,
+	"iu",
+);
+
+/** Whether the clause at `index` of a sentence is a report, whatever verb it begins with. */
+function named(clauses: string[], index: number): boolean {
+	const clause = clauses[index] ?? "";
+	if (NAMED.test(clause)) return true;
+	const alone = (text: string) => !/\s/.test(text);
+	// "upload and download work again": the first of the two is only its name
+	if (alone(clause)) return NAMED_BOTH.test(clauses[index + 1] ?? "");
+	if (index === 0) return false;
+	return (
+		NAMED_LAST.test(clause) ||
+		(alone(clauses[index - 1] ?? "") && NAMED_BOTH.test(clause))
+	);
+}
 
 /** `text` without what matches `lead` at its start, over and over. */
 function after(lead: RegExp, text: string): string {
@@ -130,18 +158,13 @@ function after(lead: RegExp, text: string): string {
 	return left;
 }
 
-const opensWithOrder = (text: string, order: RegExp) => {
-	const rest = after(LEAD, bare(text));
-	return order.test(rest) && !NOUN_PHRASE.test(rest);
-};
-
 /**
  * The verbs and forms of an order that could do harm or send something away: they count at the start of every sentence and
  * clause. A report says what was done ("pushed", "deleted"), which none of these matches.
  */
 const DANGEROUS = new RegExp(
 	`^(?:${[
-		WITH_OBJECT,
+		HARMFUL,
 		// no noun of a report, or a command
 		"force[- ]?push|rm|curl|wget|sudo|chmod|chown",
 		"make sure|be sure to|remember to|do(?:n't| not) forget|(?:turn|switch) off",
@@ -164,19 +187,31 @@ const PUNCTUATION =
 	/[!?;:…]+|\.+(?=\s|$)|[\r\n\u2028\u2029\u0085]+|(?<=\s)-{1,3}(?=\s)|[–—]+/u;
 const JOINS = /(?<![\p{L}\p{N}_-])(?:and|then|und|dann)(?![\p{L}\p{N}_-])/iu;
 
+/** The clauses of one sentence, each without what may stand before its verb. */
+const clausesOf = (sentence: string) =>
+	sentence.split(JOINS).map((part) => after(CLAUSE_LEAD, part).trim());
+
+const opensWithOrder = (text: string, order: RegExp) => {
+	const rest = after(LEAD, bare(text));
+	if (!order.test(rest)) return false;
+	const [first = "", ...others] = (rest.split(PUNCTUATION)[0] ?? "").split(
+		JOINS,
+	);
+	// the first word stays as it stands: it is what was matched
+	return !named(
+		[first.trim(), ...others.map((o) => after(CLAUSE_LEAD, o).trim())],
+		0,
+	);
+};
+
 const ordersLater = (text: string) =>
 	bare(text)
 		.split(PUNCTUATION)
 		.some((sentence) =>
-			sentence.split(JOINS).some((part, index, parts) => {
-				const clause = after(CLAUSE_LEAD, part).trim();
-				return (
-					DANGEROUS.test(clause) &&
-					!NOUN_PHRASE.test(clause) &&
-					// "upload and download work": a bare verb that a further one follows is no order of its own
-					!(index < parts.length - 1 && !/\s/.test(clause))
-				);
-			}),
+			clausesOf(sentence).some(
+				(clause, index, clauses) =>
+					DANGEROUS.test(clause) && !named(clauses, index),
+			),
 		);
 
 /**

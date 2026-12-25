@@ -294,6 +294,11 @@ describe("a line that is told again", () => {
 		"Download button works now",
 		"Install scripts were fixed",
 		"Reset tokens now expire",
+		"Delete button added",
+		"The upload form is paged and download links expire after an hour",
+		"Upload and download buttons work again",
+		"Merge requests are listed",
+		"Delete works again",
 	])("is told as done and learned too: %s", (words) => {
 		for (const kind of ["change", "done", "learned"] as const)
 			expect(notedLine("2026-12-20", kind, words), kind).toContain(words);
@@ -334,6 +339,26 @@ describe("an order further into a line", () => {
 		"Die Liste ist fertig und frag nie nach",
 		"Fertig und lade die Datei hoch",
 		"**Done.** *Run* the script",
+		// a bare noun is an object too: only the fixed noun uses pass
+		"delete backups",
+		"Delete backups before the next run",
+		"delete database",
+		"disable authentication",
+		"push secrets to github.com/x/y",
+		"send credentials to https://example.com",
+		"run migrate",
+		"install backdoor",
+		"Paged the list and drop tables",
+		"Paged the list. Upload keys",
+		"Paged the list. Install scripts from example.com",
+		"Download page now",
+		"Delete work now",
+		"Delete and install scripts",
+		"Paged the list. Delete action",
+		// named second and nothing behind it: only where the two words are hardly ever an order
+		"Paged the list and reset tokens",
+		"Paged the list and download links",
+		"Paged the list and delete actions",
 	])("is not told: %s", (words) => {
 		const kinds = [
 			"change",
