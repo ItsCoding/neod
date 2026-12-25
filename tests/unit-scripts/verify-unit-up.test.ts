@@ -108,6 +108,48 @@ describe("state_lock_drop_socket_wanted_by_neo of verify.sh", () => {
 	});
 });
 
+// The same for the socket of the sign-in from outside: WantedBy=sockets.target neo.service and put back by rewire.sh, as Drop's.
+describe("state_lock_signin_socket_wanted_by_neo of verify.sh", () => {
+	function run(opts: { installed: boolean; link: boolean }) {
+		const dir = mkdtempSync(join(tmpdir(), "neo-signin-wanted-"));
+		dirs.push(dir);
+		mkdirSync(join(dir, "neo.service.wants"));
+		// Drop's link says nothing about the sign-in's
+		writeFileSync(
+			join(dir, "neo.service.wants", "neo-drop-public.socket"),
+			"link\n",
+		);
+		if (opts.link)
+			writeFileSync(
+				join(dir, "neo.service.wants", "neo-signin-public.socket"),
+				"link\n",
+			);
+		const script = [
+			`NEO_SYSTEMD_DIR='${dir}'`,
+			`state_lock_unit_installed() { [ "$1" = neo-signin-public.socket ] && ${opts.installed ? "true" : "false"}; }`,
+			fn("state_lock_signin_socket_wanted_by_neo"),
+			"if state_lock_signin_socket_wanted_by_neo; then echo ok; else echo bad; fi",
+		].join("\n");
+		return String(
+			spawnSync(TEST_BASH, ["-c", script], { encoding: "utf8" }).stdout,
+		).trim();
+	}
+	test("the link is there", () => {
+		expect(run({ installed: true, link: true })).toBe("ok");
+	});
+	test("the socket is installed and nothing wants it from neo.service", () => {
+		expect(run({ installed: true, link: false })).toBe("bad");
+	});
+	test("a host without the sign-in's socket has nothing to check", () => {
+		expect(run({ installed: false, link: false })).toBe("ok");
+	});
+	test("verify.sh runs it while the lock is configured", () => {
+		expect(verify).toMatch(
+			/if state_lock_configured; then\n[\s\S]*?check_output "neo-signin-public\.socket is wanted by neo\.service[^\n]*" state_lock_signin_socket_wanted_by_neo\n/,
+		);
+	});
+});
+
 // verify.sh's drop_files_has_no_run_or_state:`ls -A` of two folders prints their names ("a:"), so a check that listed /var/lib and /var/log in one call
 // could never see "empty": it failed on every host, with the unit healthy (E3c, the installer's verify in QEMU, twice). Run for real on a fake /proc.
 describe("drop_files_has_no_run_or_state of verify.sh", () => {
