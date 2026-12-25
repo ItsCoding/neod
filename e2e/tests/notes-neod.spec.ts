@@ -1,0 +1,310 @@
+import type { Page } from "@playwright/test";
+import { expect, test } from "../fixtures/mock-server.ts";
+import { gotoApp } from "../fixtures/native.ts";
+import { firstRunSetup } from "../fixtures/session.ts";
+
+// neod's own things in a page of the built app: "@" and live cards, what links to a page, the notes at a machine, and a
+// code block's line put at a terminal's prompt, where nothing runs by itself. The cases run in the desktop project, except
+// those whose title says "on the phone".
+
+test.use({
+	serverEnv: { NEO_FEATURES: "home,machines,terminal,settings,desktop,notes" },
+});
+
+test.beforeEach(({ isMobile }, testInfo) => {
+	const phone = testInfo.title.includes("on the phone");
+	test.skip(Boolean(isMobile) !== phone, "runs in the other project");
+});
+
+const editor = (page: Page) => page.getByRole("textbox", { name: "Note text" });
+const saved = (page: Page) => page.getByRole("status", { name: "Status" });
+
+async function newPage(page: Page, title: string) {
+	await page.getByRole("button", { name: "New page" }).first().click();
+	const dialog = page.getByRole("dialog", { name: "New page" });
+	await dialog.getByLabel("Title").fill(title);
+	const from = page.url();
+	await dialog.getByRole("button", { name: "Create" }).click();
+	await expect(page).not.toHaveURL(from);
+	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
+	await expect(editor(page)).toBeVisible();
+	await editor(page).click();
+}
+
+/** What the page did that it must not: a refused load, a request to another server, a script error or dialog. */
+function watch(page: Page, origin: string) {
+	const faults: string[] = [];
+	page.on("request", (request) => {
+		const url = request.url();
+		if (!/^(blob|data):/.test(url) && new URL(url).origin !== origin)
+			faults.push(`outside: ${url}`);
+	});
+	page.on("console", (message) => {
+		if (message.text().includes("Content Security Policy"))
+			faults.push(message.text());
+	});
+	page.on("pageerror", (error) => faults.push(error.message));
+	page.on("dialog", (dialog) => {
+		faults.push(`dialog: ${dialog.message()}`);
+		void dialog.dismiss();
+	});
+	return faults;
+}
+
+/** The first machine of the mock host, picked in the list behind "@". */
+async function mentionMachine(page: Page) {
+	await page.keyboard.type("see @");
+	const machines = page.getByRole("group", { name: "Machines" });
+	const first = machines.getByRole("option").first();
+	await expect(first).toBeVisible();
+	const name = (await first.locator(".nt-at-n").innerText()).trim();
+	await first.click();
+	const chip = editor(page).getByRole("button", {
+		name: new RegExp(`^${name}, Machine, `),
+	});
+	await expect(chip).toBeVisible();
+	return { name, chip };
+}
+
+/** Puts blocks into the page as a paste of a copy from a page does. */
+async function paste(page: Page, blocks: unknown[]) {
+	await editor(page).evaluate((node, fragment) => {
+		const data = new DataTransfer();
+		data.setData(
+			"application/x-slate-fragment",
+			btoa(encodeURIComponent(JSON.stringify(fragment))),
+		);
+		node.dispatchEvent(
+			new InputEvent("beforeinput", {
+				inputType: "insertFromPaste",
+				dataTransfer: data,
+				bubbles: true,
+				cancelable: true,
+			}),
+		);
+	}, blocks);
+}
+
+test("a machine is mentioned, shown on a card, opened, and names the page", async ({
+	page,
+	server,
+}) => {
+	const faults = watch(page, new URL(server.baseURL).origin);
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Builds");
+	const { name, chip } = await mentionMachine(page);
+	await page.keyboard.type(" for builds.");
+	await expect(editor(page)).toContainText("for builds.");
+
+	await page.keyboard.press("Enter");
+	await page.keyboard.type("/");
+	await page
+		.locator('[role="combobox"][aria-autocomplete="list"]')
+		.pressSequentially("Live card");
+	await page.getByRole("option", { name: "Live card", exact: true }).click();
+	await page
+		.getByRole("group", { name: "Machines" })
+		.getByRole("option", { name: new RegExp(name) })
+		.click();
+	const card = editor(page).getByRole("group", { name: `${name}, Machine` });
+	await expect(card).toContainText("Memory");
+	await expect(card.getByRole("button", { name: "Open" })).toBeVisible();
+	await expect(saved(page)).toContainText("Synced");
+
+	await chip.click();
+	await page.getByRole("dialog").getByRole("button", { name: "Open" }).click();
+	await expect(page).toHaveURL(/\/machines\//);
+	const notes = page.locator(".nt-at-thing");
+	await expect(notes).toContainText("Notes that mention this machine.");
+	await notes.getByRole("button", { name: /Builds/ }).click();
+	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
+	await expect(editor(page)).toContainText("for builds.");
+	expect(faults).toEqual([]);
+});
+
+test("a page mention links both ways", async ({ page, server }) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Photo server");
+	await page.keyboard.type("the photos");
+	await newPage(page, "Index");
+	await page.keyboard.type("read @Photo");
+	await page
+		.getByRole("group", { name: "Pages" })
+		.getByRole("option", { name: "Photo server" })
+		.click();
+	await expect(saved(page)).toContainText("Synced");
+	await editor(page)
+		.getByRole("button", { name: "Photo server, Page" })
+		.click();
+	await page.getByRole("dialog").getByRole("button", { name: "Open" }).click();
+	await expect(editor(page)).toContainText("the photos");
+	const linked = page.getByRole("navigation", { name: "Linked from" });
+	await linked.getByRole("button", { name: "Index" }).click();
+	await expect(editor(page)).toContainText("read");
+});
+
+test("a line of a code block stands at the prompt and is not run", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Handy commands");
+	await paste(page, [
+		{
+			type: "code_block",
+			lang: "bash",
+			children: [
+				{ type: "code_line", children: [{ text: "# look around" }] },
+				{ type: "code_line", children: [{ text: "echo not-run-yet" }] },
+			],
+		},
+	]);
+	await page.getByRole("button", { name: "To terminal" }).click();
+	const asked = page.getByRole("dialog");
+	await expect(asked).toContainText(
+		"The command waits there. You press Enter.",
+	);
+	await asked
+		.getByRole("button", { name: /neo-host|This server|host/i })
+		.click();
+	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
+	await expect(
+		page.getByRole("status").filter({ hasText: "neod did not run it" }),
+	).toContainText("Put here from “Handy commands”");
+	const rows = page.locator(".xterm-rows > div");
+	await expect(rows.filter({ hasText: "echo not-run-yet" })).toHaveCount(1);
+	// no line of its own: the command has not been run
+	await expect(rows.filter({ hasText: /^not-run-yet\s*$/ })).toHaveCount(0);
+	await page.locator(".xterm-helper-textarea").press("Enter");
+	await expect(rows.filter({ hasText: /^not-run-yet\s*$/ })).toHaveCount(1);
+});
+
+test("200 mentions and 50 cards open and type like plain text", async ({
+	page,
+	server,
+}) => {
+	test.setTimeout(180_000);
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	const statusCalls: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().includes("notes.things.status"))
+			statusCalls.push(request.url());
+	});
+
+	const line = (inner: unknown) => ({
+		type: "p",
+		children: [{ text: "some words about " }, inner, { text: " and more." }],
+	});
+	const fill = async (title: string, live: boolean) => {
+		await newPage(page, title);
+		const blocks = Array.from({ length: 200 }, (_, i) =>
+			live
+				? line({
+						type: "mention",
+						neoInline: true,
+						neoVoid: true,
+						kind: "machine",
+						ref: `00000000-0000-4000-8000-${String(i % 20).padStart(12, "0")}`,
+						children: [{ text: `box-${i}` }],
+					})
+				: {
+						type: "p",
+						children: [{ text: `some words about box-${i} and more.` }],
+					},
+		);
+		const cards = Array.from({ length: 50 }, (_, i) =>
+			live
+				? {
+						type: "thing_card",
+						neoVoid: true,
+						kind: "stack",
+						ref: `gone-${i}`,
+						children: [{ text: `stack-${i}` }],
+					}
+				: { type: "p", children: [{ text: `stack-${i}` }] },
+		);
+		await paste(page, [...blocks, ...cards]);
+		await expect(editor(page)).toContainText("stack-49");
+		await expect(saved(page)).toContainText("Synced", {
+			timeout: 60_000,
+		});
+		return page.url();
+	};
+	const measure = async (url: string) => {
+		await gotoApp(page, "/notes");
+		const from = Date.now();
+		await gotoApp(page, new URL(url).pathname);
+		await expect(editor(page)).toContainText("stack-49", { timeout: 60_000 });
+		const open = Date.now() - from;
+		await editor(page).getByText("some words").first().click();
+		await page.keyboard.press("Home");
+		// from the key to the next painted frame, the median of 30
+		const typed: number[] = [];
+		for (let i = 0; i < 30; i++) {
+			const start = Date.now();
+			await page.keyboard.type("x");
+			await page.evaluate(
+				() => new Promise((done) => requestAnimationFrame(() => done(null))),
+			);
+			typed.push(Date.now() - start);
+		}
+		typed.sort((a, b) => a - b);
+		return { open, key: typed[15] ?? 0 };
+	};
+
+	const plainUrl = await fill("Plain", false);
+	const liveUrl = await fill("Live", true);
+	const plain = await measure(plainUrl);
+	statusCalls.length = 0;
+	const live = await measure(liveUrl);
+	console.log("MEASURED", JSON.stringify({ plain, live }));
+	// 20 machines and 50 stacks are one request, not one each
+	expect(statusCalls.length).toBeGreaterThan(0);
+	expect(statusCalls.length).toBeLessThanOrEqual(3);
+	// loose, for a shared runner; the numbers above are what counts
+	expect(live.open).toBeLessThan(plain.open * 3 + 1500);
+	expect(live.key).toBeLessThan(plain.key * 3 + 50);
+});
+
+test("on the phone the list and a card fit the screen", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Builds");
+	await page.keyboard.type("see @");
+	const list = page.locator(".nt-at");
+	await expect(
+		list.getByRole("group", { name: "Machines" }).getByRole("option").first(),
+	).toBeVisible();
+	const width = page.viewportSize()?.width ?? 0;
+	const box = await list.boundingBox();
+	expect(box && box.x >= 0 && box.x + box.width <= width).toBeTruthy();
+	await list
+		.getByRole("group", { name: "Machines" })
+		.getByRole("option")
+		.first()
+		.click();
+	await expect(editor(page).locator(".nt-chip")).toBeVisible();
+	await paste(page, [
+		{
+			type: "thing_card",
+			neoVoid: true,
+			kind: "machine",
+			ref: "gone-1",
+			children: [{ text: "a-very-long-stack-name-that-must-not-widen-it" }],
+		},
+	]);
+	await expect(editor(page).locator(".nt-card")).toContainText(
+		"No longer there",
+	);
+	const overflow = await page.evaluate(
+		() => document.documentElement.scrollWidth - window.innerWidth,
+	);
+	expect(overflow).toBeLessThanOrEqual(0);
+});

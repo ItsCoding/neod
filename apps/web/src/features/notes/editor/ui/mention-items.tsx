@@ -15,7 +15,8 @@ export const mentionGroups = [
 				label: "Mention",
 				icon: <AtSignIcon />,
 				keywords: ["@", "page", "machine", "stack", "link", "thing"],
-				focusEditor: true,
+				// The list takes the keyboard itself.
+				focusEditor: false,
 				onSelect: (editor: PlateEditor) => later(() => insertAtInput(editor)),
 			},
 			{
@@ -23,7 +24,8 @@ export const mentionGroups = [
 				label: "Live card",
 				icon: <SquareActivityIcon />,
 				keywords: ["status", "machine", "stack", "backup", "neod"],
-				focusEditor: true,
+				// The list takes the keyboard itself.
+				focusEditor: false,
 				onSelect: (editor: PlateEditor) => later(() => insertCardInput(editor)),
 			},
 		],

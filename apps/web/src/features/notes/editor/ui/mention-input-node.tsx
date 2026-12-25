@@ -50,8 +50,10 @@ export function MentionInputElement(props: PlateElementProps) {
 	const pick = (thing: NotesThing) => {
 		if (thing.name === null) return;
 		feed?.put(thing);
-		if (card) putCard(editor, thing.kind, thing.id, thing.name);
-		else putMention(editor, thing.kind, thing.id, thing.name);
+		if (!card) return putMention(editor, thing.kind, thing.id, thing.name);
+		putCard(editor, thing.kind, thing.id, thing.name);
+		// The line behind the card is new: the keyboard goes there once it is on the screen.
+		setTimeout(() => editor.tf.focus(), 0);
 	};
 
 	return (
@@ -95,6 +97,7 @@ export function MentionInputElement(props: PlateElementProps) {
 							</InlineComboboxGroupLabel>
 							{group.things.map((thing) => (
 								<InlineComboboxItem
+									focusEditor={!card}
 									key={`${thing.kind}:${thing.id}`}
 									onClick={() => pick(thing)}
 									value={`${thing.kind}:${thing.id}`}
