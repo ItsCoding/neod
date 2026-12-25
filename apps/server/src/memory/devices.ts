@@ -105,6 +105,14 @@ export function createDevices(deps: {
 		revoke(row);
 		return true;
 	};
+	/** Notes the installation a connection is of; where that makes it one computer with another, holds are looked at. */
+	const joined = (deviceId: string, installation: string) => {
+		if (!installed(db, deviceId, installationHash(installation))) return;
+		const together = [...connectionsOf(db, deviceId)];
+		if (together.length > 1)
+			deps.record?.({ kind: "linked", devices: together, at: clock() });
+		settleHolds(db, clock());
+	};
 	// token names are unique among live tokens, so never the computer's own name
 	const issue = (name: string) =>
 		tokens.create({
@@ -187,17 +195,11 @@ export function createDevices(deps: {
 						createdAt: clock(),
 					})
 					.run();
-				if (installation) {
-					installed(db, device, installationHash(installation));
-					settleHolds(db, clock());
-				}
+				if (installation) joined(device, installation);
 				return { device, token: made.token };
 			});
 		},
-		installed(deviceId, installation) {
-			if (installed(db, deviceId, installationHash(installation)))
-				settleHolds(db, clock());
-		},
+		installed: joined,
 		same(deviceId, as) {
 			if (!byId(deviceId) || !byId(as))
 				throw new NeoError("NOT_FOUND", "No such computer");

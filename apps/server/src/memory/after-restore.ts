@@ -54,6 +54,8 @@ const Kept = z.strictObject({
 	lost: z.number().int().positive().optional(),
 	/** When a restore was last seen: the owner is told for a while to look through the answers. */
 	answersAt: z.number().int().nonnegative().optional(),
+	/** The time of a restore after which the answers of computers with several connections have yet to start anew. */
+	anew: z.number().int().nonnegative().optional(),
 });
 type Kept = z.infer<typeof Kept>;
 
@@ -75,7 +77,7 @@ export const withAnswersLine =
 						level: "warn" as const,
 						title: "Memory was restored: look through the answers",
 						detail:
-							"A Yes can be back that was taken back after the backup. A computer that is connected again says its No and “Only facts” again by itself; one that is gone cannot.",
+							"A Yes can be back that was taken back after the backup. A computer that is connected again says its No and “Only facts” again by itself; one that is gone cannot. A computer that was connected more than once sends only what is written from the restore on.",
 						href: "/memory/projects",
 					},
 				]
@@ -196,6 +198,8 @@ export function createAfterRestore(deps: {
 	log?: Log;
 }): AfterRestore & {
 	follow(removal: Pick<Removal, "onRemove" | "tell">): void;
+	/** Runs `then` with the time of a restore, once: now where one was seen, else when one is. */
+	onRestore(then: (at: number) => void): void;
 } {
 	const { db, record, places, restoredDir } = deps;
 
@@ -251,6 +255,7 @@ export function createAfterRestore(deps: {
 			restore,
 			keepHeld: true,
 			answersAt: deps.clock(),
+			anew: deps.clock(),
 		});
 		return restore;
 	}
@@ -272,6 +277,15 @@ export function createAfterRestore(deps: {
 		open = "unknown";
 	}
 	let asking = false;
+
+	let restart: ((at: number) => void) | undefined;
+	/** Throws what `restart` throws; the mark stays then, so it is done the next time. */
+	const startAnew = () => {
+		const at = record.read()?.anew;
+		if (at === undefined || !restart) return;
+		restart(at);
+		record.change({ place: places.state(), anew: undefined });
+	};
 
 	const inCopy = (session: { id: string; projectId: string }) =>
 		existsSync(join(restoredDir, session.projectId, `${session.id}.mem`));
@@ -314,6 +328,7 @@ export function createAfterRestore(deps: {
 	async function finish(): Promise<boolean> {
 		try {
 			if (open === "unknown") open = detect();
+			startAnew();
 			if (!open) return true;
 			const { listed, putBack } = open;
 			// without the list, what the place lacks may have been deleted: then only the owner says whether it comes back
@@ -403,6 +418,14 @@ export function createAfterRestore(deps: {
 				running = null;
 			});
 			return running;
+		},
+		onRestore(then) {
+			restart = then;
+			try {
+				startAnew();
+			} catch (error) {
+				failed(error);
+			}
 		},
 		follow(removal) {
 			heard = removal;

@@ -118,6 +118,8 @@ export const Decision = z.discriminatedUnion("kind", [
 	}),
 	/** A computer's access was removed. */
 	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
+	/** These connections were one computer by the id of its installation: a restore may not know all of them. */
+	z.object({ kind: z.literal("linked"), devices: z.array(MemoryId), at: At }),
 	/** Two connections are the same computer, or no longer, as the owner said. */
 	z.object({
 		kind: z.enum(["same", "notSame"]),

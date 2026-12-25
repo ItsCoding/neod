@@ -65,7 +65,11 @@ import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
 import type { Transport } from "./index/transport.js";
-import { heldAttention } from "./installation.js";
+import {
+	heldAttention,
+	namedTogether,
+	startAnewAfterRestore,
+} from "./installation.js";
 import { createKeep, type Keep } from "./keep.js";
 import {
 	createActivityKeys,
@@ -728,6 +732,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		applied = false;
 		failed("memory: the list of decisions could not be applied")(error);
 	}
+	// after a restore, and before any request is answered: a hold since the backup may have left no trace in the database
+	restore.onRestore((at) => {
+		const list = decisions.read().decisions;
+		const named = decisions.state() === "ok" ? namedTogether(list) : null;
+		db.transaction(() => startAnewAfterRestore(db, at, named));
+	});
 	removal.after(deleted);
 	// receiving is closed until this is through
 	void deleted.then(() => restore.run());

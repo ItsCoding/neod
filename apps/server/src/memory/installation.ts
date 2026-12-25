@@ -10,6 +10,7 @@ import {
 	memoryProject,
 	memorySame,
 } from "../db/schema.js";
+import type { Decision } from "./decisions.js";
 import type { Given } from "./search.js";
 
 // A computer that is connected again is a new one to neod. It keeps a random id of its installation, of which neod has the
@@ -191,27 +192,38 @@ function settle(
 	const level = held === undefined ? 0 : held === "facts" ? 2 : 3;
 	const was = entry.heldBy ?? 0;
 	if (level === was) return;
-	const anew = sends && level < was;
-	const revision = entry.revision + (anew ? 1 : 0);
-	const of = and(
+	// as after a block: what was written meanwhile stays on the computer
+	if (sends && level < was) beginAnew(db, now, entry, level);
+	else
+		db.update(memoryAnswer)
+			.set({ heldBy: level })
+			.where(whereAnswer(entry))
+			.run();
+}
+
+const whereAnswer = (entry: { deviceId: string; localId: string }) =>
+	and(
 		eq(memoryAnswer.deviceId, entry.deviceId),
 		eq(memoryAnswer.localId, entry.localId),
 	);
+
+/** The Yes or "Only facts" starts anew: nothing written before is taken, older sessions are asked about again. */
+function beginAnew(
+	db: Db,
+	now: number,
+	entry: typeof memoryAnswer.$inferSelect,
+	heldBy: number,
+): void {
+	const revision = entry.revision + 1;
 	db.update(memoryAnswer)
 		.set({
-			heldBy: level,
-			// as after a block: what was written meanwhile stays on the computer
-			...(anew
-				? {
-						yesAt: Math.max(now, (entry.yesAt ?? -1) + 1),
-						older: null,
-						revision,
-					}
-				: {}),
+			heldBy,
+			yesAt: Math.max(now, (entry.yesAt ?? -1) + 1),
+			older: null,
+			revision,
 		})
-		.where(of)
+		.where(whereAnswer(entry))
 		.run();
-	if (!anew) return;
 	// what the owner counted of this answer stands: the answer is the same
 	db.update(memoryLift)
 		.set({ revision })
@@ -234,6 +246,34 @@ export function settleHolds(db: Db, now: number): void {
 	for (const entry of db.select().from(memoryAnswer).all())
 		if ((entry.heldBy ?? 0) > 0 || linked(entry.deviceId))
 			settle(db, now, entry);
+}
+
+/** The connections the list of decisions knows to have been one computer with another at some time. */
+export const namedTogether = (decisions: Decision[]): Set<string> =>
+	new Set(
+		decisions.flatMap((d) => {
+			if (d.kind === "linked") return d.devices;
+			return d.kind === "same" || d.kind === "notSame" ? [d.device, d.as] : [];
+		}),
+	);
+
+/**
+ * After a restore: a hold may have begun and ended since the backup, of which the older database knows nothing. So every Yes
+ * and "Only facts" of a computer that has several connections, or had as `named` says, starts anew at `at`, the time of the
+ * restore. `named` null: nothing says what there was, so those of every computer.
+ */
+export function startAnewAfterRestore(
+	db: Db,
+	at: number,
+	named: Set<string> | null,
+): void {
+	const linked = linkedIn(db);
+	for (const entry of db.select().from(memoryAnswer).all())
+		if (
+			(entry.answer === "yes" || entry.answer === "facts") &&
+			(!named || named.has(entry.deviceId) || linked(entry.deviceId))
+		)
+			beginAnew(db, at, entry, entry.heldBy ?? 0);
 }
 
 /** The same for one answer, before it is told or gone by: a hold may have ended by a way nothing here saw. */
