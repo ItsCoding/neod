@@ -472,3 +472,52 @@ test("Claude Code on a server: off until it is switched on, confirmed, and off a
 	await expect(toggle).not.toBeChecked();
 	await expect(section.getByText(/may still be there/)).toHaveCount(0);
 });
+
+test("Claude Code on a server: its conversation as a chat, written to, and kept while the server is away", async ({
+	page,
+}) => {
+	const add = await addWithKey(page, "web-02", "192.168.1.50");
+	await expect(add.getByText("Linux 6.12.0")).toBeVisible();
+	const session = await openFromSheet(page, "web-02", "192.168.1.50");
+	await page.goto("/terminal/servers");
+	await serverRow(page, "web-02")
+		.getByRole("button", { name: "web-02", exact: true })
+		.click();
+	const section = dialog(page, "web-02").getByRole("region", {
+		name: "Claude Code",
+	});
+	await section.locator(".switch").click();
+	await confirm(page, "Install neod's Claude Code plugin on web-02");
+	await expect(section.getByRole("switch")).toBeChecked();
+
+	// the switch to the chat, as for a machine
+	await page.goto(session);
+	await page.getByRole("button", { name: "Chat", exact: true }).click({
+		timeout: 40_000,
+	});
+	const chat = page.locator(".cv-chat");
+	await expect(
+		chat.getByText("Is the disk of this computer nearly full?"),
+	).toBeVisible();
+
+	const box = chat.locator("textarea").first();
+	const send = chat.getByRole("button", { name: "Send", exact: true });
+	await box.fill("hello from the panel");
+	await send.click();
+	await expect(chat.getByText("You wrote 20 characters.")).toBeVisible({
+		timeout: 20_000,
+	});
+
+	// the pretend computer stops answering for a moment: the chat stays, says so, and goes on by itself
+	await box.fill("mock: sleep");
+	await send.click();
+	await expect(chat.getByText("web-02 is away, retrying")).toBeVisible({
+		timeout: 20_000,
+	});
+	await expect(chat.getByText("You wrote 20 characters.")).toBeVisible();
+	await expect(chat.getByText("You wrote 11 characters.")).toBeVisible({
+		timeout: 40_000,
+	});
+	await expect(chat.getByText("web-02 is away, retrying")).toHaveCount(0);
+	await expect(chat.getByText("You wrote 11 characters.")).toHaveCount(1);
+});
