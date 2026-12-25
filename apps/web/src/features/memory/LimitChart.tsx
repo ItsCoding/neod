@@ -84,6 +84,8 @@ export function LimitChart({
 	const H = narrow ? 210 : 250;
 	const left = 34;
 	const right = 12;
+	// the room the reset time takes at the right end of the top line
+	const resetLabel = 112;
 	const top = 22;
 	const bottom = H - 24;
 	const x = (at: number) =>
@@ -231,7 +233,12 @@ export function LimitChart({
 						/>
 						<text
 							className="us-lbl us-on"
-							x={x(s.castEnd)}
+							// on the top line it makes room for the reset time, which stands there too
+							x={
+								y(s.f.projected) <= top
+									? Math.min(x(s.castEnd), W - right - resetLabel)
+									: x(s.castEnd)
+							}
 							y={y(s.f.projected) - 9}
 							textAnchor="end"
 						>

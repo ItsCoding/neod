@@ -226,6 +226,29 @@ describe("over the window", () => {
 		expect(table.textContent).toContain("Forecast (estimate)");
 	});
 
+	test("a limit full near the reset: the two times do not lie on each other", async () => {
+		api.memory.usage.limits.query.mockResolvedValue(
+			limits(
+				limit({
+					forecast: {
+						...limit().forecast,
+						hitsAt: at(25, 16),
+					} as MemoryLimit["forecast"],
+				}),
+			),
+		);
+		renderMemory("/memory/usage");
+		const section = await card("Over the window");
+		const full = await within(section).findByText(/^full ≈/);
+		const reset = within(section).getByText(/^reset (?!used)/);
+
+		expect(full.getAttribute("y")).toBe(reset.getAttribute("y"));
+		// both end their text at x: the reset time is about 100 px wide
+		expect(Number(reset.getAttribute("x"))).toBeGreaterThanOrEqual(
+			Number(full.getAttribute("x")) + 110,
+		);
+	});
+
 	test("what nothing is known of is hatched, not drawn as a line", async () => {
 		api.memory.usage.days.query.mockResolvedValue({
 			rows: [],
