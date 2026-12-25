@@ -2211,7 +2211,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				notify.deviceCount() > 0 &&
 				(claudeKinds.some((k) => notify.eventOn(k)) ||
 					// a dialog on a saved server is also the "needs you" push
-					(notify.eventOn("claude.approval") && claudeServers?.anyOn() === true)),
+					(notify.eventOn("claude.approval") &&
+						claudeServers?.anyOn() === true)),
 			read: (options) => {
 				if (!driver.readClaudeTranscript)
 					throw new Error("This host cannot read transcripts");

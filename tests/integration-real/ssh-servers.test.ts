@@ -1176,6 +1176,12 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			} finally {
 				await claude.stop();
 				db.$client.close();
+				// the cases after this one meet the account as it was
+				await driver.kill(ID, TARGET);
+				runSecond(
+					["rm", "-f", `${home}/.local/bin/claude`, `${home}/fake-session.sh`],
+					as,
+				);
 			}
 		});
 
