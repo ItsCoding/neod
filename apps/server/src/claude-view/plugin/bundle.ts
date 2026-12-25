@@ -87,7 +87,7 @@ export function marketplaceJson(version: string): string {
 				name: PLUGIN_NAME,
 				source: "./neo",
 				description:
-					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session. With neod's memory set up, it sends a project's conversations to your neod only for a project you answered Yes, and in approved projects Claude can search and keep notes there. Before an answer only the folder's name, a random id of the folder and one of this installation go there.",
+					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session. With neod's memory set up, it sends a project's conversations to your neod only for a project you answered Yes, and in approved projects Claude can search and keep notes there. Before an answer only the folder's name, a random id of the folder and one of this installation go there. A No or Only facts you answered is remembered and said to neod again, by the folder's random id, so that it holds after neod was restored or this computer was connected anew.",
 				version,
 			},
 		],

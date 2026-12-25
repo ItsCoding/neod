@@ -37,6 +37,8 @@ export interface Noting {
 	failed: Set<string>;
 	/** The session neod was last told of that it gets no more notes of helper agents. */
 	full?: string;
+	/** When neod was last asked for the summary of an entry, by the entry's key. */
+	asked: Map<string, number>;
 	/** How far this process has read its own transcripts, by the project's cursor of each file. */
 	read: Map<string, ReadTo>;
 	/** Where each buffered row was read from, by its uuid: what another process would have to read again. */
@@ -74,6 +76,7 @@ export const newNoting = (): Noting => ({
 	done: new Set(),
 	agents: new Set(),
 	failed: new Set(),
+	asked: new Map(),
 	read: new Map(),
 	from: new Map(),
 	skipped: [],
@@ -169,8 +172,11 @@ function forgetRead(noting: Noting, session: string): void {
 
 // ----------------------------------------------------------------------------------------------- the process that notes
 
-/** How long a process keeps the right to note a session after it last used it: then it is taken to be gone. */
-const NOTER_MS = 300_000;
+/**
+ * How long a process keeps the right to note a session after it last used it: then it is taken to be gone. While it writes
+ * of the session the right is renewed (`holdNoter`).
+ */
+const NOTER_MS = 60_000;
 
 /** The one that notes a session; `since`: from when the first one noted it. */
 interface Noter {
@@ -231,6 +237,33 @@ export async function claimNoter(
 		{ ifVersion: held.version },
 	);
 	return isSet ? { since } : null;
+}
+
+/**
+ * Keeps the right to note a session while something of it is being written, however long the model takes. The returned
+ * function ends that; a right given up or lost meanwhile stays so.
+ */
+export function holdNoter($: Api, session: string, owner: string): () => void {
+	let over = false;
+	let timer: { cancel: () => void } | undefined;
+	const renew = () => {
+		timer = $.clock.after(NOTER_MS / 3, () => {
+			void (async () => {
+				const now = await $.clock.now();
+				if (over) return;
+				await updateStored($, noterKey(session), (value) => {
+					if (value.owner === owner && Number(value.until) > 0)
+						value.until = now + NOTER_MS;
+				});
+				if (!over) renew();
+			})().catch(() => {});
+		});
+	};
+	renew();
+	return () => {
+		over = true;
+		timer?.cancel();
+	};
 }
 
 /** Gives the right up, and keeps from when the session was noted: the next one goes on from there. */
@@ -319,6 +352,33 @@ export async function writeMark(
 // ------------------------------------------------------------------------------------------------------------ passed over
 
 const skipKey = (session: string) => `skips:${session}`;
+
+/**
+ * What is kept per session goes once Claude Code has deleted the session's transcripts, as its cursors do. `there`: the
+ * sessions with one. A mark goes only when none of its files is there, whatever a folder's listing says.
+ */
+export async function forgetSessions(
+	$: Api,
+	there: ReadonlySet<string>,
+): Promise<void> {
+	const keys = await $.store.keys();
+	const marked = new Set<string>();
+	for (const key of keys) {
+		const session = /^noted:[^:]+:(.+)$/.exec(key)?.[1];
+		if (session === undefined) continue;
+		const value = (await $.store.get(key)) as { files?: object } | undefined;
+		let held = there.has(session);
+		for (const path of Object.keys(value?.files ?? {}))
+			held ||= await $.fs.exists(path);
+		if (held) marked.add(session);
+		else await $.store.delete(key);
+	}
+	for (const key of keys) {
+		const session = /^(?:noter|skips):(.+)$/.exec(key)?.[1];
+		if (session !== undefined && !there.has(session) && !marked.has(session))
+			await $.store.delete(key);
+	}
+}
 
 /** A turn without an answer, for whichever process notes the session. */
 export async function keepSkip(

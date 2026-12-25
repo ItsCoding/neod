@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MemoryAnswer, MemoryId, MemoryLocalId } from "./memory.js";
+import { MemoryId, MemoryLocalId, MemoryStop } from "./memory.js";
 import {
 	MEMORY_NOTE_FILE_MAX,
 	MEMORY_NOTE_FILES_MAX,
@@ -139,7 +139,7 @@ const Count = z.number().int().nonnegative();
  */
 export const NotesReply = z.union([
 	z.strictObject({ stored: Count, known: Count, refused: Count }),
-	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	MemoryStop,
 	z.strictObject({ gone: z.literal(true) }),
 	z.strictObject({ off: z.literal(true) }),
 ]);
@@ -279,10 +279,19 @@ export const MemoryNotesStatus = MemoryNotesSettings.extend({
 });
 export type MemoryNotesStatus = z.infer<typeof MemoryNotesStatus>;
 
-/** The notes of one conversation, as its page shows them: the oldest first. */
+/**
+ * The notes of one conversation, as its page shows them: the oldest first. `notTold`: the lines that are kept and never
+ * told again at a session's start or after a compaction, because they read like an order.
+ */
 export const MemoryConversationNotes = z.strictObject({
-	summary: MemoryRunningSummary.nullable(),
-	notes: z.array(MemoryNote),
+	summary: MemoryRunningSummary.extend({
+		notTold: z.array(z.enum(["asked", "done", "learned", "next"])).optional(),
+	}).nullable(),
+	notes: z.array(
+		MemoryNote.extend({
+			notTold: z.array(z.enum(["title", "text"])).optional(),
+		}),
+	),
 });
 export type MemoryConversationNotes = z.infer<typeof MemoryConversationNotes>;
 

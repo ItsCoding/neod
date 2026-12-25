@@ -34,7 +34,7 @@ export interface PageViews {
 }
 
 export function createPageViews(deps: {
-	section: Pick<Section, "read" | "note">;
+	section: Pick<Section, "read" | "note" | "shown">;
 	pages: Pages;
 	facts: Pick<Facts, "get">;
 	store: Pick<NotesStore, "get" | "loadDoc" | "tree">;
@@ -52,13 +52,15 @@ export function createPageViews(deps: {
 	function view(id: string): MemoryPageView | null {
 		const page = section.read(id);
 		if (!page) return null;
-		const outgoing = new Set(page.paragraphs.flatMap((p) => p.links));
-		const incoming = pages
-			.paragraphs({})
+		// the screen knows from `removed` which paragraphs to leave out; what is drawn from them is left out here
+		const held = section.shown({ page: id });
+		const outgoing = new Set(held.flatMap((p) => p.links));
+		const incoming = section
+			.shown()
 			.filter((p) => p.links.includes(id) && !outgoing.has(p.page))
 			.map((p) => p.page);
 		const cited = new Set([
-			...page.paragraphs.flatMap((p) => p.facts),
+			...held.flatMap((p) => p.facts),
 			...page.flags.map((f) => f.fact),
 		]);
 		return {

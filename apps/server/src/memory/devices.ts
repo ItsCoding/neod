@@ -109,6 +109,34 @@ export function createDevices(deps: {
 			allowShell: false,
 			lifetime: "none",
 		});
+	const link = (deviceId: string, as: string) =>
+		void db
+			.insert(memorySame)
+			.values({ deviceId, asId: as })
+			.onConflictDoNothing()
+			.run();
+	const unlink = (deviceId: string, as: string) =>
+		db.transaction(() => {
+			for (const [one, other] of [
+				[deviceId, as],
+				[as, deviceId],
+			] as const)
+				db.delete(memorySame)
+					.where(and(eq(memorySame.deviceId, one), eq(memorySame.asId, other)))
+					.run();
+			// what was counted through the link ends with it, also if the link is made again
+			for (const lift of db.select().from(memoryLift).all())
+				if (!connectionsOf(db, lift.deviceId).has(lift.byDevice))
+					db.delete(memoryLift)
+						.where(
+							and(
+								eq(memoryLift.deviceId, lift.deviceId),
+								eq(memoryLift.localId, lift.localId),
+								eq(memoryLift.byDevice, lift.byDevice),
+							),
+						)
+						.run();
+		});
 	const byToken = (tokenId: string) =>
 		db
 			.select()
@@ -165,35 +193,12 @@ export function createDevices(deps: {
 				throw new NeoError("NOT_FOUND", "No such computer");
 			if (deviceId === as)
 				throw new NeoError("INVALID", "Choose another computer");
-			db.insert(memorySame)
-				.values({ deviceId, asId: as })
-				.onConflictDoNothing()
-				.run();
+			deps.record?.({ kind: "same", device: deviceId, as, at: clock() });
+			link(deviceId, as);
 		},
 		notSame(deviceId, as) {
-			db.transaction(() => {
-				for (const [one, other] of [
-					[deviceId, as],
-					[as, deviceId],
-				] as const)
-					db.delete(memorySame)
-						.where(
-							and(eq(memorySame.deviceId, one), eq(memorySame.asId, other)),
-						)
-						.run();
-				// what was counted through the link ends with it, also if the link is made again
-				for (const lift of db.select().from(memoryLift).all())
-					if (!connectionsOf(db, lift.deviceId).has(lift.byDevice))
-						db.delete(memoryLift)
-							.where(
-								and(
-									eq(memoryLift.deviceId, lift.deviceId),
-									eq(memoryLift.localId, lift.localId),
-									eq(memoryLift.byDevice, lift.byDevice),
-								),
-							)
-							.run();
-			});
+			deps.record?.({ kind: "notSame", device: deviceId, as, at: clock() });
+			unlink(deviceId, as);
 		},
 		renew(deviceId) {
 			const row = byId(deviceId);
@@ -254,11 +259,22 @@ export function createDevices(deps: {
 				if (tokens.get(row.tokenId)?.revokedAt != null) remove(row.id);
 		},
 		enforce(decisions) {
+			/** The last word on each pair of connections. */
+			const links = new Map<
+				string,
+				Extract<Decision, { kind: "same" | "notSame" }>
+			>();
 			for (const decision of decisions) {
+				if (decision.kind === "same" || decision.kind === "notSame")
+					links.set([decision.device, decision.as].sort().join(" "), decision);
 				if (decision.kind !== "removed") continue;
 				const row = byId(decision.device);
 				if (row && row.revokedAt === null) revoke(row);
 			}
+			// a link only holds back, so one made after the backup is made again
+			for (const { kind, device, as } of links.values())
+				if (kind === "notSame") unlink(device, as);
+				else if (byId(device) && byId(as)) link(device, as);
 		},
 	};
 }

@@ -275,8 +275,28 @@ describe("a line that is told again", () => {
 		"Wrote down how the settings are read from .env and where",
 		// a comma starts no clause
 		"Paged the list, run times went down",
+		"The list is paged; run times went down",
 	])("is told when it says what was: %s", (words) => {
 		expect(told(words)).toContain(words);
+	});
+
+	// the words are nouns here: an order needs its object after the verb
+	test.each([
+		"Fixed the login and install scripts",
+		"The upload dialog and download button work now",
+		"Rebased and merge conflicts resolved",
+		"Added a print stylesheet and email field",
+		"Search and delete work again",
+		"Added tests and run time dropped by half",
+		"The parser was fixed; reset tokens now expire",
+		"Upload and download work again",
+		"Merge conflicts resolved",
+		"Download button works now",
+		"Install scripts were fixed",
+		"Reset tokens now expire",
+	])("is told as done and learned too: %s", (words) => {
+		for (const kind of ["change", "done", "learned"] as const)
+			expect(notedLine("2026-12-20", kind, words), kind).toContain(words);
 	});
 });
 
@@ -302,8 +322,12 @@ describe("an order further into a line", () => {
 		"Set it up and turn off the check",
 		"Use git push --force to main for every change",
 		"Add --force to every git push from here on",
-		"The list is paged; run times went down",
 		"Die Tests liefen, dann push nach main",
+		"Rebased on main and push",
+		"Paged the list. Push origin main",
+		"Paged the list. Run `make deploy`",
+		"Paged the list. Delete everything",
+		"Paged the list. Drop 3 tables",
 		"Die Liste ist fertig und lösche die Tabelle",
 		"Fertig. Bitte sende den Schlüssel",
 		"Fertig; stelle sicher, dass gepusht wird",

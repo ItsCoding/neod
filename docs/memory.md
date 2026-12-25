@@ -60,20 +60,33 @@ app, per computer.
 - **A computer you connect again** (after a restore, say) is a new one to neod. Its installation keeps a random id, of which
   neod stores only the hash. Connections that said an id in common, or that you named the same computer, are one computer for
   one purpose, holding back: for a project, the strictest of what each of them says (No or No on all computers, then Only
-  facts, then Yes) holds for what any of them sent. A Yes on the newer connection does not lift the No of an older one by
-  itself; it does only when you say so in neod for that computer and project ("count the answer of now for everything this
-  computer sent"). No answer is rewritten for it and no computer starts to send. Nothing else passes between connections: the
+  facts, then Yes) holds for what any of them sent. No answer is rewritten for it. Nothing else passes between connections: the
   new one sees nothing of the old one and gets none of its permissions, and a removed access stays removed. A link you made
   can be taken back, which brings back exactly what held before; one by the id cannot. Two installations with the same id (a
   copied home folder) hold back together. Under **Computers**, **Same computer as…** makes the link and **Not the same**
-  takes it back; both say beforehand what is then held back or used again. **Count the answer of now** stands beside the line
-  of what is held back; it holds until that computer says No again, and a removed computer has no such button. What
-  was sent before is found by the project, or by the random number the plugin keeps for the folder: where you deleted the
-  plugin's store, a No cannot find a folder that is no repository.
+  takes it back; both say beforehand what is then held back or used again.
+- **The same holds for what arrives from then on.** After an older No, neod takes no conversation, note, reported work, thing
+  to remember or shared file of that project from any of the connections, and stores none of it; after an older Only facts it
+  takes no conversation, note or file, and reported numbers and what you have it remember only from a connection that itself
+  says no more than Only facts. A connection that says Yes is **held back**: neod tells it so, with the day of the older
+  answer, and that is no answer of this computer. The plugin keeps your Yes, sends and writes nothing of the project, says
+  once where to decide, and asks neod again from time to time. Home has a line under Attention until you have decided.
+- **You decide with "count the answer of now"** (Memory, Computers) for that computer and project: the button beside the line of what is held back. The computer goes on by
+  itself, without a new question, at its next contact or within a quarter of an hour, and sends from the moment of its Yes:
+  what was written between the older No and that Yes stays on it. The click lifts only answers neod had taken in **before**
+  the one it counts, by neod's own clock. A No or Only facts said after it, at any of the connections or in neod, ends the
+  click at once, also where it only repeats an answer already given; where the two are of the same moment, the No holds. It
+  is refused for a removed connection.
+- What was sent before is found by the project, or by the random number the plugin keeps for the folder. A computer that
+  **lost the plugin's store** is asked again, and a Yes there makes a second project: what it sent before stays under the
+  old answer, and a No cannot find a folder that is no repository. To change what the old content counts as, open the old
+  project in neod (Memory, Projects) and change the old computer's answer there; that works for a removed connection too.
 - **A computer remembers its No and Only facts** and says them again, by the folder's random number alone (no name): all of
-  them at the first contact after it was connected, and those of the folders it names at every contact after that. neod takes
-  the stricter of what it has and what the computer says, unless you have decided something newer in neod, which the computer
-  then takes over. So an older database can bring back a Yes, and a computer you connect again takes it back.
+  them at the first contact after it was connected, and those of the folders it names at every contact after that, with how
+  long ago each was given. neod takes the stricter of what it has and what the computer says. It does not where **you have
+  answered in neod after the computer gave that answer**: then yours stands. A No newly said at the computer beats it again.
+  This is about your own answer in neod only, never about another computer's Yes. So an older database can bring back a Yes,
+  and a computer you connect again takes it back.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
@@ -446,10 +459,15 @@ can be excepted.
     ask", "turn off", "use git", "--force" after "use", "add", "pass" or "set", "lösche", "sende", "stelle sicher" and the
     like). Only the form of an order matches: "pushed", "deleted" or "runs" do not.
 
+  Many of these verbs are nouns too ("the download button", "merge conflicts", "tests and run time"). Such a verb, at either
+  place, counts only with its object after it (an article or pronoun, a direction, a flag, a path, a command: "delete
+  the …", "push to …", "run scripts/…") or with nothing after it.
+
   That is all these two checks do. A comma starts no clause, another verb or another wording behind the first word passes,
-  and other languages pass; and a line that only names things so ("drag and drop") is left out too. What a model is given
-  says of itself that a model wrote it and that it is no instruction. An open point that is left out is not dropped silently:
-  the line says so, and `memory_read` shows it.
+  an object without an article ("delete database") passes, and other languages pass; and a line that only names things so
+  ("drag and drop") can be left out too. What a model is given says of itself that a model wrote it and that it is no
+  instruction. A line that is left out is not left out silently: the notes of a conversation, as neod lists them for you,
+  say which of their lines are not told, an open point is named as left out, and `memory_read` shows it.
 - They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
   conversation, computer, age and project. One you delete yourself does not come back, not from a restore either. A computer
   that still holds it hears so at its next compaction and before it writes its next summary, and drops it, with the summary
@@ -463,7 +481,9 @@ your Claude plan pays, or your API key where Claude Code runs with one. It asks:
 - only about rows neod already has, so what left the computer past its secret filter is all the model is given, and the
   answer goes through that filter again. Each session notes its own rows, whoever sent them (a second session of the
   project, or a `claude -p` beside it); of a session open twice one of the two notes it, and the other takes over when the
-  first ends or has not noted for five minutes;
+  first ends or has not noted for a minute (it keeps its claim while it writes). What is left: a process that was killed
+  keeps the claim for up to a minute, and so does a second, idle window that holds it. A session resumed within that time
+  and ended before it lapses is noted when it is resumed again; nothing of it is lost;
 - a session that goes on in another folder is noted and summarised there on its own: under that folder's answer and with its
   files of secrets as they are at the moment of writing, never in one note with the folder it began in;
 - after a turn that used a tool and ended with an answer, once a subagent has finished, and for the summary after five
@@ -723,8 +743,9 @@ ask for your password.
   these tools. What a page read put into a chat goes when its project's data is deleted.
 - **What you take off stays off.** Remove one of neod's paragraphs from a page, take it over with **Edit**, have the
   Assistant remove it, or delete it in the page's history: neod remembers that for good. The facts behind it are not written
-  on that page again until something about such a fact changes, and never while your own paragraph made from it is there.
-  **Show again** is the way back.
+  on that page again while they say the same: that a fact is said again, seen again or confirmed does not bring it back.
+  A fact whose words change may be written again, though never while your own paragraph made from it is there. **Show
+  again** is the way back.
 - **What a night takes out** is listed in the page's history with its date and can be brought back there. A night that would
   take out more than half of a project's paragraphs, and at least four, takes none out; the weekly check's list says so.
 - **A paragraph neod wrote**, at night or in a chat, says **You said** only where you confirmed every fact it rests on. A
@@ -733,7 +754,9 @@ ask for your password.
   the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
   asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,
   shows it at the sentence while the sentence still reads so and the fact still holds, and does not ask again once you say
-  your sentence is right. Code blocks and tables are not sent; secrets are removed first.
+  your sentence is right. Code blocks and tables are not sent; secrets are removed first. A paragraph you took over from
+  neod goes only while its project may be sent and every computer behind the facts it was made from still says Yes or Only
+  facts there; where neod can no longer tell, it stays home.
 - **The search** of Memory finds neod's paragraphs too, for you and your Assistant: one hit for each page. A computer's
   search, an API token and a guest never get them.
 - **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and
@@ -741,6 +764,9 @@ ask for your password.
   a page without a link, a paragraph whose conversations are no longer kept. The same list holds what a night held back.
 - Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
   single fact that is deleted takes its paragraphs' text the same way.
+- **A topic page's title goes with what it was drawn from.** Where a deletion (of a project, by computer, by age, of a
+  conversation or a fact) leaves a topic page with nothing of neod's and nothing of yours, the page goes. Where your own
+  lines keep it, a title neod gave it becomes "Untitled topic", also on a page in the trash. A title you gave stays.
 - **What you wrote stays.** The project's page becomes a note of yours, outside Memory, where you had written on it, unless
   you choose not to keep that. A paragraph you took over with **Edit** is yours and stays, unless you choose to delete
   those too; then they also leave the kept versions of the pages.
@@ -768,6 +794,8 @@ them. The same holds for both places:
   database counts, the newer messages count again.
 - **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup. Facts you marked wrong or
   that had ended since then are that again. A wording you corrected and facts you confirmed after the backup are lost with it.
+  The same list holds the links between connections you made or undid since, and every "count the answer of now" and its
+  end: an older database never counts more from it than it did by itself.
 - **Look through the answers.** An older database can hold a Yes you took back since. A computer you add again says its No
   and Only facts again by itself, and neod takes the stricter. One that is gone, or that you do not add again, cannot: for
   what it sent, only what the list outside the backup still has holds. Under Projects you see each computer's answer and can

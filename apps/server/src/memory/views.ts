@@ -7,6 +7,7 @@ import {
 	type MemoryAnswer,
 	type MemoryComputer,
 	type MemoryConversation,
+	type MemoryHeldBack,
 	type MemoryOverview,
 	type MemoryPlatform,
 	type MemoryProjectComputer,
@@ -29,6 +30,7 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import type { MemoryExport } from "./export.js";
+import { allHeldBack } from "./installation.js";
 import type { Keep } from "./keep.js";
 import type { MemoryLocations } from "./location.js";
 import { leftBehind, type RawStore } from "./raw-store.js";
@@ -110,6 +112,7 @@ export function createViews(deps: {
 		entries: Entry[],
 		have: Stored,
 		blocked: boolean,
+		held: MemoryHeldBack | undefined,
 	): MemoryProjectComputer {
 		const own = entries
 			.filter((e) => e.deviceId === device)
@@ -122,6 +125,7 @@ export function createViews(deps: {
 			folder: own.find((e) => e.folder !== null)?.folder ?? null,
 			...sum(have.filter((s) => s.deviceId === device)),
 			keepPending: own.some((e) => e.keepPending),
+			...(held && { heldBack: held }),
 		};
 	}
 
@@ -133,6 +137,12 @@ export function createViews(deps: {
 			.all();
 		const entries = db.select().from(memoryAnswer).all();
 		const have = stored();
+		const held = new Map(
+			allHeldBack(db).map(({ device, project, answer, at }) => [
+				`${project} ${device}`,
+				{ answer, at },
+			]),
+		);
 		return projects
 			.filter((p) => only === undefined || p.id === only)
 			.map((p) => {
@@ -154,7 +164,9 @@ export function createViews(deps: {
 								)?.id ?? null),
 					computers: devices
 						.slice(0, MEMORY_LIST_MAX)
-						.map((d) => part(d, mine, sessions, p.blocked)),
+						.map((d) =>
+							part(d, mine, sessions, p.blocked, held.get(`${p.id} ${d}`)),
+						),
 					...sum(sessions),
 					lastAt:
 						sessions.length === 0
@@ -294,6 +306,7 @@ export function createViews(deps: {
 				.innerJoin(memoryProject, eq(memoryProject.id, memoryAnswer.projectId))
 				.all();
 			const grants = db.select().from(memoryGrant).all();
+			const held = allHeldBack(db);
 			return (
 				db
 					.select()
@@ -328,6 +341,12 @@ export function createViews(deps: {
 							.slice(0, MEMORY_LIST_MAX),
 						removedAt: d.revokedAt,
 						...sum(have.filter((s) => s.deviceId === d.id)),
+						...(held.some((h) => h.device === d.id) && {
+							heldBack: held
+								.filter((h) => h.device === d.id)
+								.slice(0, MEMORY_LIST_MAX)
+								.map(({ project, answer, at }) => ({ project, answer, at })),
+						}),
 					}))
 					// a removed computer is listed while something it sent is stored
 					.filter((c) => c.removedAt === null || c.sessions > 0)

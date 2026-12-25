@@ -12,6 +12,7 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
+import { installed } from "./installation.js";
 import { createProjects, MAX_FOLDERS, TooManyFolders } from "./projects.js";
 import { makeStorage, NOW, type StorageHarness } from "./test-support.js";
 
@@ -186,6 +187,30 @@ describe("answering", () => {
 			allowed: false,
 			answer: null,
 		});
+	});
+
+	test("no rows to draw from are asked of an older connection after its computer said No", () => {
+		installed(h.db, "a", "one installation");
+		installed(h.db, "b", "one installation");
+		const drawing = createProjects({
+			db: h.db,
+			clock: h.clock,
+			takesFacts: () => true,
+		});
+		const localId = folder("a");
+		say("a", localId, "facts");
+		const hello = () =>
+			drawing.hello("a", [{ localId, name: "app" }])[0] as object;
+		expect(hello()).toMatchObject({ take: true });
+		h.now.value += 1;
+		say("b", localId, "no");
+		expect(hello()).not.toHaveProperty("take");
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: false,
+			answer: "facts",
+			heldBack: { answer: "no", at: h.now.value },
+		});
+		expect(drawing.approved("a", localId)).toBeUndefined();
 	});
 
 	test("Only facts takes rows while neod can draw, and keeps nothing but facts of them", () => {

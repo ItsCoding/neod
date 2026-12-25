@@ -13,12 +13,13 @@ import {
 	MemoryZone,
 	NeoError,
 } from "@neo/shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { memoryAnswer, memoryDevice, memoryProject } from "../db/schema.js";
 import type { AgentRights } from "./agent-files/rights.js";
 import type { AgentFiles } from "./agent-files/store.js";
 import { changedBy, toldContent, toldList } from "./agent-files/told.js";
+import { answerInForce } from "./installation.js";
 import type { Projects } from "./projects.js";
 import { deviceScope, type SearchScope, shownName } from "./search.js";
 import {
@@ -49,7 +50,10 @@ interface Answer {
 
 const refused = (text: string): Answer => ({ text, isError: true });
 
-/** The projects this computer sends to neod: those of its folders with such an answer, and in reach. */
+/**
+ * The projects this computer sends to neod: those of its folders with such an answer in force, and in reach. In force: a
+ * No or "Only facts" it gave since over another connection holds here too.
+ */
 const ownProjects = (
 	db: Db,
 	device: string,
@@ -57,17 +61,18 @@ const ownProjects = (
 	answers: ("yes" | "facts")[] = ["yes", "facts"],
 ) =>
 	db
-		.select({ project: memoryAnswer.projectId })
+		.select({ project: memoryAnswer.projectId, answer: memoryAnswer.answer })
 		.from(memoryAnswer)
-		.where(
-			and(
-				eq(memoryAnswer.deviceId, device),
-				inArray(memoryAnswer.answer, answers),
-			),
-		)
+		.where(eq(memoryAnswer.deviceId, device))
 		.all()
-		.map((a) => a.project)
-		.filter((id) => reach?.includes(id));
+		.filter((a) => {
+			const own = answerInForce(db, a.project, device, a.answer);
+			return (
+				(answers as (string | null)[]).includes(own) &&
+				reach?.includes(a.project)
+			);
+		})
+		.map((a) => a.project);
 
 /** A tool of the shared folder, for a computer the owner lets use it. */
 async function fileTool(

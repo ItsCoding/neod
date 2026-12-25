@@ -177,7 +177,9 @@ export interface Pages {
 	pagesWith(project: string): string[];
 	/** The project a paragraph came from, also once it is gone; null: neod never had it, or the project is deleted. */
 	origin(paragraph: string): string | null;
-	/** Whether the owner took this fact off the page, and nothing about the fact changed since. */
+	/** The facts a paragraph rests on; once it is gone, those of what the owner took off. Empty: not known. */
+	restsOn(paragraph: string): string[];
+	/** Whether the owner took this fact off the page, and the fact says the same still. */
 	blocked(page: string, fact: string): boolean;
 	takenOff(filter: { project?: string; page?: string }): TakenOff[];
 	offPage(page: string): OffPage[];
@@ -347,9 +349,9 @@ export function createPages(deps: PagesDeps): Pages {
 				holding(id, row.projectId, known)?.state === "current" && !read.has(id),
 		);
 
-	/** The facts of a paragraph; null: it is not true any more. */
-	function truth(row: Row, known: Known): MemoryFact[] | null {
-		const cited = factIds(row.id, row.version).flatMap(
+	/** The facts of a paragraph, of its current wording or wording `n`; null: it is not true any more. */
+	function truth(row: Row, known: Known, n = row.version): MemoryFact[] | null {
+		const cited = factIds(row.id, n).flatMap(
 			(id) => holding(id, row.projectId, known) ?? [null],
 		);
 		return cited.length > 0 && cited.every((fact) => fact !== null)
@@ -451,13 +453,10 @@ export function createPages(deps: PagesDeps): Pages {
 		);
 	}
 
-	/** A fact as it is now: another level or wording is another mark. */
-	const markOf = (factId: string) => {
-		const fact = facts.get(factId)?.fact;
-		return memoryTextHash(
-			JSON.stringify(fact ? [fact.level, fact.text] : null),
-		);
-	};
+	/** A fact's words. Its level is no part of it: said again, seen again or confirmed, it is the same fact. */
+	const markOf = (factId: string) =>
+		// the facts know a text again without regard to capitals, so the mark does too
+		memoryTextHash((facts.get(factId)?.fact.text ?? "").toLowerCase());
 	const offRows = (filter: {
 		page?: string;
 		project?: string;
@@ -811,6 +810,13 @@ export function createPages(deps: PagesDeps): Pages {
 		offByOwner,
 		blocked,
 		pageOf: (paragraph) => paragraphRow(paragraph)?.pageId ?? null,
+
+		restsOn(paragraph) {
+			const row = paragraphRow(paragraph);
+			return row
+				? factIds(row.id, row.version)
+				: offRows({ paragraph }).map((record) => record.factId);
+		},
 		pagesWith: (project) => [
 			...new Set([
 				...rowsOf(project).map((row) => row.pageId),
@@ -1038,6 +1044,12 @@ export function createPages(deps: PagesDeps): Pages {
 				const row = paragraphRow(paragraph);
 				// what the owner took off has one way back: "Show again"
 				if (row && offByOwner(row.id)) return null;
+				// a run took it out: brought back on facts that no longer hold, it would not be shown
+				if (row && row.droppedAt !== null && !truth(row, new Map(), n))
+					throw new NeoError(
+						"CONFLICT",
+						"A fact behind this text no longer holds, so it cannot be brought back.",
+					);
 				if (row && n === row.version && row.droppedAt !== null) {
 					// the wording a run took out: it is read again as it was
 					db.update(memoryParagraph)

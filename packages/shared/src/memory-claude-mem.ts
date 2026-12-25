@@ -1,10 +1,10 @@
 import { z } from "zod";
 import {
 	HelloReply,
-	MemoryAnswer,
 	MemoryId,
 	MemoryLocalId,
 	MemoryName,
+	MemoryStop,
 } from "./memory.js";
 import { MemoryImportedNote, MemoryImportedSummary } from "./memory-import.js";
 
@@ -127,7 +127,7 @@ export const ClaudeMemImportReply = z.union([
 		refused: Count,
 	}),
 	/** This folder or name is not taken: not answered Yes (`answer`), or the name has no project. Leave it, go on. */
-	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	MemoryStop,
 	/** The owner stopped the import of this computer, or never asked: send no more. */
 	z.strictObject({ off: z.literal(true) }),
 ]);

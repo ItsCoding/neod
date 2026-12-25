@@ -1,10 +1,15 @@
 import {
 	type MemoryConversationNotes,
+	type MemoryNote,
 	type MemoryNotesStatus,
 	type MemoryNotesWho,
 	type MemoryNoteUsage,
 	type MemoryNoteUsageRequest,
+	type MemoryRunningSummary,
 	NeoError,
+	notedLine,
+	OPEN_LEFT_OUT,
+	tellable,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
@@ -18,6 +23,29 @@ import type { NoteStatus } from "./status.js";
 import type { RunningNotes } from "./store.js";
 
 // What the screens ask about running notes.
+
+/** A line that is not told again is said to be so: it does not go without a word. */
+function markedNote(note: MemoryNote) {
+	const notTold = [
+		...(notedLine("", note.kind, note.title) === null
+			? ["title" as const]
+			: []),
+		...(tellable(note.text) ? [] : ["text" as const]),
+	];
+	return { ...note, ...(notTold.length > 0 && { notTold }) };
+}
+
+function marked(summary: MemoryRunningSummary) {
+	const notTold = (["asked", "done", "learned", "next"] as const).filter(
+		(part) => {
+			if (!summary[part]) return false;
+			const line = notedLine("", part, summary[part]);
+			// of an open point it is said that one is left out: the point itself is not told either
+			return line === null || line.endsWith(OPEN_LEFT_OUT);
+		},
+	);
+	return { ...summary, ...(notTold.length > 0 && { notTold }) };
+}
 
 export interface RunningApp {
 	/** What computers' calls took and when notes paused, between two days. */
@@ -58,9 +86,12 @@ export function createRunningApp(deps: {
 		conversation(session) {
 			const { summary, notes } = running.ofSession(session);
 			const imported = running.imported.ofSession(session);
+			const shown = summary ?? imported.summaries.at(-1);
 			return {
-				summary: summary ?? imported.summaries.at(-1) ?? null,
-				notes: [...notes, ...imported.notes].sort((a, b) => a.at - b.at),
+				summary: shown ? marked(shown) : null,
+				notes: [...notes, ...imported.notes]
+					.sort((a, b) => a.at - b.at)
+					.map(markedNote),
 			};
 		},
 		delete: (ids) => deps.deleteNotes(ids),

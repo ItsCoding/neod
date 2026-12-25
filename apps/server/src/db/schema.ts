@@ -3026,6 +3026,10 @@ export const memoryAnswer = sqliteTable(
 		yesAt: integer("yes_at"),
 		/** What a computer connected again holds back before it was asked here. */
 		held: text("held", { enum: ["facts"] }),
+		/** When neod last took an answer in, by its own clock. */
+		takenAt: integer("taken_at"),
+		/** When the owner last answered in neod. */
+		appAt: integer("app_at"),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(
@@ -3834,8 +3838,8 @@ export const memoryParagraphOrigin = sqliteTable(
 
 /**
  * A paragraph the owner took off a page or took over, with each fact it rested on. Kept when the paragraph is gone, so
- * that those facts are not written on that page again until something about them changes (`mark`, a hash of the fact as
- * it was), and never while the owner's own paragraph made from it stands there (`standing`).
+ * that those facts are not written on that page again while they say the same (`mark`, a hash of the fact's words), and
+ * never while the owner's own paragraph made from it stands there (`standing`).
  */
 export const memoryParagraphOff = sqliteTable(
 	"memory_paragraph_off",

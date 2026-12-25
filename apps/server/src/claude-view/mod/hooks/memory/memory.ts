@@ -108,6 +108,8 @@ export interface HelloProject {
 	take?: true;
 	now: number;
 	yesAt?: number;
+	/** What the same computer said over another connection, which holds this one back. */
+	heldBack?: { answer: "no" | "facts"; at: number };
 }
 
 export interface AnswerRequest {

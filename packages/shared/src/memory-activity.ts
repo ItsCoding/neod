@@ -1,10 +1,5 @@
 import { z } from "zod";
-import {
-	MemoryAnswer,
-	MemoryId,
-	MemoryLocalId,
-	MemoryTitle,
-} from "./memory.js";
+import { MemoryId, MemoryLocalId, MemoryStop, MemoryTitle } from "./memory.js";
 import { MemoryFactKind, MemoryFactLevel } from "./memory-facts.js";
 import { MemoryZone } from "./memory-timeline.js";
 
@@ -129,7 +124,7 @@ export type MemoryActivityRequest = z.infer<typeof MemoryActivityRequest>;
 
 export const MemoryActivityReply = z.union([
 	z.strictObject({ stored: Count, known: Count }),
-	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	MemoryStop,
 ]);
 export type MemoryActivityReply = z.infer<typeof MemoryActivityReply>;
 
