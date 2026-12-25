@@ -70,10 +70,7 @@ export interface PageAssist {
 export interface PageAssistDeps {
 	db: Db;
 	pages: Pages;
-	section: Pick<
-		Section,
-		"apply" | "note" | "ids" | "match" | "told" | "shown"
-	>;
+	section: Pick<Section, "apply" | "note" | "ids" | "match" | "told" | "shown">;
 	facts: Pick<Facts, "get">;
 	notes: Pick<NotesService, "store" | "events">;
 	sync(page: string): void;
