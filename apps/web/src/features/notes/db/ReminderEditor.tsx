@@ -459,7 +459,15 @@ export function ReminderEditor({
 						neod reminds and repeats only by the column chosen for this to-do
 						list.
 					</p>
-					<Button disabled={blocked} onClick={take} size="sm">
+					<Button
+						disabled={blocked}
+						onClick={() => {
+							take();
+							// The button goes with the note: the keyboard stays in the editor.
+							document.getElementById(`${ids}-remind`)?.focus();
+						}}
+						size="sm"
+					>
 						Use this column for reminders
 					</Button>
 				</>
