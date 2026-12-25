@@ -12,6 +12,7 @@ import {
 	setting,
 } from "../../db/schema.js";
 import type { Facts } from "../facts/store.js";
+import type { Flags } from "./check-mine.js";
 import type { PageRow, Pages } from "./store.js";
 
 // The weekly check: what the owner may want to look at, found by looking only. No model is asked, nothing is sent and it
@@ -132,6 +133,8 @@ export function createWeekly(
 		at(): string;
 		/** The server's time zone; tests name one. */
 		zone?: string;
+		/** The disagreements the night's run found. */
+		flags?: Pick<Flags, "all" | "right">;
 	},
 ): Weekly {
 	const { db, clock } = deps;
@@ -207,7 +210,7 @@ export function createWeekly(
 			: null;
 	};
 
-	function list(): MemoryCheckItem[] {
+	function fromWeek(): MemoryCheckItem[] {
 		const open = rows().filter((row) => row.dismissedAt === null);
 		if (open.length === 0) return [];
 		const still = new Set(found().map(key));
@@ -215,7 +218,6 @@ export function createWeekly(
 		const paragraphs = deps.pages.paragraphs({});
 		return open
 			.filter((row) => still.has(key(row)))
-			.sort((a, b) => b.foundAt - a.foundAt || a.id.localeCompare(b.id))
 			.map((row) => {
 				const paragraph = paragraphs.find((p) => p.id === row.ref);
 				const on = row.kind === "few-links" ? row.ref : paragraph?.page;
@@ -224,9 +226,7 @@ export function createWeekly(
 					kind: row.kind as WeeklyKind,
 					foundAt: row.foundAt,
 					page: pageOf(pages.find((p) => p.id === on)),
-					facts: [row.ref, row.ref2].flatMap(
-						(id) => deps.facts.get(id)?.fact ?? [],
-					),
+					facts: factsOf([row.ref, row.ref2]),
 					paragraph: paragraph
 						? { id: paragraph.id, text: paragraph.text }
 						: null,
@@ -234,6 +234,28 @@ export function createWeekly(
 				};
 			});
 	}
+
+	const factsOf = (ids: string[]) =>
+		ids.flatMap((id) => deps.facts.get(id)?.fact ?? []);
+
+	/** The night's disagreements, which stand in the same list. */
+	function disagreements(): MemoryCheckItem[] {
+		const pages = deps.pages.rows();
+		return (deps.flags?.all() ?? []).map((flag) => ({
+			id: flag.id,
+			kind: "page-vs-own" as const,
+			foundAt: flag.foundAt,
+			page: pageOf(pages.find((p) => p.id === flag.page)),
+			facts: factsOf([flag.fact]),
+			paragraph: null,
+			textHash: flag.textHash,
+		}));
+	}
+
+	const list = (): MemoryCheckItem[] =>
+		[...disagreements(), ...fromWeek()].sort(
+			(a, b) => b.foundAt - a.foundAt || a.id.localeCompare(b.id),
+		);
 
 	return {
 		tick() {
@@ -271,7 +293,8 @@ export function createWeekly(
 					.update(memoryCheckItem)
 					.set({ dismissedAt: clock() })
 					.where(eq(memoryCheckItem.id, id))
-					.run().changes > 0
+					.run().changes > 0 ||
+				(deps.flags?.right(id) ?? false)
 			);
 		},
 		prune,

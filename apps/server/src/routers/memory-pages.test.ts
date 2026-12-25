@@ -439,9 +439,10 @@ describe("writing", () => {
 describe("the check's list", () => {
 	test("is empty at first, and only what is there can be dismissed", async () => {
 		expect(await app.get("memory.check.list")).toEqual([]);
-		await expect(
-			app.run("memory.check.dismiss", { id: "nothing" }),
-		).rejects.toThrow("NOT_FOUND");
+		for (const call of ["memory.check.dismiss", "memory.check.right"])
+			await expect(app.run(call, { id: "nothing" })).rejects.toThrow(
+				"NOT_FOUND",
+			);
 	});
 });
 

@@ -3508,7 +3508,7 @@ export const memoryRunSource = sqliteTable(
 			.notNull()
 			.references(() => memoryRunRequest.customId, { onDelete: "cascade" }),
 		kind: text("kind")
-			.$type<"fact" | "paragraph" | "page" | "forget" | "again">()
+			.$type<"fact" | "paragraph" | "page" | "forget" | "again" | "mine">()
 			.notNull(),
 		n: integer("n").notNull(),
 		ref: text("ref").notNull(),

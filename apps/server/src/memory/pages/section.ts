@@ -55,6 +55,8 @@ export function createSection(deps: {
 	db: Db;
 	notes: SectionNotes;
 	pages: Pages;
+	/** The disagreements of a page that are still so (`check-mine.ts`); else every one not answered. */
+	flagged?: (page: string) => MemoryFlag[];
 }): Section {
 	const { db, pages } = deps;
 	const { store, events } = deps.notes;
@@ -181,7 +183,7 @@ export function createSection(deps: {
 		pages.retitle(row.id, title, change.project);
 	}
 
-	const flagsOf = (id: string): MemoryFlag[] =>
+	const unanswered = (id: string): MemoryFlag[] =>
 		db
 			.select({
 				id: memoryFlag.id,
@@ -194,6 +196,7 @@ export function createSection(deps: {
 			.where(and(eq(memoryFlag.pageId, id), isNull(memoryFlag.rightAt)))
 			.orderBy(asc(memoryFlag.foundAt), asc(memoryFlag.id))
 			.all();
+	const flagsOf = deps.flagged ?? unanswered;
 
 	return {
 		ids: () => readSectionIds(db),

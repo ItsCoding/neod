@@ -23,11 +23,18 @@ import {
 import type { NotesStore } from "../../notes/store.js";
 import { heldBack } from "../facts/permission.js";
 import { type Facts, factDevice } from "../facts/store.js";
-import { acceptWrite, type WriteSent } from "./accept.js";
+import { acceptCheck, acceptWrite, type WriteSent } from "./accept.js";
 import { BatchError, type Batches, type BatchResult } from "./batches.js";
+import { createFlags, ownParagraphs } from "./check-mine.js";
 import { fit, pagesBudget, worstCaseMicros } from "./cost.js";
 import { type CollectDeps, collectWrite, type WriteInput } from "./input.js";
-import { outgoing, type PageRequest, writeRequest } from "./prompt.js";
+import { readBlocks } from "./notes-doc.js";
+import {
+	checkRequest,
+	outgoing,
+	type PageRequest,
+	writeRequest,
+} from "./prompt.js";
 import type { Section } from "./section.js";
 import type { Pages } from "./store.js";
 import { type DocEditor, ownerTook, syncPage } from "./sync.js";
@@ -119,11 +126,33 @@ interface Prepared {
 	worstMicros: number;
 }
 
+/** The owner's paragraphs of one page against a project's new facts. */
+interface Check {
+	id: string;
+	project: string;
+	page: string;
+	mine: { n: number; hash: string }[];
+	facts: { n: number; id: string }[];
+	params: PageRequest;
+	worstMicros: number;
+}
+
+/** How much of the owner's words one check takes. */
+const MINE_PARAGRAPHS = 60;
+const MINE_CHARS = 16_000;
+
 const ACTIVE = ["collecting", "submitting", "waiting", "applying"] as const;
 const ENDED = ["done", "failed", "stopped"] as const;
 
 export function createCurator(deps: CuratorDeps): Curator {
 	const { db, clock, batches, pages, facts, section } = deps;
+	const flags = createFlags({
+		db,
+		clock,
+		facts,
+		pages,
+		store: deps.store,
+	});
 	const log = (message: string, error: unknown) =>
 		deps.log?.(message, {
 			code:
@@ -279,8 +308,54 @@ export function createCurator(deps: CuratorDeps): Curator {
 		});
 	}
 
+	/** The owner's words of a page, up to the limit, numbered from 1. */
+	function mineOf(noteId: string) {
+		let left = MINE_CHARS;
+		return ownParagraphs(readBlocks(deps.store, noteId))
+			.slice(0, MINE_PARAGRAPHS)
+			.filter((own) => {
+				left -= own.text.length;
+				return left >= 0;
+			})
+			.map((own, i) => ({ n: i + 1, ...own }));
+	}
+
+	/**
+	 * With the owner's tick: for every page of a project that gets new facts written, the owner's own paragraphs against
+	 * those facts. The words stay home where a page is put away, or was made by a project that may not be sent now.
+	 */
+	function prepareChecks(writes: Prepared[], model: string): Check[] {
+		if (!deps.settings().checkMine) return [];
+		return writes.flatMap((write) =>
+			pagesOf(write.project).flatMap((id) => {
+				const page = pages.page(id);
+				if (!page || page.goneAt !== null || !section.note(page.noteId))
+					return [];
+				const maker = page.kind === "topic" ? page.madeBy : null;
+				if (maker !== null && maker !== write.project && !deps.allowed(maker))
+					return [];
+				const mine = mineOf(page.noteId);
+				const request = checkRequest(mine, write.input.facts, model);
+				if (mine.length === 0 || request.sent.facts.length === 0) return [];
+				return [
+					{
+						id: `c_${randomBytes(12).toString("hex")}`,
+						project: write.project,
+						page: id,
+						mine,
+						facts: write.input.facts.filter((fact) =>
+							request.sent.facts.includes(fact.n),
+						),
+						params: request.params,
+						worstMicros: worstCaseMicros(model, request.params),
+					},
+				];
+			}),
+		);
+	}
+
 	/** The run and what is needed to read its answers, before anything leaves. */
-	function record(requests: Prepared[], model: string): Run {
+	function record(requests: Prepared[], checks: Check[], model: string): Run {
 		const run: Run = {
 			id: randomUUID(),
 			state: "submitting",
@@ -336,6 +411,27 @@ export function createCurator(deps: CuratorDeps): Curator {
 					source("again", n, id);
 				});
 			}
+			for (const check of checks) {
+				db.insert(memoryRunRequest)
+					.values({
+						customId: check.id,
+						runId: run.id,
+						kind: "check",
+						projectId: check.project,
+						pageId: check.page,
+						model,
+						worstMicros: check.worstMicros,
+					})
+					.run();
+				const source = (kind: "mine" | "fact", n: number, ref: string) =>
+					db
+						.insert(memoryRunSource)
+						.values({ customId: check.id, kind, n, ref })
+						.run();
+				// a hash, never the words
+				for (const own of check.mine) source("mine", own.n, own.hash);
+				for (const fact of check.facts) source("fact", fact.n, fact.id);
+			}
 		});
 		return run;
 	}
@@ -355,6 +451,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 	async function begin(): Promise<RunNow> {
 		if (putAway()) return "nothing";
 		const { model, limitUsd } = deps.settings();
+		flags.tidy();
 		const requests = prepare(model);
 		if (requests.length === 0) return "nothing";
 		const budget = pagesBudget({
@@ -368,10 +465,15 @@ export function createCurator(deps: CuratorDeps): Curator {
 			settled("failed", "limit");
 			return "limit";
 		}
-		const run = record(send, model);
+		// only beside a write that goes, and only with what the limit leaves after those
+		const { send: checks } = fit(
+			send.reduce((left, request) => left - request.worstMicros, budget),
+			prepareChecks(send, model),
+		);
+		const run = record(send, checks, model);
 		try {
 			const batch = await batches.submit(
-				send.map(({ id, params }) => ({ id, params })),
+				[...send, ...checks].map(({ id, params }) => ({ id, params })),
 			);
 			update(run.id, { state: "waiting", batchId: batch });
 			polledAt = clock();
@@ -599,6 +701,49 @@ export function createCurator(deps: CuratorDeps): Curator {
 		}
 	}
 
+	/** A check's answer: numbers only. What it names is looked at again before it is kept. */
+	function checked(
+		run: Run,
+		row: Request,
+		result: BatchResult,
+		discard: boolean,
+	): void {
+		db.transaction(() => {
+			const cost = costOf(run, row, result);
+			const answer = answerOf(result);
+			const { projectId: project, pageId: page } = row;
+			if (
+				!discard &&
+				answer !== undefined &&
+				project !== null &&
+				page !== null &&
+				deps.allowed(project) &&
+				deps.settings().checkMine
+			) {
+				const sources = db
+					.select()
+					.from(memoryRunSource)
+					.where(eq(memoryRunSource.customId, row.customId))
+					.all();
+				const of = (kind: "mine" | "fact") =>
+					new Map(
+						sources.filter((s) => s.kind === kind).map((s) => [s.n, s.ref]),
+					);
+				const mine = of("mine");
+				const named = of("fact");
+				const sent = { mine: [...mine.keys()], facts: [...named.keys()] };
+				for (const found of acceptCheck(sent, answer))
+					flags.add({
+						page,
+						project,
+						textHash: mine.get(found.paragraph) as string,
+						fact: named.get(found.fact) as string,
+					});
+			}
+			done(run, row, cost, { pages: 0, paragraphs: 0 });
+		});
+	}
+
 	async function resultsOf(batch: string): Promise<Map<string, BatchResult>> {
 		const results = new Map<string, BatchResult>();
 		for await (const result of batches.results(batch))
@@ -622,6 +767,11 @@ export function createCurator(deps: CuratorDeps): Curator {
 		for (const row of open(run.id)) {
 			const result = results.get(row.customId);
 			if (!result) continue;
+			// a check says nothing about whether the pages could be written
+			if (row.kind === "check") {
+				checked(run, row, result, false);
+				continue;
+			}
 			const outcome = settle(run, row, result, touched);
 			outcomes.push(outcome);
 			if (outcome === "discarded") continue;

@@ -9,6 +9,7 @@ import type { DecisionLog } from "../decisions.js";
 import type { Facts } from "../facts/store.js";
 import { createPageKeys } from "../keys.js";
 import { createBatches } from "./batches.js";
+import { createFlags, type Flags } from "./check-mine.js";
 import { type Curator, createCurator } from "./curator.js";
 import { mayWrite, mayWriteFrom } from "./input.js";
 import { createPageRemoval, type PageRemoval } from "./remove.js";
@@ -63,6 +64,8 @@ export interface MemoryPages {
 	curator?: Curator;
 	/** The weekly check and its list. */
 	weekly: Weekly;
+	/** Where the owner's sentences and the facts disagree. */
+	flags: Flags;
 	/** What goes of the pages with what is deleted. */
 	removal: PageRemoval;
 	/** Brings the note of a page in step with its paragraphs. */
@@ -81,7 +84,19 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 	const { db, clock, facts, log, send } = deps;
 	const keys = createPageKeys(deps.secrets);
 	const pages = createPages({ db, keys, facts, clock, log });
-	const section = createSection({ db, notes: deps.notes, pages });
+	const flags = createFlags({
+		db,
+		clock,
+		facts,
+		pages,
+		store: deps.notes.store,
+	});
+	const section = createSection({
+		db,
+		notes: deps.notes,
+		pages,
+		flagged: flags.open,
+	});
 	const editor = createDocEditor(deps.notes);
 	const curator =
 		send &&
@@ -111,6 +126,7 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		clock,
 		enabled: () => readPageSettings(db).on,
 		at: () => readPageSettings(db).at,
+		flags,
 	});
 	const removal = createPageRemoval({
 		db,
@@ -121,7 +137,10 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		keys,
 		decisions: deps.decisions,
 		clock,
-		tidy: weekly.prune,
+		tidy: () => {
+			weekly.prune();
+			flags.tidy();
+		},
 		log,
 	});
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -146,6 +165,7 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		}),
 		curator,
 		weekly,
+		flags,
 		removal,
 		sync: (page) => syncPage({ pages, store: deps.notes.store, editor }, page),
 		keyed: () => Boolean(send?.apiKey()),

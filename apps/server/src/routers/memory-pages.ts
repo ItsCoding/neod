@@ -169,6 +169,14 @@ export function memoryPagesRoutes({ owner, memoryOf, audit }: Gate) {
 						throw new NeoError("NOT_FOUND", "No such item");
 					audit(ctx, "memory.check.dismiss", input.id);
 				}),
+			/** "My sentence is right": not asked again for this sentence and this fact. */
+			right: owner
+				.input(z.strictObject({ id: MemoryId }))
+				.mutation(({ ctx, input }) => {
+					if (!partsOf(ctx)?.flags.right(input.id))
+						throw new NeoError("NOT_FOUND", "No such item");
+					audit(ctx, "memory.check.right", input.id);
+				}),
 		}),
 
 		// the input holds ids and flags only, so it may travel in an address
