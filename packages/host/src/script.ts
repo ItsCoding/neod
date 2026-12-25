@@ -19,6 +19,7 @@ export interface RunScriptOptions {
 	signal?: AbortSignal;
 	/** Every complete line of standard output, as it arrives (a script reports its progress this way). */
 	onLine?: (line: string) => void;
+	/** Lets a saved ssh server (`srv-...`) be the target; without it one is refused. */ savedServer?: true;
 }
 
 export interface RunScriptResult {
@@ -41,6 +42,7 @@ export interface TunnelOptions {
 	localSocket: string;
 	/** Absolute path of the socket on the machine, in a directory only its login user can enter. */
 	remoteSocket: string;
+	/** Lets a saved ssh server (`srv-...`) be the target; without it one is refused. */ savedServer?: true;
 }
 
 /**

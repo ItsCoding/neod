@@ -72,6 +72,7 @@ export interface ClaudeReadOptions {
 	fromEnd?: boolean;
 	timeoutMs?: number;
 	signal?: AbortSignal;
+	/** Lets a saved ssh server (`srv-...`) be the target; without it one is refused. */ savedServer?: true;
 }
 
 export interface ClaudeReadResult {
