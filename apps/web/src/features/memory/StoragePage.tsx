@@ -314,7 +314,8 @@ function Cards({
 			const size = await trpcClient.memory.storage.keepSize.query({
 				keepMonths: months,
 			});
-			if (size.sessions > 0) return setOpen({ type: "keep", months, size });
+			if (size.sessions > 0 || size.notes > 0 || size.summaries > 0)
+				return setOpen({ type: "keep", months, size });
 			await setKeep(months);
 			toast("Saved", { kind: "success" });
 		});
@@ -596,7 +597,15 @@ function Cards({
 					<Button
 						variant="danger"
 						icon="trash"
-						disabled={!what || !(size?.sessions || size?.facts)}
+						disabled={
+							!what ||
+							!(
+								size?.sessions ||
+								size?.facts ||
+								size?.notes ||
+								size?.summaries
+							)
+						}
 						onClick={askDelete}
 					>
 						Delete…
@@ -692,6 +701,8 @@ function Cards({
 					}
 					sessions={open.size.sessions}
 					bytes={open.size.bytes}
+					notes={open.size.notes}
+					summaries={open.size.summaries}
 					note="They are older than that and are deleted now."
 					run={() => setKeep(open.months)}
 					onClose={() => setOpen(undefined)}

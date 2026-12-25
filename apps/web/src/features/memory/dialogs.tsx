@@ -61,6 +61,8 @@ export function DeleteDialog({
 	sessions,
 	bytes,
 	facts,
+	notes = 0,
+	summaries = 0,
 	whole,
 	note,
 	typed,
@@ -73,6 +75,9 @@ export function DeleteDialog({
 	bytes: number;
 	/** The facts that go with them; absent where neod does not say, or where facts stay. */
 	facts?: number;
+	/** The running and imported notes and summaries that go with them. */
+	notes?: number;
+	summaries?: number;
 	/** The deletion takes a whole project, so also what the owner wrote about it. */
 	whole?: boolean;
 	note?: string;
@@ -83,6 +88,9 @@ export function DeleteDialog({
 }) {
 	const [word, setWord] = useState("");
 	const { busy, error, go } = useFinal(run, onDone);
+	const written = notes > 0 || summaries > 0;
+	/** No conversation goes, only what was made or written of them. */
+	const without = sessions === 0 && (Boolean(facts) || written);
 	return (
 		<Dialog
 			open
@@ -103,8 +111,10 @@ export function DeleteDialog({
 						disabled={typed && word.trim().toLowerCase() !== "delete"}
 						onClick={() => void go()}
 					>
-						{sessions === 0 && facts
-							? "Delete the facts"
+						{without
+							? facts
+								? "Delete the facts"
+								: "Delete the notes"
 							: `Delete ${plural(sessions, "session")}`}
 					</Button>
 				</>
@@ -115,11 +125,20 @@ export function DeleteDialog({
 				<li>
 					<Icon name="message-square" size="sm" />
 					<span>
-						{sessions === 0 && facts
+						{without
 							? "No conversations are kept"
 							: `Conversations: ${plural(sessions, "session")}, ${memorySize(bytes)}`}
 					</span>
 				</li>
+				{written ? (
+					<li>
+						<Icon name="notebook" size="sm" />
+						<span>
+							Notes: {notes.toLocaleString("en-GB")} and{" "}
+							{plural(summaries, "summary", "summaries")}
+						</span>
+					</li>
+				) : null}
 				{facts === undefined ? null : (
 					<li>
 						<Icon name="diamond" size="sm" />

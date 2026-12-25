@@ -6,6 +6,7 @@ import {
 	type MemoryAppSearchReply,
 	type MemoryClaudeMem,
 	type MemoryConversationNotes,
+	type MemoryDeleteSize,
 	memoryNoteKeyName,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -628,6 +629,75 @@ describe("removing", () => {
 		await app.confirm();
 		await app.run("memory.imports.claudeMem.remove", what);
 	};
+
+	test("the question before a deletion counts notes and summaries, running and imported", async () => {
+		await app.confirm();
+		await app.run("memory.runningNotes.set", { who: "computer" });
+		const { laptop, project } = await imported();
+		const written = await app.post(
+			"notes",
+			{
+				v: 1,
+				localId: laptop.folder.localId,
+				session: "cc-1",
+				yesAt: (await laptop.heard()).projects[0]?.yesAt,
+				notes: [
+					{
+						id: randomUUID(),
+						at: AT - 1000,
+						kind: "found",
+						title: "A running note",
+						text: "written while the session ran",
+					},
+				],
+				summary: {
+					id: randomUUID(),
+					at: AT - 1000,
+					asked: "a running summary",
+					done: "",
+					learned: "",
+					next: "",
+				},
+			},
+			laptop.token,
+		);
+		expect(written.statusCode).toBe(200);
+		const size = (what: unknown) =>
+			app.get<MemoryDeleteSize>("memory.storage.deleteSize", what);
+		const both = { sessions: 1, notes: 3, summaries: 2 };
+		for (const what of [
+			{ by: "project", project },
+			{ by: "device", device: laptop.device },
+			{ by: "everything" },
+		])
+			expect(await size(what), what.by).toMatchObject(both);
+		// of the age nothing here is old enough
+		expect(await size({ by: "age", months: 3 })).toMatchObject({
+			sessions: 0,
+			notes: 0,
+			summaries: 0,
+		});
+		await app.confirm();
+		expect(
+			await app.run("memory.storage.delete", { by: "project", project }),
+		).toMatchObject(both);
+		expect(await size({ by: "everything" })).toMatchObject({
+			sessions: 0,
+			notes: 0,
+			summaries: 0,
+		});
+	});
+
+	test("an imported note with no conversation counts too, when it is all there is", async () => {
+		const laptop = await importing();
+		await laptop.send({ notes: [note({ session: undefined })] });
+		expect(
+			await app.get<MemoryDeleteSize>("memory.storage.deleteSize", {
+				by: "project",
+				project: projectId(),
+			}),
+		).toMatchObject({ sessions: 0, notes: 1, summaries: 0 });
+	});
 
 	test("removing asks for the password", async () => {
 		await imported();

@@ -743,5 +743,8 @@ export const MemoryDeleteSize = z.strictObject({
 	sessions: Count,
 	bytes: Count,
 	facts: Count,
+	/** Running and imported notes and summaries. */
+	notes: Count,
+	summaries: Count,
 });
 export type MemoryDeleteSize = z.infer<typeof MemoryDeleteSize>;

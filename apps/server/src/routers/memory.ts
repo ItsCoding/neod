@@ -441,7 +441,7 @@ const storage = router({
 		.output(MemoryDeleteSize)
 		.query(({ ctx, input }) =>
 			input.keepMonths === null
-				? { sessions: 0, bytes: 0, facts: 0 }
+				? { sessions: 0, bytes: 0, facts: 0, notes: 0, summaries: 0 }
 				: memoryOf(ctx).removal.sizeBefore(
 						monthsBefore(ctx.deps.clock(), input.keepMonths),
 					),

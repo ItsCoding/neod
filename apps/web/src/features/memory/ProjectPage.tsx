@@ -473,7 +473,12 @@ export function ProjectPage({ id }: { id: string }) {
 									<Button
 										variant="danger"
 										icon="trash"
-										disabled={project.sessions === 0 && !factsGoing}
+										disabled={
+											project.sessions === 0 &&
+											!factsGoing &&
+											!wholeSize?.notes &&
+											!wholeSize?.summaries
+										}
 										onClick={() => setOpen({ type: "delete-project" })}
 									>
 										Delete project data…
@@ -528,6 +533,8 @@ export function ProjectPage({ id }: { id: string }) {
 								{...(pendingSize?.facts === undefined
 									? {}
 									: { facts: pendingSize.facts })}
+								notes={pendingSize?.notes}
+								summaries={pendingSize?.summaries}
 								run={remove(open.devices)}
 								onClose={() => setOpen(undefined)}
 								onDone={deleted({
@@ -545,6 +552,8 @@ export function ProjectPage({ id }: { id: string }) {
 					{...(wholeSize?.facts === undefined
 						? {}
 						: { facts: wholeSize.facts, whole: true })}
+					notes={wholeSize?.notes}
+					summaries={wholeSize?.summaries}
 					run={remove()}
 					onClose={() => setOpen(undefined)}
 					onDone={deleted({

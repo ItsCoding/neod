@@ -146,6 +146,22 @@ describe("a project's page", () => {
 			),
 		);
 	});
+
+	test("deleting its data names the notes and summaries too", async () => {
+		api.memory.storage.deleteSize.query.mockResolvedValue({
+			sessions: 2,
+			bytes: 2048,
+			facts: 0,
+			notes: 1200,
+			summaries: 1,
+		});
+		renderMemory("/memory/projects/p-invoice");
+		await userEvent.click(await button("Delete project data…"));
+		const box = await dialog();
+		await waitFor(() =>
+			expect(box.textContent).toContain("Notes: 1,200 and 1 summary"),
+		);
+	});
 });
 
 describe("a conversation", () => {

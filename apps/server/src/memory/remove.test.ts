@@ -162,6 +162,8 @@ describe("deleting conversations", () => {
 			sessions: 0,
 			bytes: 0,
 			facts: 0,
+			notes: 0,
+			summaries: 0,
 		});
 	});
 
@@ -364,6 +366,8 @@ describe("deleting what was drawn", () => {
 			sessions: 0,
 			bytes: 0,
 			facts: 1,
+			notes: 0,
+			summaries: 0,
 		});
 		expect((await memory.removal.delete(what)).facts).toBe(1);
 		expect(factIds()).toEqual([]);

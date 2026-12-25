@@ -16,7 +16,13 @@ afterEach(async () => {
 	await h.cleanup();
 });
 
-const none: MemoryDeleteSize = { sessions: 0, bytes: 0, facts: 0 };
+const none: MemoryDeleteSize = {
+	sessions: 0,
+	bytes: 0,
+	facts: 0,
+	notes: 0,
+	summaries: 0,
+};
 const removal = {
 	async finish() {
 		asked.push("finish");

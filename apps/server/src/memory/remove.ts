@@ -4,9 +4,16 @@ import {
 	type MemoryDeleteSize,
 	NeoError,
 } from "@neo/shared";
-import { and, eq, gt, inArray, lt, type SQL } from "drizzle-orm";
+import { and, count, eq, gt, inArray, lt, type SQL } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { memoryAnswer, memoryProject, memorySession } from "../db/schema.js";
+import {
+	memoryAnswer,
+	memoryImported,
+	memoryProject,
+	memoryRunningNote,
+	memoryRunningSummary,
+	memorySession,
+} from "../db/schema.js";
 import type { Activity } from "./activity/store.js";
 import type { AgentErasure, AgentFiles } from "./agent-files/store.js";
 import type { Decision, DecisionLog } from "./decisions.js";
@@ -152,10 +159,54 @@ export function createRemoval(deps: {
 			.where(where)
 			.all();
 	type Found = ReturnType<typeof found>;
-	const sizeOf = (list: Found, facts = 0): MemoryDeleteSize => ({
+	/**
+	 * The notes and summaries that go: the running ones of these conversations, and the imported ones `imported` names.
+	 * Counted before anything goes.
+	 */
+	function written(list: Found, imported: string[]) {
+		let notes = 0;
+		let summaries = 0;
+		const sessions = list.map((s) => s.id);
+		for (let from = 0; from < sessions.length; from += NOTED_AT_ONCE) {
+			const piece = sessions.slice(from, from + NOTED_AT_ONCE);
+			notes +=
+				db
+					.select({ n: count() })
+					.from(memoryRunningNote)
+					.where(inArray(memoryRunningNote.sessionId, piece))
+					.get()?.n ?? 0;
+			summaries +=
+				db
+					.select({ n: count() })
+					.from(memoryRunningSummary)
+					.where(inArray(memoryRunningSummary.sessionId, piece))
+					.get()?.n ?? 0;
+		}
+		for (let from = 0; from < imported.length; from += NOTED_AT_ONCE)
+			for (const { type, n } of db
+				.select({ type: memoryImported.type, n: count() })
+				.from(memoryImported)
+				.where(
+					inArray(
+						memoryImported.id,
+						imported.slice(from, from + NOTED_AT_ONCE),
+					),
+				)
+				.groupBy(memoryImported.type)
+				.all())
+				if (type === "note") notes += n;
+				else summaries += n;
+		return { notes, summaries };
+	}
+	const sizeOf = (
+		list: Found,
+		imported: string[],
+		facts = 0,
+	): MemoryDeleteSize => ({
 		sessions: list.filter((s) => s.rows > 0).length,
 		bytes: list.reduce((sum, s) => sum + s.bytes, 0),
 		facts,
+		...written(list, imported),
 	});
 
 	const endedBefore = (before: number) => lt(memorySession.lastAt, before);
@@ -304,10 +355,11 @@ export function createRemoval(deps: {
 	async function deleteOld(list: Found, before: number) {
 		const imported = deps.imported?.going({ before }, list) ?? [];
 		note([...noted(list, "kept"), ...(deps.imported?.marks(imported) ?? [])]);
+		const size = sizeOf(list, imported);
 		deps.imported?.drop(imported);
 		drawn?.aged(list.map((s) => s.id));
 		await remove(list);
-		return sizeOf(list);
+		return size;
 	}
 
 	/** What the owner deletes: conversations, and what was made of them. */
@@ -324,6 +376,7 @@ export function createRemoval(deps: {
 			...factRecords(facts),
 			...(deps.imported?.marks(imported) ?? []),
 		]);
+		const size = sizeOf(list, imported, facts.length);
 		deps.imported?.drop(imported);
 		// first: a conversation that goes takes with it what its facts are found by
 		await drawn?.remove(what, facts, {
@@ -331,7 +384,7 @@ export function createRemoval(deps: {
 			touched: [...new Set(list.map((s) => s.projectId))],
 		});
 		await remove(list, whole);
-		return sizeOf(list, facts.length);
+		return size;
 	}
 
 	const projectOf = (id: string) =>
@@ -424,7 +477,16 @@ export function createRemoval(deps: {
 	}
 
 	return {
-		size: (what) => sizeOf(matching(what), drawn?.matching(what).length ?? 0),
+		size(what) {
+			const list = matching(what);
+			const before =
+				what.by === "age" ? monthsBefore(clock(), what.months) : undefined;
+			return sizeOf(
+				list,
+				deps.imported?.going(what, list, before) ?? [],
+				drawn?.matching(what).length ?? 0,
+			);
+		},
 		delete: (what) => {
 			for (const listener of asked) listener(what);
 			return alone(async () => {
@@ -445,11 +507,14 @@ export function createRemoval(deps: {
 				note([{ kind: "counts", at }]);
 				deps.activity?.removeCounts(at);
 			}),
-		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
+		sizeBefore(before) {
+			const list = found(endedBefore(before));
+			return sizeOf(list, deps.imported?.going({ before }, list) ?? []);
+		},
 		anyBefore(before) {
 			const list = found(endedBefore(before));
 			return (
-				sizeOf(list).sessions > 0 ||
+				list.some((s) => s.rows > 0) ||
 				(deps.imported?.going({ before }, list).length ?? 0) > 0
 			);
 		},

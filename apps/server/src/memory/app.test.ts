@@ -360,6 +360,8 @@ describe("storage and settings", () => {
 				sessions: 1,
 				bytes: expect.any(Number),
 				facts: 0,
+				notes: 0,
+				summaries: 0,
 			},
 		);
 		const refused = await app.session.mutate("memory.storage.setKeep", {
