@@ -771,6 +771,13 @@ export class Gateway implements GatewayService {
 			existing.upstream.port === upstream.port &&
 			existing.upstream.scheme === upstream.scheme;
 		if (stays) return;
+		// first: its way out is the one to take, whether or not that address also tells the app
+		const beside = protectedBy(this.store.list(), owner, upstream);
+		if (beside)
+			assertOpeningAllowed({
+				what: `${beside.label} asks for sign-in with neod, and this address would reach the same machine without it (for the neod desktop only it can be added)`,
+				label: beside.label,
+			});
 		assertOpeningAllowed(
 			toldOpening(
 				this.db,
@@ -780,12 +787,6 @@ export class Gateway implements GatewayService {
 				{ owner },
 			),
 		);
-		const beside = protectedBy(this.store.list(), owner, upstream);
-		if (beside)
-			assertOpeningAllowed({
-				what: `${beside.label} asks for sign-in with neod, and this address would reach the same machine without it (for the neod desktop only it can be added)`,
-				label: beside.label,
-			});
 	}
 
 	/**

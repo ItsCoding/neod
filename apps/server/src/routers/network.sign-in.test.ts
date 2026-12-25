@@ -1120,6 +1120,24 @@ describe("a guest at an app that is told a name", () => {
 		expect(guestsAt(vm)).toEqual([]);
 	});
 
+	test("a second address of a machine is refused with the way that works", async () => {
+		const { vm } = await twoWays();
+		await switchOn(vm);
+		const second = gateway.putRoute({
+			owner: { kind: "machine", uuid: MACHINE, slot: "two" },
+			label: "vmtwo",
+			upstream: {
+				host: "172.30.1.2",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+		});
+		await expect(second).rejects.toThrow(
+			/for the neod desktop only it can be added/,
+		);
+	});
+
 	test("a sign-in does not come back to a told address beside a public name for anyone", async () => {
 		const { vm } = await twoWays();
 		await switchOn(vm);
