@@ -35,6 +35,11 @@ export class RateLimiter {
 		this.failures.delete(key);
 	}
 
+	/** Forgets every key. */
+	clear(): void {
+		this.failures.clear();
+	}
+
 	/**
 	 * Counts an attempt before it is checked, in one synchronous step (so requests that run at once cannot all pass a check and
 	 * count afterwards): returns the number of attempts in the window including this one (1..max), or 0 when the key is already at

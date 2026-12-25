@@ -83,6 +83,8 @@ export interface AutoUpdateWiringOptions {
 	neoUpdateRunning?: () => Promise<boolean>;
 	/** The state lock is configured: the host run never reboots by itself (the owner unlocks after a reboot). Absent: as before. */
 	stateLocked?: () => boolean;
+	/** `stateLocked`, read from the source right now (right before a reboot by the host run). Absent: `stateLocked` decides. */
+	stateLockedFresh?: () => Promise<boolean>;
 	/** False: not yet (the catch-up gate after neo started). Absent: the schedule runs as soon as an item is due. */
 	gate?: () => boolean;
 	/** Where the copies of neo's database go (default: `auto-update/db` beside the database file). */
@@ -284,6 +286,7 @@ export function registerHost(
 			kernelHold: () => apt.kernelHold(),
 			rebootRequired: () => apt.rebootRequired(),
 			...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
+			...(o.stateLockedFresh ? { stateLockedFresh: o.stateLockedFresh } : {}),
 			audit: (action, target) =>
 				writeAudit(o.db, o.clock(), { actor: "autoupdate", action, target }),
 		}),

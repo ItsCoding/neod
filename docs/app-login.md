@@ -69,7 +69,8 @@ The gateway removes whatever a visitor sends under these names, and under those 
 ## Limits
 
 - **Open connections are not cut.** A websocket or a long download that is already running keeps running after you sign out,
-  after the network changes and after you change the rules of the address, until the app or the browser closes it.
+  after you restore neod, after the network changes and after you change the rules of the address, until the app or the
+  browser closes it.
 - **Direct ports.** An app that is told who signed in believes the headers, so it must be reached through neod's gateway only.
   neod refuses "Tell the app" while the app's stack has a direct port, and when a port is added later it stops opening the app
   to you and says why. For a virtual machine, a device on your network and a stack with a network of its own or on the
@@ -86,7 +87,8 @@ The gateway removes whatever a visitor sends under these names, and under those 
   neod's own record says a Cloudflare Access policy protects the name: if you delete the Access application in
   Cloudflare's dashboard, change or remove the public name in neod too.
 - **Restores.** After a restore of neod, addresses are as they were when the backup was made: one set to sign-in since then
-  is open or desktop-only again. `neo backups restore-self` also ends all sign-ins to apps.
+  is open or desktop-only again. A restore of neod, from the command line or from the Backups app, starts with everybody signed
+  out, of the panel and of the apps ([backups-disaster-recovery.md](backups-disaster-recovery.md#signing-in-after-a-restore)).
 - **The browser keeps to https for a day.** With sign-in to apps, `neo.<zone>`, `login.<zone>` and the panel's public name
   tell a browser to use only https for that name for one day (`Strict-Transport-Security`, this name only, no subdomains).
   During that day `http://neo.<zone>` with another port than 80 (the plain panel address, a direct port of an app opened by

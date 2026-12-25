@@ -22,6 +22,8 @@ const api = vi.hoisted(() => ({
 	/** The listener of the subscription that is open now. */
 	listener: undefined as (() => void) | undefined,
 	stopped: 0,
+	/** True: the subscription says its first word only when the test does. */
+	late: false,
 }));
 const state = vi.hoisted(() => ({
 	levels: undefined as { notes: string } | undefined,
@@ -39,6 +41,8 @@ vi.mock("@/lib/trpc", () => ({
 				todosChanged: {
 					subscribe: (_: unknown, on: { onData: () => void }) => {
 						api.listener = on.onData;
+						// As neod does: a first word at the start.
+						if (!api.late) queueMicrotask(on.onData);
 						return { unsubscribe: () => api.stopped++ };
 					},
 				},
@@ -399,6 +403,40 @@ describe("ticking one off", () => {
 		await waitFor(() =>
 			expect(api.todos.mock.calls.length).toBeGreaterThan(reads),
 		);
+	});
+
+	it("gives the keyboard to the line that Undo brought back", async () => {
+		api.tick.mockResolvedValue({ inverses, skipped: [] });
+		api.change.mockResolvedValue({ inverses: [], skipped: [] });
+		show();
+		await screen.findByText("Pay the water bill");
+		api.todos.mockResolvedValue(answer({ overdue: [] }));
+		tick();
+		const undo = await screen.findByRole("button", { name: "Undo" });
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("link", { name: "Pay the water bill" }),
+			).toBeNull(),
+		);
+		api.todos.mockResolvedValue(answer());
+		undo.focus();
+		fireEvent.click(undo);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("checkbox", { name: "Done: Pay the water bill" }),
+			),
+		);
+	});
+
+	it("reads once, at the first word of the subscription", async () => {
+		api.late = true;
+		show();
+		await waitFor(() => expect(api.listener).toBeDefined());
+		expect(api.todos).not.toHaveBeenCalled();
+		act(() => api.listener?.());
+		await screen.findByText("Pay the water bill");
+		expect(api.todos).toHaveBeenCalledTimes(1);
+		api.late = false;
 	});
 
 	it("says when Undo left something alone", async () => {

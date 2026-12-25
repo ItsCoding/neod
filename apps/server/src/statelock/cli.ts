@@ -34,6 +34,8 @@ export interface CliDeps {
 	stdinIsTty: boolean;
 	/** The password from the terminal, typed without echo (the prompt is written by this function). */
 	readSecretTty: (prompt: string) => Promise<string>;
+	/** Called after the last password prompt of a command (until then the echo stays off, see secretPrompts). */
+	echoOn?: () => void;
 	/** All of stdin (the QEMU harness: `--stdin`). */
 	readStdin: () => Promise<string>;
 	send: (req: OpenRequest) => Promise<OpenResponse>;
@@ -54,6 +56,11 @@ export interface CliDeps {
 	startFailure?: () => Promise<string | null>;
 	/** The parts of `recovery-kit`, `passwd` and `restore-header` (cryptsetup, the volume's recovery files, the header backups). */
 	recovery?: RecoveryDeps;
+	/**
+	 * Preboot hosts (`/etc/neo/preboot.conf` is there): the unlock happens before the system boots, so `neo-unlock` has nothing to open. `present` says
+	 * whether this is such a host; `status` runs `neo-preboot status` and returns its exit code.
+	 */
+	preboot?: { present: () => Promise<boolean>; status: () => Promise<number> };
 	/** What `conversion-check` looks at (phase 1 of the conversion). */
 	conversionCheck?: ConversionCheckDeps;
 	/** What `conversion-exempt` reads (phase 1 of the conversion). */
@@ -115,6 +122,11 @@ const USAGE = `usage: sudo neo-unlock [--stdin]    open the encrypted state (ask
                                      is the backup repository ready for the conversion? (exit 0 only when it is)
        sudo neo-unlock conversion-exempt
                                      the stacks with nothing to back up, and every Docker volume (phase 1 of the conversion)`;
+
+const PREBOOT_UNLOCKED =
+	"This system is already unlocked: on this host the unlock happens before it boots (the lock page, `ssh -p 2222 <user>@<host>`, or the console). There is nothing to open here. `sudo neo-unlock status` shows the encryption.";
+const PREBOOT_RESTORE_HEADER =
+	"A LUKS header can only be restored from the unlock environment, with the system not running. Reboot, do not unlock on the lock page, connect with `ssh -p 2222 <user>@<host> restore-header < <header copy>` and then `ssh -t -p 2222 <user>@<host> restore-header`.";
 
 const NEO_START_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -194,6 +206,8 @@ async function unlock(args: string[], deps: CliDeps): Promise<number> {
 		);
 		return EXIT_USAGE;
 	}
+	// not after the wait for the start: Ctrl-C has to work there
+	deps.echoOn?.();
 	if (secret === "") {
 		deps.err("no password given");
 		return EXIT_USAGE;
@@ -254,11 +268,37 @@ async function status(deps: CliDeps): Promise<number> {
 
 /** The whole command. Returns the exit code. */
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
+	try {
+		return await dispatch(argv, deps);
+	} finally {
+		// a command that ended between two prompts
+		deps.echoOn?.();
+	}
+}
+
+async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
 	if (!deps.isRoot()) {
 		deps.err("neo-unlock must run as root: run with sudo (sudo neo-unlock)");
 		return EXIT_USAGE;
 	}
 	const [cmd, ...rest] = argv;
+	// Preboot hosts: the volume was opened before this system booted. The commands that would open or restore it say where that happens.
+	if (
+		deps.preboot &&
+		(await deps.preboot.present().catch(() => false)) &&
+		(cmd === undefined ||
+			cmd === "status" ||
+			cmd === "restore-header" ||
+			(cmd.startsWith("-") && !["-h", "--help"].includes(cmd)))
+	) {
+		if (cmd === "status") return deps.preboot.status();
+		if (cmd === "restore-header") {
+			deps.err(PREBOOT_RESTORE_HEADER);
+			return EXIT_FAILED;
+		}
+		deps.out(PREBOOT_UNLOCKED);
+		return EXIT_OK;
+	}
 	switch (cmd) {
 		case "status":
 			return status(deps);
@@ -321,6 +361,7 @@ async function runConversionExempt(deps: CliDeps): Promise<number> {
 /** The part of a terminal's stdin that reading a password needs (process.stdin on a TTY has all of it). */
 export interface TtyInput {
 	isTTY?: boolean;
+	isRaw?: boolean;
 	setRawMode?: (mode: boolean) => unknown;
 	resume: () => unknown;
 	pause: () => unknown;
@@ -449,9 +490,34 @@ export class UnsupportedKeyError extends Error {
 }
 
 /**
+ * The password prompts of one command: the terminal's echo is off from before the first until `done()`, which is called after the last.
+ * In between, what is typed while a password is still checked, or while the next prompt is on its way out, would else be shown.
+ */
+export function secretPrompts(
+	stdin: TtyInput,
+	write: (text: string) => void,
+): { read: (prompt: string) => Promise<string>; done: () => void } {
+	let held = false;
+	return {
+		read: (prompt) => {
+			if (stdin.isTTY) {
+				held = true;
+				stdin.setRawMode?.(true);
+			}
+			return readSecretFromTty(stdin, prompt, write);
+		},
+		done: () => {
+			if (held) stdin.setRawMode?.(false);
+			held = false;
+		},
+	};
+}
+
+/**
  * Reads one line from a terminal without echo: raw mode, so the terminal does not print what is typed, and nothing is written
  * back either (not even stars). `write` only ever gets the prompt and a final newline. Ctrl-C and Ctrl-D (on an empty line)
- * end the read with an error. The keys are interpreted by SecretLineEditor.
+ * end the read with an error. The keys are interpreted by SecretLineEditor. The mode is set before the prompt goes out, and
+ * afterwards is what it was before (see secretPrompts).
  */
 export function readSecretFromTty(
 	stdin: TtyInput,
@@ -463,12 +529,13 @@ export function readSecretFromTty(
 			reject(new Error("not a terminal"));
 			return;
 		}
-		write(prompt);
+		const wasRaw = stdin.isRaw === true;
 		stdin.setRawMode(true);
+		write(prompt);
 		stdin.resume();
 		const editor = new SecretLineEditor();
 		const finish = (fn: () => void) => {
-			stdin.setRawMode?.(false);
+			stdin.setRawMode?.(wasRaw);
 			stdin.pause();
 			stdin.removeListener("data", onData);
 			write("\n");

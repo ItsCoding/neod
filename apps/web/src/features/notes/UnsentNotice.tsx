@@ -11,6 +11,7 @@ import {
 	discardRecords,
 	isElsewhere,
 	onlyInWindow,
+	takesNoChanges,
 	type UnsentRecord,
 	unsentRecords,
 	watchUnsent,
@@ -22,7 +23,8 @@ const signature = () =>
 		currentPlace(),
 		onlyInWindow(),
 		...unsentRecords().map(
-			(r) => `${r.key}:${r.at}:${r.refused ? 1 : 0}:${r.stale ? 1 : 0}`,
+			(r) =>
+				`${r.key}:${r.at}:${r.refused ? 1 : 0}:${r.stale ? 1 : 0}:${takesNoChanges(r.noteId) ? 1 : 0}`,
 		),
 		...drafts().map((d) => `${d.entryId}.${d.box}:${d.text}`),
 	].join("|");
@@ -117,7 +119,8 @@ export function UnsentNotice({
 			const name = named(noteId, "a page");
 			const entry = records.find((r) => r.entryId);
 			const lost = records.filter((r) => r.stale || r.refused);
-			const all = !node || node.trashedAt !== null || readOnly ? records : lost;
+			const viewOnly = readOnly || takesNoChanges(noteId);
+			const all = !node || node.trashedAt !== null || viewOnly ? records : lost;
 			const why =
 				node && node.trashedAt !== null
 					? entry
@@ -125,7 +128,7 @@ export function UnsentNotice({
 						: `${name} is in the trash. Restore it and open it to send the text.`
 					: !node
 						? "The page it was typed into has been deleted."
-						: readOnly
+						: viewOnly
 							? `You may only view ${name} here now.`
 							: lost.some((r) => r.refused)
 								? `The server refused it as too large for ${name}.`

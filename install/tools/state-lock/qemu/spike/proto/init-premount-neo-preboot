@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPIKE prototype (T6 init-premount): network (dropbear's own premount calls configure_networking too: measured), tailscaled on a tmpfs copy, dnsmasq.
+PREREQ="dropbear"
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+prereqs) prereqs; exit 0 ;;
+esac
+[ -d /neo-preboot ] || exit 0
+. /scripts/functions
+. /neo-preboot/conf.env
+
+R=/run/neo-preboot
+mkdir -p "$R"
+chmod 0700 "$R"
+# measured in the first boot: lo is DOWN in the initramfs, so dnsmasq on 127.0.0.1 failed with "Cannot assign requested address"
+ip link set lo up
+L="$R/spike.log"
+{
+	echo "premount start $(cut -d' ' -f1 /proc/uptime)s uid=$(id -u)"
+	configure_networking
+	echo "network after configure_networking:"
+	ip -4 addr show 2>&1 | grep -E 'inet |^[0-9]'
+	ip route 2>&1
+	ls -la /etc/resolv.conf /etc/hosts 2>&1
+	cat /etc/resolv.conf 2>&1
+	cat /neo-preboot/hosts >>/etc/hosts
+} >>"$L" 2>&1
+
+if [ -x /usr/sbin/tailscaled ] && [ -f /neo-preboot/ts/tailscaled.state ]; then
+	modprobe tun 2>>"$L"
+	mkdir -p /dev/net "$R/ts"
+	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
+	cp -p /neo-preboot/ts/tailscaled.state "$R/ts/tailscaled.state"
+	# TS_NO_LOGS_NO_SUPPORT: no log upload to Tailscale's log server from the unlock environment
+	# shellcheck disable=SC2086
+	TS_NO_LOGS_NO_SUPPORT=true /usr/sbin/tailscaled --state="$R/ts/tailscaled.state" --socket="$R/ts/sock" --tun=tailscale0 ${TS_FLAGS:-} >"$R/tailscaled.log" 2>&1 &
+	echo $! >>"$R/pids"
+	echo "tailscaled started pid $! at $(cut -d' ' -f1 /proc/uptime)s" >>"$L"
+fi
+if [ -x /usr/sbin/dnsmasq ] && [ -f /neo-preboot/dns/lan.conf ]; then
+	/usr/sbin/dnsmasq --conf-file=/neo-preboot/dns/lan.conf --pid-file="$R/dnsmasq.pid" >>"$L" 2>&1
+	echo "dnsmasq rc=$?" >>"$L"
+fi
+exit 0

@@ -19,7 +19,9 @@ import { audit } from "../db/schema.js";
 import { NasService } from "../iso/nas.js";
 import { createDiskExportJob } from "../jobs/kinds/disk-export.js";
 import { type JobImpl, JobService } from "../jobs/service.js";
+import { isEncryptedHost } from "../preboot-host/config.js";
 import { appRouter } from "../routers/index.js";
+import { UnlockLog } from "../statelock/log.js";
 import { StorageService } from "../storage/service.js";
 import { permissiveGuard } from "./guard.js";
 import { MachineService } from "./service.js";
@@ -300,6 +302,40 @@ describe("machines.export", () => {
 			.createCaller(context)
 			.machines.export(input());
 		await settle(jobId);
+	});
+
+	test("a preboot-encrypted host is held to the same rule: its unlock log says encrypted, so no plain export goes to the NAS", async () => {
+		const conf = join(base, "preboot.conf");
+		writeFileSync(
+			conf,
+			JSON.stringify({
+				version: 1,
+				partUuid: "0f1e2d3c-4b5a-4968-8777-6655443322ff",
+				mapper: "neo-root",
+				layout: "fresh",
+				sshPort: 2222,
+				tailscale: "host",
+				createdAt: 1766300000000,
+			}),
+		);
+		const context = ctx();
+		(context.services as { statelock?: unknown }).statelock = new UnlockLog({
+			db: context.deps.db,
+			configured: await isEncryptedHost({
+				statePath: join(base, "no-state-lock"),
+				prebootPath: conf,
+			}),
+			now: () => 0,
+		});
+		await nas.set(NAS_AT_SHARE);
+		expect(
+			await code(
+				appRouter
+					.createCaller(context)
+					.machines.export(input({ destination: "nas" })),
+			),
+		).toBe("UNAVAILABLE");
+		expect(jobs.activeParams("disk.export")).toEqual([]);
 	});
 
 	test("the job carries the room it reserved, so a restart can reserve it again", async () => {

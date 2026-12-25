@@ -1,4 +1,4 @@
-import { claudeFailedText } from "@neo/shared";
+import { claudeFailedText, isServerTarget } from "@neo/shared";
 import type { Timers } from "../metrics/service.js";
 import type { NotifyService } from "../notify/service.js";
 
@@ -61,6 +61,8 @@ export interface NotifierDeps {
 	 * waits (a prompt answered at the terminal while a command runs sends no event). Without it the last observation decides.
 	 */
 	confirmWaiting?(o: Observation): Promise<boolean>;
+	/** What the owner calls a saved server; undefined for every other target. */
+	serverName?(target: string): string | undefined;
 	clock?: () => number;
 	timers?: Timers;
 	limits?: Partial<NotifyLimits>;
@@ -92,9 +94,11 @@ export function pushText(
 	kind: Kind,
 	o: Observation,
 	turnMs?: number,
+	/** The saved server's name, where the target's id says nothing. */
+	server?: string,
 ): { title: string; body: string } {
 	const name = o.name ? clip(o.name, 60) : "A session";
-	const where = o.target === "host" ? "the host" : o.target;
+	const where = server ?? (o.target === "host" ? "the host" : o.target);
 	if (kind === "waiting")
 		return {
 			title: "Claude Code waits for you",
@@ -234,7 +238,12 @@ export class ClaudeNotifier {
 
 	#push(kind: Kind, o: Observation, turnMs?: number): void {
 		const { notify } = this.#deps;
-		const event = `claude.${kind}` as const;
+		// a saved server has no approvals that would say "needs you": a dialog there is that push, or the "waits for you" one
+		const needsYou =
+			kind === "waiting" &&
+			isServerTarget(o.target) &&
+			notify.eventOn("claude.approval");
+		const event = needsYou ? "claude.approval" : (`claude.${kind}` as const);
 		if (!notify.eventOn(event) || notify.deviceCount() <= 0) return;
 		if (this.#deps.watched(o.target, o.terminalId)) return;
 		if (
@@ -261,16 +270,19 @@ export class ClaudeNotifier {
 		if (this.#pushed.size > 500)
 			for (const [k, at] of this.#pushed)
 				if (now - at >= this.#limits.cooldownMs) this.#pushed.delete(k);
-		const text = pushText(kind, o, turnMs);
+		const text = pushText(kind, o, turnMs, this.#deps.serverName?.(o.target));
+		// a saved server has no chat view: the push opens the session's terminal
+		const view = isServerTarget(o.target) ? "" : "?view=chat";
 		try {
 			void notify
 				.send(
 					{
+						// (by its key it stays in the budget of the other Claude pushes, never in the approvals' one)
 						key: `claude.${kind}:${o.terminalId}`,
 						kind: event,
-						title: text.title,
+						title: needsYou ? "Claude Code needs you" : text.title,
 						body: text.body,
-						href: `/terminal/${o.terminalId}?view=chat`,
+						href: `/terminal/${o.terminalId}${view}`,
 					},
 					{ only: "push" },
 				)

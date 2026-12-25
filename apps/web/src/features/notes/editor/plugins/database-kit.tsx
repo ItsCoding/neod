@@ -65,7 +65,7 @@ export const DatabasePlugin = createPlatePlugin({
 				const inside = editor.api.toDOMNode(element);
 				const cell =
 					inside?.querySelector<HTMLElement>(
-						'.db-table [tabindex="0"], .db-todo [data-row-main][tabindex="0"], .db-board [data-cell][tabindex="0"]',
+						'.db-table [tabindex="0"], .db-todo [data-row-main][tabindex="0"], .db-board [data-cell][tabindex="0"], .db-cal [data-cal-day][tabindex="0"]',
 					) ??
 					// A board with no card yet.
 					inside?.querySelector<HTMLElement>(".db-board .db-newcard");

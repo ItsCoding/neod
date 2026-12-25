@@ -110,3 +110,20 @@ test("the tile makes the first list, ticks one off with Undo, follows another wi
 		}),
 	).toBeVisible();
 });
+
+test("the tile asks for the to-dos once when it is drawn", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await addTile(page);
+	let asked = 0;
+	page.on("request", (request) => {
+		if (/notes\.db\.todos(\?|$)/.test(request.url())) asked++;
+	});
+	await page.reload();
+	await today(page).scrollIntoViewIfNeeded(DATA);
+	await expect(line(page)).toBeVisible(DATA);
+	await page.waitForLoadState("networkidle");
+	expect(asked).toBe(1);
+});

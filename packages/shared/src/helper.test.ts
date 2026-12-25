@@ -24,11 +24,16 @@ describe("operation timers", () => {
 		expect(helperClientTimeoutMs("slow.op" as HelperOp, ops)).toBe(125_000);
 	});
 
-	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3)", () => {
+	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24)", () => {
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[]) {
 			const ms = helperOpTimeoutMs(op);
 			if (ms === undefined) continue;
-			const cap = op === "disk.scan" ? 3 * 3_600_000 : 3_600_000;
+			const cap =
+				op === "system-move.erase-old"
+					? 24 * 3_600_000
+					: op === "disk.scan"
+						? 3 * 3_600_000
+						: 3_600_000;
 			expect(Number.isInteger(ms) && ms > 0 && ms <= cap, op).toBe(true);
 		}
 	});
@@ -109,7 +114,7 @@ describe("the auto-update operations", () => {
 });
 
 describe("progress lines", () => {
-	test("only disk.scan reports progress, as bytes, entries and a folder", () => {
+	test("only disk.scan (bytes, entries and a folder) and the erase of the old system disk (a step and bytes) report progress", () => {
 		const schema = helperProgressSchema("disk.scan");
 		expect(
 			schema?.safeParse({ bytes: 5, entries: 2, folder: "/var" }).success,
@@ -125,7 +130,14 @@ describe("progress lines", () => {
 			schema?.safeParse({ bytes: 1, entries: 2, folder: "", extra: 1 }).success,
 		).toBe(false);
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[])
-			if (op !== "disk.scan")
+			if (op !== "disk.scan" && op !== "system-move.erase-old")
 				expect(helperProgressSchema(op), op).toBeUndefined();
+		const erase = helperProgressSchema("system-move.erase-old");
+		expect(
+			erase?.safeParse({ step: "Writing zeros", bytes: 5, total: 10 }).success,
+		).toBe(true);
+		expect(
+			erase?.safeParse({ step: "x", bytes: 5, total: 10, extra: 1 }).success,
+		).toBe(false);
 	});
 });

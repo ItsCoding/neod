@@ -150,15 +150,16 @@ The old values are not thrown away at once: "Undo" brings the column back as it 
 
 ### Views, filter, sort, search and sums
 
-A **view** is one way of looking at the same entries. There are three kinds:
+A **view** is one way of looking at the same entries. There are four kinds:
 
 | Kind | What it shows |
 |---|---|
 | Table | Lines and columns, to read and change values. |
 | Board | Cards in groups by one column, moved from group to group. |
+| Calendar | A month or a week, each entry on the days of a date column. |
 | To-do list | Lines to tick off, in groups by when they are due. |
 
-The tabs above switch between views. "+" beside them adds one of the three, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). There you also change a view into another kind ("Change to table", "Change to board…", "Change to to-do list"): filter, sort and column widths stay, also those the new kind does not use. Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
+The tabs above switch between views. "+" beside them adds one of the four, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). There you also change a view into another kind ("Change to table", "Change to board…", "Change to calendar", "Change to to-do list"): filter, sort and column widths stay, also those the new kind does not use. Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
 
 - **Filter**: one or more conditions on columns; all of them or any of them have to fit. What can be asked depends on the column (contains, is more than, is before, is overdue, is empty and so on).
 - **Sort**: by up to five columns (not in a to-do list, where the date decides).
@@ -180,6 +181,21 @@ A board shows the entries as cards, in groups by one column: a choice, several c
 - **Without dragging**: "⋯" on a card has "Move to" every group, Up, Down and Open. With the keyboard the arrows go from card to card, Enter opens, Alt with the arrows moves the card, and the menu key (or Shift+F10) opens "⋯".
 
 If another device moves or deletes a card while you drag it, or deletes its column or choice, the drag ends with a message. If the column a board is grouped by is deleted or changes to a kind that cannot group, the board says so and asks for another; no entry changes.
+
+### A calendar
+
+A calendar shows the entries on the days of one date column, a month or a week at a time. A new calendar, or a view changed into one, asks which column, or offers to add a "Date" column; "By “Due”" above the days changes it. An entry with an end spans its days, also over the end of a week or month, and a time of day stands before its name. Days and times are the server's, and so is "Today". The week starts on the day the language of your browser says. Month or week is kept with the view.
+
+- **Going through**: the arrows go a month or a week back and on; "Today" comes back.
+- **Entries**: click one to open it; "next" and "previous" there go by date. "+" on a day (it shows under the mouse) makes an entry on that day, filled in to fit the view's filter, and opens it. Filter, search and sort work as in a table; a sort orders the entries within a day.
+- **Moving**: drag an entry to another day with the mouse, or press and hold it on a touch screen. Start and end move by whole days and the time of day stays, also over a change of the clock. One "Undo" takes it back. Escape, or letting go outside the days, changes nothing. A right click on an entry (or the menu key, or Shift+F10) has "Move to…", which picks the new first day from a small month.
+- **Keyboard**: the arrows move from day to day, Page up and Page down by a month or week, Enter adds an entry on the day; Tab reaches the entries. After "Move to…" or closing an entry the keyboard is back on it (or on its day, when it is not drawn).
+- **Entries without a date** are counted above the days. The count opens a list of the first 100, from which each can be given a day.
+- **A full day** shows as many entries as fit and "+3" for the rest, which lists all of the day.
+- **Very many entries**: a month or week shows at most 500; if there are more, the calendar says so, with the last day it got to. From that day on a day may have more than are shown: it says "Not all entries of this day are shown", and its number of further entries ends in "…".
+- **On a phone** the month shows a dot for each entry and, below, the list of the day you tap; a week is a list of its days. "⋯" on a line is "Move to…".
+
+Without a connection another month is worked out from what was read, if that was everything; if not, the calendar says that it cannot be read.
 
 ### A to-do list
 
@@ -248,8 +264,10 @@ Type `/` in a page and choose "Show a database" or "New database". The block sho
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
-- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, and typing in a search field that is already open, are answered from what was already loaded (a search cannot be started offline); if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **Offline**: you can read what is on the screen, not change the database, and cards and calendar entries cannot be moved. Another view, and typing in a search field that is already open, are answered from what was already loaded (a search cannot be started offline); if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
+
+While a page is open, the status line says "Not confirmed yet" instead of "Synced" when neod has not confirmed something you typed for a few seconds, and a connection that no longer answers is made anew. If neod stops taking changes while you are in a page (the network is view only now, or an unlock ended), the page becomes read only and says why; what it did not take is kept, shown as not sent, and goes in when you may change the page again, if the place you typed in is still there.
 
 ### How much fits
 

@@ -1,0 +1,210 @@
+# The proof of the system move in QEMU (plan T25 to T27, install/tools/system-move/MUST-PROVE.md): a running Debian 13 host is moved to a new disk, plain and
+# encrypted, and unlocked before the system starts. The scenarios boot real guests, so they need KVM: a hosted x64 Linux runner has it (the job turns it on
+# with a udev rule); without it the driver falls back to emulation (TCG), which is some twenty times slower, and every number says which of the two it is.
+#
+#   plan       the matrix (install/tools/system-move/qemu/ci/groups.txt) and the cache key of the base image (ci/base-key.sh).
+#   base       builds the release, provisions the Debian host and the NAS the way the NUC is (install, owner, share, stacks, VM, backups), lays the disk out like
+#              the NUC's and checkpoints it. Cached under the key of what it is built from; a run whose key is cached builds nothing.
+#   scenarios  one job per group of scenarios, each on its own fresh copy of the base. First it copies the move tool of this commit into the base's guest
+#              (`scenarios.sh sync-tool`: the move tool and the scenarios are not part of the key, so a fix of them costs no new base).
+#
+# Triggers: by hand (Actions > Preboot proof > Run workflow, or gh workflow run: groups = scenarios or groups, reuse_base = a cached base) and by a push to
+# preboot-proof/** whose commit message says [proof]. ci/failed.sh RUN_ID prints the command that runs again only what failed or never ran.
+# At most two scenario jobs run at a time (the owner's limit: the other pull requests keep their runners). A full run of every group takes many hours.
+# No secrets, read-only permissions. Everything the guests use is a test value (a throw-away ssh key for localhost, a made-up disk password); the cache holds
+# them with the images and is no artifact. The artifacts hold logs (the recovery key is redacted), console logs and screenshots only: a step checks that.
+
+name: Preboot proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: "Groups of scenarios or single scenarios, space separated (empty: every group). See install/tools/system-move/qemu/ci/groups.txt"
+        type: string
+        default: ""
+      reuse_base:
+        description: "The cache key of a base image of an earlier run (preboot-proof-base-<16 hex>), when this run should use that one (empty: the key of this commit)"
+        type: string
+        default: ""
+  push:
+    branches:
+      - "preboot-proof/**"
+
+permissions: {}
+
+# Every run has its own group (so a manual run of one scenario does not wait for the push run of the same commit) and none is cancelled by a later push: a run takes hours, and the artifacts of a cancelled run are not uploaded.
+concurrency:
+  group: preboot-proof-${{ github.sha }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  NEO_QEMU_CACHE: /home/runner/qc
+  NEO_M5_RESULTS: /home/runner/m5-results
+  NEO_QEMU_CAP_GIB: "85"
+
+jobs:
+  plan:
+    name: Plan
+    # a push runs the proof only when its commit message says [proof]: fixes of single cases are collected, then one run (or one run of the failed cases) is started by hand
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      base_key: ${{ steps.plan.outputs.base_key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GROUPS_INPUT: ${{ inputs.groups }}
+          REUSE_INPUT: ${{ inputs.reuse_base }}
+        run: |
+          set -euo pipefail
+          # inputs are words of [a-z0-9-] only: nothing else reaches a shell
+          if printf '%s' "$GROUPS_INPUT" | grep -Eq '[^a-z0-9 -]'; then echo "groups: only a-z, 0-9, space and - are allowed" >&2; exit 1; fi
+          if [ -n "$REUSE_INPUT" ] && ! printf '%s' "$REUSE_INPUT" | grep -Eq '^preboot-proof-base-[0-9a-f]{16}$'; then echo "reuse_base: preboot-proof-base- and 16 hex digits" >&2; exit 1; fi
+          # shellcheck disable=SC2086
+          matrix="$(bash install/tools/system-move/qemu/ci/plan.sh $GROUPS_INPUT)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          key="${REUSE_INPUT:-preboot-proof-base-$(bash install/tools/system-move/qemu/ci/base-key.sh)}"
+          echo "base_key=$key" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+          echo "base key: $key"
+
+  base:
+    name: Base image
+    needs: plan
+    if: inputs.reuse_base == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Is this base cached already? (lookup only: nothing is downloaded here)
+      - id: have
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.plan.outputs.base_key }}
+          lookup-only: true
+          path: /home/runner/qc/disks
+      - name: Prepare the runner (tools, KVM, disk space)
+        if: steps.have.outputs.cache-hit != 'true'
+        run: bash install/tools/system-move/qemu/ci/prepare-runner.sh
+      - uses: ./.github/actions/setup
+        if: steps.have.outputs.cache-hit != 'true'
+      - name: Build the release tarball
+        if: steps.have.outputs.cache-hit != 'true'
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "15"
+        run: bash install/release/build.sh
+      - name: Build the base image
+        if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          tarball="$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
+          bash install/tools/system-move/qemu/ci/build-base.sh "$tarball"
+      - name: Keep what the scenarios need
+        if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$NEO_QEMU_CACHE/disks"
+          for f in *; do
+            case "$f" in provisioned-nuc-layout.qcow2 | nas-provisioned.qcow2 | usb-empty.qcow2 | base-*) ;; *) rm -f "$f" ;; esac
+          done
+          rm -rf "$NEO_QEMU_CACHE/downloads" "$NEO_QEMU_CACHE/run" "$NEO_QEMU_CACHE/iso"
+          du -sh "$NEO_QEMU_CACHE"/* "$NEO_QEMU_CACHE"/disks/*
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.have.outputs.cache-hit != 'true'
+        with:
+          key: ${{ needs.plan.outputs.base_key }}
+          path: |
+            /home/runner/qc/ssh
+            /home/runner/qc/seed.iso
+            /home/runner/qc/OVMF_VARS.template.fd
+            /home/runner/qc/firmware
+            /home/runner/qc/disks
+      - name: Check the logs for secrets
+        id: scan
+        if: always() && steps.have.outputs.cache-hit != 'true'
+        run: bash install/tools/system-move/qemu/ci/scan-results.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # never logs that the check refused, or did not look at
+        if: always() && steps.scan.outcome == 'success'
+        with:
+          name: preboot-proof-base-logs
+          path: /home/runner/m5-results
+          if-no-files-found: warn
+          retention-days: 14
+
+  scenarios:
+    name: ${{ matrix.group }}
+    needs: [plan, base]
+    # the base job is skipped when an earlier base is reused
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.base.result == 'success' || needs.base.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # the runners are shared with other pull requests: at most two proof jobs at a time (the owner's limit)
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner (tools, KVM, disk space)
+        run: bash install/tools/system-move/qemu/ci/prepare-runner.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.plan.outputs.base_key }}
+          path: |
+            /home/runner/qc/ssh
+            /home/runner/qc/seed.iso
+            /home/runner/qc/OVMF_VARS.template.fd
+            /home/runner/qc/firmware
+            /home/runner/qc/disks
+          fail-on-cache-miss: true
+      - name: Run the scenarios
+        env:
+          SCENARIOS: ${{ matrix.scenarios }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          bash install/tools/system-move/qemu/ci/ci-run.sh $SCENARIOS
+      - name: Take a screenshot of what is left on the screen
+        timeout-minutes: 3
+        if: always()
+        run: |
+          mkdir -p "$NEO_M5_RESULTS/screenshots"
+          for n in neo-host nas; do
+            if [ "$(bash install/tools/state-lock/qemu/run.sh status "$n")" = running ]; then
+              timeout 60 bash install/tools/state-lock/qemu/run.sh screenshot "$n" "$NEO_M5_RESULTS/screenshots/$n-end.png" || true
+            fi
+          done
+      - name: Stop the guests
+        timeout-minutes: 3
+        if: always()
+        run: |
+          for n in neo-host nas; do timeout 60 bash install/tools/state-lock/qemu/run.sh kill "$n" || true; done
+      - name: Check the logs for secrets
+        id: scan
+        if: always()
+        run: bash install/tools/system-move/qemu/ci/scan-results.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # never logs that the check refused, or did not look at
+        if: always() && steps.scan.outcome == 'success'
+        with:
+          name: preboot-proof-${{ matrix.group }}
+          path: /home/runner/m5-results
+          if-no-files-found: warn
+          retention-days: 14

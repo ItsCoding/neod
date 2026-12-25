@@ -25,13 +25,17 @@ describe("AttentionItem", () => {
 			expect(AttentionItem.safeParse({ ...ok, href }).success).toBe(false);
 	});
 
-	test("accepts the one link into a part of a page: the API tokens on Keys & tokens", () => {
+	test("accepts the two links into a part of a page: the API tokens and the Encryption card", () => {
 		const parse = (href: string) =>
 			AttentionItem.safeParse({ ...ok, href }).success;
 		expect(parse("/settings/keys#api-tokens")).toBe(true);
+		expect(parse("/settings/sign-in#encryption")).toBe(true);
 		for (const href of [
 			"/settings/keys#other",
 			"/settings/keys#",
+			"/settings/keys#encryption",
+			"/settings/sign-in#",
+			"/settings/sign-in#other",
 			"/settings/sign-in#api-tokens",
 			"/machines#api-tokens",
 			"#api-tokens",

@@ -54,7 +54,7 @@ export const NOTIFICATION_EVENT_LABEL: Record<
 	},
 	"claude.approval": {
 		title: "Claude Code needs you",
-		hint: "A session you let neod answer waits for an approval, a question, a plan or a form.",
+		hint: "A session you let neod answer waits for an approval, a question, a plan or a form, or one on a saved server shows a dialog.",
 	},
 	"claude.waiting": {
 		title: "Claude Code waits for you",

@@ -50,9 +50,21 @@ export function stackBackupProjectDir(
 	return stored?.projectDir ?? true;
 }
 
+/** Whether anything in a stored value is switched on: `enabled` at any depth, so that a value of the wrong shape counts too. */
+function anyOn(value: unknown): boolean {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		Object.entries(value).some(
+			([k, v]) => (k === "enabled" && (v === true || v === 1)) || anyOn(v),
+		)
+	);
+}
+
 /**
- * True when a backup of the stack would take nothing, whatever its project folder holds: the project folder is switched off and no volume
- * is backed up by the rule above. The backup refuses such a stack ("There is nothing to back up"), so it never has a backup record; the
+ * True when a backup of the stack would take nothing, whatever its project folder holds: the project folder is switched off, no volume
+ * is backed up by the rule above, and no database dump or bind folder is switched on. Those two are read from `raw`, the stored JSON as it
+ * is: the typed settings drop them. The backup refuses such a stack ("There is nothing to back up"), so it never has a backup record; the
  * conversion does not count it. A stack whose project folder is switched on but missing is NOT counted here: its folder may come back, and
  * the conversion errs on the side of asking for a backup.
  */
@@ -60,8 +72,12 @@ export function nothingToBackUp(
 	stored: StackBackupConfig | null,
 	live: readonly LiveStackVolume[],
 	places: readonly PlaceSwitch[] = [],
+	raw?: unknown,
 ): boolean {
+	const extras = raw as { dumps?: unknown; bindMounts?: unknown } | null;
 	return (
+		!anyOn(extras?.dumps) &&
+		!anyOn(extras?.bindMounts) &&
 		!stackBackupProjectDir(stored) &&
 		stackBackupVolumes(stored, live, places).every((v) => !v.enabled)
 	);

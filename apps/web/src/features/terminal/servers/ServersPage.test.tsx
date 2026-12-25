@@ -72,6 +72,15 @@ vi.mock("@/lib/trpc", () => ({
 		terminal: { sessions: { create: { mutate: mocks.create } } },
 		sshServers: {
 			list: { query: mocks.list },
+			claude: {
+				query: vi.fn(async () => ({
+					on: false,
+					left: false,
+					check: null,
+					listening: false,
+					note: null,
+				})),
+			},
 			probe: { mutate: mocks.probe },
 			add: { mutate: mocks.add },
 			update: { mutate: mocks.update },

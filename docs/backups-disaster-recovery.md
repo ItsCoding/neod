@@ -60,8 +60,9 @@ Nothing else is needed: not the old host, not the old disk.
 3. **What it does:** restores the backup into neod's staging folder, stops neod, puts the database, the vault key and the folders
    in place, starts neod and checks that it answers. If neod does not answer with the restored data, it puts everything back as it
    was and says so.
-4. **Sign in** in the browser with your own password. Settings, shares, stacks, notes and the backup settings are as they were
-   when the backup was made. neod mounts your NAS shares again by itself within a minute.
+4. **Sign in** in the browser with your own password and approve the browser ([Signing in after a restore](#signing-in-after-a-restore)).
+   Settings, shares, stacks, notes and the backup settings are as they were when the backup was made. neod mounts your NAS shares
+   again by itself within a minute.
 
 ### What is kept, and what is not touched
 
@@ -109,8 +110,9 @@ Backups › neod › Restore:
 - **In place** replaces neod's database, vault key and folders with those of the backup. Type `neo` to confirm. First neod takes a
   copy of the current database (`/var/lib/neo/restored/neo-before-<date>/pre-restore.db`, named in the sheet and the result),
   then restores the backup into staging; then the root helper stops neod, swaps the data in (the replaced data is kept in the same
-  `neo-before-<date>` folder), starts neod and checks that it answers. The page reconnects after the restart; the result shows in
-  Backups › Timeline. It refuses while other jobs are running, because neod stops for a moment. Close or reload every neod
+  `neo-before-<date>` folder), starts neod and checks that it answers. The page reconnects after the restart and asks you to sign
+  in ([Signing in after a restore](#signing-in-after-a-restore)); the result shows in Backups › Timeline. It refuses while other
+  jobs are running, because neod stops for a moment. Close or reload every neod
   tab before you restore: a tab left open sends its Notes page again to the older neod (if that happened, the page's
   Version history still has the restored text).
 
@@ -127,6 +129,33 @@ Once neod is stopped, the staged restore is moved into a folder of root's own (m
 folder, removed at the end), so that nothing of neod can change it while the swap runs. The folder is inside the staging folder on
 purpose: on a host with encrypted state `/var/lib/neo` is a bind mount, a rename into any other folder fails with EXDEV, and a copy
 of the database and the vault key on the unencrypted root file system would defeat the encryption. There is no setting for it.
+
+## Signing in after a restore
+
+A restore in place, from the command line or from the Backups app, starts neod with everybody signed out: sessions and
+sign-ins to apps end, approved browsers are forgotten, and **all API tokens end**. If neod cannot sign everybody out in the
+database of the backup, the restore stops and nothing changes.
+
+- Sign in with your password and code, or with a passkey, and approve the browser: press the power button once at home, or run
+  `sudo neo device approve` on the server (over SSH works too).
+- On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
+  sure you have one where it can: your home network, or one whose new devices you approve over SSH.
+- **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
+  token in Settings > Keys & tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
+  Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
+- Password, second factor, recovery codes, passkeys, Drop links and the browsers that get notifications are those of the
+  backup. What you changed or removed since then, change or remove once more.
+- The same holds for what neod keeps for other things: the tokens of machines for the Claude view, webhook secrets, the keys for
+  other boxes, open box adoptions and Drop rooms are those of the backup. Remove once more what you had removed, and give a
+  machine or a webhook changed since then its new value again.
+- If the backup asks for a passkey only (or is passwordless) and you have no passkey it knows, `sudo neo passkey only-off` turns
+  password and code on. If you have changed your authenticator since the backup, `sudo neo disable-2fa` removes the second
+  factor and you set it up anew.
+- Wrong passwords from browsers neod does not know are counted together for each network: after ten, each further try there
+  waits, up to five minutes. While somebody keeps trying on a network, a password from a new browser there mostly has to wait:
+  use a passkey, a browser you approved, or another network. Five wrong passwords from one address also stop further passwords
+  from it for 15 minutes; passkeys and approved browsers are counted apart. `sudo neo signin unlock` clears these waits and
+  stops, which helps once the tries have stopped. It approves no browser.
 
 ## Restoring without neod
 
@@ -163,6 +192,10 @@ The restored tree is `/var/tmp/restore/neo-self/`:
 | `notes-files` | `/var/lib/neo/notes` |
 
 Give everything to the neo user (`sudo chown -R neo:neo <path>`), then `sudo systemctl start neo`.
+
+A database copied by hand keeps its sessions, approved browsers and API tokens. After the start, end them:
+`sudo neo sessions revoke` (the sign-ins to apps end with it), `sudo neo device list` and `sudo neo device revoke <id>` for each
+browser, and revoke the API tokens in Settings > Keys & tokens and, for the iPhone Shortcut, in Drop > Settings.
 
 ### A single stack or volume
 

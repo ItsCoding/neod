@@ -35,7 +35,7 @@ import type { Context } from "../context.js";
 import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit } from "../db/schema.js";
+import { audit, terminalSession } from "../db/schema.js";
 import { TerminalRegistry } from "../terminal/registry.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
@@ -532,6 +532,44 @@ describe("terminal.claude", () => {
 		expect(
 			t.rows().filter((r) => r.action === "claude.view.refused container"),
 		).toMatchObject([{ target: session.id }, { target: session.id }]);
+		expect(t.fake.runScript).not.toHaveBeenCalled();
+	});
+
+	test("a session on a saved server gets its state and nothing else: no chat, no message, no approval", async () => {
+		const t = await setup(["home", "terminal"], { bridge: true });
+		const id = await hostSession(t);
+		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
+		const probe = () => t.caller.terminal.claude.probe({ id });
+		await expect(probe()).resolves.toEqual({ present: false, state: "none" });
+		const state = vi.fn(async () => "waiting" as const);
+		Object.assign(t.ctx.services, { claudeServers: { state } });
+		await expect(probe()).resolves.toEqual({
+			present: false,
+			state: "waiting",
+		});
+		expect(state).toHaveBeenCalledWith("srv-0a1b2c3d", id);
+		const first = async <T>(call: Promise<AsyncIterable<T>>) =>
+			(await call)[Symbol.asyncIterator]().next();
+		for (const run of [
+			() => first(t.caller.terminal.claude.watch({ id })),
+			() =>
+				t.caller.terminal.claude.history({ id, sessionId: A, cursor: "f:10" }),
+			() =>
+				t.caller.terminal.claude.send({
+					id,
+					clientId: A,
+					kind: "prompt",
+					text: "hi",
+				}),
+			() => t.caller.terminal.claude.commands({ id }),
+			() => t.caller.terminal.claude.peek({ id }),
+			() => t.caller.terminal.claude.approvals.arm({ id }),
+			() => first(t.caller.terminal.claude.approvals.watch({ id })),
+		])
+			await expect(run()).rejects.toMatchObject({
+				code: "FORBIDDEN",
+				message: "The chat view is not available for saved servers.",
+			});
 		expect(t.fake.runScript).not.toHaveBeenCalled();
 	});
 

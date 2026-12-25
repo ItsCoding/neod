@@ -87,7 +87,10 @@ import type { Leave } from "./typed-name";
 import { useDbStore } from "./useDbStore";
 import { ViewPanel } from "./ViewPanel";
 import { BoardView } from "./views/BoardView";
-import { statusColumn } from "./views/board-model";
+import { boardColumn, statusColumn } from "./views/board-model";
+import { CalendarView } from "./views/CalendarView";
+import { calendarPlace } from "./views/calendar-focus";
+import { firstDayOf } from "./views/calendar-model";
 import { GroupChooser } from "./views/GroupChooser";
 import { stepOrder } from "./views/step-order";
 import { TodoView } from "./views/TodoView";
@@ -524,7 +527,7 @@ export function DatabasePage({
 		groupBy(at, column.id, column);
 	};
 	/** A table or a to-do list groups by nothing of its own. Filter, sorts and widths are the view's and stay. */
-	const changeKind = (at: string, kind: "table" | "todo") => {
+	const changeKind = (at: string, kind: "table" | "todo" | "calendar") => {
 		closePopup();
 		change(
 			[
@@ -539,7 +542,7 @@ export function DatabasePage({
 					},
 				},
 			],
-			`The view is a ${kind === "table" ? "table" : "to-do list"}`,
+			`The view is a ${kind === "todo" ? "to-do list" : kind}`,
 		);
 	};
 	/** Without the columns it needs the list asks for them itself. */
@@ -548,6 +551,14 @@ export function DatabasePage({
 		const id = newDbId();
 		const name = newViewName(db.schema.views, "To do");
 		const view: DbView = { id, name, kind: "todo" };
+		if (change([{ op: "view.add", view }], "View added")) showView(id);
+	};
+	/** Without a date column the calendar asks for one itself. */
+	const addCalendar = () => {
+		if (!db.schema) return;
+		const id = newDbId();
+		const name = newViewName(db.schema.views, "Calendar");
+		const view: DbView = { id, name, kind: "calendar" };
 		if (change([{ op: "view.add", view }], "View added")) showView(id);
 	};
 	/** After a menu or popup has closed, at the button of the views. */
@@ -656,8 +667,16 @@ export function DatabasePage({
 		focusSoon(() => {
 			const rows = store.getSnapshot().rows;
 			const at = rows[Math.min(row, rows.length - 1)];
+			const entry = opener && store.getSnapshot().entry(opener.entry);
 			const cell =
 				(opener && cellElement(opener)) ??
+				calendarPlace(
+					root.current,
+					opener?.entry,
+					entry && view?.dateBy
+						? firstDayOf(entry, view.dateBy, db.timeZone)
+						: undefined,
+				) ??
 				(at && cellElement({ entry: at.id, column: TITLE_COLUMN }));
 			return cell ?? root.current;
 		});
@@ -886,6 +905,7 @@ export function DatabasePage({
 					// With entries not read yet, or filtered out, the last key is not known: one by the clock comes after all.
 					sort:
 						db.hasMore ||
+						view?.kind === "calendar" ||
 						filter?.conditions.length ||
 						place?.extra?.conditions.length ||
 						db.query.search
@@ -903,13 +923,27 @@ export function DatabasePage({
 	};
 
 	const addEntry = () => {
+		// A calendar adds on a day.
+		if (view?.kind === "calendar") {
+			const add = root.current?.querySelector<HTMLElement>("[data-cal-new]");
+			if (add) add.click();
+			else toast("Choose a date column first.", { kind: "info" });
+			return;
+		}
+		if (view?.kind === "board" && db.schema) {
+			if (boardColumn(db.schema, view).problem) {
+				toast("Choose a column to group by first.", { kind: "info" });
+				return;
+			}
+		}
 		// A to-do list has its own line for this.
 		if (view?.kind === "todo") {
 			const at = root.current?.querySelector<HTMLElement>(
 				"[data-todo-new], [data-todo-open]",
 			);
-			if (at?.matches("[data-todo-open]")) at.click();
-			else at?.focus();
+			if (!at) toast("Choose the columns of the list first.", { kind: "info" });
+			else if (at.matches("[data-todo-open]")) at.click();
+			else at.focus();
 			return;
 		}
 		if (!settle()) return;
@@ -1233,6 +1267,15 @@ export function DatabasePage({
 										},
 									},
 								]),
+						...(seenView.kind === "calendar"
+							? []
+							: [
+									{
+										icon: "calendar" as const,
+										label: "Change to calendar",
+										onClick: () => changeKind(seenView.id, "calendar"),
+									},
+								]),
 						...(seenView.kind === "todo"
 							? []
 							: [
@@ -1433,6 +1476,13 @@ export function DatabasePage({
 											},
 										},
 										{
+											label: "Calendar",
+											icon: "calendar",
+											onSelect: () => {
+												afterAdd.current = addCalendar;
+											},
+										},
+										{
 											label: "To-do list",
 											icon: "list-todo",
 											onSelect: () => {
@@ -1602,10 +1652,46 @@ export function DatabasePage({
 					</Banner>
 				</div>
 			) : null}
-			{view && view.kind !== "table" && view.kind !== "board" && !todo ? (
+			{view &&
+			view.kind !== "table" &&
+			view.kind !== "board" &&
+			view.kind !== "calendar" &&
+			!todo ? (
 				<p className="db-kind">This view is shown here as a table.</p>
 			) : null}
-			{view?.kind === "board" ? (
+			{view?.kind === "calendar" ? (
+				<CalendarView
+					change={change}
+					context={context}
+					db={db}
+					full={full}
+					key={view.id}
+					locked={locked}
+					narrowed={filtered || db.query.search !== ""}
+					onAdd={(day) => {
+						const column = view.dateBy;
+						const made =
+							column &&
+							newEntry(NEW_TITLE, { [column]: { time: false, start: day } });
+						// Not `showEntry`: neod does not know the entry yet, and is not asked for it.
+						if (!made || !settle()) return;
+						store.pin(made);
+						setPanel({
+							entry: made,
+							gone: false,
+							opener: { entry: made, column: TITLE_COLUMN },
+						});
+					}}
+					onLeave={place?.onLeave}
+					onOpen={(entry) =>
+						showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
+					}
+					readOnly={readOnly}
+					sorts={sorts}
+					store={store}
+					view={view}
+				/>
+			) : view?.kind === "board" ? (
 				<BoardView
 					change={change}
 					columns={columns}

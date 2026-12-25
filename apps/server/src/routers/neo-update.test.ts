@@ -57,6 +57,8 @@ const helper: HelperClient = {
 		return true;
 	},
 	async call(op, args) {
+		// Home's watch of a system move reads the drive list when the app is ready: not part of what these tests count
+		if (op === "disk.drives") return { drives: [], at: 0 } as never;
 		helperCalls.push({ op, args });
 		if (op === "neo.update.stage")
 			return {

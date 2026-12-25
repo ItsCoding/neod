@@ -1,4 +1,5 @@
 import {
+	addDays,
 	compareDue,
 	type DbDateValue,
 	type DbReminderValue,
@@ -197,9 +198,7 @@ export function createDbTodos(deps: {
 			const today = plainDay(day);
 			const counts = { overdue: 0, today: 0, week: 0 };
 			// The next midnight, or before it the next time of today that passes.
-			const tomorrow = new Date((today + 1) * 86_400_000)
-				.toISOString()
-				.slice(0, 10);
+			const tomorrow = addDays(day, 1);
 			let nextChange = instantOf(tomorrow, "00:00", timeZone);
 			const found: Record<keyof typeof counts, Found[]> = {
 				overdue: [],

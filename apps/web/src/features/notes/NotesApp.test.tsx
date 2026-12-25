@@ -26,7 +26,7 @@ vi.mock("@/features/access/useAccess", () => ({
 vi.mock("./NoteEditorLazy", () => ({
 	LazyNoteEditor: ({
 		noteId,
-		onState,
+		onLive,
 		autoFocus,
 		fullWidth,
 		readOnly,
@@ -34,10 +34,10 @@ vi.mock("./NoteEditorLazy", () => ({
 		readOnly?: boolean;
 		fullWidth?: boolean;
 		noteId: string;
-		onState: (s: "synced") => void;
+		onLive: (s: "synced") => void;
 		autoFocus?: boolean;
 	}) => {
-		onState("synced");
+		onLive("synced");
 		return (
 			<div
 				data-autofocus={String(Boolean(autoFocus))}
