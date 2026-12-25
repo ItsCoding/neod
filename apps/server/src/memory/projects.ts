@@ -42,6 +42,8 @@ export type Gate =
 export interface Projects {
 	/** The answers for these folders of this computer; an unknown one becomes a waiting project. */
 	hello(deviceId: string, folders: HelloRequest["folders"]): AnswerReply[];
+	/** The folders their computers could not look through, as they last said; forgotten when neod starts and said again. */
+	tooLarge(): { projectId: string; deviceId: string }[];
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
 	/** Whether rows of this folder may be stored now. */
 	gate(deviceId: string, localId: string): Gate;
@@ -346,12 +348,27 @@ export function createProjects(deps: {
 			}
 	}
 
+	/** Folders by their computer that it could not look through. */
+	const large = new Map<string, { deviceId: string; localId: string }>();
+
 	return {
 		hello: (deviceId, folders) =>
 			db.transaction(() => {
-				for (const { localId, name } of folders)
+				for (const { localId, name, tooLarge } of folders) {
 					if (!entryOf(deviceId, localId)) create(deviceId, localId, name);
+					const key = `${deviceId} ${localId}`;
+					if (tooLarge) large.set(key, { deviceId, localId });
+					else large.delete(key);
+				}
 				return folders.map(({ localId }) => view(deviceId, localId));
+			}),
+
+		tooLarge: () =>
+			[...large.values()].flatMap(({ deviceId, localId }) => {
+				const entry = entryOf(deviceId, localId);
+				return entry?.answer === "yes"
+					? [{ projectId: entry.projectId, deviceId }]
+					: [];
 			}),
 
 		answer: (deviceId, request) =>

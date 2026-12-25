@@ -783,6 +783,16 @@ describe("computers", () => {
 });
 
 describe("storage and settings", () => {
+	test("says which projects are too large to be looked through", async () => {
+		api.memory.storage.get.query.mockResolvedValue(
+			storage({ tooLarge: [{ project: "photos", computer: "laptop" }] }),
+		);
+		renderMemory("/memory/storage");
+		expect((await text(/photos on laptop/)).textContent).toContain(
+			"of commands only the program’s name is sent",
+		);
+	});
+
 	for (const [files, sentence] of [
 		[
 			3,

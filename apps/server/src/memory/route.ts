@@ -190,6 +190,7 @@ export function registerMemoryRoute(
 		const folders = request.data.folders.map((folder) => ({
 			localId: folder.localId,
 			name: cleanName(folder.name),
+			...(folder.tooLarge ? { tooLarge: true as const } : {}),
 		}));
 		return reply.send({ projects: projects.hello(device.id, folders) });
 	}

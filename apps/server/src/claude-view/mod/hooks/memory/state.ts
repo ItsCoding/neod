@@ -277,6 +277,9 @@ export interface Project extends Identity {
 	/** When neod was last heard about this folder, and how far this computer's clock was from neod's then. */
 	heard?: { at: number; offset: number };
 	used: number;
+	/** It has more folders than are looked at; and what neod was last told of that. */
+	tooLarge?: boolean;
+	toldLarge?: boolean;
 	/** A Yes or "Only facts" (or older sessions) just chosen: not in effect before `until`, and what stood before it. */
 	held?: {
 		until: number;

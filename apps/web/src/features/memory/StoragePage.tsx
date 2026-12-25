@@ -609,6 +609,17 @@ function Cards({
 				only in a file with an ordinary name can still go. An answer that quotes
 				any other file Claude read is sent as it was written.
 			</Banner>
+			{storage.tooLarge?.length ? (
+				<Banner kind="warn" title="Projects too large to look through">
+					{storage.tooLarge
+						.map((one) => `${visible(one.project)} on ${visible(one.computer)}`)
+						.join(", ")}
+					. Not every folder could be searched for .env and key files, so of
+					commands only the program’s name is sent. Messages, answers and file
+					changes are sent; what such a file holds is found in them by its form
+					and name only.
+				</Banner>
+			) : null}
 
 			{open?.type === "move" ? (
 				open.to === "nas" ? (

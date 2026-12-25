@@ -69,6 +69,8 @@ export function createViews(deps: {
 	exporter: Pick<MemoryExport, "percent">;
 	/** The raw folder on neod's disk and the index's. */
 	dirs: { raw: string; index: string };
+	/** The folders a computer could not look through (`Projects.tooLarge`). */
+	tooLarge?: () => { projectId: string; deviceId: string }[];
 	/** What the indexer says; absent where this server has no search index. */
 	index?: () => Pick<MemoryStorage, "index" | "rebuildPercent">;
 }): MemoryViews {
@@ -357,9 +359,27 @@ export function createViews(deps: {
 			const progress = raw.moveProgress();
 			const total = sum(have);
 			const left = leftBehind(db);
+			const tooLarge = (deps.tooLarge?.() ?? []).flatMap(
+				({ projectId, deviceId }) => {
+					const project = db
+						.select({ name: memoryProject.name })
+						.from(memoryProject)
+						.where(eq(memoryProject.id, projectId))
+						.get();
+					const computer = db
+						.select({ name: memoryDevice.name, gone: memoryDevice.revokedAt })
+						.from(memoryDevice)
+						.where(eq(memoryDevice.id, deviceId))
+						.get();
+					return project && computer && computer.gone === null
+						? [{ project: project.name, computer: computer.name }]
+						: [];
+				},
+			);
 			return {
 				...total,
 				...(left ? { left } : {}),
+				...(tooLarge.length > 0 ? { tooLarge } : {}),
 				projects: new Set(have.map((s) => s.projectId)).size,
 				indexBytes: await bytesBelow(deps.dirs.index),
 				freeBytes: await freeBytes(deps.dirs.raw),

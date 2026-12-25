@@ -16,6 +16,7 @@ import { type LogFile, logFiles, readRange, readSegments } from "./rows.js";
 import {
 	type Look,
 	lookAround,
+	type Remembered,
 	secretsNear,
 	type Tree,
 	treeNear,
@@ -73,6 +74,8 @@ export interface Runtime {
 	server: Map<string, HelloProject>;
 	/** Where the files of secrets of other places are (their paths, never what they hold), and when that was looked up. */
 	near: Map<string, { at: number; tree: Promise<Tree> }>;
+	/** Where things are in large projects. */
+	trees: Remembered;
 	/** Projects whose owner was told that a `.env` cannot be read. */
 	warned: Set<string>;
 	timer?: { cancel: () => void };
@@ -91,18 +94,21 @@ export const newRuntime = (config: Config): Runtime => ({
 	booted: false,
 	server: new Map(),
 	near: new Map(),
+	trees: new Map(),
 	warned: new Set(),
 });
 
 // ------------------------------------------------------------------------------------------------------------- requests
 
 const helloRequest = (
-	folders: readonly { localId: string; name: string }[],
+	folders: readonly { localId: string; name: string; tooLarge?: boolean }[],
 ): HelloRequest => ({
 	v: 1,
-	folders: folders
-		.slice(0, FOLDERS_MAX)
-		.map(({ localId, name }) => ({ localId, name })),
+	folders: folders.slice(0, FOLDERS_MAX).map(({ localId, name, tooLarge }) => ({
+		localId,
+		name,
+		...(tooLarge ? { tooLarge: true as const } : {}),
+	})),
 });
 
 /**
@@ -389,6 +395,7 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 		if (
 			(project.localId === rt.open && !project.quiet) ||
 			(project.pending && project.answer === "no") ||
+			(approved(project) && project.tooLarge !== project.toldLarge) ||
 			(approved(project) && (await hasWaiting($, project)))
 		)
 			list.push(project);
@@ -449,6 +456,9 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 			)
 				restart(project, server, now);
 			project.heard = { at: asked, offset: now - server.now };
+			project.toldLarge = list.find(
+				(p) => p.localId === project.localId,
+			)?.tooLarge;
 		}
 	});
 	for (const project of Object.values(projects)) {
@@ -668,7 +678,7 @@ async function knownOf(
 	project: Project,
 	projects: Projects,
 ): Promise<Known> {
-	const look = await lookAround($, project.roots);
+	const look = await lookAround($, project.roots, rt.trees);
 	const names = namesOf(project);
 	const known: Known = {
 		at: await $.clock.now(),
@@ -722,6 +732,26 @@ function warn($: Api, rt: Runtime, project: Project, files: string[]): void {
 	$.ui.log(
 		`neod memory: ${files[0]} cannot be read, so nothing of ${project.name} is sent for now. What it holds could not be cut out. It goes on by itself once the file can be read.`,
 	);
+}
+
+/** Says once that a project is larger than is looked at, here and at the next hello to neod. */
+async function tellLarge(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+	tooLarge: boolean,
+): Promise<void> {
+	await updateProjects($, (all) => {
+		const mine = all[project.localId];
+		if (!mine) return;
+		if (tooLarge) mine.tooLarge = true;
+		else delete mine.tooLarge;
+	});
+	rt.again = true;
+	if (tooLarge)
+		$.ui.log(
+			`neod memory: ${project.name} has more folders than are searched for .env and key files, so of its commands only the program’s name is sent. Messages, answers and changes go on.`,
+		);
 }
 
 /** How many sessions that came from elsewhere a project keeps in mind. */
@@ -807,6 +837,8 @@ async function sendFile(
 			return "held";
 		}
 		rt.warned.delete(localId);
+		if ((project.tooLarge === true) === look.whole)
+			await tellLarge($, rt, project, !look.whole);
 		const here = known;
 		for (const folder of near)
 			await cutNear($, rt, here, folder, namesOf(project));

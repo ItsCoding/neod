@@ -310,6 +310,19 @@ describe("computers", () => {
 });
 
 describe("storage and settings", () => {
+	test("a project its computer could not look through is named while that is so", async () => {
+		const { code } = await filled();
+		await code.hello({ tooLarge: true });
+		expect((await storage()).tooLarge).toEqual([
+			{ project: "demo", computer: "laptop" },
+		]);
+		await code.answer("no");
+		expect((await storage()).tooLarge).toBeUndefined();
+		await code.answer("yes");
+		await code.hello();
+		expect((await storage()).tooLarge).toBeUndefined();
+	});
+
 	test("sizes, the keep time and where it is", async () => {
 		await filled();
 		expect(await storage()).toEqual({

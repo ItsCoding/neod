@@ -99,6 +99,11 @@ files, Ansible vaults, password databases, `/etc/shadow` and the like. A link co
   terminal, and what waits is sent afterwards. Any other secret file that cannot be read, or that is too large (256 KiB, a
   `.env` file 2 MiB) or one too many (200 files or 4 MiB, `.env` files and accounts first), holds back only the commands that
   touch it.
+- **A project too large to look through** (more than some 60,000 folders or 1.5 million files, or half a minute): the folders near
+  the top are searched first, very full ones and `vendor` last. When the search does not finish, a `.env` far down may not have
+  been found: of the project's commands only the program's name is sent then. Messages, answers and changes go on, cleaned by
+  what was found and by shapes and names. Claude Code says so in the terminal, and the Storage page names the project. What was
+  found is remembered for ten minutes while Claude Code runs; the first 3,000 folders are looked at anew each time.
 - For values that are in no file any more (an old version in git, say): in what a command printed, a line `NAME=value` or
   `NAME: value` with the name in capitals keeps the name and loses the value, on the computer and again on neod.
 - What stands under a secret file's name is cut too: the parts of a diff that belong to it (`git diff`, `git show`,
@@ -144,6 +149,8 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
   capitals next to it.
 - A value that reads like an ordinary word, a short number or an address under a name that says nothing, shown anywhere but
   as its whole line.
+- What was put far down in a very large project in the last ten minutes, and what other projects keep below their first 5,000
+  folders.
 - Secret files in folders the plugin does not look into (`node_modules`, `.git`, virtual environments and caches; of `build`,
   `dist`, `target` and `coverage` only the files that lie directly in them), in places outside the project that no command of
   the conversation reached, or deleted before the sending: what they held is caught only by the other rules.

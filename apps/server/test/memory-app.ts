@@ -88,10 +88,10 @@ export async function startMemoryApp(
 		/** A folder of this computer. */
 		const folder = (folderName: string) => {
 			const localId = randomUUID();
-			const hello = () =>
+			const hello = (extra: object = {}) =>
 				post(
 					"hello",
-					{ v: 1, folders: [{ localId, name: folderName }] },
+					{ v: 1, folders: [{ localId, name: folderName, ...extra }] },
 					token,
 				);
 			return {

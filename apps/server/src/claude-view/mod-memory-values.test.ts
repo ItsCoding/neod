@@ -415,6 +415,105 @@ describe("values of the project's files of secrets", () => {
 			expect(neod.bytes()).toContain(kept);
 	});
 
+	it("are found behind a folder with very many files", async () => {
+		const { neod, got } = await sent(
+			[
+				typed(`KEEP_ASK ${VALUE}-far`),
+				...ran("pnpm test", `KEEP ${VALUE}-far`),
+			],
+			(pc) => {
+				for (let i = 0; i < 100_005; i++)
+					pc.files.set(`${ROOT}/data/f${i}`, {
+						bytes: new Uint8Array(),
+						mtimeMs: START,
+					});
+				write(pc, `${ROOT}/services/api/.env`, `K=${VALUE}-far\n`);
+				write(
+					pc,
+					`${ROOT}/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/.env`,
+					"K=x-9z-lm\n",
+				);
+			},
+		);
+		expect(neod.bytes()).toContain("KEEP_ASK");
+		expect(outputs(got)[0]).toContain("KEEP ");
+		expect(neod.bytes()).not.toContain("VALUE");
+	});
+
+	it("of a project without an end: the ordinary places are read, of commands only the name goes, and the owner is told", async () => {
+		const { pc, neod, got, claude } = await sent(
+			[
+				typed(`KEEP_ASK ${VALUE}-near`),
+				...ran("pnpm test", "HELD_BACK"),
+				say({ type: "text", text: "KEEP_SAY" }),
+			],
+			(pc) => {
+				pc.endless = { folder: `${ROOT}/data`, folders: 40 };
+				write(pc, `${ROOT}/data/x`, "x");
+				write(pc, `${ROOT}/services/api/.env`, `K=${VALUE}-near\n`);
+			},
+		);
+		expect(neod.bytes()).toContain("KEEP_ASK");
+		expect(neod.bytes()).toContain("KEEP_SAY");
+		expect(neod.bytes()).not.toContain("VALUE");
+		expect(neod.bytes()).not.toContain("HELD_BACK");
+		expect(got.filter((r) => r.kind === "command")).toMatchObject([
+			{ text: "pnpm", outputLeftOut: true },
+		]);
+		const said = () => pc.logs.filter((l) => l.includes("more folders than"));
+		expect(said()).toHaveLength(1);
+		const told = () =>
+			neod.sent
+				.filter((s) => s.url.endsWith("/hello"))
+				.map((s) => s.body.includes('"tooLarge":true'));
+		expect(told().at(-1)).toBe(true);
+		// and when it is smaller again, it goes on by itself
+		pc.endless = undefined;
+		pc.now += 700_000;
+		append(pc, CURRENT, lines(ran("pnpm test", "KEEP_NOW", pc.now)));
+		await claude.turn();
+		await pass(pc, 120_000);
+		expect(neod.bytes()).toContain("KEEP_NOW");
+		expect(said()).toHaveLength(1);
+		await claude.turn();
+		expect(told().at(-1)).toBe(false);
+	}, 60_000);
+
+	it("of another project are found in a repository of ordinary size", async () => {
+		const other = `${HOME}/work/other`;
+		const { neod } = await sent([typed("KEEP")], (pc) => {
+			for (let i = 0; i < 4_000; i++)
+				pc.files.set(`${other}/src/m${i % 400}/f${i}.ts`, {
+					bytes: new Uint8Array(),
+					mtimeMs: START,
+				});
+			write(pc, `${other}/apps/web/deploy/prod/.env`, `K=${VALUE}-other\n`);
+			pc.store.set("projects", {
+				version: 1,
+				value: JSON.stringify({
+					b: {
+						key: `folder:${other}`,
+						name: "other",
+						label: "other",
+						roots: [other],
+						localId: "b",
+						dirs: [],
+						answer: "no",
+						older: null,
+						revision: 0,
+						pending: false,
+						described: false,
+						since: 0,
+						used: 1,
+					},
+				}),
+			});
+			write(pc, CURRENT, lines([typed(`KEEP_ASK ${VALUE}-other`)]), START);
+		});
+		expect(neod.bytes()).toContain("KEEP_ASK");
+		expect(neod.bytes()).not.toContain("VALUE");
+	});
+
 	it("are read anew while a long conversation is being sent", async () => {
 		const pc = computer();
 		const neod = new Neod();

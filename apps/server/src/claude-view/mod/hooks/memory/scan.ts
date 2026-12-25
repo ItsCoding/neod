@@ -13,12 +13,33 @@ import {
 import type { SecretText } from "./memory-values.js";
 import { type Api, inside, parentOf, realPathOf } from "./state.js";
 
-/** How deep and how much of a folder is looked at. */
-const DEPTH_MAX = 16;
-const ENTRIES_MAX = 100_000;
-/** The same for a folder outside the project that a link in it leads to: only its files of secrets are looked for. */
-const LINKED_DEPTH_MAX = 3;
-const LINKED_ENTRIES_MAX = 3_000;
+interface Limits {
+	/** How many folders are opened, and how many names are read in them. */
+	folders: number;
+	names: number;
+	/** After this long it stops as well. */
+	ms: number;
+	/** Only the ordinary places: not what lies in very full folders. */
+	ordinary?: true;
+}
+/** All of a project, once in a while. */
+const ALL: Limits = { folders: 60_000, names: 1_500_000, ms: 30_000 };
+/** Its ordinary places, at each look: most projects are wholly seen by that. */
+const FIRST: Limits = {
+	folders: 3_000,
+	names: 300_000,
+	ms: 5_000,
+	ordinary: true,
+};
+/** Another place this conversation has to do with, and what a command goes through below a folder of fetched things. */
+const NEAR: Limits = { folders: 5_000, names: 300_000, ms: 3_000 };
+/** For how long what the last whole look at a large project found is remembered. */
+const REMEMBER_MS = 600_000;
+/** A folder with more names than this is one of data: what lies in its folders is looked at after everything else. */
+const FULL = 1_000;
+/** Folders with what others wrote: last as well. */
+const LAST = new Set("vendor bower_components third_party".split(" "));
+
 /** How many files of secrets are read, how much of one, and of all together; `.env` files come first and may be larger. */
 const FILES_MAX = 200;
 const FILE_MAX = 256 * 1024;
@@ -57,6 +78,9 @@ export interface Tree {
 	whole: boolean;
 }
 
+/** What the last whole look at a large project found, by its folder; in memory only, places and never contents. */
+export type Remembered = Map<string, { at: number; tree: Tree }>;
+
 /** Whether the `.git` file of a folder makes it a working tree of the repository around `root`. */
 export async function worktreeOf($: Api, folder: string, root: string) {
 	const text = await $.fs.read(`${folder}/.git`).catch(() => "");
@@ -84,7 +108,7 @@ const isVenv = (entries: Entries) =>
 export async function scanTree(
 	$: Api,
 	root: string,
-	limits = { depth: DEPTH_MAX, entries: ENTRIES_MAX },
+	limits: Limits = NEAR,
 ): Promise<Tree> {
 	const tree: Tree = {
 		root,
@@ -95,27 +119,40 @@ export async function scanTree(
 		passed: [],
 		whole: true,
 	};
-	let left = limits.entries;
-	const queue: { folder: string; depth: number; only?: "files" }[] = [
-		{ folder: root, depth: 0 },
-	];
+	const until = (await $.clock.now()) + limits.ms;
+	let folders = 0;
+	let names = 0;
+	type Next = { folder: string; only?: "files" };
+	// level by level, so that what lies near the top is found whatever lies below; full folders after all others
+	const queue: Next[] = [{ folder: root }];
+	const last: Next[] = [];
 	const note = (at: string, path: string) => {
 		if (isSecretFile(at) || isSecretFile(path)) tree.secrets.push({ at, path });
 		else if (isSettingsFile(at) || isSettingsFile(path))
 			tree.settings.push({ at, path });
 	};
-	for (let next = 0; next < queue.length; next++) {
-		const { folder, depth, only } = queue[next] as (typeof queue)[number];
+	for (let next = 0; next < queue.length + last.length; next++) {
+		const late = next >= queue.length;
+		if (
+			(late && limits.ordinary) ||
+			++folders > limits.folders ||
+			names > limits.names ||
+			(folders % 200 === 0 && (await $.clock.now()) > until)
+		) {
+			tree.whole = false;
+			return tree;
+		}
+		const { folder, only } = (
+			late ? last[next - queue.length] : queue[next]
+		) as Next;
 		const entries = await listOf($, folder);
+		names += entries.length;
 		if (folder !== root && isVenv(entries)) {
 			tree.passed.push(folder);
 			continue;
 		}
+		const below = late || entries.length > FULL ? last : queue;
 		for (const entry of entries) {
-			if (--left < 0) {
-				tree.whole = false;
-				return tree;
-			}
 			const path = `${folder.replace(/\/+$/, "")}/${entry.name}`;
 			if (only) {
 				if (entry.kind === "file") note(path, path);
@@ -130,6 +167,8 @@ export async function scanTree(
 				continue;
 			}
 			if (entry.isLink) {
+				// (each one is a question of its own)
+				folders++;
 				const to = await realPathOf($, path);
 				tree.links.push({ at: path, to });
 				note(path, to);
@@ -137,15 +176,46 @@ export async function scanTree(
 				if (PASSED.has(entry.name)) {
 					tree.passed.push(path);
 					if (!CLOSED.has(entry.name))
-						queue.push({ folder: path, depth: depth + 1, only: "files" });
-				} else if (depth >= limits.depth) tree.whole = false;
-				else queue.push({ folder: path, depth: depth + 1 });
+						below.push({ folder: path, only: "files" });
+				} else (LAST.has(entry.name) ? last : below).push({ folder: path });
 			}
 			// a pipe named `.env` is listed as neither: it is noted, and then found not to be readable
 			else note(path, path);
 		}
 	}
 	return tree;
+}
+
+/** A project's tree: its ordinary places as they are now, and of a large one also what the last whole look found. */
+async function treeOf(
+	$: Api,
+	root: string,
+	remembered: Remembered,
+): Promise<Tree> {
+	const first = await scanTree($, root, FIRST);
+	if (first.whole) {
+		remembered.delete(root);
+		return first;
+	}
+	const now = await $.clock.now();
+	let known = remembered.get(root);
+	if (!known || now - known.at > REMEMBER_MS) {
+		known = { at: now, tree: await scanTree($, root, ALL) };
+		remembered.set(root, known);
+	}
+	const { tree } = known;
+	const both = <T extends { at: string }>(a: T[], b: T[]) => [
+		...new Map([...a, ...b].map((one) => [one.at, one])).values(),
+	];
+	return {
+		root,
+		repos: [...new Set([...tree.repos, ...first.repos])],
+		links: both(tree.links, first.links),
+		secrets: both(tree.secrets, first.secrets),
+		settings: both(tree.settings, first.settings),
+		passed: [...new Set([...tree.passed, ...first.passed])],
+		whole: tree.whole,
+	};
 }
 
 /** The main folder and the working trees of the repository `root` belongs to, as git's own files name them. */
@@ -175,6 +245,8 @@ export interface Look {
 	texts: SecretText[];
 	/** `.env` files that are there and could not be read: nothing of the project is sent while there is one. */
 	unread: string[];
+	/** False: the project is larger than is looked at, so a file of secrets in it may not have been found. */
+	whole: boolean;
 }
 
 const TEMPLATES = /\.(?:example|sample|template|tmpl|dist|defaults?|schema)$/i;
@@ -266,7 +338,11 @@ async function readSecrets($: Api, trees: readonly Tree[], look: Look) {
 }
 
 /** Looks at a project's folders and the other working trees of its repository, now. */
-export async function lookAround($: Api, roots: string[]): Promise<Look> {
+export async function lookAround(
+	$: Api,
+	roots: string[],
+	remembered: Remembered,
+): Promise<Look> {
 	const folders = new Set(roots);
 	for (const root of roots)
 		for (const tree of await worktreesOf($, root)) folders.add(tree);
@@ -274,13 +350,15 @@ export async function lookAround($: Api, roots: string[]): Promise<Look> {
 	const outer = [...folders].filter(
 		(folder) => ![...folders].some((o) => o !== folder && inside(folder, o)),
 	);
-	const look: Look = { trees: [], texts: [], unread: [] };
+	const look: Look = { trees: [], texts: [], unread: [], whole: true };
 	const seen = new Set<string>();
 	for (const folder of outer) {
 		const real = await realPathOf($, folder);
 		if (seen.has(real)) continue;
 		seen.add(real);
-		look.trees.push(await scanTree($, real));
+		const tree = await treeOf($, real, remembered);
+		look.trees.push(tree);
+		look.whole &&= tree.whole;
 	}
 	// a folder of settings kept elsewhere and linked into the project: programs of the project read it
 	const linked: Tree[] = [];
@@ -293,13 +371,7 @@ export async function lookAround($: Api, roots: string[]): Promise<Look> {
 		if (seen.has(to) || parentOf(to) === "/") continue;
 		seen.add(to);
 		const found = await $.fs.stat(to, { resolve: true }).catch(() => null);
-		if (found?.kind === "dir")
-			linked.push(
-				await scanTree($, to, {
-					depth: LINKED_DEPTH_MAX,
-					entries: LINKED_ENTRIES_MAX,
-				}),
-			);
+		if (found?.kind === "dir") linked.push(await scanTree($, to));
 	}
 	await readSecrets($, [...look.trees, ...linked], look);
 	return look;
@@ -310,15 +382,12 @@ export async function lookAround($: Api, roots: string[]): Promise<Look> {
  * reached): what they hold is cut as well. Quick, and what cannot be read there holds nothing up.
  */
 export async function secretsNear($: Api, tree: Tree): Promise<SecretText[]> {
-	const look: Look = { trees: [], texts: [], unread: [] };
+	const look: Look = { trees: [], texts: [], unread: [], whole: true };
 	await readSecrets($, [tree], look);
 	return look.texts;
 }
 
 /** Where such files are in that place. */
 export async function treeNear($: Api, folder: string): Promise<Tree> {
-	return scanTree($, await realPathOf($, folder), {
-		depth: LINKED_DEPTH_MAX,
-		entries: LINKED_ENTRIES_MAX,
-	});
+	return scanTree($, await realPathOf($, folder));
 }

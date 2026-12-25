@@ -276,11 +276,20 @@ export const ConnectReply = z.strictObject({
 });
 export type ConnectReply = z.infer<typeof ConnectReply>;
 
-/** The folders a computer asks about: a random id and a name each, nothing else. */
+/**
+ * The folders a computer asks about: a random id and a name each, nothing else. `tooLarge`: it could not look through all of the
+ * folder for files of secrets, so it sends no output of its commands.
+ */
 export const HelloRequest = z.strictObject({
 	v: z.literal(1),
 	folders: z
-		.array(z.strictObject({ localId: MemoryLocalId, name: MemoryName }))
+		.array(
+			z.strictObject({
+				localId: MemoryLocalId,
+				name: MemoryName,
+				tooLarge: z.literal(true).optional(),
+			}),
+		)
 		.max(MEMORY_FOLDERS_MAX),
 });
 export type HelloRequest = z.infer<typeof HelloRequest>;
@@ -621,6 +630,10 @@ export const MemoryStorage = z.strictObject({
 	index: MemoryIndexStatus,
 	/** How far the export that is being downloaded is; null: none. */
 	exportPercent: Percent.nullable(),
+	/** Projects a computer said are too large to be looked through for files of secrets; absent: none. */
+	tooLarge: z
+		.array(z.strictObject({ project: MemoryName, computer: MemoryName }))
+		.optional(),
 });
 export type MemoryStorage = z.infer<typeof MemoryStorage>;
 

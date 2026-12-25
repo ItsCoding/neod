@@ -259,6 +259,8 @@ export function createGate($: Api, scope: Scope) {
 		read: boolean,
 	): Promise<"all" | "line" | "name"> => {
 		const root = around(cwd);
+		// where a file of secrets may lie that was not found, no command tells more than its name
+		if (!scope.look.whole) return "name";
 		// Windows writes its paths in other ways than the shell reads them
 		if (root === undefined || !cwd.startsWith("/")) return "name";
 		const { understood, reaches, above, bare } = readCommand(text, {

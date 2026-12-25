@@ -238,6 +238,8 @@ export interface Computer {
 	redactions: number;
 	/** Files that are there and cannot be read. */
 	unreadable: Set<string>;
+	/** A folder without an end: each of its folders holds this many more. */
+	endless?: { folder: string; folders: number };
 }
 
 export function computer(): Computer {
@@ -338,6 +340,14 @@ export function claudeCode(
 			},
 			list: async (asked: string) => {
 				const dir = real(asked);
+				if (pc.endless && `${dir}/`.startsWith(`${pc.endless.folder}/`))
+					return Array.from({ length: pc.endless.folders }, (_, i) => ({
+						name: `d${i}`,
+						kind: "dir",
+						size: 0,
+						mtimeMs: 0,
+						isLink: false,
+					}));
 				const links = [...pc.links.keys()].filter(
 					(from) => from.slice(0, from.lastIndexOf("/")) === dir,
 				);
