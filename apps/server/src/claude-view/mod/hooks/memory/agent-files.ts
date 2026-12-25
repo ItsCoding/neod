@@ -20,6 +20,8 @@ interface Shown {
 	/** What it holds now; null where that is no text to compare. */
 	text: string | null;
 	base: string | null;
+	/** neod's name of the project the write would be kept with. */
+	project?: string;
 }
 
 /** Why this session may not change a file there, or undefined where it may ask. */
@@ -78,7 +80,7 @@ function writing(
 	const bytes = many(new TextEncoder().encode(text).length, "byte");
 	// where what is there is no text, every line of the new one is new
 	const change = shownChange(shown.text ?? "", text);
-	const what = `Claude wants to write “${visibleText(name)}” into neod's Agent files, kept with the project “${of}”: ${bytes}`;
+	const what = `Claude wants to write “${visibleText(name)}” into neod's Agent files, kept with the project ${of}: ${bytes}`;
 	const head = !shown.exists
 		? `${what}, a new file of ${many(change.added, "line")}.`
 		: shown.text === null
@@ -143,7 +145,11 @@ export async function askThenChange(
 		return "The input does not fit this tool.";
 	const project = await projectOf($, rt, localId);
 	if (!project) return AWAY;
-	const found = await call($, rt, name, { name: file, preview: true });
+	const found = await call($, rt, name, {
+		name: file,
+		project,
+		preview: true,
+	});
 	if (found === undefined) return AWAY;
 	let shown: Shown;
 	try {
@@ -159,12 +165,19 @@ export async function askThenChange(
 	const refused = writes
 		? "Not written: the person at the terminal did not say yes."
 		: "Not deleted: the person at the terminal did not say yes.";
-	const of = visibleText((await loadProjects($))[localId]?.name ?? "");
+	// neod's name of the project the file is kept with; one it shares with other computers it does not name
+	const own = visibleText((await loadProjects($))[localId]?.name ?? "");
+	const of =
+		shown.project === undefined
+			? `“${own}”`
+			: shown.project === "shared project"
+				? `“${own}” (shared with other computers)`
+				: `“${visibleText(shown.project)}”`;
 	const said = writes
 		? await askToWrite($, file, text as string, shown, of)
 		: (await choose(
 				$,
-				`Claude wants to delete “${visibleText(file)}” from neod's Agent files (${many(shown.size ?? 0, "byte")}), for the project “${of}”. It goes to the folder's trash for 30 days. Delete it?`,
+				`Claude wants to delete “${visibleText(file)}” from neod's Agent files (${many(shown.size ?? 0, "byte")}), for the project ${of}. It goes to the folder's trash for 30 days. Delete it?`,
 				["Yes, delete it", "No"],
 			)) === 0;
 	if (!said) return refused;

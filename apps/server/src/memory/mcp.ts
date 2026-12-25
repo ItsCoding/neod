@@ -15,13 +15,13 @@ import {
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { memoryAnswer, memoryDevice } from "../db/schema.js";
+import { memoryAnswer, memoryDevice, memoryProject } from "../db/schema.js";
 import type { AgentRights } from "./agent-files/rights.js";
 import type { AgentFiles } from "./agent-files/store.js";
 import { changedBy, toldContent, toldList } from "./agent-files/told.js";
 import { answerInForce } from "./installation.js";
 import type { Projects } from "./projects.js";
-import { deviceScope } from "./search.js";
+import { deviceScope, type SearchScope, shownName } from "./search.js";
 import {
 	MEMORY_INPUTS,
 	type MemoryTools,
@@ -80,8 +80,9 @@ async function fileTool(
 	device: string,
 	tool: Extract<MemoryToolName, `agent_files_${string}`>,
 	input: unknown,
-	reach: readonly string[] | null,
+	read: SearchScope,
 ): Promise<Answer> {
+	const reach = read.projects;
 	const files = deps.agentFiles;
 	if (!files || !deps.rights?.computer(device))
 		return refused(
@@ -113,12 +114,25 @@ async function fileTool(
 		}
 	}
 	// a change: the person at the computer was asked about what is there, and only a folder with a full Yes writes
-	if (preview) return ok(JSON.stringify(await files.now(name)));
-	if (
-		base === undefined ||
-		!project ||
-		!ownProjects(deps.db, device, reach, ["yes"]).includes(project)
-	)
+	const writable =
+		!!project && ownProjects(deps.db, device, reach, ["yes"]).includes(project);
+	if (preview) {
+		// the question names the project as neod keeps the file with it
+		const kept =
+			writable &&
+			deps.db
+				.select({ id: memoryProject.id, name: memoryProject.name })
+				.from(memoryProject)
+				.where(eq(memoryProject.id, project))
+				.get();
+		return ok(
+			JSON.stringify({
+				...(await files.now(name)),
+				...(kept && { project: shownName(read, kept) }),
+			}),
+		);
+	}
+	if (base === undefined || !project || !writable)
 		return refused(
 			"Nothing was changed: a computer changes Agent files only from a folder with a full Yes, after asking the person there.",
 		);
@@ -178,7 +192,7 @@ export async function callMemoryTool(
 			case "agent_files_read":
 			case "agent_files_write":
 			case "agent_files_delete":
-				return await fileTool(deps, device, tool, input, read.projects);
+				return await fileTool(deps, device, tool, input, read);
 			case "memory_remember": {
 				const { project } = input as { project?: string };
 				if (!project)

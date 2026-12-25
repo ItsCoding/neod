@@ -84,6 +84,13 @@ export interface HelloRequest {
 	/** The random id of this installation (`installationId`). */
 	installation?: string;
 	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];
+	/** The No and "Only facts" this computer remembers, said again. `age`: in milliseconds. */
+	holds?: {
+		localId: string;
+		answer: "no" | "facts";
+		revision: number;
+		age: number;
+	}[];
 }
 
 /** What a session is told at its start and after a compaction; `had`: the notes the computer still holds. */

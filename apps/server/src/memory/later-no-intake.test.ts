@@ -221,7 +221,7 @@ describe("an older connection after a later No", () => {
 		expect(logs.join("\n")).not.toContain(NEW);
 	});
 
-	test("takes again once the computer said Yes since", async () => {
+	test("takes again once the connection that said No says Yes", async () => {
 		const { answer, send } = await twoConnections();
 		await answer("no");
 		await answer("yes");

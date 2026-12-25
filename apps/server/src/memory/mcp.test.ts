@@ -21,6 +21,7 @@ import {
 	memoryAgentFile,
 	memoryFact,
 	memoryGrant,
+	memoryProject,
 } from "../db/schema.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { FilesService } from "../files/service.js";
@@ -256,6 +257,24 @@ test("with it a computer writes, reads fenced, lists and deletes; the file says 
 	expect(rows.map((r) => [r.name, r.by, r.deviceId, r.projectId])).toEqual([
 		["plan.md", "computer", laptop.device, garden],
 	]);
+	// what the question names is neod's name of the project the file is kept with, only where this computer may write
+	const named = async (project: string) =>
+		JSON.parse(
+			(
+				await call(laptop.token, "agent_files_write", {
+					name: "plan.md",
+					project,
+					preview: true,
+				})
+			).text,
+		) as { project?: string };
+	app.h.db
+		.update(memoryProject)
+		.set({ name: "the allotment" })
+		.where(eq(memoryProject.id, garden))
+		.run();
+	expect((await named(garden)).project).toBe("the allotment");
+	expect((await named(invoice)).project).toBeUndefined();
 	const read = await call(laptop.token, "agent_files_read", {
 		name: "plan.md",
 	});

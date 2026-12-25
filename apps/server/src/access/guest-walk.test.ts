@@ -1072,6 +1072,12 @@ describe("a guest is never the owner", () => {
 
 	test("every procedure answers a guest as it answers a stranger", async () => {
 		expect(procedures.length).toBeGreaterThan(300);
+		// the walk takes them from the router: the newest of Memory's are among them
+		for (const path of [
+			"memory.computers.countNow",
+			"memory.computers.notSame",
+		])
+			expect(procedures.map((p) => p.path)).toContain(path);
 		const findings: string[] = [];
 		for (const procedure of procedures)
 			findings.push(

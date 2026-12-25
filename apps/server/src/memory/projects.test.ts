@@ -12,7 +12,7 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
-import { link } from "./installation.js";
+import { installed } from "./installation.js";
 import { createProjects, MAX_FOLDERS, TooManyFolders } from "./projects.js";
 import { makeStorage, NOW, type StorageHarness } from "./test-support.js";
 
@@ -190,8 +190,8 @@ describe("answering", () => {
 	});
 
 	test("no rows to draw from are asked of an older connection after its computer said No", () => {
-		link(h.db, "a", "one installation");
-		link(h.db, "b", "one installation");
+		installed(h.db, "a", "one installation");
+		installed(h.db, "b", "one installation");
 		const drawing = createProjects({
 			db: h.db,
 			clock: h.clock,

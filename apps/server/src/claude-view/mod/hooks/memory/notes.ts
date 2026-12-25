@@ -17,7 +17,10 @@ import {
 import { noteCall, noteStop, pauseBegins, pauseEnds } from "./note-status.js";
 import {
 	changeNotes,
+	claimNoter,
+	heardSkips,
 	idsOf,
+	keepSkip,
 	laneKey,
 	type Noting,
 	noteKey,
@@ -25,6 +28,7 @@ import {
 	older,
 	partsOf,
 	readNotes,
+	releaseNoter,
 	type StoredNotes,
 	skip,
 	uncovered,
@@ -33,6 +37,7 @@ import {
 import {
 	approvedFolder,
 	approvedProject,
+	keepMark,
 	later,
 	passTexts,
 	type Runtime,
@@ -41,6 +46,7 @@ import {
 } from "./send.js";
 import {
 	type Api,
+	cursorKey,
 	homesOf,
 	inside,
 	loadProjects,
@@ -240,7 +246,12 @@ export async function turnEnded(
 	const { noting } = rt;
 	const now = await $.clock.now();
 	if (reason === "answer") noting.due.add(laneKey(session, ""));
-	else skip(noting, session, turnFrom(noting, now), now);
+	else {
+		const from = turnFrom(noting, now);
+		skip(noting, session, from, now);
+		// the session may be open a second time, and noted there
+		await keepSkip($, session, from, now);
+	}
 	noting.running = false;
 	noting.endAt = now;
 	summaryLater($, rt);
@@ -268,6 +279,7 @@ export async function sessionEnded($: Api, rt: Runtime): Promise<void> {
 	cancelPause(rt);
 	rt.noting.retry?.cancel();
 	const session = await $.session.id();
+	await releaseNoter($, session, rt.owner);
 	for (const key of await noteKeys($)) {
 		if (!key.endsWith(`:${session}`)) continue;
 		const entry = await readNotes($, key);
@@ -512,10 +524,17 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 		if (!(await mayCall($, rt))) return;
 		/** Another session has the call of this minute. */
 		let taken = false;
-		for (const [key, rows] of noting.rows) {
+		for (const key of [...noting.rows.keys()]) {
 			const { localId, session, lane } = partsOf(key);
 			if (!noting.due.has(laneKey(session, lane))) continue;
-			if (!worthACall(settled(noting, lane, rows))) continue;
+			if (!worthACall(settled(noting, lane, noting.rows.get(key) ?? [])))
+				continue;
+			// still this process's to note: the session may be open a second time
+			if (!(await claimNoter($, noting, session, rt.owner, rt.started)))
+				continue;
+			await heardSkips($, noting, session);
+			const rows = settled(noting, lane, noting.rows.get(key) ?? []);
+			if (!worthACall(rows)) continue;
 			const project = await yesProject($, rt, localId);
 			if (!project) {
 				// a later No, or Only facts: what waits of it is never written
@@ -532,6 +551,9 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 				noting.done.add(key);
 				continue;
 			}
+			// before the call of this minute is taken: one that cannot be written keeps nobody waiting
+			const given = await input($, rt, localId, rows.map(shown));
+			if (given === null) continue;
 			if (await nearLimit($, rt, localId)) return;
 			if (!(await claimCall($, localId))) {
 				taken = true;
@@ -539,7 +561,7 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 			}
 			noting.calling = true;
 			try {
-				await writeNote($, rt, project, key);
+				await writeNote($, rt, project, key, rows, given);
 			} finally {
 				noting.calling = false;
 			}
@@ -554,21 +576,48 @@ export async function noteDue($: Api, rt: Runtime): Promise<void> {
 	}
 }
 
+/** Saves that these rows were looked at for a note, for whoever notes the session next. */
+async function markNoted(
+	$: Api,
+	noting: Noting,
+	localId: string,
+	session: string,
+	rows: readonly MemoryRow[],
+): Promise<void> {
+	const byFile = new Map<string, MemoryRow[]>();
+	for (const row of rows) {
+		const from = noting.from.get(row.uuid);
+		if (!from) continue;
+		byFile.set(from.key, [...(byFile.get(from.key) ?? []), row]);
+		noting.from.delete(row.uuid);
+	}
+	for (const [key, of] of byFile)
+		await keepMark(
+			$,
+			noting,
+			localId,
+			session,
+			key.slice(cursorKey(localId, "").length),
+			of,
+		);
+}
+
 async function writeNote(
 	$: Api,
 	rt: Runtime,
 	project: Project,
 	key: string,
+	rows: readonly MemoryRow[],
+	given: string,
 ): Promise<void> {
 	const { noting } = rt;
 	const { localId, session, lane } = partsOf(key);
-	const rows = settled(noting, lane, noting.rows.get(key) ?? []);
-	const given = await input($, rt, localId, rows.map(shown));
-	if (given === null) return;
 	const due = laneKey(session, lane);
 	if (lane) noting.agents.add(due);
 	const answer = await ask($, rt, localId, NOTE_SYSTEM, NOTE_SCHEMA, given);
+	let dealt = false;
 	const written = () => {
+		dealt = true;
 		if (lane) {
 			noting.done.add(key);
 			noting.rows.delete(key);
@@ -595,10 +644,26 @@ async function writeNote(
 		if (!lane) noting.due.delete(due);
 		else if (noting.failed.has(key)) written();
 		else noting.failed.add(key);
-		return;
+	} else {
+		written();
+		if (answer.worth === true)
+			await keepNote($, rt, project, session, lane, rows, answer);
 	}
-	written();
-	if (answer.worth !== true) return;
+	if (dealt) await markNoted($, noting, localId, session, rows);
+}
+
+/** Cleans what the model wrote of these rows and keeps it. */
+async function keepNote(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+	session: string,
+	lane: string,
+	rows: readonly MemoryRow[],
+	answer: Record<string, unknown>,
+): Promise<void> {
+	const { noting } = rt;
+	const { localId } = project;
 	const passed = await passTexts(
 		$,
 		rt,
@@ -686,6 +751,9 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 		for (const [index, entry] of waiting.entries()) {
 			const project = await yesProject($, rt, entry.localId);
 			if (!project || entry.yesAt !== project.yesAt) continue;
+			// before the call of this minute is taken: one that cannot be written keeps nobody waiting
+			const ready = await summaryInput($, rt, entry);
+			if (!ready) continue;
 			if (await nearLimit($, rt, entry.localId)) return;
 			if (!(await claimCall($, entry.localId))) {
 				taken = true;
@@ -693,7 +761,7 @@ export async function summarise($: Api, rt: Runtime): Promise<void> {
 			}
 			noting.calling = true;
 			try {
-				await writeSummary($, rt, entry);
+				await writeSummary($, rt, ready.entry, ready.given);
 			} finally {
 				noting.calling = false;
 			}
@@ -731,22 +799,31 @@ const had = (entry: StoredNotes) => ({
 	ids: idsOf(entry).slice(-HAD_MAX),
 });
 
-async function writeSummary(
+/** The notes as a summary is written of them; null while that cannot be done. */
+async function summaryInput(
 	$: Api,
 	rt: Runtime,
 	of: StoredNotes,
-): Promise<void> {
+): Promise<{ entry: StoredNotes; given: string } | null> {
 	// what the owner deleted in neod goes first, so that the new summary knows nothing of it
 	const told = await askNow($, rt, of.localId, had(of));
-	if (!told || told === "nothing") return;
+	if (!told || told === "nothing") return null;
 	const entry = await forgetDeleted($, of.localId, of.session, told.gone);
-	if (!entry || !uncovered(entry)) return;
+	if (!entry || !uncovered(entry)) return null;
 	const lines = [
 		...(entry.asks ?? []).map((ask) => `[Developer asked] ${ask}`),
 		...entry.notes.map((n) => `[${KINDS[n.kind]}] ${n.title}: ${n.text}`),
 	];
 	const given = await input($, rt, entry.localId, lines);
-	if (given === null) return;
+	return given === null ? null : { entry, given };
+}
+
+async function writeSummary(
+	$: Api,
+	rt: Runtime,
+	entry: StoredNotes,
+	given: string,
+): Promise<void> {
 	const answer = await ask(
 		$,
 		rt,
@@ -921,6 +998,8 @@ export async function compacted(
 		const project = await givenBack($, rt, open, localId);
 		if (
 			!project ||
+			// set to "Only facts" in neod, perhaps without this computer having heard it at a hello yet
+			answer?.factsOnly ||
 			!kept ||
 			kept.gone ||
 			kept.yesAt !== project.yesAt ||

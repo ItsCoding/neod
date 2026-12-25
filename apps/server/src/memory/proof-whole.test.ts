@@ -14,6 +14,7 @@ import {
 	type MemoryProjectSummary,
 	type MemoryStorage,
 } from "@neo/shared";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { TEST_KEY } from "../../test/assistant-app.js";
 import {
@@ -25,8 +26,11 @@ import {
 import { createStore } from "../assistant/store.js";
 import { createUsage } from "../assistant/usage.js";
 import {
+	memoryAnswer,
 	memoryFact,
+	memoryLift,
 	memoryParagraphOff,
+	memorySame,
 	memorySession,
 	noteVersion,
 } from "../db/schema.js";
@@ -42,6 +46,7 @@ import { createPending } from "./draw/pending.js";
 import { createFacts } from "./facts/store.js";
 import { chatgptChat, json } from "./import/test-support.js";
 import { engine, engineBuilt } from "./index/engine.js";
+import { installed } from "./installation.js";
 import { createFactKeys, createPageKeys } from "./keys.js";
 import { memoryDirs } from "./location.js";
 import { createBatches } from "./pages/batches.js";
@@ -227,6 +232,22 @@ async function left(): Promise<Partial<Record<Marker, string[]>>> {
 	return found;
 }
 const kindsLeft = async () => Object.keys(await left()).sort();
+
+/** What the owner said of answers of another connection, where that answer is not there any more. */
+function looseLifts() {
+	const answers = new Set(
+		app.h.db
+			.select()
+			.from(memoryAnswer)
+			.all()
+			.map((a) => `${a.deviceId} ${a.localId}`),
+	);
+	return app.h.db
+		.select()
+		.from(memoryLift)
+		.all()
+		.filter((l) => !answers.has(`${l.deviceId} ${l.localId}`));
+}
 
 /** What neod noted of paragraphs the owner took off: ids of facts, and no words. */
 const takenOff = () => app.h.db.select().from(memoryParagraphOff).all();
@@ -629,6 +650,34 @@ async function seed() {
 	fact(`And ${M.fact} again, after ${one.id}.`);
 	expect(await curator.runNow()).toBe("started");
 
+	// the laptop was connected again: the owner named both the same, and counted the new one's answer for one folder
+	const again = await app.computer("laptop again");
+	const answered = db
+		.select()
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.deviceId, laptop.device),
+				eq(memoryAnswer.projectId, project),
+			),
+		)
+		.get();
+	if (!answered) throw new Error("the laptop has no folder there");
+	installed(db, laptop.device, "an installation");
+	installed(db, again.device, "an installation");
+	db.insert(memorySame)
+		.values({ deviceId: again.device, asId: laptop.device })
+		.run();
+	db.insert(memoryLift)
+		.values({
+			deviceId: laptop.device,
+			localId: answered.localId,
+			byDevice: again.device,
+			level: 1,
+			revision: answered.revision,
+		})
+		.run();
+
 	await indexed();
 	return { project, kept, laptop, tower };
 }
@@ -718,6 +767,7 @@ test.each(Object.keys(WAYS))(
 		expect(await filesBelow(waiting)).toHaveLength(1);
 		expect(JSON.stringify(batchesLeft())).toContain(M.fact);
 		expect(takenOff().map((r) => r.projectId)).toContain(project);
+		expect(app.h.db.select().from(memoryLift).all()).toHaveLength(1);
 		const zip = await exported();
 		for (const what of [
 			"message",
@@ -785,6 +835,10 @@ test.each(Object.keys(WAYS))(
 			expect(takenOff().filter((r) => !facts.has(r.factId))).toEqual([]);
 			if (way.forget || what.by === "everything")
 				expect(takenOff().filter((r) => r.projectId === project)).toEqual([]);
+			// the links of connections hold ids only; what was said of an answer goes with it
+			expect(looseLifts()).toEqual([]);
+			if (way.forget)
+				expect(app.h.db.select().from(memoryLift).all()).toEqual([]);
 			// what was not deleted is still there
 			const list = await app.get<MemoryProjectSummary[]>(
 				"memory.projects.list",

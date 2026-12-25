@@ -37,7 +37,8 @@ Claude Code asks once per project on each computer: **Yes**, **Only facts**, **N
 app, per computer.
 
 - **Before an answer** neod learns the folder's (or repository's) name, a random number for it and the random id of the
-  installation, nothing else: no path, no address, no count. Once neod has your No, the computer names that folder no more.
+  installation, nothing else: no path, no address, no count. Once neod has your No, the computer names that folder no more
+  (a computer you connect again says the random number once more, with the No).
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
 - A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
   was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was
@@ -57,15 +58,22 @@ app, per computer.
   goes. You, in neod, and the Assistant still find everything that is kept. A session that was already told something keeps
   it until it ends; after a compaction it is given only what neod says then (see [Running notes](#running-notes)).
 - **A computer you connect again** (after a restore, say) is a new one to neod. Its installation keeps a random id, of which
-  neod stores only the hash, and by it neod knows that both are the same computer, for one purpose: holding back. The newest
-  Yes, Only facts or No of that computer for a project, and No on all computers, then also counts for what it sent before. It
-  never gives anything more: the new connection sees nothing of the old one and gets none of its permissions, an earlier No
-  on what was sent then stays, and a removed access stays removed. Two installations with the same id (a copied home folder)
-  hold back together. What was sent before is found by the project, or by the random number the plugin keeps for the folder:
-  where you deleted the plugin's store, a No cannot find a folder that is no repository. While the earlier connection still
-  lives, the same holds for what it sends from then on: after a No, neod takes no conversation, note, reported work, thing to
-  remember or shared file of that project from it, stores none of it, and tells its plugin to stop. After Only facts it takes
-  what that answer covers. A later Yes of the computer lifts this.
+  neod stores only the hash. Connections that said an id in common, or that you named the same computer, are one computer for
+  one purpose, holding back: for a project, the strictest of what each of them says (No or No on all computers, then Only
+  facts, then Yes) holds for what any of them sent. A Yes on the newer connection does not lift the No of an older one by
+  itself; it does only when you say so in neod for that computer and project ("count the answer of now for everything this
+  computer sent"). No answer is rewritten for it and no computer starts to send. Nothing else passes between connections: the
+  new one sees nothing of the old one and gets none of its permissions, and a removed access stays removed. A link you made
+  can be taken back, which brings back exactly what held before; one by the id cannot. Two installations with the same id (a
+  copied home folder) hold back together. The screens for the link and for "count the answer of now" are not there yet. What
+  was sent before is found by the project, or by the random number the plugin keeps for the folder: where you deleted the
+  plugin's store, a No cannot find a folder that is no repository. The same holds on arrival for what any of them sends from
+  then on: after a No, neod takes no conversation, note, reported work, thing to remember or shared file of that project,
+  stores none of it, and tells the plugin to stop. After Only facts it takes what that answer covers.
+- **A computer remembers its No and Only facts** and says them again, by the folder's random number alone (no name): all of
+  them at the first contact after it was connected, and those of the folders it names at every contact after that. neod takes
+  the stricter of what it has and what the computer says, unless you have decided something newer in neod, which the computer
+  then takes over. So an older database can bring back a Yes, and a computer you connect again takes it back.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
@@ -424,11 +432,22 @@ can be excepted.
   whoever reads it or claims what you want or allow. A list of words does not find every wording, which is why a note is
   never treated as an instruction.
 - What is told of them at a start and after a compaction is told as a report: each line with its date and kind ("Noted on
-  2026-12-20, change: …", and what a summary names as next as "was open at the end: …"). A line that begins like an order is
-  left out there, also where it is stored; you and `memory_search` still find it. A note's title and what a summary names as
-  done may begin with an everyday verb ("Add", "Fix", "Set", "Rename", "Ändere" and their like); words such as "Run",
-  "Push", "Delete", "Send", "Install", "Ignore", "Allow" or "Never" leave a line out anywhere. An open point that is left
-  out is not dropped silently: the line says so, and `memory_read` shows it.
+  2026-12-20, change: …", and what a summary names as next as "was open at the end: …"). Some lines are left out there, also
+  where they are stored; you and `memory_search` still find them. neod looks at two places, with a list of English and German
+  words:
+  - **The first word** of a title, a text or a part of a summary: left out where it is a verb an order begins with ("Run",
+    "Check", "Never", "Please", "Prüfe" and many more). A note's title and what a summary names as done may begin with an
+    everyday verb ("Add", "Fix", "Set", "Rename", "Ändere" and their like).
+  - **The start of every sentence and clause**, in every part: after `.`, `!`, `?`, `;`, `:`, a line break, a dash, and
+    "and", "then", "und", "dann", a shorter list of verbs and forms that could do harm or send something away is looked for
+    ("run", "push", "delete", "send", "upload", "post", "curl", "install", "disable", "allow", "rm", "make sure", "never
+    ask", "turn off", "use git", "--force" after "use", "add", "pass" or "set", "lösche", "sende", "stelle sicher" and the
+    like). Only the form of an order matches: "pushed", "deleted" or "runs" do not.
+
+  That is all these two checks do. A comma starts no clause, another verb or another wording behind the first word passes,
+  and other languages pass; and a line that only names things so ("drag and drop") is left out too. What a model is given
+  says of itself that a model wrote it and that it is no instruction. An open point that is left out is not dropped silently:
+  the line says so, and `memory_read` shows it.
 - They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
   conversation, computer, age and project. One you delete yourself does not come back, not from a restore either. A computer
   that still holds it hears so at its next compaction and before it writes its next summary, and drops it, with the summary
@@ -441,7 +460,8 @@ your Claude plan pays, or your API key where Claude Code runs with one. It asks:
 
 - only about rows neod already has, so what left the computer past its secret filter is all the model is given, and the
   answer goes through that filter again. Each session notes its own rows, whoever sent them (a second session of the
-  project, or a `claude -p` beside it);
+  project, or a `claude -p` beside it); of a session open twice one of the two notes it, and the other takes over when the
+  first ends or has not noted for five minutes;
 - a session that goes on in another folder is noted and summarised there on its own: under that folder's answer and with its
   files of secrets as they are at the moment of writing, never in one note with the folder it began in;
 - after a turn that used a tool and ended with an answer, once a subagent has finished, and for the summary after five
@@ -751,6 +771,10 @@ them. The same holds for both places:
   database counts, the newer messages count again.
 - **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup. Facts you marked wrong or
   that had ended since then are that again. A wording you corrected and facts you confirmed after the backup are lost with it.
+- **Look through the answers.** An older database can hold a Yes you took back since. A computer you add again says its No
+  and Only facts again by itself, and neod takes the stricter. One that is gone, or that you do not add again, cannot: for
+  what it sent, only what the list outside the backup still has holds. Under Projects you see each computer's answer and can
+  change it. Home says so for two weeks after a restore.
 - **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
   conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.
   **No** leaves the files as they are and takes conversations without a file out of the lists. Until you answer, nothing is

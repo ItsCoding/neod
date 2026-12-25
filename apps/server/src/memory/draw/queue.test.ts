@@ -11,7 +11,7 @@ import {
 	memorySession,
 } from "../../db/schema.js";
 import { createFacts, type Facts } from "../facts/store.js";
-import { installationHash } from "../installation.js";
+import { installationHash, installed } from "../installation.js";
 import { createFactKeys } from "../keys.js";
 import { createRawStore, type RawSession } from "../raw-store.js";
 import {
@@ -158,11 +158,6 @@ function setup() {
 function connectedAgain(answers: Record<string, "no" | "facts">) {
 	const installation = installationHash("0".repeat(32));
 	h.db
-		.update(memoryDevice)
-		.set({ installation })
-		.where(eq(memoryDevice.id, "dev1"))
-		.run();
-	h.db
 		.insert(memoryDevice)
 		.values({
 			id: "again",
@@ -170,9 +165,10 @@ function connectedAgain(answers: Record<string, "no" | "facts">) {
 			platform: "linux",
 			tokenId: "tok-again",
 			createdAt: NOW,
-			installation,
 		})
 		.run();
+	installed(h.db, "dev1", installation);
+	installed(h.db, "again", installation);
 	for (const [localId, answer] of Object.entries(answers)) {
 		h.db
 			.insert(memoryProject)

@@ -29,6 +29,7 @@ import {
 	type AfterRestore,
 	createAfterRestore,
 	createKeptRecord,
+	withAnswersLine,
 } from "./after-restore.js";
 import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
 import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
@@ -349,6 +350,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		restoredDir: dirs.restored,
 		listed: decisions.state() === "ok",
 		deleted: () => deletedOf(decisions),
+		clock,
 		log,
 	});
 	const written = record.written(() => places.state());
@@ -946,7 +948,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activityViews,
 		counts,
 		github,
-		attention: () => [...limits(), ...(pages?.attention() ?? [])],
+		attention: withAnswersLine(
+			() => [...limits(), ...(pages?.attention() ?? [])],
+			restore,
+		),
 		agentFiles,
 		agentRights,
 		running,
