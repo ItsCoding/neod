@@ -84,6 +84,7 @@ import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import { mayWriteFrom } from "./pages/input.js";
 import { createMemoryMap } from "./pages/map.js";
+import { pageRecords } from "./pages/remove.js";
 import {
 	createMemoryPages,
 	type MemoryPages,
@@ -555,7 +556,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 				leaveIndex();
 			},
 		},
-		pages: pages?.removal,
+		// what was chosen for the pages is noted with Notes off too, to hold once it is on again
+		pages: pages?.removal ?? {
+			records: (projects, choice) => pageRecords(db, projects, choice, clock()),
+		},
 	});
 	restore.follow(removal);
 	// before the search index listens: the notes of what goes are out of the database when it looks
@@ -637,6 +641,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		pages: pages && {
 			rows: pages.pages.rows,
 			read: pages.section.read,
+			off: pages.pages.offPage,
 		},
 	});
 	// an upload of a run before this one: nothing waits for it

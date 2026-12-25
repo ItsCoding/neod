@@ -24,6 +24,7 @@ import type { Activity } from "./activity/store.js";
 import { MemoryLater } from "./errors.js";
 import type { Facts } from "./facts/store.js";
 import type { MemoryLocations } from "./location.js";
+import type { OffPage } from "./pages/store.js";
 import type { RawStore } from "./raw-store.js";
 import type { RunningNotes } from "./running/store.js";
 
@@ -68,6 +69,7 @@ export function createExport(deps: {
 	pages?: {
 		rows(): { id: string }[];
 		read(id: string): MemoryPage | null;
+		off(page: string): Pick<OffPage, "id" | "by" | "how">[];
 	};
 }): MemoryExport {
 	const { db, raw, places, clock } = deps;
@@ -229,14 +231,23 @@ export function createExport(deps: {
 					yield {
 						name: "memory/pages.json",
 						mtime: now,
-						// neod's paragraphs; what the owner wrote on a page is a note
+						// neod's paragraphs; what the owner wrote on a page is a note, also of one they took over
 						body: json({
 							version: 1,
 							pages: written.rows().flatMap((row) => {
 								const page = written.read(row.id);
 								if (!page) return [];
 								const { flags: _, removed: __, version: ___, ...kept } = page;
-								return [kept];
+								const off = new Map(written.off(row.id).map((o) => [o.id, o]));
+								// what the owner took off is not there; what they made theirs says so
+								const paragraphs = kept.paragraphs.flatMap((paragraph) => {
+									const gone = off.get(paragraph.id);
+									if (gone?.by !== "you") return [paragraph];
+									return gone.how === "taken"
+										? [{ ...paragraph, takenOver: true }]
+										: [];
+								});
+								return [{ ...kept, paragraphs }];
 							}),
 						}),
 					};

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import {
+	fromAfterSplit,
 	MEMORY_PARAGRAPH_MAX,
 	MemoryPage,
 	MemoryPageSettings,
@@ -129,5 +130,23 @@ describe("the hash of a text", () => {
 
 	test("the key of a project's pages is its own", () => {
 		expect(memoryPageKeyName("pr1")).toBe("memory/pages/pr1");
+	});
+});
+
+describe("a split of a block the owner took over", () => {
+	test("gives `from` only to a part that holds words then", () => {
+		expect(fromAfterSplit("The shed is green.", "")).toEqual({
+			before: true,
+			after: false,
+		});
+		expect(fromAfterSplit(" \u200b", "The shed is green.")).toEqual({
+			before: false,
+			after: true,
+		});
+		expect(fromAfterSplit("The shed", "is green.")).toEqual({
+			before: true,
+			after: true,
+		});
+		expect(fromAfterSplit("", "")).toEqual({ before: false, after: false });
 	});
 });

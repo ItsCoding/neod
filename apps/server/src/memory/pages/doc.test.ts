@@ -2,7 +2,13 @@ import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { applyPlan, keepReferences, planDoc, reference } from "./doc.js";
+import {
+	applyPlan,
+	hasOwnContent,
+	keepReferences,
+	planDoc,
+	reference,
+} from "./doc.js";
 
 // Made-up sentences only.
 
@@ -235,6 +241,20 @@ describe("applyPlan", () => {
 			]),
 		);
 		expect(after).toHaveLength(5);
+	});
+
+	test("a reference somebody typed into stays, as a paragraph of theirs", () => {
+		const { content } = docOf([
+			{ ...ref("gone"), children: [{ text: "typed into it" }] },
+			ref("empty"),
+			p("mine"),
+		]);
+		applyPlan(content, { insert: [], remove: ["gone", "empty"] });
+		expect(blocksIn(content)).toEqual([p("typed into it"), p("mine")]);
+		expect(
+			hasOwnContent([{ ...ref("a"), children: [{ text: "typed into it" }] }]),
+		).toBe(true);
+		expect(hasOwnContent([ref("a")])).toBe(false);
 	});
 
 	test("twice equals once", () => {

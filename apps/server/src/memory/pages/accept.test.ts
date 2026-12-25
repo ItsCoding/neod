@@ -114,8 +114,9 @@ describe("what is taken from an answer", () => {
 
 	test("one guess among the sources makes it a guess", () => {
 		expect(added({ sources: [1, 3] })[0]).toMatchObject({ level: "guess" });
+		// a sentence only typed is not the owner's saying in neod's wording: not even stored so
 		expect(added({ sources: [2, 1] })[0]).toMatchObject({
-			level: "said",
+			level: "seen",
 			facts: ["f-said", "f-owner"],
 		});
 	});

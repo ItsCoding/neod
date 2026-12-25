@@ -150,7 +150,10 @@ export interface CollectDeps {
 	/** `mayWriteFrom`. */
 	allowedFrom(project: string, device: string): boolean;
 	facts: Pick<Facts, "get" | "changed">;
-	pages: Pick<Pages, "own" | "page" | "rows" | "paragraphs" | "unshown">;
+	pages: Pick<
+		Pages,
+		"own" | "page" | "rows" | "paragraphs" | "unshown" | "takenOff"
+	>;
 	/** The note of a page; null: it is in the trash or deleted, and not written. */
 	note(noteId: string): { title: string } | null;
 	/** The owner's "Rules for writing", as text. */
@@ -241,7 +244,7 @@ export function collectWrite(
 		const device = factDevice(fact);
 		return device === undefined || deps.allowedFrom(project, device);
 	};
-	const mayGo = (paragraph: PageParagraph) =>
+	const mayGo = (paragraph: Pick<PageParagraph, "facts">) =>
 		paragraph.facts.every((id) => {
 			const fact = factOf(id);
 			return fact !== undefined && goes(fact);
@@ -260,10 +263,14 @@ export function collectWrite(
 
 	const removed: string[] = [];
 	let removedSize = 0;
-	// the newest first, should they not all fit
-	for (const paragraph of written
-		.filter((p) => took.has(p.id) && mayGo(p))
-		.reverse()) {
+	// also what is off the page for good, hidden or dropped by now; the newest first, should they not all fit
+	const off = new Map(
+		[
+			...written.filter((p) => took.has(p.id)),
+			...pages.takenOff({ project }),
+		].map((p) => [p.id, p] as const),
+	);
+	for (const paragraph of [...off.values()].filter(mayGo).reverse()) {
 		const text = outgoing(paragraph.text);
 		removedSize += removedLine(text).length + 1;
 		if (removedSize > REMOVED_CHARS) break;

@@ -17,7 +17,7 @@ import { createPageRemoval, type PageRemoval } from "./remove.js";
 import { createSection, type Section } from "./section.js";
 import { readPageSettings } from "./settings.js";
 import { createPages, type Pages } from "./store.js";
-import { createDocEditor, syncPage } from "./sync.js";
+import { createDocEditor, ownerTook, syncPage } from "./sync.js";
 import { createPageViews, type PageViews } from "./view.js";
 import { createWeekly, type Weekly } from "./weekly.js";
 
@@ -73,6 +73,8 @@ export interface MemoryPages {
 	removal: PageRemoval;
 	/** Brings the note of a page in step with its paragraphs. */
 	sync(page: string): void;
+	/** Notes what the owner did to neod's paragraphs on a page (`ownerTook`). */
+	observe(page: string): void;
 	/** Whether there is a key to send with. */
 	keyed(): boolean;
 	attention(): AttentionItem[];
@@ -183,6 +185,8 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 		flags,
 		removal,
 		sync,
+		observe: (page) =>
+			void ownerTook({ pages, store: deps.notes.store }, [page]),
 		keyed: () => Boolean(send?.apiKey()),
 		attention: () => curator?.attention() ?? [],
 		start() {

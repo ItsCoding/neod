@@ -24,7 +24,12 @@ import {
 } from "../../test/memory-app.js";
 import { createStore } from "../assistant/store.js";
 import { createUsage } from "../assistant/usage.js";
-import { memorySession, noteVersion } from "../db/schema.js";
+import {
+	memoryFact,
+	memoryParagraphOff,
+	memorySession,
+	noteVersion,
+} from "../db/schema.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { FilesService } from "../files/service.js";
 import { buildZip } from "../files/zip-test-support.js";
@@ -218,6 +223,9 @@ async function left(): Promise<Partial<Record<Marker, string[]>>> {
 	return found;
 }
 const kindsLeft = async () => Object.keys(await left()).sort();
+
+/** What neod noted of paragraphs the owner took off: ids of facts, and no words. */
+const takenOff = () => app.h.db.select().from(memoryParagraphOff).all();
 
 const indexed = () =>
 	expect
@@ -555,6 +563,7 @@ async function seed() {
 		answer([
 			paragraph(null, M.topic, "About the pump on a topic page."),
 			paragraph(0, null, M.paragraph),
+			paragraph(0, null, "The owner takes this one off."),
 		]),
 		{ match: M.fact },
 	);
@@ -564,6 +573,12 @@ async function seed() {
 	expect(await curator.runNow()).toBe("started");
 	app.h.clock.now += 5 * 60_000;
 	await curator.tick();
+	// the owner takes a paragraph off the project's page: neod notes the facts behind it, by id
+	const off = pages
+		.paragraphs({ project })
+		.find((p) => p.text.startsWith("The owner takes"));
+	if (!off) throw new Error("no paragraph to take off");
+	pages.takeOff(off.id);
 	const onTopic = pages
 		.paragraphs({ project })
 		.find((p) => p.text.startsWith("About the pump"));
@@ -688,6 +703,7 @@ test.each(Object.keys(WAYS))(
 		const waiting = memoryDirs(join(dir, "memory")).pending;
 		expect(await filesBelow(waiting)).toHaveLength(1);
 		expect(JSON.stringify(batchesLeft())).toContain(M.fact);
+		expect(takenOff().map((r) => r.projectId)).toContain(project);
 		const zip = await exported();
 		for (const what of [
 			"message",
@@ -745,6 +761,16 @@ test.each(Object.keys(WAYS))(
 			);
 			expect(batchesLeft()).toEqual([]);
 			expect(await filesBelow(waiting)).toEqual([]);
+			const facts = new Set(
+				app.h.db
+					.select()
+					.from(memoryFact)
+					.all()
+					.map((f) => f.id),
+			);
+			expect(takenOff().filter((r) => !facts.has(r.factId))).toEqual([]);
+			if (way.forget || what.by === "everything")
+				expect(takenOff().filter((r) => r.projectId === project)).toEqual([]);
 			// what was not deleted is still there
 			const list = await app.get<MemoryProjectSummary[]>(
 				"memory.projects.list",

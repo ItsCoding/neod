@@ -26,7 +26,10 @@ export interface PageViews {
 		| undefined;
 	/** The page a note shows; null: the note is none. */
 	ofNote(note: string): MemoryPageView | null;
-	/** The wordings of the paragraphs that are on the page, the newest first. */
+	/**
+	 * The wordings of the paragraphs that are on the page and of those that were taken off it, the newest first. The
+	 * newest wording of one that is off says who took it (`gone`).
+	 */
 	history(page: string): MemoryPageChange[];
 }
 
@@ -94,19 +97,28 @@ export function createPageViews(deps: {
 		},
 
 		history(page) {
-			return pages
-				.paragraphs({ page })
-				.flatMap((paragraph) =>
-					pages.history(paragraph.id).map((wording, i, all) => ({
-						paragraph: paragraph.id,
-						n: wording.n,
-						at: wording.at,
-						writtenBy: wording.writtenBy,
-						level: wording.level,
-						text: wording.text,
-						before: all[i + 1]?.text ?? null,
-						current: i === 0,
-					})),
+			ownerTook({ pages, store }, [page]);
+			const off = new Map(pages.offPage(page).map((o) => [o.id, o]));
+			const on = pages.paragraphs({ page }).map((p) => p.id);
+			return [...new Set([...on, ...off.keys()])]
+				.flatMap((id) =>
+					pages.history(id).map((wording, i, all) => {
+						const gone = off.get(id);
+						return {
+							paragraph: id,
+							n: wording.n,
+							at: wording.at,
+							writtenBy: wording.writtenBy,
+							level: wording.level,
+							text: wording.text,
+							before: all[i + 1]?.text ?? null,
+							current: i === 0 && !gone,
+							gone:
+								i === 0 && gone
+									? { by: gone.by, how: gone.how, at: gone.at }
+									: null,
+						};
+					}),
 				)
 				.sort((a, b) => b.at - a.at || b.n - a.n);
 		},

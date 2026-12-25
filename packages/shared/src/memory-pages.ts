@@ -143,6 +143,18 @@ export const MemoryPageChange = z.strictObject({
 	before: z.string().nullable(),
 	/** This wording is the one on the page. */
 	current: z.boolean(),
+	/**
+	 * Set on the newest wording of a paragraph that is not on the page. `neod`: a night took it out, and "Go back to this
+	 * version" brings it back. `you`: the owner took it off (`removed`, "Show again" brings it back) or made it theirs
+	 * (`taken`).
+	 */
+	gone: z
+		.strictObject({
+			by: z.enum(["neod", "you"]),
+			how: z.enum(["removed", "taken"]),
+			at: At,
+		})
+		.nullable(),
 });
 export type MemoryPageChange = z.infer<typeof MemoryPageChange>;
 
@@ -156,6 +168,8 @@ export const MemoryCheckKind = z.enum([
 	"not-confirmed",
 	"few-links",
 	"source-gone",
+	/** A night wanted to take out more than half of a project's paragraphs; it was not done. */
+	"drops-held",
 ]);
 export type MemoryCheckKind = z.infer<typeof MemoryCheckKind>;
 
@@ -177,6 +191,9 @@ export const MemoryCheckItem = z.strictObject({
 	paragraph: z.strictObject({ id: MemoryId, text: z.string() }).nullable(),
 	/** The owner's paragraph it is about, found in the note by the hash of its text. */
 	textHash: z.string().nullable(),
+	/** Of `drops-held`: the project, and how many paragraphs stayed. */
+	project: MemoryId.optional(),
+	count: Count.optional(),
 });
 export type MemoryCheckItem = z.infer<typeof MemoryCheckItem>;
 
@@ -245,6 +262,11 @@ export const MemoryWritingStatus = z.strictObject({
 	limitMicros: Count,
 	/** When the month's count starts again. */
 	resetsAt: At,
+	/**
+	 * Set where the key was removed or changed while a request was out: neod could not delete it, and it may still be
+	 * stored at Anthropic until then.
+	 */
+	mayBeStoredUntil: At.nullable(),
 });
 export type MemoryWritingStatus = z.infer<typeof MemoryWritingStatus>;
 
@@ -252,6 +274,19 @@ export type MemoryWritingStatus = z.infer<typeof MemoryWritingStatus>;
 export const memoryPageKeyName = (project: string) => `memory/pages/${project}`;
 
 const WEAKEST_FIRST: MemoryFactLevel[] = ["guess", "seen", "said", "owner"];
+
+/**
+ * Enter in a block the owner took over splits it. `from` goes only to a part that holds words then: what is typed into an
+ * empty one is the owner's own, and "Delete them too" never takes it. The editor of Memory pages applies this.
+ */
+export function fromAfterSplit(
+	before: string,
+	after: string,
+): { before: boolean; after: boolean } {
+	const holds = (part: string) =>
+		part.replace(/\p{Default_Ignorable_Code_Point}/gu, "").trim() !== "";
+	return { before: holds(before), after: holds(after) };
+}
 
 /**
  * A paragraph is neod's wording, at night or on the owner's click. "You said" stands on one only where the owner confirmed

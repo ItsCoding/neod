@@ -114,7 +114,10 @@ describe("writing a page", () => {
 		expect(shown.card).toMatchObject({
 			title: "New page in Memory",
 			heading: "The new page",
-			change: ["+ The shed is green."],
+			change: [
+				"+ The shed is green.",
+				"+ ↳ rests on: The shed is painted green.",
+			],
 		});
 		expect(shown.card).not.toHaveProperty("base");
 		expect(pages.paragraphs({})).toEqual([]);

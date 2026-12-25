@@ -51,6 +51,15 @@ export function memoryPagesRoutes({ owner, memoryOf, audit }: Gate) {
 		return view;
 	};
 
+	/** The page of a paragraph, after what its note shows of the owner's hand was noted. */
+	const onPage = (ctx: Context, paragraph: string) => {
+		const parts = partsOf(ctx);
+		const page = parts?.pages.pageOf(paragraph);
+		if (!parts || !page) throw new NeoError("NOT_FOUND", "No such paragraph");
+		parts.observe(page);
+		return { parts, page };
+	};
+
 	return {
 		pages: router({
 			section: owner
@@ -80,28 +89,40 @@ export function memoryPagesRoutes({ owner, memoryOf, audit }: Gate) {
 				.input(Paragraph.extend({ n: z.number().int().min(1) }))
 				.output(MemoryPageView)
 				.mutation(({ ctx, input }) => {
-					const parts = partsOf(ctx);
-					const page = parts?.pages.restoreVersion(input.paragraph, input.n);
-					if (!parts || !page)
-						throw new NeoError("NOT_FOUND", "No such wording");
+					const { parts } = onPage(ctx, input.paragraph);
+					if (parts.pages.offByOwner(input.paragraph))
+						throw new NeoError(
+							"INVALID",
+							"You took this paragraph off the page: use Show again.",
+						);
+					const page = parts.pages.restoreVersion(input.paragraph, input.n);
+					if (!page) throw new NeoError("NOT_FOUND", "No such wording");
 					parts.sync(page);
 					audit(ctx, "memory.pages.restore", input.paragraph);
 					return shown(ctx, page);
 				}),
+			// the one way back for what the owner took off
 			showAgain: owner
 				.input(Paragraph)
 				.output(MemoryPageView)
 				.mutation(({ ctx, input }) => {
-					const parts = partsOf(ctx);
-					const found = parts?.pages
-						.paragraphs({})
-						.find((p) => p.id === input.paragraph);
-					if (!parts || !found)
-						throw new NeoError("NOT_FOUND", "No such paragraph");
-					parts.pages.unmarkInserted([found.id]);
-					parts.sync(found.page);
-					audit(ctx, "memory.pages.show", found.id);
-					return shown(ctx, found.page);
+					const { parts } = onPage(ctx, input.paragraph);
+					const page = parts.pages.showAgain(input.paragraph);
+					if (!page) throw new NeoError("NOT_FOUND", "No such paragraph");
+					parts.sync(page);
+					audit(ctx, "memory.pages.show", input.paragraph);
+					return shown(ctx, page);
+				}),
+			// "Delete" in the history: off the page, and not written again
+			remove: owner
+				.input(Paragraph)
+				.output(MemoryPageView)
+				.mutation(({ ctx, input }) => {
+					const { parts, page } = onPage(ctx, input.paragraph);
+					parts.pages.takeOff(input.paragraph);
+					parts.sync(page);
+					audit(ctx, "memory.pages.remove", input.paragraph);
+					return shown(ctx, page);
 				}),
 		}),
 
@@ -137,6 +158,7 @@ export function memoryPagesRoutes({ owner, memoryOf, audit }: Gate) {
 					available: parts?.curator !== undefined,
 					keyed: parts?.keyed() ?? false,
 					last: readRuns(ctx.deps.db, 1)[0] ?? null,
+					mayBeStoredUntil: parts?.curator?.mayBeStoredUntil() ?? null,
 					spentMicros: spend.thisMonth,
 					lastMonthMicros: spend.lastMonth,
 					limitMicros: Math.round(

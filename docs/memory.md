@@ -695,6 +695,12 @@ ask for your password.
   your own paragraphs or the rules for writing, what it writes rests on facts and passes the same checks as the night's
   text, and the night does not write it over without a newer fact. No API token, computer, guest or run without you has
   these tools. What a page read put into a chat goes when its project's data is deleted.
+- **What you take off stays off.** Remove one of neod's paragraphs from a page, take it over with **Edit**, have the
+  Assistant remove it, or delete it in the page's history: neod remembers that for good. The facts behind it are not written
+  on that page again until something about such a fact changes, and never while your own paragraph made from it is there.
+  **Show again** is the way back.
+- **What a night takes out** is listed in the page's history with its date and can be brought back there. A night that would
+  take out more than half of a project's paragraphs, and at least four, takes none out; the weekly check's list says so.
 - **A paragraph neod wrote**, at night or in a chat, says **You said** only where you confirmed every fact it rests on. A
   sentence you typed and never confirmed counts as seen in a conversation there.
 - **Your sentences against newer facts.** With "Also check my own paragraphs" on (it is, when you switch page writing on),
@@ -706,15 +712,19 @@ ask for your password.
   search, an API token and a guest never get them.
 - **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and
   costs nothing: two facts that disagree, a decision or preference older than half a year that you never confirmed or pinned,
-  a page without a link, a paragraph whose conversations are no longer kept.
+  a page without a link, a paragraph whose conversations are no longer kept. The same list holds what a night held back.
 - Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
   single fact that is deleted takes its paragraphs' text the same way.
 - **What you wrote stays.** The project's page becomes a note of yours, outside Memory, where you had written on it, unless
   you choose not to keep that. A paragraph you took over with **Edit** is yours and stays, unless you choose to delete
   those too; then they also leave the kept versions of the pages.
 - Not solved: your own words may name the project; older backups keep the pages until they expire; and Anthropic keeps
-  what it already received under its own retention rules (the batch itself is deleted). A paragraph you took over and
-  copied to a note outside Memory is that note's, and stays.
+  what it already received under its own retention rules. A paragraph you took over and copied to a note outside Memory is
+  that note's, and stays.
+- **The request at Anthropic is not always deleted.** neod deletes each night's request there once it has the answer. It
+  cannot where you remove or change the API key while one is out, where the answer to sending it got lost and the request
+  is not found again, where Notes or neod is switched off before it has ended, or after a database is restored from a
+  backup made before it. Anthropic then keeps it for up to 29 days; neod says so where it knows.
 
 ## When neod takes nothing
 

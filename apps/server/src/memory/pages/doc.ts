@@ -137,11 +137,23 @@ const holds = (element: Y.XmlText, id: string): boolean =>
 const insertOf = (blocks: unknown[]) =>
 	slateNodesToInsertDelta(blocks as never) as unknown[];
 
-/** Takes out the elements `drop` names, wherever they sit. */
+/** Whether anything is written in an element, or in one inside it. */
+const holdsWords = (element: Y.XmlText): boolean =>
+	embeds(element).some((op) =>
+		typeof op.insert === "string"
+			? op.insert !== ""
+			: op.insert instanceof Y.XmlText && holdsWords(op.insert),
+	);
+
+/**
+ * Takes out the elements `drop` names, wherever they sit. `keepWords`: one with words in it stays, as a paragraph of the
+ * owner's. neod's references are empty; only a client that does not treat them as void can have typed into one.
+ */
 function strip(
 	parent: Y.XmlText,
 	drop: (element: Y.XmlText) => boolean,
 	top: boolean,
+	keepWords = false,
 ) {
 	const cuts: number[] = [];
 	let at = 0;
@@ -151,8 +163,11 @@ function strip(
 			continue;
 		}
 		if (op.insert instanceof Y.XmlText) {
-			if (drop(op.insert)) cuts.push(at);
-			else strip(op.insert, drop, false);
+			if (!drop(op.insert)) strip(op.insert, drop, false, keepWords);
+			else if (keepWords && holdsWords(op.insert)) {
+				op.insert.setAttribute("type", "p");
+				op.insert.removeAttribute("paragraph");
+			} else cuts.push(at);
 		}
 		at += 1;
 	}
@@ -171,7 +186,7 @@ export function applyPlan(
 ): void {
 	if (plan.remove.length > 0) {
 		const ids = new Set(plan.remove);
-		strip(content, (e) => ids.has(referenceAt(e) ?? ""), true);
+		strip(content, (e) => ids.has(referenceAt(e) ?? ""), true, true);
 	}
 	for (const { id, after } of plan.insert) {
 		let at = content.length;
@@ -230,7 +245,10 @@ export function withoutTaken(
 /** Whether a page holds anything of the owner's: more than references and empty lines. */
 export function hasOwnContent(blocks: unknown[]): boolean {
 	return blocks.some((block) => {
-		if (referenceOf(block) !== null) return false;
+		if (referenceOf(block) !== null)
+			return [...nodesOf([block])].some(
+				(node) => typeof node.text === "string" && node.text !== "",
+			);
 		if (!isNode(block) || block.type !== "p") return true;
 		const children = Array.isArray(block.children) ? block.children : [];
 		return children.some(

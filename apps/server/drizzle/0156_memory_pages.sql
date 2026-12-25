@@ -56,6 +56,19 @@ CREATE TABLE IF NOT EXISTS `memory_paragraph_origin` (
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_paragraph_origin_project_idx` ON `memory_paragraph_origin` (`project_id`);
 --> statement-breakpoint
+CREATE TABLE IF NOT EXISTS `memory_paragraph_off` (
+	`page_id` text NOT NULL REFERENCES `memory_page`(`id`) ON DELETE cascade,
+	`paragraph_id` text NOT NULL,
+	`fact_id` text NOT NULL,
+	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
+	`mark` text NOT NULL,
+	`standing` integer DEFAULT 0 NOT NULL,
+	`at` integer NOT NULL,
+	PRIMARY KEY(`page_id`, `paragraph_id`, `fact_id`)
+);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `memory_paragraph_off_project_idx` ON `memory_paragraph_off` (`project_id`);
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `memory_paragraph_version` (
 	`paragraph_id` text NOT NULL REFERENCES `memory_paragraph`(`id`) ON DELETE cascade,
 	`n` integer NOT NULL,

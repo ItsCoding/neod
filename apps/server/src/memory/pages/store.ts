@@ -13,6 +13,7 @@ import {
 	type MemoryPageWriter,
 	type MemoryParagraph,
 	memoryTextHash,
+	NeoError,
 	paragraphLevel,
 	weakestLevel,
 } from "@neo/shared";
@@ -23,6 +24,7 @@ import {
 	memoryPage,
 	memoryParagraph,
 	memoryParagraphFact,
+	memoryParagraphOff,
 	memoryParagraphOrigin,
 	memoryParagraphVersion,
 } from "../../db/schema.js";
@@ -109,6 +111,28 @@ export interface UnshownParagraph {
 	mark: string | null;
 }
 
+/** A paragraph the owner took off its page or made theirs, while what it said still holds. */
+export interface TakenOff {
+	id: string;
+	page: string;
+	project: string;
+	text: string;
+	facts: string[];
+	/** The owner's own paragraph made from it is on the page. */
+	standing: boolean;
+	at: number;
+}
+
+/** A paragraph that is not on its page any more, and who saw to that. */
+export interface OffPage {
+	id: string;
+	/** `neod`: a night took it out. */
+	by: "neod" | "you";
+	/** `taken`: the owner's own paragraph stands in its place. */
+	how: "removed" | "taken";
+	at: number;
+}
+
 export interface Pages {
 	/** The row of a page whose note exists. A project has one page: asked again, it is the first. */
 	add(input: {
@@ -130,6 +154,33 @@ export interface Pages {
 	paragraph(id: string): PageParagraph | null;
 	/** Told when the text of paragraphs changed: the search index takes them anew. */
 	onChange(listener: () => void): void;
+	/**
+	 * What a page's note shows of the owner's hand, noted for good: a paragraph made theirs (`taken`), or one whose
+	 * reference is gone. A reference that is back is an undo, and the note of it goes. Returns the paragraphs that are off
+	 * the page by their hand.
+	 */
+	observe(
+		page: string,
+		seen: { references: ReadonlySet<string>; taken: ReadonlySet<string> },
+	): string[];
+	/** "Delete" in the history: off the page by the owner's hand. The page; null: there is no such paragraph. */
+	takeOff(paragraph: string): string | null;
+	/**
+	 * "Show again", the one way back for what the owner took off. The page; null: there is nothing to show. Refused while
+	 * their own paragraph made from it stands there.
+	 */
+	showAgain(paragraph: string): string | null;
+	offByOwner(paragraph: string): boolean;
+	/** The page a paragraph is on, shown or not; null: there is no such paragraph. */
+	pageOf(paragraph: string): string | null;
+	/** The pages that hold, or held, a paragraph of the project. */
+	pagesWith(project: string): string[];
+	/** The project a paragraph came from, also once it is gone; null: neod never had it, or the project is deleted. */
+	origin(paragraph: string): string | null;
+	/** Whether the owner took this fact off the page, and nothing about the fact changed since. */
+	blocked(page: string, fact: string): boolean;
+	takenOff(filter: { project?: string; page?: string }): TakenOff[];
+	offPage(page: string): OffPage[];
 	/** Of one project, oldest first: the hidden ones, and the dropped ones whose facts were not offered again. */
 	unshown(project: string): UnshownParagraph[];
 	/**
@@ -149,7 +200,7 @@ export interface Pages {
 	kept(): Set<string>;
 	/** The reference was seen in the note. From then on its absence means the owner took it out. */
 	markInserted(ids: string[]): void;
-	/** Neod took the reference out itself, or the owner asks to see it again. */
+	/** Neod took the reference out itself. */
 	unmarkInserted(ids: string[]): void;
 	/**
 	 * The text of paragraphs that rest on a fact that is gone goes too, in every wording: a paragraph with no fact left as
@@ -400,6 +451,73 @@ export function createPages(deps: PagesDeps): Pages {
 		);
 	}
 
+	/** A fact as it is now: another level or wording is another mark. */
+	const markOf = (factId: string) => {
+		const fact = facts.get(factId)?.fact;
+		return memoryTextHash(
+			JSON.stringify(fact ? [fact.level, fact.text] : null),
+		);
+	};
+	const offRows = (filter: {
+		page?: string;
+		project?: string;
+		paragraph?: string;
+		fact?: string;
+	}) =>
+		db
+			.select()
+			.from(memoryParagraphOff)
+			.where(
+				and(
+					filter.page === undefined
+						? undefined
+						: eq(memoryParagraphOff.pageId, filter.page),
+					filter.project === undefined
+						? undefined
+						: eq(memoryParagraphOff.projectId, filter.project),
+					filter.paragraph === undefined
+						? undefined
+						: eq(memoryParagraphOff.paragraphId, filter.paragraph),
+					filter.fact === undefined
+						? undefined
+						: eq(memoryParagraphOff.factId, filter.fact),
+				),
+			)
+			.orderBy(asc(memoryParagraphOff.at), sql`rowid`)
+			.all();
+	const offByOwner = (paragraph: string) => offRows({ paragraph }).length > 0;
+	const blocked = (on: string, factId: string) => {
+		const found = offRows({ page: on, fact: factId });
+		if (found.length === 0) return false;
+		const now = markOf(factId);
+		return found.some((record) => record.standing || record.mark === now);
+	};
+	/** Notes that the owner took a paragraph off; a fact noted before keeps the mark it had then. */
+	const record = (row: Row) => {
+		const at = clock();
+		let added = false;
+		for (const factId of factIds(row.id, row.version))
+			added =
+				db
+					.insert(memoryParagraphOff)
+					.values({
+						pageId: row.pageId,
+						paragraphId: row.id,
+						factId,
+						projectId: row.projectId,
+						mark: markOf(factId),
+						at,
+					})
+					.onConflictDoNothing()
+					.run().changes > 0 || added;
+		return added;
+	};
+	const forgetOff = (paragraph: string) =>
+		void db
+			.delete(memoryParagraphOff)
+			.where(eq(memoryParagraphOff.paragraphId, paragraph))
+			.run();
+
 	/** The page it touched; null: what it names is not there any more, or is another project's. */
 	function one(
 		change: ParagraphChange,
@@ -413,7 +531,8 @@ export function createPages(deps: PagesDeps): Pages {
 			if (
 				!on ||
 				on.goneAt !== null ||
-				(on.kind === "project" && on.project !== change.project)
+				(on.kind === "project" && on.project !== change.project) ||
+				change.facts.some((fact) => blocked(on.id, fact))
 			)
 				return null;
 			const id = newId();
@@ -444,8 +563,9 @@ export function createPages(deps: PagesDeps): Pages {
 		const its = eq(memoryParagraph.id, row.id);
 		if (change.type === "forget") {
 			const known: Known = new Map();
-			// only one that is still hidden
-			if (row.droppedAt !== null || truth(row, known)) return null;
+			// only one that is still hidden; what the owner took off keeps its words for "Show again"
+			if (row.droppedAt !== null || truth(row, known) || offByOwner(row.id))
+				return null;
 			const read = written(rowsOf(row.projectId), known);
 			if (owed(row, read, known).length > 0) {
 				db.update(memoryParagraph)
@@ -465,7 +585,12 @@ export function createPages(deps: PagesDeps): Pages {
 				db.update(memoryParagraph).set({ againAt: at }).where(its).run();
 			return null;
 		}
-		if (row.droppedAt !== null || row.version !== change.version) return null;
+		if (
+			row.droppedAt !== null ||
+			row.version !== change.version ||
+			offByOwner(row.id)
+		)
+			return null;
 		if (
 			writer === "run" &&
 			row.writtenBy === "assistant" &&
@@ -473,10 +598,19 @@ export function createPages(deps: PagesDeps): Pages {
 		)
 			return null;
 		if (change.type === "drop") {
+			// the Assistant takes a paragraph off on the owner's word: that is their hand
+			if (writer === "assistant") record(row);
 			db.update(memoryParagraph).set({ droppedAt: at }).where(its).run();
 			return row.pageId;
 		}
 		check(change);
+		const had = factIds(row.id, row.version);
+		if (
+			change.facts.some(
+				(fact) => !had.includes(fact) && blocked(row.pageId, fact),
+			)
+		)
+			return null;
 		keep(row);
 		db.update(memoryParagraph)
 			.set({
@@ -569,8 +703,10 @@ export function createPages(deps: PagesDeps): Pages {
 			const known: Known = new Map();
 			const rows = rowsOf(project);
 			const read = written(rows, known);
+			const off = new Set(offRows({ project }).map((r) => r.paragraphId));
 			return rows.flatMap((row) => {
 				const dropped = row.droppedAt !== null;
+				if (off.has(row.id)) return [];
 				if (dropped ? row.againAt !== null : truth(row, known)) return [];
 				return [
 					{
@@ -597,6 +733,154 @@ export function createPages(deps: PagesDeps): Pages {
 				return [...touched];
 			});
 			return told(changed, changed);
+		},
+
+		observe(on, seen) {
+			return db.transaction(() => {
+				const rows = db
+					.select()
+					.from(memoryParagraph)
+					.where(eq(memoryParagraph.pageId, on))
+					.all();
+				for (const row of rows) {
+					if (seen.taken.has(row.id)) record(row);
+					// a dropped one's reference was neod's to take out: only `from` speaks there
+					else if (row.droppedAt === null) {
+						if (seen.references.has(row.id)) forgetOff(row.id);
+						else if (row.insertedAt !== null) record(row);
+					}
+				}
+				const found = offRows({ page: on });
+				for (const one of found) {
+					const standing = seen.taken.has(one.paragraphId);
+					if (standing !== one.standing)
+						db.update(memoryParagraphOff)
+							.set({ standing })
+							.where(
+								and(
+									eq(memoryParagraphOff.pageId, on),
+									eq(memoryParagraphOff.paragraphId, one.paragraphId),
+								),
+							)
+							.run();
+				}
+				return [...new Set(found.map((r) => r.paragraphId))];
+			});
+		},
+
+		takeOff(paragraph) {
+			const taken = db.transaction(() => {
+				const row = paragraphRow(paragraph);
+				if (!row) return null;
+				record(row);
+				if (row.droppedAt === null)
+					db.update(memoryParagraph)
+						.set({ droppedAt: clock() })
+						.where(eq(memoryParagraph.id, row.id))
+						.run();
+				bump([row.pageId]);
+				return row.pageId;
+			});
+			return told(taken, taken === null ? [] : [taken]);
+		},
+
+		showAgain(paragraph) {
+			const shown = db.transaction(() => {
+				const row = paragraphRow(paragraph);
+				if (!row) return null;
+				const found = offRows({ paragraph });
+				if (found.some((r) => r.standing))
+					throw new NeoError(
+						"INVALID",
+						"Your own paragraph made from it is on the page.",
+					);
+				// what a night took out is brought back from the history
+				if (found.length === 0 && row.droppedAt !== null) return null;
+				if (!truth(row, new Map())) return null;
+				forgetOff(row.id);
+				db.update(memoryParagraph)
+					.set({ droppedAt: null, againAt: null, insertedAt: null })
+					.where(eq(memoryParagraph.id, row.id))
+					.run();
+				bump([row.pageId]);
+				return row.pageId;
+			});
+			return told(shown, shown === null ? [] : [shown]);
+		},
+
+		offByOwner,
+		blocked,
+		pageOf: (paragraph) => paragraphRow(paragraph)?.pageId ?? null,
+		pagesWith: (project) => [
+			...new Set([
+				...rowsOf(project).map((row) => row.pageId),
+				...offRows({ project }).map((r) => r.pageId),
+			]),
+		],
+		origin: (paragraph) =>
+			db
+				.select({ project: memoryParagraphOrigin.projectId })
+				.from(memoryParagraphOrigin)
+				.where(eq(memoryParagraphOrigin.paragraphId, paragraph))
+				.get()?.project ?? null,
+
+		takenOff(filter) {
+			const known: Known = new Map();
+			const found = new Map<string, ReturnType<typeof offRows>>();
+			for (const one of offRows(filter))
+				found.set(one.paragraphId, [
+					...(found.get(one.paragraphId) ?? []),
+					one,
+				]);
+			return [...found].flatMap(([id, records]) => {
+				const row = paragraphRow(id);
+				const cited = row && truth(row, known);
+				const content = cited && open(row.projectId, row.id, row.sealed);
+				const first = records[0];
+				if (!row || !cited || !content?.text || !first) return [];
+				return [
+					{
+						id,
+						page: first.pageId,
+						project: row.projectId,
+						text: content.text,
+						facts: cited.map((fact) => fact.id),
+						standing: records.some((r) => r.standing),
+						at: first.at,
+					},
+				];
+			});
+		},
+
+		offPage(on) {
+			const known: Known = new Map();
+			const found = offRows({ page: on });
+			return db
+				.select()
+				.from(memoryParagraph)
+				.where(eq(memoryParagraph.pageId, on))
+				.all()
+				.flatMap((row): OffPage[] => {
+					const its = found.filter((r) => r.paragraphId === row.id);
+					const first = its[0];
+					if (!first && row.droppedAt === null) return [];
+					if (!truth(row, known)) return [];
+					return [
+						first
+							? {
+									id: row.id,
+									by: "you",
+									how: its.some((r) => r.standing) ? "taken" : "removed",
+									at: first.at,
+								}
+							: {
+									id: row.id,
+									by: "neod",
+									how: "removed",
+									at: row.droppedAt as number,
+								},
+					];
+				});
 		},
 
 		wanted(on) {
@@ -708,6 +992,14 @@ export function createPages(deps: PagesDeps): Pages {
 						touched.add(row.pageId);
 					}
 				}
+				db.delete(memoryParagraphOff)
+					.where(
+						and(
+							sql`not exists (select 1 from ${memoryFact} where ${memoryFact.id} = ${memoryParagraphOff.factId})`,
+							ids && inArray(memoryParagraphOff.factId, ids),
+						),
+					)
+					.run();
 				bump(touched);
 				return [...touched];
 			});
@@ -744,6 +1036,8 @@ export function createPages(deps: PagesDeps): Pages {
 		restoreVersion(paragraph, n) {
 			const restored = db.transaction(() => {
 				const row = paragraphRow(paragraph);
+				// what the owner took off has one way back: "Show again"
+				if (row && offByOwner(row.id)) return null;
 				if (row && n === row.version && row.droppedAt !== null) {
 					// the wording a run took out: it is read again as it was
 					db.update(memoryParagraph)

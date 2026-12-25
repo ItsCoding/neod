@@ -343,6 +343,99 @@ describe("the pages", () => {
 	});
 });
 
+describe("taking a paragraph off", () => {
+	test("Delete in the history takes it off, Show again brings it back, an older wording does neither", async () => {
+		const own = write(project("shed"), "The shed is green.");
+		const gone = await app.run<MemoryPageView>("memory.pages.remove", {
+			paragraph: own.paragraph,
+		});
+		expect(gone.removed).toEqual([own.paragraph]);
+		expect(referencesIn(readBlocks(parts().store, own.noteId))).toEqual([]);
+		const history = await app.get<MemoryPageChange[]>("memory.pages.history", {
+			page: own.page,
+		});
+		expect(history[0]).toMatchObject({
+			current: false,
+			gone: { by: "you", how: "removed", at: expect.any(Number) },
+		});
+		await expect(
+			app.run("memory.pages.restoreVersion", {
+				paragraph: own.paragraph,
+				n: 1,
+			}),
+		).rejects.toThrow("Show again");
+		const back = await app.run<MemoryPageView>("memory.pages.showAgain", {
+			paragraph: own.paragraph,
+		});
+		expect(back.removed).toEqual([]);
+		expect(referencesIn(readBlocks(parts().store, own.noteId))).toEqual([
+			own.paragraph,
+		]);
+		await expect(
+			app.run("memory.pages.remove", { paragraph: "nothing" }),
+		).rejects.toThrow("NOT_FOUND");
+		expect(
+			app.h.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action === "memory.pages.remove")
+				.map((r) => r.target),
+		).toEqual([own.paragraph]);
+	});
+
+	test("the export leaves out what the owner took off, and says what they made theirs", async () => {
+		const shed = project("shed");
+		const off = write(shed, "The shed is painted green.");
+		const theirs = write(shed, "The shed door sticks.");
+		const window = write(shed, "The shed has one window.");
+		await app.run("memory.pages.remove", { paragraph: off.paragraph });
+		const p = parts();
+		createDocEditor({ store: p.store, live: () => undefined }).edit(
+			theirs.noteId,
+			(content) => content.delete(0, content.length),
+		);
+		appendBlocks(p.store, theirs.noteId, [
+			{
+				type: "p",
+				from: theirs.paragraph,
+				children: [{ text: "my own words on the door" }],
+			},
+			// the one they left where it was
+			{
+				type: "memory_paragraph",
+				paragraph: window.paragraph,
+				children: [{ text: "" }],
+			},
+		]);
+		await app.confirm();
+		const { url } = await app.run<{ url: string }>("memory.storage.export", {});
+		const res = await app.h.app.inject({
+			url,
+			headers: { cookie: app.session.cookie, referer: "https://neo.test/" },
+		});
+		const file = join(dir, "export.zip");
+		await writeFile(file, res.rawPayload);
+		const read = JSON.parse(
+			(
+				await promisify(execFile)("/usr/bin/unzip", [
+					"-p",
+					file,
+					"memory/pages.json",
+				])
+			).stdout,
+		) as {
+			pages: { paragraphs: { text: string; takenOver?: boolean }[] }[];
+		};
+		expect(
+			read.pages[0]?.paragraphs.map((x) => [x.text, x.takenOver ?? false]),
+		).toEqual([
+			["The shed door sticks.", true],
+			["The shed has one window.", false],
+		]);
+	});
+});
+
 describe("writing", () => {
 	const settings = (more: Partial<MemoryPageSettings> = {}) =>
 		MemoryPageSettings.parse(more);
@@ -496,6 +589,50 @@ describe("the export", () => {
 });
 
 describe("with Notes switched off", () => {
+	test("what was chosen for the pages still holds once Notes is on again", async () => {
+		// over a database that is kept from one start to the next
+		const restart = async (features: AppHarnessOptions["features"]) => {
+			await app.h.close();
+			app.h.db.$client.close();
+			app = await startMemoryApp(join(dir, "memory"), {
+				dbPath: join(dir, "neo.db"),
+				features,
+				appDeps: { dataKey },
+			});
+		};
+		const withNotes: AppHarnessOptions["features"] = [
+			"home",
+			"memory",
+			"gateway",
+			"assistant",
+			"notes",
+		];
+		await restart(withNotes);
+		const shed = project("shed");
+		const own = write(shed, "The shed is painted green.");
+		const theirs = parts();
+		createDocEditor({ store: theirs.store, live: () => undefined }).edit(
+			own.noteId,
+			(content) => content.delete(0, content.length),
+		);
+		appendBlocks(theirs.store, own.noteId, [
+			{
+				type: "p",
+				from: own.paragraph,
+				children: [{ text: "my own words on the shed" }],
+			},
+			{ type: "p", children: [{ text: "a line I wrote myself" }] },
+		]);
+		await restart(["home", "memory", "gateway", "assistant"]);
+		await app.confirm();
+		await app.run("memory.projects.forget", { project: shed, takenToo: true });
+		await restart(withNotes);
+		await app.h.app.listen({ port: 0, host: "127.0.0.1" });
+		const left = () => JSON.stringify(readBlocks(parts().store, own.noteId));
+		await expect.poll(left).not.toContain("my own words on the shed");
+		expect(left()).toContain("a line I wrote myself");
+	});
+
 	test("there are no pages, and the map still shows projects and facts", async () => {
 		await app.h.close();
 		await start(["home", "memory", "gateway", "assistant"]);
@@ -506,6 +643,9 @@ describe("with Notes switched off", () => {
 		expect(await view({ page: "nothing" })).toBeNull();
 		expect(await app.get("memory.writing.status")).toMatchObject({
 			available: false,
+		});
+		expect(await app.get("memory.writing.status")).toMatchObject({
+			mayBeStoredUntil: null,
 		});
 		await expect(
 			app.run("memory.writing.set", MemoryPageSettings.parse({ on: true })),
