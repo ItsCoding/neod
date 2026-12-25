@@ -49,6 +49,10 @@ export function LinkDialog({
 					<Icon name={copied ? "check" : "copy"} />
 				</button>
 			</div>
+			{/* the button says it with its icon alone */}
+			<span className="sr-only" role="status">
+				{copied ? "Copied" : ""}
+			</span>
 			{copied === false ? (
 				<p className="gs-note" role="status">
 					Could not copy it. Select the link and copy it yourself.

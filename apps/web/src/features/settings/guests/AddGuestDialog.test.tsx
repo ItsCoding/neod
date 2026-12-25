@@ -108,6 +108,29 @@ describe("AddGuestDialog", () => {
 		expect(screen.queryByText(none)).toBeNull();
 	});
 
+	it("says to a screen reader that the link is copied", async () => {
+		const { dialog, user } = await openDialog();
+		await user.type(field(dialog, "Name"), "Robin Example");
+		await user.type(field(dialog, "E-mail"), "robin@example.com");
+		await user.click(add(dialog));
+		const confirm = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		await user.type(within(confirm).getByLabelText("Password"), "pw");
+		await user.click(within(confirm).getByRole("button", { name: "Confirm" }));
+		const link = await screen.findByRole("dialog", { name: "Link for Robin" });
+		await user.click(
+			within(link).getByRole("button", { name: "Copy the link" }),
+		);
+		await waitFor(() =>
+			expect(
+				within(link)
+					.getAllByRole("status")
+					.map((e) => e.textContent),
+			).toContain("Copied"),
+		);
+	});
+
 	it("suggests the short name from the name until it is typed", async () => {
 		const { dialog, user } = await openDialog();
 		await user.type(field(dialog, "Name"), "Kim Example");
