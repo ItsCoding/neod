@@ -97,9 +97,20 @@ export function useCardDrag({
 			const target = () => {
 				if (!now) return;
 				const { x, y } = at.current;
-				const lane = document
-					.elementFromPoint(x, y)
-					?.closest<HTMLElement>("[data-lane]");
+				const under = document.elementFromPoint(x, y);
+				let lane = under?.closest<HTMLElement>("[data-lane]");
+				// Below its cards a column goes on, all the way down the board.
+				if (
+					under &&
+					(under === board.current || under.matches(".db-lanes")) &&
+					board.current?.contains(under)
+				)
+					lane = [
+						...board.current.querySelectorAll<HTMLElement>("[data-lane]"),
+					].find((l) => {
+						const box = l.getBoundingClientRect();
+						return x >= box.left && x <= box.right && y > box.bottom;
+					});
 				if (!lane || !board.current?.contains(lane)) {
 					update({ ...now, to: null, index: undefined });
 					return;

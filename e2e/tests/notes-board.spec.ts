@@ -78,6 +78,27 @@ test.describe("Notes board", () => {
 		await expect(card(page, "Waiting", "Paint the hallway")).toBeVisible();
 	});
 
+	test("a column takes a card all the way down the board", async ({
+		page,
+		server,
+	}, testInfo) => {
+		test.skip(testInfo.project.name === "phone", "dragged with the mouse");
+		await board(page, server);
+		const scroller = await page.locator(".db-board").boundingBox();
+		const column = await lane(page, "Doing").boundingBox();
+		if (!scroller || !column) throw new Error("no board");
+		const y = scroller.y + scroller.height - 20;
+		// Well below the column, which is only as long as its cards.
+		expect(y).toBeGreaterThan(column.y + column.height + 40);
+
+		await card(page, "Idea", "Paint the hallway").hover();
+		await page.mouse.down();
+		await page.mouse.move(column.x + column.width / 2, y, { steps: 8 });
+		await expect(lane(page, "Doing")).toHaveClass(/is-over/);
+		await page.mouse.up();
+		await expect(card(page, "Doing", "Paint the hallway")).toBeVisible();
+	});
+
 	test("on the phone a swipe scrolls the groups and a finger that rests takes a card", async ({
 		page,
 		server,
