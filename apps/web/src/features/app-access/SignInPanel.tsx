@@ -25,6 +25,7 @@ import {
 	type Phones,
 	pathError,
 	pathsOf,
+	reachedBy,
 	showDirectPort,
 } from "./model";
 import { useSignInList } from "./queries";
@@ -124,8 +125,17 @@ export function SignInPanel({
 			{address.live ? null : <NotLive address={address} sign={sign} />}
 			{draft.auth !== "none" && address.publicName ? (
 				<div className="al-first">
-					<Banner kind="warn" title="Still open to anyone">
-						{`${address.publicName} is a public address of ${app} without this sign-in: anyone on the Internet gets in there. Change or remove it under Publishing.`}
+					<Banner
+						kind="warn"
+						title={
+							address.publicNameBeside
+								? "A public address beside it"
+								: "Still open to anyone"
+						}
+					>
+						{address.publicNameBeside
+							? `${address.publicName} is a public address that anyone on the Internet can open. It reaches the same ${reachedBy(address)} as ${app} without this sign-in. Change or remove it under Publishing.`
+							: `${address.publicName} is a public address of ${app} without this sign-in: anyone on the Internet gets in there. Change or remove it under Publishing.`}
 					</Banner>
 				</div>
 			) : null}

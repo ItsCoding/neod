@@ -332,6 +332,37 @@ describe("a public name beside, that lets anyone in", () => {
 			});
 		}
 	});
+
+	it("claims nothing flat where neod does not know that the name leads to this port", () => {
+		for (const [owner, reached] of [
+			[{ kind: "stack", stack: "spotify", service: "web" }, "service"],
+			[{ kind: "machine", uuid: "u1", slot: "a1a1a1a1a1a1" }, "machine"],
+		] as const) {
+			const a = address({
+				owner: owner as SignInAddress["owner"],
+				publicName: FILMS,
+				publicNameBeside: true,
+			});
+			const texts = badgesOf(a).map((b) => b.text);
+			expect(texts).toContain("Public address beside");
+			expect(texts).not.toContain("Public for anyone");
+			const report = checkReport(
+				a,
+				visitorCheck([signIn as VisitorProbe]),
+				"spotify",
+			);
+			expect(report.kind).toBe("warn");
+			expect(report.title).toBe("Open in places");
+			expect(report.message).toBe(
+				`Anyone on the Internet can open ${FILMS}, which reaches the same ${reached} without this sign-in. neod did not ask there.`,
+			);
+			expect(report.rows).toContainEqual({
+				kind: "warn",
+				from: `Public address ${FILMS}`,
+				got: `Open to anyone, same ${reached}`,
+			});
+		}
+	});
 });
 
 describe("checkReport", () => {

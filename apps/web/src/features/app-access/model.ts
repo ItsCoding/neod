@@ -265,6 +265,10 @@ export function openingLines(
 		: [...lines, ...opened];
 }
 
+/** What a public name that neod cannot tie to an address's port still reaches. */
+export const reachedBy = (a: Pick<SignInAddress, "owner">) =>
+	a.owner.kind === "machine" ? "machine" : "service";
+
 export type BadgeKind = "info" | "neutral" | "outline" | "warn";
 
 export function badgesOf(
@@ -285,7 +289,11 @@ export function badgesOf(
 	if (rules?.skipLan) add("warn", "Open at home");
 	if (rules && rules.openPaths.length > 0) add("warn", "Paths for phone apps");
 	// a second door, open to the Internet, whatever this address asks
-	if (a.publicName && a.auth !== "none") add("warn", "Public for anyone");
+	if (a.publicName && a.auth !== "none")
+		add(
+			"warn",
+			a.publicNameBeside ? "Public address beside" : "Public for anyone",
+		);
 	if (!a.live) add("warn", "Not live yet");
 	return out;
 }
@@ -353,14 +361,16 @@ export function checkReport(
 	const direct = a.ports.seen ? a.ports.direct : [];
 	// not asked: it is open to anyone by the owner's choice, past neod's sign-in
 	const open = a.auth === "none" ? undefined : a.publicName;
+	// whether that name leads to this address's port, or neod only knows it leads to the same place
+	const beside = open && a.publicNameBeside ? reachedBy(a) : undefined;
 	const rows: CheckRow[] = [
 		...asked,
 		...(open
 			? [
 					{
-						kind: "bad" as const,
+						kind: beside ? ("warn" as const) : ("bad" as const),
 						from: `Public address ${open}`,
-						got: "Open to anyone",
+						got: beside ? `Open to anyone, same ${beside}` : "Open to anyone",
 					},
 				]
 			: []),
@@ -392,7 +402,7 @@ export function checkReport(
 			"Not protected",
 			`A visitor who is not signed in can get ${app} through its direct port. Remove that port.`,
 		);
-	if (open)
+	if (open && !beside)
 		return report(
 			"error",
 			"Not protected",
@@ -418,6 +428,12 @@ export function checkReport(
 			"warn",
 			"No answer",
 			"Not every question was answered, so neod can’t say what a visitor gets there.",
+		);
+	if (beside)
+		return report(
+			"warn",
+			"Open in places",
+			`Anyone on the Internet can open ${open}, which reaches the same ${beside} without this sign-in. neod did not ask there.`,
 		);
 	if (
 		a.auth === "login" &&

@@ -691,6 +691,23 @@ describe("SignInDialog", () => {
 		expect(document.body.textContent).not.toContain("Send widen");
 	});
 
+	it("says no more of a public name on another port than that it reaches the same place", async () => {
+		withGuests([]);
+		stored = {
+			...stored,
+			publicName: "films.example.test",
+			publicNameBeside: true,
+		};
+		open();
+		expect(await screen.findByText("A public address beside it")).toBeTruthy();
+		expect(
+			screen.getByText(
+				`films.example.test is a public address that anyone on the Internet can open. It reaches the same ${stored.owner.kind === "machine" ? "machine" : "service"} as spotify without this sign-in. Change or remove it under Publishing.`,
+			),
+		).toBeTruthy();
+		expect(screen.queryByText("Still open to anyone")).toBeNull();
+	});
+
 	it("does not say a save works at once at a public address Cloudflare keeps", async () => {
 		stored = { ...stored, behindAccess: true };
 		const { user } = open();
