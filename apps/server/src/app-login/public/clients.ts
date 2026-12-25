@@ -122,7 +122,10 @@ export function createOidcClients(
 		change(by, "added", id, () => {
 			const there = db.select({ n: count() }).from(oidcClient).get()?.n ?? 0;
 			if (there >= MAX_CLIENTS)
-				throw new NeoError("CONFLICT", `there are already ${MAX_CLIENTS} apps`);
+				throw new NeoError(
+					"CONFLICT",
+					`There are already ${MAX_CLIENTS} apps here: remove one first.`,
+				);
 			db.insert(oidcClient)
 				.values({ id, name, redirectUris, createdAt: clock() })
 				.run();
