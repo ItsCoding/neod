@@ -80,6 +80,16 @@ async function installDeps(
 		jobs: ctx.services.jobs,
 		docker: ctx.deps.host.docker,
 		publishing: ctx.services.publishing,
+		loginOffered: async () => {
+			const gateway = ctx.services.gateway;
+			if (!gateway || !ctx.deps.config.features.includes("app-login"))
+				return false;
+			// the same question the address itself is asked: no certificate, no sign-in
+			return gateway.assertLoginOffered(undefined).then(
+				() => true,
+				() => false,
+			);
+		},
 		cloudflare: ctx.services.cloudflare,
 		homeSuffix: names ? zoneOf(names) : null,
 		zones: ctx.services.cloudflare?.publicZones() ?? [],

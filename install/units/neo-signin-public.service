@@ -1,0 +1,55 @@
+# The public sign-in for apps (feature app-login.provider): an OpenID provider that the internet reaches through Caddy's tunnel
+# server and Cloudflare. It holds no database, no file and no secret of its own: clients, people, passkeys and keys are neo's,
+# asked over one unix socket (/run/neo-signin/api.sock), which only the group neo-signin can open.
+#
+# The sandbox is that of neo-drop-public.service, for the same reason: a remote-code-execution bug in an internet-facing process
+# finds a throwaway user, no IP address, no socket under /run but neo's one, and nothing of the owner's.
+#
+# Caddy dials neo-signin-public.socket (/run/neo-signin-public.sock, owner neo-caddy, mode 0600); systemd passes it here
+# (LISTEN_FDS). Nothing starts this service but a connection: with the feature off Caddy has no route to it.
+[Unit]
+Description=neod public sign-in for apps
+After=neo.service neo-signin-public.socket
+Requires=neo-signin-public.socket
+# No Wants=/Requires= on neo.service: a visitor's request that starts this service must never start neo.
+PartOf=neo.service
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=neo-signin
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/signin-public/main.js
+Environment=NEO_SIGNIN_API_SOCKET=/run/neo-signin/api.sock
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+# The sandbox (DynamicUser already implies a private /tmp, a read-only file system and no new privileges).
+ProtectSystem=strict
+ProtectHome=yes
+TemporaryFileSystem=/dev/shm:ro /run:ro /mnt:ro /srv:ro /media:ro /var/lib:ro /var/log:ro /var/cache:ro /var/spool:ro /var/mail:ro /var/backups:ro
+BindReadOnlyPaths=/run/neo-signin
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+MemoryMax=384M
+TasksMax=256

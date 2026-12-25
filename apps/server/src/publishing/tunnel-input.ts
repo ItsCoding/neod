@@ -1,5 +1,6 @@
 import { AccessPolicy, type RouteOwner, type RouteUpstream } from "@neo/shared";
 import { eq } from "drizzle-orm";
+import { publicName } from "../app-login/public-names.js";
 import type { Db } from "../db/open.js";
 import { publicHostname } from "../db/schema.js";
 import type { CaddyTunnelInput, TunnelRoute } from "../gateway/caddy-config.js";
@@ -19,6 +20,8 @@ export interface TunnelInputDeps {
 	ingressPort: number;
 	/** The unix socket of neo-drop-public; a `drop` row is served only when it is known. */
 	dropSocket?: string;
+	/** The unix socket of neo-signin-public; given only with the feature on, and a `signin` row is served only then. */
+	signinSocket?: string;
 	/** The upstream of a machine's public name (see `machineUpstream`), or null when it must not be served now. */
 	machineRoute: (row: MachineTargetRow) => RouteUpstream | null;
 }
@@ -93,6 +96,46 @@ function behindAccess(row: typeof publicHostname.$inferSelect): boolean {
 	return policy.success && policy.data.mode === "access" && !!row.accessAppId;
 }
 
+/**
+ * A stack's or a machine's name with a policy behind Access (or a told one whose policy neod cannot read), whether or
+ * not Cloudflare has its application yet: with sign-in to apps neod is asked about each request to it, and refuses where
+ * it cannot check.
+ */
+function askedAbout(db: Db, row: typeof publicHostname.$inferSelect) {
+	const policy = AccessPolicy.safeParse(row.access);
+	const { tellApp } = publicName(db, row.id);
+	return (policy.success ? policy.data.mode === "access" : tellApp)
+		? { check: { tellApp } }
+		: {};
+}
+
+/**
+ * Where the public name of a stack or a machine leads now, or null while it cannot be served. The tunnel's routes are built
+ * from this, and the check of a public address holds what a route says of itself against it.
+ */
+export function publicUpstream(
+	d: Pick<TunnelInputDeps, "store" | "ipam" | "machineRoute">,
+	row: typeof publicHostname.$inferSelect,
+): RouteUpstream | null {
+	if (row.kind === "stack" && row.stackId && row.service && row.port) {
+		const held = d.ipam
+			.forStack(row.stackId)
+			.find((a) => a.service === row.service);
+		// a stack that was never deployed has no address yet: its name is added once it has
+		if (!d.store.byId(row.stackId) || !held) return null;
+		return {
+			host: held.ip,
+			port: row.port,
+			scheme: "http",
+			tlsInsecure: false,
+		};
+	}
+	if (row.kind !== "machine" || !row.machineId) return null;
+	// The name stores its own target (pinned when it was saved): a web address of the machine plays no part.
+	const upstream = d.machineRoute({ ...row, machineId: row.machineId });
+	return upstream && machineTunnelUpstreamOk(upstream) ? upstream : null;
+}
+
 export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	const rows = d.db
 		.select()
@@ -105,6 +148,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	let hooksHostname: string | null = null;
 	let panelHostname: string | null = null;
 	let dropHostname: string | null = null;
+	let signinHostname: string | null = null;
 	for (const row of rows) {
 		const access = behindAccess(row) ? { cloudflareAccess: true } : {};
 		if (row.kind === "drop") {
@@ -114,6 +158,15 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 			routes.push({
 				host: row.hostname,
 				to: { kind: "drop" },
+				pathPrefix: null,
+			});
+		} else if (row.kind === "signin") {
+			// Public, never behind Access: apps and Cloudflare sign people in there. To neo-signin-public's socket only.
+			if (d.signinSocket === undefined) continue;
+			signinHostname = row.hostname;
+			routes.push({
+				host: row.hostname,
+				to: { kind: "signin" },
 				pathPrefix: null,
 			});
 		} else if (row.kind === "hooks") {
@@ -132,35 +185,15 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				pathPrefix: null,
 				...access,
 			});
-		} else if (row.kind === "stack" && row.stackId && row.service && row.port) {
-			const held = d.ipam
-				.forStack(row.stackId)
-				.find((a) => a.service === row.service);
-			// a stack that was never deployed has no address yet: its name is added once it has
-			if (!d.store.byId(row.stackId) || !held) continue;
-			routes.push({
-				host: row.hostname,
-				to: {
-					kind: "upstream",
-					upstream: {
-						host: held.ip,
-						port: row.port,
-						scheme: "http",
-						tlsInsecure: false,
-					},
-				},
-				pathPrefix: null,
-				...access,
-			});
-		} else if (row.kind === "machine" && row.machineId) {
-			// The name stores its own target (pinned when it was saved): a web address of the machine plays no part.
-			const upstream = d.machineRoute({ ...row, machineId: row.machineId });
-			if (!upstream || !machineTunnelUpstreamOk(upstream)) continue;
+		} else if (row.kind === "stack" || row.kind === "machine") {
+			const upstream = publicUpstream(d, row);
+			if (!upstream) continue;
 			routes.push({
 				host: row.hostname,
 				to: { kind: "upstream", upstream },
 				pathPrefix: null,
 				...access,
+				...askedAbout(d.db, row),
 			});
 		}
 	}
@@ -173,6 +206,9 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 		// only when there is a Drop name: every other input stays exactly as it was
 		...(dropHostname !== null && d.dropSocket !== undefined
 			? { dropHostname, dropSocket: d.dropSocket }
+			: {}),
+		...(signinHostname !== null && d.signinSocket !== undefined
+			? { signinHostname, signinSocket: d.signinSocket }
 			: {}),
 	};
 }

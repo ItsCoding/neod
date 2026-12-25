@@ -1,0 +1,83 @@
+# The OpenID Foundation's conformance suite against the public sign-in (tests/conformance/README.md). A test, not a
+# certification. It starts by hand only: a push to a pull request runs nothing but Biome and the type check.
+#
+# Safety: read-only repository access and no secrets. The suite and its images are fetched at one release from their public
+# registry and run only here. Every action is pinned to a full commit SHA.
+
+name: OpenID conformance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    name: OpenID conformance suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUITE_TAG: release-v5.3.6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm exec tsc -b apps/server
+
+      - name: A certificate for this run
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=op.example.com \
+            -addext subjectAltName=DNS:op.example.com -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem"
+
+      - name: The sign-in server
+        env:
+          CONFORMANCE_BIND: 0.0.0.0
+        run: |
+          CONFORMANCE_TLS_CERT="$RUNNER_TEMP/cert.pem" CONFORMANCE_TLS_KEY="$RUNNER_TEMP/key.pem" \
+            nohup node tests/conformance/harness.ts > "$RUNNER_TEMP/sign-in.log" 2>&1 &
+          curl -sSf --retry 30 --retry-delay 2 --retry-all-errors --cacert "$RUNNER_TEMP/cert.pem" \
+            --resolve op.example.com:9443:127.0.0.1 -o /dev/null https://op.example.com:9443/.well-known/openid-configuration
+
+      - name: The suite
+        run: |
+          git clone --depth 1 --branch "$SUITE_TAG" https://gitlab.com/openid/conformance-suite.git "$RUNNER_TEMP/suite"
+          cd "$RUNNER_TEMP/suite"
+          IMAGE_TAG="$SUITE_TAG" docker compose -f docker-compose-prebuilt.yml \
+            -f "$GITHUB_WORKSPACE/tests/conformance/compose.override.yml" up -d
+          # the suite's own name resolves to 127.0.0.1; its certificate is its own
+          curl -sSfk --retry 60 --retry-delay 5 --retry-all-errors -o /dev/null \
+            https://localhost.emobix.co.uk:8443/api/runner/available
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --quiet httpx==0.28.1 pyparsing==3.2.3
+
+      - name: The plans
+        working-directory: tests/conformance
+        env:
+          CONFORMANCE_SERVER: https://localhost.emobix.co.uk:8443/
+          CONFORMANCE_DEV_MODE: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          "$RUNNER_TEMP/python/bin/python" "$RUNNER_TEMP/suite/scripts/run-test-plan.py" \
+            --expected-failures-file expected-failures.json --expected-skips-file expected-skips.json \
+            --export-dir "$RUNNER_TEMP/results" \
+            'oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]' config.json \
+            oidcc-config-certification-test-plan config.json
+
+      - name: What the two servers wrote
+        if: failure()
+        run: |
+          cat "$RUNNER_TEMP/sign-in.log" || true
+          cd "$RUNNER_TEMP/suite" && docker compose -f docker-compose-prebuilt.yml logs --tail 200 server || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: conformance-results
+          path: ${{ runner.temp }}/results
+          if-no-files-found: ignore

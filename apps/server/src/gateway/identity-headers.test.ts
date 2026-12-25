@@ -102,7 +102,58 @@ const OTHERS = [
 ];
 /** Names a proxy or an app's own page uses for something else than saying who somebody is. */
 const TECHNICAL = ["X-authentik-CSRF", "X-Authentik-Remote-Ip"];
-const identitySent = anyCase([...IDENTITY, ...OTHERS].flatMap(allSpellings));
+/** Every other character a header name may hold (RFC 9110, "token"), written out again like the list above. */
+const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"];
+/**
+ * `name` with one of them between two of its words, at every such place, the other places written with `-` and with a
+ * second unusual character. A server that reads each of them like `_` gets one and the same name from all of them.
+ * (With `_` in another place the name never gets to a route: Caddy passes on no such name, see the real test.)
+ */
+function otherSpellingsOf(name: string): string[] {
+	const [first = "", ...words] = name.split("-");
+	return words.flatMap((_, at) =>
+		OTHER_CHARACTERS.flatMap((c) =>
+			["-", "~"].map((between) =>
+				words.reduce(
+					(done, word, i) => done + (i === at ? c : between) + word,
+					first,
+				),
+			),
+		),
+	);
+}
+/**
+ * Names that read as a name neod removes, written with an unusual character. No proxy, Cloudflare or neod itself writes
+ * one, so they go on every route, those to neod and those behind Cloudflare Access too.
+ */
+const otherwiseWritten = [
+	...IDENTITY,
+	...OTHERS,
+	"X-Original-URL",
+	"X-Rewrite-URL",
+	"Cf-Access-Authenticated-User-Email",
+	"Cf-Access-Jwt-Assertion",
+	// the two namespaces, with a name nobody listed
+	"Cf-Access-Anything",
+	"X-Neo-Anything",
+].flatMap(otherSpellingsOf);
+/** Names with such a character that no server reads as one of those: they arrive as sent. */
+const OTHERWISE_NAMED = [
+	"google.rpc.debuginfo-bin",
+	"X.Custom",
+	"X-Custom.Thing",
+	"Grpc.Trace~Bin",
+	"My.Remote.User",
+	"Remote.Userid",
+	// two characters where a name has one: read as `REMOTE__USER`, which is another name
+	"Remote..User",
+	...OTHER_CHARACTERS.map((c) => `Anything${c}Else`),
+];
+const identitySent = [
+	...anyCase([...IDENTITY, ...OTHERS].flatMap(allSpellings)),
+	...otherwiseWritten,
+	...anyCase(OTHER_CHARACTERS.map((c) => `Remote${c}User`)),
+];
 /** Names an app may take the address from: gone before an app, left towards neod, which reads none. */
 const addressSent = anyCase(
 	["X-Original-URL", "X-Rewrite-URL"].flatMap(allSpellings),
@@ -138,6 +189,7 @@ const benign = [
 	"X-Forwarded-Proto",
 	"X-Hub-Signature-256",
 	"X-Neon",
+	...OTHERWISE_NAMED,
 ];
 
 const everything = [
@@ -197,7 +249,8 @@ type Target =
 	| "tunnel"
 	| "tunnel-panel"
 	| "tunnel-access"
-	| "tunnel-panel-access";
+	| "tunnel-panel-access"
+	| "tunnel-check";
 
 /** Everything that starts `X-Neo-`, the only part of the namespace neod can ever read. */
 const neoNamespace = [
@@ -217,6 +270,8 @@ const survivors: Record<Target, string[]> = {
 	tunnel: benign,
 	"tunnel-panel": [...benign, ...addressSent, ...neoNamespace],
 	"tunnel-access": [...benign, ...cloudflareSets],
+	// neod's check of a public address: of what a visitor can send, Cloudflare's signed pass alone, which neod verifies
+	"tunnel-check": [...benign, "Cf-Access-Jwt-Assertion"],
 	"tunnel-panel-access": [
 		...benign,
 		...addressSent,
@@ -354,6 +409,10 @@ const full: CaddyInput = {
 			}),
 			tunnelUpstream("sleepy.example.net"),
 			{
+				...tunnelUpstream("music.example.net", {}, true),
+				check: { tellApp: true },
+			},
+			{
 				host: "hooks.example.net",
 				to: { kind: "ingress" },
 				pathPrefix: "/hooks/",
@@ -463,6 +522,17 @@ function proxiesOf(config: unknown): Proxy[] {
 						...(h.handle_response ?? []).flatMap((r: Json) => r.routes ?? []),
 					] as Json[])
 						walk(sub.handle ?? [], gone, cookie);
+					// what an answer that lets the request go on takes off it stays off for the handlers after the subrequest
+					// (a route of it with a matcher is a copy from the answer)
+					for (const route of (h.handle_response ?? []).flatMap(
+						(r: Json) => r.routes ?? [],
+					) as Json[]) {
+						if (route.match) continue;
+						for (const step of route.handle ?? []) {
+							gone = [...gone, ...(step.request?.delete ?? [])];
+							cookie = [...cookie, ...(step.request?.replace?.Cookie ?? [])];
+						}
+					}
 				}
 			};
 			walk(outer.handle ?? [], [], []);
@@ -481,6 +551,8 @@ const protectedNames = (input: CaddyInput) =>
 
 function targetOf(proxy: Proxy, access: Set<string>): Target {
 	const tunnel = proxy.server === "tunnel";
+	if (tunnel && proxy.host === "music.example.net")
+		return proxy.dial.startsWith("unix/") ? "tunnel-check" : "tunnel";
 	const panel =
 		proxy.path === null &&
 		proxy.host === (tunnel ? PANEL_PUBLIC : panelHost(names));
@@ -490,14 +562,25 @@ function targetOf(proxy: Proxy, access: Set<string>): Target {
 	return panel ? "tunnel-panel" : "tunnel";
 }
 
+/** What is left of everything sent after a list of removals. Few lists differ, and each takes a while to apply. */
+const leftAfter = new Map<string, string[]>();
+function leftOfEverything(removed: readonly string[]): string[] {
+	const key = removed.join("\n");
+	const known = leftAfter.get(key);
+	if (known) return known;
+	const left = sorted(caddyDelete(everything, removed));
+	leftAfter.set(key, left);
+	return left;
+}
+
 /** The proxies through which a visitor's identity would get somewhere, as readable lines. */
 function leaks(config: unknown, access: Set<string>): string[] {
 	return proxiesOf(config).flatMap((proxy) => {
 		const target = targetOf(proxy, access);
-		const left = sorted(caddyDelete(everything, proxy.removed));
+		const left = leftOfEverything(proxy.removed);
 		const expected = sorted(survivors[target]);
 		const cookie = pairs(caddyReplace(COOKIE_SENT, proxy.cookie));
-		const cookieExpected = target.endsWith("access")
+		const cookieExpected = /access|check/.test(target)
 			? pairs(COOKIE_SENT)
 			: OTHER_COOKIES;
 		return JSON.stringify(left) === JSON.stringify(expected) &&
@@ -534,6 +617,32 @@ describe("stripIdentity", () => {
 				expect(["delete", "replace"]).toContain(key);
 		}
 	});
+
+	test.each([
+		{},
+		{ toNeod: true },
+		{ cloudflareAccess: true },
+		{ cloudflareAccess: true, toNeod: true },
+	])(
+		"takes a name away whatever stands between its words, and no other name: %o",
+		(options) => {
+			const gone = [
+				"Remote.User",
+				"Remote~User",
+				"rEMOTE.uSER",
+				"REMOTE~EMAIL",
+				"X.Forwarded.User",
+				"x~forwarded-user",
+				"X-Neo.Jwt~Assertion",
+				"Cf.Access.Jwt.Assertion",
+			];
+			const arrive = ["google.rpc.debuginfo-bin", "X.Custom"];
+			const handler = stripIdentity(options) as Json;
+			expect(caddyDelete([...gone, ...arrive], handler.request.delete)).toEqual(
+				arrive.map(canonical),
+			);
+		},
+	);
 
 	test("by default takes the strictest list: every spelling, neod's namespace and Cloudflare's", () => {
 		expect(left(stripIdentity())).toEqual(sorted(survivors.home));

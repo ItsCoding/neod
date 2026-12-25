@@ -116,7 +116,7 @@ main() {
 			update_say "starting neo.service again"
 			systemctl start neo.service || update_say "neo.service did not start (systemctl status neo.service)"
 			# the Drop socket and file process, and the power button service, are PartOf neo: stopped with it, not started again by it
-			systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-power.service 2>/dev/null || true
+			systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-signin-public.socket neo-power.service 2>/dev/null || true
 		fi
 		update_clear_staged
 		return "$rc"

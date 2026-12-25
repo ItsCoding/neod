@@ -197,9 +197,12 @@ newline'`,
 describe("run.sh", () => {
 	const record = () =>
 		`echo "$*" > '${p("install-args")}'; cp '${p("root/status.json")}' '${p("status-during")}'`;
-	/** What a real install.sh does that matters here: `current` points at the new release. */
+	/**
+	 * What a real install.sh does that matters here: stage 40 makes its copy of the database (the one of `oldHost` is made
+	 * new), and `current` points at the new release.
+	 */
 	const switchTo = (version = NEW) =>
-		`mkdir -p '${p(`opt/releases/${version}`)}'; ln -sfn releases/${version} '${p("opt/current")}'`;
+		`find '${p("state")}' -path '*backup-pre-upgrade*' -name neo.db -exec touch {} +; mkdir -p '${p(`opt/releases/${version}`)}'; ln -sfn releases/${version} '${p("opt/current")}'`;
 	const answers = (version = NEW) => {
 		writeFileSync(p("neo-active"), "");
 		writeFileSync(p("neo-answers"), `{"ok":true,"version":"${version}"}`);
@@ -387,6 +390,42 @@ describe("run.sh", () => {
 		noStaged();
 		// the marker of the undo is gone once the status says how it ended
 		expect(existsSync(p("root/undoing"))).toBe(false);
+	});
+
+	test("an undone update says nothing of sign-outs: the copy is the one of this run, and nobody is signed out", () => {
+		oldHost();
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), "");
+		staged(`${switchTo()}\nexit 9`);
+		sh("run.sh", [RUN]);
+		expect(status().message).toBe(
+			`The update was undone and ${OLD} is running again`,
+		);
+		expect(calls().filter((c) => c.includes("sign-out-database"))).toEqual([]);
+	});
+
+	test("an undo that has to take a copy of an earlier time signs everybody out, and the status says so", () => {
+		oldHost();
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), "");
+		const earlier = new Date(Date.now() - 86_400_000);
+		utimesSync(
+			p(`state/backup-pre-upgrade/20270101T000000Z-${OLD}/neo.db`),
+			earlier,
+			earlier,
+		);
+		// an installer that makes no copy of its own
+		staged(
+			`mkdir -p '${p(`opt/releases/${NEW}`)}'; ln -sfn releases/${NEW} '${p("opt/current")}'\nexit 9`,
+		);
+		sh("run.sh", [RUN]);
+		expect(status()).toMatchObject({
+			state: "rolled-back",
+			message: `The update was undone and ${OLD} is running again. Everybody was signed out: approve each browser again; API tokens and guests are off`,
+		});
+		expect(
+			calls().filter((c) => c.includes("sign-out-database")),
+		).not.toHaveLength(0);
 	});
 
 	test("exit 0 but neod does not answer: undone once, without the database when the migrations did not change", () => {
@@ -966,6 +1005,239 @@ describe("rollback.sh", () => {
 		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("old data");
 	});
 
+	/**
+	 * The Node of the releases, recording what it is asked to do. `answers` says per release the exit code of the command that
+	 * signs out; a release that is not named answers 0.
+	 */
+	const signOutNode = (answers: Record<string, number> = {}) => {
+		for (const v of [OLD, NEW]) {
+			rmSync(p(`opt/releases/${v}/node`));
+			mkdirSync(p(`opt/releases/${v}/node/bin`), { recursive: true });
+			writeFileSync(
+				p(`opt/releases/${v}/node/bin/node`),
+				`#!/bin/bash\necho "node ${v} $* [$(cat "\${@: -1}" 2>/dev/null)] current=$(readlink '${p("opt/current")}')" >> '${p("calls")}'\nexit ${answers[v] ?? 0}\n`,
+			);
+			chmodSync(p(`opt/releases/${v}/node/bin/node`), 0o755);
+		}
+	};
+	const signOuts = () => calls().filter((c) => c.startsWith("node "));
+	const copyOf = (text: string) =>
+		writeFileSync(p(`state/backups/pre-update-${OLD}.db`), text);
+
+	test("with-db signs the restored file out with the running release, as neo, before the switch", () => {
+		signOutNode();
+		dbWith("new data");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(signOuts()).toEqual([
+			`node ${NEW} ${p("opt/current/app/dist/cli/neo.js")} signin sign-out-database ${p("state/neo.db")} [old data] current=releases/${NEW}`,
+		]);
+		expect(
+			calls().some(
+				(c) =>
+					c.startsWith("runuser -u neo -- ") && c.includes("sign-out-database"),
+			),
+		).toBe(true);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		expect(existsSync(p("state/neo.db.before-rollback"))).toBe(false);
+	});
+
+	test("with-db: a failure to sign out changes neither release nor database", () => {
+		signOutNode({ [NEW]: 1, [OLD]: 1 });
+		dbWith("new data");
+		writeFileSync(p("state/neo.db-wal"), "new wal");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+		expect(r.status, r.stderr + r.stdout).toBe(4);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+		expect(readFileSync(p("state/neo.db-wal"), "utf8")).toBe("new wal");
+		expect(existsSync(p(`state/neo.db.before-rollback-${RUN}`))).toBe(false);
+		expect(calls()).toContain("systemctl start neo.service");
+		expect(status()).toMatchObject({ state: "failed", exitCode: 4 });
+	});
+
+	test("with-db from a release that has no such command asks another installed one", () => {
+		signOutNode({ [NEW]: 2 });
+		dbWith("new data");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(signOuts().map((c) => c.split(" ")[1])).toEqual([NEW, OLD]);
+	});
+
+	test("a release whose command fails leaves it to the next installed one", () => {
+		signOutNode({ [NEW]: 1 });
+		dbWith("new data");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(signOuts().map((c) => c.split(" ")[1])).toEqual([NEW, OLD]);
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("old data");
+	});
+
+	/** What stands beside the copies when an update is being undone: the run's status, and stage 40's copies with their times. */
+	const START = new Date(Date.now() - 600_000);
+	const at = (file: string, time: Date) => utimesSync(file, time, time);
+	const updating = (runId = RUN) => {
+		writeFileSync(
+			p("root/status.json"),
+			`{"runId":"${runId}","kind":"update","state":"running","version":"${NEW}"}\n`,
+		);
+		chmodSync(p("root/status.json"), 0o644);
+		at(p("root/status.json"), START);
+	};
+	const stage40 = (name: string, text: string, after: number) => {
+		const folder = p(`state/backup-pre-upgrade/${name}-${OLD}`);
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "neo.db"), text);
+		at(join(folder, "neo.db"), new Date(START.getTime() + after));
+	};
+
+	test.each(["--auto", "--boot"])(
+		"the undo of an update (%s) with the copy of this run signs nobody out, although no release could",
+		(flag) => {
+			signOutNode({ [NEW]: 1, [OLD]: 1 });
+			dbWith("new data");
+			updating();
+			stage40("20260101T000000Z", "this run's copy", 60_000);
+			const r = sh("rollback.sh", [RUN, OLD, "with-db", flag]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(signOuts()).toEqual([]);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe("this run's copy");
+			expect(existsSync(p("root/signed-out"))).toBe(false);
+		},
+	);
+
+	test("the copy of this run is taken before one that is named later, from a time the clock was ahead", () => {
+		signOutNode();
+		dbWith("new data");
+		updating();
+		stage40("20260101T000000Z", "this run's copy", 60_000);
+		stage40("20990101T000000Z", "from a clock ahead", 100 * 86_400_000);
+		const r = sh("rollback.sh", [RUN, OLD, "with-db", "--auto"]);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("this run's copy");
+		expect(signOuts()).toEqual([]);
+	});
+
+	/** Every way an undo can lack the copy of its own run. */
+	const notOfThisRun: [string, () => void][] = [
+		[
+			"a copy made before the run",
+			() => {
+				updating();
+				stage40("20260101T000000Z", "other copy", -86_400_000);
+			},
+		],
+		[
+			"a copy from the future",
+			() => {
+				updating();
+				stage40("20990101T000000Z", "other copy", 100 * 86_400_000);
+			},
+		],
+		[
+			"only the online copy",
+			() => {
+				updating();
+				copyOf("other copy");
+				at(p(`state/backups/pre-update-${OLD}.db`), START);
+			},
+		],
+		[
+			"a status of another run",
+			() => {
+				updating("ffffffffffffffff");
+				stage40("20260101T000000Z", "other copy", 60_000);
+			},
+		],
+	];
+
+	test.each(notOfThisRun)(
+		"an undo with %s signs out like a rollback that was asked for",
+		(_name, arrange) => {
+			signOutNode();
+			dbWith("new data");
+			arrange();
+			const r = sh("rollback.sh", [RUN, OLD, "with-db", "--auto"]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(signOuts()).toHaveLength(1);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe("other copy");
+			expect(readFileSync(p("root/signed-out"), "utf8").trim()).toBe(RUN);
+		},
+	);
+
+	test.each(notOfThisRun)(
+		"an undo with %s changes nothing when no release can sign it out",
+		(_name, arrange) => {
+			signOutNode({ [NEW]: 1, [OLD]: 1 });
+			dbWith("new data");
+			arrange();
+			const r = sh("rollback.sh", [RUN, OLD, "with-db", "--auto"]);
+			expect(r.status, r.stderr + r.stdout).toBe(4);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+		},
+	);
+
+	test("a rollback run again at boot is as strict as the first try", () => {
+		signOutNode({ [NEW]: 1, [OLD]: 1 });
+		dbWith("new data");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db", "--boot-again"]);
+		expect(r.status, r.stderr + r.stdout).toBe(4);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+		expect(calls().filter((c) => /neo\.service/.test(c))).toEqual([]);
+	});
+
+	test.each([
+		["before the copy was in place", () => {}],
+		["after the copy was in place", () => dbWith("old data")],
+	])(
+		"with-db: a run that was interrupted %s does not lose the database it set aside",
+		(_when, arrange) => {
+			signOutNode({ [NEW]: 1, [OLD]: 1 });
+			writeFileSync(p(`state/neo.db.before-rollback-${RUN}`), "new data");
+			arrange();
+			copyOf("old data");
+			const r = sh("rollback.sh", [RUN, OLD, "with-db", "--boot-again"]);
+			expect(r.status, r.stderr + r.stdout).toBe(4);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+		},
+	);
+
+	test("with-db: a power cut between the database and its -wal loses neither", () => {
+		signOutNode({ [NEW]: 1, [OLD]: 1 });
+		writeFileSync(p(`state/neo.db.before-rollback-${RUN}`), "new data");
+		writeFileSync(p("state/neo.db-wal"), "new wal");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db", "--boot-again"]);
+		expect(r.status, r.stderr + r.stdout).toBe(4);
+		expect(readFileSync(p("state/neo.db-wal"), "utf8")).toBe("new wal");
+	});
+
+	test("with-db: what an earlier run left aside is not taken for this one's", () => {
+		signOutNode({ [NEW]: 1, [OLD]: 1 });
+		writeFileSync(p("state/neo.db.before-rollback-ffffffffffffffff"), "stale");
+		dbWith("new data");
+		copyOf("old data");
+		const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+		expect(r.status, r.stderr + r.stdout).toBe(4);
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+	});
+
+	test("no-db touches no database and signs nobody out", () => {
+		signOutNode();
+		dbWith("new data");
+		const r = sh("rollback.sh", [RUN, OLD, "no-db"]);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(signOuts()).toEqual([]);
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+	});
+
 	test("refuses, before it stops anything, the running release, an unknown one, a missing copy, and bad arguments", () => {
 		dbWith("new data");
 		for (const args of [
@@ -1049,9 +1321,9 @@ describe("rollback.sh", () => {
 			expect(readFileSync(p("state/neo.db-wal"), "utf8")).toBe("old wal");
 			expect(readFileSync(p("state/neo.db-shm"), "utf8")).toBe("old shm");
 			// restored through the neo user
-			expect(calls().filter((c) => c.startsWith("runuser -u neo")).length).toBe(
-				3,
-			);
+			expect(
+				calls().filter((c) => c.startsWith("runuser -u neo -- sh ")).length,
+			).toBe(3);
 		});
 
 		test("with-db falls back to the online copy, and refuses before it stops anything when there is none", () => {

@@ -3,6 +3,7 @@ import { router } from "../trpc.js";
 import { accessRouter } from "./access.js";
 import { activityRouter } from "./activity.js";
 import { apiTokensRouter } from "./api-tokens.js";
+import { appLoginRouter } from "./app-login.js";
 import { appsRouter } from "./apps.js";
 import { attentionRouter } from "./attention.js";
 import { authRouter } from "./auth.js";
@@ -21,6 +22,7 @@ import { dropRouter } from "./drop.js";
 import { encryptionRouter } from "./encryption.js";
 import { featuresRouter } from "./features.js";
 import { filesRouter } from "./files.js";
+import { guestsRouter } from "./guests.js";
 import { healthRouter } from "./health.js";
 import { homeRouter } from "./home.js";
 import { hostRouter } from "./host.js";
@@ -44,6 +46,7 @@ import { notificationsRouter } from "./notifications.js";
 import { passkeysRouter } from "./passkeys.js";
 import { processesRouter } from "./processes.js";
 import { settingsRouter } from "./settings.js";
+import { signInProviderRouter } from "./sign-in-provider.js";
 import { speedtestRouter } from "./speedtest.js";
 import { sshKeysRouter } from "./sshKeys.js";
 import { sshServersRouter } from "./sshServers.js";
@@ -59,6 +62,7 @@ export const appRouter = router({
 	access: accessRouter,
 	activity: activityRouter,
 	apiTokens: apiTokensRouter,
+	appLogin: appLoginRouter,
 	apps: appsRouter,
 	assistant: assistantRouter,
 	attention: attentionRouter,
@@ -77,6 +81,8 @@ export const appRouter = router({
 	docker: dockerRouter,
 	features: featuresRouter,
 	files: filesRouter,
+	guests: guestsRouter,
+	signInProvider: signInProviderRouter,
 	health: healthRouter,
 	home: homeRouter,
 	hwcheck: hwcheckRouter,

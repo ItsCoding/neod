@@ -83,6 +83,9 @@ neo-flows-marks.service
 neo-drop-files.service
 neo-drop-public.socket
 neo-drop-public.service
+# The public sign-in (stage 74): its socket only; a connection starts the service, which needs neo.
+neo-signin-public.socket
+neo-signin-public.service ondemand
 neo-apt-check.service ondemand
 neo-apt-needrestart.service ondemand
 neo-apt-restart-services.service ondemand

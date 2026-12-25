@@ -1,5 +1,6 @@
 import type { ToolModule } from "../registry.js";
 import { agentFilesTools } from "./agent-files.js";
+import { appAccessTools } from "./app-access.js";
 import { appTools } from "./apps.js";
 import { diskTools } from "./disk.js";
 import { dockerTools } from "./docker.js";
@@ -38,4 +39,5 @@ export const toolModules: ToolModule[] = [
 	settingsTools,
 	webTools,
 	(registry, deps) => vmToolModule(registry, deps),
+	(registry, deps) => appAccessTools(registry, deps),
 ];

@@ -1,0 +1,19 @@
+# PartOf=neo.service: the socket goes down whenever neo is stopped or restarted, so that no visitor's request starts the public
+# sign-in, and neo with it, in the middle of an update, a rollback or an uninstall (as neo-drop-public.socket). It is started
+# again by stage 90, by the boot, by a restart of neo, and by the update's failure path and the rollback.
+[Unit]
+Description=neod public sign-in (the socket Caddy dials)
+PartOf=neo.service
+
+[Socket]
+ListenStream=/run/neo-signin-public.sock
+# The socket is the only access control: it belongs to the user of Caddy and nobody else, so the one peer of the service is
+# Caddy, and that is what makes its X-Forwarded-For the visitor's address.
+SocketUser=neo-caddy
+SocketGroup=neo-caddy
+SocketMode=0600
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target neo.service

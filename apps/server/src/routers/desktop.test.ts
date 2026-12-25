@@ -15,10 +15,17 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { readPolicy, writePolicy } from "../access/policy.js";
+import { giveAccess } from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit } from "../db/schema.js";
+import {
+	appPerson,
+	audit,
+	publicHostname,
+	stack,
+	stackExposure,
+} from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { png } from "../desktop/icon-fixtures.js";
 import { DesktopServices } from "../desktop/service.js";
@@ -114,7 +121,7 @@ beforeEach(async () => {
 		stackName: (id) => (id === "notes" ? "Notes" : undefined),
 		machineName: (uuid) => (uuid === UUID ? "dev-box" : undefined),
 		appName: (id) => (id === "mnopqrstuvwx" ? "Home Assistant" : undefined),
-		setStackAuth: async (id, slot, auth) => {
+		setStackAuth: async (id, slot, auth, options) => {
 			setStackAuthCalls.push([id, slot, auth]);
 			const route = gateway
 				.routes()
@@ -124,7 +131,7 @@ beforeEach(async () => {
 						r.owner.id === id &&
 						ownerSlotOf(r.owner) === slot,
 				);
-			if (route) await gateway.setRouteAuth(route.id, auth);
+			if (route) await gateway.setRouteAuth(route.id, auth, options);
 		},
 		stackIconLabel: async (id, slot) => {
 			iconLabelCalls.push([id, slot]);
@@ -508,6 +515,184 @@ describe("desktop.services.setAuth", () => {
 		expect(iconLabelCalls).toEqual([
 			["notes", "aaa111"],
 			["notes", "bbb222"],
+		]);
+	});
+
+	test("a sign-in switched on beside a public name for anyone takes `widen` and the password", async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		db.insert(stack)
+			.values({
+				id: "notes",
+				name: "notes",
+				sourceKind: "inline",
+				source: { kind: "inline" },
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: {},
+				limits: {},
+				createdAt: 1,
+				updatedAt: 1,
+			} as unknown as typeof stack.$inferInsert)
+			.run();
+		db.insert(stackExposure)
+			.values({
+				id: "aaa111",
+				stackId: "notes",
+				label: "notes",
+				service: "web",
+				port: 3000,
+				access: { kind: "any" },
+				auth: "neo",
+				updatedAt: 1,
+			})
+			.run();
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "stack",
+				stackId: "notes",
+				hostname: "notes.example.test",
+				zone: "example.test",
+				service: "web",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		const r = await stackRoute("notes", "notes", "neo", "aaa111");
+		const set = (widen?: boolean, over: Partial<Context> = {}) =>
+			caller(true, over).desktop.services.setAuth({
+				routeId: r.id,
+				auth: "login",
+				...(widen ? { widen } : {}),
+			});
+		await expect(set()).rejects.toThrow(/widen: true/);
+		await expect(set(true)).rejects.toThrow(/Confirm with your password/);
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(set(true, over as Partial<Context>)).rejects.toBeDefined();
+		expect(gateway.routes()[0]?.auth).toBe("neo");
+		expect(confirmed).toBe(true);
+		await set(true);
+		expect(gateway.routes()[0]?.auth).toBe("login");
+		expect(confirmed).toBe(false);
+	});
+
+	/** A desktop-only address of a LAN app that a guest was given. */
+	const withGuest = async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		const route = await gateway.putRoute({
+			owner: { kind: "app", id: "mnopqrstuvwx" },
+			label: "ha",
+			upstream: UPSTREAM,
+			auth: "neo",
+		});
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(db, T0, "guest", route, {});
+		return route;
+	};
+
+	test("a desktop-only address with guests takes a sign-in with `widen` and the password", async () => {
+		const r = await withGuest();
+		const set = (widen?: boolean, over: Partial<Context> = {}) =>
+			caller(true, over).desktop.services.setAuth({
+				routeId: r.id,
+				auth: "login",
+				...(widen ? { widen } : {}),
+			});
+		await expect(set()).rejects.toThrow(
+			/the guests you gave this address get in.*widen: true/s,
+		);
+		await expect(set(true)).rejects.toThrow(/Confirm with your password/);
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(set(true, over as Partial<Context>)).rejects.toBeDefined();
+		expect(gateway.routes()[0]?.auth).toBe("neo");
+		expect(confirmed).toBe(true);
+		await set(true);
+		expect(gateway.routes()[0]?.auth).toBe("login");
+		expect(confirmed).toBe(false);
+	});
+
+	test("beside a public name and with guests both are said, and one password covers both", async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: UUID,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		const r = await gateway.putRoute({
+			owner: { kind: "machine", uuid: UUID },
+			label: "vm",
+			upstream: UPSTREAM,
+			auth: "neo",
+		});
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(db, T0, "guest", r, {});
+		const set = (widen?: boolean) =>
+			caller().desktop.services.setAuth({
+				routeId: r.id,
+				auth: "login",
+				...(widen ? { widen } : {}),
+			});
+		await expect(set()).rejects.toThrow(
+			/vm\.example\.test.*guests you gave this address get in.*widen: true/s,
+		);
+		confirmed = true;
+		await set(true);
+		expect(gateway.routes()[0]?.auth).toBe("login");
+		expect(confirmed).toBe(false);
+	});
+
+	test("a change that is refused asks for no password", async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		const guarded = await stackRoute("notes", "notes", "neo", "aaaaaaaaaaaa");
+		const side = await stackRoute("notes", "side", "neo", "bbbbbbbbbbbb");
+		for (const routeId of [guarded.id, side.id])
+			await caller().desktop.services.setAuth({ routeId, auth: "login" });
+		confirmed = true;
+		// it stands beside an address with sign-in, and it has one itself, which is not taken off from here
+		await expect(
+			caller().desktop.services.setAuth({
+				routeId: side.id,
+				auth: "none",
+				widen: true,
+			}),
+		).rejects.toThrow(/Reload neod and change it under Sign-in/);
+		expect(confirmed).toBe(true);
+		expect(gateway.routes().map((route) => route.auth)).toEqual([
+			"login",
+			"login",
 		]);
 	});
 

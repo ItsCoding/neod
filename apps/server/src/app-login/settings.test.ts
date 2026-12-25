@@ -1,82 +1,67 @@
-import { DEFAULT_LOGIN_POLICY, type LoginPolicy } from "@neo/shared";
+import { DEFAULT_LOGIN_POLICY } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { stack, stackRevision } from "../db/schema.js";
+import { appPerson, stack, stackRevision } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { appLoginAttention } from "./attention.js";
 import { saveClient, storedClient } from "./clients.js";
+import { giveAccess } from "./guest-access.js";
+import { createGuests } from "./guests.js";
 import { directPorts } from "./ports.js";
-import { openings, type Reach, storeSignIn } from "./settings.js";
+import { planSignIn, storeSignIn } from "./settings.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
-const login = (change: Partial<LoginPolicy> = {}): Reach => ({
-	auth: "login",
-	policy: { ...DEFAULT_LOGIN_POLICY, ...change },
-});
-const open: Reach = { auth: "none", policy: null };
-const desktop: Reach = { auth: "neo", policy: null };
+describe("an address that guests have", () => {
+	function world(auth: "none" | "neo") {
+		const db = openDb(":memory:");
+		cleanup.push(() => db.$client.close());
+		runMigrations(db);
+		db.update(appPerson)
+			.set({ email: "sam@example.com", updatedAt: 1 })
+			.where(eq(appPerson.kind, "owner"))
+			.run();
+		const route = new RouteStore(db, () => 1).put({
+			owner: { kind: "machine", uuid: "00000000-0000-4000-8000-000000000001" },
+			label: "immich",
+			upstream: {
+				host: "192.168.1.60",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			access: { kind: "any" },
+			auth,
+		});
+		const { id } = createGuests(db, () => 1).add(
+			{ name: "Robin", email: "robin@example.com", shortName: "robin" },
+			{},
+		);
+		const plan = () =>
+			planSignIn(db, route, { id: route.id, auth: "login" }, []);
+		return { db, route, id, plan };
+	}
 
-describe("what opens an address to more", () => {
-	test.each([
-		["off the sign-in to everyone", login(), open],
-		["off the sign-in to desktop-only", login(), desktop],
-		["desktop-only to everyone", desktop, open],
-		["a passkey no longer asked", login({ require: "passkey" }), login()],
-		["the home network passes", login(), login({ skipLan: true })],
-		["a new open path", login(), login({ openPaths: ["/api/*"] })],
-		[
-			"a wider open path",
-			login({ openPaths: ["/api/x"] }),
-			login({ openPaths: ["/api/*"] }),
-		],
-		[
-			"another open path for one that goes",
-			login({ openPaths: ["/a"] }),
-			login({ openPaths: ["/b"] }),
-		],
-		[
-			"desktop-only to a sign-in the home network skips",
-			desktop,
-			login({ skipLan: true }),
-		],
-		[
-			"desktop-only to a sign-in with an open path",
-			desktop,
-			login({ openPaths: ["/api/*"] }),
-		],
-	] as [string, Reach, Reach][])("%s", (_name, before, after) => {
-		expect(openings(before, after)).not.toEqual([]);
+	test("a desktop-only address with guests needs the password to ask for sign-in", () => {
+		const w = world("neo");
+		expect(w.plan().openings).toEqual([]);
+		giveAccess(w.db, 1, w.id, w.route, {});
+		expect(w.plan().openings).toEqual([
+			"the guests you gave this address get in",
+		]);
 	});
 
-	test.each([
-		["open to the sign-in, however lenient", open, login({ skipLan: true })],
-		["desktop-only to the plain sign-in", desktop, login()],
-		["a passkey asked", login(), login({ require: "passkey" })],
-		["the home network asked again", login({ skipLan: true }), login()],
-		[
-			"an open path under one that stays",
-			login({ openPaths: ["/api/*"] }),
-			login({ openPaths: ["/api/x", "/api/v2/*"] }),
-		],
-		[
-			"fewer open paths",
-			login({ openPaths: ["/a", "/b"] }),
-			login({ openPaths: ["/a"] }),
-		],
-		["telling the app", login(), login({ tellApp: true })],
-		["open staying open", open, open],
-		["open to desktop-only", open, desktop],
-		["the sign-in unchanged", login(), login()],
-	] as [string, Reach, Reach][])("not: %s", (_name, before, after) => {
-		expect(openings(before, after)).toEqual([]);
+	test("an open one does not", () => {
+		const w = world("none");
+		giveAccess(w.db, 1, w.id, w.route, {});
+		expect(w.plan().openings).toEqual([]);
 	});
 });
-
 describe("the ports that reach an app past the gateway", () => {
 	const PORT = { service: "web", containerPort: 8000, hostPort: 8000 };
 	function db() {
@@ -268,6 +253,78 @@ describe("the ports that reach an app past the gateway", () => {
 		]);
 		d.update(stack).set({ direct: null }).run();
 		expect(appLoginAttention(d, [route("login")])).toEqual([]);
+	});
+
+	test("the overview says so when the gateway did not load its configuration and an address has sign-in", () => {
+		const d = db();
+		addStack(d);
+		const route = (auth: "login" | "none") =>
+			({ id: "r1", label: "paperless", auth, owner }) as never;
+		expect(appLoginAttention(d, [route("login")], true, false)).toEqual([]);
+		expect(appLoginAttention(d, [route("none")], true, true)).toEqual([]);
+		expect(appLoginAttention(d, [route("login")], true, true)).toEqual([
+			expect.objectContaining({ id: "app-login-gateway", level: "warn" }),
+		]);
+		// a narrowed network range is not in force either, and shuts nobody out
+		const [item] = appLoginAttention(d, [route("login")], true, true);
+		expect(item?.detail).toContain("where it leads has changed");
+		expect(item?.detail).not.toContain("something changed");
+		expect(item?.detail).toContain("where you have narrowed who may reach it");
+	});
+
+	test("the overview says where in the panel a held app is put right", () => {
+		const d = db();
+		addStack(d, { direct: PORT });
+		const machine = {
+			kind: "machine",
+			uuid: "00000000-0000-4000-8000-000000000001",
+		} as const;
+		for (const who of [owner, machine])
+			saveClient(d, 1, who, {
+				name: "Paperless",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			});
+		const details = appLoginAttention(d, [
+			{ id: "aaaaaaaaaaaa", label: "paperless", owner, auth: "login" },
+			{ id: "bbbbbbbbbbbb", label: "vm", owner: machine, auth: "login" },
+		] as never).map((item) => item.detail);
+		expect(details).toEqual([
+			expect.stringMatching(/stop telling the app under Sign-in\.$/),
+			expect.stringMatching(
+				/Confirm them, or stop telling the app under Sign-in\.$/,
+			),
+		]);
+	});
+
+	test("the overview says so when neod cannot sign", () => {
+		const d = db();
+		addStack(d);
+		const route = (auth: "login" | "none") =>
+			({ id: "aaaaaaaaaaaa", label: "paperless", owner, auth }) as never;
+		const tell = (tellApp: boolean) =>
+			saveClient(d, 1, owner, {
+				name: "Paperless",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp },
+				enabled: true,
+			});
+		tell(true);
+		expect(appLoginAttention(d, [route("login")])).toEqual([]);
+		expect(appLoginAttention(d, [route("login")], true)).toEqual([]);
+		expect(appLoginAttention(d, [route("none")], false)).toEqual([]);
+		expect(appLoginAttention(d, [route("login")], false)).toEqual([
+			expect.objectContaining({
+				id: "app-login-pass",
+				level: "warn",
+				detail: expect.stringContaining("sudo neo app-login rotate-key --now"),
+			}),
+		]);
+		// neod reads secret.key at its start only, and the recovered one opens the old key again
+		expect(appLoginAttention(d, [route("login")], false)[0]?.detail).toMatch(
+			/secrets recover.*restart.*only if/,
+		);
+		tell(false);
+		expect(appLoginAttention(d, [route("login")], false)).toEqual([]);
 	});
 
 	test("a machine's and a device's ports are not to be seen, nor those of a stack that is gone", () => {

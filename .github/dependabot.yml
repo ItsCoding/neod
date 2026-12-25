@@ -1,0 +1,20 @@
+# The libraries behind the sign-ins, watched every week. Their versions stay exact: tests/conformance/README.md says what to
+# do with an update.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # `allow` would also narrow GitHub's security updates to this list. With a target branch named (the default branch), an
+    # entry counts for the version updates only: security updates for every other library keep coming.
+    target-branch: main
+    allow:
+      - dependency-name: "oidc-provider"
+      - dependency-name: "koa"
+      - dependency-name: "jose"
+      - dependency-name: "@simplewebauthn/*"
+    versioning-strategy: increase
+    commit-message:
+      prefix: chore
+      include: scope

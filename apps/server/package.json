@@ -30,6 +30,7 @@
 		"jose": "6.3.1",
 		"lib0": "^0.2.121",
 		"mmdb-lib": "3.0.5",
+		"oidc-provider": "9.16.3",
 		"onnxruntime-node": "1.31.1",
 		"y-protocols": "^1.0.7",
 		"yaml": "2.9.1",
@@ -38,6 +39,7 @@
 	},
 	"devDependencies": {
 		"@types/better-sqlite3": "9.6.0",
+		"@types/oidc-provider": "9.16.1",
 		"@types/ws": "8.18.2",
 		"drizzle-kit": "0.31.11",
 		"sqlite-vec": "0.1.9",

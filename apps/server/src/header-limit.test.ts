@@ -111,7 +111,12 @@ const PANEL_COOKIES = ["__Host-neo_session", "neo_session"];
 const hosts: [string, () => Promise<number>, string, string[]][] = [
 	["the panel", panel, "/healthz", PANEL_COOKIES],
 	["the panel through the tunnel", ingress, "/healthz", PANEL_COOKIES],
-	["the sign-in host", signInHost, "/start", ["__Host-neo_way"]],
+	[
+		"the sign-in host",
+		signInHost,
+		"/start",
+		["__Host-neo_way", "__Host-neo_guest"],
+	],
 ];
 
 describe.each(hosts)("%s", (_name, start, path, cookies) => {

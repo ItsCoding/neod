@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
 	type AccessDefaultsInput,
-	type AccessPolicy,
+	AccessPolicy,
 	type AttentionItem,
 	type CloudflareStatus,
 	DnsLabel,
+	type GatewayRoute,
 	type HealthFinding,
 	type HealthFixInput,
 	type HealthReport,
@@ -21,8 +22,32 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import {
+	createAccessAudiences,
+	publicAudience,
+	publicName,
+} from "../app-login/public-names.js";
+import {
+	assertPublicNameAllowed,
+	assertPublicNameRemovable,
+	type PublicState,
+} from "../app-login/public-rules.js";
+import {
+	planTellApp,
+	renewedAudience,
+	stateOfRow,
+	toldFields,
+} from "../app-login/public-tell.js";
+import { assertNoGuestLeftNamelessByName } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
-import { publicHostname } from "../db/schema.js";
+import { appPublic, publicHostname } from "../db/schema.js";
+import {
+	type AllowOpening,
+	askedOnce,
+	assertOpeningAllowed,
+	type Opening,
+	together,
+} from "../gateway/routes.js";
 import type { SecretStore } from "../secrets/store.js";
 import * as access from "./access.js";
 import { createJwtVerifier, type JwtVerifier } from "./access-jwt.js";
@@ -35,6 +60,7 @@ import * as dns from "./dns.js";
 import { evaluate, type RowFacts, tokenInvalidFinding } from "./findings.js";
 import { createGuard, type Guard } from "./guard.js";
 import { HEALTH_MAX_AGE_MS, probeToken } from "./health.js";
+import { morePeople } from "./more-people.js";
 import { collect } from "./report.js";
 import {
 	type CloudflareSettings,
@@ -74,13 +100,26 @@ export interface TunnelProcess {
 	}>;
 }
 
+/** How a call may open a name beside an app's sign-in; without it such a change is refused. */
+export interface OpeningStep {
+	allow?: AllowOpening | undefined;
+}
+
 export interface CloudflareServiceOptions {
 	db: Db;
 	secrets: SecretStore;
 	clock: () => number;
-	gateway: { names(): { base: string; sub: string } | null } | undefined;
+	gateway:
+		| {
+				names(): { base: string; sub: string } | null;
+				/** The home addresses, to tell which apps ask for sign-in with neod. */
+				routes?(): GatewayRoute[];
+		  }
+		| undefined;
 	/** The tunnel server's input is rebuilt from `public_hostname` and handed to Caddy. */
 	refreshTunnel: () => Promise<void>;
+	/** Writes the gateway's configuration again, for what changed without changing the tunnel's routes. */
+	reapply?: () => Promise<unknown>;
 	/** `NEO_CLOUDFLARE_API`. */
 	api: string;
 	/** `NEO_CLOUDFLARE_ACCESS_CERTS`: the caller passes it only when `api` is not Cloudflare's own. */
@@ -650,6 +689,64 @@ export class CloudflareService {
 		});
 	}
 
+	/** Made at its first use: a field's initializer may run before the options are set. */
+	private audienceCache: ReturnType<typeof createAccessAudiences> | undefined;
+
+	private get audiences() {
+		this.audienceCache ??= createAccessAudiences({
+			db: this.o.db,
+			clock: () => this.o.clock(),
+			read: (appId) =>
+				access.appAud(this.deps(this.settings(), this.client()).access, appId),
+			onError: (error) => this.o.onError(error),
+		});
+		return this.audienceCache;
+	}
+
+	/**
+	 * What a pass of Cloudflare for this public name is checked against: the audience of its own Access application and
+	 * the team's keys. Null without a team or an application, and while the audience cannot be read. The token is needed
+	 * to read it once; what was read is kept.
+	 */
+	async accessFor(
+		hostnameId: string,
+	): Promise<{ aud: string; verifier: JwtVerifier } | null> {
+		const row = this.o.db
+			.select({ accessAppId: publicHostname.accessAppId })
+			.from(publicHostname)
+			.where(eq(publicHostname.id, hostnameId))
+			.get();
+		if (!row?.accessAppId) return null;
+		const verifier = this.verifier();
+		if (!verifier) return null;
+		const aud = await this.audiences(hostnameId, row.accessAppId);
+		return aud ? { aud, verifier } : null;
+	}
+
+	/**
+	 * The public names neod is asked about and cannot check, by row id: it refuses their visitors. A read that failed is
+	 * tried again here on its own rhythm, so that the notice goes once the application can be read.
+	 */
+	unreadableNames(): string[] {
+		const team = this.verifier() !== null;
+		const failing = new Set(this.audiences.failing());
+		return this.rows()
+			.filter((row) => {
+				// (the names the tunnel serves, of those neod is asked about)
+				if (!row.enabled || row.dnsState === "conflict") return false;
+				if (row.kind !== "stack" && row.kind !== "machine") return false;
+				if (AccessPolicy.safeParse(row.access).data?.mode !== "access")
+					return false;
+				if (!team || !row.accessAppId) return true;
+				if (this.audiences.kept(row.id, row.accessAppId)) return false;
+				if (!this.hasToken) return true;
+				if (!failing.has(row.id)) return false;
+				void this.audiences(row.id, row.accessAppId);
+				return true;
+			})
+			.map((row) => row.id);
+	}
+
 	private verifier(): JwtVerifier | null {
 		const team = this.settings().teamDomain;
 		if (!team) return null;
@@ -753,14 +850,14 @@ export class CloudflareService {
 			if (r.kind === "machine" && r.machineId) {
 				const machine = this.o.machines?.byId(r.machineId);
 				if (machine)
-					return [rowView(r, { stack: null, machine: machine.name })];
+					return [this.shown(r, { stack: null, machine: machine.name })];
 				return this.machineGone(r)
-					? [rowView(r, { stack: null, machine: null, orphan: true })]
+					? [this.shown(r, { stack: null, machine: null, orphan: true })]
 					: [];
 			}
 			if (r.kind !== "stack" || !r.stackId) return [];
 			const stack = this.o.stacks.byId(r.stackId);
-			return stack ? [rowView(r, { stack: stack.name, machine: null })] : [];
+			return stack ? [this.shown(r, { stack: stack.name, machine: null })] : [];
 		});
 	}
 
@@ -776,6 +873,7 @@ export class CloudflareService {
 			target: MachineTarget;
 			acknowledgeInfrastructure?: boolean;
 		},
+		opening: OpeningStep = {},
 	): Promise<PublicHostname> {
 		const machine = this.o.machines?.byName(machineName);
 		if (!machine)
@@ -812,6 +910,7 @@ export class CloudflareService {
 					spec.acknowledgeInfrastructure === true,
 				);
 				const view = await this.addRow({
+					allow: opening.allow,
 					kind: "machine",
 					stackId: null,
 					machineId: machine.id,
@@ -991,6 +1090,7 @@ export class CloudflareService {
 	async addHostname(
 		stackName: string,
 		spec: HostnameSpec,
+		opening: OpeningStep = {},
 	): Promise<PublicHostname> {
 		const stack = this.o.stacks.byName(stackName);
 		if (!stack) throw new NeoError("NOT_FOUND", `No stack named ${stackName}`);
@@ -1017,12 +1117,58 @@ export class CloudflareService {
 				port: spec.port,
 				policy: spec.access,
 				stackName,
+				allow: opening.allow,
 			}),
 		);
 	}
 
+	private writeAppPublic(
+		hostnameId: string,
+		values: Partial<typeof appPublic.$inferInsert>,
+	): void {
+		this.o.db
+			.insert(appPublic)
+			.values({ hostnameId, ...values })
+			.onConflictDoUpdate({ target: appPublic.hostnameId, set: values })
+			.run();
+	}
+
+	/** The row as a view, with whether its app is told who signed in. */
+	private shown(
+		row: HostRow,
+		extra: Parameters<typeof rowView>[1],
+	): PublicHostname {
+		const told = toldFields(this.o.db, row);
+		const clientId = told.tellApp
+			? publicAudience(this.o.db, this.o.gateway?.routes?.() ?? [], {
+					...stateOfRow(this.o.db, row),
+					id: row.id,
+				})
+			: null;
+		return {
+			...rowView(row, extra),
+			...told,
+			...(clientId ? { clientId } : {}),
+		};
+	}
+
+	/** What may stand beside what (`app-login/public-rules.ts`), before anything is written. */
+	private checkPublic(
+		after: PublicState,
+		before: PublicState | null,
+		allow: AllowOpening | undefined,
+	): void {
+		assertPublicNameAllowed(
+			this.o.db,
+			this.o.gateway?.routes?.() ?? [],
+			after,
+			before,
+			allow,
+		);
+	}
+
 	private async addRow(a: {
-		kind: "stack" | "machine" | "panel" | "hooks" | "drop";
+		kind: "stack" | "machine" | "panel" | "hooks" | "drop" | "signin";
 		stackId: string | null;
 		/** The UUID of the machine (kind `machine`). */
 		machineId?: string;
@@ -1035,6 +1181,7 @@ export class CloudflareService {
 		machineTlsInsecure?: boolean;
 		policy: AccessPolicy;
 		stackName: string | null;
+		allow?: AllowOpening | undefined;
 	}): Promise<PublicHostname> {
 		const needs: RequiredScope[] = ["tunnel_edit", "zone_read", "dns_edit"];
 		if (a.policy.mode === "access")
@@ -1050,6 +1197,24 @@ export class CloudflareService {
 			throw new NeoError(
 				"FORBIDDEN",
 				"Set up Cloudflare Access (the team and the login methods) before a name needs it",
+			);
+		if (a.kind === "stack" || a.kind === "machine")
+			this.checkPublic(
+				{
+					id: null,
+					kind: a.kind,
+					stackId: a.stackId,
+					machineId: a.machineId ?? null,
+					service: a.service,
+					port: a.port,
+					host: a.machineHost ?? null,
+					hostname,
+					mode: a.policy.mode,
+					enabled: true,
+					tellApp: false,
+				},
+				null,
+				a.allow,
 			);
 		const id = randomUUID();
 		const comment = dns.ownerComment(a.kind, id);
@@ -1154,7 +1319,7 @@ export class CloudflareService {
 	private viewOf(id: string): PublicHostname {
 		const row = this.row(id);
 		if (row.kind === "machine")
-			return rowView(row, {
+			return this.shown(row, {
 				stack: null,
 				// a machine that is gone while its name is being removed has no name any more
 				machine:
@@ -1162,13 +1327,16 @@ export class CloudflareService {
 					"unknown",
 			});
 		const stack = row.stackId ? this.o.stacks.byId(row.stackId) : null;
-		return rowView(row, {
+		return this.shown(row, {
 			stack: stack?.name ?? row.kind,
 			machine: null,
 		});
 	}
 
-	async updateHostname(input: HostnameUpdateInput): Promise<PublicHostname> {
+	async updateHostname(
+		input: HostnameUpdateInput,
+		opening: OpeningStep = {},
+	): Promise<PublicHostname> {
 		return this.serial(async () => {
 			const row = this.row(input.id);
 			if (row.kind !== "stack" && row.kind !== "machine")
@@ -1187,6 +1355,43 @@ export class CloudflareService {
 				);
 			if (row.kind === "stack" && input.target !== undefined)
 				throw new NeoError("INVALID", "Only a machine's name has a target");
+			const before = stateOfRow(this.o.db, row);
+			const after: PublicState = {
+				...before,
+				service: input.service ?? row.service,
+				port: input.port ?? input.target?.port ?? row.port,
+				mode: input.access?.mode ?? before.mode,
+				enabled: input.enabled ?? row.enabled,
+				tellApp: input.tellApp ?? before.tellApp,
+			};
+			// looked at twice (below); the password step counts once. It says more people at Access with what else opens.
+			const more = morePeople(row.hostname, row.access, input.access);
+			const step = opening.allow;
+			const allow = askedOnce(
+				step &&
+					((o: Opening) => step(more && o !== more ? together([o, more]) : o)),
+			);
+			// before anything is asked: no password makes a guest the app's owner
+			assertNoGuestLeftNamelessByName(
+				this.o.db,
+				this.o.gateway?.routes?.() ?? [],
+				before,
+				after,
+			);
+			this.checkPublic(after, before, allow);
+			assertOpeningAllowed(more, allow);
+			const tell =
+				input.tellApp === undefined
+					? null
+					: planTellApp(
+							this.o.db,
+							after,
+							input.tellApp,
+							input.confirmNoOtherWay === true,
+						);
+			// a name pointed at another service or port: its passes are for another app from now on
+			const renewed = renewedAudience(this.o.db, before, after);
+			const audienceBefore = publicName(this.o.db, row.id).passAudience;
 			const needs: RequiredScope[] = ["tunnel_edit"];
 			if (input.access) needs.push("access_apps_edit", "access_org_read");
 			const { s, client } = await this.writable(needs);
@@ -1222,24 +1427,47 @@ export class CloudflareService {
 				machineScheme: row.machineScheme,
 				machineTlsInsecure: row.machineTlsInsecure,
 			};
+			if (input.service !== undefined && this.o.services) {
+				const stack = row.stackId ? this.o.stacks.byId(row.stackId) : null;
+				const have = stack ? await this.o.services(stack.name).catch(fail) : [];
+				if (!have.includes(input.service))
+					throw new NeoError(
+						"INVALID",
+						`The stack has no service named ${input.service}`,
+					);
+			}
+			// the machine's address of now, where the save pins it
+			if (target?.machineHost)
+				assertNoGuestLeftNamelessByName(
+					this.o.db,
+					this.o.gateway?.routes?.() ?? [],
+					before,
+					{ ...after, host: target.machineHost },
+				);
+			// Once more, with no wait left before the first write: the sign-in may have been switched on since.
+			this.checkPublic(
+				target?.machineHost ? { ...after, host: target.machineHost } : after,
+				before,
+				allow,
+			);
 			try {
 				if (input.service !== undefined || input.port !== undefined) {
-					if (input.service !== undefined && this.o.services) {
-						const stack = row.stackId ? this.o.stacks.byId(row.stackId) : null;
-						const have = stack ? await this.o.services(stack.name) : [];
-						if (!have.includes(input.service))
-							throw new NeoError(
-								"INVALID",
-								`The stack has no service named ${input.service}`,
-							);
-					}
-					this.setRow(row.id, {
-						service: input.service ?? row.service,
-						port: input.port ?? row.port,
+					this.o.db.transaction(() => {
+						this.setRow(row.id, {
+							service: input.service ?? row.service,
+							port: input.port ?? row.port,
+						});
+						if (renewed) this.writeAppPublic(row.id, { passAudience: renewed });
 					});
 				}
 				if (input.access) await this.changeAccess(d, s, row, input.access);
-				if (target) this.setRow(row.id, target);
+				if (target) {
+					const pointed = target;
+					this.o.db.transaction(() => {
+						this.setRow(row.id, pointed);
+						if (renewed) this.writeAppPublic(row.id, { passAudience: renewed });
+					});
+				}
 				try {
 					if (input.enabled !== undefined && input.enabled !== row.enabled) {
 						this.setRow(row.id, { enabled: input.enabled });
@@ -1251,12 +1479,27 @@ export class CloudflareService {
 					if (target) {
 						// the tunnel did not take the new target: the row says what is served again
 						this.setRow(row.id, previousTarget);
+						if (renewed)
+							this.writeAppPublic(row.id, { passAudience: audienceBefore });
 						await this.refreshTunnelQuietly();
 					}
 					throw error;
 				}
 			} catch (error) {
 				return fail(error);
+			}
+			if (tell) {
+				this.writeAppPublic(row.id, {
+					...tell,
+					...(renewed ? { passAudience: renewed } : {}),
+				});
+				// the name's route says which id it was built for, and this may have given it its first one
+				await this.o.reapply?.();
+				if (tell.tellApp !== before.tellApp)
+					this.o.audit(
+						`app-login.public.changed ${tell.tellApp ? "on" : "off"}`,
+						row.id,
+					);
 			}
 			if (target)
 				this.o.audit(
@@ -1303,8 +1546,15 @@ export class CloudflareService {
 		if (row.accessAppId) await access.removeApp(d.access, row.accessAppId);
 	}
 
-	async removeHostname(id: string): Promise<void> {
-		await this.removeRow(id);
+	async removeHostname(id: string, opening: OpeningStep = {}): Promise<void> {
+		await this.removeRow(id, (row) => {
+			if (row.kind === "stack" || row.kind === "machine")
+				assertPublicNameRemovable(
+					this.o.db,
+					stateOfRow(this.o.db, row),
+					opening.allow,
+				);
+		});
 	}
 
 	/** The one removal path. `check` runs inside the queue, on the row as it is then, before anything is changed. */
@@ -1454,6 +1704,7 @@ export class CloudflareService {
 		const started = this.o.clock();
 		let status: number | null = null;
 		let error: string | null = null;
+		let accessSignIn = false;
 		try {
 			const response = await (this.o.fetch ?? fetch)(
 				`https://${row.hostname}/`,
@@ -1464,6 +1715,7 @@ export class CloudflareService {
 				},
 			);
 			status = response.status;
+			accessSignIn = isAccessSignIn(status, response.headers.get("location"));
 			await response.body?.cancel();
 		} catch (e) {
 			error =
@@ -1477,7 +1729,13 @@ export class CloudflareService {
 		this.setRow(id, {
 			lastCheck: { at: this.o.clock(), status, ms, ok, error },
 		});
-		return { ok, status, ms, error };
+		return {
+			ok,
+			status,
+			ms,
+			error,
+			...(accessSignIn ? { accessSignIn } : {}),
+		};
 	}
 
 	// ---- hooks hostname (owner decision 3) ----
@@ -1541,6 +1799,48 @@ export class CloudflareService {
 	 * is taken (a stack's, the panel's, a record that is not neo's) is refused and nothing is left behind. Returns the hostname.
 	 */
 	async publishDrop(label: string): Promise<string> {
+		return this.publishOwnName("drop", label);
+	}
+
+	/** Removes the Drop name: the tunnel entry first (nothing reaches it), then the record. Nothing happens when there is none. */
+	async unpublishDrop(): Promise<void> {
+		return this.unpublishOwnName("drop");
+	}
+
+	// ---- the public sign-in's hostname ----
+
+	/**
+	 * `<label>.<base>`: the public name of the sign-in for apps (`app-login.provider`). Public, never behind Access (it is
+	 * what Access signs people in with); it goes to neo-signin-public, never to the panel's listener. Null until it exists
+	 * and answers.
+	 */
+	signInHostname(): string | null {
+		const row = this.rows().find((r) => r.kind === "signin");
+		return row?.enabled && row.dnsState === "ok" ? row.hostname : null;
+	}
+
+	/** The sign-in's name when it is there and `signInHostname` does not give it: switched off or without a good record. */
+	signInBroken(): string | null {
+		const row = this.rows().find((r) => r.kind === "signin");
+		if (!row || (row.enabled && row.dnsState === "ok")) return null;
+		return row.hostname;
+	}
+
+	/** As `publishDrop`, for the sign-in. */
+	async publishSignIn(label: string): Promise<string> {
+		return this.publishOwnName("signin", label);
+	}
+
+	async unpublishSignIn(): Promise<void> {
+		return this.unpublishOwnName("signin");
+	}
+
+	/** The one name of a public service of neod's own. */
+	private async publishOwnName(
+		kind: "drop" | "signin",
+		label: string,
+	): Promise<string> {
+		const what = kind === "drop" ? "Drop" : "The sign-in";
 		const checked = DnsLabel.safeParse(label);
 		if (!checked.success)
 			throw new NeoError(
@@ -1548,10 +1848,10 @@ export class CloudflareService {
 				"A name is lowercase letters, digits and dashes, up to 63 characters",
 			);
 		return this.serial(async () => {
-			if (this.rows().some((r) => r.kind === "drop"))
-				throw new NeoError("CONFLICT", "Drop already has a public hostname");
+			if (this.rows().some((r) => r.kind === kind))
+				throw new NeoError("CONFLICT", `${what} already has a public hostname`);
 			const view = await this.addRow({
-				kind: "drop",
+				kind,
 				stackId: null,
 				label: checked.data,
 				service: null,
@@ -1560,7 +1860,7 @@ export class CloudflareService {
 				stackName: null,
 			});
 			if (view.dns !== "ok") {
-				// A foreign DNS record: the row would stay unrouted. Drop does not keep it; the owner picks another name.
+				// A foreign DNS record: the row would stay unrouted. It is not kept; the owner picks another name.
 				const { s, client } = await this.writable(["tunnel_edit", "dns_edit"]);
 				await this.dropRow(this.deps(s, client), this.row(view.id));
 				throw new NeoError(
@@ -1572,14 +1872,13 @@ export class CloudflareService {
 		});
 	}
 
-	/** Removes the Drop name: the tunnel entry first (nothing reaches it), then the record. Nothing happens when there is none. */
-	async unpublishDrop(): Promise<void> {
+	private async unpublishOwnName(kind: "drop" | "signin"): Promise<void> {
 		await this.serial(async () => {
-			const row = this.rows().find((r) => r.kind === "drop");
+			const row = this.rows().find((r) => r.kind === kind);
 			if (!row) return;
 			const { s, client } = await this.writable(["tunnel_edit", "dns_edit"]);
 			await this.dropRow(this.deps(s, client), row);
-			this.o.audit("cloudflare.hostname.remove drop", row.hostname);
+			this.o.audit(`cloudflare.hostname.remove ${kind}`, row.hostname);
 		});
 	}
 
@@ -2132,6 +2431,38 @@ export class CloudflareService {
 
 	// ---- health report ----
 
+	/**
+	 * For the overview, with sign-in to apps on: the public names behind Access where the last report found a rule neod did
+	 * not make, with what it covers. neod checks Cloudflare's pass of its own application itself and refuses what such a
+	 * rule lets through.
+	 */
+	outsideRules(): AttentionItem[] {
+		const report = this.settings().healthReport;
+		if (!report) return [];
+		const rows = new Map(this.rows().map((r) => [r.id, r]));
+		const where = "Cloudflare Zero Trust (Access > Applications)";
+		return report.findings.flatMap((f) => {
+			const row = f.hostnameId ? rows.get(f.hostnameId) : undefined;
+			const access = AccessPolicy.safeParse(row?.access);
+			if (!f.outside || !row?.enabled || access.data?.mode !== "access")
+				return [];
+			const { what } = f.outside;
+			const says = `neod does not let visitors into ${what} without the sign-in of ${row.hostname}'s own application, although a Cloudflare rule of yours covers it.`;
+			return [
+				{
+					id: `cloudflare-outside:${f.id}`.slice(0, 200),
+					level: "warn" as const,
+					title: `${row.hostname}: a Cloudflare rule neod did not make`.slice(
+						0,
+						300,
+					),
+					detail: `${says} Change it in ${where}.`.slice(0, 1000),
+					href: "/settings/cloudflare",
+				},
+			];
+		});
+	}
+
 	/** The last report (a quiet read: nothing is asked of Cloudflare). */
 	healthReport(): HealthReport | null {
 		return this.settings().healthReport;
@@ -2359,6 +2690,15 @@ async function undoApp(
 	appId: string | null,
 ): Promise<void> {
 	if (appId) await access.removeApp(d.access, appId);
+}
+
+/** A redirect to a team's Cloudflare Access: what a visitor who is not signed in gets at a name behind it. */
+function isAccessSignIn(status: number, location: string | null): boolean {
+	if (status < 300 || status > 399 || !location) return false;
+	const to = URL.parse(location);
+	return (
+		to?.protocol === "https:" && to.hostname.endsWith(".cloudflareaccess.com")
+	);
 }
 
 /**

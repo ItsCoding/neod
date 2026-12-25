@@ -129,6 +129,19 @@ export class DesktopIcons {
 		};
 	}
 
+	/**
+	 * The picture held for a route, without waiting for one: for a page that is answered at once. A search starts in the
+	 * background when nothing is held or what is held is old.
+	 */
+	held(route: GatewayRoute): IconPayload | null {
+		if (route.owner.kind === "panel") return null;
+		const entry = this.entryOf(route);
+		if (this.needsSearch(route, entry)) void this.search(route);
+		return entry && entry.fingerprint === fingerprintOf(route)
+			? entry.icon
+			: null;
+	}
+
 	/** The picture for a route, searching for it when nothing is known yet. Null: none, or not a route. */
 	async get(routeId: string): Promise<IconPayload | null> {
 		if (!ROUTE_ID.test(routeId)) return null;

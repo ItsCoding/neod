@@ -70,6 +70,33 @@ const FORGED: string[] = [...IDENTITY, ...ADDRESS, ...CF_ACCESS]
 	.concat(["X-Neo-Listener", "x_neo_listener", "X-Neo-Anything", "X_Neo-Thing"])
 	.map((name) => `${name}: forged`);
 
+/** The other characters a header name may hold. Some servers read each of them like `-` or `_`. */
+const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"];
+/** Names such a server reads as one of the identity names. */
+const otherwiseWritten = [
+	...OTHER_CHARACTERS.map((c) => `Remote${c}User`),
+	"rEMOTE.uSER",
+	"REMOTE~EMAIL",
+	"X.Forwarded~User",
+	"X_Forwarded.Preferred-Username",
+	"X_Forwarded~User",
+	"X-Authentik.Jwt",
+	"X-Auth.Request-Email",
+	"X-Neo.Jwt~Assertion",
+	"Tailscale.User.Login",
+	"Cf-Access.Jwt-Assertion",
+].map((name) => `${name}: forged`);
+/** Names with such a character that are nobody's identity: they arrive. */
+const otherNames = OTHER_CHARACTERS.filter((c) => c !== ".").map(
+	(c) => `Anything${c}Else: kept`,
+);
+/** Caddy's own rule, not neod's: it passes on no name that holds a `.` or a `_`, whoever it would name. */
+const droppedByCaddy = ["google.rpc.debuginfo-bin", "X.Custom", "X_Custom"].map(
+	(name) => `${name}: kept`,
+);
+const ending = (lines: string[], value: string) =>
+	lines.filter((l) => l.endsWith(`: ${value}`));
+
 /** How a CGI-like app reads a header name: no case, and `_` is `-`. */
 const read = (line: string) =>
 	line.slice(0, line.indexOf(":")).toLowerCase().replaceAll("_", "-");
@@ -316,6 +343,32 @@ describe.skipIf(skipRealHost)(
 					expect(neoIn(lines)).toEqual(["X-Neo-Listener: internal"]);
 					expect(addressIn(lines)).toEqual([]);
 				});
+
+		it("an identity name written with other characters is taken away, other names arrive", () => {
+			const sent = [...otherwiseWritten, ...otherNames, ...droppedByCaddy];
+			// without the gateway they all arrive, so that what follows can fail
+			const direct = get(`http://127.0.0.1:${APP_PORT}/`, sent);
+			expect(ending(direct, "forged")).toHaveLength(otherwiseWritten.length);
+			expect(ending(direct, "kept")).toHaveLength(
+				otherNames.length + droppedByCaddy.length,
+			);
+			for (const version of ["--http1.1", "--http2"])
+				for (const name of ["open", "locked"]) {
+					const lines = get(`https://${name}.lab.example.test/`, sent, [
+						version,
+						"--resolve",
+						`${name}.lab.example.test:443:127.0.0.1`,
+					]);
+					expect(ending(lines, "forged"), `${name} ${version}`).toEqual([]);
+					// (compared by name without case: the gateway writes capitals its own way)
+					expect(
+						ending(lines, "kept")
+							.map((l) => l.toLowerCase())
+							.sort(),
+						`${name} ${version}`,
+					).toEqual(otherNames.map((l) => l.toLowerCase()).sort());
+				}
+		});
 
 		// HTTP/1.1 only: HTTP/2 has no capitals in a header name
 		it("home, names in capitals: none of them arrives", () => {

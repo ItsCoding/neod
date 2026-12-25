@@ -108,6 +108,8 @@ const ALL: FeatureId[] = [
 	"docker.tunnel",
 	"updates",
 	"settings.backups",
+	"app-login",
+	"app-login.provider",
 ];
 
 const PAGES = {

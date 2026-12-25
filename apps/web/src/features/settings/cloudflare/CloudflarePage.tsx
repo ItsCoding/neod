@@ -8,6 +8,7 @@ import { useHostInfo } from "@/lib/host";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
 import { firstPage } from "../sections";
+import { LeftPublic } from "../sign-in-outside/LeftPublic";
 import { AccessCard } from "./AccessCard";
 import { AccountCard } from "./AccountCard";
 import { GeneratedConfigCard } from "./GeneratedConfigCard";
@@ -88,6 +89,7 @@ export function CloudflarePage() {
 		<div className="set">
 			<SettingsHead current="cloudflare" />
 			<div className="set-sections">
+				<LeftPublic />
 				{status.isError ? (
 					<Banner
 						kind="error"

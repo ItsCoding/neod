@@ -50,6 +50,12 @@ NEO_DROP_RUN=/run/neo-drop
 NEO_DROP_TMPFILES=/etc/tmpfiles.d/neo-drop.conf
 # The socket Caddy's tunnel server dials for the Drop hostname: neo-drop-public.socket makes it (owner neo-caddy, mode 0600).
 NEO_DROP_PUBLIC_SOCKET=/run/neo-drop-public.sock
+# The public sign-in for apps (stage 74, 74-signin.sh): as Drop's public service, a group, a folder for neo's socket and the socket
+# Caddy dials.
+NEO_SIGNIN_GROUP=neo-signin
+NEO_SIGNIN_RUN=/run/neo-signin
+NEO_SIGNIN_TMPFILES=/etc/tmpfiles.d/neo-signin.conf
+NEO_SIGNIN_PUBLIC_SOCKET=/run/neo-signin-public.sock
 NEO_DROP_DIR=$NEO_STATE/drop
 NEO_DROP_STAGING=$NEO_STATE/drop-staging
 NEO_DROP_MOUNT_ROOT=/drop
@@ -232,9 +238,9 @@ neo_expected_rw_paths() {
 	local extra=""
 	if state_lock_configured; then extra=" -$NEO_UNLOCK_DNS_DIR"; fi
 	if [ "${1:-}" = 1 ]; then
-		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_MEMORY_MOUNT -$NEO_DROP_RUN $NEO_STACKS_DIR$extra"
+		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_MEMORY_MOUNT -$NEO_DROP_RUN -$NEO_SIGNIN_RUN $NEO_STACKS_DIR$extra"
 	else
-		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_MEMORY_MOUNT -$NEO_DROP_RUN$extra"
+		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_MEMORY_MOUNT -$NEO_DROP_RUN -$NEO_SIGNIN_RUN$extra"
 	fi
 }
 
@@ -609,6 +615,14 @@ ensure_drop_runtime_folder() {
 	install -d -m 0755 -o root -g root "${NEO_DROP_TMPFILES%/*}"
 	install -m 0644 -o root -g root "$HERE/tmpfiles/neo-drop.conf" "$NEO_DROP_TMPFILES"
 	systemd-tmpfiles --create "$NEO_DROP_TMPFILES"
+}
+
+# The same for the public sign-in's runtime folder (stage 50 and stage 74).
+ensure_signin_runtime_folder() {
+	getent group "$NEO_SIGNIN_GROUP" >/dev/null || groupadd --system "$NEO_SIGNIN_GROUP"
+	install -d -m 0755 -o root -g root "${NEO_SIGNIN_TMPFILES%/*}"
+	install -m 0644 -o root -g root "$HERE/tmpfiles/neo-signin.conf" "$NEO_SIGNIN_TMPFILES"
+	systemd-tmpfiles --create "$NEO_SIGNIN_TMPFILES"
 }
 
 # A system account with its own group, no shell and no home (the gateway's users; stage 74 needs neo-caddy before stage 75 runs, because

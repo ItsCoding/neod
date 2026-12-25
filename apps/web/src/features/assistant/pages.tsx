@@ -47,6 +47,12 @@ export const assistantPages: AnyPageDef[] = [
 	}),
 	definePage({
 		...row,
+		path: "/assistant/apps",
+		parent: () => "/assistant/settings",
+		render: () => <AssistantRoute pane="apps" />,
+	}),
+	definePage({
+		...row,
 		path: "/assistant/$chatId",
 		validateSearch: validateChatSearch,
 		// the console screen goes up to its chat, a chat to the list

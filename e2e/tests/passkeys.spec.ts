@@ -32,7 +32,7 @@ test.use({
 });
 
 // The sentences of spec section 13 (packages/shared/src/passkeys.ts), as the panel shows them.
-const RUN_CLI = "Run sudo neo device approve on the host.";
+const RUN_CLI = "Run this command on the host, with the code of this page.";
 const PASSKEY_RECOVERY =
 	"Lost your passkey? Sign in on your LAN with your password and code.";
 const PASSWORDLESS_ON =

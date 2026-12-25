@@ -65,7 +65,31 @@ import {
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
-import { appLoginAttention } from "./app-login/attention.js";
+import {
+	assistantLive,
+	createAssistantAccess,
+	judgeStack,
+} from "./app-login/assistant-access.js";
+import {
+	appLoginAttention,
+	assistantAttention,
+	createRefusalCount,
+	signInAttention,
+} from "./app-login/attention.js";
+import { storedClient } from "./app-login/clients.js";
+import { applyGone, goneFileOf } from "./app-login/gone.js";
+import { createGuestSessions } from "./app-login/guest-sessions.js";
+import { createPassKeys } from "./app-login/keys.js";
+import { createOidcClients } from "./app-login/public/clients.js";
+import {
+	createSignInDoor,
+	SIGNIN_PUBLIC_SOCKET,
+} from "./app-login/public/internal-api.js";
+import { createProviderKeys } from "./app-login/public/keys.js";
+import { createSignInLog } from "./app-login/public/log.js";
+import { createPublicPasskeys } from "./app-login/public/passkeys.js";
+import { createRecords } from "./app-login/public/records.js";
+import { publicRouteIdAt } from "./app-login/public-names.js";
 import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
 import { createAppOffload, startOffloadSweep } from "./apps/offload.js";
@@ -79,7 +103,9 @@ import { keyFromSecrets } from "./assistant/runner.js";
 import { readAssistantSettings } from "./assistant/settings.js";
 import { createUsage } from "./assistant/usage.js";
 import { createAssistant } from "./assistant/wiring.js";
+import { signInEvents } from "./auth/attention.js";
 import { writeAudit } from "./auth/audit.js";
+import { rpIdOf } from "./auth/passkeys.js";
 import { RateLimiter } from "./auth/ratelimit.js";
 import { type Session, withoutPlainCookies } from "./auth/sessions.js";
 import { safetyBackups } from "./autoupdate/vm-safety-backups.js";
@@ -303,6 +329,7 @@ import { retrying } from "./retrying.js";
 import { healthStatus } from "./routers/health.js";
 import { appRouter } from "./routers/index.js";
 import { SecretStore } from "./secrets/store.js";
+import { readAlsoAt } from "./settings/also-at.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
@@ -453,6 +480,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			? headerLimit(PANEL_COOKIES)
 			: {}),
 	});
+	// A restore of an older database keeps switched off and removed guests closed: read before anything can write the list.
+	const goneFile = config.features.includes("app-login")
+		? goneFileOf(deps.db)
+		: null;
+	if (goneFile)
+		try {
+			applyGone(deps.db, goneFile, deps.clock());
+		} catch (error) {
+			app.log.error(
+				{ name: error instanceof Error ? error.name : "unknown" },
+				"the list of switched off guests cannot be read: after a restore, switch them off again",
+			);
+		}
 	// Before the first request, so a client on the LAN is not taken for the Internet for a moment at start.
 	app.addHook("onReady", async () => accessService.refresh());
 	let stopAccessTimer: (() => void) | undefined;
@@ -1049,6 +1089,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	let git = deps.services?.git;
 	let cloudflareRef: CloudflareService | undefined = deps.services?.cloudflare;
+	// rules made by hand in Cloudflare beside a public name of neod's, which neod refuses while sign-in to apps is on
+	if (config.features.includes("app-login"))
+		attentionSources.push(() => cloudflareRef?.outsideRules() ?? []);
 	if (stacks && !git && !deps.services?.stacks) {
 		const keys = new DeployKeys(
 			deps.db,
@@ -1665,6 +1708,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					// Desktop-only routes ask neo's service-auth socket; a published panel name of the same site may frame them
 					// (the gateway keeps only the https origins of the zone's site).
 					svcAuthSocket: deps.desktop?.svcAuth?.socket,
+					audienceOf: config.features.includes("app-login")
+						? (route) => storedClient(deps.db, route.owner)?.id ?? null
+						: undefined,
+					publicIdOf: config.features.includes("app-login")
+						? (host, routes) => publicRouteIdAt(deps.db, routes, host)
+						: undefined,
 					// the sign-in host, only while the feature is on
 					appLoginSocket: config.features.includes("app-login")
 						? deps.appLogin?.socket
@@ -1868,6 +1917,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						port: tunnelPort,
 						ingressPort: deps.git.ingress.port,
 						dropSocket: deps.drop?.publicSocket ?? DROP_PUBLIC_SOCKET,
+						...(config.features.includes("app-login") &&
+						config.features.includes("app-login.provider")
+							? {
+									signinSocket:
+										deps.signIn?.publicSocket ?? SIGNIN_PUBLIC_SOCKET,
+								}
+							: {}),
 					}
 				: undefined,
 			// the web address of a machine is published only where the machines feature is wired in
@@ -1994,6 +2050,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			gateway,
 			refreshTunnel: () => published.refreshTunnel(),
+			reapply: async () => gateway?.apply(),
 			api: deps.gateway?.cloudflare?.api ?? CLOUDFLARE_API,
 			certsUrl: deps.cloudflare?.accessCerts,
 			caddyPort: deps.cloudflare?.caddyPort ?? tunnelPort,
@@ -2061,6 +2118,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// the published panel's https origin and Host name, only while publishing is on (S8, R5)
 		const known = cloudflare;
 		const unregister = registerOriginSource(() => known.panelOrigins());
+		app.addHook("onClose", async () => unregister());
+	}
+	{
+		// the addresses `neo gateway also-at` added: read on every request, so the command acts at the next one
+		const unregister = registerOriginSource(() => readAlsoAt(deps.db));
 		app.addHook("onClose", async () => unregister());
 	}
 	// Origins, Host names, transport mode and client address: re-evaluated on every request (S7, S8).
@@ -2399,17 +2461,30 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// The protected apps: the grants, and the service-auth listener Caddy asks, for the Desktop view's desktop-only apps and
 	// for signing in to apps (`app-login`), which needs neither of the desktop features.
 	let serviceGrants = deps.services?.serviceGrants;
+	let assistantAccess = deps.services?.assistantAccess;
 	let desktop = deps.services?.desktop;
+	// the panel changes the pass key through the same object the sign-in signs with
+	let passKeys = deps.services?.passKeys;
 	const desktopOn =
 		config.features.includes("desktop") &&
 		config.features.includes("desktop.services");
 	const appLoginOn = config.features.includes("app-login");
 	if (gateway && !desktop && (desktopOn || appLoginOn)) {
+		// the sign-ins of guests, with the feature only: without it no grant of a guest is live
+		const guestSessions = appLoginOn
+			? createGuestSessions(deps.db, deps.clock)
+			: undefined;
 		serviceGrants ??= new ServiceGrants({
 			clock: deps.clock,
 			routes: () => gateway.routes(),
 			names: () => gateway.names(),
 			isLive: (id) => deps.auth.isActive(id),
+			isGuestLive: (id) => guestSessions?.live(id) ?? false,
+			isAssistantLive: (id) =>
+				appLoginOn &&
+				assistantLive(deps.db, deps.clock(), id, (session) =>
+					deps.auth.isActive(session),
+				),
 			db: deps.db,
 			loginEnabled: () => config.features.includes("app-login"),
 		});
@@ -2417,6 +2492,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const sweeper = setInterval(() => {
 			try {
 				kept.sweep();
+				guestSessions?.sweep();
 			} catch (error) {
 				app.log.warn(
 					{ name: error instanceof Error ? error.name : "unknown" },
@@ -2430,7 +2506,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			headers: IncomingHttpHeaders,
 			ip: string | undefined,
 		) => forceNetwork?.(headers) ?? accessService.classify(ip, "main");
-		const appLogin = appLoginOn
+		passKeys = appLoginOn
+			? createPassKeys(deps.db, secrets, deps.clock)
+			: undefined;
+		// a key that left the list while neod was down, or long after the last pass
+		passKeys?.sweep();
+		const appLogin = passKeys
 			? createAppLogin({
 					db: deps.db,
 					clock: deps.clock,
@@ -2440,11 +2521,122 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					isLive: (id) => deps.auth.isActive(id),
 					session: (cookie, network) => deps.auth.validate(cookie, network),
 					network: networkOfHeaders,
+					passKeys,
+					version: config.version,
+					pictureOf: (route) => desktop?.icons.held(route) ?? null,
+					accessFor: async (id) => (await cloudflareRef?.accessFor(id)) ?? null,
+					upstreamOf: (row) => publishing?.publicUpstream(row) ?? null,
 				})
 			: undefined;
 		if (appLogin) {
-			attentionSources.push(() => appLoginAttention(deps.db, gateway.routes()));
+			assistantAccess = createAssistantAccess({
+				db: deps.db,
+				clock: deps.clock,
+				routes: () => gateway.routes(),
+				names: () => gateway.names(),
+				gateway,
+				grants: kept,
+				isLive: (id) => deps.auth.isActive(id),
+				network: (address) => networkOfHeaders({}, address),
+				stack: judgeStack({
+					containersOf: async (stackId) => {
+						const name = stacks?.store.byId(stackId)?.name;
+						return name && stacks
+							? ((await stacks.get(name))?.containerList ?? null)
+							: null;
+					},
+					docker: deps.host.docker,
+				}),
+			});
+			const leaves = assistantAccess;
+			attentionSources.push(() => assistantAttention(leaves.running()));
+			attentionSources.push(() =>
+				appLoginAttention(
+					deps.db,
+					gateway.routes(),
+					passKeys?.usable(),
+					gateway.applyFailed(),
+					cloudflareRef?.unreadableNames(),
+				),
+			);
 			appLogin.panel(app, (request) => networkOfRequest(request));
+			const signInSocket = config.features.includes("app-login.provider")
+				? deps.signIn?.apiSocket
+				: undefined;
+			if (signInSocket) {
+				const records = createRecords(deps.db, deps.clock);
+				const clients = createOidcClients(
+					deps.db,
+					secrets,
+					deps.clock,
+					records,
+				);
+				const keys = createProviderKeys(deps.db, secrets, deps.clock);
+				// a key that left the list while neod was down
+				keys.sweep();
+				const signInRefusals = createRefusalCount(deps.clock);
+				const signInLog = createSignInLog(deps.db, deps.clock);
+				attentionSources.push(() =>
+					signInAttention(deps.db, {
+						clients,
+						keysUsable: () => keys.usable(),
+						manyRefused: signInRefusals.many,
+					}),
+				);
+				const hostname =
+					deps.signIn?.hostname ??
+					(() => cloudflareRef?.signInHostname() ?? null);
+				const door = createSignInDoor({
+					db: deps.db,
+					clock: deps.clock,
+					hostname,
+					rpId: () => rpIdOf(deps.db),
+					keys,
+					clients,
+					records,
+					log: signInLog,
+					passkeys: createPublicPasskeys(deps.db, {
+						log: signInLog,
+						now: deps.clock,
+						rpId: () => rpIdOf(deps.db),
+						origin: () => {
+							const host = hostname();
+							return host ? `https://${host}` : null;
+						},
+						clients,
+						refused: signInRefusals.note,
+					}),
+					onError: (name) =>
+						app.log.warn({ name }, "a call of the public sign-in failed"),
+				});
+				const sweeper = setInterval(() => {
+					try {
+						records.sweep();
+					} catch (error) {
+						app.log.warn(
+							{ name: error instanceof Error ? error.name : "unknown" },
+							"sweeping sign-in records failed",
+						);
+					}
+				}, 60_000);
+				sweeper.unref();
+				app.addHook("onReady", async () => {
+					// the group of the folder (setgid) is who may open it
+					try {
+						await listenOnSocket(door, signInSocket, 0o660);
+					} catch (error) {
+						// without its folder the public sign-in is not reached; everything else of neod runs
+						app.log.error(
+							{ code: (error as NodeJS.ErrnoException).code },
+							"the socket for the public sign-in could not be opened",
+						);
+					}
+				});
+				app.addHook("onClose", async () => {
+					clearInterval(sweeper);
+					await door.close();
+				});
+			}
 			if (deps.appLogin) {
 				const signIn = await appLogin.signIn();
 				const { socket } = deps.appLogin;
@@ -2465,7 +2657,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				appName: (id) => desktopApps?.titleOf(id),
 				vscodeName: (id) => vscode?.nameOf(id),
 				setStackAuth: publishing
-					? (id, slot, auth) => publishing.setAuth(id, slot, auth)
+					? (id, slot, auth, options) =>
+							publishing.setAuth(id, slot, auth, options)
 					: undefined,
 				probeGet: deps.desktop?.probeGet,
 				iconsDir: deps.desktop?.iconsDir,
@@ -2507,6 +2700,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			const listener = await createServiceAuthApp({
 				grants: kept,
 				login: appLogin?.gate,
+				publicGate: appLogin?.publicGate,
 				network: networkOfHeaders,
 				panelOrigins: () => gateway.framePanelOrigins(),
 				audit: createRefusalAudit(deps.db, deps.clock, "desktop-ticket"),
@@ -3646,6 +3840,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							: undefined,
 				})
 			: undefined);
+	// last, so that what needs a repair stands above what only needs a look
+	attentionSources.push(() => signInEvents(deps.db, deps.clock()));
 	const services: AppServices = {
 		...deps.services,
 		access: accessService,
@@ -3679,6 +3875,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		wallpaper,
 		desktop,
 		serviceGrants,
+		assistantAccess,
+		passKeys,
 		appTargets,
 		desktopApps,
 		stacks,
@@ -3806,6 +4004,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					stepStored: () => memory.scrubAgain(),
 					...(memory.pages && { memoryPages: memory.pages.assist }),
 				}),
+				...(config.features.includes("app-login") && { appLogin: true }),
 				options: deps.assistant,
 			})
 		: undefined;

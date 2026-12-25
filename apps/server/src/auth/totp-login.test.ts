@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { APPROVAL_BUSY } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import {
 	knownDevice,
@@ -253,6 +254,30 @@ describe("login with TOTP on", () => {
 		expect((await fail(() => loginTotp(auth, again, first, IP))).code).toBe(
 			"FORBIDDEN",
 		);
+	});
+
+	test("a recovery code is not used up while another device waits for its approval", async () => {
+		const { auth, recoveryCodes, clock } = await setup();
+		const [first, second] = recoveryCodes as [string, string];
+		/** From a browser neod does not know. */
+		const attempt = async (given: string) => {
+			const from = { ip: IP, network: "lan" as const, secure: true };
+			const step1 = await auth.login({ ...from, password: PASSWORD });
+			if (step1.answer.kind !== "code") throw new Error(step1.answer.kind);
+			return auth.loginTotp({
+				...from,
+				challenge: step1.answer.challenge,
+				code: given,
+			});
+		};
+		expect((await attempt(first)).answer.kind).toBe("approval");
+		await expect(attempt(second)).rejects.toThrow(APPROVAL_BUSY);
+		expect(auth.totp.status().recoveryCodesRemaining).toBe(9);
+		// a button press cannot tell the two apart: it approves neither
+		expect(auth.devices.approve("button")).toBeNull();
+		clock.t += 2 * MIN;
+		expect((await attempt(second)).answer.kind).toBe("approval");
+		expect(auth.totp.status().recoveryCodesRemaining).toBe(8);
 	});
 
 	test("without a valid challenge no code is spent", async () => {

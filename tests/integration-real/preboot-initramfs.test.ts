@@ -19,6 +19,17 @@ const KEY =
 	'command="/neo-preboot/ssh-menu",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleexampleexampleexampleexampleexample user@neo-host';
 
 let kver = "";
+// what the target had before beforeAll installed anything; undefined: beforeAll did not get that far
+let before:
+	| { meta: string; kernels: string[]; rebootWaits: boolean }
+	| undefined;
+
+// the linux-image-* packages dpkg has anything of, half-installed ones and left config files too
+const kernelPackages = () =>
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: dpkg-query format, not a template
+	ok(["dpkg-query", "-W", "-f=${Package}\\n"])
+		.split("\n")
+		.filter((p) => p.startsWith("linux-image-"));
 
 const cp = (from: string, to: string) =>
 	execFileSync("docker", ["cp", from, `${container}:${to}`]);
@@ -67,6 +78,11 @@ describe.skipIf(skipRealHost)(
 				"dropbear-initramfs",
 				`linux-image-${arch}`,
 			]);
+			before = {
+				meta: `linux-image-${arch}`,
+				kernels: kernelPackages(),
+				rebootWaits: run(["test", "-e", "/run/reboot-required"]).status === 0,
+			};
 			if (missing.status !== 0) {
 				const r = run(
 					[
@@ -117,9 +133,34 @@ describe.skipIf(skipRealHost)(
 			sh(
 				"rm -f /etc/initramfs-tools/hooks/neo-preboot /etc/initramfs-tools/scripts/*/neo-preboot",
 			);
-			// the hook is gone: an image built now is an ordinary one again
-			run(["update-initramfs", "-u", "-k", kver], undefined, 10 * MINUTES);
 			sh(`rm -rf ${WORK} /var/tmp/neo-preboot-lib`);
+			if (!before) return;
+			const { meta, kernels, rebootWaits } = before;
+			if (kernels.includes(meta)) {
+				// the hook is gone: an image built now is an ordinary one again
+				run(["update-initramfs", "-u", "-k", kver], undefined, 10 * MINUTES);
+				return;
+			}
+			// The target has no kernel of its own, and updates-apt.test.ts counts on that: what beforeAll brought is purged (not
+			// removed: dpkg-query still knows a package with config files left). The kernel's hooks delete its initramfs.
+			const added = kernelPackages().filter((p) => !kernels.includes(p));
+			if (added.length > 0)
+				ok([
+					"env",
+					"DEBIAN_FRONTEND=noninteractive",
+					"dpkg",
+					"--purge",
+					// a package whose unpacking broke off can be purged too
+					"--force-remove-reinstreq",
+					...added,
+				]);
+			// the kernel's maintainer scripts may have asked for a restart
+			if (!rebootWaits)
+				sh("rm -f /run/reboot-required /run/reboot-required.pkgs");
+			expect(
+				run(["dpkg-query", "-W", meta]).status,
+				`dpkg still knows ${meta}`,
+			).not.toBe(0);
 		}, 15 * MINUTES);
 
 		it(

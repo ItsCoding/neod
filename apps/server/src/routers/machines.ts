@@ -40,6 +40,7 @@ import {
 	NeoError,
 	OriginalDeleteInput,
 	OriginalView,
+	ownerSlotOf,
 	PowerInput,
 	PublicHostname,
 	RenameInput,
@@ -63,6 +64,7 @@ import {
 	WebAddressVerifyInput,
 } from "@neo/shared";
 import { z } from "zod";
+import { guestsWithAccess } from "../app-login/guest-access.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
@@ -88,12 +90,14 @@ import {
 	writeStorageSettings,
 } from "../machines/storage-settings.js";
 import {
+	allowOpening,
 	authedProcedure,
 	consoleShellProcedure,
 	criticalProcedure,
 	router,
 	sessionActive,
 } from "../trpc.js";
+import { publicNameSteps } from "./public-tell.js";
 import { Ok } from "./stub.js";
 
 /** The machine service, or UNAVAILABLE when `machines` is not in the features list. */
@@ -133,6 +137,53 @@ function webAddressOf(ctx: Context) {
 	const web = ctx.services.webAddress;
 	if (!web) throw new NeoError("UNAVAILABLE", "Web addresses are not enabled");
 	return web;
+}
+
+/**
+ * Saves a web address. A desktop-only one that guests have and that is to ask for sign-in lets them in, which takes the
+ * owner's password step. The store of web addresses has no such step, so it is taken here: the rest of the change is saved
+ * first, then the sign-in.
+ */
+async function setWebAddress(ctx: Context, input: WebAddressSetInput) {
+	const web = webAddressOf(ctx);
+	const who = { ...auditActor(ctx), ip: ctx.ip };
+	const gateway = ctx.services.gateway;
+	const route =
+		input.auth === "login" && input.slot !== undefined
+			? gateway
+					?.routesOf("machine", uuidOf(machinesOf(ctx), input.name))
+					.find((r) => ownerSlotOf(r.owner) === input.slot)
+			: undefined;
+	if (
+		!gateway ||
+		route?.auth !== "neo" ||
+		guestsWithAccess(ctx.deps.db, route.owner) === 0
+	)
+		return web.set(input, who);
+	await gateway.assertLoginOffered(route.auth);
+	// beside a public name for anyone a machine takes no sign-in: said before anything is asked or saved
+	// (as of an open address: what this switch itself opens is asked about below, or refused by the save)
+	gateway.confirmSignIn(route, "none");
+	// on another port it is another app, and the guests stay with the old one: then nobody new gets in
+	const stay = "port" in route.upstream && route.upstream.port === input.port;
+	if (stay)
+		gateway.confirmSignIn(route, route.auth, allowOpening(ctx, input.widen));
+	const { auth: _, ...rest } = input;
+	await web.set(rest, who);
+	try {
+		await gateway.setRouteAuth(route.id, "login", { confirmed: stay });
+	} finally {
+		// stored but not live is a change all the same
+		if (gateway.routes().find((r) => r.id === route.id)?.auth === "login")
+			writeAudit(ctx.deps.db, ctx.deps.clock(), {
+				...who,
+				action: `gateway.route.sign-in login${stay ? " widened" : ""}`,
+				target: input.label,
+			});
+	}
+	const saved = web.get(input.name).find((e) => e.slot === input.slot);
+	if (!saved) throw new NeoError("UNAVAILABLE", "The gateway is not set up");
+	return saved;
 }
 
 /**
@@ -1058,20 +1109,16 @@ export const machinesRouter = router({
 		set: authedProcedure
 			.input(WebAddressSetInput)
 			.output(WebAddress)
-			.mutation(({ ctx, input }) =>
-				webAddressOf(ctx).set(input, {
-					...auditActor(ctx),
-					ip: ctx.ip,
-				}),
-			),
+			.mutation(({ ctx, input }) => setWebAddress(ctx, input)),
 		remove: authedProcedure
 			.input(WebAddressRemoveInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
-				await webAddressOf(ctx).remove(input, {
-					...auditActor(ctx),
-					ip: ctx.ip,
-				});
+				await webAddressOf(ctx).remove(
+					input,
+					{ ...auditActor(ctx), ip: ctx.ip },
+					allowOpening(ctx, input.widen),
+				);
 				return { ok: true as const };
 			}),
 		verify: authedProcedure
@@ -1102,15 +1149,19 @@ export const machinesRouter = router({
 			.output(z.array(PublicHostname))
 			.mutation(async ({ ctx, input }) => {
 				const cloudflare = machinePublishingOf(ctx);
-				const view = await cloudflare.addMachineHostname(input.machine, {
-					label: input.label,
-					zone: input.zone,
-					access: input.access,
-					target: input.target,
-					...(input.acknowledgeInfrastructure
-						? { acknowledgeInfrastructure: true }
-						: {}),
-				});
+				const view = await cloudflare.addMachineHostname(
+					input.machine,
+					{
+						label: input.label,
+						zone: input.zone,
+						access: input.access,
+						target: input.target,
+						...(input.acknowledgeInfrastructure
+							? { acknowledgeInfrastructure: true }
+							: {}),
+					},
+					{ allow: allowOpening(ctx, input.widen) },
+				);
 				auditMachine(ctx, "machine.publishing.hostname-add", view.hostname);
 				return namesOfMachine(cloudflare, input.machine);
 			}),
@@ -1121,7 +1172,8 @@ export const machinesRouter = router({
 				const cloudflare = machinePublishingOf(ctx);
 				// before anything is changed: only a machine's own name is edited here
 				const machine = cloudflare.machineNameOfHostname(input.id);
-				const view = await cloudflare.updateHostname(input);
+				const allow = publicNameSteps(ctx, input);
+				const view = await cloudflare.updateHostname(input, { allow });
 				auditMachine(ctx, "machine.publishing.hostname-update", view.hostname);
 				return namesOfMachine(cloudflare, machine);
 			}),
@@ -1134,7 +1186,9 @@ export const machinesRouter = router({
 				const hostname =
 					cloudflare.list().find((h) => h.id === input.id)?.hostname ??
 					input.id;
-				await cloudflare.removeHostname(input.id);
+				await cloudflare.removeHostname(input.id, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditMachine(ctx, "machine.publishing.hostname-remove", hostname);
 				return namesOfMachine(cloudflare, machine);
 			}),

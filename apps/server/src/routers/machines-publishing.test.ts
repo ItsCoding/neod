@@ -20,7 +20,7 @@ import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, publicHostname } from "../db/schema.js";
+import { appPublic, audit, publicHostname } from "../db/schema.js";
 import { Gateway } from "../gateway/service.js";
 import {
 	machineUpstreamCheck,
@@ -251,6 +251,49 @@ describe("machines.hostnames", () => {
 		await expect(
 			caller().machines.hostnames.remove({ id: added?.id ?? "" }),
 		).resolves.toEqual([]);
+	});
+
+	test("removing a name that tells the app is the owner's step, never a token's or the Assistant's", async () => {
+		const [added] = await caller().machines.hostnames.add(ADD);
+		const id = added?.id ?? "";
+		db.insert(appPublic).values({ hostnameId: id, tellApp: true }).run();
+		let confirmed = false;
+		const asked = (over: object = {}) => {
+			const ctx = { ...context(), ...over };
+			Object.assign(ctx.deps.auth, {
+				consumeCritical: () => {
+					if (!confirmed) throw new NeoError("FORBIDDEN", "confirm first");
+					confirmed = false;
+				},
+			});
+			return appRouter.createCaller(ctx).machines.hostnames;
+		};
+		await expect(asked().remove({ id })).rejects.toThrow(/widen: true/);
+		await expect(asked().remove({ id, widen: true })).rejects.toThrow(
+			/confirm first/,
+		);
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(asked(over).remove({ id, widen: true })).rejects.toThrow();
+		expect(confirmed).toBe(true);
+		expect(db.select().from(publicHostname).all()).toHaveLength(1);
+		await asked().remove({ id, widen: true });
+		expect(confirmed).toBe(false);
+		expect(db.select().from(publicHostname).all()).toEqual([]);
+	});
+
+	test("a name that tells the app is listed with the audience of its passes, another is not", async () => {
+		const [added] = await caller().machines.hostnames.add(ADD);
+		const id = added?.id ?? "";
+		const list = () => caller().machines.hostnames.list({ name: "ha" });
+		expect((await list())[0]).not.toHaveProperty("clientId");
+		db.insert(appPublic)
+			.values({ hostnameId: id, tellApp: true, passAudience: "a".repeat(32) })
+			.run();
+		expect((await list())[0]).toMatchObject({
+			tellApp: true,
+			clientId: "a".repeat(32),
+		});
 	});
 
 	test("add needs no web address: the name is saved with its own target, pinned to the machine's address", async () => {

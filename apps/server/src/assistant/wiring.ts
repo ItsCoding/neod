@@ -105,6 +105,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	stepStored?: () => void;
 	/** See `AssistantDeps.chatRemoved`. */
 	chatRemoved?: (chatId: string) => void;
+	/** The feature `app-login` is on: the tools around sign-in with neod are offered. */
+	appLogin?: boolean;
 	options?: AssistantOptions;
 }
 
@@ -201,6 +203,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 		...(deps.memoryNotes && { memoryNotes: deps.memoryNotes }),
 		...(deps.memoryPages && { memoryPages: deps.memoryPages }),
 		...(deps.memoryChanges && { memoryChanges: deps.memoryChanges }),
+		...(deps.appLogin && { appLogin: true }),
 		// The VM tools' own gate is the run's shell gate: every call that types, clicks, runs a command or writes a file goes through it.
 		...(deps.vmDriver && { vm: { driver: deps.vmDriver, shellGate } }),
 	};

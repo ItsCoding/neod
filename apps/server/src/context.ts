@@ -9,11 +9,14 @@ import type { LatestOnly } from "./activity/procs/history-query.js";
 import type { ProcessOverview } from "./activity/procs/overview.js";
 import type { ActivityService } from "./activity/service.js";
 import type { TokenService } from "./api-tokens/service.js";
+import type { AssistantAccess } from "./app-login/assistant-access.js";
+import type { PassKeys } from "./app-login/keys.js";
 import type { AppOffload } from "./apps/offload.js";
 import type { AppService } from "./apps/service.js";
 import type { AppsSettingsService } from "./apps/settings.js";
 import type { AssistantService } from "./assistant/service.js";
 import type { AssistantOptions } from "./assistant/wiring.js";
+import { overPlainHttp } from "./auth/session-transport.js";
 import type { Auth, Session } from "./auth/sessions.js";
 import type { AutoUpdateService } from "./autoupdate/service.js";
 import type { DockerBackupService } from "./backups/docker/service.js";
@@ -243,6 +246,10 @@ export interface AppServices {
 	desktop?: DesktopServices;
 	/** Tickets and grants of desktop-only apps (in memory); present with `desktop`. */
 	serviceGrants?: ServiceGrants;
+	/** The owner's leaves for the Assistant to use an app; present with `app-login` and `gateway`. */
+	assistantAccess?: AssistantAccess;
+	/** The keys that sign the pass apps are told; present with `app-login` and `gateway`. */
+	passKeys?: PassKeys;
 	/** The custom wallpaper's folder (spec 9.8); present with `desktop`. */
 	wallpaper?: WallpaperStore;
 	/** The target check and resolution of custom LAN apps (9.11); present with `gateway`. */
@@ -358,7 +365,7 @@ export interface AppDeps {
 	db: Db;
 	/**
 	 * Whether the NUC has a power button neo-power can read (`findPowerButton` over `/proc/bus/input/devices`; the power milestone
-	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve`.
+	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve <code>`.
 	 */
 	powerButton?: () => boolean;
 	/**
@@ -466,6 +473,15 @@ export interface AppDeps {
 	gateway?: GatewayOptions;
 	/** `NEO_APP_LOGIN_SOCKET`: the socket of the sign-in host (feature `app-login`); without it none is started. */
 	appLogin?: { socket: string };
+	/** Sign in from outside (`app-login.provider`). */
+	signIn?: {
+		/** The socket neo-signin-public asks; without one nothing listens. */
+		apiSocket?: string;
+		/** neo-signin-public's own socket, where the tunnel sends the public name (default /run/neo-signin-public.sock). */
+		publicSocket?: string;
+		/** The public name the sign-in is published under; null or absent: none yet, and the public part serves nothing. */
+		hostname?: () => string | null;
+	};
 	/** The Desktop view: the service-auth listener Caddy asks for every request of a desktop-only app, and test seams. */
 	desktop?: {
 		/** `NEO_SVC_AUTH_SOCKET`; without it no listener is started (tests call the service directly). */
@@ -620,6 +636,8 @@ export interface Context {
 	apiToken?: { id: string; name: string };
 	/** Whether this request's session cookie is the Secure `__Host-` one. */
 	secureCookie: boolean;
+	/** `overPlainHttp` of this request: the page's address and the client's. */
+	plainHttp?: boolean;
 	/** Bytes written to this request's WebSocket that the peer has not taken yet; absent on a plain HTTP request. */
 	backlog?: () => number;
 	/** Throws unless this is a plain HTTP request: a WebSocket has no response headers to set a cookie on. */
@@ -692,6 +710,7 @@ export function contextFor(
 				policy.allowedOrigins(),
 				origin,
 			),
+			plainHttp: overPlainHttp(origin, ip),
 			...("bufferedAmount" in res
 				? { backlog: () => (res as { bufferedAmount: number }).bufferedAmount }
 				: {}),

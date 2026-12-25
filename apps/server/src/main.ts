@@ -105,6 +105,12 @@ const Env = z.object({
 		.string()
 		.regex(/^\/[A-Za-z0-9._/-]{1,200}\.sock$/)
 		.optional(),
+	// The unix socket neo-signin-public talks to (mode 0660; its group comes from the folder). On the real host it is
+	// /run/neo-signin/api.sock; elsewhere nothing listens unless this is set. Only with the feature `app-login.provider`.
+	NEO_SIGNIN_API_SOCKET: z
+		.string()
+		.regex(/^\/[A-Za-z0-9._/-]{1,200}\.sock$/)
+		.optional(),
 	// The unix socket of neo-drop-public (neo-drop-public.socket makes it): Caddy's tunnel server sends the Drop hostname there.
 	NEO_DROP_PUBLIC_SOCKET: z
 		.string()
@@ -665,6 +671,12 @@ const app = await createApp({
 				}
 			: undefined,
 	appLogin: { socket: env.NEO_APP_LOGIN_SOCKET },
+	// no name is published yet, so the public part is told there is nothing to serve
+	signIn: {
+		apiSocket:
+			env.NEO_SIGNIN_API_SOCKET ??
+			(env.NEO_HOST === "real" ? "/run/neo-signin/api.sock" : undefined),
+	},
 	// The listener Caddy asks about every request of a desktop-only app; the gateway's configuration dials the same socket.
 	desktop: {
 		svcAuth: { socket: env.NEO_SVC_AUTH_SOCKET },

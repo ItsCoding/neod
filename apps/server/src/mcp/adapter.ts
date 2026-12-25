@@ -32,13 +32,16 @@ import { appRouter } from "../routers/index.js";
 // and runs the tool with a token `ToolCtx` whose router caller is the owner's, so every guard of the routers still applies.
 
 /**
- * The tools that only make sense in a chat, never offered over MCP (spec 4.3): the web gate and the computer toolset. The
- * tools of Memory are not named here: they are refused by what they are (`isMemoryTool`), so that a new one is too.
+ * The tools that only make sense in a chat, never offered over MCP (spec 4.3): the web gate, the computer toolset, and the use
+ * of an app the owner allowed for one conversation. The tools of Memory are not named here: they are refused by what they are
+ * (`isMemoryTool`), so that a new one is too.
  */
 export const MCP_EXCLUDED: readonly string[] = [
 	"web_access",
 	"computer",
 	"machine_use",
+	"app_list",
+	"app_request",
 ];
 
 /**
