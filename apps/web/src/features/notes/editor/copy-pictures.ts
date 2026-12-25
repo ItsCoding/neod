@@ -29,8 +29,29 @@ const isPicture = (node: CopyNode): boolean =>
 export const hasOwnPicture = (nodes: readonly CopyNode[]): boolean =>
 	nodes.some((n) => isPicture(n) || hasOwnPicture(n.children ?? []));
 
+const isDrawn = (node: CopyNode): boolean =>
+	["inline_equation", "equation", "tabs", "callout"].includes(
+		node.type ?? "",
+	) ||
+	(node.type === "code_block" && node.lang === "mermaid");
+
+/**
+ * Whether the copy is made here and not from what the editor shows: there are own pictures, or something whose drawing is
+ * not its text (a formula, a diagram, tabs, a box).
+ */
+export const needsOwnCopy = (nodes: readonly CopyNode[]): boolean =>
+	nodes.some(
+		(n) => isPicture(n) || isDrawn(n) || needsOwnCopy(n.children ?? []),
+	);
+
+const rawText = (node: CopyNode): string =>
+	node.text ?? (node.children ?? []).map(rawText).join("");
+
+/** A formula in a line reads "$…$", as it is written in other programs. */
 const plainText = (node: CopyNode): string =>
-	node.text ?? (node.children ?? []).map(plainText).join("");
+	node.type === "inline_equation"
+		? `$${rawText(node)}$`
+		: (node.text ?? (node.children ?? []).map(plainText).join(""));
 
 /** A name inside `[Image: ...]`: one line, no square brackets. */
 function label(name: string): string {
@@ -52,7 +73,9 @@ function link(href: string): string | null {
 }
 
 const isBlock = (node: CopyNode) =>
-	node.text === undefined && node.type !== "a";
+	node.text === undefined &&
+	node.type !== "a" &&
+	node.type !== "inline_equation";
 
 const MARKS: [string, string][] = [
 	["bold", "strong"],
@@ -89,6 +112,10 @@ export function buildCopy(
 
 	const inline = (nodes: readonly CopyNode[], parent: Node) => {
 		for (const node of nodes) {
+			if (node.type === "inline_equation") {
+				element("code", parent, plainText(node));
+				continue;
+			}
 			if (node.text === undefined) {
 				const href = node.type === "a" ? link(node.url ?? "") : null;
 				const target = href ? element("a", parent) : parent;
@@ -177,6 +204,30 @@ export function buildCopy(
 			return;
 		}
 		switch (node.type) {
+			case "equation": {
+				const tex = `$$${rawText(node)}$$`;
+				element("code", element("p", parent), tex);
+				lines.push(tex);
+				return;
+			}
+			case "tab_title":
+				element("strong", element("p", parent), rawText(node));
+				lines.push(rawText(node));
+				return;
+			case "callout": {
+				const kind = String(node.variant ?? "");
+				if (!kind) break;
+				const name = kind.charAt(0).toUpperCase() + kind.slice(1);
+				const box = element("div", parent);
+				element("b", element("p", box), name);
+				lines.push(name);
+				if (children.some(isBlock)) inside(children, box);
+				else {
+					inline(children, element("p", box));
+					lines.push(...plainText(node).split("\n"));
+				}
+				return;
+			}
 			case "hr":
 				element("hr", parent);
 				lines.push("");

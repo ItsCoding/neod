@@ -63,6 +63,16 @@ async function open(
 			});
 		},
 		text: () => doc.ydoc.get("content", Y.XmlText).toString(),
+		/** An element with a text of its own, as a formula or the name of a tab is stored. */
+		embed(type: string, words: string) {
+			act(() => {
+				const content = doc.ydoc.get("content", Y.XmlText);
+				const element = new Y.XmlText();
+				element.setAttribute("type", type);
+				element.insert(0, words);
+				content.insertEmbed(content.length, element);
+			});
+		},
 		/** The tab is closed, reloaded or crashes: nothing of it runs any more. */
 		kill() {
 			provider.destroy();
@@ -261,5 +271,18 @@ describe("text typed without a connection", () => {
 		await wait();
 		expect(localStorage.length).toBe(0);
 		tab.kill();
+	});
+});
+
+describe("text of drawn things typed without a connection", () => {
+	it("is in the words that are kept: a formula's source and a tab's name", async () => {
+		const tab = await open();
+		await wait();
+		lose();
+		tab.embed("equation", "a^2+b^2");
+		tab.embed("tab_title", "build-vm");
+		await wait(500);
+		expect(unsentText(NOTE)).toContain("a^2+b^2");
+		expect(unsentText(NOTE)).toContain("build-vm");
 	});
 });
