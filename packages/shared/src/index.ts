@@ -60,6 +60,7 @@ export * from "./memory-agent-files.js";
 export * from "./memory-diff.js";
 export * from "./memory-facts.js";
 export * from "./memory-forecast.js";
+export * from "./memory-notes.js";
 export { withoutSecretOutputs } from "./memory-outputs.js";
 export * from "./memory-quote.js";
 export {
