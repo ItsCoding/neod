@@ -14,11 +14,31 @@ import type {
 	HelloRequest,
 	MemoryActivityEvent,
 	MemoryAnswer,
+	MemoryNoteInput,
 	MemoryRow,
+	MemorySummaryInput,
+	NoteStatusRequest,
+	NotesRequest,
 	RowsRequest,
 } from "./memory.js";
 import { prepareRow, splitRow, tildePath, titleOf } from "./memory-rows.js";
 import { valueCutter } from "./memory-values.js";
+import { pauseBegins, pauseEnds, waitingStatus } from "./note-status.js";
+import {
+	changeNotes,
+	collect,
+	dropAllNotes,
+	forgetRows,
+	type Noting,
+	newNoting,
+	noteKeys,
+	older,
+	readNotes,
+	type StoredNotes,
+	switchedOn,
+	uncovered,
+	unsentNotes,
+} from "./note-store.js";
 import {
 	type LogFile,
 	logFiles,
@@ -113,6 +133,8 @@ export interface Runtime {
 	trees: Remembered;
 	/** Projects whose owner was told that a `.env` cannot be read. */
 	warned: Set<string>;
+	/** The running notes of this process. */
+	noting: Noting;
 	timer?: { cancel: () => void };
 }
 
@@ -134,6 +156,7 @@ export const newRuntime = (config: Config): Runtime => ({
 	near: new Map(),
 	trees: new Map(),
 	warned: new Set(),
+	noting: newNoting(),
 });
 
 // ------------------------------------------------------------------------------------------------------------- requests
@@ -307,13 +330,17 @@ export async function post(
 		| "remember"
 		| "mcp"
 		| "activity"
-		| "counts",
+		| "counts"
+		| "notes"
+		| "note-status",
 	body:
 		| HelloRequest
 		| AnswerRequest
 		| RowsRequest
 		| ActivityRequest
 		| CountsRequest
+		| NotesRequest
+		| NoteStatusRequest
 		| Record<string, unknown>,
 ): Promise<Reply> {
 	if (rt.refused || !(await mayLeave($))) return { why: "blocked" };
@@ -569,6 +596,11 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 	const noted = new Set(
 		rt.activityMissing ? [] : (await queued($)).map((item) => item.localId),
 	);
+	// and those with a note that waits
+	for (const key of await noteKeys($)) {
+		const entry = await readNotes($, key);
+		if (entry && unsentNotes(entry)) noted.add(entry.localId);
+	}
 	const list: Project[] = [];
 	for (const project of all)
 		if (
@@ -587,6 +619,39 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 	return list.slice(0, FOLDERS_MAX);
 }
 
+/**
+ * Whether this computer writes running notes, as neod says it now: `forMs`, how long it has, or null. Once it does not,
+ * what waits is dropped.
+ */
+async function heardNotes(
+	$: Api,
+	rt: Runtime,
+	forMs: number | null,
+): Promise<void> {
+	rt.noting.on = forMs !== null;
+	if (forMs !== null)
+		return switchedOn(rt.noting, (await $.clock.now()) - forMs);
+	forgetRows(rt.noting);
+	await dropAllNotes($);
+	// nothing is paused where nothing is written
+	await pauseEnds($);
+}
+
+/** The pauses and the numbers of the calls, after the notes; what neod has is forgotten. */
+async function sendNoteStatus($: Api, rt: Runtime): Promise<Reply["why"]> {
+	const waiting = await waitingStatus($);
+	if (!waiting) return "ok";
+	const reply = await post($, rt, "note-status", waiting.request);
+	// a neod that does not know it (404) gets none of it
+	const taken =
+		reply.why === "ok" ||
+		reply.why === "rejected" ||
+		(reply.why === "away" && reply.status === 404);
+	if (!taken) return reply.why;
+	await waiting.sent();
+	return "ok";
+}
+
 /** Tells neod the folders and takes over its answers; then gives it those it has not had. */
 export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	const list = await named($, rt);
@@ -601,6 +666,13 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
 	await heardCounts($, reply.data.countNo === true);
+	const { runningNotes, notesFor } = reply.data;
+	// without the moment nothing tells an older conversation apart: nothing is noted then
+	await heardNotes(
+		$,
+		rt,
+		runningNotes === true && typeof notesFor === "number" ? notesFor : null,
+	);
 	const answersIn = (value: unknown): HelloProject[] =>
 		(Array.isArray(value) ? value : [])
 			.map(heard)
@@ -1271,6 +1343,16 @@ async function sendFile(
 					final ? 0 : undefined,
 				);
 				if (outcome !== "ok") return outcome;
+				// what neod has of this session may be written of: it went through the gate
+				if (file.current && rt.noting.on && rt.interactive)
+					if (mine.store === "keep")
+						collect(
+							rt.noting,
+							file.session,
+							file.lane ?? "",
+							rows.filter(sendable).map(rowOf),
+							Math.max(rt.started, rt.noting.since),
+						);
 				rows = [];
 				bytes = 0;
 			}
@@ -1628,6 +1710,141 @@ async function sendCounts($: Api, rt: Runtime): Promise<Reply["why"]> {
 	return "ok";
 }
 
+// ----------------------------------------------------------------------------------------------------------- running notes
+
+/** For so long a note waits for neod, and a session for its summary. */
+const NOTES_KEPT_MS = 7 * 86_400_000;
+const NOTES_PER_REQUEST = 20;
+/** A session that wrote nothing for this long is taken to be over. */
+const NOTES_OVER_MS = 600_000;
+
+const noteInput = (note: MemoryNoteInput): MemoryNoteInput => ({
+	id: note.id,
+	at: note.at,
+	kind: note.kind,
+	title: note.title,
+	text: note.text,
+	...(note.files ? { files: note.files } : {}),
+	...(note.agent ? { agent: note.agent } : {}),
+	...(note.first ? { first: note.first } : {}),
+	...(note.last ? { last: note.last } : {}),
+});
+
+const notesRequest = (
+	entry: StoredNotes,
+	yesAt: number | undefined,
+	notes: MemoryNoteInput[],
+	summary: MemorySummaryInput | undefined,
+): NotesRequest => ({
+	v: 1,
+	localId: entry.localId,
+	session: entry.session,
+	...(yesAt === undefined ? {} : { yesAt }),
+	...(notes.length > 0 ? { notes: notes.map(noteInput) } : {}),
+	...(summary
+		? {
+				summary: {
+					id: summary.id,
+					at: summary.at,
+					asked: summary.asked,
+					done: summary.done,
+					learned: summary.learned,
+					next: summary.next,
+				},
+			}
+		: {}),
+});
+
+/**
+ * One session's waiting notes and summary, in order, after its rows. What neod confirmed is marked; the entry goes once
+ * nothing more will be made of it. Nothing is sent twice: neod takes an id once.
+ */
+async function sendNotesOf(
+	$: Api,
+	rt: Runtime,
+	key: string,
+	current: string,
+): Promise<Reply["why"]> {
+	const entry = await readNotes($, key);
+	if (!entry) return "ok";
+	const project = (await loadProjects($))[entry.localId];
+	const now = await $.clock.now();
+	// the folder is not answered Yes any more, or under another Yes: none of it goes
+	if (
+		project?.answer !== "yes" ||
+		entry.yesAt !== project.yesAt ||
+		older(rt.noting, entry) ||
+		now - entry.at > NOTES_KEPT_MS
+	) {
+		await $.store.delete(key);
+		return "ok";
+	}
+	const grant = grantOf(project, rt.server.get(entry.localId), now);
+	if (grant?.store !== "keep") return "ok";
+	const waiting = entry.notes.filter((note) => !note.sent);
+	let summary = entry.summary?.sent ? undefined : entry.summary;
+	for (let from = 0; from < waiting.length || summary; ) {
+		const notes = waiting.slice(from, from + NOTES_PER_REQUEST);
+		from += notes.length;
+		const last = from >= waiting.length;
+		const request = notesRequest(
+			entry,
+			grant.yesAt,
+			notes,
+			last ? summary : undefined,
+		);
+		const reply = await post($, rt, "notes", request);
+		// neod has no rows of this session yet: they go first, the notes next time
+		if (reply.why === "away" && reply.status === 409) return "ok";
+		if (reply.why !== "ok" && reply.why !== "rejected") return reply.why;
+		const data = reply.why === "ok" ? reply.data : {};
+		if (data.off === true) {
+			await heardNotes($, rt, null);
+			return "ok";
+		}
+		if (data.stop === true) {
+			await $.store.delete(key);
+			return "ok";
+		}
+		const sent = new Set(notes.map((note) => note.id));
+		const summaryId = request.summary?.id;
+		await changeNotes($, entry.localId, entry.session, (stored) => {
+			if (data.gone === true) {
+				// the owner deleted the conversation: what was written goes, and nothing more is
+				stored.gone = true;
+				stored.notes = [];
+				delete stored.summary;
+				delete stored.asks;
+				return;
+			}
+			for (const note of stored.notes) if (sent.has(note.id)) note.sent = true;
+			if (stored.summary && stored.summary.id === summaryId)
+				stored.summary.sent = true;
+		});
+		if (data.gone === true) return "ok";
+		if (last) summary = undefined;
+	}
+	const left = await readNotes($, key);
+	if (
+		left &&
+		left.session !== current &&
+		(left.ended || now - left.at > NOTES_OVER_MS) &&
+		(left.gone || (!unsentNotes(left) && !uncovered(left)))
+	)
+		await $.store.delete(key);
+	return "ok";
+}
+
+async function sendNotes($: Api, rt: Runtime): Promise<Reply["why"]> {
+	if (!rt.noting.on) return "ok";
+	const current = await $.session.id();
+	for (const key of (await noteKeys($)).sort()) {
+		const why = await sendNotesOf($, rt, key, current);
+		if (why !== "ok") return why;
+	}
+	return "ok";
+}
+
 async function once($: Api, rt: Runtime): Promise<void> {
 	if (rt.refused || !(await mayLeave($))) return;
 	if (!(await claim($, rt.owner))) return later($, rt, BACKOFF_MS[0] as number);
@@ -1676,10 +1893,25 @@ async function once($: Api, rt: Runtime): Promise<void> {
 			}
 		}
 		await noteWaits($, rt, waits, true);
+		const notes = await sendNotes($, rt);
+		if (notes === "away") {
+			away = true;
+			return;
+		}
+		if (notes === "wait") return later($, rt, 0);
+		// neod is reached again
+		await pauseEnds($, "away");
+		const told = await sendNoteStatus($, rt);
+		if (told === "away") {
+			away = true;
+			return;
+		}
+		if (told === "wait") return later($, rt, 0);
 		rt.failures = 0;
 	} finally {
 		await release($, rt.owner);
 		if (away) {
+			if (rt.noting.on) await pauseBegins($, "away");
 			const delay = BACKOFF_MS[Math.min(rt.failures, BACKOFF_MS.length - 1)];
 			rt.failures++;
 			await later($, rt, delay as number);
@@ -1704,6 +1936,7 @@ export async function send($: Api, rt: Runtime): Promise<void> {
 	} finally {
 		rt.running = false;
 	}
+	rt.noting.sent?.();
 }
 
 /** Sends after a pause, not before neod wants to be asked again; a new call replaces the one that waits. */

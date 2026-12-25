@@ -39,6 +39,9 @@ import { seal, unseal } from "./seal.js";
 export const NOTES_PER_SESSION = 500;
 /** The most notes one computer adds in 24 hours. */
 export const NOTES_PER_DAY = 1000;
+/** How many of a project's sessions and notes a new session is told of. */
+const TOLD_SESSIONS = 3;
+const TOLD_NOTES = 20;
 const DAY_MS = 86_400_000;
 /** How many decisions are written down in one call. */
 const PIECE = 10_000;
@@ -92,6 +95,11 @@ export interface RunningNotes {
 		summary: MemoryRunningSummary | null;
 		notes: MemoryNote[];
 	};
+	/** The newest summaries and notes of a project, of the computers `may` names: what a session is told at its start. */
+	recent(
+		project: string,
+		may: (device: string) => boolean,
+	): { summaries: MemoryRunningSummary[]; notes: MemoryNote[] };
 	/** What there is, without a word of it. */
 	refs(): { notes: NoteRef[]; summaries: NoteRef[] };
 	/** Every note and summary, for the export. */
@@ -437,6 +445,38 @@ export function createRunningNotes(deps: {
 					.orderBy(asc(memoryRunningNote.at), asc(memoryRunningNote.createdAt))
 					.all()
 					.flatMap((row) => noteOf(row) ?? []),
+			};
+		},
+		recent(project, may) {
+			const newest = <T extends Note | Summary>(
+				table: typeof memoryRunningNote | typeof memoryRunningSummary,
+				most: number,
+			): T[] => {
+				const devices = db
+					.selectDistinct({ id: table.deviceId })
+					.from(table)
+					.where(eq(table.projectId, project))
+					.all()
+					.map((row) => row.id)
+					.filter(may);
+				if (devices.length === 0) return [];
+				return db
+					.select()
+					.from(table)
+					.where(
+						and(eq(table.projectId, project), inArray(table.deviceId, devices)),
+					)
+					.orderBy(desc(table.at))
+					.limit(most)
+					.all() as T[];
+			};
+			return {
+				summaries: newest<Summary>(memoryRunningSummary, TOLD_SESSIONS).flatMap(
+					(row) => summaryOf(row) ?? [],
+				),
+				notes: newest<Note>(memoryRunningNote, TOLD_NOTES).flatMap(
+					(row) => noteOf(row) ?? [],
+				),
 			};
 		},
 		refs() {

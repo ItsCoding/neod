@@ -13,6 +13,7 @@ import type { Decision, DecisionLog } from "./decisions.js";
 import { MemoryLater } from "./errors.js";
 import { monthsBefore } from "./keep.js";
 import type { RawSession, RawStore } from "./raw-store.js";
+import type { NoteStatus } from "./running/status.js";
 
 // Deleting for good. Every deletion is noted first, in the list of decisions (ids only), all of it before anything goes: what
 // was noted goes, if not now then at the next round or start (and again after a restore). Then, in small steps: whatever
@@ -114,6 +115,8 @@ export function createRemoval(deps: {
 	clock: () => number;
 	/** What computers reported about their work: it goes with the same words as the conversations, but for an age. */
 	activity?: Pick<Activity, "remove" | "removeCounts">;
+	/** The numbers computers gave about their running notes go with what they reported. */
+	noteStatus?: Pick<NoteStatus, "forget">;
 	/** Facts and what waits. The keep time leaves facts and only says which conversations it took. */
 	drawn?: Drawn;
 	/** The shared folder: what computers wrote there goes like what they reported. */
@@ -429,6 +432,7 @@ export function createRemoval(deps: {
 					const at = clock();
 					note([{ kind: "activity", what, at }]);
 					deps.activity.remove(what, at);
+					deps.noteStatus?.forget(what, at);
 				}
 				const size = await deleteByOwner(what);
 				await eraseShared(what);

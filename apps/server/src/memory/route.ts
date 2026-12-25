@@ -7,7 +7,10 @@ import {
 	type HelloReply,
 	HelloRequest,
 	MEMORY_BODY_MAX,
+	MEMORY_TOLD_MAX,
 	type MemoryTimelineSettings,
+	type NoteStatusReply,
+	NoteStatusRequest,
 	type NotesReply,
 	NotesRequest,
 	type RememberReply,
@@ -25,7 +28,7 @@ import type { ApiTokenRow, TokenService } from "../api-tokens/service.js";
 import { writeAudit } from "../auth/audit.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
-import { memorySession } from "../db/schema.js";
+import { memoryDevice, memorySession } from "../db/schema.js";
 import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
 import type { Counts } from "./activity/counts.js";
@@ -39,11 +42,12 @@ import { type Facts, factDevice } from "./facts/store.js";
 import type { ClaudeMemImport } from "./import/claude-mem.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
+import type { NoteStatus } from "./running/status.js";
 import type { RunningNotes } from "./running/store.js";
 import { deviceScope, shownName, showsFrom } from "./search.js";
-import { summaryFor } from "./summary.js";
+import { summaryFor, toldNotes } from "./summary.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,summary,remember,mcp,activity,counts}`. Like
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,note-status,summary,remember,mcp,activity,counts}`. Like
 // `/mcp` it is served on the panel's own app only, never on the tunnel ingress app, and only when Caddy on loopback says the
 // request came in on the internal listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
@@ -55,6 +59,7 @@ const NAMES = [
 	"answer",
 	"rows",
 	"notes",
+	"note-status",
 	"summary",
 	"remember",
 	"mcp",
@@ -152,8 +157,14 @@ export interface MemoryRouteDeps {
 	gone(device: string, session: string): boolean;
 	/** Whether this computer is to write running notes now. */
 	writesNotes(device: string): boolean;
-	/** Where its notes and summaries go. */
-	running: Pick<RunningNotes, "add">;
+	/** Since when: nothing written before is noted. */
+	notesSince(device: string): number;
+	/** Whether anybody writes them: then a session is told of the recent ones at its start. */
+	notesOn(): boolean;
+	/** Where what a computer says of its notes' pauses and calls goes. */
+	status: Pick<NoteStatus, "add">;
+	/** Where its notes and summaries go, and where a session's start takes them from. */
+	running: Pick<RunningNotes, "add" | "recent">;
 	/** The import of claude-mem; without it there is none. */
 	claudeMem?: Pick<ClaudeMemImport, "wanted" | "receive">;
 	/** Rows of this session were stored (the search index listens). */
@@ -263,7 +274,10 @@ export function registerMemoryRoute(
 			projects: heard,
 			...(others.length > 0 && { others }),
 			...(deps.counts.counting(device.id) && { countNo: true }),
-			...(deps.writesNotes(device.id) && { runningNotes: true }),
+			...(deps.writesNotes(device.id) && {
+				runningNotes: true,
+				notesFor: Math.max(0, clock() - deps.notesSince(device.id)),
+			}),
 			...(wanted && { claudeMem: wanted }),
 		} satisfies HelloReply);
 	}
@@ -321,16 +335,59 @@ export function registerMemoryRoute(
 		const found = projects.approved(device.id, request.data.localId);
 		if (!found) return reply.send({ text: "" } satisfies SummaryReply);
 		const scope = deviceScope(db, projects, device.id);
+		const project = { id: found.id, name: shownName(scope, found) };
+		const tag = randomBytes(6).toString("hex");
+		const zone = deps.zone?.();
+		const text = summaryFor(
+			deps.facts,
+			project,
+			tag,
+			(fact) => showsFrom(scope, found.id, factDevice(fact), "fact"),
+			zone,
+		);
+		// running notes are of the conversations: for a folder answered Yes only
+		const gate = projects.gate(device.id, request.data.localId);
+		const notes =
+			gate.allowed && gate.store === "keep" && deps.notesOn()
+				? toldNotes(
+						deps.running.recent(found.id, (from) =>
+							showsFrom(scope, found.id, from),
+						),
+						project,
+						tag,
+						computerName,
+						MEMORY_TOLD_MAX - text.length - 1,
+						zone,
+					)
+				: "";
 		return reply.send({
-			text: summaryFor(
-				deps.facts,
-				{ id: found.id, name: shownName(scope, found) },
-				randomBytes(6).toString("hex"),
-				(fact) => showsFrom(scope, found.id, factDevice(fact)),
-				deps.zone?.(),
-			),
+			text,
 			project: found.id,
+			...(notes && { notes }),
 		} satisfies SummaryReply);
+	}
+
+	/** Numbers and fixed words about a computer's running notes: of folders neod takes from, else of no folder. */
+	function noteStatus(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = NoteStatusRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		return reply.send(
+			deps.status.add(
+				device.id,
+				request.data,
+				(localId) => projects.approved(device.id, localId)?.id,
+			) satisfies NoteStatusReply,
+		);
+	}
+
+	function computerName(id: string): string {
+		return (
+			db
+				.select({ name: memoryDevice.name })
+				.from(memoryDevice)
+				.where(eq(memoryDevice.id, id))
+				.get()?.name ?? "a computer that is gone"
+		);
 	}
 
 	function remember(body: unknown, device: DeviceRow, reply: FastifyReply) {
@@ -400,6 +457,7 @@ export function registerMemoryRoute(
 				deviceScope(db, projects, device.id),
 				found.id,
 				factDevice(made.fact),
+				"fact",
 			);
 		return reply.send({
 			id: hidden ? null : (made.fact?.id ?? null),
@@ -742,6 +800,7 @@ export function registerMemoryRoute(
 							return await notes(body, device, token, reply);
 						if (name === "import")
 							return await importBatch(body, device, token, reply);
+						if (name === "note-status") return noteStatus(body, device, reply);
 						if (name === "mcp") {
 							if (!deps.mcp) return refuse(reply, 404, "not-found");
 							reply.hijack();

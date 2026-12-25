@@ -17,6 +17,61 @@ export interface MemoryRow {
 	typed?: true;
 }
 
+/** One note as this computer writes it (packages/shared/src/memory-notes.ts). */
+export interface MemoryNoteInput {
+	id: string;
+	at: number;
+	kind: "change" | "found" | "decision" | "problem" | "how-it-works";
+	title: string;
+	text: string;
+	files?: string[];
+	agent?: string;
+	first?: string;
+	last?: string;
+}
+
+export interface MemorySummaryInput {
+	id: string;
+	at: number;
+	asked: string;
+	done: string;
+	learned: string;
+	next: string;
+}
+
+export interface NotesRequest {
+	v: 1;
+	localId: string;
+	session: string;
+	yesAt?: number;
+	notes?: MemoryNoteInput[];
+	summary?: MemorySummaryInput;
+}
+
+/** Why running notes are paused or stopped (packages/shared/src/memory-notes.ts). */
+export type MemoryNoteWhy =
+	"plan" | "limited" | "busy" | "failing" | "away" | "refused" | "model";
+
+/** Numbers and fixed words only. `ago`, `lasts`: in milliseconds. */
+export interface NoteStatusRequest {
+	v: 1;
+	calls: {
+		id: string;
+		localId: string;
+		ago: number;
+		input: number;
+		output: number;
+		plan: boolean;
+	}[];
+	pauses: {
+		id: string;
+		localId?: string;
+		why: MemoryNoteWhy;
+		ago: number;
+		lasts?: number;
+	}[];
+}
+
 export interface HelloRequest {
 	v: 1;
 	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];

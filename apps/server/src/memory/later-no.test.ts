@@ -1,0 +1,316 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type {
+	MemoryAnswer,
+	MemoryConversationNotes,
+	MemoryProjectSummary,
+} from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	AT,
+	type MemoryApp,
+	message,
+	startMemoryApp,
+} from "../../test/memory-app.js";
+
+// The owner's rule for a later answer, at every door through which neod gives something to Claude Code: once a computer's
+// answer for a project is No, nothing that came from it goes to any computer; "Only facts" gives its facts and no words of
+// its conversations. What the owner typed in neod always goes, and the owner finds everything. Made-up content only; every
+// thing a computer gave carries its own word, so that one that slips through is seen.
+
+let dir: string;
+let app: MemoryApp;
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "neo-memory-later-no-"));
+	app = await startMemoryApp(join(dir, "memory"));
+});
+afterEach(async () => {
+	await app.h.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const REPOSITORY = "https://git.example.com/u/garden";
+
+/** What is a fact of the first computer: given while it says Yes or Only facts. */
+const FACTS = ["ALDERFACT", "BIRCHSAID"];
+/** What is words of its conversations: given while it says Yes, and only then. */
+const WORDS = [
+	"CEDARROW",
+	"DOGWOODTITLE",
+	"ELMNOTE",
+	"FIRSUMMARY",
+	"GINKGOCOMMIT",
+];
+/** What always goes: typed in neod, and what the asking computer gave itself. */
+const ALWAYS = ["HAZELOWNER", "IVYROW", "JUNIPERFACT"];
+
+async function call(
+	token: string,
+	name: string,
+	args: Record<string, unknown> = {},
+) {
+	const res = await app.h.app.inject({
+		method: "POST",
+		url: "/api/memory/device/mcp",
+		remoteAddress: "127.0.0.1",
+		headers: {
+			"x-neo-listener": "internal",
+			"content-type": "application/json",
+			accept: "application/json, text/event-stream",
+			authorization: `Bearer ${token}`,
+		},
+		payload: JSON.stringify({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/call",
+			params: { name, arguments: args },
+		}),
+	});
+	expect(res.statusCode).toBe(200);
+	const { result } = res.json() as {
+		result: { content: { text: string }[]; isError: boolean };
+	};
+	return result.content[0]?.text ?? "";
+}
+
+/**
+ * The computer whose answer changes (`laptop`) with one of everything in a project, and the one that asks (`tower`), which
+ * the owner gave that project.
+ */
+async function world() {
+	await app.confirm();
+	await app.run("memory.runningNotes.set", { who: "computer" });
+	const laptop = await app.computer("laptop");
+	const tower = await app.computer("tower");
+	const from = laptop.folder("garden");
+	const to = tower.folder("garden");
+	await from.answer("yes", { repository: REPOSITORY });
+	await to.answer("yes", { repository: REPOSITORY });
+	const yesAt = async (folder: typeof from) =>
+		((await folder.hello()).json() as { projects: { yesAt?: number }[] })
+			.projects[0]?.yesAt;
+	await from.send(
+		"ext-from",
+		[
+			message("u1", "heron CEDARROW hose"),
+			message("u2", "We water the BIRCHSAID beds at dawn."),
+		],
+		"heron DOGWOODTITLE",
+	);
+	await to.send("ext-to", [message("t1", "heron IVYROW shed")]);
+	const post = async (route: string, body: object) => {
+		const res = await app.post(route, body, laptop.token);
+		expect(res.statusCode).toBe(200);
+		return res.json();
+	};
+	const about = {
+		v: 1,
+		localId: from.localId,
+		session: "ext-from",
+		yesAt: await yesAt(from),
+	};
+	await post("notes", {
+		...about,
+		notes: [
+			{
+				id: randomUUID(),
+				at: AT - 1000,
+				kind: "found",
+				title: "heron ELMNOTE",
+				text: "heron ELMNOTE text",
+			},
+		],
+		summary: {
+			id: randomUUID(),
+			at: AT - 1000,
+			asked: "heron FIRSUMMARY",
+			done: "",
+			learned: "",
+			next: "",
+		},
+	});
+	await post("activity", {
+		...about,
+		events: [
+			{
+				type: "commit",
+				at: AT - 1000,
+				sha: "c".repeat(40),
+				author: "0123456789abcdef",
+				nth: 0,
+				branch: "main",
+				added: 1,
+				removed: 0,
+				files: 1,
+				subject: "heron GINKGOCOMMIT",
+				byClaude: true,
+			},
+		],
+	});
+	await post("remember", {
+		v: 1,
+		localId: from.localId,
+		session: "ext-from",
+		by: "command",
+		kind: "decision",
+		text: "heron ALDERFACT",
+	});
+	await post("remember", {
+		v: 1,
+		localId: from.localId,
+		session: "ext-from",
+		by: "claude",
+		kind: "decision",
+		text: "water the BIRCHSAID beds",
+		quote: "We water the BIRCHSAID beds at dawn.",
+		around: "We water the BIRCHSAID beds at dawn.",
+		typedAgo: 1000,
+	});
+	const own = await app.post(
+		"remember",
+		{
+			v: 1,
+			localId: to.localId,
+			by: "command",
+			kind: "decision",
+			text: "heron JUNIPERFACT",
+		},
+		tower.token,
+	);
+	expect(own.statusCode).toBe(200);
+	const [project] = await app.get<MemoryProjectSummary[]>(
+		"memory.projects.list",
+	);
+	const id = project?.id as string;
+	await app.run("memory.facts.add", {
+		project: id,
+		kind: "decision",
+		text: "heron HAZELOWNER",
+	});
+	await app.confirm();
+	await app.run("memory.computers.setGrants", {
+		device: tower.device,
+		projects: [id],
+	});
+	// what the owner reads in neod names the things a computer can ask for by id
+	const facts = await app.get<{ facts: { id: string; text: string }[] }>(
+		"memory.facts.list",
+		{},
+	);
+	const fact = (word: string) =>
+		facts.facts.find((f) => f.text.includes(word))?.id as string;
+	const sessions = (
+		await app.get<{ latest: { id: string; device: string }[] }>(
+			"memory.projects.get",
+			{ project: id },
+		)
+	).latest;
+	const session = sessions.find((s) => s.device === laptop.device)
+		?.id as string;
+	const notes = await app.get<MemoryConversationNotes>(
+		"memory.runningNotes.conversation",
+		{ session },
+	);
+	const reads = [
+		{ fact: fact("ALDERFACT") },
+		{ fact: fact("BIRCHSAID") },
+		{ fact: fact("HAZELOWNER") },
+		{ address: `note:${notes.notes[0]?.id}` },
+		{ address: `summary:${notes.summary?.id}` },
+		{ address: `${session}#1` },
+	];
+	const answer = (to_: MemoryAnswer) =>
+		app.run("memory.projects.setAnswer", {
+			project: id,
+			device: laptop.device,
+			answer: to_,
+		});
+	const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+	/** Every door of the other computer, and what came out of each. */
+	async function doors(): Promise<Record<string, string>> {
+		const start = (
+			await app.post("summary", { v: 1, localId: to.localId }, tower.token)
+		).json() as { text: string; notes?: string };
+		const out: Record<string, string> = {
+			"the facts at the start": start.text,
+			"the notes at the start": start.notes ?? "",
+			memory_search: await call(tower.token, "memory_search", {
+				query: "heron",
+			}),
+			memory_project: await call(tower.token, "memory_project", {
+				project: id,
+			}),
+			memory_timeline: await call(tower.token, "memory_timeline", {
+				from: day(AT - 2 * 86_400_000),
+				to: day(AT + 86_400_000),
+			}),
+		};
+		for (const args of reads)
+			out[`memory_read ${JSON.stringify(args)}`] = await call(
+				tower.token,
+				"memory_read",
+				args,
+			);
+		return out;
+	}
+	return { answer, doors, id, session, fact, laptop };
+}
+
+const all = (doors: Record<string, string>) => Object.values(doors).join("\n");
+const found = (text: string, words: string[]) =>
+	words.filter((word) => text.includes(word));
+
+describe("what a computer is given of another one", () => {
+	test("while that one says Yes: everything", async () => {
+		const { doors } = await world();
+		const told = all(await doors());
+		expect(found(told, [...FACTS, ...WORDS, ...ALWAYS])).toEqual([
+			...FACTS,
+			...WORDS,
+			...ALWAYS,
+		]);
+		expect(told).toContain("In these words:");
+		expect(told).toContain("From the conversation at");
+	});
+
+	test("once it says Only facts: its facts, and no word of its conversations", async () => {
+		const { answer, doors } = await world();
+		await answer("facts");
+		const given = await doors();
+		for (const [door, text] of Object.entries(given)) {
+			expect(found(text, WORDS), door).toEqual([]);
+			expect(text, door).not.toContain("In these words:");
+			expect(text, door).not.toContain("From the conversation at");
+		}
+		expect(found(all(given), [...FACTS, ...ALWAYS])).toEqual([
+			...FACTS,
+			...ALWAYS,
+		]);
+	});
+
+	test("once it says No: nothing of it, and what was typed in neod still goes", async () => {
+		const { answer, doors } = await world();
+		await answer("no");
+		const given = await doors();
+		for (const [door, text] of Object.entries(given))
+			expect(found(text, [...FACTS, ...WORDS]), door).toEqual([]);
+		expect(found(all(given), ALWAYS)).toEqual(ALWAYS);
+	});
+
+	test("the owner in neod still finds everything of it", async () => {
+		const { answer, session, fact, id } = await world();
+		await answer("no");
+		expect(fact("ALDERFACT")).toBeTruthy();
+		const read = JSON.stringify([
+			await app.get("memory.facts.list", {}),
+			await app.get("memory.facts.get", { id: fact("BIRCHSAID") }),
+			await app.get("memory.runningNotes.conversation", { session }),
+			await app.get("memory.projects.get", { project: id }),
+		]);
+		expect(
+			found(read, [...FACTS, "DOGWOODTITLE", "ELMNOTE", "FIRSUMMARY"]),
+		).toHaveLength(5);
+	});
+});

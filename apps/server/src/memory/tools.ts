@@ -172,6 +172,13 @@ export interface MemoryToolsDeps {
 	clock: () => number;
 }
 
+/** Of a tool's scope what a search is asked with. */
+const asSearch = ({ projects, own, given }: ToolScope): SearchScope => ({
+	projects,
+	own,
+	...(given && { given }),
+});
+
 const notFound = () => new NeoError("NOT_FOUND", "Not found");
 
 const fence = (projects: Iterable<string>, lines: string[]) =>
@@ -299,6 +306,11 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 	const sees = (scope: ToolScope, fact: MemoryFact) =>
 		fact.project === null
 			? scope.everywhere
+			: showsFrom(scope, fact.project, factDevice(fact), "fact");
+	/** Whether the scope may also see the words of the conversation the fact came from. */
+	const quotable = (scope: ToolScope, fact: MemoryFact) =>
+		fact.project === null
+			? scope.everywhere
 			: showsFrom(scope, fact.project, factDevice(fact));
 	const seenFact = (scope: ToolScope, id: string) => {
 		const found = facts.get(id);
@@ -351,7 +363,8 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 	function matching(words: string[], scope: ToolScope) {
 		return current(scope)
 			.map((fact) => {
-				const text = `${fact.text} ${fact.quote ?? ""}`.toLowerCase();
+				const quote = quotable(scope, fact) ? (fact.quote ?? "") : "";
+				const text = `${fact.text} ${quote}`.toLowerCase();
 				return { fact, hits: words.filter((w) => text.includes(w)).length };
 			})
 			.filter((found) => found.hits > 0)
@@ -374,7 +387,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		try {
 			const reply = await search.search(
 				{ q: input.query, also: input.also },
-				() => ({ projects: scope.projects, own: scope.own }),
+				() => asSearch(scope),
 			);
 			if (reply.conversations.length === 0) return ["No conversation matches."];
 			return [
@@ -400,10 +413,9 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		if (!search || scope.projects?.length === 0) return [];
 		let found: FoundNote[];
 		try {
-			found = await search.notes({ q: input.query, also: input.also }, () => ({
-				projects: scope.projects,
-				own: scope.own,
-			}));
+			found = await search.notes({ q: input.query, also: input.also }, () =>
+				asSearch(scope),
+			);
 		} catch (error) {
 			// `conversations` says so
 			if (!(error instanceof IndexDown)) throw error;
@@ -523,8 +535,10 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		const { fact } = found;
 		const history = found.history.filter((f) => sees(scope, f) && !heldBack(f));
 		const names = namesOf(scope, fact.project ? [fact.project] : []);
+		const words = quotable(scope, fact);
 		const { source } = fact;
 		const address =
+			words &&
 			source.type === "session" &&
 			source.stored &&
 			db
@@ -538,7 +552,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		return fence(fact.project ? [fact.project] : [], [
 			fact.project ? named(names, fact.project) : "Of no project",
 			factLine(fact, deps.days?.().zone, state(fact)),
-			...(fact.quote ? [`In these words: "${fact.quote}"`] : []),
+			...(words && fact.quote ? [`In these words: "${fact.quote}"`] : []),
 			...(address ? [`From the conversation at ${address}`] : []),
 			...(fact.contradicts && seenFact(scope, fact.contradicts)
 				? [`Speaks against fact ${fact.contradicts}`]
@@ -586,7 +600,10 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				throw notFound();
 			const found = deps.timeline?.(
 				{ from, to, project: input.project, zone },
-				{ github: scope.device === undefined },
+				{
+					github: scope.device === undefined,
+					may: (project, device) => showsFrom(scope, project, device),
+				},
 			);
 			const entries = (found?.entries ?? []).filter(
 				(entry) =>

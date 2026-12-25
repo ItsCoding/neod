@@ -28,7 +28,12 @@ const hello = async (folder: { hello(): Promise<{ json(): unknown }> }) =>
 
 describe("the setting", () => {
 	test("is off at first, and no computer is told to write", async () => {
-		expect(await status()).toEqual({ who: "off", except: [], draws: false });
+		expect(await status()).toEqual({
+			who: "off",
+			except: [],
+			draws: false,
+			paused: [],
+		});
 		const laptop = await app.computer("laptop");
 		expect(await hello(laptop.folder("neod"))).not.toHaveProperty(
 			"runningNotes",

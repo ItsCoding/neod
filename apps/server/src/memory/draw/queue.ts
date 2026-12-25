@@ -23,7 +23,7 @@ import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
 import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
-import { notesBy } from "../running/settings.js";
+import { notesBy, notesSince } from "../running/settings.js";
 import type { AddedNote, RunningNotes } from "../running/store.js";
 import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
@@ -281,9 +281,16 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		for (const each of calls) {
 			if (!still()) return { skip: true };
 			// each call takes in the summary of the one before
-			const call = each.notes ? { ...each, notes: { summary: soFar } } : each;
-			const result = await model.draw(call, stop.signal);
+			let call = each.notes ? { ...each, notes: { summary: soFar } } : each;
+			let result = await model.draw(call, stop.signal);
 			if (stop.signal.aborted) return { stop: true };
+			// the notes took the room of the answer: notes never cost a session its facts
+			if (!result.ok && result.code === "cut" && call.notes) {
+				if (!still()) return { skip: true };
+				call = { ...call, notes: undefined };
+				result = await model.draw(call, stop.signal);
+				if (stop.signal.aborted) return { stop: true };
+			}
 			if (!result.ok)
 				return ["no-key", "limit", "off"].includes(result.code)
 					? { stop: true }
@@ -474,8 +481,18 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		if (rows.length === 0) return true;
 		const known = knownOf(s.projectId, s.deviceId);
 		const noting = noted(s);
+		// older conversations get no notes: only the rows written since they were switched on are asked about for one
+		const from = noting ? notesSince(db, s.deviceId) : 0;
+		const older = rows.filter((r) => r.at < from);
+		const fresh = rows.filter((r) => r.at >= from);
+		const calls = [
+			...(older.length > 0 ? callsOf(older, known, !!s.interactive) : []),
+			...(fresh.length > 0
+				? withNotes(callsOf(fresh, known, !!s.interactive), noting, s.id)
+				: []),
+		];
 		const asked = await ask(
-			withNotes(callsOf(rows, known, !!s.interactive), noting, s.id),
+			calls,
 			() => open(s.id).length > 0 && (!noting || noted(s)),
 			(number) => rows.find((r) => r.number === number)?.at ?? clock(),
 		);

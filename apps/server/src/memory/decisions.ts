@@ -27,6 +27,7 @@ import { MemoryLater } from "./errors.js";
 import { dropFactRows, factAskedFor } from "./facts/store.js";
 import type { Projects } from "./projects.js";
 import type { RawStore } from "./raw-store.js";
+import type { NoteStatus } from "./running/status.js";
 
 // What the owner decided, by id, in a folder no backup holds: what was deleted, every answer taken back from Yes, blocks and
 // their ends, removed computers. A restore brings an older database back; `applyDecisions` at the start makes the stricter
@@ -291,6 +292,7 @@ export function applyDecisions(deps: {
 	projects: Pick<Projects, "enforce">;
 	devices: Pick<Devices, "enforce">;
 	activity?: Pick<Activity, "remove" | "removeCounts">;
+	noteStatus?: Pick<NoteStatus, "forget">;
 	/** Takes from the facts that stay what points into these sessions. */
 	unlink?: (sessions: string[]) => void;
 	/** Takes the quoted words from what was drawn from sessions the keep time took. */
@@ -394,9 +396,10 @@ export function applyDecisions(deps: {
 			}
 		}
 		for (const decision of deps.decisions)
-			if (decision.kind === "activity")
+			if (decision.kind === "activity") {
 				deps.activity?.remove(decision.what, decision.at);
-			else if (decision.kind === "counts")
+				deps.noteStatus?.forget(decision.what, decision.at);
+			} else if (decision.kind === "counts")
 				deps.activity?.removeCounts(decision.at);
 		deps.devices.enforce(deps.decisions);
 		deps.projects.enforce(deps.decisions);

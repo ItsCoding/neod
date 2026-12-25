@@ -37,16 +37,54 @@ export interface SearchScope {
 	projects: string[] | null;
 	/** A computer's: in these of the projects it sees only what it sent itself. */
 	own?: { device: string; projects: string[] };
+	/**
+	 * A computer's: what the answer of the computer that sent something lets Claude Code be given of it. The owner's and the
+	 * Assistant's scopes have none: they find everything.
+	 */
+	given?: (project: string, device: string) => Given;
 }
 
-/** Whether the scope shows what `device` sent into `project`; no device: what no computer sent. */
+/** Of what came from one computer into one project. */
+export type Given = "all" | "facts" | "nothing";
+
+/**
+ * The owner's rule for what neod gives to Claude Code, on any computer, of what came from `device`: once that computer's
+ * answer for the project is No, nothing of it; while it is "Only facts", its facts and no words of its conversations.
+ */
+export function givenBy(db: Db, project: string, device: string): Given {
+	const answers = db
+		.select({ answer: memoryAnswer.answer })
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.projectId, project),
+				eq(memoryAnswer.deviceId, device),
+			),
+		)
+		.all()
+		.map((row) => row.answer);
+	if (answers.includes("no")) return "nothing";
+	return answers.includes("facts") ? "facts" : "all";
+}
+
+/**
+ * Whether the scope shows what `device` sent into `project`; no device: what no computer sent (typed in neod, say). `what`:
+ * a fact, or words of its conversations (rows, passages, titles, notes, summaries, commits).
+ */
 export const showsFrom = (
 	scope: SearchScope,
 	project: string,
 	device: string | undefined,
-) =>
-	(scope.projects === null || scope.projects.includes(project)) &&
-	(!scope.own?.projects.includes(project) || device === scope.own.device);
+	what: "words" | "fact" = "words",
+) => {
+	if (scope.projects !== null && !scope.projects.includes(project))
+		return false;
+	if (scope.own?.projects.includes(project) && device !== scope.own.device)
+		return false;
+	if (device === undefined || !scope.given) return true;
+	const given = scope.given(project, device);
+	return given === "all" || (given === "facts" && what === "fact");
+};
 
 /**
  * Whether another computer has a folder in the project or content in it. Only then is there something that may be
@@ -135,6 +173,7 @@ export function deviceScope(
 	);
 	return {
 		projects: visible,
+		given: (project, device) => givenBy(db, project, device),
 		own: {
 			device: deviceId,
 			projects: visible.filter(

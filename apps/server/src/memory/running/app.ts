@@ -2,6 +2,8 @@ import {
 	type MemoryConversationNotes,
 	type MemoryNotesStatus,
 	type MemoryNotesWho,
+	type MemoryNoteUsage,
+	type MemoryNoteUsageRequest,
 	NeoError,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
@@ -12,11 +14,14 @@ import {
 	writeNotesException,
 	writeNotesWho,
 } from "./settings.js";
+import type { NoteStatus } from "./status.js";
 import type { RunningNotes } from "./store.js";
 
 // What the screens ask about running notes.
 
 export interface RunningApp {
+	/** What computers' calls took and when notes paused, between two days. */
+	usage(request: MemoryNoteUsageRequest): MemoryNoteUsage;
 	/** The notes and the summary of one conversation; nothing of one neod does not know. */
 	conversation(session: string): MemoryConversationNotes;
 	/** Deletes these notes or summaries for good. */
@@ -35,6 +40,9 @@ export function createRunningApp(deps: {
 	/** Whether neod draws facts now: notes "on neod" come with that call. */
 	draws(): boolean;
 	running: Pick<RunningNotes, "ofSession" | "imported">;
+	status: Pick<NoteStatus, "paused" | "usage">;
+	/** The time zone of the owner's page: the days of usage are its. */
+	zone(): string | undefined;
 	/** Deletes, also out of the search index and the Assistant's chats. */
 	deleteNotes(ids: string[]): void;
 }): RunningApp {
@@ -42,8 +50,10 @@ export function createRunningApp(deps: {
 	const status = (): MemoryNotesStatus => ({
 		...readNotesSettings(db),
 		draws: deps.draws(),
+		paused: deps.status.paused(),
 	});
 	return {
+		usage: (request) => deps.status.usage(request, deps.zone() ?? "UTC"),
 		// the imported notes beside the running ones; where no summary was made here, the newest imported one
 		conversation(session) {
 			const { summary, notes } = running.ofSession(session);

@@ -64,6 +64,8 @@ describe("the embedded bundle", () => {
 				"b9953deb418811a4f73028910612e268aeba623403b5cc9f2862cab3db759975",
 			"1.5.0":
 				"8e7a859ddad048bc536c3ac5725eecea06b532d1090de415617fdaf2cdfc3035",
+			"1.6.0":
+				"a13867922aa50f0b01e9b18e0ac47ab1d8dd1106d79deb5f2ada54d569028ab6",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -87,8 +89,14 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/folders.ts", 0o644],
 			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
+			["neo/hooks/memory/note-status.ts", 0o644],
+			["neo/hooks/memory/note-store.ts", 0o644],
+			["neo/hooks/memory/notes.ts", 0o644],
 			["neo/hooks/memory/memory-code.ts", 0o644],
 			["neo/hooks/memory/memory-diff.ts", 0o644],
+			["neo/hooks/memory/memory-fence.ts", 0o644],
+			["neo/hooks/memory/memory-gives.ts", 0o644],
+			["neo/hooks/memory/memory-note-clean.ts", 0o644],
 			["neo/hooks/memory/memory-outputs.ts", 0o644],
 			["neo/hooks/memory/memory-quote.ts", 0o644],
 			["neo/hooks/memory/memory-reach.ts", 0o644],
@@ -161,8 +169,8 @@ describe("the embedded bundle", () => {
 		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
-	it("is version 1.5.0 and carries the mod from its one source, the hooks beside the module", () => {
-		expect(BUNDLE.version).toBe("1.5.0");
+	it("is version 1.6.0 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.6.0");
 		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
 		expect(mod?.content).toBe(
 			readFileSync(

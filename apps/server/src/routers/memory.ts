@@ -32,6 +32,8 @@ import {
 	MemoryNoteAdd,
 	MemoryNotesStatus,
 	MemoryNotesWho,
+	MemoryNoteUsage,
+	MemoryNoteUsageRequest,
 	MemoryOverview,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
@@ -684,6 +686,10 @@ const runningNotes = router({
 	get: panelOnly
 		.output(MemoryNotesStatus)
 		.query(({ ctx }) => memoryOf(ctx).runningApp.status()),
+	usage: panelOnly
+		.input(MemoryNoteUsageRequest)
+		.output(MemoryNoteUsage)
+		.query(({ ctx, input }) => memoryOf(ctx).runningApp.usage(input)),
 	// what sends more asks for the password: a writer switched on or changed, and a computer taken back in
 	set: panelOnly
 		.input(z.strictObject({ who: MemoryNotesWho }))

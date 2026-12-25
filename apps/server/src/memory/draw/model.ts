@@ -47,6 +47,10 @@ export interface WriteRequest {
 }
 
 const MAX_OUTPUT = 8000;
+/** With running notes and the summary in the same answer, it needs more. */
+const MAX_OUTPUT_NOTING = 12_000;
+const maxOutput = (call: Pick<DrawCall, "notes">) =>
+	call.notes ? MAX_OUTPUT_NOTING : MAX_OUTPUT;
 /** A call that hangs would stop everything after it. */
 const TIMEOUT_MS = 5 * 60_000;
 
@@ -62,10 +66,14 @@ export interface DrawModelDeps {
 }
 
 /** The most a call of so many characters can cost: a token is at least three characters, and the answer is full. */
-export const worstCaseMicros = (model: string, chars: number) =>
+export const worstCaseMicros = (
+	model: string,
+	chars: number,
+	output = MAX_OUTPUT,
+) =>
 	costMicros(model, {
 		inputTokens: Math.ceil(chars / 3),
-		outputTokens: MAX_OUTPUT,
+		outputTokens: output,
 		cacheWriteTokens: 0,
 		cacheReadTokens: 0,
 	});
@@ -79,22 +87,24 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 	/** One call at a time, so that two cannot pass the limit together. */
 	let tail: Promise<unknown> = Promise.resolve();
 
-	const over = (settings: MemoryDrawSettings, chars: number) =>
-		usage.sourceMonthMicros("memory") + worstCaseMicros(settings.model, chars) >
+	const over = (settings: MemoryDrawSettings, chars: number, output?: number) =>
+		usage.sourceMonthMicros("memory") +
+			worstCaseMicros(settings.model, chars, output) >
 		settings.limitUsd * 1_000_000;
 
-	function blocked(chars: number) {
+	function blocked(chars: number, output?: number) {
 		const settings = deps.settings();
 		if (!settings.on) return "off";
 		if (!deps.apiKey()) return "no-key";
-		return over(settings, chars) ? "limit" : null;
+		return over(settings, chars, output) ? "limit" : null;
 	}
 
 	async function send(
 		{ system, prompt, schema }: WriteRequest,
 		signal?: AbortSignal,
+		output_ = MAX_OUTPUT,
 	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }> {
-		const code = blocked(system.length + prompt.length);
+		const code = blocked(system.length + prompt.length, output_);
 		if (code) return { ok: false, code };
 		const { model } = deps.settings();
 		let tokens: CountedTokens | undefined;
@@ -134,7 +144,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 				providerOptions: {
 					anthropic: { structuredOutputMode: "outputFormat", effort: "low" },
 				},
-				maxOutputTokens: MAX_OUTPUT,
+				maxOutputTokens: output_,
 				maxRetries: deps.maxRetries ?? 2,
 				abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 			});
@@ -167,6 +177,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		const found = await send(
 			{ ...drawRequest(call), prompt: drawPrompt(call) },
 			signal,
+			maxOutput(call),
 		);
 		if (!found.ok) return found;
 		const { facts, notes, summary } = found.output as {
@@ -196,7 +207,8 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		affords(calls) {
 			const settings = deps.settings();
 			const worst = calls.reduce(
-				(sum, call) => sum + worstCaseMicros(settings.model, charsOf(call)),
+				(sum, call) =>
+					sum + worstCaseMicros(settings.model, charsOf(call), maxOutput(call)),
 				0,
 			);
 			return (

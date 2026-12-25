@@ -80,6 +80,24 @@ export interface Api {
 			cost?: { usd: number; hasUnknownPrice?: true };
 		}>;
 		identity: () => Promise<{ accountId?: string }>;
+		append: (row: {
+			message: { type: "user"; content: { type: "text"; text: string }[] };
+		}) => Promise<unknown>;
+	};
+	model: {
+		complete: (request: Record<string, unknown>) => Promise<{
+			isAnswered: boolean;
+			text?: string;
+			reason?: string;
+			status?: number | null;
+			/** The answer's own numbers; zeros where none arrived. */
+			usage?: {
+				input_tokens?: number;
+				output_tokens?: number;
+				cache_read_input_tokens?: number | null;
+				cache_creation_input_tokens?: number | null;
+			};
+		}>;
 	};
 	process: {
 		run(
