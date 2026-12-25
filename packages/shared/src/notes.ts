@@ -128,6 +128,12 @@ export type NoteSearchInput = z.infer<typeof NoteSearchInput>;
  */
 export const NOTES_YJS_CONTENT_KEY = "content";
 
+/**
+ * The type of the message, beside y-websocket's sync and awareness, with which neod says whether it takes this socket's
+ * changes: a 0 (they are dropped: view only on this network, an unlock that ended) or a 1.
+ */
+export const NOTES_ACCESS_MESSAGE = 4;
+
 /** Close codes of `/ws/notes/:id` (the standard ones, plus 4xxx for what the client must act on). */
 export const NOTES_CLOSE = {
 	/** The note is too big or a message was: do not retry the same data. */
