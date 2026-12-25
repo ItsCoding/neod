@@ -445,6 +445,21 @@ describe("turning a check list into a to-do list", () => {
 		expect(types(page)).toEqual(["p", "p", "h2", "database", "p"]);
 	});
 
+	it("replaces nothing when the page is left while the database is made", async () => {
+		const page = await open();
+		const held = hold(page);
+		await fromMenu(page, "Wrap the fig");
+		await held.asked();
+		page.view.unmount();
+		await held.answer();
+		await saidOnce(
+			page,
+			/page was closed before .* The new to-do list went into the trash/,
+		);
+		expect([...page.db.lists.values()][0]?.trashed).toBe(true);
+		expect(page.stored()).toEqual(PAGE);
+	});
+
 	it("says why a list in a table cannot be turned", async () => {
 		const page = await open([
 			{
