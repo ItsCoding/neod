@@ -237,10 +237,9 @@ async function run(seed: number) {
 			if (choice === 2 && below?.type === "p")
 				editor.tf.insertText(text, { at: editor.api.end([at + 1]) });
 			else
-				editor.tf.insertNodes(
-					{ type: "p", children: [{ text }] } as TElement,
-					{ at: [at + 1] },
-				);
+				editor.tf.insertNodes({ type: "p", children: [{ text }] } as TElement, {
+					at: [at + 1],
+				});
 		}
 		(editor as unknown as { flushLocalChanges(): void }).flushLocalChanges();
 	};
