@@ -179,5 +179,38 @@ test("the toolbar scrolls and the menu is a sheet on the phone", async ({
 			() => document.documentElement.scrollWidth <= window.innerWidth,
 		),
 	).toBeTruthy();
+	await page.keyboard.press("Escape");
+	await page.keyboard.press("Backspace");
+
+	// a match far above is brought into sight, under the toolbar and the search
+	await page.keyboard.type("turnip");
+	for (let n = 0; n < 40; n++) await page.keyboard.press("Enter");
+	await page.keyboard.type("end");
+	const open = page.getByRole("button", { name: "Find in page" });
+	await open.click();
+	await page
+		.getByRole("searchbox", { name: "Find in this page" })
+		.fill("turnip");
+	const match = page.locator('[data-find="current"]');
+	const bar = page.getByRole("search", { name: "Find and replace" });
+	await expect
+		.poll(async () => {
+			const at = await match.boundingBox();
+			const under = await bar.boundingBox();
+			return !!at && !!under && at.y >= under.y + under.height;
+		})
+		.toBe(true);
+	// and again when the search is opened on it a second time
+	await page.getByRole("button", { name: "Close the search" }).click();
+	await editor(page).getByText("end").click();
+	await open.click();
+	await expect(match).toBeInViewport();
+	await expect
+		.poll(async () => {
+			const at = await match.boundingBox();
+			const under = await bar.boundingBox();
+			return !!at && !!under && at.y >= under.y + under.height;
+		})
+		.toBe(true);
 	expect(faults).toEqual([]);
 });
