@@ -93,7 +93,7 @@ import {
 	registerMemoryRoute,
 } from "./route.js";
 import { createRunningApp, type RunningApp } from "./running/app.js";
-import { notesBy } from "./running/settings.js";
+import { notesBy, readNotesSettings } from "./running/settings.js";
 import { createRunningNotes, type RunningNotes } from "./running/store.js";
 import { createSearch, type Search } from "./search.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
@@ -907,6 +907,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			open,
 			gone: decisions.gone,
 			writesNotes: (device) => notesBy(db, "computer", device),
+			notesOn: () => readNotesSettings(db).who !== "off",
 			running,
 			limits: deps.limits,
 			log,

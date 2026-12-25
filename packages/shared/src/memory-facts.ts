@@ -21,6 +21,8 @@ export const MEMORY_FACT_QUOTE_MAX = 200;
 export const MEMORY_FACTS_PAGE = 50;
 /** The start summary of a session: characters, about 1,000 tokens. */
 export const MEMORY_SUMMARY_MAX = 4000;
+/** The most a session is told at its start, and again after a compaction: the facts and the running notes together. */
+export const MEMORY_TOLD_MAX = 8000;
 
 export const MemoryFactKind = z.enum([
 	"decision",
@@ -138,8 +140,14 @@ export type SummaryRequest = z.infer<typeof SummaryRequest>;
 
 /** `text` empty: nothing to tell. `project`: given when the folder is answered Yes or Only facts. */
 export const SummaryReply = z.strictObject({
+	/** The facts. */
 	text: z.string().max(MEMORY_SUMMARY_MAX),
 	project: MemoryId.optional(),
+	/**
+	 * The last sessions and the recent notes, while running notes are on: a block of its own, told after `text` (also when that
+	 * is empty). A plugin from before the notes reads `text` alone.
+	 */
+	notes: z.string().max(MEMORY_TOLD_MAX).optional(),
 });
 export type SummaryReply = z.infer<typeof SummaryReply>;
 

@@ -6,6 +6,7 @@ import {
 	type HelloReply,
 	HelloRequest,
 	MEMORY_BODY_MAX,
+	MEMORY_TOLD_MAX,
 	type MemoryTimelineSettings,
 	type NotesReply,
 	NotesRequest,
@@ -24,7 +25,7 @@ import type { ApiTokenRow, TokenService } from "../api-tokens/service.js";
 import { writeAudit } from "../auth/audit.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
-import { memorySession } from "../db/schema.js";
+import { memoryDevice, memorySession } from "../db/schema.js";
 import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
 import type { Counts } from "./activity/counts.js";
@@ -39,7 +40,7 @@ import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
 import type { RunningNotes } from "./running/store.js";
 import { deviceScope, shownName, showsFrom } from "./search.js";
-import { summaryFor } from "./summary.js";
+import { summaryFor, toldNotes } from "./summary.js";
 
 // The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,summary,remember,mcp,activity,counts}`. Like
 // `/mcp` it is served on the panel's own app only, never on the tunnel ingress app, and only when Caddy on loopback says the
@@ -146,8 +147,10 @@ export interface MemoryRouteDeps {
 	gone(device: string, session: string): boolean;
 	/** Whether this computer is to write running notes now. */
 	writesNotes(device: string): boolean;
-	/** Where its notes and summaries go. */
-	running: Pick<RunningNotes, "add">;
+	/** Whether anybody writes them: then a session is told of the recent ones at its start. */
+	notesOn(): boolean;
+	/** Where its notes and summaries go, and where a session's start takes them from. */
+	running: Pick<RunningNotes, "add" | "recent">;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -281,16 +284,46 @@ export function registerMemoryRoute(
 		const found = projects.approved(device.id, request.data.localId);
 		if (!found) return reply.send({ text: "" } satisfies SummaryReply);
 		const scope = deviceScope(db, projects, device.id);
+		const project = { id: found.id, name: shownName(scope, found) };
+		const tag = randomBytes(6).toString("hex");
+		const zone = deps.zone?.();
+		const text = summaryFor(
+			deps.facts,
+			project,
+			tag,
+			(fact) => showsFrom(scope, found.id, factDevice(fact)),
+			zone,
+		);
+		// running notes are of the conversations: for a folder answered Yes only
+		const gate = projects.gate(device.id, request.data.localId);
+		const notes =
+			gate.allowed && gate.store === "keep" && deps.notesOn()
+				? toldNotes(
+						deps.running.recent(found.id, (from) =>
+							showsFrom(scope, found.id, from),
+						),
+						project,
+						tag,
+						computerName,
+						MEMORY_TOLD_MAX - text.length - 1,
+						zone,
+					)
+				: "";
 		return reply.send({
-			text: summaryFor(
-				deps.facts,
-				{ id: found.id, name: shownName(scope, found) },
-				randomBytes(6).toString("hex"),
-				(fact) => showsFrom(scope, found.id, factDevice(fact)),
-				deps.zone?.(),
-			),
+			text,
 			project: found.id,
+			...(notes && { notes }),
 		} satisfies SummaryReply);
+	}
+
+	function computerName(id: string): string {
+		return (
+			db
+				.select({ name: memoryDevice.name })
+				.from(memoryDevice)
+				.where(eq(memoryDevice.id, id))
+				.get()?.name ?? "a computer that is gone"
+		);
 	}
 
 	function remember(body: unknown, device: DeviceRow, reply: FastifyReply) {
