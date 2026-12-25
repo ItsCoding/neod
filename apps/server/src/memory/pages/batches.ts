@@ -36,15 +36,24 @@ export class BatchError extends Error {
 }
 
 export interface Batches {
+	/** The ids are random and kept before the call: they are all a batch can be known by where no answer came. */
 	submit(requests: { id: string; params: PageRequest }[]): Promise<string>;
 	/** `gone`: deleted, unknown, or older than the 29 days its results are kept for. */
 	status(batch: string): Promise<BatchStatus>;
 	/** In any order: match them by `id`. */
 	results(batch: string): AsyncIterable<BatchResult>;
 	cancel(batch: string): Promise<void>;
-	/** Deletes what Anthropic keeps of it. A running batch is cancelled first. */
+	/**
+	 * Deletes what Anthropic keeps of it. Only an `ended` one can be deleted: a running one is cancelled first by the
+	 * caller, and neither it nor a `canceling` one can be deleted until it has ended. That takes a while, so what is still
+	 * to be deleted is kept over restarts.
+	 */
 	remove(batch: string): Promise<void>;
-	/** The batches of the key's workspace made since then, newest first: one may be of a run that did not hear of it. */
+	/**
+	 * The batches of the key's workspace made since then, newest first. They may be anybody's who uses that workspace: the
+	 * list does not say whose. One is neod's only when the results of an `ended` one hold an id neod sent; a batch that
+	 * cannot be told to be neod's is never cancelled and never deleted.
+	 */
 	since(at: number): Promise<{ batch: string; ended: boolean }[]>;
 }
 
