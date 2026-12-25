@@ -501,7 +501,8 @@ export function TakeDownDialog({
 			) : null}
 			{method && method.state !== "gone" && (fate.stays || !too) ? (
 				<p className="so-p">
-					neod keeps {name} while the login method stands.
+					neod keeps {method.keeps.join(", ") || name} while the login method
+					stands.
 				</p>
 			) : null}
 			{mayBeByHand && !method ? (

@@ -93,6 +93,7 @@ const at = (over: Partial<CfMethodStatus> = {}): CfMethodStatus => ({
 	byNeod: true,
 	fields: [],
 	added: [],
+	keeps: [HOST],
 	name: "neod neo-host",
 	held: null,
 	waiting: false,
@@ -511,7 +512,9 @@ describe("Cloudflare’s login method", () => {
 			}),
 		);
 		expect(
-			within(dialog).getByText(/neod keeps signin\.example\.com while the login method stands/),
+			within(dialog).getByText(
+				/neod keeps signin\.example\.com while the login method stands/,
+			),
 		).toBeTruthy();
 		await press(user, "Take down", dialog);
 		await waitFor(() => expect(mocks.unpublish).toHaveBeenCalled());
@@ -549,7 +552,55 @@ describe("Cloudflare’s login method", () => {
 		await (await card()).findByText(/Not set up/);
 		await press(user, "Take down");
 		const dialog = await screen.findByRole("dialog");
-		expect(within(dialog).queryByText(/before you take this page down/)).toBeNull();
+		expect(
+			within(dialog).queryByText(/before you take this page down/),
+		).toBeNull();
+	});
+
+	it("names the name that is free after forgetting, and asks for the password", async () => {
+		method = at({ state: "unknown", keeps: ["old.example.com"] });
+		critical(mocks.forget);
+		const { user } = show();
+		await user.click(
+			await (await card()).findByRole("button", { name: "Let neod forget it" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Let neod forget the login method?",
+		});
+		expect(
+			within(dialog).getByText(
+				"Afterwards the name of the sign-in page (old.example.com) is free. Remove the login method at Cloudflare first.",
+			),
+		).toBeTruthy();
+		await press(user, "Forget it", dialog);
+		await password(user);
+		await waitFor(() => expect(mocks.forget).toHaveBeenCalledTimes(2));
+	});
+
+	it("names the name neod keeps, not the page's name of today", async () => {
+		method = at({ keeps: ["old.example.com"] });
+		const { user } = show();
+		await (await card()).findByText(/Set up by neod/);
+		await press(user, "Take down");
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			await within(dialog).findByRole("checkbox", {
+				name: /login method at Cloudflare too/,
+			}),
+		);
+		expect(
+			within(dialog).getByText(
+				/neod keeps old\.example\.com while the login method stands/,
+			),
+		).toBeTruthy();
+	});
+
+	it("does not say to press Repair where there is no such button", async () => {
+		method = at({ state: "unknown", unsure: "old", problem: "No key." });
+		show();
+		const inside = await card();
+		expect(await inside.findByText("New secret not confirmed")).toBeTruthy();
+		expect(inside.queryByText(/press Repair/i)).toBeNull();
 	});
 
 	it("shows the card where the page is down and neod's login method is left", async () => {

@@ -226,12 +226,10 @@ function RemoveDialog({
 /** What neod loses track of, and what becomes of a new secret Cloudflare has not confirmed. */
 function ForgetDialog({
 	method,
-	name,
 	forget,
 	onClose,
 }: {
 	method: CfMethodStatus;
-	name: string | null;
 	forget: () => Promise<void>;
 	onClose: () => void;
 }) {
@@ -250,9 +248,9 @@ function ForgetDialog({
 				no longer change or remove it.
 			</p>
 			<p className="so-p">
-				It also stops keeping {name ?? "the sign-in page’s name"} for it: delete
-				the login method at Cloudflare before that name is used for anything
-				else.
+				Afterwards the name of the sign-in page
+				{method.keeps.length ? ` (${method.keeps.join(", ")})` : ""} is free.
+				Remove the login method at Cloudflare first.
 			</p>
 			{method.unsure ? (
 				<p className="so-p">
@@ -354,7 +352,7 @@ interface Said {
 }
 
 /** What needs the owner's eye, one notice each. */
-function notices(method: CfMethodStatus): Said[] {
+function notices(method: CfMethodStatus, repairs: boolean): Said[] {
 	const said: Said[] = [];
 	const warn = (title: string, text: ReactNode) =>
 		said.push({ kind: "warn", title, text });
@@ -374,8 +372,10 @@ function notices(method: CfMethodStatus): Said[] {
 			title: "New secret not confirmed",
 			text: (
 				<>
-					{cfSecretDoubt(method.unsure)} If the old one may be known to somebody
-					else, remove the app.
+					{repairs
+						? cfSecretDoubt(method.unsure)
+						: "neod does not know whether Cloudflare has the new secret. Signing in may fail."}{" "}
+					If the old one may be known to somebody else, remove the app.
 				</>
 			),
 		});
@@ -529,7 +529,9 @@ export function CloudflareMethod({
 			state === "by-hand" ||
 			state === "unknown");
 	const forget = async () => {
-		await trpcClient.signInProvider.cloudflareForget.mutate();
+		await retry(() => trpcClient.signInProvider.cloudflareForget.mutate(), {
+			summary: ["neod forgets its login method. Cloudflare is not changed."],
+		});
 		await done("neod forgot it. Cloudflare is as it was.");
 	};
 	const app = status.apps.find((a) => a.id === method.app);
@@ -542,7 +544,7 @@ export function CloudflareMethod({
 			subtitle="Cloudflare Access asks neod who somebody is through it."
 		>
 			<div className="so-form">
-				{notices(method).map((said) => (
+				{notices(method, canRepair).map((said) => (
 					<Banner key={said.title} kind={said.kind} title={said.title}>
 						{said.text}
 					</Banner>
@@ -588,7 +590,7 @@ export function CloudflareMethod({
 							disabled={busy}
 							onClick={() =>
 								// what is gone there loses nothing by being forgotten; anything else is said first
-								state === "gone" && !method.waiting
+								state === "gone" && !method.waiting && !method.unsure
 									? void act("Not forgotten", forget)
 									: setAsking("forget")
 							}
@@ -651,12 +653,7 @@ export function CloudflareMethod({
 				/>
 			) : null}
 			{asking === "forget" ? (
-				<ForgetDialog
-					method={method}
-					name={status.name}
-					onClose={close}
-					forget={forget}
-				/>
+				<ForgetDialog method={method} onClose={close} forget={forget} />
 			) : null}
 		</Card>
 	);
