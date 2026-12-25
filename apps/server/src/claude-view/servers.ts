@@ -63,6 +63,8 @@ export const SERVER_EVENT_LIMITS: Partial<EventLimits> = {
 		2_000, 5_000, 15_000, 30_000, 60_000, 120_000, 300_000, 600_000,
 	],
 };
+/** How long one look at what runs on a server answers the next ones: each look is an ssh login. A look after an event is fresh. */
+export const SERVER_ROSTER_TTL_MS = 60_000;
 /** How often the switches, the sessions and the servers are compared. */
 export const RECONCILE_MS = 5_000;
 /** Of a script's output this much is taken; more ends the call. */
@@ -89,6 +91,7 @@ export interface ClaudeServersDeps {
 		target: string;
 		state: string;
 		kept?: boolean;
+		answering?: { state: string };
 	}>;
 	timers?: Timers;
 	limits?: Partial<EventLimits>;
@@ -125,6 +128,8 @@ export class ClaudeServers {
 	readonly #holds = new Map<string, { release: () => void; way: string }>();
 	/** The last reason a server was not listened to, in neod's words. */
 	readonly #why = new Map<string, string>();
+	/** Held servers that the session list had as silent: they are connected to again as soon as they answer. */
+	readonly #away = new Set<string>();
 	/** The host keys a server was last refused with as changed: nothing is tried again while they are the saved ones. */
 	readonly #changed = new Map<string, string>();
 	readonly #checks = new Map<string, SshServerClaudeCheck>();
@@ -147,7 +152,11 @@ export class ClaudeServers {
 			limits: { ...SERVER_EVENT_LIMITS, ...deps.limits },
 			now: deps.clock,
 		});
-		this.roster = new Roster({ run: () => heard, clock: deps.clock });
+		this.roster = new Roster({
+			run: () => heard,
+			clock: deps.clock,
+			ttlMs: SERVER_ROSTER_TTL_MS,
+		});
 	}
 
 	start(): void {
@@ -198,7 +207,7 @@ export class ClaudeServers {
 		target: string,
 		terminalId: string,
 	): Promise<"busy" | "idle" | "waiting" | "none"> {
-		if (this.status(target) !== "on") return "none";
+		if (this.status(target) !== "on" || this.#silent(target)) return "none";
 		if (this.hub.pluginTrusted(target) === false) return "none";
 		try {
 			const found = resolveRoster(await this.roster.get(target), terminalId);
@@ -357,6 +366,7 @@ export class ClaudeServers {
 		this.#closeListener(id);
 		this.#checks.delete(id);
 		this.#why.delete(id);
+		this.#away.delete(id);
 	}
 
 	/** A listener runs exactly while its server is on, has a session in tmux and may be asked. */
@@ -378,6 +388,7 @@ export class ClaudeServers {
 			if (!row || !this.#wanted(row)) {
 				this.#holds.get(id)?.release();
 				this.#holds.delete(id);
+				this.#away.delete(id);
 				this.#closeListener(id);
 				continue;
 			}
@@ -390,6 +401,8 @@ export class ClaudeServers {
 					this.#checks.delete(id);
 					this.#closeListener(id);
 				}
+				if (this.#silent(id)) this.#away.add(id);
+				else if (this.#away.delete(id)) this.hub.retry(id);
 				continue;
 			}
 			this.#holds.set(id, {
@@ -410,6 +423,11 @@ export class ClaudeServers {
 		if (!this.#wanted(row))
 			throw new NeoError("UNAVAILABLE", `${row.name} is not listened to`);
 		try {
+			// the session list asks a silent server by itself; a sign-in to one that sleeps or wakes can cost its saved password
+			if (this.#silent(target)) {
+				this.#away.add(target);
+				throw new NeoError("UNAVAILABLE", `${row.name} does not answer`);
+			}
 			const child = await this.#spawn(
 				row,
 				LISTENER_SCRIPT,
@@ -584,6 +602,13 @@ export class ClaudeServers {
 		return this.#deps
 			.sessions()
 			.some((s) => s.target === id && s.state === "running" && !s.kept);
+	}
+
+	/** Whether the session list gets no answer from the server. */
+	#silent(id: string): boolean {
+		return this.#deps
+			.sessions()
+			.some((s) => s.target === id && s.answering?.state === "silent");
 	}
 
 	#wanted(row: SshServerRow): boolean {

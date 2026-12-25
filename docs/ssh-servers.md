@@ -145,7 +145,10 @@ sent to Claude or approved from neod: you answer in the terminal.
   limited as it is: no forwarding, no other key, no new permission. The program ends with the connection.
 - **When the connection is down** (a server that sleeps), the hooks keep the events in a file there and neod reads them when it
   is back. A server that is away is not an error and sends you no message. neod tries again with growing pauses, up to 10
-  minutes. It does not try at all while the sign-in is refused or the host key changed.
+  minutes. It does not try at all while the sign-in is refused or the host key changed, and while the session list gets no
+  answer from the server it waits for that and then connects at once.
+- **For a computer that sleeps, sign in with a key**: with this switched on neod signs in more often, and a saved password
+  is marked as refused when the computer falls asleep in the middle of a sign-in.
 - **What you see:** "Claude is working", "Claude needs you" or "Claude is finished" on the session. The messages to your devices
   are those of Settings > Notifications: "needs you" for a permission dialog or a question that stayed open for 20 seconds
   ("waits for you" when only that switch is on), "finished" and "stopped with an error". They name the session and the server,

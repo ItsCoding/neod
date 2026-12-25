@@ -21,6 +21,8 @@ type Kind =
 interface Listener {
 	target: string;
 	say(line: string): void;
+	/** The connection is gone. */
+	cut(): void;
 	said(): string;
 	killed: boolean;
 }
@@ -111,6 +113,11 @@ class Scripts {
 		const listener: Listener = {
 			target,
 			say: (line) => stdout.write(`${line}\n`),
+			cut: () => {
+				listener.killed = true;
+				stdout.end();
+				done({ code: 255, stderr: "" });
+			},
 			said: () => said,
 			killed: false,
 		};
@@ -156,7 +163,7 @@ const FAST = {
 	nackDrainMs: 5,
 };
 
-async function setup() {
+async function setup(limits: Partial<typeof FAST> = {}) {
 	const world = servers();
 	const scripts = new Scripts();
 	const sessions: Array<{
@@ -164,6 +171,7 @@ async function setup() {
 		target: string;
 		state: string;
 		kept?: boolean;
+		answering?: { state: string };
 	}> = [];
 	const claude = new ClaudeServers({
 		db: world.db,
@@ -172,7 +180,7 @@ async function setup() {
 		connections: world.connections,
 		driver: () => scripts,
 		sessions: () => sessions,
-		limits: FAST,
+		limits: { ...FAST, ...limits },
 	});
 	cleanup.push(async () => {
 		await claude.stop();
@@ -377,6 +385,55 @@ describe("the Claude Code switch of a saved server", () => {
 		);
 		expect(t.store.require(t.id).lastOk).toBe(last);
 		expect(t.pluginRows()).toHaveLength(rows);
+	});
+
+	const silent = { state: "silent" };
+
+	it("starts no listener while the session list has the server as silent, and one at once when it answers", async () => {
+		// no reconnect of the hub's own clock comes into this test
+		const t = await setup({ reconnectMs: [60_000] });
+		await t.claude.enable(t.id, WHO);
+		const before = t.scripts.calls.length;
+		t.session({ answering: silent });
+		t.claude.reconcile();
+		await t.pause();
+		expect(t.scripts.calls).toHaveLength(before);
+		expect((await t.claude.view(t.id)).note).toMatch(/does not answer/);
+		delete t.sessions[0]?.answering;
+		await t.listening();
+		expect(t.scripts.count("listen")).toBe(1);
+	});
+
+	it("does not reconnect to a server that went silent, and asks it nothing about a session", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		await vi.waitFor(() => expect(t.scripts.count("spool")).toBe(1));
+		Object.assign(t.sessions[0] ?? {}, { answering: silent });
+		expect(await t.claude.state(t.id, TERMINAL)).toBe("none");
+		expect(t.scripts.count("roster")).toBe(0);
+		t.claude.reconcile();
+		t.scripts.live()[0]?.cut();
+		await t.pause();
+		expect(t.scripts.count("listen")).toBe(1);
+		delete t.sessions[0]?.answering;
+		await t.listening();
+		expect(t.scripts.count("listen")).toBe(2);
+	});
+
+	it("looks at what runs there at most once a minute for an open tab", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		expect(await t.claude.state(t.id, TERMINAL)).toBe("busy");
+		t.clock.now += 30_000;
+		expect(await t.claude.state(t.id, TERMINAL)).toBe("busy");
+		expect(t.scripts.count("roster")).toBe(1);
+		t.clock.now += 31_000;
+		expect(await t.claude.state(t.id, TERMINAL)).toBe("busy");
+		expect(t.scripts.count("roster")).toBe(2);
 	});
 
 	it("drains what was spooled after a connect, and again after a reconnect", async () => {
