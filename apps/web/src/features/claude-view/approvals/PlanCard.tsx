@@ -50,53 +50,57 @@ export function PlanCard({
 			<header className="cv-approval-head">
 				<b>Claude's plan</b>
 			</header>
-			<FlagLines display={view.display} />
-			{planFilePath ? <ShownText value={planFilePath} /> : null}
-			<div className="cv-plan">
-				<PlanBody plan={plan} />
+			<div className="cv-approval-body">
+				<FlagLines display={view.display} />
+				{planFilePath ? <ShownText value={planFilePath} /> : null}
+				<div className="cv-plan">
+					<PlanBody plan={plan} />
+				</div>
+				<Extras display={view.display} />
+				{open ? (
+					<>
+						<FactorNote view={view} />
+						<label className="cv-reason">
+							<span className="cv-cap">Feedback for Claude (optional)</span>
+							<input
+								type="text"
+								className="input"
+								value={feedback}
+								maxLength={MAX_REASON}
+								onChange={(e) => setFeedback(e.target.value)}
+							/>
+							<span className="cv-cap">{`${feedback.length}/${MAX_REASON}`}</span>
+						</label>
+					</>
+				) : null}
 			</div>
-			<Extras display={view.display} />
 			{open ? (
-				<>
-					<FactorNote view={view} />
-					<label className="cv-reason">
-						<span className="cv-cap">Feedback for Claude (optional)</span>
-						<input
-							type="text"
-							className="input"
-							value={feedback}
-							maxLength={MAX_REASON}
-							onChange={(e) => setFeedback(e.target.value)}
-						/>
-						<span className="cv-cap">{`${feedback.length}/${MAX_REASON}`}</span>
-					</label>
-					<div className="cv-approval-actions">
-						<Button
-							size="sm"
-							variant="primary"
-							{...answerButton(busy, () => void send({ verdict: "allow" }))}
-						>
-							Approve (back to the mode before the plan)
-						</Button>
-						<Button
-							size="sm"
-							variant="secondary"
-							{...answerButton(
-								busy,
-								() =>
-									void send({
-										verdict: "deny",
-										...(feedback.trim() !== ""
-											? { message: feedback.trim() }
-											: {}),
-									}),
-							)}
-						>
-							Keep planning
-						</Button>
-						<Countdown deadline={view.deadline} now={now} />
-					</div>
-				</>
+				<div className="cv-approval-actions">
+					<Button
+						size="sm"
+						variant="primary"
+						{...answerButton(busy, () => void send({ verdict: "allow" }))}
+					>
+						Approve (back to the mode before the plan)
+					</Button>
+					<Button
+						size="sm"
+						variant="secondary"
+						{...answerButton(
+							busy,
+							() =>
+								void send({
+									verdict: "deny",
+									...(feedback.trim() !== ""
+										? { message: feedback.trim() }
+										: {}),
+								}),
+						)}
+					>
+						Keep planning
+					</Button>
+					<Countdown deadline={view.deadline} now={now} />
+				</div>
 			) : (
 				<EndedNote view={view} onShowTerminal={onShowTerminal} />
 			)}
