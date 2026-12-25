@@ -94,7 +94,7 @@ function ToLookAt({
 						<p className="mm-p">{doubtText(fact)}</p>
 						<p className="t12 dim">
 							{visible(projectName(fact.project))} ·{" "}
-							{formatDate(fact.happenedAt)} · {LEVELS[howSure(fact)].label}.
+							{formatDate(fact.happenedAt)} · {LEVELS[howSure(fact)].label}.{" "}
 							{toldAtStart(fact)
 								? `${BACKGROUND_LINE}.`
 								: "Claude is not told this at the start."}
