@@ -54,11 +54,12 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 <button id="signin" type="button">Sign in</button>
 <script>
 document.getElementById("signin").onclick = function () {
+	// synchronous, so the click itself leaves the page: the suite's browser does not wait for a background request
 	var call = new XMLHttpRequest();
-	call.open("POST", location.pathname + "/verify");
+	call.open("POST", location.pathname + "/verify", false);
 	call.setRequestHeader("content-type", "application/json");
-	call.onload = function () { location.assign(JSON.parse(call.responseText).redirectTo); };
 	call.send("{}");
+	location.assign(JSON.parse(call.responseText).redirectTo);
 };
 </script></body></html>`;
 
