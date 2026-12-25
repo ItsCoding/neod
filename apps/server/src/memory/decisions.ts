@@ -64,6 +64,18 @@ export const Decision = z.discriminatedUnion("kind", [
 		marks: z.array(z.string().max(64)).max(8).optional(),
 	}),
 	/**
+	 * A running note or a session's summary was deleted for good. `external`: the id its maker gave it, not taken again from
+	 * `device`. `summaryOf`: a summary, and no older one of that session comes back.
+	 */
+	z.object({
+		kind: z.literal("note"),
+		id: MemoryId,
+		device: MemoryId,
+		external: MemoryId,
+		summaryOf: MemoryId.optional(),
+		at: At,
+	}),
+	/**
 	 * A fact was taken out of use by the owner (`ended`), or stands again (`current`). `seen`: it came back because a newer one
 	 * was marked wrong, and then counts as not confirmed.
 	 */
@@ -126,6 +138,10 @@ export interface DecisionLog {
 	 * what the owner typed again afterwards is new.
 	 */
 	goneFact(marks: string[], since?: number): boolean;
+	/** Whether this computer's note of this id was deleted: it is not taken again. */
+	goneNote(device: string, external: string): boolean;
+	/** Whether a summary of this session was deleted at `since` or later. */
+	goneSummary(session: string, since: number): boolean;
 	/**
 	 * Writes the list anew with what can be read and a start mark, keeping a damaged one beside it. Throws when it cannot
 	 * be written.
@@ -166,6 +182,9 @@ export function createDecisionLog(
 
 	/** `<computer> <its id>` of every deleted conversation: asked for with every delivery, so not read from the file. */
 	const deleted = new Set<string>();
+	/** `<computer> <its id>` of every deleted note, and by session when a summary of it was last deleted. */
+	const notes = new Set<string>();
+	const summaries = new Map<string, number>();
 	/** The marks of deleted facts with when they were last deleted, and by fact those of the ones that are wrong. */
 	const forgotten = new Map<string, number>();
 	const wrong = new Map<string, string[]>();
@@ -173,6 +192,9 @@ export function createDecisionLog(
 		for (const d of list)
 			if (d.kind === "session") {
 				if (d.device && d.external) deleted.add(`${d.device} ${d.external}`);
+			} else if (d.kind === "note") {
+				notes.add(`${d.device} ${d.external}`);
+				if (d.summaryOf) summaries.set(d.summaryOf, d.at);
 			} else if (d.kind === "fact")
 				for (const mark of d.marks ?? []) forgotten.set(mark, d.at);
 			else if (d.kind === "wrong") wrong.set(d.id, d.marks ?? []);
@@ -204,6 +226,8 @@ export function createDecisionLog(
 		read,
 		state: () => state,
 		gone: (device, external) => deleted.has(`${device} ${external}`),
+		goneNote: (device, external) => notes.has(`${device} ${external}`),
+		goneSummary: (session, since) => (summaries.get(session) ?? -1) >= since,
 		goneFact(marks, since) {
 			const deletedSince = (mark: string) =>
 				(forgotten.get(mark) ?? -1) >= (since ?? 0);

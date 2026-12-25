@@ -3,6 +3,7 @@ import {
 	memoryActivityKeyName,
 	memoryFactKeyName,
 	memoryKeyName,
+	memoryNoteKeyName,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 
@@ -50,6 +51,10 @@ export const createActivityKeys = (secrets: Secrets): FactKeys =>
 
 export const createProjectKeys = (secrets: Secrets): ProjectKeys =>
 	keysAt<string>(secrets, memoryKeyName);
+
+/** The keys running notes and summaries are sealed with: `memory/notes/<project>`. */
+export const createNoteKeys = (secrets: Secrets): ProjectKeys =>
+	keysAt<string>(secrets, memoryNoteKeyName);
 
 export const createFactKeys = (secrets: Secrets): FactKeys =>
 	keysAt<string | null>(secrets, memoryFactKeyName);
