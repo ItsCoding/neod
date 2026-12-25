@@ -66,6 +66,7 @@ const commit = (
 	at: NOW - HOUR,
 	sha: sha.repeat(40),
 	author: "0123456789abcdef",
+	nth: 0,
 	branch: BRANCH,
 	added: 12,
 	removed: 3,
@@ -179,6 +180,27 @@ describe("keeping", () => {
 			subject: "Zauberwort raise them higher",
 			byClaude: true,
 		});
+	});
+
+	test("commits of one second are kept apart by their place, and a rewrite replaces only its own", () => {
+		const step = (sha: string, nth: number) =>
+			commit(sha, { nth, added: 10 * (nth + 1), subject: `step ${nth + 1}` });
+		activity.add(from(), [
+			step("a", 0),
+			step("b", 1),
+			step("c", 2),
+			step("d", 3),
+		]);
+		activity.add(from(), [step("e", 1)]);
+		const kept = activity.commits(all);
+		expect(kept.map((c) => c.subject).sort()).toEqual([
+			"step 1",
+			"step 2",
+			"step 3",
+			"step 4",
+		]);
+		expect(kept.map((c) => c.sha[0]).sort()).toEqual(["a", "c", "d", "e"]);
+		expect(kept.reduce((sum, c) => sum + c.added, 0)).toBe(100);
 	});
 
 	test("another author or another author time is another commit", () => {

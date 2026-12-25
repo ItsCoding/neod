@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { until } from "../../test/assistant-app.js";
+import { callTool, toolCtx } from "../../test/assistant-tool-kit.js";
 import { type MemoryApp, startMemoryApp } from "../../test/memory-app.js";
 import { listFor, offeredTools } from "../mcp/adapter.js";
 import {
@@ -108,6 +109,40 @@ describe("tools of Memory and API tokens", () => {
 		expect(offered.filter((name) => /memory|agent_files/.test(name))).toEqual(
 			[],
 		);
+	});
+});
+
+describe("what Memory adds to Attention", () => {
+	const items = [
+		{
+			id: "memory-limit:1:seven_day",
+			level: "warn",
+			title: "80 % of the weekly Claude limit is used",
+			detail: "",
+		},
+		{ id: "pool", level: "warn", title: "A pool is short of room", detail: "" },
+	];
+	const listed = async (more: { ownersRun?: boolean }) => {
+		const registry = registered({ ...realDeps(false) }, toolModules);
+		const found = await callTool(
+			registry,
+			"attention_list",
+			{},
+			toolCtx({ attention: { list: async () => items } }, more),
+		);
+		return found.result.text;
+	};
+
+	test("is told in the owner's own run", async () => {
+		const text = await listed({ ownersRun: true });
+		expect(text).toContain("Claude limit");
+		expect(text).toContain("short of room");
+	});
+
+	test.each([{}, { ownersRun: false }])("and in no other: %j", async (more) => {
+		const text = await listed(more);
+		expect(text).not.toContain("Claude");
+		expect(text).toContain("short of room");
 	});
 });
 

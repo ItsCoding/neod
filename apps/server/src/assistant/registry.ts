@@ -28,6 +28,11 @@ export interface ToolCtx {
 	runId: string;
 	/** The id of this call, in a turn of the Assistant. */
 	callId?: string;
+	/**
+	 * True only in a turn of the owner's own sign-in. Where it is not, a tool keeps to itself what Memory adds to what it
+	 * reads: a token's call and a guest's run hear nothing Memory knows.
+	 */
+	ownersRun?: boolean;
 	/** Fires when the run stops; a tool must end when it does. */
 	signal: AbortSignal;
 	/** The owner's session, through the existing routers: every guard (session, transport rule) applies. */
@@ -100,6 +105,8 @@ export interface ToolPolicy {
 export interface ApprovalCardData {
 	title: string;
 	lines: { label: string; text: string }[];
+	/** The change of a text, line by line (`shownChange`), shown below the lines. It is not part of the one-line summary. */
+	change?: string[];
 }
 
 /** A tool as the registry takes it. `I` is the parsed input. */

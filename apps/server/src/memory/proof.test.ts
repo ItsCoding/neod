@@ -380,6 +380,7 @@ async function work(sent: Awaited<ReturnType<typeof send>>) {
 						at: AT - 1000,
 						sha: "c".repeat(40),
 						author: "0123456789abcdef",
+						nth: 0,
 						branch: WORK.branch,
 						added: 1,
 						removed: 0,

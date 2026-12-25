@@ -87,6 +87,7 @@ export type MemoryActivityEvent =
 			type: "commit";
 			at: number;
 			author: string;
+			nth: number;
 			sha: string;
 			branch?: string;
 			added: number;

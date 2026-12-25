@@ -118,6 +118,7 @@ const commit = (sha: string, at = NOW - HOUR): MemoryActivityEvent => ({
 	at,
 	sha: sha.repeat(40),
 	author: sha.repeat(16),
+	nth: 0,
 	branch: "main",
 	added: 12,
 	removed: 3,
@@ -224,6 +225,20 @@ describe("timeline", () => {
 			[NOW - 2 * DAY, 150],
 		]);
 		expect(new Set(found.map((e) => e.session))).toEqual(new Set(["s-1"]));
+	});
+
+	test("a session that only spans the days asked for, and did nothing in them, stands on none", () => {
+		conversation("s-1", "claude-1", NOW - 10 * DAY);
+		db.$client
+			.prepare("update memory_session set last_at = ? where id = 's-1'")
+			.run(NOW - HOUR);
+		send([usage(NOW - 10 * DAY), usage(NOW - HOUR)]);
+		const found = views.timeline({
+			from: NOW - 6 * DAY,
+			to: NOW - 3 * DAY,
+			zone: "UTC",
+		});
+		expect(of(found.entries, "session")).toEqual([]);
 	});
 
 	test("which day a report belongs to is the asked zone's, and the day's end", () => {

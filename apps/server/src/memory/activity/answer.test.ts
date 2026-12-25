@@ -244,6 +244,26 @@ describe("what a model is given", () => {
 		expect(found.sources).toHaveLength(1);
 	});
 
+	test("a session over several days is dated from its first day to its last", async () => {
+		const first = session(
+			"Raise the beds",
+			"p1",
+			Date.parse("2026-12-15T10:00Z"),
+		);
+		const last = Date.parse("2026-12-17T10:00Z");
+		entries = [{ ...first, at: last }, first];
+		const found = await answer({ zone: "UTC" });
+		expect(asked[0]?.prompt).toContain('"day":"2026-12-15 to 2026-12-17"');
+		expect(found.sources.map((s) => [s.since, s.at])).toEqual([
+			[first.at, last],
+		]);
+		ready = "off";
+		expect((await answer({ zone: "UTC" })).sources[0]).toMatchObject({
+			since: first.at,
+			at: last,
+		});
+	});
+
 	test("days are those of the zone the page asks in", async () => {
 		entries = [
 			session("Raise the beds", "p1", Date.parse("2026-12-20T23:30Z")),

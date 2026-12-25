@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS `memory_limit` (
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_limit_at_idx` ON `memory_limit` (`at`);
 --> statement-breakpoint
--- A commit is known by its author time (`at`) and a hash of its author: a rebase or an amend keeps both and gives it another id.
+-- A commit is known by its author time (`at`), a hash of its author and its place among that author's commits of that second
+-- (`nth`): a rebase or an amend keeps all three and gives it another id.
 CREATE TABLE IF NOT EXISTS `memory_commit` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`sha` text NOT NULL,
@@ -45,13 +46,14 @@ CREATE TABLE IF NOT EXISTS `memory_commit` (
 	`device_id` text NOT NULL,
 	`session` text,
 	`at` integer NOT NULL,
+	`nth` integer NOT NULL,
 	`added` integer NOT NULL,
 	`removed` integer NOT NULL,
 	`files` integer NOT NULL,
 	`sealed` blob,
 	`by_claude` integer NOT NULL,
 	`received_at` integer DEFAULT 0 NOT NULL,
-	PRIMARY KEY(`project_id`, `at`, `author`)
+	PRIMARY KEY(`project_id`, `at`, `author`, `nth`)
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_commit_at_idx` ON `memory_commit` (`at`);

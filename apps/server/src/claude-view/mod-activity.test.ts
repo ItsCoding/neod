@@ -255,6 +255,7 @@ describe("what a folder answered Yes reports", () => {
 				type: "commit",
 				at: START + 10_000,
 				author: expect.stringMatching(/^[0-9a-f]{16}$/),
+				nth: 0,
 				sha: SHA,
 				branch: "feat/beds",
 				added: 3,
@@ -358,12 +359,13 @@ describe("what a folder answered Yes reports", () => {
 		// `git log` lists the newer one first; neod keeps the one it got last
 		const s = await session(YES, {
 			repo,
-			git: fakeGit(
-				logged("c".repeat(40), "raise the beds higher") + logged(SHA),
-			),
+			git: fakeGit(logged("c".repeat(40)) + logged(SHA)),
 		});
 		await s.turn();
-		expect(s.of("commit").map((c) => c.sha)).toEqual([SHA, "c".repeat(40)]);
+		expect(s.of("commit").map((c) => [c.sha, c.nth])).toEqual([
+			[SHA, 0],
+			["c".repeat(40), 0],
+		]);
 	});
 
 	it("rebasing work from before the Yes sends nothing of it", async () => {
@@ -671,6 +673,152 @@ describe("delivery", () => {
 		await s.turn();
 		await s.turn();
 		expect(s.neod.dropped).toBe(1);
+	});
+});
+
+describe("commits made in one second", () => {
+	const SECOND = START + 10_000;
+
+	/** A made-up repository that the mod's `git` really runs in. Times are set per commit. */
+	function repository() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-activity-second-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const env = {
+			PATH: process.env.PATH ?? "",
+			HOME: dir,
+			GIT_CONFIG_NOSYSTEM: "1",
+		};
+		const git = (args: string[], written = SECOND, committed = written) =>
+			execFileSync("git", args, {
+				cwd: dir,
+				env: {
+					...env,
+					GIT_AUTHOR_DATE: new Date(written).toISOString(),
+					GIT_COMMITTER_DATE: new Date(committed).toISOString(),
+				},
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			});
+		git(["init", "-q", "-b", "main"]);
+		git(["config", "user.email", EMAIL]);
+		git(["config", "user.name", "User"]);
+		const commit = (subject: string, file = subject, written = SECOND) => {
+			writeFileSync(join(dir, file), `${subject}\n`, { flag: "a" });
+			git(["add", file], written);
+			git(["commit", "-q", "-m", subject], written);
+			return git(["rev-parse", "HEAD"]).trim();
+		};
+		const reported = () =>
+			session(YES, {
+				repo: { root: dir, remote: REMOTE },
+				root: dir,
+				git: (argv) => {
+					try {
+						return {
+							exitCode: 0,
+							stdout: execFileSync(argv[0] as string, argv.slice(1), {
+								cwd: dir,
+								env,
+								encoding: "utf8",
+								stdio: ["ignore", "pipe", "ignore"],
+							}),
+						};
+					} catch (error) {
+						return {
+							exitCode: (error as { status?: number }).status ?? 1,
+							stdout: "",
+						};
+					}
+				},
+			});
+		return { dir, git, commit, reported };
+	}
+	type Session = Awaited<ReturnType<typeof session>>;
+	const places = (s: Session, from = 0) =>
+		s
+			.of("commit")
+			.slice(from)
+			.map((c) => [c.subject, c.nth]);
+	const again = async (s: Session) => {
+		await pass(s.pc, 60_000);
+		await s.turn();
+		await s.turn();
+	};
+
+	it("four of them are four, and a rebase keeps each one's place", async () => {
+		const r = repository();
+		r.commit("base", "base", START - HOUR);
+		r.git(["branch", "later"]);
+		for (const n of [1, 2, 3, 4]) r.commit(`step ${n}`);
+		const s = await r.reported();
+		await s.turn();
+		await s.turn();
+		const first = [
+			["step 1", 0],
+			["step 2", 1],
+			["step 3", 2],
+			["step 4", 3],
+		];
+		expect(places(s)).toEqual(first);
+		r.git(["checkout", "-q", "later"]);
+		r.commit("elsewhere", "elsewhere", SECOND + 2_000);
+		r.git(["checkout", "-q", "main"]);
+		r.git(["rebase", "-q", "later"], SECOND, SECOND + 5_000);
+		await again(s);
+		expect(places(s, 5)).toEqual(first);
+	});
+
+	it("with one subject for all, in one line of history, each still counts", async () => {
+		const r = repository();
+		for (let i = 0; i < 3; i++) r.commit("wip");
+		const s = await r.reported();
+		await s.turn();
+		await s.turn();
+		expect(places(s)).toEqual([
+			["wip", 0],
+			["wip", 1],
+			["wip", 2],
+		]);
+		// a copy of the whole line that is left beside it takes the same places
+		r.git(["branch", "backup"]);
+		r.git(["rebase", "-q", "--root", "--force-rebase"], SECOND, SECOND + 5_000);
+		await again(s);
+		expect(places(s, 3)).toEqual([
+			["wip", 0],
+			["wip", 1],
+			["wip", 2],
+		]);
+	});
+
+	it("a copy of one of them on another branch takes the place of its original", async () => {
+		const r = repository();
+		r.commit("base", "base", START - HOUR);
+		r.git(["branch", "other"]);
+		for (const n of [1, 2, 3]) r.commit(`step ${n}`);
+		const s = await r.reported();
+		await s.turn();
+		await s.turn();
+		r.git(["checkout", "-q", "other"]);
+		r.git(["cherry-pick", "main"], SECOND, SECOND + 5_000);
+		await again(s);
+		expect(places(s, 3)).toEqual([["step 3", 2]]);
+	});
+
+	it("one that shows up later never takes the place of one already reported", async () => {
+		const r = repository();
+		r.commit("base", "base", START - HOUR);
+		r.git(["branch", "other"]);
+		r.commit("here");
+		const s = await r.reported();
+		await s.turn();
+		await s.turn();
+		r.git(["checkout", "-q", "other"]);
+		r.commit("there");
+		await again(s);
+		expect(places(s)).toEqual([
+			["here", 0],
+			["there", 1],
+		]);
 	});
 });
 

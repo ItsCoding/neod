@@ -28,6 +28,56 @@ const buttons = () => ({
 	deny: screen.getByRole("button", { name: "Deny" }),
 });
 
+describe("a card that says what changes", () => {
+	const shown = (change: string[]) =>
+		render(
+			<ApprovalCard
+				view={view({
+					tool: "agent_files_write",
+					command: null,
+					title: "Write over a file in Agent files",
+					details: '{"name":"plan.md","text":"the input"}',
+					change,
+				})}
+				access={{ kind: "actionable" }}
+				onAnswer={vi.fn()}
+			/>,
+		);
+	const lines = () =>
+		Array.from(
+			document.querySelectorAll(".asst-ch-l"),
+			(line) => line.textContent,
+		);
+
+	it("draws the change in place of the input, folded after 20 lines, and opens all of it", async () => {
+		const user = userEvent.setup();
+		const change = [
+			"- old",
+			...Array.from({ length: 30 }, (_, i) => `+ step ${i + 1}`),
+		];
+		shown(change);
+		expect(document.body.textContent).not.toContain("the input");
+		expect(lines()).toEqual(change.slice(0, 20));
+		expect(document.querySelector(".asst-ch-l")?.className).toContain("is-del");
+		await user.click(screen.getByRole("button", { name: "Show all 31 lines" }));
+		expect(lines()).toEqual(change);
+		await user.click(screen.getByRole("button", { name: "Show fewer lines" }));
+		expect(lines()).toHaveLength(20);
+	});
+
+	it("a short change needs no button, and lines are text", () => {
+		shown(["+ <img src=x onerror=alert(1)>"]);
+		expect(lines()).toEqual(["+ <img src=x onerror=alert(1)>"]);
+		expect(document.querySelector("img")).toBeNull();
+		expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+	});
+
+	it("says where no line changes", () => {
+		shown([]);
+		expect(screen.getByText("No line changes.")).toBeTruthy();
+	});
+});
+
 describe("the approval card's buttons", () => {
 	it("stay disabled after an answer went through, until the card leaves the wait (no second answer)", async () => {
 		const user = userEvent.setup();

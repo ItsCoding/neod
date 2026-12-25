@@ -101,9 +101,8 @@ describe("agent files tools", () => {
 				{ label: "File", text: "plan.md" },
 				{ label: "Size", text: "10 bytes (was 10)" },
 				{ label: "Lines", text: "1 added, 1 removed" },
-				{ label: "New", text: "mulch" },
-				{ label: "Gone", text: "water" },
 			],
+			change: ["  dig", "- water", "+ mulch"],
 		});
 		expect(await card("agent_files_delete", { name: "plan.md" }, "c2")).toEqual(
 			{
@@ -114,6 +113,18 @@ describe("agent files tools", () => {
 				],
 			},
 		);
+	});
+
+	test("the card holds the whole change, with what the eye would miss made visible", async () => {
+		const text = `${Array.from({ length: 60 }, (_, i) => `step ${i + 1}`).join("\n")}\nrun\u202e now\n`;
+		const shown = (await card(
+			"agent_files_write",
+			{ name: "plan.md", text },
+			"c1",
+		)) as { change: string[] };
+		expect(shown.change).toHaveLength(61);
+		expect(shown.change[59]).toBe("+ step 60");
+		expect(shown.change[60]).toBe("+ run\u27e8U+202E\u27e9 now");
 	});
 
 	test("a change nobody was shown, or one the file has moved on from, is not made", async () => {

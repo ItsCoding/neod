@@ -192,9 +192,7 @@ export function createActivityViews(deps: {
 			// the days it began and was last heard of count too, reports or not
 			if (within(session.startedAt)) dayOfSession(days, session.startedAt);
 			if (within(session.lastAt)) dayOfSession(days, session.lastAt);
-			// it spans the range and left no mark inside it
-			if (days.size === 0)
-				dayOfSession(days, Math.min(session.lastAt, range.to - 1));
+			// one that only spans the range, and left no mark inside it, did nothing on any of its days
 			return [...days.values()].map((day) => ({
 				kind: "session" as const,
 				at: day.first,

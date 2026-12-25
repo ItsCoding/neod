@@ -1,7 +1,8 @@
 // Writing into neod's shared folder "Agent files" from this computer: the person at the terminal is asked first, each time,
-// with the file's name, its size and how many lines change, and that Yes covers exactly the text that was shown. The text
-// leaves only after it. Only a folder with a full Yes that is still the same folder writes there.
+// with the file's name, its size and the change itself, line by line, and that Yes covers exactly the text that was shown.
+// The text leaves only after it. Only a folder with a full Yes that is still the same folder writes there.
 
+import { shownChange, visibleText } from "./memory-diff.js";
 import { choose } from "./question.js";
 import { approvedFolder, post, type Runtime } from "./send.js";
 import { type Api, loadProjects } from "./state.js";
@@ -57,35 +58,70 @@ async function call(
 	return reply.why === "ok" ? toolText(reply.data) : undefined;
 }
 
-const lines = (text: string) =>
-	text === "" ? [] : text.replace(/\n$/, "").split("\n");
-
-/** How many lines only one of two texts has. */
-function changed(was: string, is: string): [added: number, removed: number] {
-	const [a, b] = [lines(was), lines(is)];
-	const left = new Map<string, number>();
-	for (const line of a) left.set(line, (left.get(line) ?? 0) + 1);
-	let added = 0;
-	for (const line of b) {
-		const have = left.get(line) ?? 0;
-		if (have > 0) left.set(line, have - 1);
-		else added++;
-	}
-	return [added, a.length - b.length + added];
-}
-
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
-function writing(name: string, text: string, shown: Shown): string {
+/** How many lines of a change a question holds; the rest is printed on request. */
+const IN_QUESTION = 40;
+const BREAK = {
+	same: "",
+	"break-added": " Also, a line break is added at the end.",
+	"break-gone": " Also, the line break at the end goes.",
+};
+
+/** What stands above the lines of a change, those lines, and how many come and go. */
+function writing(
+	name: string,
+	text: string,
+	shown: Shown,
+): { head: string; lines: string[]; counts: string } {
 	const bytes = many(new TextEncoder().encode(text).length, "byte");
-	if (!shown.exists)
-		return `Claude wants to write “${name}” into neod's Agent files: ${bytes}, a new file of ${many(lines(text).length, "line")}.`;
-	const [added, removed] = changed(shown.text ?? "", text);
-	const how =
-		shown.text === null
-			? "what is there now is not text and is replaced"
-			: `${many(added, "line")} added, ${removed} removed`;
-	return `Claude wants to write “${name}” into neod's Agent files: ${bytes} (was ${shown.size}), ${how}.`;
+	// where what is there is no text, every line of the new one is new
+	const change = shownChange(shown.text ?? "", text);
+	const what = `Claude wants to write “${visibleText(name)}” into neod's Agent files: ${bytes}`;
+	const head = !shown.exists
+		? `${what}, a new file of ${many(change.added, "line")}.`
+		: shown.text === null
+			? `${what} (was ${shown.size}). What is there now is not text, or too large to show, and is replaced by these lines.`
+			: `${what} (was ${shown.size}), ${many(change.added, "line")} added, ${change.removed} removed.${BREAK[change.end]}`;
+	const counts = `${many(change.added, "line")} added, ${change.removed} removed`;
+	return { head, lines: change.lines, counts };
+}
+
+/**
+ * The question of a write, which shows the change itself. Past what a question holds, "Show all" stands before Yes and prints
+ * the rest, and Yes says how much was not shown. True for a Yes.
+ */
+async function askToWrite(
+	$: Api,
+	name: string,
+	text: string,
+	shown: Shown,
+): Promise<boolean> {
+	const { head, lines, counts } = writing(name, text, shown);
+	const first = lines.slice(0, IN_QUESTION);
+	const rest = lines.slice(IN_QUESTION);
+	const question = (after: string) =>
+		[
+			head,
+			...(first.length > 0 ? [first.join("\n")] : []),
+			// the counts again: of a long question a small screen shows the end
+			`${after}It leaves this computer only if you say yes. Write it (${counts})?`,
+		].join("\n\n");
+	const yes = "Yes, write it";
+	if (rest.length === 0)
+		return (await choose($, question(""), [yes, "No"])) === 0;
+	const picked = await choose(
+		$,
+		question(
+			`${many(rest.length, "more line")} ${rest.length === 1 ? "is" : "are"} not shown. `,
+		),
+		["Show all", `${yes} (${many(rest.length, "line")} not shown)`, "No"],
+	);
+	if (picked !== 0) return picked === 1;
+	$.ui.log(`The rest of the change to “${visibleText(name)}”:`);
+	for (const line of rest) $.ui.log(line);
+	const after = `The other ${many(rest.length, "line")} ${rest.length === 1 ? "is" : "are"} printed above this question. `;
+	return (await choose($, question(after), [yes, "No"])) === 0;
 }
 
 /** `agent_files_write` and `agent_files_delete`, with the arguments already cleaned. What the model reads as the result. */
@@ -96,8 +132,10 @@ export async function askThenChange(
 	name: "agent_files_write" | "agent_files_delete",
 	args: Record<string, unknown>,
 ): Promise<string> {
-	const file = args.name;
-	const text = args.text;
+	// taken once: what is shown below is what goes, whatever becomes of the call's input meanwhile
+	const taken = { ...args };
+	const file = taken.name;
+	const text = taken.text;
 	const writes = name === "agent_files_write";
 	if (typeof file !== "string" || (writes && typeof text !== "string"))
 		return "The input does not fit this tool.";
@@ -116,17 +154,20 @@ export async function askThenChange(
 	if (writes && shown.exists && args.overwrite !== true)
 		return "That name is taken already. Pass overwrite to write over it.";
 	if (!writes && !shown.exists) return "There is no such file.";
-	const yes = writes ? "Yes, write it" : "Yes, delete it";
-	const question = writes
-		? `${writing(file, text as string, shown)} It leaves this computer only if you say yes.`
-		: `Claude wants to delete “${file}” from neod's Agent files (${many(shown.size ?? 0, "byte")}). It goes to the folder's trash for 30 days.`;
 	const refused = writes
 		? "Not written: the person at the terminal did not say yes."
 		: "Not deleted: the person at the terminal did not say yes.";
-	if ((await choose($, question, [yes, "No"])) !== 0) return refused;
+	const said = writes
+		? await askToWrite($, file, text as string, shown)
+		: (await choose(
+				$,
+				`Claude wants to delete “${visibleText(file)}” from neod's Agent files (${many(shown.size ?? 0, "byte")}). It goes to the folder's trash for 30 days. Delete it?`,
+				["Yes, delete it", "No"],
+			)) === 0;
+	if (!said) return refused;
 	// while the question stood there, the folder or its answer may have become another one
 	if ((await approvedFolder($, rt)) !== localId) return refused;
 	if (await mayNotChange($, rt, localId)) return refused;
-	const done = await call($, rt, name, { ...args, project, base: shown.base });
+	const done = await call($, rt, name, { ...taken, project, base: shown.base });
 	return done ?? AWAY;
 }

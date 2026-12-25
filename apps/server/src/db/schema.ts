@@ -2912,7 +2912,10 @@ export const memoryLimit = sqliteTable(
 	],
 );
 
-/** A commit is known by its author time and author: a rebase or an amend keeps both and gives it another id. */
+/**
+ * A commit is known by its author time, its author and its place among that author's commits of that second: a rebase or an
+ * amend keeps all three and gives it another id.
+ */
 export const memoryCommit = sqliteTable(
 	"memory_commit",
 	{
@@ -2925,6 +2928,8 @@ export const memoryCommit = sqliteTable(
 		session: text("session"),
 		/** The author time. */
 		at: integer("at").notNull(),
+		/** Counted from 0. */
+		nth: integer("nth").notNull(),
 		added: integer("added").notNull(),
 		removed: integer("removed").notNull(),
 		files: integer("files").notNull(),
@@ -2934,7 +2939,9 @@ export const memoryCommit = sqliteTable(
 		receivedAt: integer("received_at").notNull().default(0),
 	},
 	(table) => [
-		primaryKey({ columns: [table.projectId, table.at, table.author] }),
+		primaryKey({
+			columns: [table.projectId, table.at, table.author, table.nth],
+		}),
 		index("memory_commit_at_idx").on(table.at),
 	],
 );

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { visible } from "@/features/memory/safe-text";
+import { ApprovalChange } from "./ApprovalChange";
 import { ApprovalDetails, parseFileCall } from "./ApprovalDetails";
 import { parseRollbackCall, RollbackApproval } from "./RollbackApproval";
 import type { ApprovalAccess } from "./slot";
@@ -160,6 +161,8 @@ export function ApprovalCard({
 						</ul>
 					) : null}
 				</div>
+			) : view.change ? (
+				<ApprovalChange lines={view.change} />
 			) : fileCall ? (
 				<ApprovalDetails call={fileCall} />
 			) : rollbackCall ? (

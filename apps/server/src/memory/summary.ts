@@ -1,4 +1,5 @@
 import {
+	dayIn,
 	fencedMemory,
 	MEMORY_SUMMARY_MAX,
 	type MemoryFact,
@@ -28,8 +29,8 @@ const SECTIONS: [title: string, kinds: MemoryFactKind[]][] = [
 	["Other notes", ["fact"]],
 ];
 
-const line = (fact: MemoryFact) =>
-	`- ${new Date(fact.happenedAt).toISOString().slice(0, 10)}${fact.kind === "lesson" ? " (lesson)" : ""} ${fact.text}`;
+const line = (fact: MemoryFact, zone: string) =>
+	`- ${dayIn(fact.happenedAt, zone, 0)}${fact.kind === "lesson" ? " (lesson)" : ""} ${fact.text}`;
 
 /** One entry of a part: its lines, and the heading that stands before the first of its group. */
 interface Entry {
@@ -38,7 +39,7 @@ interface Entry {
 }
 
 /** The confirmed facts by section, pinned first. */
-function confirmed(facts: MemoryFact[]): Entry[] {
+function confirmed(facts: MemoryFact[], zone: string): Entry[] {
 	const rest = facts.filter((fact) => !fact.pinned);
 	const sections: [string, MemoryFact[]][] = [
 		["Pinned", facts.filter((fact) => fact.pinned)],
@@ -48,7 +49,7 @@ function confirmed(facts: MemoryFact[]): Entry[] {
 		]),
 	];
 	return sections.flatMap(([title, list]) =>
-		list.map((fact) => ({ title: `${title}:`, line: line(fact) })),
+		list.map((fact) => ({ title: `${title}:`, line: line(fact, zone) })),
 	);
 }
 
@@ -56,13 +57,13 @@ function confirmed(facts: MemoryFact[]): Entry[] {
  * What nobody confirmed, newest first. Everything else that is ever told unconfirmed (the running notes of a session, say)
  * belongs here, under the same words, and nowhere else.
  */
-function unconfirmed(facts: MemoryFact[]): Entry[] {
+function unconfirmed(facts: MemoryFact[], zone: string): Entry[] {
 	return [
 		...facts.filter((fact) => fact.pinned),
 		...facts.filter((fact) => !fact.pinned),
 	]
 		.slice(0, PER_SECTION)
-		.map((fact) => ({ line: line(fact) }));
+		.map((fact) => ({ line: line(fact, zone) }));
 }
 
 /** The summary of `project`: at most `MEMORY_SUMMARY_MAX` characters, whole facts only, "" when there is nothing. */
@@ -72,6 +73,8 @@ export function summaryFor(
 	tag: string,
 	/** Which of the project's facts may be told. */
 	may: (fact: MemoryFact) => boolean = () => true,
+	/** The time zone of the owner's page: a fact's day is named in it. */
+	zone = "UTC",
 ): string {
 	const told: MemoryFact[] = [];
 	let cursor: string | undefined;
@@ -114,11 +117,17 @@ export function summaryFor(
 				`Notes of project "${project.name}" from earlier work.`,
 				CONFIRMED,
 			],
-			entries: confirmed(all.filter((fact) => fact.level === "owner")),
+			entries: confirmed(
+				all.filter((fact) => fact.level === "owner"),
+				zone,
+			),
 		},
 		{
 			head: [`Notes of project "${project.name}".`, ...UNCONFIRMED],
-			entries: unconfirmed(all.filter((fact) => fact.level !== "owner")),
+			entries: unconfirmed(
+				all.filter((fact) => fact.level !== "owner"),
+				zone,
+			),
 		},
 	].map((part) => ({ ...part, lines: [] as string[] }));
 

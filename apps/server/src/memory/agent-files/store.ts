@@ -1,7 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable } from "node:stream";
-import { type FileEntry, NeoError, removeSecrets } from "@neo/shared";
+import {
+	type FileEntry,
+	NeoError,
+	removeSecrets,
+	shownChange,
+} from "@neo/shared";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memoryAgentFile, memoryAgentVersion } from "../../db/schema.js";
@@ -73,9 +78,8 @@ export interface AgentPreview {
 	size: number;
 	added: number;
 	removed: number;
-	/** The first lines that would be new, and that would be gone. */
-	plus: string[];
-	minus: string[];
+	/** The whole change as it is shown (`shownChange`): every line that goes or comes. */
+	change: string[];
 	/** False where what is there now is not text that could be compared. */
 	compared: boolean;
 	base: string | null;
@@ -130,49 +134,6 @@ const sha256 = (data: Buffer) =>
 const baseOf = (info: FileEntry | null) =>
 	info ? `${info.size}:${info.mtime}` : null;
 
-const EXCERPT_LINES = 20;
-const EXCERPT_CHARS = 200;
-
-const lines = (text: string) =>
-	text === "" ? [] : text.replace(/\n$/, "").split("\n");
-
-/** The lines only one of two texts has, once the start and the end they share are left aside. */
-function changed(was: string, is: string) {
-	const [a, b] = [lines(was), lines(is)];
-	let from = 0;
-	while (from < a.length && from < b.length && a[from] === b[from]) from++;
-	let end = 0;
-	while (
-		end < a.length - from &&
-		end < b.length - from &&
-		a[a.length - 1 - end] === b[b.length - 1 - end]
-	)
-		end++;
-	const only = (of: string[], other: string[]) => {
-		const have = new Map<string, number>();
-		for (const line of other) have.set(line, (have.get(line) ?? 0) + 1);
-		return of.filter((line) => {
-			const left = have.get(line) ?? 0;
-			have.set(line, left - 1);
-			return left <= 0;
-		});
-	};
-	const [middleA, middleB] = [
-		a.slice(from, a.length - end),
-		b.slice(from, b.length - end),
-	];
-	const plus = only(middleB, middleA);
-	const minus = only(middleA, middleB);
-	const excerpt = (of: string[]) =>
-		of.slice(0, EXCERPT_LINES).map((line) => line.slice(0, EXCERPT_CHARS));
-	return {
-		added: plus.length,
-		removed: minus.length,
-		plus: excerpt(plus),
-		minus: excerpt(minus),
-	};
-}
-
 function part(content: string, offset: number): AgentRead {
 	let from = Math.max(0, Math.min(offset, content.length));
 	// never half a character
@@ -220,6 +181,7 @@ export function createAgentFiles(deps: {
 		| "upload"
 		| "rename"
 		| "remove"
+		| "download"
 	>;
 	clock: () => number;
 }): AgentFiles {
@@ -294,6 +256,28 @@ export function createAgentFiles(deps: {
 		return found.kind === "text" ? found.content : null;
 	}
 
+	/** The hash of a file's bytes, whatever it holds and however large it is. */
+	async function hashOf(at: string): Promise<string> {
+		const download = await files.download(at).catch(plain);
+		const hash = createHash("sha256");
+		try {
+			for await (const chunk of download.body) hash.update(chunk as Buffer);
+		} catch (error) {
+			download.abort();
+			return plain(error);
+		} finally {
+			download.done();
+		}
+		return hash.digest("hex");
+	}
+
+	/** Whether the file at this path still holds what neod wrote there, by its bytes. */
+	const holds = async (
+		at: string,
+		info: FileEntry,
+		row: { size: number; sha256: string },
+	) => info.size === row.size && (await hashOf(at)) === row.sha256;
+
 	const versionRows = (name: string) =>
 		db
 			.select()
@@ -319,9 +303,9 @@ export function createAgentFiles(deps: {
 		await made(aside);
 		if ((await entry(aside))?.type !== "dir") throw notAFolder();
 		const id = randomUUID();
-		await files.rename(`${within}/${name}`, `${aside}/${id}`).catch(plain);
 		const row = rowOf(name);
-		const ours = row && row.size === info.size && row.at === info.mtime;
+		const ours = row && (await holds(`${within}/${name}`, info, row));
+		await files.rename(`${within}/${name}`, `${aside}/${id}`).catch(plain);
 		db.insert(memoryAgentVersion)
 			.values({
 				id,
@@ -366,9 +350,24 @@ export function createAgentFiles(deps: {
 			.run();
 	}
 
+	/** Past ten, a version goes. What no computer and not the Assistant wrote is the owner's: it goes to the trash. */
 	async function prune(within: string, name: string): Promise<void> {
-		for (const old of versionRows(name).slice(VERSIONS_KEPT))
+		for (const old of versionRows(name).slice(VERSIONS_KEPT)) {
+			const owners =
+				old.by !== "assistant" &&
+				old.deviceId === null &&
+				old.projectId === null;
+			const at = `${within}/${VERSIONS}/${old.id}`;
+			if (owners && (await entry(at))?.type === "file") {
+				const trash = `${within}/${TRASH}`;
+				await made(trash);
+				if ((await entry(trash))?.type !== "dir") throw notAFolder();
+				let when = clock();
+				while (await entry(`${trash}/${when}-${name}`)) when++;
+				await files.rename(at, `${trash}/${when}-${name}`).catch(plain);
+			}
 			await dropVersion(within, old.id);
+		}
 	}
 
 	async function now(name: string) {
@@ -419,11 +418,14 @@ export function createAgentFiles(deps: {
 		async preview(name, text) {
 			const next = removeSecrets(text).text;
 			const there = await now(name);
+			const { lines, added, removed } = shownChange(there.text ?? "", next);
 			return {
 				exists: there.exists,
 				was: there.size,
 				size: Buffer.byteLength(next),
-				...changed(there.text ?? "", next),
+				added,
+				removed,
+				change: lines,
 				compared: !there.exists || there.text !== null,
 				base: there.base,
 			};
@@ -467,12 +469,13 @@ export function createAgentFiles(deps: {
 					.where(eq(memoryAgentVersion.id, id))
 					.run();
 				const written = await entry(at);
+				// the owner's choice, so nobody is told it is unconfirmed; a computer's words stay that computer's data
 				const values = {
 					name,
 					by: "owner" as const,
-					deviceId: null,
-					projectId: null,
-					session: null,
+					deviceId: version.deviceId,
+					projectId: version.projectId,
+					session: version.session,
 					at: written?.mtime ?? clock(),
 					size: written?.size ?? version.size,
 					sha256: version.sha256,
@@ -662,10 +665,7 @@ export function createAgentFiles(deps: {
 					const at = `${within}/${row.name}`;
 					const info = within ? await entry(at) : null;
 					// a file that holds something else by now is the owner's: it stays
-					const theirs =
-						info?.type === "file" &&
-						sha256(Buffer.from((await textAt(at, info)) ?? "", "utf8")) ===
-							row.sha256;
+					const theirs = info?.type === "file" && (await holds(at, info, row));
 					if (theirs) await files.remove(at, false).catch(plain);
 					db.delete(memoryAgentFile)
 						.where(eq(memoryAgentFile.name, row.name))

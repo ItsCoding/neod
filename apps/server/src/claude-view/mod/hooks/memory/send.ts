@@ -1442,12 +1442,22 @@ async function eventOf(
 			account: event.account,
 		};
 	if (event.type === "commit") {
-		const { author, sha, branch, added, removed, files, subject, byClaude } =
-			event;
+		const {
+			author,
+			nth,
+			sha,
+			branch,
+			added,
+			removed,
+			files,
+			subject,
+			byClaude,
+		} = event;
 		return {
 			type: "commit",
 			at,
 			author,
+			nth,
 			sha,
 			...(full && branch !== undefined
 				? { branch: await cutText($, known, branch) }

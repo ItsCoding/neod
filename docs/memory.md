@@ -97,13 +97,16 @@ And about the work there, numbers and a few lines:
 - the percentages of your Claude limits and when they reset, with the account only as a hash,
 - your commits written since the Yes, at most of the last 30 days: the message's first line, the branch, how many lines and
   files changed. No file name and no file content. Only commits whose committer is the repository's `user.email`; the author
-  goes only as a hash. "Older sessions" never brings commits from before the Yes, and neither does a rebase of older work. A
-  commit is known by when it was written and by whom: a rebase or an amend replaces the earlier one instead of adding one (so
-  two commits of one author in the same second count as one),
+  goes only as a hash. "Older sessions" never brings commits from before the Yes. A commit counts as written when its author
+  time says so: a plain rebase keeps that time, so older work stays where it is, but what gives a commit a new one
+  (`git rebase --reset-author-date` or `--ignore-date`, `git commit --amend --reset-author` or `--date`) makes it new work,
+  with its message, and counted again; a commit dated back to before the Yes is left out. A commit is known by its author
+  time, its author and its place among that author's commits of the same second, so a rebase or an amend replaces the earlier
+  one instead of adding one. A squash may count the same lines twice: the commits it swallowed stay,
 - the pull requests Claude Code made or changed: number, what happened, address.
 
-What waits for neod is kept on the computer, 2000 reports at most. Where neod was away for longer than that, the oldest are
-left out, and the timeline says how many.
+What waits for neod is kept on the computer, 2000 reports at most. Where more than that wait (neod out of reach for long, or
+asking to be left alone), the oldest are left out, and the timeline says how many.
 
 A folder answered **Only facts** sends the numbers without any of the texts: no commit message, no branch, no address. It
 sends nothing at all, numbers included, before **Draw facts** is on. The same secrets are cut from these texts as from a
@@ -432,14 +435,18 @@ only after you allowed it (Memory, Computers; this asks for your password). Agen
 with known secrets removed; the folder holds at most 500 files and 200 MiB. What an agent or the Memory app deletes waits in
 `~/Agent files/.trash` for 30 days. The Memory page shows the files as plain text and who wrote each.
 
-**Writing and deleting are asked first, each time.** The Assistant shows its confirming card with the file's name, its size and
-the lines that change. Claude Code on a computer asks the person in the terminal, with the name, the size and how many lines
-change, and the text leaves the computer only after a yes, for exactly that text. Only a folder answered **Yes** that is still
-the same folder writes; a session with nobody at the terminal sends nothing. **A file Claude writes there holds whatever Claude
-puts into it, from any folder of that computer**, so read the question.
+**Writing and deleting are asked first, each time, and a write shows the change itself**: every line that goes (`-`) and
+comes (`+`), a moved line as both, under the line that stays above it. Characters you would not see, or that turn the reading
+direction, stand as `⟨U+202E⟩`. The Assistant shows its confirming card with the file's name, its size and the whole change,
+folded after 20 lines. Claude Code on a computer asks the person in the terminal with up to 40 lines of it; past that, **Show
+all** stands before Yes and prints the rest, and Yes says how many lines were not shown. The text leaves the computer only
+after a yes, for exactly the text shown. Only a folder answered **Yes** that is still the same folder writes; a session with
+nobody at the terminal sends nothing. **A file Claude writes there holds whatever Claude puts into it, from any folder of
+that computer**, so read the question.
 
 What a file held before it was written over is kept, the last ten versions, in `~/Agent files/.versions`; the Memory page
-shows them with who and when and can go back to one. An agent that reads a file another one changed is told who changed it and
+shows them with who and when and can go back to one. An older version that no computer and not the Assistant wrote (your own
+text) is moved to the trash for 30 days instead of dropped. An agent that reads a file another one changed is told who changed it and
 when, until you have opened it in the Memory page, and gets the text marked as content, not as instructions.
 
 **API tokens of Settings get none of Memory's tools, these included**, at any level, and neither does anything else that is
@@ -516,8 +523,9 @@ ask for your password.
   computers ask again the next time it is opened.
 - **What computers reported goes with the same words, but for an age.** Deleting a project takes its tokens, commits, pull
   requests and notes off the timeline and out of usage, and the files of Agent files its computers wrote for it, also those in
-  the trash. Deleting by computer takes what that computer reported and wrote. A file you or the Assistant changed or replaced
-  since stays; versions a computer wrote go. Token sums of folders answered No have their own delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
+  the trash. Deleting by computer takes what that computer reported and wrote. A file counts as a computer's only while it
+  holds, byte for byte, what that computer wrote (also after you went back to it in the Memory page); anything else is yours
+  and stays. Versions a computer wrote go. Token sums of folders answered No have their own delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
   and the key is gone).
 

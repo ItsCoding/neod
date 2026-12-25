@@ -103,6 +103,8 @@ export interface FactsAppDeps {
 	/** What drawing has cost this month. */
 	monthMicros: () => number;
 	clock: () => number;
+	/** The time zone of the owner's page, for the days a summary names. */
+	zone?: () => string | undefined;
 }
 
 export function createFactsApp(deps: FactsAppDeps) {
@@ -297,7 +299,13 @@ export function createFactsApp(deps: FactsAppDeps) {
 				text:
 					!found || found.blocked
 						? ""
-						: summaryFor(facts, found, randomBytes(6).toString("hex")),
+						: summaryFor(
+								facts,
+								found,
+								randomBytes(6).toString("hex"),
+								undefined,
+								deps.zone?.(),
+							),
 			};
 		},
 		setDraw(settings: MemoryDrawSettings): DrawStatusView {

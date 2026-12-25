@@ -1,4 +1,4 @@
-import { NeoError, removeSecrets } from "@neo/shared";
+import { NeoError, visibleText } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
@@ -68,11 +68,6 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 		shown.delete(call ?? "");
 		return found.base;
 	};
-	const excerpt = (label: string, lines: string[]) =>
-		lines.length === 0
-			? []
-			: [{ label, text: removeSecrets(lines.join(" ⏎ ")).text }];
-
 	registry.registerTool({
 		name: "agent_files_list",
 		policy: { app: "memory", kind: "view" },
@@ -129,7 +124,7 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 					? "Write over a file in Agent files"
 					: "Write a new file into Agent files",
 				lines: [
-					{ label: "File", text: name },
+					{ label: "File", text: visibleText(name) },
 					{
 						label: "Size",
 						text: found.exists
@@ -142,9 +137,8 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 							? `${found.added} added, ${found.removed} removed`
 							: "what is there is not text and is replaced",
 					},
-					...excerpt("New", found.plus),
-					...excerpt("Gone", found.minus),
 				],
+				change: found.change,
 			};
 		},
 		async execute({ name, text, overwrite }, ctx) {
@@ -170,7 +164,7 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 			return {
 				title: "Delete a file of Agent files",
 				lines: [
-					{ label: "File", text: name },
+					{ label: "File", text: visibleText(name) },
 					{ label: "Size", text: `${found.size} bytes` },
 				],
 			};

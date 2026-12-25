@@ -63,7 +63,7 @@ describe("the embedded bundle", () => {
 			"1.4.0":
 				"b9953deb418811a4f73028910612e268aeba623403b5cc9f2862cab3db759975",
 			"1.5.0":
-				"c83c4116801e4d4d7e6d6e25454927db94f7d0d2f7eb3060311ad87d40f4c6a3",
+				"8e7a859ddad048bc536c3ac5725eecea06b532d1090de415617fdaf2cdfc3035",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -88,6 +88,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
 			["neo/hooks/memory/memory-code.ts", 0o644],
+			["neo/hooks/memory/memory-diff.ts", 0o644],
 			["neo/hooks/memory/memory-outputs.ts", 0o644],
 			["neo/hooks/memory/memory-quote.ts", 0o644],
 			["neo/hooks/memory/memory-reach.ts", 0o644],

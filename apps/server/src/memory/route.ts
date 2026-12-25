@@ -131,6 +131,8 @@ export interface MemoryRouteDeps {
 	raw: RawStore;
 	/** What `summary` tells and `remember` keeps. */
 	facts: Pick<Facts, "list" | "add">;
+	/** The time zone of the owner's page, for the days a summary names. */
+	zone?: () => string | undefined;
 	/** Where the rows of "Only facts" folders wait; without it they are not taken. */
 	pending?: Pick<Pending, "append">;
 	limits?: Partial<MemoryLimits>;
@@ -276,6 +278,7 @@ export function registerMemoryRoute(
 				{ id: found.id, name: shownName(scope, found) },
 				randomBytes(6).toString("hex"),
 				(fact) => showsFrom(scope, found.id, factDevice(fact)),
+				deps.zone?.(),
 			),
 			project: found.id,
 		} satisfies SummaryReply);

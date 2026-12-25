@@ -73,6 +73,9 @@ export function modelName(id: string): string {
 	return `${family[0]?.toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
 }
 
+/** The small print beside counted lines: a squash is a new commit, and neod has counted its parts already. */
+export const SQUASH_NOTE = "A squash may count the same lines twice.";
+
 /** This browser's time zone, told to neod with what it has to say by day. */
 export const browserZone = (): string =>
 	new Intl.DateTimeFormat().resolvedOptions().timeZone;

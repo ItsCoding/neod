@@ -14,6 +14,7 @@ import {
 	dayMonth,
 	dayStart,
 	rangeText,
+	SQUASH_NOTE,
 	totalLine,
 } from "./timeline-model";
 
@@ -88,6 +89,9 @@ function Said({
 		</p>
 	);
 }
+
+const dayOfSource = (at: number) =>
+	dayMonth(new Date(at).toLocaleDateString("sv"));
 
 const summed = (counts: MemoryWeek["counts"]) =>
 	counts.reduce(
@@ -179,7 +183,10 @@ function Answer({
 								<b>{visible(source.title)}</b>
 								<span>
 									{source.project ? `${project(source.project)} · ` : ""}
-									{dayMonth(new Date(source.at).toLocaleDateString("sv"))}
+									{source.since === undefined
+										? ""
+										: `${dayOfSource(source.since)} to `}
+									{dayOfSource(source.at)}
 								</span>
 							</span>
 						</>
@@ -264,6 +271,9 @@ export function LastWeek({
 						</button>
 					</div>
 					<Answer week={week} project={project} />
+					{week.counts.some((of) => of.commits > 0) ? (
+						<p className="t12 dim">{SQUASH_NOTE}</p>
+					) : null}
 					{assistant ? (
 						<p className="mt8">
 							<a className="btn btn-link" href="/assistant/new">

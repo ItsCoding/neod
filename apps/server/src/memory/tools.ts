@@ -358,7 +358,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				"Conversations (memory_read with the address shows more):",
 				...reply.conversations.slice(0, CONVERSATIONS).map((c) => {
 					used.add(c.project);
-					return `- ${dayIn(c.at, deps.days?.().zone ?? "UTC", 0)} "${c.title}",${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
+					return `- ${dayIn(c.at, deps.days?.().zone ?? "UTC", 0)} "${c.title}", ${named(names, c.project)}, at ${c.best.address}: ${cut(c.best.text, PASSAGE_CHARS)}`;
 				}),
 			];
 		} catch (error) {

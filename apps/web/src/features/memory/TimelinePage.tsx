@@ -43,6 +43,7 @@ import {
 	group,
 	type Of,
 	rangeText,
+	SQUASH_NOTE,
 	totalLine,
 	totals,
 	weekday,
@@ -205,9 +206,8 @@ export function TimelinePage() {
 							kind="warn"
 							title={`${computerName(device)} could not keep ${plural(count, "report")}`}
 						>
-							neod was out of reach for so long that its waiting list was full,
-							and the oldest were left out. The numbers for that time are too
-							low.
+							More reports waited there than it keeps, so the oldest were left
+							out. The numbers for that time are too low.
 						</Banner>
 					</div>
 				))}
@@ -530,6 +530,9 @@ export function TimelinePage() {
 					</Banner>
 				) : null}
 				{state.view === "week" ? weekView(data) : dayView(data)}
+				{data.entries.some((entry) => entry.kind === "commit") ? (
+					<p className="t12 dim mt16">{SQUASH_NOTE}</p>
+				) : null}
 			</>
 		);
 
