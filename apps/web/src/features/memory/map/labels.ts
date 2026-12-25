@@ -68,15 +68,16 @@ const CELL = 64;
 
 /** Boxes kept by where they are, so that a look for an overlap stays short with thousands of them. */
 function boxes() {
-	const cells = new Map<string, { id: string | null; box: Box }[]>();
-	const each = (box: Box, run: (key: string) => boolean) => {
+	const cells = new Map<number, { id: string | null; box: Box }[]>();
+	// boxes are on the screen or just beyond it, so a column never runs into the next
+	const each = (box: Box, run: (key: number) => boolean) => {
 		for (let x = Math.floor(box[0] / CELL); x <= Math.floor(box[2] / CELL); x++)
 			for (
 				let y = Math.floor(box[1] / CELL);
 				y <= Math.floor(box[3] / CELL);
 				y++
 			)
-				if (run(`${x},${y}`)) return true;
+				if (run(x * 65536 + y)) return true;
 		return false;
 	};
 	return {
