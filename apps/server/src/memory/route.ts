@@ -140,6 +140,8 @@ export interface MemoryRouteDeps {
 	open(): boolean;
 	/** Whether the owner deleted this computer's conversation of this id. */
 	gone(device: string, session: string): boolean;
+	/** Whether this computer is to write running notes now. */
+	writesNotes(device: string): boolean;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -246,6 +248,7 @@ export function registerMemoryRoute(
 			projects: heard,
 			...(others.length > 0 && { others }),
 			...(deps.counts.counting(device.id) && { countNo: true }),
+			...(deps.writesNotes(device.id) && { runningNotes: true }),
 		} satisfies HelloReply);
 	}
 

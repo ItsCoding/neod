@@ -92,6 +92,8 @@ import {
 	type MemoryRouteDeps,
 	registerMemoryRoute,
 } from "./route.js";
+import { createRunningApp, type RunningApp } from "./running/app.js";
+import { notesBy } from "./running/settings.js";
 import { createRunningNotes, type RunningNotes } from "./running/store.js";
 import { createSearch, type Search } from "./search.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
@@ -212,6 +214,8 @@ export interface Memory {
 	running: RunningNotes;
 	/** The owner deletes notes or summaries: also out of the search index and the Assistant's chats. */
 	deleteNotes(ids: string[]): void;
+	/** What the screens ask about running notes. */
+	runningApp: RunningApp;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -801,6 +805,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 			scrubMemory(db, projects);
 			leaveIndex();
 		},
+		runningApp: createRunningApp({
+			db,
+			clock,
+			draws: () => readDrawSettings(db).on && drawModel.keyed(),
+		}),
 		notes,
 		draw: { model: drawModel, queue },
 		changes,
@@ -890,6 +899,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			pending,
 			open,
 			gone: decisions.gone,
+			writesNotes: (device) => notesBy(db, "computer", device),
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,

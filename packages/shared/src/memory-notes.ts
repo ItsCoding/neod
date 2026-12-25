@@ -76,6 +76,25 @@ export const MemoryRunningSummary = z.strictObject({
 });
 export type MemoryRunningSummary = z.infer<typeof MemoryRunningSummary>;
 
+// ------------------------------------------------------------------------------------------------------------- the setting
+
+/** Who writes running notes: nobody (at first), the computers while you work, or neod after a session. */
+export const MemoryNotesWho = z.enum(["off", "computer", "neod"]);
+export type MemoryNotesWho = z.infer<typeof MemoryNotesWho>;
+
+/** One setting for all computers; no note is made of the conversations of a computer in `except`. */
+export const MemoryNotesSettings = z.strictObject({
+	who: MemoryNotesWho,
+	except: z.array(MemoryId).max(1000),
+});
+export type MemoryNotesSettings = z.infer<typeof MemoryNotesSettings>;
+
+/** The setting, and whether neod can make notes at all: "Draw facts" is on and there is an API key. */
+export const MemoryNotesStatus = MemoryNotesSettings.extend({
+	draws: z.boolean(),
+});
+export type MemoryNotesStatus = z.infer<typeof MemoryNotesStatus>;
+
 /** The name in the secret store of the key a project's notes are sealed with. */
 export const memoryNoteKeyName = (projectId: string) =>
 	`memory/notes/${projectId}`;
