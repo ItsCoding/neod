@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import { storedClient } from "../app-login/clients.js";
 import { giveAccess, guestsOf, takeAccess } from "../app-login/guest-access.js";
+import { publicForAnyone } from "../app-login/public-rules.js";
 import {
 	planSignIn,
 	signInSettings,
@@ -85,7 +86,7 @@ async function change(ctx: Context, input: SignInSet) {
 		if (!input.widen)
 			throw new NeoError(
 				"INVALID",
-				`This opens ${route.label} to more: ${plan.openings.join("; ")}. Send widen: true; your password is asked.`,
+				`This opens ${route.label} to more: ${plan.openings.join("; ")}. Send widen: true (your password is asked), or leave it as it is.`,
 			);
 		consumeConfirmation(ctx);
 	}
@@ -160,6 +161,7 @@ function signInAddress(
 ): SignInAddress {
 	const names = gateway.names();
 	const runs = gateway.appliedAuth(route.id);
+	const publicName = publicForAnyone(ctx.deps.db, route);
 	return {
 		...signInSettings(ctx.deps.db, route),
 		host: names ? internalHost(route.label, names) : "",
@@ -168,6 +170,7 @@ function signInAddress(
 		runs,
 		clientId: storedClient(ctx.deps.db, route.owner)?.id ?? null,
 		guests: guestsOf(ctx.deps.db, route.owner),
+		...(publicName !== null && { publicName }),
 		...(otherNeodsOf(ctx.deps.db, [route]).size > 0 && {
 			otherNeod: true as const,
 		}),

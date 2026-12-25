@@ -269,6 +269,12 @@ describe("InternalNameDialog", () => {
 		mocks.features.mockResolvedValue(["app-login", "gateway"]);
 		mocks.get.mockImplementation(async () => stored);
 		mocks.set.mockImplementation(async (body) => {
+			// as the server does: what opens is refused until it is sent with `widen`, and that asks for the password
+			if (body.auth === "none" && !body.widen)
+				throw trpcError(
+					"This opens webapp to more: anyone who reaches the address gets in without a sign-in. Send widen: true (your password is asked), or leave it as it is.",
+					"INVALID",
+				);
 			if (body.widen && mocks.confirm.mock.calls.length === 0)
 				throw confirmRequiredError();
 			stored = { ...stored, auth: body.auth, policy: body.policy ?? null };

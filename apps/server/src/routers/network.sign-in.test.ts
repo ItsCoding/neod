@@ -394,6 +394,52 @@ describe("opening to more", () => {
 		expect(confirmed).toBe(false);
 	});
 
+	test("a refusal the panel's password step reads names the public name that stays open to anyone", async () => {
+		const id = await addressOf("machine", "vm");
+		const owner = gateway.routes().find((r) => r.id === id)?.owner;
+		if (owner?.kind !== "machine") throw new Error("not a machine's address");
+		await expect(api().get({ id })).resolves.not.toHaveProperty("publicName");
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: owner.uuid,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		await expect(api().get({ id })).resolves.toMatchObject({
+			publicName: "vm.example.test",
+		});
+		const stays =
+			"the public address vm\\.example\\.test lets anyone in without this sign-in";
+		const refusal = (first: string) =>
+			new RegExp(
+				`^This opens .+ to more: ${first}${stays}\\. Send widen: true \\(your password is asked\\), or .+$`,
+			);
+		await expect(api().set({ id, auth: "login" })).rejects.toThrow(refusal(""));
+		confirmed = true;
+		await api().set({ id, auth: "login", widen: true });
+		// already with its sign-in: a later opening names it too
+		await expect(
+			api().set({
+				id,
+				auth: "login",
+				policy: policy({ openPaths: ["/api/*"] }),
+			}),
+		).rejects.toThrow(refusal("these paths get in .+; "));
+		// what opens nothing is not made an opening by it
+		await api().set({
+			id,
+			auth: "login",
+			policy: policy({ require: "passkey" }),
+		});
+		expect(authOf(id)).toBe("login");
+	});
+
 	test("never by an API token or the Assistant, whatever they say", async () => {
 		const id = await addressOf("app", "nas");
 		await api().set({ id, auth: "login" });

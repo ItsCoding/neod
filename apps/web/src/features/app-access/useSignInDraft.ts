@@ -12,16 +12,17 @@ import { useGuests } from "@/features/settings/guests/queries";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import {
+	addedGuestsLine,
 	type Draft,
 	draftOf,
 	isDirty,
 	needsTick,
-	openingLines,
 	pathError,
 	sameStored,
 	signInChange,
 } from "./model";
 import { signInAddressKey, signInListKey } from "./queries";
+import { useWidening } from "./widening";
 
 export type SaveResult = "saved" | "unchanged" | "cancelled" | "stale";
 
@@ -73,6 +74,7 @@ export function useSignInDraft(id: string | null) {
 	const routeId = id ?? "";
 	const queryClient = useQueryClient();
 	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const query = useQuery({
 		queryKey: signInAddressKey(routeId),
 		queryFn: () => trpcClient.network.gateway.route.get.query({ id: routeId }),
@@ -141,19 +143,22 @@ export function useSignInDraft(id: string | null) {
 			change = signInChange(await unchanged(), wanted);
 			if (!change) return "unchanged";
 			const body = change;
-			const summary = openingLines(base, wanted, {
+			const added = addedGuestsLine(base, wanted, {
 				app: base.label,
 				guests: guestNames,
 			});
 			let first = true;
-			await retry(
-				async () => {
+			await widening(
+				async (extra) => {
 					// the password step takes a while: looked at again before the next try
 					if (!first) await unchanged();
 					first = false;
-					return trpcClient.network.gateway.route.set.mutate(body);
+					return trpcClient.network.gateway.route.set.mutate({
+						...body,
+						...extra,
+					});
 				},
-				{ summary },
+				{ summary: added === null ? [] : [added] },
 			);
 		} catch (cause) {
 			if (cause instanceof ConfirmCancelledError) return "cancelled";

@@ -25,6 +25,8 @@ const refusal = () =>
 
 const run = vi.fn();
 
+let options: Parameters<ReturnType<typeof useWidening>>[1];
+
 function Harness() {
 	const widening = useWidening();
 	const [out, setOut] = useState("");
@@ -33,7 +35,7 @@ function Harness() {
 			<button
 				type="button"
 				onClick={() => {
-					widening(run).then(
+					widening(run, options).then(
 						(value) => setOut(`done ${value}`),
 						(cause: Error) => setOut(`failed ${cause.message}`),
 					);
@@ -73,6 +75,7 @@ const password = async () => {
 };
 
 beforeEach(() => {
+	options = undefined;
 	run.mockReset();
 	api.auth.confirm.mutate.mockReset().mockResolvedValue({ csrfToken: "c" });
 	api.auth.status.query.mockReset().mockResolvedValue({});
@@ -140,5 +143,19 @@ describe("useWidening", () => {
 		await password();
 		await screen.findByText("done ok");
 		expect(run.mock.calls).toEqual([[{}], [{}]]);
+	});
+});
+
+describe("the caller's own lines", () => {
+	it("are listed under the server's sentence, which is never left out", async () => {
+		options = { summary: ["Kim Example can open wiki."] };
+		run.mockRejectedValueOnce(refusal()).mockResolvedValue("ok");
+		start();
+		await screen.findByLabelText("Password");
+		expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(
+			[`${WHAT}.`, "Kim Example can open wiki."],
+		);
+		await password();
+		await screen.findByText("done ok");
 	});
 });

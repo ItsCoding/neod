@@ -3,6 +3,7 @@ import {
 	PHONE_PATHS,
 	type RouteAuth,
 	type SignInAddress,
+	type VisitorProbe,
 } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { address, policy, visitorCheck } from "./fixtures";
@@ -107,7 +108,7 @@ describe("signInChange", () => {
 		});
 	});
 
-	it("widens exactly where the server sees an opening", () => {
+	it("never sends widen itself, and has a line exactly where the server sees an opening", () => {
 		const befores: SignInAddress[] = [
 			address({ auth: "none", policy: null }),
 			address({ auth: "neo", policy: null }),
@@ -136,9 +137,8 @@ describe("signInChange", () => {
 						policy: draft.auth === "login" ? policyOf(draft) : null,
 					},
 				);
-				expect(signInChange(before, draft)?.widen === true).toBe(
-					opened.length > 0,
-				);
+				// widen is the password step's, after the server has said what opens
+				expect(signInChange(before, draft) ?? {}).not.toHaveProperty("widen");
 				// every opening has a line, and nothing that opens nothing has one
 				expect(openingLines(before, draft, NAMES).length > 0).toBe(
 					opened.length > 0,
@@ -283,6 +283,54 @@ describe("badgesOf", () => {
 		);
 		expect(held).not.toContain("App learns who");
 		expect(held).toContain("Refused at sign-in");
+	});
+});
+
+describe("a public name beside, that lets anyone in", () => {
+	const FILMS = "films.example.test";
+	const signIn = { from: "lan", path: "/", status: 401, outcome: "sign-in" };
+
+	it("is on the badges of an address that otherwise keeps people out", () => {
+		const texts = (a: SignInAddress) => badgesOf(a).map((b) => b.text);
+		for (const a of [
+			address({ publicName: FILMS }),
+			address({ auth: "neo", runs: "neo", policy: null, publicName: FILMS }),
+		])
+			expect(texts(a)).toContain("Public for anyone");
+		expect(
+			texts(
+				address({
+					auth: "none",
+					runs: "none",
+					policy: null,
+					publicName: FILMS,
+				}),
+			),
+		).not.toContain("Public for anyone");
+		expect(texts(address())).not.toContain("Public for anyone");
+	});
+
+	it("is never checked as good: the public name is named", () => {
+		for (const a of [
+			address({ publicName: FILMS }),
+			address({ auth: "neo", runs: "neo", policy: null, publicName: FILMS }),
+		]) {
+			const report = checkReport(
+				a,
+				visitorCheck([signIn as VisitorProbe]),
+				"spotify",
+			);
+			expect(report.title).toBe("Not protected");
+			expect(report.kind).toBe("error");
+			expect(report.message).toBe(
+				`Anyone on the Internet can get spotify at its public address ${FILMS}, without a sign-in.`,
+			);
+			expect(report.rows).toContainEqual({
+				kind: "bad",
+				from: `Public address ${FILMS}`,
+				got: "Open to anyone",
+			});
+		}
 	});
 });
 

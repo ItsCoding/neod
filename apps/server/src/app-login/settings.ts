@@ -91,16 +91,22 @@ export function planSignIn(
 				: [`${give.length} more guests get in`];
 	const stored = storedClient(db, route.owner);
 	const before: Reach = { auth: route.auth, policy: stored?.policy ?? null };
-	if (input.auth !== "login")
+	// named wherever something is opened: whoever reads the step sees that this name stays open to anyone
+	const open = publicForAnyone(db, route);
+	const stays = `the public address ${open} lets anyone in without this sign-in`;
+	if (input.auth !== "login") {
+		const opened = [
+			...openings(before, { auth: input.auth, policy: null }),
+			...more,
+		];
+		if (open && opened.length > 0) opened.push(stays);
 		return {
-			openings: [
-				...openings(before, { auth: input.auth, policy: null }),
-				...more,
-			],
+			openings: opened,
 			policy: null,
 			give,
 			take,
 		};
+	}
 	const policy = input.policy ?? stored?.policy ?? DEFAULT_LOGIN_POLICY;
 	// Another neod is told no name (`gateway/other-neod.ts`): switching this on would say it is.
 	if (
@@ -131,11 +137,8 @@ export function planSignIn(
 		found.push(GUESTS_GET_IN);
 	found.push(...more);
 	// the other order of "no public address for anyone beside a sign-in" (`public-rules.ts`): the address was there first
-	const open = route.auth === "login" ? null : publicForAnyone(db, route);
-	if (open)
-		found.push(
-			`the public address ${open} lets anyone in without this sign-in`,
-		);
+	// Taking a sign-in there is an opening by itself; for an address that has one already it is only named.
+	if (open && (route.auth !== "login" || found.length > 0)) found.push(stays);
 	return { openings: found, policy, give, take };
 }
 

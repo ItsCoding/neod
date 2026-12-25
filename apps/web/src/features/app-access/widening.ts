@@ -27,7 +27,10 @@ export function useWidening() {
 	return useCallback(
 		async <T>(
 			run: (extra: { widen?: true }) => Promise<T>,
-			/** For a call that asks for the password by itself: what the dialog then lists. */
+			/**
+			 * The caller's own lines for the password dialog: shown for a call that asks by itself, and under the server's
+			 * sentence for one that is refused first.
+			 */
 			options?: ConfirmOptions,
 		): Promise<T> => {
 			try {
@@ -35,7 +38,7 @@ export function useWidening() {
 			} catch (cause) {
 				const what = openingOf(cause);
 				if (what === null) throw cause;
-				await requestConfirm({ summary: [what] });
+				await requestConfirm({ summary: [what, ...(options?.summary ?? [])] });
 				return retry(() => run({ widen: true }));
 			}
 		},

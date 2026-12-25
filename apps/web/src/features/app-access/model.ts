@@ -147,15 +147,11 @@ export function isDirty(a: SignInAddress, d: Draft): boolean {
 
 /**
  * What a save sends; null: nothing changed and the gateway runs what is stored. The rules of a sign-in are always sent
- * with it, so that a rule kept from an earlier time, which no screen shows, never comes back. `widen` is set only when
- * something on the screen lets more people in.
+ * with it, so that a rule kept from an earlier time, which no screen shows, never comes back. Never with `widen`: that
+ * comes after the server has said what opens (`widening.ts`).
  */
 export function signInChange(a: SignInAddress, d: Draft): SignInSet | null {
 	if (!isDirty(a, d) && a.live) return null;
-	const widen =
-		openings(before(a), after(d)).length > 0 ||
-		newGuests(a, d).length > 0 ||
-		guestsReturn(a, d);
 	return {
 		id: a.id,
 		auth: d.auth,
@@ -164,14 +160,25 @@ export function signInChange(a: SignInAddress, d: Draft): SignInSet | null {
 		...(d.auth === "login" && !sameSet(d.guests, a.guests)
 			? { guests: d.guests }
 			: {}),
-		...(widen ? { widen: true } : {}),
 		...(confirms(a, d) ? { confirmUnknown: true } : {}),
 	};
 }
 
 export type Names = { app: string; guests: ReadonlyMap<string, string> };
 
-/** What lets more people in with this draft, one sentence each: the lines of the password step. */
+/** Who the draft gives the address to that does not have it yet, in one sentence; null: nobody. */
+export function addedGuestsLine(
+	a: SignInAddress,
+	d: Draft,
+	{ app, guests }: Names,
+): string | null {
+	const added = newGuests(a, d);
+	return added.length === 0
+		? null
+		: `${added.map((id) => guests.get(id) ?? "A guest").join(" and ")} can open ${app}.`;
+}
+
+/** What lets more people in with this draft, one sentence each, as far as the screen knows: said before the save. */
 export function openingLines(
 	a: SignInAddress,
 	d: Draft,
@@ -184,10 +191,8 @@ export function openingLines(
 	const { app } = names;
 	const lines: string[] = [];
 	if (back) lines.push("The guests of this app can then open it here too.");
-	if (added.length > 0)
-		lines.push(
-			`${added.map((id) => names.guests.get(id) ?? "A guest").join(" and ")} can open ${app}.`,
-		);
+	const line = addedGuestsLine(a, d, names);
+	if (line !== null) lines.push(line);
 	if (opened.length === 0) return lines;
 	if (d.auth === "none") {
 		lines.push(
@@ -254,6 +259,8 @@ export function badgesOf(
 	if (a.identity.startsWith("held-")) add("warn", "Refused at sign-in");
 	if (rules?.skipLan) add("warn", "Open at home");
 	if (rules && rules.openPaths.length > 0) add("warn", "Paths for phone apps");
+	// a second door, open to the Internet, whatever this address asks
+	if (a.publicName && a.auth !== "none") add("warn", "Public for anyone");
 	if (!a.live) add("warn", "Not live yet");
 	return out;
 }
@@ -319,8 +326,19 @@ export function checkReport(
 ): CheckReport {
 	const asked = check.probes.map((probe) => probeRow(a, probe, app));
 	const direct = a.ports.seen ? a.ports.direct : [];
-	const rows = [
+	// not asked: it is open to anyone by the owner's choice, past neod's sign-in
+	const open = a.auth === "none" ? undefined : a.publicName;
+	const rows: CheckRow[] = [
 		...asked,
+		...(open
+			? [
+					{
+						kind: "bad" as const,
+						from: `Public address ${open}`,
+						got: "Open to anyone",
+					},
+				]
+			: []),
 		...direct.map(
 			(port): CheckRow => ({
 				kind: a.auth === "none" ? "warn" : "bad",
@@ -348,6 +366,12 @@ export function checkReport(
 			"error",
 			"Not protected",
 			`A visitor who is not signed in can get ${app} through its direct port. Remove that port.`,
+		);
+	if (open)
+		return report(
+			"error",
+			"Not protected",
+			`Anyone on the Internet can get ${app} at its public address ${open}, without a sign-in.`,
 		);
 	const down = check.probes.filter((p) => p.outcome === "down").length;
 	if (down === check.probes.length)

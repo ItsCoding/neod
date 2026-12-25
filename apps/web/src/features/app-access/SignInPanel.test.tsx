@@ -1,4 +1,9 @@
-import type { SignInAddress, SignInSet, VisitorCheck } from "@neo/shared";
+import {
+	openings,
+	type SignInAddress,
+	type SignInSet,
+	type VisitorCheck,
+} from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -50,8 +55,21 @@ vi.mock("@/lib/trpc", () => ({
 /** What the server stores for the address. */
 let stored: SignInAddress;
 
-/** A server that asks for the password before it takes a `widen`. */
+/** The server's refusal of a change that opens something, as `network.gateway.route.set` words it. */
+const refusal = (what: string) =>
+	trpcError(
+		`This opens spotify to more: ${what}. Send widen: true (your password is asked), or leave it as it is.`,
+		"INVALID",
+	);
+
+/** A server that refuses what opens until it is sent with `widen`, and asks for the password before it takes that. */
 function serverTakes(body: SignInSet) {
+	const opened = openings(
+		{ auth: stored.auth, policy: stored.policy },
+		{ auth: body.auth, policy: body.policy ?? null },
+	);
+	if (opened.length > 0 && !body.widen)
+		return Promise.reject(refusal(opened.join("; ")));
 	if (body.widen && mocks.confirm.mock.calls.length === 0)
 		return Promise.reject(confirmRequiredError());
 	stored = {
@@ -157,7 +175,7 @@ describe("SignInDialog", () => {
 		).toBeTruthy();
 	});
 
-	it("shows what opening does and asks for the password with the same lines", async () => {
+	it("shows what opening does, and asks for the password with the server's sentence", async () => {
 		const { user, onOpenChange } = open();
 		await user.click(await choice("No sign-in at neod"));
 		expect(screen.getByText("This opens things up")).toBeTruthy();
@@ -169,8 +187,9 @@ describe("SignInDialog", () => {
 				.getAllByRole("listitem")
 				.map((li) => li.textContent),
 		).toEqual([
-			"spotify becomes open to anyone who can reach spotify.lab.example.com: every device on your home network and on Tailscale. No sign-in at neod.",
+			"This opens spotify to more: anyone who reaches the address gets in without a sign-in.",
 		]);
+		expect(mocks.set.mock.calls[0]?.[0]).not.toHaveProperty("widen");
 		await confirmWithPassword(user);
 		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
 		expect(mocks.set).toHaveBeenCalledTimes(2);
@@ -526,6 +545,24 @@ describe("SignInDialog", () => {
 			}),
 		]);
 		mocks.set.mockImplementation(async (body) => {
+			const added = (body.guests ?? []).filter(
+				(id: string) => !stored.guests.includes(id),
+			);
+			const opened = [
+				...(stored.auth === "neo" &&
+				body.auth === "login" &&
+				stored.guests.length > 0
+					? ["the guests you gave this address get in"]
+					: []),
+				...(added.length > 0 ? ["1 more guest gets in"] : []),
+				...(stored.publicName
+					? [
+							`the public address ${stored.publicName} lets anyone in without this sign-in`,
+						]
+					: []),
+			];
+			const opens = added.length > 0 || opened[0]?.startsWith("the guests");
+			if (opens && !body.widen) throw refusal(opened.join("; "));
 			if (body.widen && mocks.confirm.mock.calls.length === 0)
 				throw confirmRequiredError();
 			stored = { ...stored, guests: body.guests ?? stored.guests };
@@ -550,7 +587,10 @@ describe("SignInDialog", () => {
 			within(confirm)
 				.getAllByRole("listitem")
 				.map((li) => li.textContent),
-		).toEqual(["Kim Example can open spotify."]);
+		).toEqual([
+			"This opens spotify to more: 1 more guest gets in.",
+			"Kim Example can open spotify.",
+		]);
 		await confirmWithPassword(user);
 		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
 		expect(mocks.set).toHaveBeenLastCalledWith({
@@ -588,7 +628,11 @@ describe("SignInDialog", () => {
 		expect(screen.getByText(line)).toBeTruthy();
 		await user.click(save());
 		const confirm = await confirmDialog();
-		expect(within(confirm).getByText(line)).toBeTruthy();
+		expect(
+			within(confirm).getByText(
+				"This opens spotify to more: the guests you gave this address get in.",
+			),
+		).toBeTruthy();
 		await confirmWithPassword(user);
 		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
 		expect(mocks.set).toHaveBeenLastCalledWith({
@@ -597,6 +641,29 @@ describe("SignInDialog", () => {
 			policy: policy(),
 			widen: true,
 		});
+	});
+
+	it("names a public name that stays open to anyone, on the screen and in the password step", async () => {
+		withGuests([]);
+		stored = { ...stored, publicName: "films.example.test" };
+		const { user } = open();
+		expect(await screen.findByText("Still open to anyone")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"films.example.test is a public address of spotify without this sign-in: anyone on the Internet gets in there. Change or remove it under Publishing.",
+			),
+		).toBeTruthy();
+		await user.click(
+			await screen.findByRole("checkbox", { name: /Kim Example/ }),
+		);
+		await user.click(save());
+		const confirm = await confirmDialog();
+		expect(
+			within(confirm).getByText(
+				/the public address films\.example\.test lets anyone in without this sign-in/,
+			),
+		).toBeTruthy();
+		expect(document.body.textContent).not.toContain("Send widen");
 	});
 
 	it("says where guests are added while there are none", async () => {
