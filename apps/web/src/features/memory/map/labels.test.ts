@@ -127,6 +127,20 @@ describe("placing names", () => {
 		expect(placed).toMatchObject({ id: "me", x: 200, y: 90, plate: false });
 	});
 
+	test("a name of wide characters is cut by its width too", () => {
+		const wide = (text: string) => [...text].length * 30;
+		const [placed] = placeLabels(
+			[{ ...wanted("w", 200, 150), text: "🇨🇭".repeat(28) }],
+			[],
+			[],
+			size,
+			wide,
+			44,
+		);
+		expect(wide(placed?.text ?? "")).toBeLessThanOrEqual(240);
+		expect(placed?.text.endsWith("…")).toBe(true);
+	});
+
 	test("no more names than asked for", () => {
 		const names = Array.from({ length: 10 }, (_, i) =>
 			wanted(`n${i}`, 100, 20 + i * 27),

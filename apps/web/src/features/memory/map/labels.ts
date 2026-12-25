@@ -59,6 +59,9 @@ export function short(text: string, limit: number): string {
 	return out.join("");
 }
 
+/** No name is wider: emoji and wide scripts take more room a character. */
+const WIDEST = 240;
+
 const CELL = 64;
 
 /** Boxes kept by where they are, so that a look for an overlap stays short with thousands of them. */
@@ -110,11 +113,18 @@ export function placeLabels(
 	const ordered = [...wanted].sort(
 		(a, b) => b.rank - a.rank || a.id.localeCompare(b.id),
 	);
-	for (const { id, rank, text, x, y, r, also = [] } of ordered) {
+	for (const { id, rank, text: whole, x, y, r, also = [] } of ordered) {
 		if (placed.length >= max && rank < 99) break;
 		if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
 		const strong = rank >= 80;
-		const w = measure(text, strong);
+		let text = whole;
+		let w = measure(text, strong);
+		for (let limit = [...graphemes.segment(whole)].length; w > WIDEST; ) {
+			limit = Math.floor(limit * 0.75);
+			if (limit < 2) break;
+			text = short(whole, limit);
+			w = measure(text, strong);
+		}
 		const inset = (v: number) => clamp(v, w / 2 + 4, size.w - w / 2 - 4);
 		const spots = (
 			[
