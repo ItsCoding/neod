@@ -4,7 +4,12 @@ import { type ReactNode, useRef } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { AppAccessCard, type AppAsk, appAsksOf } from "./AppAccessCard";
+import {
+	AppAccessCard,
+	type AppAsk,
+	appAsksOf,
+	appToolView,
+} from "./AppAccessCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { SentFiles } from "./Attachments";
 import { type Filed, isKind } from "./attach";
@@ -417,7 +422,7 @@ function PartView({
 		const ask = appAsks.get(tool.toolCallId);
 		return (
 			<>
-				<ToolRow view={tool} />
+				<ToolRow view={appToolView(tool)} />
 				{ask && chatId ? <AppAccessCard chatId={chatId} {...ask} /> : null}
 			</>
 		);

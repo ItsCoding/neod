@@ -7,8 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { trpcError } from "@/test/errors";
 import { AppAccessBanner } from "./AppAccessBanner";
-import { AppAccessCard, appAsksOf } from "./AppAccessCard";
+import { AppAccessCard, appAsksOf, appToolView } from "./AppAccessCard";
 import { AppAccessPane } from "./AppAccessPane";
+import { type ToolView, toolDetail, toolResult, toolView } from "./tools";
 
 const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
@@ -248,6 +249,27 @@ describe("which calls of a chat ask the owner", () => {
 		await screen.findByText("Let the Assistant use wiki?");
 		expect(document.body.textContent).not.toContain("from the chat");
 		expect(document.body.textContent).not.toContain("chat.example.org");
+	});
+});
+
+describe("the row of an app request", () => {
+	const row = (text: string) => {
+		const part = asked(ROUTE, text, "t1").parts[0] as { type: string };
+		return appToolView(toolView(part) as ToolView);
+	};
+
+	it("says in words that nothing was sent, never neod's raw answer", () => {
+		const view = row(needsOwner(ROUTE));
+		expect(toolResult(view)).toBe(
+			"Nothing was sent: the Assistant needs your OK first.",
+		);
+		expect(toolDetail(view)).not.toContain("needsOwner");
+		expect(toolDetail(view)).toContain(ROUTE);
+	});
+
+	it("leaves the answer of a request that was sent as it came", () => {
+		const sent = JSON.stringify({ status: 200, body: needsOwner(ROUTE) });
+		expect(toolDetail(row(sent))).toContain('"status":200');
 	});
 });
 

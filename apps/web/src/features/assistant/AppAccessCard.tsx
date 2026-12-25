@@ -12,7 +12,7 @@ import {
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { accessKey, leavesKey, useLeaves } from "./app-access";
-import { toolView } from "./tools";
+import { type ToolView, toolView } from "./tools";
 
 /** The times the owner can choose from, in minutes. */
 const TIMES = [15, 30, 60];
@@ -28,6 +28,16 @@ function needsOwner(output: unknown): AssistantNeedsOwner | null {
 	} catch {
 		return null;
 	}
+}
+
+/** The row of an `app_request` that sent nothing: a plain line in place of neod's raw answer. */
+export function appToolView(tool: ToolView): ToolView {
+	return tool.name === "app_request" && needsOwner(tool.output)
+		? {
+				...tool,
+				output: "Nothing was sent: the Assistant needs your OK first.",
+			}
+		: tool;
 }
 
 /**
