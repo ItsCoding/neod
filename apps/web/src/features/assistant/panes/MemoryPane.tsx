@@ -264,6 +264,18 @@ function MemoryRow({
 					<time dateTime={new Date(entry.createdAt).toISOString()}>
 						{when(entry.createdAt)}
 					</time>
+					{entry.fact ? (
+						<>
+							<span aria-hidden="true">·</span>
+							{/* the server names the fact only with Memory on */}
+							<a
+								className="asst-pane-link"
+								href={`/memory/facts/${encodeURIComponent(entry.fact)}`}
+							>
+								Open this fact
+							</a>
+						</>
+					) : null}
 				</div>
 			</div>
 			<div className="asst-pane-act">
