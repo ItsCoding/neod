@@ -33,6 +33,7 @@ import { giveAccess } from "../app-login/guest-access.js";
 import { createGuests } from "../app-login/guests.js";
 import { addStack } from "../app-login/test-harness.js";
 import { createAuth } from "../auth/sessions.js";
+import { BUNDLE } from "../claude-view/plugin/bundle.gen.js";
 import { createJwtVerifier } from "../cloudflare/access-jwt.js";
 import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
@@ -47,6 +48,10 @@ import {
 } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { createIngressApp } from "../ingress/app.js";
+import { MEMORY_EXPORT_PATH } from "../memory/export.js";
+import { MARKETPLACE_PATH, zipPath } from "../memory/plugin-package.js";
+import { MEMORY_CONNECT_PATH } from "../memory/plugin-route.js";
+import { MEMORY_DEVICE_NAMES, MEMORY_DEVICE_PATH } from "../memory/route.js";
 import { appRouter } from "../routers/index.js";
 import { SocketSignInApi } from "../signin-public/api-client.js";
 import { createSignInServer } from "../signin-public/server.js";
@@ -159,6 +164,9 @@ const SERVERS: Record<string, { door: Door } | { why: string }> = {
 	"packages/host/src/remote/askpass-channel.ts": {
 		why: "a private unix socket that hands ssh the password of one connection; no browser reaches it",
 	},
+	"apps/server/src/memory/index/main.ts": {
+		why: "Memory's search index, a process of its own without network or database, on a unix socket that only neod's account and root may open (`neo-memory.socket`); it reads no cookie and no token",
+	},
 };
 
 /** The only procedures a stranger is answered on, with the status a call without input gets. */
@@ -227,6 +235,26 @@ const OPEN_ROUTES = new Map<string, number>([
 		"/mcp",
 		"/api/drop/inbox",
 	),
+	// Memory: what a computer fetches to be connected holds nothing secret, and its script is good only with a code of
+	// "Add a computer"; all of it only on the private name, never through the tunnel
+	...answers(
+		"panel",
+		200,
+		"GET HEAD",
+		`${MEMORY_CONNECT_PATH}/*`,
+		MARKETPLACE_PATH,
+		zipPath(BUNDLE.version),
+	),
+	// a computer's door takes POST only, with the computer's own token; `connect` takes a one-time code in the body
+	...answers(
+		"panel",
+		405,
+		"GET HEAD PUT PATCH DELETE OPTIONS",
+		...MEMORY_DEVICE_NAMES.map((name) => `${MEMORY_DEVICE_PATH}/${name}`),
+	),
+	...answers("panel", 400, "POST", `${MEMORY_DEVICE_PATH}/connect`),
+	// the export is fetched with a GET only
+	...answers("panel", 405, "HEAD", `${MEMORY_EXPORT_PATH}/:ticket`),
 	...answers("tunnel", 404, "GET POST", "/no-such-address"),
 	// Drop's public side asks neod: the public name of Drop, and a link's own token and password
 	...answers("drop-api", 200, "GET HEAD", "/config"),
@@ -633,6 +661,8 @@ beforeAll(async () => {
 		desktop: { svcAuth: { socket: join(dir, "svc.sock") } },
 		appLogin: { socket: join(dir, "login.sock") },
 		drop: { dir: join(dir, "drop"), apiSocket: join(dir, "drop.sock") },
+		// with a folder, so that Memory's routes are there to be walked
+		memory: { dir: join(dir, "memory") },
 		signIn: {
 			apiSocket: join(dir, "signin.sock"),
 			hostname: () => SIGNIN,
@@ -1176,6 +1206,15 @@ describe("a guest is never the owner", () => {
 		expect(
 			[...OPEN_ROUTES.keys()].filter((name) => !walkedRoutes.has(name)),
 		).toEqual([]);
+		// the walk really came to Memory: its computers' door, its export, its import and its plugin
+		for (const route of [
+			"panel POST /api/memory/device/rows",
+			"panel POST /api/memory/device/notes",
+			"panel POST /api/memory/device/import",
+			"panel PUT /api/memory/import",
+			"panel GET /api/memory/export/:ticket",
+		])
+			expect([...walkedRoutes]).toContain(route);
 	}, 600_000);
 
 	test("the check opens nothing a guest was not given", async () => {

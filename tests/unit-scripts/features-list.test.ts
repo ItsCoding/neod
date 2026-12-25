@@ -549,7 +549,9 @@ describe("the stage's feature migration, executed", () => {
 	test("names that are off by default are never added", () => {
 		const got = runStage(envOf("home", ""));
 		expect(got.features?.split(",").sort()).toEqual(all.split(",").sort());
-		for (const id of OPT_IN) expect(got.features).not.toContain(id);
+		// whole names: `machines.memory-snapshots` is on, `memory` is not
+		const names = got.features?.split(",");
+		for (const id of OPT_IN) expect(names).not.toContain(id);
 	});
 	test("quoted or blank-padded values are read as neo reads them", () => {
 		const got = runStage(

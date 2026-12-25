@@ -53,7 +53,7 @@ import { summaryFor, toldNotes } from "./summary.js";
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
 
 export const MEMORY_DEVICE_PATH = "/api/memory/device";
-const NAMES = [
+export const MEMORY_DEVICE_NAMES = [
 	"connect",
 	"hello",
 	"answer",
@@ -67,11 +67,13 @@ const NAMES = [
 	"counts",
 	"import",
 ] as const;
-type Name = (typeof NAMES)[number];
+type Name = (typeof MEMORY_DEVICE_NAMES)[number];
 
 export const isMemoryDevicePath = (url: string): boolean => {
 	const path = url.split("?")[0];
-	return NAMES.some((name) => path === `${MEMORY_DEVICE_PATH}/${name}`);
+	return MEMORY_DEVICE_NAMES.some(
+		(name) => path === `${MEMORY_DEVICE_PATH}/${name}`,
+	);
 };
 
 const METHODS = [
@@ -773,7 +775,7 @@ export function registerMemoryRoute(
 				status === 413 ? "too-large" : status < 500 ? "invalid" : "error",
 			);
 		});
-		for (const name of NAMES)
+		for (const name of MEMORY_DEVICE_NAMES)
 			scope.route({
 				method: [...METHODS],
 				url: `${MEMORY_DEVICE_PATH}/${name}`,
