@@ -147,16 +147,39 @@ function refuse(rule: Rule | undefined, who: Outsider, look: Look): void {
 	}
 }
 
+/** The calls that change a note's name or where it is. */
+const PLACING = ["notes.rename", "notes.move", "notes.trash"];
+
+/** Memory's folders and its rules stay as neod made them, for the owner too: the pages are written into them. */
+function keepInPlace(path: string, input: Input, ctx: Context): void {
+	const id = text(input.id);
+	if (!id || !PLACING.includes(path)) return;
+	const fixed = createReserved(ctx.deps.db).fixed(id);
+	if (fixed === "is")
+		throw new NeoError(
+			"FORBIDDEN",
+			"Memory keeps this where it is: it cannot be renamed, moved or put in the trash",
+		);
+	// renaming or moving a folder around it takes nothing away
+	if (fixed === "holds" && path === "notes.trash")
+		throw new NeoError(
+			"FORBIDDEN",
+			"This folder holds Memory: move your own notes out of it instead",
+		);
+}
+
 /** `authedProcedure` for everything that reads or changes notes. */
 export const notesProcedure = authedProcedure.use(
 	async ({ ctx, path, getRawInput, next }) => {
 		const who = outsider(ctx);
-		if (who) {
+		if (who || PLACING.includes(path)) {
 			const raw = await getRawInput();
 			const input = (
 				typeof raw === "object" && raw !== null ? raw : {}
 			) as Input;
-			refuse(NOTES_RULES[path], who, { input, ctx });
+			// an outsider is refused by its own rule first: it is not told what else would refuse it
+			if (who) refuse(NOTES_RULES[path], who, { input, ctx });
+			keepInPlace(path, input, ctx);
 		}
 		return next();
 	},

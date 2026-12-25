@@ -772,6 +772,10 @@ ask for your password.
   neod and you changed. **Edit** turns a paragraph into your own text, which neod keeps; a disagreement with a newer fact
   stands under your sentence with **Change my sentence**, **My sentence is right** and **See the fact**. A check list with a
   paragraph you took over cannot be turned into a to-do list.
+- **The folders "Memory", "Projects" and "Topics" and "Rules for writing"** stay where they are under their names: they
+  cannot be renamed, moved or put in the trash, and neither can a folder that holds them be put there. A page you may
+  rename, move and trash like any note: while it is in the trash nothing is written on it, and once it is deleted for good
+  it is not made again.
 - **Page writing** (Memory, "Page writing") is off until you switch it on. Before that it says what goes to Anthropic, with
   the tick for your own paragraphs; nothing is sent until you confirm, and switching on asks for your password. There you
   also set the start time, the monthly limit and the model, see what the month has cost (counted from Anthropic's own

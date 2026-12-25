@@ -10,6 +10,8 @@ import "./pages.css";
 export interface MemoryTree {
 	/** The folder "Memory". */
 	root: string;
+	/** What neod keeps in place: that folder, "Projects", "Topics" and "Rules for writing". The server refuses too. */
+	fixed: ReadonlySet<string>;
 	/** The notes of pages with something to look at. */
 	open: ReadonlySet<string>;
 }
@@ -17,17 +19,23 @@ export interface MemoryTree {
 /** Null while neod has no Memory section, or Memory is switched off. */
 export function useMemoryTree(): MemoryTree | null {
 	const on = useFeatures()?.includes("memory") ?? false;
-	const root = useSection(on).data?.root;
+	const section = useSection(on).data;
 	const list = usePageList(on).data;
 	return useMemo(
 		() =>
-			root
+			section
 				? {
-						root,
+						root: section.root,
+						fixed: new Set([
+							section.root,
+							section.projects,
+							section.topics,
+							section.rules,
+						]),
 						open: new Set(list?.filter((p) => p.open > 0).map((p) => p.noteId)),
 					}
 				: null,
-		[root, list],
+		[section, list],
 	);
 }
 
