@@ -244,7 +244,8 @@ export function createProjects(deps: {
 				? { yesAt: entry.yesAt }
 				: {}),
 			...(held && { heldBack: held }),
-			...(entry.wasNo && { saidNo: true as const }),
+			// only the question that follows a Yes reads it
+			...(entry.wasNo && sends(entry.answer) && { saidNo: true as const }),
 		};
 	};
 
