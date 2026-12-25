@@ -9,6 +9,7 @@ import {
 	MemoryAppSearchReply,
 	MemoryComputer,
 	MemoryConversation,
+	MemoryConversationNotes,
 	MemoryDays,
 	MemoryDaysRequest,
 	MemoryDelete,
@@ -662,6 +663,24 @@ const runningNotes = router({
 			const status = runningApp.except(input.device, input.except);
 			audit(ctx, "memory.notes.except", input.device);
 			return status;
+		}),
+	conversation: panelOnly
+		.input(z.strictObject({ session: MemoryId }))
+		.output(MemoryConversationNotes)
+		.query(({ ctx, input }) =>
+			memoryOf(ctx).runningApp.conversation(input.session),
+		),
+	delete: panelOnly
+		.input(z.strictObject({ ids: z.array(MemoryId).min(1).max(200) }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).runningApp.delete(input.ids);
+			for (const id of input.ids) audit(ctx, "memory.notes.delete", id);
+		}),
+	deleteAll: panelOnly
+		.input(z.strictObject({ session: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			const ids = memoryOf(ctx).runningApp.deleteAll(input.session);
+			for (const id of ids) audit(ctx, "memory.notes.delete", id);
 		}),
 });
 

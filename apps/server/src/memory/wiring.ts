@@ -767,6 +767,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		}),
 		clock,
 	});
+	/** The owner deletes notes: out of the database, the search index and the Assistant's chats. */
+	const deleteNotes = (ids: string[]) => {
+		scrubMemory(db, running.delete(ids));
+		leaveIndex();
+	};
 	const agentRights = createAgentRights(db, clock);
 	const changes = createMemoryChanges({ db, facts });
 	const weekAnswer = createWeekAnswer({
@@ -800,15 +805,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 		agentFiles,
 		agentRights,
 		running,
-		deleteNotes(ids) {
-			const projects = running.delete(ids);
-			scrubMemory(db, projects);
-			leaveIndex();
-		},
+		deleteNotes,
 		runningApp: createRunningApp({
 			db,
 			clock,
 			draws: () => readDrawSettings(db).on && drawModel.keyed(),
+			running,
+			deleteNotes,
 		}),
 		notes,
 		draw: { model: drawModel, queue },
@@ -900,6 +903,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			open,
 			gone: decisions.gone,
 			writesNotes: (device) => notesBy(db, "computer", device),
+			running,
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,
