@@ -108,6 +108,25 @@ describe("placing names", () => {
 		).toEqual([]);
 	});
 
+	test("a name with no room at its dot takes one of its other places", () => {
+		const dots = [
+			dot("me", 200, 150),
+			dot("a", 200, 165),
+			dot("b", 200, 135),
+			dot("c", 215, 150),
+			dot("d", 185, 150),
+		];
+		const [placed] = placeLabels(
+			[{ ...wanted("me", 200, 150, 80), also: [[200, 90]] }],
+			dots,
+			[],
+			size,
+			measure,
+			44,
+		);
+		expect(placed).toMatchObject({ id: "me", x: 200, y: 90, plate: false });
+	});
+
 	test("no more names than asked for", () => {
 		const names = Array.from({ length: 10 }, (_, i) =>
 			wanted(`n${i}`, 100, 20 + i * 27),

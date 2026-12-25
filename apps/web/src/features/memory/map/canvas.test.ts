@@ -48,6 +48,17 @@ describe("what is drawn", () => {
 		expect(drawPlan(scene(small), close).labels.length).toBeGreaterThan(5);
 	});
 
+	test("every project has its name, above or below its dots if need be", () => {
+		const plan = drawPlan(scene(small), view(small));
+		for (const id of ["p0", "p1", "p2"])
+			expect(plan.labels.some((l) => l.id === id)).toBe(true);
+		for (const label of plan.labels)
+			for (const dot of plan.nodes.filter((n) => n.node.id !== label.id))
+				expect(
+					overlaps(label.box, [dot.x - 1, dot.y - 1, dot.x + 1, dot.y + 1]),
+				).toBe(false);
+	});
+
 	test("what is chosen and its neighbours are bright, the rest dim", () => {
 		const plan = drawPlan(scene(small, { selected: "f0_0" }), view(small));
 		const alpha = (id: string) =>

@@ -213,6 +213,19 @@ export function drawPlan(scene: Scene, view: Viewport): DrawPlan {
 		});
 	}
 
+	// where the dots of each project end, at the top and at the bottom
+	const spread = new Map<string, { top: number; bottom: number }>();
+	for (const d of drawn.values()) {
+		const project = d.node.project;
+		if (!project || d.alpha < 0.3) continue;
+		const have = spread.get(project);
+		if (!have) spread.set(project, { top: d.y - d.r, bottom: d.y + d.r });
+		else {
+			have.top = Math.min(have.top, d.y - d.r);
+			have.bottom = Math.max(have.bottom, d.y + d.r);
+		}
+	}
+
 	const nodes: DrawnNode[] = [];
 	const wanted: WantedLabel[] = [];
 	const dots: { id: string; box: Box }[] = [];
@@ -247,7 +260,16 @@ export function drawPlan(scene: Scene, view: Viewport): DrawPlan {
 			rank = 40;
 		else if (!searching && !selected && cam.k > 2.1) rank = 20;
 		if (!rank) continue;
+		const all = node.kind === "project" ? spread.get(node.id) : undefined;
 		wanted.push({
+			...(all
+				? {
+						also: [
+							[d.x, all.top - 6],
+							[d.x, all.bottom + 14],
+						] as const,
+					}
+				: {}),
 			id: node.id,
 			rank,
 			// shortened when it is placed

@@ -18,6 +18,8 @@ export interface WantedLabel {
 	x: number;
 	y: number;
 	r: number;
+	/** More places to try, as the middle of the line: a project's name may stand over all of its dots. */
+	also?: readonly (readonly [number, number])[];
 }
 
 export interface Label {
@@ -108,7 +110,7 @@ export function placeLabels(
 	const ordered = [...wanted].sort(
 		(a, b) => b.rank - a.rank || a.id.localeCompare(b.id),
 	);
-	for (const { id, rank, text, x, y, r } of ordered) {
+	for (const { id, rank, text, x, y, r, also = [] } of ordered) {
 		if (placed.length >= max && rank < 99) break;
 		if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
 		const strong = rank >= 80;
@@ -120,6 +122,7 @@ export function placeLabels(
 				[inset(x), y - r - 5],
 				[x + r + 4 + w / 2, y + 4],
 				[x - r - 4 - w / 2, y + 4],
+				...also.map(([ax, ay]) => [inset(ax), ay] as const),
 			] as const
 		).map(([sx, sy]) => ({
 			x: sx,
