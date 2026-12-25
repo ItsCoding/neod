@@ -108,17 +108,16 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			() => synced && keeper.pending,
 		);
 		// an edit of this page, not what came from the server or from the document before
-		// What the server sends before the page is in sync may take away what was typed here and is not there yet.
-		let after: (() => void) | undefined;
+		// What the server sends may take away what was typed here and it has not confirmed. Each check belongs to its
+		// transaction: the editor's binding opens one of its own while it applies what came.
+		const checks = new WeakMap<Y.Transaction, () => void>();
 		ydoc.on("beforeTransaction", (transaction: Y.Transaction) => {
-			after =
-				!synced && !transaction.local && !readOnly
-					? keeper.watchLoss()
-					: undefined;
+			if (transaction.local || readOnly) return;
+			const check = keeper.watchLoss(synced);
+			if (check) checks.set(transaction, check);
 		});
-		ydoc.on("afterTransaction", () => {
-			after?.();
-			after = undefined;
+		ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
+			checks.get(transaction)?.();
 		});
 		ydoc.on("update", (_update, _origin, _doc, transaction) => {
 			if (!transaction.local || readOnly) return;

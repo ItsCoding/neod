@@ -285,6 +285,19 @@ function typedBeyond(doc: Y.Doc, held: Vector) {
 	return { text, ranges };
 }
 
+/** Whether the line (or a block around it) that held this text is gone. Asked before Yjs clears what was deleted. */
+function lineGone(doc: Y.Doc, { client, clock }: Range): boolean {
+	let type = (
+		Y.getItem(doc.store, Y.createID(client, clock)) as unknown as Y.Item
+	).parent;
+	for (;;) {
+		const item = (type as { _item?: Y.Item | null } | null)?._item;
+		if (!item) return false;
+		if (item.deleted) return true;
+		type = item.parent;
+	}
+}
+
 /** The places of each writer, sorted, and joined where they touch: each question then is one search. */
 type Spans = Map<number, Range[]>;
 
@@ -476,6 +489,8 @@ export function createKeeper(
 	const absorbed = new Map<string, string>();
 	/** What the server has had at any time, as far as this document knows. */
 	const held = new Map<number, number>(before?.vector);
+	/** `held` as it was before the message now being applied, which already says what it takes away. */
+	let heldBefore = held;
 	/** The same for deletions, joined now and then. */
 	let deleted: Range[] = [...(before?.deleted ?? [])];
 	let joined = deleted.length;
@@ -558,6 +573,7 @@ export function createKeeper(
 	return {
 		/** The state or the changes the server sent. `all`: its whole state vector. */
 		serverHas(vector: Vector, all: boolean, removed?: Deleted) {
+			heldBefore = new Map(held);
 			if (removed) gone(rangesOf(removed));
 			const now = all || !server ? new Map<number, number>() : server;
 			for (const [client, clock] of vector)
@@ -610,16 +626,22 @@ export function createKeeper(
 			}
 			return any;
 		},
-		/** A change from the server is about to take effect; answers what to call after it. */
-		watchLoss(): (() => void) | undefined {
+		/**
+		 * A change from the server is about to take effect; answers what to call after it. `inSync`: what counts is what was
+		 * confirmed before this message, and only text that goes with its whole line: letters another device takes out of a
+		 * line that stays are its ordinary editing.
+		 */
+		watchLoss(inSync = false): (() => void) | undefined {
 			if (!own && absorbed.size === 0) return;
-			const was = typedBeyond(ydoc, held);
+			const was = typedBeyond(ydoc, inSync ? heldBefore : held);
 			if (was.ranges.length === 0) return;
 			// Read before the change: afterwards they may be gone.
 			const words = was.text();
 			return () => {
 				const now = spansOf(typedBeyond(ydoc, new Map()).ranges);
-				if (!was.ranges.every((range) => covers(now, range))) keepLost(words);
+				const lost = was.ranges.filter((range) => !covers(now, range));
+				if (lost.some((range) => !inSync || lineGone(ydoc, range)))
+					keepLost(words);
 			};
 		},
 		/** Something was typed. */
