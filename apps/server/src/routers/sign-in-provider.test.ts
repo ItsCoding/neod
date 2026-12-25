@@ -229,6 +229,13 @@ describe("the sign-in from outside in the panel", () => {
 				() => caller.signOutPerson({ person: "guest-robin" }),
 				() => caller.ownerPasskeyOptions(),
 				() => caller.ownerPasskeyRemove({ id: "x" }),
+				() => caller.clientNewSecret({ id: app.id }),
+				() => caller.cloudflareMethod(),
+				() => caller.cloudflareApplications(),
+				() => caller.cloudflareSetUp({ id: app.id, seen: [], partial: false }),
+				() => caller.cloudflareRepair({}),
+				() => caller.cloudflareRemove({}),
+				() => caller.cloudflareForget(),
 			])
 				await expect(run()).rejects.toThrow();
 		}

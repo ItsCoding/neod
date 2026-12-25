@@ -20,6 +20,7 @@ export const SCOPE = "openid email profile groups";
 export interface TestClient {
 	client_id: string;
 	client_secret: string;
+	client_secret_next?: string;
 	redirect_uris: string[];
 }
 const client = (name: string): TestClient => ({

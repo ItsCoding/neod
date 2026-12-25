@@ -109,7 +109,8 @@ beforeEach(() => {
 		newId: () => `f${String(++nextId).padStart(11, "0")}`,
 		freeBytes: async () => free,
 		limits: { maxFileBytes: 1024, maxFilesPerMinute: 3, reserveBytes: 100 },
-		idleMs: 200,
+		// long enough that a busy machine never drops an upload a test holds open
+		idleMs: 20_000,
 	});
 });
 afterEach(() => {
@@ -250,8 +251,14 @@ describe("store", () => {
 	});
 
 	test("a stalled upload is dropped after the idle time", async () => {
+		const impatient = createAttachments({
+			db,
+			clock: () => now,
+			root: async () => rootState,
+			idleMs: 200,
+		});
 		const body = new Readable({ read() {} });
-		const pending = att.store({
+		const pending = impatient.store({
 			noteId: NOTE,
 			name: "a.png",
 			size: 500,

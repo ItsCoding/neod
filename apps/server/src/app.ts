@@ -79,6 +79,7 @@ import { storedClient } from "./app-login/clients.js";
 import { applyGone, goneFileOf } from "./app-login/gone.js";
 import { createGuestSessions } from "./app-login/guest-sessions.js";
 import { createPassKeys } from "./app-login/keys.js";
+import { loginMethodAttention } from "./app-login/public/cf-method.js";
 import { createOidcClients } from "./app-login/public/clients.js";
 import {
 	createSignInDoor,
@@ -2550,6 +2551,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					cloudflareRef?.unreadableNames(),
 				),
 			);
+			attentionSources.push(() => loginMethodAttention(deps.db, deps.clock()));
 			appLogin.panel(app, (request) => networkOfRequest(request));
 			const signInSocket = config.features.includes("app-login.provider")
 				? deps.signIn?.apiSocket
