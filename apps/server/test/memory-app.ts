@@ -71,8 +71,8 @@ export async function startMemoryApp(
 			payload: JSON.stringify(body),
 		});
 
-	/** A connected computer. */
-	async function computer(name: string) {
+	/** A connected computer; `installation`: the id of its installation. */
+	async function computer(name: string, installation?: string) {
 		const invite = await run<{ command: string }>("memory.invite");
 		const code = /connect\/([0-9A-Z-]+) /.exec(invite.command)?.[1];
 		const connected = await post("connect", {
@@ -80,14 +80,14 @@ export async function startMemoryApp(
 			code,
 			name,
 			platform: "linux",
+			...(installation && { installation }),
 		});
 		const { device, token } = connected.json() as {
 			device: string;
 			token: string;
 		};
-		/** A folder of this computer. */
-		const folder = (folderName: string) => {
-			const localId = randomUUID();
+		/** A folder of this computer; `localId`: one it had before. */
+		const folder = (folderName: string, localId: string = randomUUID()) => {
 			const hello = (extra: object = {}) =>
 				post(
 					"hello",

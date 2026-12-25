@@ -32,6 +32,8 @@ afterEach(async () => {
 });
 
 const REPOSITORY = "https://git.example.com/u/garden";
+/** The id the first computer's installation keeps. */
+const INSTALLATION = "0123456789abcdef0123456789abcdef";
 
 /** What is a fact of the first computer: given while it says Yes or Only facts. */
 const FACTS = ["ALDERFACT", "BIRCHSAID"];
@@ -82,7 +84,7 @@ async function call(
 async function world() {
 	await app.confirm();
 	await app.run("memory.runningNotes.set", { who: "computer" });
-	const laptop = await app.computer("laptop");
+	const laptop = await app.computer("laptop", INSTALLATION);
 	const tower = await app.computer("tower");
 	const from = laptop.folder("garden");
 	const to = tower.folder("garden");
@@ -255,7 +257,7 @@ async function world() {
 			);
 		return out;
 	}
-	return { answer, doors, id, session, fact, laptop };
+	return { answer, doors, id, session, fact, laptop, from };
 }
 
 const all = (doors: Record<string, string>) => Object.values(doors).join("\n");
@@ -312,5 +314,112 @@ describe("what a computer is given of another one", () => {
 		expect(
 			found(read, [...FACTS, "DOGWOODTITLE", "ELMNOTE", "FIRSUMMARY"]),
 		).toHaveLength(5);
+	});
+});
+
+// A computer that is connected again (after a restore, say) is a new one to neod. By the random id its installation keeps,
+// its later answers hold for what it sent before. That is all the id does.
+describe("a computer connected again", () => {
+	/** The first computer's access ends; the same computer is connected anew, with the same id for its folder. */
+	async function reconnected(installation: string | null = INSTALLATION) {
+		const w = await world();
+		await app.run("memory.computers.remove", { device: w.laptop.device });
+		const again = await app.computer("laptop", installation ?? undefined);
+		return { ...w, again, folder: again.folder("garden", w.from.localId) };
+	}
+	const none = (given: Record<string, string>, words: string[]) => {
+		for (const [door, text] of Object.entries(given))
+			expect(found(text, words), door).toEqual([]);
+	};
+
+	test("says No: nothing it sent before is given at any door", async () => {
+		const { doors, folder } = await reconnected();
+		expect(found(all(await doors()), [...FACTS, ...WORDS])).toEqual([
+			...FACTS,
+			...WORDS,
+		]);
+		expect((await folder.answer("no")).statusCode).toBe(200);
+		const given = await doors();
+		none(given, [...FACTS, ...WORDS]);
+		expect(found(all(given), ALWAYS)).toEqual(ALWAYS);
+	});
+
+	test("says Only facts: its earlier facts, and no word of its conversations", async () => {
+		const { doors, folder } = await reconnected();
+		await folder.answer("facts", { repository: REPOSITORY });
+		const given = await doors();
+		none(given, WORDS);
+		expect(found(all(given), [...FACTS, ...ALWAYS])).toEqual([
+			...FACTS,
+			...ALWAYS,
+		]);
+	});
+
+	test("says Yes: nothing that was closed by its earlier No opens", async () => {
+		const { answer, doors, folder } = await reconnected();
+		await answer("no");
+		await folder.answer("yes", { repository: REPOSITORY });
+		none(await doors(), [...FACTS, ...WORDS]);
+	});
+
+	test("gets nothing of what the earlier connection sent", async () => {
+		const { again, folder } = await reconnected();
+		await folder.answer("yes", { repository: REPOSITORY });
+		const told = (
+			await app.post("summary", { v: 1, localId: folder.localId }, again.token)
+		).json() as { text: string; notes?: string; own?: string };
+		const read = [
+			told.text,
+			told.notes ?? "",
+			told.own ?? "",
+			await call(again.token, "memory_search", { query: "heron" }),
+			await call(again.token, "memory_project", {}),
+		].join("\n");
+		expect(found(read, [...FACTS, ...WORDS, "IVYROW"])).toEqual([]);
+	});
+
+	test("says it at hello, where it was connected before it had an id to say", async () => {
+		const { again, doors, folder } = await reconnected(null);
+		await folder.answer("no");
+		expect(found(all(await doors()), FACTS)).toEqual(FACTS);
+		const hello = await app.post(
+			"hello",
+			{ v: 1, installation: INSTALLATION, folders: [] },
+			again.token,
+		);
+		expect(hello.statusCode).toBe(200);
+		none(await doors(), [...FACTS, ...WORDS]);
+	});
+
+	test("is linked by the owner where neod cannot know it", async () => {
+		const { again, doors, folder, laptop } = await reconnected(null);
+		await folder.answer("no");
+		expect(found(all(await doors()), FACTS)).toEqual(FACTS);
+		await app.run("memory.computers.same", {
+			device: again.device,
+			as: laptop.device,
+		});
+		none(await doors(), [...FACTS, ...WORDS]);
+	});
+
+	test("another computer's No holds for nothing of it", async () => {
+		const { doors } = await world();
+		const other = await app.computer("other", "f".repeat(32));
+		await other.folder("garden").answer("no");
+		expect(found(all(await doors()), [...FACTS, ...WORDS])).toEqual([
+			...FACTS,
+			...WORDS,
+		]);
+	});
+
+	test("an id that is none is refused", async () => {
+		await app.confirm();
+		const computer = await app.computer("laptop");
+		const hello = await app.post(
+			"hello",
+			{ v: 1, installation: "not-an-id", folders: [] },
+			computer.token,
+		);
+		expect(hello.statusCode).toBe(400);
 	});
 });

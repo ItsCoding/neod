@@ -7,6 +7,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import {
@@ -45,6 +46,8 @@ const TOOLS = [
 	"printf",
 	"cat",
 	"grep",
+	"od",
+	"mkdir",
 ];
 
 const FAKE_CLAUDE = `#!/bin/sh
@@ -292,8 +295,50 @@ describe.each(SHELLS)("connecting a computer, with %s", (shell) => {
 		for (const [path, text] of everything(join(pc.home, "..")))
 			if (path !== join(pc.fake, "stdin"))
 				expect(text, path).not.toContain(TOKEN);
-		expect(everything(pc.home)).toEqual([]);
+		// the one file it writes is the installation's id, which holds no token
+		expect(everything(pc.home).map(([path]) => path)).toEqual([
+			join(pc.home, ".config/neo/installation"),
+		]);
 		expect(everything(pc.env.TMPDIR as string)).toEqual([]);
+	});
+
+	it("keeps a random id of the installation, sends it and never shows it", async () => {
+		ok();
+		const pc = computer();
+		const first = await run(pc, sh, script());
+		const file = join(pc.home, ".config/neo/installation");
+		const id = readFileSync(file, "utf8");
+		expect(id).toMatch(/^[0-9a-f]{32}$/);
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		// a second time: the same one
+		const second = await run(pc, sh, script());
+		expect(readFileSync(file, "utf8")).toBe(id);
+		expect(
+			requests.map(
+				(r) => ConnectRequest.parse(JSON.parse(r.body)).installation,
+			),
+		).toEqual([id, id]);
+		for (const text of [first.out, second.out, read(pc, "argv")])
+			expect(text).not.toContain(id);
+		expect(read(pc, "env")).not.toContain(id);
+		// another computer has another
+		const other = computer();
+		await run(other, sh, script());
+		expect(
+			readFileSync(join(other.home, ".config/neo/installation"), "utf8"),
+		).not.toBe(id);
+	});
+
+	it("connects also where the id cannot be kept", async () => {
+		ok();
+		const pc = computer();
+		writeFileSync(join(pc.home, ".config"), "a file where a folder would be");
+		const result = await run(pc, sh, script());
+		expect(result.code).toBe(0);
+		expect(
+			ConnectRequest.parse(JSON.parse(requests[0]?.body ?? "")),
+		).not.toHaveProperty("installation");
+		expect(result.out).not.toContain(".config");
 	});
 
 	it("does nothing when only a part of it arrived", async () => {

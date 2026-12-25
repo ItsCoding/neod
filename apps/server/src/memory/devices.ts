@@ -1,10 +1,11 @@
-import { createHash, randomInt, randomUUID } from "node:crypto";
-import type { MemoryPlatform } from "@neo/shared";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { type MemoryPlatform, NeoError } from "@neo/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
 import { memoryDevice } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
+import { installationHash, link } from "./installation.js";
 
 // The computers with access, and the one-time code of "Add a computer". A computer's token is an `api_token` of kind
 // `memory-device`; only its hash is stored. Removing access sets `revoked_at` and keeps the row, which its sessions name.
@@ -30,10 +31,18 @@ export interface Devices {
 	open(code: string): boolean;
 	/** Whether the code is open; it is used up by this. */
 	redeem(code: string): boolean;
-	connect(computer: { name: string; platform: MemoryPlatform }): {
+	connect(computer: {
+		name: string;
+		platform: MemoryPlatform;
+		installation?: string;
+	}): {
 		device: string;
 		token: string;
 	};
+	/** A computer said the id of its installation; see `installation.ts`. */
+	installed(deviceId: string, installation: string): void;
+	/** The owner: `deviceId` is the same computer as `as`. */
+	same(deviceId: string, as: string): void;
 	/**
 	 * A second token for a computer with access, for a managed machine that is installed again: `use` makes it the
 	 * computer's one and ends the old one, `drop` ends the new one. Null when the access was removed.
@@ -129,7 +138,7 @@ export function createDevices(deps: {
 			codes.delete(key);
 			return until !== undefined && clock() <= until;
 		},
-		connect({ name, platform }) {
+		connect({ name, platform, installation }) {
 			const device = randomUUID();
 			if (!known()) deps.first?.();
 			return db.transaction(() => {
@@ -141,9 +150,29 @@ export function createDevices(deps: {
 						platform,
 						tokenId: made.id,
 						createdAt: clock(),
+						...(installation && {
+							installation: installationHash(installation),
+						}),
 					})
 					.run();
 				return { device, token: made.token };
+			});
+		},
+		installed: (deviceId, installation) =>
+			link(db, deviceId, installationHash(installation)),
+		same(deviceId, as) {
+			const one = byId(deviceId);
+			const other = byId(as);
+			if (!one || !other) throw new NeoError("NOT_FOUND", "No such computer");
+			if (deviceId === as)
+				throw new NeoError("INVALID", "Choose another computer");
+			const hash =
+				other.installation ??
+				one.installation ??
+				installationHash(randomBytes(16).toString("hex"));
+			db.transaction(() => {
+				link(db, as, hash);
+				link(db, deviceId, hash);
 			});
 		},
 		renew(deviceId) {

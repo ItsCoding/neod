@@ -11,6 +11,7 @@ import {
 	memorySession,
 } from "../../db/schema.js";
 import { createFacts, type Facts } from "../facts/store.js";
+import { installationHash } from "../installation.js";
 import { createFactKeys } from "../keys.js";
 import { createRawStore, type RawSession } from "../raw-store.js";
 import {
@@ -151,6 +152,43 @@ function setup() {
 		logged,
 		pending,
 	};
+}
+
+/** The computer of `dev1` is connected once more, and answers as given for folders it had. */
+function connectedAgain(answers: Record<string, "no" | "facts">) {
+	const installation = installationHash("0".repeat(32));
+	h.db
+		.update(memoryDevice)
+		.set({ installation })
+		.where(eq(memoryDevice.id, "dev1"))
+		.run();
+	h.db
+		.insert(memoryDevice)
+		.values({
+			id: "again",
+			name: "laptop",
+			platform: "linux",
+			tokenId: "tok-again",
+			createdAt: NOW,
+			installation,
+		})
+		.run();
+	for (const [localId, answer] of Object.entries(answers)) {
+		h.db
+			.insert(memoryProject)
+			.values({ id: `new-${localId}`, name: "demo", createdAt: NOW })
+			.run();
+		h.db
+			.insert(memoryAnswer)
+			.values({
+				projectId: `new-${localId}`,
+				deviceId: "again",
+				localId,
+				answer,
+				decidedAt: NOW + 1,
+			})
+			.run();
+	}
 }
 
 const said = (uuid: string, text: string, at = NOW): MemoryRow => ({
@@ -388,6 +426,17 @@ describe("what is not drawn", () => {
 		expect(s.texts()).toEqual([]);
 	});
 
+	test("once the computer, connected again, says No or Only facts, nothing it sent before is drawn", async () => {
+		const s = setup();
+		await s.session("p1", [said("u1", "Sentence of the refused one")]);
+		await s.session("p2", [said("u1", "Sentence of the only facts one")]);
+		await s.session("p3", [said("u1", "Sentence that is fine here")]);
+		connectedAgain({ "p1-folder": "no", "p2-folder": "facts" });
+		await s.quiet();
+		expect(s.texts()).toEqual(["Sentence that is fine here"]);
+		expect(s.calls).toHaveLength(1);
+	});
+
 	test("a session deleted while the model reads stores nothing", async () => {
 		const s = setup();
 		const made = await s.session("p1", [said("u1", "We deploy with make")]);
@@ -491,6 +540,15 @@ describe("only-facts sessions that wait", () => {
 		expect(await waitingFiles()).toEqual([]);
 		expect(s.calls).toEqual([]);
 		expect(s.pending.lost()).toBe(1);
+	});
+
+	test("go when the computer, connected again, says No", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "Sentence of the first one")], "p1");
+		connectedAgain({ "p1-folder": "no" });
+		await s.queue.tick();
+		expect(await waitingFiles()).toEqual([]);
+		expect(s.calls).toEqual([]);
 	});
 
 	test("go when the answer is no longer Only facts or the project is blocked", async () => {

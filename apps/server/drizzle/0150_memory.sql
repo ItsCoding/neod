@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS `memory_project` (
 CREATE INDEX IF NOT EXISTS `memory_project_repository_key_idx` ON `memory_project` (`repository_key`);
 --> statement-breakpoint
 -- A computer with access; `token_id` is its `api_token` of kind `memory-device`. Removing access sets `revoked_at`.
--- `waiting`: how many rows it last said still wait there.
+-- `waiting`: how many rows it last said still wait there. `installation`: the hash of the random id its installation
+-- keeps, the same for every connection of one computer, for holding back only.
 CREATE TABLE IF NOT EXISTS `memory_device` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
@@ -23,7 +24,8 @@ CREATE TABLE IF NOT EXISTS `memory_device` (
 	`created_at` integer NOT NULL,
 	`last_seen_at` integer,
 	`revoked_at` integer,
-	`waiting` integer
+	`waiting` integer,
+	`installation` text
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device` (`token_id`);

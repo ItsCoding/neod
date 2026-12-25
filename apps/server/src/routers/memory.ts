@@ -191,6 +191,16 @@ const computers = router({
 				throw new NeoError("NOT_FOUND", "No such computer");
 			audit(ctx, "memory.computer.remove", input.device);
 		}),
+	/**
+	 * "This is the same computer as …": what either says from now on holds back for what the other sent. It gives nothing
+	 * more to anyone, so it asks for no password.
+	 */
+	same: panelOnly
+		.input(z.strictObject({ device: MemoryId, as: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).devices.same(input.device, input.as);
+			audit(ctx, "memory.computer.same", input.device);
+		}),
 	/** The further projects a computer may search and read. A project more asks for the password. */
 	setGrants: panelOnly
 		.input(

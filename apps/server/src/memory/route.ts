@@ -238,7 +238,11 @@ export function registerMemoryRoute(
 		}
 		badCodes.reset(ip);
 		const name = cleanName(request.data.name);
-		const made = devices.connect({ name, platform: request.data.platform });
+		const made = devices.connect({
+			name,
+			platform: request.data.platform,
+			installation: request.data.installation,
+		});
 		writeAudit(db, clock(), {
 			action: "memory.device.connect",
 			target: name,
@@ -257,6 +261,8 @@ export function registerMemoryRoute(
 			...(folder.tooLarge ? { tooLarge: true as const } : {}),
 			...(folder.waits ? { waits: true as const } : {}),
 		}));
+		const { installation } = request.data;
+		if (installation) devices.installed(device.id, installation);
 		const heard = projects.hello(device.id, folders);
 		const others = projects.others(
 			device.id,

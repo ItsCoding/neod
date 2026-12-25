@@ -56,6 +56,13 @@ app, per computer.
   **Only facts**, its facts go, without the quoted words and the conversation they come from. What you typed in neod always
   goes. You, in neod, and the Assistant still find everything that is kept. A session that was already told something keeps
   it until it ends; after a compaction it is given only what neod says then (see [Running notes](#running-notes)).
+- **A computer you connect again** (after a restore, say) is a new one to neod. Its installation keeps a random id, of which
+  neod stores only the hash, and by it neod knows that both are the same computer, for one purpose: holding back. The newest
+  Yes, Only facts or No of that computer for a project, and No on all computers, then also counts for what it sent before. It
+  never gives anything more: the new connection sees nothing of the old one and gets none of its permissions, an earlier No
+  on what was sent then stays, and a removed access stays removed. Two installations with the same id (a copied home folder)
+  hold back together. What was sent before is found by the project, or by the random number the plugin keeps for the folder:
+  where you deleted the plugin's store, a No cannot find a folder that is no repository.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,

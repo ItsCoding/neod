@@ -265,12 +265,16 @@ export type MemoryAddress = z.infer<typeof MemoryAddress>;
 export const MemoryPlatform = z.enum(["linux", "darwin", "win32"]);
 export type MemoryPlatform = z.infer<typeof MemoryPlatform>;
 
+/** The random id a computer's installation keeps (128 bits), so that neod knows it again; neod keeps its hash. */
+export const MemoryInstallation = z.string().regex(/^[0-9a-f]{32}$/);
+
 /** A computer trades the one-time code of the app's command for its own token. */
 export const ConnectRequest = z.strictObject({
 	v: z.literal(1),
 	code: z.string().min(1).max(100),
 	name: MemoryName,
 	platform: MemoryPlatform,
+	installation: MemoryInstallation.optional(),
 });
 export type ConnectRequest = z.infer<typeof ConnectRequest>;
 
@@ -288,6 +292,7 @@ export type ConnectReply = z.infer<typeof ConnectReply>;
  */
 export const HelloRequest = z.strictObject({
 	v: z.literal(1),
+	installation: MemoryInstallation.optional(),
 	folders: z
 		.array(
 			z.strictObject({

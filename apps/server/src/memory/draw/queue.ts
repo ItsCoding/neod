@@ -21,6 +21,7 @@ import {
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
+import { saidByComputer } from "../installation.js";
 import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
 import { notesBy, notesSince } from "../running/settings.js";
@@ -436,7 +437,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			.orderBy(desc(memorySession.lastAt), desc(memorySession.id))
 			.all()
 			.filter(
-				(s) => !gone?.sessions.has(s.id) && !gone?.projects.has(s.projectId),
+				(s) =>
+					!gone?.sessions.has(s.id) &&
+					!gone?.projects.has(s.projectId) &&
+					// a later No or "Only facts" the computer said over another connection
+					saidByComputer(db, s.projectId, s.deviceId) === "all",
 			);
 	}
 	type Session = ReturnType<typeof open>[number];
@@ -559,7 +564,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			)
 			.all()
 			.map((a) => a.answer);
-		return answers.includes("facts") && !answers.includes("no");
+		return (
+			answers.includes("facts") &&
+			!answers.includes("no") &&
+			saidByComputer(db, p.projectId, p.deviceId) !== "nothing"
+		);
 	}
 
 	/** What may not wait any longer goes, whether or not anything can be drawn. */
