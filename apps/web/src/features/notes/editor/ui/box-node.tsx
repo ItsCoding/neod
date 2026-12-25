@@ -133,9 +133,10 @@ export function BoxElement({
 				"data-plate-open-context-menu": true,
 				"data-box": kind,
 			}}
-			className={["nt-callout my-1.5 rounded-md px-3 py-2.5", className ?? ""].join(
-				" ",
-			)}
+			className={[
+				"nt-callout my-1.5 rounded-md px-3 py-2.5",
+				className ?? "",
+			].join(" ")}
 			{...props}
 		>
 			{/* One row of its own: Plate may wrap what an element holds in another. */}
