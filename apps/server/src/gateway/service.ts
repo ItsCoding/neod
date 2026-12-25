@@ -196,7 +196,7 @@ export interface GatewayService {
 	 */
 	assertLoginOffered(stored: RouteAuth | undefined): Promise<void>;
 	/** No-op when absent. */
-	removeRoute(owner: RouteOwner): Promise<void>;
+	removeRoute(owner: RouteOwner, allow?: AllowOpening): Promise<void>;
 	/** Removes every route of one stack or machine, whatever its slot; returns how many (0 when none, then nothing is applied). */
 	removeOwnerRoutes(kind: "stack" | "machine", ref: string): Promise<number>;
 	/** What the last configuration Caddy took asks for the route; null: it does not serve it, or none was taken yet. */
@@ -869,15 +869,20 @@ export class Gateway implements GatewayService {
 		if (!same) await this.apply();
 	}
 
-	async removeRoute(owner: RouteOwner): Promise<void> {
-		// as above: a machine's address has no password step of its own (deleting the machine goes another way)
+	async removeRoute(owner: RouteOwner, allow?: AllowOpening): Promise<void> {
+		// removing a machine's address with the sign-in takes the owner's step (deleting the machine goes another way)
 		const found =
 			owner.kind === "machine" ? this.store.byOwner(owner) : undefined;
 		if (found?.auth === "login")
-			assertOpeningAllowed({
-				what: `${found.label} asks for sign-in with neod, and an address made after it would be open`,
-				label: found.label,
-			});
+			assertOpeningAllowed(
+				{
+					what: `${found.label} asks for sign-in with neod, and an address made after it would be open`,
+					label: found.label,
+					instead: "leave it as it is",
+				},
+				allow,
+			);
+		// its guests go with it: the store ends the rights of a machine's address
 		if (!this.store.remove(owner)) return;
 		await this.apply();
 	}

@@ -1102,10 +1102,11 @@ export const machinesRouter = router({
 			.input(WebAddressRemoveInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
-				await webAddressOf(ctx).remove(input, {
-					...auditActor(ctx),
-					ip: ctx.ip,
-				});
+				await webAddressOf(ctx).remove(
+					input,
+					{ ...auditActor(ctx), ip: ctx.ip },
+					allowOpening(ctx, input.widen),
+				);
 				return { ok: true as const };
 			}),
 		verify: authedProcedure

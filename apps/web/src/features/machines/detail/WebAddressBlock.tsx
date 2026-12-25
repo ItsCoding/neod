@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field, Input, Select, Switch } from "@/components/ui/fields";
 import { useSignInList } from "@/features/app-access/queries";
+import { useWidening } from "@/features/app-access/widening";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { hostOf } from "@/features/docker/format";
 import { refreshPublishing } from "@/features/docker/tunnel";
@@ -65,7 +66,7 @@ function routeIdOf(
 
 function Block({ m }: { m: MachineDetail }) {
 	const queryClient = useQueryClient();
-	const retryAfterConfirm = useRetryAfterConfirm();
+	const widening = useWidening();
 	const addresses = useQuery({
 		queryKey: webAddressKey(m.name),
 		queryFn: () => trpcClient.machines.webAddress.get.query({ name: m.name }),
@@ -105,8 +106,10 @@ function Block({ m }: { m: MachineDetail }) {
 	/** Throws on failure: the confirm dialog stays open and shows it. */
 	const remove = async (address: WebAddress) => {
 		setError(null);
-		await retryAfterConfirm(() =>
+		// an address with the sign-in: the server says first what removing it opens, and asks the password
+		await widening((extra) =>
 			trpcClient.machines.webAddress.remove.mutate({
+				...extra,
 				name: m.name,
 				slot: address.slot,
 				opId: crypto.randomUUID(),
@@ -217,7 +220,7 @@ function Block({ m }: { m: MachineDetail }) {
 						if (!open) setRemoving(null);
 					}}
 					title={`Remove ${hostOf(removing.url)}?`}
-					message={`${hostOf(removing.url)} stops working at once, and so does its desktop window. The machine's public addresses stay.`}
+					message={`${hostOf(removing.url)} stops working at once, and so does its desktop window. The machine's public addresses stay.${removing.auth === "login" ? " The guests you gave it lose it." : ""}`}
 					confirmLabel="Remove address"
 					danger
 					onConfirm={() => remove(removing)}

@@ -77,6 +77,8 @@ export const WebAddressRemoveInput = z.strictObject({
 	name: DomainName,
 	slot: RouteSlot,
 	opId: z.uuid(),
+	/** The owner read what removing an address with the sign-in opens: their password is asked. */
+	widen: z.boolean().optional(),
 });
 export type WebAddressRemoveInput = z.infer<typeof WebAddressRemoveInput>;
 

@@ -345,6 +345,35 @@ describe("machines.webAddress", () => {
 		).toContain("gateway.route.sign-in login widened");
 	});
 
+	test("auth: an address with the sign-in is removed with `widen` and the password, and its guests go", async () => {
+		const { c, slot } = await withGuest();
+		confirmed = true;
+		await c.machines.webAddress.set({
+			...SET,
+			slot,
+			auth: "login",
+			widen: true,
+		});
+		const owner = gateway.routes()[0]?.owner as RouteOwner;
+		expect(guestsOf(db, owner)).toEqual(["guest"]);
+		const remove = (widen?: boolean) =>
+			c.machines.webAddress.remove({
+				name: "dev-box",
+				slot,
+				opId: OP,
+				...(widen ? { widen } : {}),
+			});
+		await expect(remove()).rejects.toThrow(
+			"dev asks for sign-in with neod, and an address made after it would be open. Send widen: true (your password is asked), or leave it as it is.",
+		);
+		await expect(remove(true)).rejects.toThrow(/Confirm with your password/);
+		expect(gateway.routes()).toMatchObject([{ label: "dev", auth: "login" }]);
+		confirmed = true;
+		await expect(remove(true)).resolves.toEqual({ ok: true });
+		expect(confirmed).toBe(false);
+		expect(gateway.routes()).toEqual([]);
+		expect(guestsOf(db, owner)).toEqual([]);
+	});
 	test("auth: on another port the guests go with the old app, so no password is asked", async () => {
 		const { c, slot } = await withGuest();
 		await c.machines.webAddress.set({
