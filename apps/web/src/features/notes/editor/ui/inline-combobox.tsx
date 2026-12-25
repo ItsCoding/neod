@@ -229,20 +229,23 @@ const InlineComboboxInput = ({
 
 	const store = useComboboxContext()!;
 	const value = store.useState("value");
+	const editor = useEditorRef();
 
 	const ref = useComposedRef(propRef, contextRef);
 
 	// The browser reports the caret of this field as a change of the document's selection, and the editor answers that by
-	// putting the selection back into the text: every letter after the first is lost. The editor does not hear of it.
+	// putting the selection back into the text: every letter after the first is lost. The editor does not hear of it, only
+	// that the keyboard is not in the text: else it would later not take it back, and Escape left it nowhere.
 	React.useEffect(() => {
 		const keep = (event: Event) => {
 			const input = contextRef.current;
-			if (input && document.activeElement === input)
-				event.stopImmediatePropagation();
+			if (!input || document.activeElement !== input) return;
+			event.stopImmediatePropagation();
+			editor.tf.blur();
 		};
 		window.addEventListener("selectionchange", keep, true);
 		return () => window.removeEventListener("selectionchange", keep, true);
-	}, [contextRef]);
+	}, [contextRef, editor]);
 
 	/**
 	 * To create an auto-resizing input, we render a visually hidden span

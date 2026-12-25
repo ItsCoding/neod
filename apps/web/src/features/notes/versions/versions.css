@@ -202,9 +202,12 @@
 	width: 12px;
 	text-align: center;
 	text-decoration: none;
-	user-select: none;
 	font-weight: 600;
 	color: var(--fg-3);
+}
+.nt-diff .nt-diff-sign,
+.nt-diff .nt-diff-sign *:not(input, textarea) {
+	user-select: none;
 }
 .nt-diff.is-removed > .nt-diff-sign {
 	text-decoration: none;

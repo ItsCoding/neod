@@ -2,10 +2,8 @@ import { useCallback } from "react";
 import { type GoState, useGo } from "@/components/shell/nav";
 import { Empty } from "@/components/ui/empty";
 import { useFeatures } from "@/lib/features";
+import { noteHref } from "./href";
 import { NotesApp } from "./NotesApp";
-
-/** The address of a page of the Notes app: `/notes/<id>`, or `/notes` for none. */
-export const noteHref = (id: string | null) => (id ? `/notes/${id}` : "/notes");
 
 /**
  * The page of the Notes app, for the classic view and for a Notes window alike: the open page is the one in the address

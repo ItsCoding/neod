@@ -122,6 +122,9 @@
 	border-radius: var(--r-sm);
 	color: var(--fg-2);
 	cursor: pointer;
+}
+.nt-tree .nt-row,
+.nt-tree .nt-row *:not(input, textarea) {
 	user-select: none;
 }
 .nt-row:hover {
