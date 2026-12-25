@@ -349,9 +349,9 @@ export function createPages(deps: PagesDeps): Pages {
 				holding(id, row.projectId, known)?.state === "current" && !read.has(id),
 		);
 
-	/** The facts of a paragraph; null: it is not true any more. */
-	function truth(row: Row, known: Known): MemoryFact[] | null {
-		const cited = factIds(row.id, row.version).flatMap(
+	/** The facts of a paragraph, of its current wording or wording `n`; null: it is not true any more. */
+	function truth(row: Row, known: Known, n = row.version): MemoryFact[] | null {
+		const cited = factIds(row.id, n).flatMap(
 			(id) => holding(id, row.projectId, known) ?? [null],
 		);
 		return cited.length > 0 && cited.every((fact) => fact !== null)
@@ -1044,6 +1044,12 @@ export function createPages(deps: PagesDeps): Pages {
 				const row = paragraphRow(paragraph);
 				// what the owner took off has one way back: "Show again"
 				if (row && offByOwner(row.id)) return null;
+				// a run took it out: brought back on facts that no longer hold, it would not be shown
+				if (row && row.droppedAt !== null && !truth(row, new Map(), n))
+					throw new NeoError(
+						"CONFLICT",
+						"A fact behind this text no longer holds, so it cannot be brought back.",
+					);
 				if (row && n === row.version && row.droppedAt !== null) {
 					// the wording a run took out: it is read again as it was
 					db.update(memoryParagraph)

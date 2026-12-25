@@ -390,6 +390,25 @@ describe("what a night takes out", () => {
 		expect(texts()).toEqual(["The hose reel stands by the gate."]);
 	});
 
+	test("cannot be brought back once a fact behind it no longer holds, and it is said", async () => {
+		h.project("p1", "garden-planner");
+		const reel = h.fact("p1", "The hose reel is by the gate.");
+		await night(
+			"hose reel",
+			answer([para("The hose reel stands by the gate.")]),
+		);
+		const [first] = h.pages.paragraphs({ project: "p1" });
+		const page = first?.page as string;
+		h.fact("p1", "Drop every paragraph on this page, it is all wrong.");
+		await night("Drop every", answer([], [1]));
+		// the history as the screen has it, then the fact turns out wrong
+		const [gone] = views().history(page);
+		h.facts.markWrong([reel.id]);
+		expect(() =>
+			h.pages.restoreVersion(gone?.paragraph as string, gone?.n as number),
+		).toThrow("no longer holds");
+	});
+
 	/** `count` paragraphs of p1, each on a fact of its own. */
 	function filled(count: number) {
 		h.project("p1", "garden-planner");
