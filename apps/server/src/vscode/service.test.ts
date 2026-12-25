@@ -1842,8 +1842,7 @@ describe("one reconnect at a time", () => {
 		await settled(made.service, ID, "running");
 
 		const fired = new Set<(typeof scheduled)[number]>();
-		const armed = () =>
-			scheduled.filter((t) => !t.cancelled && !fired.has(t));
+		const armed = () => scheduled.filter((t) => !t.cancelled && !fired.has(t));
 		const fire = async () => {
 			const next = armed()[0];
 			if (!next) return false;
@@ -1883,7 +1882,17 @@ describe("one reconnect at a time", () => {
 				() => "opened",
 				(e: Error) => e.message,
 			);
-		return { ...made, line, forwards, armed, fire, runOut, cutAndHang, back, press };
+		return {
+			...made,
+			line,
+			forwards,
+			armed,
+			fire,
+			runOut,
+			cutAndHang,
+			back,
+			press,
+		};
 	}
 
 	test("two windows press while the computer is away: one sign-in, one pause, and one forward once it is back", async () => {

@@ -79,8 +79,7 @@ function setup() {
 			},
 			runScript: async (options) => {
 				scripts.push(options);
-				if (unreachable || line.down)
-					throw new Error("web-02 does not answer");
+				if (unreachable || line.down) throw new Error("web-02 does not answer");
 				const lines =
 					options.script === CHECK_SERVER_SCRIPT
 						? answers.check()

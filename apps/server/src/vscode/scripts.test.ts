@@ -492,9 +492,8 @@ describe("the probe, start and stop scripts", () => {
 	test("a server found running marks who attaches to it, a look without a name does not", async () => {
 		installFakeServer();
 		expect(
-			parseAnswer(
-				(await run(START_SCRIPT, startWith("tmux"), env())).stdout,
-			).kind,
+			parseAnswer((await run(START_SCRIPT, startWith("tmux"), env())).stdout)
+				.kind,
 		).toBe("ok");
 		const users = join(home, ".local/share/neo/code-server-data/used-by");
 		await run(PROBE_SCRIPT, [], env());
@@ -900,21 +899,24 @@ describe("on a saved server", () => {
 		["another saved server of the same account", ["srv-99999999"]],
 		["this computer's own VS Code, started later", ["host"]],
 		["a machine's", ["7d4a1c52-0b7e-4c3f-9a55-3c1f0e2b8a10"]],
-	])("removal keeps what %s uses, and takes only its own mark", async (_, more) => {
-		for (const who of [ME, ...more]) await startedBy(who);
-		writeFileSync(join(neo(), "code-server-data", "settings"), "theirs");
-		const result = await run(REMOVE_SCRIPT, [ME], own());
-		expect(parseAnswer(result.stdout)).toEqual({
-			kind: "ok",
-			detail: "kept",
-		});
-		expect(readdirSync(users())).toEqual(more);
-		expect(readdirSync(neo()).sort()).toEqual([
-			"code-server",
-			"code-server-data",
-			"code-server-run",
-		]);
-	});
+	])(
+		"removal keeps what %s uses, and takes only its own mark",
+		async (_, more) => {
+			for (const who of [ME, ...more]) await startedBy(who);
+			writeFileSync(join(neo(), "code-server-data", "settings"), "theirs");
+			const result = await run(REMOVE_SCRIPT, [ME], own());
+			expect(parseAnswer(result.stdout)).toEqual({
+				kind: "ok",
+				detail: "kept",
+			});
+			expect(readdirSync(users())).toEqual(more);
+			expect(readdirSync(neo()).sort()).toEqual([
+				"code-server",
+				"code-server-data",
+				"code-server-run",
+			]);
+		},
+	);
 
 	test("removal keeps folders that nothing shows to be this entry's own", async () => {
 		mkdirSync(join(neo(), "code-server-data"), { recursive: true });

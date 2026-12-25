@@ -31,7 +31,10 @@ export interface VsCodeServersDeps {
 	clock: () => number;
 	switches: VsCodeSwitches;
 	store: Pick<SshServerStore, "get">;
-	driver: () => Pick<TerminalDriver, "runScript" | "resetServer" | "holdServer">;
+	driver: () => Pick<
+		TerminalDriver,
+		"runScript" | "resetServer" | "holdServer"
+	>;
 	keys: () => Pick<SshServerService, "keyTurn" | "keyForwarding">;
 	/** The VS Code servers; absent while the feature is off. */
 	vscode: () => Pick<VsCodeService, "has" | "stop" | "drop"> | undefined;
