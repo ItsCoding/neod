@@ -18,7 +18,7 @@ import {
 } from "../../../test/memory-app.js";
 import { createTokenService } from "../../api-tokens/service.js";
 import { memoryFact, memorySession } from "../../db/schema.js";
-import { buildZip } from "../../files/zip-test-support.js";
+import { buildZip, readZip } from "../../files/zip-test-support.js";
 import { memoryDirs } from "../location.js";
 import { filesBelow } from "../test-support.js";
 import {
@@ -263,6 +263,25 @@ describe("an import", () => {
 		}
 		expect(sessions()).toHaveLength(0);
 		expect((await status()).state).toBe("ready");
+	});
+
+	test("is exported with its chats, and its service is no computer there", async () => {
+		await importZip(two());
+		await app.confirm();
+		const { url } = await app.run<{ url: string }>("memory.storage.export");
+		const got = await app.h.app.inject({
+			url,
+			headers: app.session.headers(),
+			remoteAddress: "127.0.0.1",
+		});
+		expect(got.statusCode, got.body.slice(0, 200)).toBe(200);
+		const entries = readZip(got.rawPayload);
+		const index = JSON.parse(
+			entries.find((e) => e.name === "memory/index.json")?.data.toString() ??
+				"{}",
+		);
+		expect(index.computers).toEqual([]);
+		expect(entries.filter((e) => e.name.includes("sessions/"))).toHaveLength(2);
 	});
 
 	test("starts only what was looked at", async () => {

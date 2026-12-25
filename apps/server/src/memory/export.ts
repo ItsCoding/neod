@@ -1,6 +1,10 @@
 import { Readable } from "node:stream";
 import { setImmediate as breathe } from "node:timers/promises";
-import type { MemoryFact, MemoryKeepMonths } from "@neo/shared";
+import {
+	importSourceOf,
+	type MemoryFact,
+	type MemoryKeepMonths,
+} from "@neo/shared";
 import { asc, gt } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { writeAudit } from "../auth/audit.js";
@@ -90,6 +94,8 @@ export function createExport(deps: {
 				.select()
 				.from(memoryDevice)
 				.all()
+				// what stands for a service of imported web chats is no computer
+				.filter((d) => !importSourceOf(d.id))
 				.map((d) => ({
 					id: d.id,
 					name: d.name,
