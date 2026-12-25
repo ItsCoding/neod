@@ -7,7 +7,7 @@ import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { useRemoveAtCloudflare } from "./CloudflareMethod";
 import { TakeDownDialog } from "./dialogs";
-import { outsideOn } from "./model";
+import { outsideOn, removable } from "./model";
 import { outsideKey, useCloudflareMethod } from "./queries";
 
 /**
@@ -30,7 +30,7 @@ export function LeftPublic() {
 	const removeAtCloudflare = useRemoveAtCloudflare();
 	if (features === undefined || outsideOn(features)) return null;
 	const name = status.data?.name ?? status.data?.broken;
-	const made = method?.byNeod ? method : undefined;
+	const made = removable(method);
 	if (!status.data || !name) return null;
 	return (
 		<>

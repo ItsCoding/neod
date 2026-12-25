@@ -41,6 +41,7 @@ import {
 	CLOUDFLARE_FORM,
 	OUTSIDE_SUB,
 	outsideOn,
+	removable,
 	STILL_THERE,
 	STOPS_NEW,
 	WAITING,
@@ -111,7 +112,7 @@ function Loaded({ status }: { status: Outside }) {
 	const { data: method, refetch: reread } = useCloudflareMethod(true);
 	const removeAtCloudflare = useRemoveAtCloudflare();
 	/** The login method neod made, which goes or stays with the app and with the sign-in page. */
-	const made = method?.byNeod ? method : undefined;
+	const made = removable(method);
 	const [removing, setRemoving] = useState<{ id: string; name: string }>();
 
 	const reload = () => client.invalidateQueries({ queryKey: outsideKey });

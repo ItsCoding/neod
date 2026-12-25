@@ -196,21 +196,24 @@ function RemoveDialog({
 	);
 }
 
-function HeldRepairDialog({
+/** A window, so that what Cloudflare refuses can be read whole. */
+function RepairDialog({
+	held,
 	repair,
 	onClose,
 }: {
+	held: boolean;
 	repair: () => Promise<void>;
 	onClose: () => void;
 }) {
 	const [sure, setSure] = useState(false);
 	return (
 		<Ask
-			title="Repair it for this neod?"
-			icon="alert-triangle"
-			tone="bad"
+			title={held ? "Repair it for this neod?" : "Repair at Cloudflare"}
+			icon={held ? "alert-triangle" : "refresh"}
+			tone={held ? "bad" : undefined}
 			action="Repair"
-			disabled={!sure}
+			disabled={held && !sure}
 			onClose={onClose}
 			go={repair}
 		>
@@ -218,12 +221,14 @@ function HeldRepairDialog({
 				neod puts its values and this app’s secret into the login method at
 				Cloudflare.
 			</p>
-			<Checkbox
-				label="Point it at this neod"
-				desc={HELD_WARNING}
-				checked={sure}
-				onChange={(event) => setSure(event.currentTarget.checked)}
-			/>
+			{held ? (
+				<Checkbox
+					label="Point it at this neod"
+					desc={HELD_WARNING}
+					checked={sure}
+					onChange={(event) => setSure(event.currentTarget.checked)}
+				/>
+			) : null}
 		</Ask>
 	);
 }
@@ -447,10 +452,8 @@ export function CloudflareMethod({
 						<Button
 							size="sm"
 							icon="refresh"
-							disabled={busy || !online}
-							onClick={() =>
-								held ? setAsking("repair") : void act("Not repaired", repair)
-							}
+							disabled={!online}
+							onClick={() => setAsking("repair")}
 						>
 							Repair
 						</Button>
@@ -526,7 +529,7 @@ export function CloudflareMethod({
 				/>
 			) : null}
 			{asking === "repair" ? (
-				<HeldRepairDialog onClose={close} repair={repair} />
+				<RepairDialog held={held} onClose={close} repair={repair} />
 			) : null}
 		</Card>
 	);

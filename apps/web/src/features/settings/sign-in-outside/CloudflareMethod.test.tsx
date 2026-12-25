@@ -252,6 +252,7 @@ describe("Cloudflare’s login method", () => {
 		const inside = await card();
 		expect(await inside.findByText(/Token URL, PKCE/)).toBeTruthy();
 		await user.click(inside.getByRole("button", { name: "Repair" }));
+		await press(user, "Repair", await screen.findByRole("dialog"));
 		await password(user);
 		await waitFor(() => expect(mocks.repair).toHaveBeenLastCalledWith({}));
 	});
@@ -332,6 +333,17 @@ describe("Cloudflare’s login method", () => {
 			expect(mocks.clientRemove).toHaveBeenLastCalledWith({ id: "cf" }),
 		);
 		expect(mocks.remove).toHaveBeenLastCalledWith({});
+	});
+
+	it("does not offer to remove one that neod may not touch any more", async () => {
+		method = at({ state: "not-ours" });
+		const { user } = show();
+		await (await card()).findByText(/leaves it alone/);
+		await press(user, "Remove Cloudflare Access");
+		await waitFor(() =>
+			expect(mocks.clientRemove).toHaveBeenLastCalledWith({ id: "cf" }),
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("asks the same when the sign-in page is taken down, and keeps it unless told", async () => {

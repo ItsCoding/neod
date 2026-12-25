@@ -205,6 +205,10 @@ test("neod sets up its login method at Cloudflare, keeps it, and takes it away",
 	await page.reload();
 	await expect(page.getByText(/PKCE\. Repair puts/)).toBeVisible();
 	await page.getByRole("button", { name: "Repair" }).click();
+	await page
+		.getByRole("dialog", { name: "Repair at Cloudflare" })
+		.getByRole("button", { name: "Repair" })
+		.click();
 	await givePassword(page, /puts its values/);
 	await expect(page.getByText(/Set up by neod/)).toBeVisible();
 	expect(mine()[0]?.config?.pkce_enabled).toBe(true);
