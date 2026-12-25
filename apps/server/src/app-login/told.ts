@@ -205,10 +205,16 @@ export function toldOpening(
 		: null;
 }
 
+/** How the telling there is switched off. */
+const switchOff = (told: Told): string =>
+	told.home
+		? `switch "Tell the app" off at ${told.at}`
+		: `switch "Tell the app" off for ${told.at} (sudo neo app-login public ${told.at} tell off)`;
+
 /** The way to do without the second way, for a call that cannot carry the password step. */
 export const endTelling = (told: Told): string =>
 	told.home
-		? `switch "Tell the app" off at ${told.at} first, or leave it as it is`
+		? `${switchOff(told)} first, or leave it as it is`
 		: `end the telling first (sudo neo app-login public ${told.at} tell off), or leave it as it is`;
 
 /**
@@ -288,6 +294,28 @@ export function arrivesAtTold(
 	if (!to || (from && sameTarget(from, to))) return false;
 	const told = toldAt(db, routes, to, { owner });
 	return told !== null && told.at !== toldAt(db, routes, from, { owner })?.at;
+}
+
+/**
+ * Throws INVALID where taking the mark of another neod off `route` would leave a guest without a name at a told app: at
+ * this address, or at another one once this one tells. While it is marked "Tell the app" cannot be switched on here.
+ */
+export function assertMarkMayGo(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	route: GatewayRoute,
+): void {
+	if (addressTells(db, route)) {
+		assertNoGuestLeftNameless(db, routes, homePlace(db, route), route);
+		return;
+	}
+	if (guestsOf(db, route.owner).length === 0) return;
+	const told = toldAt(db, routes, homePlace(db, route), { owner: route.owner });
+	if (!told) return;
+	throw new NeoError(
+		"INVALID",
+		`At ${told.at} the app knows who is there. Without the mark neod tells ${route.label} no name, and a guest has it, whom the app may treat as its owner. Take ${route.label} from the guests first (sudo neo app-login guest take <short name> ${route.label}), or ${switchOff(told)}.`,
+	);
 }
 
 /** The addresses at `place` other than `self` that a guest has and that tell the app no name. */

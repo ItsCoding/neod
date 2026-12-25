@@ -580,11 +580,18 @@ export class Gateway implements GatewayService {
 				owner: owner.data,
 				upstream: upstream.data,
 			});
-			if (to && !(from && samePlace(from, to)))
+			if (to && !(from && samePlace(from, to))) {
+				const open = publicForAnyone(this.db, {
+					owner: owner.data,
+					upstream: upstream.data,
+				});
+				if (open?.samePort)
+					throw new NeoError("INVALID", toldBesideAnyone(open.host));
 				assertNoGuestLeftNameless(this.db, this.store.list(), to, {
 					owner: owner.data,
 					auth: previous,
 				});
+			}
 		}
 		// an address that tells nothing keeps no guest where it comes to lead to an app that is told a name
 		const elsewhere =

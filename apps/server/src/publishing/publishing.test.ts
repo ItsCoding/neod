@@ -1569,6 +1569,29 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		expect((await publishing.get("blog")).internal[0]?.service).toBe("web");
 	});
 
+	test("a told name is not pointed beside a public name for anyone", async () => {
+		const { login } = await guarded();
+		tells(login);
+		openName();
+		const move = (change: object) =>
+			publishing.updateInternal(
+				{ name: "blog", id: login, ...change },
+				{ allow: () => {} },
+			);
+		// another service and, with it there, the port that the public name leads to
+		await expect(move({ service: "api" })).rejects.toThrow(
+			/api\.example\.test is a public address for anyone and leads to the same app/,
+		);
+		h.db.update(publicHostname).set({ service: "web", port: 8081 }).run();
+		await expect(move({ port: 8081 })).rejects.toThrow(
+			/api\.example\.test is a public address for anyone/,
+		);
+		expect((await publishing.get("blog")).internal[0]).toMatchObject({
+			service: "web",
+			port: 8080,
+		});
+	});
+
 	test("a told name gets its sign-in back only where it may begin to tell", async () => {
 		const { open } = await guarded();
 		const id = h.service.store.byName("blog")?.id ?? "";

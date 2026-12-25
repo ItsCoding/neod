@@ -53,6 +53,7 @@ import {
 	stackExposure,
 	totpRecoveryCode,
 } from "../db/schema.js";
+import { markOtherNeod } from "../gateway/other-neod.js";
 import { RouteStore } from "../gateway/routes.js";
 import { decrypt, encrypt } from "../secrets/cipher.js";
 import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
@@ -2102,6 +2103,114 @@ describe("neo gateway other-neod", () => {
 		expect(marks()).toEqual([]);
 		expect(await run(...mark, "--yes")).toBe(EXIT.done);
 		expect(marks()).toHaveLength(1);
+	});
+
+	/** `second` and `photos` lead to one app and ask for sign-in; `second` is marked as another neod. */
+	async function marked(tells: "second" | "photos", guestAt?: string) {
+		const made = await published();
+		for (const label of ["second", "photos"])
+			new RouteStore(made.db, () => T).put({
+				owner: { kind: "app", id: `${label}${label}` },
+				label,
+				upstream: {
+					host: "192.168.1.11",
+					port: 443,
+					scheme: "https",
+					tlsInsecure: false,
+				},
+				access: { kind: "any" },
+				auth: "login",
+			});
+		saveClient(
+			made.db,
+			T,
+			{ kind: "app", id: `${tells}${tells}` },
+			{
+				name: tells,
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+				portsConfirmed: true,
+			},
+		);
+		markOtherNeod(made.db, T, { kind: "app", id: "secondsecond" }, HOST);
+		if (guestAt) {
+			made.db
+				.insert(appPerson)
+				.values({
+					id: "a".repeat(32),
+					kind: "guest",
+					shortName: "robin",
+					email: "robin@example.com",
+					displayName: "Robin",
+					state: "active",
+					createdAt: T,
+					updatedAt: T,
+				})
+				.run();
+			made.db
+				.insert(appAccess)
+				.values({
+					personId: "a".repeat(32),
+					ownerKind: "app",
+					ownerRef: `${guestAt}${guestAt}`,
+					createdAt: T,
+				})
+				.run();
+		}
+		const unmark = () => made.run("gateway", "other-neod", "second", "off");
+		const take = (label: string) =>
+			made.run("app-login", "guest", "take", "robin", label);
+		return { ...made, unmark, take };
+	}
+
+	test("an address that tells nothing is not unmarked while a guest has it beside a told one", async () => {
+		const f = await marked("photos", "second");
+		expect(await f.unmark()).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain(
+			"At photos the app knows who is there. Without the mark neod tells second no name, and a guest has it",
+		);
+		expect(f.err.join("\n")).toContain(
+			'sudo neo app-login guest take <short name> second), or switch "Tell the app" off at photos.',
+		);
+		expect(f.marks()).toHaveLength(1);
+		expect(await f.take("second")).toBe(EXIT.done);
+		expect(await f.unmark()).toBe(EXIT.done);
+		expect(f.marks()).toEqual([]);
+	});
+
+	test("an address that would tell is not unmarked while a guest has a second one that does not", async () => {
+		const f = await marked("second", "photos");
+		expect(await f.unmark()).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain(
+			"At photos neod tells the app no name, and a guest has that address",
+		);
+		expect(f.marks()).toHaveLength(1);
+		expect(await f.take("photos")).toBe(EXIT.done);
+		expect(await f.unmark()).toBe(EXIT.done);
+	});
+
+	test("an address that would tell is not unmarked beside a public name for anyone", async () => {
+		const f = await marked("second");
+		f.db
+			.insert(publicHostname)
+			.values({
+				id: "h9",
+				kind: "machine",
+				machineId: "00000000-0000-4000-8000-000000000001",
+				machineHost: "192.168.1.11",
+				hostname: "open.example.com",
+				zone: "example.com",
+				port: 443,
+				enabled: true,
+				access: { mode: "public" },
+				createdAt: T,
+			})
+			.run();
+		expect(await f.unmark()).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain(
+			"open.example.com is a public address for anyone and leads to the same app",
+		);
+		expect(f.marks()).toHaveLength(1);
 	});
 
 	test("an address is marked, told what to do there, and unmarked", async () => {

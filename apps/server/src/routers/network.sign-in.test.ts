@@ -20,7 +20,7 @@ import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
-import { clientOf } from "../app-login/clients.js";
+import { clientOf, saveClient } from "../app-login/clients.js";
 import {
 	accessOf,
 	giveAccess,
@@ -1139,6 +1139,59 @@ describe("a guest at an app that is told a name", () => {
 		await resolvedTo("172.30.1.2");
 		expect(guestsAt(nas)).toEqual([]);
 		expect(routeOf(nas).upstream).toMatchObject({ host: "172.30.1.2" });
+	});
+
+	/** A public name for anyone of the machine, at `port`. */
+	const openName = (port: number) =>
+		db
+			.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: MACHINE,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+	const BESIDE_ANYONE =
+		/vm\.example\.test is a public address for anyone and leads to the same app.*do not tell the app/;
+
+	test("a told address is not moved beside a public name for anyone", async () => {
+		const { vm } = await twoWays();
+		await switchOn(vm);
+		openName(90);
+		await expect(movedTo(90)).rejects.toThrow(BESIDE_ANYONE);
+		expect(routeOf(vm).upstream).toMatchObject({ port: 80 });
+	});
+
+	test("the word about ports does not begin the telling beside a public name for anyone", async () => {
+		const { vm } = await twoWays();
+		// told on file and held: nobody has said yet that only neod reaches this address
+		saveClient(db, T0, routeOf(vm).owner, {
+			name: "vm",
+			policy: telling,
+			enabled: true,
+		});
+		openName(80);
+		await expect(switchOn(vm)).rejects.toThrow(BESIDE_ANYONE);
+		await expect(api().get({ id: vm })).resolves.toMatchObject({
+			identity: "held-unconfirmed",
+		});
+		// the way out the sentence names
+		confirmed = true;
+		await api().set({
+			id: vm,
+			auth: "login",
+			policy: policy(),
+			confirmUnknown: true,
+			widen: true,
+		});
+		await expect(api().get({ id: vm })).resolves.toMatchObject({
+			policy: { tellApp: false },
+		});
 	});
 
 	test("a second address of a machine is refused with the way that works", async () => {

@@ -166,7 +166,8 @@ on; the other neod asks them for its own. The Assistant is not given such an add
 - The mark goes when the address leads somewhere else or is removed. A renamed address keeps it: on the other server, run
   `also-at` with the new name **and `also-at off` with the old one**. To take the mark away yourself:
   `sudo neo gateway other-neod second off`. It holds once the gateway has loaded the change; an address with sign-in lets
-  nobody in until then.
+  nobody in until then. It is refused where the address would then leave a guest without a name at an app that is told
+  one, or tell its app a name beside a public address for anyone; the refusal says what to do first.
 - When you remove or repoint the address, also run `sudo neo gateway also-at off https://second.lab.example.com` on the
   other server: until then it trusts pages of that address.
 - Do not use the name of a marked address again, for another neod or for an app. Your browser still holds what it got

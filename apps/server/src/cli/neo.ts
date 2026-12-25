@@ -48,7 +48,11 @@ import { setOwnerDetails } from "../app-login/owner.js";
 import { PASS_HEADER } from "../app-login/pass.js";
 import { createRecords } from "../app-login/public/records.js";
 import { publicAudience } from "../app-login/public-names.js";
-import { assertPublicNameAllowed } from "../app-login/public-rules.js";
+import {
+	assertPublicNameAllowed,
+	publicForAnyone,
+	toldBesideAnyone,
+} from "../app-login/public-rules.js";
 import {
 	heldOf,
 	planTellApp,
@@ -58,6 +62,7 @@ import {
 import { identityHeld } from "../app-login/settings.js";
 import {
 	assertGuestIsNamed,
+	assertMarkMayGo,
 	assertNoGuestLeftNamelessByName,
 	homePlace,
 	toldAt,
@@ -1005,6 +1010,17 @@ function markAddress(
 	}
 	const zone = zoneOf(names);
 	if (host === undefined) {
+		// without the mark it is an ordinary address again, and is checked as one
+		if (otherNeodsOf(db, [route]).size > 0) {
+			const open = publicForAnyone(db, route);
+			if (
+				open?.samePort &&
+				route.auth !== "none" &&
+				storedClient(db, route.owner)?.policy.tellApp
+			)
+				throw new NeoError("INVALID", toldBesideAnyone(open.host));
+			assertMarkMayGo(db, new RouteStore(db, () => now).list(), route);
+		}
 		if (
 			!forgetOtherNeod(
 				db,

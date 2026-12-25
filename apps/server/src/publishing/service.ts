@@ -926,14 +926,12 @@ export class Publishing {
 			next.port === previous.port
 		)
 			return;
-		const open =
-			back &&
-			publicNamesOfService(this.d.db, stackId, next.service).find(
-				(name) =>
-					name.enabled &&
-					name.port === next.port &&
-					(name.access as { mode?: unknown }).mode === "public",
-			);
+		const open = publicNamesOfService(this.d.db, stackId, next.service).find(
+			(name) =>
+				name.enabled &&
+				name.port === next.port &&
+				(name.access as { mode?: unknown }).mode === "public",
+		);
 		if (open) throw new NeoError("INVALID", toldBesideAnyone(open.hostname));
 		assertNoGuestLeftNameless(
 			this.d.db,

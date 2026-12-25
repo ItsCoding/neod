@@ -146,10 +146,15 @@ export function planSignIn(
 			`${route.label} is marked as another neod, which is told no name. Leave "Tell the app" off, or unmark it on the server: sudo neo gateway other-neod ${route.label} off`,
 		);
 	if (policy.tellApp) {
-		if (!(route.auth === "login" && stored?.policy.tellApp))
+		// an address that is held for a word about its ports does not tell yet: the word is what begins it
+		const tellsNow =
+			route.auth === "login" &&
+			stored?.policy.tellApp === true &&
+			!identityHeld(db, route.owner, stored);
+		if (!tellsNow)
 			assertNoGuestLeftNameless(db, routes, homePlace(db, route), route);
 		// as at a public name: no public address for anyone stands beside an app that is told a name
-		if (open?.samePort && !(route.auth === "login" && stored?.policy.tellApp))
+		if (open?.samePort && !tellsNow)
 			throw new NeoError("INVALID", toldBesideAnyone(open.host));
 		const found = directPorts(db, route.owner);
 		if (found.seen && found.ports.length > 0)
