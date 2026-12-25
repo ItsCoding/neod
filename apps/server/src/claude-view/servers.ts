@@ -432,8 +432,17 @@ export class ClaudeServers {
 				else if (this.#away.delete(id)) this.hub.retry(id);
 				continue;
 			}
+			const release = this.hub.acquire(id, { background: true });
+			// a Claude that started or ended there is not in the kept look (the push loop, when it runs, looks by itself)
+			const unsubscribe = this.hub.subscribe(id, ({ event }) => {
+				if (event === "SessionStart" || event === "SessionEnd")
+					this.roster.forget(id);
+			});
 			this.#holds.set(id, {
-				release: this.hub.acquire(id, { background: true }),
+				release: () => {
+					unsubscribe();
+					release();
+				},
 				way,
 			});
 			this.hub.retry(id);

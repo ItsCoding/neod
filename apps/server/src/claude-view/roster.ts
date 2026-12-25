@@ -136,6 +136,11 @@ export class Roster {
 		return value;
 	}
 
+	/** Drops the kept look at a machine: the next caller looks again. */
+	forget(target: string): void {
+		this.#held.delete(target);
+	}
+
 	async #look(target: string): Promise<RosterOutput> {
 		const result = await this.#deps.run()({
 			...(target !== "host" ? { target } : {}),

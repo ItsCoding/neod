@@ -488,6 +488,38 @@ describe("the Claude Code switch of a saved server", () => {
 		expect(t.scripts.count("roster")).toBe(2);
 	});
 
+	// with no message switched on there is no push loop to look again after an event
+	it("looks again at once after a Claude started or ended there, and after no other event", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		await vi.waitFor(() => expect(t.claude.hub.pluginTrusted(t.id)).toBe(true));
+		let n = 0;
+		const heard = async (event: string) => {
+			n += 1;
+			t.scripts
+				.live()[0]
+				?.say(
+					`e ${n} ${JSON.stringify({ v: 1, at: Math.floor(t.clock.now / 1000), event, session: OTHER, pane: "%1", tmux: "/tmp/tmux-1000/neo,77,0" })}`,
+				);
+			await vi.waitFor(() =>
+				expect(t.scripts.live()[0]?.said()).toContain(`a ${n} ok`),
+			);
+		};
+		const looks = async () => {
+			await t.claude.state(t.id, TERMINAL);
+			return t.scripts.count("roster");
+		};
+		expect(await looks()).toBe(1);
+		await heard("UserPromptSubmit");
+		expect(await looks()).toBe(1);
+		await heard("SessionStart");
+		expect(await looks()).toBe(2);
+		await heard("SessionEnd");
+		expect(await looks()).toBe(3);
+	});
+
 	it("drains what was spooled after a connect, and again after a reconnect", async () => {
 		const t = await setup();
 		await t.claude.enable(t.id, WHO);
