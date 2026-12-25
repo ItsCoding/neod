@@ -20,6 +20,8 @@ export interface KnownFact {
 export interface DrawCall {
 	rows: DrawRow[];
 	known: KnownFact[];
+	/** The rows are notes and summaries imported from claude-mem, not those of a session. */
+	imported?: true;
 	/** Present when neod writes the running notes too: the summary of the session so far. */
 	notes?: {
 		summary: {

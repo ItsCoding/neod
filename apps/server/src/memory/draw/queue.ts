@@ -786,6 +786,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	const importedCall = (rows: DrawRow[], known: Known): DrawCall => ({
 		rows,
 		known: known.map(({ n, kind, text }) => ({ n, kind, text })),
+		imported: true,
 	});
 
 	/** One call of imported notes, when the owner asked for them. False: no more of them now. */
