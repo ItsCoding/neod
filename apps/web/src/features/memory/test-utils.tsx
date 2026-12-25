@@ -29,6 +29,7 @@ export type Api = {
 	jobs: { watch: { subscribe: Fn } };
 	memory: {
 		overview: Q;
+		map: Q;
 		projects: Record<"list" | "get", Q> &
 			Record<"setAnswer" | "block" | "keep" | "forget", M>;
 		computers: { list: Q } & Record<"remove" | "setGrants", M>;
@@ -79,6 +80,7 @@ export const makeApi = (): Api => ({
 	jobs: { watch: { subscribe: vi.fn() } },
 	memory: {
 		overview: query(),
+		map: refused(),
 		projects: {
 			list: query(),
 			get: query(),
