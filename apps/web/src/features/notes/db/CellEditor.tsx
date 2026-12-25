@@ -68,8 +68,11 @@ export type EditorProps = {
 	today: string;
 	timeZone: string;
 	serverName: string | undefined;
-	/** Saves a value (undefined: empty). False when it could not be done, which was said. */
-	save(value: unknown): boolean;
+	/**
+	 * Saves a value (undefined: empty). False when it could not be done, which was said. With `refused`, what neod says
+	 * against it later comes there, and saying it is then the editor's.
+	 */
+	save(value: unknown, refused?: (message: string) => void): boolean;
 	/** Changes of the choices, alone or with the value of the cell. */
 	change(commands: DbCommand[]): boolean;
 	/** Nothing can be changed just now; the popup says why. */
@@ -443,25 +446,25 @@ function TimeInput({
 	typed,
 	onType,
 	save,
+	unsaved,
 }: {
 	label: string;
 	value: string;
 	/** Typed here and not saved; undefined: nothing. */
 	typed: string | undefined;
 	onType(value: string | undefined): void;
-	/** `asked`: Enter, not just leaving the field. */
-	save(asked: boolean): void;
+	/** `asked`: Enter, not just leaving the field. False: what was typed is not saved, which the editor says. */
+	save(asked: boolean): boolean;
+	/** What was typed was not taken: it stays, however often the field is left. */
+	unsaved: boolean;
 }) {
 	const [used, setUsed] = useState(false);
 	/** What the field showed when it was taken up. */
 	const [before, setBefore] = useState(value);
 	const commit = (asked: boolean) => {
-		if (typed === before) onType(undefined);
-		else {
-			// The field keeps what was saved, though it still has the keyboard.
-			if (typed !== undefined) setBefore(typed);
-			save(asked);
-		}
+		if (typed === before && !unsaved) onType(undefined);
+		// The field keeps what was saved, though it still has the keyboard; not what was not taken.
+		else if (save(asked) && typed !== undefined) setBefore(typed);
 	};
 	return (
 		<input
@@ -486,6 +489,7 @@ function TimeInput({
 }
 
 const END_BEFORE = "The end is before the start.";
+const NO_TIME = "Type a time, or switch “With a time” off.";
 
 type Times = { start?: string; end?: string };
 
@@ -543,6 +547,14 @@ function DateEditor({
 	const timeFields = useRef<HTMLDivElement>(null);
 	const [, redraw] = useState(0);
 	const [problem, setProblem] = useState<string | null>(null);
+	/** False once the editor has gone: an answer of neod that comes then finds no field. */
+	const alive = useRef(true);
+	useEffect(() => {
+		alive.current = true;
+		return () => {
+			alive.current = false;
+		};
+	}, []);
 
 	/** Puts days and times together; an end before the start (the start was moved past it) moves along. */
 	const build = (
@@ -568,13 +580,31 @@ function DateEditor({
 		? { start: timeOf("start"), end: timeOf("end") }
 		: null;
 
-	// The times that were kept have no field any more.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: said once, when the editor opens
+	/** A typed time that is not what is saved. */
+	const unsaved = () =>
+		(["start", "end"] as const).some((which) => {
+			const value = typed.current[which];
+			return value !== undefined && value !== times?.[which];
+		});
+
+	// What was typed has no field any more: another window took the time or the end away.
+	const timed = times !== null;
+	const ends = end !== undefined;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: said when a field goes, or is gone as the editor opens
 	useEffect(() => {
-		if (!kept || times) return;
-		discard();
-		say.lost(keptOf.what, "The date has no time any more.");
-	}, []);
+		const { start: from, end: to } = typed.current;
+		if (timed ? ends || to === undefined : (from ?? to) === undefined) return;
+		if (timed) typed.current = { start: from };
+		else typed.current = {};
+		if (typed.current.start === undefined) forgetTyped(keptKey);
+		setProblem(null);
+		say.lost(
+			keptOf.what,
+			timed
+				? "The date has no end any more."
+				: "The date has no time any more.",
+		);
+	}, [timed, ends]);
 
 	const pick = (day: string) => {
 		let from = start ?? day;
@@ -593,7 +623,8 @@ function DateEditor({
 			from = day;
 			if (to !== undefined && to < day) to = day;
 		}
-		setProblem(null);
+		// A time that was not taken keeps its reason.
+		if (!unsaved()) setProblem(null);
 		const more = times !== null || to !== undefined;
 		if (save(build({ start: from, end: to }, times)) && !more) close();
 	};
@@ -610,6 +641,18 @@ function DateEditor({
 		forgetTyped(keptKey);
 		redraw((n) => n + 1);
 	};
+	/** neod did not take these times: they are back in their fields, or kept for the next time the editor is open. */
+	const refused = (sent: Times, was: string, message: string) => {
+		if (alive.current) {
+			found.current = false;
+			typed.current = { ...sent, ...typed.current };
+			setProblem(message);
+			redraw((n) => n + 1);
+			return;
+		}
+		keepTyped(keptKey, { ...keptOf, text: JSON.stringify(sent), was });
+		say.refused(keptOf.what, message);
+	};
 	/** Saves what was typed into the times. False when it cannot be, which is said. */
 	const commit = (asked: boolean): boolean => {
 		if (!start || !times) return true;
@@ -619,6 +662,13 @@ function DateEditor({
 			const value = typed.current[which];
 			return value && /^\d\d:\d\d$/.test(value) ? value : undefined;
 		};
+		if (
+			typed.current.start === "" ||
+			(typed.current.end === "" && end !== undefined)
+		) {
+			setProblem(NO_TIME);
+			return false;
+		}
 		const next = {
 			start: read("start") ?? times.start,
 			end: read("end") ?? times.end,
@@ -635,7 +685,20 @@ function DateEditor({
 			setProblem(END_BEFORE);
 			return false;
 		}
-		if (blocked || !save(build({ start, end }, next))) return false;
+		const sent = { ...typed.current };
+		const was = JSON.stringify(times);
+		if (blocked) {
+			setProblem("This cannot be saved now.");
+			return false;
+		}
+		const taken = save(build({ start, end }, next), (message) =>
+			refused(sent, was, message),
+		);
+		if (!taken) {
+			setProblem("This could not be saved.");
+			return false;
+		}
+		setProblem(null);
 		discard();
 		return true;
 	};
@@ -647,11 +710,6 @@ function DateEditor({
 				?.querySelector<HTMLElement>('[aria-label="End time"]')
 				?.focus(),
 	};
-	const unsaved = () =>
-		(["start", "end"] as const).some((which) => {
-			const value = typed.current[which];
-			return value !== undefined && value !== times?.[which];
-		});
 	useUnsaved(unsaved);
 	useOnGone(() => {
 		if (found.current || !times || !unsaved() || commit(false)) return;
@@ -690,7 +748,7 @@ function DateEditor({
 				value={target === "end" && end !== undefined ? end : start}
 			/>
 			{problem ? (
-				typed.current.end === undefined ? (
+				typed.current.start === undefined && typed.current.end === undefined ? (
 					<p className="err db-note" role="alert">
 						{problem}
 					</p>
@@ -736,6 +794,7 @@ function DateEditor({
 						onType={(value) => onType("start", value)}
 						save={commit}
 						typed={typed.current.start}
+						unsaved={problem !== null}
 						value={timeOf("start")}
 					/>
 					{end !== undefined ? (
@@ -744,6 +803,7 @@ function DateEditor({
 							onType={(value) => onType("end", value)}
 							save={commit}
 							typed={typed.current.end}
+							unsaved={problem !== null}
 							value={timeOf("end")}
 						/>
 					) : null}
@@ -756,15 +816,18 @@ function DateEditor({
 						checked={date?.time === true}
 						onChange={(event) => {
 							const from = start ?? today;
-							if (!event.target.checked) discard();
-							save(
+							const on = event.target.checked;
+							const taken = save(
 								build(
 									{ start: from, end },
-									event.target.checked
-										? { start: "09:00", end: "10:00" }
-										: null,
+									on ? { start: "09:00", end: "10:00" } : null,
 								),
 							);
+							// Without a time there is nothing typed into one any more.
+							if (taken && !on) {
+								discard();
+								setProblem(null);
+							}
 						}}
 						type="checkbox"
 					/>
@@ -781,7 +844,12 @@ function DateEditor({
 							const on = event.target.checked;
 							if (!on) setTarget("start");
 							else setTarget("end");
-							save(build({ start: from, end: on ? from : undefined }, times));
+							const taken = save(
+								build({ start: from, end: on ? from : undefined }, times),
+							);
+							if (!taken) return;
+							if (!on) typed.current = { start: typed.current.start };
+							if (!unsaved()) setProblem(null);
 						}}
 						type="checkbox"
 					/>

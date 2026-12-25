@@ -1232,3 +1232,176 @@ describe("a name in a dialog", () => {
 		expect(asks()).toBe(true);
 	});
 });
+
+describe("no way out of a time field loses what was typed", () => {
+	const WHEN = "whenaaaaaaaa";
+	const at = (hour: number) => new Date(2026, 11, 20, hour).getTime();
+	const value = () =>
+		api.entryList()[0]?.values[WHEN] as
+			| { start: number; end?: number }
+			| undefined;
+	const end = () => screen.getByLabelText<HTMLInputElement>("End time");
+	const start = () => screen.getByLabelText<HTMLInputElement>("Start time");
+	const discardButton = () => screen.queryByRole("button", { name: "Discard" });
+	/** Types into the field that has the keyboard after this. */
+	const type = (field: HTMLInputElement, text: string) => {
+		act(() => field.focus());
+		fireEvent.change(field, { target: { value: text } });
+	};
+	const enter = (field: HTMLInputElement) =>
+		fireEvent.keyDown(field, { key: "Enter" });
+	const leaveField = () =>
+		act(() => screen.getByRole("checkbox", { name: "With a time" }).focus());
+
+	beforeEach(() => {
+		entries[0] = {
+			...(entries[0] as DbEntry),
+			values: { [WHEN]: { time: true, start: at(9), end: at(10) } },
+		};
+		api = new FakeNotesDbApi(
+			{ ...schema, columns: [{ id: WHEN, name: "When", type: "date" }] },
+			entries,
+		);
+		notes.db = api;
+	});
+	const openEditor = async () => {
+		await mount();
+		await userEvent.click(cell(WHEN));
+	};
+	const stillThere = (text: string, reason: RegExp) => {
+		expect(end().value).toBe(text);
+		expect(escapeSays()).toMatch(reason);
+		expect(discardButton()).not.toBeNull();
+	};
+	const BEFORE = /before the start/;
+
+	it("keeps a refused time after Enter and leaving the field, by focus or Tab", async () => {
+		await openEditor();
+		type(end(), "08:00");
+		enter(end());
+		stillThere("08:00", BEFORE);
+		leaveField();
+		stillThere("08:00", BEFORE);
+		act(() => end().focus());
+		await userEvent.tab();
+		stillThere("08:00", BEFORE);
+		await elsewhere();
+		stillThere("08:00", BEFORE);
+		expect(api.called("change")).toEqual([]);
+		await userEvent.click(discardButton() as HTMLElement);
+		expect(value()).toMatchObject({ end: at(10) });
+	});
+
+	it("keeps it when another day is picked, with the reason", async () => {
+		await openEditor();
+		type(end(), "08:00");
+		enter(end());
+		await userEvent.click(
+			screen.getByRole("button", { name: "20 December 2026" }),
+		);
+		stillThere("08:00", BEFORE);
+	});
+
+	it("keeps the panel open over a refused time", async () => {
+		await mount();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Open Order tiles" }),
+		);
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await userEvent.click(
+			panel.querySelector(`[data-field="${WHEN}"]`) as HTMLElement,
+		);
+		type(end(), "08:00");
+		enter(end());
+		leaveField();
+		await userEvent.click(
+			within(panel).getByRole("button", { name: "Close", hidden: true }),
+		);
+		stillThere("08:00", BEFORE);
+	});
+
+	it.each([
+		["Start time", start],
+		["End time", end],
+	])("says why a cleared %s is not taken", async (_, field) => {
+		await openEditor();
+		type(field(), "");
+		enter(field());
+		leaveField();
+		expect(field().value).toBe("");
+		expect(escapeSays()).toMatch(/Type a time/);
+		expect(discardButton()).not.toBeNull();
+		await elsewhere();
+		expect(field().value).toBe("");
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it.each([
+		["Enter", () => enter(end())],
+		["leaving the field", leaveField],
+	])("keeps a time that cannot be saved offline, after %s", async (_, go) => {
+		await openEditor();
+		type(end(), "18:00");
+		act(() => api.online(false));
+		go();
+		leaveField();
+		expect(end().value).toBe("18:00");
+		expect(discardButton()).not.toBeNull();
+		expect(document.querySelector(".db-pop")?.textContent).toMatch(
+			/offline|cannot be saved/i,
+		);
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it("keeps a time that neod refuses, with what neod said", async () => {
+		await openEditor();
+		api.failNext.set("change", new Error("This entry is full."));
+		type(end(), "18:00");
+		enter(end());
+		await waitFor(() => stillThere("18:00", /This entry is full/));
+		leaveField();
+		// Tried again on leaving, and this time taken.
+		await waitFor(() => expect(value()).toMatchObject({ end: at(18) }));
+	});
+
+	it("keeps a time that neod refuses after the editor is gone", async () => {
+		await openEditor();
+		api.failNext.set("change", new Error("This entry is full."));
+		let answer = () => {};
+		api.holding = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		type(end(), "18:00");
+		await elsewhere();
+		await waitFor(() => expect(screen.queryByLabelText("End time")).toBeNull());
+		answer();
+		expect(
+			await screen.findByText(/^Not saved: When of Order tiles\..*is full/),
+		).toBeTruthy();
+		await userEvent.click(cell(WHEN));
+		expect(end().value).toBe("18:00");
+		expect(discardButton()).not.toBeNull();
+	});
+
+	it("says it when another window takes the end away under a typed one", async () => {
+		await openEditor();
+		type(end(), "08:00");
+		enter(end());
+		act(() =>
+			api.remote([
+				{
+					op: "entry.set",
+					entry: first().id,
+					column: WHEN,
+					value: { time: true, start: at(9) },
+				},
+			]),
+		);
+		expect(
+			await screen.findByText(/no end any more.*What you typed is gone/),
+		).toBeTruthy();
+		expect(escapeSays()).toBeUndefined();
+	});
+});

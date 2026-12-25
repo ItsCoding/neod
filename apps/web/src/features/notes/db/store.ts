@@ -1113,7 +1113,7 @@ export class DbStore {
 	/**
 	 * Makes a change: shown at once, then sent. False when it is not made (read only, or against a rule, which is said).
 	 */
-	send(commands: DbCommand[]): boolean {
+	send(commands: DbCommand[], done?: (result: DbSent) => void): boolean {
 		if (this.readOnly) return false;
 		if (!this.online) {
 			this.say("Not saved: you are offline.");
@@ -1124,7 +1124,12 @@ export class DbStore {
 			if (c.op === "entry.add") this.fresh.add(c.entry.id);
 		this.redoStack = [];
 		if (commands.some(changesWhatIsShown)) this.newQuery();
-		this.enqueue({ kind: "change", commandId: this.commandId(), commands });
+		this.enqueue({
+			kind: "change",
+			commandId: this.commandId(),
+			commands,
+			done,
+		});
 		return true;
 	}
 

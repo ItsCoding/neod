@@ -778,15 +778,25 @@ export function DatabasePage({
 		}
 	}, [db, id, store, toast]);
 
-	const set = (ref: CellRef, value: unknown) =>
-		store.send([
-			{
-				op: "entry.set",
-				entry: ref.entry,
-				column: ref.column,
-				value: value ?? null,
-			},
-		]);
+	const set = (
+		ref: CellRef,
+		value: unknown,
+		refused?: (message: string) => void,
+	) =>
+		store.send(
+			[
+				{
+					op: "entry.set",
+					entry: ref.entry,
+					column: ref.column,
+					value: value ?? null,
+				},
+			],
+			refused &&
+				((result) => {
+					if (!result.ok) refused(result.message);
+				}),
+		);
 
 	// The panel went to another entry, or away, by the address: the editor of its field goes too, and keeps what was typed.
 	const panelEntry = panel?.entry ?? null;
@@ -1793,7 +1803,9 @@ export function DatabasePage({
 						lost={!!(cellGone || entryGone)}
 						notify={(message) => toast(message, { kind: "error" })}
 						pages={pages}
-						save={(value) => (entryGone ? false : set(editing, value))}
+						save={(value, refused) =>
+							entryGone ? false : set(editing, value, refused)
+						}
 						today={today}
 						timeZone={db.timeZone}
 						serverName={db.serverName}
