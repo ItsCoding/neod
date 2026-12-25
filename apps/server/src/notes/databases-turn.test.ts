@@ -218,6 +218,35 @@ describe("the files of a list", () => {
 		expect(t.attachments.activeUploads()).toBe(0);
 	});
 
+	test("the caption of a picture that is missing stays in the line", async () => {
+		const t = await setup();
+		const { page } = await source(t);
+		const gone = await upload(t, page.id);
+		rmSync(join(t.dir, "files", onDisk(t)[0] as string));
+		const made = await t.dbs.fromList(
+			request({
+				source: page.id,
+				items: [
+					{
+						title: "one",
+						done: false,
+						content: [
+							{
+								...picture(gone.url),
+								caption: [{ text: "the frost on " }, { text: "Monday" }],
+							},
+						],
+					},
+				],
+			}),
+		);
+		const { entries } = await t.list(made.id);
+		const content = await contentOf(t, entries[0]?.pageId as string);
+		expect(JSON.stringify(content)).toContain(
+			"A file was missing here: a.png (the frost on Monday)",
+		);
+	});
+
 	test("a storage that is away makes nothing", async () => {
 		const t = await setup();
 		const { sent } = await withFile(t);

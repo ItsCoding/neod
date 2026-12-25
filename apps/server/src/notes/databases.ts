@@ -400,6 +400,16 @@ function fromDevice(
 	});
 }
 
+/** The text in a caption: leaves, and what they are wrapped in (a link). */
+function wordsOf(nodes: unknown): string {
+	if (!Array.isArray(nodes)) return "";
+	return nodes
+		.map((node: { text?: unknown; children?: unknown }) =>
+			typeof node?.text === "string" ? node.text : wordsOf(node?.children),
+		)
+		.join("");
+}
+
 /** The blocks that show a file, with words in the place of one that is not there any more. */
 function saidMissing(
 	node: unknown,
@@ -415,11 +425,15 @@ function saidMissing(
 	};
 	if (more.url === url && FILE_BLOCKS.has(type ?? "")) {
 		const called = name ?? more.name;
+		// What somebody wrote under it goes into the line: the line is all that is left of the block.
+		const under = wordsOf((node as { caption?: unknown }).caption).trim();
 		return {
 			type: "p",
 			...(indent ? { indent } : {}),
 			children: [
-				{ text: `A file was missing here${called ? `: ${called}` : ""}` },
+				{
+					text: `A file was missing here${called ? `: ${called}` : ""}${under ? ` (${under})` : ""}`,
+				},
 			],
 		};
 	}
