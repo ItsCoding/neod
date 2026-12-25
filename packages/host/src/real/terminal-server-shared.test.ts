@@ -269,8 +269,19 @@ describe("a script on a saved server", () => {
 		);
 		const error = await running?.catch((e: Error) => e);
 		expect((error as Error).message).toBe(
-			"web-02 allows too few sessions at once (MaxSessions in its sshd_config)",
+			"web-02 has no session left on the shared connection: its sshd allows too few at once (MaxSessions in its sshd_config), or scripts that hang there still hold them",
 		);
+	});
+
+	test("a script that runs out of time names the server, not a machine", async () => {
+		const f = fixture();
+		const running = f.driver.runScript?.({ ...script, timeoutMs: 30 });
+		const failed = expect(running).rejects.toThrow(
+			"web-02 did not answer in time",
+		);
+		await f.listen();
+		await f.next("follower");
+		await failed;
 	});
 
 	test("a server that cannot be reached is told in neod's words, and no follower is started", async () => {

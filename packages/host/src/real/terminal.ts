@@ -989,7 +989,7 @@ export function createRealTerminal(
 		NO_SESSION_LEFT.test(stderr)
 			? new NeoError(
 					"UNAVAILABLE",
-					`${nameFor(target)} allows too few sessions at once (MaxSessions in its sshd_config)`,
+					`${nameFor(target)} has no session left on the shared connection: its sshd allows too few at once (MaxSessions in its sshd_config), or scripts that hang there still hold them`,
 				)
 			: serverAway(target);
 
@@ -1025,7 +1025,10 @@ export function createRealTerminal(
 				forwardArgs(line.configFile, op, forward),
 			);
 			closeAfterExit(child, PIPE_GRACE_MS);
-			return collectScript(child, { timeoutMs: FORWARD_TIMEOUT_MS });
+			return collectScript(child, {
+				timeoutMs: FORWARD_TIMEOUT_MS,
+				who: nameFor(target),
+			});
 		};
 		try {
 			const asked = await ask("forward");
@@ -1955,6 +1958,7 @@ export function createRealTerminal(
 				return onShared(target, run.signal, words, async (child, line) => {
 					const onLine = run.onLine;
 					const result = await collectScript(child, {
+						who: nameFor(target),
 						stdin: run.stdin,
 						timeoutMs: run.timeoutMs,
 						signal: run.signal,
@@ -2009,6 +2013,7 @@ export function createRealTerminal(
 				];
 				return onShared(target, read.signal, words, async (child) => {
 					const result = await collectBytes(child, {
+						who: nameFor(target),
 						maxBytes: read.maxBytes,
 						timeoutMs: read.timeoutMs ?? CLAUDE_READ_TIMEOUT_MS,
 						signal: read.signal,
