@@ -495,6 +495,37 @@ describe("the public names of the Cloudflare service", () => {
 		expect(rows()[0]?.port).toBe(8081);
 	});
 
+	test("more people at a name behind Access take the owner's step, fewer do not", async () => {
+		// a service without a home address beside it
+		const added = await svc.addHostname("music", {
+			...spec(NAMED),
+			service: "api",
+		});
+		const access = (...emails: string[]) =>
+			({ mode: "access", emails }) as never;
+		const more = access("sam@example.com", "robin@example.com");
+		await expect(
+			svc.updateHostname({ id: added.id, access: more }),
+		).rejects.toThrow(/lets in more people: robin@example\.com/);
+		await expect(
+			svc.updateHostname({ id: added.id, access: ANYONE as never }),
+		).rejects.toThrow(/anyone on the Internet/);
+		expect(rows()[0]?.access).toMatchObject(NAMED);
+		const asked: string[] = [];
+		const allow = ({ what }: { what: string }) => {
+			asked.push(what);
+		};
+		await svc.updateHostname({ id: added.id, access: more }, { allow });
+		expect(asked).toHaveLength(1);
+		// the same people written another way, and one of them taken away: nothing is asked
+		for (const change of [
+			access("Robin@example.com", "sam@example.com"),
+			access("sam@example.com"),
+		])
+			await svc.updateHostname({ id: added.id, access: change });
+		expect(rows()[0]?.access).toMatchObject(NAMED);
+	});
+
 	test("Tell the app is written with the change, and a name that leads elsewhere gets new passes", async () => {
 		const added = await svc.addHostname("music", {
 			...spec(NAMED),
@@ -508,10 +539,13 @@ describe("the public names of the Cloudflare service", () => {
 		// the gateway writes its configuration again once the name has its id
 		expect(reapplied).toEqual([first]);
 		// the access rules change: the same app, the same passes
-		await svc.updateHostname({
-			id: added.id,
-			access: { mode: "access", emails: ["robin@example.com"] },
-		});
+		await svc.updateHostname(
+			{
+				id: added.id,
+				access: { mode: "access", emails: ["robin@example.com"] },
+			},
+			{ allow: yes },
+		);
 		expect(kept()).toMatchObject({ tellApp: true, passAudience: first });
 		await svc.updateHostname({ id: added.id, port: 9000 }, { allow: () => {} });
 		expect(kept()?.passAudience).not.toBe(first);
@@ -686,11 +720,11 @@ describe("a told app is not left without a name", () => {
 			refused,
 		);
 		await svc.updateHostname({ id, enabled: true }, { allow: yes });
-		// standing there already, another change asks nothing
-		await svc.updateHostname({
-			id,
-			access: { mode: "access", emails: ["kim@example.com"] },
-		});
+		// standing there already, the telling is not asked about again: only that more people get in is
+		await svc.updateHostname(
+			{ id, access: { mode: "access", emails: ["kim@example.com"] } },
+			{ allow: yes },
+		);
 	});
 
 	test("a told name that is switched off still counts", async () => {

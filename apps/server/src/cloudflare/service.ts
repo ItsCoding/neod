@@ -40,7 +40,13 @@ import {
 } from "../app-login/public-tell.js";
 import type { Db } from "../db/open.js";
 import { appPublic, publicHostname } from "../db/schema.js";
-import { type AllowOpening, askedOnce } from "../gateway/routes.js";
+import {
+	type AllowOpening,
+	askedOnce,
+	assertOpeningAllowed,
+	type Opening,
+	together,
+} from "../gateway/routes.js";
 import type { SecretStore } from "../secrets/store.js";
 import * as access from "./access.js";
 import { createJwtVerifier, type JwtVerifier } from "./access-jwt.js";
@@ -53,6 +59,7 @@ import * as dns from "./dns.js";
 import { evaluate, type RowFacts, tokenInvalidFinding } from "./findings.js";
 import { createGuard, type Guard } from "./guard.js";
 import { HEALTH_MAX_AGE_MS, probeToken } from "./health.js";
+import { morePeople } from "./more-people.js";
 import { collect } from "./report.js";
 import {
 	type CloudflareSettings,
@@ -1356,9 +1363,15 @@ export class CloudflareService {
 				enabled: input.enabled ?? row.enabled,
 				tellApp: input.tellApp ?? before.tellApp,
 			};
-			// looked at twice (below); the password step counts once
-			const allow = askedOnce(opening.allow);
+			// looked at twice (below); the password step counts once. It says more people at Access with what else opens.
+			const more = morePeople(row.hostname, row.access, input.access);
+			const step = opening.allow;
+			const allow = askedOnce(
+				step &&
+					((o: Opening) => step(more && o !== more ? together([o, more]) : o)),
+			);
 			this.checkPublic(after, before, allow);
+			assertOpeningAllowed(more, allow);
 			const tell =
 				input.tellApp === undefined
 					? null

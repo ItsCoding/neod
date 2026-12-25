@@ -525,7 +525,10 @@ describe("public hostnames", () => {
 			spec("blog", { mode: "access", emails: ["a@example.test"] }),
 		);
 		expect(fake.apps.size).toBe(1);
-		await svc.updateHostname({ id: view.id, access: { mode: "public" } });
+		await svc.updateHostname(
+			{ id: view.id, access: { mode: "public" } },
+			{ allow: () => {} },
+		);
 		expect(fake.apps.size).toBe(0);
 		await svc.updateHostname({
 			id: view.id,
@@ -1640,11 +1643,10 @@ describe("public names of machines", () => {
 		const off = await svc.updateHostname({ id: view.id, enabled: false });
 		expect(off).toMatchObject({ enabled: false, machine: "ha", stack: null });
 		expect(tunnelOf()?.ingress).toEqual([{ service: "http_status:404" }]);
-		const open = await svc.updateHostname({
-			id: view.id,
-			enabled: true,
-			access: { mode: "public" },
-		});
+		const open = await svc.updateHostname(
+			{ id: view.id, enabled: true, access: { mode: "public" } },
+			{ allow: () => {} },
+		);
 		expect(open.access).toEqual({ mode: "public" });
 		expect(fake.apps.size).toBe(0);
 		const back = await svc.updateHostname({
