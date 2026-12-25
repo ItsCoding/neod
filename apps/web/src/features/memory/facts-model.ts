@@ -23,7 +23,7 @@ export const FACT_ICON: IconName = "diamond";
 
 export const LEVELS: Record<HowSure, { label: string; badge: BadgeKind }> = {
 	said: { label: "You said", badge: "success" },
-	seen: { label: "Seen in a session", badge: "info" },
+	seen: { label: "Seen in a conversation", badge: "info" },
 	guess: { label: "Guess", badge: "neutral" },
 };
 
@@ -34,7 +34,10 @@ export function howSure(fact: FactRow): HowSure {
 }
 
 export function levelWhy(fact: FactRow): string {
-	if (fact.level === "owner") return "You wrote this in neod.";
+	if (fact.level === "owner")
+		return fact.origin === "command"
+			? "You typed this yourself."
+			: "You wrote or confirmed this in neod.";
 	if (fact.level === "said") return "neod took this from your own words.";
 	return fact.level === "seen"
 		? "neod found the sentence, but could not take it as your own words."
@@ -44,18 +47,30 @@ export function levelWhy(fact: FactRow): string {
 export const toldAtStart = (fact: FactRow) =>
 	fact.state === "current" &&
 	memoryFactTold(fact.level) &&
+	fact.doubt !== "permission" &&
 	fact.project !== null;
+
+/** Who writes a fact of no project that is also in the Assistant's list. */
+const LISTED = new Set(["app", "assistant", "claude", "command", "note"]);
 
 export function tellLine(fact: FactRow): string {
 	if (toldAtStart(fact))
-		return "Claude is told this at the start of a session in this project.";
+		return fact.title
+			? "Claude is told your sentence, not this title, at the start of a session in this project."
+			: "Claude is told this at the start of a session in this project.";
 	if (fact.state !== "current")
 		return "Claude is not told this. Search can still find it in the history.";
+	if (fact.doubt === "permission")
+		return "Claude is not told this until you confirm it, because it reads like a permission.";
 	if (fact.project === null)
-		return "It belongs to no project, so Claude Code is not told this. The Assistant knows it.";
+		return `It belongs to no project, so Claude Code is not told this. ${
+			LISTED.has(fact.origin)
+				? "The Assistant knows it."
+				: "The Assistant finds it when it searches Memory."
+		}`;
 	if (fact.level === "seen")
 		return "Claude is not told this at the start of a session until you confirm it, because neod could not make sure you said it.";
-	return "Claude is not told this at the start. Search finds it, marked as not said by you.";
+	return "Claude is not told this at the start. Search finds it, marked as a guess.";
 }
 
 export function sourceShort(fact: FactRow): string {
@@ -63,7 +78,15 @@ export function sourceShort(fact: FactRow): string {
 		return "Conversation not kept";
 	if (fact.origin === "app") return "You wrote it";
 	if (fact.origin === "note") return "From the Assistant’s notes";
-	if (fact.origin === "assistant") return "Told to the Assistant";
+	const said = fact.level === "said";
+	if (fact.origin === "assistant")
+		return said ? "The Assistant, from your words" : "Noted by the Assistant";
+	// a computer's memory tool keeps no place in a conversation
+	if (
+		fact.origin === "claude" ||
+		(fact.origin === "session" && fact.source.type === "none")
+	)
+		return said ? "Claude, from your words" : "Noted by Claude";
 	if (fact.origin === "chat") return "Assistant chat";
 	if (fact.origin === "command") return "/neo-remember";
 	if (fact.sourceTitle === null) return "Conversation no longer kept";
@@ -73,12 +96,13 @@ export function sourceShort(fact: FactRow): string {
 /** Why it waits for the owner, or null. */
 export function doubtOf(fact: FactRow): "contradicts" | "permission" | null {
 	if (fact.state !== "current") return null;
-	return fact.doubt ?? (fact.contradicts ? "contradicts" : null);
+	// the server says why; a link that no longer counts is no reason
+	return fact.doubt ?? null;
 }
 
 export function doubtText(fact: FactRow): string {
 	if (doubtOf(fact) === "permission")
-		return "It is not from you, and it asks for a permission.";
+		return "It reads like a permission. Claude is not told it until you confirm it.";
 	return !memoryFactTold(fact.level)
 		? "It says the opposite of something you wrote. Nothing you said supports it."
 		: "It says the opposite of something you wrote.";

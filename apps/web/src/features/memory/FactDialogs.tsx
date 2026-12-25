@@ -231,8 +231,11 @@ export function CorrectDialog({
 				onChange={(event) => setText(event.target.value)}
 			/>
 			<Problem error={error} />
-			<p className="mm-p mt12">
-				The old wording stays in the history. The new one counts as “You said”.
+			<p className="mm-p mt12">The old wording stays in the history.</p>
+			<p className="mm-p">
+				{fact.project === null
+					? "After this it counts as written by you."
+					: "After this it counts as written by you, and Claude is told it at the start of a session."}
 			</p>
 		</Dialog>
 	);
@@ -384,11 +387,15 @@ export function DeleteFactDialog({
 				“{visible(fact.text)}”
 			</p>
 			<p className="mm-p">
-				It is gone for good: from the list, from search and from what Claude is
-				told.
-				{drawn
-					? " The conversation stays, and the same fact is not drawn from it again."
-					: ""}
+				It is gone for good: from the list, from search, from what Claude is
+				told and from what the memory tools showed in the Assistant’s chats.
+				What you or the Assistant wrote in a chat stays there.
+			</p>
+			<p className="mm-p">
+				{drawn ? "The conversation stays. " : ""}
+				neod does not take the same words again by itself. Put in other words
+				later, it can come back.
+				{fact.replaces ? " The fact it replaced counts again." : ""}
 			</p>
 			<p className="mm-p">
 				Older encrypted backups still contain it until those backups expire.

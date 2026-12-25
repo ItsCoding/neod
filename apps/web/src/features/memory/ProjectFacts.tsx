@@ -148,8 +148,10 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 		queryFn: () => trpcClient.memory.facts.told.query({ project }),
 		enabled: asks,
 	});
-	const text = asks ? told.data?.text : "";
-	if (text === undefined) return null;
+	const sent = asks ? told.data?.text : "";
+	if (sent === undefined) return null;
+	// the lines that fence it for the model are not for reading
+	const text = sent.replace(/^<\/?neod-memory\b.*>$\n?/gm, "").trim();
 	return (
 		<section className="card" aria-label="What Claude is told at the start">
 			<div className="card-h">
@@ -160,7 +162,9 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 					<>
 						<p className="mm-p">
 							Claude Code gets this text when a session starts in this project.
-							Only what you said; guesses never. At most about one page.
+							Only what you said; guesses never. A computer that may not see
+							what the others sent gets only its own part. At most about one
+							page.
 						</p>
 						<pre className="mf-told">{visible(text)}</pre>
 					</>

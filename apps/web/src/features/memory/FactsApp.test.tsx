@@ -76,7 +76,7 @@ describe("the list of facts", () => {
 		expect(first.getAttribute("href")).toBe("/memory/facts/f-hosts");
 		expect(
 			within(screen.getByRole("link", { name: /Certificates/ })).getByText(
-				"Seen in a session",
+				"Seen in a conversation",
 			),
 		).toBeTruthy();
 		expect(
@@ -111,7 +111,7 @@ describe("the list of facts", () => {
 		api.memory.facts.wrong.mutate.mockResolvedValue(undefined);
 		renderMemory("/memory/facts");
 		expect(await text("For you to look at")).toBeTruthy();
-		expect(screen.getByText(/asks for a permission/)).toBeTruthy();
+		expect(screen.getByText(/reads like a permission/)).toBeTruthy();
 		await click("It is wrong");
 		await waitFor(() =>
 			expect(api.memory.facts.wrong.mutate).toHaveBeenCalledWith({
@@ -296,7 +296,7 @@ describe("one fact", () => {
 
 	test("what you said or neod guessed has no confirm button", async () => {
 		open(fact({ level: "guess", quote: null }), []);
-		expect(await text(/marked as not said by you/)).toBeTruthy();
+		expect(await text(/marked as a guess/)).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "It is true" })).toBeNull();
 	});
 
@@ -345,6 +345,49 @@ describe("one fact", () => {
 				ids: ["f-hosts"],
 			}),
 		);
+	});
+
+	test("with a title, the typed words stand under it as what counts", async () => {
+		open(
+			fact({
+				title: "Hosts belong to neod",
+				text: "neod should own that host.",
+				quote: "neod should own that host.",
+				origin: "claude",
+			}),
+			[],
+		);
+		expect(await text("Hosts belong to neod")).toBeTruthy();
+		expect(screen.getByText("neod should own that host.")).toBeTruthy();
+		expect(screen.getByText(/The line above is only a title/)).toBeTruthy();
+		expect(screen.getByText(/Claude noted it from your words/)).toBeTruthy();
+	});
+
+	test("says which way a fact came in", async () => {
+		open(fact({ origin: "command" }), []);
+		expect(await text(/You typed \/neo-remember/)).toBeTruthy();
+		cleanup();
+		open(fact({ origin: "app", level: "owner", source: { type: "none" } }), []);
+		expect(await text(/You wrote it on this page/)).toBeTruthy();
+	});
+
+	test("a new wording is said to make it the owner's", async () => {
+		open();
+		await click("Correct…");
+		expect((await dialog()).textContent).toContain(
+			"After this it counts as written by you",
+		);
+	});
+
+	test("deleting promises no more than happens", async () => {
+		open();
+		await click("Delete…");
+		const box = (await dialog()).textContent ?? "";
+		expect(box).toContain(
+			"What you or the Assistant wrote in a chat stays there.",
+		);
+		expect(box).toContain("Put in other words later, it can come back.");
+		expect(box).toContain("The fact it replaced counts again.");
 	});
 
 	test("an only-facts source has no quote and no link", async () => {

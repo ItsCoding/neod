@@ -21,7 +21,7 @@ describe("how sure", () => {
 		expect(howSure(fact({ level: "seen", quote: null }))).toBe("seen");
 		expect(howSure(fact({ level: "guess" }))).toBe("guess");
 		expect(LEVELS.said.label).toBe("You said");
-		expect(LEVELS.seen.label).toBe("Seen in a session");
+		expect(LEVELS.seen.label).toBe("Seen in a conversation");
 		expect(LEVELS.guess.label).toBe("Guess");
 	});
 
@@ -55,7 +55,22 @@ describe("how sure", () => {
 		expect(tellLine(fact())).toContain("Claude is told this");
 		expect(tellLine(fact({ state: "wrong" }))).toContain("in the history");
 		expect(tellLine(fact({ project: null }))).toContain("no project");
-		expect(tellLine(fact({ level: "guess" }))).toContain("not said by you");
+		expect(tellLine(fact({ level: "guess" }))).toContain("marked as a guess");
+		expect(tellLine(fact({ level: "said", doubt: "permission" }))).toContain(
+			"reads like a permission",
+		);
+		expect(toldAtStart(fact({ level: "said", doubt: "permission" }))).toBe(
+			false,
+		);
+		expect(tellLine(fact({ title: "Tabs" }))).toContain("your sentence");
+		// only what somebody wrote is in the Assistant's list
+		const loose = { project: null };
+		expect(tellLine(fact({ ...loose, origin: "app" }))).toContain(
+			"The Assistant knows it",
+		);
+		expect(tellLine(fact({ ...loose, origin: "chat" }))).toContain(
+			"searches Memory",
+		);
 	});
 });
 
@@ -66,8 +81,22 @@ describe("source", () => {
 			"From the Assistant’s notes",
 		);
 		expect(sourceShort(fact({ origin: "assistant" }))).toBe(
-			"Told to the Assistant",
+			"The Assistant, from your words",
 		);
+		expect(sourceShort(fact({ origin: "assistant", level: "guess" }))).toBe(
+			"Noted by the Assistant",
+		);
+		expect(sourceShort(fact({ origin: "claude" }))).toBe(
+			"Claude, from your words",
+		);
+		expect(sourceShort(fact({ origin: "claude", level: "seen" }))).toBe(
+			"Noted by Claude",
+		);
+		expect(
+			sourceShort(
+				fact({ origin: "session", level: "guess", source: { type: "none" } }),
+			),
+		).toBe("Noted by Claude");
 		expect(sourceShort(fact({ origin: "chat" }))).toBe("Assistant chat");
 		expect(sourceShort(fact({ origin: "command" }))).toBe("/neo-remember");
 		expect(sourceShort(fact({ sourceTitle: "PDF export" }))).toBe("PDF export");
@@ -93,7 +122,11 @@ describe("source", () => {
 
 test("only a fact that speaks against yours or asks for a permission waits for you", () => {
 	expect(doubtOf(fact())).toBeNull();
-	expect(doubtOf(fact({ contradicts: "f-other" }))).toBe("contradicts");
+	// what the server does not ask about is not asked about here
+	expect(doubtOf(fact({ contradicts: "f-other" }))).toBeNull();
+	expect(doubtOf(fact({ contradicts: "f-other", doubt: "contradicts" }))).toBe(
+		"contradicts",
+	);
 	expect(doubtOf(fact({ doubt: "permission" }))).toBe("permission");
 	expect(doubtOf(fact({ doubt: "permission", state: "wrong" }))).toBeNull();
 });

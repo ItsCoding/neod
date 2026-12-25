@@ -39,8 +39,9 @@ const Card = ({
 	</section>
 );
 
+/** The sentence the fact rests on; one that already stands above as the owner's is not said twice. */
 const Quote = ({ fact }: { fact: FactRow }) =>
-	fact.quote === null ? (
+	fact.title ? null : fact.quote === null ? (
 		<p className="mm-p">No single sentence says this.</p>
 	) : (
 		<blockquote className="mf-quote" dir="auto">
@@ -51,7 +52,15 @@ const Quote = ({ fact }: { fact: FactRow }) =>
 const title = (fact: FactRow) =>
 	fact.sourceTitle ? `“${visible(fact.sourceTitle)}”` : null;
 
-/** Where the fact comes from, with the way to the place where it can be read. */
+const OpenAt = ({ session, number }: { session: string; number: number }) => (
+	<p className="mt8">
+		<a className="btn btn-sm" href={`/memory/c/${session}/${number}`}>
+			Open at this place
+		</a>
+	</p>
+);
+
+/** Where the fact comes from, as it happened, with the way to the place where it can be read. */
 function Source({ fact, names }: { fact: FactRow; names: Names }) {
 	const { source, origin } = fact;
 	const day = formatDate(fact.happenedAt);
@@ -59,18 +68,9 @@ function Source({ fact, names }: { fact: FactRow; names: Names }) {
 	const where = [device ? nameOf(names, device) : null, day]
 		.filter(Boolean)
 		.join(" · ");
-	if (source.type === "session" && !source.stored)
-		return (
-			<>
-				<p className="mm-p">
-					The conversation is not kept: this project keeps only facts. There is
-					no quote either.
-				</p>
-				<p className="t12 dim">{where}</p>
-			</>
-		);
+	const words = fact.level === "said" ? " from your words" : "";
 	if (origin === "app")
-		return <p className="mm-p">You wrote this in the Memory app on {day}.</p>;
+		return <p className="mm-p">You wrote it on this page on {day}.</p>;
 	if (origin === "note")
 		return (
 			<>
@@ -82,15 +82,53 @@ function Source({ fact, names }: { fact: FactRow; names: Names }) {
 		);
 	if (origin === "command")
 		return <p className="mm-p">You typed /neo-remember on {where}.</p>;
+	if (origin === "assistant")
+		return (
+			<>
+				<Quote fact={fact} />
+				<p className="mm-p">
+					The Assistant noted it{words}
+					{source.type === "chat" ? `, in ${title(fact) ?? "a chat"}` : ""},{" "}
+					{day}.
+				</p>
+				{source.type === "chat" ? (
+					<a className="btn btn-sm" href={`/assistant/${source.chat}`}>
+						Open the chat
+					</a>
+				) : null}
+			</>
+		);
+	const byClaude =
+		origin === "claude" || (origin === "session" && source.type === "none");
+	if (source.type === "session" && !source.stored)
+		return (
+			<>
+				<p className="mm-p">
+					{byClaude ? `Claude noted it${words}. ` : ""}
+					The conversation is not kept: this project keeps only facts.
+					{fact.title ? "" : " There is no quote either."}
+				</p>
+				<p className="t12 dim">{where}</p>
+			</>
+		);
+	if (byClaude)
+		return (
+			<>
+				<Quote fact={fact} />
+				<p className="mm-p">
+					Claude noted it{words}, {where}.
+				</p>
+				{source.type === "session" && fact.sourceTitle !== null ? (
+					<OpenAt session={source.session} number={source.number} />
+				) : null}
+			</>
+		);
 	if (source.type === "chat")
 		return (
 			<>
 				<Quote fact={fact} />
 				<p className="mm-p">
-					{origin === "assistant"
-						? "You asked the Assistant to remember it, in"
-						: "Drawn from the Assistant chat"}{" "}
-					{title(fact) ?? "a chat"}, {day}.
+					Drawn from the Assistant chat {title(fact) ?? "a chat"}, {day}.
 				</p>
 				<a className="btn btn-sm" href={`/assistant/${source.chat}`}>
 					Open the chat
@@ -110,14 +148,7 @@ function Source({ fact, names }: { fact: FactRow; names: Names }) {
 				<Quote fact={fact} />
 				<p className="mm-p">From {title(fact) ?? "a conversation"}</p>
 				<p className="t12 dim">{where}</p>
-				<p className="mt8">
-					<a
-						className="btn btn-sm"
-						href={`/memory/c/${source.session}/${source.number}`}
-					>
-						Open at this place
-					</a>
-				</p>
+				<OpenAt session={source.session} number={source.number} />
 			</>
 		);
 	return (
@@ -291,8 +322,19 @@ export function FactPage({ id }: { id: string }) {
 						className={fact.state === "current" ? "mf-text" : "mf-text is-past"}
 						dir="auto"
 					>
-						{visible(fact.text)}
+						{visible(fact.title ?? fact.text)}
 					</p>
+					{fact.title ? (
+						<>
+							<blockquote className="mf-quote" dir="auto">
+								{visible(fact.text)}
+							</blockquote>
+							<p className="t12 dim">
+								Your words, typed on {formatDate(fact.happenedAt)}. The line
+								above is only a title.
+							</p>
+						</>
+					) : null}
 					<p className="mm-p">{levelWhy(fact)}</p>
 					<p className="mm-p">{tellLine(fact)}</p>
 					<div className="row g8 wrap-f mt16">

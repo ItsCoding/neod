@@ -27,6 +27,12 @@
 	line-height: 1.45;
 	overflow-wrap: anywhere;
 }
+.mf-row .name-2 > span.mf-quoted {
+	white-space: normal;
+	line-height: 1.45;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
 .mf-row .name-2 > span.mf-meta,
 .mf-row .name-2 > span.mf-tags,
 .mf-tags {

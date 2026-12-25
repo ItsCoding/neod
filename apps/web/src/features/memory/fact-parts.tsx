@@ -49,7 +49,13 @@ export function FactLink({
 			href={`/memory/facts/${fact.id}`}
 		>
 			<div className="name-2">
-				<b dir="auto">{visible(fact.text)}</b>
+				<b dir="auto">{visible(fact.title ?? fact.text)}</b>
+				{fact.title ? (
+					// what counts and is told is the sentence; the line above is only a title
+					<span className="mf-quoted" dir="auto">
+						“{visible(fact.text)}”
+					</span>
+				) : null}
 				{meta ? (
 					<span className="mf-meta">
 						{isNew ? <span className="mf-new">New</span> : null}
