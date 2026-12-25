@@ -9,6 +9,7 @@ import { ColourDot } from "@/components/ColourDot";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Menu, type MenuItem } from "@/components/ui/menu";
 import {
 	ClaudeStateChip,
 	claudeStateWords,
@@ -16,13 +17,13 @@ import {
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { onResume } from "@/features/native/resume";
+import { useMediaQuery } from "@/lib/hooks";
 import { SessionAnswerTag } from "./AnswerTag";
-import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
 import { connection, tagTakesPlace } from "./StatusBar";
 import { SessionDot, StateDot } from "./TabStrip";
 import type { TerminalSocket } from "./useTerminalSocket";
-import { VsCodeMenu } from "./VsCodeMenu";
+import { useVsCodeMenu } from "./VsCodeMenu";
 import { FONT_MAX, FONT_MIN } from "./xterm";
 
 /** A downward swipe this long, mostly vertical, is "scroll back": it opens the history. */
@@ -30,9 +31,13 @@ const SWIPE_PX = 60;
 /** A socket that was away this long is assumed dead after waking, and is reconnected even if it still says live. */
 const STALE_AFTER_MS = 10_000;
 
+/** A phone this narrow has no room for Detach beside a name of 14 letters. */
+const NARROW_QUERY = "(max-width: 359.98px)";
+
 /**
- * Phone header: the session switcher, detach (or leave, for a mirror) and history. Replaces the desktop tab strip and
- * toolbar below 720 px.
+ * Phone header: back, the session switcher, detach (or leave, for a mirror) and "More". Replaces the desktop tab strip and
+ * toolbar below 720 px. The name is where the open sessions are tapped and swiped, so it gets the room: the rarer actions
+ * are in "More", and so is Detach beside the Chat and Terminal switch or on a narrow phone.
  */
 export function PhoneHeader({
 	socket,
@@ -99,6 +104,55 @@ export function PhoneHeader({
 		sessionId,
 		onOpen,
 	);
+	const narrow = useMediaQuery(NARROW_QUERY, false);
+	const picker = useRef<HTMLInputElement>(null);
+	const vscode = useVsCodeMenu(sessionId, socket.role, socket.state === "live");
+	const viewToggle = view && onView ? { view, onView } : undefined;
+	const detach =
+		socket.state === "live"
+			? {
+					label: socket.role === "mirror" ? "Leave" : "Detach",
+					outside: !viewToggle && !narrow,
+				}
+			: undefined;
+	const more: MenuItem[] = [];
+	if (onOpenFiles) {
+		more.push({
+			label: "Files",
+			icon: "folder",
+			disabled: !filesAvailable,
+			onSelect: onOpenFiles,
+		});
+		// a disabled entry still says why
+		if (!filesAvailable && filesTip) more.push({ heading: filesTip });
+	}
+	if (onAttach)
+		more.push({
+			label: "Attach file",
+			icon: "upload",
+			// within the tap, or a phone does not open its picker
+			onSelect: () => picker.current?.click(),
+		});
+	more.push({
+		label: "Clipboard history",
+		icon: "clipboard",
+		onSelect: onClipboard,
+	});
+	more.push({ label: "History", icon: "file-text", onSelect: onHistory });
+	if (vscode.featureOn) {
+		more.push({ divider: true });
+		if (vscode.off === undefined) more.push(...vscode.items);
+		else
+			more.push(
+				{ label: "Open in VS Code", icon: "code", disabled: true },
+				{ heading: vscode.off },
+			);
+	}
+	if (detach && !detach.outside)
+		more.push(
+			{ divider: true },
+			{ label: detach.label, icon: "log-out", onSelect: onDetach },
+		);
 	return (
 		<div className="trm-ph" {...swipe}>
 			{onBack ? (
@@ -114,7 +168,8 @@ export function PhoneHeader({
 			<button
 				type="button"
 				className="trm-ph-sw"
-				aria-label="Switch session"
+				// the whole name, which the eye may see cut at its end
+				aria-label={`Switch session: ${name}`}
 				aria-haspopup="dialog"
 				onClick={() => setSwitching(true)}
 				{...colourMark(colour)}
@@ -130,51 +185,49 @@ export function PhoneHeader({
 				</span>
 				<Icon name="chevrons-up-down" size="sm" />
 			</button>
-			{view && onView ? <ViewToggle value={view} onChange={onView} /> : null}
-			{socket.state === "live" ? (
-				<Button size="sm" icon="log-out" onClick={onDetach}>
-					{socket.role === "mirror" ? "Leave" : "Detach"}
-				</Button>
-			) : null}
-			{onAttach ? (
-				<AttachButton iconOnly className="trm-ph-k" onFiles={onAttach} />
-			) : null}
-			{onOpenFiles ? (
-				<Button
-					variant="ghost"
+			{viewToggle ? (
+				<ViewToggle
+					value={viewToggle.view}
+					onChange={viewToggle.onView}
 					iconOnly
-					icon="folder"
-					aria-label="Files"
-					title={filesTip}
-					className={filesAvailable ? "trm-ph-k" : "trm-ph-k trm-files-off"}
-					// Not `disabled`: the reason (the title) stays readable, as in the desktop toolbar.
-					aria-disabled={filesAvailable ? undefined : true}
-					onClick={filesAvailable ? onOpenFiles : undefined}
 				/>
 			) : null}
-			<VsCodeMenu
-				sessionId={sessionId}
-				role={socket.role}
-				live={socket.state === "live"}
-				iconOnly
-				hideWhenOff
+			{detach?.outside ? (
+				<Button size="sm" icon="log-out" onClick={onDetach}>
+					{detach.label}
+				</Button>
+			) : null}
+			<Menu
+				align="end"
+				label="More"
+				items={more}
+				trigger={
+					<Button
+						variant="ghost"
+						iconOnly
+						icon="more-vertical"
+						aria-label="More"
+						className="trm-ph-k"
+					/>
+				}
 			/>
-			<Button
-				variant="ghost"
-				iconOnly
-				icon="clipboard"
-				aria-label="Clipboard history"
-				className="trm-ph-k"
-				onClick={onClipboard}
-			/>
-			<Button
-				variant="ghost"
-				iconOnly
-				icon="file-text"
-				aria-label="History"
-				className="trm-ph-k"
-				onClick={onHistory}
-			/>
+			{onAttach ? (
+				<input
+					ref={picker}
+					type="file"
+					multiple
+					hidden
+					aria-label="Choose files to attach"
+					data-testid="attach-input"
+					onChange={(event) => {
+						const files = Array.from(event.currentTarget.files ?? []);
+						// so that the same file can be chosen twice
+						event.currentTarget.value = "";
+						if (files.length > 0) onAttach(files);
+					}}
+				/>
+			) : null}
+			{vscode.dialog}
 			<SessionSwitcher
 				open={switching}
 				onOpenChange={setSwitching}

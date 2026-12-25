@@ -166,26 +166,29 @@
 		flex: none;
 		min-height: 44px;
 	}
-	/* With the Chat / Terminal switch the bar holds more than a phone is wide: the switch keeps its width, so that both
-	   halves can be tapped, the session name gives way to its least width and the rest of the bar scrolls sideways. */
-	.trm-ph:has(> .cv-vt) {
-		overflow-x: auto;
-		scrollbar-width: none;
-	}
+	/* The Chat / Terminal switch is two pictures here, each wide enough for a finger: the name keeps the room. */
 	.trm-ph > .cv-vt {
 		flex: none;
 	}
-	.trm-ph:has(> .cv-vt) > .trm-ph-sw {
-		min-width: 92px;
+	.trm-ph .cv-vt.is-icons .cv-vt-b {
+		display: grid;
+		place-items: center;
+		width: 36px;
+		height: 36px;
+		padding: 0;
+	}
+	/* a tap lands on the button, not on its picture */
+	.trm-ph .cv-vt.is-icons svg {
+		pointer-events: none;
 	}
 	.trm-ph-sw {
 		flex: 1;
 		min-width: 0;
 		display: flex;
 		align-items: center;
-		gap: 10px;
+		gap: 8px;
 		min-height: 44px;
-		padding: 0 8px 0 10px;
+		padding: 0 6px 0 8px;
 		border-radius: 12px;
 		text-align: left;
 	}

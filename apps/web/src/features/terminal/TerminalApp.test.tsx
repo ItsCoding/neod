@@ -382,7 +382,7 @@ describe("the Terminal on the phone", () => {
 		renderNative(`/terminal/${BUILD}`, { device: "phone", features: FEATURES });
 		await liveSocket();
 		expect(
-			await screen.findByRole("button", { name: "Switch session" }),
+			await screen.findByRole("button", { name: /^Switch session/ }),
 		).toBeTruthy();
 		expect(screen.getByRole("group", { name: "Terminal keys" })).toBeTruthy();
 		expect(screen.queryByRole("tablist")).toBeNull();

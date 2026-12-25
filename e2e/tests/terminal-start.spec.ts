@@ -7,6 +7,7 @@ import {
 	test,
 } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { headerFits, lettersShown } from "../fixtures/phone-header.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
 test.use({
@@ -346,5 +347,81 @@ test.describe("phone", () => {
 			.getByRole("region", { name: "Quick starts" })
 			.scrollIntoViewIfNeeded();
 		await picture(page, "25-phone-root-below");
+	});
+
+	test("the header of a session gives its name the room, and everything else is still there", async ({
+		page,
+		server,
+	}) => {
+		await pinDomTerminalRenderer(page.context());
+		await firstRunSetup(page, server);
+		const name = "nightly backup of the photo library";
+		await page.goto("/terminal/new");
+		const sheet = page.getByRole("dialog", { name: "New terminal session" });
+		await sheet.getByLabel("Session name").fill(name);
+		await sheet.getByRole("button", { name: "Start session" }).click();
+		await expect(page.locator(".trm-pstat")).toContainText(
+			/Controller|Connected/,
+		);
+
+		const switcher = page.getByRole("button", {
+			name: `Switch session: ${name}`,
+		});
+		const header = page.locator(".trm-ph");
+		const detach = header.getByRole("button", { name: "Detach" });
+		const more = header.getByRole("button", { name: "More" });
+		const menu = page.getByRole("dialog", { name: "More" });
+		const rarer = ["Files", "Attach file", "Clipboard history", "History"];
+
+		// Detach stands outside the menu only where the name still shows 14 letters; the narrowest phones have it inside
+		for (const width of [390, 360, 320]) {
+			await page.setViewportSize({ width, height: 780 });
+			await expect(switcher).toBeVisible();
+			await expect(
+				header.getByRole("button", { name: "Back to Sessions" }),
+			).toBeVisible();
+			await expect(detach).toHaveCount(width < 360 ? 0 : 1);
+			expect(await headerFits(page), `header at ${width}`).toBe(true);
+			expect(
+				await lettersShown(page),
+				`letters at ${width}`,
+			).toBeGreaterThanOrEqual(14);
+
+			await more.click();
+			for (const entry of rarer)
+				await expect(
+					menu.getByRole("button", { name: entry, exact: true }),
+				).toBeVisible();
+			await expect(menu.getByRole("button", { name: "Detach" })).toHaveCount(
+				width < 360 ? 1 : 0,
+			);
+			await page.keyboard.press("Escape");
+			await expect(menu).toHaveCount(0);
+		}
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		await picture(page, "26-phone-terminal");
+		await more.click();
+		await picture(page, "27-phone-more");
+		// the file picker opens from the menu, within the tap
+		const chooser = page.waitForEvent("filechooser");
+		await menu.getByRole("button", { name: "Attach file" }).click();
+		await chooser;
+		await expect(menu).toHaveCount(0);
+
+		await more.click();
+		await menu.getByRole("button", { name: "Clipboard history" }).click();
+		await expect(page.getByRole("dialog")).toContainText(/clipboard/i);
+		await page.keyboard.press("Escape");
+		await expect(page.getByRole("dialog")).toHaveCount(0);
+
+		// the name is where the sheet of open sessions is tapped
+		await switcher.click();
+		await expect(page.getByRole("dialog", { name: "Sessions" })).toBeVisible();
+		await page.keyboard.press("Escape");
+
+		await more.click();
+		await menu.getByRole("button", { name: "History", exact: true }).click();
+		await expect(page).toHaveURL(/history=true/);
 	});
 });

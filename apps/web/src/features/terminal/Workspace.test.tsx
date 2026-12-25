@@ -271,6 +271,16 @@ async function socketOf() {
 	return FakeWebSocket.last;
 }
 
+/** An entry of the phone header's "More" sheet, which is opened first. */
+async function fromMore(
+	user: ReturnType<typeof userEvent.setup>,
+	name: string,
+) {
+	await user.click(await screen.findByRole("button", { name: "More" }));
+	const sheet = await screen.findByRole("dialog", { name: "More" });
+	return within(sheet).getByRole<HTMLButtonElement>("button", { name });
+}
+
 async function live(role: "controller" | "mirror" = "controller") {
 	const socket = await socketOf();
 	act(() => {
@@ -896,7 +906,7 @@ describe("in a desktop window", () => {
 		const question = () =>
 			screen.findByRole("dialog", { name: "Discard unsaved changes?" });
 
-		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(await fromMore(user, "Detach"));
 		await user.click(
 			within(await question()).getByRole("button", { name: "Keep editing" }),
 		);
@@ -904,7 +914,7 @@ describe("in a desktop window", () => {
 		expect(socket.frames.map((f) => f.t)).not.toContain("detach");
 		expect(router.state.location.pathname).toBe("/");
 
-		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(await fromMore(user, "Detach"));
 		await user.click(
 			within(await question()).getByRole("button", {
 				name: "Discard changes",
@@ -2371,23 +2381,86 @@ describe("phone layout", () => {
 		renderWorkspace();
 		await live();
 		expect(screen.queryByRole("tablist")).toBeNull();
-		expect(screen.getByRole("button", { name: "Switch session" })).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: /^Switch session/ }),
+		).toBeTruthy();
 		expect(screen.getByRole("group", { name: "Terminal keys" })).toBeTruthy();
 	});
 
-	it("draws an icon on every icon button of the header (a button with only a label has none to show)", async () => {
+	const RARER = ["Files", "Attach file", "Clipboard history", "History"];
+	const header = () => document.querySelector(".trm-ph") as HTMLElement;
+
+	it("gives the name the room: the rarer actions are in one More menu, Detach stays outside it", async () => {
 		mockViewport(false);
+		const user = userEvent.setup();
 		renderWorkspace();
 		await live();
-		for (const name of [
-			"Clipboard history",
-			"History",
-			"Attach file",
-			"Files",
-		]) {
-			const button = screen.getByRole("button", { name });
-			expect(button.querySelector("svg"), name).not.toBeNull();
+		expect(
+			within(header()).getByRole("button", { name: "Detach" }),
+		).toBeTruthy();
+		for (const name of RARER)
+			expect(within(header()).queryByRole("button", { name }), name).toBeNull();
+		const more = within(header()).getByRole("button", { name: "More" });
+		expect(more.querySelector("svg")).not.toBeNull();
+		await user.click(more);
+		const sheet = await screen.findByRole("dialog", { name: "More" });
+		for (const name of RARER) {
+			const entry = within(sheet).getByRole("button", { name });
+			expect(entry.querySelector("svg"), name).not.toBeNull();
 		}
+		expect(within(sheet).queryByRole("button", { name: "Detach" })).toBeNull();
+	});
+
+	it("opens the file picker from the More menu, within the tap", async () => {
+		mockViewport(false);
+		const user = userEvent.setup();
+		renderWorkspace();
+		await live();
+		const picker = within(header()).getByTestId("attach-input");
+		const opened = vi.fn();
+		picker.addEventListener("click", opened);
+		await user.click(await fromMore(user, "Attach file"));
+		expect(opened).toHaveBeenCalledTimes(1);
+	});
+
+	it("says the session's whole name on the button that opens the sheet of open sessions", async () => {
+		mockViewport(false);
+		const name = "nightly backup of the photo library";
+		mocks.list.mockResolvedValue([session({ id: ID, name, named: true })]);
+		renderWorkspace();
+		await live();
+		expect(
+			await screen.findByRole("button", { name: `Switch session: ${name}` }),
+		).toBeTruthy();
+	});
+
+	it("moves Detach into the More menu where the Chat and Terminal switch needs the room", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		mockViewport(false);
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		const user = userEvent.setup();
+		renderWorkspace();
+		await live();
+		const view = await screen.findByRole("group", { name: "View" });
+		// the two halves are pictures here, named all the same
+		for (const name of ["Chat", "Terminal"])
+			expect(
+				within(view).getByRole("button", { name }).querySelector("svg"),
+				name,
+			).not.toBeNull();
+		expect(
+			within(header()).queryByRole("button", { name: "Detach" }),
+		).toBeNull();
+		await user.click(within(header()).getByRole("button", { name: "More" }));
+		const sheet = await screen.findByRole("dialog", { name: "More" });
+		expect(within(sheet).getByRole("button", { name: "Detach" })).toBeTruthy();
 	});
 
 	it("switches to the desktop layout at 720 px and back", async () => {
@@ -2457,7 +2530,7 @@ describe("phone layout", () => {
 		const user = userEvent.setup();
 		const router = renderWorkspace();
 		await live();
-		await user.click(screen.getByRole("button", { name: "Switch session" }));
+		await user.click(screen.getByRole("button", { name: /^Switch session/ }));
 		const sheet = await screen.findByRole("dialog", { name: "Sessions" });
 		await user.click(within(sheet).getByRole("button", { name: /logs/ }));
 		expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`);
@@ -2468,7 +2541,7 @@ describe("phone layout", () => {
 		const user = userEvent.setup();
 		const router = renderWorkspace();
 		await live();
-		await user.click(screen.getByRole("button", { name: "History" }));
+		await user.click(await fromMore(user, "History"));
 		expect(router.state.location.href).toBe(`/terminal/${ID}?history=true`);
 	});
 
@@ -2836,12 +2909,12 @@ describe("the Files button", () => {
 	});
 
 	describe("on the phone", () => {
-		it("is in the header and opens the Files app at the session's folder", async () => {
+		it("is in the header's More menu and opens the Files app at the session's folder", async () => {
 			mockViewport(false);
 			const user = userEvent.setup();
 			const router = renderWorkspace();
 			await live();
-			const button = await filesButton();
+			const button = await fromMore(user, "Files");
 			expect(button.querySelector("svg")).not.toBeNull();
 			await user.click(button);
 			await waitFor(() => expect(router.state.location.href).toBe(FILES_HOST));
@@ -2855,12 +2928,19 @@ describe("the Files button", () => {
 			mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("stopped")]);
 			const router = renderWorkspace();
 			await live();
-			const button = await filesButton();
+			const user = userEvent.setup();
+			const button = await fromMore(user, "Files");
+			// the reason stands under the entry
 			await waitFor(() =>
-				expect(button.getAttribute("aria-disabled")).toBe("true"),
+				expect(
+					screen.getByRole("dialog", { name: "More" }).textContent,
+				).toContain("vm-web is not running"),
 			);
-			expect(button.getAttribute("title")).toContain("vm-web is not running");
-			await userEvent.setup().click(button);
+			const entry = within(
+				screen.getByRole("dialog", { name: "More" }),
+			).getByRole<HTMLButtonElement>("button", { name: "Files" });
+			expect(entry.disabled).toBe(true);
+			await user.click(button);
 			expect(router.state.location.href).toBe("/");
 		});
 	});
@@ -3118,9 +3198,8 @@ describe("clipboard", () => {
 		act(() =>
 			socket.serverSend({ t: "clipboard", entry: entry(1, "phone copy") }),
 		);
-		await userEvent.click(
-			screen.getByRole("button", { name: "Clipboard history" }),
-		);
+		const user = userEvent.setup();
+		await user.click(await fromMore(user, "Clipboard history"));
 		const dialog = await screen.findByRole("dialog");
 		expect(within(dialog).getByText("phone copy")).toBeTruthy();
 		expect((await axe(dialog)).violations).toEqual([]);
@@ -3603,9 +3682,11 @@ describe("pasting files", () => {
 		mockViewport(false);
 		renderWorkspace();
 		await live();
-		const phoneAttach = screen.getByRole("button", { name: "Attach file" });
+		const header = document.querySelector(".trm-ph") as HTMLElement;
+		expect((await axe(header)).violations).toEqual([]);
+		await fromMore(userEvent.setup(), "Attach file");
 		expect(
-			(await axe(phoneAttach.closest(".trm-ph") as HTMLElement)).violations,
+			(await axe(screen.getByRole("dialog", { name: "More" }))).violations,
 		).toEqual([]);
 	});
 });
@@ -3860,7 +3941,7 @@ describe("the colour of the session on screen", () => {
 		renderWorkspace();
 		await live();
 		const switcher = await screen.findByRole("button", {
-			name: "Switch session",
+			name: /^Switch session/,
 		});
 		await waitFor(() => expect(switcher.getAttribute("data-colour")).toBe(""));
 		expect(switcher.style.getPropertyValue("--c-dark")).toBe("#2dd4bf");
@@ -3879,7 +3960,7 @@ describe("the colour of the session on screen", () => {
 		renderWorkspace();
 		await live();
 		const switcher = await screen.findByRole("button", {
-			name: "Switch session",
+			name: /^Switch session/,
 		});
 		expect(switcher.hasAttribute("data-colour")).toBe(false);
 		await waitFor(() =>

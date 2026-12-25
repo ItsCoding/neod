@@ -127,9 +127,9 @@ describe("VsCodeMenu", () => {
 		expect((await axe(container)).violations).toEqual([]);
 	});
 
-	it("renders nothing for the phone header while the feature is off", async () => {
+	it("renders nothing while the feature is off, where it is to be hidden then", async () => {
 		mocks.features.mockResolvedValue(["terminal"]);
-		const { container } = mount({ iconOnly: true, hideWhenOff: true });
+		const { container } = mount({ hideWhenOff: true });
 		await waitFor(() => expect(mocks.features).toHaveBeenCalled());
 		expect(container.querySelector("button")).toBeNull();
 	});

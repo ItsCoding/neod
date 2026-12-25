@@ -534,6 +534,7 @@ test.describe("VS Code on a server", () => {
 
 	test("off until its switch, which the greyed entry names; confirmed, and off again", async ({
 		page,
+		isMobile,
 	}) => {
 		const add = await addWithKey(page, "web-02", "192.168.1.50");
 		await expect(add.getByText("Linux 6.12.0")).toBeVisible();
@@ -541,7 +542,13 @@ test.describe("VS Code on a server", () => {
 		const menu = async () => {
 			await page.goto(session);
 			await expect(output(page)).toContainText("a local shell stands in");
-			await page.getByRole("button", { name: "Open in VS Code" }).click();
+			// the phone's header keeps the VS Code entries in its "More" menu
+			await page
+				.getByRole("button", {
+					name: isMobile ? "More" : "Open in VS Code",
+					exact: true,
+				})
+				.click();
 		};
 		const openDetails = async () => {
 			await page.goto("/terminal/servers");

@@ -3,6 +3,7 @@ import {
 	pinDomTerminalRenderer,
 	test,
 } from "../fixtures/mock-server.ts";
+import { headerFits, lettersShown } from "../fixtures/phone-header.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 import { bothHalvesTappable } from "../fixtures/view-switch.ts";
 
@@ -36,11 +37,20 @@ test("on the phone both halves of the Chat | Terminal switch can be tapped", asy
 	await firstRunSetup(page, server);
 	await page.goto("/terminal/new?target=vm-web");
 	const sheet = page.getByRole("dialog", { name: "New terminal session" });
-	await sheet.getByLabel("Session name").fill("claude");
+	await sheet.getByLabel("Session name").fill("claude on the web machine");
 	await sheet.getByRole("button", { name: "Start session" }).click();
 	await expect(page.locator(".trm-pstat")).toContainText(
 		/Controller|Connected/,
 	);
 	await expect(page.locator(".trm-ph-n")).toContainText("claude");
 	await bothHalvesTappable(page);
+	// beside the switch the name keeps its room: Detach is in the More menu here
+	for (const width of [360, 390]) {
+		await page.setViewportSize({ width, height: 780 });
+		expect(await headerFits(page), `header at ${width}`).toBe(true);
+		expect(
+			await lettersShown(page),
+			`letters at ${width}`,
+		).toBeGreaterThanOrEqual(14);
+	}
 });

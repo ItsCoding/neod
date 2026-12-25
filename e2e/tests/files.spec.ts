@@ -589,7 +589,12 @@ test.describe("Files on the phone", () => {
 	}) => {
 		await firstRunSetup(page, server);
 		await newSession(page, "pocket");
-		await sessionFilesButton(page).click();
+		// the phone's header keeps Files in its "More" menu
+		await page.getByRole("button", { name: "More", exact: true }).click();
+		await page
+			.getByRole("dialog", { name: "More" })
+			.getByRole("button", { name: "Files", exact: true })
+			.click();
 		const files = appFrame(page, "files");
 		await expect(files).toBeVisible();
 		await expect(appFrame(page, "terminal")).toBeHidden();

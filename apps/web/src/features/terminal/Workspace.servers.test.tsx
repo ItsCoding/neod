@@ -494,7 +494,7 @@ describe("a session on a saved server", () => {
 		mockViewport(false);
 		renderWorkspace();
 		const socket = await live();
-		await screen.findByRole("button", { name: "Switch session" });
+		await screen.findByRole("button", { name: /^Switch session/ });
 		mocks.servers.mockResolvedValue([]);
 		close(socket, TERMINAL_CLOSE.ENDED);
 		await screen.findByText(

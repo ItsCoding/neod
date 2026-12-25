@@ -56,6 +56,10 @@ and what has ended. In a session, tap its name for the open sessions: hold the h
 left to close it. A swipe across the header goes to the neighbouring open session; a swipe down on the terminal opens its
 history.
 
+A session's header has back, its name, **Detach** (**Leave** where this phone only watches) and **More**: Files, Attach
+file, Clipboard history, History and VS Code. Beside the Chat and Terminal switch, and on a phone narrower than 360 px,
+Detach is in **More** as well, so that the name keeps its room.
+
 ## What a session is called
 
 A name you gave a session (in "New session with options" or with Rename…) always stays. A session nobody named is called by what runs
