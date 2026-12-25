@@ -10,7 +10,7 @@ import type {
 	MemoryRow,
 	RowsRequest,
 } from "./memory.js";
-import { titleOf } from "./memory-rows.js";
+import { tildePath, titleOf } from "./memory-rows.js";
 import { valueCutter } from "./memory-values.js";
 import {
 	type LogFile,
@@ -36,7 +36,9 @@ import {
 	homesOf,
 	inside,
 	isHeld,
+	isStillOf,
 	loadProjects,
+	marksOf,
 	mayLeave,
 	normalPath,
 	type Project,
@@ -650,6 +652,11 @@ const NEAR_MAX = 20;
 /** What is known of one project for a sending: it is in memory only, for as long as that takes. */
 interface Known {
 	at: number;
+	/** The project's folders that still are what the answer was given for, and those that are not. */
+	roots: string[];
+	lost: string[];
+	/** What cannot be read of them, so that nobody can say which they are. */
+	unclear?: string;
 	look: Look;
 	/** One for the project's own files of secrets, one for each other place. */
 	cutters: ((text: string) => string)[];
@@ -686,13 +693,17 @@ async function knownOf(
 	projects: Projects,
 ): Promise<Known> {
 	const at = await $.clock.now();
-	const look = await lookAround($, project.roots, rt.trees);
+	const { roots, lost, unclear } = await rootsNow($, rt, project);
+	const look = await lookAround($, roots, rt.trees);
 	const names = namesOf(project);
 	const known: Known = {
 		at,
+		roots,
+		lost,
+		...(unclear === undefined ? {} : { unclear }),
 		look,
 		cutters: [valueCutter(look.texts, names)],
-		places: new Set(project.roots),
+		places: new Set(roots),
 	};
 	// a conversation may quote what another project of this computer keeps secret
 	const others = Object.values(projects)
@@ -701,7 +712,44 @@ async function knownOf(
 		.slice(0, NEAR_MAX);
 	for (const other of others)
 		await cutNear($, rt, known, other.roots[0] as string, names);
+	for (const root of lost) await cutNear($, rt, known, root, names);
 	return known;
+}
+
+/**
+ * The folders of a project that still are what the answer was given for. Another repository in one of them is a folder nobody was
+ * asked about: nothing written there is sent.
+ */
+async function rootsNow(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+): Promise<Pick<Known, "roots" | "lost" | "unclear">> {
+	const now = await marksOf($, project.roots);
+	const unclear = [...now.values()].find((s) => s.unread)?.unread;
+	if (unclear !== undefined) return { roots: project.roots, lost: [], unclear };
+	const isMine = (root: string) => isStillOf(project, root, now.get(root));
+	const roots = project.roots.filter(isMine);
+	const lost = project.roots.filter((root) => !isMine(root));
+	const marks = { ...project.marks };
+	for (const root of roots) {
+		const seen = now.get(root);
+		if (seen) marks[root] = seen.mark;
+	}
+	if (JSON.stringify(marks) !== JSON.stringify(project.marks ?? {}))
+		await updateProjects($, (all) => {
+			const mine = all[project.localId];
+			if (mine) mine.marks = { ...mine.marks, ...marks };
+		});
+	for (const root of lost) {
+		const key = `${project.localId} ${root}`;
+		if (rt.warned.has(key)) continue;
+		rt.warned.add(key);
+		$.ui.log(
+			`neod memory: ${tildePath(root, await homesOf($))} no longer is the project you answered for (${project.name}). Nothing from there is sent until you answer again: start Claude Code there, and it asks.`,
+		);
+	}
+	return { roots, lost };
 }
 
 /** The project's own names are no secrets. */
@@ -733,12 +781,12 @@ async function placeAround(
 	return wide(normalPath(folder)) ? null : normalPath(folder);
 }
 
-/** Says once where a `.env` that cannot be read holds a project back. */
-function warn($: Api, rt: Runtime, project: Project, files: string[]): void {
+/** Says once what cannot be read and holds a project back. */
+function warn($: Api, rt: Runtime, project: Project, why: string): void {
 	if (rt.warned.has(project.localId)) return;
 	rt.warned.add(project.localId);
 	$.ui.log(
-		`neod memory: ${files[0]} cannot be read, so nothing of ${project.name} is sent for now. What it holds could not be cut out. It goes on by itself once the file can be read.`,
+		`neod memory: ${why} It goes on by itself once the file can be read.`,
 	);
 }
 
@@ -846,9 +894,24 @@ async function sendFile(
 			known = await knownOf($, rt, project, projects);
 			looks.set(localId, known);
 		}
-		const { look, cutters } = known;
+		const { look, cutters, unclear } = known;
+		if (unclear !== undefined) {
+			const { name } = project;
+			warn(
+				$,
+				rt,
+				project,
+				`${unclear} cannot be read, so nobody can say whether that still is ${name}, and nothing of it is sent for now.`,
+			);
+			return "held";
+		}
 		if (look.unread.length > 0) {
-			warn($, rt, project, look.unread);
+			warn(
+				$,
+				rt,
+				project,
+				`${look.unread[0]} cannot be read, so nothing of ${project.name} is sent for now. What it holds could not be cut out.`,
+			);
 			return "held";
 		}
 		rt.warned.delete(localId);
@@ -859,8 +922,8 @@ async function sendFile(
 			await cutNear($, rt, here, folder, namesOf(project));
 		const others = Object.values(projects).filter((p) => p !== project);
 		const gate = createGate($, {
-			roots: project.roots,
-			others: others.flatMap((p) => p.roots),
+			roots: known.roots,
+			others: [...others.flatMap((p) => p.roots), ...known.lost],
 			homes,
 			home: (
 				(await $.env.get("HOME")) ??

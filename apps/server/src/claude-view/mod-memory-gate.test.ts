@@ -20,7 +20,6 @@ import {
 	Neod,
 	pass,
 	SESSION,
-	START,
 	write,
 } from "./mod-memory-harness.js";
 

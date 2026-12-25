@@ -594,3 +594,326 @@ describe("several calls in one answer", () => {
 		expect(told(neod)).toEqual(["only cd", "OUT0"]);
 	});
 });
+
+describe("a folder of the project is one only while it still is", () => {
+	const GARDEN = "https://git.example.com/user/garden-planner";
+	const A = "a".repeat(40);
+	const B = "b".repeat(40);
+	const SECOND = `${HOME}/work/garden-two`;
+	const SECOND_DIR = `${HOME}/.claude/projects/-home-user-work-garden-two`;
+	/** What a repository looks like on the disk: its remote, the commit it is at, and where it has been. */
+	const repository = (
+		pc: Computer,
+		root: string,
+		origin: string | null,
+		head: string,
+		been: string[] = [head],
+	) => {
+		write(
+			pc,
+			`${root}/.git/config`,
+			`[core]\n\tbare = false\n${origin ? `[remote "origin"]\n\turl = ${origin}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n` : ""}[branch "main"]\n\tremote = origin\n`,
+		);
+		write(pc, `${root}/.git/HEAD`, "ref: refs/heads/main\n");
+		write(pc, `${root}/.git/refs/heads/main`, `${head}\n`);
+		write(
+			pc,
+			`${root}/.git/logs/HEAD`,
+			been
+				.map((id) => `${"0".repeat(40)} ${id} U <u@example.com> 1 +0\tx\n`)
+				.join(""),
+		);
+	};
+	const remove = (pc: Computer, root: string) => {
+		for (const path of [...pc.files.keys()])
+			if (path.startsWith(`${root}/`)) pc.files.delete(path);
+	};
+	/** A session of a folder; every one after the first is a new Claude Code. */
+	const session = async (
+		pc: Computer,
+		neod: Neod,
+		root: string,
+		dir: string,
+		remote: string | null,
+		replies: string[] = [],
+	) => {
+		pc.root = root;
+		pc.dir = dir;
+		pc.repo = { root, remote };
+		pc.replies = replies;
+		if (!pc.files.has(`${dir}/${SESSION}.jsonl`))
+			write(pc, `${dir}/${SESSION}.jsonl`, "");
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await claude.turn();
+		await pass(pc, 120_000);
+		pc.now += 60_000;
+		return claude;
+	};
+	const says = async (
+		pc: Computer,
+		claude: Awaited<ReturnType<typeof session>>,
+		rows: unknown[],
+		dir = DIR,
+	) => {
+		append(pc, `${dir}/${SESSION}.jsonl`, lines(rows));
+		pc.now += 10_000;
+		await claude.turn();
+		await pass(pc, 120_000);
+		pc.now += 60_000;
+	};
+	const asked = (pc: Computer) =>
+		pc.asked.filter(({ options }) => options.includes("Yes")).length;
+
+	/** One Yes for a project, whose folder is then changed under a running session. */
+	const changed = async (
+		remote: string | null,
+		before: (pc: Computer) => void,
+		change: (pc: Computer) => void,
+	) => {
+		const pc = computer();
+		const neod = new Neod();
+		before(pc);
+		pc.now += 5_000;
+		const claude = await session(pc, neod, ROOT, DIR, remote, ["Yes"]);
+		await says(pc, claude, [
+			typed("FIRST", pc.now),
+			...ran("git log -p -1", "FIRST_OUT", pc.now),
+		]);
+		expect(neod.bytes()).toContain("FIRST_OUT");
+		change(pc);
+		pc.now += 60_000;
+		await says(pc, claude, [
+			typed("SECOND", pc.now),
+			...ran("git log -p -1", "SECOND_OUT", pc.now),
+		]);
+		expect(neod.refused).toEqual([]);
+		return { pc, neod };
+	};
+	const files = (pc: Computer) => {
+		write(pc, `${ROOT}/README.md`, "garden");
+		write(pc, `${ROOT}/src/a.ts`, "x");
+	};
+	const NOTE = "no longer is the project you answered for";
+
+	const other: [
+		string,
+		string | null,
+		(pc: Computer) => void,
+		(pc: Computer) => void,
+	][] = [
+		[
+			"another repository with another remote",
+			GARDEN,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, `${GARDEN}.git`, A);
+			},
+			(pc) => {
+				remove(pc, ROOT);
+				write(pc, `${ROOT}/README.md`, "client");
+				repository(pc, ROOT, "git@git.example.com:client/secret.git", B);
+			},
+		],
+		[
+			"another repository without a remote",
+			GARDEN,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, GARDEN, A);
+			},
+			(pc) => {
+				remove(pc, ROOT);
+				write(pc, `${ROOT}/README.md`, "client");
+				repository(pc, ROOT, null, B);
+			},
+		],
+		[
+			"another repository, neither with a remote",
+			null,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, null, A);
+			},
+			(pc) => {
+				remove(pc, ROOT);
+				write(pc, `${ROOT}/README.md`, "client");
+				repository(pc, ROOT, null, B);
+			},
+		],
+		[
+			"another folder, neither a repository",
+			null,
+			files,
+			(pc) => {
+				remove(pc, ROOT);
+				write(pc, `${ROOT}/letter.txt`, "client");
+			},
+		],
+	];
+	for (const [what, remote, before, change] of other)
+		it(`not after ${what} took its place`, async () => {
+			const { pc, neod } = await changed(remote, before, change);
+			expect(neod.bytes()).not.toContain("SECOND");
+			expect(pc.logs.filter((l) => l.includes(NOTE))).toHaveLength(1);
+			// and a Claude Code started there asks, also in a folder that is told by its path only
+			const questions = asked(pc);
+			pc.logs.length = 0;
+			await session(pc, neod, ROOT, DIR, null, []);
+			expect(asked(pc)).toBe(questions + 1);
+			expect(neod.bytes()).not.toContain("SECOND");
+		});
+
+	const same: [
+		string,
+		string | null,
+		(pc: Computer) => void,
+		(pc: Computer) => void,
+	][] = [
+		[
+			"new commits and the remote written another way",
+			GARDEN,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, GARDEN, A);
+			},
+			(pc) =>
+				repository(
+					pc,
+					ROOT,
+					"https://user:hunter2@git.example.com/user/garden-planner.git",
+					B,
+				),
+		],
+		[
+			"new commits without a remote",
+			null,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, null, A);
+			},
+			(pc) => {
+				remove(pc, ROOT);
+				write(pc, `${ROOT}/README.md`, "written anew");
+				repository(pc, ROOT, null, B, [A, B]);
+			},
+		],
+		[
+			"a remote was added",
+			null,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, null, A);
+			},
+			(pc) => repository(pc, ROOT, GARDEN, A),
+		],
+		[
+			"it became a repository",
+			null,
+			files,
+			(pc) => repository(pc, ROOT, null, A),
+		],
+		[
+			"all of its files were written anew",
+			null,
+			files,
+			(pc) => {
+				write(pc, `${ROOT}/README.md`, "a longer text");
+				write(pc, `${ROOT}/new.md`, "n");
+			},
+		],
+		["the first files in an empty folder", null, () => {}, files],
+		[
+			"the first files and the first commit in an empty folder",
+			null,
+			() => {},
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, null, A);
+			},
+		],
+		[
+			"it was deleted",
+			GARDEN,
+			(pc) => {
+				files(pc);
+				repository(pc, ROOT, GARDEN, A);
+			},
+			(pc) => remove(pc, ROOT),
+		],
+	];
+	for (const [what, remote, before, change] of same)
+		it(`still after ${what}`, async () => {
+			const { pc, neod } = await changed(remote, before, change);
+			expect(neod.bytes()).toContain("SECOND");
+			expect(pc.logs.join("\n")).not.toContain(NOTE);
+			// an address may hold a password: it is not kept
+			expect(JSON.stringify([...pc.store.values()])).not.toContain("hunter2");
+		});
+
+	it("nor does a second folder of the same repository count once another one stands there", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		for (const root of [ROOT, SECOND]) {
+			write(pc, `${root}/src/a.ts`, "x");
+			repository(pc, root, GARDEN, A);
+		}
+		await session(pc, neod, SECOND, SECOND_DIR, GARDEN, ["Yes"]);
+		const claude = await session(pc, neod, ROOT, DIR, GARDEN);
+		await says(pc, claude, [
+			...ran("cd ../garden-two && git log -p -1", "SAME_OUT", pc.now),
+		]);
+		expect(neod.bytes()).toContain("SAME_OUT");
+		remove(pc, SECOND);
+		write(pc, `${SECOND}/src/a.ts`, "client");
+		write(pc, `${SECOND}/.env`, `signing=${VALUE}\n`);
+		repository(pc, SECOND, "https://git.example.com/client/secret", B);
+		// what it keeps secret is cut before any command went there
+		await says(pc, claude, [typed(`HERE_FIRST ${VALUE}`, pc.now)]);
+		expect(neod.bytes()).toContain("HERE_FIRST");
+		await says(pc, claude, [
+			...ran("cd ../garden-two && git log -p -1", "OTHER_OUT", pc.now),
+			...ran("cat ../garden-two/src/a.ts", "OTHER_CAT", pc.now),
+			typed("OTHER_ASK", pc.now, SECOND),
+			typed(`HERE ${VALUE}`, pc.now),
+			...ran("git log -p -1", "HERE_OUT", pc.now),
+		]);
+		expect(neod.bytes()).toMatch(/HERE[^_][\s\S]*HERE_OUT/);
+		expect(neod.bytes()).not.toMatch(/OTHER_|VALUE/);
+	});
+
+	it("a worktree is known by the repository it belongs to", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, `${ROOT}/src/a.ts`, "x");
+		repository(pc, ROOT, GARDEN, A);
+		const own = `${ROOT}/.git/worktrees/two`;
+		write(pc, `${SECOND}/.git`, `gitdir: ${own}\n`);
+		write(pc, `${SECOND}/src/a.ts`, "x");
+		write(pc, `${own}/commondir`, "../..\n");
+		write(pc, `${own}/HEAD`, `${A}\n`);
+		const claude = await session(pc, neod, SECOND, SECOND_DIR, GARDEN, ["Yes"]);
+		await says(pc, claude, [typed("FIRST", pc.now, SECOND)], SECOND_DIR);
+		expect(neod.bytes()).toContain("FIRST");
+		repository(pc, ROOT, "https://git.example.com/client/secret", B);
+		await says(pc, claude, [typed("SECOND", pc.now, SECOND)], SECOND_DIR);
+		expect(neod.bytes()).not.toContain("SECOND");
+	});
+
+	it("waits, and passes nothing over, while nobody can say what stands there", async () => {
+		const settings = `${ROOT}/.git/config`;
+		const { pc, neod } = await changed(
+			GARDEN,
+			(p) => {
+				files(p);
+				repository(p, ROOT, GARDEN, A);
+			},
+			(p) => p.unreadable.add(settings),
+		);
+		expect(neod.bytes()).not.toContain("SECOND");
+		expect(pc.logs.join("\n")).toContain(`${settings} cannot be read`);
+		pc.unreadable.clear();
+		await session(pc, neod, ROOT, DIR, GARDEN);
+		expect(neod.bytes()).toContain("SECOND_OUT");
+	});
+});

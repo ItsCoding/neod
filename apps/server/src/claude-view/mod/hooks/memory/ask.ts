@@ -18,7 +18,9 @@ import {
 	identify,
 	inside,
 	isHeld,
+	isStillOf,
 	loadProjects,
+	marksOf,
 	mayLeave,
 	memoryConfig,
 	newEnough,
@@ -399,9 +401,19 @@ async function record(
 	const identity = await identify($);
 	const dir = parentOf((await $.session.info()).transcriptPath);
 	const now = await $.clock.now();
+	const marks = await marksOf($, identity.roots);
 	let localId: string | undefined;
 	await updateProjects($, (all) => {
 		let mine = Object.values(all).find((p) => p.key === identity.key);
+		// a folder is told by its path only: where something else stands there now, the answer was not for this one
+		if (
+			mine &&
+			!identity.repository &&
+			identity.roots.some((r) => !isStillOf(mine as Project, r, marks.get(r)))
+		) {
+			mine.key = `${mine.key}#${mine.localId}`;
+			mine = undefined;
+		}
 		const here = new Set(identity.roots.map(normalPath));
 		// a folder of its own inside a recorded one is noted also where nobody can be asked (a renamed folder that was
 		// answered No, say): unanswered, it does not go with the outer one's Yes
@@ -441,6 +453,14 @@ async function record(
 			repository: identity.repository,
 			folder: identity.folder,
 			roots: [...new Set([...mine.roots, ...identity.roots])],
+			marks: {
+				...mine.marks,
+				...Object.fromEntries(
+					[...marks]
+						.filter(([, m]) => m.unread === undefined)
+						.map(([r, m]) => [r, m.mark]),
+				),
+			},
 			dirs: [...new Set([...mine.dirs, ...(dir.length > 1 ? [dir] : [])])],
 			used: now,
 		});

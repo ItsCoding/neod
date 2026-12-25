@@ -41,7 +41,14 @@ app, per computer.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
-  nothing of it is sent. An answer belongs to a folder by its path (a repository: by its address). So a folder you said No
+  nothing of it is sent.
+- **An answer is for what stood in the folder when you gave it.** A repository with an address is known by that address, on this
+  computer in all its folders. Before each sending the plugin looks whether each of them still is what it was: the address of the
+  repository, without one the commit it was at, and for a folder that is no repository its files (name, size and time; this
+  stays on the computer). When something else stands there now, nothing from there is sent and its commands count as another
+  folder's. Claude Code says so in the terminal, and asks when it is started there. This also happens when you change the
+  repository's address yourself. When it cannot be read what stands there, the project waits.
+- A folder without an address is found again by its path. So a folder you said No
   to, **renamed or moved** inside an approved folder and no repository, is new to neod: it is held back from the moment
   Claude Code is started in it, and until then, what a session of the outer folder reads in it counts as the outer folder's.
 
@@ -165,6 +172,8 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
 - The rules look at the files, folders and links **as they are when the row is sent**, not as they were when the command ran:
   usually at the end of the turn, but days later when neod was away, or for older sessions. A link to another place that was
   made and removed again in between is not seen any more.
+- A folder that was replaced by one that looks the same: without a repository's address, one file with the same name, size and
+  time, or all the same names, is enough to count as the same folder.
 - The rules read commands as people and Claude write them. They are no fence against a program written to get around them.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
