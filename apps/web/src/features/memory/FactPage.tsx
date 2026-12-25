@@ -335,7 +335,7 @@ export function FactPage({ id }: { id: string }) {
 							</p>
 						</>
 					) : null}
-					<p className="mm-p">{levelWhy(fact)}</p>
+					{fact.title ? null : <p className="mm-p">{levelWhy(fact)}</p>}
 					<p className="mm-p">{tellLine(fact)}</p>
 					<div className="row g8 wrap-f mt16">
 						{fact.state === "wrong" ? (
