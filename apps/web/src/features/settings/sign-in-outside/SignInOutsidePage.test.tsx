@@ -338,10 +338,14 @@ describe("Sign-in from outside", () => {
 		await user.type(within(dialog).getByLabelText("Team name"), "example-team");
 		await press(user, "Continue", dialog);
 		await givePassword(user, "Cloudflare Access may ask neod who somebody is.");
+		const made = await screen.findByRole("dialog", {
+			name: "Copy this into Cloudflare Access",
+		});
+		// what Cloudflare's form needs beyond the values: without PKCE neod refuses the sign-in
 		expect(
-			await screen.findByRole("dialog", {
-				name: "Copy this into Cloudflare Access",
-			}),
+			within(made).getByText(
+				/switch PKCE on.*groups under OIDC Claims, not OIDC Scopes, one field per claim/,
+			),
 		).toBeTruthy();
 		expect(mocks.clientAddCloudflare).toHaveBeenLastCalledWith({
 			team: "example-team",

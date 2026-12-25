@@ -33,6 +33,7 @@ import {
 	WhoDialog,
 } from "./dialogs";
 import {
+	CLOUDFLARE_FORM,
 	OUTSIDE_SUB,
 	outsideOn,
 	STILL_THERE,
@@ -94,6 +95,7 @@ function Loaded({ status }: { status: Outside }) {
 		name: string;
 		id: string;
 		secret: string;
+		note?: string;
 	}>();
 	const [busy, setBusy] = useState(false);
 
@@ -522,7 +524,11 @@ function Loaded({ status }: { status: Outside }) {
 							{ summary: ["Cloudflare Access may ask neod who somebody is."] },
 						);
 						close();
-						setSecret({ name: "Cloudflare Access", ...made });
+						setSecret({
+							name: "Cloudflare Access",
+							note: CLOUDFLARE_FORM,
+							...made,
+						});
 						void reload();
 					}}
 				/>

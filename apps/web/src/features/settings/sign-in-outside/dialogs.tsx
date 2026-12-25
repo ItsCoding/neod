@@ -296,12 +296,15 @@ export function SecretDialog({
 	id,
 	secret,
 	issuer,
+	note,
 	onClose,
 }: {
 	name: string;
 	id: string;
 	secret: string;
 	issuer: string | null;
+	/** What the other side needs to be told besides these values. */
+	note?: string;
 	onClose: () => void;
 }) {
 	return (
@@ -323,6 +326,7 @@ export function SecretDialog({
 				{issuer ? (
 					<CopyBox label="Issuer" what="the issuer" text={issuer} />
 				) : null}
+				{note ? <p className="so-p">{note}</p> : null}
 				<Banner kind="info">
 					Lost it? Make a new secret. The old one stops working then.
 				</Banner>
