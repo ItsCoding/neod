@@ -845,6 +845,25 @@ export class TerminalRegistry {
 	}
 
 	/**
+	 * Asks the one computer a session is on, now: for a PTY that just ended there. A round that hangs on another computer
+	 * does not hold this up. A machine that is switched off is not asked.
+	 */
+	async look(target: string): Promise<void> {
+		if (isServerTarget(target)) return this.#askServer(target);
+		if (target !== "host") {
+			const targets = await this.#driver.targets?.().catch(() => undefined);
+			if (targets?.find((t) => t.id === target)?.state === "stopped") return;
+		}
+		const startedAt = this.#clock();
+		const known = this.#known();
+		// a container's shells live in neod: there is nothing to say about how it answers
+		const { changed } = await (ContainerId.safeParse(target).success
+			? this.#reconcileTarget(target, startedAt, known)
+			: this.#ask(target, startedAt, known));
+		if (changed) this.#changed();
+	}
+
+	/**
 	 * Brings the sessions in line with the host's: vanished ones end, unknown ones are adopted. Calls share the one in
 	 * flight; `fresh` is for a caller that knows something changed on the host just now (a PTY exited): the in-flight
 	 * list may predate that, so it waits for it and lists again.

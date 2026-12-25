@@ -355,7 +355,7 @@ export function registerTerminalWs(
 				silentTimer = setTimeout(() => {
 					if (mine !== generation) return;
 					registry.askAgain(current.target);
-					void registry.reconcile({ servers: current.target }).catch(() => {});
+					void registry.look(current.target).catch(() => {});
 				}, deps.silentAskMs ?? SILENT_ASK_MS);
 			}
 		};
@@ -377,7 +377,7 @@ export function registerTerminalWs(
 		// reconcile already in flight may predate the exit); a tmux detach or a dropped ssh leaves it alive.
 		const ptyExited = async (code: number | null) => {
 			exited = { code };
-			// The saved servers are waited for only when this session is on one: a slow one holds up no other tab.
+			// Only the computer this session is on is asked: a slow one holds up no other tab.
 			const target = registry.get(id)?.target ?? "";
 			const servers = isServerTarget(target) ? target : false;
 			clearTimeout(silentTimer);
@@ -390,7 +390,7 @@ export function registerTerminalWs(
 				send({ t: "lost" });
 			// any other status came from the computer itself: no reason to wait out what its silence set
 			else if (code !== null && servers) registry.askAgain(servers);
-			await registry.reconcile({ fresh: true, servers }).catch(() => {});
+			if (target) await registry.look(target).catch(() => {});
 			if (closed) return;
 			const current = registry.get(id);
 			if (!current || current.state === "ended") {
