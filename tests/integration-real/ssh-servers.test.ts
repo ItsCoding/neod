@@ -1,6 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -42,6 +49,10 @@ import {
 	type ServerHop,
 	serverSshArgs,
 } from "../../packages/host/src/remote/server-ssh.js";
+import {
+	followerArgs,
+	followerConfig,
+} from "../../packages/host/src/remote/shared-ssh.js";
 import { parseHostKey } from "../../packages/host/src/remote/ssh.js";
 import { STUB } from "./claude-plugin-common.js";
 import {
@@ -535,7 +546,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				runSecond(["userdel", "--remove", "--force", name]);
 		}, 120_000);
 
-		const driverFor = (ep: ServerEndpoint) => {
+		const driverFor = (ep: ServerEndpoint, dir = work) => {
 			const reports: ServerAuthReport[] = [];
 			const driver = createRealTerminal({
 				loginUser: LOGIN_USER,
@@ -562,7 +573,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					},
 					targets: async () => [],
 				},
-				pinnedKeyDir: work,
+				pinnedKeyDir: dir,
 				gates: createLoginGates(),
 			});
 			drivers.push(driver);
@@ -650,6 +661,138 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			expect(logins(runSecond, JUMP_ACCOUNT), raw(runSecond)).toEqual([]);
 			expect(logins(run, user), raw(run)).toEqual([]);
 		});
+
+		it.each(["password", "key", "key through a jump host"] as const)(
+			"a held server with %s: one sign-in for scripts, transcript reads and a tunnel, none by a call after a cut",
+			async (kind) => {
+				const user = account(`neodshared${kind.replace(/\W/g, "")}`);
+				const byKey = kind !== "password";
+				if (byKey)
+					runSecond([
+						"sh",
+						"-c",
+						`install -d -m 700 -o ${user} -g ${user} /home/${user}/.ssh && echo '${ownPublic}' > /home/${user}/.ssh/authorized_keys && chown ${user}:${user} /home/${user}/.ssh/authorized_keys && chmod 600 /home/${user}/.ssh/authorized_keys`,
+					]);
+				const taken = byKey ? "Accepted publickey" : "Accepted password";
+				const own = { kind: "key", privateKey: ownKey } as const;
+				const ep = !byKey
+					? passwordServer(user)
+					: kind === "key"
+						? endpoint({ user, signIn: own })
+						: endpoint({
+								user,
+								signIn: own,
+								address: addressOf(SECOND_NAME),
+								port: 22,
+								jump,
+							});
+				// a unix socket's path is short: the control socket and the tunnel's go under /tmp itself
+				const short = mkdtempSync("/tmp/neo-mux-test-");
+				const { driver } = driverFor(ep, short);
+				const hold = driver.holdServer?.(TARGET);
+				const run = (script: string, stdin?: string) => {
+					if (!driver.runScript) throw new Error("no runScript");
+					return driver.runScript({
+						target: TARGET,
+						script,
+						...(stdin === undefined ? {} : { stdin }),
+						savedServer: true,
+					});
+				};
+				try {
+					await hold?.connect();
+					const transcript = `.claude/projects/-home-${user}/${CLAUDE_SESSION}.jsonl`;
+					await run(
+						`mkdir -p "$HOME/.claude/projects/-home-${user}" && cat > "$HOME/${transcript}"`,
+						'{"type":"user"}\n',
+					);
+					// more at once than the connection has channels: they wait in line, none signs in
+					const many = await Promise.all(
+						Array.from({ length: 20 }, (_, i) => run(`echo ${i}`)),
+					);
+					expect(many.map((r) => r.stdout.trim())).toEqual(
+						Array.from({ length: 20 }, (_, i) => `${i}`),
+					);
+					const read = await driver.readClaudeTranscript?.({
+						target: TARGET,
+						path: transcript,
+						from: 0,
+						maxBytes: 1024,
+						savedServer: true,
+					});
+					expect(read?.bytes.toString("utf8")).toBe('{"type":"user"}\n');
+					await run('cat > "$HOME/sent"', "typed from neod");
+					expect(runSecond(["cat", `/home/${user}/sent`]).out).toContain(
+						"typed from neod",
+					);
+
+					const remoteSocket = `/tmp/neod-test-${user}.sock`;
+					await run(
+						`rm -f ${remoteSocket}; nohup perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die; my $c = $s->accept; print $c "pong\\n"' ${remoteSocket} >/dev/null 2>&1 & while [ ! -S ${remoteSocket} ]; do sleep 0.1; done`,
+					);
+					const localSocket = join(short, "t.sock");
+					const tunnel = await driver.openTunnel?.({
+						target: TARGET,
+						localSocket,
+						remoteSocket,
+						savedServer: true,
+					});
+					const answer = await new Promise<string>((resolve, reject) => {
+						const socket = connect(localSocket);
+						let said = "";
+						socket.on("data", (chunk) => {
+							said += chunk.toString("utf8");
+						});
+						socket.on("end", () => resolve(said));
+						socket.on("error", reject);
+					});
+					expect(answer).toBe("pong\n");
+					tunnel?.close();
+					await expectLogins(runSecond, user, [taken]);
+
+					// the connection is cut on the server: a call says so and signs in no second time
+					runSecond(["pkill", "-KILL", "-u", user]);
+					await expect(run("echo after")).rejects.toThrow();
+					await expectLogins(runSecond, user, [taken]);
+					// its holder signs in again, and the same calls work
+					await waitFor(
+						async () => {
+							try {
+								await hold?.connect();
+								return (await run("echo back")).stdout.trim() === "back";
+							} catch {
+								return false;
+							}
+						},
+						() => "the server to be back",
+					);
+					await expectLogins(runSecond, user, [taken, taken]);
+
+					hold?.release();
+					await driver.drain?.();
+					// no socket, no folder and no ssh of the connection stays
+					await waitFor(
+						() => readdirSync(short).length === 0,
+						() => `nothing left: ${readdirSync(short).join(", ")}`,
+					);
+					expect(
+						spawnSync("pgrep", ["-f", short], { encoding: "utf8" }).status,
+					).not.toBe(0);
+
+					// a follower without a master only runs the command that fails: it signs in nowhere
+					const config = join(short, "follow");
+					writeFileSync(config, followerConfig(join(short, "s")), {
+						mode: 0o600,
+					});
+					const follower = await runSsh("ssh", followerArgs(config, "true"));
+					expect(follower.code).toBe(255);
+					await expectLogins(runSecond, user, [taken, taken]);
+				} finally {
+					hold?.release();
+					rmSync(short, { recursive: true, force: true });
+				}
+			},
+		);
 
 		it.each(["no", "yes"] as const)(
 			"a wrong saved password fails once, whatever follows (KbdInteractiveAuthentication %s)",
