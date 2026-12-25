@@ -28,6 +28,7 @@ import {
 	FILES,
 	type GatewayNames,
 	internalUrl,
+	isServerTarget,
 	type Machine,
 	type MachinesEvent,
 	MOUNT_ROOT,
@@ -134,6 +135,7 @@ import { createClaudeBridge } from "./claude-view/bridge/services.js";
 import { EventHub } from "./claude-view/events.js";
 import { ClaudeNotifier, type Observation } from "./claude-view/notifier.js";
 import { NotifyLoop } from "./claude-view/notify-loop.js";
+import { ClaudeServers } from "./claude-view/servers.js";
 import { ClaudeViewService } from "./claude-view/service.js";
 import { TmuxSender } from "./claude-view/tmux-sender.js";
 import { CLOUDFLARE_API } from "./cloudflare/client.js";
@@ -2080,6 +2082,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => {
 			await claudeApprovals.stop();
 		});
+	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*` in the push loop.
+	let claudeServers: ClaudeServers | undefined;
+	const hubOf = (target: string) =>
+		isServerTarget(target) ? claudeServers?.hub : claudeEvents;
 	// The hook events of the neo plugin: one link per watched machine, held by the followers of that machine.
 	const claudeEvents =
 		deps.services?.claudeEvents ??
@@ -2163,9 +2169,33 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				approvalPending: (target, session) =>
 					claudeApprovals?.hasPending(target, session) ?? false,
 				confirmWaiting: (o) => confirmWaiting?.(o) ?? Promise.resolve(true),
+				serverName: (target) => claudeServers?.nameOf(target),
 			}),
-			roster: claudeView.roster,
-			...(claudeEvents ? { events: claudeEvents } : {}),
+			// a saved server has a roster and a hub of its own (`ClaudeServers`)
+			roster: {
+				get: (target, options) =>
+					(
+						(isServerTarget(target) && claudeServers?.roster) ||
+						claudeView.roster
+					).get(target, options),
+			},
+			...(claudeEvents
+				? {
+						events: {
+							acquire: (target, options) =>
+								hubOf(target)?.acquire(target, options) ?? (() => {}),
+							subscribe: (target, listener) =>
+								hubOf(target)?.subscribe(target, listener) ?? (() => {}),
+							hookState: (target, session) =>
+								hubOf(target)?.hookState(target, session),
+							transport: (target) => hubOf(target)?.transport(target) ?? "off",
+							pluginTrusted: (target) =>
+								hubOf(target)?.pluginTrusted(target) ?? null,
+							seen: (target) => hubOf(target)?.seen(target) ?? new Set(),
+						},
+					}
+				: {}),
+			server: (target) => claudeServers?.status(target),
 			// the push says the machine itself, so the title without it
 			sessions: () => {
 				const titles = terminal.titles();
@@ -2178,7 +2208,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				config.features.includes("terminal.vms") &&
 				terminalTargets?.userOf(target) !== undefined,
 			enabled: () =>
-				notify.deviceCount() > 0 && claudeKinds.some((k) => notify.eventOn(k)),
+				notify.deviceCount() > 0 &&
+				(claudeKinds.some((k) => notify.eventOn(k)) ||
+					// a dialog on a saved server is also the "needs you" push
+					(notify.eventOn("claude.approval") &&
+						claudeServers?.anyOn() === true)),
 			read: (options) => {
 				if (!driver.readClaudeTranscript)
 					throw new Error("This host cannot read transcripts");
@@ -2993,10 +3027,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						list: () => terminal.list(),
 						endTarget: (target) => {
 							serverFiles?.drop(target);
+							claudeServers?.drop(target);
 							terminal.endTarget(target);
 						},
 						closeTarget: (target) => {
 							serverFiles?.drop(target);
+							claudeServers?.drop(target);
 							terminal.closeTarget(target);
 						},
 						endKept: (target) => terminal.endKept(target),
@@ -3019,6 +3055,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.host.terminal.useResolver?.(
 			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
 		);
+		// Claude Code on saved servers, off until the owner switches it on for one.
+		if (deps.host.terminal.spawnServerScript) {
+			const created = new ClaudeServers({
+				db: deps.db,
+				clock: deps.clock,
+				store: sshServers.store,
+				connections: sshServers.connections,
+				driver: () => deps.host.terminal,
+				sessions: () => terminal.list(),
+			});
+			claudeServers = created;
+			app.addHook("onReady", async () => created.start());
+			app.addHook("onClose", async () => created.stop());
+		}
 	}
 	if (boxesParts) {
 		app.addHook("onReady", async () => boxesParts.start());
@@ -3416,6 +3466,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		lan,
 		boxes,
 		sshServers: sshServers?.service,
+		claudeServers,
 		hwcheck,
 		vscode,
 		claudeView,

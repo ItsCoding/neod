@@ -58,6 +58,10 @@ describe("what a saved server call can answer", () => {
 		expect(procedures.map(([name]) => name).sort()).toEqual([
 			"add",
 			"chooseKey",
+			"claude",
+			"claudeOff",
+			"claudeOn",
+			"claudeUpdate",
 			"get",
 			"installKey",
 			"list",
@@ -172,6 +176,9 @@ describe("who may call about saved servers", () => {
 		expect(asking.sort()).toEqual([
 			"add",
 			"chooseKey",
+			"claudeOff",
+			"claudeOn",
+			"claudeUpdate",
 			"installKey",
 			"remove",
 			"removePassword",

@@ -1,6 +1,7 @@
 import {
 	NeoError,
 	SshServerAddInput,
+	SshServerClaude,
 	SshServerIdInput,
 	SshServerInstallKeyInput,
 	SshServerKeyInput,
@@ -53,6 +54,16 @@ function serviceOf(ctx: Context) {
 	const service = ctx.services.sshServers;
 	if (!service)
 		throw new NeoError("UNAVAILABLE", "Saved servers are not available");
+	return service;
+}
+
+function claudeOf(ctx: Context) {
+	const service = ctx.services.claudeServers;
+	if (!service)
+		throw new NeoError(
+			"UNAVAILABLE",
+			"Claude Code is not available for saved servers on this host",
+		);
 	return service;
 }
 
@@ -129,4 +140,22 @@ export const sshServersRouter = router({
 		.input(SshServerRemoveInput)
 		.output(SshServerRemoveResult)
 		.mutation(({ ctx, input }) => serviceOf(ctx).remove(input, who(ctx))),
+
+	// "Claude Code" in a server's details: state and push only, off until the owner switches it on.
+	claude: act
+		.input(SshServerIdInput)
+		.output(SshServerClaude)
+		.query(({ ctx, input }) => claudeOf(ctx).view(input.id)),
+	claudeOn: critical
+		.input(SshServerIdInput)
+		.output(SshServerClaude)
+		.mutation(({ ctx, input }) => claudeOf(ctx).enable(input.id, who(ctx))),
+	claudeUpdate: critical
+		.input(SshServerIdInput)
+		.output(SshServerClaude)
+		.mutation(({ ctx, input }) => claudeOf(ctx).update(input.id, who(ctx))),
+	claudeOff: critical
+		.input(SshServerIdInput)
+		.output(SshServerClaude)
+		.mutation(({ ctx, input }) => claudeOf(ctx).disable(input.id, who(ctx))),
 });

@@ -1,9 +1,18 @@
-import type { Color, DeviceInfo, TerminalSession } from "@neo/shared";
+import type {
+	ClaudeProbe,
+	Color,
+	DeviceInfo,
+	TerminalSession,
+} from "@neo/shared";
 import { type TouchEvent, useEffect, useRef, useState } from "react";
 import { ColourDot } from "@/components/ColourDot";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import {
+	ClaudeStateChip,
+	claudeStateWords,
+} from "@/features/claude-view/ClaudeStateChip";
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { onResume } from "@/features/native/resume";
@@ -176,6 +185,7 @@ export function PhoneStatus({
 	unlisted,
 	colour,
 	target,
+	claudeState,
 }: {
 	/** The colour and the name of the session's target; nothing is shown without a colour. */
 	colour?: Color | undefined;
@@ -187,6 +197,8 @@ export function PhoneStatus({
 	size: { cols: number; rows: number };
 	fontSize: number;
 	onFontSize: (px: number) => void;
+	/** What Claude does in a session on a saved server; said in place of the size while the terminal is live. */
+	claudeState?: ClaudeProbe["state"];
 }) {
 	const { tone, text } = connection(socket, unlisted);
 	return (
@@ -201,9 +213,13 @@ export function PhoneStatus({
 				<span className={`trm-conn is-${tone}`}>{text}</span>
 			)}
 			<SessionAnswerTag session={session} />
-			<span className="trm-st-i mono">
-				{size.cols}×{size.rows}
-			</span>
+			{socket.state === "live" && claudeStateWords(claudeState) ? (
+				<ClaudeStateChip state={claudeState} />
+			) : (
+				<span className="trm-st-i mono">
+					{size.cols}×{size.rows}
+				</span>
+			)}
 			<span className="grow" />
 			<fieldset className="trm-fs" aria-label="Text size">
 				<button

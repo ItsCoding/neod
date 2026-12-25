@@ -337,6 +337,7 @@ export type {
 	ScopeCounters,
 	ScopeSnapshot,
 	ServerReportHandler,
+	ServerScriptOptions,
 	SessionPresence,
 	ShellPty,
 	SpawnRemoteOptions,

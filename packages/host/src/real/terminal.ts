@@ -1687,6 +1687,37 @@ export function createRealTerminal(
 			);
 		},
 
+		async spawnServerScript({ target, script, args }) {
+			const notAServer = () =>
+				new NeoError("INVALID", "Only a saved server takes this");
+			if (!SERVER_TARGET.test(target)) throw notAServer();
+			const ep = await endpointOf(target);
+			const server = ep.server;
+			if (!server) throw notAServer();
+			let held: SshFiles | undefined;
+			const child = await pipedProcess(ep, (files) => {
+				held = files;
+				const words = ["sh", "-c", script, "neo-script", ...(args ?? [])];
+				return sshArgsFor(ep, files, false, remoteCommand(...words));
+			});
+			const files = held as SshFiles;
+			const unproven = () =>
+				isServerFiles(files) && awaitsLogin(hopsOf(server), files);
+			const signedIn = isServerFiles(files)
+				? files.askpass?.signedIn
+				: undefined;
+			return {
+				...child,
+				...(signedIn ? { signedIn } : {}),
+				// as for a closed terminal (`release`): an ssh that was given a saved password and has no login yet runs on until it
+				// has one, or ssh or the sign-in limit ends it; ended now, a good password would count as refused (D5b)
+				kill() {
+					if (signedIn && unproven()) void signedIn.then(() => child.kill());
+					else child.kill();
+				},
+			};
+		},
+
 		async openSftp(target) {
 			if (!SERVER_TARGET.test(target))
 				throw new NeoError(
