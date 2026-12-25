@@ -221,6 +221,8 @@ export function createOidcClients(
 			change(by, "secret-changed", id, () => {
 				known(id);
 				secrets.put(SECRET_PREFIX + id, secret);
+				// an older one that still waited for Cloudflare must never replace this one
+				secrets.delete(SECRET_PREFIX + id + WAITING);
 				records.endClient(id);
 			});
 			return secret;

@@ -601,6 +601,48 @@ describe("a new secret", () => {
 		expect(stored(app.id)).not.toBe(app.secret);
 	});
 
+	test("neod stopped between storing a new secret and sending it: the overview says so", async () => {
+		const { app } = await made();
+		new SecretStore(db, dataKey, () => T0).put(
+			`app-login/client/${app.id}/next`,
+			"left-waiting",
+		);
+		expect(attention()).toHaveLength(1);
+		expect((await calls().cloudflareMethod())?.waiting).toBe(true);
+	});
+
+	test("a secret left waiting does not come back after one made by hand", async () => {
+		const { app } = await made();
+		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = false;
+		await sure().clientNewSecret({ id: app.id });
+		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = true;
+		// the login method is gone at Cloudflare and neod forgets it, then the app's secret is renewed by hand
+		fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
+		await calls().cloudflareForget();
+		const byHand = await sure().clientNewSecret({ id: app.id });
+		await setUp(app.id);
+		expect(mine()?.config?.client_secret).toBe(byHand.secret);
+	});
+
+	test("remove clicked twice removes once", async () => {
+		await made();
+		const both = ctx();
+		both.deps.auth.consumeCritical = () => {};
+		const caller = appRouter.createCaller(both).signInProvider;
+		await Promise.all([
+			caller.cloudflareRemove({}),
+			caller.cloudflareRemove({}),
+		]);
+		expect(added()).toHaveLength(0);
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.filter((a) => a.action === "signin.cloudflare.removed"),
+		).toHaveLength(1);
+	});
+
 	test("an app set up by hand shows its secret as before", async () => {
 		const app = await addCloudflare();
 		const answer = await sure().clientNewSecret({ id: app.id });

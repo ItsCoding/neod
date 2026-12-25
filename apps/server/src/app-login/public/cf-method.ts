@@ -1,6 +1,7 @@
 import {
 	type AttentionItem,
 	CF_METHOD_RIGHT,
+	CF_METHOD_RIGHT_MISSING,
 	type CfApplication,
 	type CfApplications,
 	type CfMethodStatus,
@@ -30,8 +31,13 @@ import {
 	readCloudflareSettings,
 } from "../../cloudflare/settings.js";
 import type { Db } from "../../db/open.js";
-import { oidcClient, setting } from "../../db/schema.js";
-import { type By, isCloudflare, type OidcClients } from "./clients.js";
+import { oidcClient, sealedSecret, setting } from "../../db/schema.js";
+import {
+	type By,
+	isCloudflare,
+	type OidcClients,
+	waitingSecretName,
+} from "./clients.js";
 
 // The login method neod makes in the owner's Cloudflare account, for the app "Cloudflare" of the sign-in from outside.
 // neod writes one entry only: the one whose id it stored when it asked Cloudflare to make it, and only while that entry
@@ -92,15 +98,15 @@ function readStored(db: Db): Stored | null {
 	return parsed.data;
 }
 
+/** What a 401 or 403 of Cloudflare becomes; a window shows it whole. */
+const REFUSED = `Cloudflare refused it: the key may not do this. ${CF_METHOD_RIGHT}`;
+
 /** A refused or lost call in neod's own words. */
 function said(error: unknown): NeoError {
 	if (error instanceof NeoError) return error;
 	if (!(error instanceof CloudflareError)) throw error;
 	if (error.status === 401 || error.status === 403)
-		return new NeoError(
-			"FORBIDDEN",
-			`Cloudflare refused it: the key may not do this. ${CF_METHOD_RIGHT}`,
-		);
+		return new NeoError("FORBIDDEN", REFUSED);
 	return new NeoError(
 		"UNAVAILABLE",
 		error.status === 0
@@ -309,7 +315,12 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			};
 		} catch (error) {
 			if (!(error instanceof NeoError)) throw error;
-			return { ...known, state: "unknown", problem: error.message };
+			// reading needs no right of its own beyond those neod asks for
+			const problem =
+				error.message === REFUSED
+					? "Cloudflare refused neod’s key."
+					: error.message;
+			return { ...known, state: "unknown", problem };
 		}
 	}
 
@@ -458,6 +469,9 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		if (!deps.host())
 			throw new NeoError("CONFLICT", "Put the sign-in page online first.");
 		await access(["access_org_read"], async (d) => {
+			// another click may have changed what is stored while this one waited
+			if (readStored(db)?.idpId !== id)
+				throw new NeoError("CONFLICT", "It changed meanwhile: look again.");
 			sameAccount(made, d.accountId);
 			const entry = await getEntry(d, id);
 			if (!entry)
@@ -511,22 +525,28 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			});
 		} catch (error) {
 			if (!(error instanceof NeoError)) throw error;
+			const problem =
+				error.message === REFUSED ? CF_METHOD_RIGHT_MISSING : error.message;
 			const now = readStored(db);
-			if (now) save({ ...now, problem: error.message });
-			return { applied: false, problem: error.message };
+			if (now) save({ ...now, problem });
+			return { applied: false, problem };
 		}
 		return { applied: true, problem: null };
 	}
 
 	async function remove(takeOver: boolean, by: By): Promise<void> {
-		const made = readStored(db);
-		if (!made)
+		const before = readStored(db);
+		if (!before)
 			throw new NeoError(
 				"CONFLICT",
 				"neod did not make a login method: it removes only its own.",
 			);
-		unless(holdOf(made) !== null, takeOver);
+		unless(holdOf(before) !== null, takeOver);
 		await access(["access_org_read"], async (d) => {
+			// read again: a click before this one may have removed it
+			const made = readStored(db);
+			if (!made) return;
+			unless(holdOf(made) !== null, takeOver);
 			sameAccount(made, d.accountId);
 			const id =
 				made.idpId ?? (await listEntries(d)).find((e) => askedFor(e, made))?.id;
@@ -567,8 +587,6 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		changeSecret,
 		remove,
 		forget,
-		/** Whether neod keeps this app's secret at Cloudflare too. */
-		keeps: (clientId: string) => readStored(db)?.clientId === clientId,
 	};
 }
 
@@ -593,7 +611,14 @@ export function loginMethodAttention(db: Db): AttentionItem[] {
 		.where(eq(setting.key, CF_METHOD_KEY))
 		.get();
 	const made = Stored.safeParse(row?.value);
-	if (!made.success || made.data.problem === null) return [];
+	if (!made.success) return [];
+	// a waiting secret says it too: neod may have stopped before it could write down why
+	const waits = db
+		.select({ name: sealedSecret.name })
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, waitingSecretName(made.data.clientId)))
+		.get();
+	if (!waits && made.data.problem === null) return [];
 	const app = db
 		.select({ id: oidcClient.id })
 		.from(oidcClient)

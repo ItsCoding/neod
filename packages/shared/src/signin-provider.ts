@@ -159,6 +159,10 @@ export const CLOUDFLARE_DECIDES =
 export const CF_METHOD_RIGHT =
 	"This needs one more right on neod’s Cloudflare key: Account > Access: Identity Providers: Edit. Add it in Cloudflare where you made the key (My Profile, API Tokens, or Manage account, Account API tokens). With it the key can add, change and delete every login method of your account; neod touches only the one it made. If Cloudflare still refuses, it wants Account > Access: Organizations, Identity Providers, and Groups: Edit, which also lets the key change your Zero Trust organisation’s settings and your Access groups. You can take the right away again afterwards: only Repair, a new secret and Remove need it.";
 
+/** The same in a line, for the notice that stays. */
+export const CF_METHOD_RIGHT_MISSING =
+	"Cloudflare refused it: neod’s key lacks Account > Access: Identity Providers: Edit. Repair says how to add it.";
+
 export const CF_METHOD_STATES = [
 	"not-set-up",
 	/** neod made it and it holds neod's values (the secret cannot be read back). */
