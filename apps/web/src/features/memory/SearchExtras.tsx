@@ -6,8 +6,9 @@ import { FactTags } from "./fact-parts";
 import type { FactRow } from "./facts-api";
 import { factCount, KINDS } from "./facts-model";
 import { plural } from "./model";
+import { usePageList } from "./pages/queries";
 import { SafeText, visible, wordMarks } from "./safe-text";
-import type { ChatHit } from "./use-search";
+import type { ChatHit, PageHit } from "./use-search";
 
 /** How many facts stand above the conversations before "more" is asked for. */
 const SHOWN = 4;
@@ -53,13 +54,65 @@ function FactHit({
 	);
 }
 
-/** Facts and Assistant chats that match, above the conversations. */
+/** Pages neod wrote that match: the best paragraph of each, and each leads to its note. */
+function PageHits({
+	pages,
+	projects,
+}: {
+	pages: PageHit[];
+	projects: readonly MemoryProjectSummary[];
+}) {
+	// a hit does not say which project its page is of; the list of pages does
+	const list = usePageList(true).data;
+	const projectName = (page: string) => {
+		const of = list?.find((p) => p.id === page)?.project;
+		return projects.find((p) => p.id === of)?.name ?? "";
+	};
+	return (
+		<>
+			<p className="mm-count">{plural(pages.length, "page")}</p>
+			<div className="card mm-hits mm-gap">
+				{pages.map((hit) => (
+					<a
+						className="mm-hit"
+						key={hit.page}
+						data-map-id={hit.page}
+						href={`/notes/${hit.noteId}`}
+					>
+						<div className="mm-hit-title">
+							<bdi>{visible(hit.title ?? "Untitled")}</bdi>
+						</div>
+						<div className="mm-hit-h">
+							<span className="mm-kind">
+								<Icon name="notebook" size="sm" />
+								Page
+							</span>
+							<bdi className="mm-hit-p">{visible(projectName(hit.page))}</bdi>
+						</div>
+						<div className="mm-hit-t" dir="auto">
+							<SafeText
+								text={hit.best.text}
+								marks={hit.best.marks}
+								flat=" "
+								links={false}
+							/>
+						</div>
+					</a>
+				))}
+			</div>
+		</>
+	);
+}
+
+/** Pages, facts and Assistant chats that match, above the conversations. */
 export function SearchExtras({
+	pages,
 	facts,
 	chats,
 	projects,
 	words,
 }: {
+	pages: PageHit[];
 	facts: FactRow[];
 	chats: ChatHit[];
 	projects: readonly MemoryProjectSummary[];
@@ -72,6 +125,7 @@ export function SearchExtras({
 			: (projects.find((p) => p.id === id)?.name ?? "");
 	return (
 		<>
+			{pages.length > 0 ? <PageHits pages={pages} projects={projects} /> : null}
 			{facts.length > 0 ? (
 				<>
 					<p className="mm-count">{factCount(facts.length)}</p>

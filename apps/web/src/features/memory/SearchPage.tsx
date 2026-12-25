@@ -228,6 +228,7 @@ function Results() {
 		</>
 	);
 
+	const pages = results.pages ?? [];
 	const facts = results.facts ?? [];
 	const chats = results.chats ?? [];
 	const notes = results.notes ?? [];
@@ -237,6 +238,7 @@ function Results() {
 	// what none of the words stands in is kept apart: it is only the nearest neod has
 	const half = (near: boolean) => ({
 		conversations: conversations.filter((c) => isNear(c) === near),
+		pages: pages.filter((p) => (p.best.marks.length === 0) === near),
 		facts: facts.filter((f) => !!f.nearest === near),
 		chats: chats.filter((c) => isNear(c) === near),
 	});
@@ -244,16 +246,25 @@ function Results() {
 	const near = half(true);
 	const listed = ({
 		conversations: some,
+		pages: written,
 		facts: of,
 		chats: from,
 	}: typeof exact) => (
 		<>
-			<SearchExtras facts={of} chats={from} projects={projects} words={words} />
+			<SearchExtras
+				pages={written}
+				facts={of}
+				chats={from}
+				projects={projects}
+				words={words}
+			/>
 			{some.length > 0 ? <Conversations conversations={some} /> : null}
 		</>
 	);
 
-	if (conversations.length + facts.length + chats.length + noted === 0)
+	const found =
+		conversations.length + pages.length + facts.length + chats.length + noted;
+	if (found === 0)
 		return (
 			<>
 				{note}
@@ -283,8 +294,7 @@ function Results() {
 	]
 		.filter(([total, shown]) => Number(total ?? 0) > Number(shown))
 		.map(([total, , word]) => plural(Number(total), String(word)));
-	const anyNear =
-		near.conversations.length + near.facts.length + near.chats.length > 0;
+	const anyNear = Object.values(near).some((of) => of.length > 0);
 	return (
 		<>
 			{note}

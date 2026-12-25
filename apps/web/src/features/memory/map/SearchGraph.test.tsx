@@ -176,6 +176,50 @@ describe("the graph beside a search", () => {
 		);
 	});
 
+	// which project a page is of, and so which group holds it, comes from the list of pages
+	test("a page among the results opens the group of its project", async () => {
+		holder.use = fixtureSource(
+			fixtureDots({ projects: 4, facts: 200, conversations: 30, pages: 2 }),
+		);
+		api.memory.search.mutate.mockResolvedValue({
+			conversations: [],
+			pages: [
+				{
+					page: "g0x0",
+					noteId: "note00000000",
+					title: "How the list sorts",
+					best: { text: "sort by date", marks: [[0, 4]] },
+				},
+			],
+			rebuilding: false,
+		});
+		api.memory.pages.list.query.mockResolvedValue([
+			{
+				id: "g0x0",
+				noteId: "note00000000",
+				kind: "project",
+				project: "p0",
+				title: "How the list sorts",
+				paragraphs: 1,
+				sources: 1,
+				open: 0,
+				changedAt: Date.UTC(2026, 11, 20),
+			},
+		]);
+		const user = userEvent.setup();
+		renderMemory("/memory");
+		await canvas();
+		const row = await screen.findByRole("link", { name: /How the list sorts/ });
+		await waitFor(() => expect(api.memory.pages.list.query).toHaveBeenCalled());
+		expect(await followed(user, row)).toBe(false);
+		expect(row.getAttribute("aria-current")).toBe("true");
+		await waitFor(() =>
+			expect(document.querySelector(".mm-gstatus")?.textContent).toContain(
+				"garden-planner is open",
+			),
+		);
+	});
+
 	test("another search lets go of the chosen result", async () => {
 		const user = userEvent.setup();
 		renderMemory("/memory");

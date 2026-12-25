@@ -69,7 +69,24 @@ test("switch on, write, take a paragraph over, the map, and forget the project",
 		"memory.pages.list?input=%7B%7D",
 	);
 	const noteId = pages.find((p) => p.kind === "project")?.noteId ?? "";
-	await gotoApp(page, `/notes/${noteId}`);
+
+	// Memory's search finds what neod wrote, and the hit leads to the note; asked again until the index has it
+	await expect(async () => {
+		await gotoApp(page, "/memory");
+		const memory = appFrame(page, "memory");
+		await memory
+			.getByRole("searchbox", { name: "Search everything" })
+			.fill("rounded once");
+		await expect(
+			memory.locator(`a.mm-hit[href="/notes/${noteId}"]`),
+		).toContainText(PARAGRAPHS[0], { timeout: 5_000 });
+	}).toPass({ timeout: 60_000 });
+	// with the graph beside the results the first press shows the page's dot, the second opens it
+	const hit = appFrame(page, "memory").locator(
+		`a.mm-hit[href="/notes/${noteId}"]`,
+	);
+	await hit.click();
+	if ((await hit.getAttribute("aria-current")) === "true") await hit.click();
 	const notes = appFrame(page, "notes");
 	const text = notes.getByRole("textbox", { name: "Note text" });
 	await expect(text).toContainText(PARAGRAPHS[0]);

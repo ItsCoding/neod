@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { Segmented } from "@/components/ui/segmented";
 import { errorText } from "@/lib/errors";
+import { usePageList } from "../pages/queries";
 import { useSearch } from "../search-store";
 import { useSearchResults } from "../use-search";
 import type { EngineScene } from "./engine";
@@ -29,22 +30,24 @@ import "./map.css";
 /** What the search found that has a dot; null while nothing is typed. Assistant chats have none. */
 function useFound(): Found[] | null {
 	const typed = useSearch().q.trim() !== "";
-	const { conversations, facts, isPending } = useSearchResults();
+	const { conversations, facts, pages, isPending } = useSearchResults();
+	// a hit of a page says neither its project nor its date: the list of pages does
+	const list = usePageList((pages?.length ?? 0) > 0).data;
 	const key = JSON.stringify([
 		conversations.map((c) => [c.session, c.project, c.at]),
 		(facts ?? []).map((f) => [f.id, f.project, f.happenedAt]),
+		(pages ?? []).map(({ page }) => {
+			const of = list?.find((p) => p.id === page);
+			return [page, of?.project ?? null, of?.changedAt ?? 0];
+		}),
 	]);
-	const found = useMemo(() => {
-		const [talks, notes] = JSON.parse(key) as [
-			[string, string | null, number][],
-			[string, string | null, number][],
-		];
-		return [...talks, ...notes].map(([id, project, date]) => ({
-			id,
-			project,
-			date,
-		}));
-	}, [key]);
+	const found = useMemo(
+		() =>
+			(JSON.parse(key) as [string, string | null, number][][])
+				.flat()
+				.map(([id, project, date]) => ({ id, project, date })),
+		[key],
+	);
 	return typed && !isPending ? found : null;
 }
 

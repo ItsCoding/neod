@@ -8,6 +8,9 @@ import { requestOf, useSearch } from "./search-store";
 export type ChatHit = NonNullable<
 	RouterOutputs["memory"]["search"]["chats"]
 >[number];
+export type PageHit = NonNullable<
+	RouterOutputs["memory"]["search"]["pages"]
+>[number];
 
 const TYPING_MS = 250;
 const LOADING_MS = 3_000;
@@ -65,6 +68,8 @@ export function useSearchResults() {
 		conversations: query.data?.pages.flatMap((p) => p.conversations) ?? [],
 		facts: first?.facts,
 		chats: first?.chats,
+		/** Pages neod wrote, the best paragraph of each: with the first page, as the facts are. */
+		pages: first?.pages,
 		/** All hits there are, of which the page may hold only the best. */
 		total: first?.total,
 		factsTotal: first?.factsTotal,

@@ -221,6 +221,55 @@ describe("search", () => {
 		expect(await button("Clear search")).toBeDefined();
 	});
 
+	test("pages neod wrote are a group of their own, and lead to their note", async () => {
+		api.memory.search.mutate.mockResolvedValue({
+			...page([]),
+			pages: [
+				{
+					page: "pg-pump",
+					noteId: "n-pump",
+					title: "The pump",
+					best: { text: "The pump runs at night.", marks: [[4, 8]] },
+				},
+				{
+					page: "pg-two",
+					noteId: "n-two",
+					title: null,
+					best: { text: "A pump of another kind.", marks: [[2, 6]] },
+				},
+			],
+		});
+		setSearch({ q: "pump" });
+		renderMemory("/memory");
+		expect(await text("2 pages")).toBeDefined();
+		const first = screen.getByRole("link", { name: /The pump/ });
+		expect(first.getAttribute("href")).toBe("/notes/n-pump");
+		expect(first.querySelector("mark")?.textContent).toBe("pump");
+		const untitled = screen.getByRole("link", { name: /Untitled/ });
+		expect(untitled.getAttribute("href")).toBe("/notes/n-two");
+		// pages alone are something found
+		expect(screen.queryByText("Nothing found")).toBeNull();
+		expect(screen.queryByText("Not an exact match")).toBeNull();
+	});
+
+	test("a page found by meaning alone stands with the nearest", async () => {
+		api.memory.search.mutate.mockResolvedValue({
+			...page([]),
+			pages: [
+				{
+					page: "pg-pump",
+					noteId: "n-pump",
+					title: "Water",
+					best: { text: "It runs at night.", marks: [] },
+				},
+			],
+		});
+		setSearch({ q: "pump" });
+		renderMemory("/memory");
+		expect(await text("Not an exact match")).toBeDefined();
+		expect(await text("1 page")).toBeDefined();
+	});
+
 	test("while the index is rebuilt it says so", async () => {
 		api.memory.search.mutate.mockResolvedValue({
 			...page([9]),
