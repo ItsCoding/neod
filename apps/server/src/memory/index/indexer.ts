@@ -33,6 +33,8 @@ const RATE_PIECES = 500;
 const ESTIMATE_AFTER = 200;
 /** A rebuild needs the live index's bytes times this free beside it. */
 const REBUILD_ROOM = 1.3;
+/** While documents wait, listing them again after a change takes no more than one part in so many of the time. */
+const WALK_SHARE = 20;
 
 type Reply = WorkerReply & { ok: true };
 type Counts = { meaning: number; unembedded: number };
@@ -145,16 +147,56 @@ export function createIndexer(deps: {
 	const counts: Record<Generation, Counts> = { live: NONE, next: NONE };
 	/** While a rebuild is under way: how far the new index has each session. */
 	let next: Map<string, number> | null = null;
-	/** The facts and chats each generation holds, and what there is, as looked up last. */
+	/** The facts and chats each generation holds. */
 	const inLive = new Map<string, IndexDoc>();
 	const inNext = new Map<string, IndexDoc>();
-	let listed: Map<string, IndexDoc> | undefined;
-	const docs = () => {
-		listed ??= new Map(
+	/**
+	 * What there is to do with them, worked out by one look at all of them and then taken one by one: `stale`, what goes out;
+	 * `live` and `next`, what each generation lacks, the next one at the end. Not stored: after a restart the first look
+	 * makes it again from the database and what the index holds. Undefined: what the index holds changed as a whole.
+	 */
+	let work:
+		| { stale: Map<string, string>; live: IndexDoc[]; next: IndexDoc[] }
+		| undefined;
+	/** Something was added, changed or went since the last look. */
+	let dirty = true;
+	let lookAfter = 0;
+
+	function look() {
+		const from = performance.now();
+		dirty = false;
+		const is = new Map(
 			(deps.docs?.list() ?? []).map((doc) => [doc.session, doc]),
 		);
-		return listed;
-	};
+		const stale = new Map<string, string>();
+		for (const held of [inLive, inNext])
+			for (const { session, project, version } of held.values()) {
+				const now = is.get(session);
+				if (now?.version !== version || now.project !== project)
+					stale.set(session, project);
+			}
+		const all = [...is.values()].reverse();
+		const lacking = (held: Map<string, IndexDoc>) =>
+			all.filter(({ session }) => !held.has(session) || stale.has(session));
+		work = { stale, live: lacking(inLive), next: lacking(inNext) };
+		lookAfter =
+			performance.now() + (WALK_SHARE - 1) * (performance.now() - from);
+		return work;
+	}
+
+	/**
+	 * The work, listed anew when something changed. While much waits that is not after every change: the looks would take
+	 * more of the time than the work. What the owner deletes is asked for at once (`forget`, `remove`).
+	 */
+	function todo() {
+		if (!work) return look();
+		if (!dirty) return work;
+		const waits =
+			work.stale.size > 0 ||
+			work.live.length > 0 ||
+			(next !== null && work.next.length > 0);
+		return waits && performance.now() < lookAfter ? work : look();
+	}
 	const gone = new Set<string>();
 	const failures = new Map<string, number>();
 	const aside = new Set<string>();
@@ -217,6 +259,7 @@ export function createIndexer(deps: {
 		next = null;
 		inLive.clear();
 		inNext.clear();
+		work = undefined;
 		counts.live = NONE;
 		counts.next = NONE;
 		snapshot = null;
@@ -269,6 +312,7 @@ export function createIndexer(deps: {
 				if (isDoc(session))
 					held.set(session, { session, project, version: last });
 		}
+		work = undefined;
 		const stale = new Map(
 			entries
 				// facts and chats are compared by their number, in every step
@@ -398,22 +442,14 @@ export function createIndexer(deps: {
 
 	/** Takes out the facts and chats that changed or went. True: something was. To be run `alone`. */
 	async function forgetOutdated(): Promise<boolean> {
-		const now = docs();
-		const stale = new Map<string, string>();
-		for (const held of [inLive, inNext])
-			for (const { session, project, version } of held.values()) {
-				const is = now.get(session);
-				if (is?.version !== version || is.project !== project)
-					stale.set(session, project);
-			}
+		const { stale } = todo();
 		if (!stale.size) return false;
-		await removeFromIndex(
-			[],
-			[...stale].map(([session, project]) => ({ session, project })),
-		);
-		for (const session of stale.keys()) {
+		const list = [...stale].map(([session, project]) => ({ session, project }));
+		await removeFromIndex([], list);
+		for (const { session } of list) {
 			inLive.delete(session);
 			inNext.delete(session);
+			stale.delete(session);
 		}
 		return true;
 	}
@@ -421,9 +457,15 @@ export function createIndexer(deps: {
 	/** Gives the index one fact or chat it does not hold. True: there was one. */
 	async function missing(to: Generation): Promise<boolean> {
 		const held = to === "live" ? inLive : inNext;
-		const doc = [...docs().values()].find(
-			(d) => !held.has(d.session) && !aside.has(d.session),
-		);
+		const { stale, [to]: list } = todo();
+		// a change came in since the step began: what is outdated goes first
+		if (stale.size) return true;
+		// taken in by now, or given up on
+		let doc = list.at(-1);
+		while (doc && (held.has(doc.session) || aside.has(doc.session))) {
+			list.pop();
+			doc = list.at(-1);
+		}
 		if (!doc || !deps.docs) return false;
 		const { read } = deps.docs;
 		await alone(async () => {
@@ -530,8 +572,7 @@ export function createIndexer(deps: {
 		if (
 			rebuilt &&
 			counts.next.unembedded === 0 &&
-			!all.some((s) => usable(s) && s.rows > (rebuilt.get(s.id) ?? 0)) &&
-			[...docs().keys()].every((id) => inNext.has(id) || aside.has(id))
+			!all.some((s) => usable(s) && s.rows > (rebuilt.get(s.id) ?? 0))
 		) {
 			await alone(async () => {
 				// a removal meanwhile may have thrown the index away
@@ -544,6 +585,7 @@ export function createIndexer(deps: {
 				inLive.clear();
 				for (const [id, doc] of inNext) inLive.set(id, doc);
 				inNext.clear();
+				work = undefined;
 			});
 			return true;
 		}
@@ -587,7 +629,8 @@ export function createIndexer(deps: {
 	let timer: NodeJS.Timeout | undefined;
 
 	async function run() {
-		listed = undefined;
+		// a chat grows without a word: looked for again with every run
+		dirty = true;
 		while (!stopped) {
 			let more: boolean;
 			try {
@@ -668,12 +711,14 @@ export function createIndexer(deps: {
 			wake();
 		},
 		changed() {
-			listed = undefined;
+			dirty = true;
 			wake();
 		},
 		async forget() {
-			listed = undefined;
-			await alone(forgetOutdated);
+			await alone(() => {
+				work = undefined;
+				return forgetOutdated();
+			});
 			wake();
 		},
 		async remove({ projects, sessions: list }) {
@@ -681,7 +726,7 @@ export function createIndexer(deps: {
 			for (const session of list) gone.add(session.id);
 			await alone(async () => {
 				// the facts of what goes are out of the database by now: out of the index before this returns
-				listed = undefined;
+				work = undefined;
 				await forgetOutdated();
 				const deleted = await removeFromIndex(
 					// the notes of a project stand in a file of their own, which goes with it
@@ -691,6 +736,7 @@ export function createIndexer(deps: {
 				for (const held of [inLive, inNext])
 					for (const { session, project } of held.values())
 						if (projects.map(notesDocs).includes(project)) held.delete(session);
+				work = undefined;
 				if (!deleted || !projects.length) return;
 				// a project's pieces went as a whole: what of it is still stored is read again
 				for (const s of sessions())
@@ -722,6 +768,7 @@ export function createIndexer(deps: {
 				counts.next = NONE;
 				next = new Map();
 				inNext.clear();
+				work = undefined;
 			});
 			wake();
 		},

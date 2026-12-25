@@ -833,6 +833,70 @@ describe("facts and chats", () => {
 		expect(await found(again.client, "nginx")).toEqual(all);
 	});
 
+	/** So many facts, each with a word of its own. */
+	const many = (count: number) => {
+		items.clear();
+		for (let i = 0; i < count; i++)
+			items.set(`fact_${i}`, {
+				project: "_facts",
+				version: 1,
+				texts: [`shed number ${i}`],
+			});
+	};
+
+	it("are not all looked through for each one that is taken in", async () => {
+		const count = 300;
+		many(count);
+		let looked = 0;
+		const counted = {
+			...docs,
+			list: () =>
+				docs.list().map(({ session, ...rest }) => ({
+					...rest,
+					get session() {
+						looked++;
+						return session;
+					},
+				})),
+		};
+		await run({ docs: counted });
+		expect(calls.filter((c) => c.op === "add")).toHaveLength(count);
+		expect(looked).toBeLessThan(count * 20);
+	});
+
+	it("take in what changes while many of them wait", async () => {
+		many(60);
+		let made: ReturnType<typeof make> | undefined;
+		let reads = 0;
+		const changing = {
+			...docs,
+			read(session: string) {
+				// after some are in: one of them is rewritten, one is deleted and one is new
+				if (++reads === 20) {
+					items.set("fact_0", {
+						project: "_facts",
+						version: 2,
+						texts: ["cellar number 0"],
+					});
+					items.delete("fact_1");
+					items.set("fact_new", {
+						project: "_facts",
+						version: 1,
+						texts: ["attic number 0"],
+					});
+					made?.indexer.changed();
+				}
+				return docs.read(session);
+			},
+		};
+		made = make({ docs: changing });
+		made.indexer.start();
+		await made.indexer.settled();
+		expect(await found(made.client, "cellar")).toEqual(["cellar number 0"]);
+		expect(await found(made.client, "attic")).toEqual(["attic number 0"]);
+		expect(await found(made.client, "shed")).toHaveLength(58);
+	});
+
 	it("a deleted one goes at once when asked, also while the disk is full", async () => {
 		let full = false;
 		const places = { ...h.places, low: async () => full };
