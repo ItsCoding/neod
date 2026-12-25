@@ -204,9 +204,7 @@ export function FilterPanel({
 				<select
 					aria-label="Value"
 					className="control"
-					onChange={(event) =>
-						replace({ ...row, value: event.target.value })
-					}
+					onChange={(event) => replace({ ...row, value: event.target.value })}
 					value={row.value === "repeat" ? "repeat" : "reminder"}
 				>
 					<option value="reminder">a reminder</option>

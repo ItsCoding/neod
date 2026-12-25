@@ -28,6 +28,8 @@ import {
 	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbReminders,
+	type NotesDbReminderTimeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTickInput,
@@ -76,6 +78,19 @@ export class FakeNotesDbApi implements NotesDbApi {
 	rev = 1;
 	calls: { name: string; input: unknown }[] = [];
 	failNext = new Map<string, Error>();
+	/** What `reminders` answers. */
+	remindersNow = { dayTime: "09:00", devices: 1, on: true };
+	async reminders(): Promise<NotesDbReminders> {
+		this.record("reminders", null);
+		return { ...this.remindersNow, timeZone: this.zone };
+	}
+	async setReminderTime(
+		input: NotesDbReminderTimeInput,
+	): Promise<NotesDbReminders> {
+		this.record("setReminderTime", input);
+		this.remindersNow = { ...this.remindersNow, dayTime: input.time };
+		return { ...this.remindersNow, timeZone: this.zone };
+	}
 	/** While set, a change waits for it. */
 	holding: Promise<void> | null = null;
 	/** How far the server's clock is ahead of the device's. */

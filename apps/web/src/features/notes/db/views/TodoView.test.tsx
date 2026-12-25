@@ -379,8 +379,18 @@ describe("a list without done or due", () => {
 			screen.getByRole("button", { name: "Show the list" }),
 		);
 		await screen.findByRole("region", { name: /^Today 1/ });
-		expect(api.schema.roles).toEqual(schema.roles);
-		expect(api.commands().map((c) => c.op)).toEqual(["role.set", "role.set"]);
+		const added = api.schema.columns.find((c) => c.type === "reminder");
+		expect(added?.name).toBe("Reminder");
+		expect(api.schema.roles).toEqual({
+			...schema.roles,
+			reminder: { column: added?.id },
+		});
+		expect(api.commands().map((c) => c.op)).toEqual([
+			"column.add",
+			"role.set",
+			"role.set",
+			"role.set",
+		]);
 	});
 
 	it("asks again when the column for done is deleted", async () => {

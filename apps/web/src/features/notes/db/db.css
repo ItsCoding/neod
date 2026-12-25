@@ -837,6 +837,10 @@ button.db-sum:hover {
 button.db-field-v:hover {
 	background: var(--hover);
 }
+.db-field:has(> .is-inline) {
+	grid-template-columns: minmax(0, 1fr);
+	align-items: start;
+}
 .db-field-empty {
 	color: var(--fg-3);
 }

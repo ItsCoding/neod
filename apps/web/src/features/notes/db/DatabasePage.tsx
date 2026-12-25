@@ -1,5 +1,6 @@
 // The page of a database below its title: the views, the table and the editor of the cell that is open.
 import {
+	asDate,
 	type DbColumn,
 	type DbCommand,
 	type DbEntry,
@@ -8,7 +9,10 @@ import {
 	type DbSort,
 	type DbView,
 	dayOfInstant,
+	dbDone,
 	dbDueColumn,
+	dbReminderColumn,
+	isDone,
 	type JsonValue,
 	NOTES_DB_LIMITS,
 	type NoteNode,
@@ -73,6 +77,7 @@ import { OwnText } from "./OwnText";
 import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
+import { ReminderEditor } from "./ReminderEditor";
 import { sayLost } from "./say-unsaved";
 import type { DbSnapshot } from "./store";
 import { PART } from "./store";
@@ -773,7 +778,9 @@ export function DatabasePage({
 				toast,
 				typed.what,
 				why,
-				typed.type === "date" ? undefined : typed.text,
+				typed.type === "date" || typed.type === "reminder"
+					? undefined
+					: typed.text,
 			);
 		}
 	}, [db, id, store, toast]);
@@ -1839,6 +1846,36 @@ export function DatabasePage({
 							: undefined
 					}
 					onPrevious={steps && steps.at > 0 ? () => void step(-1) : undefined}
+					inline={(column, of) => {
+						if (column.type !== "reminder" || readOnly) return null;
+						const due = dbDueColumn(schema);
+						const done = dbDone(schema);
+						const ref = { entry: of.id, column: column.id };
+						return (
+							<ReminderEditor
+								blocked={!db.online}
+								column={column}
+								done={done.ok && isDone(done, of)}
+								due={due ? asDate(of.values[due.id]) : null}
+								entry={of}
+								key={`${of.id}:${column.id}`}
+								keptKey={`${id}:${cellKey(ref)}`}
+								keptOf={{
+									databaseId: id,
+									what: `${column.name} of ${of.title}`,
+									entry: of.id,
+									column: column.id,
+									type: column.type,
+								}}
+								lost={db.gone(of.id) || of.deletedAt !== null}
+								ruling={dbReminderColumn(schema)?.id === column.id}
+								save={(value, refused) => set(ref, value, refused)}
+								timeZone={db.timeZone}
+								today={today}
+								value={of.values[column.id]}
+							/>
+						);
+					}}
 					changes={(of) => (
 						<ChangesList
 							context={context}

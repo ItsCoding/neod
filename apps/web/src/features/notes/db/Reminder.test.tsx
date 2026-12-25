@@ -1,0 +1,249 @@
+// The reminder and the repeat of a to-do: in the entry panel and from the cell of the table.
+import { type DbSchema, instantOf } from "@neo/shared";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { mockViewport } from "@/test/media";
+import { installEditorDom } from "../editor/test-dom";
+import { FakeNotesApi } from "../fake-api";
+import { NotesApiContext } from "../queries";
+import { DatabasePage } from "./DatabasePage";
+import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
+import { forgetAllTyped } from "./kept";
+
+const DONE = "doneaaaaaaaa";
+const DUE = "dueaaaaaaaaa";
+const PING = "pingaaaaaaaa";
+const ZONE = "Europe/Berlin";
+const at = (day: string, time: string) => instantOf(day, time, ZONE);
+/** Thursday, 7 January 2027, 18:00 where neod is. */
+const DUE_AT = at("2027-01-07", "18:00");
+
+const schema: DbSchema = {
+	titleName: "Name",
+	columns: [
+		{ id: DONE, name: "Done", type: "checkbox" },
+		{ id: DUE, name: "Due", type: "date" },
+		{ id: PING, name: "Reminder", type: "reminder" },
+	],
+	views: [{ id: "viewaaaaaaaa", name: "All", kind: "table" }],
+	roles: {
+		done: { column: DONE },
+		due: { column: DUE },
+		reminder: { column: PING },
+	},
+};
+
+let api: FakeNotesDbApi;
+const stored = () => api.entryList()[0]?.values[PING];
+
+async function mount(
+	values: Record<string, unknown> = { [DUE]: { time: true, start: DUE_AT } },
+) {
+	api = new FakeNotesDbApi(schema, [
+		fakeEntry("Water the plants", values as never, "1"),
+	]);
+	api.zone = ZONE;
+	const notes = new FakeNotesApi();
+	notes.db = api;
+	render(
+		<ToastProvider>
+			<NotesApiContext.Provider value={notes}>
+				<DatabasePage
+					id={DB_ID}
+					now={() => at("2027-01-05", "12:00")}
+					pages={[]}
+					readOnly={false}
+				/>
+			</NotesApiContext.Provider>
+		</ToastProvider>,
+	);
+	await screen.findByRole("grid");
+}
+async function openPanel() {
+	await userEvent.click(
+		screen.getByRole("button", { name: "Open Water the plants" }),
+	);
+	const panel = await screen.findByRole("dialog", { name: /^Entry in/ });
+	await within(panel).findByLabelText("Remind me");
+	return panel;
+}
+const remind = () => screen.getByLabelText<HTMLSelectElement>("Remind me");
+const repeat = () => screen.getByLabelText<HTMLSelectElement>("Repeat");
+const changes = () => api.called("change").length;
+const type = (label: string, text: string) => {
+	const field = screen.getByLabelText<HTMLInputElement>(label);
+	act(() => field.focus());
+	fireEvent.change(field, { target: { value: text } });
+	return field;
+};
+const enter = (field: HTMLElement) =>
+	fireEvent.keyDown(field, { key: "Enter" });
+const leave = () => act(() => (document.activeElement as HTMLElement).blur());
+const text = () => document.body.textContent ?? "";
+
+beforeEach(() => {
+	mockViewport(true);
+	installEditorDom();
+	localStorage.clear();
+	forgetAllTyped();
+});
+
+describe("the reminder and the repeat in the entry panel", () => {
+	it("saves a choice once, and an unchanged one not at all", async () => {
+		await mount();
+		await openPanel();
+		expect(remind().value).toBe("none");
+		await userEvent.selectOptions(remind(), "1 hour before");
+		await waitFor(() => expect(stored()).toEqual({ remind: { before: 60 } }));
+		await userEvent.selectOptions(remind(), "1 hour before");
+		expect(changes()).toBe(1);
+		await userEvent.selectOptions(remind(), "No reminder");
+		await waitFor(() => expect(stored()).toBeUndefined());
+	});
+
+	it("takes chosen weekdays, an end and what it counts from, and says the next one", async () => {
+		await mount();
+		await openPanel();
+		await userEvent.selectOptions(repeat(), "Chosen weekdays");
+		await waitFor(() =>
+			expect(stored()).toEqual({
+				repeat: { every: "week", days: [4], from: "due" },
+			}),
+		);
+		const day = (name: string) => screen.getByRole("button", { name });
+		// The last one stays.
+		await userEvent.click(day("Thu"));
+		expect(changes()).toBe(1);
+		await userEvent.click(day("Sun"));
+		await waitFor(() =>
+			expect(stored()).toMatchObject({ repeat: { days: [4, 7] } }),
+		);
+		expect(day("Sun").getAttribute("aria-pressed")).toBe("true");
+		expect(text()).toContain(
+			"Ticking it makes the next one: Sun 10 Jan, 18:00.",
+		);
+		await userEvent.selectOptions(screen.getByLabelText("Ends"), "On a date");
+		await waitFor(() =>
+			expect(stored()).toMatchObject({ repeat: { until: "2028-01-07" } }),
+		);
+		const until = type("End date of the repeat", "2027-01-08");
+		enter(until);
+		await waitFor(() =>
+			expect(stored()).toMatchObject({ repeat: { until: "2027-01-08" } }),
+		);
+		expect(text()).toContain("Ticking it ends the repeat");
+		await userEvent.selectOptions(
+			screen.getByLabelText("Count from"),
+			"The day it was done",
+		);
+		await waitFor(() =>
+			expect(stored()).toMatchObject({ repeat: { from: "done" } }),
+		);
+		await userEvent.selectOptions(repeat(), "Never");
+		await waitFor(() => expect(stored()).toBeUndefined());
+	});
+
+	it("says when a date without a time reminds, and that nothing can reach anybody", async () => {
+		await mount({
+			[DUE]: { time: false, start: "2027-01-07" },
+			[PING]: { remind: { before: 0 } },
+		});
+		api.remindersNow = { dayTime: "08:30", devices: 0, on: false };
+		const panel = await openPanel();
+		await within(panel).findByText(
+			/No time set: neod reminds at 08:30 on that day/,
+		);
+		expect(text()).toContain("No device gets notifications yet");
+		expect(text()).toContain("Reminders are switched off");
+		expect(
+			within(panel)
+				.getAllByRole("link", { name: "Settings › Notifications" })[0]
+				?.getAttribute("href"),
+		).toBe("/settings/notifications");
+	});
+
+	it("takes a chosen time on the server's clock", async () => {
+		await mount();
+		await openPanel();
+		await userEvent.selectOptions(remind(), "At a time I choose");
+		await waitFor(() => expect(stored()).toEqual({ remind: { at: DUE_AT } }));
+		const time = type("Time of the reminder", "08:30");
+		enter(time);
+		await waitFor(() =>
+			expect(stored()).toEqual({ remind: { at: at("2027-01-07", "08:30") } }),
+		);
+		expect(time.value).toBe("08:30");
+		const day = type("Day of the reminder", "2027-01-06");
+		leave();
+		await waitFor(() =>
+			expect(stored()).toEqual({ remind: { at: at("2027-01-06", "08:30") } }),
+		);
+		expect(day.value).toBe("2027-01-06");
+		const before = changes();
+		enter(type("Time of the reminder", "08:30"));
+		expect(changes()).toBe(before);
+	});
+
+	const chosen = { [PING]: { remind: { at: DUE_AT } } };
+	const kept = async (value: string, why: RegExp) => {
+		const field = screen.getByLabelText<HTMLInputElement>(
+			"Time of the reminder",
+		);
+		await waitFor(() => expect(text()).toMatch(why));
+		expect(field.value).toBe(value);
+		expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
+	};
+
+	it("keeps a cleared time with its reason", async () => {
+		await mount(chosen);
+		await openPanel();
+		enter(type("Time of the reminder", ""));
+		leave();
+		await kept("", /Type a date and a time/);
+		expect(changes()).toBe(0);
+	});
+
+	it("keeps a time that cannot be saved offline, and says it when the panel closes", async () => {
+		await mount(chosen);
+		const panel = await openPanel();
+		type("Time of the reminder", "07:00");
+		act(() => api.online(false));
+		leave();
+		await kept("07:00", /This cannot be saved now/);
+		await userEvent.click(
+			within(panel).getByRole("button", { name: "Close", hidden: true }),
+		);
+		await screen.findByText(/^Not saved: Reminder of Water the plants\./);
+		expect(changes()).toBe(0);
+	});
+
+	it("keeps a time that neod refuses, with what neod said", async () => {
+		await mount(chosen);
+		await openPanel();
+		api.failNext.set("change", new Error("This entry is full."));
+		enter(type("Time of the reminder", "07:00"));
+		await kept("07:00", /This entry is full/);
+	});
+
+	it("is the same editor from the cell of the table", async () => {
+		await mount();
+		const cell = document.querySelector(
+			`[data-cell="${api.entryList()[0]?.id}:${PING}"]`,
+		) as HTMLElement;
+		await userEvent.click(cell);
+		await screen.findByLabelText("Remind me");
+		await userEvent.selectOptions(remind(), "10 minutes before");
+		await waitFor(() => expect(stored()).toEqual({ remind: { before: 10 } }));
+		await waitFor(() => expect(cell.textContent).toBe("10 minutes before"));
+		expect(within(cell).getByRole("img", { name: "Reminder" })).toBeTruthy();
+	});
+});

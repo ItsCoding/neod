@@ -46,8 +46,8 @@ import {
 	NEW,
 	reminderChoices,
 	roleCommands,
-	type TodoRoles,
 	sameDue,
+	type TodoRoles,
 } from "./todo-model";
 import "./todo.css";
 
@@ -717,9 +717,7 @@ function TodoSetup({
 				<form
 					onSubmit={(event) => {
 						event.preventDefault();
-						onRoles(
-							roleCommands(schema, { due, done, reminder }, newDbId),
-						);
+						onRoles(roleCommands(schema, { due, done, reminder }, newDbId));
 					}}
 				>
 					<label className="label" htmlFor={`${ids}-due`}>
