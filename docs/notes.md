@@ -87,7 +87,7 @@ Press the arrow beside "New page", choose "New database", type a name and pick w
 | Start with | What you get |
 |---|---|
 | Empty table | One column, "Name". |
-| To-do list | "Done" (a checkbox) and "Due" (a date). The view "To do" is a to-do list (see below); "All" is a table of everything. |
+| To-do list | "Done" (a checkbox), "Due" (a date) and "Reminder". The view "To do" is a to-do list (see below); "All" is a table of everything. |
 | Project board | "Status", "Area" and "Due". It opens as a board by status ("By status"); "Table" shows the same entries as lines. |
 | Reading list | "Title", "Author", "Status", "Link" and "Rating" (a number). |
 
@@ -115,6 +115,7 @@ The "+" after the last column adds one. A column's header opens its menu: rename
 | Reference to a page | One of your other pages. |
 | neod thing | A virtual machine (or this server), a stack, a container, a share, a backup or a saved server. |
 | Status of a neod thing | How that thing is doing now. neod fills it in; you cannot type into it. |
+| Reminder | When neod reminds you of the entry, and how it repeats (see "Reminders and repeats"). A filter finds the entries that have a reminder, or a repeat. |
 
 A column of an unknown kind, made by a newer neod, says "Needs a newer neod". It is kept as it is.
 
@@ -186,12 +187,25 @@ A to-do list shows the entries to tick off, in groups by when they are due: **Ov
 
 - **Adding**: type a title in the line on top, pick a date with the calendar button if you like, and press Enter; the cursor stays in the line. Words such as "tomorrow" are not read, they stay part of the title. A new entry is filled in to fit the view's filter.
 - **Ticking** ticks the checkbox, or sets the choice that means done. The line stays for a few seconds, so that a slip can be taken back, then moves to Done. "Undo" in the message and Ctrl+Z take it back too. Unticking puts back the choice the entry had before (empty if neod does not know it).
-- **A line** shows the title, the date (red when it has passed, with how many days) and the other columns the view shows. Click it to open the entry. Click the date to change it. "⋯" has "Change the date", "Move up", "Move down" and "Delete".
+- **A line** shows the title, the date (red when it has passed, with how many days), a bell for a reminder, a repeat sign for a repeat, and the other columns the view shows. Click it to open the entry. Click the date to change it. "⋯" has "Change the date", "Move up", "Move down" and "Delete".
 - **Your own order** counts only among entries due at the same time (for example all of one day, or all without a date): drag such a line by its title with the mouse, or press Alt+Up and Alt+Down.
 - **Keyboard**: up and down move between lines, Space ticks, Enter opens, Delete deletes (with "Undo"), N goes to the line on top.
-- **Which column is "done", which "due"**: the "To-do list" template sets both. A list made in another database asks for them first, as it does when one of the two is deleted or changed: it guesses, or offers to add a column. Choosing changes no entry.
+- **Which column is "done", which "due", which "reminder"**: the "To-do list" template sets all three. A list made in another database asks for them first, as it does when "done" or "due" is deleted or changed: it guesses, or offers to add a column. Choosing changes no entry. A to-do list made before reminders existed is not changed by itself: it has no reminder column, and neod neither reminds nor repeats there until such a column is chosen in that dialog.
 
-Filter, search and the columns of the view work as in a table. In a database inside a note, "+ Add a to-do" opens the line. There are no reminders and no repeats.
+Filter, search and the columns of the view work as in a table. In a database inside a note, "+ Add a to-do" opens the line.
+
+### Reminders and repeats
+
+Open a to-do (or click its cell in the "Reminder" column) and choose **Remind me**: at the due time, 10 minutes, 1 hour or 1 day before, or at a day and time you choose. neod reminds only of entries that are not done and have a due date, in a list outside the trash, and only by the column chosen for the list. A date without a time counts as 09:00; change that under "Notes settings". A date with an end is due at its end. "1 day before" is the same time on the day before. All times are the server's.
+
+The reminder is a push message with the name of the to-do, when it is due and the name of the list, never text of its page. A tap opens the to-do (`/notes/<list>?entry=<entry>`). Turn on push on a device in Settings > Notifications; the switch "A to-do is due" there turns reminders off. The editor says so when no device gets notifications or the switch is off. Reminders are not sent by e-mail.
+
+- A changed due date or reminder reminds again; an unchanged one never twice.
+- **neod was off** at the time: at the next start it sends what was due in the last 24 hours one by one ("Was due at 18:00"), and older ones together in one message. A message that no device took is tried again, three times.
+- At most 30 reminders an hour, counted apart from other messages; the rest come together in one message.
+- **After a restore** from a backup, what was sent before is not sent again.
+
+**Repeat**: daily, weekly, chosen weekdays, monthly or yearly, with an end date if you like, counted from the due date or from the day you did it. When you tick a repeating to-do, in any view, on the Overview or from another program, neod makes the next one in the same step, and one "Undo" takes both back. The repeat moves to the new one, so unticking and ticking the old one makes no second one. However long it was overdue, one is made, not one for every missed day. "Monthly" on the 31st takes the last day of a shorter month, and the 31st again after it. The new one has the values of the old and the same time of day, **not its page**. After the end date no next one is made. A full list (10,000 entries) makes none either: the tick stays, and the repeat stays on the done entry; delete entries, then untick and tick it again.
 
 ### The Today tile on the Overview
 
@@ -199,7 +213,7 @@ The Overview has a tile **Today** that shows what is due over all to-do lists. I
 
 - **What it shows**: **Overdue**, **Today** and the **Next 7 days**, the earliest first, each with the name of its list, and above them how many there are. It takes every database outside the trash that has a "done" and a "due", whether or not it has a to-do view. Entries without a date and entries due later are not in it. Each group shows at most 20; "+ … more" opens Notes.
 - **Ticking** one off says so, with "Undo" for a few seconds. Undo puts back what was there, and leaves alone what somebody changed since.
-- **Opening**: a title opens the entry, if the entry has a page of its own, else its list.
+- **Opening**: a title opens its list with the entry at the side. A bell and a repeat sign say which to-dos remind and repeat.
 - **Adding**: the line at the bottom adds a to-do for today. It goes into the list added to last, else into the first one; the tile says which. With no list yet it makes one, "To-dos", at the top level. What you typed stays if adding fails.
 - **Days and times** are the server's. The tile follows changes made elsewhere and moves on at the server's midnight, and when a time of today has passed.
 - **View only** from your network: it shows the to-dos, without ticking and adding. **Notes closed** from your network: it says so and shows nothing. With Notes switched off on the host, the tile is not shown.

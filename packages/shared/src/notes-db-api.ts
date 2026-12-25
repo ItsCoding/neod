@@ -43,7 +43,7 @@ export const NOTES_DB_TEMPLATES: readonly {
 	{
 		id: "todo",
 		name: "To-do list",
-		description: "Done and due date. Shows what is left to do.",
+		description: "Done, due date and reminder. Shows what is left to do.",
 	},
 	{
 		id: "board",
