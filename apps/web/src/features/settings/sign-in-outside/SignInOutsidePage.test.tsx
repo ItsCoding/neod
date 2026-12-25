@@ -45,6 +45,8 @@ vi.mock("@/lib/trpc", () => ({
 		guests: { list: { query: mocks.list } },
 		signInProvider: {
 			status: { query: mocks.status },
+			// nothing of neod's at Cloudflare: `CloudflareMethod.test.tsx` has that card
+			cloudflareMethod: { query: async () => null },
 			check: { mutate: mocks.check },
 			publish: { mutate: mocks.publish },
 			unpublish: { mutate: mocks.unpublish },

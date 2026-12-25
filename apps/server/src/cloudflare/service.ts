@@ -22,6 +22,7 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import { assertNotTheMethodsName } from "../app-login/public/cf-method.js";
 import {
 	createAccessAudiences,
 	publicAudience,
@@ -298,12 +299,16 @@ export class CloudflareService {
 	/** Writes are allowed with a recent healthy token only (a stale result is checked again first). */
 	private async writable(
 		need: RequiredScope[],
+		{ olderCheckWillDo = false } = {},
 	): Promise<{ s: CloudflareSettings; client: CloudflareClient }> {
 		if (!this.hasToken)
 			throw new NeoError("UNAVAILABLE", "Set the Cloudflare token first");
 		let s = this.settings();
 		const h = s.health;
-		if (!h || this.o.clock() - h.checkedAt > HEALTH_MAX_AGE_MS) {
+		const stale =
+			!h ||
+			(!olderCheckWillDo && this.o.clock() - h.checkedAt > HEALTH_MAX_AGE_MS);
+		if (stale) {
 			await this.checkHealth();
 			s = this.settings();
 		}
@@ -337,6 +342,41 @@ export class CloudflareService {
 			tunnel: { client, guard, accountId },
 			access: { client, guard, accountId },
 		};
+	}
+
+	/**
+	 * The Access calls for a module of its own (neod's login method), one write at a time with the service's, with a token
+	 * checked for `need`.
+	 */
+	withAccess<T>(
+		need: RequiredScope[],
+		run: (d: access.AccessDeps) => Promise<T>,
+	): Promise<T> {
+		return this.serial(async () => {
+			const { s, client } = await this.writable(need);
+			return run(this.deps(s, client).access);
+		});
+	}
+
+	/** The same for calls that only read: beside the writes, which a slow read must not hold up. */
+	async readAccess<T>(
+		need: RequiredScope[],
+		run: (d: access.AccessDeps) => Promise<T>,
+	): Promise<T> {
+		// an older check of the key will do: a new one would write beside the writes, and Cloudflare refuses a bad key
+		const { s, client } = await this.writable(need, { olderCheckWillDo: true });
+		return run(this.deps(s, client).access);
+	}
+
+	/**
+	 * Before a login method is added: where the owner never chose the default login methods, the One-time PIN counts only
+	 * while it is the account's only one. It is stored, so that the names which follow the default keep it.
+	 */
+	keepDefaultIdps(live: readonly { id: string; type: string }[]): void {
+		const s = this.settings();
+		if (s.idps.defaultIds !== null) return;
+		const ids = access.legacyDefault(live as IdentityProvider[]);
+		if (ids) this.patch({ idps: { ...s.idps, defaultIds: ids } });
 	}
 
 	// ---- token ----
@@ -1074,12 +1114,15 @@ export class CloudflareService {
 	}
 
 	/** What `addHostname` would refuse for this label: a reserved name, or one that is taken. Changes nothing. */
-	assertNameFree(label: string): void {
+	async assertNameFree(label: string): Promise<void> {
 		const hostname = this.guard().assertPublicName(
 			`${label}.${this.requireNames().base}`,
 		);
 		if (this.rows().some((r) => r.hostname === hostname))
 			throw new NeoError("CONFLICT", `${hostname} is already in use`);
+		await assertNotTheMethodsName(this.o.db, hostname, (run) =>
+			this.readAccess(["access_org_read"], run),
+		);
 	}
 
 	/**
@@ -1193,6 +1236,11 @@ export class CloudflareService {
 		const hostname = d.guard.assertPublicName(
 			`${a.label}.${this.requireNames().base}`,
 		);
+		// the sign-in itself may come back to it: it is what the method was made for
+		if (a.kind !== "signin")
+			await assertNotTheMethodsName(this.o.db, hostname, (run) =>
+				run(d.access),
+			);
 		if (a.policy.mode === "access" && !s.teamDomain)
 			throw new NeoError(
 				"FORBIDDEN",
@@ -2000,6 +2048,12 @@ export class CloudflareService {
 				} catch (error) {
 					return fail(error);
 				}
+				// checked before the old name goes: `addRow` would refuse it only afterwards
+				await assertNotTheMethodsName(
+					this.o.db,
+					`${input.label}.${this.requireNames().base}`,
+					(run) => run(d.access),
+				);
 				await this.dropRow(d, existing);
 			}
 			const view = await this.addRow({

@@ -15,6 +15,21 @@ export function useOutside() {
 	});
 }
 
+/**
+ * What is at Cloudflare for the app "Cloudflare"; null: nothing to say. Under `outsideKey`, so that each change reads it
+ * again. neod asks Cloudflare for it, so it is not read again just because the window is looked at.
+ */
+export function useCloudflareMethod(enabled: boolean) {
+	return useQuery({
+		queryKey: [...outsideKey, "cloudflare"],
+		queryFn: () => trpcClient.signInProvider.cloudflareMethod.query(),
+		enabled,
+		retry: false,
+		staleTime: 60_000,
+		refetchOnWindowFocus: false,
+	});
+}
+
 export type Outside = NonNullable<ReturnType<typeof useOutside>["data"]>;
 export type OutsideApp = Outside["apps"][number];
 

@@ -1,4 +1,9 @@
-import { CLOUDFLARE_DECIDES, DnsLabel, RedirectUri } from "@neo/shared";
+import {
+	type CfMethodStatus,
+	CLOUDFLARE_DECIDES,
+	DnsLabel,
+	RedirectUri,
+} from "@neo/shared";
 import { type ReactNode, useId, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -8,6 +13,7 @@ import { Checkbox, Field, Input, Textarea } from "@/components/ui/fields";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
+import { type Fate, MethodFate, useFate } from "./method-fate";
 import { lines } from "./model";
 import type { OutsideApp } from "./queries";
 
@@ -15,7 +21,7 @@ import type { OutsideApp } from "./queries";
  * One question with its fields. The button runs `go`; what the server says stays in the dialog, and a password step that
  * was closed leaves everything as it was.
  */
-function Ask({
+export function Ask({
 	title,
 	subtitle,
 	icon,
@@ -448,13 +454,31 @@ export function KeyDialog({
 
 export function TakeDownDialog({
 	apps,
+	name,
+	mayBeByHand,
+	method,
 	takeDown,
 	onClose,
 }: {
 	apps: number;
-	takeDown: () => Promise<void>;
+	/** The page's public name. */
+	name: string;
+	/** There is an app for Cloudflare, and Cloudflare is not seen to hold no login method for it. */
+	mayBeByHand: boolean;
+	/** The login method neod made at Cloudflare, when there is one: whether to remove it too. */
+	method?: CfMethodStatus;
+	takeDown: (fate: Fate) => Promise<void>;
 	onClose: () => void;
 }) {
+	const [chosen, setToo] = useState<boolean>();
+	const fate = useFate(method);
+	// ticked where neod can remove it
+	const too =
+		chosen ??
+		(!!method &&
+			!method.held &&
+			method.state !== "unknown" &&
+			method.state !== "by-hand");
 	return (
 		<Ask
 			title="Take the sign-in page down?"
@@ -462,7 +486,8 @@ export function TakeDownDialog({
 			tone="bad"
 			action="Take down"
 			danger
-			go={takeDown}
+			disabled={too && fate.pending}
+			go={() => takeDown(fate.stays ? "stays" : too ? "remove" : "keep")}
 			onClose={onClose}
 		>
 			<p className="so-p">
@@ -471,6 +496,21 @@ export function TakeDownDialog({
 				there stay so until that ends. Passkeys, apps and secrets are kept for
 				next time.
 			</p>
+			{method ? (
+				<MethodFate {...fate} held={!!method.held} too={too} setToo={setToo} />
+			) : null}
+			{method && method.state !== "gone" && (fate.stays || !too) ? (
+				<p className="so-p">
+					neod keeps {method.keeps.join(", ") || name} while the login method
+					stands.
+				</p>
+			) : null}
+			{mayBeByHand && !method ? (
+				<p className="so-p">
+					Remove the login method at Cloudflare before you take this page down,
+					or before you use its name for something else.
+				</p>
+			) : null}
 		</Ask>
 	);
 }

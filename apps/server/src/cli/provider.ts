@@ -5,6 +5,7 @@ import {
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
+import { keptAtCloudflare } from "../app-login/public/cf-method.js";
 import { checkPublicName } from "../app-login/public/check.js";
 import {
 	createOidcClients,
@@ -248,12 +249,24 @@ export async function providerCommand(
 			return exit.done;
 		}
 		case "client-secret":
+			if (keptAtCloudflare(db, command.id)) {
+				io.err(
+					"neod keeps this app's secret at Cloudflare too: use New secret on Settings > Sign-in from outside. Nothing was changed.",
+				);
+				return exit.failed;
+			}
 			secretSaid(clients.newSecret(command.id, by));
 			return exit.done;
-		case "client-remove":
+		case "client-remove": {
+			const kept = keptAtCloudflare(db, command.id);
 			clients.remove(command.id, by);
 			io.out("The app is removed, and what was open at it has ended.");
+			if (kept)
+				io.out(
+					"The login method neod made at Cloudflare is still there: remove it on Settings > Sign-in from outside, or at Cloudflare.",
+				);
 			return exit.done;
+		}
 		case "client-give":
 			clients.give(command.id, personOfShort(command.short).id, by);
 			io.out(`${command.short} may sign in to it from outside.`);

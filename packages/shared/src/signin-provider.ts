@@ -69,6 +69,11 @@ export type OidcClientInput = z.infer<typeof OidcClientInput>;
 export const ProviderClient = z.strictObject({
 	client_id: Id,
 	client_secret: z.string().min(1),
+	/**
+	 * A second secret that is right too: only while neod does not know whether Cloudflare has the new one it sent, and for
+	 * a day at most.
+	 */
+	client_secret_next: z.string().min(1).optional(),
 	client_name: z.string(),
 	redirect_uris: z.array(z.string()).min(1),
 });
@@ -152,3 +157,112 @@ export const SIGNIN_BODY_LIMIT = 16 * 1024;
 /** Said beside giving out the Cloudflare app: the rights of neod end at Cloudflare's door. */
 export const CLOUDFLARE_DECIDES =
 	"Who may open which address is then decided by your policies at Cloudflare, not by neod. Write none that lets in anybody who signed in this way.";
+
+// The login method neod makes in the owner's Cloudflare account, so that nobody has to fill in Cloudflare's form.
+
+/** The right the Cloudflare key needs for it. Not one neod asks for otherwise; only this uses it. */
+export const CF_METHOD_RIGHT_LINE =
+	"neod’s Cloudflare key needs Account > Access: Identity Providers: Edit (in Cloudflare: My Profile > API Tokens, or Manage account > Account API tokens).";
+export const CF_METHOD_RIGHT_ALLOWS =
+	"With it the key can add, change and delete every login method of your account; neod touches only the one it made. If Cloudflare still refuses, it wants Account > Access: Organizations, Identity Providers, and Groups: Edit, which also lets the key change your Zero Trust organisation’s settings and your Access groups. You can take the right away again afterwards: only Repair, a new secret and Remove need it.";
+/** Both, where Cloudflare has just refused. */
+export const CF_METHOD_RIGHT = `${CF_METHOD_RIGHT_LINE} ${CF_METHOD_RIGHT_ALLOWS}`;
+
+// Why neod does not remove its login method: an application that is left without a method may accept every one.
+
+export const CF_ONLY_METHOD =
+	"These applications name only this login method, so they could accept every method once it is gone. Choose another method for each at Cloudflare first (for neod’s own names, “neo: …”, in Settings > Cloudflare).";
+export const CF_SHORT_LIST =
+	"neod could not read all your applications. One that names only this login method could accept every method once it is gone.";
+
+export interface CfRemoved {
+	removed: boolean;
+	/** Why it stands at Cloudflare still. */
+	reason: string | null;
+}
+
+/** The same in a line, for the notice that stays: without the pointer where there is no Repair button. */
+export const CF_METHOD_RIGHT_LACKS =
+	"Cloudflare refused it: neod’s key lacks Account > Access: Identity Providers: Edit.";
+export const CF_METHOD_RIGHT_MISSING = `${CF_METHOD_RIGHT_LACKS} Repair says how to add it.`;
+
+export const CF_METHOD_STATES = [
+	"not-set-up",
+	/** neod made it and it holds neod's values (the secret cannot be read back). */
+	"ready",
+	/** One with this app's ID that neod did not make. */
+	"by-hand",
+	"changed",
+	"gone",
+	/** The entry neod made has another app ID now: neod leaves it alone. */
+	"not-ours",
+	/** Made in another Cloudflare account than the key's. */
+	"other-account",
+	/** neod asked Cloudflare to make it and does not know yet whether it did. */
+	"unfinished",
+	/** Cloudflare could not be read. */
+	"unknown",
+] as const;
+export type CfMethodState = (typeof CF_METHOD_STATES)[number];
+
+export interface CfMethodStatus {
+	state: CfMethodState;
+	/** The app it is for. */
+	app: string | null;
+	/** neod made one for an app that has been removed here. */
+	orphan: boolean;
+	/** neod holds the ID of one it made (or asked for). */
+	byNeod: boolean;
+	/** What differs, as Cloudflare's form calls it. Never a value. */
+	fields: string[];
+	/** Settings added at Cloudflare that neod does not send, so that Repair and a new secret drop them. Names only. */
+	added: string[];
+	/** The public names neod keeps while the login method stands. */
+	keeps: string[];
+	name: string | null;
+	/** neod changes nothing at Cloudflare by itself: it was restored, or this is another server. */
+	held: "restore" | "other-server" | null;
+	/** Cloudflare does not have neod's newest secret yet. */
+	waiting: boolean;
+	/**
+	 * Set when neod does not know whether it has: `both` secrets are right for now, or `old` alone once a day is over.
+	 */
+	unsure: CfSecretDoubt | null;
+	problem: string | null;
+}
+
+export type CfSecretDoubt = "both" | "old";
+
+/**
+ * What the page, the answer to a new secret and the overview say while neod does not know which secret is there.
+ * `press` is the button that finishes it, as it is labelled where this is read; null where that cannot be told.
+ */
+export const cfSecretDoubt = (
+	unsure: CfSecretDoubt,
+	press: string | null,
+): string => {
+	const known = "neod does not know whether Cloudflare has the new secret.";
+	if (unsure === "both")
+		return `${known} For at most 24 hours neod accepts the old and the new secret.${press ? ` Press ${press} to finish it.` : ""}`;
+	// after the day the new one is gone: whatever sends the secret next sends the old one
+	return press
+		? `${known} Signing in may fail until you press ${press}, which sends the old secret again. Make a new one afterwards.`
+		: `${known} Signing in may fail.`;
+};
+
+/** An Access application, by the ID Cloudflare gave it. */
+export interface CfApplication {
+	id: string;
+	name: string;
+}
+
+export interface CfApplications {
+	/** Those that accept every login method: they accept a new one at once. */
+	accepting: CfApplication[];
+	/** Those that name neod's login method. */
+	naming: CfApplication[];
+	/** Of those, the ones that name no other method there is. */
+	only: CfApplication[];
+	/** False: neod could not read every application. */
+	complete: boolean;
+}
