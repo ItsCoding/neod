@@ -130,6 +130,13 @@ export function fixtureDots({
 	return dots;
 }
 
+const ORDER: MapKind[] = [
+	"project",
+	"group",
+	"conversation",
+	"fact",
+	"page",
+];
 const MONTHS_FROM = 200;
 const FACTS_MONTHS_FROM = 1000;
 const monthOf = (at: number) =>
@@ -237,9 +244,8 @@ export function fixtureServer(dots: readonly FixtureDot[]) {
 					...(kind === "project" ? { size: sizes.get(id) ?? 0 } : {}),
 				};
 			})
-			.sort(
-				(a, b) => Number(b.kind === "project") - Number(a.kind === "project"),
-			);
+			// in the server's order: months end up near their project's dot
+			.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 		const found = placeNew(places, added);
 		for (const dot of added)
 			places.set(dot.id, {
