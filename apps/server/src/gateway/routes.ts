@@ -198,9 +198,9 @@ export interface Opening {
 /** The owner's password step for such a call: it throws when the call may not go on. */
 export type AllowOpening = (opening: Opening) => void;
 
-/** The way that works where a call cannot carry the password step. */
+/** The way that works where a call cannot carry the password step; the panel has its page only with app-login on. */
 export const openFirst = (label: string) =>
-	`open ${label} itself first under its Sign-in settings, or with \`sudo neo gateway route-auth ${label} none\` on the server`;
+	`open ${label} itself first under its Sign-in settings (there while the feature app-login is on), or with \`sudo neo gateway route-auth ${label} none\` on the server`;
 
 /** One password covers every opening of one change: a confirmation counts once, so it is asked for once. */
 export function askedOnce(allow?: AllowOpening): AllowOpening | undefined {
