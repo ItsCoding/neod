@@ -210,9 +210,7 @@ describe("search", () => {
 		renderMemory("/memory");
 		expect(await text("Nothing found")).toBeTruthy();
 		await userEvent.click(await button("All kinds"));
-		expect(
-			screen.getByRole("menuitem", { name: /Facts/ }),
-		).toBeTruthy();
+		expect(screen.getByRole("menuitem", { name: /Facts/ })).toBeTruthy();
 		await userEvent.click(
 			screen.getByRole("menuitem", { name: /Assistant chats/ }),
 		);
