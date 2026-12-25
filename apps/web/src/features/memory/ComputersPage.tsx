@@ -17,6 +17,7 @@ import { formatDate, formatShortDate } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { AddComputerDialog } from "./AddComputerDialog";
 import { ComputerAgentRight } from "./AgentRights";
+import { HeldLines, SameComputer } from "./ComputerLinks";
 import { MemoryFrame } from "./MemoryFrame";
 import { computerIcon, computerState, nameOf, plural } from "./model";
 import { memoryKeys, useComputers, useNames, useProjects } from "./queries";
@@ -170,6 +171,7 @@ export function ComputersPage() {
 										</div>
 									</div>
 								</div>
+								<HeldLines computer={computer} projectName={projectName} />
 								<dl className="kv">
 									<dt>Last delivery</dt>
 									<dd>
@@ -243,6 +245,7 @@ export function ComputersPage() {
 									<dt>Added</dt>
 									<dd>{formatDate(computer.createdAt)}</dd>
 								</dl>
+								<SameComputer computer={computer} projectName={projectName} />
 								<div className="card-f mm-cfoot">
 									<Button
 										size="sm"

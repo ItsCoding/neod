@@ -1,0 +1,203 @@
+import type { MemoryComputer } from "@neo/shared";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import { mockViewport } from "@/test/media";
+import { computer, DAY, NOW, project } from "./fixtures";
+import type { HeldBack } from "./held";
+import { type Api, makeApi, renderMemory } from "./test-utils";
+
+const api = vi.hoisted(() => ({}) as Api);
+const confirmed = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+vi.mock("@/features/auth/ConfirmDialog", () => ({
+	useRetryAfterConfirm: () => (run: () => Promise<unknown>) => {
+		confirmed();
+		return run();
+	},
+}));
+
+/** Made up until the server's view carries it (`held.ts`). */
+const held = (over: Partial<HeldBack> = {}): MemoryComputer =>
+	({
+		...computer(),
+		heldBack: [
+			{ project: "p-invoice", answer: "no", at: NOW - 40 * DAY, ...over },
+		],
+	}) as MemoryComputer;
+
+const connection = (
+	id: string,
+	name: string,
+	removedAt: number | null = null,
+) => ({
+	id,
+	name,
+	createdAt: NOW - 80 * DAY,
+	removedAt,
+});
+
+beforeEach(() => {
+	cleanup();
+	vi.resetAllMocks();
+	mockViewport(true);
+	Object.assign(api, makeApi());
+	api.features.list.query.mockResolvedValue(["memory"]);
+	api.memory.projects.list.query.mockResolvedValue([project()]);
+	api.memory.computers.list.query.mockResolvedValue([computer()]);
+	api.memory.agentFiles.rights.query.mockResolvedValue({
+		assistant: true,
+		computers: [],
+	});
+	api.memory.computers.links.query.mockResolvedValue({
+		computers: [
+			connection("d-laptop", "laptop"),
+			connection("d-old", "laptop", NOW - DAY),
+			connection("d-tower", "tower"),
+		],
+		same: [],
+	});
+	api.memory.computers.preview.query.mockResolvedValue([]);
+});
+
+const card = () => screen.findByRole("region", { name: "laptop" });
+
+describe("the same computer as", () => {
+	test("says what is held back before the click, and asks for no password", async () => {
+		api.memory.computers.preview.query.mockResolvedValue([
+			{ project: "p-invoice", device: "d-laptop", from: "all", to: "nothing" },
+		]);
+		renderMemory("/memory/computers");
+		await userEvent.click(
+			await within(await card()).findByRole("button", {
+				name: "Same computer as…",
+			}),
+		);
+		const dialog = await screen.findByRole("dialog");
+		const go = within(dialog).getByRole("button", {
+			name: "They are the same",
+		});
+		expect(go).toHaveProperty("disabled", true);
+		expect(api.memory.computers.preview.query).not.toHaveBeenCalled();
+		const select = within(dialog).getByRole("combobox", {
+			name: "The same computer as",
+		});
+		expect(select.textContent).toContain("laptop (added");
+		expect(select.textContent).toContain("removed)");
+		await userEvent.selectOptions(select, "d-tower");
+		await waitFor(() =>
+			expect(dialog.textContent).toContain(
+				"invoice-tool: not searched, read or told to Claude Code.",
+			),
+		);
+		expect(api.memory.computers.same.mutate).not.toHaveBeenCalled();
+		await userEvent.click(go);
+		await waitFor(() =>
+			expect(api.memory.computers.same.mutate).toHaveBeenCalledWith({
+				device: "d-laptop",
+				as: "d-tower",
+			}),
+		);
+		expect(confirmed).not.toHaveBeenCalled();
+	});
+
+	test("shows a link with its undo, which says what comes back and asks", async () => {
+		api.memory.computers.links.query.mockResolvedValue({
+			computers: [
+				connection("d-laptop", "laptop"),
+				connection("d-tower", "tower"),
+			],
+			same: [{ device: "d-tower", as: "d-laptop" }],
+		});
+		api.memory.computers.preview.query.mockResolvedValue([
+			{ project: "p-invoice", device: "d-laptop", from: "nothing", to: "all" },
+		]);
+		renderMemory("/memory/computers");
+		const region = await card();
+		await waitFor(() =>
+			expect(region.textContent).toContain("The same computer as tower"),
+		);
+		await userEvent.click(
+			within(region).getByRole("button", { name: "Not the same" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await waitFor(() =>
+			expect(dialog.textContent).toContain(
+				"used again: Claude Code can search and read it",
+			),
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Not the same" }),
+		);
+		await waitFor(() =>
+			expect(api.memory.computers.notSame.mutate).toHaveBeenCalledWith({
+				device: "d-laptop",
+				as: "d-tower",
+			}),
+		);
+		expect(confirmed).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("held back until the owner confirms", () => {
+	test("one plain line with the day, and the button beside it", async () => {
+		api.memory.computers.list.query.mockResolvedValue([held()]);
+		api.memory.computers.preview.query.mockResolvedValue([
+			{ project: "p-invoice", device: "d-old", from: "nothing", to: "all" },
+		]);
+		renderMemory("/memory/computers");
+		const region = await card();
+		expect(region.textContent).toContain(
+			"An older connection said No to invoice-tool on",
+		);
+		expect(region.textContent).toContain("neod gives nothing of it yet.");
+		await userEvent.click(
+			within(region).getByRole("button", { name: "Count the answer of now" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await waitFor(() => expect(dialog.textContent).toContain("laptop (added"));
+		expect(dialog.textContent).toContain("until this computer says No again.");
+		await userEvent.click(
+			within(dialog).getByRole("button", {
+				name: "Count the answer of now",
+			}),
+		);
+		await waitFor(() =>
+			expect(api.memory.computers.countNow.mutate).toHaveBeenCalledWith({
+				device: "d-laptop",
+				project: "p-invoice",
+			}),
+		);
+		expect(confirmed).toHaveBeenCalledTimes(1);
+	});
+
+	test("a refusal of neod is shown and nothing is counted", async () => {
+		api.memory.computers.list.query.mockResolvedValue([
+			held({ answer: "facts" }),
+		]);
+		api.memory.computers.preview.query.mockRejectedValue(
+			new Error("This computer has not answered for the project"),
+		);
+		renderMemory("/memory/computers");
+		await userEvent.click(
+			within(await card()).getByRole("button", {
+				name: "Count the answer of now",
+			}),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await waitFor(() =>
+			expect(dialog.textContent).toContain("has not answered for the project"),
+		);
+		expect(
+			within(dialog).getByRole("button", { name: "Count the answer of now" }),
+		).toHaveProperty("disabled", true);
+	});
+
+	test("no line where nothing is held back", async () => {
+		renderMemory("/memory/computers");
+		await card();
+		expect(
+			screen.queryByRole("button", { name: "Count the answer of now" }),
+		).toBeNull();
+	});
+});

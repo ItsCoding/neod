@@ -787,3 +787,50 @@ export const MemoryDeleteSize = z.strictObject({
 	taken: Count.optional(),
 });
 export type MemoryDeleteSize = z.infer<typeof MemoryDeleteSize>;
+
+// ------------------------------------------------------------------------------- "the same computer as …", before the click
+
+/** The connections neod knows, and those the owner named the same computer. */
+export const MemoryComputerLinks = z.strictObject({
+	computers: z.array(
+		z.strictObject({
+			id: MemoryId,
+			name: MemoryName,
+			createdAt: At,
+			removedAt: At.nullable(),
+		}),
+	),
+	same: z.array(z.strictObject({ device: MemoryId, as: MemoryId })),
+});
+export type MemoryComputerLinks = z.infer<typeof MemoryComputerLinks>;
+
+export const MemoryComputerChange = z.discriminatedUnion("type", [
+	z.strictObject({
+		type: z.literal("same"),
+		device: MemoryId,
+		as: MemoryId,
+	}),
+	z.strictObject({
+		type: z.literal("notSame"),
+		device: MemoryId,
+		as: MemoryId,
+	}),
+	z.strictObject({
+		type: z.literal("countNow"),
+		device: MemoryId,
+		project: MemoryId,
+	}),
+]);
+export type MemoryComputerChange = z.infer<typeof MemoryComputerChange>;
+
+/** How much of what was sent is given: all of it, only its facts, or nothing. */
+const Given = z.enum(["all", "facts", "nothing"]);
+
+/** What a change would do to what `device` sent into `project`. */
+export const MemoryComputerEffect = z.strictObject({
+	project: MemoryId,
+	device: MemoryId,
+	from: Given,
+	to: Given,
+});
+export type MemoryComputerEffect = z.infer<typeof MemoryComputerEffect>;

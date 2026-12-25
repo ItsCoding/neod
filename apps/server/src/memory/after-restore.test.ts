@@ -910,7 +910,7 @@ describe("the answers after a restore", () => {
 		await again.memory.restore.run();
 		expect(again.memory.restore.lookAtAnswers()).toBe(true);
 		expect(again.memory.attention()).toMatchObject([
-			{ id: "memory-restore-answers", href: "/memory/projects" },
+			{ id: "memory-restore-answers", href: "/memory/computers" },
 		]);
 		for (const item of again.memory.attention())
 			expect(AttentionItem.safeParse(item).success).toBe(true);

@@ -34,6 +34,7 @@ import {
 import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
 import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
 import { createMemoryChanges, type MemoryChanges } from "./changes.js";
+import { type ComputerLinks, createComputerLinks } from "./computer-links.js";
 import {
 	applyDecisions,
 	createDecisionLog,
@@ -256,6 +257,8 @@ export interface Memory {
 	imports: ChatImports;
 	/** The import of what claude-mem collected on the computers. */
 	claudeMem: ClaudeMemImport;
+	/** The computers the owner named the same, and what a change would do. */
+	computerLinks: ComputerLinks;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -955,6 +958,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		running,
 		deleteNotes,
 		claudeMem,
+		computerLinks: createComputerLinks({ db, devices, projects }),
 		runningApp: createRunningApp({
 			db,
 			clock,

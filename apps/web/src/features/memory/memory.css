@@ -880,3 +880,35 @@
 	background: var(--accent);
 	border-radius: 3px 3px 0 0;
 }
+
+/* A computer's card: what is held back, and the computers it was named the same as */
+.mm-held,
+.mm-same {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 10px 16px;
+	border-top: 1px solid var(--line);
+}
+.mm-held:empty,
+.mm-same:empty {
+	display: none;
+}
+.mm-held-line,
+.mm-same-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.mm-held-line > span {
+	flex: 1 1 220px;
+}
+.mm-held-line > svg {
+	color: var(--warn);
+}
+.mm-effects {
+	margin: 8px 0 0;
+	padding-left: 18px;
+}

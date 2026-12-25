@@ -36,6 +36,9 @@ export const memoryKeys = {
 	projectDraw: (id: string) => ["memory", "draw", id] as const,
 	told: (id: string) => ["memory", "told", id] as const,
 	estimate: (id: string) => ["memory", "estimate", id] as const,
+	links: ["memory", "links"] as const,
+	preview: (change: object | undefined) =>
+		["memory", "preview", change ?? null] as const,
 	notesStatus: ["memory", "notes", "status"] as const,
 	noteUsage: (from: string, to: string) =>
 		["memory", "notes", "usage", from, to] as const,
@@ -208,6 +211,16 @@ export function useConversationNotes(session: string) {
 		queryKey: key,
 		queryFn: () =>
 			trpcClient.memory.runningNotes.conversation.query({ session }),
+		refetchInterval: interval,
+	});
+}
+
+export function useLinks() {
+	const key = memoryKeys.links;
+	const interval = useInFrontInterval(POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () => trpcClient.memory.computers.links.query(),
 		refetchInterval: interval,
 	});
 }

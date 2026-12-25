@@ -76,7 +76,7 @@ export const withAnswersLine =
 						title: "Memory was restored: look through the answers",
 						detail:
 							"A Yes can be back that was taken back after the backup. A computer that is connected again says its No and “Only facts” again by itself; one that is gone cannot.",
-						href: "/memory/projects",
+						href: "/memory/computers",
 					},
 				]
 			: []),

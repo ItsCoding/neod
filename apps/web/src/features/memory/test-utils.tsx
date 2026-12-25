@@ -31,7 +31,8 @@ export type Api = {
 		overview: Q;
 		projects: Record<"list" | "get", Q> &
 			Record<"setAnswer" | "block" | "keep" | "forget", M>;
-		computers: { list: Q } & Record<"remove" | "setGrants", M>;
+		computers: Record<"list" | "links" | "preview", Q> &
+			Record<"remove" | "setGrants" | "same" | "notSame" | "countNow", M>;
 		agentFiles: Record<
 			"list" | "read" | "rights" | "versions" | "readVersion",
 			Q
@@ -89,7 +90,16 @@ export const makeApi = (): Api => ({
 			keep: mutate(),
 			forget: mutate(),
 		},
-		computers: { list: query(), remove: mutate(), setGrants: mutate() },
+		computers: {
+			list: query(),
+			links: refused(),
+			preview: refused(),
+			remove: mutate(),
+			setGrants: mutate(),
+			same: mutate(),
+			notSame: mutate(),
+			countNow: mutate(),
+		},
 		agentFiles: {
 			list: query(),
 			read: query(),

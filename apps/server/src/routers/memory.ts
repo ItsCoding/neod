@@ -10,6 +10,9 @@ import {
 	MemoryClaudeMem,
 	MemoryClaudeMemStart,
 	MemoryComputer,
+	MemoryComputerChange,
+	MemoryComputerEffect,
+	MemoryComputerLinks,
 	MemoryConversation,
 	MemoryConversationNotes,
 	MemoryDays,
@@ -199,6 +202,15 @@ const computers = router({
 	list: panelOnly
 		.output(z.array(MemoryComputer))
 		.query(({ ctx }) => memoryOf(ctx).views.computers()),
+	/** Which connections the owner named the same computer. */
+	links: panelOnly
+		.output(MemoryComputerLinks)
+		.query(({ ctx }) => memoryOf(ctx).computerLinks.list()),
+	/** What naming, taking back or counting would hold back or give again. Changes nothing, so it asks for nothing. */
+	preview: panelOnly
+		.input(MemoryComputerChange)
+		.output(z.array(MemoryComputerEffect))
+		.query(({ ctx, input }) => memoryOf(ctx).computerLinks.preview(input)),
 	/** "Remove access": it can no longer send or search; what it sent stays. */
 	remove: panelOnly
 		.input(z.strictObject({ device: MemoryId }))
