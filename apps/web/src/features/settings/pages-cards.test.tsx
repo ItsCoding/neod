@@ -105,6 +105,7 @@ const ALL: FeatureId[] = [
 	"updates",
 	"settings.backups",
 	"app-login",
+	"app-login.provider",
 ];
 
 const PAGES = {
