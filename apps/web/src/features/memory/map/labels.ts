@@ -1,0 +1,152 @@
+import { clamp, type Size } from "./camera";
+
+// The names on the map. A name covers no other name, no bright dot and nothing that lies on the drawing: it is tried under,
+// over, right and left of its dot, and left out until there is room (zoom in). Pure.
+
+/** Left, top, right, bottom. */
+export type Box = readonly [number, number, number, number];
+
+export const overlaps = (a: Box, b: Box) =>
+	a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
+export interface WantedLabel {
+	id: string;
+	/** Higher first. From 99 up the name is written even where there is no free place. */
+	rank: number;
+	text: string;
+	/** The dot it names, on the screen. */
+	x: number;
+	y: number;
+	r: number;
+}
+
+export interface Label {
+	id: string;
+	text: string;
+	x: number;
+	y: number;
+	box: Box;
+	strong: boolean;
+	/** It lies over something, so it gets a ground of its own. */
+	plate: boolean;
+}
+
+const RTL =
+	/^[^\p{L}]*[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
+/** The direction of the first letter. */
+export const directionOf = (text: string): "ltr" | "rtl" =>
+	RTL.test(text) ? "rtl" : "ltr";
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** An emoji family has seven code points; a letter with hundreds of marks on it would be drawn over the whole map. */
+const PARTS_MAX = 8;
+
+/** The first `limit` characters as a person counts them. */
+export function short(text: string, limit: number): string {
+	const out: string[] = [];
+	for (const { segment } of graphemes.segment(text)) {
+		if (out.length === limit) {
+			out.pop();
+			return `${out.join("").trimEnd()}…`;
+		}
+		const parts = [...segment];
+		out.push(
+			parts.length > PARTS_MAX ? parts.slice(0, PARTS_MAX).join("") : segment,
+		);
+	}
+	return out.join("");
+}
+
+const CELL = 64;
+
+/** Boxes kept by where they are, so that a look for an overlap stays short with thousands of them. */
+function boxes() {
+	const cells = new Map<string, { id: string | null; box: Box }[]>();
+	const each = (box: Box, run: (key: string) => boolean) => {
+		for (let x = Math.floor(box[0] / CELL); x <= Math.floor(box[2] / CELL); x++)
+			for (
+				let y = Math.floor(box[1] / CELL);
+				y <= Math.floor(box[3] / CELL);
+				y++
+			)
+				if (run(`${x},${y}`)) return true;
+		return false;
+	};
+	return {
+		add(box: Box, id: string | null = null) {
+			each(box, (key) => {
+				const have = cells.get(key);
+				if (have) have.push({ id, box });
+				else cells.set(key, [{ id, box }]);
+				return false;
+			});
+		},
+		hits: (box: Box, except?: string) =>
+			each(box, (key) =>
+				(cells.get(key) ?? []).some(
+					(o) => (o.id === null || o.id !== except) && overlaps(box, o.box),
+				),
+			),
+	};
+}
+
+export function placeLabels(
+	wanted: readonly WantedLabel[],
+	dots: readonly { id: string; box: Box }[],
+	reserved: readonly Box[],
+	size: Size,
+	measure: (text: string, strong: boolean) => number,
+	max: number,
+): Label[] {
+	const solid = boxes();
+	for (const dot of dots) solid.add(dot.box, dot.id);
+	/** Names and what lies on the drawing: what a plate keeps off too. */
+	const texts = boxes();
+	for (const box of reserved) texts.add(box);
+
+	const placed: Label[] = [];
+	const ordered = [...wanted].sort(
+		(a, b) => b.rank - a.rank || a.id.localeCompare(b.id),
+	);
+	for (const { id, rank, text, x, y, r } of ordered) {
+		if (placed.length >= max && rank < 99) break;
+		if (x < 0 || x > size.w || y < 0 || y > size.h) continue;
+		const strong = rank >= 80;
+		const w = measure(text, strong);
+		const inset = (v: number) => clamp(v, w / 2 + 4, size.w - w / 2 - 4);
+		const spots = (
+			[
+				[inset(x), y + r + 12],
+				[inset(x), y - r - 5],
+				[x + r + 4 + w / 2, y + 4],
+				[x - r - 4 - w / 2, y + 4],
+			] as const
+		).map(([sx, sy]) => ({
+			x: sx,
+			y: sy,
+			box: [sx - w / 2 - 3, sy - 11, sx + w / 2 + 3, sy + 4] as Box,
+		}));
+		const within = (box: Box) =>
+			box[0] >= 0 && box[2] <= size.w && box[1] >= 0 && box[3] <= size.h;
+		const free = spots.find(
+			(s) => within(s.box) && !texts.hits(s.box) && !solid.hits(s.box, id),
+		);
+		const spot =
+			free ??
+			(rank >= 99
+				? (spots.find((s) => within(s.box) && !texts.hits(s.box)) ?? spots[0])
+				: undefined);
+		if (!spot) continue;
+		texts.add(spot.box);
+		placed.push({
+			id,
+			text,
+			x: spot.x,
+			y: spot.y,
+			box: spot.box,
+			strong: strong || rank >= 99,
+			plate: !free,
+		});
+	}
+	return placed;
+}
