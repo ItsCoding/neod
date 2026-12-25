@@ -575,8 +575,10 @@ has of it, for good.
 **Facts from them.** Once something is imported, the same page offers **Draw facts**: neod's model reads the imported
 notes and summaries once. It needs "Draw facts" switched on; the price stands beside the button as an estimate, and
 nothing is sent before you press it. Only projects whose answer is "Yes" on every connection of the computer are read,
-never one under "No on all computers". The run stays under the monthly limit (when that is used up it goes on next
-month), can be stopped, and a second press reads nothing twice; notes imported later wait for another press. What it
+never one under "No on all computers". A claude-mem project whose folder is gone, put into a project no folder of that
+computer answered Yes for, is therefore not read either; the page says how many are left alone. The run stays under the
+monthly limit (when that is used up it goes on next month), can be stopped, and a second press reads nothing twice;
+notes imported later wait for another press. What it
 draws is a guess ("neod worked it out"), is not told to a session until you confirm it, and takes no other fact's
 place. Such a fact goes when its note does: with **Remove everything imported from claude-mem**, with the note, the
 conversation, the computer or the project, also after you confirmed it.

@@ -206,6 +206,8 @@ export const MemoryImportedDraw = z.strictObject({
 	/** Not read yet, of projects whose strictest answer allows it. */
 	notes: Count,
 	summaries: Count,
+	/** Not read yet and left alone: no folder of their project is answered Yes, or it is under No. */
+	kept: Count,
 	/** For those, an estimate; 0 while a run is under way. */
 	estimatedUsd: z.number().nonnegative(),
 	/** What is left of this month's limit. */

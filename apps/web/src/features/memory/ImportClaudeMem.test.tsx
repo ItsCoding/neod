@@ -283,6 +283,7 @@ describe("facts from the imported notes", () => {
 		overLimit: false,
 		notes: 10196,
 		summaries: 0,
+		kept: 0,
 		estimatedUsd: 4.1,
 		leftUsd: 11.6,
 		facts: 0,
@@ -341,7 +342,9 @@ describe("facts from the imported notes", () => {
 			"neod is drawing: 9,000 notes and 88 session summaries to go.",
 		);
 		expect(region.textContent).toContain("41 facts drawn from them so far.");
-		await userEvent.click(within(region).getByRole("button", { name: "Stop" }));
+		await userEvent.click(
+			within(region).getByRole("button", { name: "Stop drawing" }),
+		);
 		await waitFor(() =>
 			expect(api.memory.imports.claudeMem.stopFacts.mutate).toHaveBeenCalled(),
 		);
@@ -414,6 +417,7 @@ test("passes axe: the card, the import window, the price and its window", async 
 		overLimit: false,
 		notes: 12,
 		summaries: 1,
+		kept: 2,
 		estimatedUsd: 0.1,
 		leftUsd: 10,
 		facts: 0,
@@ -421,6 +425,9 @@ test("passes axe: the card, the import window, the price and its window", async 
 	});
 	renderMemory("/memory/import");
 	const draw = await screen.findByRole("button", { name: "Draw facts…" });
+	expect(document.body.textContent).toContain(
+		"2 notes and summaries not read: no folder of their project is answered Yes, or it is under No.",
+	);
 	await passesAxe();
 	await userEvent.click(draw);
 	await screen.findByRole("dialog");

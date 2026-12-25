@@ -135,6 +135,7 @@ export interface DrawQueue {
 		overLimit: boolean;
 		notes: number;
 		summaries: number;
+		kept: number;
 		estimatedUsd: number;
 		facts: number;
 		at: number;
@@ -993,7 +994,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			const running = (run?.upto ?? null) !== null;
 			const { model: name } = readDrawSettings(db);
 			let [notes, summaries, guessed] = [0, 0, 0];
-			for (const group of importedGroups(run?.upto ?? at)) {
+			let kept = 0;
+			for (const group of imported?.groups(run?.upto ?? at) ?? []) {
+				if (!mayRead(group)) {
+					kept += group.notes + group.summaries;
+					continue;
+				}
 				notes += group.notes;
 				summaries += group.summaries;
 				if (running || !imported) continue;
@@ -1015,6 +1021,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				overLimit: running && overLimit,
 				notes,
 				summaries,
+				kept,
 				estimatedUsd: usd(guessed),
 				facts: imported?.facts() ?? 0,
 				at,

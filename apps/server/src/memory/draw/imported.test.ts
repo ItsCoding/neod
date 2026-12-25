@@ -246,7 +246,11 @@ describe("what is read", () => {
 			.set({ blocked: true })
 			.where(eq(memoryProject.id, "blocked"))
 			.run();
-		expect(s.queue.imported().notes).toBe(1);
+		expect(s.queue.imported()).toMatchObject({ notes: 1, kept: 3 });
+		// a project no computer answered for is left alone too
+		s.notes("gone", ["of a folder that is gone"]);
+		h.db.delete(memoryAnswer).where(eq(memoryAnswer.projectId, "gone")).run();
+		expect(s.queue.imported()).toMatchObject({ notes: 1, kept: 4 });
 		await s.draw();
 		expect(s.calls.flatMap((c) => c.rows.map((r) => r.text))).toEqual([
 			"kept\na note",

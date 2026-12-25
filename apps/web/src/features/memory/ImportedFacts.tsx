@@ -91,13 +91,21 @@ export function ImportedFacts({ held }: { held: number }) {
 	const left = status.notes + status.summaries;
 	const facts =
 		status.facts > 0 ? <span>{drawnText(status.facts)}</span> : null;
+	/** What is not read is said, not left to be guessed. */
+	const alone =
+		status.kept > 0 ? (
+			<span>
+				{plural(status.kept, "note or summary", "notes and summaries")} not
+				read: no folder of their project is answered Yes, or it is under No.
+			</span>
+		) : null;
 
 	if (status.running)
 		return (
 			<Line
 				actions={
 					<Button size="sm" loading={busy} onClick={stop}>
-						Stop
+						Stop drawing
 					</Button>
 				}
 			>
@@ -118,8 +126,9 @@ export function ImportedFacts({ held }: { held: number }) {
 				<span>
 					{status.facts > 0
 						? `${plural(status.facts, "fact")} drawn from them. Nothing is left to read.`
-						: "Nothing to read: no imported note is of a project that allows it."}
+						: "Nothing to read."}
 				</span>
+				{alone}
 			</Line>
 		);
 
@@ -158,6 +167,7 @@ export function ImportedFacts({ held }: { held: number }) {
 					say so.
 				</span>
 				{facts}
+				{alone}
 				{status.failed ? (
 					<span role="status">
 						The last run did not finish. What it drew is kept.
