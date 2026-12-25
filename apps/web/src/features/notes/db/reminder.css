@@ -37,6 +37,7 @@
 	border: 1px solid var(--line);
 	border-radius: var(--r-md);
 	font-size: 12px;
+	text-align: center;
 	color: var(--fg-2);
 }
 .db-weekdays button[aria-pressed="true"] {
@@ -62,6 +63,11 @@
 	border-radius: var(--r-md);
 	background: var(--surface-2);
 	color: var(--fg-2);
+}
+.db-remind-next svg {
+	display: inline;
+	margin-right: 6px;
+	vertical-align: -2px;
 }
 .db-pop .db-remind {
 	width: min(320px, calc(100vw - 32px));
