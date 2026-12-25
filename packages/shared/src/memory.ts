@@ -322,13 +322,14 @@ export const HelloRequest = z.strictObject({
 export type HelloRequest = z.infer<typeof HelloRequest>;
 
 /**
- * The same computer said No or "Only facts" over another connection, and that holds this one back until the owner counts
- * the newer answer. `at`: when the computer said it. It is no answer of this connection: the computer never takes it for
- * something the person said here.
+ * What holds this connection back although it says Yes or "Only facts". `no`, `facts`: the same computer said that over
+ * another connection, at `at`, and it holds until the owner counts the newer answer. `blocked`: a project of the same
+ * computer is under "No on all computers", until that is lifted. It is no answer of this connection: the computer never
+ * takes it for something the person said here.
  */
 export const MemoryHeldBack = z.strictObject({
-	answer: z.enum(["no", "facts"]),
-	at: At,
+	answer: z.enum(["no", "facts", "blocked"]),
+	at: At.optional(),
 });
 export type MemoryHeldBack = z.infer<typeof MemoryHeldBack>;
 

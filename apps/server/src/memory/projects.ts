@@ -30,6 +30,8 @@ import {
 	connectionsOf,
 	heldBack,
 	holdsBack,
+	settleHold,
+	settleHolds,
 } from "./installation.js";
 
 // Projects and the owner's answers. A folder of a computer (its random id) belongs to one project; the answer counts per
@@ -222,6 +224,7 @@ export function createProjects(deps: {
 			.get() !== undefined;
 
 	const view = (deviceId: string, localId: string): AnswerReply => {
+		settleHold(db, clock(), deviceId, localId);
 		const entry = entryOf(deviceId, localId) as Entry;
 		const blocked = projectOf(entry.projectId)?.blocked === true;
 		const take =
@@ -643,6 +646,7 @@ export function createProjects(deps: {
 						.where(whereEntry(entry))
 						.run();
 				}
+				settleHolds(db, clock());
 			});
 		},
 
@@ -672,6 +676,12 @@ export function createProjects(deps: {
 					throw new NeoError(
 						"INVALID",
 						"This computer has not answered for the project",
+					);
+				// no click counts anything over a block
+				if (heldBack(db, projectId, deviceId)?.answer === "blocked")
+					throw new NeoError(
+						"CONFLICT",
+						"A project of this computer is under No on all computers",
 					);
 				// when neod took the answer in that is to count; unknown counts as long ago
 				const said = Math.min(
@@ -728,6 +738,7 @@ export function createProjects(deps: {
 						})
 						.run();
 				}
+				settleHolds(db, clock());
 			});
 		},
 
@@ -762,6 +773,7 @@ export function createProjects(deps: {
 						.run();
 				if (answer === "yes")
 					tryJoin(own.id, deviceId, request.older, "device");
+				settleHolds(db, clock());
 				return view(deviceId, localId);
 			}),
 
@@ -794,6 +806,7 @@ export function createProjects(deps: {
 		},
 
 		gate(deviceId, localId) {
+			settleHold(db, clock(), deviceId, localId);
 			const entry = entryOf(deviceId, localId);
 			if (!entry) return { allowed: false, answer: null };
 			if (projectOf(entry.projectId)?.blocked !== false)
@@ -817,9 +830,12 @@ export function createProjects(deps: {
 						"This computer has no folder in the project",
 					);
 				apply(projectId, deviceId, answer, older, "app");
-				return answer === "yes"
-					? tryJoin(projectId, deviceId, older, "app")
-					: projectId;
+				const now =
+					answer === "yes"
+						? tryJoin(projectId, deviceId, older, "app")
+						: projectId;
+				settleHolds(db, clock());
+				return now;
 			}),
 
 		answerInApp(projectId, deviceId, answer) {
@@ -833,9 +849,12 @@ export function createProjects(deps: {
 					);
 				if (!project.blocked || answer === "no") {
 					apply(projectId, deviceId, answer, undefined, "app");
-					return answer === "yes"
-						? tryJoin(projectId, deviceId, undefined, "app")
-						: projectId;
+					const now =
+						answer === "yes"
+							? tryJoin(projectId, deviceId, undefined, "app")
+							: projectId;
+					settleHolds(db, clock());
+					return now;
 				}
 				for (const each of [project, ...siblings(project)])
 					for (const other of new Set(
@@ -845,6 +864,7 @@ export function createProjects(deps: {
 							apply(each.id, other, "no", undefined, "app");
 				apply(projectId, deviceId, answer, undefined, "app");
 				block(projectId, false, true);
+				settleHolds(db, clock());
 				return (entryOf(deviceId, own.localId) as Entry).projectId;
 			});
 		},
@@ -952,11 +972,15 @@ export function createProjects(deps: {
 						else startAnew(id, d.at);
 					}
 				}
+				settleHolds(db, clock());
 			});
 		},
 
 		block: (projectId, blocked) =>
-			db.transaction(() => block(projectId, blocked, true)),
+			db.transaction(() => {
+				block(projectId, blocked, true);
+				settleHolds(db, clock());
+			}),
 
 		keep(projectId, deviceId) {
 			db.update(memoryAnswer)

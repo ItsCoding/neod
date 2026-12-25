@@ -3030,6 +3030,8 @@ export const memoryAnswer = sqliteTable(
 		takenAt: integer("taken_at"),
 		/** When the owner last answered in neod. */
 		appAt: integer("app_at"),
+		/** How much the computer's other connections held this answer back when last looked at. */
+		heldBy: integer("held_by"),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(

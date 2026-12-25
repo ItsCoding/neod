@@ -70,12 +70,18 @@ app, per computer.
   says no more than Only facts. A connection that says Yes is **held back**: neod tells it so, with the day of the older
   answer, and that is no answer of this computer. The plugin keeps your Yes, sends and writes nothing of the project, says
   once where to decide, and asks neod again from time to time. Home has a line under Attention until you have decided.
-- **You decide with "count the answer of now"** (Memory, Computers) for that computer and project. The computer goes on by
-  itself, without a new question, at its next contact or within a quarter of an hour, and sends from the moment of its Yes:
-  what was written between the older No and that Yes stays on it. The click lifts only answers neod had taken in **before**
-  the one it counts, by neod's own clock. A No or Only facts said after it, at any of the connections or in neod, ends the
-  click at once, also where it only repeats an answer already given; where the two are of the same moment, the No holds. It
-  is refused for a removed connection.
+- **You decide with "count the answer of now"** (Memory, Computers) for that computer and project. The click lifts only
+  answers neod had taken in **before** the one it counts, by neod's own clock. A No or Only facts said after it, at any of
+  the connections or in neod, ends the click at once, also where it only repeats an answer already given; where the two are
+  of the same moment, the No holds. It is refused for a removed connection.
+- **What was written while a connection of the computer said No never leaves it**, and under Only facts no conversation,
+  note or file. Whatever ends a hold (the click, a new answer in neod for the older connection, that connection's own Yes,
+  taking back that the two are one computer, a block that is lifted, its project being deleted) starts the held
+  connection's Yes anew. The computer goes on by itself, without a new question, at its next contact or within a quarter of
+  an hour, and sends what is written from then on. Older sessions that were still to be sent are not sent either.
+- **No on all computers** holds the computer's other connections too: where a folder that is no repository has its own
+  project on a new connection, that one is held back with these words, not turned into a No, and no click counts it. Lift
+  the block in Memory, Projects.
 - What was sent before is found by the project, or by the random number the plugin keeps for the folder. A computer that
   **lost the plugin's store** is asked again, and a Yes there makes a second project: what it sent before stays under the
   old answer, and a No cannot find a folder that is no repository. To change what the old content counts as, open the old

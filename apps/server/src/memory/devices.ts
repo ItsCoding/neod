@@ -5,7 +5,12 @@ import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
 import { memoryDevice, memoryLift, memorySame } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
-import { connectionsOf, installationHash, installed } from "./installation.js";
+import {
+	connectionsOf,
+	installationHash,
+	installed,
+	settleHolds,
+} from "./installation.js";
 
 // The computers with access, and the one-time code of "Add a computer". A computer's token is an `api_token` of kind
 // `memory-device`; only its hash is stored. Removing access sets `revoked_at` and keeps the row, which its sessions name.
@@ -182,23 +187,34 @@ export function createDevices(deps: {
 						createdAt: clock(),
 					})
 					.run();
-				if (installation) installed(db, device, installationHash(installation));
+				if (installation) {
+					installed(db, device, installationHash(installation));
+					settleHolds(db, clock());
+				}
 				return { device, token: made.token };
 			});
 		},
-		installed: (deviceId, installation) =>
-			installed(db, deviceId, installationHash(installation)),
+		installed(deviceId, installation) {
+			if (installed(db, deviceId, installationHash(installation)))
+				settleHolds(db, clock());
+		},
 		same(deviceId, as) {
 			if (!byId(deviceId) || !byId(as))
 				throw new NeoError("NOT_FOUND", "No such computer");
 			if (deviceId === as)
 				throw new NeoError("INVALID", "Choose another computer");
 			deps.record?.({ kind: "same", device: deviceId, as, at: clock() });
-			link(deviceId, as);
+			db.transaction(() => {
+				link(deviceId, as);
+				settleHolds(db, clock());
+			});
 		},
 		notSame(deviceId, as) {
 			deps.record?.({ kind: "notSame", device: deviceId, as, at: clock() });
-			unlink(deviceId, as);
+			db.transaction(() => {
+				unlink(deviceId, as);
+				settleHolds(db, clock());
+			});
 		},
 		renew(deviceId) {
 			const row = byId(deviceId);
