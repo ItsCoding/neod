@@ -1,9 +1,8 @@
 import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { type ReactNode, useEffect, useState } from "react";
 import { useGo } from "@/components/shell/nav";
-import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
-import { killFailure } from "./close-ask";
+import { isSilent, killFailure, notReached, useCloseCalls } from "./close-ask";
 import { useTargetColours } from "./servers/queries";
 import { useSessionActions } from "./session-actions";
 import { useSessionTitles } from "./session-info";
@@ -23,6 +22,8 @@ type Ask = {
 	name: string;
 	busy?: boolean;
 	error?: string;
+	/** The kill did not reach the session's computer. */
+	unreached?: boolean;
 };
 
 /**
@@ -48,6 +49,7 @@ export function useTitleTabs({
 	const actions = useSessionActions(sessions);
 	const colourOf = useTargetColours(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
+	const calls = useCloseCalls();
 	// Closing the window from this screen asks about the same tabs.
 	const windowClose = useWindowClose({ sessions, device, busy: ask !== null });
 
@@ -70,9 +72,10 @@ export function useTitleTabs({
 	const askedBy = useSeenController(ask?.id, askedNow?.controlledBy);
 
 	const answer = async (choice: CloseChoice) => {
-		// While the kill runs nothing else can be chosen.
-		if (!ask || ask.busy) return;
+		if (!ask) return;
+		// Also while a kill runs: its result is then said as a toast.
 		if (choice === "cancel") {
+			calls.stop();
 			setAsk(null);
 			return;
 		}
@@ -81,24 +84,33 @@ export function useTitleTabs({
 			setAsk(null);
 			return;
 		}
-		if (choice === "kill") {
+		if (choice === "force") {
 			if (at.controlledBy !== undefined) return;
+			calls.stop();
+			setAsk(null);
+			if (await calls.forget(ask.id, ask.name)) close(ask.id);
+			return;
+		}
+		if (choice === "kill") {
+			if (at.controlledBy !== undefined || ask.busy) return;
 			setAsk({ ...ask, busy: true, error: undefined });
-			try {
-				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
-			} catch (error) {
+			const killed = await calls.kill(ask.id, ask.name, (error) =>
 				// Still running: the dialog stays with the reason, so the owner can retry, leave it running or cancel.
 				setAsk({
 					...ask,
 					busy: false,
 					error: killFailure(error),
-				});
-				return;
-			}
+					unreached: ask.unreached || notReached(error),
+				}),
+			);
+			if (!killed) return;
+		} else {
+			calls.stop();
 		}
 		setAsk(null);
 		close(ask.id);
 	};
+	const asked = sessions?.find((s) => s.id === ask?.id);
 
 	return {
 		bar:
@@ -139,6 +151,7 @@ export function useTitleTabs({
 						kept={sessions?.find((s) => s.id === ask.id)?.kept}
 						busy={ask.busy}
 						error={ask.error}
+						silent={isSilent(asked) || ask.unreached}
 						controlledBy={askedBy}
 						onChoice={(choice) => void answer(choice)}
 					/>

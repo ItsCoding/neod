@@ -1,15 +1,16 @@
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 
-export type CloseChoice = "kill" | "leave" | "cancel";
+export type CloseChoice = "kill" | "leave" | "cancel" | "force";
 
 /**
  * Asked when a terminal window or tab is closed: end the tmux session with it, or leave it running in the background
  * (it stays in Sessions and can be opened again). The answer is never remembered; every close asks.
  *
- * `busy`: the kill is running (the dialog stays, nothing can be chosen). `error`: why it failed; the dialog stays so the
- * owner can retry, leave it running or cancel. `controlledBy`: another device controls the session, so this device
- * cannot kill it from here (Sessions can).
+ * `busy`: the kill is running. Cancel and "Leave running" still work, so a computer that does not answer never holds the
+ * page. `error`: why it failed; the dialog stays so the owner can retry, leave it running or cancel. `silent`: the
+ * computer does not answer (known, or the kill did not reach it), so "Close anyway" is offered. `controlledBy`: another
+ * device controls the session, so this device cannot kill it from here (Sessions can).
  */
 export function CloseTerminalDialog({
 	name,
@@ -18,6 +19,7 @@ export function CloseTerminalDialog({
 	controlledBy,
 	kept = false,
 	unsent = false,
+	silent = false,
 	onChoice,
 }: {
 	name: string;
@@ -25,6 +27,7 @@ export function CloseTerminalDialog({
 	kept?: boolean | undefined;
 	busy?: boolean;
 	error?: string;
+	silent?: boolean;
 	controlledBy?: string;
 	/** A message to Claude is typed or attached and not sent: it goes with a killed session. */
 	unsent?: boolean;
@@ -34,7 +37,7 @@ export function CloseTerminalDialog({
 		<Dialog
 			open
 			onOpenChange={(open) => {
-				if (!open && !busy) onChoice("cancel");
+				if (!open) onChoice("cancel");
 			}}
 			title="Close terminal"
 			subtitle={`“${name}”`}
@@ -42,20 +45,17 @@ export function CloseTerminalDialog({
 			size="md"
 			footer={
 				<>
-					<Button
-						variant="ghost"
-						disabled={busy}
-						onClick={() => onChoice("cancel")}
-					>
+					<Button variant="ghost" onClick={() => onChoice("cancel")}>
 						Cancel
 					</Button>
-					<Button
-						data-autofocus
-						disabled={busy}
-						onClick={() => onChoice("leave")}
-					>
+					<Button data-autofocus onClick={() => onChoice("leave")}>
 						Leave running in the background
 					</Button>
+					{silent && controlledBy === undefined ? (
+						<Button variant="danger" onClick={() => onChoice("force")}>
+							Close anyway
+						</Button>
+					) : null}
 					{controlledBy === undefined ? (
 						<Button
 							variant="danger"
@@ -87,6 +87,12 @@ export function CloseTerminalDialog({
 			<p className="muted trm-close-more">
 				Leaving it running keeps it in Sessions, where you can open it again.
 			</p>
+			{silent && controlledBy === undefined ? (
+				<p className="trm-close-more">
+					“Close anyway” takes it off neod's list without waiting for the
+					computer; it may still run there.
+				</p>
+			) : null}
 			{error ? (
 				<p className="bad-t trm-close-more" role="alert">
 					{error}
@@ -104,6 +110,8 @@ export type WindowSession = {
 	controlledBy?: string;
 	/** neod keeps its shell itself. */
 	kept?: boolean | undefined;
+	/** Its computer does not answer, or the kill did not reach it. */
+	silent?: boolean;
 };
 
 export type WindowCloseChoice =
@@ -112,7 +120,9 @@ export type WindowCloseChoice =
 	/** "Kill all…": on to the second question, which names them. */
 	| "ask-kill"
 	| "back"
-	| "kill";
+	| "kill"
+	/** "Close anyway": those that do not answer are taken off neod's list. */
+	| "force";
 
 /**
  * Asked when a window with several running sessions is closed (spec 14, 3.4): one question for the window. Closing it
@@ -134,13 +144,14 @@ export function CloseWindowDialog({
 	const killable = sessions.filter((s) => s.controlledBy === undefined);
 	const count = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
 	const asking = step === "close";
+	const silent = !asking && killable.some((s) => s.silent);
 	return (
 		<Dialog
 			// The second question is a dialog of its own, so it starts with the focus on its safe button.
 			key={step}
 			open
 			onOpenChange={(open) => {
-				if (!open && !busy) onChoice("cancel");
+				if (!open) onChoice("cancel");
 			}}
 			title={asking ? "Close this window?" : `Kill ${count(killable.length)}?`}
 			subtitle={
@@ -178,13 +189,19 @@ export function CloseWindowDialog({
 						>
 							Back
 						</Button>
-						<Button
-							variant="ghost"
-							disabled={busy}
-							onClick={() => onChoice("cancel")}
-						>
+						<Button variant="ghost" onClick={() => onChoice("cancel")}>
 							Cancel
 						</Button>
+						{busy ? (
+							<Button onClick={() => onChoice("close")}>
+								Leave running in the background
+							</Button>
+						) : null}
+						{silent ? (
+							<Button variant="danger" onClick={() => onChoice("force")}>
+								Close anyway
+							</Button>
+						) : null}
 						<Button
 							variant="danger"
 							solid
@@ -223,6 +240,12 @@ export function CloseWindowDialog({
 								“{s.name}” keeps running: {s.controlledBy} controls it.
 							</p>
 						))}
+			{silent ? (
+				<p className="trm-close-more">
+					“Close anyway” takes those that do not answer off neod's list without
+					waiting; they may still run there.
+				</p>
+			) : null}
 			{error ? (
 				<p className="bad-t trm-close-more" role="alert">
 					{error}

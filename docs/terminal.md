@@ -45,6 +45,26 @@ listed without one for 10 minutes, then 20, 40 and so on up to a day, until one 
 before the list is out pauses the look too, but does not make the pause longer. An unreachable machine, a refused sign-in,
 a lost connection, no tmux and no running tmux server pause nothing.
 
+## When a computer does not answer
+
+A machine, another computer or a saved server can go to sleep or be switched off while a session on it is open. The
+terminal then has a card, "<name> does not answer": as soon as neod has the computer as not answering, or when the line to
+it broke and did not come back within 3 seconds. An attached terminal notices a dead line after 15 to 20 seconds.
+
+- **Wait for it** shrinks the card to a line at the top of the terminal. neod keeps trying and reconnects by itself; a saved
+  server is asked again when a terminal's connection to it holds, without waiting for the next try.
+- **Close session** takes the session off neod's list and closes its tab, without a second question. It may still run on
+  that computer. neod does not end it later. If the computer is asked again and lists it, it comes back as for "Forget…".
+- When the computer answers again and the session is gone, the card says so and offers **New session here** and **Close**.
+
+Where neod knows more (a changed host key, a refused password, a tmux that is gone), that card stays and has **Close
+session** too, as "Cannot connect" has. A shell that neod holds is killed, not forgotten.
+
+In the close question, **Cancel** and **Leave running** work at any time, also while a kill is under way; what came of the
+kill is then said in a short message. When the computer does not answer, or the kill did not reach it, **Close anyway**
+does what Close session does. neod refuses it for a session on a computer that answers and still has it: that one is
+killed. A computer that neod does not know to be silent has 3 seconds to say so.
+
 ## Colours
 
 A tab has a border in the colour of what runs in it: a machine's own colour, else its computer's; a saved server and this

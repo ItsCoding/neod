@@ -57,15 +57,28 @@ export const serverCardFor = (
 			(socket === "reconnecting" || socket === "unreachable")));
 
 /**
+ * Whether neod knows why the server cannot be used, beyond that it does not answer: its own card then stays in front of the
+ * one for a computer that may be asleep.
+ */
+export const knowsWhy = (server: ServerOfSession): boolean =>
+	server.state.blocked ||
+	inLostTmux(server) ||
+	server.state.condition === "key-refused" ||
+	server.state.condition === "key-missing";
+
+/**
  * A tab on a server that cannot be used (design section 4): the server's reason and the way to its settings. While neod
  * starts nothing there, no "Try again": the tab connects by itself once the server is in order.
  */
 export function ServerCard({
 	server,
 	onRetry,
+	close,
 }: {
 	server: ServerOfSession;
 	onRetry: () => void;
+	/** The "Close session" button, for a session that runs. */
+	close?: React.ReactNode;
 }) {
 	const win = useTerminalWindow();
 	const { state } = server;
@@ -83,6 +96,7 @@ export function ServerCard({
 					>
 						Open server settings
 					</NavLink>
+					{close}
 					{state.blocked ? null : (
 						<Button variant="primary" onClick={onRetry}>
 							Try again

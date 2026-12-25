@@ -28,6 +28,7 @@ import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
 import { useAppHost, useImmersive } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { neoCode } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { TOUCH_QUERY, useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
@@ -37,7 +38,13 @@ import { SessionAnswerTag } from "./AnswerTag";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
-import { killFailure } from "./close-ask";
+import {
+	forgetSession,
+	isSilent,
+	killFailure,
+	notReached,
+	useCloseCalls,
+} from "./close-ask";
 import { currentDevice } from "./device";
 import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
@@ -66,6 +73,7 @@ import { StatusBar } from "./StatusBar";
 import { serversKey, useServers, useTargetColours } from "./servers/queries";
 import {
 	KeptNote,
+	knowsWhy,
 	ServerCard,
 	ServerEnded,
 	type ServerOfSession,
@@ -147,6 +155,40 @@ function Retrying({
 	);
 }
 
+/** How long a broken line may take to come back before the card says so. */
+export const LOST_CARD_MS = 3000;
+
+/** True once `on` has held for `ms`. */
+function useLasting(on: boolean, ms: number) {
+	const [held, setHeld] = useState(false);
+	useEffect(() => {
+		if (!on) return;
+		const timer = setTimeout(() => setHeld(true), ms);
+		return () => {
+			clearTimeout(timer);
+			setHeld(false);
+		};
+	}, [on, ms]);
+	return on && held;
+}
+
+/** The connection states in which "the computer does not answer" is the thing to say; the others have their own words. */
+const AWAY_STATES: readonly TerminalSocket["state"][] = [
+	"live",
+	"connecting",
+	"reconnecting",
+	"unreachable",
+];
+
+/** The session's computer does not answer: what the card over the terminal needs. */
+type Away = {
+	/** The computer's name. */
+	where: string;
+	/** "Wait for it" was chosen: a line at the top instead of the card. */
+	small: boolean;
+	wait(): void;
+};
+
 /** What sits over the terminal: a card when it cannot be used, banners when it can. */
 function Overlay({
 	socket,
@@ -158,6 +200,11 @@ function Overlay({
 	server,
 	serverRemoved,
 	unlisted,
+	away,
+	cameBack,
+	closeSession,
+	closing,
+	closeTab,
 }: {
 	socket: TerminalSocket;
 	/** What the session is called on screen. */
@@ -173,18 +220,82 @@ function Overlay({
 	serverRemoved: boolean;
 	/** The name of the server whose tmux session neod stopped listing; the session may run on there. */
 	unlisted: string | undefined;
+	away: Away | undefined;
+	/** The computer's name, when it answered again and the session had ended meanwhile. */
+	cameBack: string | undefined;
+	/** Takes a running session off neod's list, without waiting for its computer; undefined: it does not run. */
+	closeSession: (() => void) | undefined;
+	closing: boolean;
+	closeTab: () => void;
 }) {
 	const win = useTerminalWindow();
 	let content: ReactNode = null;
 	let card = true;
-	// a server that cannot be used says why itself, in place of the connection's own words
-	if (server && serverCardFor(server, socket.state))
+	const close = closeSession ? (
+		<Button
+			size="sm"
+			loading={closing}
+			disabled={closing}
+			onClick={closeSession}
+		>
+			Close session
+		</Button>
+	) : null;
+	if (cameBack !== undefined)
 		return (
 			<div className="trm-ov has-card">
-				<ServerCard server={server} onRetry={socket.retry} />
+				<Card
+					icon="terminal"
+					tone="warn"
+					title={`${cameBack} is back, but this session ended meanwhile`}
+					actions={
+						<>
+							<Button size="sm" onClick={closeTab}>
+								Close
+							</Button>
+							{startHere ? (
+								<NavLink href={startHere} className="btn btn-sm btn-primary">
+									<Icon name="plus" size="sm" />
+									<span>New session here</span>
+								</NavLink>
+							) : null}
+						</>
+					}
+				>
+					Nothing of it runs there any more.
+				</Card>
 			</div>
 		);
-	switch (socket.state) {
+	if (away && !away.small)
+		return (
+			<div className="trm-ov has-card">
+				<Card
+					icon="alert-circle"
+					tone="warn"
+					title={`${away.where} does not answer`}
+					actions={
+						<>
+							{close}
+							<Button size="sm" variant="primary" onClick={away.wait}>
+								Wait for it
+							</Button>
+						</>
+					}
+				>
+					It may be asleep or switched off. The session continues if it comes
+					back.
+				</Card>
+			</div>
+		);
+	// a server that cannot be used says why itself, in place of the connection's own words
+	if (!away && server && serverCardFor(server, socket.state))
+		return (
+			<div className="trm-ov has-card">
+				<ServerCard server={server} onRetry={socket.retry} close={close} />
+			</div>
+		);
+	// waiting for a silent computer: the line, and of the banners only those of a terminal that is attached
+	switch (away ? "live" : socket.state) {
 		case "connecting":
 			content = (
 				<div className="trm-scrim is-soft">
@@ -254,6 +365,7 @@ function Overlay({
 					actions={
 						<>
 							<AllSessions />
+							{close}
 							<Button variant="primary" onClick={socket.retry}>
 								Try again
 							</Button>
@@ -271,7 +383,12 @@ function Overlay({
 					icon="alert-circle"
 					tone="bad"
 					title="Terminal not allowed"
-					actions={<AllSessions />}
+					actions={
+						<>
+							<AllSessions />
+							{socket.heldForServer ? close : null}
+						</>
+					}
 				>
 					{socket.reason ?? "The server refused this connection."}
 				</Card>
@@ -303,7 +420,20 @@ function Overlay({
 		default: {
 			card = false;
 			const banners: ReactNode[] = [];
-			if (socket.state === "reconnecting") {
+			if (away) {
+				banners.push(
+					<Banner
+						key="away"
+						icon="alert-circle"
+						tone="warn"
+						title={`Waiting for ${away.where}…`}
+						actions={close}
+					>
+						{null}
+					</Banner>,
+				);
+			}
+			if (!away && socket.state === "reconnecting") {
 				banners.push(
 					<Retrying
 						key="retry"
@@ -750,6 +880,44 @@ export function Workspace({
 	const filesAccessNow = filesAccess(sessionTarget, targets);
 	const filesAvailable = filesAccessNow.available;
 
+	// The computer does not answer, or the line to it broke and did not come back at once. neod keeps trying either way. A
+	// shell that neod holds is not one that can come back: it ends with its line.
+	const lostLong = useLasting(socket.lost && !socket.waiting, LOST_CARD_MS);
+	const away =
+		session?.state === "running" &&
+		// this host is not a computer that can be asleep while neod on it answers
+		sessionTarget !== "host" &&
+		!session.kept &&
+		!server?.kept &&
+		!(server && knowsWhy(server)) &&
+		AWAY_STATES.includes(socket.state) &&
+		(tagged?.answering?.state === "silent" || lostLong);
+	const targetNow = targets.data?.find((t) => t.id === sessionTarget);
+	const where =
+		server?.name ?? targetNow?.away ?? targetNow?.label ?? sessionTarget;
+	const [waits, setWaits] = useState(false);
+	useEffect(() => {
+		if (!away) setWaits(false);
+	}, [away]);
+	// What was away and turns out to have ended gets a card of its own; what answers again with its session does not.
+	const wasAway = useRef(false);
+	if (away) wasAway.current = true;
+	else if (
+		socket.state === "live" &&
+		!socket.lost &&
+		listed?.state === "running" &&
+		listed.answering?.state !== "silent"
+	)
+		wasAway.current = false;
+	const cameBack =
+		wasAway.current &&
+		listed?.state === "ended" &&
+		!server?.kept &&
+		!serverRemoved &&
+		unlisted === undefined
+			? where
+			: undefined;
+
 	// Chat or Terminal: offered only while Claude Code runs in the session. The choice is remembered per session on this device.
 	// The terminal below stays mounted in Chat (hidden), so its socket and screen are never torn down by the toggle.
 	// Only a session on the host or on a machine can run the chat view: a container shell has no tmux, and asking would only make
@@ -1052,7 +1220,10 @@ export function Workspace({
 		name: string;
 		busy?: boolean;
 		error?: string;
+		/** The kill did not reach the session's computer. */
+		unreached?: boolean;
 	} | null>(null);
+	const calls = useCloseCalls();
 	// Closing the window asks once, about every running session among its tabs.
 	const windowClose = useWindowClose({
 		sessions: sessions.data,
@@ -1107,11 +1278,24 @@ export function Workspace({
 		if (askedMoved) setCloseAsk(null);
 	}, [askedMoved]);
 	const askedBy = useSeenController(closeAsk?.id, askedNow?.controlledBy);
+	/** A tab whose session left neod's list goes; once another page took this one's place, only the tab. */
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
+	const tabGone = (id: string) => {
+		if (mounted.current) finishTabClose(id);
+		else close(id);
+	};
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
-		// While the kill runs nothing else can be chosen.
-		if (!ask || ask.busy) return;
+		if (!ask) return;
+		// Also while a kill runs: its result is then said as a toast.
 		if (choice === "cancel") {
+			calls.stop();
 			setCloseAsk(null);
 			return;
 		}
@@ -1120,20 +1304,28 @@ export function Workspace({
 			setCloseAsk(null);
 			return;
 		}
-		if (choice === "kill") {
+		if (choice === "force") {
 			if (at.controlledBy !== undefined) return;
+			calls.stop();
+			setCloseAsk(null);
+			if (await calls.forget(ask.id, ask.name)) tabGone(ask.id);
+			return;
+		}
+		if (choice === "kill") {
+			if (at.controlledBy !== undefined || ask.busy) return;
 			setCloseAsk({ ...ask, busy: true, error: undefined });
-			try {
-				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
-			} catch (error) {
+			const killed = await calls.kill(ask.id, ask.name, (error) =>
 				// Still running: the dialog stays with the reason, and the tab with it.
 				setCloseAsk({
 					...ask,
 					busy: false,
 					error: killFailure(error),
-				});
-				return;
-			}
+					unreached: ask.unreached || notReached(error),
+				}),
+			);
+			if (!killed) return;
+		} else {
+			calls.stop();
 		}
 		setCloseAsk(null);
 		// left running, it is a plain close of the tab, whichever way the question was opened; a killed session takes its
@@ -1148,6 +1340,21 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		if (listedTab?.state !== "running") return;
 		setCloseAsk({ id, name: titleOf(listedTab).full });
+	};
+	/** "Close session" of the cards: off neod's list at once, without a second question. */
+	const [closing, setClosing] = useState(false);
+	const closeSession = () => {
+		setClosing(true);
+		void forgetSession(sessionId)
+			.then(
+				() => tabGone(sessionId),
+				(error: unknown) => {
+					// it answers again and the session runs there: the usual question
+					if (neoCode(error) === "CONFLICT") killTab(sessionId);
+					else toast.error(`“${name}” was not closed`, error);
+				},
+			)
+			.finally(() => setClosing(false));
 	};
 	const actions = useSessionActions(sessions.data);
 	const strip = {
@@ -1282,6 +1489,17 @@ export function Workspace({
 						server={server}
 						serverRemoved={serverRemoved}
 						unlisted={unlisted}
+						away={
+							away
+								? { where, small: waits, wait: () => setWaits(true) }
+								: undefined
+						}
+						cameBack={cameBack}
+						closeSession={
+							session?.state === "running" ? closeSession : undefined
+						}
+						closing={closing}
+						closeTab={() => closeTab(sessionId)}
 					/>
 					{history ? (
 						<HistoryViewer
@@ -1360,6 +1578,11 @@ export function Workspace({
 					error={closeAsk.error}
 					controlledBy={askedBy}
 					unsent={closeAsk.id === sessionId && unsentMessage.current}
+					silent={
+						closeAsk.unreached ||
+						isSilent(sessions.data?.find((s) => s.id === closeAsk.id)) ||
+						(closeAsk.id === sessionId && away)
+					}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}
