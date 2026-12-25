@@ -58,6 +58,7 @@ interface SetupOptions {
 	logs?: string[];
 	/** Puts a spy between the app and the mock host's terminal driver. */
 	wrap?: (driver: TerminalDriver) => TerminalDriver;
+	silentAskMs?: number;
 }
 
 /** What the server did to one PTY attachment, and a way to end it from the host's side. */
@@ -151,6 +152,7 @@ async function setup(options: SetupOptions = {}) {
 			registry,
 			peerAddress: (_request: IncomingMessage) => peer,
 			revalidateMs: options.revalidateMs ?? 20,
+			silentAskMs: options.silentAskMs,
 		},
 	});
 	cleanup.push(async () => {
@@ -277,6 +279,12 @@ interface Client {
 	): Promise<Extract<ServerFrame, { t: T }>>;
 	output(needle: string): Promise<void>;
 }
+
+/** The mock driver without the list of saved servers: any server id gets a local shell, like the host. */
+const anyServer = (driver: TerminalDriver): TerminalDriver => ({
+	...driver,
+	useResolver: () => {},
+});
 
 const create = (t: Awaited<ReturnType<typeof setup>>) =>
 	t.registry.create({ target: "host" }).then((s) => s.id);
@@ -998,6 +1006,65 @@ describe("terminal websocket: sessions", () => {
 		// A new socket attaches again.
 		const again = await t.connect(id);
 		expect((await again.frame("hello")).role).toBe("controller");
+	});
+
+	// 255 is ssh's own status. The host's session is on this computer: nothing to say about a line there.
+	test("ssh's own exit on a machine says lost before the look, the host's does not", async () => {
+		const spy = spyDriver();
+		const t = await setup({ wrap: spy.wrap });
+		const vm = (await t.registry.create({ target: "dev-box" })).id;
+		cleanup.push(() => t.host.terminal.kill(vm));
+		for (const [id, lost] of [
+			[vm, true],
+			[await create(t), false],
+		] as const) {
+			const a = await t.connect(id);
+			await a.frame("hello");
+			t.clock.now += 1000;
+			spy.attachments.at(-1)?.exit(255);
+			expect(await a.closed).toBe(1011);
+			expect(a.frames.some((f) => f.t === "lost")).toBe(lost);
+		}
+	});
+
+	test("an exit status that came from a saved server has it asked without waiting; a broken line does not", async () => {
+		const spy = spyDriver();
+		const t = await setup({
+			wrap: (driver) => anyServer(spy.wrap(driver)),
+		});
+		const target = "srv-0000abcd";
+		const id = (await t.registry.create({ target })).id;
+		cleanup.push(() => t.host.terminal.kill(id));
+		const asked = vi.spyOn(t.registry, "askAgain");
+		for (const code of [255, 1]) {
+			const a = await t.connect(id);
+			await a.frame("hello");
+			asked.mockClear();
+			spy.attachments.at(-1)?.exit(code);
+			await a.closed;
+			expect(asked.mock.calls).toEqual(code === 255 ? [] : [[target]]);
+		}
+	});
+
+	test("a client of a silent saved server that goes on running has the server asked", async () => {
+		const t = await setup({ silentAskMs: 30, wrap: anyServer });
+		const target = "srv-0000abcd";
+		const id = (await t.registry.create({ target })).id;
+		cleanup.push(() => t.host.terminal.kill(id));
+		const get = t.registry.get.bind(t.registry);
+		vi.spyOn(t.registry, "get").mockImplementation((wanted) => {
+			const session = get(wanted);
+			return (
+				session && {
+					...session,
+					answering: { state: "silent", retrySeconds: 600 },
+				}
+			);
+		});
+		const asked = vi.spyOn(t.registry, "askAgain");
+		const a = await t.connect(id);
+		await a.frame("hello");
+		await vi.waitFor(() => expect(asked).toHaveBeenCalledWith(target));
 	});
 
 	test("a newer socket of the same device replaces the older one with 4409 and stays open: no flapping", async () => {

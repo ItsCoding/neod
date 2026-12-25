@@ -319,6 +319,18 @@ export function sshArgs(
 }
 
 /**
+ * For an attached terminal only, in front of everything else ssh is told (the first value given wins): a line that is gone is
+ * noticed after 15 to 20 seconds, not 60. A line cut too early costs little, as the session is tmux's and the tab attaches
+ * again. Transfers, forwards and the shells neod keeps (which end with their ssh) keep their longer limits.
+ */
+const ATTACH_ALIVE = [
+	"-o",
+	"ServerAliveInterval=5",
+	"-o",
+	"ServerAliveCountMax=3",
+];
+
+/**
  * Runs the sessions in neo's own tmux server (`tmux -L neo`) on the host, or on an enrolled machine, through `ssh` with
  * the vault's key. Every remote command string is built by `remoteCommand` (quote.ts).
  */
@@ -1466,7 +1478,8 @@ export function createRealTerminal(
 			});
 			let pty: IPty;
 			try {
-				pty = startPty(ep, files, sshArgsFor(ep, files, true, remote), {
+				const args = [...ATTACH_ALIVE, ...sshArgsFor(ep, files, true, remote)];
+				pty = startPty(ep, files, args, {
 					cols: attachOptions.cols,
 					rows: attachOptions.rows,
 				});

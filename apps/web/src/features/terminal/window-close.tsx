@@ -7,6 +7,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useToast } from "@/components/ui/toast";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
 import {
@@ -15,9 +16,17 @@ import {
 	type WindowCloseChoice,
 	type WindowSession,
 } from "./CloseTerminalDialog";
-import { killFailure, otherController } from "./close-ask";
+import {
+	forgetSession,
+	isSilent,
+	killFailure,
+	notReached,
+	otherController,
+	useTurn,
+	whereOf,
+} from "./close-ask";
 import { sessionsKey } from "./queries";
-import { useSessionTitles } from "./session-info";
+import { useSessionContext, useSessionTitles } from "./session-info";
 import { useTerminalLists, useTerminalWindow } from "./useTerminalWindow";
 import {
 	ownerOf,
@@ -77,6 +86,8 @@ type Ask = {
 	/** Set while the kills run: the rows as they were at the click. */
 	busy?: WindowSession[];
 	error?: string;
+	/** Those whose kill did not reach their computer: they can be closed without it. */
+	unreached?: readonly string[];
 };
 
 const NO_TABS: readonly string[] = [];
@@ -120,6 +131,7 @@ export function useWindowClose({
 	const tabs = useTerminalLists()[name] ?? NO_TABS;
 	const now = useSessionNow(device, current);
 	const titleOf = useSessionTitles(sessions, tabs);
+	const contextOf = useSessionContext(sessions);
 
 	const ids =
 		current && !tabs.includes(current.id) && current.askable
@@ -140,13 +152,19 @@ export function useWindowClose({
 			: running;
 
 	const [ask, setAsk] = useState<Ask | null>(null);
+	const toast = useToast();
+	const turn = useTurn();
 	/** The close that waits for the answer; set while a question is open. */
 	const pending = useRef<(close: boolean) => void>(undefined);
-	const answer = useCallback((close: boolean) => {
-		pending.current?.(close);
-		pending.current = undefined;
-		setAsk(null);
-	}, []);
+	const answer = useCallback(
+		(close: boolean) => {
+			turn.stop();
+			pending.current?.(close);
+			pending.current = undefined;
+			setAsk(null);
+		},
+		[turn],
+	);
 	// The page goes (the session on screen moved to another window): the question goes with it, and the answer is no.
 	useEffect(
 		() => () => {
@@ -183,6 +201,8 @@ export function useWindowClose({
 					name: titleOf(session).full,
 					kept: session.kept,
 					controlledBy: controlledBy ?? ask?.taken[id],
+					silent: isSilent(session) || ask?.unreached?.includes(id) === true,
+					where: whereOf(contextOf(session), session),
 				}
 			: undefined;
 	};
@@ -218,15 +238,17 @@ export function useWindowClose({
 	};
 
 	const kill = async () => {
+		const asking = turn.start();
 		setAsk({ ...ask, busy: rows, error: undefined });
 		const killed: string[] = [];
 		const failed: string[] = [];
+		const unreached = [...(ask.unreached ?? [])];
 		const fail = (session: WindowSession, why: string) =>
 			failed.push(rows.length === 1 ? why : `${session.name}: ${why}`);
 		// Only what the question showed as killable, and of that only what still is at the moment of its own kill.
 		for (const session of rows) {
 			if (session.controlledBy !== undefined) continue;
-			if (!pending.current) break;
+			if (!asking()) break;
 			const still = row(session.id);
 			// Gone to another window, or ended: not this window's to end.
 			if (!still) continue;
@@ -242,12 +264,28 @@ export function useWindowClose({
 				killed.push(session.id);
 			} catch (error) {
 				fail(session, killFailure(error));
+				if (notReached(error)) unreached.push(session.id);
 			}
 		}
 		updateTerminalWindows((lists) =>
 			killed.reduce((next, id) => removeTab(next, name, id), lists),
 		);
-		if (!pending.current) return;
+		// The question was cancelled or answered otherwise while the kills ran: what came of them is said on its own.
+		if (!asking()) {
+			const done = rows.filter((s) => killed.includes(s.id));
+			if (done.length > 0)
+				toast(`Killed ${done.map((s) => `“${s.name}”`).join(", ")}`, {
+					kind: "success",
+				});
+			if (failed.length > 0)
+				toast(
+					rows.length === 1
+						? `“${rows[0]?.name}” was not killed`
+						: "Not killed",
+					{ kind: "error", sub: failed.join("; ") },
+				);
+			return;
+		}
 		if (failed.length === 0) {
 			// What another device controls runs on; this device lets go of it.
 			if (current?.askable && !killed.includes(current.id)) current.detach();
@@ -262,7 +300,24 @@ export function useWindowClose({
 			single: left.length === 1,
 			busy: undefined,
 			error: failed.join("; "),
+			unreached,
 		});
+	};
+
+	// "Close session", offered when nothing that could be killed is on a computer that answers: those leave neod's list,
+	// their computers are not waited for, and the window closes.
+	const force = () => {
+		const gone = rows.filter((s) => s.controlledBy === undefined && s.silent);
+		if (current?.askable && !gone.some((s) => s.id === current.id))
+			current.detach();
+		answer(true);
+		for (const session of gone)
+			void forgetSession(session.id).then(
+				() =>
+					updateTerminalWindows((lists) => removeTab(lists, name, session.id)),
+				(error: unknown) =>
+					toast.error(`“${session.name}” was not closed`, error),
+			);
 	};
 
 	const killing = ask.busy !== undefined;
@@ -277,20 +332,23 @@ export function useWindowClose({
 				kept={only.kept}
 				busy={killing}
 				error={ask.error}
+				silent={only.silent}
+				where={only.where}
 				controlledBy={only.controlledBy}
 				onChoice={(choice) => {
-					if (killing) return;
 					if (choice === "cancel") answer(false);
 					else if (choice === "leave") leave();
-					else void kill();
+					else if (choice === "force") force();
+					else if (!killing) void kill();
 				}}
 			/>
 		);
 	const onChoice = (choice: WindowCloseChoice) => {
-		// While the kills run nothing else can be chosen.
-		if (killing) return;
+		// Cancel, leaving them running and "Close session" work also while the kills run.
 		if (choice === "cancel") answer(false);
 		else if (choice === "close") leave();
+		else if (choice === "force") force();
+		else if (killing) return;
 		else if (choice === "kill") void kill();
 		else
 			setAsk({

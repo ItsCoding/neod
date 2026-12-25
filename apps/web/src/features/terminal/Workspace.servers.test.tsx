@@ -22,6 +22,7 @@ import { Workspace } from "./Workspace";
 const mocks = vi.hoisted(() => ({
 	list: vi.fn(),
 	create: vi.fn(),
+	remove: vi.fn(),
 	targets: vi.fn(),
 	servers: vi.fn(),
 	features: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("@/lib/trpc", () => ({
 				list: { query: mocks.list },
 				watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 				create: { mutate: mocks.create },
+				remove: { mutate: mocks.remove },
 			},
 			settings: {
 				get: { query: vi.fn().mockResolvedValue(undefined) },
@@ -254,6 +256,22 @@ describe("a session on a saved server", () => {
 		expect(
 			screen.getByRole("link", { name: "Open server settings" }),
 		).toBeTruthy();
+	});
+
+	it("lets the session be closed from the card of a server that neod does not sign in to", async () => {
+		mocks.servers.mockResolvedValue([
+			server({
+				signIn: passwordSignIn(),
+				refused: { at: 1, reason: "password", by: "dest" },
+			}),
+		]);
+		mocks.remove.mockResolvedValue({ ok: true });
+		renderWorkspace();
+		await screen.findByText("Saved password refused: not signed in");
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Close session" }),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: ID, forget: true });
 	});
 
 	it("marks a session neod keeps itself, and starts it again once it ended", async () => {
