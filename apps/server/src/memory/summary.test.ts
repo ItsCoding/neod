@@ -77,6 +77,18 @@ test("a fact's day is the day where the owner is", () => {
 	expect(told("UTC")).toContain("- 2026-12-20 beds have names");
 });
 
+test("an address or the like in what nobody confirmed is not told unasked; what the owner wrote is", () => {
+	fact("The docs stand at https://docs.example.com");
+	fact("The token is in .env.local");
+	fact("The beds have names");
+	fact("The mirror is www.example.com", { level: "owner" });
+	const told = summary();
+	expect(told).toContain("The beds have names");
+	expect(told).toContain("www.example.com");
+	expect(told).not.toContain("docs.example.com");
+	expect(told).not.toContain(".env.local");
+});
+
 test("only what the owner wrote or said, current, of this project", () => {
 	expect(summary()).toBe("");
 	fact("a guess about leeks", { level: "guess" });

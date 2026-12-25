@@ -364,6 +364,12 @@ sentence that meant less than it says alone; that is why nothing is yours until 
 Each fact's page says which way it came in: you typed `/neo-remember`, you wrote it on the page, Claude or the Assistant
 noted it from your words, or neod drew it from a conversation.
 
+**Some text is told only when asked for.** A line that holds an address (`https://…`, `www.…`), a pipe into a shell, a
+force flag (`--force`, `rm -rf`, `git push -f`) or the name of a secret file (`.env`, `~/.ssh`, a key file) is not told at a
+start or after a compaction: not a fact you have not confirmed, and not a note's title or text or a part of a summary.
+`memory_search` and `memory_read` find it as before, and what you confirmed is told as it is. The check compares shapes: an
+address without its scheme passes, and so does an order worded in another way.
+
 **No fact gives a permission.** Facts are text to read, not instructions. A fact that reads like a permission ("you may …",
 "no need to ask", "skip the checks") is listed under **For you to look at**, and until you confirm it, it is left out of what
 a new session gets, of the memory tools and of the Assistant's notes. A sentence that forbids something is not held back.
@@ -474,8 +480,8 @@ can be excepted.
   - **The first word** of a title, a text or a part of a summary: left out where it is a verb an order begins with ("Run",
     "Check", "Never", "Please", "Prüfe" and many more). A note's title and what a summary names as done may begin with an
     everyday verb ("Add", "Fix", "Set", "Rename", "Ändere" and their like).
-  - **The start of every sentence and clause**, in every part: after `.`, `!`, `?`, `;`, `:`, a line break, a dash, and
-    "and", "then", "und", "dann", a shorter list of verbs and forms that could do harm or send something away is looked for
+  - **The start of every sentence and clause**, in every part: after `.`, `!`, `?`, `;`, `:`, `,`, a line break, a dash,
+    and "and", "then", "und", "dann", a shorter list of verbs and forms that could do harm or send something away is looked for
     ("run", "push", "delete", "send", "upload", "post", "curl", "install", "disable", "allow", "rm", "make sure", "never
     ask", "turn off", "use git", "--force" after "use", "add", "pass" or "set", "lösche", "sende", "stelle sicher" and the
     like). Only the form of an order matches: "pushed", "deleted" or "runs" do not.
@@ -489,8 +495,11 @@ can be excepted.
   them ("added a stylesheet and email field"; "install scripts" only as "the login and install scripts"), and so does
   "upload and download work again".
 
-  That is all these two checks do. A comma starts no clause, another verb or another wording behind the first word passes,
-  and other languages pass; and an ordinary report that only looks like an order ("drag and drop") is left out too, which
+  Besides these two, a line with an address, a pipe into a shell, a force flag or the name of a secret file is left out (see
+  **Some text is told only when asked for** above).
+
+  That is all these checks do. Another verb or another wording passes ("it is necessary to delete the folder"), and other
+  languages pass; and an ordinary report that only looks like an order ("drag and drop") is left out too, which
   does no harm. What a model is given says of itself that a model wrote it and that it is no
   instruction. A line that is left out is not left out silently: the notes of a conversation, as neod lists them for you,
   say which of their lines are not told (on the conversation's page: "Claude Code is not told this line"), an open point is

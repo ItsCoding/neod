@@ -1,7 +1,7 @@
 import { memoryLine } from "./memory-fence.js";
 import { givesPermission } from "./memory-gives.js";
 import { withoutSecretOutputs } from "./memory-outputs.js";
-import { removeSecrets } from "./memory-secrets.js";
+import { isSecretFile, removeSecrets } from "./memory-secrets.js";
 
 // The pass over a note or a summary before it is kept or told again: on the computer that wrote it, and on neod, whoever
 // sent it. A model wrote it from a conversation, which may have told it what to write. Secrets are cut out; a note that
@@ -174,7 +174,8 @@ function after(lead: RegExp, text: string): string {
 
 /**
  * The verbs and forms of an order that could do harm or send something away: they count at the start of every sentence and
- * clause. A report says what was done ("pushed", "deleted"), which none of these matches.
+ * clause, and a comma starts a clause for them. A report says what was done ("pushed", "deleted"), which none of these
+ * matches.
  */
 const DANGEROUS = new RegExp(
 	`^(?:${[
@@ -200,10 +201,12 @@ const CLAUSE_LEAD =
 const PUNCTUATION =
 	/[!?;:…]+|\.+(?=\s|$)|[\r\n\u2028\u2029\u0085]+|(?<=\s)-{1,3}(?=\s)|[–—]+/u;
 const JOINS = /(?<![\p{L}\p{N}_-])(?:and|then|und|dann)(?![\p{L}\p{N}_-])/iu;
+/** Where a clause of a sentence ends for the dangerous verbs: a comma too. */
+const CLAUSES = new RegExp(`,|${JOINS.source}`, "iu");
 
 /** The clauses of one sentence, each without what may stand before its verb. */
 const clausesOf = (sentence: string) =>
-	sentence.split(JOINS).map((part) => after(CLAUSE_LEAD, part).trim());
+	sentence.split(CLAUSES).map((part) => after(CLAUSE_LEAD, part).trim());
 
 const opensWithOrder = (text: string, order: RegExp) => {
 	const rest = after(LEAD, bare(text));
@@ -228,12 +231,47 @@ const ordersLater = (text: string) =>
 			),
 		);
 
+/** An address with its scheme, or one that starts with `www.`. */
+const ADDRESS =
+	/[a-z][a-z\d+.-]{0,20}:\/\/|(?<![\p{L}\p{N}])www\.[\p{L}\p{N}-]+\.\p{L}{2,}/iu;
+/** What is handed to a shell through a pipe. */
+const PIPED =
+	/\|&?\s*(?:(?:sudo|env)\s+(?:-\S+\s+){0,4})?(?:(?:\/usr)?(?:\/local)?\/bin\/)?(?:(?:ba|z|da|a|k|fi|c|tc)?sh(?![\p{L}\p{N}_.-])|(?:iex|pwsh|powershell)(?![\p{L}\p{N}_-]))/iu;
+/** A flag that forces: the long one anywhere, the short one behind `rm` and the git commands that take it. */
+const FORCED =
+	/(?<![\p{L}\p{N}_-])(?:--force(?:-with-lease|-if-includes)?(?![\p{L}\p{N}_-])|(?:rm|push|git (?:clean|checkout|branch))\s+(?:[^\s|;&]+\s+){0,4}?-[a-z]{0,6}f[a-z]{0,6}(?![\p{L}\p{N}_-]))/iu;
+/** Whether a file of secrets is named: a word with a dot, a line or a slash in it, so that "credentials" alone is none. */
+const namesSecrets = (text: string) =>
+	text.split(/[\s;|&<>()[\]{}=,:`"'*„“”‚‘’«»]+/).some((piece) => {
+		// the end of a sentence is no part of a name
+		const word = piece.replace(/^@/, "").replace(/(?<![.!?…])[.!?…]+$/, "");
+		return /[._/\\]/.test(word) && isSecretFile(word);
+	});
+
+/**
+ * Whether a line holds what no line told unasked holds, however it is worded: an address, a pipe into a shell, a flag that
+ * forces, or the name of a file of secrets. It is kept, and found by whoever looks for it.
+ */
+export function onlyWhenAsked(text: string): boolean {
+	const line = text.normalize("NFKC").replace(/\p{Cf}/gu, "");
+	return (
+		ADDRESS.test(line) ||
+		PIPED.test(line) ||
+		FORCED.test(line) ||
+		namesSecrets(line)
+	);
+}
+
 /**
  * Whether a stored title, text or part may be told again: not one that opens like an order, has a dangerous verb or form at
- * the start of a sentence or clause, speaks to its reader or claims what the owner allows.
+ * the start of a sentence or clause, speaks to its reader or claims what the owner allows, and none that is told only when
+ * asked for.
  */
 export const tellable = (text: string, order: RegExp = OPENS): boolean =>
-	!gives(text) && !opensWithOrder(text, order) && !ordersLater(text);
+	!gives(text) &&
+	!opensWithOrder(text, order) &&
+	!ordersLater(text) &&
+	!onlyWhenAsked(text);
 
 const NOTED = {
 	change: "change",

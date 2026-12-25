@@ -8,6 +8,7 @@ import {
 	type MemoryRunningSummary,
 	notedLine,
 	OPEN_LEFT_OUT,
+	onlyWhenAsked,
 	tellable,
 } from "@neo/shared";
 import { heldBack } from "./facts/permission.js";
@@ -167,6 +168,8 @@ export function summaryFor(
 				(fact) =>
 					(fact.level === "owner" || fact.level === "said") &&
 					!heldBack(fact) &&
+					// what nobody confirmed and holds an address or the like is told only when it is asked for
+					(fact.level === "owner" || !onlyWhenAsked(fact.text)) &&
 					may(fact),
 			),
 		);

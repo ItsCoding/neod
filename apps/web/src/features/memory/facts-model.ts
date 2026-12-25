@@ -1,6 +1,7 @@
 import {
 	type MemoryFactKind,
 	memoryFactTold,
+	onlyWhenAsked,
 	removeSecrets,
 } from "@neo/shared";
 import type { IconName } from "@/components/icons";
@@ -48,17 +49,23 @@ export function levelWhy(fact: FactRow): string {
 		: "neod worked it out. No sentence says it.";
 }
 
+/** Nobody confirmed it and it holds an address or the like, so a session hears it only when it asks. */
+const heldForAsking = (fact: FactRow) =>
+	fact.project !== null && fact.level !== "owner" && onlyWhenAsked(fact.text);
+
 export const toldAtStart = (fact: FactRow) =>
 	fact.state === "current" &&
 	memoryFactTold(fact.level) &&
 	fact.doubt !== "permission" &&
-	fact.project !== null;
+	fact.project !== null &&
+	!heldForAsking(fact);
 
 /** A sentence of the owner's that they never confirmed: a model gets it as background only. */
 export const unconfirmed = (fact: FactRow) =>
 	fact.state === "current" &&
 	fact.level === "said" &&
-	fact.doubt !== "permission";
+	fact.doubt !== "permission" &&
+	!heldForAsking(fact);
 
 export const BACKGROUND_LINE =
 	"Claude gets this as background until you confirm it";
@@ -80,6 +87,8 @@ export function tellLine(fact: FactRow): string {
 		return "Claude is not told this. Search can still find it in the history.";
 	if (fact.doubt === "permission")
 		return "Claude is not told this until you confirm it, because it reads like a permission.";
+	if (heldForAsking(fact))
+		return "Claude is not told this at the start until you confirm it, because it holds an address, a pipe into a shell, a force flag or the name of a secret file.";
 	if (fact.project === null)
 		return `It belongs to no project, so Claude Code is not told this. ${
 			LISTED.has(fact.origin)

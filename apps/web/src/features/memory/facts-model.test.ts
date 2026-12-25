@@ -11,6 +11,7 @@ import {
 	sourceShort,
 	tellLine,
 	toldAtStart,
+	unconfirmed,
 } from "./facts-model";
 
 describe("how sure", () => {
@@ -68,6 +69,18 @@ describe("how sure", () => {
 			"not confirmed",
 		);
 		expect(tellLine(fact({ level: "guess" }))).toContain("marked as a guess");
+		const address = fact({
+			level: "said",
+			text: "The docs stand at https://docs.example.com",
+		});
+		expect(toldAtStart(address)).toBe(false);
+		expect(unconfirmed(address)).toBe(false);
+		expect(tellLine(address)).toContain("until you confirm it");
+		expect(tellLine(address)).toContain("an address");
+		// what you wrote or confirmed is told as it is
+		expect(toldAtStart(fact({ level: "owner", text: address.text }))).toBe(
+			true,
+		);
 		expect(tellLine(fact({ level: "said", doubt: "permission" }))).toContain(
 			"reads like a permission",
 		);
