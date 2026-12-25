@@ -815,9 +815,7 @@ describe("Settings > Cloudflare", () => {
 		renderAt("/settings/cloudflare");
 		await user.click(await screen.findByRole("button", { name: "Take down" }));
 		const dialog = await screen.findByRole("dialog");
-		await user.click(
-			within(dialog).getByRole("button", { name: "Take down" }),
-		);
+		await user.click(within(dialog).getByRole("button", { name: "Take down" }));
 		await waitFor(() => expect(mocks.takeDown).toHaveBeenCalled());
 		expect(await screen.findByText("The sign-in page is down")).toBeTruthy();
 	});
