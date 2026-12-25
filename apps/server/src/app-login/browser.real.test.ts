@@ -149,6 +149,8 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 	const servers: (Server | NetServer)[] = [];
 	const contexts: BrowserContext[] = [];
 	const units: string[] = [];
+	/** What each unit runs, so that a test that stopped one can start it again. */
+	const commands = new Map<string, string>();
 
 	async function startNeod(): Promise<MockCaddy> {
 		const host = createHost({ NEO_HOST: "mock" });
@@ -194,6 +196,7 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 	function unit(name: string, command: string) {
 		const full = `neo-alb-${name}`;
 		units.push(full);
+		commands.set(name, command);
 		sh(
 			`systemctl stop ${full}.service 2>/dev/null; systemctl reset-failed ${full}.service 2>/dev/null; systemd-run --unit=${full} --setenv=XDG_CONFIG_HOME=${DIR}/config --setenv=HOME=${DIR} ${command}`,
 		);
@@ -665,6 +668,54 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 		await open(page, `${IMMICH}/a`);
 		expect(await talk()).toBe("immich sam ping");
 	});
+
+	// only Chromium words a blocked style or script so that it can be told from any other console line
+	it.skipIf(ENGINE !== "chromium")(
+		"the styled pages pass their own policy: nothing is blocked, and the style is there",
+		async () => {
+			const guests = createGuests(db, () => Date.now());
+			const { secret } = guests.add(
+				{ name: "Kim", email: "kim@example.com", shortName: "kim" },
+				{},
+			);
+			const { context, page } = await owners();
+			const blocked: string[] = [];
+			page.on("console", (message) => {
+				if (message.text().includes("Content Security Policy"))
+					blocked.push(`${page.url()} ${message.text()}`);
+			});
+			/** A page without its style has Chromium's own margin around its body. */
+			const styled = () =>
+				page.evaluate(() => getComputedStyle(document.body).marginTop);
+
+			// the sign-in host's question, as a visitor without a sign-in at the app meets it
+			await page.goto(`${IMMICH}/styled`);
+			expect(new URL(page.url()).origin).toBe(LOGIN);
+			expect(await styled()).toBe("0px");
+			await page.getByRole("link", { name: ASK }).click();
+			await page.waitForURL(`${IMMICH}/styled`);
+
+			// Caddy's own page for an app that does not answer
+			sh("systemctl stop neo-alb-immich.service");
+			try {
+				const got = await page.goto(`${IMMICH}/down`);
+				expect(got?.status()).toBe(502);
+				expect(await title(page)).toBe("immich can’t be reached");
+				expect(await styled()).toBe("0px");
+			} finally {
+				unit("immich", commands.get("immich") as string);
+			}
+
+			// the invitation: a style and a script of its own
+			await context.clearCookies();
+			await page.goto(`${LOGIN}/invite#${secret}`);
+			await page.getByRole("button", { name: "Set up a passkey" }).waitFor();
+			expect(await styled()).toBe("0px");
+
+			expect(blocked).toEqual([]);
+		},
+		60_000,
+	);
 
 	// a virtual authenticator, which only Chromium's protocol offers
 	it.skipIf(ENGINE !== "chromium")(

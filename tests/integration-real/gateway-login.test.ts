@@ -274,6 +274,11 @@ const visit = (test: string, headers: string[] = [], version = "--http2") =>
 
 const reached = () => sh(`cat ${DIR}/app.log 2>/dev/null | wc -l`).trim();
 
+const startApp = () =>
+	sh(
+		`systemctl reset-failed neo-login-app.service 2>/dev/null; systemd-run --unit=neo-login-app socat TCP-LISTEN:${APP_PORT},bind=127.0.0.1,fork,reuseaddr EXEC:${DIR}/app.sh`,
+	);
+
 const stopUnits = () =>
 	sh(
 		`${UNITS.map(
@@ -326,9 +331,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 		sh(
 			`systemd-run --unit=neo-login-neod socat OPENSSL-LISTEN:${NEOD_PORT},bind=127.0.0.1,fork,reuseaddr,cert=${DIR}/neod.pem,key=${DIR}/neod.key,verify=0 EXEC:${DIR}/neod.sh`,
 		);
-		sh(
-			`systemd-run --unit=neo-login-app socat TCP-LISTEN:${APP_PORT},bind=127.0.0.1,fork,reuseaddr EXEC:${DIR}/app.sh`,
-		);
+		startApp();
 		sh(
 			`systemd-run --unit=neo-login-auth socat UNIX-LISTEN:${DIR}/auth.sock,fork EXEC:${DIR}/auth.sh`,
 		);
@@ -580,6 +583,23 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 		const got = terminal(UNMARKED);
 		expect(got).toContain("403 Forbidden");
 		expect(got).not.toContain("101 Switching Protocols");
+	});
+
+	it("a dead app behind the sign-in: the visitor gets a page that says so, under a policy of its own", () => {
+		sh("systemctl stop neo-login-app.service");
+		try {
+			const got = visit("full", ["Accept: text/html"]);
+			expect(got.status).toBe(502);
+			expect(got.head).toContain("content-type: text/html");
+			expect(got.head).toContain("content-security-policy:");
+			// the app's page, not the one about neod's check
+			expect(got.body.join("\n")).toContain("immich can’t be reached");
+		} finally {
+			startApp();
+		}
+		sh(
+			`for i in $(seq 1 20); do curl -sk --noproxy '*' --resolve ${APP}:443:127.0.0.1 -H 'Cookie: test=full' -f -o /dev/null https://${APP}/ && exit 0; sleep 0.5; done; exit 1`,
+		);
 	});
 
 	it("neod down: the app is not reached and the visitor gets a page", () => {
