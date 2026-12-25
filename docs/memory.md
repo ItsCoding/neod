@@ -385,7 +385,7 @@ with known secrets removed; the folder holds at most 500 files and 200 MiB. What
 
 **Writing and deleting are asked first, each time, and a write shows the change itself**: every line that goes (`-`) and
 comes (`+`), a moved line as both, under the line that stays above it. Characters you would not see, or that turn the reading
-direction, stand as `<U+202E>`. The Assistant shows its confirming card with the file's name, its size and the whole change,
+direction, stand as `⟨U+202E⟩`. The Assistant shows its confirming card with the file's name, its size and the whole change,
 folded after 20 lines. Claude Code on a computer asks the person in the terminal with up to 40 lines of it; past that, **Show
 all** stands before Yes and prints the rest, and Yes says how many lines were not shown. The text leaves the computer only
 after a yes, for exactly the text shown. Only a folder answered **Yes** that is still the same folder writes; a session with

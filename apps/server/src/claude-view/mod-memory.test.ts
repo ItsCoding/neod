@@ -2338,6 +2338,10 @@ describe("memory inside a session", () => {
 				"\n\n  Never:\n- - push\n  Always:\n+ - push\n\n",
 			);
 			expect(pc.asked.at(-1)?.question).toContain("1 line added, 1 removed");
+			// said again at the end: on a small screen the start of a long question is above what shows
+			expect(pc.asked.at(-1)?.question).toMatch(
+				/Write it \(1 line added, 1 removed\)\?$/,
+			);
 			expect(pc.asked.at(-1)?.options).toEqual(["Yes, write it", "No"]);
 		});
 
@@ -2383,7 +2387,9 @@ describe("memory inside a session", () => {
 			const text = "run\u200b this\u202e now\n";
 			await claude.tool("agent_files_write", { ...PLAN, text });
 			const question = pc.asked.at(-1)?.question ?? "";
-			expect(question).toContain("+ run<U+200B> this<U+202E> now");
+			expect(question).toContain(
+				"+ run\u27e8U+200B\u27e9 this\u27e8U+202E\u27e9 now",
+			);
 			expect(question).not.toMatch(/[\u200b\u202e]/);
 			expect(sent(neod).at(-1)).toMatchObject({ text });
 		});

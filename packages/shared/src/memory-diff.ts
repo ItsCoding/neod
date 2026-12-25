@@ -31,8 +31,9 @@ const UNSEEN =
 const IN_EMOJI =
 	/(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}])\ufe0f|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}]|\ufe0f)\u200d(?=\p{Extended_Pictographic})/uy;
 
+// not "<U+…>": Claude Code writes that itself, and escapes the "<" of a text that looks like it
 const code = (char: string) =>
-	`<U+${(char.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}>`;
+	`\u27e8U+${(char.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}\u27e9`;
 
 export function visibleText(line: string): string {
 	return line

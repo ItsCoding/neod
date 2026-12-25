@@ -61,7 +61,10 @@ describe("a change as it is shown", () => {
 			"- b",
 			"+ c",
 		]);
-		expect(shownChange("a\n", "a\r\n").lines).toEqual(["- a", "+ a<U+000D>"]);
+		expect(shownChange("a\n", "a\r\n").lines).toEqual([
+			"- a",
+			"+ a\u27e8U+000D\u27e9",
+		]);
 	});
 
 	test("two edits far apart in a long file are two edits", () => {
@@ -86,16 +89,22 @@ describe("a change as it is shown", () => {
 	});
 });
 
+// not "<U+…>", which Claude Code writes itself and escapes in others' text
+const mark = (code: string) => `\u27e8U+${code}\u27e9`;
+
 describe("what a line holds is seen", () => {
 	test.each([
-		["a\u202eb", "a<U+202E>b"],
-		["a\u200bb\u2066c\u2069", "a<U+200B>b<U+2066>c<U+2069>"],
-		["soft\u00adhyphen\ufeff", "soft<U+00AD>hyphen<U+FEFF>"],
-		["bell\u0007 and\u001b[31m", "bell<U+0007> and<U+001B>[31m"],
-		["no\u00a0break", "no<U+00A0>break"],
-		["tag\u{e0041}", "tag<U+E0041>"],
-		["not \u200d a pair", "not <U+200D> a pair"],
-		["hidden\ufe0f", "hidden<U+FE0F>"],
+		["a\u202eb", `a${mark("202E")}b`],
+		[
+			"a\u200bb\u2066c\u2069",
+			`a${mark("200B")}b${mark("2066")}c${mark("2069")}`,
+		],
+		["soft\u00adhyphen\ufeff", `soft${mark("00AD")}hyphen${mark("FEFF")}`],
+		["bell\u0007 and\u001b[31m", `bell${mark("0007")} and${mark("001B")}[31m`],
+		["no\u00a0break", `no${mark("00A0")}break`],
+		["tag\u{e0041}", `tag${mark("E0041")}`],
+		["not \u200d a pair", `not ${mark("200D")} a pair`],
+		["hidden\ufe0f", `hidden${mark("FE0F")}`],
 		["trailing  ", "trailing\u00b7\u00b7"],
 		["tab\there", "tab\there"],
 		// letters of any script and emoji stay as they are

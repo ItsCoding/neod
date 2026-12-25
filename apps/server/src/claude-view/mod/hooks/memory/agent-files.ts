@@ -68,12 +68,12 @@ const BREAK = {
 	"break-gone": " Also, the line break at the end goes.",
 };
 
-/** What stands above the lines of a change, and those lines. */
+/** What stands above the lines of a change, those lines, and how many come and go. */
 function writing(
 	name: string,
 	text: string,
 	shown: Shown,
-): { head: string; lines: string[] } {
+): { head: string; lines: string[]; counts: string } {
 	const bytes = many(new TextEncoder().encode(text).length, "byte");
 	// where what is there is no text, every line of the new one is new
 	const change = shownChange(shown.text ?? "", text);
@@ -83,7 +83,8 @@ function writing(
 		: shown.text === null
 			? `${what} (was ${shown.size}). What is there now is not text, or too large to show, and is replaced by these lines.`
 			: `${what} (was ${shown.size}), ${many(change.added, "line")} added, ${change.removed} removed.${BREAK[change.end]}`;
-	return { head, lines: change.lines };
+	const counts = `${many(change.added, "line")} added, ${change.removed} removed`;
+	return { head, lines: change.lines, counts };
 }
 
 /**
@@ -96,14 +97,15 @@ async function askToWrite(
 	text: string,
 	shown: Shown,
 ): Promise<boolean> {
-	const { head, lines } = writing(name, text, shown);
+	const { head, lines, counts } = writing(name, text, shown);
 	const first = lines.slice(0, IN_QUESTION);
 	const rest = lines.slice(IN_QUESTION);
 	const question = (after: string) =>
 		[
 			head,
 			...(first.length > 0 ? [first.join("\n")] : []),
-			`${after}It leaves this computer only if you say yes. Write it?`,
+			// the counts again: of a long question a small screen shows the end
+			`${after}It leaves this computer only if you say yes. Write it (${counts})?`,
 		].join("\n\n");
 	const yes = "Yes, write it";
 	if (rest.length === 0)

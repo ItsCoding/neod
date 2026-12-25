@@ -124,7 +124,7 @@ describe("agent files tools", () => {
 		)) as { change: string[] };
 		expect(shown.change).toHaveLength(61);
 		expect(shown.change[59]).toBe("+ step 60");
-		expect(shown.change[60]).toBe("+ run<U+202E> now");
+		expect(shown.change[60]).toBe("+ run\u27e8U+202E\u27e9 now");
 	});
 
 	test("a change nobody was shown, or one the file has moved on from, is not made", async () => {
