@@ -41,10 +41,12 @@ export const MAX_REASON = 500;
 /** Why a card is not waiting any more, in plain words; the terminal is where an unanswered dialog goes on. */
 export function endedText(view: ApprovalView): string {
 	if (view.state === "answered" && view.answer) {
-		const where = view.answer.deviceLabel
-			? ` on ${view.answer.deviceLabel}`
-			: "";
-		return `${view.answer.verdict === "allow" ? "Allowed" : "Denied"}${where}`;
+		const { verdict, deviceLabel } = view.answer;
+		// a saved server: written to a connection that may be dying, so neod says no more than that it was sent
+		if (view.server)
+			return `${verdict === "allow" ? "Allow" : "Deny"} sent${deviceLabel ? ` from ${deviceLabel}` : ""}`;
+		const where = deviceLabel ? ` on ${deviceLabel}` : "";
+		return `${verdict === "allow" ? "Allowed" : "Denied"}${where}`;
 	}
 	return END_TEXT[view.endReason ?? "closed"] ?? "This dialog closed.";
 }

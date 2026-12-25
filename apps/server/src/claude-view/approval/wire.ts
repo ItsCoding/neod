@@ -53,6 +53,10 @@ export interface ApprovalView {
 	reasons: CriticalReason[];
 	/** A read of a path outside the project: a note on the card, no factor. */
 	readsOutside?: true;
+	/**
+	 * A saved server: its verdict goes over a connection neod cannot see to the end of, so the card says that it was sent.
+	 */
+	server?: true;
 	display: ApprovalDisplay;
 	suggestions: SuggestionView[];
 }

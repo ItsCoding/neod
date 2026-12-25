@@ -99,7 +99,8 @@ test("a dialog of Claude on a saved server is answered from the chat", async ({
 	await card.getByRole("button", { name: "Allow" }).click();
 	// a command is confirmed in the chat's own dialog
 	await page.getByRole("button", { name: "Confirm", exact: true }).click();
-	await expect(card.getByText(/^Allowed/)).toBeVisible();
+	// the server's verdict goes over a connection neod cannot see to the end of: "sent", not "allowed"
+	await expect(card.getByText(/^Allow sent/)).toBeVisible();
 
 	await page.getByRole("button", { name: "Switch off" }).click();
 	await expect(page.getByText("Answer dialogs from neod: off")).toBeVisible();

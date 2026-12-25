@@ -210,6 +210,23 @@ describe("PermissionCard", () => {
 		expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
 	});
 
+	it.each([
+		["allow" as const, "Allow sent from Phone"],
+		["deny" as const, "Deny sent from Phone"],
+	])(
+		"a saved server's answered card says only that %s was sent",
+		(verdict, text) => {
+			card(
+				view({
+					state: "answered",
+					server: true,
+					answer: { verdict, always: "none", deviceLabel: "Phone", at: NOW },
+				}),
+			);
+			expect(screen.getByText(text)).toBeTruthy();
+		},
+	);
+
 	it("a card ended by the terminal says so", () => {
 		card(view({ state: "superseded", endReason: "answered-elsewhere" }));
 		expect(screen.getByText("Answered in the terminal.")).toBeTruthy();

@@ -1,3 +1,4 @@
+import { isServerTarget } from "@neo/shared";
 import type { Timers } from "../service.js";
 import type { ApprovalDisplay, ApprovalKind } from "./display.js";
 import type { Classification, SuggestionView } from "./policy.js";
@@ -415,6 +416,7 @@ export class ApprovalInbox {
 					class: held.classification.class,
 					reasons: held.classification.reasons,
 					...(held.classification.readsOutside ? { readsOutside: true } : {}),
+					...(isServerTarget(held.target) ? { server: true as const } : {}),
 					display: held.display,
 					suggestions: held.suggestions,
 				};

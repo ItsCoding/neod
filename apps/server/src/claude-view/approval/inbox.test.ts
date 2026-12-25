@@ -141,6 +141,14 @@ describe("ApprovalInbox", () => {
 		});
 	});
 
+	it("marks the cards of a saved server, and no machine's", () => {
+		const { inbox } = setup();
+		added(inbox, entry());
+		added(inbox, entry({ target: "srv-0123abcd", terminalId: "klmnopqrst" }));
+		expect(inbox.views("abcdefghij")[0]).not.toHaveProperty("server");
+		expect(inbox.views("klmnopqrst")[0]).toMatchObject({ server: true });
+	});
+
 	it("an unknown request, or one of another target, is unknown", () => {
 		const { inbox } = setup();
 		const e = entry();
