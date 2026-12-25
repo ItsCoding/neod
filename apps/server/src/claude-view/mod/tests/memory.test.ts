@@ -43,13 +43,28 @@ const TRANSCRIPT =
 
 const SUMMARY = `<neod-memory tag="t" projects="p-garden">\nNOTES\n</neod-memory>`;
 
+interface ReadOf {
+	path: string;
+	offset?: number;
+	length?: number;
+}
+
 interface Sent {
 	path: string;
 	body: string;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: the kit types `on` itself; this helper only forwards it
-function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
+/** The id the command that connected the computer wrote. */
+const ID = "0123456789abcdef0123456789abcdef";
+
+function setup(
+	// biome-ignore lint/suspicious/noExplicitAny: the kit types `on` itself; this helper only forwards it
+	on: any,
+	choice: string,
+	dataRules: string[] | undefined = [],
+	/** False: no file with an id stands on this computer. */
+	written = true,
+) {
 	const clock = mock.clock(on);
 	const sent: Sent[] = [];
 	const asked: string[] = [];
@@ -72,6 +87,7 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 		value: { exitCode: 1, stdout: "", stderr: "" },
 	}));
 	on("session.root", () => ({ value: ROOT }));
+	on("session.cwd", () => ({ value: ROOT }));
 	on("session.repo", () => ({ value: null }));
 	on("session.version", () => ({ value: { version: "2.1.357" } }));
 	on("session.info", () => ({
@@ -98,7 +114,11 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 					]
 				: [],
 	}));
-	on("fs.read", (_$: unknown, e: { offset?: number; length?: number }) => {
+	on("fs.read", (_$: unknown, e: ReadOf) => {
+		if (e.path.endsWith("/.config/neo/installation")) {
+			if (!written) throw new Error("ENOENT");
+			return { value: `${ID}\n` };
+		}
 		const start = e.offset ?? 0;
 		const part = bytes.slice(start, start + (e.length ?? bytes.length));
 		return {
@@ -204,6 +224,7 @@ test(
 		expect(asked.length).toBe(1);
 		expect(sent.length).toBeGreaterThan(0);
 		expect(sent.every((s) => s.path === "hello")).toBe(true);
+		expect(JSON.parse(sent[0]?.body ?? "{}").installation).toBe(ID);
 		// a Yes takes effect a minute after the last question
 		await clock.advance(50_000);
 		expect(sent.every((s) => s.path === "hello")).toBe(true);
@@ -223,11 +244,15 @@ test(
 	"sends no conversation after a No",
 	{ options: OPTIONS },
 	async ($, on) => {
-		const { clock, sent } = setup(on, "No");
+		const { clock, sent } = setup(on, "No", [], false);
 		await $.session.start(start);
 		await clock.advance(5_000);
 		expect(sent.map((s) => s.path)).toContain("answer");
 		expect(sent.map((s) => s.path)).not.toContain("rows");
+		// without the file: one made with the engine's random bytes and kept in its store
+		expect(JSON.parse(sent[0]?.body ?? "{}").installation).toMatch(
+			/^[0-9a-f]{32}$/,
+		);
 	},
 );
 

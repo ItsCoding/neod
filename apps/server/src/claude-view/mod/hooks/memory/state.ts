@@ -72,6 +72,8 @@ export interface Api {
 		}>;
 		id: () => Promise<string>;
 		root: () => Promise<string>;
+		/** Where the session works now: a `cd` moves it. */
+		cwd: () => Promise<string>;
 		repo: () => Promise<{ root: string; remote: string | null } | null>;
 		version: () => Promise<{ version: string }>;
 		redact: (text: string) => Promise<string>;
@@ -419,6 +421,41 @@ export function randomId(): string {
 	});
 }
 
+// ------------------------------------------------------------------------------------------------------ the installation
+
+const isInstallationId = (value: unknown): value is string =>
+	typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+/**
+ * The random id of this installation: the one in the file the command that connects a computer wrote, else one made once
+ * and kept in the plugin's store (the plugin writes no file). By it neod knows the computer again when it is connected
+ * anew, so that a later No holds for what it sent before. Never shown or logged.
+ */
+export async function installationId($: Api): Promise<string | undefined> {
+	const home =
+		(await $.env.get("HOME")) ?? (await $.env.get("USERPROFILE")) ?? "";
+	const written = home
+		? (
+				await $.fs
+					.read(`${normalPath(home)}/.config/neo/installation`)
+					.catch(() => "")
+			).trim()
+		: "";
+	if (isInstallationId(written)) return written;
+	const held = await $.store.get("installation", { isVersioned: true });
+	if (isInstallationId(held.value)) return held.value;
+	const made = [...crypto.getRandomValues(new Uint8Array(16))]
+		.map((byte) => byte.toString(16).padStart(2, "0"))
+		.join("");
+	const { isSet } = await $.store.set("installation", made, {
+		ifVersion: held.version,
+	});
+	if (isSet) return made;
+	// a second session was first: the one that stands counts
+	const stands = await $.store.get("installation");
+	return isInstallationId(stands) ? stands : undefined;
+}
+
 // --------------------------------------------------------------------------------------------------------------- cursors
 
 /** Where the calls of one answer may have left the session, by the id of the answer. */
@@ -457,7 +494,9 @@ export async function claim($: Api, owner: string): Promise<boolean> {
 	const held = await $.store.get("sender", { isVersioned: true });
 	const now = await $.clock.now();
 	const by = object(held.value);
-	if (by.owner !== owner && Number(by.until) > now) return false;
+	const left = Number(by.until) - now;
+	// one further ahead than a claim lasts is of a clock that was set back
+	if (by.owner !== owner && left > 0 && left <= CLAIM_MS) return false;
 	return (
 		await $.store.set(
 			"sender",

@@ -23,6 +23,7 @@ import { type IndexClient, IndexDown } from "./index/client.js";
 import { passageOf } from "./index/join.js";
 import type { Hit } from "./index/store.js";
 import { wordsForSearch } from "./index/words.js";
+import { saidByComputer } from "./installation.js";
 import type { Projects } from "./projects.js";
 
 // A search of the stored conversations. The index ranks pieces; who may see them, what still exists and what a result says
@@ -49,7 +50,8 @@ export type Given = "all" | "facts" | "nothing";
 
 /**
  * The owner's rule for what neod gives to Claude Code, on any computer, of what came from `device`: once that computer's
- * answer for the project is No, nothing of it; while it is "Only facts", its facts and no words of its conversations.
+ * answer for the project is No, nothing of it; while it is "Only facts", its facts and no words of its conversations. A
+ * computer connected again says it for what it sent before (`installation.ts`).
  */
 export function givenBy(db: Db, project: string, device: string): Given {
 	const answers = db
@@ -63,8 +65,9 @@ export function givenBy(db: Db, project: string, device: string): Given {
 		)
 		.all()
 		.map((row) => row.answer);
-	if (answers.includes("no")) return "nothing";
-	return answers.includes("facts") ? "facts" : "all";
+	const said = saidByComputer(db, project, device);
+	if (answers.includes("no") || said === "nothing") return "nothing";
+	return answers.includes("facts") || said === "facts" ? "facts" : "all";
 }
 
 /**

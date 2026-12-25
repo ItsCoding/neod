@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -409,6 +409,56 @@ describe("the facts", () => {
 		});
 		expect(text).toContain("Paint the shed green");
 		expect(text).not.toContain("The door may stick");
+	});
+
+	test("told leaves out what a computer that says No now sent, and holds the notes too", async () => {
+		await app.confirm();
+		await app.run("memory.runningNotes.set", { who: "computer" });
+		const { project, computer, work } = await folder("yes");
+		await app.post(
+			"remember",
+			{
+				v: 1,
+				localId: work.localId,
+				text: "COMPUTERfact about the shed",
+				by: "command",
+			},
+			computer.token,
+		);
+		await add("The roof is new", project);
+		await work.send("s1", [message("u1", "look at the shed")]);
+		const heard = (await work.hello()).json() as {
+			projects: { yesAt?: number }[];
+		};
+		const sent = await app.post(
+			"notes",
+			{
+				v: 1,
+				localId: work.localId,
+				session: "s1",
+				yesAt: heard.projects[0]?.yesAt,
+				notes: [
+					{
+						id: randomUUID(),
+						at: app.h.clock.now,
+						kind: "found",
+						title: "NOTEDshed door",
+						text: "The door sticks.",
+					},
+				],
+			},
+			computer.token,
+		);
+		expect(sent.json()).toMatchObject({ stored: 1 });
+		const told = async () =>
+			(await app.get<{ text: string }>("memory.facts.told", { project })).text;
+		expect(await told()).toContain("COMPUTERfact");
+		expect(await told()).toContain("found: NOTEDshed door");
+		expect(await told()).toContain("The roof is new");
+		await work.answer("no");
+		expect(await told()).not.toContain("COMPUTERfact");
+		expect(await told()).not.toContain("NOTEDshed");
+		expect(await told()).toContain("The roof is new");
 	});
 
 	test("the export holds the facts with their history, and no waiting text", async () => {

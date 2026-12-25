@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
 import { apiToken, memoryDevice } from "../db/schema.js";
 import { CODE_MS, createDevices } from "./devices.js";
+import { installationHash } from "./installation.js";
 import { makeStorage, type StorageHarness } from "./test-support.js";
 
 let h: StorageHarness;
@@ -112,5 +114,59 @@ describe("computers", () => {
 		});
 		devices.seen(a.device, 0);
 		expect(devices.of(id)?.waiting).toBe(0);
+	});
+
+	test("keeps of an installation's id only the hash, and takes a later one without losing a link", () => {
+		const { devices } = make();
+		const id = "0123456789abcdef0123456789abcdef";
+		const a = devices.connect({
+			name: "laptop",
+			platform: "linux",
+			installation: id,
+		});
+		// connected before computers said it
+		const b = devices.connect({ name: "laptop", platform: "linux" });
+		const rows = () =>
+			Object.fromEntries(
+				h.db
+					.select()
+					.from(memoryDevice)
+					.all()
+					.map((row) => [row.id, row.installation]),
+			);
+		expect(rows()).toEqual({
+			[a.device]: installationHash(id),
+			[b.device]: null,
+		});
+		expect(
+			JSON.stringify(h.db.select().from(memoryDevice).all()),
+		).not.toContain(id);
+		devices.installed(b.device, id);
+		expect(rows()[b.device]).toBe(installationHash(id));
+		const next = "f".repeat(32);
+		devices.installed(b.device, next);
+		expect(rows()).toEqual({
+			[a.device]: installationHash(next),
+			[b.device]: installationHash(next),
+		});
+	});
+
+	test("are linked as one by the owner, also where neither said an id", () => {
+		const { devices } = make();
+		const a = devices.connect({ name: "laptop", platform: "linux" });
+		const b = devices.connect({ name: "laptop", platform: "linux" });
+		devices.remove(a.device);
+		devices.same(b.device, a.device);
+		const [one, two] = h.db.select().from(memoryDevice).all();
+		expect(one?.installation).toMatch(/^[0-9a-f]{64}$/);
+		expect(two?.installation).toBe(one?.installation);
+		// a removed access stays removed
+		expect(devices.active(a.device)).toBe(false);
+		expect(() => devices.same(b.device, b.device)).toThrow(
+			"Choose another computer",
+		);
+		expect(() => devices.same(b.device, randomUUID())).toThrow(
+			"No such computer",
+		);
 	});
 });

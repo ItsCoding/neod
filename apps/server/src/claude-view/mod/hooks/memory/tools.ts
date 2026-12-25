@@ -1,12 +1,23 @@
 // Memory inside a session: the four tools and `/neo-remember`. They are there only while the session's folder is answered Yes
-// or Only facts; everything that leaves through them is cleaned of secrets first. What counts as said by the owner is decided
-// by where it came from: the words the owner typed at this terminal, never what a model or a message claims.
+// or Only facts; everything that leaves through them is cleaned of secrets first. A call acts for the project of the folder
+// the session works in at that moment, under that folder's answer. What counts as said by the owner is decided by where it
+// came from: the words the owner typed at this terminal, never what a model or a message claims.
 
 import { askThenChange, mayNotChange, toolText } from "./agent-files.js";
+import { visibleText } from "./memory-diff.js";
 import { type Said, saidSentence } from "./memory-quote.js";
+import { tildePath } from "./memory-rows.js";
 import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
-import { approvedFolder, passTexts, post, type Runtime } from "./send.js";
-import { type Api, stopped } from "./state.js";
+import {
+	approvedFolder,
+	approvedProject,
+	passTexts,
+	post,
+	type Runtime,
+	sync,
+	workedIn,
+} from "./send.js";
+import { type Api, homesOf, stopped } from "./state.js";
 import { projectOf } from "./summary.js";
 
 /** The longest text `/neo-remember` and `memory_remember` keep. */
@@ -76,11 +87,44 @@ export async function offerTools($: Api, rt: Runtime): Promise<void> {
 	await Promise.all(rt.tools);
 }
 
+/** The project a tool or `/neo-remember` acts for. */
+interface Acts {
+	localId: string;
+	name: string;
+	/** It is not the one the session was opened in: its name is said. */
+	elsewhere: boolean;
+}
+
+/**
+ * The project of the folder the session works in now, under that folder's own answer; a text where nothing of that folder
+ * may go.
+ */
+async function actsFor($: Api, rt: Runtime): Promise<Acts | string> {
+	const { localId, cwd } = await workedIn($, rt);
+	if (localId !== undefined) {
+		if (localId !== rt.open) {
+			rt.worked = localId;
+			// neod has not been asked what stands for it
+			if (!rt.server.has(localId) && (await sync($, rt)) !== "ok") return AWAY;
+		}
+		const project = await approvedProject($, rt, localId);
+		if (project)
+			return {
+				localId,
+				name: visibleText(project.name),
+				elsewhere: localId !== rt.open,
+			};
+	}
+	return localId === rt.open
+		? NOT_REMEMBERED
+		: `neod does not remember ${tildePath(cwd, await homesOf($))}, the folder you work in now, so nothing was sent.`;
+}
+
 /** Asks neod to keep `text` as said by the owner; the line to show. */
 async function keep(
 	$: Api,
 	rt: Runtime,
-	localId: string,
+	{ localId, name, elsewhere }: Acts,
 	text: string,
 	kind: string | undefined,
 	/** What the owner typed, when this is the model's call; without it, the owner typed the command. */
@@ -108,9 +152,10 @@ async function keep(
 	if (outcome === "deleted")
 		return "Not stored: you deleted this. /neo-remember writes it again.";
 	if (outcome === "known") return "neod already knew that.";
+	const where = elsewhere ? ` for “${name}”` : "";
 	return typed === undefined
-		? `✓ neod remembers: ${text}`
-		: `✓ neod remembers your words: "${typed.sentence}" (not confirmed until you say it is true)`;
+		? `✓ neod remembers${where}: ${text}`
+		: `✓ neod remembers your words${where}: "${typed.sentence}" (not confirmed until you say it is true)`;
 }
 
 /** `/neo-remember <text>`: only what a person typed at this terminal. */
@@ -126,14 +171,14 @@ export async function rememberCommand(
 		if (!text) return "neod memory: /neo-remember <what to remember>";
 		const reason = await stopped($);
 		if (reason) return reason;
-		const localId = await approvedFolder($, rt);
-		if (!localId) return NOT_REMEMBERED;
-		const passed = await passTexts($, rt, [text]);
+		const acts = await actsFor($, rt);
+		if (typeof acts === "string") return acts;
+		const passed = await passTexts($, rt, [text], acts.localId);
 		if (!passed) return NOT_REMEMBERED;
 		if (passed[0] !== text) return SECRET;
 		if ([...text].length > TEXT_MAX)
 			return `Not stored: it is longer than ${TEXT_MAX} characters.`;
-		return await keep($, rt, localId, text, undefined);
+		return await keep($, rt, acts, text, undefined);
 	} catch {
 		return "neod cannot be reached, nothing was stored.";
 	}
@@ -147,8 +192,9 @@ export async function callTool(
 	call: Record<string, unknown>,
 ): Promise<string> {
 	try {
-		const localId = await approvedFolder($, rt);
-		if (!localId) return NOT_REMEMBERED;
+		const acts = await actsFor($, rt);
+		if (typeof acts === "string") return acts;
+		const { localId, name: projectName } = acts;
 		const changes =
 			name === "agent_files_write" || name === "agent_files_delete";
 		if (changes) {
@@ -168,6 +214,7 @@ export async function callTool(
 			$,
 			rt,
 			texts.map(([, value]) => value),
+			localId,
 		);
 		if (!passed) return NOT_REMEMBERED;
 		let secret = false;
@@ -201,12 +248,17 @@ export async function callTool(
 					: null;
 			if (text && typed !== null) {
 				const own = [typed.sentence, typed.told];
-				const cleaned = await passTexts($, rt, own);
+				const cleaned = await passTexts($, rt, own, localId);
 				if (!cleaned) return NOT_REMEMBERED;
 				if (cleaned.some((value, at) => value !== own[at])) return SECRET;
-				return await keep($, rt, localId, text, kind, typed);
+				return await keep($, rt, acts, text, kind, typed);
 			}
-			args.project ??= await projectOf($, rt, localId);
+			// what is learned in a folder stays with its project
+			const own = await projectOf($, rt, localId);
+			if (!own) return AWAY;
+			if (args.project !== undefined && args.project !== own)
+				return `neod keeps what is learned in a folder with that folder's project (“${projectName}”). Nothing was stored: leave \`project\` out.`;
+			args.project = own;
 		}
 		const reply = await post($, rt, "mcp", {
 			jsonrpc: "2.0",

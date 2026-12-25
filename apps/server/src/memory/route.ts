@@ -8,6 +8,7 @@ import {
 	HelloRequest,
 	MEMORY_BODY_MAX,
 	MEMORY_TOLD_MAX,
+	type MemoryFact,
 	type MemoryTimelineSettings,
 	type NoteStatusReply,
 	NoteStatusRequest,
@@ -166,7 +167,7 @@ export interface MemoryRouteDeps {
 	/** Where what a computer says of its notes' pauses and calls goes. */
 	status: Pick<NoteStatus, "add">;
 	/** Where its notes and summaries go, and where a session's start takes them from. */
-	running: Pick<RunningNotes, "add" | "recent">;
+	running: Pick<RunningNotes, "add" | "recent" | "deleted">;
 	/** The import of claude-mem; without it there is none. */
 	claudeMem?: Pick<ClaudeMemImport, "wanted" | "namesAsked" | "receive">;
 	/** Rows of this session were stored (the search index listens). */
@@ -247,7 +248,11 @@ export function registerMemoryRoute(
 		}
 		badCodes.reset(ip);
 		const name = cleanName(request.data.name);
-		const made = devices.connect({ name, platform: request.data.platform });
+		const made = devices.connect({
+			name,
+			platform: request.data.platform,
+			installation: request.data.installation,
+		});
 		writeAudit(db, clock(), {
 			action: "memory.device.connect",
 			target: name,
@@ -266,6 +271,8 @@ export function registerMemoryRoute(
 			...(folder.tooLarge ? { tooLarge: true as const } : {}),
 			...(folder.waits ? { waits: true as const } : {}),
 		}));
+		const { installation } = request.data;
+		if (installation) devices.installed(device.id, installation);
 		const heard = projects.hello(device.id, folders);
 		const others = projects.others(
 			device.id,
@@ -343,13 +350,24 @@ export function registerMemoryRoute(
 		const project = { id: found.id, name: shownName(scope, found) };
 		const tag = randomBytes(6).toString("hex");
 		const zone = deps.zone?.();
-		const text = summaryFor(
+		const may = (fact: MemoryFact) =>
+			showsFrom(scope, found.id, factDevice(fact), "fact");
+		const text = summaryFor(deps.facts, project, tag, may, zone);
+		// what the computer may give again by itself after a compaction, should neod not answer then
+		const own = summaryFor(
 			deps.facts,
 			project,
 			tag,
-			(fact) => showsFrom(scope, found.id, factDevice(fact), "fact"),
+			(fact) => factDevice(fact) === device.id && may(fact),
 			zone,
 		);
+		const { had } = request.data;
+		// what the owner deleted of the notes the computer still holds: of a deleted conversation, all of them
+		const gone = !had
+			? []
+			: deps.gone(device.id, had.session)
+				? had.ids
+				: deps.running.deleted(device.id, had.ids);
 		// running notes are of the conversations: for a folder answered Yes only
 		const gate = projects.gate(device.id, request.data.localId);
 		const notes =
@@ -369,6 +387,8 @@ export function registerMemoryRoute(
 			text,
 			project: found.id,
 			...(notes && { notes }),
+			...(own && { own }),
+			...(gone.length > 0 && { gone }),
 		} satisfies SummaryReply);
 	}
 

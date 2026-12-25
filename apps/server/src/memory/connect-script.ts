@@ -14,7 +14,8 @@ const framed = (about: string, body: string) =>
 
 const HEAD = `# neod: connect this computer to neod's memory.
 # It adds neod's plugin "neo" to the Claude Code of your user and gives this computer its own access to neod.
-# Nothing runs as administrator, nothing outside Claude Code's own plugin settings is changed, no certificate is skipped.
+# Nothing runs as administrator, no certificate is skipped. Besides Claude Code's own plugin settings, one file is written,
+# ~/.config/neo/installation: a random id by which neod knows this computer again.
 # Nothing runs until the whole script has arrived: the last line starts it.`;
 
 const AGAIN =
@@ -81,8 +82,15 @@ const STEPS = String.raw`	say() { printf '%s\n' "$1"; }
 	name=$(uname -n | cut -d. -f1 | tr -cd 'A-Za-z0-9 _-' | cut -c1-60)
 	[ -n "$name" ] || name=computer
 	# not exported, also where the environment already has these names
-	unset reply token said
-	reply=$(printf '{"v":1,"code":"%s","name":"%s","platform":"%s"}' "$code" "$name" "$platform" |
+	unset reply token said installation more
+	# the random id of this installation, made once and kept: neod knows the computer again by it, to hold back only
+	id_file="$HOME/.config/neo/installation"
+	[ -f "$id_file" ] || (umask 077; mkdir -p "$HOME/.config/neo" &&
+		od -An -N16 -tx1 /dev/urandom | tr -d ' \n' >"$id_file") >/dev/null 2>&1
+	installation=$(tr -cd '0-9a-f' 2>/dev/null <"$id_file" | cut -c1-32)
+	more=
+	[ ${"$"}{#installation} -ne 32 ] || more=",\"installation\":\"$installation\""
+	reply=$(printf '{"v":1,"code":"%s","name":"%s","platform":"%s"%s}' "$code" "$name" "$platform" "$more" |
 		curl -sS --max-time 30 -H 'content-type: application/json' --data-binary @- -w '\n%{http_code}' "$url/api/memory/device/connect")
 	case $? in
 	0) ;;

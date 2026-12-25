@@ -1,5 +1,6 @@
 import { setImmediate as breathe } from "node:timers/promises";
 import {
+	beginsWithMemory,
 	blankAssignments,
 	isSecretFile,
 	MEMORY_FILE_MAX,
@@ -92,9 +93,6 @@ export function cleanRow(row: MemoryRow, now: number): MemoryRow {
 	};
 }
 
-// The first line of a block of `fencedMemory`.
-const OWN_BLOCK =
-	/^\s*<neod-memory tag="[A-Za-z0-9_-]*" projects="[A-Za-z0-9_ -]*">\r?\n/;
 const BLOCK_END = "</neod-memory>";
 
 /**
@@ -105,11 +103,12 @@ const BLOCK_END = "</neod-memory>";
 export function withoutOwnNotes(row: MemoryRow): MemoryRow | null {
 	if (row.kind !== "message" && row.kind !== "answer") return row;
 	let text = row.text;
-	while (OWN_BLOCK.test(text)) {
-		// no line inside a block can close it (`fencedMemory`); one that was cut off has no end and goes whole
-		const end = text.indexOf(`\n${BLOCK_END}`);
-		text =
-			end < 0 ? "" : text.slice(end + BLOCK_END.length + 1).replace(/^\s+/, "");
+	for (let rest = text.trimStart(); beginsWithMemory(rest); ) {
+		// no line inside a block can close it (`fencedMemory`); what has no end stays, as it may be anything
+		const end = rest.indexOf(`\n${BLOCK_END}`);
+		if (end < 0) break;
+		rest = rest.slice(end + BLOCK_END.length + 1).trimStart();
+		text = rest;
 	}
 	if (text === row.text) return row;
 	return text === "" ? null : { ...row, text };

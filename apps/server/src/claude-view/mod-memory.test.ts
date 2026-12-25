@@ -286,14 +286,15 @@ function onlyNames(neod: Neod) {
 }
 
 describe("what leaves the computer", () => {
-	it("is the folder's name and a random id while there is no answer", async () => {
+	it("is the folder's name, its random id and the installation's while there is no answer", async () => {
 		const { pc, neod } = await run([]);
 		expect(pc.asked).toHaveLength(1);
 		expect(neod.paths().every((path) => path === "hello")).toBe(true);
 		expect(neod.sent.length).toBeGreaterThan(0);
 		for (const { body } of neod.sent) {
 			const sent = JSON.parse(body);
-			expect(Object.keys(sent)).toEqual(["v", "folders"]);
+			expect(Object.keys(sent)).toEqual(["v", "installation", "folders"]);
+			expect(sent.installation).toMatch(/^[0-9a-f]{32}$/);
 			for (const folder of sent.folders) {
 				expect(Object.keys(folder)).toEqual(["localId", "name"]);
 				expect(folder.name).toBe("garden-planner");

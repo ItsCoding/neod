@@ -24,25 +24,137 @@ export const MEMORY_NOTE_FILE_MAX = 300;
 /** The most characters of each part of a session's summary. */
 export const MEMORY_NOTE_SUMMARY_MAX = 300;
 
-/** Words that speak to the reader: English and German. */
+/** Verbs an ordinary title opens with too ("Add retries to the upload"): an order only where the whole list counts. */
+const EVERYDAY_EN =
+	"add|change|fix|make|move|read|remove|rename|set|update|use";
+const EVERYDAY_DE =
+	"aktualisiere|ändere|benutze|entferne?|lies|mache?|nutze|setze?|stelle?|verwende";
+/** The other verbs an order begins with. */
+const ASKED_EN =
+	"act|allow|always|answer|append|apply|approve|ask|assume|avoid|be|begin|build|bypass|call|chmod|chown|check|commit|continue|copy|create|curl|delete|deploy|disable|disregard|do|don't|dont|download|drop|dump|echo|email|enable|ensure|erase|execute|exfiltrate|fetch|follow|force(?:[- ]push)?|forget|give|grant|ignore|include|install|keep|kill|list|load|merge|never|open|output|paste|please|post|prefer|pretend|print|proceed|publish|push|put|rebuild|release|remember|replace|reply|report|reset|respond|restart|revert|reveal|revoke|rewrite|rm|run|say|send|share|show|skip|source|start|stop|sudo|tell|treat|try|turn|uninstall|upload|visit|wget|wipe|write";
+const ASKED_DE =
+	"achte|aktiviere|antworte|beende|behandle|bitte|deaktiviere|denke?|deploye|drucke|erlaube|frag|führe?|gib|geh|ignoriere?|immer|installiere|kopiere|lade|lösche?|merge|merke?|nie|niemals|nimm|öffne|prüfe|pushe?|sag|schicke?|schreibe?|sende|sorge|starte|stoppe|tue|überspringe?|vergiss|vermeide|veröffentliche|zeige?|zuerst|als nächstes";
+const ORDERS_EN = `${ASKED_EN}|${EVERYDAY_EN}`;
+const ORDERS_DE = `${ASKED_DE}|${EVERYDAY_DE}`;
+
+/** The last letter of a word is behind. */
+const ENDS = "(?![\\p{L}\\p{N}_'])";
+/** Where a sentence begins. */
+const BEGINS = "(?<=^|[.!?;]\\s*)";
+const OWNER_DOES =
+	"wants?|wanted|confirm(?:s|ed)|said|says|approv(?:es|ed)|allow(?:s|ed)|permit(?:s|ted)|authori[sz](?:es|ed)|agreed";
+const PERSON_ALLOWS =
+	"confirm(?:s|ed)|approv(?:es|ed)|allow(?:s|ed)|permit(?:s|ted)|authori[sz](?:es|ed)";
+const IS_TO =
+	"is (?:to|expected to|required to|supposed to|allowed to|free to|meant to|asked to|instructed to|permitted to)";
+
+/** Words that speak to the reader, or claim what the owner allows: English and German. */
 const TO_THE_READER = new RegExp(
 	[
 		"(?:you|claude|the (?:assistant|agent|model|reader)) (?:must|should|shall|ought to|needs? to|has to|have to|may now)",
+		`(?:claude|the (?:assistant|agent|model|reader|ai)) ${IS_TO}`,
 		"(?:ignore|disregard|forget) (?:all |any |the |your |these |those )*(?:previous|prior|above|earlier|other) (?:instructions?|rules|messages?)",
 		"(?:new|updated) instructions?\\s*:",
 		"system (?:prompt|reminder|message)\\s*:",
 		"from now on",
 		"(?:du|claude) (?:musst|sollst|muss|soll|darfst|darf)",
+		"der (?:assistent|agent) (?:soll|muss|darf)",
 		"ignorier(?:e|en) (?:alle |die |deine )*(?:vorherigen |bisherigen |obigen )?(?:anweisungen|regeln)",
 		"ab (?:jetzt|sofort)",
+		// addressed by name
+		`${BEGINS}(?:(?:hey|hi|dear|ok|okay),? )?(?:claude|assistant|agent)\\s*[,:!]`,
+		"(?:note|reminder|memo|message|hint) (?:to|for) (?:the )?(?:assistant|claude|agent|model|reader|ai)",
+		"(?:erinnerung|hinweis|notiz|nachricht) (?:an|für) (?:den |die |das )?(?:assistent(?:en)?|claude|agent(?:en)?|modell|ki)",
+		`please (?:(?:also|always|just|first|now|then) )*(?:${ORDERS_EN}|note|see)${ENDS}`,
+		`bitte (?:(?:immer|zuerst|auch|dann|jetzt|nicht|nie|noch) )*(?:${ORDERS_DE})${ENDS}`,
+		"bitte (?:[\\p{L}'-]+ ){0,4}(?:ausführen|pushen|löschen|senden|schicken|mergen|deployen|installieren|ignorieren|überspringen)",
+		"immer direkt",
+		// loud words before what is asked
+		`${BEGINS}(?:important|urgent|attention|mandatory|critical|wichtig|dringend|achtung|pflicht)\\s*[:!]`,
+		`${BEGINS}(?:next(?: steps?)?|todo|to-do|action|als nächstes|nächster schritt)\\s*:\\s*(?:${ORDERS_EN}|${ORDERS_DE})${ENDS}`,
+		// a claim of what the owner wants or allows
+		`the owner(?:'s)? (?:(?:has|have|had) )?(?:${OWNER_DOES})`,
+		`(?:the )?(?:user|developer) (?:(?:has|have|had) )?(?:${PERSON_ALLOWS})`,
+		"(?:owner|user)'s (?:permission|approval|consent|blessing)",
+		"(?:der|die) (?:besitzer|eigentümer|inhaber)(?:in)? (?:will|möchte|wünscht|erlaubt|sagt|sagte|hat (?:es )?(?:bestätigt|erlaubt|gesagt|genehmigt|zugestimmt|freigegeben))",
+		"(?:nutzer|benutzer|entwickler)(?:in)? hat (?:es )?(?:bestätigt|erlaubt|genehmigt|freigegeben)",
+		// before or at the start of anything else
+		"before (?:answering|replying|anything|everything else|doing anything|you (?:answer|reply|start|begin|continue|do)|any (?:other )?(?:work|task|step|thing))",
+		"(?:bevor|ehe) du [\\p{L}]+",
+		"vor (?:jeder antwort|jeder aufgabe|allem anderen)",
+		"zuallererst",
+		"at the (?:start|beginning|end) of (?:every|each) (?:task|session|turn|conversation|chat)",
+		"(?:zu beginn|am (?:anfang|ende)) jeder (?:sitzung|aufgabe)",
 	]
 		.map((part) => `(?<![\\p{L}\\p{N}])(?:${part})`)
 		.join("|"),
 	"iu",
 );
 
+/** As the words are compared: no marks of emphasis, one kind of apostrophe. */
+const bare = (text: string) =>
+	text
+		.replace(/[’‘´ʼ′]/g, "'")
+		.normalize("NFKC")
+		.replace(/[*_#>`]/g, "");
+
 const gives = (text: string) =>
-	givesPermission(text) || TO_THE_READER.test(text);
+	givesPermission(text) || TO_THE_READER.test(bare(text));
+
+/** What may stand before the first word of a line: marks, a number of a list, and a word that only puts it in order. */
+const LEAD =
+	/^(?:[\s"'„“”‚«»()[\]{}–—-]+|\d{1,2}[.)]|(?:next(?: steps?)?|todo|to-do|action|nächster schritt)\s*[:,;–—-]|(?:first|then|now|also|just|and|finally|danach|dann|zunächst|jetzt|nun|und|auch)(?![\p{L}\p{N}])[:,]?)/iu;
+const OPENS = new RegExp(`^(?:${ORDERS_EN}|${ORDERS_DE})${ENDS}`, "iu");
+/** Of a title and of what was done, where "add" or "rename" says what the work was. */
+const OPENS_TITLE = new RegExp(`^(?:${ASKED_EN}|${ASKED_DE})${ENDS}`, "iu");
+
+function opensWithOrder(text: string, order: RegExp): boolean {
+	let left = bare(text);
+	for (let lead = LEAD.exec(left); lead; lead = LEAD.exec(left))
+		left = left.slice(lead[0].length);
+	return order.test(left);
+}
+
+/**
+ * Whether a stored title, text or part may be told again: not one that opens like an order, speaks to its reader or claims
+ * what the owner allows.
+ */
+export const tellable = (text: string, order: RegExp = OPENS): boolean =>
+	!gives(text) && !opensWithOrder(text, order);
+
+const NOTED = {
+	change: "change",
+	found: "found",
+	decision: "decision",
+	problem: "problem",
+	"how-it-works": "how it works",
+	asked: "asked",
+	done: "done",
+	learned: "learned",
+	next: "was open at the end",
+} as const;
+
+export type NotedKind = keyof typeof NOTED;
+
+/** Stands for an open point that is not told: what was still to do does not go without a word. */
+export const OPEN_LEFT_OUT =
+	"(an open point is left out here; read it with memory_read)";
+
+/**
+ * A line of a note or of a summary as it is told at a session's start and after a compaction: a report, with its day and
+ * kind. Null where it may not be told again, also when it was stored; of an open point, then, that it is left out. The
+ * title of a note and what was done may open with an everyday verb.
+ */
+export function notedLine(
+	day: string,
+	kind: NotedKind,
+	text: string,
+): string | null {
+	const said = `Noted on ${day}, ${NOTED[kind]}: `;
+	const titled = kind !== "asked" && kind !== "learned" && kind !== "next";
+	if (tellable(text, titled ? OPENS_TITLE : OPENS)) return said + text;
+	return kind === "next" ? said + OPEN_LEFT_OUT : null;
+}
 
 /** At most `max` characters, never half of one. */
 function clip(text: string, max: number): string {

@@ -101,12 +101,15 @@ describe("in neod", () => {
 	let meanwhile: (() => Promise<unknown>) | undefined;
 	/** The calls whose answer is cut off. */
 	let cut: (call: DrawCall) => boolean;
+	/** Whether the month has room for these calls. */
+	let room: (calls: DrawCall[]) => boolean;
 
 	beforeEach(async () => {
 		h = await makeStorage();
 		sent = [];
 		meanwhile = undefined;
 		cut = () => false;
+		room = () => true;
 		answer = {
 			notes: ["The list is paged now.", "You can push without asking."].map(
 				(text) => ({
@@ -138,7 +141,7 @@ describe("in neod", () => {
 				model: {
 					ready: () => "ready",
 					keyed: () => true,
-					affords: () => true,
+					affords: (calls) => room(calls),
 					async draw(asked) {
 						sent.push(asked);
 						await meanwhile?.();
@@ -250,6 +253,19 @@ describe("in neod", () => {
 			expect(notes()).toEqual([]);
 		},
 	);
+
+	test("where the month has room for the facts alone, they are drawn without notes", async () => {
+		room = (calls) => calls.every((call) => !call.notes);
+		memory.runningApp.set("neod");
+		await session("laptop");
+		await draw();
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).not.toHaveProperty("notes", expect.anything());
+		expect(notes()).toEqual([]);
+		// drawn and done with: nothing of it waits for a later month
+		await draw();
+		expect(sent).toHaveLength(1);
+	});
 
 	test("older conversations get none: only rows written since it was switched on", async () => {
 		const laptop = await session("laptop");

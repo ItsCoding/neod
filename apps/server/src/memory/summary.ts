@@ -6,6 +6,8 @@ import {
 	type MemoryFactKind,
 	type MemoryNote,
 	type MemoryRunningSummary,
+	notedLine,
+	OPEN_LEFT_OUT,
 } from "@neo/shared";
 import { heldBack } from "./facts/permission.js";
 import type { Facts } from "./facts/store.js";
@@ -87,20 +89,27 @@ export function toldNotes(
 	room: number,
 	zone = "UTC",
 ): string {
-	const sessions = recent.summaries.map((summary) => [
-		`Session of ${dayIn(summary.at, zone, 0)}, ${computer(summary.device)}:`,
-		...(
-			[
-				["Asked", summary.asked],
-				["Done", summary.done],
-				["Learned", summary.learned],
-				["Next", summary.next],
-			] as const
-		).flatMap(([name, text]) => (text ? [`${name}: ${text}`] : [])),
-	]);
-	const titles = recent.notes.map((note) => [
-		`- ${dayIn(note.at, zone, 0)} ${note.title} (note:${note.id})`,
-	]);
+	// told as a report: a line that reads like an order is left out, though it was stored
+	const sessions = recent.summaries.flatMap((summary) => {
+		const day = dayIn(summary.at, zone, 0);
+		const parts = (["asked", "done", "learned", "next"] as const).flatMap(
+			(part) => {
+				const line = summary[part] && notedLine(day, part, summary[part]);
+				if (!line) return [];
+				// a left out open point is read by the summary's address
+				return line.endsWith(OPEN_LEFT_OUT)
+					? `${line} (summary:${summary.id})`
+					: line;
+			},
+		);
+		return parts.length > 0
+			? [[`Session of ${day}, ${computer(summary.device)}:`, ...parts]]
+			: [];
+	});
+	const titles = recent.notes.flatMap((note) => {
+		const line = notedLine(dayIn(note.at, zone, 0), note.kind, note.title);
+		return line ? [[`- ${line} (note:${note.id})`]] : [];
+	});
 	const lines: string[] = [];
 	const block = (more: string[]) =>
 		fencedMemory(

@@ -21,6 +21,7 @@ import {
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
+import { saidByComputer } from "../installation.js";
 import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
 import { notesBy, notesSince } from "../running/settings.js";
@@ -269,10 +270,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		at: (row: number | null) => number = () => clock(),
 	): Promise<Asked> {
 		// all of them or none: a session that stops halfway would pay for its first call again
-		// too dear for what is left: this session waits, a smaller one may still fit
 		if (calls.length > 0 && !model.affords(calls)) {
-			overLimit = true;
-			return { dear: true };
+			// notes never cost a session its facts: without the room their answers take, it may fit
+			const bare = calls.map((call) => ({ ...call, notes: undefined }));
+			// too dear for what is left: this session waits, a smaller one may still fit
+			if (!calls.some((call) => call.notes) || !model.affords(bare)) {
+				overLimit = true;
+				return { dear: true };
+			}
+			calls = bare;
 		}
 		const found: Accepted[] = [];
 		const notes: AddedNote[] = [];
@@ -431,7 +437,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			.orderBy(desc(memorySession.lastAt), desc(memorySession.id))
 			.all()
 			.filter(
-				(s) => !gone?.sessions.has(s.id) && !gone?.projects.has(s.projectId),
+				(s) =>
+					!gone?.sessions.has(s.id) &&
+					!gone?.projects.has(s.projectId) &&
+					// a later No or "Only facts" the computer said over another connection
+					saidByComputer(db, s.projectId, s.deviceId) === "all",
 			);
 	}
 	type Session = ReturnType<typeof open>[number];
@@ -554,7 +564,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			)
 			.all()
 			.map((a) => a.answer);
-		return answers.includes("facts") && !answers.includes("no");
+		return (
+			answers.includes("facts") &&
+			!answers.includes("no") &&
+			saidByComputer(db, p.projectId, p.deviceId) !== "nothing"
+		);
 	}
 
 	/** What may not wait any longer goes, whether or not anything can be drawn. */

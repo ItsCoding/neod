@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
 	MEMORY_FACTS_PAGE,
+	MEMORY_TOLD_MAX,
 	MemoryDrawSettings,
 	type MemoryFact,
 	type MemoryFactKind,
@@ -12,6 +13,7 @@ import { eq, inArray, max } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
 	assistantChat,
+	memoryDevice,
 	memoryFact,
 	memoryProject,
 	memorySession,
@@ -25,9 +27,12 @@ import {
 	SET_ASIDE,
 } from "../draw/queue.js";
 import { readDrawSettings, writeDrawSettings } from "../draw/settings.js";
-import { summaryFor } from "../summary.js";
+import { readNotesSettings } from "../running/settings.js";
+import type { RunningNotes } from "../running/store.js";
+import { givenBy, type SearchScope, showsFrom } from "../search.js";
+import { summaryFor, toldNotes } from "../summary.js";
 import { heldBack } from "./permission.js";
-import type { Facts } from "./store.js";
+import { type Facts, factDevice } from "./store.js";
 
 // What the screens of the panel ask about facts and drawing. It adds what only the screens need (why the owner should look
 // at a fact, what conversation it comes from) and keeps the rest to the store and the queue.
@@ -105,6 +110,8 @@ export interface FactsAppDeps {
 	clock: () => number;
 	/** The time zone of the owner's page, for the days a summary names. */
 	zone?: () => string | undefined;
+	/** The running notes, which a session is told of too. */
+	notes?: Pick<RunningNotes, "recent">;
 }
 
 export function createFactsApp(deps: FactsAppDeps) {
@@ -112,6 +119,13 @@ export function createFactsApp(deps: FactsAppDeps) {
 
 	const projectOf = (id: string) =>
 		db.select().from(memoryProject).where(eq(memoryProject.id, id)).get();
+
+	const computerName = (id: string) =>
+		db
+			.select({ name: memoryDevice.name })
+			.from(memoryDevice)
+			.where(eq(memoryDevice.id, id))
+			.get()?.name ?? "a computer that is gone";
 
 	function titleOf(fact: MemoryFact): string | null | undefined {
 		const { source } = fact;
@@ -292,21 +306,40 @@ export function createFactsApp(deps: FactsAppDeps) {
 				);
 			return row(fact);
 		},
-		/** What a session of the project gets at its start. */
+		/**
+		 * What a session of the project gets at its start, on a computer that may see all of it: the facts, and the running
+		 * notes while they are on. Nothing of what a computer that says No now sent.
+		 */
 		told(project: string): { text: string } {
 			const found = projectOf(project);
-			return {
-				text:
-					!found || found.blocked
-						? ""
-						: summaryFor(
-								facts,
-								found,
-								randomBytes(6).toString("hex"),
-								undefined,
-								deps.zone?.(),
-							),
+			if (!found || found.blocked) return { text: "" };
+			const scope: SearchScope = {
+				projects: null,
+				given: (of, device) => givenBy(db, of, device),
 			};
+			const tag = randomBytes(6).toString("hex");
+			const zone = deps.zone?.();
+			const known = summaryFor(
+				facts,
+				found,
+				tag,
+				(fact) => showsFrom(scope, found.id, factDevice(fact), "fact"),
+				zone,
+			);
+			const notes =
+				deps.notes && readNotesSettings(db).who !== "off"
+					? toldNotes(
+							deps.notes.recent(found.id, (from) =>
+								showsFrom(scope, found.id, from),
+							),
+							found,
+							tag,
+							computerName,
+							MEMORY_TOLD_MAX - known.length - 1,
+							zone,
+						)
+					: "";
+			return { text: [known, notes].filter(Boolean).join("\n") };
 		},
 		setDraw(settings: MemoryDrawSettings): DrawStatusView {
 			writeDrawSettings(db, settings, clock());

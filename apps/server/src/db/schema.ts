@@ -2992,6 +2992,8 @@ export const memoryDevice = sqliteTable(
 		revokedAt: integer("revoked_at"),
 		/** How many rows the computer last said still wait there. */
 		waiting: integer("waiting"),
+		/** The hash of its installation's random id (`memory/installation.ts`). */
+		installation: text("installation"),
 	},
 	(table) => [uniqueIndex("memory_device_token_unique").on(table.tokenId)],
 );

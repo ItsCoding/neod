@@ -50,7 +50,14 @@ export interface NotesRequest {
 
 /** Why running notes are paused or stopped (packages/shared/src/memory-notes.ts). */
 export type MemoryNoteWhy =
-	"plan" | "limited" | "busy" | "failing" | "away" | "refused" | "model";
+	| "plan"
+	| "limited"
+	| "busy"
+	| "failing"
+	| "away"
+	| "refused"
+	| "model"
+	| "agents";
 
 /** Numbers and fixed words only. `ago`, `lasts`: in milliseconds. */
 export interface NoteStatusRequest {
@@ -74,7 +81,16 @@ export interface NoteStatusRequest {
 
 export interface HelloRequest {
 	v: 1;
+	/** The random id of this installation (`installationId`). */
+	installation?: string;
 	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];
+}
+
+/** What a session is told at its start and after a compaction; `had`: the notes the computer still holds. */
+export interface SummaryRequest {
+	v: 1;
+	localId: string;
+	had?: { session: string; ids: string[] };
 }
 
 export interface HelloProject {

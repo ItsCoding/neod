@@ -18,7 +18,7 @@ export const zipPath = (version: string) =>
 	`${PLUGIN_BASE}/${PLUGIN_NAME}-${version}.zip`;
 
 const DESCRIPTION =
-	"neod's memory on this computer. It asks once per project whether your neod keeps its conversations, and sends them there only for a project you answered Yes: the folder and repository address, your messages, Claude's answers, commands with their output and file changes, after removing the secrets it recognises. In such a project, and in one answered Only facts, a session gets neod's notes at its start, and Claude can search and keep notes there (also /neo-remember). Before an answer only the folder's name and a random id go there.";
+	"neod's memory on this computer. It asks once per project whether your neod keeps its conversations, and sends them there only for a project you answered Yes: the folder and repository address, your messages, Claude's answers, commands with their output and file changes, after removing the secrets it recognises. In such a project, and in one answered Only facts, a session gets neod's notes at its start, and Claude can search and keep notes there (also /neo-remember). Before an answer only the folder's name, a random id of the folder and one of this installation go there.";
 
 /** The files of the zip, the plugin at its top, sorted by path. */
 export function laptopFiles(bundle: Bundle): BundleFile[] {

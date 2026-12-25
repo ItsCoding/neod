@@ -74,6 +74,12 @@ export class Neod {
 	/** What `summary` tells an approved folder, and the running notes of it. */
 	summary = "";
 	recent = "";
+	/** The facts `summary` says are this computer's own. */
+	own = "";
+	/** neod's project of a folder, where it is not "p-garden". */
+	ids = new Map<string, string>();
+	/** Ids of notes and summaries the owner deleted in neod. */
+	deleted = new Set<string>();
 	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
 	notes = false;
 	/** What arrived at `note-status`. */
@@ -345,11 +351,15 @@ export class Neod {
 			const approved = answer === "yes" || answer === "facts";
 			if (path === "summary") {
 				await this.slow;
+				const { had } = data as SummaryRequest;
+				const gone = had?.ids.filter((id) => this.deleted.has(id)) ?? [];
 				return approved
 					? {
 							text: this.summary,
-							project: "p-garden",
+							project: this.ids.get(localId) ?? "p-garden",
 							...(this.recent ? { notes: this.recent } : {}),
+							...(this.own ? { own: this.own } : {}),
+							...(gone.length > 0 ? { gone } : {}),
 						}
 					: { text: "" };
 			}
@@ -415,6 +425,8 @@ export interface Computer {
 	version: string;
 	repo: { root: string; remote: string | null } | null;
 	root: string;
+	/** The folder the session works in now; unset: the one it was opened in. */
+	cwd?: string;
 	/** Where Claude Code keeps the transcripts of the folder it was started in. */
 	dir: string;
 	interactive: boolean;
@@ -723,6 +735,7 @@ export function claudeCode(
 			}),
 			id: async () => session,
 			root: async () => pc.root,
+			cwd: async () => pc.cwd ?? pc.root,
 			usage: async () => ({ rateLimits: pc.rateLimits, cost: pc.cost }),
 			identity: async () => ({ accountId: pc.accountId }),
 			repo: async () => pc.repo,

@@ -124,6 +124,7 @@ export const memoryFactKeyName = (project: string | null) =>
 	`memory/facts/${project ?? "everywhere"}`;
 
 export {
+	beginsWithMemory,
 	fencedMemory,
 	memoryLine,
 	memoryProjectsOf,
@@ -131,10 +132,22 @@ export {
 
 //------------------------------------------------------------------------------------------------- what a computer asks
 
-/** What a session of this folder is told at its start. */
+/** The most ids of notes and summaries one request asks about. */
+export const MEMORY_HAD_MAX = 600;
+
+/**
+ * What a session of this folder is told at its start, and again after a compaction. `had`: the notes and the summary of
+ * this conversation the computer still holds, so that it hears which of them the owner deleted.
+ */
 export const SummaryRequest = z.strictObject({
 	v: z.literal(1),
 	localId: MemoryLocalId,
+	had: z
+		.strictObject({
+			session: MemoryId,
+			ids: z.array(z.uuid()).max(MEMORY_HAD_MAX),
+		})
+		.optional(),
 });
 export type SummaryRequest = z.infer<typeof SummaryRequest>;
 
@@ -148,6 +161,13 @@ export const SummaryReply = z.strictObject({
 	 * is empty). A plugin from before the notes reads `text` alone.
 	 */
 	notes: z.string().max(MEMORY_TOLD_MAX).optional(),
+	/**
+	 * The facts of this computer alone, as `text` would hold them: what the computer may give again after a compaction while
+	 * neod cannot be asked.
+	 */
+	own: z.string().max(MEMORY_SUMMARY_MAX).optional(),
+	/** Of the request's `had`: what the owner deleted. */
+	gone: z.array(z.uuid()).max(MEMORY_HAD_MAX).optional(),
 });
 export type SummaryReply = z.infer<typeof SummaryReply>;
 

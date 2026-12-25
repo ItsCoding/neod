@@ -34,6 +34,7 @@ import {
 	type Runtime,
 	send,
 	sync,
+	workedIn,
 } from "./send.js";
 import {
 	type Api,
@@ -838,8 +839,9 @@ export function registerMemory(on: On, options: unknown): void {
 	on("turn.step", { turnId: /(?:)/ }, async function* ($, e, next) {
 		const result = yield* next(e) as AsyncGenerator<unknown, unknown>;
 		try {
-			await stepped($, rt, e, result);
-			await counted($, rt.open, rt.interactive, result);
+			const at = await workedIn($, rt);
+			await stepped($, rt, at, e, result);
+			await counted($, at.localId, rt.interactive, result);
 		} catch {
 			// never anything Claude Code would notice
 		}
@@ -848,7 +850,7 @@ export function registerMemory(on: On, options: unknown): void {
 	on("tool.call", { tool: "Bash" }, async ($, e, next) => {
 		const result = await next(e);
 		try {
-			await ran($, rt.open, result);
+			await ran($, await workedIn($, rt), result);
 		} catch {
 			// never anything Claude Code would notice
 		}

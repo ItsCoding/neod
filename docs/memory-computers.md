@@ -21,7 +21,10 @@ curl -fsS https://<neod's private name>/memory/connect/<code> | sh
 
 The code is good once, for 10 minutes. The command adds neod's plugin list to Claude Code, installs the plugin `neo`, and gets
 the computer its own access, which goes into Claude Code's plugin settings (the token in the Keychain on macOS, in
-`~/.claude/.credentials.json` on Linux). It runs nothing as administrator and changes nothing else.
+`~/.claude/.credentials.json` on Linux). Besides, it writes one file, `~/.config/neo/installation`: a random id by which neod
+knows this computer again when you connect it once more, so that a later No also holds for what it sent before
+([The answer per folder](memory.md#the-answer-per-folder)). The plugin itself writes no file: where that one is missing (a
+machine neod manages), it keeps an id in its own store. The command runs nothing as administrator and changes nothing else.
 
 Machines neod manages (the host, VMs, boxes) do not need this: installing the Claude Code plugin from neod sets the address
 and an access of the machine's own while Memory is on.
@@ -71,7 +74,8 @@ claude plugin marketplace remove neo-os
 ```
 
 What stays there is the plugin's own small store (`~/.claude/plugins/store/neo_neo-os-*.json`: your answers per project, folder
-paths, how far each transcript was sent; no conversation and no token). Delete it if you want that gone too.
+paths, how far each transcript was sent; no conversation and no token) and the id in `~/.config/neo/installation`. Delete
+them if you want that gone too.
 
 In neod, **Remove access** on the computer ends its token at once. The plugin then says so, sends nothing, and names the two
 ways on: a new command, or the removal above. Removing the plugin from a managed machine, or removing the VM or box in neod,

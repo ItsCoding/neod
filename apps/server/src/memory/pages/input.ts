@@ -16,6 +16,7 @@ import type { Db } from "../../db/open.js";
 import { memoryAnswer, memoryProject } from "../../db/schema.js";
 import { heldBack } from "../facts/permission.js";
 import { type Facts, factDevice } from "../facts/store.js";
+import { saidByComputer } from "../installation.js";
 import {
 	factLine,
 	outgoing,
@@ -118,7 +119,7 @@ export function mayWrite(db: Db, project: string): boolean {
 
 /**
  * Whether what a computer gave about a project may still be sent: it answers yes or only facts for it, and no for no folder
- * of it, as drawing does. A computer with no answer left is a no.
+ * of it, as drawing does, and has not said No since over another connection. A computer with no answer left is a no.
  */
 export function mayWriteFrom(db: Db, project: string, device: string): boolean {
 	const answers = db
@@ -134,7 +135,8 @@ export function mayWriteFrom(db: Db, project: string, device: string): boolean {
 		.map((row) => row.answer);
 	return (
 		!answers.includes("no") &&
-		(answers.includes("yes") || answers.includes("facts"))
+		(answers.includes("yes") || answers.includes("facts")) &&
+		saidByComputer(db, project, device) !== "nothing"
 	);
 }
 

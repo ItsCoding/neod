@@ -17,8 +17,8 @@
 # This script sends no conversation. The plugin's mod does (hooks/memory/), and
 # only for a project the owner answered Yes to on this computer, with neod's address and a token set in the plugin's settings:
 # the folder and repository address, what was typed and answered, commands with their output and file changes, after the
-# secrets it recognises are removed. Before an answer it tells neod only the folder's name and a random id. Without the two
-# settings, or with another answer, no conversation leaves this computer through it.
+# secrets it recognises are removed. Before an answer it tells neod only the folder's name, a random id of the folder and one
+# of this installation. Without the two settings, or with another answer, no conversation leaves this computer through it.
 # The state folder is fixed: no environment variable (a project's settings can set one, `HOME` included) moves it. It is the
 # one under the home folder of the passwd entry of this user; `$HOME` is used only where the passwd lookup gives nothing. The
 # perl uses only modules of Debian's `perl-base` (IO::Socket::UNIX and the builtin 4-argument select for the sub-second wait).
