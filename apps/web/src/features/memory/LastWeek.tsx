@@ -90,6 +90,9 @@ function Said({
 	);
 }
 
+const dayOfSource = (at: number) =>
+	dayMonth(new Date(at).toLocaleDateString("sv"));
+
 const summed = (counts: MemoryWeek["counts"]) =>
 	counts.reduce(
 		(sum, of) => ({
@@ -180,7 +183,10 @@ function Answer({
 								<b>{visible(source.title)}</b>
 								<span>
 									{source.project ? `${project(source.project)} · ` : ""}
-									{dayMonth(new Date(source.at).toLocaleDateString("sv"))}
+									{source.since === undefined
+										? ""
+										: `${dayOfSource(source.since)} to `}
+									{dayOfSource(source.at)}
 								</span>
 							</span>
 						</>

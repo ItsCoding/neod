@@ -227,6 +227,20 @@ describe("timeline", () => {
 		expect(new Set(found.map((e) => e.session))).toEqual(new Set(["s-1"]));
 	});
 
+	test("a session that only spans the days asked for, and did nothing in them, stands on none", () => {
+		conversation("s-1", "claude-1", NOW - 10 * DAY);
+		db.$client
+			.prepare("update memory_session set last_at = ? where id = 's-1'")
+			.run(NOW - HOUR);
+		send([usage(NOW - 10 * DAY), usage(NOW - HOUR)]);
+		const found = views.timeline({
+			from: NOW - 6 * DAY,
+			to: NOW - 3 * DAY,
+			zone: "UTC",
+		});
+		expect(of(found.entries, "session")).toEqual([]);
+	});
+
 	test("which day a report belongs to is the asked zone's, and the day's end", () => {
 		// 23:30 UTC and 00:30 UTC are one day in Europe/Berlin, two in UTC
 		const at = Date.parse("2026-12-20T23:30:00Z");

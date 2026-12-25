@@ -51,7 +51,7 @@ export interface WeekAnswer {
 }
 
 /** What of an entry can be told in words; null where neod keeps numbers only. */
-function sourceOf(entry: MemoryTimelineEntry): MemoryWeekSource | null {
+function sourceOf(entry: Dated): MemoryWeekSource | null {
 	const of = (
 		title: string,
 		session: string | null = null,
@@ -60,6 +60,7 @@ function sourceOf(entry: MemoryTimelineEntry): MemoryWeekSource | null {
 		kind: entry.kind,
 		project: entry.project,
 		at: entry.at,
+		...(entry.since !== undefined && { since: entry.since }),
 		title,
 		session,
 		url,
@@ -80,15 +81,24 @@ function sourceOf(entry: MemoryTimelineEntry): MemoryWeekSource | null {
 	}
 }
 
-/** A session that stands on several days, once: with the newest of its entries. */
-function once(entries: readonly MemoryTimelineEntry[]): MemoryTimelineEntry[] {
-	const sessions = new Set<string>();
-	return entries.filter((entry) => {
-		if (entry.kind !== "session") return true;
+/** An entry of the timeline; `since`: a session's first day, where it stands on several. */
+type Dated = MemoryTimelineEntry & { since?: number };
+
+/** A session that stands on several days, once: at its newest entry, and since its oldest. */
+function once(entries: readonly MemoryTimelineEntry[]): Dated[] {
+	const sessions = new Map<string, Dated>();
+	return entries.flatMap((entry) => {
+		if (entry.kind !== "session") return [entry];
 		const key = `${entry.device} ${entry.project} ${entry.key}`;
-		if (sessions.has(key)) return false;
-		sessions.add(key);
-		return true;
+		const have = sessions.get(key);
+		if (have) {
+			have.since = Math.min(have.since ?? have.at, entry.at);
+			have.at = Math.max(have.at, entry.at);
+			return [];
+		}
+		const kept: Dated = { ...entry };
+		sessions.set(key, kept);
+		return [kept];
 	});
 }
 
@@ -128,9 +138,7 @@ function countsOf(entries: readonly MemoryTimelineEntry[]): MemoryWeekCount[] {
 }
 
 /** A pull request stands once, however often it was seen. */
-function sourcesOf(
-	entries: readonly MemoryTimelineEntry[],
-): MemoryWeekSource[] {
+function sourcesOf(entries: readonly Dated[]): MemoryWeekSource[] {
 	const pulls = new Set<string>();
 	return entries.flatMap((entry) => {
 		if (entry.kind === "pr") {
@@ -172,7 +180,10 @@ export function createWeekAnswer(deps: {
 				kind: source.kind,
 				project:
 					source.project === null ? null : deps.projectName(source.project),
-				day: day(source.at),
+				day:
+					source.since === undefined
+						? day(source.at)
+						: `${day(source.since)} to ${day(source.at)}`,
 				text: memoryLine(source.title).slice(0, ENTRY_CHARS),
 			}),
 		}));

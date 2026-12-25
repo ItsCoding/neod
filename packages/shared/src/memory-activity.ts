@@ -332,6 +332,8 @@ export const MemoryWeekSource = z.strictObject({
 	kind: MemoryTimelineKind,
 	project: MemoryId.nullable(),
 	at: At,
+	/** For a session that stands on several days: the first of them. `at` is then on the last. */
+	since: At.optional(),
 	title: z.string(),
 	/** The stored conversation it can be opened in. */
 	session: MemoryId.nullable(),

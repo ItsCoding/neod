@@ -137,6 +137,22 @@ describe("what did I do last week", () => {
 		expect(screen.queryByText("Not merged yet.")).toBeNull();
 	});
 
+	test("a source over several days says its first and its last", async () => {
+		api.memory.timeline.answer.mutate.mockResolvedValue({
+			counts,
+			sources: [
+				source("Break PDF pages by row", { since: at(15), at: at(17) }),
+			],
+			written: {
+				parts: [{ project: "p-invoice", text: "Pages.", sources: [1] }],
+				open: [],
+			},
+			why: null,
+		});
+		await ask();
+		expect(await screen.findByText(/15 December to 17 December/)).toBeTruthy();
+	});
+
 	test.each([
 		["off", /written answer is off/],
 		["no-key", /Without the Assistant’s key/],
