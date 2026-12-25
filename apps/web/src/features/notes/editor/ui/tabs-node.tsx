@@ -7,7 +7,7 @@ import {
 	PlusIcon,
 	Trash2Icon,
 } from "lucide-react";
-import { PathApi, type TElement } from "platejs";
+import { ElementApi, PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
@@ -43,6 +43,7 @@ import {
 } from "../drawn-transforms";
 import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
+import { Broken } from "./guard";
 import "./drawn.css";
 
 /** The tab that is dragged. Its own kind, so that nothing else takes it. */
@@ -56,7 +57,8 @@ export function TabsElement(props: PlateElementProps) {
 	const readOnly = useReadOnly();
 	const showsAll = useShowsAll();
 	const element = props.element as TElement;
-	const tabs = element.children as TElement[];
+	// Only elements are tabs: two devices that each delete one of two leave an empty text behind.
+	const tabs = element.children.filter(ElementApi.isElement) as TElement[];
 	// By id, so that the same tab stays chosen when another device adds or moves one.
 	const [chosen, setChosen] = useState<{ id?: unknown; index: number }>({
 		index: 0,
@@ -110,6 +112,8 @@ export function TabsElement(props: PlateElementProps) {
 	};
 	const current = tabs[active];
 	const name = current ? tabName(current, active) : "";
+
+	if (tabs.length === 0) return <Broken {...props} />;
 
 	return (
 		<PlateElement {...props} className="nt-tabs my-1.5 rounded-md">

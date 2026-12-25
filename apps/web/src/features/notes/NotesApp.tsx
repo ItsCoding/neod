@@ -847,6 +847,9 @@ function NotesShell({
 													title={livePage.title}
 													notify={notify}
 													onPage={setPageNow}
+													onHistory={() =>
+														setHistory({ noteId: livePage.id, versionId: null })
+													}
 													onPeers={setPeers}
 													onLive={setLive}
 													readOnly={readOnly}

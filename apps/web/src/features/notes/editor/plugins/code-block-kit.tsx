@@ -6,19 +6,19 @@ import {
 } from "@platejs/code-block/react";
 import { common, createLowlight } from "lowlight";
 import { KEYS } from "platejs";
-
 import {
 	CodeBlockElement,
 	CodeLineElement,
 	CodeSyntaxLeaf,
 } from "@/features/notes/editor/ui/code-block-node";
+import { guarded } from "@/features/notes/editor/ui/guard";
 
 const lowlight = createLowlight(common);
 
 export const CodeBlockKit = [
 	CodeBlockPlugin.configure({
 		inputRules: [CodeBlockRules.markdown({ on: "match" })],
-		node: { component: CodeBlockElement },
+		node: { component: guarded(CodeBlockElement) },
 		options: { lowlight },
 		shortcuts: { toggle: { keys: "mod+alt+8" } },
 		handlers: {

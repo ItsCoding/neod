@@ -1,3 +1,4 @@
+import { guarded } from "@/features/notes/editor/ui/guard";
 // Mentions ("@") and live cards: the elements, and the "@" that opens the list.
 
 import { MENTION, THING_CARD } from "@neo/shared";
@@ -19,7 +20,7 @@ const MentionPlugin = createPlatePlugin({
 		isElement: true,
 		isInline: true,
 		isVoid: true,
-		component: MentionElement,
+		component: guarded(MentionElement),
 	},
 	handlers: {
 		// Enter on a selected mention opens its card, as a press does.
@@ -43,7 +44,7 @@ const MentionPlugin = createPlatePlugin({
 
 const ThingCardPlugin = createPlatePlugin({
 	key: THING_CARD,
-	node: { isElement: true, isVoid: true, component: ThingCardElement },
+	node: { isElement: true, isVoid: true, component: guarded(ThingCardElement) },
 	handlers: {
 		// Enter on a selected card goes to its buttons.
 		onKeyDown: ({ editor, event }) => {
@@ -76,7 +77,7 @@ const InputPlugin = createPlatePlugin({
 		isElement: true,
 		isInline: true,
 		isVoid: true,
-		component: MentionInputElement,
+		component: guarded(MentionInputElement),
 	},
 });
 

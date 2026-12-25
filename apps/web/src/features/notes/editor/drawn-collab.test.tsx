@@ -288,3 +288,19 @@ describe("two devices colour the same line", () => {
 		expect(JSON.stringify(first.children)).toMatch(/"text(Color|Bg)"/);
 	});
 });
+
+it("two devices each delete one of two tabs: the page stands and can be typed in", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const { server, first, second } = await two([
+		tabs(tab("one", p(t("a"))), tab("two", p(t("b")))),
+		p(t("after")),
+	]);
+	await atOnce(server, () => {
+		removeTab(first, first.children[0] as never, 0);
+		removeTab(second, second.children[0] as never, 1);
+	});
+	// opened anew: what is stored is drawn
+	const third = await device(server);
+	expect(words(third.children.at(-1) as Node)).toContain("after");
+	await act(async () => third.tf.insertText("!", { at: third.api.end([]) }));
+});

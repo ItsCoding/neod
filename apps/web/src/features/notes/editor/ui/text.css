@@ -384,3 +384,24 @@ html[data-theme="light"] {
 	max-width: min(280px, 90vw);
 	font-size: 13px;
 }
+
+/* a block, or the page, that cannot be drawn */
+.notes-editor .nt-broken-note {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 8px;
+	border: 1px dashed var(--line);
+	border-radius: 6px;
+	color: var(--fg-3);
+	font-size: 13px;
+	user-select: none;
+}
+.nt-broken-page {
+	display: grid;
+	gap: 10px;
+	justify-items: start;
+	max-width: 46ch;
+	margin: 32px auto;
+	padding: 0 16px;
+}

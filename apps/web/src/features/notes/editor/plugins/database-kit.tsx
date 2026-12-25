@@ -7,6 +7,7 @@ import {
 	usePluginOption,
 } from "platejs/react";
 import { lazy, Suspense } from "react";
+import { guarded } from "@/features/notes/editor/ui/guard";
 import { useNoteEditorEnv } from "../context";
 import { DATABASE_BLOCK, insertDatabaseBlock } from "../database-element";
 import { DatabaseElement } from "../ui/database-node";
@@ -50,7 +51,7 @@ function PickerHost() {
 
 export const DatabasePlugin = createPlatePlugin({
 	key: DATABASE_BLOCK,
-	node: { isElement: true, isVoid: true, component: DatabaseElement },
+	node: { isElement: true, isVoid: true, component: guarded(DatabaseElement) },
 	options: { picking: null as Picking | null },
 	render: { afterEditable: PickerHost },
 	handlers: {

@@ -8,11 +8,11 @@ import {
 	type TElement,
 } from "platejs";
 import { createPlatePlugin } from "platejs/react";
-
 import {
 	FormulaElement,
 	InlineFormulaElement,
 } from "@/features/notes/editor/ui/formula-node";
+import { guarded } from "@/features/notes/editor/ui/guard";
 import {
 	TabElement,
 	TabsElement,
@@ -35,7 +35,7 @@ const holdsFormula = (node: unknown) =>
 
 const EquationPlugin = createPlatePlugin({
 	key: KEYS.equation,
-	node: { isElement: true, isVoid: true, component: FormulaElement },
+	node: { isElement: true, isVoid: true, component: guarded(FormulaElement) },
 	handlers: {
 		// Enter on a selected formula opens its field.
 		onKeyDown: ({ editor, event }) => {
@@ -65,7 +65,7 @@ const InlineEquationPlugin = createPlatePlugin({
 		isElement: true,
 		isInline: true,
 		isVoid: true,
-		component: InlineFormulaElement,
+		component: guarded(InlineFormulaElement),
 	},
 });
 
@@ -112,7 +112,7 @@ function atTabEdge(editor: SlateEditor, edge: "start" | "end") {
 
 const TabsPlugin = createPlatePlugin({
 	key: TABS,
-	node: { isElement: true, isContainer: true, component: TabsElement },
+	node: { isElement: true, isContainer: true, component: guarded(TabsElement) },
 }).overrideEditor(
 	({ editor, tf: { apply, deleteBackward, deleteForward } }) => ({
 		transforms: {
@@ -138,7 +138,7 @@ const TabsPlugin = createPlatePlugin({
 
 const TabPlugin = createPlatePlugin({
 	key: TAB,
-	node: { isElement: true, isContainer: true, component: TabElement },
+	node: { isElement: true, isContainer: true, component: guarded(TabElement) },
 }).overrideEditor(({ editor, tf: { normalizeNode } }) => ({
 	transforms: {
 		// A tab keeps a line to write in, also when its last block is moved out of it.
@@ -157,7 +157,7 @@ const TabPlugin = createPlatePlugin({
 
 const TabTitlePlugin = createPlatePlugin({
 	key: TAB_TITLE,
-	node: { isElement: true, isVoid: true, component: TabTitleElement },
+	node: { isElement: true, isVoid: true, component: guarded(TabTitleElement) },
 });
 
 const BOX_TYPED = new RegExp(`^:::(${BOX_KINDS.join("|")})$`);
