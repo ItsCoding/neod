@@ -329,7 +329,12 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				throw error;
 			}
 			const unsure = clients.secrets.unsure(made.clientId);
-			if (unsure) throw new NeoError("UNAVAILABLE", cfSecretDoubt(unsure));
+			if (unsure)
+				throw new NeoError(
+					"UNAVAILABLE",
+					// without an ID this is the taking over of one, which the card offers as setting up
+					cfSecretDoubt(unsure, made.idpId ? "Repair" : "Set it up again"),
+				);
 			throw error;
 		}
 		save(next);
@@ -602,6 +607,16 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		});
 	}
 
+	const FORGET = "Let neod forget it";
+	/** The button the card has for finishing something, going by what is at Cloudflare; null where that cannot be read. */
+	const finishButton = (made: Stored, idpId: string) =>
+		read(["access_org_read"], async (d) => {
+			if (made.accountId !== d.accountId) return FORGET;
+			const entry = await getEntry(d, idpId);
+			if (!entry) return "Set it up again";
+			return entry.clientId === made.clientId ? "Repair" : FORGET;
+		}).catch(() => null);
+
 	/**
 	 * A new secret for an app whose login method neod made; null for any other app. The one in use stays until Cloudflare
 	 * has the new one.
@@ -617,18 +632,28 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				"CONFLICT",
 				"Finish setting up the login method at Cloudflare first, or remove it or let neod forget it.",
 			);
-		if (holdOf(made))
+		if (holdOf(made)) {
+			const press = await finishButton(made, made.idpId);
+			const first =
+				press === null
+					? "Look at the login method under Sign-in from outside first, or let neod forget it."
+					: press === FORGET
+						? "Let neod forget the login method first."
+						: `Press ${press} on the login method first, or let neod forget it.`;
 			throw new NeoError(
 				"CONFLICT",
-				"neod was restored or runs on another server. Press Repair on the login method first, or let neod forget it.",
+				`neod was restored or runs on another server. ${first}`,
 			);
+		}
 		sameAccount(made, readCloudflareSettings(db).account?.id);
 		// a third one would make three that could be there: the one in doubt is finished first
-		if (clients.secrets.unsure(clientId))
+		if (clients.secrets.unsure(clientId)) {
+			const press = await finishButton(made, made.idpId);
 			throw new NeoError(
 				"CONFLICT",
-				"neod does not know yet whether Cloudflare has the last new secret. Press Repair first.",
+				`neod does not know yet whether Cloudflare has the last new secret. ${press ? `Press ${press} first.` : "Finish that first, under Sign-in from outside."}`,
 			);
+		}
 		clients.secrets.stage(clientId);
 		/** Removed or forgotten while this one waited its turn. */
 		let gone = false;
@@ -642,8 +667,6 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				}
 				// another account would say that the entry is gone, and the secret would be taken into use
 				sameAccount(now, d.accountId);
-				// a click before this one has sent this secret already
-				if (!clients.secrets.waiting(clientId)) return;
 				const entry = await getEntry(d, now.idpId);
 				// an entry that is gone, or is another app's now: nothing to give it to, and the owner would never see it
 				if (entry?.clientId !== clientId) {
@@ -652,6 +675,9 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 					nowhere = true;
 					return;
 				}
+				// a click before this one has sent this secret already: looked at only now, since one that was dropped for
+				// want of an entry waits no longer either
+				if (!clients.secrets.waiting(clientId)) return;
 				await send(d, entry.id, now, by);
 				audit(by, "secret-sent", clientId);
 			});
@@ -883,9 +909,10 @@ export function loginMethodAttention(db: Db, now: number): AttentionItem[] {
 			title: unsure
 				? "neod does not know whether Cloudflare has the new secret"
 				: "Cloudflare does not have the new secret yet",
+			// no button is named: which one the card has depends on what is at Cloudflare, which is not asked here
 			detail: unsure
-				? `${cfSecretDoubt(unsure)} It is under Sign-in from outside.`
-				: "The old secret stays in use until Cloudflare has the new one. Open Sign-in from outside and press Repair. If the old one may be known to somebody else, remove the app.",
+				? `${cfSecretDoubt(unsure, null)} Finish it under Sign-in from outside.`
+				: "The old secret stays in use until Cloudflare has the new one. Finish it under Sign-in from outside. If the old one may be known to somebody else, remove the app.",
 			href: "/settings/sign-in-outside",
 		},
 	];

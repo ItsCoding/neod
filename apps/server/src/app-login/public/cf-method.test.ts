@@ -917,7 +917,7 @@ describe("a new secret whose arrival neod does not know", () => {
 		expect(given(app.id)?.client_secret_next).toBeUndefined();
 		expect(await state()).toMatchObject({ waiting: false, unsure: "old" });
 		expect(attention()).toMatchObject([
-			{ detail: expect.stringContaining("may fail until you press Repair") },
+			{ detail: expect.stringContaining("Signing in may fail.") },
 		]);
 	});
 
@@ -1521,7 +1521,9 @@ describe("the names neod keeps", () => {
 	const agree = async (given: boolean) => {
 		await cloudflare.createTunnel("neo-host");
 		if (!given) {
-			await expect(cloudflare.assertNameFree("signin")).rejects.toThrow(REFUSED);
+			await expect(cloudflare.assertNameFree("signin")).rejects.toThrow(
+				REFUSED,
+			);
 			await expect(cloudflare.publishDrop("signin")).rejects.toThrow(REFUSED);
 			return;
 		}
@@ -1597,5 +1599,87 @@ describe("reading with a key that was checked a while ago", () => {
 		expect(
 			fake.requests.slice(before).filter((r) => r.path.includes("verify")),
 		).toEqual([]);
+	});
+});
+
+// "Press Repair" is said where there is a Repair button, and nowhere else.
+describe("the button that is named", () => {
+	const lose = (method: "PUT" | "POST", times: number) =>
+		fake.failAfter.push(
+			...Array.from({ length: times }, () => ({
+				method,
+				path: "/identity_providers",
+			})),
+		);
+	const drop = () => fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
+	const said = () => attention()[0]?.detail ?? "";
+	/** A new secret Cloudflare refused: it waits, and neod is sure that the old one is there. */
+	const refused = async () => {
+		const { app } = await made();
+		const token = fake.tokens.get(TOKEN) as FakeToken;
+		token.idpEdit = false;
+		await sure().clientNewSecret({ id: app.id });
+		token.idpEdit = true;
+		return app;
+	};
+
+	test("the overview cannot tell which one is there, so it names none", async () => {
+		const app = await refused();
+		drop();
+		expect(said()).not.toMatch(/press Repair/i);
+		expect(said()).toContain("Sign-in from outside");
+
+		await unheard(() => setUp(app.id));
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			state: "unfinished",
+			unsure: "both",
+		});
+		expect(said()).not.toMatch(/press Repair/i);
+		expect(said()).toContain("at most 24 hours");
+	});
+
+	test("a lost answer while taking over the one neod asked for", async () => {
+		const app = await refused();
+		drop();
+		await unheard(() => setUp(app.id));
+		lose("PUT", 4);
+		await expect(setUp(app.id)).rejects.toThrow("Press Set it up again");
+	});
+
+	test("no further new secret where the entry is gone: Set it up again", async () => {
+		const { app } = await made();
+		lose("PUT", 4);
+		await sure().clientNewSecret({ id: app.id });
+		drop();
+		await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+			"Press Set it up again first",
+		);
+	});
+
+	test("nor where neod holds back and the entry is gone", async () => {
+		const { app } = await made();
+		drop();
+		patchRecord({ afterRestore: true });
+		await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+			"Press Set it up again",
+		);
+	});
+});
+
+describe("two new secrets at once where the entry is gone", () => {
+	test("neither says that Cloudflare has it", async () => {
+		const { app } = await made();
+		fake.idps.splice(fake.idps.indexOf(mine() as FakeIdp), 1);
+		const both = ctx();
+		both.deps.auth.consumeCritical = () => {};
+		const caller = appRouter.createCaller(both).signInProvider;
+
+		const answers = await Promise.allSettled([
+			caller.clientNewSecret({ id: app.id }),
+			caller.clientNewSecret({ id: app.id }),
+		]);
+
+		expect(answers.map((a) => a.status)).toEqual(["rejected", "rejected"]);
+		expect(stored(app.id)).toBe(app.secret);
 	});
 });

@@ -1,7 +1,10 @@
 import {
 	CF_METHOD_RIGHT_ALLOWS,
+	CF_METHOD_RIGHT_LACKS,
 	CF_METHOD_RIGHT_LINE,
+	CF_METHOD_RIGHT_MISSING,
 	type CfMethodStatus,
+	type CfSecretDoubt,
 	cfSecretDoubt,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
@@ -352,9 +355,34 @@ interface Said {
 	text: ReactNode;
 }
 
+/** What the card's buttons are now, so that its words name none that is not there. */
+interface Buttons {
+	/** There is a Repair button. */
+	repairs: boolean;
+	/** The button that finishes what is unfinished, as it is labelled; null where there is none. */
+	finish: string | null;
+	/** That button repairs or sets up: it does that itself. */
+	sends: boolean;
+	/** It is off while the sign-in page is not online. */
+	waitsForPage: boolean;
+}
+
+/** What is said of a new secret Cloudflare has not confirmed, with the button that is there. */
+function doubt(
+	unsure: CfSecretDoubt,
+	{ finish, sends, waitsForPage }: Buttons,
+): string {
+	if (sends && !waitsForPage) return cfSecretDoubt(unsure, finish);
+	const known = cfSecretDoubt(unsure, null);
+	if (waitsForPage)
+		return `${known} Put the sign-in page online, then press ${finish}.`;
+	return finish ? `${known} Press ${finish}.` : known;
+}
+
 /** What needs the owner's eye, one notice each. */
-function notices(method: CfMethodStatus, repairs: boolean): Said[] {
+function notices(method: CfMethodStatus, buttons: Buttons): Said[] {
 	const said: Said[] = [];
+	const { repairs } = buttons;
 	const warn = (title: string, text: ReactNode) =>
 		said.push({ kind: "warn", title, text });
 	if (method.held === "restore")
@@ -373,10 +401,8 @@ function notices(method: CfMethodStatus, repairs: boolean): Said[] {
 			title: "New secret not confirmed",
 			text: (
 				<>
-					{repairs
-						? cfSecretDoubt(method.unsure)
-						: "neod does not know whether Cloudflare has the new secret. Signing in may fail."}{" "}
-					If the old one may be known to somebody else, remove the app.
+					{doubt(method.unsure, buttons)} If the old one may be known to
+					somebody else, remove the app.
 				</>
 			),
 		});
@@ -386,8 +412,11 @@ function notices(method: CfMethodStatus, repairs: boolean): Said[] {
 			title: "Cloudflare does not have the new secret yet",
 			text: (
 				<>
-					The old one stays in use. {method.problem} If the old one may be known
-					to somebody else, remove the app.
+					The old one stays in use.{" "}
+					{!repairs && method.problem === CF_METHOD_RIGHT_MISSING
+						? CF_METHOD_RIGHT_LACKS
+						: method.problem}{" "}
+					If the old one may be known to somebody else, remove the app.
 				</>
 			),
 		});
@@ -405,7 +434,7 @@ function notices(method: CfMethodStatus, repairs: boolean): Said[] {
 		case "changed":
 			warn(
 				"Changed at Cloudflare",
-				`${method.fields.join(", ")}. Repair puts neod’s values back.`,
+				`${method.fields.join(", ")}.${repairs ? " Repair puts neod’s values back." : ""}`,
 			);
 			break;
 		case "gone":
@@ -440,14 +469,16 @@ function notices(method: CfMethodStatus, repairs: boolean): Said[] {
 }
 
 /** The one line that says where things stand, when no notice says it already. */
-function line(method: CfMethodStatus): string | null {
+function line(method: CfMethodStatus, repairs: boolean): string | null {
 	switch (method.state) {
 		case "not-set-up":
 			return method.byNeod
 				? "Not set up. neod asked Cloudflare for one before, and none is there."
 				: "Not set up. neod can add it to your Cloudflare account, so that you don’t have to fill in Cloudflare’s form.";
 		case "ready":
-			return `Set up by neod, as “${method.name}”. A secret changed by hand at Cloudflare cannot be seen from here: Repair puts neod’s back.`;
+			return repairs
+				? `Set up by neod, as “${method.name}”. A secret changed by hand at Cloudflare cannot be seen from here: Repair puts neod’s back.`
+				: `Set up by neod, as “${method.name}”.`;
 		case "by-hand":
 			// where neod asked for one itself, a notice says that it cannot tell
 			return method.byNeod ? null : "Set up by hand. neod leaves it as it is.";
@@ -540,7 +571,26 @@ export function CloudflareMethod({
 		await done("neod forgot it. Cloudflare is as it was.");
 	};
 	const app = status.apps.find((a) => a.id === method.app);
-	const text = line(method);
+	const setUpLabel =
+		state === "not-set-up" ? "Set it up at Cloudflare" : "Set it up again";
+	const sends = canRepair || canSetUp;
+	const buttons: Buttons = {
+		repairs: canRepair,
+		finish: canRepair
+			? "Repair"
+			: canSetUp
+				? setUpLabel
+				: state === "unknown"
+					? "Try again"
+					: canRemove
+						? "Remove from Cloudflare"
+						: canForget
+							? "Let neod forget it"
+							: null,
+		sends,
+		waitsForPage: sends && !online,
+	};
+	const text = line(method, canRepair);
 
 	return (
 		<Card
@@ -549,7 +599,7 @@ export function CloudflareMethod({
 			subtitle="Cloudflare Access asks neod who somebody is through it."
 		>
 			<div className="so-form">
-				{notices(method, canRepair).map((said) => (
+				{notices(method, buttons).map((said) => (
 					<Banner key={said.title} kind={said.kind} title={said.title}>
 						{said.text}
 					</Banner>
@@ -564,9 +614,7 @@ export function CloudflareMethod({
 							disabled={!online}
 							onClick={() => setAsking("set-up")}
 						>
-							{state === "not-set-up"
-								? "Set it up at Cloudflare"
-								: "Set it up again"}
+							{setUpLabel}
 						</Button>
 					) : null}
 					{canRepair ? (

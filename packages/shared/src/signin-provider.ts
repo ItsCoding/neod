@@ -181,9 +181,10 @@ export interface CfRemoved {
 	reason: string | null;
 }
 
-/** The same in a line, for the notice that stays. */
-export const CF_METHOD_RIGHT_MISSING =
-	"Cloudflare refused it: neod’s key lacks Account > Access: Identity Providers: Edit. Repair says how to add it.";
+/** The same in a line, for the notice that stays: without the pointer where there is no Repair button. */
+export const CF_METHOD_RIGHT_LACKS =
+	"Cloudflare refused it: neod’s key lacks Account > Access: Identity Providers: Edit.";
+export const CF_METHOD_RIGHT_MISSING = `${CF_METHOD_RIGHT_LACKS} Repair says how to add it.`;
 
 export const CF_METHOD_STATES = [
 	"not-set-up",
@@ -232,13 +233,22 @@ export interface CfMethodStatus {
 
 export type CfSecretDoubt = "both" | "old";
 
-/** What the page, the answer to a new secret and the overview say while neod does not know which secret is there. */
-export const cfSecretDoubt = (unsure: CfSecretDoubt): string =>
-	`neod does not know whether Cloudflare has the new secret. ${
-		unsure === "both"
-			? "Press Repair to finish it. Until then, for at most 24 hours, neod accepts the old and the new secret."
-			: "Signing in may fail until you press Repair, which puts the old secret back. Make a new one afterwards."
-	}`;
+/**
+ * What the page, the answer to a new secret and the overview say while neod does not know which secret is there.
+ * `press` is the button that finishes it, as it is labelled where this is read; null where that cannot be told.
+ */
+export const cfSecretDoubt = (
+	unsure: CfSecretDoubt,
+	press: string | null,
+): string => {
+	const known = "neod does not know whether Cloudflare has the new secret.";
+	if (unsure === "both")
+		return `${known} For at most 24 hours neod accepts the old and the new secret.${press ? ` Press ${press} to finish it.` : ""}`;
+	// after the day the new one is gone: whatever sends the secret next sends the old one
+	return press
+		? `${known} Signing in may fail until you press ${press}, which sends the old secret again. Make a new one afterwards.`
+		: `${known} Signing in may fail.`;
+};
 
 /** An Access application, by the ID Cloudflare gave it. */
 export interface CfApplication {

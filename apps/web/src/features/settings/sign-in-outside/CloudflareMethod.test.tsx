@@ -2,6 +2,7 @@ import {
 	CF_METHOD_RIGHT,
 	CF_METHOD_RIGHT_ALLOWS,
 	CF_METHOD_RIGHT_LINE,
+	CF_METHOD_RIGHT_MISSING,
 	CF_ONLY_METHOD,
 	CF_SHORT_LIST,
 	type CfApplications,
@@ -603,7 +604,6 @@ describe("Cloudflare’s login method", () => {
 		expect(inside.queryByText(/press Repair/i)).toBeNull();
 	});
 
-
 	for (const [where, open] of [
 		["on its page", () => show()],
 		[
@@ -638,6 +638,54 @@ describe("Cloudflare’s login method", () => {
 			(await card()).getByRole("button", { name: "Remove from Cloudflare" }),
 		).toBeTruthy();
 	});
+
+	const leftOver = () => {
+		mocks.features.mockResolvedValue(["gateway", "app-login"]);
+		mocks.status.mockResolvedValue({ ...status, name: null });
+		renderAt("/settings", () => <LeftPublic />);
+	};
+
+	for (const state of ["gone", "unfinished"] as const) {
+		it(`names Set it up again where that is the button (${state})`, async () => {
+			method = at({ state, waiting: true, unsure: "both" });
+			show();
+			const inside = await card();
+			expect(
+				await inside.findByText(/Press Set it up again to finish it\./),
+			).toBeTruthy();
+			expect(inside.queryByText(/press Repair/i)).toBeNull();
+		});
+	}
+
+	it("says to put the page online before pressing a button that waits for it", async () => {
+		mocks.status.mockResolvedValue({ ...status, name: null });
+		method = at({ waiting: true, unsure: "both" });
+		show();
+		const inside = await card();
+		expect(
+			await inside.findByText(
+				/Put the sign-in page online, then press Repair\./,
+			),
+		).toBeTruthy();
+	});
+
+	for (const [what, over, unsaid] of [
+		["its own line", {}, /Repair puts/],
+		["a change at Cloudflare", { state: "changed" }, /Repair puts/],
+		[
+			"a refused secret",
+			{ waiting: true, problem: CF_METHOD_RIGHT_MISSING },
+			/Repair says how/,
+		],
+	] as const) {
+		it(`does not speak of Repair in ${what} where there is no such button`, async () => {
+			method = at(over);
+			leftOver();
+			const inside = await card();
+			await inside.findByRole("button", { name: "Remove from Cloudflare" });
+			expect(inside.queryByText(unsaid)).toBeNull();
+		});
+	}
 
 	it("shows the card where the page is down and neod's login method is left", async () => {
 		mocks.features.mockResolvedValue(["gateway", "app-login"]);
@@ -680,7 +728,7 @@ describe("Cloudflare’s login method", () => {
 		critical(mocks.clientNewSecret, {
 			secret: null,
 			applied: false,
-			problem: cfSecretDoubt("both"),
+			problem: cfSecretDoubt("both", "Repair"),
 		});
 		const { user } = show();
 		await (await card()).findByText(/Set up by neod/);
