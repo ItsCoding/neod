@@ -1,9 +1,8 @@
 /* A mention sits inside a line: small enough not to push the lines apart. */
+/* Not a flex box: hundreds of those inside lines make each key press dearer (measured). */
 .nt-chip {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	max-width: min(100%, 320px);
+	display: inline-block;
+	max-width: 100%;
 	padding: 0 6px;
 	border: 1px solid var(--line);
 	border-radius: 6px;
@@ -12,6 +11,7 @@
 	font-size: 0.9em;
 	font-weight: 500;
 	line-height: 1.45;
+	white-space: nowrap;
 	vertical-align: baseline;
 	cursor: pointer;
 }
@@ -19,13 +19,21 @@
 	background: var(--hover);
 }
 .nt-chip > svg {
-	flex: none;
+	display: inline-block;
+	margin-right: 5px;
+	vertical-align: -1px;
 	color: var(--fg-3);
 }
 .nt-chip-n {
+	display: inline-block;
+	max-width: min(240px, 60vw);
 	overflow: hidden;
-	white-space: nowrap;
 	text-overflow: ellipsis;
+	vertical-align: bottom;
+}
+.nt-chip > .th-dot {
+	display: inline-block;
+	margin-left: 5px;
 }
 .nt-chip.is-gone {
 	border-style: dashed;
@@ -36,7 +44,7 @@
 	text-decoration: line-through;
 }
 .nt-chip-aside {
-	flex: none;
+	margin-left: 5px;
 	color: var(--fg-3);
 	font-size: 11px;
 	font-weight: 400;

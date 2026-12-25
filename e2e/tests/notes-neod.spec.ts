@@ -7,7 +7,9 @@ import { firstRunSetup } from "../fixtures/session.ts";
 // code block's line put at a terminal's prompt, where nothing runs by itself. The cases run in the desktop project, except
 // those whose title says "on the phone".
 
+// No trace: Playwright's recorder walks the whole page at every step, and the speed test would measure that.
 test.use({
+	trace: "off",
 	serverEnv: { NEO_FEATURES: "home,machines,terminal,settings,desktop,notes" },
 });
 
@@ -243,15 +245,32 @@ test("200 mentions and 50 cards open and type like plain text", async ({
 		const open = Date.now() - from;
 		await editor(page).getByText("some words").first().click();
 		await page.keyboard.press("Home");
-		// from the key to the next painted frame, the median of 30
+		// from the key to the frame after it, the median of 30, timed in the page
 		const typed: number[] = [];
 		for (let i = 0; i < 30; i++) {
-			const start = Date.now();
+			await page.evaluate(() => {
+				const timed = window as unknown as { neoKey: Promise<number> };
+				timed.neoKey = new Promise((done) => {
+					window.addEventListener(
+						"keydown",
+						() => {
+							const start = performance.now();
+							requestAnimationFrame(() => {
+								const after = new MessageChannel();
+								after.port1.onmessage = () => done(performance.now() - start);
+								after.port2.postMessage(0);
+							});
+						},
+						{ once: true, capture: true },
+					);
+				});
+			});
 			await page.keyboard.type("x");
-			await page.evaluate(
-				() => new Promise((done) => requestAnimationFrame(() => done(null))),
+			typed.push(
+				await page.evaluate(
+					() => (window as unknown as { neoKey: Promise<number> }).neoKey,
+				),
 			);
-			typed.push(Date.now() - start);
 		}
 		typed.sort((a, b) => a - b);
 		return { open, key: typed[15] ?? 0 };
@@ -270,7 +289,6 @@ test("200 mentions and 50 cards open and type like plain text", async ({
 	expect(live.open).toBeLessThan(plain.open * 3 + 1500);
 	expect(live.key).toBeLessThan(plain.key * 3 + 50);
 });
-
 test("on the phone the list and a card fit the screen", async ({
 	page,
 	server,
