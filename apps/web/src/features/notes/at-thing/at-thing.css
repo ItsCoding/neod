@@ -1,0 +1,17 @@
+/* On a stack's page the parts are not spaced by their container. */
+.dkr-ov-grid ~ .nt-at-thing {
+	margin-top: 12px;
+}
+.nt-at-thing .menu-item {
+	height: auto;
+	padding-block: 6px;
+}
+.nt-at-thing-t {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.nt-at-thing-t small {
+	color: var(--fg-3);
+	font-size: 11px;
+}

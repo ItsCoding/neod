@@ -11,6 +11,11 @@ const PagesContext = createContext<ReadonlyMap<string, NoteNode> | null>(null);
 
 export const usePages = () => useContext(PagesContext);
 
+/** Whether this editor is in the Notes app, where neod can be asked things (a bare editor has no queries). */
+const InNotesContext = createContext(false);
+
+export const useInNotes = () => useContext(InNotesContext);
+
 function PagesProvider({ children }: { children: ReactNode }) {
 	const api = useNotesApi();
 	// The app keeps the tree current; nothing more is asked for the mentions.
@@ -37,8 +42,10 @@ export function NotesLiveScope({
 	children: ReactNode;
 }) {
 	return (
-		<ThingsProvider online={online}>
-			<PagesProvider>{children}</PagesProvider>
-		</ThingsProvider>
+		<InNotesContext.Provider value={true}>
+			<ThingsProvider online={online}>
+				<PagesProvider>{children}</PagesProvider>
+			</ThingsProvider>
+		</InNotesContext.Provider>
 	);
 }

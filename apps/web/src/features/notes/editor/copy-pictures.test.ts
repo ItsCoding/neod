@@ -1,8 +1,4 @@
-import {
-	mentionElement,
-	NOTE_COPY,
-	thingCardElement,
-} from "@neo/shared";
+import { mentionElement, NOTE_COPY, thingCardElement } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import {
 	buildCopy,

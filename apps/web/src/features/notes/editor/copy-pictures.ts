@@ -37,9 +37,7 @@ const isDrawn = (node: CopyNode): boolean =>
 		"callout",
 		"mention",
 		"thing_card",
-	].includes(
-		node.type ?? "",
-	) ||
+	].includes(node.type ?? "") ||
 	(node.type === "code_block" && node.lang === "mermaid");
 
 /**

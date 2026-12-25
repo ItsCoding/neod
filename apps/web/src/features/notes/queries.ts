@@ -22,6 +22,7 @@ import { useInFrontInterval } from "@/lib/visible-interval";
 import { type NotesDbApi, trpcNotesDbApi } from "./db/api";
 import { type NotesMentionsApi, trpcMentionsApi } from "./mentions/api";
 import { type NotesThingsApi, trpcThingsApi } from "./things/api";
+import { type NotesTerminalApi, trpcTerminalApi } from "./to-terminal/api";
 import { type NoteVersionsApi, trpcVersionsApi } from "./versions/api";
 
 /** What `notes.status` answers: where the files and the JSON backup go, how full that is, and how the copy is doing. */
@@ -52,6 +53,8 @@ export type NotesApi = {
 	things: NotesThingsApi;
 	/** Which pages name a page or a thing. */
 	mentions: NotesMentionsApi;
+	/** "To terminal" on a code block. */
+	terminal: NotesTerminalApi;
 };
 
 export const trpcNotesApi: NotesApi = {
@@ -72,6 +75,7 @@ export const trpcNotesApi: NotesApi = {
 	db: trpcNotesDbApi,
 	things: trpcThingsApi,
 	mentions: trpcMentionsApi,
+	terminal: trpcTerminalApi,
 };
 
 export const NotesApiContext = createContext<NotesApi>(trpcNotesApi);
