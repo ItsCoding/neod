@@ -79,6 +79,12 @@ export interface ChatImportDeps {
 	stored(session: RawSession): void;
 	/** The free bytes of the disk; tests replace it. */
 	free?: (dir: string) => Promise<number>;
+	/** Writes all of a chunk at `position`; tests replace it to fill the disk. */
+	write?: (
+		handle: FileHandle,
+		chunk: Buffer,
+		position: number,
+	) => Promise<void>;
 	/** See `IDLE_MS`; tests shorten it. */
 	uploadIdleMs?: number;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
@@ -154,6 +160,7 @@ const BUSY = new Set<MemoryImportStatus["state"]>([
 
 export function createChatImports(deps: ChatImportDeps): ChatImports {
 	const { db, raw, decisions, clock, log } = deps;
+	const write = deps.write ?? writeAll;
 	let run: Run | null = null;
 	let work: Promise<void> = Promise.resolve();
 	let forgetting: ReturnType<typeof setTimeout> | undefined;
@@ -477,7 +484,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				const chunk = next.value;
 				if (at + chunk.length > current.total)
 					throw new NeoError("INVALID", "The file is larger than it was said");
-				await writeAll(handle, chunk, at);
+				await write(handle, chunk, at);
 				at += chunk.length;
 				current.percent = Math.floor((at * 100) / current.total);
 				current.idle?.refresh();
@@ -493,9 +500,15 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				await discard(current);
 				throw new NeoError("CONFLICT", "The upload was cancelled");
 			}
+			const code = (error as NodeJS.ErrnoException).code;
 			clearTimeout(current.idle);
 			await discard(current);
 			if (run === current) run = null;
+			if (code === "ENOSPC" || code === "EDQUOT")
+				throw new NeoError(
+					"UNAVAILABLE",
+					"There is not enough free space on neod for this file",
+				);
 			if (error instanceof NeoError) throw error;
 			throw new NeoError("INVALID", "The upload was cut off");
 		} finally {

@@ -215,6 +215,22 @@ describe("a check that hangs", () => {
 	});
 });
 
+describe("a disk that fills up", () => {
+	test("is said as no room, and nothing stays", async () => {
+		const imports = service({
+			write: async () => {
+				throw Object.assign(new Error("write failed"), { code: "ENOSPC" });
+			},
+		});
+		await expect(imports.upload(all("abc"), 3)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("free space"),
+		});
+		expect(staged()).toEqual([]);
+		expect(imports.status().state).toBe("idle");
+	});
+});
+
 const built = new URL("../../../dist/memory/import/worker.js", import.meta.url);
 
 describe.skipIf(!existsSync(built))("the reading thread", () => {
