@@ -215,6 +215,18 @@ REQUIRED=(
   install/units/neo-drop-public.service
   install/units/neo-drop-public.socket
   install/tmpfiles/neo-drop.conf
+  app/dist/signin-public/main.js
+  app/dist/signin-public/server.js
+  app/dist/signin-public/provider.js
+  app/dist/signin-public/adapter.js
+  app/dist/signin-public/api-client.js
+  app/dist/signin-public/limits.js
+  app/dist/signin-public/pages.js
+  app/dist/signin-public/script.js
+  install/stages/74-signin.sh
+  install/units/neo-signin-public.service
+  install/units/neo-signin-public.socket
+  install/tmpfiles/neo-signin.conf
   install/logrotate/neo-cloudflared
   install/cloudflared.sha256
   "cloudflared/cloudflared-linux-$ARCH.deb"
@@ -289,6 +301,41 @@ if ! grep -q '^ListenStream=/run/neo-drop-public.sock$' "$drop_public_socket" \
   || ! grep -q '^SocketUser=neo-caddy$' "$drop_public_socket" \
   || ! grep -q '^SocketMode=0600$' "$drop_public_socket"; then
   echo "neo-drop-public.socket is not /run/neo-drop-public.sock, owned by neo-caddy, mode 0600" >&2; exit 1
+fi
+# The public sign-in: the same confinement as Drop's public service. What its compiled sources import from neod stays in the
+# folder, apart from two modules that import neither the database nor the file system.
+if grep -q 'neo-signin-public' "$NEO/install/polkit/51-neo-gateway.rules"; then
+  echo "51-neo-gateway.rules must not let neod control neo-signin-public.service" >&2; exit 1
+fi
+signin_public_dir="$NEO/app/dist/signin-public"
+signin_public_files="$(find "$signin_public_dir" -type f -name '*.js' ! -name 'test-support.js' ! -name '*.test.js')"
+for signin_public_js in $signin_public_files "$NEO/app/dist/drop/internal-protocol.js" "$NEO/app/dist/listen-fd.js"; do
+  if grep -Eq "from ['\"](node:)?(fs|fs/promises|child_process)['\"]|better-sqlite3|drizzle-orm|/db/|@neo/host" "$signin_public_js"; then
+    echo "${signin_public_js#"$NEO"/} imports the database, the file system or the host package" >&2; exit 1
+  fi
+done
+# shellcheck disable=SC2086  # the list is words by design
+signin_public_foreign="$(grep -hoE "from ['\"]\\.\\.[^'\"]*['\"]" $signin_public_files | sort -u | grep -vxE "from ['\"](\\.\\./drop/internal-protocol\\.js|\\.\\./listen-fd\\.js)['\"]" || true)"
+if [ -n "$signin_public_foreign" ]; then
+  echo "the sign-in public service imports code from outside its folder that is not checked: $signin_public_foreign" >&2; exit 1
+fi
+signin_public_unit="$NEO/install/units/neo-signin-public.service"
+if ! grep -q '^DynamicUser=yes' "$signin_public_unit" \
+  || ! grep -q '^SupplementaryGroups=neo-signin$' "$signin_public_unit"; then
+  echo "neo-signin-public.service is not a DynamicUser with only the neo-signin group" >&2; exit 1
+fi
+if ! grep -q '^IPAddressDeny=any$' "$signin_public_unit" \
+  || grep -q '^IPAddressAllow=' "$signin_public_unit" \
+  || ! grep -q '^RestrictAddressFamilies=AF_UNIX$' "$signin_public_unit" \
+  || ! grep -q '^PrivateNetwork=yes$' "$signin_public_unit" \
+  || grep -q 'NEO_SIGNIN_PUBLIC_PORT' "$signin_public_unit"; then
+  echo "neo-signin-public.service must deny every IP address (IPAddressDeny=any, no IPAddressAllow), allow AF_UNIX only, use PrivateNetwork=yes and set no test switch" >&2; exit 1
+fi
+signin_public_socket="$NEO/install/units/neo-signin-public.socket"
+if ! grep -q '^ListenStream=/run/neo-signin-public.sock$' "$signin_public_socket" \
+  || ! grep -q '^SocketUser=neo-caddy$' "$signin_public_socket" \
+  || ! grep -q '^SocketMode=0600$' "$signin_public_socket"; then
+  echo "neo-signin-public.socket is not /run/neo-signin-public.sock, owned by neo-caddy, mode 0600" >&2; exit 1
 fi
 for kind in stack.deploy stack.action stack.delete image.pull image.update volume.backup volume.restore backup.maintain; do
   grep -rqF "\"$kind\"" "$NEO/app/dist/jobs/kinds" \

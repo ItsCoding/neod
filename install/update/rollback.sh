@@ -85,7 +85,7 @@ start_neo() {
 	# a worker has no neo.service, and none of what is PartOf it
 	if update_is_worker; then return 0; fi
 	systemctl start neo.service || true
-	systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-power.service 2>/dev/null || true
+	systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-signin-public.socket neo-power.service 2>/dev/null || true
 }
 
 main() {
