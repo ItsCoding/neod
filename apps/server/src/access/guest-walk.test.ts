@@ -1076,6 +1076,16 @@ describe("a guest is never the owner", () => {
 		for (const path of [
 			"memory.computers.countNow",
 			"memory.computers.notSame",
+			"memory.computers.links",
+			"memory.computers.preview",
+			"memory.imports.claudeMem.facts",
+			"memory.imports.claudeMem.drawFacts",
+			"memory.imports.claudeMem.stopFacts",
+			"memory.imports.reminder",
+			"memory.imports.setReminder",
+			"memory.imports.reminderDone",
+			"notes.db.todos",
+			"notes.mentions.naming",
 		])
 			expect(procedures.map((p) => p.path)).toContain(path);
 		const findings: string[] = [];

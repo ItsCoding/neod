@@ -162,12 +162,22 @@ const texts = (page: MemoryPageView | null) =>
 	page?.paragraphs.map((p) => p.text);
 
 describe("who may call", () => {
+	// all of Memory, not the pages' alone: a procedure added anywhere in it is walked too
 	const names = () =>
 		Object.keys(appRouter._def.procedures).filter((name) =>
-			/^memory\.(pages|writing|check|map\b)/.test(name),
+			name.startsWith("memory."),
 		);
 
 	test("every procedure refuses a token session", async () => {
+		for (const added of [
+			"memory.computers.links",
+			"memory.computers.preview",
+			"memory.imports.claudeMem.drawFacts",
+			"memory.imports.claudeMem.facts",
+			"memory.imports.reminder",
+			"memory.imports.setReminder",
+		])
+			expect(names()).toContain(added);
 		const base = {
 			deps: {
 				db: app.h.db,

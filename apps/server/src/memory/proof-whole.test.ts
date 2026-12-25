@@ -28,6 +28,9 @@ import { createUsage } from "../assistant/usage.js";
 import {
 	memoryAnswer,
 	memoryFact,
+	memoryImported,
+	memoryImportedDraw,
+	memoryImportedFact,
 	memoryLift,
 	memoryParagraphOff,
 	memorySame,
@@ -73,6 +76,7 @@ const M = {
 	noteText: "MARKERrntext7qzlinnet",
 	asked: "MARKERrnasked7qztwite",
 	claudeMem: "MARKERcmtext7qzbittern",
+	drawn: "MARKERdrawn7qzsnipe",
 	claudeMemAsked: "MARKERcmasked7qzdotterel",
 	chat: "MARKERimported7qzrail",
 	chatTitle: "MARKERchatname7qzteal",
@@ -247,6 +251,36 @@ function looseLifts() {
 		.from(memoryLift)
 		.all()
 		.filter((l) => !answers.has(`${l.deviceId} ${l.localId}`));
+}
+
+/** What is noted of facts drawn from imported notes (0158), where the note or the fact is not there any more. */
+function looseDrawn() {
+	const notes = new Set(
+		app.h.db
+			.select()
+			.from(memoryImported)
+			.all()
+			.map((n) => n.id),
+	);
+	const facts = new Set(
+		app.h.db
+			.select()
+			.from(memoryFact)
+			.all()
+			.map((f) => f.id),
+	);
+	return [
+		...app.h.db
+			.select()
+			.from(memoryImportedDraw)
+			.all()
+			.filter((d) => !notes.has(d.importedId)),
+		...app.h.db
+			.select()
+			.from(memoryImportedFact)
+			.all()
+			.filter((l) => !notes.has(l.importedId) || !facts.has(l.factId)),
+	];
 }
 
 /** What neod noted of paragraphs the owner took off: ids of facts, and no words. */
@@ -468,6 +502,29 @@ async function seed() {
 		return made;
 	};
 	const one = fact(`The pump uses ${M.fact}.`);
+	// a fact drawn from an imported note, linked to it as "Draw facts" links it (0158)
+	const [imported] = db
+		.select()
+		.from(memoryImported)
+		.where(eq(memoryImported.projectId, project))
+		.all()
+		.filter((row) => row.type === "note");
+	const drawn = facts.add({
+		project,
+		kind: "lesson",
+		level: "guess",
+		origin: "import",
+		source: { type: "none", device: laptop.device },
+		text: `Learned there: ${M.drawn}.`,
+		happenedAt: AT - OLD * DAY,
+	}).fact;
+	if (!imported || !drawn) throw new Error("nothing to draw from");
+	db.insert(memoryImportedDraw)
+		.values({ importedId: imported.id, drawnAt: clock() })
+		.run();
+	db.insert(memoryImportedFact)
+		.values({ factId: drawn.id, importedId: imported.id })
+		.run();
 	const [keptSession] = db
 		.select()
 		.from(memorySession)
@@ -768,6 +825,8 @@ test.each(Object.keys(WAYS))(
 		expect(JSON.stringify(batchesLeft())).toContain(M.fact);
 		expect(takenOff().map((r) => r.projectId)).toContain(project);
 		expect(app.h.db.select().from(memoryLift).all()).toHaveLength(1);
+		expect(app.h.db.select().from(memoryImportedFact).all()).toHaveLength(1);
+		expect(looseDrawn()).toEqual([]);
 		const zip = await exported();
 		for (const what of [
 			"message",
@@ -776,6 +835,7 @@ test.each(Object.keys(WAYS))(
 			"noteText",
 			"asked",
 			"claudeMem",
+			"drawn",
 			"claudeMemAsked",
 			"chat",
 			"chatTitle",
@@ -837,6 +897,10 @@ test.each(Object.keys(WAYS))(
 				expect(takenOff().filter((r) => r.projectId === project)).toEqual([]);
 			// the links of connections hold ids only; what was said of an answer goes with it
 			expect(looseLifts()).toEqual([]);
+			// every way takes the imported note, and with it its fact and both notes of the drawing
+			expect(looseDrawn()).toEqual([]);
+			expect(app.h.db.select().from(memoryImportedDraw).all()).toEqual([]);
+			expect(app.h.db.select().from(memoryImportedFact).all()).toEqual([]);
 			if (way.forget)
 				expect(app.h.db.select().from(memoryLift).all()).toEqual([]);
 			// what was not deleted is still there
