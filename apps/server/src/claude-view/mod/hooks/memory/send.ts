@@ -647,8 +647,14 @@ async function deliverReadable(
 /** The system's temporary folders as the environment names them; one that holds the home folder is none. */
 async function tempsOf($: Api, homes: readonly string[]): Promise<string[]> {
 	const out = new Set<string>();
-	for (const name of ["TMPDIR", "TEMP", "TMP"]) {
-		const value = (await $.env.get(name))?.replace(/[\\/]+$/, "");
+	// (each by its name: Claude Code loads no mod that reads a variable it cannot list)
+	const named = [
+		await $.env.get("TMPDIR"),
+		await $.env.get("TEMP"),
+		await $.env.get("TMP"),
+	];
+	for (const folder of named) {
+		const value = folder?.replace(/[\\/]+$/, "");
 		if (!value || !/^(?:\/|[A-Za-z]:)[^\r\n]{1,}$/.test(value)) continue;
 		// a folder that holds the home folder, or lies in it, is where people keep their own things
 		for (const path of [value, await realPathOf($, value)])

@@ -61,7 +61,7 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"a1c808b4924646548dda6462605f14b15ca032f254c39d0f5e4f433474a9b458",
+				"270110137f39be61bf1fa2e20912c8a91b80e767b2a57775562cf03b39e91c53",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -140,6 +140,14 @@ describe("the embedded bundle", () => {
 					join(folder, `${target}.ts`),
 				);
 		}
+	});
+
+	it("names every environment variable as it is, or Claude Code does not load the mod", () => {
+		const calls = BUNDLE.files
+			.filter((f) => f.path.endsWith(".ts"))
+			.flatMap(({ content }) => content.match(/\$\.env\.\w+\([^,)]*/g) ?? []);
+		expect(calls.length).toBeGreaterThan(3);
+		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
 	it("is version 1.4.0 and carries the mod from its one source, the hooks beside the module", () => {
