@@ -4,7 +4,7 @@ import { join } from "node:path";
 // its files get copies of their own in the new pages, and an undo can put the database into the trash again.
 
 import { Readable } from "node:stream";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { cid, setup } from "../../test/notes-databases.js";
 import { createNoteContentSource } from "./readers.js";
 
@@ -215,6 +215,47 @@ describe("the files of a list", () => {
 		expect(content).not.toContain(gone.url);
 		expect(content).not.toContain(there.url);
 		expect(stored(t, pageId)).toHaveLength(1);
+		expect(t.attachments.activeUploads()).toBe(0);
+	});
+
+	test("the caption of a picture that is missing stays in the line", async () => {
+		const t = await setup();
+		const { page } = await source(t);
+		const gone = await upload(t, page.id);
+		rmSync(join(t.dir, "files", onDisk(t)[0] as string));
+		const made = await t.dbs.fromList(
+			request({
+				source: page.id,
+				items: [
+					{
+						title: "one",
+						done: false,
+						content: [
+							{
+								...picture(gone.url),
+								caption: [{ text: "the frost on " }, { text: "Monday" }],
+							},
+						],
+					},
+				],
+			}),
+		);
+		const { entries } = await t.list(made.id);
+		const content = await contentOf(t, entries[0]?.pageId as string);
+		expect(JSON.stringify(content)).toContain(
+			"A file was missing here: a.png (the frost on Monday)",
+		);
+	});
+
+	test("rows that cannot be read leave no upload counted", async () => {
+		const t = await setup();
+		const { file } = await withFile(t);
+		vi.spyOn(t.db, "select").mockImplementationOnce(() => {
+			throw new Error("database is locked");
+		});
+		await expect(t.attachments.prepareCopies([file.fileId])).rejects.toThrow(
+			/locked/,
+		);
 		expect(t.attachments.activeUploads()).toBe(0);
 	});
 
