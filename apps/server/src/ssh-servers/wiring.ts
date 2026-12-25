@@ -3,7 +3,11 @@ import type { Db } from "../db/open.js";
 import type { SecretStore } from "../secrets/store.js";
 import { ServerConnections } from "./connect.js";
 import { ServerKeys, ServerPasswords } from "./keys.js";
-import { type ServerSessions, SshServerService } from "./service.js";
+import {
+	type ServerSessions,
+	SshServerService,
+	type SshServerServiceDeps,
+} from "./service.js";
 import { SshServerStore } from "./store.js";
 import { ServerTerminalTargets } from "./targets.js";
 
@@ -16,6 +20,11 @@ export function wireSshServers(o: {
 	clock: () => number;
 	driver: SshServerDriver;
 	sessions: () => ServerSessions | undefined;
+	/** "VS Code" per server: whether a key line also allows forwarding, and what a removal takes off first. */
+	vscode?: {
+		forwards: (id: string) => boolean;
+		beforeRemove: NonNullable<SshServerServiceDeps["beforeRemove"]>;
+	};
 }): {
 	service: SshServerService;
 	targets: ServerTerminalTargets;
@@ -24,11 +33,12 @@ export function wireSshServers(o: {
 	/** How a saved server is reached, with every refusal (the Claude Code switch asks before it starts an ssh). */
 	connections: ServerConnections;
 } {
-	const { db, secrets, dataKey, clock, driver, sessions } = o;
+	const { db, secrets, dataKey, clock, driver, sessions, vscode } = o;
 	const store = new SshServerStore(db, clock);
 	const keys = new ServerKeys(
 		secrets,
 		dataKey ? { db, dataKey, now: clock } : undefined,
+		vscode?.forwards,
 	);
 	// whoever waits to sign in with the password that was there is told at once
 	const passwords = new ServerPasswords(secrets, store, clock, (id) =>
@@ -53,6 +63,7 @@ export function wireSshServers(o: {
 			sessions,
 			db,
 			clock,
+			...(vscode ? { beforeRemove: vscode.beforeRemove } : {}),
 		}),
 		targets: new ServerTerminalTargets({ store, connections, clock }),
 	};

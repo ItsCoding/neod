@@ -37,6 +37,7 @@ import { createFakeSftpServer } from "../sftp/fake-server.js";
 import { createMockClaudeServers } from "./claude-server.js";
 import { createMockServerFolders, MOCK_SERVER_HOME } from "./server-files.js";
 import type { MockSshServers } from "./ssh-servers.js";
+import { isVsCodeScript, mockVsCodeScript } from "./vscode-server.js";
 
 /** Output kept per session: replayed to a new attachment (tmux repaints the screen) and returned by `capture`. */
 const RING_BYTES = 256 * 1024;
@@ -376,7 +377,23 @@ export function createMockTerminal(
 		},
 
 		// The same for the VS Code server's scripts.
-		async runScript({ script, args, stdin, timeoutMs, signal, onLine }) {
+		async runScript({
+			target,
+			script,
+			args,
+			stdin,
+			timeoutMs,
+			signal,
+			onLine,
+			savedServer,
+		}) {
+			// a saved server's VS Code is answered, not run: the real scripts would act on this computer
+			if (savedServer && isVsCodeScript(script)) {
+				const server = await reach(target, true);
+				if (!server)
+					throw new NeoError("INVALID", "Only a saved server takes this");
+				return mockVsCodeScript(server.address, script);
+			}
 			return collectScript(
 				spawnChild("/bin/sh", ["-c", script, "neo-script", ...(args ?? [])], {
 					stdio: ["pipe", "pipe", "pipe"],

@@ -68,6 +68,7 @@ interface Call {
 	script: string;
 	args: string[];
 	target: string | undefined;
+	savedServer?: true;
 }
 
 class FakeTunnel implements Tunnel {
@@ -184,7 +185,12 @@ function make() {
 	]);
 	const driver = {
 		runScript: vi.fn(async (o: RunScriptOptions) => {
-			calls.push({ script: o.script, args: o.args ?? [], target: o.target });
+			calls.push({
+				script: o.script,
+				args: o.args ?? [],
+				target: o.target,
+				...(o.savedServer ? { savedServer: true as const } : {}),
+			});
 			if (o.signal?.aborted) throw new NeoError("UNAVAILABLE", "aborted");
 			const respond = responders.get(o.script);
 			if (!respond) throw new Error("unknown script");
@@ -1411,4 +1417,224 @@ describe("the folder of a session", () => {
 		};
 		expect(await service.folder("abcdefghij", "host")).toBeNull();
 	});
+});
+
+describe("a saved server", () => {
+	const ID = "srv-0a1b2c3d";
+	const server = (
+		over: Partial<NonNullable<VsCodeMachine["server"]>> = {},
+		unusable: string | null = null,
+	): VsCodeMachine => ({
+		ownerId: ID,
+		target: ID,
+		label: "web-02",
+		user: "user",
+		vm: false,
+		unusable,
+		ssh: { host: "192.168.1.50", port: 22 },
+		server: { signIn: "neod-key", off: false, away: false, ...over },
+	});
+	const set = (...args: Parameters<typeof server>) =>
+		machines.set(ID, server(...args));
+	const later = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	beforeEach(() => {
+		set();
+	});
+
+	const run = async () => {
+		const made = make();
+		await made.service.start(ID);
+		await settled(made.service, ID, "running");
+		return made;
+	};
+
+	test("every script and the forward say that the target is a saved server; a machine's say nothing", async () => {
+		const { service } = await run();
+		expect(calls.map((c) => [c.target, c.savedServer])).toEqual(
+			calls.map(() => [ID, true]),
+		);
+		expect(tunnelOpens).toEqual([
+			expect.objectContaining({ target: ID, savedServer: true }),
+		]);
+		expect(service.running(ID).label).toBe(`code-${ID}`);
+		expect(routes[0]).toMatchObject({
+			owner: { kind: "vscode", id: ID },
+			label: `code-${ID}`,
+			auth: "neo",
+			access: { kind: "any" },
+		});
+		calls.length = 0;
+		tunnelOpens.length = 0;
+		await service.start("dev box");
+		await settled(service, "dev box", "running");
+		expect(calls.some((c) => "savedServer" in c)).toBe(false);
+		expect("savedServer" in (tunnelOpens[0] ?? {})).toBe(false);
+	});
+
+	test.each([
+		[
+			"a refusal of a script",
+			"ERR START the server did not come up: ${IFS}evil",
+		],
+		["no answer", "evil.example.com welcomes you"],
+	])("%s: nothing the server said is shown", async (_, said) => {
+		start = () => said;
+		const { service } = make();
+		await service.start(ID);
+		await settled(service, ID, "failed");
+		const { message } = await service.status(ID);
+		expect(message).not.toContain("evil");
+		expect(errors).toEqual([]);
+	});
+
+	test("a system without a release is named without the server's words", async () => {
+		detect = LINUX.replace("OS Linux", "OS evil");
+		const { service } = make();
+		await service.start(ID);
+		await settled(service, ID, "failed");
+		expect((await service.status(ID)).message).toBe(
+			"VS Code server runs on Linux on x86_64 or arm64 only",
+		);
+	});
+
+	test.each([
+		["neod-key" as const, "switch VS Code off and on again for web-02"],
+		["own-key" as const, "neod does not change a key of yours"],
+		["password" as const, "neod signs in there with your password"],
+	])(
+		"a refused forward is said plainly (%s), without ssh's words",
+		async (signIn, hint) => {
+			set({ signIn });
+			healthy = () => false;
+			const { service, driver } = make();
+			driver.openTunnel?.mockImplementation(async (o) => {
+				tunnelOpens.push(o);
+				const tunnel = new FakeTunnel();
+				tunnels.push(tunnel);
+				return tunnel;
+			});
+			await service.start(ID);
+			await settled(service, ID, "failed");
+			const { message } = await service.status(ID);
+			expect(message).toContain("web-02 refused the connection");
+			expect(message).toContain(hint);
+			expect(tunnels[0]?.closed).toBe(true);
+		},
+	);
+
+	test("asleep: the server and its route stay while a window holds it, and no error is noted", async () => {
+		const { service } = await run();
+		service.lease(ID, "w1");
+		probe = () => {
+			throw new NeoError("UNAVAILABLE", "web-02 does not answer");
+		};
+		running = true;
+		for (let i = 0; i < 12; i++) {
+			now += 60_000;
+			service.lease(ID, "w1");
+			await service.tick();
+		}
+		expect(routes).toHaveLength(1);
+		expect((await service.status(ID)).state).toBe("running");
+		expect(errors).toEqual([]);
+		// the window is gone and the idle time has passed: given up, without asking it to stop
+		now += 31 * 60_000;
+		calls.length = 0;
+		await service.tick();
+		expect(routes).toEqual([]);
+		expect(audits.map((a) => a.action)).toContain("vscode.lost");
+		expect(scriptsRun()).not.toContain("stop");
+	});
+
+	test("silent: nothing is asked and no forward is tried until the session list has it back", async () => {
+		const { service } = await run();
+		service.lease(ID, "w1");
+		set({ away: true }, "web-02 does not answer at the moment.");
+		calls.length = 0;
+		await service.tick();
+		tunnels[0]?.drop();
+		for (let i = 0; i < 3; i++) scheduled.at(-1)?.fn();
+		await later();
+		expect(calls).toEqual([]);
+		expect(tunnelOpens).toHaveLength(1);
+		expect(scheduled.map((s) => s.ms)).toEqual([1000, 2000, 4000, 8000]);
+		set();
+		scheduled.at(-1)?.fn();
+		await vi.waitFor(() => expect(tunnelOpens).toHaveLength(2));
+	});
+
+	test("an opened forward proves nothing: the pauses start again only once the server answers", async () => {
+		const { service } = await run();
+		tunnels[0]?.drop();
+		scheduled.at(-1)?.fn();
+		await vi.waitFor(() => expect(tunnelOpens).toHaveLength(2));
+		await later();
+		tunnels[1]?.drop();
+		expect(scheduled.at(-1)?.ms).toBe(2000);
+		scheduled.at(-1)?.fn();
+		await vi.waitFor(() => expect(tunnelOpens).toHaveLength(3));
+		await later();
+		await service.tick();
+		tunnels[2]?.drop();
+		expect(scheduled.at(-1)?.ms).toBe(1000);
+	});
+
+	test("switched off: no forward is opened, also not by a start or a reconnect that was on its way", async () => {
+		const { service } = await run();
+		tunnels[0]?.drop();
+		set({ off: true }, "VS Code is off for web-02.");
+		scheduled.at(-1)?.fn();
+		await later();
+		expect(tunnelOpens).toHaveLength(1);
+		await service.drop(ID);
+		await expect(service.start(ID)).rejects.toThrow("VS Code is off");
+		expect(tunnelOpens).toHaveLength(1);
+		expect(errors).toEqual([]);
+	});
+
+	test("let go while the forward is opening: it is closed, and no route is left", async () => {
+		const { service, driver } = make();
+		let open: (() => void) | undefined;
+		const tunnel = new FakeTunnel();
+		driver.openTunnel?.mockImplementation(
+			() =>
+				new Promise<FakeTunnel>((resolve) => {
+					open = () => resolve(tunnel);
+				}),
+		);
+		await service.start(ID);
+		await vi.waitFor(() => expect(open).toBeDefined());
+		const dropped = service.drop(ID);
+		open?.();
+		await dropped;
+		expect(tunnel.closed).toBe(true);
+		expect(routes).toEqual([]);
+		expect(service.has(ID)).toBe(false);
+	});
+
+	test("drop asks the server nothing", async () => {
+		const { service } = await run();
+		calls.length = 0;
+		await service.drop(ID);
+		expect(calls).toEqual([]);
+		expect(tunnels[0]?.closed).toBe(true);
+		expect(routes).toEqual([]);
+	});
+
+	test.each([
+		["off", { off: true }],
+		["silent", { away: true }],
+	])(
+		"after a restart one that is %s is asked nothing and its route goes",
+		async (_, over) => {
+			await run();
+			set(over, "not now");
+			calls.length = 0;
+			const { service } = make();
+			await service.recover();
+			expect(calls).toEqual([]);
+			expect(routes).toEqual([]);
+		},
+	);
 });

@@ -62,7 +62,8 @@ field() { sed -n "s/^$1=//p" "$state" 2>/dev/null | head -n 1; }
 `;
 
 /** What the machine is and has: operating system, CPU, the tools the install needs, how a server could be kept running. */
-export const DETECT_SCRIPT = `${PROLOGUE}
+export const DETECT_SCRIPT = `# neo-vscode:detect
+${PROLOGUE}
 printf 'OS %s\\n' "$(uname -s 2>/dev/null)"
 printf 'ARCH %s\\n' "$(uname -m 2>/dev/null)"
 if command -v curl >/dev/null 2>&1; then echo 'FETCH curl'; elif command -v wget >/dev/null 2>&1; then echo 'FETCH wget'; else echo 'FETCH none'; fi
@@ -221,7 +222,8 @@ echo "OK $sock"
  * Is a server running, and how long has nobody used it. `sh -c <script> neo-script`. A state that is not ours or not alive
  * (the server idled out or crashed, the machine rebooted, something else answers there) is deleted and reported as stopped.
  */
-export const PROBE_SCRIPT = `${PROLOGUE}${OURS}
+export const PROBE_SCRIPT = `# neo-vscode:probe
+${PROLOGUE}${OURS}
 [ -f "$state" ] || { echo STOPPED; exit 0; }
 version=$(field version)
 started=$(field started)
@@ -244,12 +246,73 @@ echo "RUNNING $sock \${version:-unknown} $age $since"
 `;
 
 /** Stops whatever neo started (the user unit, the tmux session) and forgets the state and the socket. */
-export const STOP_SCRIPT = `${PROLOGUE}
+export const STOP_SCRIPT = `# neo-vscode:stop
+${PROLOGUE}
 systemctl --user stop neo-code-server >/dev/null 2>&1
 tmux -L neo kill-session -t =${VSCODE.TMUX_SESSION} >/dev/null 2>&1
 rm -f "$state" "$sock"
 echo 'OK stopped'
 `;
+
+// ---- saved servers ------------------------------------------------------------------------------------------------
+
+/** `DETECT_SCRIPT`, and whether something of what neod installs is there already (`PRESENT yes`). */
+export const CHECK_SERVER_SCRIPT = `# neo-vscode:check
+${DETECT_SCRIPT}if [ -e "$base/code-server" ] || [ -e "$base/code-server-data" ]; then echo 'PRESENT yes'; fi
+`;
+
+/**
+ * Stops the server and removes what neod installed for it in the user's home, and nothing else: the unpacked releases, the
+ * editor's data folder neod made and the socket's folder. A VS Code or code-server of the user's own lives elsewhere.
+ */
+export const REMOVE_SCRIPT = `# neo-vscode:remove
+${PROLOGUE}
+systemctl --user stop neo-code-server >/dev/null 2>&1
+tmux -L neo kill-session -t =${VSCODE.TMUX_SESSION} >/dev/null 2>&1
+rm -rf -- "$base/code-server" "$data" "$run" || fail DATA "cannot remove the folders of VS Code server"
+rmdir "$base" 2>/dev/null
+echo 'OK removed'
+`;
+
+/** What a machine needs to keep the server running; said by the start and by the switch of a saved server. */
+export const NO_KEEPER_MESSAGE =
+	"VS Code server needs tmux (or systemd --user with lingering) on the machine to keep running; install tmux and try again";
+
+/**
+ * A saved server is a computer neod does not manage: of what a script there said only the code is taken, the sentence is
+ * neod's (the machines' one, without the server's own words).
+ */
+const SERVER_SENTENCES: Readonly<Record<string, string>> = {
+	NOHOME: "the home directory of the user cannot be used",
+	ARGS: "the server refused what neod asked",
+	NOTINSTALLED: "VS Code server is not installed on the machine",
+	PATH: "the path of the home directory is too long for a socket",
+	DATA: "a folder of VS Code server in the home directory of the user cannot be used",
+	BUSY: "the socket is in use on the machine",
+	NOTMUX: "tmux is not installed on the machine",
+	START:
+		"the server did not come up; its log on the machine is ~/.local/share/neo/code-server-data/code-server.log",
+	NOTAR: "tar is not installed on the machine",
+	NOFETCH: "neither curl nor wget is installed on the machine",
+	NOHASH: "neither sha256sum nor shasum is installed on the machine",
+	NOSPACE: "less than 1.5 GB is free in the home directory of the user",
+	DOWNLOAD: "could not download it (does the machine have internet access?)",
+	SIZE: "the download does not have the pinned size: refused",
+	HASH: "the download does not match the pinned SHA-256: refused",
+	UNPACK: "the download could not be unpacked",
+};
+
+/** A failure of reading a server script's answer, in neod's words. */
+export function serverRefusal(name: string, error: unknown): NeoError {
+	if (error instanceof ScriptRefusal) {
+		const sentence = SERVER_SENTENCES[error.scriptCode];
+		return new ScriptRefusal(
+			sentence ? error.scriptCode : "FAILED",
+			sentence ?? `VS Code server could not be run on ${name}`,
+		);
+	}
+	return new NeoError("UNAVAILABLE", `${name} gave no answer`);
+}
 
 // ---- what the machine said ----------------------------------------------------------------------------------------
 

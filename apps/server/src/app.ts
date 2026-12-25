@@ -293,6 +293,7 @@ import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
 import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
+import { VsCodeSwitches } from "./ssh-servers/vscode-switch.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
 import { isElsewhere, type StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
@@ -343,6 +344,7 @@ import { createUpdates } from "./updates/wiring.js";
 import { updateTerminalAccess } from "./vault/enrol.js";
 import { createSshIdentity } from "./vault/identity.js";
 import { listKeys } from "./vault/keys.js";
+import { VsCodeServers } from "./vscode/servers.js";
 import { type VsCodeMachine, VsCodeService } from "./vscode/service.js";
 import { readVsCodeSettings } from "./vscode/settings.js";
 
@@ -2238,6 +2240,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	// "Open in VS Code": code-server on the machine of a terminal session, published as a desktop-only gateway route.
 	let vscode = deps.services?.vscode;
+	// saved servers as places for it (made further down, with the servers): the owner's switch per server
+	let vscodeServers: VsCodeServers | undefined;
 	if (!vscode && terminalOn && config.features.includes("vscode")) {
 		const loginUser = config.loginUser ?? "neo";
 		const hostMachine: VsCodeMachine = {
@@ -2275,6 +2279,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			gateway: () => gateway,
 			locate: (target) => {
 				if (target === "host") return hostMachine;
+				if (isServerTarget(target)) {
+					const server = vscodeServers?.machine(target);
+					if (!server)
+						throw new NeoError("NOT_FOUND", "There is no such server");
+					return server;
+				}
 				const machine = machines?.list().find((m) => m.name === target);
 				const found = machine && machineOf(machine);
 				if (!found)
@@ -2286,6 +2296,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			},
 			locateOwner: (ownerId) => {
 				if (ownerId === "host") return hostMachine;
+				if (isServerTarget(ownerId)) return vscodeServers?.machine(ownerId);
 				const machine = machines?.list().find((m) => m.id === ownerId);
 				return machine && machineOf(machine);
 			},
@@ -2330,11 +2341,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// `terminal.vms` is off. Take them out of the gateway at start (grants already given end by themselves).
 	if (gateway) {
 		const vmsOn = config.features.includes("terminal.vms");
+		const serversOn = config.features.includes("terminal.servers");
 		app.addHook("onReady", async () => {
 			// Decision: each vscode route on its own (the kind has no slots, so route.owner removes exactly that route).
 			for (const route of gateway.routes()) {
 				if (route.owner.kind !== "vscode") continue;
-				if (vscode && (route.owner.id === "host" || vmsOn)) continue;
+				const { id } = route.owner;
+				if (
+					vscode &&
+					(id === "host" || (isServerTarget(id) ? serversOn : vmsOn))
+				)
+					continue;
 				await gateway
 					.removeRoute(route.owner)
 					.catch((error) =>
@@ -3063,6 +3080,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		);
 	}
 	// Saved ssh servers (Terminal > Servers) are terminal targets as well, next to everything above.
+	// which saved servers have "VS Code" switched on: their key lines also allow forwarding
+	const vscodeSwitches = new VsCodeSwitches(deps.db, deps.clock);
 	const sshServers =
 		terminalOn && deps.host.sshServers
 			? wireSshServers({
@@ -3077,16 +3096,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						endTarget: (target) => {
 							serverFiles?.drop(target);
 							claudeServers?.drop(target);
+							vscodeServers?.drop(target);
 							terminal.endTarget(target);
 						},
 						closeTarget: (target) => {
 							serverFiles?.drop(target);
 							claudeServers?.drop(target);
+							vscodeServers?.drop(target);
 							terminal.closeTarget(target);
 						},
 						endKept: (target) => terminal.endKept(target),
 						askAgain: (target) => terminal.askAgain(target),
 					}),
+					vscode: {
+						forwards: (id) =>
+							config.features.includes("vscode") && vscodeSwitches.on(id),
+						beforeRemove: async (row, who) =>
+							(await vscodeServers?.removing(row, who)) ?? null,
+					},
 				})
 			: undefined;
 	if (sshServers) {
@@ -3104,6 +3131,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.host.terminal.useResolver?.(
 			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
 		);
+		// "VS Code" on saved servers, off until the owner switches it on for one.
+		if (deps.host.terminal.runScript) {
+			const { store, service } = sshServers;
+			vscodeServers = new VsCodeServers({
+				db: deps.db,
+				clock: deps.clock,
+				switches: vscodeSwitches,
+				store,
+				driver: () => deps.host.terminal,
+				keys: () => service,
+				vscode: () => vscode,
+				sessions: () => terminal.list(),
+			});
+		}
 		// Claude Code on saved servers, off until the owner switches it on for one.
 		if (deps.host.terminal.spawnServerScript) {
 			const created = new ClaudeServers({
@@ -3550,6 +3591,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		boxes,
 		sshServers: sshServers?.service,
 		claudeServers,
+		vscodeServers,
 		hwcheck,
 		vscode,
 		claudeView,

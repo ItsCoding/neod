@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	closedAfterTyped,
 	type HostKeyProbe,
+	type KeyForwardingOutcome,
 	RemoteError,
 	type ServerEndpoint,
 	type ServerFacts,
@@ -78,6 +79,11 @@ export interface SshServerServiceDeps {
 	sessions: () => ServerSessions | undefined;
 	db: Db;
 	clock: () => number;
+	/** Takes "VS Code" off a server that is being removed; what may still be there, or null. Runs in the account's key turn. */
+	beforeRemove?: (
+		row: SshServerRow,
+		who: ServerActor,
+	) => Promise<string | null>;
 }
 
 interface Endpoint {
@@ -609,6 +615,7 @@ export class SshServerService {
 					comment: `neod-${row.id}`,
 					report,
 					signal,
+					...(keys.forwards(row.id) ? { forwarding: true as const } : {}),
 				});
 			} catch (error) {
 				if (!(error instanceof TypedPasswordError)) taken.back();
@@ -701,6 +708,7 @@ export class SshServerService {
 					publicKeyLine: key.publicKey,
 					comment: `neod-${row.id}`,
 					report: before.report,
+					...(keys.forwards(row.id) ? { forwarding: true as const } : {}),
 				});
 			} catch (error) {
 				this.#keyAudit(who, row, key.fingerprint, error);
@@ -948,6 +956,32 @@ export class SshServerService {
 		}
 	}
 
+	/** Runs `fn` while no other key operation runs on the server's account. */
+	keyTurn<T>(id: string, fn: () => Promise<T>): Promise<T> {
+		return this.#inTurn(this.#o.store.require(id), fn);
+	}
+
+	/**
+	 * Sets whether neod's line on the server allows port forwarding, over the server's own sign-in; only that line's options
+	 * change. The caller is in the account's key turn.
+	 */
+	async keyForwarding(
+		row: SshServerRow,
+		forwarding: boolean,
+	): Promise<KeyForwardingOutcome> {
+		const { endpoint, words, report } = this.#o.connections.endpoint(row);
+		try {
+			return await this.#o.driver.keyForwarding(
+				endpoint,
+				`neod-${row.id}`,
+				forwarding,
+				report,
+			);
+		} catch (error) {
+			throw (row.signIn === "password" ? quietTextOf : textOf)(error, words);
+		}
+	}
+
 	async remove(
 		input: SshServerRemoveInput,
 		who: ServerActor,
@@ -961,6 +995,8 @@ export class SshServerService {
 		};
 		return this.#inTurn(unused(), async () => {
 			const row = unused();
+			// first: it needs the server's key, which may be taken off next
+			const left = (await this.#o.beforeRemove?.(row, who)) ?? null;
 			const result = input.removeKeyFromServer
 				? await this.#takeKeyOff(row)
 				: { keyRemoved: false, message: null };
@@ -980,7 +1016,11 @@ export class SshServerService {
 				row.name,
 				row,
 			);
-			return result;
+			if (left === null) return result;
+			return {
+				...result,
+				message: [result.message, left].filter(Boolean).join(" "),
+			};
 		});
 	}
 
