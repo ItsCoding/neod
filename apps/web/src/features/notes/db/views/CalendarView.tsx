@@ -16,7 +16,9 @@ import {
 	type KeyboardEvent,
 	type MouseEvent,
 	type PointerEvent,
+	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -175,19 +177,19 @@ export function CalendarView(props: CalendarViewProps) {
 		void store.reload();
 	}, [today, store]);
 
-	useEffect(() => {
-		const box = root.current;
-		if (!box || typeof ResizeObserver === "undefined") return;
-		const measure = () => {
-			const week = box.querySelector<HTMLElement>(".db-cal-week");
-			if (week?.clientHeight)
-				setRoom(Math.max(2, Math.floor((week.clientHeight - HEAD) / LANE)));
-		};
-		const observer = new ResizeObserver(measure);
-		observer.observe(box);
-		measure();
-		return () => observer.disconnect();
+	// Measured after every draw too: a banner above the weeks makes them lower without the calendar changing its size.
+	const measure = useCallback(() => {
+		const week = root.current?.querySelector<HTMLElement>(".db-cal-week");
+		if (week?.clientHeight)
+			setRoom(Math.max(2, Math.floor((week.clientHeight - HEAD) / LANE)));
 	}, []);
+	useLayoutEffect(measure);
+	useEffect(() => {
+		if (!root.current || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(root.current);
+		return () => observer.disconnect();
+	}, [measure]);
 
 	useEffect(() => {
 		const day = refocus.current;

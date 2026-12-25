@@ -163,6 +163,7 @@ button.db-cal-by:hover {
 	opacity: 0.8;
 }
 .db-cal.is-week .db-cal-ev {
+	align-self: start;
 	padding: 4px 7px;
 	white-space: normal;
 }
