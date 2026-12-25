@@ -1,5 +1,6 @@
 import { MEMORY_FACT_DRAWN_MAX, MemoryFactKind } from "@neo/shared";
 import { DRAW_FACTS_PER_CALL } from "./accept.js";
+import { NOTES_PROPERTIES, NOTES_SYSTEM } from "./notes.js";
 import type { DrawCall } from "./types.js";
 
 // What the model that draws facts is told, and the shape of its answer. The rows are data: the model has no tools, and
@@ -48,5 +49,22 @@ export const DRAW_SCHEMA = {
 	},
 };
 
+/** What the model is told and the shape of its answer; with `notes` they ask for those too. */
+export const drawRequest = (call: DrawCall) =>
+	call.notes
+		? {
+				system: `${DRAW_SYSTEM}${NOTES_SYSTEM}`,
+				schema: {
+					...DRAW_SCHEMA,
+					required: [...DRAW_SCHEMA.required, "notes", "summary"],
+					properties: { ...DRAW_SCHEMA.properties, ...NOTES_PROPERTIES },
+				},
+			}
+		: { system: DRAW_SYSTEM, schema: DRAW_SCHEMA };
+
 export const drawPrompt = (call: DrawCall) =>
-	JSON.stringify({ known: call.known, rows: call.rows });
+	JSON.stringify({
+		known: call.known,
+		...(call.notes && { summary_so_far: call.notes.summary }),
+		rows: call.rows,
+	});

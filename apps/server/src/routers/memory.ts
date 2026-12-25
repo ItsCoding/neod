@@ -9,6 +9,7 @@ import {
 	MemoryAppSearchReply,
 	MemoryComputer,
 	MemoryConversation,
+	MemoryConversationNotes,
 	MemoryDays,
 	MemoryDaysRequest,
 	MemoryDelete,
@@ -27,6 +28,8 @@ import {
 	MemoryLimits,
 	MemoryLocation,
 	MemoryNoteAdd,
+	MemoryNotesStatus,
+	MemoryNotesWho,
 	MemoryOverview,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
@@ -646,7 +649,60 @@ const imports = router({
 	}),
 });
 
+const runningNotes = router({
+	get: panelOnly
+		.output(MemoryNotesStatus)
+		.query(({ ctx }) => memoryOf(ctx).runningApp.status()),
+	// what sends more asks for the password: a writer switched on or changed, and a computer taken back in
+	set: panelOnly
+		.input(z.strictObject({ who: MemoryNotesWho }))
+		.output(MemoryNotesStatus)
+		.mutation(({ ctx, input }) => {
+			const { runningApp } = memoryOf(ctx);
+			if (input.who !== "off" && input.who !== runningApp.status().who)
+				consumeConfirmation(ctx);
+			const status = runningApp.set(input.who);
+			audit(ctx, "memory.notes.set", input.who);
+			return status;
+		}),
+	except: panelOnly
+		.input(z.strictObject({ device: MemoryId, except: z.boolean() }))
+		.output(MemoryNotesStatus)
+		.mutation(({ ctx, input }) => {
+			const { runningApp } = memoryOf(ctx);
+			const have = runningApp.status();
+			if (
+				!input.except &&
+				have.who !== "off" &&
+				have.except.includes(input.device)
+			)
+				consumeConfirmation(ctx);
+			const status = runningApp.except(input.device, input.except);
+			audit(ctx, "memory.notes.except", input.device);
+			return status;
+		}),
+	conversation: panelOnly
+		.input(z.strictObject({ session: MemoryId }))
+		.output(MemoryConversationNotes)
+		.query(({ ctx, input }) =>
+			memoryOf(ctx).runningApp.conversation(input.session),
+		),
+	delete: panelOnly
+		.input(z.strictObject({ ids: z.array(MemoryId).min(1).max(200) }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).runningApp.delete(input.ids);
+			for (const id of input.ids) audit(ctx, "memory.notes.delete", id);
+		}),
+	deleteAll: panelOnly
+		.input(z.strictObject({ session: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			const ids = memoryOf(ctx).runningApp.deleteAll(input.session);
+			for (const id of ids) audit(ctx, "memory.notes.delete", id);
+		}),
+});
+
 export const memoryRouter = router({
+	runningNotes,
 	overview: panelOnly
 		.output(MemoryOverview)
 		.query(({ ctx }) => memoryOf(ctx).views.overview()),

@@ -4,6 +4,7 @@ import { type MemoryIndexStatus, type MemoryRow, NeoError } from "@neo/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memorySession } from "../../db/schema.js";
+import { notesDocs } from "../docs.js";
 import { MemoryLater } from "../errors.js";
 import type { MemoryLocations } from "../location.js";
 import type { RawSession, RawStore } from "../raw-store.js";
@@ -38,8 +39,9 @@ type Counts = { meaning: number; unembedded: number };
 const NONE: Counts = { meaning: 0, unembedded: 0 };
 
 /**
- * What is indexed besides the conversations: each fact and each Assistant chat as one session of its own, in a project no
- * computer's search holds. `version` rises or falls with every change; the index keeps it, so nothing is sent twice.
+ * What is indexed besides the conversations: each fact, Assistant chat, running note and summary as one session of its own,
+ * in a project no search of conversations holds. `version` rises or falls with every change; the index keeps it, so nothing
+ * is sent twice.
  */
 export interface IndexDocs {
 	list(): IndexDoc[];
@@ -49,9 +51,11 @@ export interface IndexDoc {
 	session: string;
 	project: string;
 	version: number;
+	/** The computer a search can narrow to; absent: no computer's. */
+	device?: string;
 }
-/** Conversations have random ids; these two beginnings are no such id. */
-const isDoc = (session: string) => /^(?:fact|chat)_/.test(session);
+/** Conversations have random ids; these beginnings are no such id. */
+const isDoc = (session: string) => /^(?:fact|chat|note|summary)_/.test(session);
 
 export interface Indexer {
 	/** A fact or a chat changed or went. */
@@ -422,12 +426,12 @@ export function createIndexer(deps: {
 		if (!doc || !deps.docs) return false;
 		const { read } = deps.docs;
 		await alone(async () => {
-			const { session, project, version } = doc;
+			const { session, project, version, device = "neod" } = doc;
 			try {
 				const reply = await call({
 					op: "add",
 					to,
-					session: { session, project, device: "neod" },
+					session: { session, project, device },
 					rows: read(session),
 					upto: version,
 				});
@@ -679,9 +683,13 @@ export function createIndexer(deps: {
 				listed = undefined;
 				await forgetOutdated();
 				const deleted = await removeFromIndex(
-					projects,
+					// the notes of a project stand in a file of their own, which goes with it
+					[...projects, ...projects.map(notesDocs)],
 					list.map((s) => ({ session: s.id, project: s.projectId })),
 				);
+				for (const held of [inLive, inNext])
+					for (const { session, project } of held.values())
+						if (projects.map(notesDocs).includes(project)) held.delete(session);
 				if (!deleted || !projects.length) return;
 				// a project's pieces went as a whole: what of it is still stored is read again
 				for (const s of sessions())

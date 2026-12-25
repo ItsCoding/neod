@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+	type MemoryFact,
 	type MemoryFactSource,
 	type MemoryViewRow,
 	NeoError,
@@ -10,6 +12,7 @@ import {
 	assistantChat,
 	memoryAnswer,
 	memoryChatDraw,
+	memoryDevice,
 	memoryDraw,
 	memoryGrant,
 	memoryPending,
@@ -17,13 +20,17 @@ import {
 	memorySession,
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
-import type { Facts } from "../facts/store.js";
+import { type Facts, factDevice } from "../facts/store.js";
+import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
+import { notesBy } from "../running/settings.js";
+import type { AddedNote, RunningNotes } from "../running/store.js";
 import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
 import { chatRows } from "./chats.js";
 import { drawCalls } from "./input.js";
 import { charsOf, type DrawModel, worstCaseMicros } from "./model.js";
+import { acceptNotes, type Summary } from "./notes.js";
 import type { Pending, PendingSession } from "./pending.js";
 import { addOlder, readDrawSettings } from "./settings.js";
 import type { DrawCall, KnownFact } from "./types.js";
@@ -127,6 +134,8 @@ export interface DrawQueueDeps {
 	clock: () => number;
 	/** What waits of "Only facts" sessions. */
 	pending?: Pending;
+	/** Where the running notes go when neod writes them, in the same call; without it none are asked for. */
+	running?: Pick<RunningNotes, "add" | "ofSession">;
 	/** False while what was deleted may not be applied: nothing is sent then. */
 	open?: () => boolean;
 	/** What was noted as deleted, whether or not its rows are gone yet. */
@@ -162,9 +171,16 @@ const answered = (answer: "yes" | "no") =>
 	sql`exists (select 1 from ${memoryAnswer} where ${memoryAnswer.projectId} = ${memorySession.projectId} and ${memoryAnswer.deviceId} = ${memorySession.deviceId} and ${memoryAnswer.answer} = ${answer})`;
 
 type Known = (KnownFact & { id: string })[];
-/** What the model made of a session's calls; `stop`: no call can be made now; `dear`: not this session's. */
+/**
+ * What the model made of a session's calls; `stop`: no call can be made now; `dear`: not this session's; `skip`: what was
+ * decided meanwhile says this one is not sent.
+ */
 type Asked =
-	{ found: Accepted[] } | { failed: string } | { stop: true } | { dear: true };
+	| { found: Accepted[]; notes: AddedNote[]; summary: Summary | null }
+	| { failed: string }
+	| { stop: true }
+	| { dear: true }
+	| { skip: true };
 
 export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	const { db, raw, facts, model, clock, pending, log } = deps;
@@ -188,6 +204,32 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// ------------------------------------------------------------------------------------------------ both kinds
 
+	/** A fact of a computer stays home once that computer no longer says yes to the project; the owner's always goes. */
+	const goes = (project: string | null, fact: MemoryFact) => {
+		const from = factDevice(fact);
+		if (from === undefined) return true;
+		return project !== null && mayWriteFrom(db, project, from);
+	};
+
+	/** The newest current facts that may be sent, at most `KNOWN_MAX`: one that stays home takes no place. */
+	const sendable = (project: string | null, device?: string) => {
+		const found: MemoryFact[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = facts.list({
+				projects: project === null ? [] : [project],
+				everywhere: project === null,
+				state: "current",
+				device,
+				limit: KNOWN_MAX,
+				cursor,
+			});
+			found.push(...page.facts.filter((fact) => goes(project, fact)));
+			cursor = page.cursor;
+		} while (cursor !== undefined && found.length < KNOWN_MAX);
+		return found.slice(0, KNOWN_MAX);
+	};
+
 	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
 	// session could have the model repeat what others sent.
 	const knownOf = (project: string | null, device?: string): Known => {
@@ -205,20 +247,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					),
 				)
 				.get() !== undefined;
-		return facts
-			.list({
-				projects: project === null ? [] : [project],
-				everywhere: project === null,
-				state: "current",
-				device: given ? undefined : device,
-				limit: KNOWN_MAX,
-			})
-			.facts.map((fact, i) => ({
-				id: fact.id,
-				n: i + 1,
-				kind: fact.kind,
-				text: fact.text,
-			}));
+		return sendable(project, given ? undefined : device).map((fact, i) => ({
+			id: fact.id,
+			n: i + 1,
+			kind: fact.kind,
+			text: fact.text,
+		}));
 	};
 
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
@@ -228,7 +262,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			{ interactive },
 		);
 
-	async function ask(calls: DrawCall[]): Promise<Asked> {
+	/** `still`: asked before every call; `at`: the time of a row. */
+	async function ask(
+		calls: DrawCall[],
+		still: () => boolean = () => true,
+		at: (row: number | null) => number = () => clock(),
+	): Promise<Asked> {
 		// all of them or none: a session that stops halfway would pay for its first call again
 		// too dear for what is left: this session waits, a smaller one may still fit
 		if (calls.length > 0 && !model.affords(calls)) {
@@ -236,7 +275,13 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return { dear: true };
 		}
 		const found: Accepted[] = [];
-		for (const call of calls) {
+		const notes: AddedNote[] = [];
+		let summary: Summary | null = null;
+		let soFar = calls[0]?.notes?.summary ?? null;
+		for (const each of calls) {
+			if (!still()) return { skip: true };
+			// each call takes in the summary of the one before
+			const call = each.notes ? { ...each, notes: { summary: soFar } } : each;
 			const result = await model.draw(call, stop.signal);
 			if (stop.signal.aborted) return { stop: true };
 			if (!result.ok)
@@ -244,9 +289,66 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					? { stop: true }
 					: { failed: result.code };
 			found.push(...acceptDrawn(result.facts, call));
+			if (!call.notes) continue;
+			const written = acceptNotes(result, call, at);
+			notes.push(...written.notes);
+			if (written.summary) {
+				summary = written.summary;
+				soFar = written.summary;
+			}
 		}
-		return { found };
+		return { found, notes, summary };
 	}
+
+	/**
+	 * Whether neod writes the notes of this stored session now: the setting says so for its computer, a person typed in it,
+	 * and every answer of that computer for the project is Yes, and it still has access.
+	 */
+	function noted(s: {
+		projectId: string;
+		deviceId: string;
+		interactive: number;
+	}) {
+		if (!deps.running || !s.interactive) return false;
+		if (!notesBy(db, "neod", s.deviceId)) return false;
+		const answers = db
+			.select({
+				answer: memoryAnswer.answer,
+				revokedAt: memoryDevice.revokedAt,
+			})
+			.from(memoryAnswer)
+			.innerJoin(memoryDevice, eq(memoryDevice.id, memoryAnswer.deviceId))
+			.where(
+				and(
+					eq(memoryAnswer.projectId, s.projectId),
+					eq(memoryAnswer.deviceId, s.deviceId),
+				),
+			)
+			.all();
+		return (
+			answers.length > 0 &&
+			answers.every((a) => a.answer === "yes" && a.revokedAt === null)
+		);
+	}
+
+	/** The calls, asking for notes too where `noting`, with the summary the session has. */
+	const withNotes = (
+		calls: DrawCall[],
+		noting: boolean,
+		session: string,
+	): DrawCall[] => {
+		if (!noting) return calls;
+		const have = deps.running?.ofSession(session).summary;
+		const summary = have
+			? {
+					asked: have.asked,
+					done: have.done,
+					learned: have.learned,
+					next: have.next,
+				}
+			: null;
+		return calls.map((call) => ({ ...call, notes: { summary } }));
+	};
 
 	function addAll(
 		project: string,
@@ -371,9 +473,14 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		}
 		if (rows.length === 0) return true;
 		const known = knownOf(s.projectId, s.deviceId);
-		const asked = await ask(callsOf(rows, known, !!s.interactive));
+		const noting = noted(s);
+		const asked = await ask(
+			withNotes(callsOf(rows, known, !!s.interactive), noting, s.id),
+			() => open(s.id).length > 0 && (!noting || noted(s)),
+			(number) => rows.find((r) => r.number === number)?.at ?? clock(),
+		);
 		if ("stop" in asked) return false;
-		if ("dear" in asked) return true;
+		if ("dear" in asked || "skip" in asked) return true;
 		if ("failed" in asked) {
 			failed(s, asked.failed);
 			return true;
@@ -389,6 +496,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					device: s.deviceId,
 					stored: true,
 				}));
+				if (noting && noted(s))
+					deps.running?.add(
+						{ id: s.id, projectId: s.projectId, deviceId: s.deviceId },
+						asked.notes,
+						asked.summary
+							? { id: randomUUID(), at: clock(), ...asked.summary }
+							: undefined,
+						"neod",
+					);
 				mark(s.id, { upto: s.upto + rows.length, attempts: 0 });
 			});
 		} catch (error) {
@@ -471,7 +587,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const known = knownOf(p.projectId, p.deviceId);
 		const asked = await ask(callsOf(rows, known, p.interactive));
 		if ("stop" in asked) return false;
-		if ("dear" in asked) return true;
+		if ("dear" in asked || "skip" in asked) return true;
 		if ("failed" in asked) {
 			failedPending(p, asked.failed);
 			return true;
@@ -544,7 +660,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const known = knownOf(null);
 		const asked = await ask(callsOf(rows, known, true));
 		if ("stop" in asked) return false;
-		if ("dear" in asked) return true;
+		if ("dear" in asked || "skip" in asked) return true;
 		if ("failed" in asked) {
 			failedChat(c, asked.failed);
 			return true;
@@ -693,7 +809,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			for (const s of olderOf(project)) {
 				let calls: DrawCall[];
 				try {
-					calls = callsOf(await rowsOf(s), known, !!s.interactive);
+					const made = callsOf(await rowsOf(s), known, !!s.interactive);
+					calls = withNotes(made, noted(s), s.id);
 				} catch {
 					continue;
 				}

@@ -9,7 +9,7 @@ import {
 	usageFromMessage,
 } from "../../assistant/usage.js";
 import { DRAW_CHARS } from "./input.js";
-import { DRAW_SCHEMA, DRAW_SYSTEM, drawPrompt } from "./prompt.js";
+import { drawPrompt, drawRequest } from "./prompt.js";
 import type { DrawCall, DrawnFact } from "./types.js";
 
 // Memory's calls to the model, drawing facts and writing the answer about a week: no tools, a fixed answer shape, a monthly
@@ -25,10 +25,14 @@ export interface DrawModel {
 	keyed(): boolean;
 	/** Whether all of these calls still fit below the limit: none of them is made for nothing then. */
 	affords(calls: DrawCall[]): boolean;
+	/** `notes`, `summary`: what the answer holds of them, when the call asked (`acceptNotes`). */
 	draw(
 		call: DrawCall,
 		signal?: AbortSignal,
-	): Promise<{ ok: true; facts: DrawnFact[] } | { ok: false; code: DrawFail }>;
+	): Promise<
+		| { ok: true; facts: DrawnFact[]; notes?: unknown; summary?: unknown }
+		| { ok: false; code: DrawFail }
+	>;
 	/** Writes from data in a fixed shape (the answer about a week), under the same switch, key, limit and meter. */
 	write?(
 		request: WriteRequest,
@@ -68,7 +72,7 @@ export const worstCaseMicros = (model: string, chars: number) =>
 
 /** The characters a call sends. */
 export const charsOf = (call: DrawCall) =>
-	DRAW_SYSTEM.length + drawPrompt(call).length;
+	drawRequest(call).system.length + drawPrompt(call).length;
 
 export function createDrawModel(deps: DrawModelDeps): DrawModel {
 	const { usage, log } = deps;
@@ -161,12 +165,17 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		signal?: AbortSignal,
 	): ReturnType<DrawModel["draw"]> {
 		const found = await send(
-			{ system: DRAW_SYSTEM, prompt: drawPrompt(call), schema: DRAW_SCHEMA },
+			{ ...drawRequest(call), prompt: drawPrompt(call) },
 			signal,
 		);
 		if (!found.ok) return found;
-		const { facts } = found.output as { facts?: unknown };
-		if (Array.isArray(facts)) return { ok: true, facts: facts as DrawnFact[] };
+		const { facts, notes, summary } = found.output as {
+			facts?: unknown;
+			notes?: unknown;
+			summary?: unknown;
+		};
+		if (Array.isArray(facts))
+			return { ok: true, facts: facts as DrawnFact[], notes, summary };
 		log?.("memory: facts could not be drawn", { code: "invalid" });
 		return { ok: false, code: "invalid" };
 	}

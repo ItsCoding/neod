@@ -1,0 +1,74 @@
+import {
+	type MemoryConversationNotes,
+	type MemoryNotesStatus,
+	type MemoryNotesWho,
+	NeoError,
+} from "@neo/shared";
+import { eq } from "drizzle-orm";
+import type { Db } from "../../db/open.js";
+import { memoryDevice } from "../../db/schema.js";
+import {
+	readNotesSettings,
+	writeNotesException,
+	writeNotesWho,
+} from "./settings.js";
+import type { RunningNotes } from "./store.js";
+
+// What the screens ask about running notes.
+
+export interface RunningApp {
+	/** The notes and the summary of one conversation; nothing of one neod does not know. */
+	conversation(session: string): MemoryConversationNotes;
+	/** Deletes these notes or summaries for good. */
+	delete(ids: string[]): void;
+	/** Deletes every note and the summary of one conversation; returns their ids. */
+	deleteAll(session: string): string[];
+	status(): MemoryNotesStatus;
+	set(who: MemoryNotesWho): MemoryNotesStatus;
+	/** Throws `NeoError` NOT_FOUND for a computer neod never had. */
+	except(device: string, excepted: boolean): MemoryNotesStatus;
+}
+
+export function createRunningApp(deps: {
+	db: Db;
+	clock: () => number;
+	/** Whether neod draws facts now: notes "on neod" come with that call. */
+	draws(): boolean;
+	running: Pick<RunningNotes, "ofSession">;
+	/** Deletes, also out of the search index and the Assistant's chats. */
+	deleteNotes(ids: string[]): void;
+}): RunningApp {
+	const { db, clock, running } = deps;
+	const status = (): MemoryNotesStatus => ({
+		...readNotesSettings(db),
+		draws: deps.draws(),
+	});
+	return {
+		conversation: (session) => running.ofSession(session),
+		delete: (ids) => deps.deleteNotes(ids),
+		deleteAll(session) {
+			const { summary, notes } = running.ofSession(session);
+			const ids = [
+				...notes.map((note) => note.id),
+				...(summary ? [summary.id] : []),
+			];
+			deps.deleteNotes(ids);
+			return ids;
+		},
+		status,
+		set(who) {
+			writeNotesWho(db, who, clock());
+			return status();
+		},
+		except(device, excepted) {
+			const known = db
+				.select({ id: memoryDevice.id })
+				.from(memoryDevice)
+				.where(eq(memoryDevice.id, device))
+				.get();
+			if (!known) throw new NeoError("NOT_FOUND", "No such computer");
+			writeNotesException(db, device, excepted, clock());
+			return status();
+		},
+	};
+}

@@ -1,4 +1,5 @@
 import {
+	fencedMemory,
 	MEMORY_FILE_MAX,
 	MEMORY_NAME_MAX,
 	MEMORY_TEXT_MAX,
@@ -233,5 +234,52 @@ describe("the second pass over what a computer sends", () => {
 		running = false;
 		// 1.7 MB of text in pieces of a few hundred KB
 		expect(turns).toBeGreaterThanOrEqual(5);
+	});
+});
+
+// What neod's plugin appends to a conversation after a compaction: facts and running notes, in neod's own blocks.
+describe("neod's own notes in a conversation", () => {
+	const block = fencedMemory("a1", ["p1"], ["MARKERnote of this session"]);
+	const kept = async (row: MemoryRow) => cleanRows([row], NOW);
+
+	test.each(["message", "answer"] as const)(
+		"are not stored: a %s that is such a block",
+		async (kind) => {
+			for (const text of [
+				block,
+				`\n${block}\n\n${block}\n`,
+				block.replaceAll("\n", "\r\n"),
+				// cut off: its end is not there
+				block.slice(0, -20),
+			])
+				expect(await kept(base({ kind, text }))).toEqual([]);
+		},
+	);
+
+	test("leave what follows them, and the other rows of the delivery", async () => {
+		const rows = await cleanRows(
+			[
+				base({ uuid: "a", text: block }),
+				base({ uuid: "b", text: `${block}\n\nuse tabs`, typed: true }),
+				base({ uuid: "c" }),
+			],
+			NOW,
+		);
+		expect(rows.map((r) => [r.uuid, r.text])).toEqual([
+			["b", "use tabs"],
+			["c", "hello"],
+		]);
+	});
+
+	test("are left alone where they are only spoken of", async () => {
+		for (const text of [
+			"what is <neod-memory> for?",
+			`I got this:\n${block}`,
+			'<neod-memory tag="a" projects="p1"> is the first line',
+		])
+			expect((await kept(base({ text })))[0]?.text).toBe(text);
+		// a change to a file that holds one, say a test of neod itself
+		const change = base({ kind: "change", text: block, file: "a.test.ts" });
+		expect((await kept(change))[0]?.text).toBe(block);
 	});
 });

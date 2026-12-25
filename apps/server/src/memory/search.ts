@@ -2,6 +2,8 @@ import {
 	formatAddress,
 	type MemoryAppSearchReply,
 	type MemoryKind,
+	type MemoryNote,
+	type MemoryRunningSummary,
 	type MemorySearchRequest,
 	NeoError,
 	type Passage,
@@ -14,7 +16,7 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
-import { CHAT_DOCS, docId, FACT_DOCS } from "./docs.js";
+import { CHAT_DOCS, docId, FACT_DOCS, notesDocs } from "./docs.js";
 import { factDevice } from "./facts/store.js";
 import { type IndexClient, IndexDown } from "./index/client.js";
 import { passageOf } from "./index/join.js";
@@ -155,14 +157,28 @@ function offsetOf(cursor: string | undefined) {
 
 type Found = NonNullable<MemoryAppSearchReply["facts"]>[number];
 
-/** The facts and chats the index finds, as the database has them now. */
+/** The facts, chats, notes and summaries the index finds, as the database has them now. */
 export interface SearchDocs {
 	fact(id: string): Found | undefined;
 	chat(id: string): { title: string; at: number } | undefined;
+	note(id: string): MemoryNote | null;
+	summary(id: string): MemoryRunningSummary | null;
 }
+
+/** A running note or a session's summary that matches. */
+export type FoundNote =
+	| { type: "note"; note: MemoryNote }
+	| { type: "summary"; summary: MemoryRunningSummary };
+
+/** What a search of the notes asks: of a conversation search's request, what applies to them. */
+export type NotesQuery = Pick<
+	MemorySearchRequest,
+	"q" | "also" | "project" | "device" | "since" | "until"
+>;
 
 const FACTS_SHOWN = 10;
 const CHATS_SHOWN = 20;
+const NOTES_SHOWN = 20;
 
 export interface Search {
 	/**
@@ -173,6 +189,11 @@ export interface Search {
 		request: MemorySearchRequest,
 		scope: () => SearchScope,
 	): Promise<MemoryAppSearchReply>;
+	/**
+	 * The running notes and summaries that match, the best first: of each only what `scope` shows of its conversation, asked
+	 * before the index and again for every result. Throws `IndexDown`.
+	 */
+	notes(request: NotesQuery, scope: () => SearchScope): Promise<FoundNote[]>;
 	/** Starts the index and its model. Never rejects. */
 	warm(): Promise<void>;
 }
@@ -198,16 +219,87 @@ export function createSearch(deps: {
 			.all()
 			.map((p) => p.id);
 
-	/** The facts and chats that match, for the owner. `words`: what to mark in a passage. */
+	async function notesFound(
+		docs: SearchDocs,
+		request: NotesQuery,
+		scope: () => SearchScope,
+	): Promise<FoundNote[]> {
+		const { q, also, device, since, until } = request;
+		const asked = narrowed(scope(), request.project);
+		const all = asked.projects ?? conversationProjects();
+		const { own } = asked;
+		// what only its own sender sees is asked for apart, so that the others' matches do not crowd it out
+		const mine = all.filter((id) => own?.projects.includes(id));
+		const open = all.filter((id) => !mine.includes(id));
+		const ask = async (projects: string[], of: string | undefined) =>
+			projects.length === 0
+				? []
+				: ((
+						await client.call({
+							op: "search",
+							q,
+							also,
+							filter: {
+								projects: projects.map(notesDocs),
+								device: of,
+								since,
+								until,
+							},
+						})
+					).hits ?? []);
+		const lists = [await ask(open, device)];
+		if (own && (device === undefined || device === own.device))
+			lists.push(await ask(mine, own.device));
+		// again, as things are at the moment of the answer
+		const now = narrowed(scope(), request.project);
+		const going = deps.going();
+		const seen = new Set<string>();
+		return interleave(lists).flatMap((hit): FoundNote[] => {
+			if (seen.has(hit.session)) return [];
+			seen.add(hit.session);
+			const id = docId(hit.session);
+			const note = hit.session.startsWith("note_") ? docs.note(id) : null;
+			const summary = note ? null : docs.summary(id);
+			const found = note ?? summary;
+			if (
+				!found ||
+				going.has(found.session) ||
+				!showsFrom(now, found.project, found.device) ||
+				(device !== undefined && found.device !== device)
+			)
+				return [];
+			return note
+				? [{ type: "note", note }]
+				: [{ type: "summary", summary: summary as MemoryRunningSummary }];
+		});
+	}
+
+	/** The facts, chats and notes that match, for the owner. `words`: what to mark in a passage. */
 	async function extraHits(
 		docs: SearchDocs,
 		request: MemorySearchRequest,
 		words: string[],
+		scope: () => SearchScope,
 	): Promise<
-		Pick<MemoryAppSearchReply, "facts" | "chats" | "factsTotal" | "chatsTotal">
+		Pick<
+			MemoryAppSearchReply,
+			| "facts"
+			| "chats"
+			| "factsTotal"
+			| "chatsTotal"
+			| "notes"
+			| "summaries"
+			| "notesTotal"
+		>
 	> {
 		const { q, also, project, device, since, until, kind } = request;
-		if (kind !== undefined && kind !== "fact" && kind !== "chat") return {};
+		if (
+			kind !== undefined &&
+			kind !== "fact" &&
+			kind !== "chat" &&
+			kind !== "note"
+		)
+			return {};
 		const ask = async (of: string) =>
 			(
 				await client.call({
@@ -220,7 +312,7 @@ export function createSearch(deps: {
 
 		const facts: Found[] = [];
 		let factsTotal = 0;
-		if (kind !== "chat") {
+		if (kind === undefined || kind === "fact") {
 			const seen = new Set<string>();
 			for (const hit of await ask(FACT_DOCS)) {
 				if (seen.has(hit.session)) continue;
@@ -247,7 +339,8 @@ export function createSearch(deps: {
 
 		// a chat is of no project and of no computer
 		const chats = new Map<string, Passage[]>();
-		if (kind !== "fact" && project === undefined && device === undefined)
+		const chatsAsked = kind === undefined || kind === "chat";
+		if (chatsAsked && project === undefined && device === undefined)
 			for (const hit of await ask(CHAT_DOCS)) {
 				const passages = chats.get(hit.session) ?? [];
 				const passage = passageOf(hit.text, words);
@@ -270,11 +363,22 @@ export function createSearch(deps: {
 				? [{ chat: id, ...chat, best, more: more.slice(0, 20) }]
 				: [];
 		});
+		const written =
+			kind === undefined || kind === "note"
+				? await notesFound(docs, request, scope)
+				: [];
 		return {
 			facts,
 			factsTotal,
 			chats: found.slice(0, CHATS_SHOWN),
 			chatsTotal: found.length,
+			notes: written
+				.flatMap((n) => (n.type === "note" ? [n.note] : []))
+				.slice(0, NOTES_SHOWN),
+			summaries: written
+				.flatMap((n) => (n.type === "summary" ? [n.summary] : []))
+				.slice(0, NOTES_SHOWN),
+			notesTotal: written.length,
 		};
 	}
 
@@ -326,7 +430,10 @@ export function createSearch(deps: {
 				throw new IndexDown(client.down() ? "unreachable" : "starting");
 			const offset = offsetOf(request.cursor);
 			const { q, also, project, device, since, until } = request;
-			const only = request.kind === "fact" || request.kind === "chat";
+			const only =
+				request.kind === "fact" ||
+				request.kind === "chat" ||
+				request.kind === "note";
 			const kind = only ? undefined : (request.kind as MemoryKind | undefined);
 			const empty = { conversations: [], rebuilding: deps.rebuilding() };
 			const asked = scope();
@@ -378,7 +485,7 @@ export function createSearch(deps: {
 			];
 			const extra =
 				owner && deps.docs && offset === 0
-					? await extraHits(deps.docs, request, words)
+					? await extraHits(deps.docs, request, words, scope)
 					: {};
 
 			// a session resumed on a second computer is one conversation
@@ -428,6 +535,11 @@ export function createSearch(deps: {
 					: {}),
 				...(meaning ? { meaning } : {}),
 			};
+		},
+		async notes(request, scope) {
+			if (deps.ready && !deps.ready())
+				throw new IndexDown(client.down() ? "unreachable" : "starting");
+			return deps.docs ? notesFound(deps.docs, request, scope) : [];
 		},
 		async warm() {
 			await client.call({ op: "wake" }).catch(() => {});

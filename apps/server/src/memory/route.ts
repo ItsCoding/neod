@@ -7,6 +7,8 @@ import {
 	HelloRequest,
 	MEMORY_BODY_MAX,
 	type MemoryTimelineSettings,
+	type NotesReply,
+	NotesRequest,
 	type RememberReply,
 	RememberRequest,
 	type RowsReply,
@@ -35,10 +37,11 @@ import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Facts, factDevice } from "./facts/store.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
+import type { RunningNotes } from "./running/store.js";
 import { deviceScope, shownName, showsFrom } from "./search.js";
 import { summaryFor } from "./summary.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,summary,remember,mcp,activity,counts}`. Like
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,summary,remember,mcp,activity,counts}`. Like
 // `/mcp` it is served on the panel's own app only, never on the tunnel ingress app, and only when Caddy on loopback says the
 // request came in on the internal listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
@@ -49,6 +52,7 @@ const NAMES = [
 	"hello",
 	"answer",
 	"rows",
+	"notes",
 	"summary",
 	"remember",
 	"mcp",
@@ -140,6 +144,10 @@ export interface MemoryRouteDeps {
 	open(): boolean;
 	/** Whether the owner deleted this computer's conversation of this id. */
 	gone(device: string, session: string): boolean;
+	/** Whether this computer is to write running notes now. */
+	writesNotes(device: string): boolean;
+	/** Where its notes and summaries go. */
+	running: Pick<RunningNotes, "add">;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -246,6 +254,7 @@ export function registerMemoryRoute(
 			projects: heard,
 			...(others.length > 0 && { others }),
 			...(deps.counts.counting(device.id) && { countNo: true }),
+			...(deps.writesNotes(device.id) && { runningNotes: true }),
 		} satisfies HelloReply);
 	}
 
@@ -510,6 +519,80 @@ export function registerMemoryRoute(
 		}
 	}
 
+	/** A computer's running notes of one conversation and its summary. Its rows go first. */
+	async function notes(
+		body: unknown,
+		device: DeviceRow,
+		token: ApiTokenRow,
+		reply: FastifyReply,
+	) {
+		const request = NotesRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const { localId, session: external, yesAt, summary } = request.data;
+		const list = request.data.notes ?? [];
+		/** The session the notes are of, or the reply that ends the request. Asked again after every wait. */
+		const look = ():
+			| { session: typeof memorySession.$inferSelect; end?: never }
+			| { session?: never; end: FastifyReply } => {
+			const answered = (answer: NotesReply) => ({ end: reply.send(answer) });
+			const gate = projects.gate(device.id, localId);
+			// a full Yes only: nothing is noted of an "Only facts" folder
+			if (!gate.allowed || gate.store !== "keep")
+				return answered({
+					stop: true,
+					answer: gate.allowed ? "facts" : gate.answer,
+				});
+			if ((yesAt ?? null) !== gate.yesAt)
+				return { end: refuse(reply, 503, "later", 5) };
+			if (!devices.active(device.id) || !tokens.isActive(token.id))
+				return { end: refuse(reply, 403, "forbidden") };
+			if (deps.gone(device.id, external)) return answered({ gone: true });
+			if (!deps.writesNotes(device.id)) return answered({ off: true });
+			const session = db
+				.select()
+				.from(memorySession)
+				.where(
+					and(
+						eq(memorySession.projectId, gate.projectId),
+						eq(memorySession.externalId, external),
+						eq(memorySession.deviceId, device.id),
+					),
+				)
+				.get();
+			// not "later": that would hold back the rows it is waiting for
+			if (!session || session.rows === 0)
+				return { end: refuse(reply, 409, "no-conversation", 60) };
+			return { session };
+		};
+		let found = look();
+		if (!found.session) return found.end;
+		// the computer names rows by their ids; neod numbers them
+		const numbers = new Map<string, number>();
+		if (list.some((note) => note.first ?? note.last)) {
+			const { id, projectId, rows: count } = found.session;
+			const stored = await raw.read({ id, projectId }, 1, count);
+			for (const [at, row] of stored.entries()) numbers.set(row.uuid, at + 1);
+			// what was decided meanwhile holds
+			found = look();
+			if (!found.session) return found.end;
+		}
+		const numberOf = (row: string | undefined) =>
+			(row === undefined ? undefined : numbers.get(row)) ?? null;
+		const { id, projectId } = found.session;
+		return reply.send(
+			deps.running.add(
+				{ id, projectId, deviceId: device.id },
+				list.map((note) => ({
+					...note,
+					first: numberOf(note.first),
+					last: numberOf(note.last),
+				})),
+				summary,
+				"computer",
+			) satisfies NotesReply,
+		);
+	}
+
 	/** The guards, in this order, before the body is read. Returns the reply when the request is refused. */
 	function guard(name: Name, request: Authed, reply: FastifyReply) {
 		const listener = request.headers["x-neo-listener"];
@@ -615,6 +698,8 @@ export function registerMemoryRoute(
 						if (name === "counts")
 							return receiveCounts(deps, body, device, token, reply);
 						devices.seen(device.id);
+						if (name === "notes")
+							return await notes(body, device, token, reply);
 						if (name === "mcp") {
 							if (!deps.mcp) return refuse(reply, 404, "not-found");
 							reply.hijack();

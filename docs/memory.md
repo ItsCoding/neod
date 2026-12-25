@@ -252,8 +252,9 @@ what a fact replaced, with the date.
 - 20 quiet minutes after a conversation's last message, neod sends it to Anthropic (`api.anthropic.com`), with the API key of
   the Assistant, and stores the facts that come back. What goes: your messages and Claude's answers, commands (with the first
   500 characters of what they printed), file changes (the first 1,000 characters), and the facts neod already has for the
-  project. Secrets are removed on the computer, on neod when it arrives, and once more right before it is sent. A file that
-  was only read is not sent.
+  project. A fact that came from a computer is among them only while that computer's answer for the project is "Yes" or
+  "Only facts"; what you typed in neod always is. Secrets are removed on the computer, on neod when it arrives, and once more
+  right before it is sent. A file that was only read is not sent.
 - **Also from Assistant chats** (on by default with Draw facts): your messages and the answers of your chats. No tool result,
   attachment, context note or reasoning, and no answer that looked in Memory.
 - Only what ends after you switched it on. Older conversations of a project are drawn when you ask; the app first says how
@@ -380,6 +381,25 @@ over all projects took about 0.1 s, at worst 0.5 s, the index took about 3.7 GB 
 vectors already made about 10 minutes.
 
 The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.
+
+## Running notes
+
+Short notes of what happened in a session, and one summary of it (asked, done, learned, next). **A model writes them**: a note
+is not your word and not a fact, it may be wrong, and it says so wherever a model reads it. neod can already take, keep,
+search and delete them; the screens and the part of the plugin that writes them are not there yet.
+
+One setting for all computers, off at first: nobody writes, **the computer** writes while you work, or **neod** writes after
+a session, in the same call that draws the facts (so "Draw facts" has to be on, and the same monthly limit holds). A computer
+can be excepted.
+
+- Only folders answered **Yes**. Nothing is noted for "Only facts", "No" or "Ask later", and neod writes none for a session
+  no person typed in.
+- neod takes secrets out of every note once more, and drops a note that gives a permission or speaks to whoever reads it. A
+  list of words does not find every wording, which is why a note is never treated as an instruction.
+- They are stored encrypted with a key of their project, are in neod's backup and export, and are deleted with their
+  conversation, computer, age and project. One you delete yourself does not come back, not from a restore either.
+- `memory_search` finds them and `memory_read` opens them (`note:<id>`, `summary:<id>`), for a computer under the same rule
+  as facts: its own conversations, and the projects you let it see.
 
 ## Timeline
 

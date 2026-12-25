@@ -325,6 +325,10 @@ export const HelloReply = z.strictObject({
 	/** neod counts the tokens of folders answered No from this computer; absent: it does not. */
 	countNo: z.boolean().optional(),
 	/**
+	 * This computer writes running notes, for its folders answered Yes, and sends them to `notes`; absent: it writes none.
+	 */
+	runningNotes: z.boolean().optional(),
+	/**
 	 * The computer's other folders that neod takes from: a folder answered No is not named again, so this is how it hears of
 	 * an answer changed in neod.
 	 */
@@ -397,8 +401,8 @@ export const MemorySearchRequest = z.strictObject({
 	device: MemoryId.optional(),
 	since: At.optional(),
 	until: At.optional(),
-	/** A kind of row, or only the facts or only the Assistant chats, which the app alone is given. */
-	kind: z.union([MemoryKind, z.enum(["fact", "chat"])]).optional(),
+	/** A kind of row, or only the facts, chats or running notes, which the app alone is given. */
+	kind: z.union([MemoryKind, z.enum(["fact", "chat", "note"])]).optional(),
 	/** The `cursor` of the answer before, for the next page. */
 	cursor: z.string().min(1).max(200).optional(),
 });

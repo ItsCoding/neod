@@ -1,4 +1,4 @@
-import type { MemoryViewRow } from "@neo/shared";
+import { fencedMemory, type MemoryViewRow } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { drawCalls } from "./input.js";
 import type { DrawCall, KnownFact } from "./types.js";
@@ -26,6 +26,16 @@ const size = (call: DrawCall) =>
 	JSON.stringify(call.rows).length + JSON.stringify(call.known).length;
 
 describe("what a call gets", () => {
+	// stored by an older neod, or before the second pass knew of them
+	test("never neod's own notes", () => {
+		const list = [
+			row("message", fencedMemory("a1", ["p1"], ["MARKERnote"])),
+			row("message", "use tabs"),
+		];
+		const got = drawCalls(list, [], { interactive: true });
+		expect(rows(got).map((r) => r.text)).toEqual(["use tabs"]);
+	});
+
 	test("only a person's own message is the owner's", () => {
 		const list = [
 			row("message", "use tabs"),

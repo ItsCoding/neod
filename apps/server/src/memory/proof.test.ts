@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { chmod, cp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import {
 	memoryActivityKeyName,
 	memoryFactKeyName,
 	memoryKeyName,
+	memoryNoteKeyName,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -23,6 +24,8 @@ import {
 import { createStore } from "../assistant/store.js";
 import {
 	memoryFact,
+	memoryRunningNote,
+	memoryRunningSummary,
 	memorySession,
 	sealedSecret,
 	setting,
@@ -64,6 +67,87 @@ const NAMES = {
 	folder: "MARKERfolder7qzgrebe",
 	repository: "MARKERrepo7qzpetrel",
 };
+
+/** What a model wrote about the sessions of the project: notes and a summary, as a computer sends them. */
+const NOTES = {
+	noteTitle: "MARKERrntitle7qzpipit",
+	noteText: "MARKERrntext7qzlinnet",
+	noteFile: "MARKERrnfile7qzsiskin",
+	asked: "MARKERrnasked7qztwite",
+	done: "MARKERrndone7qzserin",
+	learned: "MARKERrnlearned7qzwagtail",
+	next: "MARKERrnnext7qzdipper",
+};
+
+/** Those of the project that stays. */
+const KEPT_NOTES: typeof NOTES = {
+	noteTitle: "a title that stays",
+	noteText: "a note that stays",
+	noteFile: "stays",
+	asked: "what stays",
+	done: "it stays",
+	learned: "what stayed",
+	next: "staying",
+};
+
+/** One note and a summary of a session, through the route. */
+async function sendNotes(
+	computer: { token: string },
+	folder: { localId: string; hello(): Promise<{ json(): unknown }> },
+	session: string,
+	text: typeof NOTES,
+) {
+	const heard = (await folder.hello()).json() as {
+		projects: { yesAt?: number }[];
+	};
+	const res = await app.post(
+		"notes",
+		{
+			v: 1,
+			localId: folder.localId,
+			session,
+			yesAt: heard.projects[0]?.yesAt,
+			notes: [
+				{
+					id: randomUUID(),
+					at: AT - 1000,
+					kind: "found",
+					title: text.noteTitle,
+					text: text.noteText,
+					files: [`src/${text.noteFile}.ts`],
+					first: "u1",
+				},
+			],
+			summary: {
+				id: randomUUID(),
+				at: AT - 1000,
+				asked: text.asked,
+				done: text.done,
+				learned: text.learned,
+				next: text.next,
+			},
+		},
+		computer.token,
+	);
+	expect(res.json()).toEqual({ stored: 2, known: 0, refused: 0 });
+}
+
+const notesOn = async () => {
+	await app.confirm();
+	await app.run("memory.runningNotes.set", { who: "computer" });
+};
+
+/** The notes and summaries of a project that the database holds. */
+const notesOf = (project: string) =>
+	[memoryRunningNote, memoryRunningSummary].flatMap((table) =>
+		app.h.db.select().from(table).where(eq(table.projectId, project)).all(),
+	);
+const noteKey = (project: string) =>
+	app.h.db
+		.select()
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, memoryNoteKeyName(project)))
+		.get();
 
 interface Place {
 	name: string;
@@ -224,10 +308,18 @@ async function send() {
 	const other = laptop.folder("keeps");
 	await other.answer("yes");
 	await other.send("ext-2", [message("k1", "a row that stays")], "stays");
+	await notesOn();
+	await sendNotes(laptop, folders[0].folder, "ext-1", NOTES);
+	await sendNotes(tower, folders[1].folder, "ext-9", NOTES);
+	await sendNotes(laptop, other, "ext-2", KEPT_NOTES);
 	const list = await app.get<MemoryProjectSummary[]>("memory.projects.list");
 	const project = list.find((p) => p.name === NAMES.name)?.id as string;
 	const kept = list.find((p) => p.name === "keeps")?.id as string;
 	await indexed();
+	// the notes and summaries are in the search index too
+	await expect
+		.poll(async () => (await inTheIndex(NOTES)).length)
+		.toBe(Object.keys(NOTES).length);
 	return { project, kept, laptop, folders };
 }
 
@@ -268,6 +360,12 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 	/** The sealed key, as the database holds it. */
 	const key = sealedKey(project)?.blob as string;
 	expect(key.length).toBeGreaterThan(40);
+	// the notes are there, sealed under a key of their own
+	expect(notesOf(project)).toHaveLength(4);
+	const sealedNotes = notesOf(project).map((row) => row.sealed);
+	const notesKey = noteKey(project)?.blob as string;
+	expect(notesKey.length).toBeGreaterThan(40);
+	expect((await databaseBytes()).includes(sealedNotes[0] as Buffer)).toBe(true);
 	// the search does find what is there: names and the title are readable in the database
 	expect(await found({ title: CONTENT.title, ...NAMES })).toEqual(
 		expect.arrayContaining([
@@ -285,11 +383,18 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 	await app.confirm();
 	await app.run("memory.storage.delete", { by: "project", project });
 
-	expect(await found(CONTENT)).toEqual([]);
+	expect(await found({ ...CONTENT, ...NOTES })).toEqual([]);
 	expect((await filesBelow(raw)).filter((f) => f.startsWith(project))).toEqual(
 		[],
 	);
 	expect(sealedKey(project)).toBeUndefined();
+	// no byte of a note is left: not a row, not its sealed bytes in a free page or the log, not its key
+	expect(notesOf(project)).toEqual([]);
+	expect(noteKey(project)).toBeUndefined();
+	const after_ = await databaseBytes();
+	for (const bytes of sealedNotes) expect(after_.includes(bytes)).toBe(false);
+	expect(after_.includes(notesKey)).toBe(false);
+	expect(after_.includes(memoryNoteKeyName(project))).toBe(false);
 	const database = Buffer.concat(
 		await Promise.all(
 			[dbPath, `${dbPath}-wal`].map(async (path) =>
@@ -311,9 +416,11 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 	await app.confirm();
 	await app.run("memory.projects.forget", { project });
 
-	expect(await found({ ...CONTENT, ...NAMES })).toEqual([]);
+	expect(await found({ ...CONTENT, ...NOTES, ...NAMES })).toEqual([]);
 	// what was not deleted is still there
 	expect(sealedKey(kept)).toBeDefined();
+	expect(notesOf(kept)).toHaveLength(2);
+	expect(noteKey(kept)).toBeDefined();
 	expect(
 		(await filesBelow(raw)).filter((f) => f.startsWith(kept)),
 	).toHaveLength(1);
@@ -515,6 +622,52 @@ test("deleting by computer and by age, and forgetting, leave no text in the sear
 	await app.run("memory.projects.forget", { project: project?.id as string });
 	expect(await inTheIndex(markers)).toEqual([]);
 }, 60_000);
+
+test.each([
+	[
+		"by computer",
+		(ids: { laptop: string }) => ({ by: "device", device: ids.laptop }),
+	],
+	["by age", () => ({ by: "age", months: 6 })],
+	["everything", () => ({ by: "everything" })],
+])(
+	"deleting %s takes the notes of what goes, and no other",
+	async (how, what) => {
+		const laptop = await app.computer("laptop");
+		const tower = await app.computer("tower");
+		const site = laptop.folder("site");
+		await site.answer("yes");
+		await site.send("ext-1", [message("u1", "a row", 400)]);
+		const other = tower.folder("other");
+		await other.answer("yes");
+		await other.send("ext-2", [message("u1", "a row")]);
+		await notesOn();
+		await sendNotes(laptop, site, "ext-1", NOTES);
+		await sendNotes(tower, other, "ext-2", KEPT_NOTES);
+		await expect
+			.poll(async () => (await inTheIndex(NOTES)).length)
+			.toBe(Object.keys(NOTES).length);
+		const stored = () =>
+			[memoryRunningNote, memoryRunningSummary].flatMap((table) =>
+				app.h.db.select().from(table).all(),
+			);
+		const of = (device: string) =>
+			stored().filter((r) => r.deviceId === device);
+		const gone = of(laptop.device).map((r) => r.sealed);
+		expect(gone).toHaveLength(2);
+
+		await app.confirm();
+		await app.run("memory.storage.delete", what({ laptop: laptop.device }));
+
+		expect(of(laptop.device)).toEqual([]);
+		expect(of(tower.device)).toHaveLength(how === "everything" ? 0 : 2);
+		const bytes = await databaseBytes();
+		for (const sealed of gone) expect(bytes.includes(sealed)).toBe(false);
+		// the markers stood in the deleted computer's notes alone
+		expect(await found(NOTES)).toEqual([]);
+	},
+	60_000,
+);
 
 /** What is made of conversations: facts with their history, what waits to be drawn, and a copy in an Assistant chat. */
 const DRAWN = {

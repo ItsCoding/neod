@@ -209,6 +209,7 @@ describe("searching conversations", () => {
 			clock: h.clock,
 			search: {
 				warm: async () => {},
+				notes: async () => [],
 				search: async (request, scope) => {
 					asked.push(request, scope());
 					return reply;
@@ -241,6 +242,9 @@ describe("searching conversations", () => {
 			clock: h.clock,
 			search: {
 				warm: async () => {},
+				notes: async () => {
+					throw new IndexDown("unreachable");
+				},
 				search: async () => {
 					throw new IndexDown("unreachable");
 				},

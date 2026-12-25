@@ -1,5 +1,5 @@
 import { type MemoryViewRow, removeSecrets } from "@neo/shared";
-import { cleanRow } from "../clean.js";
+import { cleanRow, withoutOwnNotes } from "../clean.js";
 import type { DrawCall, DrawRow, KnownFact } from "./types.js";
 
 // What of a session goes into the calls that draw its facts. Every row goes through the server's second pass once more
@@ -28,7 +28,9 @@ function clip(text: string, max: number): string {
 
 function itemOf(stored: MemoryViewRow, interactive: boolean): Item | null {
 	const { number, ...values } = stored;
-	const row = cleanRow(values, values.at);
+	const said = withoutOwnNotes(values);
+	if (!said) return null;
+	const row = cleanRow(said, values.at);
 	const { kind } = row;
 	switch (kind) {
 		case "read":

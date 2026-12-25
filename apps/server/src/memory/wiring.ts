@@ -94,6 +94,8 @@ import {
 	type MemoryRouteDeps,
 	registerMemoryRoute,
 } from "./route.js";
+import { createRunningApp, type RunningApp } from "./running/app.js";
+import { notesBy } from "./running/settings.js";
 import { createRunningNotes, type RunningNotes } from "./running/store.js";
 import { createSearch, type Search } from "./search.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
@@ -216,6 +218,8 @@ export interface Memory {
 	running: RunningNotes;
 	/** The owner deletes notes or summaries: also out of the search index and the Assistant's chats. */
 	deleteNotes(ids: string[]): void;
+	/** What the screens ask about running notes. */
+	runningApp: RunningApp;
 	/** The import of web chats. */
 	imports: ChatImports;
 	/** The Assistant's notes, kept as facts of no project. */
@@ -515,7 +519,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			places,
 			dirs,
 			model,
-			docs: createIndexDocs({ db, facts }),
+			docs: createIndexDocs({ db, facts, running }),
 			holds: deps.holds,
 			restoring: () => restore.pending(),
 			// the model is fetched only for a process that runs: a server without the unit downloads nothing
@@ -652,6 +656,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		model: drawModel,
 		clock,
 		pending,
+		running,
 		open,
 		deleted: () => deletedOf(decisions),
 		log,
@@ -773,6 +778,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 								.get();
 							return found;
 						},
+						note: running.get,
+						summary: running.summary,
 					},
 				})
 			: undefined;
@@ -781,6 +788,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		views,
 		search,
+		running,
 		timeline: activityViews.timeline,
 		days: () => ({
 			zone: activityViews.zone(),
@@ -788,6 +796,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		}),
 		clock,
 	});
+	/** The owner deletes notes: out of the database, the search index and the Assistant's chats. */
+	const deleteNotes = (ids: string[]) => {
+		scrubMemory(db, running.delete(ids));
+		leaveIndex();
+	};
 	const agentRights = createAgentRights(db, clock);
 	const changes = createMemoryChanges({ db, facts });
 	const weekAnswer = createWeekAnswer({
@@ -821,11 +834,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 		agentFiles,
 		agentRights,
 		running,
-		deleteNotes(ids) {
-			const projects = running.delete(ids);
-			scrubMemory(db, projects);
-			leaveIndex();
-		},
+		deleteNotes,
+		runningApp: createRunningApp({
+			db,
+			clock,
+			draws: () => readDrawSettings(db).on && drawModel.keyed(),
+			running,
+			deleteNotes,
+		}),
 		imports,
 		notes,
 		draw: { model: drawModel, queue },
@@ -917,6 +933,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 			pending,
 			open,
 			gone: decisions.gone,
+			writesNotes: (device) => notesBy(db, "computer", device),
+			running,
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,
