@@ -174,3 +174,32 @@ describe("the block menu inside a block", () => {
 		expect(selected()).toEqual(["second"]);
 	});
 });
+
+describe("the block menu's colour and alignment", () => {
+	it("colours and aligns the line it is about", async () => {
+		const { editor, rightClick } = await mount();
+		const submenu = (name: string) =>
+			fireEvent.keyDown(
+				within(screen.getByRole("menu")).getByRole("menuitem", { name }),
+				{ key: "ArrowRight" },
+			);
+		rightClick("Second line");
+		await screen.findByRole("menu");
+		submenu("Colour");
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Background blue" }),
+		);
+		rightClick("Second line");
+		await screen.findByRole("menu");
+		submenu("Alignment");
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: "Align right" }),
+		);
+		await waitFor(() =>
+			expect(editor.api.node([1, 0, 0, 1])?.[0]).toMatchObject({
+				textBg: "blue",
+				align: "right",
+			}),
+		);
+	});
+});

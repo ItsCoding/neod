@@ -1,0 +1,125 @@
+/* The fixed set of colours, for text, blocks and the swatches. Dark is the theme without the attribute. */
+:root {
+	--c-gray: #b4b4b4;
+	--c-brown: #d0a98c;
+	--c-orange: #ffa057;
+	--c-yellow: #f0cc4e;
+	--c-green: #5fd08c;
+	--c-blue: #74adff;
+	--c-purple: #c59bff;
+	--c-red: #ff8286;
+	--cb-gray: rgb(150 150 150 / 0.22);
+	--cb-brown: rgb(170 120 85 / 0.3);
+	--cb-orange: rgb(247 118 30 / 0.26);
+	--cb-yellow: rgb(226 184 20 / 0.26);
+	--cb-green: rgb(45 180 100 / 0.26);
+	--cb-blue: rgb(60 130 255 / 0.28);
+	--cb-purple: rgb(140 90 240 / 0.3);
+	--cb-red: rgb(240 70 80 / 0.28);
+}
+/* dark enough to be read on white and on its own tint */
+html[data-theme="light"] {
+	--c-gray: #5f5f5f;
+	--c-brown: #7a4f32;
+	--c-orange: #a84a00;
+	--c-yellow: #7a5c00;
+	--c-green: #156b3a;
+	--c-blue: #1556b8;
+	--c-purple: #6b32b8;
+	--c-red: #b3202a;
+	--cb-gray: rgb(120 120 120 / 0.16);
+	--cb-brown: rgb(150 100 65 / 0.18);
+	--cb-orange: rgb(247 118 30 / 0.18);
+	--cb-yellow: rgb(245 200 20 / 0.24);
+	--cb-green: rgb(45 180 100 / 0.18);
+	--cb-blue: rgb(60 130 255 / 0.16);
+	--cb-purple: rgb(140 90 240 / 0.16);
+	--cb-red: rgb(240 70 80 / 0.16);
+}
+
+[data-text-color="gray"] {
+	color: var(--c-gray);
+}
+[data-text-color="brown"] {
+	color: var(--c-brown);
+}
+[data-text-color="orange"] {
+	color: var(--c-orange);
+}
+[data-text-color="yellow"] {
+	color: var(--c-yellow);
+}
+[data-text-color="green"] {
+	color: var(--c-green);
+}
+[data-text-color="blue"] {
+	color: var(--c-blue);
+}
+[data-text-color="purple"] {
+	color: var(--c-purple);
+}
+[data-text-color="red"] {
+	color: var(--c-red);
+}
+
+[data-text-bg] {
+	border-radius: 3px;
+}
+[data-text-bg="gray"] {
+	background: var(--cb-gray);
+}
+[data-text-bg="brown"] {
+	background: var(--cb-brown);
+}
+[data-text-bg="orange"] {
+	background: var(--cb-orange);
+}
+[data-text-bg="yellow"] {
+	background: var(--cb-yellow);
+}
+[data-text-bg="green"] {
+	background: var(--cb-green);
+}
+[data-text-bg="blue"] {
+	background: var(--cb-blue);
+}
+[data-text-bg="purple"] {
+	background: var(--cb-purple);
+}
+[data-text-bg="red"] {
+	background: var(--cb-red);
+}
+
+[data-align="center"] {
+	text-align: center;
+}
+[data-align="right"] {
+	text-align: right;
+}
+[data-align="justify"] {
+	text-align: justify;
+}
+
+.nt-swatches {
+	display: grid;
+	grid-template-columns: repeat(5, 32px);
+	gap: 6px;
+	padding: 2px 4px 8px;
+}
+.nt-swatches button {
+	width: 32px;
+	height: 32px;
+	border: 1px solid var(--line-2, var(--line));
+	border-radius: 7px;
+	font-weight: 600;
+}
+.nt-swatches button[aria-pressed="true"] {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.nt-swatch-head {
+	padding: 4px 4px 4px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--fg-3, var(--fg));
+}

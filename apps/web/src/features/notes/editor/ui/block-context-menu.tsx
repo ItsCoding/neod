@@ -15,6 +15,11 @@ import { useCallback } from "react";
 import { selectBlockForMenu } from "@/features/notes/editor/block-menu-target";
 import { isOwnFileUrl } from "@/features/notes/editor/embed";
 import { useImageActions } from "@/features/notes/editor/image-actions";
+import {
+	ALIGNS,
+	setAlign,
+	setBlockColour,
+} from "@/features/notes/editor/text-style";
 import { setBlockType } from "@/features/notes/editor/transforms";
 import {
 	ContextMenu,
@@ -27,6 +32,10 @@ import {
 	ContextMenuSubTrigger,
 	ContextMenuTrigger,
 } from "@/features/notes/editor/ui/context-menu";
+import {
+	ALIGN_LOOKS,
+	Swatches,
+} from "@/features/notes/editor/ui/text-style-buttons";
 import { useIsTouchDevice } from "@/features/notes/editor/use-is-touch-device";
 
 /** The right-click menu of a block selection (delete, duplicate, turn into, indent, align). */
@@ -59,6 +68,12 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 		},
 		[editor],
 	);
+
+	const selectedPaths = () =>
+		editor
+			.getApi(BlockSelectionPlugin)
+			.blockSelection.getNodes()
+			.map(([, path]) => path);
 
 	// Around the page inside what opens the menu, so that it is asked first.
 	const page = (
@@ -192,6 +207,30 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 								>
 									Blockquote
 								</ContextMenuItem>
+							</ContextMenuSubContent>
+						</ContextMenuSub>
+						<ContextMenuSub>
+							<ContextMenuSubTrigger>Colour</ContextMenuSubTrigger>
+							<ContextMenuSubContent className="w-auto p-2">
+								<Swatches
+									onPick={(kind, colour) => {
+										setBlockColour(editor, kind, colour, selectedPaths());
+										api.blockMenu.hide();
+									}}
+								/>
+							</ContextMenuSubContent>
+						</ContextMenuSub>
+						<ContextMenuSub>
+							<ContextMenuSubTrigger>Alignment</ContextMenuSubTrigger>
+							<ContextMenuSubContent className="w-48">
+								{ALIGNS.map((align) => (
+									<ContextMenuItem
+										key={align}
+										onClick={() => setAlign(editor, align, selectedPaths())}
+									>
+										{ALIGN_LOOKS[align].name}
+									</ContextMenuItem>
+								))}
 							</ContextMenuSubContent>
 						</ContextMenuSub>
 					</ContextMenuGroup>
