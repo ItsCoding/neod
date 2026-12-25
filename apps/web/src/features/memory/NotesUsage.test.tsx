@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
+import { passesAxe } from "./axe-check";
 import { computer, NOW } from "./fixtures";
 import { NotesUsageCard } from "./NotesUsage";
 import { type Api, makeApi } from "./test-utils";
@@ -115,4 +116,11 @@ describe("what running notes used", () => {
 			await screen.findByText("What running notes used cannot be read"),
 		).toBeTruthy();
 	});
+});
+
+test("passes axe", async () => {
+	api.memory.runningNotes.usage.query.mockResolvedValue(usage());
+	show();
+	await screen.findByRole("table");
+	await passesAxe();
 });

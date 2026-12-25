@@ -29,6 +29,7 @@ import { plural } from "./model";
 import { memoryKeys, useImportStatus, useProjects } from "./queries";
 import { visible } from "./safe-text";
 import { useDeleteSize } from "./use-facts-going";
+import { useFocusBack } from "./use-focus-back";
 
 // Web chats from a ZIP: choose it, say where the chats belong, see what came in, and take it away again. The monthly
 // reminder, off at first.
@@ -311,6 +312,7 @@ function Imported({ source }: { source: MemoryChatSource }) {
 	const what = { by: "device" as const, device: MEMORY_IMPORT_DEVICE[source] };
 	const size = useDeleteSize(what).data;
 	const [asked, setAsked] = useState(false);
+	useFocusBack(asked);
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	if (!size || size.sessions === 0) return null;

@@ -3,6 +3,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
+import { passesAxe } from "./axe-check";
 import { resetChatUpload, uploadChats } from "./chat-upload";
 import { NOW, project } from "./fixtures";
 import { type Api, makeApi, renderMemory } from "./test-utils";
@@ -252,4 +253,14 @@ describe("how it went", () => {
 			}),
 		);
 	});
+});
+
+test("passes axe: the window over what is in the file, and the page", async () => {
+	api.memory.imports.status.query.mockResolvedValue(ready);
+	renderMemory("/memory/import");
+	await screen.findByRole("dialog", { name: "Import ChatGPT chats" });
+	await passesAxe();
+	await userEvent.keyboard("{Escape}");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	await passesAxe();
 });
