@@ -1,4 +1,9 @@
-import type { MemoryProjectComputer, MemoryProjectDetail } from "@neo/shared";
+import type {
+	MemoryDeleteSize,
+	MemoryPageChoice,
+	MemoryProjectComputer,
+	MemoryProjectDetail,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -207,14 +212,22 @@ export function ProjectPage({ id }: { id: string }) {
 			? `${alsoGoes} ${KEEPS_SENDING}`
 			: alsoGoes,
 	});
-	const remove = (devicesOnly?: string[]) => async () => {
-		await trpcClient.memory.storage.delete.mutate({
-			by: "project",
-			project: id,
-			...(devicesOnly ? { devices: devicesOnly } : {}),
-		});
-		void refresh();
-	};
+	const pageCounts = (size: MemoryDeleteSize | undefined) => ({
+		paragraphs: size?.paragraphs,
+		pages: size?.pages,
+		mine: size?.mine,
+		taken: size?.taken,
+	});
+	const remove =
+		(devicesOnly?: string[]) => async (choice?: MemoryPageChoice) => {
+			await trpcClient.memory.storage.delete.mutate({
+				by: "project",
+				project: id,
+				...(devicesOnly ? { devices: devicesOnly } : {}),
+				...choice,
+			});
+			void refresh();
+		};
 	const deleted = (size: { sessions: number; facts?: number }) => () => {
 		setOpen(undefined);
 		toast(deletedWords(size), { kind: "success" });
@@ -535,6 +548,7 @@ export function ProjectPage({ id }: { id: string }) {
 									: { facts: pendingSize.facts })}
 								notes={pendingSize?.notes}
 								summaries={pendingSize?.summaries}
+								{...pageCounts(pendingSize)}
 								run={remove(open.devices)}
 								onClose={() => setOpen(undefined)}
 								onDone={deleted({
@@ -554,6 +568,8 @@ export function ProjectPage({ id }: { id: string }) {
 						: { facts: wholeSize.facts, whole: true })}
 					notes={wholeSize?.notes}
 					summaries={wholeSize?.summaries}
+					{...pageCounts(wholeSize)}
+					choose
 					run={remove()}
 					onClose={() => setOpen(undefined)}
 					onDone={deleted({
@@ -566,7 +582,10 @@ export function ProjectPage({ id }: { id: string }) {
 				<ForgetDialog
 					name={visible(project.name)}
 					facts={factsGoing}
-					run={() => trpcClient.memory.projects.forget.mutate({ project: id })}
+					{...pageCounts(wholeSize)}
+					run={(choice) =>
+						trpcClient.memory.projects.forget.mutate({ project: id, ...choice })
+					}
 					onClose={() => setOpen(undefined)}
 					onDone={() => {
 						toast(`Forgot ${project.name}`, { kind: "success" });

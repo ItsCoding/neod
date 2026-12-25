@@ -798,3 +798,6 @@
 	border-top: 1px solid var(--line);
 	font-size: 12.5px;
 }
+.mm-choices {
+	margin: 8px 0;
+}

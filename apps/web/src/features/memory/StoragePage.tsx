@@ -698,6 +698,10 @@ function Cards({
 					bytes={open.size.bytes}
 					notes={open.size.notes}
 					summaries={open.size.summaries}
+					paragraphs={open.size.paragraphs}
+					pages={open.size.pages}
+					mine={open.size.mine}
+					taken={open.size.taken}
 					note="They are older than that and are deleted now."
 					run={() => setKeep(open.months)}
 					onClose={() => setOpen(undefined)}
@@ -717,7 +721,13 @@ function Cards({
 					whole={open.what.by === "project"}
 					note={noteOf[open.what.by]}
 					typed={open.what.by === "everything"}
-					run={() => trpcClient.memory.storage.delete.mutate(open.what)}
+					choose={
+						open.what.by === "everything" ||
+						(open.what.by === "project" && !open.what.devices)
+					}
+					run={(choice) =>
+						trpcClient.memory.storage.delete.mutate({ ...open.what, ...choice })
+					}
 					onClose={() => setOpen(undefined)}
 					onDone={() => {
 						setOpen(undefined);

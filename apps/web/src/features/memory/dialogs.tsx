@@ -1,3 +1,4 @@
+import type { MemoryPageChoice } from "@neo/shared";
 import { type ReactNode, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -7,6 +8,12 @@ import { Input } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { memorySize, plural } from "./model";
+import {
+	PageChoices,
+	type PageCounts,
+	PagesLine,
+	usePageChoice,
+} from "./pages/delete-pages";
 
 /** Said before every deletion: what is still there afterwards, and for how long. */
 export const BACKUP_NOTE =
@@ -63,6 +70,11 @@ export function DeleteDialog({
 	facts,
 	notes = 0,
 	summaries = 0,
+	paragraphs,
+	pages,
+	mine,
+	taken,
+	choose = false,
 	whole,
 	note,
 	typed,
@@ -78,16 +90,25 @@ export function DeleteDialog({
 	/** The running and imported notes and summaries that go with them. */
 	notes?: number;
 	summaries?: number;
+	/** What of the written pages goes, as neod counts it. */
+	paragraphs?: number;
+	pages?: number;
+	mine?: number;
+	taken?: number;
+	/** The whole of a project or everything goes: the owner chooses about their own words. */
+	choose?: boolean;
 	/** The deletion takes a whole project, so also what the owner wrote about it. */
 	whole?: boolean;
 	note?: string;
 	typed?: boolean;
-	run: () => Promise<unknown>;
+	run: (choice: MemoryPageChoice) => Promise<unknown>;
 	onClose: () => void;
 	onDone?: () => void;
 }) {
 	const [word, setWord] = useState("");
-	const { busy, error, go } = useFinal(run, onDone);
+	const counts: PageCounts = { paragraphs, pages, mine, taken };
+	const choice = usePageChoice(counts, choose);
+	const { busy, error, go } = useFinal(() => run(choice.choice), onDone);
 	const written = notes > 0 || summaries > 0;
 	/** No conversation goes, only what was made or written of them. */
 	const without = sessions === 0 && (Boolean(facts) || written);
@@ -153,7 +174,9 @@ export function DeleteDialog({
 					<Icon name="search" size="sm" />
 					<span>Their part of the search index</span>
 				</li>
+				<PagesLine counts={counts} />
 			</ul>
+			<PageChoices counts={counts} choose={choose} state={choice} />
 			{facts !== undefined && !whole ? (
 				<p className="mm-p">
 					What you wrote in neod or asked it to remember stays.
@@ -183,6 +206,10 @@ export function DeleteDialog({
 export function ForgetDialog({
 	name,
 	facts,
+	paragraphs,
+	pages,
+	mine,
+	taken,
 	run,
 	onClose,
 	onDone,
@@ -190,11 +217,18 @@ export function ForgetDialog({
 	name: string;
 	/** How many facts neod holds about it, where it says. */
 	facts?: number;
-	run: () => Promise<unknown>;
+	/** What of the written pages goes, as neod counts it. */
+	paragraphs?: number;
+	pages?: number;
+	mine?: number;
+	taken?: number;
+	run: (choice: MemoryPageChoice) => Promise<unknown>;
 	onClose: () => void;
 	onDone: () => void;
 }) {
-	const { busy, error, go } = useFinal(run, onDone);
+	const counts: PageCounts = { paragraphs, pages, mine, taken };
+	const choice = usePageChoice(counts, true);
+	const { busy, error, go } = useFinal(() => run(choice.choice), onDone);
 	return (
 		<Dialog
 			open
@@ -225,6 +259,12 @@ export function ForgetDialog({
 				its name, its folder and every answer. The computers ask again the next
 				time it is opened. A “No on all computers” is gone too.
 			</p>
+			{counts.paragraphs ? (
+				<ul className="mm-goes">
+					<PagesLine counts={counts} />
+				</ul>
+			) : null}
+			<PageChoices counts={counts} choose state={choice} />
 			<p className="mm-p">{ALSO_GOES.project}</p>
 			<p className="mm-p">
 				Older encrypted backups still contain it until those backups expire.
