@@ -16,6 +16,7 @@ import {
 	NotesDbPlanTypeInput,
 	NotesDbQuickAddInput,
 	NotesDbRangeInput,
+	NotesDbReminderTimeInput,
 	NotesDbRestoreVersionInput,
 	NotesDbTickInput,
 	NotesDbTodosInput,
@@ -53,6 +54,11 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		const notes = of(ctx);
 		await notes.databases.warm(id);
 		return notes;
+	};
+	const reminders = (ctx: Context) => {
+		const found = notesOf(ctx).reminders;
+		if (!found) throw new NeoError("UNAVAILABLE", "Reminders are not set up");
+		return found;
 	};
 	const device = (ctx: Context) =>
 		(ctx.session as { deviceId: string }).deviceId;
@@ -160,6 +166,16 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		todos: authedProcedure
 			.input(NotesDbTodosInput)
 			.query(({ ctx, input }) => of(ctx).databases.todos(input)),
+
+		reminders: authedProcedure.query(({ ctx }) => reminders(ctx).status()),
+
+		setReminderTime: authedProcedure
+			.input(NotesDbReminderTimeInput)
+			.mutation(({ ctx, input }) => {
+				const status = reminders(ctx).setDayTime(input.time);
+				audit(ctx, "reminderTime", "notes");
+				return status;
+			}),
 
 		// A word, without a value: the to-dos may be others now. Also once at the start, for what a device missed.
 		todosChanged: authedProcedure.subscription(async function* ({

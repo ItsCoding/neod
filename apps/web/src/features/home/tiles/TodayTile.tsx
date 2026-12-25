@@ -28,6 +28,8 @@ import { type ToastFn, useToast } from "@/components/ui/toast";
 import { viewOnlyOf } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
 import { newDbId } from "@/features/notes/db/ids";
+import { ReminderSigns } from "@/features/notes/db/ReminderSigns";
+import { repeatedWords } from "@/features/notes/db/repeated";
 import { errorText, trpcCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { TileHead, TileLoading } from "./parts";
@@ -175,6 +177,7 @@ const keyOf = (item: NotesDbTodo) => `${item.databaseId}:${item.entryId}`;
 /** Ticks it and says so, with an Undo that gives back exactly what was there. */
 async function tickOff(
 	item: NotesDbTodo,
+	timeZone: string,
 	client: QueryClient,
 	toast: ToastFn,
 	undone: () => void,
@@ -203,7 +206,8 @@ async function tickOff(
 			await reread(client);
 			undone();
 		};
-		toast(`Done: ${item.title}`, {
+		const next = repeatedWords(done.repeated, timeZone);
+		toast(next ? `Done: ${item.title}. ${next}` : `Done: ${item.title}`, {
 			kind: "success",
 			duration: UNDO_MS,
 			...(done.inverses.length > 0
@@ -247,11 +251,12 @@ function Row({
 				}}
 			/>
 			<NavLink
-				href={`/notes/${item.pageId ?? item.databaseId}`}
+				href={`/notes/${item.databaseId}?entry=${item.entryId}`}
 				className="hm-rn"
 			>
 				{item.title}
 			</NavLink>
+			<ReminderSigns value={item.reminder} />
 			<span className="hm-rs hm-today-list">{item.list}</span>
 			{when ? (
 				<span className={clsx("hm-rs", group === "overdue" && "is-error")}>
@@ -373,7 +378,7 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 		const boxes = [...(body.current?.querySelectorAll(".hm-tick") ?? [])];
 		const at = boxes.indexOf(document.activeElement as Element);
 		setTicking((set) => new Set(set).add(key));
-		await tickOff(item, client, toast, () => setRefocus(key));
+		await tickOff(item, todos.timeZone, client, toast, () => setRefocus(key));
 		// Also after a failure: the list or the entry may be gone.
 		await reread(client);
 		setTicking((set) => new Set([...set].filter((k) => k !== key)));

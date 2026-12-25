@@ -1,3 +1,4 @@
+import { asReminder } from "./notes-db-reminder.js";
 import {
 	type DbColumn,
 	DbDay,
@@ -163,7 +164,8 @@ const texts = (value: unknown): string[] =>
  * Operators: empty, notEmpty for every column. Text, link, title, status, page, thing: is, isNot, contains, notContains
  * (page and thing: is/isNot take a page id or "kind:id"). Number: is, isNot, gt, gte, lt, lte. Checkbox: is. Choice:
  * is, isNot with one id or several. Several choices: contains, notContains. File: contains. Date: on, before, after,
- * between ([first, last]), today, tomorrow, yesterday, next7 (the 7 days after today), last7, overdue.
+ * between ([first, last]), today, tomorrow, yesterday, next7 (the 7 days after today), last7, overdue. Reminder: is, isNot
+ * with "reminder" or "repeat".
  */
 function predicate(
 	schema: DbSchema,
@@ -212,6 +214,13 @@ function predicate(
 		return (e) => (rawValue(e, column) === true) === value;
 	}
 	if (type === "date") return datePredicate(column, op, value, ctx, dayOf);
+	if (type === "reminder") {
+		const key =
+			value === "reminder" ? "remind" : value === "repeat" ? "repeat" : null;
+		if (!key) return null;
+		const has: Predicate = (e) => !!asReminder(rawValue(e, column))?.[key];
+		return op === "is" ? has : op === "isNot" ? not(has) : null;
+	}
 	if (type === "choice" || type === "choices") {
 		const wanted = new Set(texts(value));
 		if (!wanted.size) return null;

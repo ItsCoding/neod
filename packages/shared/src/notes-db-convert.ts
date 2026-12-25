@@ -79,7 +79,7 @@ export function convertValue(
 	switch (to.type) {
 		case "text":
 			// Files and things keep only their names.
-			return done(text, from.type === "file" || from.type === "thing");
+			return done(text, ["file", "thing", "reminder"].includes(from.type));
 		case "link":
 			return linkHref(text) && PLAIN_TEXT.test(text) ? done(text) : nothing;
 		case "number": {

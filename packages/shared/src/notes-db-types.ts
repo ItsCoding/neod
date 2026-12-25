@@ -49,6 +49,7 @@ export const NOTES_DB_COLUMN_TYPES = [
 	"page",
 	"thing",
 	"status",
+	"reminder",
 ] as const;
 export type KnownColumnType = (typeof NOTES_DB_COLUMN_TYPES)[number];
 
@@ -425,6 +426,54 @@ export const DbDateValue = z.union([
 export type DbDateValue =
 	| { time: false; start: string; end?: string }
 	| { time: true; start: number; end?: number };
+
+/** When a reminder is sent: so many minutes before the due time, a day before it, or at a chosen instant. */
+const DbRemind = z.union([
+	z.looseObject({
+		before: z.union([
+			z.literal(0),
+			z.literal(10),
+			z.literal(60),
+			z.literal("day"),
+		]),
+	}),
+	z.looseObject({ at: Instant }),
+]);
+export type DbRemind = { before: 0 | 10 | 60 | "day" } | { at: number };
+
+export const DbRepeat = z.looseObject({
+	every: z.enum(["day", "week", "month", "year"]),
+	/** Weekdays of a weekly rule, 1 is Monday; none: the weekday of the due date. */
+	days: z.array(z.number().int().min(1).max(7)).max(7).optional(),
+	/** The day of the month that is wanted: a shorter month takes its last day. */
+	day: z.number().int().min(1).max(31).optional(),
+	/** From the due date, or from the day it was done. */
+	from: z.enum(["due", "done"]),
+	until: DbDay.optional(),
+	/** The time of day that is wanted, kept while a night that does not have it moved the due time. */
+	time: z
+		.string()
+		.regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+		.optional(),
+});
+export interface DbRepeat {
+	every: "day" | "week" | "month" | "year";
+	days?: number[];
+	day?: number;
+	from: "due" | "done";
+	until?: string;
+	time?: string;
+}
+
+/** The value of a cell of a reminder column. Parts it does not know are kept. */
+export const DbReminderValue = z.looseObject({
+	remind: DbRemind.optional(),
+	repeat: DbRepeat.optional(),
+});
+export interface DbReminderValue {
+	remind?: DbRemind;
+	repeat?: DbRepeat;
+}
 
 export const DbFileRef = z.strictObject({
 	fileId: NoteFileId,

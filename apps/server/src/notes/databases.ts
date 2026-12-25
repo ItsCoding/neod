@@ -17,6 +17,7 @@ import {
 	dayOfInstant,
 	dbDone,
 	dbDueColumn,
+	dbReminderColumn,
 	dbState,
 	entriesInRange,
 	entriesNeeded,
@@ -56,6 +57,7 @@ import {
 	type NotesDbQuickAddInput,
 	type NotesDbRange,
 	type NotesDbRangeInput,
+	type NotesDbRepeated,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTemplate,
@@ -95,6 +97,8 @@ import type { Attachments, FileCopies } from "./attachments.js";
 import { attachmentIdsOf } from "./backup-format.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
+import type { Reminders } from "./db-reminders.js";
+import { makeRepeats } from "./db-repeat.js";
 import {
 	createDbTodos,
 	LAST_LIST_KEY,
@@ -360,6 +364,20 @@ interface EntryRow {
 	page_id: string | null;
 }
 
+/** More changed entries than this, and the reminders look at the whole database. */
+const FOLLOW_EACH = 100;
+
+/** What of a schema decides which entries remind, and when. */
+const remindingOf = (schema: DbSchema): string => {
+	const done = dbDone(schema);
+	return [
+		done.ok ? done.column.id : "",
+		done.ok ? (done.option ?? "") : "",
+		dbDueColumn(schema)?.id,
+		dbReminderColumn(schema)?.id,
+	].join(" ");
+};
+
 const fail = (code: NeoError["code"], message: string): never => {
 	throw new NeoError(code, message);
 };
@@ -454,6 +472,8 @@ export function createNoteDatabases(deps: {
 	onError?: (what: string, error: unknown) => void;
 	/** The server's zone: it says which day is today, the same for lists, calendar and Today. */
 	timeZone?: string;
+	/** Told of every change of entries, inside its transaction. */
+	reminders?: Pick<Reminders, "follow">;
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
 	const timeZone =
@@ -1050,6 +1070,27 @@ export function createNoteDatabases(deps: {
 			);
 		let { state, inverses } = done;
 		const { touched } = done;
+		// A tick of something that repeats makes the next one, as part of this change. An undo or redo names it itself.
+		let repeated: NotesDbRepeated[] = [];
+		if (!undo && !restore) {
+			const made = makeRepeats({
+				databaseId: id,
+				commands,
+				before: loaded.entries,
+				beforeDone: dbDone(loaded.schema),
+				state,
+				touched: touched.entries,
+				now,
+				timeZone,
+			});
+			repeated = made.repeated;
+			state = made.state;
+			inverses = [...made.inverses, ...inverses];
+			touched.entries = [
+				...new Set([...touched.entries, ...made.touched.entries]),
+			];
+			touched.changes.push(...made.touched.changes);
+		}
 		let renumbered: DbRenumbered | undefined;
 		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
 		const grown = touched.entries.some((entryId) => {
@@ -1102,6 +1143,7 @@ export function createNoteDatabases(deps: {
 			skipped: done.skipped,
 			entries,
 			gone,
+			...(repeated.length ? { repeated } : {}),
 			...(touched.schema ? { schema: state.schema } : {}),
 			...(tooMany ? { reload: true as const } : {}),
 			...(renumbered ? { renumbered } : {}),
@@ -1235,6 +1277,16 @@ export function createNoteDatabases(deps: {
 					),
 				})
 				.run();
+			if (changed)
+				deps.reminders?.follow(
+					id,
+					// Another done, due or reminder column says anew which entries remind.
+					(touched.schema &&
+						remindingOf(loaded.schema) !== remindingOf(state.schema)) ||
+						touched.entries.length > FOLLOW_EACH
+						? "all"
+						: touched.entries,
+				);
 			return followPages(id, pagesAsMade ? [] : changes, forGood);
 		})();
 

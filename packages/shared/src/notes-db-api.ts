@@ -10,6 +10,7 @@ import {
 	type DbEntry,
 	DbFilter,
 	type DbOption,
+	type DbReminderValue,
 	type DbSchema,
 	DbSort,
 	type JsonValue,
@@ -42,7 +43,7 @@ export const NOTES_DB_TEMPLATES: readonly {
 	{
 		id: "todo",
 		name: "To-do list",
-		description: "Done and due date. Shows what is left to do.",
+		description: "Done, due date and reminder. Shows what is left to do.",
 	},
 	{
 		id: "board",
@@ -88,11 +89,16 @@ export function notesDbTemplate(
 		case "todo": {
 			const done = column("Done", "checkbox");
 			const due = column("Due", "date");
+			const reminder = column("Reminder", "reminder");
 			return {
 				titleName: "Name",
-				columns: [done, due],
+				columns: [done, due, reminder],
 				views: [{ ...table("To do"), kind: "todo" }, table("All")],
-				roles: { done: { column: done.id }, due: { column: due.id } },
+				roles: {
+					done: { column: done.id },
+					due: { column: due.id },
+					reminder: { column: reminder.id },
+				},
 			};
 		}
 		case "board": {
@@ -367,7 +373,35 @@ export const NotesDbDiscardListInput = z.object({
 });
 export type NotesDbDiscardListInput = z.infer<typeof NotesDbDiscardListInput>;
 
+/** `notes.db.setReminderTime`: the time a date without a time counts as, "09:00". */
+export const NotesDbReminderTimeInput = z.object({
+	time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Not a time of day"),
+});
+export type NotesDbReminderTimeInput = z.infer<typeof NotesDbReminderTimeInput>;
+
 // --- what comes back --------------------------------------------------------------------------------------------------
+
+/** `notes.db.reminders`, and what `notes.db.setReminderTime` gives back. */
+export interface NotesDbReminders {
+	/** The time a date without a time counts as. */
+	dayTime: string;
+	/** Devices that get push messages; with none, no reminder can reach anybody. */
+	devices: number;
+	/** The switch of reminders in Settings > Notifications. */
+	on: boolean;
+	/** The server's zone. */
+	timeZone: string;
+}
+
+/** A repeating entry that was ticked by the request, and what came of it. */
+export interface NotesDbRepeated {
+	/** The one that was ticked. */
+	entryId: string;
+	/** The next one, made in the same change; null when there is none. */
+	next: { entryId: string; title: string; due: DbDateValue } | null;
+	/** With no next one: its rule is over ("That was the last one."), or the database is full. */
+	why?: "until" | "full";
+}
 
 /** `notes.db.get` */
 export interface NotesDbInfo {
@@ -443,6 +477,8 @@ export interface NotesDbTodo {
 	overdueDays: number;
 	/** The entry's page, when it has one that is not in the trash. */
 	pageId: string | null;
+	/** What the cell of the list's reminder column holds: for the bell and repeat signs. */
+	reminder?: DbReminderValue;
 }
 
 /** `notes.db.todos`: over all to-do lists, what is not done and has a date. */
@@ -496,6 +532,8 @@ export interface NotesDbApplied {
 	entries: DbEntry[];
 	/** Entries the request named or changed that are not there at all any more. */
 	gone: string[];
+	/** Repeating entries the request ticked. The next ones are in `entries`, and `inverses` take them back too. */
+	repeated?: NotesDbRepeated[];
 	/** The own order got new keys: for commands kept that name old ones (`renumberCommands`). */
 	renumbered?: DbRenumbered;
 	/** Only when the columns, views or roles changed. */

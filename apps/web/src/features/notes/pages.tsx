@@ -8,6 +8,11 @@ const NotesPage = lazyRouteComponent(() => import("./NotesPage"), "NotesPage");
 const noteIdOf = (id: string | undefined) =>
 	id !== undefined && /^[a-z0-9]{12}$/.test(id) ? id : undefined;
 
+/** `?entry=<id>` on a database's address: that entry opens in the panel (a reminder's message, the Today tile). */
+const entryOf = (search: Record<string, unknown>) => ({
+	entry: typeof search.entry === "string" ? noteIdOf(search.entry) : undefined,
+});
+
 // Notes: one window; a page inside it is `/notes/<id>` (a deep link opens it, opening another page moves the same window).
 export const notesPages: AnyPageDef[] = [
 	definePage({
@@ -23,6 +28,9 @@ export const notesPages: AnyPageDef[] = [
 		windowKey: () => "notes",
 		title: () => "Notes",
 		parent: () => "/notes",
-		render: ({ params }) => <NotesPage id={noteIdOf(params.id)} />,
+		validateSearch: entryOf,
+		render: ({ params, search }) => (
+			<NotesPage entry={search.entry} id={noteIdOf(params.id)} />
+		),
 	}),
 ];

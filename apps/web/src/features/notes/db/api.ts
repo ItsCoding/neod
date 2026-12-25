@@ -24,6 +24,8 @@ import type {
 	NotesDbPlanTypeInput,
 	NotesDbRange,
 	NotesDbRangeInput,
+	NotesDbReminders,
+	NotesDbReminderTimeInput,
 	NotesDbRestored,
 	NotesDbRestoreVersionInput,
 	NotesDbTickInput,
@@ -70,6 +72,9 @@ export type NotesDbApi = {
 	/** Ticks or unticks an entry of a to-do list; answered as `change`. */
 	tick(input: NotesDbTickInput): Promise<NotesDbApplied>;
 	planType(input: NotesDbPlanTypeInput): Promise<NotesDbTypePlan>;
+	/** What reminders go by: the time for dates without one, and whether anybody can get them. */
+	reminders(): Promise<NotesDbReminders>;
+	setReminderTime(input: NotesDbReminderTimeInput): Promise<NotesDbReminders>;
 	/** The entry's page, made if it has none. */
 	openPage(input: NotesDbEntryInput): Promise<{ pageId: string }>;
 	/** Adds a file to the database's note, for a cell. */
@@ -107,6 +112,8 @@ export const trpcNotesDbApi: NotesDbApi = {
 		}) as Promise<NotesDbApplied>,
 	tick: (input) =>
 		trpcClient.notes.db.tick.mutate(input) as Promise<NotesDbApplied>,
+	reminders: () => trpcClient.notes.db.reminders.query(),
+	setReminderTime: (input) => trpcClient.notes.db.setReminderTime.mutate(input),
 	planType: (input) => trpcClient.notes.db.planType.query(input),
 	entryByPage: (input) => trpcClient.notes.db.entryByPage.query(input),
 	openPage: (input) => trpcClient.notes.db.openPage.mutate(input),

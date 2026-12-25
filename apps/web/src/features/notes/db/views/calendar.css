@@ -317,3 +317,10 @@ button.db-cal-by:hover {
 	flex: none;
 	max-height: 420px;
 }
+
+/* The signs stand after the name and take the colour of their chip. */
+.db-cal-ev .db-signs {
+	margin: 0 0 0 4px;
+	color: inherit;
+	opacity: 0.75;
+}

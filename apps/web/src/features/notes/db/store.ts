@@ -146,7 +146,10 @@ export type DbStoreOptions = {
 	/** The server says to read everything anew (after the trash, a restore, a restart). */
 	onReset?: () => void;
 	/** The server took a change of this device (not an undo). */
-	onSaved?: (commands: readonly DbCommand[]) => void;
+	onSaved?: (
+		commands: readonly DbCommand[],
+		repeated?: NotesDbApplied["repeated"],
+	) => void;
 	/** An undo put away values that were typed since; the database's history keeps them. */
 	onHidden?: (count: number) => void;
 	timeZone?: string;
@@ -1406,7 +1409,7 @@ export class DbStore {
 			if (job.kind !== "change" && hidden > 0) this.options.onHidden?.(hidden);
 			// A tick that another device made first changed nothing: there is nothing to take back.
 			if (job.kind === "change" && !(job.tick && !applied.inverses.length))
-				this.options.onSaved?.(job.commands);
+				this.options.onSaved?.(job.commands, applied.repeated);
 			job.done?.({ ok: true });
 			this.changed();
 			this.refreshSoon(applied.reload === true || back);

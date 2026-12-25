@@ -2872,3 +2872,21 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	/** The counting's own state, parsed again when it is loaded. */
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });
+
+/** The rows of the scheduler (schedule/store.ts): one per kind and key, claimed before its thing is done. */
+export const scheduleItem = sqliteTable(
+	"schedule_item",
+	{
+		kind: text("kind").notNull(),
+		key: text("key").notNull(),
+		at: integer("at").notNull(),
+		/** JSON, ids only. */
+		payload: text("payload").notNull(),
+		claimedAt: integer("claimed_at"),
+		result: text("result"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.kind, table.key] }),
+		index("schedule_item_open_idx").on(table.at).where(sql`claimed_at IS NULL`),
+	],
+);

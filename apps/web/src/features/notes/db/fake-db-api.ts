@@ -37,6 +37,8 @@ import {
 	type NotesDbPlanTypeInput,
 	type NotesDbRange,
 	type NotesDbRangeInput,
+	type NotesDbReminders,
+	type NotesDbReminderTimeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTickInput,
@@ -86,6 +88,21 @@ export class FakeNotesDbApi implements NotesDbApi {
 	rev = 1;
 	calls: { name: string; input: unknown }[] = [];
 	failNext = new Map<string, Error>();
+	/** What `reminders` answers. */
+	remindersNow = { dayTime: "09:00", devices: 1, on: true };
+	async reminders(): Promise<NotesDbReminders> {
+		this.record("reminders", null);
+		return { ...this.remindersNow, timeZone: this.zone };
+	}
+	async setReminderTime(
+		input: NotesDbReminderTimeInput,
+	): Promise<NotesDbReminders> {
+		this.record("setReminderTime", input);
+		this.remindersNow = { ...this.remindersNow, dayTime: input.time };
+		return { ...this.remindersNow, timeZone: this.zone };
+	}
+	/** What the next change says about repeating to-dos; the next ones themselves are the server's to make. */
+	repeats: NotesDbApplied["repeated"];
 	/** While set, a change waits for it. */
 	holding: Promise<void> | null = null;
 	/** How far the server's clock is ahead of the device's. */
@@ -544,7 +561,9 @@ export class FakeNotesDbApi implements NotesDbApi {
 			gone,
 			...(result.touched.schema ? { schema: this.state.schema } : {}),
 			...(renumbered ? { renumbered } : {}),
+			...(this.repeats ? { repeated: this.repeats } : {}),
 		};
+		this.repeats = undefined;
 		this.seen.set(input.commandId, applied);
 		this.emit({
 			rev: this.rev,

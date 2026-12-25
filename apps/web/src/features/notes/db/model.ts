@@ -30,6 +30,7 @@ const WIDTHS: Record<string, number> = {
 	page: 160,
 	thing: 190,
 	status: 170,
+	reminder: 200,
 };
 export const MIN_WIDTH = 60;
 export const MAX_WIDTH = 2000;
@@ -90,6 +91,7 @@ export const TYPE_INFO: Record<string, { label: string; icon: IconName }> = {
 	page: { label: "Reference to a page", icon: "file-text" },
 	thing: { label: "neod thing", icon: "at" },
 	status: { label: "Status of a neod thing", icon: "activity" },
+	reminder: { label: "Reminder", icon: "bell" },
 };
 
 /** The types a column can be given here. */
@@ -164,7 +166,7 @@ export type Operator = {
 	op: string;
 	label: string;
 	/** What has to be given with it. */
-	needs: "nothing" | "text" | "number" | "option" | "day" | "yesno";
+	needs: "nothing" | "text" | "number" | "option" | "day" | "yesno" | "part";
 };
 
 const EMPTINESS: Operator[] = [
@@ -204,6 +206,12 @@ export function operatorsFor(type: string): Operator[] {
 		return [
 			{ op: "contains", label: "has", needs: "option" },
 			{ op: "notContains", label: "does not have", needs: "option" },
+			...EMPTINESS,
+		];
+	if (type === "reminder")
+		return [
+			{ op: "is", label: "has", needs: "part" },
+			{ op: "isNot", label: "does not have", needs: "part" },
 			...EMPTINESS,
 		];
 	if (type === "file")
@@ -265,7 +273,8 @@ export function conditionLabel(
 				.join(" or ") || "a deleted choice";
 	} else if (operator.needs === "yesno") {
 		text = value === true ? "ticked" : "not ticked";
-	} else text = String(value);
+	} else if (operator.needs === "part") text = `a ${String(value)}`;
+	else text = String(value);
 	return `${column.name} ${operator.label} ${text}`;
 }
 
