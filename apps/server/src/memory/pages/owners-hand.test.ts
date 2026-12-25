@@ -632,6 +632,26 @@ describe("smaller things", () => {
 		expect(cursor?.at).toBeLessThanOrEqual(h.now.value);
 	});
 
+	test("the weekly check finds nothing at a paragraph the owner took out", () => {
+		const { page, note, id } = bench();
+		edit(note, id, []);
+		// nothing has looked at the page since
+		const check = createWeekly({
+			db: h.db,
+			facts: h.facts,
+			pages: { rows: h.pages.rows, paragraphs: section.shown },
+			note: section.note,
+			clock: h.clock,
+			enabled: () => true,
+			at: () => "02:00",
+			zone: "UTC",
+		});
+		check.run();
+		// a page that holds nothing of neod's any more links with nothing for want of anything to link
+		expect(check.list().map((item) => item.kind)).not.toContain("few-links");
+		expect(section.shown({ page })).toEqual([]);
+	});
+
 	test("nor the weekly check", () => {
 		bench();
 		const check = createWeekly({

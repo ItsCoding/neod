@@ -23,7 +23,13 @@ import {
 import type { NotesService } from "../../notes/events.js";
 import { liveNote, readBlocks } from "./notes-doc.js";
 import { readSectionIds, SECTION_KEY, type SectionIds } from "./reserved.js";
-import type { PageChange, PageRow, Pages, ParagraphChange } from "./store.js";
+import type {
+	PageChange,
+	PageParagraph,
+	PageRow,
+	Pages,
+	ParagraphChange,
+} from "./store.js";
 import { ownerTook } from "./sync.js";
 
 // The Memory section of Notes: its folders, the owner's rules and the notes of the pages. This is what of page writing
@@ -60,6 +66,8 @@ export interface Section {
 		writer?: MemoryPageWriter,
 	): string[];
 	read(id: string): MemoryPage | null;
+	/** What neod's pages hold: not what the owner took off or over, as the notes show it now. */
+	shown(filter?: { page?: string }): PageParagraph[];
 	list(filter: { project?: string }): MemoryPageSummary[];
 }
 
@@ -222,6 +230,12 @@ export function createSection(deps: {
 			.all();
 	const flagsOf = deps.flagged ?? unanswered;
 
+	function shown(filter: { page?: string } = {}): PageParagraph[] {
+		const on = filter.page ? [filter.page] : pages.rows().map((row) => row.id);
+		ownerTook({ pages, store }, on);
+		return pages.paragraphs(filter).filter((p) => !pages.offByOwner(p.id));
+	}
+
 	return {
 		ids: () => readSectionIds(db),
 		ensure,
@@ -291,8 +305,10 @@ export function createSection(deps: {
 			};
 		},
 
+		shown,
+
 		list(filter) {
-			const found = pages.paragraphs({});
+			const found = shown();
 			const items = db
 				.select({ ref: memoryCheckItem.ref })
 				.from(memoryCheckItem)

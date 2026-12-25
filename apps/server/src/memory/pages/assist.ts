@@ -514,8 +514,8 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 		const { row, title } = live(id);
 		const linked = [
 			...new Set(
-				pages
-					.paragraphs({})
+				section
+					.shown()
 					.filter((p) => p.page !== id && p.links.includes(id))
 					.map((p) => p.page),
 			),

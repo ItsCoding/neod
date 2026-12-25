@@ -246,6 +246,39 @@ describe("the pages", () => {
 		]);
 	});
 
+	test("a paragraph taken out in the editor counts no more: not in the list, the links or the map", async () => {
+		const shed = project("shed");
+		const other = write(project("barn"), "The barn roof is new.");
+		const own = write(shed, "The shed is painted green.", [other.page]);
+		const p = parts();
+		p.store.loadDoc(own.noteId);
+		createDocEditor({ store: p.store, live: () => undefined }).edit(
+			own.noteId,
+			(content) => content.delete(0, content.length),
+		);
+		// nothing has looked at the page since
+		const list = await app.get<MemoryPageSummary[]>("memory.pages.list", {});
+		expect(list.find((row) => row.id === own.page)).toMatchObject({
+			paragraphs: 0,
+			sources: 0,
+			changedAt: null,
+		});
+		expect((await view({ page: other.page }))?.linked).toEqual([]);
+		const mine = await view({ page: own.page });
+		expect([mine?.linked, mine?.sources]).toEqual([[], []]);
+		const map = await app.get<MemoryMap>("memory.map", {
+			kinds: ["project", "page", "fact"],
+			old: true,
+		});
+		expect(
+			map.lines.filter(
+				([a, b]) =>
+					[a, b].includes(own.page) &&
+					[a, b].some((id) => id === other.page || id === own.fact.id),
+			),
+		).toEqual([]);
+	});
+
 	test("a note that is no page has none", async () => {
 		const { id } = parts().store.create({
 			parentId: null,
