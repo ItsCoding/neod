@@ -479,18 +479,38 @@ describe("ended sessions", () => {
 		cwd: "/srv/app",
 	});
 
-	it("says ended and offers to start a new session on the same machine in the same directory", async () => {
-		mocks.list.mockResolvedValue([HERE, ENDED]);
+	it("says ended, and Start again opens a plain shell on the same machine in the folder it was in", async () => {
+		mocks.list.mockResolvedValue([
+			HERE,
+			{ ...ENDED, paneCommand: "make", named: true },
+		]);
+		mocks.create.mockResolvedValue(session({ id: "againsess1" }));
 		renderPage();
 		await screen.findByText("old build");
 		const row = within(rowOf("old build"));
 		expect(row.getByText("Ended")).toBeTruthy();
-		expect(
-			row
-				.getByRole("link", { name: "Start a new session here (old build)" })
-				.getAttribute("href"),
-		).toBe("/terminal/new?target=host&cwd=%2Fsrv%2Fapp");
+		expect(row.getByText("Plain shell in /srv/app")).toBeTruthy();
 		expect(row.queryByRole("link", { name: "Open" })).toBeNull();
+		await userEvent.click(
+			row.getByRole("button", { name: "Start again: old build" }),
+		);
+		await waitFor(() =>
+			expect(mocks.create).toHaveBeenCalledWith({
+				target: "host",
+				name: "old build",
+				named: true,
+				cwd: "/srv/app",
+			}),
+		);
+		// the options with that folder are still a menu away
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for old build" }),
+		);
+		expect(
+			screen.getByRole("menuitem", {
+				name: "New session with options here…",
+			}),
+		).toBeTruthy();
 	});
 
 	it("removes one ended row", async () => {
@@ -523,9 +543,13 @@ describe("ended sessions", () => {
 		]);
 		renderPage();
 		await screen.findByText("old build");
-		const hostGroup = screen.getByRole("region", { name: "neo-host (host)" });
 		await userEvent.click(
-			within(hostGroup).getByRole("button", {
+			await screen.findByRole("button", {
+				name: "Clear the ended sessions of one machine",
+			}),
+		);
+		await userEvent.click(
+			screen.getByRole("menuitem", {
 				name: "Clear ended (1) on neo-host (host)",
 			}),
 		);

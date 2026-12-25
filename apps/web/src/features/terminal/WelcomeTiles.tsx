@@ -104,7 +104,7 @@ function VsCodeTile({ session }: { session: TerminalSession | undefined }) {
 	);
 }
 
-/** The row at the top of the welcome screen (native UI spec 9.4): New session, Files (the Files app) and VS Code. */
+/** A row of the start screen (native UI spec 9.4): New session with options, Files (the Files app) and VS Code. */
 export function WelcomeTiles({
 	groups,
 	device,
@@ -120,7 +120,7 @@ export function WelcomeTiles({
 					<Icon name="plus" />
 				</span>
 				<span className="trm-tile-t">
-					<b>New session</b>
+					<b>New session with options…</b>
 				</span>
 			</NavLink>
 			<NavLink href="/files" className="trm-tile">

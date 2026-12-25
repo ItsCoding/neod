@@ -83,9 +83,9 @@ export type TerminalSidebarInput = {
 };
 
 /**
- * The Terminal's sidebar (native UI spec 9.4): the overview with the number of sessions, New session, History of the session
- * on screen, then every session grouped by the machine it runs on with a state dot and the number of devices attached; the
- * saved servers last, each with its own state dot.
+ * The Terminal's sidebar (native UI spec 9.4, card 14 3.5): the start screen with the number of sessions, History of the
+ * session on screen, then every session grouped by the machine it runs on with a state dot and the number of devices
+ * attached; the saved servers last, each with its own state dot.
  */
 export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 	const { sessions, targets, device, currentId, onHistory } = input;
@@ -99,19 +99,14 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 		(target) =>
 			labelOf(target) ?? input.servers?.find((s) => s.id === target)?.name,
 	);
+	// "+" and the start screen start sessions (card 14, 3.5)
 	const head: SidebarItem[] = [
 		{
 			id: "sessions",
-			label: "All sessions",
+			label: "Start",
 			href: href("/terminal/sessions"),
-			icon: "list",
+			icon: "home",
 			count: sessions.length,
-		},
-		{
-			id: "new",
-			label: "New session",
-			href: href("/terminal/new"),
-			icon: "plus",
 		},
 	];
 	if (currentId) {
@@ -161,7 +156,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			}),
 		);
 	if (!servers) return [{ id: "head", items: head }, ...groups];
-	head.splice(2, 0, {
+	head.splice(1, 0, {
 		id: "servers",
 		label: "Servers",
 		href: href("/terminal/servers"),

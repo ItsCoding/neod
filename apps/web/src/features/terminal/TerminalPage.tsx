@@ -3,7 +3,9 @@ import { Navigate } from "@tanstack/react-router";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { useAppHost } from "@/features/native/app-host";
 import { useSessionList } from "./queries";
+import { SessionsPage } from "./SessionsPage";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import { Workspace } from "./Workspace";
 import "./terminal.css";
@@ -42,6 +44,8 @@ function Landing() {
 	const sessions = useSessionList();
 	const win = useTerminalWindow();
 	const { tabs } = useOpenTabs(undefined);
+	// on the phone `/terminal` is the sessions root (card 14, 3.9)
+	if (useAppHost()?.kind === "phone") return <SessionsPage />;
 	if (sessions.isPending) return <Skeleton lines={4} />;
 	const running = sessions.data?.filter((s) => s.state === "running") ?? [];
 	// A session another open window holds is not taken from it by opening this one.
@@ -58,30 +62,8 @@ function Landing() {
 		return (
 			<Navigate to={to} search={{ instance: win.instance } as never} replace />
 		);
-	return (
-		<div className="trm-nf">
-			<Empty
-				icon="terminal"
-				title="No sessions yet"
-				text="Start a session on the host. It keeps running when you close this tab, and you can continue it from your phone."
-				actions={
-					<>
-						<NavLink href={win.href("/terminal/sessions")} className="btn">
-							<Icon name="list" size="sm" />
-							<span>All sessions</span>
-						</NavLink>
-						<NavLink
-							href={win.href("/terminal/new")}
-							className="btn btn-primary"
-						>
-							<Icon name="plus" size="sm" />
-							<span>New session</span>
-						</NavLink>
-					</>
-				}
-			/>
-		</div>
-	);
+	// nothing to open: the start screen
+	return <SessionsPage />;
 }
 
 function NotFound({ id }: { id: string }) {

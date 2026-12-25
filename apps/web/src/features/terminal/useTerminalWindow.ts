@@ -102,7 +102,25 @@ export function useTerminalWindow() {
 		},
 		[instance, ownerElsewhere],
 	);
-	return { desktop, instance, name, number, others, ownerElsewhere, href };
+	/** The number of the open window, this one included, that has the session as a tab. */
+	const windowOf = useCallback(
+		(id: string) => {
+			if (!desktop) return undefined;
+			const owner = ownerOf(lists, id);
+			return open.find((w) => w.name === owner)?.number;
+		},
+		[desktop, lists, open],
+	);
+	return {
+		desktop,
+		instance,
+		name,
+		number,
+		others,
+		ownerElsewhere,
+		windowOf,
+		href,
+	};
 }
 
 const NO_TABS: readonly string[] = [];

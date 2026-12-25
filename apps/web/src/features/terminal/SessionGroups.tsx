@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RightClickMenu } from "@/components/ui/context-menu";
 import { Kebab } from "@/components/ui/menu";
+import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/ago";
 import { AnswerBadge } from "./AnswerTag";
 import { answerText } from "./answer-words";
@@ -193,6 +194,14 @@ function Row({
 	lost?: boolean | undefined;
 }) {
 	const win = useTerminalWindow();
+	const toast = useToast();
+	const windowNumber = win.windowOf(session.id);
+	const elsewhere = win.ownerElsewhere(session.id);
+	/** A session lives in one window: opening it here brings that one forward, and says so. */
+	const sayWhere = () => {
+		if (elsewhere)
+			toast(`“${title.name}” is open in Window ${elsewhere.number}`);
+	};
 	const ended = session.state === "ended";
 	const { offline, noAttach } = reachOf(session, group, server, lost);
 	// the group says it for all its sessions; a row says it when others there answer. What neod knows of a server's sign-in
@@ -267,6 +276,7 @@ function Row({
 				key={action.href}
 				href={win.href(action.href)}
 				className={action.primary ? "btn btn-sm btn-primary" : "btn btn-sm"}
+				onClick={sayWhere}
 			>
 				{action.label}
 			</NavLink>
@@ -278,9 +288,13 @@ function Row({
 				<NavLink
 					href={win.href(`/terminal/${session.id}`)}
 					className="trm-row-name"
+					onClick={sayWhere}
 				>
 					{title.name}
 				</NavLink>
+				{windowNumber === undefined ? null : (
+					<Badge kind="outline">{`Window ${windowNumber}`}</Badge>
+				)}
 				{session.kept ? <Badge kind="outline">in neod</Badge> : null}
 				<span className="trm-row-detail mono" title={detail}>
 					{detail || STATUS_LABEL[sessionStatus(session, device)]}

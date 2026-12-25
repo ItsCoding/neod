@@ -1,7 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { passwordSignIn, server } from "./servers/fixtures.test.support";
 
@@ -13,6 +20,8 @@ const mocks = vi.hoisted(() => ({
 	servers: vi.fn(),
 	machines: vi.fn(),
 	boxes: vi.fn(),
+	settings: vi.fn(),
+	save: vi.fn(),
 }));
 
 // what the list of machines without terminal access reads
@@ -32,6 +41,10 @@ vi.mock("@/lib/trpc", () => ({
 		terminal: {
 			targets: { list: { query: mocks.targets } },
 			sessions: { create: { mutate: mocks.create } },
+			settings: {
+				get: { query: mocks.settings },
+				set: { mutate: mocks.save },
+			},
 		},
 	},
 }));
@@ -64,12 +77,17 @@ function renderDialog(
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<NewSessionDialog open onOpenChange={() => {}} {...props} />
+			<ToastProvider>
+				<NewSessionDialog open onOpenChange={() => {}} {...props} />
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 }
 
 beforeEach(() => {
+	localStorage.clear();
+	mocks.settings.mockReset();
+	mocks.save.mockReset();
 	mocks.targets.mockReset().mockResolvedValue(TARGETS);
 	mocks.create.mockReset().mockResolvedValue({ id: "abc1234567" });
 	mocks.go.mockReset();
@@ -159,8 +177,72 @@ describe("New terminal session: containers", () => {
 			expect(mocks.create).toHaveBeenCalledWith({
 				target: "host",
 				command: "ls",
+				// nothing typed: the automatic name, which gives way to what runs there (card 14, 3.5)
+				name: "This host",
+				named: false,
 			}),
 		);
+		expect(localStorage.getItem("neo-terminal-last-target")).toBe("host");
+	});
+
+	it("preselects the last used target, and keeps the combination as a quick start when asked", async () => {
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		mocks.settings.mockResolvedValue({ templates: [] });
+		mocks.save.mockImplementation(async (patch) => patch);
+		const user = userEvent.setup();
+		renderDialog();
+		await waitFor(() =>
+			expect(
+				(screen.getByRole("radio", { name: /dev-box/ }) as HTMLInputElement)
+					.checked,
+			).toBe(true),
+		);
+		await user.type(screen.getByLabelText(/Session name/), "Logs");
+		await user.type(screen.getByLabelText(/Start command/), "top");
+		await user.click(
+			screen.getByRole("checkbox", { name: /Keep as a quick start/ }),
+		);
+		expect(screen.getByText(/readable for neod/)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Create session" }));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+		expect(mocks.save.mock.calls[0]?.[0]).toEqual({
+			templates: [
+				{
+					id: expect.stringMatching(/^[a-z0-9]{8}$/),
+					name: "Logs",
+					target: "dev-box",
+					command: "top",
+				},
+			],
+		});
+	});
+
+	it("a quick start's name takes at most 40 characters", async () => {
+		const user = userEvent.setup();
+		renderDialog();
+		await user.type(
+			await screen.findByLabelText(/Session name/),
+			"x".repeat(41),
+		);
+		await user.click(
+			screen.getByRole("checkbox", { name: /Keep as a quick start/ }),
+		);
+		await user.click(screen.getByRole("button", { name: "Create session" }));
+		expect(screen.getByText(/at most 40 characters/)).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("starts one session for one form, however often it is sent", async () => {
+		mocks.create.mockReturnValue(new Promise(() => {}));
+		renderDialog();
+		await screen.findByText("This host", { selector: "b" });
+		const form = document.getElementById("new-session-form") as HTMLFormElement;
+		// both before anything is drawn again
+		act(() => {
+			fireEvent.submit(form);
+			fireEvent.submit(form);
+		});
+		expect(mocks.create).toHaveBeenCalledTimes(1);
 	});
 });
 

@@ -102,6 +102,7 @@ beforeEach(() => {
 		{ id: "web01", label: "web01", kind: "vm", state: "available" },
 	]);
 	mocks.settingsGet.mockResolvedValue({
+		templates: [],
 		autoDetach: false,
 		autoDetachMin: 30,
 		scrollbackLines: 5000,
@@ -143,7 +144,7 @@ const titleBarTabs = (frame: HTMLElement) =>
 	).queryAllByRole("tab");
 
 describe("the Terminal in a desktop window", () => {
-	it("has a sidebar with the overview, New session and the sessions grouped by machine", async () => {
+	it("has a sidebar with the start screen and the sessions grouped by machine", async () => {
 		renderNative("/terminal/sessions", {
 			device: "desktop",
 			features: FEATURES,
@@ -153,13 +154,13 @@ describe("the Terminal in a desktop window", () => {
 			name: "Terminal sections",
 		});
 		expect(
-			within(sidebar).getByRole("link", { name: /All sessions/ }),
-		).toBeTruthy();
-		expect(
 			within(sidebar)
-				.getByRole("link", { name: "New session" })
+				.getByRole("link", { name: /^Start/ })
 				.getAttribute("href"),
-		).toBe("/terminal/new");
+		).toBe("/terminal/sessions");
+		expect(
+			within(sidebar).queryByRole("link", { name: "New session" }),
+		).toBeNull();
 		// Grouped by target: the host first, then the machine.
 		const titles = await within(sidebar).findAllByText(/^(This host|web01)$/);
 		expect(titles.map((t) => t.textContent)).toEqual(["This host", "web01"]);
@@ -285,6 +286,9 @@ describe("the Terminal in a desktop window", () => {
 			target: "web01",
 			cwd: "/srv/app",
 			command: "docker compose logs",
+			// the automatic name of a session nobody named
+			name: "web01",
+			named: false,
 		});
 		await waitFor(() =>
 			expect(titleBarTabs(frame).map((t) => t.textContent)).toEqual([
@@ -351,8 +355,12 @@ describe("the Terminal on the phone", () => {
 		).toBeTruthy();
 		// The root shows the large title and the navigation bar's New session; the dock is in place.
 		expect(
-			screen.getByRole("heading", { level: 1, name: "Sessions" }),
+			screen.getByRole("heading", { level: 1, name: "Terminal" }),
 		).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: "New session on this host" }),
+		).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Choose where…" })).toBeTruthy();
 		expect(dockAway()).toBeNull();
 	});
 
