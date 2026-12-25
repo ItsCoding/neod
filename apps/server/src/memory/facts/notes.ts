@@ -108,6 +108,7 @@ export function createNotes(deps: NotesDeps): FactNotes {
 		},
 		prepare: plain.prepare,
 		findOwn: plain.findOwn,
+		unconfirmed: plain.unconfirmed,
 
 		add(input) {
 			if (!deps.ready()) return plain.add(input);
