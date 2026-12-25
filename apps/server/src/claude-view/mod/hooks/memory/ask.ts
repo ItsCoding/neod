@@ -1,6 +1,16 @@
 // The memory part of the mod: its hooks, and the question whether neod remembers a project. Without an address and a token it
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
+import {
+	floorOf,
+	loadPlaces,
+	lookAtPlaces,
+	markOf,
+	type Seen,
+	seenAt,
+	standingOf,
+	updatePlaces,
+} from "./folders.js";
 import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
 import {
@@ -18,9 +28,7 @@ import {
 	identify,
 	inside,
 	isHeld,
-	isStillOf,
 	loadProjects,
-	marksOf,
 	mayLeave,
 	memoryConfig,
 	newEnough,
@@ -134,9 +142,16 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 	if (project?.answer !== "yes") return 0;
 	const current = await $.session.id();
 	const files = [];
-	for (const dir of project.dirs)
+	const places = await loadPlaces($);
+	/** What was written before, in a folder where something else stood then, is not this project's. */
+	let floor = 0;
+	for (const dir of project.dirs) {
+		const from = floorOf(places, project.startedIn?.[dir] ?? "/");
+		floor = Math.max(floor, from);
 		for (const file of await logFiles($, dir, current))
-			if (!file.lane && !file.current && file.size > 0) files.push(file);
+			if (!file.lane && !file.current && file.size > 0 && file.mtimeMs >= from)
+				files.push(file);
+	}
 
 	let older = false;
 	if (files.length > 0) {
@@ -161,6 +176,11 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 					`There ${count === 1 ? "is 1 older session" : `are ${count} older sessions`} of this project on this computer.`,
 					`${span(Math.min(...times), Math.max(...times))} · ${size < 1_000_000 ? "less than 1" : Math.round(size / 1_000_000)} MB`,
 					"This is everything written before your Yes, also while the answer was No or Only facts.",
+					...(floor > 0
+						? [
+								`Something else stood in this folder until ${span(floor, floor)}: what was written before that is not among them and stays here.`,
+							]
+						: []),
 				],
 				options,
 			),
@@ -400,17 +420,35 @@ async function record(
 ): Promise<string | undefined> {
 	const identity = await identify($);
 	const dir = parentOf((await $.session.info()).transcriptPath);
+	const started = await $.session.root();
 	const now = await $.clock.now();
-	const marks = await marksOf($, identity.roots);
+	const places = await loadPlaces($);
+	const seen = new Map<string, Seen | null>();
+	/** Folders where something else stood before, by what is known. */
+	const replaced = new Set<string>();
+	for (const root of identity.roots) {
+		const was = places[root]?.mark;
+		const found = await seenAt($, root, was);
+		if (found?.unread !== undefined) continue;
+		seen.set(root, found);
+		const here = rt.here.has(root);
+		if (was && standingOf(was, found, { start: !here, here }) !== "same")
+			replaced.add(root);
+	}
+	const isReplaced = replaced.has(identity.roots[0] as string);
+	const known = Object.values(await loadProjects($)).some(
+		(p) => p.key === identity.key,
+	);
+	// nobody can be asked: what is known of the folder stays as it is, and so nothing of it is sent
+	if (!create && isReplaced && !(known && identity.repository)) {
+		rt.open = undefined;
+		return undefined;
+	}
 	let localId: string | undefined;
 	await updateProjects($, (all) => {
 		let mine = Object.values(all).find((p) => p.key === identity.key);
 		// a folder is told by its path only: where something else stands there now, the answer was not for this one
-		if (
-			mine &&
-			!identity.repository &&
-			identity.roots.some((r) => !isStillOf(mine as Project, r, marks.get(r)))
-		) {
+		if (mine && !identity.repository && isReplaced) {
 			mine.key = `${mine.key}#${mine.localId}`;
 			mine = undefined;
 		}
@@ -441,11 +479,20 @@ async function record(
 			all[mine.localId] = mine;
 		}
 		// a folder belongs to one project at a time, so that an old Yes does not go on for what became another one. Where no
-		// record takes it over, only a Yes is let go of: a No stays where it is.
-		for (const other of Object.values(all))
-			if (other !== mine && (mine || other.answer === "yes"))
-				other.roots = other.roots.filter((r) => !here.has(normalPath(r)));
+		// record takes it over, what was written there waits for one.
+		for (const other of Object.values(all)) {
+			const isHere = (r: string) => here.has(normalPath(r));
+			if (other === mine || !other.roots.some(isHere)) continue;
+			const parted = (other.parted ?? []).filter((r) => !isHere(r));
+			if (mine) other.roots = other.roots.filter((r) => !isHere(r));
+			else parted.push(...other.roots.filter(isHere));
+			if (parted.length > 0) other.parted = parted;
+			else delete other.parted;
+		}
 		if (!mine) return;
+		const parted = (mine.parted ?? []).filter((r) => !here.has(normalPath(r)));
+		if (parted.length > 0) mine.parted = parted;
+		else delete mine.parted;
 		if (create) delete mine.quiet;
 		Object.assign(mine, {
 			name: identity.name,
@@ -453,21 +500,62 @@ async function record(
 			repository: identity.repository,
 			folder: identity.folder,
 			roots: [...new Set([...mine.roots, ...identity.roots])],
-			marks: {
-				...mine.marks,
-				...Object.fromEntries(
-					[...marks]
-						.filter(([, m]) => m.unread === undefined)
-						.map(([r, m]) => [r, m.mark]),
-				),
-			},
+			...(dir.length > 1
+				? { startedIn: { ...mine.startedIn, [dir]: started } }
+				: {}),
 			dirs: [...new Set([...mine.dirs, ...(dir.length > 1 ? [dir] : [])])],
 			used: now,
 		});
 		localId = mine.localId;
 	});
+	// (after the projects: cut off in between, the folder is found replaced once more)
+	await updatePlaces($, (all) => {
+		for (const [root, found] of seen) {
+			const since = replaced.has(root)
+				? rt.here.has(root)
+					? now
+					: Math.min(now, rt.started)
+				: all[root]?.since;
+			all[root] = {
+				mark: markOf(found),
+				...(since === undefined ? {} : { since }),
+			};
+		}
+	});
+	for (const root of identity.roots) rt.here.add(root);
 	rt.open = localId;
 	return localId;
+}
+
+/** For how long at most a turn is followed, and how often it is looked at. */
+const WATCH_MS = 2_000;
+const WATCHES = 1_800;
+
+/**
+ * While a turn runs in a folder that no git tells apart, it is looked at again and again: what Claude changes there step by step is
+ * the same folder still, and what another one put in its place is not.
+ */
+async function watch(
+	$: Api,
+	rt: Runtime,
+	turn: string | undefined,
+	left = WATCHES,
+): Promise<void> {
+	try {
+		if (rt.turn !== turn) return;
+		await lookAtPlaces($, [...rt.here], () => true);
+		const places = await loadPlaces($);
+		const plain = [...rt.here].some((root) => {
+			const mark = places[root]?.mark;
+			return mark && mark.origin === undefined && mark.head === undefined;
+		});
+		if (plain && turn !== undefined && left > 0)
+			$.clock.after(WATCH_MS, () => {
+				void watch($, rt, turn, left - 1);
+			});
+	} catch {
+		// never anything Claude Code would notice
+	}
 }
 
 /** Lets `work` run on after `ms`. */
@@ -570,12 +658,32 @@ export function registerMemory(on: On, options: unknown): void {
 		},
 	);
 
+	on(
+		"turn.start",
+		{ turnId: /(?:)/ },
+		async ($, e: { turnId: string; agentId?: string }, next) => {
+			if (rt.booted && e.agentId === undefined) {
+				rt.turn = e.turnId;
+				void watch($, rt, rt.turn);
+			}
+			return next(e);
+		},
+	);
+
 	// the transcript has grown; while neod is away the growing pauses decide, not the turns
-	on("turn.complete", { turnId: /(?:)/ }, async ($, e, next) => {
-		if (rt.booted && rt.failures === 0)
-			await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
-		return next(e);
-	});
+	on(
+		"turn.complete",
+		{ turnId: /(?:)/ },
+		async ($, e: { agentId?: string }, next) => {
+			if (rt.booted && e.agentId === undefined) {
+				rt.turn = undefined;
+				void watch($, rt, undefined);
+			}
+			if (rt.booted && rt.failures === 0)
+				await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
+			return next(e);
+		},
+	);
 
 	on("command.run", { command: "neo-memory" }, async ($) => ({
 		text: await askAgain($, rt),

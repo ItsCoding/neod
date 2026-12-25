@@ -27,6 +27,10 @@ export interface Scope {
 	roots: string[];
 	/** Folders of every other project this computer knows, whatever its answer. */
 	others: string[];
+	/** Folders of this project that are gone or in doubt: what was written there waits. */
+	held: string[];
+	/** Before when nothing written in a folder is sent, as something else stood there then. */
+	floor: (cwd: string) => number;
 	homes: string[];
 	/** The home folder as the environment names it: what `~` and `$HOME` mean in a command. */
 	home: string;
@@ -103,7 +107,9 @@ export function createGate($: Api, scope: Scope) {
 	// compared with `~` for the home folder, so that each way of writing it (a link, /var/home, /private) is one folder
 	const spelled = (path: string) => normalPath(tildePath(path, scope.homes));
 	const roots = scope.roots.map(spelled);
-	const others = scope.others.map(spelled);
+	const elsewhere = scope.others.map(spelled);
+	const waiting = scope.held.map(spelled);
+	const others = [...elsewhere, ...waiting];
 	const below = (path: string, folder: string) =>
 		path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
@@ -119,6 +125,23 @@ export function createGate($: Api, scope: Scope) {
 		)
 			? undefined
 			: scope.roots[roots.indexOf(best)];
+	};
+
+	/** The folder that a row written in `cwd` waits for; undefined: it does not wait, or is never sent. */
+	const heldAt = (cwd: string, at: number): string | undefined => {
+		if (!(at >= Math.max(scope.since, scope.floor(cwd)))) return undefined;
+		const from = spelled(cwd);
+		const nearest = (folders: string[]) =>
+			Math.max(
+				-1,
+				...folders.filter((f) => below(from, f)).map((f) => f.length),
+			);
+		const length = nearest(waiting);
+		return length < 0 || nearest(roots) > length || nearest(elsewhere) >= length
+			? undefined
+			: scope.held[
+					waiting.findIndex((f) => f.length === length && below(from, f))
+				];
 	};
 
 	/** Whether a folder is, or lies in, a repository of its own below the project's folder. */
@@ -388,7 +411,8 @@ export function createGate($: Api, scope: Scope) {
 		starts: readonly string[] | null = [cwd],
 	): Promise<MemoryRow | null> => {
 		const row = prepareRow(part);
-		if (!row || !(row.at >= scope.since)) return null;
+		if (!row || !(row.at >= Math.max(scope.since, scope.floor(cwd))))
+			return null;
 		if (!(await belongs(cwd))) return null;
 		const { command, tool } = usedBy(part);
 		if (
@@ -509,7 +533,7 @@ export function createGate($: Api, scope: Scope) {
 		});
 	};
 
-	return { pass, belongs, leaves, isStill };
+	return { pass, belongs, leaves, isStill, heldAt };
 }
 
 export type Gate = ReturnType<typeof createGate>;

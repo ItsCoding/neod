@@ -215,7 +215,12 @@ export async function readSegments(
 	elsewhere: (cwd: string) => void = () => {},
 	/** Where the last answer before `from` may have left the session. */
 	before?: Went,
-): Promise<{ segments: Segment[]; more: boolean }> {
+): Promise<{
+	segments: Segment[];
+	more: boolean;
+	/** The folder of the first row that waits: nothing from there on is dealt with. */
+	held?: string;
+}> {
 	const whole = from + length >= file.size;
 	if (lines.length === 0)
 		return length >= LINE_MAX
@@ -252,6 +257,16 @@ export async function readSegments(
 	}
 	// one read without a single safe end: the results are too far away to wait for
 	if (ends.length === 0 && !whole) ends.push(lines.length - 1);
+	// what waits is not passed over, and nothing behind it is: the reading goes on there
+	let held: string | undefined;
+	const stop = lines.findIndex(({ row }) => {
+		held =
+			typeof row?.cwd === "string"
+				? gate.heldAt(row.cwd, Date.parse(String(row.timestamp)))
+				: undefined;
+		return held !== undefined;
+	});
+	if (stop >= 0) while ((ends.at(-1) ?? -1) >= stop) ends.pop();
 
 	let went = before;
 	/** Whether a call surely leaves the session in the folder it was in. */
@@ -341,5 +356,7 @@ export async function readSegments(
 		});
 	}
 	const reached = segments.at(-1)?.end ?? from;
-	return { segments, more: !whole && reached > from };
+	return held === undefined
+		? { segments, more: !whole && reached > from }
+		: { segments, more: false, held };
 }

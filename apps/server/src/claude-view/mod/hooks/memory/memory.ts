@@ -18,7 +18,7 @@ export interface MemoryRow {
 
 export interface HelloRequest {
 	v: 1;
-	folders: { localId: string; name: string; tooLarge?: true }[];
+	folders: { localId: string; name: string; tooLarge?: true; waits?: true }[];
 }
 
 export interface HelloProject {

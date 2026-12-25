@@ -253,147 +253,15 @@ export async function identify($: Api): Promise<Identity> {
 	};
 }
 
-/**
- * What a folder of a project was known by when it was last seen. On this computer only. A path alone says little: another
- * repository may stand there a month later, and no answer was given for that one.
- */
-export interface Mark {
-	/** The address of the repository's `origin`, without a user or a password in it. */
-	origin?: string;
-	/** The commit it was at. */
-	head?: string;
-	/** Files that lie in it: name, size and time of the last change. */
-	files: [string, number, number][];
-	names: string[];
-}
-
-const MARK_FILES = 40;
-const MARK_NAMES = 100;
-const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-
-/** What stands at a folder now. */
-export interface Seen {
-	mark: Mark;
-	/** git's own log of the commits it was at. */
-	log: string;
-	/** What is there and cannot be read: nobody can say what the folder is. */
-	unread?: string;
-}
-
-/** Null: nothing stands there, or an empty folder. */
-async function seen(
-	$: Api,
-	root: string,
-	homes: readonly string[],
-): Promise<Seen | null> {
-	const entries = await $.fs.list(root).catch(() => null);
-	if (entries === null)
-		return (await $.fs.exists(root).catch(() => true))
-			? { mark: { files: [], names: [] }, log: "", unread: root }
-			: null;
-	if (entries.length === 0) return null;
-	const mark: Mark = {
-		files: entries
-			.filter((entry) => entry.kind === "file")
-			.sort((a, b) => a.mtimeMs - b.mtimeMs)
-			.slice(0, MARK_FILES)
-			.map(({ name, size, mtimeMs }) => [name, size, mtimeMs]),
-		names: entries.map(({ name }) => name).slice(0, MARK_NAMES),
-	};
-	const read = (path: string) => $.fs.read(path).catch(() => "");
-	const from = (path: string, folder: string) =>
-		normalPath(/^(?:\/|[A-Za-z]:)/.test(path) ? path : `${folder}/${path}`);
-	let top = normalPath(root);
-	while (!(await $.fs.exists(`${top}/.git`).catch(() => false))) {
-		const up = parentOf(top);
-		if (up === "/" || up === top || homes.some((home) => inside(home, up)))
-			return { mark, log: "" };
-		top = up;
-	}
-	const linked = /^gitdir:\s*(.+?)\s*$/m.exec(await read(`${top}/.git`))?.[1];
-	const git = linked ? from(linked, top) : `${top}/.git`;
-	const shared = (await read(`${git}/commondir`)).trim();
-	const common = shared ? from(shared, git) : git;
-	const settings = `${common}/config`;
-	const config = await $.fs.read(settings).catch(() => null);
-	if (config === null && (await $.fs.exists(settings).catch(() => true)))
-		return { mark, log: "", unread: settings };
-	const section = /^\s*\[remote "origin"\]([^[]*)/m.exec(config ?? "")?.[1];
-	const url = /^\s*url\s*=\s*(\S.*?)\s*$/m.exec(section ?? "")?.[1];
-	const origin = url === undefined ? null : cleanRemote(url);
-	if (origin !== null) mark.origin = origin;
-	let head = (await read(`${git}/HEAD`)).trim();
-	const ref = /^ref:\s*(\S+)$/.exec(head)?.[1];
-	if (ref !== undefined) {
-		head = (await read(`${common}/${ref}`)).trim();
-		if (head === "")
-			head =
-				(await read(`${common}/packed-refs`))
-					.split("\n")
-					.find((line) => line.endsWith(` ${ref}`))
-					?.split(" ")[0] ?? "";
-	}
-	if (COMMIT.test(head)) mark.head = head;
-	return { mark, log: await read(`${git}/logs/HEAD`) };
-}
-
-/** Whether what stands at a folder now is what it was known by. */
-function isSame(was: Mark, now: Mark, log: string): boolean {
-	if (was.origin !== undefined) return now.origin === was.origin;
-	if (
-		was.head !== undefined &&
-		(now.head === was.head || log.includes(was.head))
-	)
-		return true;
-	if (
-		was.files.some(([name, size, time]) =>
-			now.files.some((f) => f[0] === name && f[1] === size && f[2] === time),
-		)
-	)
-		return true;
-	// a folder with few files, all of them written since
-	return (
-		was.head === undefined &&
-		now.head === undefined &&
-		was.names.every((name) => now.names.includes(name))
-	);
-}
-
-/** The marks of folders as they are now; those where nothing stands are left out. */
-export async function marksOf(
-	$: Api,
-	roots: readonly string[],
-): Promise<Map<string, Seen>> {
-	const homes = await homesOf($);
-	const out = new Map<string, Seen>();
-	for (const root of roots) {
-		const now = await seen($, root, homes);
-		if (now) out.set(root, now);
-	}
-	return out;
-}
-
-/** Whether a folder of a project is still the one the answer was given for. Where nothing stands any more, nothing else does. */
-export function isStillOf(
-	project: Project,
-	root: string,
-	now: Seen | undefined,
-): boolean {
-	const was = project.marks?.[root];
-	if (!now || now.unread !== undefined) return true;
-	if (was) return isSame(was, now.mark, now.log);
-	return (
-		now.mark.origin === undefined || now.mark.origin === project.repository
-	);
-}
-
 export interface Project extends Identity {
-	/** What each of its folders is known by. */
-	marks?: Record<string, Mark>;
+	/** Folders of it that may have become another project: nothing of them is sent until somebody answered there. */
+	parted?: string[];
 	/** The random id neod knows the folder by. */
 	localId: string;
 	/** Folders of Claude Code's transcripts that belong to it. */
 	dirs: string[];
+	/** Which folder the sessions of each of these were started in. */
+	startedIn?: Record<string, string>;
 	/** Transcripts of other projects' sessions that went on in this one. */
 	guests?: string[];
 	answer: MemoryAnswer | null;
@@ -416,6 +284,9 @@ export interface Project extends Identity {
 	/** It has more folders than are looked at; and what neod was last told of that. */
 	tooLarge?: boolean;
 	toldLarge?: boolean;
+	/** Rows of it are held here, for a folder that is gone or in doubt, or a file that cannot be read; and as neod was told. */
+	waits?: boolean;
+	toldWaits?: boolean;
 	/** A Yes or "Only facts" (or older sessions) just chosen: not in effect before `until`, and what stood before it. */
 	held?: {
 		until: number;
@@ -444,21 +315,31 @@ export async function loadProjects($: Api): Promise<Projects> {
 	return object(await $.store.get("projects")) as Projects;
 }
 
-/** Reads, changes and writes the projects in one step, also against other sessions. */
+/** Reads, changes and writes one thing of the store in one step, also against other sessions. */
+export async function updateStored(
+	$: Api,
+	key: string,
+	change: (value: Record<string, unknown>) => void,
+): Promise<Record<string, unknown>> {
+	for (let attempt = 0; attempt < 10; attempt++) {
+		const held = await $.store.get(key, { isVersioned: true });
+		const value = object(held.value);
+		change(value);
+		const { isSet } = await $.store.set(key, value, {
+			ifVersion: held.version,
+		});
+		if (isSet) return value;
+	}
+	throw new Error("the store is busy");
+}
+
 export async function updateProjects(
 	$: Api,
 	change: (projects: Projects) => void,
 ): Promise<Projects> {
-	for (let attempt = 0; attempt < 10; attempt++) {
-		const held = await $.store.get("projects", { isVersioned: true });
-		const projects = object(held.value) as Projects;
-		change(projects);
-		const { isSet } = await $.store.set("projects", projects, {
-			ifVersion: held.version,
-		});
-		if (isSet) return projects;
-	}
-	throw new Error("the store is busy");
+	return (await updateStored($, "projects", (value) => {
+		change(value as Projects);
+	})) as Projects;
 }
 
 export function randomId(): string {

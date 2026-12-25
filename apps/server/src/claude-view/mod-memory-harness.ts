@@ -236,6 +236,8 @@ export interface Computer {
 	commands: string[];
 	env: Record<string, string>;
 	redactions: number;
+	/** The folder it runs in may hold no file; else one lies in it from the first start on. */
+	bare?: boolean;
 	/** Files that are there and cannot be read. */
 	unreadable: Set<string>;
 	/** A folder without an end: each of its folders holds this many more. */
@@ -286,6 +288,8 @@ type Handler = (
 	e: unknown,
 	next: (e: unknown) => unknown,
 ) => unknown;
+
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 
 /** One Claude Code process on the computer: the mod loaded, its hooks and the `$` they get. */
 export function claudeCode(
@@ -500,6 +504,16 @@ export function claudeCode(
 		hooks,
 		emit,
 		start: async () => {
+			// what Claude Code says of a repository stands in its files
+			if (pc.repo?.remote) {
+				const config = `${pc.repo.root}/.git/config`;
+				if (!pc.files.has(real(config)))
+					write(pc, config, `[remote "origin"]\n\turl = ${pc.repo.remote}\n`);
+			}
+			const holdsFile = [...pc.files.keys()].some(
+				(path) => parentOf(path) === real(pc.root),
+			);
+			if (!pc.bare && !holdsFile) write(pc, `${pc.root}/notes.txt`, "n");
 			await emit("session.start", {
 				cwd: pc.root,
 				surface: pc.interactive ? "terminal" : null,

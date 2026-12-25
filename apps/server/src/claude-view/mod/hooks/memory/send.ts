@@ -1,6 +1,7 @@
 // Everything that leaves the computer goes through `post` here, and each request is built by one function that names every
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
+import { floorOf, loadPlaces, lookAtPlaces, type Places } from "./folders.js";
 import { createGate } from "./gate.js";
 import type {
 	AnswerRequest,
@@ -36,9 +37,7 @@ import {
 	homesOf,
 	inside,
 	isHeld,
-	isStillOf,
 	loadProjects,
-	marksOf,
 	mayLeave,
 	normalPath,
 	type Project,
@@ -79,6 +78,10 @@ export interface Runtime {
 	booted: boolean;
 	/** The project of the folder this session works in. */
 	open?: string;
+	/** The folders this session was found to run in. */
+	here: Set<string>;
+	/** The turn that is going on. */
+	turn?: string;
 	/** The answers as neod last gave them. */
 	server: Map<string, HelloProject>;
 	/** Where the files of secrets of other places are (their paths, never what they hold), and when that was looked up. */
@@ -101,6 +104,7 @@ export const newRuntime = (config: Config): Runtime => ({
 	holdUntil: 0,
 	asking: false,
 	booted: false,
+	here: new Set(),
 	server: new Map(),
 	near: new Map(),
 	trees: new Map(),
@@ -110,14 +114,22 @@ export const newRuntime = (config: Config): Runtime => ({
 // ------------------------------------------------------------------------------------------------------------- requests
 
 const helloRequest = (
-	folders: readonly { localId: string; name: string; tooLarge?: boolean }[],
+	folders: readonly {
+		localId: string;
+		name: string;
+		tooLarge?: boolean;
+		waits?: boolean;
+	}[],
 ): HelloRequest => ({
 	v: 1,
-	folders: folders.slice(0, FOLDERS_MAX).map(({ localId, name, tooLarge }) => ({
-		localId,
-		name,
-		...(tooLarge ? { tooLarge: true as const } : {}),
-	})),
+	folders: folders
+		.slice(0, FOLDERS_MAX)
+		.map(({ localId, name, tooLarge, waits }) => ({
+			localId,
+			name,
+			...(tooLarge ? { tooLarge: true as const } : {}),
+			...(waits ? { waits: true as const } : {}),
+		})),
 });
 
 /**
@@ -404,7 +416,11 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 		if (
 			(project.localId === rt.open && !project.quiet) ||
 			(project.pending && project.answer === "no") ||
-			(approved(project) && project.tooLarge !== project.toldLarge) ||
+			// told that something waits, which a No ended
+			(project.toldWaits && !project.waits) ||
+			(approved(project) &&
+				(project.tooLarge !== project.toldLarge ||
+					project.waits !== project.toldWaits)) ||
 			(approved(project) && (await hasWaiting($, project)))
 		)
 			list.push(project);
@@ -465,9 +481,9 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 			)
 				restart(project, server, now);
 			project.heard = { at: asked, offset: now - server.now };
-			project.toldLarge = list.find(
-				(p) => p.localId === project.localId,
-			)?.tooLarge;
+			const told = list.find((p) => p.localId === project.localId);
+			project.toldLarge = told?.tooLarge;
+			project.toldWaits = told?.waits;
 		}
 	});
 	for (const project of Object.values(projects)) {
@@ -652,9 +668,13 @@ const NEAR_MAX = 20;
 /** What is known of one project for a sending: it is in memory only, for as long as that takes. */
 interface Known {
 	at: number;
-	/** The project's folders that still are what the answer was given for, and those that are not. */
+	/** The project's folders that still are what the answer was given for. */
 	roots: string[];
+	/** Those where surely another project stands: nothing written there is this one's. */
 	lost: string[];
+	/** Those that are gone, empty or in doubt: what was written there waits. */
+	held: Map<string, "gone" | "doubt">;
+	stood: Places;
 	/** What cannot be read of them, so that nobody can say which they are. */
 	unclear?: string;
 	look: Look;
@@ -693,13 +713,15 @@ async function knownOf(
 	projects: Projects,
 ): Promise<Known> {
 	const at = await $.clock.now();
-	const { roots, lost, unclear } = await rootsNow($, rt, project);
+	const { roots, lost, held, unclear } = await rootsNow($, rt, project);
 	const look = await lookAround($, roots, rt.trees);
 	const names = namesOf(project);
 	const known: Known = {
 		at,
 		roots,
 		lost,
+		held,
+		stood: await loadPlaces($),
 		...(unclear === undefined ? {} : { unclear }),
 		look,
 		cutters: [valueCutter(look.texts, names)],
@@ -712,44 +734,75 @@ async function knownOf(
 		.slice(0, NEAR_MAX);
 	for (const other of others)
 		await cutNear($, rt, known, other.roots[0] as string, names);
-	for (const root of lost) await cutNear($, rt, known, root, names);
+	for (const root of [...lost, ...held.keys()])
+		await cutNear($, rt, known, root, names);
 	return known;
 }
 
-/**
- * The folders of a project that still are what the answer was given for. Another repository in one of them is a folder nobody was
- * asked about: nothing written there is sent.
- */
+/** What stands at the folders of a project now. */
 async function rootsNow(
 	$: Api,
 	rt: Runtime,
 	project: Project,
-): Promise<Pick<Known, "roots" | "lost" | "unclear">> {
-	const now = await marksOf($, project.roots);
-	const unclear = [...now.values()].find((s) => s.unread)?.unread;
-	if (unclear !== undefined) return { roots: project.roots, lost: [], unclear };
-	const isMine = (root: string) => isStillOf(project, root, now.get(root));
-	const roots = project.roots.filter(isMine);
-	const lost = project.roots.filter((root) => !isMine(root));
-	const marks = { ...project.marks };
-	for (const root of roots) {
-		const seen = now.get(root);
-		if (seen) marks[root] = seen.mark;
+): Promise<Pick<Known, "roots" | "lost" | "held" | "unclear">> {
+	const isOpen = rt.open === project.localId;
+	const parted = new Set(project.parted ?? []);
+	const held: Known["held"] = new Map();
+	const { standing, unread } = await lookAtPlaces(
+		$,
+		project.roots.filter((root) => !parted.has(root)),
+		(root) => isOpen && rt.here.has(root),
+	);
+	if (unread !== undefined)
+		return { roots: project.roots, lost: [], held, unclear: unread };
+	const roots: string[] = [];
+	const lost: string[] = [];
+	for (const root of project.roots) {
+		const is = standing.get(root) ?? "doubt";
+		if (is === "same") {
+			roots.push(root);
+			rt.warned.delete(`${project.localId} ${root}`);
+		} else if (is === "other") {
+			lost.push(root);
+			await sayReplaced($, rt, project, root);
+		} else held.set(root, is);
 	}
-	if (JSON.stringify(marks) !== JSON.stringify(project.marks ?? {}))
-		await updateProjects($, (all) => {
-			const mine = all[project.localId];
-			if (mine) mine.marks = { ...mine.marks, ...marks };
-		});
-	for (const root of lost) {
-		const key = `${project.localId} ${root}`;
-		if (rt.warned.has(key)) continue;
-		rt.warned.add(key);
+	return { roots, lost, held };
+}
+
+/** Whether something is to be said of a folder: once, until it is as it was again. */
+function isNews(rt: Runtime, project: Project, root: string): boolean {
+	const key = `${project.localId} ${root}`;
+	if (rt.warned.has(key)) return false;
+	rt.warned.add(key);
+	return true;
+}
+
+async function sayReplaced(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+	root: string,
+): Promise<void> {
+	if (isNews(rt, project, root))
 		$.ui.log(
-			`neod memory: ${tildePath(root, await homesOf($))} no longer is the project you answered for (${project.name}). Nothing from there is sent until you answer again: start Claude Code there, and it asks.`,
+			`neod memory: ${tildePath(root, await homesOf($))} no longer is the project you answered for (${project.name}), as far as can be told. Nothing from there is sent until you answer again: start Claude Code there, and it asks.`,
 		);
-	}
-	return { roots, lost };
+}
+
+/** Says where rows wait, and for what. */
+async function sayHeld(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+	root: string,
+	why: "gone" | "doubt" | undefined,
+): Promise<void> {
+	if (why !== "gone") return sayReplaced($, rt, project, root);
+	if (isNews(rt, project, root))
+		$.ui.log(
+			`neod memory: ${tildePath(root, await homesOf($))} is gone or empty, so what was written there and not sent yet waits on this computer. It goes on when the folder is back. A No for ${project.name} ends the waiting.`,
+		);
 }
 
 /** The project's own names are no secrets. */
@@ -921,9 +974,12 @@ async function sendFile(
 		for (const folder of near)
 			await cutNear($, rt, here, folder, namesOf(project));
 		const others = Object.values(projects).filter((p) => p !== project);
+		const { stood, held } = known;
 		const gate = createGate($, {
 			roots: known.roots,
 			others: [...others.flatMap((p) => p.roots), ...known.lost],
+			held: [...held.keys()],
+			floor: (cwd) => floorOf(stood, cwd),
 			homes,
 			home: (
 				(await $.env.get("HOME")) ??
@@ -943,7 +999,11 @@ async function sendFile(
 		});
 		/** Folders this session went on in. */
 		const elsewhere = new Set<string>();
-		const { segments, more } = await readSegments(
+		const {
+			segments,
+			more,
+			held: waiting,
+		} = await readSegments(
 			$,
 			file,
 			at,
@@ -954,7 +1014,12 @@ async function sendFile(
 		);
 		if (elsewhere.size > 0)
 			await lend($, rt, others, [...elsewhere], file.path);
-		if (segments.length === 0) return "ok";
+		const end = async (): Promise<Outcome> => {
+			if (waiting === undefined) return "ok";
+			await sayHeld($, rt, project, waiting, held.get(waiting));
+			return "held";
+		};
+		if (segments.length === 0) return end();
 		let rows: MemoryRow[] = [];
 		let bytes = 0;
 		/** The end of the last piece that is wholly in `rows` or already confirmed. */
@@ -1000,12 +1065,35 @@ async function sendFile(
 			done = segment.end;
 			left = segment.went;
 			if (index === segments.length - 1) {
-				const outcome = await flush(isLast && !more);
+				const outcome = await flush(isLast && !more && waiting === undefined);
 				if (outcome !== "ok") return outcome;
 			}
 		}
-		if (!more) return "ok";
+		if (!more) return end();
 	}
+}
+
+/** Notes which projects have rows that wait, for the next hello to neod. `all`: every project was looked at. */
+async function noteWaits(
+	$: Api,
+	rt: Runtime,
+	waits: ReadonlySet<string>,
+	all: boolean,
+): Promise<void> {
+	const change = (projects: Projects) => {
+		let changed = false;
+		for (const project of Object.values(projects)) {
+			const is = waits.has(project.localId);
+			if (is === (project.waits === true) || (!is && !all)) continue;
+			changed = true;
+			if (is) project.waits = true;
+			else delete project.waits;
+		}
+		return changed;
+	};
+	if (!change(await loadProjects($))) return;
+	await updateProjects($, change);
+	rt.again = true;
 }
 
 /** The files of approved projects with something new in them. */
@@ -1057,6 +1145,7 @@ async function once($: Api, rt: Runtime): Promise<void> {
 		const work = await pending($, rt);
 		/** What is known of each project, for this sending. */
 		const looks = new Map<string, Known>();
+		const waits = new Set<string>();
 		for (const [index, { localId, file }] of work.entries()) {
 			try {
 				const outcome = await sendFile(
@@ -1064,9 +1153,13 @@ async function once($: Api, rt: Runtime): Promise<void> {
 					rt,
 					localId,
 					file,
-					index === work.length - 1,
+					index === work.length - 1 && waits.size === 0,
 					looks,
 				);
+				if (outcome === "held") {
+					waits.add(localId);
+					await noteWaits($, rt, waits, false);
+				}
 				if (outcome === "away") {
 					away = true;
 					return;
@@ -1077,6 +1170,7 @@ async function once($: Api, rt: Runtime): Promise<void> {
 				// one unreadable file does not hold up the others; it is tried again next time
 			}
 		}
+		await noteWaits($, rt, waits, true);
 		rt.failures = 0;
 	} finally {
 		await release($, rt.owner);

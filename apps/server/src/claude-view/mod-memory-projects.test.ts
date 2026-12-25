@@ -724,6 +724,9 @@ describe("a folder of the project is one only while it still is", () => {
 		write(pc, `${ROOT}/README.md`, "garden");
 		write(pc, `${ROOT}/src/a.ts`, "x");
 	};
+	const bare = (pc: Computer) => {
+		pc.bare = true;
+	};
 	const NOTE = "no longer is the project you answered for";
 
 	const other: [
@@ -852,24 +855,15 @@ describe("a folder of the project is one only while it still is", () => {
 				write(pc, `${ROOT}/new.md`, "n");
 			},
 		],
-		["the first files in an empty folder", null, () => {}, files],
+		["the first files in an empty folder", null, bare, files],
 		[
 			"the first files and the first commit in an empty folder",
 			null,
-			() => {},
+			bare,
 			(pc) => {
 				files(pc);
 				repository(pc, ROOT, null, A);
 			},
-		],
-		[
-			"it was deleted",
-			GARDEN,
-			(pc) => {
-				files(pc);
-				repository(pc, ROOT, GARDEN, A);
-			},
-			(pc) => remove(pc, ROOT),
 		],
 	];
 	for (const [what, remote, before, change] of same)

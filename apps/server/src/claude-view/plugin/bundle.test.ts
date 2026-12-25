@@ -61,7 +61,7 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"c901d8586a10585d4ff15a39b3f9c44d4a46c706d04f274fb069f7092594737f",
+				"a1c808b4924646548dda6462605f14b15ca032f254c39d0f5e4f433474a9b458",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -79,6 +79,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/neo-approve.sh", 0o755],
 			["neo/hooks/register.ts", 0o644],
 			["neo/hooks/memory/ask.ts", 0o644],
+			["neo/hooks/memory/folders.ts", 0o644],
 			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
 			["neo/hooks/memory/memory-code.ts", 0o644],
