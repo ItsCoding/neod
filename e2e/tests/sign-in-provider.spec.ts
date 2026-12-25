@@ -213,6 +213,18 @@ test("neod sets up its login method at Cloudflare, keeps it, and takes it away",
 	await expect(page.getByText(/Set up by neod/)).toBeVisible();
 	expect(mine()[0]?.config?.pkce_enabled).toBe(true);
 
+	// an application that names only this method: neod does not remove it
+	const wiki = fake.apps.get("open-app");
+	if (wiki) wiki.allowed_idps = [mine()[0]?.id ?? ""];
+	await page.getByRole("button", { name: "Remove from Cloudflare" }).click();
+	const blocked = page.getByRole("dialog", { name: "Remove from Cloudflare?" });
+	await expect(blocked.getByText("Team wiki")).toBeVisible();
+	await expect(
+		blocked.getByRole("button", { name: "Remove from Cloudflare" }),
+	).toBeDisabled();
+	await blocked.getByRole("button", { name: "Cancel" }).click();
+	if (wiki) wiki.allowed_idps = [];
+
 	await page
 		.getByRole("button", { name: "Remove Cloudflare Access", exact: true })
 		.click();
