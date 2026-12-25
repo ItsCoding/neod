@@ -96,6 +96,14 @@ describe("appOfProcedure", () => {
 		expect(kindOfProcedure("files.machine", "query")).toBe("view");
 	});
 
+	test("managing the sign-in from outside follows Settings", () => {
+		expect(appOfProcedure("signInProvider.status")).toBe("settings");
+		expect(kindOfProcedure("signInProvider.status", "query")).toBe("view");
+		expect(kindOfProcedure("signInProvider.clientRemove", "mutation")).toBe(
+			"change",
+		);
+	});
+
 	test("managing guests follows Settings", () => {
 		expect(appOfProcedure("guests.add")).toBe("settings");
 		expect(kindOfProcedure("guests.list", "query")).toBe("view");

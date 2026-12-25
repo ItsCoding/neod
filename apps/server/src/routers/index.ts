@@ -44,6 +44,7 @@ import { notificationsRouter } from "./notifications.js";
 import { passkeysRouter } from "./passkeys.js";
 import { processesRouter } from "./processes.js";
 import { settingsRouter } from "./settings.js";
+import { signInProviderRouter } from "./sign-in-provider.js";
 import { speedtestRouter } from "./speedtest.js";
 import { sshKeysRouter } from "./sshKeys.js";
 import { sshServersRouter } from "./sshServers.js";
@@ -79,6 +80,7 @@ export const appRouter = router({
 	features: featuresRouter,
 	files: filesRouter,
 	guests: guestsRouter,
+	signInProvider: signInProviderRouter,
 	health: healthRouter,
 	home: homeRouter,
 	hwcheck: hwcheckRouter,
