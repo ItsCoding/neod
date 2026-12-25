@@ -64,6 +64,8 @@ export type BrowserApproval = z.infer<typeof BrowserApproval>;
 export const ApprovalsView = z.strictObject({
 	/** Whether this session's network is one a device may approve from (refusing works from every one). */
 	canApprove: z.boolean(),
+	/** This session's network: it decides what the popup says where only refusing works. */
+	here: RequestNetwork,
 	requests: z.array(BrowserRequest),
 	answered: z.array(BrowserAnswer),
 });

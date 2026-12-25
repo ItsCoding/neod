@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { knownDevice, sessionCookieOf, sessionOn } from "../../test/signin.js";
 import { PRESET, writePolicy } from "../access/policy.js";
 import { createApp } from "../app.js";
+import { createRequests } from "../auth/requests.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import type { Context } from "../context.js";
@@ -427,13 +428,14 @@ describe("needs attention", () => {
 				.map((item) => item.id)
 				.filter((id) => id.startsWith("signin-browser"));
 		expect(await ids(me.ctx)).toEqual(["signin-browser-waiting"]);
+		const id = t.auth.devices.waiting()[0]?.id as string;
 		expect(await me.call.attention.list()).toContainEqual({
 			id: "signin-browser-waiting",
 			level: "warn",
 			title: "A new browser is waiting",
 			detail:
-				"Chrome on Windows, home network. Approve it here only if you can see its screen yourself.",
-			href: "/settings/sign-in",
+				"Chrome on Windows, home network. Approve it only if you can see its screen yourself.",
+			href: `/?approve=${id}`,
 		});
 		expect(
 			await ids(t.context("lan", { assistant: { chatId: "c1" } })),
@@ -497,6 +499,27 @@ describe("live updates", () => {
 		});
 	});
 
+	test("needs attention drops a browser soon after another process answered it", async () => {
+		const t = await setup();
+		const asked = t.ask();
+		const controller = new AbortController();
+		const stream = await appRouter
+			.createCaller(t.context(), { signal: controller.signal })
+			.attention.watch();
+		const feed = stream[Symbol.asyncIterator]();
+		cleanup.push(async () => {
+			controller.abort();
+			await feed.return?.(undefined);
+		});
+		const ids = (value: unknown) =>
+			(value as { id: string }[]).map((item) => item.id);
+		expect(ids((await feed.next()).value)).toContain("signin-browser-waiting");
+		const next = feed.next();
+		// the command at the server: nothing in this process is told
+		createRequests(t.db, () => T0).approve("cli", asked.code);
+		expect(ids((await next).value)).not.toContain("signin-browser-waiting");
+	}, 10_000);
+
 	test("ends for a session whose device is revoked", async () => {
 		const t = await setup();
 		const controller = new AbortController();
@@ -511,6 +534,37 @@ describe("live updates", () => {
 		t.auth.devices.revoke(ctx.session.deviceId);
 		t.ask();
 		await expect(next).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
+	});
+});
+
+describe("a network on which Settings is hidden", () => {
+	const hide = (t: Awaited<ReturnType<typeof setup>>) => {
+		const policy = openPolicy();
+		policy.levels.settings.tailscale = "hidden";
+		writePolicy(t.db, policy, "owner", T0);
+	};
+
+	test("only refuses there, also over Tailscale", async () => {
+		const t = await setup();
+		const asked = t.ask();
+		const away = await t.approver("tailscale");
+		hide(t);
+		expect(await away.call.approvals.waiting()).toMatchObject({
+			canApprove: false,
+			here: "tailscale",
+			requests: [{ id: asked.id }],
+		});
+		await expect(
+			away.call.approvals.approve({ id: asked.id, code: asked.code }),
+		).rejects.toMatchObject({ message: APPROVE_NOT_HERE });
+		expect(
+			(await away.call.attention.list()).map((item) => item.detail),
+		).toContain(
+			"Chrome on Windows, home network. You cannot approve it from this network, but you can refuse it here.",
+		);
+		expect(await away.call.approvals.refuse({ id: asked.id })).toMatchObject({
+			outcome: "refused",
+		});
 	});
 });
 

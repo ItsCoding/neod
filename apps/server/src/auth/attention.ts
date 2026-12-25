@@ -41,20 +41,25 @@ const item = (
 
 /**
  * Browsers that wait for the owner's approval. Only for a panel session of an approved browser (`routers/attention.ts`):
- * neither the Assistant nor an API token learns that somebody waits. Never the code.
+ * neither the Assistant nor an API token learns that somebody waits. Never the code. The link opens the popup that answers.
  */
 export function waitingBrowserItems(
 	waiting: readonly BrowserRequest[],
+	canApprove: boolean,
 ): AttentionItem[] {
 	const [first] = waiting;
 	if (!first) return [];
+	const next = canApprove
+		? "Approve it only if you can see its screen yourself."
+		: "You cannot approve it from this network, but you can refuse it here.";
 	return [
 		item(
 			"signin-browser-waiting",
 			waiting.length === 1
 				? "A new browser is waiting"
 				: `${waiting.length} browsers are waiting`,
-			`${waiting.map((w) => `${w.browser}, ${BROWSER_NETWORK[w.network]}`).join("; ")}. Approve it here only if you can see its screen yourself.`,
+			`${waiting.map((w) => `${w.browser}, ${BROWSER_NETWORK[w.network]}`).join("; ")}. ${next}`,
+			`/?approve=${first.id}`,
 		),
 	];
 }

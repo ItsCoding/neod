@@ -5,13 +5,13 @@ import {
 	ApproveBrowserInput,
 	ApproveBrowserResult,
 	BrowserApproval,
-	mayApproveFrom,
 	NeoError,
 	RefuseBrowserInput,
 	RefuseBrowserResult,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { mayApproveHere } from "../access/enforce.js";
 import type { Context } from "../context.js";
 import { setting } from "../db/schema.js";
 import {
@@ -24,7 +24,8 @@ import { Ok } from "./stub.js";
 
 // `approvals.*`: the browsers that wait, approved or refused from an approved browser of the owner. Panel only. Seeing and
 // refusing work from every network; approving from the home network and Tailscale (`mayApproveFrom`), also where Settings is
-// view only there. The list of past approvals and the note after the update follow the Settings row. No answer holds a code.
+// view only there, not where it is hidden. The list of past approvals and the note after the update follow the Settings row. No
+// answer holds a code.
 
 /** The command and the power button answer from other processes: the feed looks this often. */
 const POLL_MS = 1000;
@@ -32,7 +33,8 @@ const POLL_MS = 1000;
 const NOTE_KEY = "signin.devicesNote";
 
 const viewOf = (ctx: Context): ApprovalsView => ({
-	canApprove: mayApproveFrom(ctx.network),
+	canApprove: mayApproveHere(ctx),
+	here: ctx.network,
 	requests: ctx.deps.auth.devices.waiting(),
 	answered: ctx.deps.auth.devices.answered(),
 });
@@ -92,7 +94,7 @@ export const approvalsRouter = router({
 		.input(ApproveBrowserInput)
 		.output(ApproveBrowserResult)
 		.mutation(({ ctx, input }) => {
-			if (!mayApproveFrom(ctx.network))
+			if (!mayApproveHere(ctx))
 				throw new NeoError("FORBIDDEN", APPROVE_NOT_HERE);
 			return ctx.deps.auth.approveBrowser(ctx.session, {
 				id: input.id,

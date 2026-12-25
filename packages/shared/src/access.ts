@@ -54,10 +54,11 @@ export const atServer = (
 
 /**
  * The one rule for where an approved device may approve a new browser: the home network and Tailscale, also while Settings is
- * view only there, so this call is left out of "Changes need your LAN". From the internet one can only refuse.
+ * view only there, so this call is left out of "Changes need your LAN". From the internet, and from a network on which Settings
+ * is hidden, one can only refuse. `settings` is the level of Settings and system on the network the device is on.
  */
-export const mayApproveFrom = (network: Network): boolean =>
-	network === "lan" || network === "tailscale";
+export const mayApproveFrom = (network: Network, settings: Level): boolean =>
+	(network === "lan" || network === "tailscale") && settings !== "hidden";
 
 /** How a session on one network starts and ends (docs/superpowers/specs/2026-12-12-sign-in-per-network-design.md, section 1). */
 export interface SignInRule {

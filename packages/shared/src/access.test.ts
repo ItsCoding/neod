@@ -17,8 +17,16 @@ import {
 
 describe("new browsers", () => {
 	it("approving from a device works on the home network and on Tailscale, never from the internet", () => {
-		expect(NETWORKS.filter(mayApproveFrom)).toEqual(["lan", "tailscale"]);
-		expect(mayApproveFrom("elsewhere" as Network)).toBe(false);
+		for (const settings of ["view", "full"] as const)
+			expect(NETWORKS.filter((n) => mayApproveFrom(n, settings))).toEqual([
+				"lan",
+				"tailscale",
+			]);
+		expect(mayApproveFrom("elsewhere" as Network, "full")).toBe(false);
+	});
+
+	it("a network on which Settings is hidden only refuses", () => {
+		expect(NETWORKS.filter((n) => mayApproveFrom(n, "hidden"))).toEqual([]);
 	});
 
 	it("says which choices include the owner's devices, and what answers at the server", () => {
