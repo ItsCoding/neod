@@ -1,1 +1,330 @@
-/* The parts of a Memory page in Notes. Its looks come with the screen (task 14). */
+/* Memory's pages inside Notes. Loaded into the one window of the panel: every rule names something of Memory's pages. */
+
+/* ---- around the text of a page --------------------------------------------------------------------------------- */
+/* The text of such a note does not fill the window: what neod puts under it follows it. */
+.notes-editor[data-memory] [data-slate-editor] {
+	height: auto;
+	min-height: 0;
+	padding-bottom: 24px;
+}
+.mp-above,
+.notes-editor[data-memory] > .mp-below {
+	padding-inline: max(32px, calc(50% - 350px));
+}
+.notes-editor[data-memory]:has([data-slate-editor][data-width="full"])
+	:is(.mp-above, .mp-below) {
+	padding-inline: 40px;
+}
+.mp-above {
+	padding-top: 12px;
+}
+.mp-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.mp-note {
+	margin: 8px 0 0;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+
+/* ---- neod's paragraph ------------------------------------------------------------------------------------------ */
+.mp-ref {
+	margin: 4px 0;
+	border-radius: 4px;
+}
+.mp-ref.is-gone .mp-words,
+.mp-ref.is-gone .mp-foot {
+	display: none;
+}
+.mp-ref.is-gone {
+	margin: 0;
+}
+.mp-ref.is-selected {
+	background: var(--accent-soft);
+}
+.mp-words {
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.mp-mark {
+	display: inline-grid;
+	place-items: center;
+	min-width: 18px;
+	height: 18px;
+	margin-left: 3px;
+	padding: 0 3px;
+	border: 1px solid var(--line-2);
+	border-radius: 4px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font: 500 10px var(--font-mono);
+	vertical-align: 2px;
+	cursor: pointer;
+}
+/* drawn, not written: the number is no part of the sentence, also when it is copied */
+.mp-mark::before {
+	content: attr(data-n);
+}
+.mp-mark:hover {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+.mp-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-height: 24px;
+	user-select: none;
+}
+.mp-foot .mp-edit {
+	color: var(--fg-3);
+}
+.mp-foot .chip {
+	max-width: 100%;
+}
+
+/* ---- the owner's own blocks ------------------------------------------------------------------------------------ */
+.mp-own[data-kind] {
+	margin: 2px 0;
+	padding: 2px 10px;
+	border-left: 3px solid var(--accent);
+	border-radius: 0 var(--r) var(--r) 0;
+	background: var(--accent-soft);
+}
+.mp-own[data-kind]:has(+ *) {
+	margin-bottom: 0;
+}
+.mp-own[data-conflict] {
+	border-left-color: var(--warn);
+	background: var(--warn-soft);
+}
+.mp-own-h {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--accent);
+	font-size: 11.5px;
+	font-weight: 500;
+	line-height: 1.8;
+	user-select: none;
+}
+.mp-own[data-conflict] .mp-own-h {
+	color: var(--fg-2);
+}
+.mp-conflict {
+	display: flex;
+	gap: 9px;
+	margin: 8px 0 4px;
+	padding: 10px 12px;
+	border: 1px solid var(--warn);
+	border-radius: var(--r);
+	background: var(--surface);
+	font-size: 12.5px;
+	line-height: 1.5;
+	user-select: none;
+}
+.mp-conflict > .i {
+	margin-top: 2px;
+	color: var(--warn);
+}
+.mp-conflict p {
+	margin: 2px 0 8px;
+	overflow-wrap: anywhere;
+}
+
+/* ---- sources, linked pages, all pages -------------------------------------------------------------------------- */
+.mp-below {
+	padding-top: 8px;
+	padding-bottom: 32px;
+}
+.mp-below h2 {
+	margin: 16px 0 6px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-3);
+}
+.mp-below ol,
+.mp-all {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mp-src {
+	display: flex;
+	align-items: flex-start;
+	gap: 9px;
+	padding: 7px 4px;
+	border-top: 1px solid var(--line);
+	border-radius: 4px;
+}
+.mp-src:focus {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.mp-src > .num {
+	min-width: 14px;
+	font-size: 11px;
+	line-height: 1.8;
+}
+.mp-src .grow {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+}
+.mp-src-t {
+	max-width: 100%;
+	text-align: left;
+	font-size: 13px;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+.mp-src-t:hover {
+	color: var(--accent);
+}
+.mp-below .chip {
+	max-width: 100%;
+	min-height: 28px;
+}
+.mp-folder {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow-y: auto;
+}
+.mp-folder .mp-below {
+	max-width: 760px;
+	margin: 0 auto;
+	padding: 16px 20px 32px;
+}
+.mp-folder .mp-note {
+	margin-bottom: 10px;
+}
+.mp-all {
+	margin-top: 8px;
+}
+.mp-all button {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	min-height: 44px;
+	padding: 6px 6px;
+	border-top: 1px solid var(--line);
+	text-align: left;
+}
+.mp-all button:hover {
+	background: var(--hover);
+}
+.mp-all .grow {
+	display: flex;
+	flex-direction: column;
+}
+
+/* ---- history ---------------------------------------------------------------------------------------------------- */
+.mp-history {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 300px;
+	min-height: 0;
+	border-left: 1px solid var(--line);
+	background: var(--surface-2);
+}
+/* A narrow window has room for one of the two: the history lies over the page until it is closed. */
+.nt-body:has(> .mp-history) {
+	position: relative;
+}
+.nt-body[data-narrow] > .mp-history {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+	border-left: 0;
+}
+.mp-history-h {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 46px;
+	padding: 0 8px 0 12px;
+	border-bottom: 1px solid var(--line);
+}
+.mp-history-h h2 {
+	margin: 0;
+	font-size: 13px;
+}
+.mp-pad {
+	padding: 12px;
+}
+.mp-history-b {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow-y: auto;
+}
+.mp-history-b ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mp-history-b li button {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+	width: 100%;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	text-align: left;
+}
+.mp-history-b li button > * {
+	max-width: 100%;
+}
+.mp-history-b li button[aria-pressed="true"] {
+	background: var(--accent-soft);
+}
+.mp-changed {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 12px;
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+.mp-changed del,
+.mp-changed ins {
+	align-self: stretch;
+	padding: 6px 8px;
+	border-radius: 6px;
+	text-decoration: none;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.mp-changed del {
+	background: var(--bad-soft);
+	text-decoration: line-through;
+}
+.mp-changed ins {
+	background: var(--ok-soft);
+}
+
+/* ---- the tree of Notes ------------------------------------------------------------------------------------------ */
+.nt-tree .nt-bywhom {
+	flex: none;
+	color: var(--fg-3);
+	font-size: 11px;
+}
+.nt-tree .nt-check {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--warn);
+}
