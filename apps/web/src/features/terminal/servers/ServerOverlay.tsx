@@ -5,9 +5,9 @@ import { NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { trpcClient } from "@/lib/trpc";
+import { rememberTarget } from "../new-session";
 import { Banner, Card } from "../OverlayCard";
 import type { SocketState } from "../useTerminalSocket";
-import { rememberTarget } from "../new-session";
 import { useTerminalWindow } from "../useTerminalWindow";
 import type { ServerState } from "./server-state";
 
