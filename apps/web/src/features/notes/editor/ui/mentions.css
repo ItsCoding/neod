@@ -72,6 +72,7 @@
 }
 .nt-card > header {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	min-width: 0;
@@ -81,6 +82,12 @@
 .nt-card > header > svg {
 	flex: none;
 	color: var(--fg-3);
+}
+.nt-card-end {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
 }
 .nt-card-sp {
 	flex: 1;
@@ -115,6 +122,10 @@
 	max-height: min(420px, 55vh);
 	columns: 2;
 	column-gap: 0;
+}
+/* The list stands outside the page, where the editor's line colour is not set. */
+.nt-at * {
+	border-color: var(--line);
 }
 .nt-at > * {
 	break-inside: avoid-column;

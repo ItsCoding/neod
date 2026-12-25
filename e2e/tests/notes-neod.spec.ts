@@ -115,6 +115,7 @@ test("a machine is mentioned, shown on a card, opened, and names the page", asyn
 	await chip.click();
 	await page.getByRole("dialog").getByRole("button", { name: "Open" }).click();
 	await expect(page).toHaveURL(/\/machines\//);
+	await expect(page.locator(".nt-mention-card")).toHaveCount(0);
 	const notes = page.locator(".nt-at-thing");
 	await expect(notes).toContainText("Notes that mention this machine.");
 	await notes.getByRole("button", { name: /Builds/ }).click();

@@ -159,40 +159,41 @@ function CardBody({
 						<Icon name={self ? "monitor" : info.icon} size="sm" />
 						<b className="truncate">{shown}</b>
 						<span className="dim t12">{self ? "This server" : info.label}</span>
-						<span className="nt-card-sp" />
-						{thing ? (
-							<ThingState thing={thing} />
-						) : (
-							<span className="dim">…</span>
-						)}
-						{readOnly ? null : (
-							<DropdownMenu modal={false}>
-								<DropdownMenuTrigger asChild>
-									<Button
-										aria-label="Card menu"
-										icon="more-horizontal"
-										size="sm"
-										variant="ghost"
-									/>
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="end">
-									<DropdownMenuItem onSelect={() => setChoosing(true)}>
-										Choose another thing…
-									</DropdownMenuItem>
-									<DropdownMenuItem
-										onSelect={() => cardToMention(editor as never, element)}
-									>
-										Show as a mention in the text
-									</DropdownMenuItem>
-									<DropdownMenuSeparator />
-									<DropdownMenuItem
-										onSelect={() => editor.tf.removeNodes({ at: element })}
-									>
-										Remove this block
-									</DropdownMenuItem>
-								</DropdownMenuContent>
-							</DropdownMenu>
-						)}
+						<span className="nt-card-end">
+							{thing ? (
+								<ThingState thing={thing} />
+							) : (
+								<span className="dim">…</span>
+							)}
+							{readOnly ? null : (
+								<DropdownMenu modal={false}>
+									<DropdownMenuTrigger asChild>
+										<Button
+											aria-label="Card menu"
+											icon="more-horizontal"
+											size="sm"
+											variant="ghost"
+										/>
+									</DropdownMenuTrigger>
+									<DropdownMenuContent align="end">
+										<DropdownMenuItem onSelect={() => setChoosing(true)}>
+											Choose another thing…
+										</DropdownMenuItem>
+										<DropdownMenuItem
+											onSelect={() => cardToMention(editor as never, element)}
+										>
+											Show as a mention in the text
+										</DropdownMenuItem>
+										<DropdownMenuSeparator />
+										<DropdownMenuItem
+											onSelect={() => editor.tf.removeNodes({ at: element })}
+										>
+											Remove this block
+										</DropdownMenuItem>
+									</DropdownMenuContent>
+								</DropdownMenu>
+							)}
+						</span>
 					</header>
 				</PopoverAnchor>
 				<PopoverContent align="end" className="nt-choose">

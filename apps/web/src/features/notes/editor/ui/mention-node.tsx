@@ -72,6 +72,10 @@ function Chip({
 				align="start"
 				className="nt-mention-card"
 				contentEditable={false}
+				// "Open" leads away; the card must not stay over what it led to.
+				onClick={(event) => {
+					if ((event.target as Element).closest("button")) setOpen(false);
+				}}
 			>
 				{card()}
 			</PopoverContent>
