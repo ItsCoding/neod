@@ -1,8 +1,4 @@
-import type {
-	MemoryNoteKind,
-	MemoryNotePause,
-	MemoryRunningSummary,
-} from "@neo/shared";
+import type { MemoryNoteKind, MemoryNotePause } from "@neo/shared";
 import { formatDate, formatTime } from "@/lib/format";
 
 // What the screens say about running notes. A pause is a fact about neod, never advice.
@@ -15,12 +11,13 @@ export const NOTE_KINDS: Record<MemoryNoteKind, string> = {
 	"how-it-works": "How it works",
 };
 
-export const SUMMARY_PARTS: [keyof MemoryRunningSummary, string][] = [
-	["asked", "Asked for"],
-	["done", "Done"],
-	["learned", "Learned"],
-	["next", "Next"],
-];
+export const SUMMARY_PARTS: ["asked" | "done" | "learned" | "next", string][] =
+	[
+		["asked", "Asked for"],
+		["done", "Done"],
+		["learned", "Learned"],
+		["next", "Next"],
+	];
 
 /** A time of today, else the day and the time. */
 export function moment(at: number, now = Date.now()): string {

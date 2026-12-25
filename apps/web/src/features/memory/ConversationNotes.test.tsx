@@ -3,6 +3,7 @@ import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
+import { passesAxe } from "./axe-check";
 import { computer, conversation, DAY, NOW, project, row } from "./fixtures";
 import { resetSearch, setSearch } from "./search-store";
 import { type Api, makeApi, renderMemory } from "./test-utils";
@@ -96,6 +97,50 @@ describe("a conversation with notes", () => {
 		expect(jumps.map((a) => a.getAttribute("href"))).toEqual([
 			"/memory/c/s-1/2",
 		]);
+	});
+
+	test("says which lines Claude Code is not told, and why", async () => {
+		api.memory.runningNotes.conversation.query.mockResolvedValue({
+			summary: { ...summary(), notTold: ["done", "next"] },
+			notes: [
+				note({ id: "n-1" }),
+				{ ...note({ id: "n-2", title: "Run the sum" }), notTold: ["title"] },
+				{ ...note({ id: "n-3", title: "Both" }), notTold: ["title", "text"] },
+			],
+		});
+		renderMemory("/memory/c/s-1");
+		const list = within(await notes());
+		const [first, second, third] = list.getAllByRole("listitem");
+		expect(first?.textContent).not.toContain("is not told");
+		expect(second?.textContent).toContain(
+			"Run the sumClaude Code is not told this line: it reads like an order or a permission.",
+		);
+		expect(third?.textContent).toContain(
+			"Claude Code is not told this note: it reads like an order or a permission.",
+		);
+		const top = screen.getByRole("region", { name: "Summary" }).textContent;
+		expect(top).toContain(
+			"Round the sumClaude Code is not told this line: it reads like",
+		);
+		expect(top).toContain(
+			"Add a testClaude Code is not told this line, only that an open point is left out:",
+		);
+		expect(top).not.toContain("Why the total is wrongClaude Code");
+	});
+
+	test("passes axe: the page with its notes, a line not told, and the question before deleting", async () => {
+		api.memory.runningNotes.conversation.query.mockResolvedValue({
+			summary: { ...summary(), notTold: ["done"] },
+			notes: [{ ...note(), notTold: ["text"] }],
+		});
+		renderMemory("/memory/c/s-1");
+		const list = await notes();
+		await passesAxe();
+		await userEvent.click(
+			within(list).getByRole("button", { name: /^Delete the note/ }),
+		);
+		await screen.findByRole("dialog");
+		await passesAxe();
 	});
 
 	test("deletes one note after asking", async () => {

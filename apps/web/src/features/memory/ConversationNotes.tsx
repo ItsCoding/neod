@@ -1,4 +1,4 @@
-import type { MemoryNote, MemoryRunningSummary } from "@neo/shared";
+import type { MemoryConversationNotes, MemoryNote } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -13,6 +13,7 @@ import { plural } from "./model";
 import { NOTE_KINDS, SUMMARY_PARTS } from "./notes-words";
 import { memoryKeys, useConversationNotes, useNotesStatus } from "./queries";
 import { visible } from "./safe-text";
+import { useFocusBack } from "./use-focus-back";
 
 // What a model noted of one conversation: the summary on top, then the notes, each with a way to its place below and a
 // way to delete it. Every word of them is content and is shown as text.
@@ -38,11 +39,26 @@ function things(notes: number, summary: boolean): string {
 	return parts.filter(Boolean).join(" and ");
 }
 
+/** A line neod keeps and never tells a session again. `open`: of an open point it says that one is left out. */
+const NotTold = ({
+	what = "this line",
+	open,
+}: {
+	what?: string;
+	open?: boolean;
+}) => (
+	<span className="mm-not-told">
+		Claude Code is not told {what}
+		{open ? ", only that an open point is left out" : ""}: it reads like an
+		order or a permission.
+	</span>
+);
+
 function Summary({
 	summary,
 	startedAt,
 }: {
-	summary: MemoryRunningSummary;
+	summary: NonNullable<MemoryConversationNotes["summary"]>;
 	startedAt: number;
 }) {
 	return (
@@ -57,7 +73,12 @@ function Summary({
 						summary[part] ? (
 							<div key={part}>
 								<dt>{label}</dt>
-								<dd>{visible(String(summary[part]))}</dd>
+								<dd>
+									{visible(String(summary[part]))}
+									{summary.notTold?.includes(part) ? (
+										<NotTold open={part === "next"} />
+									) : null}
+								</dd>
 							</div>
 						) : null,
 					)}
@@ -73,13 +94,15 @@ function Note({
 	onJump,
 	onDelete,
 }: {
-	note: MemoryNote;
+	note: MemoryConversationNotes["notes"][number];
 	startedAt: number;
 	/** Scrolls to the row, when the address already is its own. */
 	onJump: (row: number) => boolean;
 	onDelete: () => void;
 }) {
 	const title = visible(note.title);
+	const [first, second] = note.notTold ?? [];
+	const lines = second ? "note" : first;
 	return (
 		<li className="mm-note">
 			<div className="mm-note-h">
@@ -89,7 +112,10 @@ function Note({
 				<span className="mm-note-time">{timeIn(note.at, startedAt)}</span>
 			</div>
 			<b>{title}</b>
+			{lines === "title" ? <NotTold /> : null}
 			<p>{visible(note.text)}</p>
+			{lines === "text" ? <NotTold /> : null}
+			{lines === "note" ? <NotTold what="this note" /> : null}
 			{note.files.length > 0 ? (
 				<div className="mm-note-files">
 					{note.files.map((file) => (
@@ -139,6 +165,7 @@ export function ConversationNotes({
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const [asked, setAsked] = useState<Asked>();
+	useFocusBack(asked !== undefined);
 
 	if (!query.data)
 		return query.error ? (
