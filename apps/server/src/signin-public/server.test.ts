@@ -869,6 +869,47 @@ describe("the public sign-in", () => {
 		);
 	});
 
+	test("while neod gives two secrets for one app, either redeems a code, no third, and no other app's", async () => {
+		const next = "next-secret-of-app-one-0123456789";
+		const { browser, state } = await serve();
+		state.clients = [{ ...ONE, client_secret_next: next }, TWO];
+		const tried = async (app: TestClient, secret: string) => {
+			const agent = browser();
+			const { verifier, code } = await signIn(agent, app);
+			const as = basic({ ...app, client_secret: secret });
+			return (await redeem(agent, code as string, verifier, app, as)).status;
+		};
+
+		expect(await tried(ONE, ONE.client_secret)).toBe(200);
+		expect(await tried(ONE, next)).toBe(200);
+		expect(await tried(ONE, "a-third-secret-0123456789abcdefg")).toBe(401);
+		expect(await tried(TWO, next)).toBe(401);
+
+		// neod is certain now and gives one: the other is over at once
+		state.clients = [{ ...ONE, client_secret: next }, TWO];
+		expect(await tried(ONE, ONE.client_secret)).toBe(401);
+		expect(await tried(ONE, next)).toBe(200);
+	});
+
+	test("the second secret is not held by the wrong ones somebody else tried", async () => {
+		const next = "next-secret-of-app-one-0123456789";
+		const { browser, state } = await serve();
+		state.clients = [{ ...ONE, client_secret_next: next }, TWO];
+		const stranger = browser("203.0.113.9");
+		for (let i = 0; i <= WRONG_SECRETS_PER_APP; i++)
+			await stranger.form(
+				"/token",
+				{ grant_type: "authorization_code", code: "x" },
+				basic({ ...ONE, client_secret: "wrong" }),
+			);
+		const agent = browser();
+		const { verifier, code } = await signIn(agent);
+		const as = basic({ ...ONE, client_secret: next });
+		expect((await redeem(agent, code as string, verifier, ONE, as)).status).toBe(
+			200,
+		);
+	});
+
 	test("a body of 1 MiB, a URL of 20 KiB and headers of 40 KiB are refused", async () => {
 		const { port, browser, state } = await serve();
 		const big = `code=${"a".repeat(1024 * 1024)}`;

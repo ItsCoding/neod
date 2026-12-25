@@ -197,15 +197,21 @@ export async function createSignInServer(
 		const client = await deps.api.client(id);
 		if (client) {
 			known.add(id);
-			secrets.set(id, client.client_secret);
+			const { client_secret, client_secret_next } = client;
+			secrets.set(
+				id,
+				client_secret_next
+					? [client_secret, client_secret_next]
+					: [client_secret],
+			);
 		} else {
 			known.delete(id);
 			secrets.delete(id);
 		}
 		return client;
 	};
-	/** Each known app's secret as neod last said it. */
-	const secrets = new Map<string, string>();
+	/** Each known app's secret as neod last said it: two while neod does not know which one Cloudflare has. */
+	const secrets = new Map<string, string[]>();
 	/** The network of the request the library is answering. */
 	const network = new AsyncLocalStorage<string>();
 	const adapter = createAdapter(
@@ -432,10 +438,10 @@ export async function createSignInServer(
 		const presented = secretOf(request);
 		if (presented === undefined) return false;
 		const digest = (text: string) => createHash("sha256").update(text).digest();
-		const same = () => {
-			const secret = secrets.get(id);
-			return !!secret && timingSafeEqual(digest(secret), digest(presented));
-		};
+		const same = () =>
+			(secrets.get(id) ?? []).some((secret) =>
+				timingSafeEqual(digest(secret), digest(presented)),
+			);
 		if (same()) return true;
 		const until = (lookedAt.get(id) ?? 0) + SECRET_LOOK_EVERY_MS;
 		if (stillRuns(until, Date.now(), SECRET_LOOK_EVERY_MS)) return false;

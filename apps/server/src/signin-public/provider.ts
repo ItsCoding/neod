@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import Provider, {
 	type AdapterFactory,
 	interactionPolicy,
@@ -71,6 +72,29 @@ function signInPolicy(account: ProviderInput["account"]) {
 	return policy;
 }
 
+const digest = (text: string) => createHash("sha256").update(text).digest();
+
+/**
+ * The library knows one secret an app. neod gives a second one (`client_secret_next`) while it does not know which of the
+ * two Cloudflare has, and then that one is right too.
+ */
+function acceptSecondSecret(provider: Provider): void {
+	const model = provider.Client.prototype as unknown as {
+		compareClientSecret(actual: string): boolean | Promise<boolean>;
+	};
+	const compare = model.compareClientSecret;
+	model.compareClientSecret = async function (
+		this: { client_secret_next?: unknown },
+		actual: string,
+	) {
+		if (await compare.call(this, actual)) return true;
+		const next = this.client_secret_next;
+		return (
+			typeof next === "string" && timingSafeEqual(digest(next), digest(actual))
+		);
+	};
+}
+
 export function createSignInProvider(input: ProviderInput): Provider {
 	const off = { enabled: false } as const;
 	const provider = new Provider(input.issuer, {
@@ -99,6 +123,7 @@ export function createSignInProvider(input: ProviderInput): Provider {
 			id_token_signed_response_alg: "RS256",
 		},
 		enabledJWA: { idTokenSigningAlgValues: ["RS256"] },
+		extraClientMetadata: { properties: ["client_secret_next"] },
 		allowOmittingSingleRegisteredRedirectUri: false,
 		acceptQueryParamAccessTokens: false,
 		enableHttpPostMethods: false,
@@ -178,6 +203,7 @@ export function createSignInProvider(input: ProviderInput): Provider {
 			return grant;
 		},
 	});
+	acceptSecondSecret(provider);
 	// TLS ends in front of this service, which only the gateway reaches: what it says about the request holds.
 	provider.proxy = true;
 	return provider;

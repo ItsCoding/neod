@@ -69,6 +69,11 @@ export type OidcClientInput = z.infer<typeof OidcClientInput>;
 export const ProviderClient = z.strictObject({
 	client_id: Id,
 	client_secret: z.string().min(1),
+	/**
+	 * A second secret that is right too: only while neod does not know whether Cloudflare has the new one it sent, and for
+	 * a day at most.
+	 */
+	client_secret_next: z.string().min(1).optional(),
 	client_name: z.string(),
 	redirect_uris: z.array(z.string()).min(1),
 });
