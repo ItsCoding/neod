@@ -3037,7 +3037,30 @@ export const memoryAgentFile = sqliteTable("memory_agent_file", {
 	at: integer("at").notNull(),
 	size: integer("size").notNull(),
 	sha256: text("sha256").notNull(),
+	/** When the owner last read it in Memory. */
+	lookedAt: integer("looked_at"),
 });
+
+/** What a file of "Agent files" held before it was written over (0111). */
+export const memoryAgentVersion = sqliteTable(
+	"memory_agent_version",
+	{
+		/** Its name in the folder's `.versions`. */
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		/** Null: it was put there outside Memory. */
+		by: text("by").$type<"assistant" | "computer" | "owner">(),
+		deviceId: text("device_id"),
+		projectId: text("project_id"),
+		session: text("session"),
+		/** When it was written. */
+		at: integer("at").notNull(),
+		size: integer("size").notNull(),
+		sha256: text("sha256").notNull(),
+		replacedAt: integer("replaced_at").notNull(),
+	},
+	(table) => [index("memory_agent_version_name_idx").on(table.name)],
+);
 
 /** Which computers may use "Agent files". */
 export const memoryAgentRight = sqliteTable("memory_agent_right", {

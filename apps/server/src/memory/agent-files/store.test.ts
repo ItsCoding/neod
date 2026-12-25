@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -322,5 +323,144 @@ describe("erasing what a deletion of Memory's data takes", () => {
 				)
 				.get(),
 		).toEqual({ n: 0 });
+	});
+
+	test("a file the owner changed or replaced since stays, whoever wrote it first", async () => {
+		writeFileSync(join(folder(), "shed.md"), "the owner's own words");
+		await files.erase({ device: "laptop" });
+		expect(await left()).toEqual(["own.md", "shed-tower.md", "shed.md"]);
+		expect(readFileSync(join(folder(), "shed.md"), "utf8")).toBe(
+			"the owner's own words",
+		);
+		await files.erase("computers");
+		expect(await left()).toEqual(["own.md", "shed.md"]);
+	});
+
+	test("what was there before the computer wrote comes back, and what the computer wrote goes from the versions", async () => {
+		await files.write("own.md", "from the laptop", laptop("p-shed"), true);
+		await files.write("beds.md", "the owner's later words", assistant, true);
+		await files.erase({ device: "laptop" });
+		expect(readFileSync(join(folder(), "own.md"), "utf8")).toBe("own");
+		expect(readFileSync(join(folder(), "beds.md"), "utf8")).toBe(
+			"the owner's later words",
+		);
+		expect(await files.versions("beds.md")).toEqual([]);
+	});
+});
+
+describe("versions", () => {
+	const laptop = { by: "computer", device: "laptop" } as const;
+	const textOf = async (name: string, id: string) => {
+		const found = await files.readVersion(name, id);
+		return "text" in found ? found.text : found;
+	};
+
+	test("writing over a file keeps what was there, the last ten of them", async () => {
+		await files.write("plan.md", "draft 0", assistant, false);
+		for (let i = 1; i <= 12; i++)
+			await files.write("plan.md", `draft ${i}`, laptop, true);
+		const kept = await files.versions("plan.md");
+		expect(kept).toHaveLength(10);
+		expect(kept[0]).toMatchObject({ by: "computer", device: "laptop" });
+		expect(await textOf("plan.md", kept[0]?.id as string)).toBe("draft 11");
+		expect(await textOf("plan.md", kept[9]?.id as string)).toBe("draft 2");
+		expect(readdirSync(join(folder(), ".versions"))).toHaveLength(10);
+		expect((await files.list()).files.map((f) => f.name)).toEqual(["plan.md"]);
+	});
+
+	test("a file put there by hand is kept too", async () => {
+		await files.write("plan.md", "first", assistant, false);
+		writeFileSync(join(folder(), "plan.md"), "changed by hand");
+		await files.write("plan.md", "over it", laptop, true);
+		const [kept] = await files.versions("plan.md");
+		expect(kept).toMatchObject({ by: null });
+		expect(await textOf("plan.md", kept?.id as string)).toBe("changed by hand");
+	});
+
+	test("going back to a version keeps the one it replaces", async () => {
+		await files.write("plan.md", "good", assistant, false);
+		await files.write("plan.md", "worse", laptop, true);
+		const [kept] = await files.versions("plan.md");
+		await files.restore("plan.md", kept?.id as string);
+		expect(await files.read("plan.md")).toMatchObject({ text: "good" });
+		expect((await files.list()).files[0]).toMatchObject({
+			by: "owner",
+			changedOutside: false,
+		});
+		const [replaced, ...rest] = await files.versions("plan.md");
+		expect(rest).toEqual([]);
+		expect(await textOf("plan.md", replaced?.id as string)).toBe("worse");
+	});
+
+	test("the versions of a file that is gone for good go with the sweep", async () => {
+		await files.write("plan.md", "one", assistant, false);
+		await files.write("plan.md", "two", assistant, true);
+		await files.delete("plan.md");
+		await files.sweep();
+		expect(await files.versions("plan.md")).toHaveLength(1);
+		clock += 31 * DAY;
+		await files.sweep();
+		expect(await files.versions("plan.md")).toEqual([]);
+		expect(readdirSync(join(folder(), ".versions"))).toEqual([]);
+	});
+
+	test("a change is told as unseen until the owner looked", async () => {
+		await files.write("plan.md", "one", laptop, false);
+		const about = () => files.about("plan.md");
+		expect(await about()).toMatchObject({
+			by: "computer",
+			device: "laptop",
+			unseen: true,
+			outside: false,
+		});
+		await files.looked("plan.md");
+		expect(await about()).toMatchObject({ unseen: false, outside: false });
+		clock += 1000;
+		await files.write("plan.md", "two", assistant, true);
+		expect(await about()).toMatchObject({ by: "assistant", unseen: true });
+		await files.looked("plan.md");
+		writeFileSync(join(folder(), "plan.md"), "by hand, later");
+		utimesSync(
+			join(folder(), "plan.md"),
+			new Date(clock + 60_000),
+			new Date(clock + 60_000),
+		);
+		expect(await about()).toMatchObject({ unseen: true, outside: true });
+	});
+});
+
+describe("writing what was shown", () => {
+	test("a preview says the size and the lines that change, and that very file is written", async () => {
+		await files.write("plan.md", "a\nb\nc\n", assistant, false);
+		const shown = await files.preview("plan.md", "a\nB\nc\nd\n");
+		expect(shown).toMatchObject({
+			exists: true,
+			was: 6,
+			size: 8,
+			added: 2,
+			removed: 1,
+		});
+		await files.write("plan.md", "a\nB\nc\nd\n", assistant, true, shown.base);
+		expect(await files.read("plan.md")).toMatchObject({
+			text: "a\nB\nc\nd\n",
+		});
+	});
+
+	test("a file that changed since it was shown is not written", async () => {
+		await files.write("plan.md", "a\n", assistant, false);
+		const shown = await files.preview("plan.md", "b\n");
+		writeFileSync(join(folder(), "plan.md"), "the owner was here");
+		await expect(
+			files.write("plan.md", "b\n", assistant, true, shown.base),
+		).rejects.toThrow("changed since");
+		const fresh = await files.preview("new.md", "x");
+		expect(fresh).toMatchObject({ exists: false, was: null, base: null });
+		writeFileSync(join(folder(), "new.md"), "appeared meanwhile");
+		await expect(
+			files.write("new.md", "x", assistant, true, fresh.base),
+		).rejects.toThrow("changed since");
+		expect(readFileSync(join(folder(), "new.md"), "utf8")).toBe(
+			"appeared meanwhile",
+		);
 	});
 });

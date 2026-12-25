@@ -17,6 +17,7 @@ import {
 	memoryActivityLoss,
 	memoryAgentFile,
 	memoryAgentRight,
+	memoryAgentVersion,
 	memoryCommit,
 	memoryCount,
 	memoryCountBatch,
@@ -50,6 +51,7 @@ const TABLES = [
 	memoryNote,
 	memoryAgentFile,
 	memoryAgentRight,
+	memoryAgentVersion,
 ];
 const TAGS = ["0110_memory_activity", "0111_memory_agent_file"];
 

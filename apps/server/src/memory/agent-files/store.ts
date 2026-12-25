@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { Readable } from "node:stream";
 import { type FileEntry, NeoError, removeSecrets } from "@neo/shared";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
-import { memoryAgentFile } from "../../db/schema.js";
+import { memoryAgentFile, memoryAgentVersion } from "../../db/schema.js";
 import { FilesFailure, type FilesService } from "../../files/service.js";
 import { agentFileName } from "./names.js";
 
@@ -14,6 +14,8 @@ import { agentFileName } from "./names.js";
 
 export const AGENT_FOLDER = "Agent files";
 const TRASH = ".trash";
+const VERSIONS = ".versions";
+const VERSIONS_KEPT = 10;
 const TRASH_MS = 30 * 86_400_000;
 export const AGENT_FILE_MAX_BYTES = 1024 * 1024;
 const FILES_MAX = 500;
@@ -41,6 +43,44 @@ export type AgentWriter =
 export type AgentRead =
 	{ text: string; next?: number } | { binary: true } | { tooLarge: true };
 
+/** Who changed a file last, and whether the owner has seen it in Memory since. */
+export interface AgentAbout {
+	/** Null: it was put there or changed outside Memory. */
+	by: AgentFile["by"];
+	device: string | null;
+	at: number;
+	unseen: boolean;
+	outside: boolean;
+}
+
+/** What a file held before it was written over. */
+export interface AgentVersion {
+	id: string;
+	by: AgentFile["by"];
+	device: string | null;
+	project: string | null;
+	session: string | null;
+	/** When it was written. */
+	at: number;
+	size: number;
+}
+
+/** What writing a text would change, to ask about. `base` names the file as it was looked at. */
+export interface AgentPreview {
+	exists: boolean;
+	/** The size now; null: there is no such file. */
+	was: number | null;
+	size: number;
+	added: number;
+	removed: number;
+	/** The first lines that would be new, and that would be gone. */
+	plus: string[];
+	minus: string[];
+	/** False where what is there now is not text that could be compared. */
+	compared: boolean;
+	base: string | null;
+}
+
 /** The files of a project (perhaps of some computers only), those one computer wrote, or those any computer wrote. */
 export type AgentErasure =
 	| { project: string; devices?: readonly string[] }
@@ -50,12 +90,23 @@ export type AgentErasure =
 export interface AgentFiles {
 	list(): Promise<{ files: AgentFile[]; bytes: number }>;
 	read(name: string, offset?: number): Promise<AgentRead>;
+	about(name: string): Promise<AgentAbout>;
+	/** The owner has read it in Memory. */
+	looked(name: string): Promise<void>;
+	preview(name: string, text: string): Promise<AgentPreview>;
+	/** `base`, from `preview`: nothing is written if the file is another by now. What was there is kept as a version. */
 	write(
 		name: string,
 		text: string,
 		by: AgentWriter,
 		overwrite: boolean,
+		base?: string | null,
 	): Promise<{ name: string; size: number }>;
+	/** Newest first, at most ten. */
+	versions(name: string): Promise<AgentVersion[]>;
+	readVersion(name: string, id: string, offset?: number): Promise<AgentRead>;
+	/** Puts an earlier version back, as the owner's. */
+	restore(name: string, id: string): Promise<void>;
 	/** Moves it into the folder's trash. */
 	delete(name: string): Promise<void>;
 	/** Takes these files away for good, also those waiting in the trash: what a deletion of Memory's data takes with it. */
@@ -64,6 +115,67 @@ export interface AgentFiles {
 	sweep(): Promise<void>;
 	/** Where the folder is, for what asks whether a backup holds it. */
 	path(): Promise<string>;
+}
+
+const sha256 = (data: Buffer) =>
+	createHash("sha256").update(data).digest("hex");
+
+const baseOf = (info: FileEntry | null) =>
+	info ? `${info.size}:${info.mtime}` : null;
+
+const EXCERPT_LINES = 20;
+const EXCERPT_CHARS = 200;
+
+const lines = (text: string) =>
+	text === "" ? [] : text.replace(/\n$/, "").split("\n");
+
+/** The lines only one of two texts has, once the start and the end they share are left aside. */
+function changed(was: string, is: string) {
+	const [a, b] = [lines(was), lines(is)];
+	let from = 0;
+	while (from < a.length && from < b.length && a[from] === b[from]) from++;
+	let end = 0;
+	while (
+		end < a.length - from &&
+		end < b.length - from &&
+		a[a.length - 1 - end] === b[b.length - 1 - end]
+	)
+		end++;
+	const only = (of: string[], other: string[]) => {
+		const have = new Map<string, number>();
+		for (const line of other) have.set(line, (have.get(line) ?? 0) + 1);
+		return of.filter((line) => {
+			const left = have.get(line) ?? 0;
+			have.set(line, left - 1);
+			return left <= 0;
+		});
+	};
+	const [middleA, middleB] = [
+		a.slice(from, a.length - end),
+		b.slice(from, b.length - end),
+	];
+	const plus = only(middleB, middleA);
+	const minus = only(middleA, middleB);
+	const excerpt = (of: string[]) =>
+		of.slice(0, EXCERPT_LINES).map((line) => line.slice(0, EXCERPT_CHARS));
+	return {
+		added: plus.length,
+		removed: minus.length,
+		plus: excerpt(plus),
+		minus: excerpt(minus),
+	};
+}
+
+function part(content: string, offset: number): AgentRead {
+	let from = Math.max(0, Math.min(offset, content.length));
+	// never half a character
+	if (/[\uDC00-\uDFFF]/.test(content.charAt(from))) from--;
+	let to = Math.min(content.length, from + PART);
+	if (/[\uD800-\uDBFF]/.test(content.charAt(to - 1))) to--;
+	return {
+		text: content.slice(from, to),
+		...(to < content.length ? { next: to } : {}),
+	};
 }
 
 const noSuchFile = () => new NeoError("NOT_FOUND", "There is no such file");
@@ -161,8 +273,200 @@ export function createAgentFiles(deps: {
 		return { at, info };
 	}
 
+	const rowOf = (name: string) =>
+		db
+			.select()
+			.from(memoryAgentFile)
+			.where(eq(memoryAgentFile.name, name))
+			.get();
+
+	/** What a file at this path holds, as a text; null where it is no text or too large. */
+	async function textAt(at: string, info: FileEntry): Promise<string | null> {
+		if (info.size > AGENT_FILE_MAX_BYTES) return null;
+		const found = await files.read(at, { noFollow: true }).catch(plain);
+		return found.kind === "text" ? found.content : null;
+	}
+
+	const versionRows = (name: string) =>
+		db
+			.select()
+			.from(memoryAgentVersion)
+			.where(eq(memoryAgentVersion.name, name))
+			.orderBy(sql`rowid desc`)
+			.all();
+
+	async function dropVersion(within: string, id: string): Promise<void> {
+		const at = `${within}/${VERSIONS}/${id}`;
+		if ((await entry(at))?.type === "file")
+			await files.remove(at, false).catch(plain);
+		db.delete(memoryAgentVersion).where(eq(memoryAgentVersion.id, id)).run();
+	}
+
+	/** Moves what is at a name aside, to be its newest version. */
+	async function keepVersion(
+		within: string,
+		name: string,
+		info: FileEntry,
+	): Promise<string> {
+		const aside = `${within}/${VERSIONS}`;
+		await made(aside);
+		if ((await entry(aside))?.type !== "dir") throw notAFolder();
+		const id = randomUUID();
+		await files.rename(`${within}/${name}`, `${aside}/${id}`).catch(plain);
+		const row = rowOf(name);
+		const ours = row && row.size === info.size && row.at === info.mtime;
+		db.insert(memoryAgentVersion)
+			.values({
+				id,
+				name,
+				by: ours ? row.by : null,
+				deviceId: ours ? row.deviceId : null,
+				projectId: ours ? row.projectId : null,
+				session: ours ? row.session : null,
+				at: info.mtime,
+				size: info.size,
+				sha256: ours ? row.sha256 : "",
+				replacedAt: clock(),
+			})
+			.run();
+		return id;
+	}
+
+	/** The newest version becomes the file again, where one is left. */
+	async function bringBack(within: string, name: string): Promise<void> {
+		const [last] = versionRows(name);
+		if (!last) return;
+		const from = `${within}/${VERSIONS}/${last.id}`;
+		if ((await entry(from))?.type !== "file") return;
+		const at = `${within}/${name}`;
+		await files.rename(from, at).catch(plain);
+		db.delete(memoryAgentVersion)
+			.where(eq(memoryAgentVersion.id, last.id))
+			.run();
+		const written = await entry(at);
+		if (!last.by || !written) return;
+		db.insert(memoryAgentFile)
+			.values({
+				name,
+				by: last.by,
+				deviceId: last.deviceId,
+				projectId: last.projectId,
+				session: last.session,
+				at: written.mtime,
+				size: written.size,
+				sha256: last.sha256,
+			})
+			.run();
+	}
+
+	async function prune(within: string, name: string): Promise<void> {
+		for (const old of versionRows(name).slice(VERSIONS_KEPT))
+			await dropVersion(within, old.id);
+	}
+
 	return {
 		path,
+
+		async about(name) {
+			const { info } = await file(name);
+			const row = rowOf(name);
+			const outside =
+				row !== undefined && (row.size !== info.size || row.at !== info.mtime);
+			const known = outside ? undefined : row;
+			return {
+				by: known?.by ?? null,
+				device: known?.deviceId ?? null,
+				at: info.mtime,
+				unseen:
+					row !== undefined &&
+					row.lookedAt !== info.mtime &&
+					known?.by !== "owner",
+				outside,
+			};
+		},
+
+		async looked(name) {
+			const { info } = await file(name);
+			db.update(memoryAgentFile)
+				.set({ lookedAt: info.mtime })
+				.where(eq(memoryAgentFile.name, name))
+				.run();
+		},
+
+		async preview(name, text) {
+			if (agentFileName(name) === null || removeSecrets(name).removed > 0)
+				throw badName();
+			const next = removeSecrets(text).text;
+			const within = await folder();
+			const info = within ? await entry(`${within}/${name}`) : null;
+			if (info && info.type !== "file")
+				throw new NeoError("CONFLICT", "That name is taken already");
+			const now = info ? await textAt(`${within}/${name}`, info) : "";
+			return {
+				exists: info !== null,
+				was: info?.size ?? null,
+				size: Buffer.byteLength(next),
+				...changed(now ?? "", next),
+				compared: now !== null,
+				base: baseOf(info),
+			};
+		},
+
+		async versions(name) {
+			if (agentFileName(name) === null) throw badName();
+			return versionRows(name).map((row) => ({
+				id: row.id,
+				by: row.by,
+				device: row.deviceId,
+				project: row.projectId,
+				session: row.session,
+				at: row.at,
+				size: row.size,
+			}));
+		},
+
+		async readVersion(name, id, offset = 0) {
+			if (!versionRows(name).some((row) => row.id === id)) throw noSuchFile();
+			const within = await folder();
+			const at = `${within}/${VERSIONS}/${id}`;
+			const info = within ? await entry(at) : null;
+			if (info?.type !== "file") throw noSuchFile();
+			if (info.size > AGENT_FILE_MAX_BYTES) return { tooLarge: true };
+			const content = await textAt(at, info);
+			return content === null ? { binary: true } : part(content, offset);
+		},
+
+		restore: (name, id) =>
+			alone(async () => {
+				const version = versionRows(name).find((row) => row.id === id);
+				if (!version) throw noSuchFile();
+				const { at, info } = await file(name);
+				const within = await path();
+				const from = `${within}/${VERSIONS}/${id}`;
+				if ((await entry(from))?.type !== "file") throw noSuchFile();
+				await keepVersion(within, name, info);
+				await files.rename(from, at).catch(plain);
+				db.delete(memoryAgentVersion)
+					.where(eq(memoryAgentVersion.id, id))
+					.run();
+				const written = await entry(at);
+				const values = {
+					name,
+					by: "owner" as const,
+					deviceId: null,
+					projectId: null,
+					session: null,
+					at: written?.mtime ?? clock(),
+					size: written?.size ?? version.size,
+					sha256: version.sha256,
+					lookedAt: written?.mtime ?? clock(),
+				};
+				db.insert(memoryAgentFile)
+					.values(values)
+					.onConflictDoUpdate({ target: memoryAgentFile.name, set: values })
+					.run();
+				await prune(within, name);
+			}),
 
 		async list() {
 			const at = await folder();
@@ -200,18 +504,10 @@ export function createAgentFiles(deps: {
 			const found = await files.read(at, { noFollow: true }).catch(plain);
 			if (found.kind === "toolarge") return { tooLarge: true };
 			if (found.kind !== "text") return { binary: true };
-			let from = Math.max(0, Math.min(offset, found.content.length));
-			// never half a character
-			if (/[\uDC00-\uDFFF]/.test(found.content.charAt(from))) from--;
-			let to = Math.min(found.content.length, from + PART);
-			if (/[\uD800-\uDBFF]/.test(found.content.charAt(to - 1))) to--;
-			return {
-				text: found.content.slice(from, to),
-				...(to < found.content.length ? { next: to } : {}),
-			};
+			return part(found.content, offset);
 		},
 
-		write: (name, text, by, overwrite) =>
+		write: (name, text, by, overwrite, base) =>
 			alone(async () => {
 				if (agentFileName(name) === null || removeSecrets(name).removed > 0)
 					throw badName();
@@ -226,6 +522,11 @@ export function createAgentFiles(deps: {
 				const have = await entry(at);
 				if (have && have.type !== "file")
 					throw new NeoError("CONFLICT", "That name is taken already");
+				if (base !== undefined && baseOf(have) !== base)
+					throw new NeoError(
+						"CONFLICT",
+						"The file changed since it was shown. Nothing was written.",
+					);
 				if (have && !overwrite)
 					throw new NeoError("CONFLICT", "That name is taken already");
 				const others = (await entries(within)).filter((e) => e.name !== name);
@@ -236,15 +537,26 @@ export function createAgentFiles(deps: {
 					FOLDER_MAX_BYTES
 				)
 					throw new NeoError("CONFLICT", "The folder is full (200 MiB)");
-				await files
-					.upload({
+				const kept = have ? await keepVersion(within, name, have) : null;
+				try {
+					await files.upload({
 						dir: within,
 						name,
 						size: data.length,
-						overwrite: have !== null,
+						overwrite: false,
 						stream: Readable.from([data]),
-					})
-					.catch(plain);
+					});
+				} catch (error) {
+					// put back what was moved aside: nothing was written
+					if (kept) {
+						await files.rename(`${within}/${VERSIONS}/${kept}`, at);
+						db.delete(memoryAgentVersion)
+							.where(eq(memoryAgentVersion.id, kept))
+							.run();
+					}
+					plain(error);
+				}
+				if (kept) await prune(within, name);
 				const written = await entry(at);
 				const values = {
 					name,
@@ -254,7 +566,9 @@ export function createAgentFiles(deps: {
 					session: by.by === "computer" ? (by.session ?? null) : null,
 					at: written?.mtime ?? clock(),
 					size: data.length,
-					sha256: createHash("sha256").update(data).digest("hex"),
+					sha256: sha256(data),
+					// what the owner wrote, they have seen
+					lookedAt: by.by === "owner" ? (written?.mtime ?? clock()) : null,
 				};
 				db.insert(memoryAgentFile)
 					.values(values)
@@ -298,15 +612,44 @@ export function createAgentFiles(deps: {
 										inArray(memoryAgentFile.deviceId, [...what.devices]),
 								);
 				const rows = db.select().from(memoryAgentFile).where(where).all();
-				if (rows.length === 0) return;
+				const earlier = db
+					.select({ id: memoryAgentVersion.id })
+					.from(memoryAgentVersion)
+					.where(
+						what === "computers"
+							? isNotNull(memoryAgentVersion.deviceId)
+							: "device" in what
+								? eq(memoryAgentVersion.deviceId, what.device)
+								: and(
+										eq(memoryAgentVersion.projectId, what.project),
+										what.devices &&
+											inArray(memoryAgentVersion.deviceId, [...what.devices]),
+									),
+					)
+					.all();
+				if (rows.length === 0 && earlier.length === 0) return;
 				const within = await folder();
-				for (const { name } of rows) {
-					const at = `${within}/${name}`;
-					if (within && (await entry(at))?.type === "file")
-						await files.remove(at, false).catch(plain);
+				// their versions first, so that what comes back below is not one of them
+				for (const { id } of earlier)
+					if (within) await dropVersion(within, id);
+					else
+						db.delete(memoryAgentVersion)
+							.where(eq(memoryAgentVersion.id, id))
+							.run();
+				for (const row of rows) {
+					const at = `${within}/${row.name}`;
+					const info = within ? await entry(at) : null;
+					// a file that holds something else by now is the owner's: it stays
+					const theirs =
+						info?.type === "file" &&
+						sha256(Buffer.from((await textAt(at, info)) ?? "", "utf8")) ===
+							row.sha256;
+					if (theirs) await files.remove(at, false).catch(plain);
 					db.delete(memoryAgentFile)
-						.where(eq(memoryAgentFile.name, name))
+						.where(eq(memoryAgentFile.name, row.name))
 						.run();
+					if (theirs && within && !row.name.startsWith(`${TRASH}/`))
+						await bringBack(within, row.name);
 				}
 			}),
 
@@ -315,19 +658,28 @@ export function createAgentFiles(deps: {
 				const within = await folder();
 				if (!within) return;
 				const trash = `${within}/${TRASH}`;
-				if ((await entry(trash))?.type !== "dir") return;
-				const found = await files.list(trash).catch(plain);
-				for (const old of found.entries) {
-					const since = /^(\d+)-/.exec(old.name)?.[1];
-					if (since === undefined || clock() - Number(since) < TRASH_MS)
-						continue;
-					await files
-						.remove(`${trash}/${old.name}`, old.type === "dir")
-						.catch(plain);
-					db.delete(memoryAgentFile)
-						.where(eq(memoryAgentFile.name, `${TRASH}/${old.name}`))
-						.run();
+				const waiting = new Set<string>();
+				if ((await entry(trash))?.type === "dir") {
+					const found = await files.list(trash).catch(plain);
+					for (const old of found.entries) {
+						const [, since, name] = /^(\d+)-(.*)$/s.exec(old.name) ?? [];
+						if (since === undefined || clock() - Number(since) < TRASH_MS) {
+							if (name !== undefined) waiting.add(name);
+							continue;
+						}
+						await files
+							.remove(`${trash}/${old.name}`, old.type === "dir")
+							.catch(plain);
+						db.delete(memoryAgentFile)
+							.where(eq(memoryAgentFile.name, `${TRASH}/${old.name}`))
+							.run();
+					}
 				}
+				for (const { name } of await entries(within)) waiting.add(name);
+				// versions of a file that is neither there nor in the trash, a month after they were replaced
+				for (const old of db.select().from(memoryAgentVersion).all())
+					if (!waiting.has(old.name) && clock() - old.replacedAt >= TRASH_MS)
+						await dropVersion(within, old.id);
 			}),
 	};
 }
