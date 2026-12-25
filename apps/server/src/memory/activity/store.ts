@@ -90,6 +90,8 @@ export interface StoredCommit {
 	author: string;
 	/** The author time. */
 	at: number;
+	/** Which one of that author's commits of that second. */
+	nth: number;
 	added: number;
 	removed: number;
 	files: number;
@@ -251,8 +253,8 @@ function unseal<T>(
 const clean = (text: string | undefined) =>
 	text === undefined ? undefined : removeSecrets(text).text;
 
-const commitAad = (project: string, at: number, author: string) =>
-	`commit:${project}:${at}:${author}`;
+const commitAad = (project: string, at: number, author: string, nth: number) =>
+	`commit:${project}:${at}:${author}:${nth}`;
 const noteAad = (id: string) => `note:${id}`;
 const prAad = (project: string, number: number) => `pr:${project}:${number}`;
 
@@ -339,6 +341,7 @@ export function createActivity(deps: {
 						eq(memoryCommit.projectId, project),
 						eq(memoryCommit.at, at),
 						eq(memoryCommit.author, event.author),
+						eq(memoryCommit.nth, event.nth),
 					);
 					const content = {
 						subject: clean(event.subject),
@@ -347,7 +350,11 @@ export function createActivity(deps: {
 					const sealed =
 						key &&
 						(content.subject !== undefined || content.branch !== undefined)
-							? seal(key, commitAad(project, at, event.author), content)
+							? seal(
+									key,
+									commitAad(project, at, event.author, event.nth),
+									content,
+								)
 							: null;
 					const have = db.select().from(memoryCommit).where(where).get();
 					const numbers = {
@@ -361,6 +368,7 @@ export function createActivity(deps: {
 							.values({
 								projectId: project,
 								author: event.author,
+								nth: event.nth,
 								deviceId: device,
 								session,
 								at,
@@ -522,7 +530,7 @@ export function createActivity(deps: {
 			.map((row) => {
 				const content = unseal<{ subject?: string; branch?: string }>(
 					keys.get(row.projectId),
-					commitAad(row.projectId, row.at, row.author),
+					commitAad(row.projectId, row.at, row.author, row.nth),
 					row.sealed,
 				);
 				return {
@@ -532,6 +540,7 @@ export function createActivity(deps: {
 					sha: row.sha,
 					author: row.author,
 					at: row.at,
+					nth: row.nth,
 					added: row.added,
 					removed: row.removed,
 					files: row.files,

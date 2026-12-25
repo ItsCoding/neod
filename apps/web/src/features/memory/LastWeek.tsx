@@ -14,6 +14,7 @@ import {
 	dayMonth,
 	dayStart,
 	rangeText,
+	SQUASH_NOTE,
 	totalLine,
 } from "./timeline-model";
 
@@ -264,6 +265,9 @@ export function LastWeek({
 						</button>
 					</div>
 					<Answer week={week} project={project} />
+					{week.counts.some((of) => of.commits > 0) ? (
+						<p className="t12 dim">{SQUASH_NOTE}</p>
+					) : null}
 					{assistant ? (
 						<p className="mt8">
 							<a className="btn btn-link" href="/assistant/new">

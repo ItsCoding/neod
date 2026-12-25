@@ -141,7 +141,7 @@ describe("migrations 0110 and 0111", () => {
 		);
 		run(
 			db,
-			"insert into memory_commit (project_id, sha, author, device_id, at, added, removed, files, by_claude) values ('p', 'abc', 'x', 'd', 1, 1, 1, 1, 0)",
+			"insert into memory_commit (project_id, sha, author, device_id, at, nth, added, removed, files, by_claude) values ('p', 'abc', 'x', 'd', 1, 0, 1, 1, 1, 0)",
 		);
 		run(db, "insert into memory_pr (project_id, number) values ('p', 1)");
 		run(

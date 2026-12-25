@@ -127,6 +127,9 @@ describe("what did I do last week", () => {
 			within(card).getByRole("link", { name: "Source 2" }).getAttribute("href"),
 		).toBe("https://github.com/example-user/garden/pull/4");
 		expect(card.textContent).toContain("can be wrong");
+		expect(card.textContent).toContain(
+			"A squash may count the same lines twice.",
+		);
 		expect(card.querySelector("img")).toBeNull();
 		await userEvent
 			.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) })

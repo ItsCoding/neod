@@ -35,6 +35,7 @@ const commit = {
 	at: 1_000,
 	sha: "a".repeat(40),
 	author: "0123456789abcdef",
+	nth: 0,
 	branch: "feat/beds",
 	added: 1,
 	removed: 2,

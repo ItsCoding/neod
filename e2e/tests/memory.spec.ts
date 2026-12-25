@@ -221,6 +221,7 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 			at,
 			sha: "a".repeat(40),
 			author: "0123456789abcdef",
+			nth: 0,
 			branch: "main",
 			added: 12,
 			removed: 3,

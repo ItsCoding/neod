@@ -82,8 +82,13 @@ export const MemoryActivityCommit = z.strictObject({
 	type: z.literal("commit"),
 	/** When it was written (git's author time), which a rebase or an amend keep. */
 	at: At,
-	/** The first 16 hex digits of the SHA-256 of the author's address. With `at` it says which work this is. */
+	/** The first 16 hex digits of the SHA-256 of the author's address. */
 	author: z.string().regex(/^[0-9a-f]{16}$/),
+	/**
+	 * Which one of that author's commits of that second it is, counted from 0 in the order of the history: a rebase keeps it.
+	 * `at`, `author` and this say which work a commit is.
+	 */
+	nth: z.number().int().min(0).max(99_999),
 	sha: z.string().regex(/^[0-9a-f]{40}$/),
 	branch: MemoryBranch.optional(),
 	added: Count,

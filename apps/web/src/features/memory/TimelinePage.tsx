@@ -43,6 +43,7 @@ import {
 	group,
 	type Of,
 	rangeText,
+	SQUASH_NOTE,
 	totalLine,
 	totals,
 	weekday,
@@ -530,6 +531,9 @@ export function TimelinePage() {
 					</Banner>
 				) : null}
 				{state.view === "week" ? weekView(data) : dayView(data)}
+				{data.entries.some((entry) => entry.kind === "commit") ? (
+					<p className="t12 dim mt16">{SQUASH_NOTE}</p>
+				) : null}
 			</>
 		);
 

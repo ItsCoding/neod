@@ -138,6 +138,21 @@ describe("the timeline", () => {
 		).toBeTruthy();
 	});
 
+	test("where commits are counted, the small print says a squash may count lines twice", async () => {
+		answer([commit()]);
+		renderMemory("/memory/timeline");
+		expect(
+			await screen.findByText("A squash may count the same lines twice."),
+		).toBeTruthy();
+	});
+
+	test("without a commit there is nothing to say about lines", async () => {
+		answer([session({ title: "Only talk" })]);
+		renderMemory("/memory/timeline");
+		await screen.findByText("Only talk");
+		expect(screen.queryByText(/A squash may count/)).toBeNull();
+	});
+
 	test("a busy day is folded and opens", async () => {
 		answer(
 			Array.from({ length: 9 }, (_, i) =>
@@ -366,6 +381,9 @@ describe("what the timeline touches", () => {
 		const card = await screen.findByRole("region", { name: "Last 30 days" });
 		expect(await within(card).findByText("1.5 M")).toBeTruthy();
 		expect(within(card).getByText("≈ $4.2, estimate")).toBeTruthy();
+		expect(card.textContent).toContain(
+			"A squash may count the same lines twice.",
+		);
 		await user().click(
 			within(card).getByRole("button", { name: "Timeline of this project" }),
 		);

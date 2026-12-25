@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { trpcClient } from "@/lib/trpc";
 import { useTimeline } from "./queries";
 import { Lines } from "./TimelineEntry";
-import { tokensText, totals } from "./timeline-model";
+import { SQUASH_NOTE, tokensText, totals } from "./timeline-model";
 import { setTimeline } from "./timeline-store";
 import "./timeline.css";
 
@@ -69,6 +69,7 @@ export function ProjectNumbers({ project }: { project: string }) {
 							: `${money(cost)}, estimate`,
 					)}
 				</div>
+				{t.commits ? <p className="t12 dim mt8">{SQUASH_NOTE}</p> : null}
 			</div>
 			<div className="card-f mm-cfoot">
 				<Button

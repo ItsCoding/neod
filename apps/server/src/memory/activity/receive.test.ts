@@ -51,6 +51,7 @@ const events: MemoryActivityEvent[] = [
 		at: AT - 1000,
 		sha: "c".repeat(40),
 		author: "0123456789abcdef",
+		nth: 0,
 		branch: "feat/beds",
 		added: 5,
 		removed: 1,

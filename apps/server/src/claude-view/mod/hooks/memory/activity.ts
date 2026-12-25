@@ -23,6 +23,8 @@ export const DROPPED = "activity.dropped";
 const DAY = 86_400_000;
 const LOOK_BACK = 30 * DAY;
 const SHAS_KEPT = 500;
+/** As much of a commit's id as tells it apart here. */
+const ID_KEPT = 16;
 const GIT_MS = 10_000;
 /** How many commits one `git log` is asked for, and how often it is asked for more. */
 const PAGE = 200;
@@ -318,6 +320,83 @@ async function line($: Api, text: string): Promise<string> {
 	return clean.slice(0, SUBJECT_HELD);
 }
 
+/** One commit as `git log` listed it. */
+interface Listed {
+	sha: string;
+	/** The author time. */
+	at: number;
+	/** A hash of the author's address. */
+	author: string;
+	branch: string;
+	subject: string;
+	added: number;
+	removed: number;
+	files: number;
+	byClaude: boolean;
+}
+
+interface Heard {
+	nth: number;
+	byClaude: boolean;
+}
+
+/** What neod heard before: by the start of the id, the commit's place and whether it heard that Claude made it. */
+const marksOf = (marks: string[]) =>
+	new Map<string, Heard>(
+		marks.map((mark) => {
+			const [id = "", nth, claude] = mark.split(":");
+			return [id, { nth: count(Number(nth)), byClaude: claude === "c" }];
+		}),
+	);
+
+/**
+ * The place of each commit among the same author's commits of the same second, oldest first (`commits` in that order). What
+ * neod heard keeps its place. A copy of one (the same subject, and neither comes before the other in the history) takes the
+ * place of its original. Every other one takes the lowest free place, so no two different commits are folded into one.
+ */
+async function placesOf(
+	commits: Listed[],
+	heard: Map<string, Heard>,
+	isAncestor: (older: string, newer: string) => Promise<boolean>,
+): Promise<Map<string, number>> {
+	const places = new Map<string, number>();
+	const seconds = new Map<string, Listed[]>();
+	const key = (c: Listed) => `${c.at} ${c.author}`;
+	const take = (c: Listed, nth: number) => {
+		places.set(c.sha, nth);
+		const held = seconds.get(key(c));
+		if (held) held.push(c);
+		else seconds.set(key(c), [c]);
+	};
+	for (const c of commits) {
+		const before = heard.get(c.sha.slice(0, ID_KEPT));
+		if (before) take(c, before.nth);
+	}
+	for (const c of commits) {
+		if (places.has(c.sha)) continue;
+		const held = seconds.get(key(c)) ?? [];
+		const at = (nth: number) => held.filter((o) => places.get(o.sha) === nth);
+		let place: number | undefined;
+		for (const original of held.filter((o) => o.subject === c.subject)) {
+			const nth = places.get(original.sha) as number;
+			let related = false;
+			for (const other of at(nth))
+				related ||=
+					(await isAncestor(other.sha, c.sha)) ||
+					(await isAncestor(c.sha, other.sha));
+			if (related) continue;
+			place = nth;
+			break;
+		}
+		if (place === undefined) {
+			place = 0;
+			while (at(place).length > 0) place++;
+		}
+		take(c, place);
+	}
+	return places;
+}
+
 /** The owner's own commits since the Yes, at most of the last 30 days, with their changed lines. */
 async function commits($: Api, project: Project): Promise<void> {
 	let repo: { root: string } | null = null;
@@ -349,15 +428,11 @@ async function commits($: Api, project: Project): Promise<void> {
 	if (floor > now) return;
 	// each clone and worktree has its own history
 	const cursorKey = `activity.git.${project.localId}:${normalPath(root)}`;
-	const cursor = object(await $.store.get(cursorKey));
-	const sent = strings(cursor.sent);
-	const looked = count(cursor.at);
-	const start = Math.max(floor, looked - DAY);
+	const heard = marksOf(strings(object(await $.store.get(cursorKey)).sent));
 	const claude = strings(
 		await $.store.get(`activity.claude.${project.localId}`),
 	);
 	const full = project.answer === "yes";
-	const events: MemoryActivityEvent[] = [];
 	// most are written under one address
 	const authors = new Map<string, string>();
 	const authorOf = async (address: string) => {
@@ -367,6 +442,7 @@ async function commits($: Api, project: Project): Promise<void> {
 		authors.set(address, hash);
 		return hash;
 	};
+	const listed: Listed[] = [];
 	let size = PAGE;
 	let skip = 0;
 	for (let page = 0; page < PAGES; page++) {
@@ -377,8 +453,10 @@ async function commits($: Api, project: Project): Promise<void> {
 			"--no-ext-diff",
 			"--no-textconv",
 			"--fixed-strings",
+			"--topo-order",
 			`--committer=<${email}>`,
-			`--since=${new Date(start).toISOString()}`,
+			// all of them each time: a commit's place is counted among those of its second
+			`--since=${new Date(floor).toISOString()}`,
 			"--numstat",
 			"--format=%x00%H%x09%at%x09%ae%x09%ce%x09%S%x09%s",
 			"-n",
@@ -410,9 +488,6 @@ async function commits($: Api, project: Project): Promise<void> {
 				continue;
 			const at = count(Number(time)) * 1000;
 			if (at < floor) continue;
-			const byClaude = claude.some((short) => sha.startsWith(short));
-			const mark = byClaude ? `${sha}c` : sha;
-			if (sent.includes(`${sha}c`) || sent.includes(mark)) continue;
 			let added = 0;
 			let removed = 0;
 			let files = 0;
@@ -423,27 +498,54 @@ async function commits($: Api, project: Project): Promise<void> {
 				added += Number(changed[1]) || 0;
 				removed += Number(changed[2]) || 0;
 			}
-			const branch = ref.replace(/^refs\/heads\//, "");
-			events.push({
-				type: "commit",
+			listed.push({
+				sha,
 				at,
 				author: await authorOf(author.toLowerCase()),
-				sha,
-				...(full && branch ? { branch: await line($, branch) } : {}),
+				branch: ref.replace(/^refs\/heads\//, ""),
+				subject: subject.join("\t"),
 				added,
 				removed,
 				files,
-				...(full ? { subject: await line($, subject.join("\t")) } : {}),
-				byClaude,
+				byClaude: claude.some((short) => sha.startsWith(short)),
 			});
-			sent.push(mark);
 		}
 		if (!cut && chunks.length < size) break;
 		skip += chunks.length;
 	}
-	// listed newest first, sent oldest first: of an old commit and its rewrite neod keeps the one it got last
-	await add($, project, events.reverse(), root);
-	await $.store.set(cursorKey, { at: now, sent: sent.slice(-SHAS_KEPT) });
+	// listed newest first, numbered and sent oldest first: of an old commit and its rewrite neod keeps the one it got last
+	listed.reverse();
+	const places = await placesOf(listed, heard, async (older, newer) => {
+		const asked = await git(["merge-base", "--is-ancestor", older, newer]);
+		// anything but a clear no keeps the two apart
+		return asked.exitCode !== 1;
+	});
+	const events: MemoryActivityEvent[] = [];
+	const marks: string[] = [];
+	for (const commit of listed) {
+		const { sha, branch, subject, byClaude } = commit;
+		const nth = places.get(sha) ?? 0;
+		const before = heard.get(sha.slice(0, ID_KEPT));
+		marks.push(
+			`${sha.slice(0, ID_KEPT)}:${nth}${byClaude || before?.byClaude ? ":c" : ""}`,
+		);
+		if (before && (before.byClaude || !byClaude)) continue;
+		events.push({
+			type: "commit",
+			at: commit.at,
+			author: commit.author,
+			nth,
+			sha,
+			...(full && branch ? { branch: await line($, branch) } : {}),
+			added: commit.added,
+			removed: commit.removed,
+			files: commit.files,
+			...(full ? { subject: await line($, subject) } : {}),
+			byClaude,
+		});
+	}
+	await add($, project, events, root);
+	await $.store.set(cursorKey, { sent: marks });
 }
 
 /** Notes what can be read at any time: the limits, and the commits made since the last look. */

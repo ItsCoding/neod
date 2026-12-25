@@ -118,6 +118,7 @@ const commit = (sha: string, at = NOW - HOUR): MemoryActivityEvent => ({
 	at,
 	sha: sha.repeat(40),
 	author: sha.repeat(16),
+	nth: 0,
 	branch: "main",
 	added: 12,
 	removed: 3,

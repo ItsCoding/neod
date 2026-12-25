@@ -97,9 +97,12 @@ And about the work there, numbers and a few lines:
 - the percentages of your Claude limits and when they reset, with the account only as a hash,
 - your commits written since the Yes, at most of the last 30 days: the message's first line, the branch, how many lines and
   files changed. No file name and no file content. Only commits whose committer is the repository's `user.email`; the author
-  goes only as a hash. "Older sessions" never brings commits from before the Yes, and neither does a rebase of older work. A
-  commit is known by when it was written and by whom: a rebase or an amend replaces the earlier one instead of adding one (so
-  two commits of one author in the same second count as one),
+  goes only as a hash. "Older sessions" never brings commits from before the Yes. A commit counts as written when its author
+  time says so: a plain rebase keeps that time, so older work stays where it is, but what gives a commit a new one
+  (`git rebase --reset-author-date` or `--ignore-date`, `git commit --amend --reset-author` or `--date`) makes it new work,
+  with its message, and counted again; a commit dated back to before the Yes is left out. A commit is known by its author
+  time, its author and its place among that author's commits of the same second, so a rebase or an amend replaces the earlier
+  one instead of adding one. A squash may count the same lines twice: the commits it swallowed stay,
 - the pull requests Claude Code made or changed: number, what happened, address.
 
 What waits for neod is kept on the computer, 2000 reports at most. Where neod was away for longer than that, the oldest are
