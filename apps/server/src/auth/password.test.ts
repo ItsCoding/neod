@@ -47,7 +47,7 @@ describe("checking a password", () => {
 		).toBe(false);
 	});
 
-	test("one stored as it was typed still signs in", async () => {
+	test("one stored in the form it is typed in signs in too", async () => {
 		const stored = await hash(DECOMPOSED, {
 			algorithm: 2,
 			memoryCost: 19456,

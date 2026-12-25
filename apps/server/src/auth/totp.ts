@@ -23,7 +23,7 @@ const AAD_PENDING = "owner-totp-pending";
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 // 30 symbols without i, l, o, u, 0, 1; 240 = 8 * 30 is the cut-off that keeps `byte % 30` uniform.
 const RECOVERY_ALPHABET = "23456789abcdefghjkmnpqrstvwxyz";
-/** Five groups of five; codes of two groups, shown before, stay good until they are used. */
+/** Five groups of five. A stored code of two groups counts too, until it is used. */
 const RECOVERY_RE = /^[a-z2-9]{5}(?:-[a-z2-9]{5}|(?:-[a-z2-9]{5}){4})$/;
 
 /** RFC 4648 base32 without padding (20 bytes is exactly 32 characters). */

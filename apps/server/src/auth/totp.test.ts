@@ -67,7 +67,7 @@ describe("recovery code format", () => {
 		expect(isRecoveryCode("12345")).toBe(false);
 		expect(isRecoveryCode("abcde-abcd")).toBe(false);
 		expect(isRecoveryCode("abcde_abcdef")).toBe(false);
-		// codes of two groups, shown once before, still count; other lengths never did
+		// a code of two groups counts too, other lengths do not
 		expect(isRecoveryCode("abcde-fghjk")).toBe(true);
 		expect(isRecoveryCode("abcde-fghjk-mnpqr")).toBe(false);
 	});

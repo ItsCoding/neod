@@ -36,7 +36,7 @@ export async function verifyPassword(
 	const normal = inOneForm(password);
 	try {
 		if (await verify(passwordHash, normal)) return true;
-		// stored as it was typed
+		// or stored in the form it is typed in here
 		return normal !== password && (await verify(passwordHash, password));
 	} catch {
 		return false;
