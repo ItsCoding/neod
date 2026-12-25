@@ -69,9 +69,11 @@ function newCondition(
 	const value =
 		operator.needs === "yesno"
 			? true
-			: operator.needs === "option"
-				? column?.options?.[0]?.id
-				: undefined;
+			: operator.needs === "part"
+				? "reminder"
+				: operator.needs === "option"
+					? column?.options?.[0]?.id
+					: undefined;
 	return {
 		column: ref,
 		op: operator.op,
@@ -197,6 +199,20 @@ export function FilterPanel({
 	const value = (row: Row, operator: Operator) => {
 		const column = columnByRef(schema, row.column);
 		if (operator.needs === "nothing") return null;
+		if (operator.needs === "part")
+			return (
+				<select
+					aria-label="Value"
+					className="control"
+					onChange={(event) =>
+						replace({ ...row, value: event.target.value })
+					}
+					value={row.value === "repeat" ? "repeat" : "reminder"}
+				>
+					<option value="reminder">a reminder</option>
+					<option value="repeat">a repeat</option>
+				</select>
+			);
 		if (operator.needs === "option" || operator.needs === "yesno") {
 			const yesno = operator.needs === "yesno";
 			const at = Array.isArray(row.value) ? row.value[0] : row.value;

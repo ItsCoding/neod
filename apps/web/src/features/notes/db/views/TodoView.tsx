@@ -44,7 +44,9 @@ import {
 	guessRoles,
 	missingWords,
 	NEW,
+	reminderChoices,
 	roleCommands,
+	type TodoRoles,
 	sameDue,
 } from "./todo-model";
 import "./todo.css";
@@ -682,7 +684,8 @@ function TodoSetup({
 	const dates = dueChoices(schema);
 	const dones = doneChoices(schema);
 	const guess = guessRoles(schema);
-	const [picked, setPicked] = useState<{ due?: string; done?: string }>({});
+	const reminders = reminderChoices(schema);
+	const [picked, setPicked] = useState<Partial<TodoRoles>>({});
 	const ids = useId();
 	// A column that went meanwhile is not chosen any more.
 	const due =
@@ -693,6 +696,10 @@ function TodoSetup({
 		picked.done === NEW || dones.some((c) => c.value === picked.done)
 			? (picked.done as string)
 			: guess.done;
+	const reminder =
+		picked.reminder === NEW || reminders.some((c) => c.id === picked.reminder)
+			? (picked.reminder as string)
+			: guess.reminder;
 	return (
 		<div className="db-tsetup">
 			<h3>Show as a to-do list</h3>
@@ -710,7 +717,9 @@ function TodoSetup({
 				<form
 					onSubmit={(event) => {
 						event.preventDefault();
-						onRoles(roleCommands(schema, { due, done }, newDbId));
+						onRoles(
+							roleCommands(schema, { due, done, reminder }, newDbId),
+						);
 					}}
 				>
 					<label className="label" htmlFor={`${ids}-due`}>
@@ -748,6 +757,24 @@ function TodoSetup({
 							</option>
 						))}
 						<option value={NEW}>Add a tick column “Done”</option>
+					</select>
+					<label className="label" htmlFor={`${ids}-reminder`}>
+						Which column holds the reminder and the repeat?
+					</label>
+					<select
+						className="control"
+						id={`${ids}-reminder`}
+						onChange={(event) =>
+							setPicked((now) => ({ ...now, reminder: event.target.value }))
+						}
+						value={reminder}
+					>
+						{reminders.map((c) => (
+							<option key={c.id} value={c.id}>
+								{c.name}
+							</option>
+						))}
+						<option value={NEW}>Add a column “Reminder”</option>
 					</select>
 					<p className="dim t11">No entry is changed by this.</p>
 					<Button type="submit" variant="primary">
