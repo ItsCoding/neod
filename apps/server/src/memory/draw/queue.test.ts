@@ -214,7 +214,7 @@ describe("when a session is drawn", () => {
 		expect(s.texts()).toHaveLength(2);
 	});
 
-	test("a fact may take the place of a known one", async () => {
+	test("a drawing never takes the place of what was said: both stay, for the owner to see", async () => {
 		const s = setup();
 		const made = await s.session("p1", [said("u1", "Use port 8080 here")]);
 		await s.quiet();
@@ -222,10 +222,12 @@ describe("when a session is drawn", () => {
 			quoting(call).map((f) => ({ ...f, replaces: 1 }));
 		await s.send(made, [said("u2", "Use port 9090 from now on", NOW + 1)]);
 		await s.quiet();
-		expect(s.all().map((f) => [f.text, f.state])).toEqual([
-			["Use port 8080 here", "replaced"],
+		const all = s.all();
+		expect(all.map((f) => [f.text, f.state])).toEqual([
+			["Use port 8080 here", "current"],
 			["Use port 9090 from now on", "current"],
 		]);
+		expect(all[1]?.contradicts).toBe(all[0]?.id);
 	});
 
 	test("a session nobody typed in gives guesses only, also when a later delivery says otherwise", async () => {

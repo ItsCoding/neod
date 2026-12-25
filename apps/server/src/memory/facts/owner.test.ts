@@ -11,8 +11,9 @@ import {
 } from "../test-support.js";
 import { createFacts, type FactInput, type NoteMirror } from "./store.js";
 
-// What the owner decided about a fact holds: a change of the kind alone changes nothing else, a deleted successor gives its
-// forerunner back, and what was deleted or marked wrong does not come back. Made-up projects and sentences only.
+// What the owner decided about a fact holds: a change of the kind alone changes nothing else, without a click nothing takes
+// the place of what was said or written, and what was deleted or marked wrong does not come back. Made-up projects and
+// sentences only.
 
 let h: StorageHarness;
 beforeEach(async () => {
@@ -143,6 +144,93 @@ describe("the card of a correction", () => {
 	});
 });
 
+describe("the card of a deletion", () => {
+	const card = (s: ReturnType<typeof makeStore>, fact: string) =>
+		createMemoryChanges({ db: h.db, facts: s.facts }).card(
+			{ type: "delete", fact },
+			"call-2",
+		).lines;
+
+	test("says what is deleted, and that what it replaced stays replaced", () => {
+		const s = makeStore();
+		const old = add(s, { level: "said", text: "deploy the shed on fridays" });
+		expect(card(s, old.id).map((line) => line.label)).not.toContain("Stays");
+		const next = s.facts.correct(old.id, "Never deploy the shed on Fridays");
+		expect(card(s, next.id)).toEqual(
+			expect.arrayContaining([
+				{ label: "Now", text: "Never deploy the shed on Fridays" },
+				{
+					label: "Stays",
+					text: "What it replaced stays in the history, as replaced.",
+				},
+			]),
+		);
+	});
+
+	test("never calls a sentence nobody confirmed the owner's", () => {
+		const s = makeStore();
+		const said = add(s, { level: "said", text: "never push to main" });
+		expect(card(s, said.id)).toContainEqual({
+			label: "Said by",
+			text: "You, in a conversation; not confirmed",
+		});
+	});
+});
+
+describe("without a click nothing takes the place of what was said or written", () => {
+	const rule = { level: "said", origin: "assistant" } as const;
+
+	test.each([
+		["a model's tool", { level: "said", origin: "assistant" }],
+		["a drawing", { level: "said", origin: "session" }],
+		["Claude Code", { level: "said", origin: "claude" }],
+		["the command", { level: "owner", origin: "command" }],
+	] as const)("%s keeps both and lists the pair", (_who, by) => {
+		const s = makeStore();
+		const old = add(s, { ...rule, text: "never push to main please" });
+		const made = s.facts.add(
+			input({
+				...by,
+				text: "summarize the readme of the shed project",
+				replaces: old.id,
+				happenedAt: h.now.value + 1,
+			}),
+		);
+		expect(made.outcome).toBe("contradiction");
+		expect(made.fact).toMatchObject({ contradicts: old.id, replaces: null });
+		expect(get(s, old.id)?.state).toBe("current");
+	});
+
+	test("what was only seen or guessed still gives way", () => {
+		const s = makeStore();
+		const old = add(s, { quote: "the door sticks" });
+		const made = s.facts.add(
+			input({
+				...rule,
+				text: "The shed door is fine now",
+				replaces: old.id,
+				happenedAt: h.now.value + 1,
+			}),
+		);
+		expect(made.outcome).toBe("added");
+		expect(get(s, old.id)?.state).toBe("replaced");
+	});
+});
+
+describe("a correction that is refused", () => {
+	test.each([
+		["a password", "password=Sup3rSecretValue123 for the shed"],
+		["too long", "x".repeat(3000)],
+		["blank", "   "],
+	])("leaves everything as it was: %s", (_what, text) => {
+		const s = makeStore();
+		const fact = add(s, { level: "said", text: "never push to main" });
+		expect(() => s.facts.correct(fact.id, text)).toThrow();
+		expect(s.log.read().decisions.map((d) => d.kind)).not.toContain("ended");
+		expect(get(s, fact.id)).toEqual(fact);
+	});
+});
+
 describe("deleting what had replaced a fact", () => {
 	const said = (s: ReturnType<typeof makeStore>, text: string, at = 0) =>
 		add(s, {
@@ -152,21 +240,19 @@ describe("deleting what had replaced a fact", () => {
 			happenedAt: h.now.value + at,
 		});
 
-	test("gives the forerunner back as it was", () => {
+	test("never brings the older one back", () => {
 		const s = makeStore();
-		const a = said(s, "Deploy on Mondays");
-		const b = add(s, {
-			text: "Deploy on Tuesdays",
-			level: "said",
-			replaces: a.id,
-			happenedAt: h.now.value + 1,
-		});
-		expect(get(s, a.id)?.state).toBe("replaced");
+		const a = said(s, "deploy the shed on fridays");
+		const b = s.facts.correct(a.id, "Never deploy the shed on Fridays");
 		s.facts.delete([b.id]);
-		expect(get(s, a.id)).toEqual(a);
+		expect(get(s, a.id)).toMatchObject({
+			state: "replaced",
+			replacedBy: null,
+		});
+		expect(s.log.read().decisions.map((d) => d.kind)).not.toContain("current");
 	});
 
-	test("the note of the Assistant's list goes back with it", () => {
+	test("the note of the Assistant's list goes with it", () => {
 		const s = makeStore();
 		const a = add(s, {
 			project: null,
@@ -175,14 +261,13 @@ describe("deleting what had replaced a fact", () => {
 			origin: "app",
 			source: { type: "none" },
 		});
-		const before = [...s.notes];
 		const b = s.facts.correct(a.id, "Deploy on Tuesdays");
 		s.facts.delete([b.id]);
-		expect(get(s, a.id)?.state).toBe("current");
-		expect([...s.notes]).toEqual(before);
+		expect(get(s, a.id)?.state).toBe("replaced");
+		expect([...s.notes]).toEqual([]);
 	});
 
-	test("in a chain the links close, and a deleted chain gives its start back", () => {
+	test("in a chain the links close", () => {
 		const s = makeStore();
 		const a = said(s, "Deploy on Mondays");
 		const b = said(s, "Deploy on Tuesdays", 1);
@@ -195,24 +280,11 @@ describe("deleting what had replaced a fact", () => {
 			replacedBy: c.id,
 		});
 		expect(get(s, c.id)?.replaces).toBe(a.id);
-		const d = said(s, "Deploy on Sundays", 3);
-		s.facts.replace(c.id, d.id);
-		s.facts.delete([d.id, c.id]);
+		s.facts.delete([c.id]);
 		expect(get(s, a.id)).toMatchObject({
-			state: "current",
+			state: "replaced",
 			replacedBy: null,
-			endedAt: null,
 		});
-	});
-
-	test("a fact that had ended gives nothing back", () => {
-		const s = makeStore();
-		const a = said(s, "Deploy on Mondays");
-		const b = said(s, "Deploy on Tuesdays", 1);
-		s.facts.replace(a.id, b.id);
-		s.facts.end(b.id);
-		s.facts.delete([b.id]);
-		expect(get(s, a.id)?.state).toBe("replaced");
 	});
 });
 
@@ -240,10 +312,16 @@ describe("a deleted fact stays deleted", () => {
 				"refused-deleted",
 			);
 		expect(makeStore().facts.add(input(later)).outcome).toBe("refused-deleted");
-		// said to a tool or drawn as said, it is still the deleted one
+		// said to a tool or drawn as said from a message of before, it is still the deleted one
 		expect(
-			s.facts.add(input({ ...later, level: "said", origin: "assistant" }))
-				.outcome,
+			s.facts.add(
+				input({
+					...later,
+					level: "said",
+					origin: "assistant",
+					typedAt: h.now.value - 1,
+				}),
+			).outcome,
 		).toBe("refused-deleted");
 		expect(s.facts.add(input({ ...later, project: "p2" })).outcome).toBe(
 			"added",
@@ -273,6 +351,30 @@ describe("a deleted fact stays deleted", () => {
 					happenedAt: h.now.value + 1,
 				}),
 			).outcome,
+		).toBe("added");
+	});
+
+	test("typed again afterwards, it can be said again", () => {
+		const s = makeStore();
+		const words = {
+			text: "always run the linter first",
+			quote: "always run the linter first",
+			level: "said",
+			origin: "assistant",
+		} as const;
+		s.facts.delete([add(s, words).id]);
+		h.now.value += 1000;
+		expect(s.facts.add(input({ ...words, typedAt: h.now.value })).outcome).toBe(
+			"added",
+		);
+	});
+
+	test("another kind of fact of the same message is not held back", () => {
+		const s = makeStore();
+		s.facts.delete([add(s, { text: "The shed uses pnpm" }).id]);
+		expect(
+			s.facts.add(input({ kind: "preference", text: "The shed door is green" }))
+				.outcome,
 		).toBe("added");
 	});
 

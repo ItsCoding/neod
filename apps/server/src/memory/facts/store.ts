@@ -66,6 +66,8 @@ export interface FactInput {
 	noteId?: string;
 	/** Never merged into another fact; only the one it replaces, when the text is the same, stays as it is. */
 	apart?: boolean;
+	/** For a `said` fact of a model: when the sentence it rests on was typed. */
+	typedAt?: number;
 }
 
 export type FactOutcome =
@@ -158,14 +160,18 @@ export interface FactsDeps {
 	/** After `delete`: takes the copies of these facts that lie elsewhere. */
 	forgotten?: (facts: { id: string; noteId: string | null }[]) => void;
 	/** Knows a deleted or wrong fact again by a keyed hash of it: no word is kept. */
-	marks?: { of(value: string): string; gone(marks: string[]): boolean };
+	marks?: {
+		of(value: string): string;
+		/** `since`: typed then, so only what was deleted or marked wrong later counts, or is marked wrong. */
+		gone(marks: string[], since?: number): boolean;
+	};
 	newId?: () => string;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
 type Row = typeof memoryFact.$inferSelect;
 
-/** What may replace what: a sentence seen in a conversation is trusted no more than a guess. */
+/** How far each level is trusted: a sentence seen in a conversation no more than a guess. */
 const RANK: Record<MemoryFactLevel, number> = {
 	guess: 0,
 	seen: 0,
@@ -281,15 +287,14 @@ const inProject = (project: string | null) =>
 		: eq(memoryFact.projectId, project);
 
 /**
- * What happens to the facts that had given way to some that now go: the first of their chain that stays takes them over,
- * and where the chain ended in one that was current, they stand again. Behind a fact that was wrong or had ended anyway,
- * nothing comes back.
+ * Where a fact that had given way to one that now goes belongs after that: to the first of the chain that stays. Where
+ * none does, it stays replaced: deleting never brings an older fact back.
  */
-function revivals(db: Db, ids: string[]) {
+function takenOver(db: Db, ids: string[]) {
 	const gone = new Set(ids);
 	const rowOf = (id: string) =>
 		db.select().from(memoryFact).where(eq(memoryFact.id, id)).get();
-	const out: { id: string; from: string; to: string | null }[] = [];
+	const out: { id: string; from: string; to: string }[] = [];
 	for (const from of ids) {
 		const forerunners = db
 			.select({ id: memoryFact.id })
@@ -306,37 +311,27 @@ function revivals(db: Db, ids: string[]) {
 				seen.add(at.id);
 				at = rowOf(at.replacedBy);
 			}
-			if (!at) continue;
-			if (!gone.has(at.id)) out.push({ id, from, to: at.id });
-			else if (at.state === "current") out.push({ id, from: at.id, to: null });
+			if (at && !gone.has(at.id)) out.push({ id, from, to: at.id });
 		}
 	}
 	return out;
 }
 
-/**
- * Takes rows out, and what pointed at them; what had given way to one of them stands again. The caller has noted it and
- * runs this in a transaction.
- */
+/** Takes rows out, and what pointed at them. The caller has noted it and runs this in a transaction. */
 export function dropFactRows(
 	db: Db,
 	ids: string[],
 	dropNote: (noteId: string) => void,
 ): void {
-	for (const { id, from, to } of revivals(db, ids)) {
+	for (const { id, from, to } of takenOver(db, ids)) {
 		db.update(memoryFact)
-			.set(
-				to === null
-					? { state: "current", endedAt: null, replacedBy: null }
-					: { replacedBy: to },
-			)
+			.set({ replacedBy: to })
 			.where(eq(memoryFact.id, id))
 			.run();
-		if (to !== null)
-			db.update(memoryFact)
-				.set({ replaces: id })
-				.where(and(eq(memoryFact.id, to), eq(memoryFact.replaces, from)))
-				.run();
+		db.update(memoryFact)
+			.set({ replaces: id })
+			.where(and(eq(memoryFact.id, to), eq(memoryFact.replaces, from)))
+			.run();
 	}
 	for (const id of ids) {
 		const row = db
@@ -366,13 +361,13 @@ export function createFacts(deps: FactsDeps): Facts {
 	const { db, keys, clock, mirror, log } = deps;
 
 	/**
-	 * What a fact is known again by: its words, the sentence it quotes and, for a drawn one, the message it was drawn from
-	 * (its computer and time, which a conversation keeps when the database is an older one).
+	 * What a fact is known again by: its words, the sentence it quotes and, for a drawn one, its kind and the message it was
+	 * drawn from (its computer and time, which a conversation keeps when the database is an older one).
 	 */
 	function marksOf(
 		project: string | null,
 		content: { text: string; quote: string | null },
-		drawnFrom: { device: string; at: number } | null,
+		drawnFrom: { device: string; at: number; kind: string } | null,
 	): string[] {
 		const marks = deps.marks;
 		if (!marks) return [];
@@ -381,7 +376,11 @@ export function createFacts(deps: FactsDeps): Facts {
 				(value) => marks.of(`text\n${project ?? ""}\n${plainly(value)}`),
 			),
 			...(drawnFrom
-				? [marks.of(`row\n${project}\n${drawnFrom.device}\n${drawnFrom.at}`)]
+				? [
+						marks.of(
+							`row\n${project}\n${drawnFrom.device}\n${drawnFrom.at}\n${drawnFrom.kind}`,
+						),
+					]
 				: []),
 		];
 	}
@@ -392,7 +391,7 @@ export function createFacts(deps: FactsDeps): Facts {
 					row.projectId,
 					fact,
 					row.origin === "session" && row.sessionId && row.deviceId
-						? { device: row.deviceId, at: row.happenedAt }
+						? { device: row.deviceId, at: row.happenedAt, kind: row.kind }
 						: null,
 				)
 			: [];
@@ -578,11 +577,22 @@ export function createFacts(deps: FactsDeps): Facts {
 				return { outcome: "refused-wrong", id: null };
 			const drawnFrom =
 				DRAWN.has(input.origin) && input.source.type === "session"
-					? { device: input.source.device, at: input.happenedAt }
+					? {
+							device: input.source.device,
+							at: input.happenedAt,
+							kind: input.kind,
+						}
 					: null;
+			// what the owner typed again after they deleted it is theirs to say anew
+			const since =
+				level !== "said"
+					? undefined
+					: (input.typedAt ??
+						(drawnFrom === null ? undefined : input.happenedAt));
 			if (
 				deps.marks?.gone(
 					marksOf(input.project, { text, quote: said }, drawnFrom),
+					since,
 				)
 			)
 				return { outcome: "refused-deleted", id: null };
@@ -595,10 +605,11 @@ export function createFacts(deps: FactsDeps): Facts {
 			named.id !== known?.id
 				? named
 				: undefined;
+		// without a click (only the app's own page is one) nothing takes the place of what was said or written
 		const may =
 			!!target &&
 			!(DRAWN.has(input.origin) && written(input.project, target.origin)) &&
-			RANK[level] >= RANK[target.level] &&
+			(input.origin === "app" || RANK[target.level] === 0) &&
 			input.happenedAt >= target.happenedAt;
 
 		const id = known?.id ?? newId();
@@ -685,17 +696,10 @@ export function createFacts(deps: FactsDeps): Facts {
 		const there = existing(ids);
 		if (there.length === 0) return;
 		change((touched) => {
-			const back = revivals(db, there);
-			// noted, or the next start would end again what an older list says had ended
-			for (const { id, to } of back)
-				if (to === null) deps.record?.({ kind: "current", id, at: clock() });
-			for (const { id, from, to } of back) if (to === null) handOver(from, id);
+			const relinked = takenOver(db, there);
 			dropFactRows(db, there, (noteId) => mirror?.drop(noteId));
 			for (const id of there) touched.add(id);
-			for (const { id } of back) {
-				reflect(id);
-				touched.add(id);
-			}
+			for (const { id } of relinked) touched.add(id);
 		});
 		// the log of the database holds the old pages until here
 		db.$client.pragma("wal_checkpoint(TRUNCATE)");
@@ -956,7 +960,6 @@ export function createFacts(deps: FactsDeps): Facts {
 					}
 					return factOf(id);
 				}
-				note({ kind: "ended", id, at: clock() });
 				const done = insert(
 					{
 						project: old.projectId,
@@ -977,6 +980,8 @@ export function createFacts(deps: FactsDeps): Facts {
 						"INVALID",
 						"It looks like a key or password, so it was not stored.",
 					);
+				// noted once nothing can refuse it any more, or the next start would end what is still current
+				note({ kind: "ended", id, at: clock() });
 				if (old.pinned) set(done.id, { pinned: true });
 				return factOf(done.id);
 			});

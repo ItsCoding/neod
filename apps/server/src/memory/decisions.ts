@@ -108,8 +108,11 @@ export interface DecisionLog {
 	state(): ListState;
 	/** Whether this computer's conversation of this id was deleted: nothing of it is taken again. */
 	gone(device: string, external: string): boolean;
-	/** Whether one of these marks is of a deleted fact, or of one that is marked wrong. */
-	goneFact(marks: string[]): boolean;
+	/**
+	 * Whether one of these marks is of a deleted fact, or of one that is marked wrong. A deletion before `since` does not count:
+	 * what the owner typed again afterwards is new.
+	 */
+	goneFact(marks: string[], since?: number): boolean;
 	/**
 	 * Writes the list anew with what can be read and a start mark, keeping a damaged one beside it. Throws when it cannot
 	 * be written.
@@ -150,15 +153,15 @@ export function createDecisionLog(
 
 	/** `<computer> <its id>` of every deleted conversation: asked for with every delivery, so not read from the file. */
 	const deleted = new Set<string>();
-	/** The marks of deleted facts, and by fact those of the ones that are wrong. */
-	const forgotten = new Set<string>();
+	/** The marks of deleted facts with when they were last deleted, and by fact those of the ones that are wrong. */
+	const forgotten = new Map<string, number>();
 	const wrong = new Map<string, string[]>();
 	const remember = (list: Decision[]) => {
 		for (const d of list)
 			if (d.kind === "session") {
 				if (d.device && d.external) deleted.add(`${d.device} ${d.external}`);
 			} else if (d.kind === "fact")
-				for (const mark of d.marks ?? []) forgotten.add(mark);
+				for (const mark of d.marks ?? []) forgotten.set(mark, d.at);
 			else if (d.kind === "wrong") wrong.set(d.id, d.marks ?? []);
 			else if (d.kind === "current") wrong.delete(d.id);
 	};
@@ -188,8 +191,10 @@ export function createDecisionLog(
 		read,
 		state: () => state,
 		gone: (device, external) => deleted.has(`${device} ${external}`),
-		goneFact(marks) {
-			if (marks.some((mark) => forgotten.has(mark))) return true;
+		goneFact(marks, since) {
+			const deletedSince = (mark: string) =>
+				(forgotten.get(mark) ?? -1) >= (since ?? 0);
+			if (marks.some(deletedSince)) return true;
 			const held = new Set([...wrong.values()].flat());
 			return marks.some((mark) => held.has(mark));
 		},

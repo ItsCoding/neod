@@ -58,7 +58,7 @@ const whoSaid = (fact: MemoryFact) =>
 	fact.level === "owner"
 		? "You: written or confirmed in neod"
 		: fact.level === "said"
-			? "You, in your own words"
+			? "You, in a conversation; not confirmed"
 			: fact.level === "seen"
 				? "Seen in a conversation"
 				: "A guess of neod";
@@ -101,12 +101,17 @@ export function createMemoryChanges(deps: {
 
 	function linesOf(change: MemoryChange, fact: MemoryFact) {
 		const lines = [{ label: "Now", text: fact.text }];
-		if (change.type === "delete")
+		if (change.type === "delete") {
 			lines.push(
 				{ label: "Change", text: "It will be deleted for good." },
 				{ label: "Kind", text: fact.kind },
 			);
-		else {
+			if (fact.replaces !== null)
+				lines.push({
+					label: "Stays",
+					text: "What it replaced stays in the history, as replaced.",
+				});
+		} else {
 			if (fact.state !== "current")
 				throw new NeoError("CONFLICT", "This fact is not current any more.");
 			const text = change.text === undefined ? fact.text : newText(change.text);
