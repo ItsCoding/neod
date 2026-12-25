@@ -35,8 +35,10 @@ export function createScheduleStore(db: Db) {
 	const under = client.prepare(
 		`${COLUMNS} and key >= ? and key < ? order by key`,
 	);
+	// `+kind`: by the index of the open rows' times, not through all rows of the kind.
 	const due = client.prepare(
-		`${COLUMNS} and claimed_at is null and at <= ? order by at, key limit ?`,
+		`select key, at, payload, claimed_at as claimedAt, result from schedule_item
+			where +kind = ? and claimed_at is null and at <= ? order by at, key limit ?`,
 	);
 	const withResult = client.prepare(`${COLUMNS} and result like ? order by at`);
 	const put = client.prepare(
@@ -50,7 +52,7 @@ export function createScheduleStore(db: Db) {
 		"delete from schedule_item where kind = ? and key = ?",
 	);
 	const claim = client.prepare(
-		"update schedule_item set claimed_at = ? where kind = ? and key = ? and claimed_at is null and at <= ?",
+		"update schedule_item set claimed_at = ?, result = null where kind = ? and key = ? and claimed_at is null and at <= ?",
 	);
 	const finish = client.prepare(
 		"update schedule_item set result = ? where kind = ? and key = ?",
@@ -71,11 +73,14 @@ export function createScheduleStore(db: Db) {
 	return {
 		get: (kind: string, key: string): ScheduleRow | undefined =>
 			read(get.all(kind, key))[0],
+		/** Every row whose key is from `from` up to, not with, `to`. */
+		between: (kind: string, from: string, to: string): ScheduleRow[] =>
+			read(under.all(kind, from, to)),
 		/** Every row whose key starts so. */
 		under: (kind: string, prefix: string): ScheduleRow[] =>
 			read(under.all(kind, prefix, `${prefix}\u{10ffff}`)),
 		/** Not claimed and its time has come; the earliest first. */
-		due: (kind: string, now: number, limit = 1_000): ScheduleRow[] =>
+		due: (kind: string, now: number, limit = 100_000): ScheduleRow[] =>
 			read(due.all(kind, now, limit)),
 		withResult: (kind: string, like: string): ScheduleRow[] =>
 			read(withResult.all(kind, like)),

@@ -80,6 +80,8 @@ export interface NotesService {
 	versions?: import("./versions.js").NoteVersions;
 	/** Notes databases. Absent where a test only needs the tree. */
 	databases?: import("./databases.js").NoteDatabases;
+	/** Reminders of to-dos. */
+	reminders?: import("./db-reminders.js").Reminders;
 	/** The server-side editor of open pages; present once the sync socket is registered (feature on). */
 	live?: NotesLive;
 	/**

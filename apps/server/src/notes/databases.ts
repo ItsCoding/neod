@@ -15,6 +15,7 @@ import {
 	dayOfInstant,
 	dbDone,
 	dbDueColumn,
+	dbReminderColumn,
 	dbState,
 	entriesInRange,
 	entriesNeeded,
@@ -85,6 +86,7 @@ import {
 } from "../db/schema.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
+import type { Reminders } from "./db-reminders.js";
 import { makeRepeats } from "./db-repeat.js";
 import { createDbTodos, todoLists } from "./db-todos.js";
 import {
@@ -342,6 +344,20 @@ interface EntryRow {
 	page_id: string | null;
 }
 
+/** More changed entries than this, and the reminders look at the whole database. */
+const FOLLOW_EACH = 100;
+
+/** What of a schema decides which entries remind, and when. */
+const remindingOf = (schema: DbSchema): string => {
+	const done = dbDone(schema);
+	return [
+		done.ok ? done.column.id : "",
+		done.ok ? (done.option ?? "") : "",
+		dbDueColumn(schema)?.id,
+		dbReminderColumn(schema)?.id,
+	].join(" ");
+};
+
 const fail = (code: NeoError["code"], message: string): never => {
 	throw new NeoError(code, message);
 };
@@ -399,6 +415,8 @@ export function createNoteDatabases(deps: {
 	onError?: (what: string, error: unknown) => void;
 	/** The server's zone: it says which day is today, the same for lists, calendar and Today. */
 	timeZone?: string;
+	/** Told of every change of entries, inside its transaction. */
+	reminders?: Pick<Reminders, "follow">;
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
 	const timeZone =
@@ -1193,6 +1211,16 @@ export function createNoteDatabases(deps: {
 					),
 				})
 				.run();
+			if (changed)
+				deps.reminders?.follow(
+					id,
+					// Another done, due or reminder column says anew which entries remind.
+					(touched.schema &&
+						remindingOf(loaded.schema) !== remindingOf(state.schema)) ||
+						touched.entries.length > FOLLOW_EACH
+						? "all"
+						: touched.entries,
+				);
 			return followPages(id, pagesAsMade ? [] : changes, forGood);
 		})();
 

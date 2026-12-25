@@ -1,0 +1,644 @@
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+	asDate,
+	asReminder,
+	DB_DAY_TIME,
+	type DbDateValue,
+	type DbSchema,
+	dbDone,
+	dbDueColumn,
+	dbReminderColumn,
+	dueInstant,
+	NOTIFY_NOTES_KEY_PREFIX,
+	NOTIFY_NOTES_MAX_PER_HOUR,
+	type NotesDbReminders,
+	NotesDbReminderTimeInput,
+	remindAt,
+	reminderText,
+	remindKey,
+} from "@neo/shared";
+import type { Db } from "../db/open.js";
+import type { NotifyEvent, NotifyService } from "../notify/service.js";
+import { createScheduler } from "../schedule/scheduler.js";
+import { createScheduleStore, type ScheduleRow } from "../schedule/store.js";
+import type { NotesChange, NotesEvents } from "./events.js";
+import { storedJson } from "./stored.js";
+
+// Reminders of to-dos. Every entry that will remind has a row in the scheduler's table, worked out from the entry and kept
+// in step with it: in the same transaction as a change of entries, after a change of the pages (trash, restore, delete),
+// and for everything once after a start. A row is claimed before its message is sent, and its key holds the entry, the
+// due date and the reminder: two looks at once, a restart, a clock set back or an older database send nothing twice. What
+// cannot be said at its time is said later, alone or counted into one message.
+//
+// The database can be one of a backup that was put back, which knows nothing of what was sent since. So the time of the
+// latest reminder sent is also written beside the database, where no restore writes.
+
+const KIND = "notes.reminder";
+const DAY_TIME_KEY = "notes.reminder.time";
+const MARK_KEY = "notes.reminder.mark";
+const HOUR = 3_600_000;
+/** What is older than this is not said one by one. */
+const MISSED_AFTER = 24 * HOUR;
+/** As the other messages: tried again so long after, three times. */
+const RETRY_MS = 15 * 60_000;
+const RETRIES = 3;
+/** Claimed rows that nothing wants any more are kept this long. */
+const KEPT_MS = 90 * 24 * HOUR;
+/** So many entries of a database are compared before others get their turn. */
+const SLICE = 500;
+
+export type ReminderMessage = NotifyEvent;
+
+export type ReminderNotify = Pick<
+	NotifyService,
+	"send" | "deviceCount" | "eventOn" | "notesSentSince"
+>;
+
+export interface Reminders {
+	/** Entries of a database changed, or ("all") what says which of them remind. Also inside a transaction. */
+	follow(databaseId: string, entryIds: readonly string[] | "all"): void;
+	status(): NotesDbReminders;
+	setDayTime(time: string): NotesDbReminders;
+	/** Compares everything once, then starts the timer. */
+	start(): Promise<void>;
+	stop(): void;
+	/** Sends what is due now. */
+	run(): Promise<void>;
+}
+
+interface List {
+	title: string;
+	schema: DbSchema;
+	done: string;
+	option: string | undefined;
+	due: string;
+	reminder: string;
+}
+
+interface Wanted {
+	key: string;
+	at: number;
+	dueAt: number;
+	date: DbDateValue;
+	value: unknown;
+	entryId: string;
+}
+
+interface EntryRow {
+	id: string;
+	title: string;
+	data: string;
+}
+
+/** A message that was claimed and waits to be sent, with what it needs to be tried again. */
+interface Claimed {
+	row: ScheduleRow;
+	title: string;
+	body: string;
+	href: string;
+	tag: string;
+}
+
+const tries = (result: string | null): number =>
+	Number(/^retry:(\d+)$/.exec(result ?? "")?.[1] ?? 0);
+
+export function createReminders(deps: {
+	db: Db;
+	clock: () => number;
+	/** The server's zone. */
+	timeZone?: string;
+	notify: ReminderNotify;
+	events?: NotesEvents;
+	/** A file beside the database that no restore of it writes. */
+	markFile?: string;
+	onError?: (what: string, error: unknown) => void;
+}): Reminders {
+	const { db, clock, notify } = deps;
+	const timeZone =
+		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const client = db.$client;
+	const store = createScheduleStore(db);
+	const scheduler = createScheduler({
+		clock,
+		store,
+		...(deps.onError ? { onError: deps.onError } : {}),
+	});
+
+	const setting = (key: string): string | undefined =>
+		client
+			.prepare("select value from setting where key = ?")
+			.pluck()
+			.get(key) as string | undefined;
+	const saveSetting = (key: string, value: unknown) =>
+		client
+			.prepare(
+				`insert into setting (key, value, updated_at) values (?, ?, ?)
+					on conflict (key) do update set value = excluded.value, updated_at = excluded.updated_at`,
+			)
+			.run(key, JSON.stringify(value), clock());
+	const dayTime = (): string => {
+		const stored = setting(DAY_TIME_KEY);
+		const time = NotesDbReminderTimeInput.safeParse({
+			time: stored === undefined ? undefined : JSON.parse(stored),
+		});
+		return time.success ? time.data.time : DB_DAY_TIME;
+	};
+
+	/** A database whose entries can remind, or null: gone, in the trash, or without one of the three roles. */
+	const listOf = (databaseId: string): List | null => {
+		const row = client
+			.prepare(
+				`select n.title, d.schema from note_database d join note n on n.id = d.note_id
+					where d.note_id = ? and n.trashed_at is null`,
+			)
+			.get(databaseId) as { title: string; schema: string } | undefined;
+		if (!row) return null;
+		const schema = storedJson<DbSchema>(row.schema, "database", databaseId);
+		const done = dbDone(schema);
+		const due = dbDueColumn(schema);
+		const reminder = dbReminderColumn(schema);
+		if (!done.ok || !due || !reminder) return null;
+		return {
+			title: row.title,
+			schema,
+			done: done.column.id,
+			option: done.option,
+			due: due.id,
+			reminder: reminder.id,
+		};
+	};
+
+	/**
+	 * The entries that could remind: live, open, with a date and a reminder cell. All of them, one of them, or a slice by
+	 * their ids.
+	 */
+	const candidates = (
+		databaseId: string,
+		list: List,
+		entryId?: string,
+		after?: string,
+	): EntryRow[] =>
+		client
+			.prepare(
+				`select id, title, data from note_entry where database_id = @id and deleted_at is null
+					${entryId === undefined ? "" : "and id = @entry"}
+					and json_extract(data, @due) is not null and json_extract(data, @reminder) is not null
+					and json_extract(data, @done) is not @value
+					${after === undefined ? "" : `and id > @after order by id limit ${SLICE}`}`,
+			)
+			.all({
+				id: databaseId,
+				due: `$."${list.due}"`,
+				reminder: `$."${list.reminder}"`,
+				done: `$."${list.done}"`,
+				// A tick is read back as 1.
+				value: list.option ?? 1,
+				...(entryId === undefined ? {} : { entry: entryId }),
+				...(after === undefined ? {} : { after }),
+			}) as EntryRow[];
+
+	const wantedOf = (
+		databaseId: string,
+		list: List,
+		row: EntryRow,
+		time: string,
+	): Wanted | null => {
+		const values = storedJson<Record<string, unknown>>(
+			row.data,
+			"values",
+			row.id,
+		);
+		const date = asDate(values[list.due]);
+		const value = values[list.reminder];
+		const remind = asReminder(value)?.remind;
+		if (!date || !remind) return null;
+		return {
+			key: remindKey(databaseId, row.id, date, remind),
+			at: remindAt(date, remind, time, timeZone),
+			dueAt: dueInstant(date, time, timeZone),
+			date,
+			value,
+			entryId: row.id,
+		};
+	};
+
+	/**
+	 * Brings the rows of some entries in step. `live`: a change just made, so a date that is over by now was never missed.
+	 * Otherwise (at a start) such a row is one that was, and is said.
+	 */
+	const match = (
+		databaseId: string,
+		existing: readonly ScheduleRow[],
+		wanted: readonly Wanted[],
+		live: boolean,
+	) => {
+		const now = clock();
+		const rows = new Map(existing.map((r) => [r.key, r]));
+		for (const want of wanted) {
+			const row = rows.get(want.key);
+			rows.delete(want.key);
+			if (!row)
+				store.put(
+					KIND,
+					want.key,
+					want.at,
+					{ d: databaseId, e: want.entryId },
+					live && want.at <= now && want.dueAt <= now
+						? { claimedAt: now, result: "past" }
+						: undefined,
+				);
+			// A row that is tried again keeps the time of its next try.
+			else if (
+				row.claimedAt === null &&
+				!tries(row.result) &&
+				row.at !== want.at
+			)
+				store.put(KIND, want.key, want.at, row.payload);
+		}
+		for (const row of rows.values())
+			if (row.claimedAt === null) store.remove(KIND, row.key);
+			else if (!live && row.at < now - KEPT_MS) store.drop(KIND, row.key);
+	};
+
+	const wantedAll = (
+		databaseId: string,
+		list: List,
+		rows: readonly EntryRow[],
+		time: string,
+	): Wanted[] =>
+		rows.flatMap((row) => wantedOf(databaseId, list, row, time) ?? []);
+
+	const followNow = (
+		databaseId: string,
+		entryIds: readonly string[] | "all",
+	) => {
+		const list = listOf(databaseId);
+		const time = dayTime();
+		if (entryIds === "all") {
+			const rows = list ? candidates(databaseId, list) : [];
+			match(
+				databaseId,
+				store.under(KIND, `${databaseId}:`),
+				list ? wantedAll(databaseId, list, rows, time) : [],
+				true,
+			);
+			return;
+		}
+		for (const entryId of entryIds)
+			match(
+				databaseId,
+				store.under(KIND, `${databaseId}:${entryId}:`),
+				list
+					? wantedAll(
+							databaseId,
+							list,
+							candidates(databaseId, list, entryId),
+							time,
+						)
+					: [],
+				true,
+			);
+	};
+
+	const databaseIds = (): string[] =>
+		client
+			.prepare("select note_id from note_database")
+			.pluck()
+			.all() as string[];
+
+	const follow: Reminders["follow"] = (databaseId, entryIds) => {
+		followNow(databaseId, entryIds);
+		scheduler.poke();
+	};
+
+	/** Trash, restore and delete for good: of a database itself, or of a page above it. */
+	const onNotes = (change: NotesChange) => {
+		if (
+			change.kind !== "trashed" &&
+			change.kind !== "restored" &&
+			change.kind !== "deleted"
+		)
+			return;
+		const changed = new Set(change.ids);
+		const known = new Set(databaseIds());
+		for (const id of changed)
+			if (change.kind === "deleted" || known.has(id))
+				client.transaction(() => followNow(id, "all"))();
+		scheduler.poke();
+	};
+
+	const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+	/** Everything once, a database and a slice at a time: each slice is read and matched in one go. */
+	const compare = async () => {
+		client
+			.prepare(
+				`delete from schedule_item where kind = ? and claimed_at is null
+					and substr(key, 1, instr(key, ':') - 1) not in (select note_id from note_database)`,
+			)
+			.run(KIND);
+		for (const id of databaseIds()) {
+			let after = "";
+			let more = true;
+			while (more) {
+				await turn();
+				if (stopped) return;
+				client.transaction(() => {
+					const list = listOf(id);
+					const rows = list ? candidates(id, list, undefined, after) : [];
+					more = rows.length === SLICE;
+					const last = rows.at(-1)?.id ?? "";
+					// ";" is the character after ":", so this is every row of the entries between the two ids.
+					match(
+						id,
+						store.between(
+							KIND,
+							after ? `${id}:${after};` : `${id}:`,
+							more ? `${id}:${last};` : `${id};`,
+						),
+						list ? wantedAll(id, list, rows, dayTime()) : [],
+						false,
+					);
+					after = last;
+				})();
+			}
+		}
+	};
+
+	/** Another time for dates without one moves their rows: their keys hold the day, so no entry is read for it. */
+	const retime = (time: string) => {
+		const rows = client
+			.prepare(
+				`select key, at, result from schedule_item where kind = ? and claimed_at is null
+					and key glob '*:????-??-??:b*'`,
+			)
+			.all(KIND) as { key: string; at: number; result: string | null }[];
+		const times = new Map<string, number>();
+		for (const row of rows) {
+			if (tries(row.result)) continue;
+			const [, , day = "", spec = ""] = row.key.split(":");
+			let at = times.get(`${day}${spec}`);
+			if (at === undefined) {
+				const before = spec === "bday" ? "day" : Number(spec.slice(1));
+				at = remindAt(
+					{ time: false, start: day },
+					{ before: before as 0 | 10 | 60 | "day" },
+					time,
+					timeZone,
+				);
+				times.set(`${day}${spec}`, at);
+			}
+			if (at !== row.at) store.put(KIND, row.key, at, {});
+		}
+	};
+
+	const readMark = (): number => {
+		if (!deps.markFile) return 0;
+		try {
+			const mark = Number(readFileSync(deps.markFile, "utf8"));
+			return Number.isFinite(mark) ? mark : 0;
+		} catch {
+			return 0;
+		}
+	};
+	const writeMark = (mark: number) => {
+		if (!deps.markFile) return;
+		try {
+			writeFileSync(`${deps.markFile}.new`, String(mark), { mode: 0o600 });
+			renameSync(`${deps.markFile}.new`, deps.markFile);
+		} catch (error) {
+			deps.onError?.("the mark of the reminders was not written", error);
+		}
+	};
+	const storedMark = (): number => Number(setting(MARK_KEY) ?? 0) || 0;
+
+	/** Claims rows and, with them, moves the mark. What somebody else has is left out. */
+	const claim = <T extends { row: ScheduleRow }>(wanted: readonly T[]): T[] => {
+		if (wanted.length === 0) return [];
+		const { got, mark } = client.transaction(() => {
+			const got = wanted.filter((c) => store.claim(KIND, c.row.key, clock()));
+			const mark = got.reduce(
+				(max, c) => Math.max(max, c.row.at),
+				storedMark(),
+			);
+			if (got.length) saveSetting(MARK_KEY, mark);
+			return { got, mark };
+		})();
+		if (got.length) writeMark(mark);
+		return got;
+	};
+
+	/** A row's entry as it is now, or null when the row is out of date. */
+	const current = (row: ScheduleRow, time: string) => {
+		const { d, e } = row.payload;
+		if (!d || !e) return null;
+		const list = listOf(d);
+		const entry = list ? candidates(d, list, e)[0] : undefined;
+		if (!list || !entry) return null;
+		const want = wantedOf(d, list, entry, time);
+		return want?.key === row.key ? { list, entry, want, d, e } : null;
+	};
+
+	/** Sends one message for these rows, and notes what came of it for each. */
+	const deliver = async (
+		claimed: readonly Claimed[],
+		said: string,
+		message: Omit<ReminderMessage, "kind">,
+	) => {
+		let outcome: "sent" | "nothing tried" | "failed";
+		try {
+			const tally = await notify.send(
+				{ kind: "notes.reminder", ...message },
+				{ only: "push" },
+			);
+			outcome =
+				tally.delivered > 0 ? "sent" : tally.idle ? "nothing tried" : "failed";
+		} catch (error) {
+			deps.onError?.("a reminder could not be sent", error);
+			outcome = "failed";
+		}
+		client.transaction(() => note(claimed, said, outcome))();
+	};
+
+	const note = (
+		claimed: readonly Claimed[],
+		said: string,
+		outcome: "sent" | "nothing tried" | "failed",
+	) => {
+		for (const { row } of claimed) {
+			// A row that only waits to be told of as unsure was never to be sent again.
+			const unsure = row.result?.startsWith("unsure") === true;
+			const n = tries(row.result);
+			if (outcome === "sent")
+				store.finish(KIND, row.key, unsure ? "told" : said);
+			else if (unsure) continue;
+			else if (outcome === "nothing tried")
+				store.again(KIND, row.key, row.at, row.result);
+			else if (n < RETRIES)
+				store.again(KIND, row.key, clock() + RETRY_MS, `retry:${n + 1}`);
+			else store.finish(KIND, row.key, "failed");
+		}
+	};
+
+	const plural = (n: number, one: string, many: string) =>
+		`${n} ${n === 1 ? one : many}`;
+
+	const summary = async (
+		claimed: readonly Claimed[],
+		what: "missed" | "more" | "unsure",
+		body: string,
+	) => {
+		if (claimed.length === 0) return;
+		await deliver(claimed, "grouped", {
+			key: `${NOTIFY_NOTES_KEY_PREFIX}${what}`,
+			title: "To-dos",
+			body,
+			href: "/notes",
+		});
+	};
+
+	/** What was claimed before a stop and never finished may or may not have gone out: said once, not sent again. */
+	let unsure = false;
+	const tellUnsure = async () => {
+		if (!unsure || !notify.deviceCount() || !notify.eventOn("notes.reminder"))
+			return;
+		const rows = store.withResult(KIND, "unsure%");
+		unsure = false;
+		if (!rows.length) return;
+		const time = dayTime();
+		const open = rows.filter((row) => {
+			if (current(row, time)) return true;
+			store.finish(KIND, row.key, "dropped");
+			return false;
+		});
+		await summary(
+			open.map((row) => ({ row, title: "", body: "", href: "", tag: "" })),
+			"unsure",
+			`${plural(open.length, "reminder", "reminders")} may not have reached you. Look at your to-dos.`,
+		);
+		// What could not be told is told at the next look.
+		unsure = store.withResult(KIND, "unsure%").length > 0;
+	};
+
+	scheduler.register(KIND, async (due) => {
+		if (!notify.eventOn("notes.reminder")) {
+			// Switched off: not wanted, also not later.
+			client.transaction(() => {
+				for (const row of due)
+					if (store.claim(KIND, row.key, clock()))
+						store.finish(KIND, row.key, "off");
+			})();
+			return;
+		}
+		// With no device nothing counts as sent: the rows wait.
+		if (!notify.deviceCount()) return;
+		await tellUnsure();
+		const now = clock();
+		const time = dayTime();
+		const missed: Claimed[] = [];
+		const single: Claimed[] = [];
+		for (const [i, row] of due.entries()) {
+			if (i > 0 && i % SLICE === 0) await turn();
+			const found = current(row, time);
+			if (!found) {
+				store.remove(KIND, row.key);
+				continue;
+			}
+			const { list, entry, want, d, e } = found;
+			const item: Claimed = {
+				row,
+				title: entry.title,
+				body: reminderText({
+					due: want.date,
+					value: want.value,
+					now,
+					list: list.title,
+					dayTime: time,
+					timeZone,
+				}),
+				href: `/notes/${d}?entry=${e}`,
+				tag: `${NOTIFY_NOTES_KEY_PREFIX}${d}:${e}`,
+			};
+			(now - row.at > MISSED_AFTER ? missed : single).push(item);
+		}
+		// Claimed right before their message, so that a stop in the middle leaves the rest for after it.
+		const old = claim(missed);
+		await summary(
+			old,
+			"missed",
+			`${plural(old.length, "to-do was", "to-dos were")} due while neod was off`,
+		);
+		let room = Math.max(
+			0,
+			NOTIFY_NOTES_MAX_PER_HOUR - notify.notesSentSince(now - HOUR),
+		);
+		const more: Claimed[] = [];
+		for (const item of single) {
+			if (room <= 0) {
+				more.push(item);
+				continue;
+			}
+			if (!claim([item]).length) continue;
+			room--;
+			await deliver([item], "sent", {
+				key: item.tag,
+				title: item.title,
+				body: item.body,
+				href: item.href,
+			});
+		}
+		const rest = claim(more);
+		await summary(
+			rest,
+			"more",
+			`${plural(rest.length, "more to-do is", "more to-dos are")} due`,
+		);
+	});
+
+	let stopped = false;
+	let unfollow: (() => void) | undefined;
+	const status = (): NotesDbReminders => ({
+		dayTime: dayTime(),
+		devices: notify.deviceCount(),
+		on: notify.eventOn("notes.reminder"),
+		timeZone,
+	});
+
+	return {
+		follow,
+		status,
+		setDayTime(time) {
+			client.transaction(() => {
+				saveSetting(DAY_TIME_KEY, time);
+				retime(time);
+			})();
+			scheduler.poke();
+			return status();
+		},
+		async start() {
+			stopped = false;
+			unfollow ??= deps.events?.subscribe(onNotes);
+			await compare();
+			if (stopped) return;
+			const mark = readMark();
+			client.transaction(() => {
+				// The database is older than what was sent since: it was put back from a backup.
+				if (mark > storedMark()) {
+					store.settle(KIND, mark, clock(), "restored");
+					saveSetting(MARK_KEY, mark);
+				}
+				store.unsettled(KIND, "unsure");
+			})();
+			unsure = true;
+			scheduler.start();
+			await tellUnsure();
+		},
+		stop() {
+			stopped = true;
+			scheduler.stop();
+			unfollow?.();
+			unfollow = undefined;
+		},
+		run: () => scheduler.run(),
+	};
+}

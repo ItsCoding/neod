@@ -12,10 +12,11 @@ import { afterEach } from "vitest";
 import type { Context } from "../src/context.js";
 import { createCsrf } from "../src/csrf.js";
 import { runMigrations } from "../src/db/migrate.js";
-import { openDb } from "../src/db/open.js";
+import { type Db, openDb } from "../src/db/open.js";
 import { createAttachments } from "../src/notes/attachments.js";
 import { createNoteDatabases } from "../src/notes/databases.js";
-import type { NotesLive } from "../src/notes/events.js";
+import type { Reminders } from "../src/notes/db-reminders.js";
+import type { NotesEvents, NotesLive } from "../src/notes/events.js";
 import { createNoteVersions } from "../src/notes/versions.js";
 import { appRouter } from "../src/routers/index.js";
 import { NOW, type RunningApp, startApp } from "./notes-today.js";
@@ -45,7 +46,16 @@ export const entry = (title: string, more: Partial<DbEntry> = {}): DbEntry => ({
 	...more,
 });
 
-export async function setup({ timeZone = "UTC" } = {}) {
+export interface SetupOptions {
+	timeZone?: string;
+	/** For a test of reminders: made once, and given to every server's part for databases. */
+	reminders?: (db: Db, clock: () => number, events: NotesEvents) => Reminders;
+}
+
+export async function setup({
+	timeZone = "UTC",
+	reminders: makeReminders,
+}: SetupOptions = {}) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const app = await startApp(db);
@@ -62,6 +72,7 @@ export async function setup({ timeZone = "UTC" } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "neo-databases-"));
 	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
 	const storage = { up: true };
+	const reminders = makeReminders?.(db, clock, app.service.events);
 	const attachments = createAttachments({
 		db,
 		clock,
@@ -80,6 +91,7 @@ export async function setup({ timeZone = "UTC" } = {}) {
 			events: app.service.events,
 			versions,
 			timeZone,
+			...(reminders ? { reminders } : {}),
 		});
 		cleanup.push(() => databases.stop());
 		const context = {
@@ -95,6 +107,7 @@ export async function setup({ timeZone = "UTC" } = {}) {
 					...app.service,
 					live,
 					databases,
+					reminders,
 					files: { attachments },
 				},
 			},
@@ -174,6 +187,7 @@ export async function setup({ timeZone = "UTC" } = {}) {
 		db,
 		live,
 		app,
+		reminders,
 		versions,
 		start,
 		found,
