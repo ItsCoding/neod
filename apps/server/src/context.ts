@@ -363,7 +363,7 @@ export interface AppDeps {
 	db: Db;
 	/**
 	 * Whether the NUC has a power button neo-power can read (`findPowerButton` over `/proc/bus/input/devices`; the power milestone
-	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve`.
+	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve <code>`.
 	 */
 	powerButton?: () => boolean;
 	/**
