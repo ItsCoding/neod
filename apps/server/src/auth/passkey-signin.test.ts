@@ -30,7 +30,7 @@ import {
 import { type Policy, readPolicy, writePolicy } from "../access/policy.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, loginApproval, owner, passkey, session } from "../db/schema.js";
+import { audit, loginRequest, owner, passkey, session } from "../db/schema.js";
 import { decrypt } from "../secrets/cipher.js";
 import { createAuth, type Session } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
@@ -634,7 +634,7 @@ describe("a passkey sign-in on a new device", () => {
 		if (done.answer.kind !== "approval") throw new Error("approval");
 		expect(done.answer.via).toBe("button");
 		expect(done.setCookies).toEqual([]);
-		expect(t.db.select().from(loginApproval).get()?.method).toBe("passkey");
+		expect(t.db.select().from(loginRequest).get()?.method).toBe("passkey");
 		expect(t.auth.devices.approve("cli", approvalCode(t.db))).not.toBeNull();
 		const finished = t.auth.finishApproval({
 			challenge: done.answer.challenge,
@@ -822,7 +822,9 @@ describe("Passkey only on the Internet", () => {
 			}),
 		).toEqual({ state: "expired", setCookies: [] });
 		// Not taken: the row is still there.
-		expect(t.db.select().from(loginApproval).all()).toHaveLength(1);
+		expect(t.db.select().from(loginRequest).all()).toMatchObject([
+			{ takenAt: null },
+		]);
 		expect(t.db.select().from(session).all()).toHaveLength(0);
 	});
 
@@ -1068,7 +1070,7 @@ describe("code with a passkey", () => {
 			secure: false,
 		});
 		if (second.answer.kind !== "approval") throw new Error("approval");
-		expect(t.db.select().from(loginApproval).get()).toMatchObject({
+		expect(t.db.select().from(loginRequest).get()).toMatchObject({
 			method: "passkey",
 			passkeyId: t.added?.id,
 			withCode: true,

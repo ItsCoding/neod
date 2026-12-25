@@ -15,6 +15,7 @@ import {
 	NETWORKS,
 	NeoError,
 	type Network,
+	offersDevices,
 	PASSKEY_FAILED,
 	PASSKEY_ONLY,
 	PASSKEY_ONLY_CONFIRM,
@@ -755,11 +756,13 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		if (rule.newDevices === "none")
 			throw new NeoError("FORBIDDEN", DEVICE_UNKNOWN);
 		const via = atServer(rule.newDevices);
+		const offered = offersDevices(rule.newDevices);
 		const waiting = devices.startApproval({
 			deviceName: devices.deviceNameOf(userAgent),
 			network,
 			ip,
 			via,
+			devices: offered,
 			method: proof.method,
 			passkeyId: proof.passkeyId,
 			withCode: proof.withCode,
@@ -771,6 +774,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				via,
 				code: waiting.code,
 				expiresAt: waiting.expiresAt,
+				devices: offered,
 			},
 			setCookies: [],
 		};
@@ -1117,6 +1121,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				devices.deviceNameOf(userAgent),
 				seen.via ?? "button",
 				secure,
+				seen.approvedBy,
 			);
 			const started = startSession({
 				ownerId: OWNER_ID,

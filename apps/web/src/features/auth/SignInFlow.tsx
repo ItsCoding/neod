@@ -603,7 +603,11 @@ export function ApprovalWait({
 					const state = await trpcClient.auth.approval.mutate({ challenge });
 					// An approval carries the cookies: it is followed also when the wait was left meanwhile.
 					if (stopped && state !== "approved") return;
-					if (state === "expired") {
+					if (
+						state === "expired" ||
+						state === "refused" ||
+						state === "too-many"
+					) {
 						stopped = true;
 						clearInterval(poll);
 						return latest.current.onExpired();

@@ -2,6 +2,7 @@ export * from "./access.js";
 export * from "./activity.js";
 export * from "./api-tokens.js";
 export * from "./app-login.js";
+export * from "./approvals.js";
 export * from "./assistant.js";
 export * from "./attention.js";
 export * from "./auto-update.js";

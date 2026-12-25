@@ -24,8 +24,21 @@ export const RUN_CLI =
 export const BUTTON_QUIET =
 	"If a press does nothing, another device asked too: use the command.";
 export const APPROVAL_BUSY =
-	"Another device is waiting for approval. Try again in two minutes.";
+	"Another browser is waiting for approval. Try again in a few minutes.";
 export const APPROVAL_TIMEOUT = "The approval timed out. Sign in again.";
+
+/** Approving, refusing and what goes with them: only a browser the owner approved, in the panel itself. */
+export const NOT_APPROVED_BROWSER =
+	"Only an approved browser of yours can do this.";
+export const APPROVE_NOT_HERE =
+	"Approving works on your home network and on Tailscale. From here you can only refuse.";
+export const TOO_MANY_WRONG_CODES =
+	"Too many wrong codes. Try again in an hour, or use the command on the server.";
+
+/** The panel cannot change a password that signs nobody in where the session is (passwordless, or Passkey only there). */
+export const PASSWORD_CHANGE_PASSKEY =
+	"The password is switched off here. To set a new one, run sudo neo reset-password --keep-devices on the server.";
+export const NEW_PASSWORDS_DIFFER = "The two new passwords are not the same.";
 
 /** A critical call (set up 2FA, save the access policy, create an API token) needs the password and a code first. */
 export const CONFIRM_MESSAGE = "Confirm with your password and code.";
@@ -48,9 +61,18 @@ export type LoginAnswer =
 			code: string;
 			/** Epoch ms at which the waiting approval ends. */
 			expiresAt: number;
+			/** The owner's approved devices may approve it too. It says nothing about whether one was reached. */
+			devices: boolean;
 	  };
 
-export type ApprovalState = "waiting" | "approved" | "expired";
+/** `waiting-several`: another browser asked too, so the power button approves neither. */
+export type ApprovalState =
+	| "waiting"
+	| "waiting-several"
+	| "approved"
+	| "refused"
+	| "too-many"
+	| "expired";
 
 /** A known device as Settings and `neo device list` show it. Times are epoch ms. */
 export interface DeviceView {
@@ -58,7 +80,9 @@ export interface DeviceView {
 	name: string;
 	createdAt: number;
 	approvedAt: number;
-	approvedVia: "button" | "cli";
+	approvedVia: "button" | "cli" | "device";
+	/** The name of the device that approved it, when a device did. */
+	approvedBy?: string;
 	lastSeenAt: number | null;
 	lastNetwork: Network | null;
 	revokedAt: number | null;

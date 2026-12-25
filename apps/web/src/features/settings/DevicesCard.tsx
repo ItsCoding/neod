@@ -16,11 +16,17 @@ import { errorText, timeAgo } from "./format";
 
 export const DEVICES_QUERY_KEY = ["devices", "list"] as const;
 
-/** How the device was approved, as it is recorded: the one who approved stood at the host. */
-const VIA: Record<DeviceView["approvedVia"], string> = {
+/** How the device was approved at the host, as it is recorded: the one who approved stood there. */
+const VIA: Record<"button" | "cli", string> = {
 	button: "by pressing the power button",
 	cli: "by its code, with sudo neo device approve",
 };
+
+/** Who let the device in: a device of the owner, or the owner at the host. */
+const approval = (device: DeviceView): string =>
+	device.approvedVia === "device"
+		? `approved from ${device.approvedBy ?? "another device"}`
+		: `approved at the ${HOST_NOUN} ${VIA[device.approvedVia]}`;
 
 /** One line under the name: when it was first approved, when it was last seen and from where, and how it was approved. */
 function details(device: DeviceView): string {
@@ -28,7 +34,7 @@ function details(device: DeviceView): string {
 		device.lastSeenAt === null
 			? "never seen since"
 			: `last seen ${timeAgo(device.lastSeenAt)}${device.lastNetwork ? ` on ${NETWORK_LABELS[device.lastNetwork]}` : ""}`;
-	return `First seen ${timeAgo(device.createdAt)} · ${seen} · approved at the ${HOST_NOUN} ${VIA[device.approvedVia]}`;
+	return `First seen ${timeAgo(device.createdAt)} · ${seen} · ${approval(device)}`;
 }
 
 /** The name of a device, with a pencil that turns it into a field (Enter saves, Escape leaves it). */

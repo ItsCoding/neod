@@ -221,8 +221,7 @@ describe("neo reset-password", () => {
 		expect(count("oidc_record where person_id is not null")).toBe(1);
 		expect(await f.run("reset-password")).toBe(EXIT.done);
 		expect(count("login_device where revoked_at is null")).toBe(0);
-		expect(count("login_approval")).toBe(0);
-		expect(count("login_approval_mark")).toBe(0);
+		expect(count("login_request where state = 'waiting'")).toBe(0);
 		expect(count("app_passkey")).toBe(0);
 		expect(count("oidc_record where person_id is not null")).toBe(0);
 		expect(createRecords(f.db, () => T).endedAt(person)).not.toBeNull();
@@ -239,7 +238,7 @@ describe("neo reset-password", () => {
 		const { count } = await known(f);
 		expect(await f.run("reset-password", "--keep-devices")).toBe(EXIT.done);
 		expect(count("login_device where revoked_at is null")).toBeGreaterThan(0);
-		expect(count("login_approval")).toBe(0);
+		expect(count("login_request where state = 'waiting'")).toBe(0);
 		expect(count("app_passkey")).toBe(0);
 		expect(f.out).toContain("The approved devices are kept.");
 		expect(await f.run("reset-password", "--keep-all")).toBe(EXIT.usage);

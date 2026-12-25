@@ -2260,36 +2260,6 @@ export const loginDevice = sqliteTable(
 	],
 );
 
-/** Sign-in per network (0059): the one device that waits to be approved (`id` is always 1; a new one replaces it). Hashes only. */
-export const loginApproval = sqliteTable("login_approval", {
-	id: integer("id").primaryKey(),
-	challengeHash: text("challenge_hash").notNull(),
-	ipHash: text("ip_hash").notNull(),
-	deviceName: text("device_name").notNull(),
-	network: text("network").notNull().$type<Network>(),
-	via: text("via").notNull().$type<"button" | "cli">(),
-	createdAt: integer("created_at").notNull(),
-	expiresAt: integer("expires_at").notNull(),
-	approvedAt: integer("approved_at"),
-	approvedVia: text("approved_via").$type<"button" | "cli">(),
-	/** How the waiting device proved who it is: the password (and code) or a passkey. */
-	method: text("method")
-		.notNull()
-		.default("password")
-		.$type<"password" | "passkey">(),
-	/** The passkey that proved it (`method` is `passkey`): the sign-in audit row names it once the device is approved. */
-	passkeyId: text("passkey_id"),
-	/** A passkey that also took the 2FA code. */
-	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
-});
-
-/** Beside the one waiting approval: the code its page shows, and whether another device asked while it waited. */
-export const loginApprovalMark = sqliteTable("login_approval_mark", {
-	id: integer("id").primaryKey(),
-	code: text("code").notNull(),
-	contested: integer("contested", { mode: "boolean" }).notNull().default(false),
-});
-
 /**
  * The browsers that ask to be let in (0159) and how each was answered. `state` leaves `waiting` once. Select the columns a
  * caller may see by name: `code` is for the command and the check of a typed code only, and is emptied once answered.
@@ -2331,7 +2301,9 @@ export const loginRequest = sqliteTable(
 		takenAt: integer("taken_at"),
 		pushedAt: integer("pushed_at"),
 	},
-	(table) => [index("login_request_state_idx").on(table.state, table.createdAt)],
+	(table) => [
+		index("login_request_state_idx").on(table.state, table.createdAt),
+	],
 );
 
 /** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */

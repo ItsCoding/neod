@@ -21,7 +21,12 @@ const CLI_ENTRY = fileURLToPath(
 function waitingCode(server: MockServer): string {
 	const db = new DatabaseSync(server.dbPath, { readOnly: true });
 	try {
-		const row = db.prepare("select code from login_approval_mark").get();
+		// the newest one: the browser the test has just sent the password from
+		const row = db
+			.prepare(
+				"select code from login_request where state = 'waiting' order by created_at desc limit 1",
+			)
+			.get();
 		return String(row?.code ?? "none");
 	} finally {
 		db.close();

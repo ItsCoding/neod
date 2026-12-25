@@ -83,8 +83,6 @@ import {
 	appPasskey,
 	appPerson,
 	appPublic,
-	loginApproval,
-	loginApprovalMark,
 	owner,
 	publicHostname,
 	session,
@@ -205,8 +203,7 @@ export async function resetPassword(
 			for (const d of devices.list()) devices.revoke(d.id, { actor: ACTOR });
 		}
 		// a device that was waiting asks again, with the new password
-		db.delete(loginApproval).run();
-		db.delete(loginApprovalMark).run();
+		createDevices(db, () => now).endOpen();
 		forgetOwnerOutside(db, now);
 		// Resetting the password over SSH means the owner wants to use it: passwordless goes off (D14). The passkeys stay.
 		clearPasswordlessFlag(db, now);
@@ -1375,7 +1372,9 @@ export async function runNeo(
 						[
 							d.id,
 							d.name,
-							d.approvedVia,
+							d.approvedBy === undefined
+								? d.approvedVia
+								: `${d.approvedVia}: ${d.approvedBy}`,
 							when(d.lastSeenAt),
 							d.lastNetwork ?? "-",
 							d.revokedAt === null ? "-" : `revoked ${when(d.revokedAt)}`,

@@ -523,7 +523,7 @@ describe("Settings > Network access > Sign-in", () => {
 		await screen.findByText("This browser counts as LAN (192.168.1.5)");
 		expect(signinSwitch("tailscale").checked).toBe(true);
 		expect(signinSwitch("internet").checked).toBe(false);
-		expect(newDevices("lan").value).toBe("button");
+		expect(newDevices("lan").value).toBe("device-button");
 		expect(newDevices("tailscale").value).toBe("cli");
 		expect(newDevices("internet").value).toBe("none");
 		// Stays open is said in words, not as a disabled field.
@@ -560,7 +560,13 @@ describe("Settings > Network access > Sign-in", () => {
 			within(newDevices("tailscale"))
 				.getAllByRole("option")
 				.map((o) => o.textContent),
-		).toEqual(["Button or CLI", "CLI only", "Not allowed"]);
+		).toEqual([
+			"Devices, button or command",
+			"Button or CLI",
+			"Devices or command",
+			"CLI only",
+			"Not allowed",
+		]);
 	});
 
 	it("sends the changed rules with Save", async () => {

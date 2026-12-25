@@ -159,11 +159,21 @@ export const authRouter = router({
 	/**
 	 * The page of a device that waits for its approval asks every two seconds. `approved` comes with the device cookie and the session
 	 * cookie (the page then reads `auth.me` for its CSRF token); `expired` also answers for another address or an unknown challenge.
+	 * With `withdraw` the page gives its place up (the owner went back).
 	 */
 	approval: procedure
-		.input(z.object({ challenge: z.string().min(1).max(256) }))
+		.input(
+			z.object({
+				challenge: z.string().min(1).max(256),
+				withdraw: z.boolean().optional(),
+			}),
+		)
 		.mutation(({ ctx, input }): ApprovalState => {
 			ctx.requireHttp();
+			if (input.withdraw) {
+				ctx.deps.auth.devices.withdraw(input.challenge, ctx.ip, ctx.network);
+				return "expired";
+			}
 			const result = ctx.deps.auth.finishApproval({
 				challenge: input.challenge,
 				ip: ctx.ip,
