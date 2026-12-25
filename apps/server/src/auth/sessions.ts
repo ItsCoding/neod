@@ -1059,7 +1059,20 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			}
 			// The code is only looked at behind a valid challenge, so nobody can spend codes without having passed step one.
 			// A wrong code leaves the challenge alive (the limit per address bounds the guesses) and answers with another code.
-			if (!totp.verify(code)) {
+			// An unknown browser would only start to wait: while another one does, it is refused before a recovery code is used up.
+			const via = rule.newDevices;
+			const wait =
+				device || via === "none"
+					? undefined
+					: () =>
+							devices.refuseWhenBusy({
+								ip,
+								network,
+								via,
+								method: entry.method,
+								deviceName: devices.deviceNameOf(input.userAgent),
+							});
+			if (!totp.verify(code, wait)) {
 				writeAudit(db, t, { action: "login.totp-failure", ip });
 				throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 			}

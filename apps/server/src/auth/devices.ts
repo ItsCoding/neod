@@ -109,6 +109,14 @@ export interface Devices {
 	): { deviceName: string; network: Network } | "wrong-code" | null;
 	/** True once for an approved row of this browser: the row is deleted. */
 	takeApproved(challenge: string, ip: string, network: Network): boolean;
+	/** Refuses as `startApproval` would while another device waits, and marks that one the same way. */
+	refuseWhenBusy(input: {
+		ip: string;
+		network: Network;
+		via: By;
+		method: "password" | "passkey";
+		deviceName: string;
+	}): void;
 	/** "Safari on macOS" from a user agent; "Browser" when it says nothing. */
 	deviceNameOf(userAgent?: string): string;
 }
@@ -214,8 +222,26 @@ export function createDevices(db: Db, now: () => number): Devices {
 		return stillRuns(until, t, span);
 	};
 
+	/** A second device while one waits: a button press could not tell the two apart, so it approves neither. */
+	const contest = (t: number, ip: string, detail: Record<string, unknown>) => {
+		db.update(loginApprovalMark).set({ contested: true }).run();
+		writeAudit(db, t, { action: "device.approval.contested", ip, detail });
+	};
+
 	return {
 		deviceNameOf,
+
+		refuseWhenBusy({ ip, ...detail }) {
+			const t = now();
+			const waiting = db
+				.select()
+				.from(loginApproval)
+				.where(eq(loginApproval.id, 1))
+				.get();
+			if (!waiting || !live(waiting, t)) return;
+			contest(t, ip, detail);
+			throw new NeoError("CONFLICT", APPROVAL_BUSY);
+		},
 
 		fromCookie(cookie) {
 			return deviceOf(cookie)?.row ?? null;
@@ -359,12 +385,7 @@ export function createDevices(db: Db, now: () => number): Devices {
 					deviceName: values.deviceName,
 				};
 				if (waiting && live(waiting, t)) {
-					db.update(loginApprovalMark).set({ contested: true }).run();
-					writeAudit(db, t, {
-						action: "device.approval.contested",
-						ip,
-						detail,
-					});
+					contest(t, ip, detail);
 					return false;
 				}
 				db.insert(loginApproval)

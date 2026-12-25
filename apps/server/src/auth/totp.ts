@@ -98,8 +98,11 @@ export interface Totp {
 	begin(label: string): { secret: string; otpauthUri: string };
 	/** Checks `code` against the pending secret, turns TOTP on and returns the recovery codes, once. */
 	confirm(code: string): string[];
-	/** True for a 6-digit code of a time step not used before, or for an unused recovery code, which is then spent. */
-	verify(code: string): boolean;
+	/**
+	 * True for a 6-digit code of a time step not used before, or for an unused recovery code, which is then spent.
+	 * `beforeSpending` runs for a recovery code that would be spent: when it throws, the code is kept.
+	 */
+	verify(code: string, beforeSpending?: () => void): boolean;
 	/**
 	 * Turns TOTP off and forgets the secret, the pending secret, the step and the recovery codes. "Ask for the code with a passkey"
 	 * goes with it, in the same transaction (spec 3.2); `by` is the audit's account of who did it.
@@ -141,6 +144,13 @@ export function createTotp(
 				),
 			)
 			.run().changes === 1;
+
+	const unusedRecoveryCode = (code: string) =>
+		db
+			.select({ usedAt: totpRecoveryCode.usedAt })
+			.from(totpRecoveryCode)
+			.where(eq(totpRecoveryCode.codeHash, hashRecovery(code)))
+			.get()?.usedAt === null;
 
 	const spendRecoveryCode = (code: string) =>
 		db
@@ -244,7 +254,7 @@ export function createTotp(
 				.immediate();
 		},
 
-		verify(raw) {
+		verify(raw, beforeSpending) {
 			const r = row();
 			if (r?.totpSecretEnc == null || r.totpEnabledAt == null) return false;
 			const code = raw.trim().toLowerCase();
@@ -256,7 +266,9 @@ export function createTotp(
 				const step = matchStep(secret, code, now());
 				return step !== null && claimStep(step);
 			}
-			return isRecoveryCode(code) && spendRecoveryCode(code);
+			if (!isRecoveryCode(code) || !unusedRecoveryCode(code)) return false;
+			beforeSpending?.();
+			return spendRecoveryCode(code);
 		},
 
 		clear: (by = "panel") => void clearTotp(db, now(), by),
