@@ -40,6 +40,7 @@ import {
 import { readPolicy } from "../access/policy.js";
 import type { Db } from "../db/open.js";
 import { loginDevice, owner, type SessionEnd, session } from "../db/schema.js";
+import { readGatewaySettings } from "../gateway/service.js";
 import { writeAudit } from "./audit.js";
 import {
 	createDevices,
@@ -55,6 +56,12 @@ import {
 	verifyPassword,
 } from "./password.js";
 import { RateLimiter } from "./ratelimit.js";
+import {
+	madeOverPlainHttp,
+	markPlainHttp,
+	PLAIN_HTTP_MAX_MS,
+	plainByCookie,
+} from "./session-transport.js";
 import { checkSetupToken } from "./setup-token.js";
 import {
 	createSigninLimit,
@@ -132,6 +139,8 @@ export interface LoginInput {
 	userAgent?: string | undefined;
 	/** `__Host-neo_session; Secure` (true) or the plain-HTTP `neo_session` fallback (false). */
 	secure: boolean;
+	/** `overPlainHttp` of the request. Without it, a cookie without `Secure` from another machine counts as plain http. */
+	plainHttp?: boolean | undefined;
 }
 
 export interface LoginTotpInput extends Omit<LoginInput, "password"> {
@@ -158,6 +167,7 @@ export interface FinishApprovalInput {
 	network: Network;
 	userAgent?: string | undefined;
 	secure: boolean;
+	plainHttp?: boolean | undefined;
 }
 
 export interface Auth {
@@ -438,6 +448,13 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 	const liveTime = (row: OwnedRow, rule: SignInRule | null): number | null => {
 		const t = Math.max(now(), row.lastSeenAt);
 		let ended: SessionEnd | undefined;
+		// A session made over plain http ends with the move to https. When that cannot be told, the request is refused.
+		let gone: boolean;
+		try {
+			gone = madeOverPlainHttp(db, row.id) && readGatewaySettings(db).locked;
+		} catch {
+			return null;
+		}
 		// The device is read again here: one that was revoked while its sign-in ran (or by another process) has no live session.
 		const device = db
 			.select({ revokedAt: loginDevice.revokedAt })
@@ -446,6 +463,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			.get();
 		if (device === undefined || device.revokedAt !== null) ended = "revoked";
 		else if (rule === null || !rule.allowed) ended = "signin-off";
+		else if (gone) ended = "signin-off";
 		else if (
 			t >= Math.min(row.expiresAt, row.createdAt + rule.maxHours * HOUR_MS)
 		)
@@ -552,9 +570,14 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		device: DeviceRow;
 		rule: SignInRule;
 		proof: Pick<Proof, "method"> & Partial<Proof>;
+		plainHttp: boolean | undefined;
 	}): { cookie: string; session: Session } => {
 		const { ownerId, ip, userAgent, secure, t, network, device, rule, proof } =
 			input;
+		const plain = input.plainHttp ?? plainByCookie(secure, ip);
+		const lasts = plain
+			? Math.min(rule.maxHours * HOUR_MS, PLAIN_HTTP_MAX_MS)
+			: rule.maxHours * HOUR_MS;
 		const token = randomBytes(32).toString("hex");
 		const created = db.$client.transaction(() => {
 			// The device may have been revoked while the password was checked (the panel, `neo device revoke`): no session for it then.
@@ -579,7 +602,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					ownerId,
 					createdAt: t,
 					lastSeenAt: t,
-					expiresAt: t + rule.maxHours * HOUR_MS,
+					expiresAt: t + lasts,
 					ip,
 					userAgent: userAgent ?? null,
 					lastLoginAt: t,
@@ -589,6 +612,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				})
 				.returning()
 				.get() as OwnedRow;
+			if (plain) markPlainHttp(db, row.id);
 			writeAudit(db, t, {
 				actor: ownerId,
 				action: "login.success",
@@ -610,7 +634,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			// A browser-session cookie when the session has an idle limit; else it lives as long as the session may.
 			cookie: cookieOf(
 				token,
-				rule.idleMinutes === null ? rule.maxHours * 3600 : null,
+				rule.idleMinutes === null ? lasts / 1000 : null,
 				secure,
 			),
 			session: toSession(created),
@@ -698,7 +722,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		t: number,
 		proof: Proof,
 	): LoginResult => {
-		const { ip, network, userAgent, secure, cookie } = input;
+		const { ip, network, userAgent, secure, cookie, plainHttp } = input;
 		if (device) {
 			const started = startSession({
 				ownerId: OWNER_ID,
@@ -710,6 +734,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				device,
 				rule,
 				proof,
+				plainHttp,
 			});
 			// The device cookie is renewed with every sign-in.
 			const renewed = devices.renew(cookie ?? "", secure);
@@ -1080,6 +1105,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				network,
 				device: issued.device,
 				rule,
+				plainHttp: input.plainHttp,
 				// The passkey and the code step were recorded with the approval, so the audit row says which key let this device in.
 				proof: {
 					method: seen.method ?? "password",

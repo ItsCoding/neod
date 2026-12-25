@@ -29,6 +29,7 @@ import {
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { besideSentence, publicForAnyone } from "../app-login/public-rules.js";
+import { endPlainHttpSessions } from "../auth/session-transport.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
 import { inCidrRange } from "../desktop/app-target.js";
@@ -356,12 +357,16 @@ export function readGatewaySettings(db: Db): GatewaySettings {
 /** Locks the panel to loopback, or opens the plain address again (also used by `neo gateway unlock`, which has no service). */
 export function setGatewayLocked(db: Db, locked: boolean, now: number): void {
 	const s = readGatewaySettings(db);
-	writeSetting(
-		db,
-		SETTINGS_KEY,
-		GatewaySettings.parse({ ...s, locked, lockedAt: locked ? now : null }),
-		now,
-	);
+	db.$client.transaction(() => {
+		writeSetting(
+			db,
+			SETTINGS_KEY,
+			GatewaySettings.parse({ ...s, locked, lockedAt: locked ? now : null }),
+			now,
+		);
+		// The panel moves to https: what was signed in over plain http ends with it.
+		if (locked) endPlainHttpSessions(db, now);
+	})();
 }
 
 function writeSetting(db: Db, key: string, value: unknown, now: number): void {

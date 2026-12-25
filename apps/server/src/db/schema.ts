@@ -116,6 +116,13 @@ export const session = sqliteTable("session", {
 	passkeyAt: integer("passkey_at"),
 });
 
+/** A session made over plain http from another machine (`auth/session-transport.ts`): a row here marks it. */
+export const sessionTransport = sqliteTable("session_transport", {
+	sessionId: text("session_id")
+		.primaryKey()
+		.references(() => session.id, { onDelete: "cascade" }),
+});
+
 export const audit = sqliteTable(
 	"audit",
 	{

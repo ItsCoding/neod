@@ -16,6 +16,7 @@ import type { AppService } from "./apps/service.js";
 import type { AppsSettingsService } from "./apps/settings.js";
 import type { AssistantService } from "./assistant/service.js";
 import type { AssistantOptions } from "./assistant/wiring.js";
+import { overPlainHttp } from "./auth/session-transport.js";
 import type { Auth, Session } from "./auth/sessions.js";
 import type { AutoUpdateService } from "./autoupdate/service.js";
 import type { DockerBackupService } from "./backups/docker/service.js";
@@ -606,6 +607,8 @@ export interface Context {
 	apiToken?: { id: string; name: string };
 	/** Whether this request's session cookie is the Secure `__Host-` one. */
 	secureCookie: boolean;
+	/** `overPlainHttp` of this request: the page's address and the client's. */
+	plainHttp?: boolean;
 	/** Bytes written to this request's WebSocket that the peer has not taken yet; absent on a plain HTTP request. */
 	backlog?: () => number;
 	/** Throws unless this is a plain HTTP request: a WebSocket has no response headers to set a cookie on. */
@@ -678,6 +681,7 @@ export function contextFor(
 				policy.allowedOrigins(),
 				origin,
 			),
+			plainHttp: overPlainHttp(origin, ip),
 			...("bufferedAmount" in res
 				? { backlog: () => (res as { bufferedAmount: number }).bufferedAmount }
 				: {}),

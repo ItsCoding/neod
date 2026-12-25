@@ -41,6 +41,7 @@ export const KEPT_TABLES: readonly string[] = [
 	"oidc_client_access",
 	"passkey",
 	"push_subscription",
+	"session_transport",
 	"ssh_key",
 	"terminal_session",
 	"totp_recovery_code",

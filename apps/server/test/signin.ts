@@ -122,6 +122,8 @@ export async function login(
 		cookie: deviceCookie,
 		userAgent,
 		secure,
+		// a panel session for tests of other things; sign-ins over plain http are in `auth/plain-http.test.ts`
+		plainHttp: false,
 	});
 	if (result.answer.kind === "code")
 		return { challenge: result.answer.challenge };
@@ -148,6 +150,7 @@ export function loginTotp(
 			cookie: deviceCookie,
 			userAgent,
 			secure,
+			plainHttp: false,
 		}),
 		deviceCookie,
 	);
