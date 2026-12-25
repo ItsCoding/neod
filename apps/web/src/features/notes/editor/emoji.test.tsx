@@ -120,6 +120,30 @@ describe("typing", () => {
 		},
 	);
 
+	it("does not open for a time or a ratio, but for +1 and -1", async () => {
+		const page = await open([p(t(""))]);
+		await page.end();
+		await page.type("at :15 past, 3 :00");
+		await act(() => new Promise((done) => setTimeout(done, 100)));
+		expect(list()).toBeNull();
+		await page.type(" :+1");
+		expect((await found()).textContent).toContain("👍");
+	});
+
+	it("opens again at the same place once another ':' is typed there", async () => {
+		const page = await open([p(t(""))]);
+		await page.end();
+		await page.type(":se");
+		await found();
+		await press("Escape");
+		expect(list()).toBeNull();
+		await act(async () => {
+			for (let n = 0; n < 3; n++) page.editor.tf.deleteBackward("character");
+		});
+		await page.type(":se");
+		await found();
+	});
+
 	it("stays out of code", async () => {
 		const page = await open([
 			el("code_block", [el("code_line", [t("x")])]),

@@ -86,13 +86,16 @@ export function queryAt(editor: SlateEditor, asking: Asking): string | null {
 	return query === undefined || query.length < asking.min ? null : query;
 }
 
-/** The asking that the typing before the cursor is: ":" and two letters, at the start or after a space. */
+/**
+ * The asking that the typing before the cursor is: ":" and a letter and one more sign, or +1 or -1, at the start or after
+ * a space. Not a time (":15").
+ */
 export function typedAsking(editor: SlateEditor): Asking | null {
 	const { selection } = editor;
 	if (!selection || !editor.api.isCollapsed() || !inProse(editor)) return null;
 	const { path, offset } = selection.anchor;
 	const leaf = editor.api.node<{ text: string }>(path)?.[0].text;
-	const found = /(?:^|\s)(:[a-z0-9_+-]{2,})$/i.exec(
+	const found = /(?:^|\s)(:(?:[a-z][a-z0-9_+-]+|[+-]1))$/i.exec(
 		leaf?.slice(0, offset) ?? "",
 	)?.[1];
 	return found ? { at: { path, offset: offset - found.length }, min: 2 } : null;
