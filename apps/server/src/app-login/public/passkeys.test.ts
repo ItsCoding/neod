@@ -22,7 +22,9 @@ import {
 	CHALLENGE_TTL_MS,
 	CHALLENGES_PER_NETWORK,
 	ChallengesFull,
+	confirmOwnerPasskeys,
 	createPublicPasskeys,
+	ownerRestoredAt,
 } from "./passkeys.js";
 import { createRecords } from "./records.js";
 
@@ -275,6 +277,33 @@ describe("passkeys from outside", () => {
 				detail: { app: "Photos", reason: "passkey", count: 1 },
 			},
 		]);
+	});
+
+	test("after a restore the owner's passkeys wait to be confirmed, one made since works", async () => {
+		const w = world();
+		const old = await w.ownerKey();
+		await expect(w.signIn(old.device)).resolves.toEqual({ sub: w.sam });
+		const robin = await w.guest();
+		w.clock.now += 1000;
+		const restoredAt = w.clock.now;
+		w.person({ restoredAt }, w.sam);
+		await expect(w.signIn(old.device)).resolves.toEqual({ reason: "off" });
+		// a guest's way back is being switched on, which the owner's marking does not touch
+		await expect(w.signIn(robin.device)).resolves.toEqual({ sub: robin.id });
+		w.clock.now += 1000;
+		const made = await w.ownerKey();
+		await expect(w.signIn(made.device)).resolves.toEqual({ sub: w.sam });
+		expect(ownerRestoredAt(w.db)).toBe(restoredAt);
+		confirmOwnerPasskeys(w.db, w.clock.now, by);
+		expect(ownerRestoredAt(w.db)).toBeNull();
+		await expect(w.signIn(old.device)).resolves.toEqual({ sub: w.sam });
+		expect(
+			w.db
+				.select()
+				.from(audit)
+				.where(eq(audit.action, "signin.passkeys.confirmed"))
+				.all(),
+		).toHaveLength(1);
 	});
 
 	test("every refusal is counted, a sign-in is not", async () => {

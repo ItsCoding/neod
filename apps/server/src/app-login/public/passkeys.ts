@@ -1,7 +1,8 @@
 import { networkOf, type PasskeyRefusal, roomFor } from "@neo/shared";
 import { eq } from "drizzle-orm";
+import { writeAudit } from "../../auth/audit.js";
 import type { Db } from "../../db/open.js";
-import { appPerson } from "../../db/schema.js";
+import { appPasskey, appPerson } from "../../db/schema.js";
 import { createGuestPasskeys } from "../guest-passkeys.js";
 import type { OidcClients } from "./clients.js";
 import type { PublicPasskeys } from "./internal-api.js";
@@ -16,6 +17,41 @@ export const CHALLENGES_MAX = 500;
 export const CHALLENGES_PER_NETWORK = 50;
 /** A network that holds more than this gives up its oldest to one that holds less, when all are taken. */
 const CHALLENGES_QUIET = 10;
+
+const owner = (db: Db) =>
+	db
+		.select({ id: appPerson.id, restoredAt: appPerson.restoredAt })
+		.from(appPerson)
+		.where(eq(appPerson.kind, "owner"))
+		.get();
+
+/**
+ * When neod was restored and the owner has not yet confirmed their passkeys for outside: those made before then do not
+ * work, as guests are off until they are switched on. Null: nothing waits.
+ */
+export const ownerRestoredAt = (db: Db): number | null =>
+	owner(db)?.restoredAt ?? null;
+
+/** The owner has looked through their passkeys for outside: all of them work again. */
+export function confirmOwnerPasskeys(
+	db: Db,
+	now: number,
+	by: { actor?: string; ip?: string; detail?: Record<string, unknown> },
+): void {
+	const found = owner(db);
+	if (found?.restoredAt == null) return;
+	db.$client.transaction(() => {
+		db.update(appPerson)
+			.set({ restoredAt: null, updatedAt: now })
+			.where(eq(appPerson.id, found.id))
+			.run();
+		writeAudit(db, now, {
+			...by,
+			action: "signin.passkeys.confirmed",
+			target: found.id,
+		});
+	})();
+}
 
 /** No room for one more sign-in of this network. */
 export class ChallengesFull extends Error {
@@ -71,11 +107,24 @@ export function createPublicPasskeys(
 		};
 		if (!signed) return no("passkey");
 		const person = db
-			.select({ state: appPerson.state, email: appPerson.email })
+			.select({
+				state: appPerson.state,
+				email: appPerson.email,
+				kind: appPerson.kind,
+				restoredAt: appPerson.restoredAt,
+			})
 			.from(appPerson)
 			.where(eq(appPerson.id, signed.personId))
 			.get();
 		if (person?.state !== "active") return no("off");
+		if (person.kind === "owner" && person.restoredAt !== null) {
+			const made = db
+				.select({ at: appPasskey.createdAt })
+				.from(appPasskey)
+				.where(eq(appPasskey.id, signed.passkeyId))
+				.get();
+			if (!made || made.at <= person.restoredAt) return no("off");
+		}
 		if (!person.email) return no("no-email");
 		if (!deps.clients.mayUse(signed.personId, client)) return no("no-access");
 		deps.log?.passkey({

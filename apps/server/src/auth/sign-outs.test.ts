@@ -246,12 +246,20 @@ describe("signEverybodyOut", () => {
 		expect(
 			read(
 				path,
-				"select id from app_person where restored_at is not null order by id",
+				"select id from app_person where kind = 'guest' and restored_at is not null order by id",
 			),
 		).toEqual([{ id: "guest1" }, { id: "guest2" }, { id: "guest4" }]);
 		expect(
 			read(path, "select state from app_person where kind = 'owner'"),
 		).toEqual([{ state: "active" }]);
+	});
+
+	test("marks the owner too: their passkeys for outside wait until they are confirmed", () => {
+		const path = seeded();
+		expect(signEverybodyOut(path, NOW)).toBeNull();
+		expect(
+			read(path, "select restored_at from app_person where kind = 'owner'"),
+		).toEqual([{ restored_at: NOW }]);
 	});
 
 	test("the change is in the database file itself", () => {

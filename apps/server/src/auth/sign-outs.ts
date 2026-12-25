@@ -98,6 +98,11 @@ export function signEverybodyOut(database: string, now: number): string | null {
 						"update app_person set restored_at = ? where kind = 'guest' and state != 'removed'",
 					)
 					.run(now);
+			// the owner stays as they are; their passkeys for outside wait until they have looked through them
+			if (columns("app_person").has("restored_at"))
+				open
+					.prepare("update app_person set restored_at = ? where kind = 'owner'")
+					.run(now);
 			if (has("app_assistant_access"))
 				open
 					.prepare(
