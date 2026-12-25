@@ -200,6 +200,18 @@ describe("search", () => {
 		expect(screen.queryByText("Nothing found")).toBeNull();
 	});
 
+	test("one fact past the first four is one more fact", async () => {
+		api.memory.search.mutate.mockResolvedValue({
+			conversations: [],
+			rebuilding: false,
+			facts: [1, 2, 3, 4, 5].map((n) => fact({ id: `f-${n}` })),
+		});
+		setSearch({ q: "caddy" });
+		renderMemory("/memory");
+		expect(await button("1 more fact")).toBeTruthy();
+		expect(screen.queryByText("1 more facts")).toBeNull();
+	});
+
 	test("the kind filter keeps facts and chats when an answer has none of them", async () => {
 		// narrowed to a kind of message, the server answers without facts and chats
 		api.memory.search.mutate.mockResolvedValue({

@@ -87,7 +87,7 @@ export function SearchExtras({
 								onClick={() => setAll(true)}
 							>
 								<Icon name="chevron-right" size="sm" />
-								{facts.length - SHOWN} more facts
+								{plural(facts.length - SHOWN, "more fact")}
 							</button>
 						) : null}
 					</div>

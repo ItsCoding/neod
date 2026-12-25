@@ -34,11 +34,14 @@ describe("how sure", () => {
 		expect(toldAtStart(fact({ project: null }))).toBe(false);
 	});
 
+	// "seen" also holds what was typed but too short or saying too little: the screen may not say it was not typed
 	test("a seen fact says why it is not told until it is confirmed", () => {
 		expect(tellLine(fact({ level: "seen" }))).toBe(
-			"Claude is not told this at the start of a session until you confirm it, because you did not type it.",
+			"Claude is not told this at the start of a session until you confirm it, because neod could not make sure you said it.",
 		);
-		expect(levelWhy(fact({ level: "seen" }))).toContain("not in words you");
+		expect(levelWhy(fact({ level: "seen" }))).toBe(
+			"neod found the sentence, but could not take it as your own words.",
+		);
 		expect(levelWhy(fact({ level: "guess" }))).toContain("No sentence says");
 		expect(
 			doubtText(fact({ level: "seen", contradicts: "f-other" })),

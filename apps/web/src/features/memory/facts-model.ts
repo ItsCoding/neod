@@ -37,7 +37,7 @@ export function levelWhy(fact: FactRow): string {
 	if (fact.level === "owner") return "You wrote this in neod.";
 	if (fact.level === "said") return "neod took this from your own words.";
 	return fact.level === "seen"
-		? "It stands in an answer or a command, not in words you typed."
+		? "neod found the sentence, but could not take it as your own words."
 		: "neod worked it out. No sentence says it.";
 }
 
@@ -54,7 +54,7 @@ export function tellLine(fact: FactRow): string {
 	if (fact.project === null)
 		return "It belongs to no project, so Claude Code is not told this. The Assistant knows it.";
 	if (fact.level === "seen")
-		return "Claude is not told this at the start of a session until you confirm it, because you did not type it.";
+		return "Claude is not told this at the start of a session until you confirm it, because neod could not make sure you said it.";
 	return "Claude is not told this at the start. Search finds it, marked as not said by you.";
 }
 

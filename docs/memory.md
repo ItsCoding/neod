@@ -238,7 +238,8 @@ what a fact replaced, with the date.
 ### How far a fact is trusted
 
 - **You said** (or you wrote it): neod found the quoted words in a message you typed, and they say most of what the fact says.
-- **Seen in a session:** there is a sentence it comes from, but you did not type it (an answer, an output, pasted text).
+- **Seen in a session:** there is a sentence it comes from, but neod could not take it as your own words: it stands in an
+  answer, an output or pasted text, or what you typed is too short or says too little of the fact.
   It is trusted no more than a guess, and it stays "seen" also when the quoted sentence is no longer kept. No new session is
   told it until you confirm it with **It is true** on the fact's page.
 - **Guess:** no sentence in the conversation was found for it.
