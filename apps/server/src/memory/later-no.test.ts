@@ -8,7 +8,7 @@ import type {
 	MemoryProjectSummary,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	AT,
 	type MemoryApp,
@@ -68,6 +68,27 @@ const WORDS = [
 const ALWAYS = ["HAZELOWNER", "IVYROW", "JUNIPERFACT"];
 /** A paragraph of a page, written from a fact of the first computer: pages are the owner's, whatever it says. */
 const PAGE = "NUTMEGPAGE";
+
+// The search index takes what is written in the background, and nothing neod says tells when a fact, a note or an imported
+// one is in it. The indexer itself does.
+const indexers = vi.hoisted((): { settled(): Promise<void> }[] => []);
+vi.mock("./index/indexer.js", async (original) => {
+	const real = await original<typeof import("./index/indexer.js")>();
+	return {
+		...real,
+		createIndexer(deps: Parameters<typeof real.createIndexer>[0]) {
+			const made = real.createIndexer(deps);
+			indexers.push(made);
+			return made;
+		},
+	};
+});
+/** Resolves once the index of the running app holds all that was written. */
+async function indexed() {
+	const indexer = indexers.at(-1);
+	if (!indexer) throw new Error("the app has no search index");
+	await indexer.settled();
+}
 
 async function call(
 	token: string,
@@ -369,6 +390,8 @@ async function world() {
 			);
 		return out;
 	}
+	// every door that searches is asked with all of it there, so that what it leaves out it leaves out on purpose
+	await indexed();
 	return { answer, doors, id, session, fact, laptop, from };
 }
 
