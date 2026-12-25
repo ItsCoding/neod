@@ -28,6 +28,8 @@ import { MoveDialog, TitleDialog } from "./dialogs";
 import type { LiveState, SocketLike } from "./editor/collab";
 import type { Peer } from "./editor/peers";
 import { setPlace } from "./editor/unsent";
+import { LinkedFrom } from "./mentions/LinkedFrom";
+import { NotesLiveScope } from "./mentions/scope";
 import { LazyNoteEditor } from "./NoteEditorLazy";
 import { PresenceChips } from "./PresenceChips";
 import {
@@ -579,453 +581,460 @@ function NotesShell({
 
 	return (
 		<NotesBlockContext.Provider value={blockHost}>
-			<div className="nt-box">
-				{tree.data ? (
-					<UnsentNotice
-						nodes={nodes}
-						readOnly={readOnly}
-						treeAt={tree.dataUpdatedAt}
-					/>
-				) : null}
-				<div
-					className="nt"
-					data-pane={pane}
-					data-native={host === null ? undefined : wide ? "wide" : "compact"}
-				>
-					{sidebar}
+			<NotesLiveScope online={live !== "offline"}>
+				<div className="nt-box">
+					{tree.data ? (
+						<UnsentNotice
+							nodes={nodes}
+							readOnly={readOnly}
+							treeAt={tree.dataUpdatedAt}
+						/>
+					) : null}
+					<div
+						className="nt"
+						data-pane={pane}
+						data-native={host === null ? undefined : wide ? "wide" : "compact"}
+					>
+						{sidebar}
 
-					<div className="nt-main" ref={main}>
-						{shownPage ? (
-							<>
-								<header className="nt-head">
-									{host?.kind === "phone" ? null : (
-										<Button
-											aria-label={
-												historyNote
-													? narrow && history?.versionId
-														? "Back to the list of versions"
-														: "Back to the page"
-													: "Back to the list"
-											}
-											className="nt-back"
-											icon="arrow-left"
-											iconOnly
-											onClick={() => {
-												// A trashed page has nothing behind its history but the list.
-												if (historyNote && (livePage || history?.versionId))
-													historyBack();
-												else if (host) host.back();
-												else setPane("tree");
-											}}
-											size="sm"
-											variant="ghost"
-										/>
-									)}
-									<div className="nt-titlerow">
-										<div className="nt-heading">
-											<h1 className="nt-name truncate">{shownPage.title}</h1>
-											{!livePage ? (
-												<div className="dim t11">In the trash</div>
-											) : livePage.parentId ? (
-												<div className="dim t11 truncate">
-													{pathLabel(nodes, livePage.id)}
-												</div>
-											) : null}
-										</div>
-										{livePage ? (
-											<TagEditor
-												onChange={(next) =>
-													mutations.setTags.mutateAsync({
-														id: livePage.id,
-														tags: next,
-													})
-												}
-												suggestions={tags.map((t) => t.tag)}
-												tags={livePage.tags}
-											/>
-										) : null}
-									</div>
-									{livePage ? (
-										<>
-											<PresenceChips peers={peers} />
-											{host?.kind === "phone" ||
-											versionShown ||
-											database ? null : (
-												<Button
-													aria-label="Full width"
-													aria-pressed={livePage.fullWidth}
-													className="nt-width"
-													icon="move-horizontal"
-													iconOnly
-													onClick={() =>
-														mutations.setWidth.mutate({
-															id: livePage.id,
-															fullWidth: !livePage.fullWidth,
-														})
-													}
-													size="sm"
-													title="Full width"
-													variant="ghost"
-												/>
-											)}
+						<div className="nt-main" ref={main}>
+							{shownPage ? (
+								<>
+									<header className="nt-head">
+										{host?.kind === "phone" ? null : (
 											<Button
-												aria-label="Rename"
-												icon="edit"
-												iconOnly
-												onClick={() =>
-													setDialog({ kind: "rename", node: livePage })
+												aria-label={
+													historyNote
+														? narrow && history?.versionId
+															? "Back to the list of versions"
+															: "Back to the page"
+														: "Back to the list"
 												}
+												className="nt-back"
+												icon="arrow-left"
+												iconOnly
+												onClick={() => {
+													// A trashed page has nothing behind its history but the list.
+													if (historyNote && (livePage || history?.versionId))
+														historyBack();
+													else if (host) host.back();
+													else setPane("tree");
+												}}
 												size="sm"
 												variant="ghost"
 											/>
-											<Menu
-												align="end"
-												items={[
-													// The history of a database is another one (of its columns and entries).
-													...(livePage.database
-														? [
-																{
-																	label: "Version history",
-																	icon: "history" as const,
-																	onSelect: () => {
-																		openedHistory.current = true;
-																		setDatabaseHistory({
-																			id: livePage.id,
-																			view: "versions",
-																		});
-																	},
-																},
-																{
-																	label: "Deleted entries",
-																	icon: "trash" as const,
-																	onSelect: () => {
-																		openedHistory.current = true;
-																		setDatabaseHistory({
-																			id: livePage.id,
-																			view: "deleted",
-																		});
-																	},
-																},
-															]
-														: [
-																{
-																	label: "Version history",
-																	icon: "history" as const,
-																	onSelect: () => {
-																		openedHistory.current = true;
-																		setHistory({
-																			noteId: livePage.id,
-																			versionId: null,
-																		});
-																	},
-																},
-															]),
-													...(readOnly
-														? []
-														: [
-																{
-																	label: "Move to trash",
-																	icon: "trash" as const,
-																	onSelect: () => void trash(livePage),
-																},
-															]),
-												]}
-												label="Page actions"
-												onCloseAutoFocus={(event) => {
-													if (openedHistory.current) event.preventDefault();
-													openedHistory.current = false;
-												}}
-												trigger={
-													<Button
-														aria-label="Page actions"
-														icon="more-horizontal"
-														iconOnly
-														ref={menuButton}
-														size="sm"
-														variant="ghost"
-													/>
-												}
-											/>
-										</>
-									) : null}
-								</header>
-								{/* biome-ignore lint/a11y/noStaticElementInteractions: Escape steps out of the history, from anywhere in it */}
-								<div
-									className="nt-body"
-									data-narrow={narrow || undefined}
-									onKeyDown={(event) => {
-										// Not from a dialog of it (those are elsewhere in the document).
-										if (
-											event.key !== "Escape" ||
-											!historyNote ||
-											event.defaultPrevented ||
-											!event.currentTarget.contains(event.target as Node)
-										)
-											return;
-										event.preventDefault();
-										historyBack();
-									}}
-								>
-									{database ? (
-										<DatabasePage
-											history={
-												databaseHistory?.id === database.id
-													? databaseHistory.view
-													: null
-											}
-											id={database.id}
-											key={database.id}
-											onHistory={(view) => {
-												setDatabaseHistory(view && { id: database.id, view });
-												if (!view)
-													setTimeout(() => menuButton.current?.focus(), 0);
-											}}
-											pageTags={(pageId, disabled) => {
-												const node = nodes.find((n) => n.id === pageId);
-												return node ? (
-													<TagEditor
-														disabled={disabled}
-														onChange={(next) =>
-															mutations.setTags.mutateAsync({
-																id: pageId,
-																tags: next,
-															})
-														}
-														suggestions={tags.map((t) => t.tag)}
-														tags={node.tags}
-													/>
-												) : null;
-											}}
-											name={database.title}
-											now={clock}
-											onLive={setLive}
-											createSocket={createSocket}
-											linked={linked}
-											onLinkedClose={() => open(database.id, DONE)}
-											onLinkedMove={(pageId) => {
-												const named = nodes.some(
-													(n) => n.id === pageId && n.entryOf === database.id,
-												);
-												open(named ? pageId : database.id, DONE);
-												return named;
-											}}
-											onTreeChanged={readTree}
-											pages={linkable}
-											readOnly={readOnly}
-											trashedPages={trashedPages}
-										/>
-									) : null}
-									{livePage && !database ? (
-										// Stays mounted behind a version: it goes on syncing, and it is what a version is compared with.
-										<div className="nt-editor" hidden={versionShown}>
-											<LazyNoteEditor
-												autoFocus={
-													livePage.id === justMade || livePage.id === madeHere
-												}
-												createSocket={createSocket}
-												fullWidth={livePage.fullWidth}
-												key={livePage.id}
-												label={label}
-												noteId={livePage.id}
-												notify={notify}
-												onPage={setPageNow}
-												onPeers={setPeers}
-												onLive={setLive}
-												readOnly={readOnly}
-											/>
-										</div>
-									) : null}
-									{historyNote ? (
-										<History
-											key={historyNote.id}
-											narrow={narrow}
-											noteId={historyNote.id}
-											now={clock()}
-											onClose={closeHistory}
-											onSelect={selectVersion}
-											page={livePage ? pageNow : null}
-											readOnly={readOnly}
-											trashed={!livePage}
-											versionId={history?.versionId ?? null}
-										/>
-									) : null}
-								</div>
-							</>
-						) : selected && selected.trashedAt !== null ? (
-							<div className="nt-blank">
-								<Empty
-									actions={
-										<>
-											<Button
-												onClick={() => void restore(selected)}
-												variant="primary"
-											>
-												Restore
-											</Button>
-											{selected.kind === "page" && !selected.database ? (
-												<Button
-													icon="history"
-													onClick={() =>
-														setHistory({
-															noteId: selected.id,
-															versionId: null,
+										)}
+										<div className="nt-titlerow">
+											<div className="nt-heading">
+												<h1 className="nt-name truncate">{shownPage.title}</h1>
+												{!livePage ? (
+													<div className="dim t11">In the trash</div>
+												) : livePage.parentId ? (
+													<div className="dim t11 truncate">
+														{pathLabel(nodes, livePage.id)}
+													</div>
+												) : null}
+											</div>
+											{livePage ? (
+												<TagEditor
+													onChange={(next) =>
+														mutations.setTags.mutateAsync({
+															id: livePage.id,
+															tags: next,
 														})
 													}
-												>
-													Version history
-												</Button>
+													suggestions={tags.map((t) => t.tag)}
+													tags={livePage.tags}
+												/>
 											) : null}
-										</>
-									}
-									icon="trash"
-									text="Restore it to read and edit it again."
-									title="This note is in the trash"
-								/>
-							</div>
-						) : selected && selected.kind === "folder" ? (
-							<div className="nt-blank">
-								<Empty
-									actions={
-										<Button
-											icon="plus"
-											onClick={() =>
-												setDialog({
-													kind: "create",
-													type: "page",
-													parentId: selected.id,
-												})
-											}
-											variant="primary"
-										>
-											New page in this folder
-										</Button>
-									}
-									icon="folder"
-									title={selected.title}
-								/>
-							</div>
-						) : selectedId && !tree.isPending ? (
-							<div className="nt-blank">
-								<Empty
-									icon="file-text"
-									text="It may have been deleted."
-									title="This note no longer exists"
-								/>
-							</div>
-						) : (
-							<div className="nt-blank">
-								<Empty
-									icon="file-text"
-									text="Choose a page in the list, or create one."
-									title="No page open"
-								/>
-							</div>
-						)}
-						<StatusLine
-							compact={host?.kind === "phone"}
-							failed={status.isError}
-							live={livePage ? live : null}
-							now={clock()}
-							status={status.data}
+										</div>
+										{livePage ? (
+											<>
+												<PresenceChips peers={peers} />
+												{host?.kind === "phone" ||
+												versionShown ||
+												database ? null : (
+													<Button
+														aria-label="Full width"
+														aria-pressed={livePage.fullWidth}
+														className="nt-width"
+														icon="move-horizontal"
+														iconOnly
+														onClick={() =>
+															mutations.setWidth.mutate({
+																id: livePage.id,
+																fullWidth: !livePage.fullWidth,
+															})
+														}
+														size="sm"
+														title="Full width"
+														variant="ghost"
+													/>
+												)}
+												<Button
+													aria-label="Rename"
+													icon="edit"
+													iconOnly
+													onClick={() =>
+														setDialog({ kind: "rename", node: livePage })
+													}
+													size="sm"
+													variant="ghost"
+												/>
+												<Menu
+													align="end"
+													items={[
+														// The history of a database is another one (of its columns and entries).
+														...(livePage.database
+															? [
+																	{
+																		label: "Version history",
+																		icon: "history" as const,
+																		onSelect: () => {
+																			openedHistory.current = true;
+																			setDatabaseHistory({
+																				id: livePage.id,
+																				view: "versions",
+																			});
+																		},
+																	},
+																	{
+																		label: "Deleted entries",
+																		icon: "trash" as const,
+																		onSelect: () => {
+																			openedHistory.current = true;
+																			setDatabaseHistory({
+																				id: livePage.id,
+																				view: "deleted",
+																			});
+																		},
+																	},
+																]
+															: [
+																	{
+																		label: "Version history",
+																		icon: "history" as const,
+																		onSelect: () => {
+																			openedHistory.current = true;
+																			setHistory({
+																				noteId: livePage.id,
+																				versionId: null,
+																			});
+																		},
+																	},
+																]),
+														...(readOnly
+															? []
+															: [
+																	{
+																		label: "Move to trash",
+																		icon: "trash" as const,
+																		onSelect: () => void trash(livePage),
+																	},
+																]),
+													]}
+													label="Page actions"
+													onCloseAutoFocus={(event) => {
+														if (openedHistory.current) event.preventDefault();
+														openedHistory.current = false;
+													}}
+													trigger={
+														<Button
+															aria-label="Page actions"
+															icon="more-horizontal"
+															iconOnly
+															ref={menuButton}
+															size="sm"
+															variant="ghost"
+														/>
+													}
+												/>
+											</>
+										) : null}
+									</header>
+									{/* biome-ignore lint/a11y/noStaticElementInteractions: Escape steps out of the history, from anywhere in it */}
+									<div
+										className="nt-body"
+										data-narrow={narrow || undefined}
+										onKeyDown={(event) => {
+											// Not from a dialog of it (those are elsewhere in the document).
+											if (
+												event.key !== "Escape" ||
+												!historyNote ||
+												event.defaultPrevented ||
+												!event.currentTarget.contains(event.target as Node)
+											)
+												return;
+											event.preventDefault();
+											historyBack();
+										}}
+									>
+										{database ? (
+											<DatabasePage
+												history={
+													databaseHistory?.id === database.id
+														? databaseHistory.view
+														: null
+												}
+												id={database.id}
+												key={database.id}
+												onHistory={(view) => {
+													setDatabaseHistory(view && { id: database.id, view });
+													if (!view)
+														setTimeout(() => menuButton.current?.focus(), 0);
+												}}
+												pageTags={(pageId, disabled) => {
+													const node = nodes.find((n) => n.id === pageId);
+													return node ? (
+														<TagEditor
+															disabled={disabled}
+															onChange={(next) =>
+																mutations.setTags.mutateAsync({
+																	id: pageId,
+																	tags: next,
+																})
+															}
+															suggestions={tags.map((t) => t.tag)}
+															tags={node.tags}
+														/>
+													) : null;
+												}}
+												name={database.title}
+												now={clock}
+												onLive={setLive}
+												createSocket={createSocket}
+												linked={linked}
+												onLinkedClose={() => open(database.id, DONE)}
+												onLinkedMove={(pageId) => {
+													const named = nodes.some(
+														(n) => n.id === pageId && n.entryOf === database.id,
+													);
+													open(named ? pageId : database.id, DONE);
+													return named;
+												}}
+												onTreeChanged={readTree}
+												pages={linkable}
+												readOnly={readOnly}
+												trashedPages={trashedPages}
+											/>
+										) : null}
+										{livePage && !database ? (
+											// Stays mounted behind a version: it goes on syncing, and it is what a version is compared with.
+											<div className="nt-editor" hidden={versionShown}>
+												<LazyNoteEditor
+													autoFocus={
+														livePage.id === justMade || livePage.id === madeHere
+													}
+													createSocket={createSocket}
+													fullWidth={livePage.fullWidth}
+													key={livePage.id}
+													label={label}
+													noteId={livePage.id}
+													notify={notify}
+													onPage={setPageNow}
+													onPeers={setPeers}
+													onLive={setLive}
+													readOnly={readOnly}
+												/>
+												<LinkedFrom onOpen={open} pageId={livePage.id} />
+											</div>
+										) : null}
+										{historyNote ? (
+											<History
+												key={historyNote.id}
+												narrow={narrow}
+												noteId={historyNote.id}
+												now={clock()}
+												onClose={closeHistory}
+												onSelect={selectVersion}
+												page={livePage ? pageNow : null}
+												readOnly={readOnly}
+												trashed={!livePage}
+												versionId={history?.versionId ?? null}
+											/>
+										) : null}
+									</div>
+								</>
+							) : selected && selected.trashedAt !== null ? (
+								<div className="nt-blank">
+									<Empty
+										actions={
+											<>
+												<Button
+													onClick={() => void restore(selected)}
+													variant="primary"
+												>
+													Restore
+												</Button>
+												{selected.kind === "page" && !selected.database ? (
+													<Button
+														icon="history"
+														onClick={() =>
+															setHistory({
+																noteId: selected.id,
+																versionId: null,
+															})
+														}
+													>
+														Version history
+													</Button>
+												) : null}
+											</>
+										}
+										icon="trash"
+										text="Restore it to read and edit it again."
+										title="This note is in the trash"
+									/>
+								</div>
+							) : selected && selected.kind === "folder" ? (
+								<div className="nt-blank">
+									<Empty
+										actions={
+											<Button
+												icon="plus"
+												onClick={() =>
+													setDialog({
+														kind: "create",
+														type: "page",
+														parentId: selected.id,
+													})
+												}
+												variant="primary"
+											>
+												New page in this folder
+											</Button>
+										}
+										icon="folder"
+										title={selected.title}
+									/>
+								</div>
+							) : selectedId && !tree.isPending ? (
+								<div className="nt-blank">
+									<Empty
+										icon="file-text"
+										text="It may have been deleted."
+										title="This note no longer exists"
+									/>
+								</div>
+							) : (
+								<div className="nt-blank">
+									<Empty
+										icon="file-text"
+										text="Choose a page in the list, or create one."
+										title="No page open"
+									/>
+								</div>
+							)}
+							<StatusLine
+								compact={host?.kind === "phone"}
+								failed={status.isError}
+								live={livePage ? live : null}
+								now={clock()}
+								status={status.data}
+							/>
+						</div>
+
+						{settingsOpen ? (
+							<SettingsDialog
+								readOnly={readOnly}
+								onClose={() => setSettingsOpen(false)}
+								onLabel={setLabel}
+							/>
+						) : null}
+						{dialog?.kind === "create" ? (
+							<TitleDialog
+								onClose={() => setDialog(null)}
+								onSubmit={async (title) => {
+									const created = await mutations.create.mutateAsync({
+										parentId: dialog.parentId,
+										kind: dialog.type,
+										title,
+									});
+									if (dialog.parentId) toggle(dialog.parentId, true);
+									if (created.kind === "page") {
+										setJustMade(created.id);
+										madeHere = created.id;
+										open(created.id);
+									} else toggle(created.id, true);
+								}}
+								submitLabel="Create"
+								title={dialog.type === "folder" ? "New folder" : "New page"}
+							/>
+						) : null}
+						{dialog?.kind === "database" ? (
+							<NewDatabaseDialog
+								folder={
+									nodes.find((n) => n.id === dialog.parentId)?.title ?? null
+								}
+								onClose={() => setDialog(null)}
+								onSubmit={async ({ title, template }) => {
+									const created = await mutations.createDatabase.mutateAsync({
+										parentId: dialog.parentId,
+										title,
+										template,
+									});
+									if (dialog.parentId) toggle(dialog.parentId, true);
+									open(created.id);
+								}}
+							/>
+						) : null}
+						{dialog?.kind === "rename" ? (
+							<TitleDialog
+								initial={dialog.node.title}
+								onClose={() => setDialog(null)}
+								onSubmit={async (title) =>
+									// At once: the tree shows the new title, a refusal puts the old one back with a toast.
+									mutations.rename.mutate({ id: dialog.node.id, title })
+								}
+								submitLabel="Rename"
+								title={
+									dialog.node.kind === "folder"
+										? "Rename folder"
+										: "Rename page"
+								}
+							/>
+						) : null}
+						{dialog?.kind === "move" ? (
+							<MoveDialog
+								node={dialog.node}
+								nodes={nodes}
+								onClose={() => setDialog(null)}
+								onSubmit={async (parentId) => {
+									mutations.move.mutate({
+										id: dialog.node.id,
+										parentId,
+										index: Number.MAX_SAFE_INTEGER,
+									});
+									if (parentId) toggle(parentId, true);
+								}}
+							/>
+						) : null}
+						<ConfirmDialog
+							confirmDisabled={doomedVersions.pending}
+							confirmLabel={
+								doomed?.database ? "Delete database" : "Delete page"
+							}
+							danger
+							message={
+								!doomed
+									? ""
+									: doomed.database
+										? `"${doomed.title}" will be removed for good, with all its entries, their pages and files, and its history. This cannot be undone.`
+										: deleteMessage(doomed.title, doomedVersions.kept)
+							}
+							onConfirm={async () => {
+								if (dialog?.kind !== "delete") return;
+								const { node } = dialog;
+								await mutations.deleteForever.mutateAsync(node.id);
+								toast(`"${node.title}" deleted`, { kind: "success" });
+							}}
+							onOpenChange={(next) => !next && setDialog(null)}
+							open={dialog?.kind === "delete"}
+							title="Delete forever?"
 						/>
 					</div>
-
-					{settingsOpen ? (
-						<SettingsDialog
-							readOnly={readOnly}
-							onClose={() => setSettingsOpen(false)}
-							onLabel={setLabel}
-						/>
-					) : null}
-					{dialog?.kind === "create" ? (
-						<TitleDialog
-							onClose={() => setDialog(null)}
-							onSubmit={async (title) => {
-								const created = await mutations.create.mutateAsync({
-									parentId: dialog.parentId,
-									kind: dialog.type,
-									title,
-								});
-								if (dialog.parentId) toggle(dialog.parentId, true);
-								if (created.kind === "page") {
-									setJustMade(created.id);
-									madeHere = created.id;
-									open(created.id);
-								} else toggle(created.id, true);
-							}}
-							submitLabel="Create"
-							title={dialog.type === "folder" ? "New folder" : "New page"}
-						/>
-					) : null}
-					{dialog?.kind === "database" ? (
-						<NewDatabaseDialog
-							folder={
-								nodes.find((n) => n.id === dialog.parentId)?.title ?? null
-							}
-							onClose={() => setDialog(null)}
-							onSubmit={async ({ title, template }) => {
-								const created = await mutations.createDatabase.mutateAsync({
-									parentId: dialog.parentId,
-									title,
-									template,
-								});
-								if (dialog.parentId) toggle(dialog.parentId, true);
-								open(created.id);
-							}}
-						/>
-					) : null}
-					{dialog?.kind === "rename" ? (
-						<TitleDialog
-							initial={dialog.node.title}
-							onClose={() => setDialog(null)}
-							onSubmit={async (title) =>
-								// At once: the tree shows the new title, a refusal puts the old one back with a toast.
-								mutations.rename.mutate({ id: dialog.node.id, title })
-							}
-							submitLabel="Rename"
-							title={
-								dialog.node.kind === "folder" ? "Rename folder" : "Rename page"
-							}
-						/>
-					) : null}
-					{dialog?.kind === "move" ? (
-						<MoveDialog
-							node={dialog.node}
-							nodes={nodes}
-							onClose={() => setDialog(null)}
-							onSubmit={async (parentId) => {
-								mutations.move.mutate({
-									id: dialog.node.id,
-									parentId,
-									index: Number.MAX_SAFE_INTEGER,
-								});
-								if (parentId) toggle(parentId, true);
-							}}
-						/>
-					) : null}
-					<ConfirmDialog
-						confirmDisabled={doomedVersions.pending}
-						confirmLabel={doomed?.database ? "Delete database" : "Delete page"}
-						danger
-						message={
-							!doomed
-								? ""
-								: doomed.database
-									? `"${doomed.title}" will be removed for good, with all its entries, their pages and files, and its history. This cannot be undone.`
-									: deleteMessage(doomed.title, doomedVersions.kept)
-						}
-						onConfirm={async () => {
-							if (dialog?.kind !== "delete") return;
-							const { node } = dialog;
-							await mutations.deleteForever.mutateAsync(node.id);
-							toast(`"${node.title}" deleted`, { kind: "success" });
-						}}
-						onOpenChange={(next) => !next && setDialog(null)}
-						open={dialog?.kind === "delete"}
-						title="Delete forever?"
-					/>
 				</div>
-			</div>
+			</NotesLiveScope>
 		</NotesBlockContext.Provider>
 	);
 }

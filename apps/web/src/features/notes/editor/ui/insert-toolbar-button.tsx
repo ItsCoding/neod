@@ -38,6 +38,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/features/notes/editor/ui/dropdown-menu";
 import { drawnGroups } from "./drawn-items";
+import { mentionGroups } from "./mention-items";
 
 import { ToolbarButton, ToolbarMenuGroup } from "./toolbar";
 
@@ -85,6 +86,7 @@ const groups: Group[] = [
 		],
 	},
 	...drawnGroups,
+	...mentionGroups,
 	{
 		group: "Media",
 		items: [

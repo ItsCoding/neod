@@ -34,6 +34,7 @@ export class FakeNotesApi implements NotesApi {
 	versionRows: NoteVersionContent[] = [];
 	versionSettings: NotesVersionsSettings = { ...NOTES_VERSIONS_DEFAULTS };
 	things = new FakeThingsApi();
+	mentions: NotesApi["mentions"] = { naming: async () => [] };
 	db = new FakeNotesDbApi(
 		{ titleName: "Name", columns: [], views: [], roles: {} },
 		[],

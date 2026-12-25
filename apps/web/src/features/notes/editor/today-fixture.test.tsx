@@ -137,6 +137,9 @@ describe("pages written before the upgrade, in the editor", () => {
 			"tabs",
 			"tab",
 			"tab_title",
+			"mention",
+			"thing_card",
+			"mention_input",
 		];
 		expect(
 			kit.filter((type) => !used.has(type) && !newer.includes(type)),

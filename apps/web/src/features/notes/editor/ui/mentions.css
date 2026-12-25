@@ -1,0 +1,142 @@
+/* A mention sits inside a line: small enough not to push the lines apart. */
+.nt-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: min(100%, 320px);
+	padding: 0 6px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--bg-2);
+	color: var(--fg);
+	font-size: 0.9em;
+	font-weight: 500;
+	line-height: 1.45;
+	vertical-align: baseline;
+	cursor: pointer;
+}
+.nt-chip:hover {
+	background: var(--hover);
+}
+.nt-chip > svg {
+	flex: none;
+	color: var(--fg-3);
+}
+.nt-chip-n {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.nt-chip.is-gone {
+	border-style: dashed;
+	background: none;
+	color: var(--fg-3);
+}
+.nt-chip.is-gone .nt-chip-n {
+	text-decoration: line-through;
+}
+.nt-chip-aside {
+	flex: none;
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 400;
+}
+/* selected with the keyboard */
+.slate-selected > span > .nt-chip,
+.nt-mention.slate-selected .nt-chip {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+@media (pointer: coarse) {
+	.nt-chip {
+		position: relative;
+	}
+	.nt-chip::after {
+		content: "";
+		position: absolute;
+		inset: -8px -2px;
+	}
+}
+.nt-mention-card {
+	width: 260px;
+	padding: 0;
+}
+
+.nt-card {
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+}
+.slate-selected .nt-card {
+	outline: 2px solid var(--accent);
+}
+.nt-card > header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 6px 8px 6px 12px;
+	border-bottom: 1px solid var(--line);
+}
+.nt-card > header > svg {
+	flex: none;
+	color: var(--fg-3);
+}
+.nt-card-sp {
+	flex: 1;
+}
+.nt-card-b {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 28px;
+	padding: 10px 12px;
+}
+.nt-fact {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.nt-fact small {
+	color: var(--fg-3);
+	font-size: 11px;
+}
+.nt-fact span {
+	font-weight: 600;
+}
+.nt-choose {
+	width: 300px;
+	padding: 4px;
+}
+
+/* The list behind "@": two columns where there is room. */
+.nt-at {
+	width: min(600px, calc(100vw - 24px));
+	max-height: min(420px, 55vh);
+	columns: 2;
+	column-gap: 0;
+}
+.nt-at > * {
+	break-inside: avoid-column;
+}
+.nt-at-n {
+	margin-left: 8px;
+	min-width: 0;
+}
+.nt-at-s {
+	margin-left: auto;
+	padding-left: 8px;
+	color: var(--fg-3);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.nt-at-note {
+	padding: 4px 12px;
+	column-span: all;
+}
+@media (max-width: 700px) {
+	.nt-at {
+		width: calc(100vw - 16px);
+		columns: 1;
+	}
+}

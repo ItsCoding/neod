@@ -36,6 +36,7 @@ import {
 	InlineComboboxInput,
 	InlineComboboxItem,
 } from "./inline-combobox";
+import { mentionGroups } from "./mention-items";
 
 type Group = {
 	group: string;
@@ -127,6 +128,7 @@ const groups: Group[] = [
 		],
 	},
 	...drawnGroups,
+	...mentionGroups,
 	{
 		group: "Media",
 		items: [

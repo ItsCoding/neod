@@ -20,6 +20,7 @@ import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import { type NotesDbApi, trpcNotesDbApi } from "./db/api";
+import { type NotesMentionsApi, trpcMentionsApi } from "./mentions/api";
 import { type NotesThingsApi, trpcThingsApi } from "./things/api";
 import { type NoteVersionsApi, trpcVersionsApi } from "./versions/api";
 
@@ -49,6 +50,8 @@ export type NotesApi = {
 	db: NotesDbApi;
 	/** neod's own things with their names and states. */
 	things: NotesThingsApi;
+	/** Which pages name a page or a thing. */
+	mentions: NotesMentionsApi;
 };
 
 export const trpcNotesApi: NotesApi = {
@@ -68,6 +71,7 @@ export const trpcNotesApi: NotesApi = {
 	versions: trpcVersionsApi,
 	db: trpcNotesDbApi,
 	things: trpcThingsApi,
+	mentions: trpcMentionsApi,
 };
 
 export const NotesApiContext = createContext<NotesApi>(trpcNotesApi);
