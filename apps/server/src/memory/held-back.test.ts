@@ -381,6 +381,10 @@ describe("a hold that ends", () => {
 		expect(attention.find((a) => a.id === "memory-held-blocked")).toMatchObject(
 			{ level: "warn", href: "/memory/projects" },
 		);
+		// the other way out, for an owner who means the block to stay
+		expect(
+			attention.find((a) => a.id === "memory-held-blocked")?.detail,
+		).toContain("answer No for that folder");
 		expect(attention.find((a) => a.id === "memory-held-back")).toBeUndefined();
 		// a click cannot count anything over a block
 		await w.b.answer("yes");

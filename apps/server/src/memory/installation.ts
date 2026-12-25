@@ -370,7 +370,7 @@ export function heldAttention(db: Db): AttentionItem[] {
 			id: "memory-held-blocked",
 			title: `Memory holds ${computers} back: No on all computers`,
 			detail:
-				"A Yes is in force there, and a project of the same computer is under No on all computers. Nothing is taken until you lift that, in Memory, Projects.",
+				"A Yes is in force there, and a project of the same computer is under No on all computers. Nothing is taken until you lift that, in Memory, Projects. Where the block is to stay, answer No for that folder over the connection with the Yes: that ends this line.",
 			href: "/memory/projects",
 		})),
 	];
