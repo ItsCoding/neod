@@ -371,6 +371,9 @@ only after you allowed it (Memory, Computers; this asks for your password). Agen
 with known secrets removed; the folder holds at most 500 files and 200 MiB. What an agent or the Memory app deletes waits in
 `~/Agent files/.trash` for 30 days. The Memory page shows the files as plain text and who wrote each.
 
+**API tokens of Settings get none of Memory's tools, these included**, at any level, and neither does anything else that is
+not your own sign-in.
+
 The folder is **yours**, not part of neod's own backup: the page says whether one of your folder backups holds it.
 
 ## Where it is stored

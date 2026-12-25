@@ -134,6 +134,11 @@ export interface ToolDef<I> {
 	 */
 	returnsScreenshots?: boolean;
 	/**
+	 * A tool of Memory: the owner's own runs have it, never an API token, at any level, and never a run that is not the owner's
+	 * own sign-in. `registerToolModules` sets it on every tool of a module that takes something of Memory (`isMemoryTool`).
+	 */
+	memory?: boolean;
+	/**
 	 * Registers the tool with the model provider as a provider-defined tool (the Anthropic computer toolset:
 	 * `providerTool: (hooks) => anthropic.tools.computerToolset_20260801(hooks)`) instead of a plain function tool. The turn gives
 	 * it the same wrapped `execute` and `toModelOutput` as a function tool, so approval, audit, Stop and the screenshot rules are
@@ -336,5 +341,54 @@ export function registerToolModules(
 	deps: ToolDeps,
 	modules: ToolModule[] = toolModules,
 ): void {
-	for (const register of modules) register(registry, deps);
+	for (const register of modules) {
+		// by what a module takes, not by what its tools are called: a new tool of Memory is one of Memory from its first day
+		let ofMemory = false;
+		const seen = new Proxy(deps, {
+			get(target, key, receiver) {
+				if (typeof key === "string" && MEMORY_DEP.test(key)) ofMemory = true;
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		const own: ToolDef<unknown>[] = [];
+		register(
+			{
+				...registry,
+				registerTool(tool) {
+					const def = { ...tool } as ToolDef<unknown>;
+					registry.registerTool(def);
+					own.push(def);
+				},
+			} as Registry,
+			seen,
+		);
+		if (ofMemory) for (const def of own) def.memory = true;
+	}
+}
+
+/** The names of the dependencies that hold what Memory keeps. */
+const MEMORY_DEP = /^(memory|agentFiles)/;
+
+/**
+ * Whether a tool is one of Memory: it came with a module that takes something of Memory, it acts in the Memory app, or it is
+ * named as Memory's tools are. Any one of these is enough.
+ */
+export function isMemoryTool(
+	tool: Pick<ToolDef<unknown>, "name" | "memory" | "policy">,
+): boolean {
+	if (tool.memory || /^(memory|agent_files)_/.test(tool.name)) return true;
+	if (typeof tool.policy !== "object") return false;
+	return [tool.policy.app].flat().includes("memory");
+}
+
+/** The registry without the tools of Memory: what a run that is not the owner's own sign-in works with. */
+export function withoutMemory(registry: Registry): Registry {
+	return {
+		...registry,
+		tools: () => registry.tools().filter((tool) => !isMemoryTool(tool)),
+		tool: (name) => {
+			const tool = registry.tool(name);
+			return tool && isMemoryTool(tool) ? undefined : tool;
+		},
+	};
 }
