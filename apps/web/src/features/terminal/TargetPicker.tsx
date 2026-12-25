@@ -207,6 +207,7 @@ export function TargetPicker({
 					<p className="trm-pick-note">Nothing matches “{query.trim()}”.</p>
 				) : null}
 			</div>
+			<p className="trm-pick-note">A session keeps running when you close its tab.</p>
 		</div>
 	);
 }

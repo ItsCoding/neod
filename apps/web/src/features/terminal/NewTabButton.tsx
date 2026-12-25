@@ -29,6 +29,8 @@ export function NewTabButton({
 	const press = () => {
 		if (off) return;
 		void starter.start(plus.target).then((result) => {
+			// refused by neod: the toast says why, and the list offers another place
+			if (result.kind === "failed") setOpen({});
 			if (result.kind !== "blocked") return;
 			// the row of the target says why; a target that is not listed has none
 			const listed = starter.targets?.some((t) => t.id === plus.target);

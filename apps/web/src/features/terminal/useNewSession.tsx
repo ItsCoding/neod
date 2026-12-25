@@ -132,6 +132,8 @@ export function useNewSession() {
 			return { kind: "started", id: session.id };
 		} catch (error) {
 			toast.error("The session was not started", error);
+			// what the list said may be why: a picker opened now shows the targets as they are
+			void queryClient.invalidateQueries({ queryKey: targetsKey });
 			return { kind: "failed" };
 		} finally {
 			pending.delete(lock);
