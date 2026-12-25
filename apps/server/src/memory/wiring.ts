@@ -492,6 +492,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 				db,
 				ids.map((id) => ({ id, noteId: null })),
 			),
+		gone: (ids) => offPages(ids),
 		log,
 	});
 	const listeners = new Set<(session: RawSession) => void>();

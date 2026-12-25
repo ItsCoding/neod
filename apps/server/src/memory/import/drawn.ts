@@ -63,6 +63,8 @@ export function createImportedDraw(deps: {
 	facts: Pick<Facts, "removeFor">;
 	/** Also out of the Assistant's chats. */
 	scrub(ids: string[]): void;
+	/** These facts went: what was written from them goes too. */
+	gone?(ids: string[]): void;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }) {
 	const { db, clock, facts, log } = deps;
@@ -258,6 +260,7 @@ export function createImportedDraw(deps: {
 					deps.scrub(piece);
 					facts.removeFor({ facts: piece });
 				}
+				if (gone.length > 0) deps.gone?.(gone);
 			} catch (error) {
 				log?.("memory: facts of deleted notes are not gone yet", {
 					code: (error as Error).name,

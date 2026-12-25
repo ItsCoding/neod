@@ -63,7 +63,7 @@ import { mayWrite, mayWriteFrom } from "./pages/input.js";
 import { createSection } from "./pages/section.js";
 import { writePageSettings } from "./pages/settings.js";
 import { createPages } from "./pages/store.js";
-import { createDocEditor } from "./pages/sync.js";
+import { createDocEditor, syncPage } from "./pages/sync.js";
 import { appendBlocks } from "./pages/test-notes.js";
 import { bytesBelow, filesBelow } from "./test-support.js";
 
@@ -82,6 +82,8 @@ const M = {
 	asked: "MARKERrnasked7qztwite",
 	claudeMem: "MARKERcmtext7qzbittern",
 	drawn: "MARKERdrawn7qzsnipe",
+	/** What neod wrote on a page from that fact. */
+	fromImport: "MARKERfromimport7qzpuffin",
 	claudeMemAsked: "MARKERcmasked7qzdotterel",
 	chat: "MARKERimported7qzrail",
 	chatTitle: "MARKERchatname7qzteal",
@@ -719,6 +721,31 @@ async function seed() {
 	appendBlocks(store, own.noteId, [
 		{ type: "p", children: [{ text: M.ownLine }] },
 	]);
+	// and a paragraph that rests on the fact drawn from the imported note alone. On the tank's page: nothing was taken
+	// off there (a fact taken off a page is not written on it again, and the runs cite the facts in no fixed order)
+	section.apply(
+		[
+			{
+				type: "add",
+				page: tank.id,
+				project,
+				text: M.fromImport,
+				links: [],
+				facts: [drawn.id],
+				level: "guess",
+			},
+		],
+		"x",
+	);
+	// put into the note here, not whenever the server next looks at the page
+	syncPage(
+		{
+			pages,
+			store,
+			editor: createDocEditor({ store, live: () => undefined }),
+		},
+		tank.id,
+	);
 	app.h.fake.batches.behave("stays");
 	fact(`And ${M.fact} again, after ${one.id}.`);
 	expect(await curator.runNow()).toBe("started");
@@ -1056,4 +1083,54 @@ test.each(Object.keys(WAYS))(
 		await check();
 	},
 	240_000,
+);
+
+/** What only the import from claude-mem brought, and what was made of it. */
+const OF_THE_IMPORT: Marker[] = [
+	"claudeMem",
+	"claudeMemAsked",
+	"drawn",
+	"fromImport",
+];
+
+// Not deletions by a dialog of a project: the imported notes go, and with each the facts drawn from it, at once.
+test.each([
+	[
+		"removing everything imported from claude-mem",
+		() => app.run("memory.imports.claudeMem.remove", {}),
+	],
+	[
+		"a shorter keep time",
+		() => app.run("memory.storage.setKeep", { keepMonths: 3 }),
+	],
+])(
+	"%s takes the facts drawn from the imported notes, and what neod wrote from them on a page",
+	async (_name, run) => {
+		const { project } = await seed();
+		const written = () =>
+			parts()
+				.pages.paragraphs({ project })
+				.map((p) => p.text);
+		expect(written()).toContain(M.fromImport);
+		const paragraph = parts()
+			.pages.paragraphs({ project })
+			.find((p) => p.text === M.fromImport)?.id as string;
+		const sealed = () =>
+			app.h.db
+				.select()
+				.from(memoryParagraph)
+				.where(eq(memoryParagraph.id, paragraph))
+				.all();
+		expect(sealed()).toHaveLength(1);
+		await app.confirm();
+		await run();
+		// no restart and no night in between: not read, and its sealed text is gone too
+		expect(written()).not.toContain(M.fromImport);
+		expect(sealed()).toEqual([]);
+		const found = Object.keys(await left());
+		expect(found.filter((k) => OF_THE_IMPORT.includes(k as Marker))).toEqual(
+			[],
+		);
+	},
+	120_000,
 );
