@@ -108,7 +108,7 @@ The "+" after the last column adds one. A column's header opens its menu: rename
 | Text | Any text. |
 | Number | A number, with a comma or a point. |
 | Checkbox | Ticked or not. |
-| Date | A day, if you like with a time and with an end date. A day without a time is the same day everywhere. |
+| Date | A day, if you like with a time and with an end date. A day without a time is the same day everywhere. Days and times are those of the server's time zone, on every device; on a device in another zone the date editor says so. |
 | One choice, Several choices | Choices you name yourself, each with a colour. |
 | Link | A web or mail address (`https://…`, `mailto:…`, or just `example.com`). |
 | File | Files you upload. |
@@ -182,7 +182,7 @@ If another device moves or deletes a card while you drag it, or deletes its colu
 
 ### A to-do list
 
-A to-do list shows the entries to tick off, in groups by when they are due: **Overdue**, **Today**, **Next 7 days**, **Later**, **No date** and **Done**. Empty groups are not shown; each heading has its count. "Done" is folded, and its entries are read only when you open it. Inside a group the entries are ordered by when they are due, then by your own order. A date with an end is due at its end. "Today" is the day in the time zone of the server, also for a device somewhere else, and the list moves on by itself at midnight.
+A to-do list shows the entries to tick off, in groups by when they are due: **Overdue**, **Today**, **Next 7 days**, **Later**, **No date** and **Done**. Empty groups are not shown; each heading has its count. "Done" is folded, and its entries are read only when you open it. Inside a group the entries are ordered by when they are due, then by your own order. A date with an end is due at its end. "Today" is the day on the server, as everywhere in a database, and the list moves on by itself at the server's midnight.
 
 - **Adding**: type a title in the line on top, pick a date with the calendar button if you like, and press Enter; the cursor stays in the line. Words such as "tomorrow" are not read, they stay part of the title. A new entry is filled in to fit the view's filter.
 - **Ticking** ticks the checkbox, or sets the choice that means done. The line stays for a few seconds, so that a slip can be taken back, then moves to Done. "Undo" in the message and Ctrl+Z take it back too. Unticking puts back the choice the entry had before (empty if neod does not know it).
