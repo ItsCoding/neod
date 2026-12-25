@@ -120,6 +120,14 @@ const PR_STATE = {
 	closed: ["neutral", "Closed"],
 } as const;
 
+const FACT_KIND = {
+	decision: "Decision",
+	preference: "Preference",
+	lesson: "Lesson",
+	open: "Still open",
+	fact: "Fact",
+} as const;
+
 const prTitle = (pr: Of<"pr">) =>
 	pr.title
 		? `Pull request ${pr.number}: ${visible(pr.title)}`
@@ -284,6 +292,18 @@ export function EntryRow({
 					<Who ctx={ctx} project={entry.project} device={entry.device} />
 					<span>{PR_STATE[entry.state][1]}</span>
 					<Late at={entry.late} />
+				</div>
+			</Row>
+		);
+	if (entry.kind === "fact")
+		return (
+			<Row at={entry.at} icon="brain" label="Fact">
+				<p className="tl-note">{visible(entry.text)}</p>
+				<div className="tl-meta">
+					<Who ctx={ctx} project={entry.project} device={null} />
+					<span>{FACT_KIND[entry.factKind]}</span>
+					{entry.level === "guess" ? <Badge kind="warn">A guess</Badge> : null}
+					{entry.level === "seen" ? <span>seen, not typed by you</span> : null}
 				</div>
 			</Row>
 		);

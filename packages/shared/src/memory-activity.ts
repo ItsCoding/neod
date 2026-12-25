@@ -5,6 +5,7 @@ import {
 	MemoryLocalId,
 	MemoryTitle,
 } from "./memory.js";
+import { MemoryFactKind, MemoryFactLevel } from "./memory-facts.js";
 
 // Memory: what a computer reports about its work besides the conversation (tokens, limits, cost, commits, pull requests), and the
 // token sums of folders answered No. Every object is strict: a field neod does not know is refused, so nothing more than what
@@ -262,6 +263,16 @@ export const MemoryTimelineEntry = z.discriminatedUnion("kind", [
 		at: At,
 		id: MemoryId,
 		project: MemoryId.nullable(),
+		text: z.string(),
+	}),
+	/** A fact neod keeps of a project, at the time it is about. */
+	z.strictObject({
+		kind: z.literal("fact"),
+		at: At,
+		id: MemoryId,
+		project: MemoryId,
+		factKind: MemoryFactKind,
+		level: MemoryFactLevel,
 		text: z.string(),
 	}),
 ]);

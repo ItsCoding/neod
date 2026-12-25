@@ -346,7 +346,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keys: createActivityKeys(deps.secrets),
 		clock,
 	});
-	const activityViews = createActivityViews({ db, activity, clock });
+	const activityViews = createActivityViews({ db, activity, facts, clock });
 	const github = createGithub({
 		db,
 		secrets: deps.secrets,

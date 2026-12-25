@@ -58,6 +58,7 @@ const KINDS: [string, string][] = [
 	["session", "Sessions"],
 	["commit", "Commits"],
 	["pr", "Pull requests"],
+	["fact", "Facts"],
 	["note", "Your notes"],
 ];
 
@@ -181,7 +182,7 @@ export function TimelinePage() {
 	function banners({ silent, late, entries }: MemoryTimeline) {
 		const lateAt = Math.max(
 			0,
-			...entries.map((e) => (e.kind === "note" ? 0 : (e.late ?? 0))),
+			...entries.map((e) => ("late" in e ? (e.late ?? 0) : 0)),
 		);
 		return (
 			<>
@@ -239,6 +240,7 @@ export function TimelinePage() {
 						{[
 							sum.sessions ? plural(sum.sessions, "session") : "",
 							sum.commits ? plural(sum.commits, "commit") : "",
+							sum.facts ? plural(sum.facts, "fact") : "",
 						]
 							.filter(Boolean)
 							.join(" · ")}{" "}
@@ -279,7 +281,7 @@ export function TimelinePage() {
 											? `c:${item.entry.project}:${item.entry.sha}`
 											: item.entry.kind === "pr"
 												? `p:${item.entry.project}:${item.entry.number}:${item.at}`
-												: `n:${item.entry.id}`
+												: `${item.entry.kind}:${item.entry.id}`
 								}
 								ctx={ctx}
 								item={item}

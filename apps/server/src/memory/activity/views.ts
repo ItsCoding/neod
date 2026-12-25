@@ -20,17 +20,19 @@ import {
 	MemoryTimelineSettings,
 	type MemoryUsageBy,
 } from "@neo/shared";
-import { and, eq, gte, isNull, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
 	memoryCommit,
 	memoryCount,
 	memoryDevice,
+	memoryFact,
 	memoryNote,
 	memorySession,
 	memoryUsage,
 	setting,
 } from "../../db/schema.js";
+import type { Facts } from "../facts/store.js";
 import type {
 	Activity,
 	ActivityRange,
@@ -80,9 +82,11 @@ function prState(events: StoredPrEvent[]): "open" | "merged" | "closed" {
 export function createActivityViews(deps: {
 	db: Db;
 	activity: Activity;
+	/** Without it the timeline shows none. */
+	facts?: Pick<Facts, "list">;
 	clock: () => number;
 }): ActivityViews {
-	const { db, activity, clock } = deps;
+	const { db, activity, facts, clock } = deps;
 
 	function settings(): MemoryTimelineSettings {
 		const row = db
@@ -292,6 +296,37 @@ export function createActivityViews(deps: {
 				}))
 			: [];
 
+	/** The facts of projects that still hold, at the time each is about. */
+	function factEntries(range: ActivityRange): MemoryTimelineEntry[] {
+		const entries: MemoryTimelineEntry[] = [];
+		let cursor: string | undefined;
+		do {
+			if (!facts) break;
+			const page = facts.list({
+				projects: range.project === undefined ? null : [range.project],
+				everywhere: false,
+				state: "current",
+				device: range.device,
+				happened: range,
+				limit: MEMORY_ENTRIES_MAX,
+				cursor,
+			});
+			for (const fact of page.facts)
+				if (fact.project !== null)
+					entries.push({
+						kind: "fact",
+						at: fact.happenedAt,
+						id: fact.id,
+						project: fact.project,
+						factKind: fact.kind,
+						level: fact.level,
+						text: fact.text,
+					});
+			cursor = page.cursor;
+		} while (cursor !== undefined && entries.length <= MEMORY_ENTRIES_MAX);
+		return entries;
+	}
+
 	/** Computers not heard from for a day that were in use in the last week. */
 	function silent(only: string | undefined): MemoryTimeline["silent"] {
 		const now = clock();
@@ -344,6 +379,13 @@ export function createActivityViews(deps: {
 				.select({ at: sql<number | null>`min(${memoryNote.at})` })
 				.from(memoryNote)
 				.get(),
+			db
+				.select({ at: sql<number | null>`min(${memoryFact.happenedAt})` })
+				.from(memoryFact)
+				.where(
+					and(isNotNull(memoryFact.projectId), eq(memoryFact.state, "current")),
+				)
+				.get(),
 		].flatMap((row) => (typeof row?.at === "number" ? [row.at] : []));
 		return oldest.length > 0 ? Math.min(...oldest) : null;
 	}
@@ -360,10 +402,11 @@ export function createActivityViews(deps: {
 				? [...prEntries(range), ...githubEntries(range)]
 				: []),
 			...(wanted("note") ? noteEntries(range) : []),
+			...(wanted("fact") ? factEntries(range) : []),
 		].sort((a, b) => b.at - a.at);
 		const late = new Map<string, number>();
 		for (const entry of entries)
-			if (entry.kind !== "note" && entry.late !== null && entry.device)
+			if ("late" in entry && entry.late !== null && entry.device)
 				late.set(entry.device, (late.get(entry.device) ?? 0) + 1);
 		return {
 			entries: entries.slice(0, MEMORY_ENTRIES_MAX),

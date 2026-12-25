@@ -79,6 +79,8 @@ export interface FactFilter {
 	device?: string;
 	/** Only what neod has learned from this time on. */
 	since?: number;
+	/** Only what is about a time in [from, to). */
+	happened?: { from: number; to: number };
 	session?: string;
 	chat?: string;
 	cursor?: string;
@@ -752,6 +754,11 @@ export function createFacts(deps: FactsDeps): Facts {
 						filter.since === undefined
 							? undefined
 							: gte(memoryFact.createdAt, filter.since),
+						filter.happened &&
+							and(
+								gte(memoryFact.happenedAt, filter.happened.from),
+								lt(memoryFact.happenedAt, filter.happened.to),
+							),
 						after
 							? or(
 									lt(memoryFact.happenedAt, Number(at)),

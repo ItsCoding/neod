@@ -242,6 +242,42 @@ describe("the timeline", () => {
 		expect(container.querySelector("img")).toBeNull();
 	});
 
+	const fact = (over: Partial<Of<"fact">> = {}): Of<"fact"> => ({
+		kind: "fact",
+		at: at(22, 14),
+		id: `f-${++serial}`,
+		project: "p-invoice",
+		factKind: "decision",
+		level: "said",
+		text: "Page breaks stay between rows",
+		...over,
+	});
+
+	test("a fact stands on its day with its project and kind; one neod only guessed is marked", async () => {
+		const html = '<img src=x onerror="alert(1)">';
+		answer([
+			session(),
+			fact({ text: `${html} a` }),
+			fact({ text: "The totals row repeats", level: "guess" }),
+		]);
+		const { container } = renderMemory("/memory/timeline");
+		const row = (await screen.findByText(`${html} a`)).closest("li");
+		expect(within(row as HTMLElement).getByText("Decision")).toBeTruthy();
+		expect(within(row as HTMLElement).getByText("invoice-tool")).toBeTruthy();
+		expect(within(row as HTMLElement).queryByText("A guess")).toBeNull();
+		const guessed = screen.getByText("The totals row repeats").closest("li");
+		expect(within(guessed as HTMLElement).getByText("A guess")).toBeTruthy();
+		expect(screen.getAllByText(/1 session · 2 facts/)).not.toHaveLength(0);
+		expect(container.querySelector("img")).toBeNull();
+		const u = user();
+		await u.click(screen.getByRole("button", { name: "Everything" }));
+		await u.click(await screen.findByRole("menuitem", { name: /Facts/ }));
+		await waitFor(() =>
+			expect(screen.queryByText("Break PDF pages by row")).toBeNull(),
+		);
+		expect(screen.getByText("The totals row repeats")).toBeTruthy();
+	});
+
 	test("weeks show a table", async () => {
 		answer([session(), commit({ at: at(15, 10) })]);
 		renderMemory("/memory/timeline");

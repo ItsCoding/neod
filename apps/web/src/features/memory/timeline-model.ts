@@ -133,6 +133,7 @@ export interface Totals {
 	added: number;
 	removed: number;
 	prs: number;
+	facts: number;
 	notes: number;
 	tokens: number;
 }
@@ -144,6 +145,7 @@ export function totals(entries: readonly Entry[]): Totals {
 		added: 0,
 		removed: 0,
 		prs: 0,
+		facts: 0,
 		notes: 0,
 		tokens: 0,
 	};
@@ -157,6 +159,7 @@ export function totals(entries: readonly Entry[]): Totals {
 			sum.added += entry.added;
 			sum.removed += entry.removed;
 		} else if (entry.kind === "pr") prs.add(`${entry.project}#${entry.number}`);
+		else if (entry.kind === "fact") sum.facts += 1;
 		else sum.notes += 1;
 	}
 	sum.prs = prs.size;
@@ -168,6 +171,7 @@ export const totalLine = (t: Totals) =>
 		plural(t.sessions, "session"),
 		plural(t.commits, "commit"),
 		t.prs ? plural(t.prs, "pull request") : "",
+		t.facts ? plural(t.facts, "fact") : "",
 		t.notes ? plural(t.notes, "note of yours", "notes of yours") : "",
 	]
 		.filter(Boolean)

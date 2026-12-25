@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { type Db, openDb } from "../../db/open.js";
 import { SecretStore } from "../../secrets/store.js";
-import { createActivityKeys } from "../keys.js";
+import { createFacts, type FactInput, type Facts } from "../facts/store.js";
+import { createActivityKeys, createFactKeys } from "../keys.js";
 import { type Activity, createActivity } from "./store.js";
 import { type ActivityViews, createActivityViews } from "./views.js";
 
@@ -27,16 +28,21 @@ let db: Db;
 let clock: number;
 let activity: Activity;
 let views: ActivityViews;
+let facts: Facts;
 
 beforeEach(() => {
 	db = openDb(":memory:");
 	runMigrations(db);
 	clock = NOW;
-	const keys = createActivityKeys(
-		new SecretStore(db, randomBytes(32), () => clock),
-	);
+	const secrets = new SecretStore(db, randomBytes(32), () => clock);
+	const keys = createActivityKeys(secrets);
 	activity = createActivity({ db, keys, clock: () => clock });
-	views = createActivityViews({ db, activity, clock: () => clock });
+	facts = createFacts({
+		db,
+		keys: createFactKeys(secrets),
+		clock: () => clock,
+	});
+	views = createActivityViews({ db, activity, facts, clock: () => clock });
 	for (const id of ["p1", "p2"])
 		db.$client
 			.prepare(
@@ -401,5 +407,71 @@ describe("days", () => {
 			rows: [],
 			noReport: [{ from: week.from, to: NOW }],
 		});
+	});
+});
+
+describe("facts on the timeline", () => {
+	const fact = (text: string, extra: Partial<FactInput> = {}) =>
+		facts.add({
+			project: "p1",
+			kind: "decision",
+			text,
+			level: "said",
+			origin: "session",
+			source: { type: "none", device: "laptop" },
+			happenedAt: NOW - HOUR,
+			...extra,
+		}).fact as NonNullable<ReturnType<Facts["add"]>["fact"]>;
+	const shown = (extra: object = {}) =>
+		timeline(extra).entries.flatMap((e) => (e.kind === "fact" ? [e.text] : []));
+
+	test("a fact stands on its day, newest first among the rest", () => {
+		const made = fact("The beds get cedar boards", {
+			happenedAt: NOW - 2 * DAY,
+		});
+		send([usage(NOW - HOUR)]);
+		const entries = timeline().entries;
+		expect(entries.map((e) => e.kind)).toEqual(["session", "fact"]);
+		expect(entries[1]).toEqual({
+			kind: "fact",
+			at: NOW - 2 * DAY,
+			id: made.id,
+			project: "p1",
+			factKind: "decision",
+			level: "said",
+			text: "The beds get cedar boards",
+		});
+		expect(timeline().first).toBe(NOW - 2 * DAY);
+	});
+
+	test("only what happened in the range, and only facts of a project", () => {
+		fact("in the week");
+		fact("long ago", { happenedAt: NOW - 30 * DAY });
+		fact("of no project", { project: null });
+		expect(shown()).toEqual(["in the week"]);
+	});
+
+	test("the filters for project, computer and kind hold", () => {
+		fact("from the laptop");
+		fact("from the desk", { source: { type: "none", device: "desk" } });
+		fact("of the other project", { project: "p2" });
+		expect(shown({ project: "p2" })).toEqual(["of the other project"]);
+		expect(shown({ device: "desk" })).toEqual(["from the desk"]);
+		expect(shown({ kinds: ["commit"] })).toEqual([]);
+		expect(shown({ kinds: ["fact"] })).toHaveLength(3);
+	});
+
+	test("a wrong or replaced fact is not shown", () => {
+		const wrong = fact("The shed is green");
+		const old = fact("The gate opens inwards");
+		facts.markWrong([wrong.id]);
+		facts.correct(old.id, "The gate opens outwards");
+		expect(shown()).toEqual(["The gate opens outwards"]);
+	});
+
+	test("more facts than one page of the store holds are all there", () => {
+		for (let i = 0; i < 201; i++) fact(`board number ${i} is cut`);
+		expect(shown()).toHaveLength(201);
+		expect(timeline().more).toBe(false);
 	});
 });
