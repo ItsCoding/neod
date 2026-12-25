@@ -17,6 +17,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
+import {
+	address as signInAddress,
+	list as signInList,
+} from "@/features/app-access/fixtures";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { DEBIAN, detailOf } from "@/features/machines/test-fixtures";
 import { gatewayStatus } from "@/features/settings/network/fixtures";
@@ -33,6 +37,7 @@ const mocks = vi.hoisted(() => ({
 	verify: vi.fn(),
 	confirm: vi.fn(),
 	totpStatus: vi.fn(),
+	signIn: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -40,7 +45,12 @@ vi.mock("@/lib/trpc", () => ({
 		features: { list: { query: mocks.features } },
 		auth: { confirm: { mutate: mocks.confirm } },
 		totp: { status: { query: mocks.totpStatus } },
-		network: { gateway: { status: { query: mocks.gateway } } },
+		network: {
+			gateway: {
+				status: { query: mocks.gateway },
+				route: { list: { query: mocks.signIn } },
+			},
+		},
 		machines: {
 			webAddress: {
 				get: { query: mocks.get },
@@ -244,6 +254,47 @@ describe("WebAddressBlock", () => {
 		});
 	});
 
+	it("removes an address with the sign-in after the server's sentence and the password", async () => {
+		mocks.get.mockResolvedValue([{ ...SAVED, auth: "login" }]);
+		const what =
+			"dev asks for sign-in with neod, and an address made after it would be open";
+		mocks.remove.mockImplementation(async (body: { widen?: true }) => {
+			if (!body.widen)
+				throw trpcError(
+					`${what}. Send widen: true (your password is asked), or leave it as it is.`,
+					"INVALID",
+				);
+			return { ok: true };
+		});
+		const user = userEvent.setup();
+		renderBlock();
+		await screen.findByText("http:3000");
+		await user.click(
+			within(rows()[0] as HTMLElement).getByRole("button", { name: "Remove" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText(/The guests you gave it lose it\./),
+		).toBeTruthy();
+		await user.click(
+			within(dialog).getByRole("button", { name: "Remove address" }),
+		);
+		const question = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		expect(within(question).getByText(`${what}.`)).toBeTruthy();
+		await user.type(within(question).getByLabelText("Password"), "pw");
+		await user.click(within(question).getByRole("button", { name: "Confirm" }));
+		await waitFor(() => expect(mocks.remove).toHaveBeenCalledTimes(2));
+		expect(mocks.remove.mock.calls[1]?.[0]).toEqual({
+			name: "dev-debian-01",
+			slot: "aaaaaaaaaaaa",
+			opId: expect.any(String),
+			widen: true,
+		});
+		expect(screen.queryByText(/switch.*sign-in off/i)).toBeNull();
+	});
+
 	it("verify prints the gateway's sentence in its row", async () => {
 		mocks.get.mockResolvedValue([SAVED]);
 		const user = userEvent.setup();
@@ -412,6 +463,52 @@ describe("WebAddressBlock", () => {
 		await user.type(screen.getByLabelText("Name"), "dev");
 		await user.click(screen.getByRole("button", { name: "Add web address" }));
 		expect(await screen.findByRole("dialog")).toBeTruthy();
+	});
+
+	it("shows the sign-in badges without the desktop services", async () => {
+		mocks.features.mockResolvedValue([
+			"machines",
+			"gateway",
+			"machines.web-address",
+			"app-login",
+		]);
+		mocks.get.mockResolvedValue([SAVED]);
+		mocks.signIn.mockResolvedValue(
+			signInList(
+				signInAddress({
+					label: SAVED.label,
+					owner: { kind: "machine", uuid: DEBIAN.id },
+					auth: "none",
+					policy: null,
+				}),
+				// another machine's address of the same name is not this one
+				signInAddress({
+					id: "cccccccccccc",
+					label: SAVED.label,
+					owner: {
+						kind: "machine",
+						uuid: "00000000-0000-4000-8000-000000000000",
+					},
+				}),
+			),
+		);
+		renderBlock();
+		expect(
+			await screen.findByRole("button", { name: "No sign-in at neod" }),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "Sign in with neod" }),
+		).toBeNull();
+	});
+
+	it("asks and shows nothing new without app-login", async () => {
+		mocks.get.mockResolvedValue([SAVED]);
+		renderBlock();
+		await screen.findByText("http:3000");
+		expect(mocks.signIn).not.toHaveBeenCalled();
+		expect(
+			screen.queryByRole("button", { name: /sign-in|neod desktop/i }),
+		).toBeNull();
 	});
 
 	it("has no accessibility violations", async () => {

@@ -1,12 +1,21 @@
 import type { IncomingHttpHeaders } from "node:http";
+import type { Network } from "@neo/shared";
 import type { CheckResult } from "../desktop/grants.js";
 import { SVC_COOKIE } from "../gateway/caddy-config.js";
+import { LEADS_TO_HEADER, leadsTo } from "../gateway/leads-to.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
 import type { LoginClient } from "./clients.js";
-import { identityHeaders } from "./identity.js";
+import { mayOpen } from "./guest-access.js";
+import { headersOf, type PassPerson, personOf } from "./identity.js";
 import {
 	expiredPage,
+	framePage,
+	guestSignedOutPage,
 	heldPage,
 	loopPage,
+	noAccessPage,
+	notLoadedPage,
+	notOpenedPage,
 	oldBrowserPage,
 	type Page,
 	passkeyPage,
@@ -14,7 +23,9 @@ import {
 	signedOutPage,
 	signOutPage,
 } from "./pages.js";
+import { PASS_HEADER, signPass } from "./pass.js";
 import { pendingCookie, TOKEN } from "./pending.js";
+import { behindAccess } from "./public-rules.js";
 import {
 	BINDING_COOKIE,
 	clearCookie,
@@ -53,6 +64,8 @@ export interface GateAnswer {
 	status: number;
 	headers: Record<string, string | string[]>;
 	body?: string;
+	/** A page that may show inside any frame: it holds one link and nothing else. */
+	anyFrame?: boolean;
 }
 
 /** Refused inside a frame: the listener answers with its page that asks the neod desktop for a ticket. */
@@ -64,7 +77,7 @@ export interface FrameRefusal {
 
 export interface LoginGate {
 	/** Null: not a `login` address, the caller decides as for any other. */
-	check(request: CheckRequest): GateAnswer | FrameRefusal | null;
+	check(request: CheckRequest): Promise<GateAnswer | FrameRefusal | null>;
 	/** Null: no `login` address at this host. */
 	callback(request: GateRequest, query: unknown): GateAnswer | null;
 	logout(request: GateRequest): GateAnswer | null;
@@ -104,15 +117,6 @@ const text = (
 	body,
 });
 
-const page = (p: Page, cookies: string[] = []): GateAnswer => ({
-	status: p.status,
-	headers: {
-		"content-type": "text/html; charset=utf-8",
-		...(cookies.length > 0 ? { "set-cookie": cookies } : {}),
-	},
-	body: renderPage(p),
-});
-
 const redirect = (
 	status: 302 | 303,
 	location: string,
@@ -125,6 +129,18 @@ const redirect = (
 export function createGate(state: AppLoginState): LoginGate {
 	const panel = () => `https://${state.panelHost() ?? ""}/`;
 
+	/** A page as the app's host answers it: its footer names that host. */
+	const pageAt =
+		(host: string) =>
+		(p: Page, cookies: string[] = []): GateAnswer => ({
+			status: p.status,
+			headers: {
+				"content-type": "text/html; charset=utf-8",
+				...(cookies.length > 0 ? { "set-cookie": cookies } : {}),
+			},
+			body: renderPage(p, { host, version: state.version }),
+		});
+
 	/** The rules of the address on top of the grant's own. */
 	const ruleBroken = (
 		result: Extract<CheckResult, { ok: true }>,
@@ -134,12 +150,38 @@ export function createGate(state: AppLoginState): LoginGate {
 		if (!grant) return "no-grant";
 		if (grant.kind === "login" && grant.clientId !== client.id)
 			return "other-client";
+		// a guest signs in with a passkey and no other way, so only the owner is asked how: the sign-in, or the OK they gave
+		// the Assistant
 		if (
 			client.policy.require === "passkey" &&
-			!state.passkeyProven(grant.sessionId)
+			((grant.holder === "owner" && !state.passkeyProven(grant.sessionId)) ||
+				(grant.holder === "assistant" &&
+					!state.assistantProven(grant.sessionId)))
 		)
 			return "passkey-needed";
 		return null;
+	};
+
+	/** What the rules of an address let through without any sign-in, for anybody. */
+	const openToAll = (
+		request: CheckRequest,
+		{ policy }: LoginClient,
+		network: Network,
+	): boolean =>
+		(policy.skipLan &&
+			!policy.tellApp &&
+			network === "lan" &&
+			!fromAnotherSite(request)) ||
+		isOpenPath(policy.openPaths, request.uri);
+
+	/** For a guest who was not given this app: their own page, and the end of this one app's sign-in. */
+	const notTheirs = (app: string, host: string, personId: string): Page => {
+		const login = state.loginHost();
+		return noAccessPage(app, {
+			email: state.guests.get(personId)?.email ?? null,
+			apps: login ? `https://${login}/` : null,
+			out: `https://${host}/.well-known/neo-login/logout`,
+		});
 	};
 
 	const allow = (identity: Record<string, string> = {}): GateAnswer => ({
@@ -147,13 +189,53 @@ export function createGate(state: AppLoginState): LoginGate {
 		headers: identity,
 	});
 
+	/**
+	 * The headers and the pass. Everything about who gets in is decided before this; a pass that cannot be signed is left
+	 * out and never closes the app.
+	 */
+	const told = async (
+		person: PassPerson,
+		client: LoginClient,
+		ip: string,
+	): Promise<Record<string, string>> => {
+		const headers = headersOf(person);
+		try {
+			const key = await state.passKeys.signing();
+			const login = state.loginHost();
+			if (key && login) {
+				const pass = await signPass(key, {
+					person,
+					issuer: `https://${login}`,
+					audience: client.id,
+					now: state.clock(),
+				});
+				return { ...headers, [PASS_HEADER.toLowerCase()]: pass };
+			}
+		} catch {
+			// the same as no key
+		}
+		state.passMissing(client.id, ip);
+		return headers;
+	};
+
 	return {
-		check(request) {
+		async check(request) {
 			const address = state.addressAt(request.host);
 			if (!address) return null;
 			const { client, route } = address;
 			const { headers } = request;
+			const page = pageAt(request.host);
 			if (!client) return text(403, "Refused by neod");
+			const neod = otherNeodsOf(state.db, [route]).get(route.id);
+			// The route that asks says what it was built for. A route built for anything but what is at this host now lets
+			// nobody in, on whatever path and from whatever network.
+			if (
+				header(headers, LEADS_TO_HEADER.toLowerCase()) !==
+				leadsTo(client.id, route, neod)
+			) {
+				state.refuse("not-loaded", request.ip, client.id);
+				return page(notLoadedPage(client.name, request.host));
+			}
 			const network = state.network(headers, request.ip);
 			const result = state.grants.check({
 				cookie: header(headers, "cookie"),
@@ -169,12 +251,26 @@ export function createGate(state: AppLoginState): LoginGate {
 			let reason: string;
 			if (result.ok) {
 				const broken = ruleBroken(result, client);
-				if (broken === null) {
-					if (!client.policy.tellApp) return allow();
-					const identity = result.grant?.personId
-						? identityHeaders(state.db, result.grant.personId)
+				const grant = result.grant;
+				if (broken === null && grant) {
+					// asked at every request, whether or not the app is told who it is
+					if (
+						grant.holder === "guest" &&
+						!(grant.personId && mayOpen(state.db, grant.personId, route.owner))
+					) {
+						if (openToAll(request, client, network)) return allow();
+						state.refuse("not-shared", request.ip, client.id);
+						// no redirect, and the grant stays: given the app again, it opens without a new sign-in
+						return isPageView(request.method, headers)
+							? page(notTheirs(client.name, request.host, grant.personId ?? ""))
+							: text(403, "Refused by neod");
+					}
+					// another neod is told no name, whatever the rules say (`gateway/other-neod.ts`)
+					if (!client.policy.tellApp || neod !== undefined) return allow();
+					const person = grant.personId
+						? personOf(state.db, grant.personId, grant.holder)
 						: null;
-					if (!identity) return text(403, "Refused by neod");
+					if (!person) return text(403, "Refused by neod");
 					// an app that is reached past neod too could be told anything by anybody: whoever signed in hears why
 					const held = identityHeld(state.db, route.owner, client);
 					// an open path passes anyway, so there it passes without the name
@@ -182,35 +278,44 @@ export function createGate(state: AppLoginState): LoginGate {
 						return allow();
 					if (held) {
 						state.refuse("identity-held", request.ip, client.id);
-						return page(heldPage(client.name, request.host, held));
+						// which ports are open is the owner's business
+						return page(
+							grant.holder === "owner"
+								? heldPage(client.name, request.host, held, route.owner.kind)
+								: notOpenedPage(client.name, request.host),
+						);
 					}
-					return allow(identity);
+					return allow(await told(person, client, request.ip));
 				}
-				reason = broken;
+				reason = broken ?? "no-grant";
 			} else reason = result.reason;
 
 			// What needs no sign-in passes, and nobody is named.
-			const { policy } = client;
-			if (
-				policy.skipLan &&
-				!policy.tellApp &&
-				network === "lan" &&
-				!fromAnotherSite(request)
-			)
-				return allow();
-			if (isOpenPath(policy.openPaths, request.uri)) return allow();
+			if (openToAll(request, client, network)) return allow();
 
 			const clear = !result.ok && result.clearCookie;
 			const dead = clear ? [clearCookie(SVC_COOKIE)] : [];
 			if (reason.startsWith("fetch-metadata") || reason === "bad-request")
 				return text(403, "Refused by neod");
 			if (isInFrame(headers)) {
+				// a frame of another site never gets the cookie, so no ticket would help there: a link leads out of it
+				if (!result.ok && header(headers, "sec-fetch-site") === "cross-site")
+					return {
+						...page(
+							framePage(
+								client.name,
+								`https://${request.host}${returnPath(request.uri)}`,
+							),
+						),
+						anyFrame: true,
+					};
 				// a new ticket would not help where the passkey is what is missing: the frame says so and asks for none
 				if (reason === "passkey-needed")
 					return page({
 						...passkeyPage(client.name, request.host, panel()),
 						// the panel does not open inside its own frame
 						actions: [],
+						bare: true,
 					});
 				return { frame: true, reason, clearCookie: clear };
 			}
@@ -259,6 +364,7 @@ export function createGate(state: AppLoginState): LoginGate {
 			const address = state.addressAt(request.host);
 			if (!address) return null;
 			const { headers, host, ip } = request;
+			const page = pageAt(host);
 			if (!isPageView("GET", headers)) return text(401, SIGN_IN_AGAIN);
 			const id = one(query, "state");
 			const code = one(query, "code");
@@ -289,18 +395,37 @@ export function createGate(state: AppLoginState): LoginGate {
 			if (!found) return fail("address-changed", again);
 			if (state.network(headers, ip) !== value.network)
 				return fail("other-network", again);
-			if (!state.isLive(value.sessionId)) return fail("session-ended", again);
-			if (
-				found.client.policy.require === "passkey" &&
-				!state.passkeyProven(value.sessionId)
-			)
-				return page(passkeyPage(found.client.name, host, panel()));
-			const person = state.ownerPerson();
-			if (!person) return fail("no-person", again);
+			// who the code was made for is in the code: a guest is never taken for the owner
+			const { who } = value;
+			let personId: string;
+			let sessionEndsAt: number;
+			if (who.holder === "owner") {
+				if (!state.isLive(who.sessionId)) return fail("session-ended", again);
+				if (
+					found.client.policy.require === "passkey" &&
+					!state.passkeyProven(who.sessionId)
+				)
+					return page(passkeyPage(found.client.name, host, panel()));
+				const owner = state.ownerPerson();
+				if (!owner) return fail("no-person", again);
+				personId = owner;
+				sessionEndsAt = state.sessionEnds(who.sessionId) ?? 0;
+			} else {
+				if (!state.guestSessions.live(who.sessionId))
+					return fail("session-ended", again);
+				if (!mayOpen(state.db, who.personId, found.route.owner))
+					return page(
+						notTheirs(found.client.name, host, who.personId),
+						own ? [clearCookie(cookie)] : [],
+					);
+				personId = who.personId;
+				sessionEndsAt = state.guestSessionEnds(who.sessionId) ?? 0;
+			}
 			const result = state.grants.issueLogin({
-				personId: person,
-				sessionId: value.sessionId,
-				sessionEndsAt: state.sessionEnds(value.sessionId) ?? 0,
+				holder: who.holder,
+				personId,
+				sessionId: who.sessionId,
+				sessionEndsAt,
 				routeId: found.route.id,
 				clientId: found.client.id,
 				network: value.network,
@@ -321,16 +446,22 @@ export function createGate(state: AppLoginState): LoginGate {
 			if (!isPageView("GET", request.headers))
 				return text(403, "Refused by neod");
 			const name = address.client?.name ?? "the app";
+			const page = pageAt(request.host);
 			// a link somewhere else signs nobody out either: it leads to a page that asks
 			const site = header(request.headers, "sec-fetch-site");
 			if (site !== undefined && site !== "same-origin" && site !== "none")
 				return page(signOutPage(name, request.host));
 			const grant = cookieOf(request.headers, SVC_COOKIE);
-			if (grant !== null) state.grants.revoke(grant, request.host);
-			return page(signedOutPage(name, request.host), [
-				clearCookie(SVC_COOKIE),
-				clearCookie(ROUND_COOKIE),
-			]);
+			const holder =
+				grant === null ? null : state.grants.revoke(grant, request.host);
+			const login = state.loginHost();
+			const access = behindAccess(state.db);
+			return page(
+				holder === "guest" && login
+					? guestSignedOutPage(name, request.host, login, access)
+					: signedOutPage(name, request.host, null, access),
+				[clearCookie(SVC_COOKIE), clearCookie(ROUND_COOKIE)],
+			);
 		},
 	};
 }

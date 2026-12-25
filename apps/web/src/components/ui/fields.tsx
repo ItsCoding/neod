@@ -3,6 +3,8 @@ import {
 	type ComponentProps,
 	type CSSProperties,
 	type ReactNode,
+	useEffect,
+	useId,
 	useState,
 } from "react";
 import { Icon, type IconName } from "@/components/icons";
@@ -27,6 +29,24 @@ export function Field({
 	className?: string;
 	children: ReactNode;
 }) {
+	const errorId = useId();
+	// The control may sit inside wrappers of the caller, so it is found by the id the label names. After every render: a
+	// control that was drawn again is described again. Only the error's own id is added and taken back.
+	useEffect(() => {
+		const control =
+			error && htmlFor ? document.getElementById(htmlFor) : undefined;
+		if (!control) return;
+		const others = () =>
+			(control.getAttribute("aria-describedby") ?? "")
+				.split(" ")
+				.filter((id) => id !== "" && id !== errorId);
+		control.setAttribute("aria-describedby", [...others(), errorId].join(" "));
+		return () => {
+			const rest = others().join(" ");
+			if (rest) control.setAttribute("aria-describedby", rest);
+			else control.removeAttribute("aria-describedby");
+		};
+	});
 	return (
 		<div className={clsx("field", className)}>
 			{label ? (
@@ -37,7 +57,7 @@ export function Field({
 			) : null}
 			{children}
 			{error ? (
-				<div className="err">
+				<div className="err" id={errorId} role="alert">
 					<Icon name="alert-circle" size="sm" />
 					{error}
 				</div>
@@ -202,12 +222,15 @@ export const Radio = (props: Omit<ComponentProps<typeof Choice>, "kind">) => (
 /** Selectable cards (radio group), e.g. stack source: inline / directory / git. */
 export function RadioCards({
 	name,
+	label,
 	options,
 	value,
 	defaultValue,
 	onValueChange,
 }: {
 	name: string;
+	/** The group's accessible name, where no heading stands above it. */
+	label?: string;
 	options: {
 		value: string;
 		title: string;
@@ -225,7 +248,7 @@ export function RadioCards({
 		onValueChange,
 	);
 	return (
-		<div className="rcards" role="radiogroup">
+		<div className="rcards" role="radiogroup" aria-label={label}>
 			{options.map((o) => (
 				<label className="rcard" key={o.value}>
 					<input

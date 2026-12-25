@@ -12,10 +12,13 @@ import {
 import { and, eq } from "drizzle-orm";
 import {
 	closeOpenings,
+	endLeaves,
 	ensureClient,
 	forgetPortsWord,
 	nameClient,
+	renewClient,
 } from "../app-login/clients.js";
+import { GUESTS_GET_IN, guestsWithAccess } from "../app-login/guest-access.js";
 import type { Db } from "../db/open.js";
 import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
 
@@ -130,9 +133,57 @@ export function assertStaysProtected(
 	if (stored === "login" && wanted !== undefined && wanted !== "login")
 		throw new NeoError(
 			"INVALID",
-			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it with network.gateway.route.set (widen: true, your password), or on the server `sudo neo gateway route-auth <label> none` opens it.",
+			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Reload neod and change it under Sign-in, which is there while the feature app-login is on, or on the server `sudo neo gateway route-auth <label> none` opens it.",
 		);
 }
+
+/** Whether guests who were given a desktop-only address get in by this switch. */
+const letsGuestsIn = (
+	db: Db,
+	owner: RouteOwner,
+	stored: string | undefined,
+	wanted: RouteAuth | undefined,
+) => stored === "neo" && wanted === "login" && guestsWithAccess(db, owner) > 0;
+
+/**
+ * A desktop-only address that guests were given does not take a sign-in by the way either: that would let them in. The
+ * store's own guard, for a call that asked nobody.
+ */
+export function assertNoGuestsLetIn(
+	db: Db,
+	owner: RouteOwner,
+	stored: string,
+	wanted: RouteAuth | undefined,
+): void {
+	if (letsGuestsIn(db, owner, stored, wanted))
+		throw new NeoError(
+			"INVALID",
+			`Not done from here: ${GUESTS_GET_IN}. Reload neod and change it under Sign-in, which is there while the feature app-login is on; without it, \`sudo neo app-login guest take\` takes their access on the server.`,
+		);
+}
+
+/** The same as an opening, for a call that says it and asks for the password; null: nobody new gets in. */
+export function guestsOpening(
+	db: Db,
+	route: Pick<GatewayRoute, "owner" | "label">,
+	stored: string | undefined,
+	wanted: RouteAuth | undefined,
+): Opening | null {
+	if (!letsGuestsIn(db, route.owner, stored, wanted)) return null;
+	return {
+		what: `With the sign-in of ${route.label}, ${GUESTS_GET_IN}`,
+		label: route.label,
+		instead: "leave it in the neod desktop only",
+	};
+}
+
+/** Several openings of one change as one: a refusal names all of them, and one password covers them. */
+export const together = (
+	openings: readonly [Opening, ...Opening[]],
+): Opening => ({
+	...openings[0],
+	what: openings.map((opening) => opening.what).join(". "),
+});
 
 /** A call that would open, beside it, what an address asks sign-in for. */
 export interface Opening {
@@ -140,14 +191,29 @@ export interface Opening {
 	what: string;
 	/** The label of the protected address. */
 	label: string;
+	/** What to do instead where the call cannot carry the password step; default: `openFirst(label)`. */
+	instead?: string;
+	/** The same for a refusal that was given no step to ask, where `openFirst(label)` would not be the way. */
+	refusal?: string;
 }
 
 /** The owner's password step for such a call: it throws when the call may not go on. */
 export type AllowOpening = (opening: Opening) => void;
 
-/** The way that works where a call cannot carry the password step. */
+/** The way that works where a call cannot carry the password step; the panel has its page only with app-login on. */
 export const openFirst = (label: string) =>
-	`open ${label} itself first with \`sudo neo gateway route-auth ${label} none\` on the server`;
+	`open ${label} itself first under its Sign-in settings (there while the feature app-login is on), or with \`sudo neo gateway route-auth ${label} none\` on the server`;
+
+/** One password covers every opening of one change: a confirmation counts once, so it is asked for once. */
+export function askedOnce(allow?: AllowOpening): AllowOpening | undefined {
+	if (!allow) return undefined;
+	let asked = false;
+	return (opening) => {
+		if (asked) return;
+		allow(opening);
+		asked = true;
+	};
+}
 
 /** Throws unless there is nothing to open or the call may. Without `allow` a call may not. */
 export function assertOpeningAllowed(
@@ -158,7 +224,7 @@ export function assertOpeningAllowed(
 	if (!allow)
 		throw new NeoError(
 			"INVALID",
-			`${opening.what}. That is not done from here: ${openFirst(opening.label)}.`,
+			`${opening.what}. That is not done from here: ${opening.refusal ?? openFirst(opening.label)}.`,
 		);
 	allow(opening);
 }
@@ -247,7 +313,16 @@ export class RouteStore {
 		upstream: RouteUpstream;
 		access: RouteAccess;
 		auth?: RouteAuth;
+		/** The caller knows that the address leads to something else now (a custom app given another origin). */
+		elsewhere?: boolean;
+		/** A sign-in that lets guests in was asked about by the caller. */
+		guestsAsked?: boolean;
 	}): GatewayRoute {
+		// one transaction: a new id for the passes of an address is never there without what it is for
+		return this.db.$client.transaction(() => this.#put(input))();
+	}
+
+	#put(input: Parameters<RouteStore["put"]>[0]): GatewayRoute {
 		const ref = ownerRefOf(input.owner);
 		const slot = ownerSlotOf(input.owner);
 		const taken = this.db
@@ -284,10 +359,22 @@ export class RouteStore {
 			.get();
 		if (existing) {
 			assertStaysProtected(existing.auth, wanted);
+			if (!input.guestsAsked)
+				assertNoGuestsLetIn(this.db, input.owner, existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
 			const was = RouteUpstream.safeParse(existing.upstream);
 			if (!was.success || placeOf(was.data) !== placeOf(input.upstream))
 				forgetPortsWord(this.db, input.owner.kind, ref, slot);
+			// A machine that only got another address is the same app; on another port it is another one. A stack's
+			// upstream is its container's address, so its moves are seen where its names are changed.
+			const otherPort =
+				input.owner.kind === "machine" &&
+				(!was.success ||
+					!("port" in was.data) ||
+					!("port" in input.upstream) ||
+					was.data.port !== input.upstream.port);
+			if (input.elsewhere || otherPort)
+				renewClient(this.db, input.owner.kind, ref, slot, this.clock);
 			if (existing.label !== input.label)
 				nameClient(this.db, input.owner, input.label);
 			this.db
@@ -338,6 +425,13 @@ export class RouteStore {
 			return;
 		}
 		closeOpenings(this.db, this.clock(), owner);
+		endLeaves(
+			this.db,
+			this.clock(),
+			owner.kind,
+			ownerRefOf(owner),
+			ownerSlotOf(owner),
+		);
 		// each value of `auth` keeps the grants it asks for, and no other
 		this.db
 			.delete(appGrant)
@@ -351,11 +445,26 @@ export class RouteStore {
 
 	/**
 	 * Changes only who may open a route. NOT_FOUND when there is no such route. `widen`: the caller may take it off `login`.
+	 * `guestsAsked`: a sign-in that lets guests in was asked about.
 	 */
 	setAuth(
 		id: string,
 		auth: RouteAuth,
-		{ widen = false }: { widen?: boolean } = {},
+		options: { widen?: boolean; guestsAsked?: boolean } = {},
+	): GatewayRoute {
+		// one transaction: what the old value opened is never left behind by a change that was made
+		return this.db.$client.transaction(() =>
+			this.#setAuth(id, auth, options),
+		)();
+	}
+
+	#setAuth(
+		id: string,
+		auth: RouteAuth,
+		{
+			widen = false,
+			guestsAsked = false,
+		}: { widen?: boolean; guestsAsked?: boolean },
 	): GatewayRoute {
 		const existing = this.db
 			.select()
@@ -368,7 +477,11 @@ export class RouteStore {
 				"INVALID",
 				"The VS Code server is only reachable through the neod desktop; that cannot be changed",
 			);
-		if (!widen) assertStaysProtected(existing.auth, auth);
+		if (!widen) {
+			assertStaysProtected(existing.auth, auth);
+			if (!guestsAsked)
+				assertNoGuestsLetIn(this.db, ownerOfRow(existing), existing.auth, auth);
+		}
 		const updatedAt = this.clock();
 		this.db
 			.update(gatewayRoute)
@@ -382,7 +495,27 @@ export class RouteStore {
 
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
 	remove(owner: RouteOwner): boolean {
+		return this.db.$client.transaction(() => this.#remove(owner))();
+	}
+
+	#remove(owner: RouteOwner): boolean {
+		endLeaves(
+			this.db,
+			this.clock(),
+			owner.kind,
+			ownerRefOf(owner),
+			ownerSlotOf(owner),
+		);
 		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
+		// What comes under this owner next is another address. A stack's route also goes while its name is switched off.
+		if (owner.kind === "machine" || owner.kind === "app")
+			renewClient(
+				this.db,
+				owner.kind,
+				ownerRefOf(owner),
+				ownerSlotOf(owner),
+				this.clock,
+			);
 		const result = this.db
 			.delete(gatewayRoute)
 			.where(
@@ -398,7 +531,14 @@ export class RouteStore {
 
 	/** Removes every route of one owner, whatever its slot; returns how many. */
 	removeAll(kind: RouteOwner["kind"], ref: string): number {
+		return this.db.$client.transaction(() => this.#removeAll(kind, ref))();
+	}
+
+	#removeAll(kind: RouteOwner["kind"], ref: string): number {
+		endLeaves(this.db, this.clock(), kind, ref);
 		forgetPortsWord(this.db, kind, ref);
+		if (kind === "machine")
+			renewClient(this.db, kind, ref, undefined, this.clock);
 		return this.db
 			.delete(gatewayRoute)
 			.where(

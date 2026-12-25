@@ -1,5 +1,8 @@
 import { NeoError } from "@neo/shared";
-import { COPIED_HEADERS } from "../app-login/identity.js";
+import {
+	COPIED_HEADERS,
+	PUBLIC_COPIED_HEADERS,
+} from "../app-login/identity.js";
 import { SVC_AUTH_DEFAULT_SOCKET } from "./caddy-config.js";
 import { pagePlaceholders } from "./pages.js";
 
@@ -85,6 +88,34 @@ export const FORWARD_AUTH_PLACEHOLDERS: readonly AllowedPlaceholder[] = [
 	}),
 ];
 
+/**
+ * The subrequest of a checked public address (tunnel server): what it was asked with, and what is copied to the app from
+ * a 2xx answer. `X-Forwarded-For` and `-Host` are allowed like those of every tunnel proxy.
+ */
+const CHECK_PROXY =
+	"apps.http.servers.tunnel.routes.*.handle.*[handler=reverse_proxy]";
+const PUBLIC_CHECK_PLACEHOLDERS: readonly AllowedPlaceholder[] = [
+	{
+		path: `${CHECK_PROXY}.headers.request.set.X-Forwarded-Method.*`,
+		value: "{http.request.method}",
+	},
+	{
+		path: `${CHECK_PROXY}.headers.request.set.X-Neo-Uri.*`,
+		value: "{http.request.uri}",
+	},
+	...PUBLIC_COPIED_HEADERS.flatMap((name): AllowedPlaceholder[] => {
+		const copy = `${CHECK_PROXY}.handle_response.*.routes.*`;
+		const value = `{http.reverse_proxy.header.${name}}`;
+		return [
+			{ path: `${copy}.match.*.not.*.vars`, value, key: true },
+			{
+				path: `${copy}.handle.*[handler=headers].request.set.${name}.*`,
+				value,
+			},
+		];
+	}),
+];
+
 /** The gate of a sleeping stack (caddy-sleep.ts): in a subroute switched by the marker file, on a route of its own or in route 1 of a desktop-only `subroute`. */
 const SLEEP_GATE_PLACEHOLDERS: readonly AllowedPlaceholder[] = [
 	"apps.http.servers.*.routes.*.handle.*[handler=subroute].routes.0.handle.*[handler=reverse_proxy]",
@@ -119,6 +150,7 @@ export const caddyPlaceholders = (
 	{ path: TUNNEL_FORWARDED_HOST, value: "{http.request.host}" },
 	...FORWARD_AUTH_PLACEHOLDERS,
 	...SLEEP_GATE_PLACEHOLDERS,
+	...PUBLIC_CHECK_PLACEHOLDERS,
 	// the fallback pages: the host and the status of the request, inside the fixed body of a page (pages.ts)
 	...pagePlaceholders(svcAuthSocket, signInSocket),
 ];

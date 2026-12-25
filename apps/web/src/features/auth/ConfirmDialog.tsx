@@ -50,7 +50,11 @@ export class ConfirmCancelledError extends Error {
 }
 
 /** What the confirmation is for: the changes it lets through, one sentence each, listed in the dialog. */
-export type ConfirmOptions = { summary?: readonly string[] };
+export type ConfirmOptions = {
+	summary?: readonly string[];
+	/** The call takes a passkey: no password is offered. */
+	passkeyOnly?: boolean;
+};
 
 type ConfirmApi = {
 	requestConfirm: (options?: ConfirmOptions) => Promise<void>;
@@ -81,10 +85,12 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 	const waiter = useRef<Waiter | null>(null);
 	const [open, setOpen] = useState(false);
 	const [summary, setSummary] = useState<readonly string[]>([]);
+	const [passkeyOnly, setPasskeyOnly] = useState(false);
 
 	const requestConfirm = useCallback((options?: ConfirmOptions) => {
 		if (!waiter.current) {
 			setSummary(mergeLines([], options?.summary));
+			setPasskeyOnly(options?.passkeyOnly === true);
 			let resolve!: () => void;
 			let reject!: (cause: Error) => void;
 			const promise = new Promise<void>((res, rej) => {
@@ -96,6 +102,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 			return promise;
 		}
 		// One confirmation lets every waiting caller through: the dialog lists what each of them asked for.
+		if (options?.passkeyOnly) setPasskeyOnly(true);
 		const more = options?.summary;
 		if (more?.length) setSummary((have) => mergeLines(have, more));
 		return waiter.current.promise;
@@ -117,6 +124,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
 			{open ? (
 				<ConfirmForm
 					summary={summary}
+					passkeyOnly={passkeyOnly}
 					onDone={() => settle()}
 					onCancel={() => settle(new ConfirmCancelledError())}
 				/>
@@ -133,10 +141,12 @@ export function useConfirm(): ConfirmApi {
 
 function ConfirmForm({
 	summary,
+	passkeyOnly,
 	onDone,
 	onCancel,
 }: {
 	summary: readonly string[];
+	passkeyOnly: boolean;
 	onDone: () => void;
 	onCancel: () => void;
 }) {
@@ -157,8 +167,8 @@ function ConfirmForm({
 	}, []);
 	const passkeys = auth.data?.passkeys;
 	const passkeyHere = passkeyWorksHere(passkeys);
-	// Password and code are off on the session's network: only a passkey confirms (D4).
-	const passwordOff = passkeys?.passwordOff === true;
+	// Password and code are off on the session's network (D4), or this call takes a passkey: only a passkey confirms.
+	const passwordOff = passkeys?.passwordOff === true || passkeyOnly;
 	const withCode = passkeyHere && passkeys?.withCode === true;
 	const [password, setPassword] = useState("");
 	const [code, setCode] = useState("");
@@ -207,15 +217,17 @@ function ConfirmForm({
 			onOpenChange={(open) => !open && onCancel()}
 			title="Confirm it's you"
 			subtitle={
-				passwordOff
-					? passkeys?.passwordless
-						? PASSWORDLESS_CONFIRM
-						: PASSKEY_ONLY_CONFIRM(auth.data?.network ?? "lan")
-					: passkeyHere
-						? CONFIRM_WITH_PASSKEY
-						: needsCode
-							? CONFIRM_MESSAGE
-							: "Confirm with your password."
+				passkeyOnly
+					? "This one takes a passkey."
+					: passwordOff
+						? passkeys?.passwordless
+							? PASSWORDLESS_CONFIRM
+							: PASSKEY_ONLY_CONFIRM(auth.data?.network ?? "lan")
+						: passkeyHere
+							? CONFIRM_WITH_PASSKEY
+							: needsCode
+								? CONFIRM_MESSAGE
+								: "Confirm with your password."
 			}
 			icon="shield"
 			size="sm"

@@ -18,8 +18,9 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
+import { addedPeople } from "../cloudflare/more-people.js";
 import type { Context } from "../context.js";
-import { authedProcedure, router } from "../trpc.js";
+import { authedProcedure, consumeConfirmation, router } from "../trpc.js";
 import { Ok } from "./stub.js";
 
 // Settings > Cloudflare (3.11, 3.12). The management token and the panel gate need a signed-in session. The token never
@@ -120,10 +121,17 @@ export const cloudflareRouter = router({
 			),
 	}),
 
+	/** An e-mail added to the list of a panel that is published takes the password: more people get to it. */
 	panel: authedProcedure
 		.input(PanelPublishInput)
 		.output(CloudflareStatus)
-		.mutation(({ ctx, input }) => cloudflareOf(ctx).panel(input)),
+		.mutation(async ({ ctx, input }) => {
+			const service = cloudflareOf(ctx);
+			const now = input.enabled ? (await service.status()).panel : null;
+			if (now?.enabled && addedPeople(now.emails, input.emails).length > 0)
+				consumeConfirmation(ctx);
+			return service.panel(input);
+		}),
 
 	// Every public name; a machine name whose machine is not found comes with `orphan: true`.
 	hostnames: authedProcedure

@@ -18,7 +18,13 @@ export const OTHER_NETWORK = (network: Network): string =>
 	`Sign in again: you are on ${NETWORK_TEXT[network]} now.`;
 
 export const PRESS_BUTTON = "Press the host's power button briefly.";
-export const RUN_CLI = "Run sudo neo device approve on the host.";
+export const RUN_CLI =
+	"Run this command on the host, with the code of this page.";
+/** Under the button: a press approves nothing while a second device has asked. */
+export const BUTTON_QUIET =
+	"If a press does nothing, another device asked too: use the command.";
+export const APPROVAL_BUSY =
+	"Another device is waiting for approval. Try again in two minutes.";
 export const APPROVAL_TIMEOUT = "The approval timed out. Sign in again.";
 
 /** A critical call (set up 2FA, save the access policy, create an API token) needs the password and a code first. */
@@ -28,7 +34,7 @@ export const TOKEN_NEEDS_SESSION = "Sign in to neod to use this token.";
 export const CODE_LEVEL_GONE =
 	"Full + 2FA code is gone: sign-in now asks for 2FA.";
 export const NO_POWER_BUTTON =
-	"No power button found. Approve new devices with sudo neo device approve.";
+	"No power button found. Approve new devices with sudo neo device approve <code>, with the code the waiting page shows.";
 
 /** What `auth.login` and `auth.loginTotp` answer. */
 export type LoginAnswer =
@@ -38,6 +44,8 @@ export type LoginAnswer =
 			kind: "approval";
 			challenge: string;
 			via: "button" | "cli";
+			/** Shown on the waiting page: `neo device approve <code>` approves this device and no other. */
+			code: string;
 			/** Epoch ms at which the waiting approval ends. */
 			expiresAt: number;
 	  };

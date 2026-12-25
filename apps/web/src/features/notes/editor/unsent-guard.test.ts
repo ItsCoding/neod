@@ -8,8 +8,11 @@ import { type Backoff, NotesProvider } from "./collab";
 import { FakeNotesServer } from "./test-socket";
 import {
 	onlyInWindow,
+	sendKept,
 	setPlace,
+	stopSender,
 	stopSenders,
+	takesNoChanges,
 	unsentRecords,
 	unsentText,
 } from "./unsent";
@@ -128,6 +131,21 @@ function restored(state: Uint8Array) {
 }
 
 describe("the kept copy", () => {
+	it("takes back its view-only mark when the sender of a closed page gives up", async () => {
+		server = serverWith("Keep");
+		server.viewOnly = true;
+		const tab = await open();
+		tab.type(" typed");
+		await wait(500);
+		tab.kill();
+		sendKept(NOTE, { createSocket: server.createSocket, backoff: FAST });
+		await wait();
+		expect(takesNoChanges(NOTE)).toBe(true);
+		stopSender(NOTE);
+		expect(takesNoChanges(NOTE)).toBe(false);
+		expect(unsentText(NOTE)).toBe("typed");
+	});
+
 	it("removes a copy of the old form, which held the whole page", () => {
 		localStorage.setItem(
 			"neo.notes.unsent.n00000000001.old",
@@ -202,6 +220,60 @@ describe("the kept copy", () => {
 		expect(textOf(server.doc)).toBe("Keep");
 		expect(unsentRecords(NOTE)).toMatchObject([{ stale: true }]);
 		expect(unsentText(NOTE)).toBe("typed offline");
+	});
+
+	it("does not take away a line that somebody wrote into after it was removed here", async () => {
+		server = serverWith("Keep", "shopping");
+		const tab = await open();
+		lose();
+		act(() => root(tab.doc).delete(1, 1));
+		await wait(500);
+		tab.kill();
+		const line = blocks(server.doc)[1] as Y.XmlText;
+		line.insert(line.length, ": bread");
+		server.reachable = true;
+		await open();
+		await wait();
+		expect(textOf(server.doc)).toBe("Keep\nshopping: bread");
+		// told, not silent
+		expect(unsentRecords(NOTE)).toMatchObject([{ stale: true, cut: true }]);
+	});
+
+	it("sends a kept copy as an exchange, not as typing: the server then keeps a version of a line it takes away", async () => {
+		server = serverWith("Keep", "shopping");
+		const tab = await open();
+		lose();
+		act(() => root(tab.doc).delete(1, 1));
+		await wait(500);
+		tab.kill();
+		const types: number[] = [];
+		const receive = server.receive.bind(server);
+		vi.spyOn(server, "receive").mockImplementation((socket, data) => {
+			// sync messages that change the page: a step 2 (1) or an update (2)
+			if (data[0] === 0 && data[1] !== 0) types.push(data[1] as number);
+			receive(socket, data);
+		});
+		server.reachable = true;
+		// as a real server: its own question comes before the answer to ours, so the copy goes in after the exchange
+		server.latency = 10;
+		await open();
+		await wait();
+		expect(textOf(server.doc)).toBe("Keep");
+		expect(new Set(types)).toEqual(new Set([1]));
+	});
+
+	it("removes a line that is as it was when it was removed here", async () => {
+		server = serverWith("Keep", "shopping");
+		const tab = await open();
+		lose();
+		act(() => root(tab.doc).delete(1, 1));
+		await wait(500);
+		tab.kill();
+		server.reachable = true;
+		await open();
+		await wait();
+		expect(textOf(server.doc)).toBe("Keep");
+		expect(unsentRecords(NOTE)).toEqual([]);
 	});
 
 	it("keeps the words when the block goes while the tab is still open", async () => {
@@ -357,7 +429,10 @@ describe("the kept copy", () => {
 					look();
 					// A deletion goes with the database that took it: what a tab still holds as not sent comes back with it.
 					const now = textOf(server.doc);
-					for (const record of unsentRecords(NOTE))
+					for (const record of unsentRecords(NOTE).filter(
+						// (one marked like this is never sent again)
+						(r) => !r.stale && !r.refused,
+					))
 						for (const letter of record.text)
 							if (had.has(letter) && !now.includes(letter)) brought.add(letter);
 					for (const one of tabs) one.kill();

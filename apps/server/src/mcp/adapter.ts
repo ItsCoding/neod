@@ -30,13 +30,18 @@ import { appRouter } from "../routers/index.js";
 // token. A token has a risk ceiling; every call is judged on its parsed input against it, fails closed on anything it does not know,
 // and runs the tool with a token `ToolCtx` whose router caller is the owner's, so every guard of the routers still applies.
 
-/** The tools that only make sense in a chat, never offered over MCP (spec 4.3): memory, the web gate, and the computer toolset. */
+/**
+ * The tools that only make sense in a chat, never offered over MCP (spec 4.3): memory, the web gate, the computer toolset, and
+ * the use of an app the owner allowed for one conversation.
+ */
 export const MCP_EXCLUDED: readonly string[] = [
 	"memory_remember",
 	"memory_forget",
 	"web_access",
 	"computer",
 	"machine_use",
+	"app_list",
+	"app_request",
 ];
 
 /**

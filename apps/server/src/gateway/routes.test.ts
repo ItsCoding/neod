@@ -343,3 +343,68 @@ describe("RouteStore and an address that asks for sign-in with neod", () => {
 		});
 	});
 });
+
+describe("a change to an address is written whole or not at all", () => {
+	const LOGIN = DEFAULT_LOGIN_POLICY;
+	const owner = { kind: "machine", uuid: UUID, slot: "x" } as const;
+
+	/** A machine's address with sign-in; the database refuses `what` from here on, as a crash at that point would. */
+	function broken(what: string) {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		cleanup.push(() => db.$client.close());
+		const routes = new RouteStore(db, () => 1_800_000_000_000);
+		const { id } = routes.put({
+			owner,
+			label: "dev",
+			upstream: UPSTREAM,
+			access: ACCESS,
+			auth: "login",
+		});
+		saveClient(db, 1, owner, {
+			name: "dev",
+			policy: { ...LOGIN, skipLan: true },
+			enabled: true,
+		});
+		const client = () => clientOf(db, owner);
+		const before = { id: client()?.id, routes: routes.list() };
+		db.$client.exec(
+			`create trigger crash before ${what} begin select raise(abort, 'crash'); end`,
+		);
+		return { db, routes, id, client, before };
+	}
+
+	test("a moved address and the new id of its passes", () => {
+		const w = broken("update on gateway_route");
+		expect(() =>
+			w.routes.put({
+				owner,
+				label: "dev",
+				upstream: { ...UPSTREAM, port: 4000 },
+				access: ACCESS,
+			}),
+		).toThrow("crash");
+		expect(w.client()?.id).toBe(w.before.id);
+		expect(w.routes.list()).toEqual(w.before.routes);
+	});
+
+	test("a removed address", () => {
+		for (const remove of [
+			(r: RouteStore) => r.remove(owner),
+			(r: RouteStore) => r.removeAll("machine", UUID),
+		]) {
+			const w = broken("delete on gateway_route");
+			expect(() => remove(w.routes)).toThrow("crash");
+			expect(w.client()?.id).toBe(w.before.id);
+		}
+	});
+
+	test("who may open it, and what the old value opened", () => {
+		const w = broken("update on app_client");
+		expect(() => w.routes.setAuth(w.id, "neo", { widen: true })).toThrow(
+			"crash",
+		);
+		expect(w.routes.list()).toEqual(w.before.routes);
+		expect(w.client()?.policy.skipLan).toBe(true);
+	});
+});

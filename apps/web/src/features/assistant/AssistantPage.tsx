@@ -25,6 +25,7 @@ import {
 } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useKeepMounted, useWindow } from "@/lib/window";
+import { AppAccessBanner } from "./AppAccessBanner";
 import { useWaitingFiles } from "./Attachments";
 import {
 	type AssistantApi,
@@ -128,6 +129,7 @@ const PANE_TITLES: Record<PaneName, string> = {
 	memory: "Memory",
 	rules: "House rules",
 	settings: "Settings",
+	apps: "Access to apps",
 };
 
 /** The Assistant: chat rail, header, thread, prompt bar, banners, console slot and panes slot. The same component serves the Desktop window and the classic page. */
@@ -750,6 +752,7 @@ function AssistantView(
 					onDismiss={(key) => setDismissed((set) => new Set(set).add(key))}
 					onOpenSettings={() => changePane("settings")}
 				/>
+				<AppAccessBanner chatId={chatId} />
 				{notice ? (
 					<div className="asst-bn is-warn" role="alert">
 						<Icon name="alert-circle" />

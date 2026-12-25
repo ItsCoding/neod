@@ -67,8 +67,10 @@ const registryOf = (...tools: ToolDef<unknown>[]) => {
 };
 
 describe("the exclusion list", () => {
-	test("is the five chat-only tools of the spec", () => {
+	test("is the chat-only tools: memory, the web, the computer and a leave for one app", () => {
 		expect([...MCP_EXCLUDED].sort()).toEqual([
+			"app_list",
+			"app_request",
 			"computer",
 			"machine_use",
 			"memory_forget",
@@ -99,6 +101,7 @@ describe("the exclusion list", () => {
 		const registry = createRegistry();
 		const shellGate = async () => undefined;
 		const deps = {
+			appLogin: true,
 			db: {},
 			shellGate,
 			vm: { driver: {}, shellGate },
@@ -906,6 +909,7 @@ const realRegistry = () => {
 		shellGate,
 		vm: { driver: {}, shellGate },
 		apps: { appOfDevName: () => null },
+		appLogin: true,
 	};
 	registerToolModules(registry, deps, toolModules);
 	registerToolModules(registry, deps, [
@@ -1854,6 +1858,8 @@ describe("tokenToolCtx", () => {
 // ---- the real registry, pinned (see the test above) ----
 
 const EXCLUDED_IN_REAL_REGISTRY: string[] = [
+	"app_list",
+	"app_request",
 	"computer",
 	"machine_use",
 	"machine_wait",
@@ -1863,6 +1869,7 @@ const EXCLUDED_IN_REAL_REGISTRY: string[] = [
 ];
 const OFFERED: string[] = [
 	"activity_query",
+	"app_signin_on",
 	"attention_list",
 	"backups_status",
 	"container_logs",

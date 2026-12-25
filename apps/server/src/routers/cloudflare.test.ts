@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
@@ -96,6 +96,38 @@ describe("cloudflare router (3.11)", () => {
 		).rejects.toMatchObject({ cause: { code: "FORBIDDEN" } });
 		expect(await caller().cloudflare.config()).toEqual({ ingress: [] });
 		expect(await caller().cloudflare.hostnames()).toEqual([]);
+	});
+
+	test("more people for a published panel take the password, fewer do not", async () => {
+		const now = await service.status();
+		vi.spyOn(service, "status").mockResolvedValue({
+			...now,
+			panel: { ...now.panel, enabled: true, emails: ["a@example.com"] },
+		});
+		const published = vi.spyOn(service, "panel").mockResolvedValue(now);
+		let confirmed = false;
+		const c = ctx();
+		(c.deps.auth as unknown as { consumeCritical(): void }).consumeCritical =
+			() => {
+				if (!confirmed) throw new Error("Confirm with your password");
+				confirmed = false;
+			};
+		const change = (...emails: string[]) =>
+			caller(c).cloudflare.panel({
+				enabled: true,
+				label: "dev-host",
+				zone: "example.test",
+				emails,
+			});
+		await expect(change("a@example.com", "b@example.com")).rejects.toThrow(
+			/password/,
+		);
+		expect(published).not.toHaveBeenCalled();
+		confirmed = true;
+		await change("a@example.com", "b@example.com");
+		expect(confirmed).toBe(false);
+		await change("A@example.com");
+		expect(published).toHaveBeenCalledTimes(2);
 	});
 
 	test("status shows the last four characters of the token and the session duration, never the token (3.17)", async () => {

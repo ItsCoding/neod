@@ -1,0 +1,225 @@
+/* Who may open an address: the pieces of the approved screens that the shared components do not have. */
+
+.al-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.al-badges button.badge {
+	font-family: inherit;
+	cursor: pointer;
+}
+.al-badges button.badge:hover {
+	filter: brightness(1.15);
+}
+.al-badges + .dkr-int-kv {
+	margin-top: 10px;
+}
+/* the choices of who gets in stand one below the other, each with room for its mark */
+.al-tab .rcards {
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+}
+.al-tab .rcard {
+	align-items: center;
+	padding-right: 40px;
+}
+.al-note {
+	color: var(--fg-3);
+	font-size: 12px;
+	line-height: 1.5;
+}
+.al-gap {
+	margin-top: 4px;
+}
+.al-gap-l {
+	margin-top: 8px;
+}
+.al-first {
+	margin-bottom: 12px;
+}
+.al-block {
+	margin-top: 16px;
+}
+.al-h3 {
+	margin: 0 0 6px;
+	font-size: 13px;
+	font-weight: 600;
+}
+.al-h3-next {
+	margin-top: 12px;
+}
+.al-link {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+.al-line {
+	display: block;
+}
+.al-line + .al-line {
+	margin-top: 8px;
+}
+.al-tick {
+	display: block;
+	margin-top: 8px;
+}
+.al-tab strong {
+	color: var(--fg);
+	font-weight: 600;
+}
+/* a long host, path or button label must not push the dialog wider than the phone */
+.al-tab .banner {
+	flex-wrap: wrap;
+}
+.al-tab .banner .bt {
+	min-width: 0;
+	flex: 1 1 200px;
+	overflow-wrap: anywhere;
+}
+
+.al-box {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.al-box > * {
+	padding: 10px 12px;
+}
+.al-box > * + * {
+	border-top: 1px solid var(--line);
+}
+.al-box > .switch-row {
+	margin: 0;
+}
+
+.al-fold summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 40px;
+	cursor: pointer;
+	font-size: 13px;
+	list-style: none;
+}
+.al-fold summary::-webkit-details-marker {
+	display: none;
+}
+.al-fold summary .al-sum {
+	margin-left: auto;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.al-fold[open] > summary > .al-chev {
+	transform: rotate(90deg);
+}
+.al-fold > div {
+	padding-top: 8px;
+}
+.al-box > .al-fold {
+	padding-top: 2px;
+	padding-bottom: 2px;
+}
+.al-box > .al-fold[open] {
+	padding-bottom: 12px;
+}
+
+.al-path + .al-path {
+	margin-left: 6px;
+}
+.al-kv {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 4px 14px;
+	margin-bottom: 0;
+	font-size: 12.5px;
+}
+.al-kv dt {
+	color: var(--fg-3);
+}
+.al-kv dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.al-checkrow {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.al-checks {
+	margin-bottom: 0;
+	padding: 0;
+	list-style: none;
+}
+.al-check {
+	display: grid;
+	grid-template-columns: 18px minmax(0, 1fr);
+	gap: 2px 8px;
+	font-size: 12.5px;
+}
+.al-check span {
+	overflow-wrap: anywhere;
+}
+.al-check small {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.al-ok {
+	color: var(--ok);
+}
+.al-bad {
+	color: var(--bad);
+}
+.al-warn {
+	color: var(--warn);
+}
+
+/* the public names behind Cloudflare Access, one line each */
+.al-names {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.al-names > li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 12px;
+}
+.al-names > li + li {
+	margin-top: 12px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+.al-names-main {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.al-names-main .al-badges {
+	margin-top: 6px;
+}
+
+.al-facts {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.al-fact {
+	display: grid;
+	grid-template-columns: 18px minmax(0, 1fr);
+	gap: 8px;
+	font-size: 12.5px;
+}
+.al-fact small {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}

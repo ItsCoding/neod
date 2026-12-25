@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { useWidening } from "@/features/app-access/widening";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -53,13 +54,12 @@ function Recheck({ app, onClose }: { app: DesktopApp; onClose: () => void }) {
 					client.invalidateQueries({ queryKey: servicesKey }),
 				]);
 			} catch (cause) {
-				toast("The address was not changed", {
-					kind: "error",
-					sub:
-						cause instanceof ConfirmCancelledError
-							? "Confirm your password to re-check it."
-							: messageOf(cause),
-				});
+				// the owner's own cancel is no error
+				if (!(cause instanceof ConfirmCancelledError))
+					toast("The address was not changed", {
+						kind: "error",
+						sub: messageOf(cause),
+					});
 			} finally {
 				onClose();
 			}
@@ -93,6 +93,7 @@ function OpenDialog({
 }: Props & { state: AppDialogState }) {
 	const client = useQueryClient();
 	const toast = useToast();
+	const widening = useWidening();
 	switch (state.kind) {
 		case "add":
 		case "edit":
@@ -148,10 +149,12 @@ function OpenDialog({
 					danger
 					onConfirm={async () => {
 						try {
-							if (entry.custom)
-								await trpcClient.desktop.apps.delete.mutate({
-									id: entry.custom.id,
-								});
+							const id = entry.custom?.id;
+							// an app with sign-in takes the password: the server says why
+							if (id !== undefined)
+								await widening((extra) =>
+									trpcClient.desktop.apps.delete.mutate({ id, ...extra }),
+								);
 							onPrefs(withoutRefs(prefs, new Set([entry.ref])));
 							await Promise.all([
 								client.invalidateQueries({ queryKey: customAppsKey }),
@@ -159,6 +162,7 @@ function OpenDialog({
 							]);
 							toast(`${entry.title} deleted`, { kind: "success" });
 						} catch (cause) {
+							if (cause instanceof ConfirmCancelledError) return;
 							toast("The app was not deleted", {
 								kind: "error",
 								sub: messageOf(cause),

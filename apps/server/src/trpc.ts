@@ -222,12 +222,12 @@ export function allowOpening(
 	ctx: Pick<Context, "session" | "apiToken" | "assistant" | "deps">,
 	widen: boolean | undefined,
 ): AllowOpening {
-	return ({ what, label }) => {
+	return ({ what, label, instead }) => {
 		requirePanelSession(ctx);
 		if (!widen)
 			throw new NeoError(
 				"INVALID",
-				`${what}. Send widen: true (your password is asked), or ${openFirst(label)}.`,
+				`${what}. Send widen: true (your password is asked), or ${instead ?? openFirst(label)}.`,
 			);
 		consumeConfirmation(ctx);
 	};

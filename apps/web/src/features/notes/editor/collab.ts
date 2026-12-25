@@ -16,6 +16,10 @@ import * as Y from "yjs";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+/** The origin of what a kept copy puts into a document: not typed here. */
+export const KEPT = "kept-copy";
+/** How many times longer an answer is waited for, at most, after connections were given up for the lack of one. */
+const PATIENCE_MAX = 16;
 /** How long a question may stay without any answer before the connection is taken to be dead, and made anew. */
 const ANSWER_MS = 8_000;
 /** The same for the question asked after waking up: it is asked because the connection is in doubt. */
@@ -111,8 +115,23 @@ function secondOf(message: Uint8Array): Uint8Array {
 	return decoding.readVarUint8Array(decoder);
 }
 
+/** How far each writer's part of a document goes, and all that was deleted in it. */
+type Contents = {
+	clocks: Map<number, number>;
+	deleted: ReturnType<typeof Y.createDeleteSetFromStructStore>;
+};
+
+const contentsOf = (doc: Y.Doc): Contents => ({
+	clocks: Y.decodeStateVector(Y.encodeStateVector(doc)),
+	deleted: Y.createDeleteSetFromStructStore(doc.store),
+});
+
 /** Whether an answer to "what do you have beyond all but the last change of each writer" covers all that is in `doc`. */
 export function serverHolds(doc: Y.Doc, answer: Uint8Array): boolean {
+	return covers(contentsOf(doc), answer);
+}
+
+function covers({ clocks, deleted }: Contents, answer: Uint8Array): boolean {
 	const theirs = Y.decodeUpdate(answer);
 	const ends = new Map<number, number>();
 	for (const struct of theirs.structs) {
@@ -120,14 +139,12 @@ export function serverHolds(doc: Y.Doc, answer: Uint8Array): boolean {
 		const { client, clock } = struct.id;
 		ends.set(client, Math.max(ends.get(client) ?? 0, clock + struct.length));
 	}
-	const clocks = Y.decodeStateVector(Y.encodeStateVector(doc));
 	for (const [client, clock] of clocks) {
 		if ((ends.get(client) ?? 0) < clock) return false;
 	}
 	// Deletions do not move a clock: each one here must be in the server's list. Both lists are walked once, side by side:
 	// a page with a long past has tens of thousands of them, and this is asked after every pause in typing.
-	const mine = Y.createDeleteSetFromStructStore(doc.store);
-	for (const [client, items] of mine.clients) {
+	for (const [client, items] of deleted.clients) {
 		const held = [...(theirs.ds.clients.get(client) ?? [])].sort(
 			(a, b) => a.clock - b.clock,
 		);
@@ -173,8 +190,10 @@ export class NotesProvider implements UnifiedProvider {
 	#unanswered = false;
 	/** Who waits to be in step with the server; `asked`: their own question is out. */
 	#waiting: { asked: boolean; done: (caught: boolean) => void }[] = [];
-	/** How far this document's own writing went when the unanswered question was asked. */
-	#askedClock = 0;
+	/** What was in the document when the unanswered question was asked. */
+	#askedFor: Contents | null = null;
+	/** Doubled by each connection given up without an answer, on a line that may only be very slow. */
+	#patience = 1;
 	#askedAt = 0;
 	#askLater: ReturnType<typeof setTimeout> | null = null;
 	/** Runs until the server says anything at all. */
@@ -484,8 +503,9 @@ export class NotesProvider implements UnifiedProvider {
 				this.#expect(within, left);
 				return;
 			}
+			this.#patience = Math.min(PATIENCE_MAX, this.#patience * 2);
 			this.#reopen("offline");
-		}, within);
+		}, within * this.#patience);
 	}
 
 	/** Drops this socket and makes another at once. */
@@ -556,19 +576,13 @@ export class NotesProvider implements UnifiedProvider {
 				}
 				if (answer) {
 					this.#asked = false;
-					const mine = Y.getState(this.document.store, this.document.clientID);
-					const { structs } = Y.decodeUpdate(answer);
-					// Whether it has what was typed before the question.
-					if (
-						this.#askedClock === 0 ||
-						structs.some(
-							(s) =>
-								s.id.client === this.document.clientID &&
-								s.id.clock + s.length >= this.#askedClock,
-						)
-					)
-						this.#options.onAnswer?.(mine > this.#askedClock);
-					if (serverHolds(this.document, answer)) this.#options.onHeld?.();
+					const all = serverHolds(this.document, answer);
+					// Whether it has what was there at the question, deletions too.
+					if (all || (this.#askedFor && covers(this.#askedFor, answer))) {
+						this.#patience = 1;
+						this.#options.onAnswer?.(!all);
+					}
+					if (all) this.#options.onHeld?.();
 				}
 				break;
 			}
@@ -645,11 +659,7 @@ export class NotesProvider implements UnifiedProvider {
 			return;
 		}
 		this.#askedAt = Date.now();
-		if (!this.#asked)
-			this.#askedClock = Y.getState(
-				this.document.store,
-				this.document.clientID,
-			);
+		if (!this.#asked) this.#askedFor = contentsOf(this.document);
 		const clocks = Y.decodeStateVector(Y.encodeStateVector(this.document));
 		const vector = encoding.createEncoder();
 		encoding.writeVarUint(vector, clocks.size);
@@ -671,7 +681,14 @@ export class NotesProvider implements UnifiedProvider {
 	#onDocUpdate = (update: Uint8Array, origin: unknown) => {
 		if (origin === this || !this.#answered) return;
 		this.#send(
-			this.#syncMessage((encoder) => syncProtocol.writeUpdate(encoder, update)),
+			this.#syncMessage((encoder) => {
+				// A kept copy goes as the exchange of a new connection does: what it takes away was removed some time ago,
+				// and the server keeps a version first.
+				if (origin === KEPT) {
+					encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep2);
+					encoding.writeVarUint8Array(encoder, update);
+				} else syncProtocol.writeUpdate(encoder, update);
+			}),
 		);
 	};
 

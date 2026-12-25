@@ -2,6 +2,8 @@
 // its AI and copilot kits, comments/discussion/suggestions, docx import and export, Markdown paste/export, mentions, emoji,
 // date, equation, table of contents, fonts, colours, alignment and line height.
 import { TrailingBlockPlugin } from "platejs";
+import type { PlateEditor } from "platejs/react";
+import { outsideUndo } from "@/features/notes/editor/block-ids";
 
 import { AutoformatKit } from "@/features/notes/editor/plugins/autoformat-kit";
 import { BasicBlocksKit } from "@/features/notes/editor/plugins/basic-blocks-kit";
@@ -75,7 +77,13 @@ export const NotesEditorKit = [
 	...BlockMenuKit,
 	...DndKit,
 	...ExitBreakKit,
-	TrailingBlockPlugin,
+	// The line it adds is in no undo step: undoing it would take along what anybody typed into it since.
+	TrailingBlockPlugin.configure({
+		options: {
+			insert: (editor, { insert }) =>
+				outsideUndo(editor as PlateEditor, insert),
+		},
+	}),
 
 	// UI
 	...BlockPlaceholderKit,

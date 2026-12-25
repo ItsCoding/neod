@@ -21,20 +21,35 @@ import {
 	type StackName,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { forgetPortsWord } from "../app-login/clients.js";
+import {
+	forgetPortsWord,
+	renewClient,
+	storedClient,
+} from "../app-login/clients.js";
+import { forgetPublicPortsWord } from "../app-login/public-names.js";
+import {
+	publicNamesOfService,
+	toldBesideAnyone,
+} from "../app-login/public-rules.js";
+import { toldFields } from "../app-login/public-tell.js";
+import { assertNoGuestLeftNameless, toldOpening } from "../app-login/told.js";
 import type { Db } from "../db/open.js";
 import {
+	gatewayRoute,
 	publicHostname,
 	stackExposure,
 	stackPendingChange,
 } from "../db/schema.js";
 import {
 	type AllowOpening,
+	assertNoGuestsLetIn,
 	assertOpeningAllowed,
 	assertStaysProtected,
+	guestsOpening,
 	labelHolders,
 	type Opening,
 	sameOwner,
+	together,
 } from "../gateway/routes.js";
 import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import { stackHref } from "../stacks/attention.js";
@@ -52,6 +67,7 @@ import {
 import {
 	type MachineTargetRow,
 	machineUpstream,
+	publicUpstream,
 	tunnelInput,
 } from "./tunnel-input.js";
 import { RouteVerifier } from "./verify.js";
@@ -89,7 +105,13 @@ export interface PublishingDeps {
 	/** The LAN address of this host (`NEO_LAN_IP`), for the direct-port URL. */
 	lanIp: () => string | null;
 	/** The tunnel server's port and the tunnel ingress listener's port; absent: no tunnel server is ever built. */
-	tunnel?: { port: number; ingressPort: number; dropSocket?: string };
+	tunnel?: {
+		port: number;
+		ingressPort: number;
+		dropSocket?: string;
+		/** Given only with `app-login.provider` on. */
+		signinSocket?: string;
+	};
 	/**
 	 * The machines whose web address can be published. Absent where the machines feature (or its web address) is off: no
 	 * machine name is then served, whatever route is stored. A machine that is gone is not served either.
@@ -311,6 +333,20 @@ export class Publishing {
 		}
 	}
 
+	/** Where a public name leads now (`publicUpstream`), for the check of a public address. */
+	publicUpstream(
+		row: typeof publicHostname.$inferSelect,
+	): RouteUpstream | null {
+		return publicUpstream(
+			{
+				store: this.d.stacks.store,
+				ipam: this.d.ipam,
+				machineRoute: (target) => this.machineRoute(target),
+			},
+			row,
+		);
+	}
+
 	/**
 	 * The upstream of a machine's public name (see `machineUpstream`). Where the machines feature is off, or the machine is
 	 * gone, a stored name is not published.
@@ -414,7 +450,10 @@ export class Publishing {
 				.from(publicHostname)
 				.where(eq(publicHostname.stackId, row.id))
 				.all()
-				.map((h) => hostnameView(h, row.name as StackName)),
+				.map((h) => ({
+					...hostnameView(h, row.name as StackName),
+					...toldFields(this.d.db, h),
+				})),
 		};
 	}
 
@@ -550,6 +589,28 @@ export class Publishing {
 		);
 	}
 
+	/**
+	 * The other order of "no public address for anyone beside a sign-in" (`app-login/public-rules.ts`): a name gets the
+	 * sign-in while such an address stands. It opens nothing, so a call that cannot carry the owner's step (an install)
+	 * goes on; the panel's calls say it and ask.
+	 */
+	private sayPublicBeside(
+		stackId: string,
+		service: string,
+		label: string,
+		allow: AllowOpening | undefined,
+	): void {
+		const open = publicNamesOfService(this.d.db, stackId, service).find(
+			(r) => r.enabled && (r.access as { mode?: unknown }).mode === "public",
+		);
+		if (!open || !allow) return;
+		allow({
+			what: `${open.hostname} is a public address for anyone and reaches this service, so visitors there get in without the sign-in of ${label}`,
+			label,
+			instead: `remove ${open.hostname} or put it behind Cloudflare Access first`,
+		});
+	}
+
 	/** The name of this stack that asks for sign-in with neod and leads where the name `slot` leads; null: none does. */
 	loginBeside(stackId: string, slot: string): string | null {
 		const found = this.routes.exposure(stackId, slot);
@@ -558,7 +619,7 @@ export class Publishing {
 
 	async addInternal(
 		input: InternalAddInput,
-		{ allow }: { allow?: AllowOpening } = {},
+		options: { allow?: AllowOpening } = {},
 	): Promise<Exposure> {
 		const row = this.require(input.name);
 		this.d.stacks.assertWeb(row.name);
@@ -566,6 +627,10 @@ export class Publishing {
 		await this.assertService(input.name, input.service);
 		this.assertLabelFree(row, input.label);
 		if (input.auth === "login") await this.assertLoginOffered(undefined);
+		// everything the new name opens is said together, as for a change of one
+		const opened: Opening[] = [];
+		const note: AllowOpening | undefined =
+			options.allow && ((opening) => opened.push(opening));
 		const beside =
 			(input.auth ?? "none") === "none"
 				? this.loginName(row.id, input.service)
@@ -577,8 +642,18 @@ export class Publishing {
 						label: beside,
 					}
 				: null,
-			allow,
+			note,
 		);
+		if (input.auth === "login")
+			this.sayPublicBeside(row.id, input.service, input.label, note);
+		// not for the neod desktop only: that is the owner
+		if (input.auth !== "neo")
+			assertOpeningAllowed(
+				this.nameless(row.id, input.service, input.port, input.label),
+				note,
+			);
+		const [first, ...rest] = opened;
+		if (first) options.allow?.(together([first, ...rest]));
 		const before = new Set(servedServices(this.d.db, row.id));
 		const id = randomBytes(6).toString("hex");
 		this.d.db
@@ -653,12 +728,19 @@ export class Publishing {
 
 	async updateInternal(
 		input: InternalUpdateInput,
-		{ allow }: { allow?: AllowOpening } = {},
+		options: { allow?: AllowOpening } = {},
 	): Promise<Exposure> {
 		const row = this.require(input.name);
 		const previous = this.nameRow(row.id, input.id);
 		// before anything is written: a name that is switched off has no route that would refuse it later
 		assertStaysProtected(previous.auth, input.auth);
+		if (!options.allow)
+			assertNoGuestsLetIn(
+				this.d.db,
+				ownerOf(row.id, previous.id),
+				previous.auth,
+				input.auth,
+			);
 		if (input.auth === "login") await this.assertLoginOffered(previous.auth);
 		const next = {
 			label: input.label ?? previous.label,
@@ -672,48 +754,133 @@ export class Publishing {
 			this.assertLabelFree(row, next.label, previous.id);
 		}
 		if (next.enabled) await this.assertService(input.name, next.service);
+		if (
+			(input.auth ?? previous.auth) === "login" &&
+			storedClient(this.d.db, ownerOf(row.id, previous.id))?.policy.tellApp ===
+				true
+		)
+			this.assertMayTell(row.id, previous, next);
+		// everything the change opens is said together: one refusal names all of it, and one password covers it
+		const opened: Opening[] = [];
+		const note: AllowOpening | undefined =
+			options.allow && ((opening) => opened.push(opening));
 		assertOpeningAllowed(
 			this.openedByChange(row.id, previous, next, input.auth ?? previous.auth),
-			allow,
+			note,
 		);
+		assertOpeningAllowed(
+			this.namelessByChange(row.id, previous, next, input.auth),
+			note,
+		);
+		const signsIn = (input.auth ?? previous.auth) === "login";
+		if (
+			signsIn &&
+			(previous.auth !== "login" || next.service !== previous.service)
+		)
+			this.sayPublicBeside(row.id, next.service, next.label, note);
+		const guests = guestsOpening(
+			this.d.db,
+			{ owner: ownerOf(row.id, previous.id), label: previous.label },
+			previous.auth,
+			input.auth,
+		);
+		if (guests) note?.(guests);
+		const [first, ...rest] = opened;
+		if (first) options.allow?.(together([first, ...rest]));
 		const before = new Set(servedServices(this.d.db, row.id));
-		this.d.db
-			.update(stackExposure)
-			// auth is written only when the call gave it: `previous` was read before the wait on Docker, and a setAuth that
-			// narrowed the name meanwhile must not be put back to the stale value (omitted: the choice stays, through a
-			// switch-off and on and through a rollback)
-			.set({
-				...next,
-				...(input.auth !== undefined ? { auth: input.auth } : {}),
-				updatedAt: this.d.clock(),
-			})
-			.where(eq(stackExposure.id, previous.id))
-			.run();
-		const refused = await this.syncSlot(row.id, previous.id);
+		const moved =
+			next.service !== previous.service || next.port !== previous.port;
+		const owner = ownerOf(row.id, previous.id);
+		let oldId: (() => void) | null = null;
+		let oldRoute: typeof gatewayRoute.$inferSelect | undefined;
+		// One transaction: the name never leads elsewhere under the id its passes had. The route built from the old place
+		// goes with it, so that nothing is told there under the new id; the sync below puts the new one.
+		const asRead = (of: typeof next) =>
+			JSON.stringify([of.label, of.service, of.port, of.enabled, of.access]);
+		this.d.db.transaction((tx) => {
+			// `previous` was read before the wait on Docker: a change made meanwhile is not written over with what it read
+			const stands = tx
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.id, previous.id))
+				.get();
+			if (!stands || asRead(stands) !== asRead(previous))
+				throw new NeoError(
+					"CONFLICT",
+					`${previous.label} was changed meanwhile. Look at it again and repeat the change.`,
+				);
+			tx.update(stackExposure)
+				// auth is written only when the call gave it: `previous` was read before the wait on Docker, and a setAuth that
+				// narrowed the name meanwhile must not be put back to the stale value (omitted: the choice stays, through a
+				// switch-off and on and through a rollback)
+				.set({
+					...next,
+					...(input.auth !== undefined ? { auth: input.auth } : {}),
+					updatedAt: this.d.clock(),
+				})
+				.where(eq(stackExposure.id, previous.id))
+				.run();
+			// here and not where the route is put: a stack's upstream is its container's address, which a deploy changes too
+			if (!moved) return;
+			// guests lose the address in the same step, also one without rules of a sign-in
+			oldId = renewClient(
+				this.d.db,
+				"stack",
+				row.id,
+				previous.id,
+				this.d.clock,
+			);
+			if (!storedClient(this.d.db, owner)) return;
+			const its = and(
+				eq(gatewayRoute.ownerKind, "stack"),
+				eq(gatewayRoute.ownerRef, row.id),
+				eq(gatewayRoute.ownerSlot, previous.id),
+			);
+			oldRoute = tx.select().from(gatewayRoute).where(its).get();
+			tx.delete(gatewayRoute).where(its).run();
+		});
+		// the sync puts a route that was taken away above again, under what the name already was
+		const refused = await this.syncSlot(row.id, previous.id, oldRoute?.auth);
 		if (refused && !(refused.error instanceof NotLiveError)) {
 			// a refused route leaves the name as it was: every column the update changed. Auth is compare-and-set: it goes back
 			// only when the call set it and the stored value is still the one this call wrote, so a narrowing that happened
 			// meanwhile through setAuth is not undone.
 			try {
 				const stored = this.routes.exposure(row.id, previous.id);
-				this.d.db
-					.update(stackExposure)
-					.set({
-						label: previous.label,
-						service: previous.service,
-						port: previous.port,
-						enabled: previous.enabled,
-						access: previous.access,
-						// a switch to `login` stays stored: putting the old value back would open it, and needs more than this
-						...(input.auth !== undefined &&
-						input.auth !== "login" &&
-						stored?.auth === input.auth
-							? { auth: previous.auth }
-							: {}),
-						updatedAt: previous.updatedAt,
-					})
+				const now = this.d.db
+					.select()
+					.from(stackExposure)
 					.where(eq(stackExposure.id, previous.id))
-					.run();
+					.get();
+				// only what this change wrote is taken back: a change made meanwhile stays, with the id and the route it made
+				if (now && asRead(now) === asRead(next)) {
+					this.d.db
+						.update(stackExposure)
+						.set({
+							label: previous.label,
+							service: previous.service,
+							port: previous.port,
+							enabled: previous.enabled,
+							access: previous.access,
+							// a switch to `login` stays stored: putting the old value back would open it, and needs more than this
+							...(input.auth !== undefined &&
+							input.auth !== "login" &&
+							stored?.auth === input.auth
+								? { auth: previous.auth }
+								: {}),
+							updatedAt: previous.updatedAt,
+						})
+						.where(eq(stackExposure.id, previous.id))
+						.run();
+					this.d.db.transaction((tx) => {
+						(oldId as (() => void) | null)?.();
+						if (oldRoute)
+							tx.insert(gatewayRoute)
+								.values(oldRoute)
+								.onConflictDoNothing()
+								.run();
+					});
+				}
 			} catch (restoreError) {
 				// the freed label was taken meanwhile (unique index): report it, the refusal below stays the answer
 				this.d.onError(restoreError);
@@ -729,8 +896,111 @@ export class Publishing {
 		)
 			this.pending(row, `the internal address ${next.label} needs a deploy`);
 		this.d.stacks.touch(row.name);
+		// A name that leads elsewhere must not stay in Caddy as it was, also when it has no address at its new place yet
+		// and the sync found nothing to put.
+		if (moved && this.d.gateway) {
+			const applied = await this.d.gateway.apply();
+			if (!applied.ok)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`Saved, but the gateway could not load it, so ${previous.label} may still lead where it led before. Where it asked for sign-in, nobody gets in there until it has loaded; where it was open, it stays open: ${applied.message ?? "Caddy did not load the configuration"}`,
+				);
+		}
 		if (refused) throw refused.error;
 		return this.get(input.name);
+	}
+
+	/**
+	 * A told name that changes what it leads to, or gets its sign-in back, begins to tell the app there: refused where the
+	 * sign-in settings would refuse to switch that on.
+	 */
+	private assertMayTell(
+		stackId: string,
+		previous: { id: string; service: string; port: number; auth: string },
+		next: { service: string; port: number },
+	): void {
+		const back = previous.auth !== "login";
+		if (
+			!back &&
+			next.service === previous.service &&
+			next.port === previous.port
+		)
+			return;
+		const open = publicNamesOfService(this.d.db, stackId, next.service).find(
+			(name) =>
+				name.enabled &&
+				name.port === next.port &&
+				(name.access as { mode?: unknown }).mode === "public",
+		);
+		if (open) throw new NeoError("INVALID", toldBesideAnyone(open.hostname));
+		assertNoGuestLeftNameless(
+			this.d.db,
+			this.d.gateway?.routes() ?? [],
+			{ stack: stackId, service: next.service, port: next.port },
+			{
+				owner: ownerOf(stackId, previous.id),
+				auth: previous.auth as RouteAuth,
+			},
+		);
+	}
+
+	/** The owner's step for a way to this port of a service that tells nobody, beside one that tells the app. */
+	private nameless(
+		stackId: string,
+		service: string,
+		port: number,
+		at: string,
+		slot?: string,
+	): Opening | null {
+		return toldOpening(
+			this.d.db,
+			this.d.gateway?.routes() ?? [],
+			{ stack: stackId, service, port },
+			at,
+			slot === undefined ? {} : { owner: { kind: "stack", id: stackId, slot } },
+		);
+	}
+
+	/** What a change of one name leaves without a told name; null: nothing. */
+	private namelessByChange(
+		stackId: string,
+		previous: {
+			id: string;
+			label: string;
+			service: string;
+			port: number;
+			enabled: boolean;
+			auth: string;
+		},
+		next: { label: string; service: string; port: number; enabled: boolean },
+		wanted: RouteAuth | undefined,
+	): Opening | null {
+		const auth = wanted ?? previous.auth;
+		const moved =
+			next.service !== previous.service || next.port !== previous.port;
+		const tells =
+			previous.auth === "login" &&
+			storedClient(this.d.db, ownerOf(stackId, previous.id))?.policy.tellApp ===
+				true;
+		// (taking it off the service is asked about already)
+		if (tells)
+			return next.service === previous.service && next.port !== previous.port
+				? {
+						what: `${previous.label} tells its app who signed in. Pointed at another port it no longer does where it led, and the app may treat a visitor as its owner`,
+						label: previous.label,
+						refusal: 'switch "Tell the app" off first, or leave it as it is',
+					}
+				: null;
+		// one that is off, or for the desktop only, lets nobody else in
+		if (!next.enabled || auth === "neo") return null;
+		if (!moved && previous.enabled && previous.auth !== "neo") return null;
+		return this.nameless(
+			stackId,
+			next.service,
+			next.port,
+			next.label,
+			previous.id,
+		);
 	}
 
 	async removeInternal(
@@ -779,9 +1049,11 @@ export class Publishing {
 	private async syncSlot(
 		stackId: string,
 		slot: string,
+		/** What the name of this slot was, where its route was taken away for a move. */
+		stored?: RouteAuth,
 	): Promise<{ error: unknown } | null> {
 		try {
-			const { failed } = await this.routes.sync(stackId, slot);
+			const { failed } = await this.routes.sync(stackId, slot, stored);
 			return failed.has(slot) ? { error: failed.get(slot) } : null;
 		} catch (error) {
 			return { error };
@@ -805,8 +1077,11 @@ export class Publishing {
 		stackId: string,
 		slot: string,
 		auth: RouteAuth,
-		/** `widen`: the caller may take the name off `login` (it has had the owner's password step). */
-		options: { widen?: boolean } = {},
+		/**
+		 * `widen`: the caller may take the name off `login`, or has said that the guests get in with it (it has had the
+		 * owner's password step). `allow`: that step, for a sign-in that lets more in (`Gateway.confirmSignIn`).
+		 */
+		options: { widen?: boolean; allow?: AllowOpening } = {},
 	): Promise<void> {
 		const gateway = this.d.gateway;
 		const row = this.d.stacks.store.byId(stackId);
@@ -817,8 +1092,13 @@ export class Publishing {
 			.find((r) => ownerSlotOf(r.owner) === slot);
 		if (!exposure || !route)
 			throw new NeoError("NOT_FOUND", `${row.name} has no such internal name`);
-		// before the row is written: a sync in between would build the route from it
+		// before the row is written: a sync in between would build the route from it, without asking
 		if (!options.widen) assertStaysProtected(exposure.auth, auth);
+		if (auth === "login") {
+			await gateway.assertLoginOffered(route.auth);
+			if (route.auth !== "login")
+				gateway.confirmSignIn(route, route.auth, options.allow, options.widen);
+		}
 		this.d.db
 			.update(stackExposure)
 			.set({ auth, updatedAt: this.d.clock() })
@@ -827,7 +1107,10 @@ export class Publishing {
 			)
 			.run();
 		try {
-			await gateway.setRouteAuth(route.id, auth, options);
+			await gateway.setRouteAuth(route.id, auth, {
+				...options,
+				confirmed: true,
+			});
 		} catch (error) {
 			// The route took the new value but Caddy did not load it (setRouteAuth says so for a narrowing): keep the row, or
 			// the next sync would widen the route again. Decision: the route with this id (the one just changed).
@@ -857,20 +1140,28 @@ export class Publishing {
 			this.assertPortFree(input.hostPort, row.id);
 			await this.assertService(input.name, input.service);
 			// the same port of the same service on another number reaches nothing it did not before
-			const beside =
-				row.direct?.service === input.service &&
-				row.direct.containerPort === input.containerPort
-					? null
-					: this.loginName(row.id, input.service);
-			assertOpeningAllowed(
-				beside
-					? {
-							what: `${beside} asks for sign-in with neod, and a direct port reaches the same service without it`,
-							label: beside,
-						}
-					: null,
-				allow,
-			);
+			const reachesMore =
+				row.direct?.service !== input.service ||
+				row.direct.containerPort !== input.containerPort;
+			const beside = reachesMore ? this.loginName(row.id, input.service) : null;
+			const nameless = reachesMore
+				? this.nameless(
+						row.id,
+						input.service,
+						input.containerPort,
+						`port ${input.hostPort}`,
+					)
+				: null;
+			// the one password covers both sentences
+			const found = beside
+				? {
+						what: `${beside} asks for sign-in with neod, and a direct port reaches the same service without it`,
+						label: beside,
+					}
+				: null;
+			const opened = [found, nameless].filter((o) => o !== null);
+			const [first, ...rest] = opened;
+			assertOpeningAllowed(first ? together([first, ...rest]) : null, allow);
 			this.d.stacks.store.update(
 				row.id,
 				{
@@ -885,6 +1176,7 @@ export class Publishing {
 			this.pending(row, `the direct port ${input.hostPort} needs a deploy`);
 			// the word about ports neod cannot see was about the stack without this one
 			forgetPortsWord(this.d.db, "stack", row.id);
+			forgetPublicPortsWord(this.d.db, row.id);
 		}
 		this.d.stacks.touch(row.name);
 		return this.get(input.name);

@@ -61,6 +61,8 @@ function notActivity(route: SleepRoute): Record<string, unknown> {
 function wakeGate(
 	route: SleepRoute,
 	wakerSocket: string,
+	/** What the route has put on the request for the app: the waker has no use for it. */
+	alsoWithout: readonly string[],
 ): Record<string, unknown> {
 	return {
 		handler: "reverse_proxy",
@@ -86,6 +88,7 @@ function wakeGate(
 					"Expect",
 					"Upgrade",
 					"Connection",
+					...alsoWithout,
 				],
 			},
 		},
@@ -114,6 +117,7 @@ export const markerName = (slot: string): string => slot.replace(":", "-");
 function markedGate(
 	route: SleepRoute,
 	sleep: SleepInput,
+	alsoWithout: readonly string[],
 ): Record<string, unknown> {
 	return {
 		handler: "subroute",
@@ -127,7 +131,7 @@ function markedGate(
 						},
 					},
 				],
-				handle: [wakeGate(route, sleep.wakerSocket)],
+				handle: [wakeGate(route, sleep.wakerSocket, alsoWithout)],
 			},
 		],
 	};
@@ -137,10 +141,11 @@ function markedGate(
 export function sleepHandlers(
 	sleep: SleepInput | undefined,
 	key: string,
+	alsoWithout: readonly string[] = [],
 ): Record<string, unknown>[] {
 	const route = sleep?.routes.get(key);
 	if (!sleep || !route) return [];
-	return [notActivity(route), markedGate(route, sleep)];
+	return [notActivity(route), markedGate(route, sleep, alsoWithout)];
 }
 
 /** `logs` of a server: only the opted-in names among `hosts` are logged, everything else stays unlogged as before. */

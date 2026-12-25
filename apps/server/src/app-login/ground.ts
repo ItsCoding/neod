@@ -30,11 +30,30 @@ const describe = (db: Db, owner: RouteOwner): string => {
 	}
 };
 
+/** Sign-in from outside is part of signing in to apps: without that it is off too. */
+function withoutOrphans(found: {
+	features: FeatureId[];
+	warning: string | null;
+}): { features: FeatureId[]; warning: string | null } {
+	const { features, warning } = found;
+	if (
+		!features.includes("app-login.provider") ||
+		features.includes("app-login")
+	)
+		return found;
+	const said =
+		"Sign-in for apps from outside (app-login.provider) stays off: it needs app-login in NEO_FEATURES, and that switched on.";
+	return {
+		features: features.filter((f) => f !== "app-login.provider"),
+		warning: warning ? `${warning} ${said}` : said,
+	};
+}
+
 /**
  * The features of this run. `app-login` stays off while an app holds the name of the sign-in host, `login.<zone>`; nothing is
  * renamed, and `warning` says who holds it. While the feature is on, no new address can take that name.
  */
-export function featuresWithAppLogin(
+function withLoginName(
 	db: Db,
 	features: FeatureId[],
 ): { features: FeatureId[]; warning: string | null } {
@@ -49,6 +68,12 @@ export function featuresWithAppLogin(
 		warning: `Signing in to apps with neod stays off: the name "${LOGIN_LABEL}" is already used by ${describe(db, holder.owner)}. Give that address another name and restart neod.`,
 	};
 }
+
+export const featuresWithAppLogin = (
+	db: Db,
+	features: FeatureId[],
+): { features: FeatureId[]; warning: string | null } =>
+	withoutOrphans(withLoginName(db, features));
 
 /**
  * The owner's short name, the account apps see, is the install's login user (`NEO_LOGIN_USER`), set once: apps keep their

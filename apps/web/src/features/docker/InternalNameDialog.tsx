@@ -5,7 +5,12 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select, Switch } from "@/components/ui/fields";
-import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { Tabs } from "@/components/ui/tabs";
+import { signInListKey, useAppLogin } from "@/features/app-access/queries";
+import { SignInPanel } from "@/features/app-access/SignInPanel";
+import { useSignInDraft } from "@/features/app-access/useSignInDraft";
+import { useWidening } from "@/features/app-access/widening";
+import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { refreshPublishing } from "@/features/docker/tunnel";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
@@ -42,20 +47,7 @@ export function suggestLabel(...parts: string[]): string {
 		.replace(/^-+|-+$/g, "");
 }
 
-/**
- * Add or edit an internal name of a stack: the `.lab` name the gateway serves on the private network, the service and port
- * it forwards to, who may open it and (with the desktop on) whether only the neo desktop may.
- */
-export function InternalNameDialog({
-	open,
-	onOpenChange,
-	stackName,
-	targets,
-	services = [],
-	suggest = "",
-	desktop,
-	edit,
-}: {
+type Props = {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	stackName: string;
@@ -71,9 +63,31 @@ export function InternalNameDialog({
 	/** The neo desktop is available: the "Only through the neo desktop" switch is shown and sent. */
 	desktop: boolean;
 	edit?: InternalName;
-}) {
+};
+
+/**
+ * Add or edit an internal name of a stack: the `.lab` name the gateway serves on the private network, the service and port
+ * it forwards to, who may open it and (with the desktop on) whether only the neo desktop may. With sign-in for apps, a
+ * name that is served has a second tab for it.
+ */
+export function InternalNameDialog({
+	open,
+	onOpenChange,
+	stackName,
+	targets,
+	services = [],
+	suggest = "",
+	desktop,
+	edit,
+}: Props) {
+	const appLogin = useAppLogin();
+	const routeId = appLogin && edit?.enabled ? edit.routeId : null;
+	const draft = useSignInDraft(routeId);
+	/** The sign-in of the name, where it has one to set. */
+	const sign = routeId ? draft : undefined;
 	const queryClient = useQueryClient();
-	const retry = useRetryAfterConfirm();
+	const [tab, setTab] = useState("address");
+	const widening = useWidening();
 	const [label, setLabel] = useState(edit?.label ?? suggest);
 	const [target, setTarget] = useState(
 		edit
@@ -92,6 +106,8 @@ export function InternalNameDialog({
 		edit?.access.kind === "cidrs" ? edit.access.cidrs.join(", ") : "",
 	);
 	const [desktopOnly, setDesktopOnly] = useState(edit?.auth === "neo");
+	// sign-in with neod is not one of the two choices of the switch: a save of such a name sends neither
+	const signIn = edit?.auth === "login";
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 
@@ -130,9 +146,20 @@ export function InternalNameDialog({
 			disabled: true,
 		});
 
+	/** Something on the address tab differs from the stored name. */
+	const addressChanged =
+		!edit ||
+		label !== edit.label ||
+		(byHand
+			? `${otherService}:${handPort}` !== `${edit.service}:${edit.port}`
+			: target !== `${edit.service}:${edit.port}`) ||
+		kind !== edit.access.kind ||
+		(edit.access.kind === "cidrs" &&
+			cidrList.join() !== edit.access.cidrs.join());
+
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (!ready) return;
+		if (!ready || busy || sign?.needsTick) return;
 		const at = target.lastIndexOf(":");
 		const service = byHand ? otherService : target.slice(0, at);
 		const port = byHand ? handPort : Number(target.slice(at + 1));
@@ -144,22 +171,34 @@ export function InternalNameDialog({
 		setBusy(true);
 		setError(undefined);
 		try {
+			// the sign-in first: nothing of the address is saved unless that went through
+			if (sign) {
+				const result = await sign.save();
+				if (result !== "saved" && result !== "unchanged") {
+					setTab("signin");
+					return;
+				}
+			}
 			if (edit) {
-				await retry(() =>
-					trpcClient.stacks.publishing.updateInternal.mutate({
-						name: stackName,
-						id: edit.id,
-						label,
-						service,
-						port,
-						access,
-						// without the desktop the switch is not shown: the stored choice stays
-						...(desktop ? { auth } : {}),
-					}),
-				);
+				if (!sign || addressChanged)
+					await widening((extra) =>
+						trpcClient.stacks.publishing.updateInternal.mutate({
+							...extra,
+							name: stackName,
+							id: edit.id,
+							label,
+							service,
+							port,
+							access,
+							// with sign-in for apps, who may open it is only ever set on its own tab; else the stored
+							// choice stays without the switch (no desktop, or a name that asks for sign-in)
+							...(desktop && !signIn && !appLogin ? { auth } : {}),
+						}),
+					);
 			} else {
-				await retry(() =>
+				await widening((extra) =>
 					trpcClient.stacks.publishing.addInternal.mutate({
+						...extra,
 						name: stackName,
 						label,
 						service,
@@ -170,9 +209,13 @@ export function InternalNameDialog({
 				);
 			}
 			void refreshPublishing(queryClient, { stack: stackName });
+			void queryClient.invalidateQueries({ queryKey: signInListKey });
 			onOpenChange(false);
 		} catch (cause) {
+			// the owner's own cancel is no error: the dialog stays as it was
+			if (cause instanceof ConfirmCancelledError) return;
 			setError(messageOf(cause, "The name could not be saved."));
+			setTab("address");
 		} finally {
 			setBusy(false);
 		}
@@ -189,12 +232,17 @@ export function InternalNameDialog({
 			phone="full"
 			footer={
 				<>
+					{sign?.needsTick ? (
+						<span className="muted mr-auto" style={{ fontSize: 12 }}>
+							Tick the box to save
+						</span>
+					) : null}
 					<Button onClick={() => onOpenChange(false)}>Cancel</Button>
 					<Button
 						variant="primary"
 						type="submit"
 						form="internal-name-form"
-						disabled={!ready || busy}
+						disabled={!ready || busy || sign?.needsTick}
 						loading={busy}
 					>
 						{edit ? "Save changes" : "Add name"}
@@ -202,7 +250,28 @@ export function InternalNameDialog({
 				</>
 			}
 		>
-			<form id="internal-name-form" className="stack-16" onSubmit={submit}>
+			{sign ? (
+				<Tabs
+					label="Name settings"
+					className="mb-4"
+					items={[
+						{ id: "address", label: "Address" },
+						{ id: "signin", label: "Sign-in" },
+					]}
+					value={tab}
+					onValueChange={setTab}
+				/>
+			) : null}
+			{sign && tab === "signin" ? (
+				<SignInPanel sign={sign} onClose={() => onOpenChange(false)} />
+			) : null}
+			{/* kept while the other tab shows: the Save button submits it from there too */}
+			<form
+				id="internal-name-form"
+				className="stack-16"
+				hidden={Boolean(sign) && tab !== "address"}
+				onSubmit={submit}
+			>
 				<Field
 					label="Name"
 					htmlFor="in-label"
@@ -283,13 +352,31 @@ export function InternalNameDialog({
 						/>
 					</Field>
 				) : null}
-				{desktop ? (
+				{appLogin && edit ? (
+					// who may open it is on the sign-in tab, which a name without a route does not have
+					sign ? null : (
+						<p className="muted" style={{ margin: 0, fontSize: 13 }}>
+							{edit.enabled
+								? "Deploy the stack to set its sign-in."
+								: "Switch the name on to set its sign-in."}
+						</p>
+					)
+				) : signIn ? (
+					<p className="muted" style={{ margin: 0, fontSize: 13 }}>
+						This address asks for sign-in with neod.
+					</p>
+				) : desktop ? (
 					<Switch
 						label="Only through the neod desktop"
 						desc="The gateway lets a request through only for a signed-in neod desktop, WebSockets included."
 						checked={desktopOnly}
 						onChange={(e) => setDesktopOnly(e.target.checked)}
 					/>
+				) : null}
+				{appLogin && !edit ? (
+					<p className="muted" style={{ margin: 0, fontSize: 13 }}>
+						You can choose how visitors sign in once the name exists.
+					</p>
 				) : null}
 				{error ? (
 					<Banner kind="error" title="Could not save">
