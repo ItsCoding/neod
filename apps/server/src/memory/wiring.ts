@@ -298,6 +298,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		takesFacts: () => takesFacts(),
 	});
 	const factKeys = createFactKeys(deps.secrets);
+	/** A deleted fact leaves the search index at once; set once there is one. */
+	let leaveIndex = () => {};
 	const facts = createFacts({
 		db,
 		keys: factKeys,
@@ -308,7 +310,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 			gone: decisions.goneFact,
 		},
 		mirror: createNoteMirror(db),
-		forgotten: (gone) => void scrubFacts(db, gone),
+		forgotten(gone) {
+			scrubFacts(db, gone);
+			leaveIndex();
+		},
 		log,
 	});
 	/** The Assistant's notes, with their facts behind them. */
@@ -416,6 +421,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 	if (indexer) removal.onRemove(indexer.remove);
 	// a corrected or deleted fact leaves the index at once
 	if (indexer) facts.onChange(() => indexer.changed());
+	if (indexer)
+		leaveIndex = () =>
+			void indexer
+				.forget()
+				.catch(failed("memory: a fact stays in the index for now"));
 	const keep = createKeep({
 		db,
 		clock,

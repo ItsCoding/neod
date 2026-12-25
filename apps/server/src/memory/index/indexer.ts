@@ -56,6 +56,8 @@ const isDoc = (session: string) => /^(?:fact|chat)_/.test(session);
 export interface Indexer {
 	/** A fact or a chat changed or went. */
 	changed(): void;
+	/** Takes the facts and chats that changed or went out now, without waiting for its turn (also with a full disk). */
+	forget(): Promise<void>;
 	start(): void;
 	stop(): void;
 	/** Rows of a session were stored. */
@@ -662,6 +664,11 @@ export function createIndexer(deps: {
 		},
 		changed() {
 			listed = undefined;
+			wake();
+		},
+		async forget() {
+			listed = undefined;
+			await alone(forgetOutdated);
 			wake();
 		},
 		async remove({ projects, sessions: list }) {

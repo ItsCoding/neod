@@ -833,6 +833,19 @@ describe("facts and chats", () => {
 		expect(await found(again.client, "nginx")).toEqual(all);
 	});
 
+	it("a deleted one goes at once when asked, also while the disk is full", async () => {
+		let full = false;
+		const places = { ...h.places, low: async () => full };
+		const { indexer, client: index } = await run({ docs, places });
+		full = true;
+		items.delete("fact_one");
+		await indexer.forget();
+		expect(await found(index, "nginx")).toEqual([
+			"is nginx up?",
+			"nginx is up",
+		]);
+	});
+
 	it("follow their changes: what was changed or deleted is out of the index", async () => {
 		const { indexer, client: index } = await run({ docs });
 		items.set("fact_one", {
