@@ -413,8 +413,17 @@ const APPS_PAGE = 100;
 
 /** Every Access application of the account, a page at a time (read-only; the health report compares them with the names). */
 export async function listApps(d: AccessDeps): Promise<AppInfo[]> {
+	return (await readApps(d)).apps;
+}
+
+/** As `listApps`, and says whether these are all of them: an answer that reads short or odd does not count as complete. */
+export async function readApps(
+	d: AccessDeps,
+): Promise<{ apps: AppInfo[]; complete: boolean }> {
 	d.guard.assertAccount(d.accountId);
 	const seen = new Map<string, AppInfo>();
+	let complete = false;
+	let skipped = false;
 	for (let page = 1; page <= 20; page++) {
 		const got = await d.client.call<unknown>("GET", `${base(d)}/apps`, {
 			query: { per_page: String(APPS_PAGE), page: String(page) },
@@ -422,9 +431,13 @@ export async function listApps(d: AccessDeps): Promise<AppInfo[]> {
 		const items = Array.isArray(got) ? got : [];
 		const before = seen.size;
 		for (const item of items) {
-			if (typeof item !== "object" || item === null) continue;
-			const a = item as Partial<AppInfo>;
-			if (typeof a.id !== "string" || a.id === "") continue;
+			const a = (
+				typeof item === "object" && item !== null ? item : {}
+			) as Partial<AppInfo>;
+			if (typeof a.id !== "string" || a.id === "") {
+				skipped = true;
+				continue;
+			}
 			seen.set(a.id, {
 				...a,
 				id: a.id,
@@ -434,9 +447,10 @@ export async function listApps(d: AccessDeps): Promise<AppInfo[]> {
 			});
 		}
 		// A short page is the last one; a page that adds nothing new means the server ignores `page`.
+		if (items.length < APPS_PAGE) complete = Array.isArray(got) && !skipped;
 		if (items.length < APPS_PAGE || seen.size === before) break;
 	}
-	return [...seen.values()];
+	return { apps: [...seen.values()], complete };
 }
 
 /** The policies of one application (read-only). */

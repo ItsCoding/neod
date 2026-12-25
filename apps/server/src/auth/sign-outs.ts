@@ -114,6 +114,13 @@ export function signEverybodyOut(database: string, now: number): string | null {
 				open
 					.prepare("update app_person set restored_at = ? where kind = 'owner'")
 					.run(now);
+			// neod's login method at Cloudflare is as the backup had it: nothing there changes until the owner says so
+			if (has("setting"))
+				open
+					.prepare(
+						"update setting set value = json_set(value, '$.afterRestore', json('true')) where key = 'signin-cloudflare-method' and json_valid(value)",
+					)
+					.run();
 			if (has("app_assistant_access"))
 				open
 					.prepare(

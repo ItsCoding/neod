@@ -272,6 +272,25 @@ describe("signEverybodyOut", () => {
 		).toEqual([{ restored_at: NOW }]);
 	});
 
+	test("marks neod's login method at Cloudflare: nothing there changes until the owner says so", () => {
+		const path = seeded();
+		const client = new Database(path);
+		client
+			.prepare("insert into setting (key, value, updated_at) values (?, ?, 1)")
+			.run("signin-cloudflare-method", '{"idpId":"abc"}');
+		client.close();
+
+		expect(signEverybodyOut(path, NOW)).toBeNull();
+		const [row] = read(
+			path,
+			"select value from setting where key = 'signin-cloudflare-method'",
+		) as { value: string }[];
+		expect(JSON.parse(row?.value ?? "")).toEqual({
+			idpId: "abc",
+			afterRestore: true,
+		});
+	});
+
 	test("the change is in the database file itself", () => {
 		const path = seeded();
 		expect(signEverybodyOut(path, NOW)).toBeNull();

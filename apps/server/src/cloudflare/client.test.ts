@@ -88,6 +88,30 @@ describe("the Cloudflare client", () => {
 		expect(await r.c.call("POST", "/x", { body: {} })).toBe("ok");
 	});
 
+	test("says when a try before the last one may have done the work", async () => {
+		const answers = async (method: "PUT", ...statuses: number[]) => {
+			const { c } = client((async () => {
+				const status = statuses.shift() ?? 500;
+				if (status === 0) throw new Error("socket closed");
+				return answer(status, { success: false });
+			}) as unknown as typeof fetch);
+			return (await c
+				.call(method, "/x")
+				.catch((e: unknown) => e)) as CloudflareError;
+		};
+
+		expect(await answers("PUT", 500, 403)).toMatchObject({
+			status: 403,
+			maybeDone: true,
+		});
+		expect(await answers("PUT", 0, 429, 429, 429)).toMatchObject({
+			status: 429,
+			maybeDone: true,
+		});
+		expect((await answers("PUT", 403)).maybeDone).toBe(false);
+		expect((await answers("PUT", 429, 429, 429, 429)).maybeDone).toBe(false);
+	});
+
 	test("a 4xx is not retried and carries Cloudflare's sentence, never the token", async () => {
 		let calls = 0;
 		const { c } = client((async () => {

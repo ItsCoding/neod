@@ -1,6 +1,6 @@
 // The words and the small rules of Settings, "Sign-in from outside", as the approved screens have them.
 
-import type { FeatureId } from "@neo/shared";
+import type { CfMethodStatus, FeatureId } from "@neo/shared";
 import { firstName } from "../guests/model";
 
 export const OUTSIDE_PATH = "/settings/sign-in-outside";
@@ -16,6 +16,25 @@ export const STILL_THERE =
 /** What Cloudflare's login method needs beyond the values to copy. */
 export const CLOUDFLARE_FORM =
 	"In Cloudflare, switch PKCE on (it is off at first). Put groups under OIDC Claims, not OIDC Scopes, one field per claim.";
+
+/**
+ * The login method neod may still remove: one it made, and not one that is another app's now or in another account. It
+ * goes or stays with the app and with the sign-in page, so those ask.
+ */
+export const removable = (method: CfMethodStatus | null | undefined) =>
+	method?.byNeod &&
+	method.state !== "not-ours" &&
+	method.state !== "other-account"
+		? method
+		: undefined;
+
+/** Said before neod writes the login method: what somebody added at Cloudflare does not survive it. Names only. */
+export const dropsAdded = (added: string[]) =>
+	`This drops what was added there: ${added.join(", ")}.`;
+
+/** Said where neod holds back after a restore or on another server, at the box that lets it act. */
+export const HELD_WARNING =
+	"neod holds back: another neod may be using this login method. It stops working there.";
 
 export const STOPS_NEW =
 	"Switching a guest off, or taking an app away, stops new sign-ins at once.";

@@ -69,6 +69,30 @@
 	margin: 0;
 	font: inherit;
 }
+.so-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.so-acts:empty {
+	display: none;
+}
+.so-names {
+	margin: 0;
+	padding-left: 18px;
+	list-style: disc;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+.so-hand > summary {
+	cursor: pointer;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.so-hand > .so-form,
+.so-hand > .so-p {
+	margin-top: 12px;
+}
 /* the shared suffix is too faint on the light theme */
 .so-form .input-group .suf {
 	color: var(--fg-2);

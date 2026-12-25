@@ -23,7 +23,12 @@ import { directPorts } from "../app-login/ports.js";
 import { writeAudit } from "../auth/audit.js";
 import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
-import { publicHostname, stackExposure, stackOrigin } from "../db/schema.js";
+import {
+	publicHostname,
+	setting,
+	stackExposure,
+	stackOrigin,
+} from "../db/schema.js";
 import { Gateway } from "../gateway/service.js";
 import { catalogFolderJob } from "../jobs/kinds/catalog-folder.js";
 import type { JobImpl } from "../jobs/service.js";
@@ -298,6 +303,35 @@ async function deployed(jobId: string) {
 }
 
 describe("catalog.install", () => {
+	test("a name neod keeps for its login method is refused before anything is made, and given once that is gone", async () => {
+		const id = "0".repeat(32);
+		h.db
+			.insert(setting)
+			.values({
+				key: "signin-cloudflare-method",
+				value: {
+					clientId: "app",
+					accountId: fake.accountId,
+					idpId: id,
+					name: "neod neo-host",
+					host: `photos.${BASE}`,
+					machine: "this",
+				},
+				updatedAt: 1,
+			})
+			.run();
+		fake.idps.push({ id, name: "neod", type: "oidc", config: {} });
+
+		await expect(
+			caller().catalog.install(input({ addresses: [pub] })),
+		).rejects.toThrow("Remove the login method from Cloudflare first");
+		expect(rows()).toEqual(NOTHING);
+
+		fake.idps.pop();
+		const result = await caller().catalog.install(input({ addresses: [pub] }));
+		expect((await deployed(result.jobId))?.state).toBe("succeeded");
+	});
+
 	test("installs with a home, a public and a direct address", async () => {
 		const folder = join(srv, "data/gallery");
 		const result = await caller().catalog.install(

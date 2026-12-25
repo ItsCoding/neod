@@ -48,6 +48,7 @@ import {
 	passkey,
 	publicHostname,
 	session,
+	setting,
 	signinFailure,
 	sshKey,
 	stackExposure,
@@ -2437,6 +2438,29 @@ describe("neod app-login provider", () => {
 		);
 		await p.printed("client", "remove", app.id);
 		expect(p.clients()).toHaveLength(1);
+	});
+
+	test("an app whose login method neod keeps at Cloudflare gets its new secret in the panel only", async () => {
+		const p = await provider();
+		const app = await p.add();
+		p.db
+			.insert(setting)
+			.values({
+				key: "signin-cloudflare-method",
+				value: {
+					clientId: app.id,
+					accountId: "a",
+					idpId: "i",
+					name: "neod neo-host",
+					host: "signin.example.net",
+					machine: "m",
+				},
+				updatedAt: 1,
+			})
+			.run();
+		expect(await p.run("client", "secret", app.id)).toBe(EXIT.failed);
+		expect(p.err.join("\n")).toContain("Sign-in from outside");
+		expect(await p.printed("client", "remove", app.id)).toContain("Cloudflare");
 	});
 
 	test("a guest is given an app and it is taken again, ending what was open; signout ends it too", async () => {
