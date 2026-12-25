@@ -10,17 +10,9 @@ const workflow = text(".github/workflows/conformance.yml");
 const config = JSON.parse(text("tests/conformance/config.json"));
 
 describe("the conformance workflow", () => {
-	test("starts by hand and for a pull request that touches the public sign-in or its libraries", () => {
-		expect(workflow).toContain("workflow_dispatch:");
-		for (const path of [
-			"apps/server/src/signin-public/**",
-			"apps/server/src/app-login/public/**",
-			"apps/server/package.json",
-			"pnpm-lock.yaml",
-			"tests/conformance/**",
-		])
-			expect(workflow).toContain(`- ${path}\n`);
-		expect(workflow).not.toMatch(/^\s+pull_request_target:/m);
+	test("starts by hand only: a push to a pull request runs nothing but the lint and type check", () => {
+		const on = /^on:\n((?: .*\n|\n)+)/m.exec(workflow)?.[1] ?? "";
+		expect(on.trim()).toBe("workflow_dispatch:");
 		expect(workflow).toContain("contents: read");
 		expect(workflow).toContain("timeout-minutes: 30");
 	});

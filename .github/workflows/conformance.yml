@@ -1,27 +1,19 @@
 # The OpenID Foundation's conformance suite against the public sign-in (tests/conformance/README.md). A test, not a
-# certification. Not a required check: it starts by hand, and for a pull request that touches the sign-in or its libraries.
+# certification. It starts by hand only: a push to a pull request runs nothing but Biome and the type check.
 #
-# Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets. The suite and its
-# images are fetched at one release from their public registry and run only here. Every action is pinned to a full commit SHA.
+# Safety: read-only repository access and no secrets. The suite and its images are fetched at one release from their public
+# registry and run only here. Every action is pinned to a full commit SHA.
 
 name: OpenID conformance
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - apps/server/src/signin-public/**
-      - apps/server/src/app-login/public/**
-      - apps/server/package.json
-      - pnpm-lock.yaml
-      - tests/conformance/**
-      - .github/workflows/conformance.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: conformance-${{ github.event.pull_request.number || github.ref }}
+  group: conformance-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
