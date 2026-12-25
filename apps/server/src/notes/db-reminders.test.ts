@@ -656,7 +656,9 @@ describe("values that are well formed and nonsense", () => {
 		await r.todo("good", at("12:00"), due);
 		const write = (id: string, column: string, value: unknown) =>
 			r.db.$client
-				.prepare("update note_entry set data = json_set(data, ?, json(?)) where id = ?")
+				.prepare(
+					"update note_entry set data = json_set(data, ?, json(?)) where id = ?",
+				)
 				.run(`$."${column}"`, JSON.stringify(value), id);
 		write(day, r.due, { time: false, start: "2027-99-99" });
 		write(huge, r.due, { time: true, start: 1e300 });

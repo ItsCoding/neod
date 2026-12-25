@@ -138,7 +138,7 @@ const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** A day and an instant that can be worked with: an unreal month or an instant beyond the calendar throws later. */
 const REAL_DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 export const usableInstant = (v: unknown): boolean =>
-	typeof v === "number" && v >= -6.2e13 && v <= 2.5e14;
+	typeof v === "number" && v >= -6.3e13 && v <= 2.6e14;
 
 /**
  * A stored date, or null. A look at the shape and at whether it can be worked with: what is stored went through

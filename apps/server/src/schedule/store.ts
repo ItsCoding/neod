@@ -156,8 +156,7 @@ export function createScheduleStore(db: Db) {
 			unsettled.run(result, kind, now - longest, now + longest);
 		},
 		/** Whether something is claimed and not finished. */
-		unfinished: (kind: string): boolean =>
-			unfinished.get(kind) !== undefined,
+		unfinished: (kind: string): boolean => unfinished.get(kind) !== undefined,
 		/** The earliest row that is still to be done, or null. Not counted: what `idle` kinds have due at `since`. */
 		nextAt: (since = 0, idle: readonly string[] = []): number | null =>
 			next.pluck().get(since, JSON.stringify(idle)) as number | null,

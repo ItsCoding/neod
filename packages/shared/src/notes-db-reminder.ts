@@ -61,8 +61,7 @@ export function asReminder(value: unknown): DbReminderValue | null {
 		EVERY.includes(repeat.every) &&
 		(repeat.from === "due" || repeat.from === "done") &&
 		(repeat.days === undefined ||
-			(Array.isArray(repeat.days) &&
-				repeat.days.every((d) => whole(d, 7)))) &&
+			(Array.isArray(repeat.days) && repeat.days.every((d) => whole(d, 7)))) &&
 		(repeat.day === undefined || whole(repeat.day, 31)) &&
 		time(repeat.time)
 	)

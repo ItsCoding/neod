@@ -447,8 +447,7 @@ const DbRemind = z.union([
 	}),
 ]);
 export type DbRemind =
-	| { before: 0 | 10 | 60 | "day" }
-	| { at: number; time?: string };
+	{ before: 0 | 10 | 60 | "day" } | { at: number; time?: string };
 
 export const DbRepeat = z.looseObject({
 	every: z.enum(["day", "week", "month", "year"]),

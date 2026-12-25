@@ -561,8 +561,7 @@ export function createReminders(deps: {
 						row.key,
 						told < RETRIES ? `unsure:${told + 1}` : "failed",
 					);
-			}
-			else if (outcome === "nothing tried")
+			} else if (outcome === "nothing tried")
 				store.again(KIND, row.key, row.at, row.result, payload);
 			else if (n < RETRIES)
 				store.again(

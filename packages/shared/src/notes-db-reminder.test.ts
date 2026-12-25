@@ -473,7 +473,9 @@ describe("stored values that are nonsense", () => {
 		])
 			expect(asReminder({ repeat })?.repeat).toBeUndefined();
 		expect(asReminder({ remind: { at: 1e300 } })?.remind).toBeUndefined();
-		expect(asReminder({ remind: { at: 1, time: "99:99" } })?.remind).toBeUndefined();
+		expect(
+			asReminder({ remind: { at: 1, time: "99:99" } })?.remind,
+		).toBeUndefined();
 	});
 });
 
