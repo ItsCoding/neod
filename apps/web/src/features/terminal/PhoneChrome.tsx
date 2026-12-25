@@ -54,7 +54,14 @@ export function PhoneHeader({
 	unlisted,
 	session,
 	colour,
+	tabs,
+	onClose,
+	onReorder,
 }: {
+	/** The open sessions, in their order: the sheet lists them, and a swipe across the header goes through them. */
+	tabs: readonly string[];
+	onClose: (id: string) => void;
+	onReorder: (id: string, beforeId: string | null) => void;
 	/** The colour of the session's target: a border round its name, as round its tab. */
 	colour?: Color | undefined;
 	/** The session on screen as its tag is to be read, as for `PhoneStatus`. */
@@ -87,8 +94,13 @@ export function PhoneHeader({
 	const [switching, setSwitching] = useState(false);
 	const current = sessions?.find((s) => s.id === sessionId);
 	const { tone, text } = connection(socket, unlisted);
+	const swipe = useSwipeBetween(
+		tabs.filter((id) => sessions?.some((s) => s.id === id)),
+		sessionId,
+		onOpen,
+	);
 	return (
-		<div className="trm-ph">
+		<div className="trm-ph" {...swipe}>
 			{onBack ? (
 				<Button
 					variant="ghost"
@@ -168,8 +180,11 @@ export function PhoneHeader({
 				onOpenChange={setSwitching}
 				currentId={sessionId}
 				sessions={sessions}
+				tabs={tabs}
 				device={device}
 				onOpen={onOpen}
+				onClose={onClose}
+				onReorder={onReorder}
 			/>
 		</div>
 	);
@@ -262,6 +277,39 @@ export function useSwipeToHistory(onHistory: (() => void) | undefined) {
 				start.current = null;
 				onHistory();
 			}
+		},
+	};
+}
+
+/**
+ * A swipe across the header goes to the neighbouring open session: to the left the next one, to the right the one before
+ * (card 14, 3.9). The canvas below keeps its own swipe to the history, so the two do not meet.
+ */
+export function useSwipeBetween(
+	ids: readonly string[],
+	currentId: string,
+	onOpen: (id: string) => void,
+) {
+	const start = useRef<{ x: number; y: number } | null>(null);
+	return {
+		onTouchStart(event: TouchEvent<HTMLElement>) {
+			// the sheet is drawn outside the header, but its touches reach these handlers through React
+			const inside = event.currentTarget.contains(event.target as Node);
+			const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+			start.current =
+				inside && touch ? { x: touch.clientX, y: touch.clientY } : null;
+		},
+		onTouchEnd(event: TouchEvent<HTMLElement>) {
+			const from = start.current;
+			const touch = event.changedTouches[0];
+			start.current = null;
+			if (!from || !touch) return;
+			const dx = touch.clientX - from.x;
+			const dy = touch.clientY - from.y;
+			if (Math.abs(dx) <= SWIPE_PX || Math.abs(dx) < Math.abs(dy) * 2) return;
+			const at = ids.indexOf(currentId);
+			const next = at < 0 ? undefined : ids[at + (dx < 0 ? 1 : -1)];
+			if (next) onOpen(next);
 		},
 	};
 }

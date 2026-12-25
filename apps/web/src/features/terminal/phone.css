@@ -89,6 +89,52 @@
 	gap: 8px;
 	margin-top: 12px;
 }
+.trm-switch-f .btn {
+	min-height: 44px;
+}
+.trm-switch-h {
+	margin: 12px 0 4px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+/* An open session: its handle, the session itself (swipe left to close) and its cross. */
+.trm-switch-r {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	position: relative;
+}
+.trm-switch-r.is-drag {
+	z-index: 1;
+	border-radius: 12px;
+	background: var(--surface-2);
+	box-shadow: var(--shadow-pop);
+}
+.trm-switch-r .trm-switch-i {
+	flex: 1;
+	min-width: 0;
+	/* the sheet still scrolls up and down; sideways is the swipe */
+	touch-action: pan-y;
+}
+.trm-switch-g,
+.trm-switch-x {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 36px;
+	min-height: 44px;
+	color: var(--fg-3);
+}
+.trm-switch-g {
+	touch-action: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+}
+/* The phone's header: a swipe across it goes to the neighbouring session. */
+.trm-ph {
+	touch-action: pan-y;
+}
 
 @media (max-width: 719.98px) {
 	.view:has(.trm-ws) {

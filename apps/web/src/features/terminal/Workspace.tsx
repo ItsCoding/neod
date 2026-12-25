@@ -1478,6 +1478,9 @@ export function Workspace({
 				</div>
 			) : (
 				<PhoneHeader
+					tabs={tabs}
+					onClose={closeTab}
+					onReorder={reorder}
 					unlisted={unlisted !== undefined}
 					session={tagged}
 					socket={socket}
