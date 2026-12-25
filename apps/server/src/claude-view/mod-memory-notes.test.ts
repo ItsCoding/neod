@@ -1389,7 +1389,9 @@ describe("what is given again is a report", () => {
 		expect(text).toMatch(/Noted on \d{4}-\d\d-\d\d, done: Added an index/);
 		expect(text).not.toContain("Delete the old table");
 		expect(text).not.toContain("Run the tests");
-		expect(text).not.toContain("was open at the end");
+		expect(text).toMatch(
+			/Noted on \d{4}-\d\d-\d\d, was open at the end: \(an open point is left out here; read it with memory_read\)/,
+		);
 		expect(s.pc.logs.at(-1)).toBe(
 			"neod gave Claude 1 note of this session again",
 		);

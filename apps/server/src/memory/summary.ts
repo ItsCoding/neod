@@ -7,6 +7,7 @@ import {
 	type MemoryNote,
 	type MemoryRunningSummary,
 	notedLine,
+	OPEN_LEFT_OUT,
 } from "@neo/shared";
 import { heldBack } from "./facts/permission.js";
 import type { Facts } from "./facts/store.js";
@@ -92,7 +93,14 @@ export function toldNotes(
 	const sessions = recent.summaries.flatMap((summary) => {
 		const day = dayIn(summary.at, zone, 0);
 		const parts = (["asked", "done", "learned", "next"] as const).flatMap(
-			(part) => (summary[part] && notedLine(day, part, summary[part])) || [],
+			(part) => {
+				const line = summary[part] && notedLine(day, part, summary[part]);
+				if (!line) return [];
+				// a left out open point is read by the summary's address
+				return line.endsWith(OPEN_LEFT_OUT)
+					? `${line} (summary:${summary.id})`
+					: line;
+			},
 		);
 		return parts.length > 0
 			? [[`Session of ${day}, ${computer(summary.device)}:`, ...parts]]

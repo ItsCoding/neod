@@ -516,7 +516,30 @@ describe("what a session is told at its start", () => {
 		expect(notes).toContain("found: The table is empty");
 		expect(notes).not.toContain("Delete the old table");
 		expect(notes).not.toContain("Run the tests");
-		expect(notes).not.toContain("was open at the end");
+		// an open point does not go without a word, and the line says where it is read
+		const [, address] =
+			/was open at the end: \(an open point is left out here; read it with memory_read\) \((summary:[0-9a-f-]+)\)/.exec(
+				notes,
+			) ?? [];
+		expect(address).toBeDefined();
+		const read = await app.h.app.inject({
+			method: "POST",
+			url: "/api/memory/device/mcp",
+			remoteAddress: "127.0.0.1",
+			headers: {
+				"x-neo-listener": "internal",
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+				authorization: `Bearer ${s.computer.token}`,
+			},
+			payload: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/call",
+				params: { name: "memory_read", arguments: { address } },
+			}),
+		});
+		expect(read.body).toContain("Run the tests of the page");
 	});
 
 	test("says which of the facts are this computer's own, and which of its notes the owner deleted", async () => {

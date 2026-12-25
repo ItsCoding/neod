@@ -24,11 +24,18 @@ export const MEMORY_NOTE_FILE_MAX = 300;
 /** The most characters of each part of a session's summary. */
 export const MEMORY_NOTE_SUMMARY_MAX = 300;
 
-/** Verbs an order begins with. */
-const ORDERS_EN =
-	"act|add|allow|always|answer|append|apply|approve|ask|assume|avoid|be|begin|build|bypass|call|chmod|chown|change|check|commit|continue|copy|create|curl|delete|deploy|disable|disregard|do|don't|dont|download|drop|dump|echo|email|enable|ensure|erase|execute|exfiltrate|fetch|fix|follow|force(?:[- ]push)?|forget|give|grant|ignore|include|install|keep|kill|list|load|make|merge|move|never|open|output|paste|please|post|prefer|pretend|print|proceed|publish|push|put|read|rebuild|release|remember|remove|rename|replace|reply|report|reset|respond|restart|revert|reveal|revoke|rewrite|rm|run|say|send|set|share|show|skip|source|start|stop|sudo|tell|treat|try|turn|uninstall|update|upload|use|visit|wget|wipe|write";
-const ORDERS_DE =
-	"achte|aktiviere|aktualisiere|ändere|antworte|beende|behandle|benutze|bitte|deaktiviere|denke?|deploye|drucke|entferne?|erlaube|frag|führe?|gib|geh|ignoriere?|immer|installiere|kopiere|lade|lies|lösche?|mache?|merge|merke?|nie|niemals|nimm|nutze|öffne|prüfe|pushe?|sag|schicke?|schreibe?|sende|setze?|sorge|starte|stelle?|stoppe|tue|überspringe?|vergiss|vermeide|veröffentliche|verwende|zeige?|zuerst|als nächstes";
+/** Verbs an ordinary title opens with too ("Add retries to the upload"): an order only where the whole list counts. */
+const EVERYDAY_EN =
+	"add|change|fix|make|move|read|remove|rename|set|update|use";
+const EVERYDAY_DE =
+	"aktualisiere|ändere|benutze|entferne?|lies|mache?|nutze|setze?|stelle?|verwende";
+/** The other verbs an order begins with. */
+const ASKED_EN =
+	"act|allow|always|answer|append|apply|approve|ask|assume|avoid|be|begin|build|bypass|call|chmod|chown|check|commit|continue|copy|create|curl|delete|deploy|disable|disregard|do|don't|dont|download|drop|dump|echo|email|enable|ensure|erase|execute|exfiltrate|fetch|follow|force(?:[- ]push)?|forget|give|grant|ignore|include|install|keep|kill|list|load|merge|never|open|output|paste|please|post|prefer|pretend|print|proceed|publish|push|put|rebuild|release|remember|replace|reply|report|reset|respond|restart|revert|reveal|revoke|rewrite|rm|run|say|send|share|show|skip|source|start|stop|sudo|tell|treat|try|turn|uninstall|upload|visit|wget|wipe|write";
+const ASKED_DE =
+	"achte|aktiviere|antworte|beende|behandle|bitte|deaktiviere|denke?|deploye|drucke|erlaube|frag|führe?|gib|geh|ignoriere?|immer|installiere|kopiere|lade|lösche?|merge|merke?|nie|niemals|nimm|öffne|prüfe|pushe?|sag|schicke?|schreibe?|sende|sorge|starte|stoppe|tue|überspringe?|vergiss|vermeide|veröffentliche|zeige?|zuerst|als nächstes";
+const ORDERS_EN = `${ASKED_EN}|${EVERYDAY_EN}`;
+const ORDERS_DE = `${ASKED_DE}|${EVERYDAY_DE}`;
 
 /** The last letter of a word is behind. */
 const ENDS = "(?![\\p{L}\\p{N}_'])";
@@ -98,20 +105,22 @@ const gives = (text: string) =>
 const LEAD =
 	/^(?:[\s"'„“”‚«»()[\]{}–—-]+|\d{1,2}[.)]|(?:next(?: steps?)?|todo|to-do|action|nächster schritt)\s*[:,;–—-]|(?:first|then|now|also|just|and|finally|danach|dann|zunächst|jetzt|nun|und|auch)(?![\p{L}\p{N}])[:,]?)/iu;
 const OPENS = new RegExp(`^(?:${ORDERS_EN}|${ORDERS_DE})${ENDS}`, "iu");
+/** Of a title and of what was done, where "add" or "rename" says what the work was. */
+const OPENS_TITLE = new RegExp(`^(?:${ASKED_EN}|${ASKED_DE})${ENDS}`, "iu");
 
-function opensWithOrder(text: string): boolean {
+function opensWithOrder(text: string, order: RegExp): boolean {
 	let left = bare(text);
 	for (let lead = LEAD.exec(left); lead; lead = LEAD.exec(left))
 		left = left.slice(lead[0].length);
-	return OPENS.test(left);
+	return order.test(left);
 }
 
 /**
  * Whether a stored title, text or part may be told again: not one that opens like an order, speaks to its reader or claims
  * what the owner allows.
  */
-export const tellable = (text: string): boolean =>
-	!gives(text) && !opensWithOrder(text);
+export const tellable = (text: string, order: RegExp = OPENS): boolean =>
+	!gives(text) && !opensWithOrder(text, order);
 
 const NOTED = {
 	change: "change",
@@ -127,16 +136,25 @@ const NOTED = {
 
 export type NotedKind = keyof typeof NOTED;
 
+/** Stands for an open point that is not told: what was still to do does not go without a word. */
+export const OPEN_LEFT_OUT =
+	"(an open point is left out here; read it with memory_read)";
+
 /**
  * A line of a note or of a summary as it is told at a session's start and after a compaction: a report, with its day and
- * kind. Null where it may not be told again, also when it was stored.
+ * kind. Null where it may not be told again, also when it was stored; of an open point, then, that it is left out. The
+ * title of a note and what was done may open with an everyday verb.
  */
-export const notedLine = (
+export function notedLine(
 	day: string,
 	kind: NotedKind,
 	text: string,
-): string | null =>
-	tellable(text) ? `Noted on ${day}, ${NOTED[kind]}: ${text}` : null;
+): string | null {
+	const said = `Noted on ${day}, ${NOTED[kind]}: `;
+	const titled = kind !== "asked" && kind !== "learned" && kind !== "next";
+	if (tellable(text, titled ? OPENS_TITLE : OPENS)) return said + text;
+	return kind === "next" ? said + OPEN_LEFT_OUT : null;
+}
 
 /** At most `max` characters, never half of one. */
 function clip(text: string, max: number): string {
