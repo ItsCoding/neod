@@ -317,23 +317,26 @@ export function SameComputer({
 		(c) => c.id !== computer.id && !linked.includes(c.id),
 	);
 	const name = visible(computer.name);
+	if (linked.length === 0 && others.length === 0) return null;
+	// a row of the card's `dl`
 	return (
-		<div className="mm-same">
-			{linked.map((other) => (
-				<div className="mm-same-line" key={other}>
-					<span>
-						The same computer as <bdi>{words(other, all)}</bdi>
-					</span>
-					<Button size="sm" onClick={() => setUndo(other)}>
-						Not the same
+		<>
+			<dt>The same computer as</dt>
+			<dd className="mm-same">
+				{linked.map((other) => (
+					<div className="mm-same-line" key={other}>
+						<bdi>{words(other, all)}</bdi>
+						<Button size="sm" onClick={() => setUndo(other)}>
+							Not the same
+						</Button>
+					</div>
+				))}
+				{others.length > 0 ? (
+					<Button size="sm" variant="ghost" onClick={() => setNaming(true)}>
+						Same computer as…
 					</Button>
-				</div>
-			))}
-			{others.length > 0 ? (
-				<Button size="sm" variant="ghost" onClick={() => setNaming(true)}>
-					Same computer as…
-				</Button>
-			) : null}
+				) : null}
+			</dd>
 			{naming ? (
 				<Name
 					computer={computer}
@@ -367,7 +370,7 @@ export function SameComputer({
 					</p>
 				</Change>
 			) : null}
-		</div>
+		</>
 	);
 }
 

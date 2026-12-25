@@ -244,8 +244,8 @@ export function ComputersPage() {
 									<ComputerAgentRight device={computer.id} />
 									<dt>Added</dt>
 									<dd>{formatDate(computer.createdAt)}</dd>
+									<SameComputer computer={computer} projectName={projectName} />
 								</dl>
-								<SameComputer computer={computer} projectName={projectName} />
 								<div className="card-f mm-cfoot">
 									<Button
 										size="sm"

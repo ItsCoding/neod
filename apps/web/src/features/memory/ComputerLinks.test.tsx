@@ -109,9 +109,12 @@ describe("the same computer as", () => {
 		]);
 		renderMemory("/memory/computers");
 		const region = await card();
-		await waitFor(() =>
-			expect(region.textContent).toContain("The same computer as tower"),
-		);
+		// a row of the card's list like the others: the words in the column of labels
+		const label = await within(region).findByText("The same computer as", {
+			selector: "dt",
+		});
+		expect(label.nextElementSibling?.tagName).toBe("DD");
+		expect(label.nextElementSibling?.textContent).toContain("tower");
 		await userEvent.click(
 			within(region).getByRole("button", { name: "Not the same" }),
 		);

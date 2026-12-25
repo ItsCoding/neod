@@ -19,7 +19,9 @@
 	line-height: 1.55;
 }
 .mm-p + .mm-p,
-.mm-goes + .mm-p {
+.mm-goes + .mm-p,
+.banner + .mm-p,
+.mm-p + .banner {
 	margin-top: 10px;
 }
 .mm-wrap {
@@ -888,8 +890,7 @@
 }
 
 /* A computer's card: what is held back, and the computers it was named the same as */
-.mm-held,
-.mm-same {
+.mm-held {
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
@@ -897,9 +898,13 @@
 	padding: 10px 16px;
 	border-top: 1px solid var(--line);
 }
-.mm-held:empty,
-.mm-same:empty {
+.mm-held:empty {
 	display: none;
+}
+.kv > dd.mm-same {
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
 }
 .mm-held-line,
 .mm-same-line {
