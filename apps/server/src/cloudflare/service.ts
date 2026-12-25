@@ -22,9 +22,7 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import {
-	assertNotTheMethodsName,
-} from "../app-login/public/cf-method.js";
+import { assertNotTheMethodsName } from "../app-login/public/cf-method.js";
 import {
 	createAccessAudiences,
 	publicAudience,
@@ -1240,7 +1238,9 @@ export class CloudflareService {
 		);
 		// the sign-in itself may come back to it: it is what the method was made for
 		if (a.kind !== "signin")
-			await assertNotTheMethodsName(this.o.db, hostname, (run) => run(d.access));
+			await assertNotTheMethodsName(this.o.db, hostname, (run) =>
+				run(d.access),
+			);
 		if (a.policy.mode === "access" && !s.teamDomain)
 			throw new NeoError(
 				"FORBIDDEN",

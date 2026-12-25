@@ -328,9 +328,7 @@ describe("catalog.install", () => {
 		expect(rows()).toEqual(NOTHING);
 
 		fake.idps.pop();
-		const result = await caller().catalog.install(
-			input({ addresses: [pub] }),
-		);
+		const result = await caller().catalog.install(input({ addresses: [pub] }));
 		expect((await deployed(result.jobId))?.state).toBe("succeeded");
 	});
 
