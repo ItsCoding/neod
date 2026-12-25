@@ -15,6 +15,7 @@ import { textOfSlate } from "../../assistant/tools/notes-text.js";
 import type { Db } from "../../db/open.js";
 import { memoryFlag, memoryProject, setting } from "../../db/schema.js";
 import type { NotesService } from "../../notes/events.js";
+import { planDoc } from "./doc.js";
 import { liveNote, readBlocks } from "./notes-doc.js";
 import { readSectionIds, SECTION_KEY, type SectionIds } from "./reserved.js";
 import type { PageChange, PageRow, Pages, ParagraphChange } from "./store.js";
@@ -245,7 +246,11 @@ export function createSection(deps: {
 					({ insertedAt: _, version: __, ...paragraph }) => paragraph,
 				),
 				flags: flagsOf(id),
-				removed: [],
+				removed: planDoc(
+					readBlocks(store, row.noteId),
+					pages.wanted(id),
+					pages.kept(),
+				).removedByOwner,
 				writtenAt: paragraphs.length
 					? Math.max(...paragraphs.map((p) => p.changedAt))
 					: null,

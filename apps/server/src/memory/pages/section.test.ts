@@ -281,6 +281,21 @@ describe("pages", () => {
 		expect(section.list({})).toHaveLength(1);
 	});
 
+	test("says which paragraphs the owner took out of the note", () => {
+		section.apply([add("p1", null)], "run");
+		const [page] = h.pages.rows();
+		const id = h.pages.paragraphs({})[0]?.id as string;
+		// not in the note yet: nobody took it out
+		expect(section.read(page?.id as string)?.removed).toEqual([]);
+		h.pages.markInserted([id]);
+		expect(section.read(page?.id as string)?.removed).toEqual([id]);
+		appendBlocks(store, page?.noteId as string, [
+			{ type: "p", from: id, children: [{ text: "mine now" }] },
+		]);
+		// made theirs, not taken out
+		expect(section.read(page?.id as string)?.removed).toEqual([]);
+	});
+
 	test("an empty title gets one that says so", () => {
 		h.project("p3", "\u0007");
 		section.apply([add("p3", null), add("p1", { newPage: "\u0007" })], null);
