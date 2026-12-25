@@ -229,9 +229,7 @@ export class AppTargets {
 
 	/** Re-reads the interfaces and Docker's networks; a failure keeps the last Docker picture (the check stays strict). */
 	async refresh(): Promise<void> {
-		let dockerNets: AttachedNet[] = this.nets.filter(
-			(n) => n.kind === "docker" && n.name.startsWith("docker:"),
-		);
+		let dockerNets: AttachedNet[] | undefined;
 		if (this.d.docker) {
 			try {
 				dockerNets = (await this.d.docker.networks()).flatMap((net) =>
@@ -250,6 +248,10 @@ export class AppTargets {
 				);
 			}
 		}
+		// The last list is read now, not before asking: a read that fails late must not undo one that answered in between.
+		dockerNets ??= this.nets.filter(
+			(n) => n.kind === "docker" && n.name.startsWith("docker:"),
+		);
 		if (!this.stopped) this.nets = this.fromInterfaces(dockerNets);
 	}
 

@@ -177,6 +177,7 @@ describe("helper protocol", () => {
 			"disk.scan",
 			"drive.eject",
 			"drive.format",
+			"drive.health",
 			"drive.mount",
 			"drive.partition",
 			"drive.unmount",
@@ -514,6 +515,61 @@ describe("redaction of arguments in the journal", () => {
 		expect(r.audit[0]).toContain("vm.firmware.write");
 		for (const secret of [nvram, tpm])
 			expect(r.audit[0]).not.toContain(secret.slice(0, 8));
+	});
+
+	test("the drive id of drive.health, which can hold the serial number, is in the journal as a hash only", async () => {
+		const r = await rig({
+			handler: async () => {
+				throw new NeoError("CONFLICT", "That drive is being read already");
+			},
+		});
+		await ask(
+			r.socket,
+			req("drive.health", { driveId: "Example-SERIAL123-500" }),
+		);
+		await ask(r.socket, req("drive.health", { driveId: "SERIAL123", x: 1 }));
+		expect(r.audit).toHaveLength(2);
+		for (const line of r.audit) {
+			expect(line).toMatch(/op=drive\.health args=\{"drive":"[0-9a-f]{12}"\} /);
+			expect(line).not.toContain("SERIAL");
+		}
+	});
+
+	test("the other drive operations hash the id too and still say what they were asked to do", async () => {
+		const r = await rig({
+			handler: async () => {
+				throw new NeoError("CONFLICT", "That drive is in use");
+			},
+		});
+		const driveId = "Example-SERIAL123-500";
+		const expectDigest = "a".repeat(32);
+		const pinned = { driveId, expect: expectDigest };
+		const calls = [
+			["drive.mount", { partition: "/dev/sda1", ...pinned }],
+			["drive.unmount", { partition: "/dev/sda1", ...pinned }],
+			["drive.eject", pinned],
+			[
+				"drive.format",
+				{ target: "/dev/sda1", fs: "ext4", label: "data", ...pinned },
+			],
+			[
+				"drive.partition",
+				{
+					table: "gpt",
+					parts: [{ sizeBytes: "rest", fs: "ext4", label: "data" }],
+					...pinned,
+				},
+			],
+		] as const;
+		for (const [op, args] of calls) await ask(r.socket, req(op, args));
+		expect(r.audit).toHaveLength(calls.length);
+		for (const [i, line] of r.audit.entries()) {
+			expect(line).toContain(`op=${calls[i]?.[0]} args={"drive":"`);
+			expect(line).toMatch(/"drive":"[0-9a-f]{12}"/);
+			expect(line).not.toContain("SERIAL");
+		}
+		expect(r.audit[0]).toContain('"partition":"/dev/sda1"');
+		expect(r.audit[3]).toContain('"target":"/dev/sda1","fs":"ext4"');
 	});
 
 	test("also when the operation fails and when the arguments are refused", async () => {

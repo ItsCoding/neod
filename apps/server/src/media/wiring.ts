@@ -1,5 +1,9 @@
 import { stat } from "node:fs/promises";
-import type { ComposeProject, HostDrivers } from "@neo/host";
+import {
+	type ComposeProject,
+	type HostDrivers,
+	MEDIA_LABEL_FILTER,
+} from "@neo/host";
 import type { Db } from "../db/open.js";
 import { createMediaScanJob } from "../jobs/kinds/media-scan.js";
 import { createMediaTidyJob } from "../jobs/kinds/media-tidy.js";
@@ -9,6 +13,7 @@ import {
 	sweepParts,
 } from "../jobs/kinds/media-tv-version.js";
 import type { JobImpl, JobService } from "../jobs/service.js";
+import { retrying } from "../retrying.js";
 import { isOnNas, type NasStorage } from "../stacks/nas.js";
 import { type JellyfinService, jellyfinService } from "./binds.js";
 import type { MediaDeps } from "./context.js";
@@ -45,6 +50,7 @@ export interface MediaWiring {
 }
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
+const MEDIA_JOBS = ["media.scan", "media.tv-version", "media.tidy"];
 /** How long a stack's compose model is reused: the tab asks for it on every page view. */
 const MODEL_TTL_MS = 10_000;
 
@@ -88,7 +94,10 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		return svc;
 	};
 
+	/** The start-up removal of leftover containers: neod's start may stop waiting for it, a conversion does not. */
+	let leftovers: Promise<void> = Promise.resolve();
 	const mediaDeps: MediaDeps = {
+		leftoversGone: () => leftovers,
 		store,
 		docker,
 		serviceOf,
@@ -124,6 +133,20 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		deps.jobs.register(make(() => mediaDeps) as JobImpl<unknown>);
 
 	const service = new MediaService({ ...mediaDeps, jobs: deps.jobs });
+
+	// The removal at the start, made again when it failed. Jobs may run by then: only the containers of the jobs a restart
+	// interrupted are removed, never those of a job of now.
+	const removeAgain = retrying(
+		async () => {
+			for (const job of deps.jobs.list())
+				if (job.state === "interrupted" && MEDIA_JOBS.includes(job.kind))
+					await docker.removeLabelled(MEDIA_LABEL_FILTER, job.id);
+		},
+		undefined,
+		undefined,
+		(e) =>
+			deps.onError("the leftover TV-version containers were not removed", e),
+	);
 
 	// Rows queued or converting must not outlive the job that works on them:
 	// - a job that failed or was cancelled leaves nothing queued (the job resets its own rows; this covers one that died before
@@ -168,9 +191,16 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		service,
 		store,
 		start: async () => {
-			await sweepMedia(mediaDeps);
+			leftovers = sweepMedia(mediaDeps, (e) => {
+				deps.onError("the leftover TV-version containers were not removed", e);
+				removeAgain.schedule(e);
+			});
+			await leftovers;
 			sweepInBackground();
 		},
-		stop: unsubscribe,
+		stop: () => {
+			removeAgain.stop();
+			unsubscribe();
+		},
 	};
 }

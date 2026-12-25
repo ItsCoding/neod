@@ -88,7 +88,7 @@ export function UpdateDialog({
 						</Button>
 						{done && stacks[0] ? (
 							<Button variant="primary" asChild>
-								<NavLink href={stackHref(stacks[0])} onClick={onClose}>
+								<NavLink href={stackHref(stacks[0])} onFollow={onClose}>
 									Open {stacks[0]}
 								</NavLink>
 							</Button>

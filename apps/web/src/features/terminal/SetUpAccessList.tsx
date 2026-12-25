@@ -73,7 +73,7 @@ function Rows({
 							<NavLink
 								href={`/machines/${encodeURIComponent(m.name)}`}
 								className="btn btn-sm"
-								onClick={onLeave}
+								onFollow={onLeave}
 								aria-label={`Set up terminal access for ${m.name}`}
 							>
 								Set up

@@ -6,14 +6,20 @@ import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
 import { activityNav } from "./app-nav";
 import { useActivityChrome } from "./chrome";
-import { resolveActivityTab } from "./tabs";
+import { type ActivityAddress, resolveActivityTab } from "./tabs";
 import { useActivityLive } from "./useActivity";
 import "./activity.css";
 
 const SUBTITLE = "What is using this host, and for how long";
 
 /** The Activity app: what uses the host, in tabs. `tab` is the URL segment (`/activity/<tab>`). */
-export function ActivityPage({ tab }: { tab?: string }) {
+export function ActivityPage({
+	tab,
+	box,
+	range,
+}: {
+	tab?: string;
+} & ActivityAddress) {
 	const features = useFeatures();
 	const live = useActivityLive(features?.includes("activity") === true);
 	const chrome = useActivityChrome();
@@ -46,7 +52,7 @@ export function ActivityPage({ tab }: { tab?: string }) {
 				<RootTabs nav={activityNav} current={current.id} />
 			) : null}
 			<div role="tabpanel" aria-label={current.label}>
-				{current.render()}
+				{current.render({ box, range })}
 			</div>
 		</div>
 	);

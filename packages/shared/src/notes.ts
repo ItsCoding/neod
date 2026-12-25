@@ -51,6 +51,8 @@ export const NoteNode = z.object({
 	createdAt: EpochMs,
 	updatedAt: EpochMs,
 	trashedAt: EpochMs.nullable(),
+	/** The page uses the whole width of the window. */
+	fullWidth: z.boolean(),
 });
 export type NoteNode = z.infer<typeof NoteNode>;
 
@@ -88,6 +90,12 @@ export type NoteIdInput = z.infer<typeof NoteIdInput>;
 
 export const NoteRenameInput = z.object({ id: NoteId, title: NoteTitle });
 export type NoteRenameInput = z.infer<typeof NoteRenameInput>;
+
+export const NoteSetWidthInput = z.object({
+	id: NoteId,
+	fullWidth: z.boolean(),
+});
+export type NoteSetWidthInput = z.infer<typeof NoteSetWidthInput>;
 
 export const NoteMoveInput = z.object({
 	id: NoteId,

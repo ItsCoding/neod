@@ -130,6 +130,7 @@ describe("AGENT_OPS", () => {
 		).toEqual([
 			"box.info",
 			"box.ping",
+			"disk.counters",
 			"helper.call",
 			"job.cancel",
 			"job.forget",
@@ -183,6 +184,28 @@ describe("AGENT_OPS", () => {
 		expect(isCoreOp("no.such")).toBe(false);
 	});
 
+	test("disk.counters is a plain request without arguments, not one an older release is asked for", () => {
+		expect(AGENT_OPS["disk.counters"]).not.toHaveProperty("mode");
+		expect(isCoreOp("disk.counters")).toBe(false);
+		expect(
+			AGENT_OPS["disk.counters"].args.safeParse({ root: "/" }).success,
+		).toBe(false);
+	});
+
+	test("of the drive operations only the one that reads health is open to another box", () => {
+		expect(AGENT_HELPER_OPS.filter((op) => op.startsWith("drive."))).toEqual([
+			"drive.health",
+		]);
+		for (const op of [
+			"drive.mount",
+			"drive.unmount",
+			"drive.eject",
+			"drive.format",
+			"drive.partition",
+		])
+			expect(AGENT_HELPER_OPS).not.toContain(op);
+	});
+
 	test("the helper allow-list names reboot, switch off, release, the terminal switch and the hardware check", () => {
 		expect(AGENT_HELPER_OPS).toEqual([
 			"system.reboot",
@@ -197,6 +220,8 @@ describe("AGENT_OPS", () => {
 			"hwcheck.status",
 			"hwcheck.cancel",
 			"smart.read",
+			"disk.drives",
+			"drive.health",
 		]);
 	});
 

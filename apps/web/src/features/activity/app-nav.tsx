@@ -85,6 +85,13 @@ export const activityNav: AppNav = {
 			icon: "list",
 		},
 		{
+			id: "use",
+			label: "Disk use",
+			href: "/activity/use",
+			icon: "hard-drive",
+			feature: "activity",
+		},
+		{
 			id: "hardware",
 			label: "Hardware",
 			href: "/activity/hardware",

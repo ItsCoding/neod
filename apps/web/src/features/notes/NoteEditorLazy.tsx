@@ -18,6 +18,8 @@ export type LazyNoteEditorProps = {
 	label?: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
+	/** The text uses the whole width of the window. */
+	fullWidth?: boolean;
 	/** Tests hand in a fake socket factory. */
 	createSocket?: (url: string) => import("./editor/collab").SocketLike;
 };

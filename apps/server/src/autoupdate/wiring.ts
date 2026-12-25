@@ -22,7 +22,7 @@ import { watchHealth } from "./health.js";
 import { createHostPipeline, createHostSettle } from "./host-pipeline.js";
 import { createImageProjectPipeline } from "./image-project-pipeline.js";
 import { buildInventory, looseOf } from "./inventory.js";
-import { migrateLegacy } from "./legacy.js";
+import { choicesOf, migrateLegacy } from "./legacy.js";
 import {
 	forgetLocalPins,
 	pinLocalImages,
@@ -414,6 +414,8 @@ export function createAutoUpdate(
 	o: AutoUpdateWiringOptions,
 ): AutoUpdateService {
 	const store = new AutoUpdateStore(o.db, o.clock);
+	// read before the server answers: the move of the old settings runs later and leaves what was chosen since
+	const atStart = choicesOf({ db: o.db, store });
 	let service!: AutoUpdateService;
 	const machines = () => o.machines?.list() ?? [];
 	// libvirt not read yet: the VMs are unknown, so no VM item is removed (and no VM run is settled as "gone")
@@ -425,6 +427,7 @@ export function createAutoUpdate(
 		clock: o.clock,
 		zone: o.zone ?? hostZone,
 		...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
+		kernelHeld: () => o.updates.apt.kernelHold() !== null,
 		...(o.gate ? { gate: o.gate } : {}),
 		inventory: () =>
 			buildInventory({
@@ -487,23 +490,26 @@ export function createAutoUpdate(
 				}
 			: {}),
 		legacy: () =>
-			migrateLegacy({
-				db: o.db,
-				store,
-				clock: o.clock,
-				// no stack service (Docker is off at this start): the old per-stack modes are moved at a start that has it
-				stacks: async () => (o.stacks ? await o.stacks.list() : null),
-				securityEnabled: async () =>
-					(await o.updates.apt.status()).securityUpdates.enabled,
-				hostAutoSupported: () => service.hasPipeline("host"),
-				turnSecurityOff: () => turnSecurityOff(o.updates.apt),
-				audit: (action, target) =>
-					writeAudit(o.db, o.clock(), {
-						actor: "autoupdate",
-						action,
-						target,
-					}),
-			}),
+			migrateLegacy(
+				{
+					db: o.db,
+					store,
+					clock: o.clock,
+					// no stack service (Docker is off at this start): the old per-stack modes are moved at a start that has it
+					stacks: async () => (o.stacks ? await o.stacks.list() : null),
+					securityEnabled: async () =>
+						(await o.updates.apt.status()).securityUpdates.enabled,
+					hostAutoSupported: () => service.hasPipeline("host"),
+					turnSecurityOff: () => turnSecurityOff(o.updates.apt),
+					audit: (action, target) =>
+						writeAudit(o.db, o.clock(), {
+							actor: "autoupdate",
+							action,
+							target,
+						}),
+				},
+				atStart,
+			),
 		...(tickMs !== undefined ? { tickMs } : {}),
 	});
 	o.jobs.register(

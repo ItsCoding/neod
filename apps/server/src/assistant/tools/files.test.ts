@@ -21,6 +21,7 @@ interface FakeStack {
 	projectDir: string;
 	composeFile: string;
 	services: { name: string; mounts: unknown[] }[];
+	servicesUnread?: boolean;
 }
 const stackOf = (over: Partial<FakeStack> = {}): FakeStack => ({
 	source: "inline",
@@ -755,6 +756,20 @@ describe("files_grep", () => {
 		});
 		expect(out).toContain("live data");
 		expect(callsOf("files.grep")).toEqual([]);
+	});
+
+	test("with a compose file that cannot be read, nothing is called live data of a running service", async () => {
+		stacks.web = stackOf({ servicesUnread: true });
+		const searched = await run("files_grep", {
+			scope: { stack: "web" },
+			pattern: "x",
+		});
+		expect(searched).toContain("neod cannot read the compose file");
+		expect(searched).not.toContain("running service");
+		expect(callsOf("files.grep")).toEqual([]);
+		expect(await run("files_list", { scope: { stack: "web" } })).toContain(
+			"neod cannot read the compose file, so it cannot tell which files are in use",
+		);
 	});
 
 	test("a cut result says so", async () => {

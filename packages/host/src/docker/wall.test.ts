@@ -789,6 +789,39 @@ describe("what a build reads or writes, judged before it starts", () => {
 		},
 	);
 
+	test.each([
+		["a stack of that name is its own", "/srv/stacks/backups", true],
+		["a stack of another name is not", "/srv/stacks/blog", false],
+		[
+			"a link inside that stack's folder is not",
+			"/srv/stacks/backups/x",
+			false,
+		],
+	])(
+		"a folder `backups` below a share's docker folder: %s",
+		async (_w, folder, given) => {
+			const target = "/mnt/neo/nas/docker/backups";
+			const paths = host({ [`${target}/`]: null, [folder]: target });
+			const { rules } = await commandFor(paths, { write: [folder], read: [] });
+			expect(rules.join("\n").includes(target)).toBe(given);
+		},
+	);
+
+	test("a folder to be made inside a moved stack folder named `backups` is made, not through a link there", async () => {
+		const target = "/mnt/neo/nas/docker/backups";
+		const paths = host({
+			[`${target}/`]: null,
+			"/srv/stacks/backups": target,
+			[`${target}/out`]: target,
+		});
+		await commandFor(paths, {
+			write: ["/srv/stacks/backups"],
+			read: [],
+			make: ["/srv/stacks/backups/cache", "/srv/stacks/backups/out/cache"],
+		});
+		expect(paths.made).toEqual(["/srv/stacks/backups/cache"]);
+	});
+
 	test("a long line of a build step is not Compose's refusal, also in its second half", async () => {
 		const paths = host({ "/srv/x.env": null });
 		const wall = createComposeWall({ exec: noExec, paths });

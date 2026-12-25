@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { searchItems } from "@/features/desktop/Launcher";
 import type { FeatureId } from "@/lib/trpc";
 import {
+	firstPage,
 	SETTINGS_GROUPS,
 	SETTINGS_SECTIONS,
 	visibleGroups,
@@ -13,6 +15,7 @@ const ALL: FeatureId[] = [
 	"settings.backups",
 	"docker",
 	"docker.tunnel",
+	"terminal",
 	"updates",
 	"app-login",
 ];
@@ -38,39 +41,84 @@ describe("settings sections", () => {
 		);
 		expect(grouped).toEqual(visibleSections(ALL).map((s) => s.id));
 		expect(grouped).toEqual([
-			"security",
-			"api-tokens",
-			"device",
-			"guests",
-			"network",
-			"access",
-			"cloudflare",
-			"docker",
-			"updates",
-			"backups",
-			"notifications",
 			"appearance",
+			"device",
+			"signin",
+			"keys",
+			"guests",
+			"names",
+			"tailscale",
+			"cloudflare",
+			"access",
+			"docker",
+			"terminal",
+			"backups",
+			"disks",
 			"boxes",
-			"system",
+			"updates",
+			"notifications",
 			"about",
 		]);
 	});
 
-	it("names the network pages together: Network, Access by network and Cloudflare are one group", () => {
-		const network = visibleGroups(ALL).find((g) => g.id === "network");
-		expect(network?.title).toBe("Network");
-		expect(network?.sections.map((s) => s.label)).toEqual([
-			"Network",
-			"Access by network",
-			"Cloudflare",
+	it("has the five groups of the mock, in order, with their pages", () => {
+		expect(
+			visibleGroups(ALL).map((g) => [g.title, g.sections.map((s) => s.label)]),
+		).toEqual([
+			["General", ["Appearance & Dock", "This device"]],
+			["Account & security", ["Sign-in security", "Keys & tokens", "Guests"]],
+			[
+				"Network & remote access",
+				["Names & DNS", "Tailscale", "Cloudflare", "Access by network"],
+			],
+			["Apps & data", ["Docker", "Terminal & Claude Code", "Backups", "Disks"]],
+			["System", ["Boxes", "Updates", "Notifications", "About"]],
 		]);
-		// the old name is gone, the address stays
-		expect(SETTINGS_SECTIONS.find((s) => s.id === "access")?.href).toBe(
-			"/settings/access",
-		);
-		expect(SETTINGS_SECTIONS.some((s) => s.label === "Network access")).toBe(
-			false,
-		);
+	});
+
+	it("says under every title what the mock says", () => {
+		expect(
+			Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, s.sub])),
+		).toEqual({
+			appearance: "Theme, Dock, wallpaper, windows",
+			device: "Install on iPhone, shortcuts, log out",
+			signin: "Two-factor, passkeys, known devices",
+			keys: "SSH keys, known hosts, API tokens",
+			guests: "People who can open your apps",
+			names: "Names, certificate, private DNS",
+			tailscale: "Connection and advertised routes",
+			cloudflare: "Tunnel, API token, public addresses",
+			access: "Sign-in and app levels per network",
+			docker: "Deploy history and revisions kept",
+			terminal: "Claude Code plugin, VS Code idle time",
+			backups: "Schedule, destination and history",
+			disks: "Space, drives, NAS shares",
+			boxes: "Add a second computer to run things on",
+			updates: "neod releases and going back",
+			notifications: "E-mail and push messages",
+			about: "Version, licence, host, jobs",
+		});
+	});
+
+	it("has Backups and Disks open their app; every other row is a page of Settings", () => {
+		expect(
+			SETTINGS_SECTIONS.filter((s) => s.opens).map((s) => [
+				s.id,
+				s.href,
+				s.opens,
+			]),
+		).toEqual([
+			["backups", "/backups", "Backups"],
+			["disks", "/disk", "Disk"],
+		]);
+		for (const s of SETTINGS_SECTIONS.filter((s) => !s.opens))
+			expect(s.href.startsWith("/settings/"), s.id).toBe(true);
+	});
+
+	it("starts on the first visible page that does not open another app", () => {
+		expect(firstPage(ALL).href).toBe("/settings/appearance");
+		expect(firstPage([]).href).toBe("/settings/appearance");
+		expect(firstPage(undefined).href).toBe("/settings/appearance");
 	});
 
 	it("has no Connectivity section and no PHONE_ORDER any more", async () => {
@@ -82,22 +130,57 @@ describe("settings sections", () => {
 	});
 
 	it("has no Guests without app-login", () => {
-		expect(visibleSections(["settings"]).map((s) => s.id)).not.toContain(
-			"guests",
-		);
+		expect(visibleSections([]).map((s) => s.id)).not.toContain("guests");
 		expect(visibleSections(undefined).map((s) => s.id)).not.toContain("guests");
 	});
 
-	it("leaves out a group whose sections are all off", () => {
-		expect(visibleGroups(["settings"]).map((g) => g.id)).toEqual([
-			"account",
-			"network",
-			"apps",
-			"appearance",
-			"system",
-		]);
-		expect(visibleGroups(undefined).map((g) => g.id)).toEqual(
-			visibleGroups(["settings"]).map((g) => g.id),
-		);
+	it("leaves out the pages whose feature is off, and keeps every group", () => {
+		for (const features of [[], undefined]) {
+			expect(visibleSections(features).map((s) => s.id)).toEqual([
+				"appearance",
+				"device",
+				"signin",
+				"keys",
+				"access",
+				"disks",
+				"boxes",
+				"notifications",
+				"about",
+			]);
+			expect(visibleGroups(features).map((g) => g.id)).toEqual([
+				"general",
+				"account",
+				"network",
+				"apps",
+				"system",
+			]);
+		}
+	});
+});
+
+describe("the search words of the command palette", () => {
+	// The same words the two shells hand to the palette.
+	const items = SETTINGS_SECTIONS.map((s) => ({
+		id: s.id,
+		group: "Settings" as const,
+		label: s.label,
+		icon: s.icon,
+		kw: `settings ${s.words ?? ""} ${s.sub}`,
+		run: () => {},
+	}));
+
+	it.each([
+		["system", "about"],
+		["features", "about"],
+		["network", "names"],
+		["network", "tailscale"],
+		["network", "cloudflare"],
+		["security", "signin"],
+		["security", "keys"],
+		["security & keys", "signin"],
+		["security & keys", "keys"],
+		["desktop", "appearance"],
+	])("finds, typing %s, the page %s", (query, id) => {
+		expect(searchItems(items, query).map((hit) => hit.id)).toContain(id);
 	});
 });

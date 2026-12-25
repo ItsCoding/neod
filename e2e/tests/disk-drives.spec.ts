@@ -3,15 +3,15 @@ import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
 // Disk > Drives on the mock host (read only): one card per physical drive with its lock line, the partition bar and the table of
-// partitions, the Removable group that appears while a USB stick is plugged in (`NEO_MOCK_DRIVES=usb`), the NAS shares below, and the
-// old Mounts address. Both projects (desktop and phone).
+// partitions, a USB stick that is plugged in (`NEO_MOCK_DRIVES=usb`), the NAS shares below, and the old Mounts address. Both
+// projects (desktop and phone). The health of the drives is in drive-health.spec.ts.
 const FEATURES =
 	"home,machines,docker,terminal,settings,settings.storage,desktop";
 
 test.describe("with nothing plugged in", () => {
 	test.use({ serverEnv: { NEO_FEATURES: FEATURES } });
 
-	test("a card per drive with the lock line, the bar and the table; no Removable group; NAS shares below", async ({
+	test("a card per drive with the lock line, the bar and the table; NAS shares below", async ({
 		page,
 		server,
 	}) => {
@@ -45,10 +45,6 @@ test.describe("with nothing plugged in", () => {
 		const spare = disk.locator(".card").filter({ hasText: "ST4000VN006" });
 		await expect(spare.getByText("Not in use")).toBeVisible();
 		await expect(spare.getByText("Can be changed")).toBeVisible();
-
-		await expect(disk.getByRole("region", { name: "Removable" })).toHaveCount(
-			0,
-		);
 
 		// the NAS shares are listed below the drives, with the way to manage them
 		const shares = disk.getByRole("region", { name: "NAS shares" });
@@ -90,16 +86,14 @@ test.describe("with nothing plugged in", () => {
 test.describe("with a USB stick plugged in", () => {
 	test.use({ serverEnv: { NEO_FEATURES: FEATURES, NEO_MOCK_DRIVES: "usb" } });
 
-	test("the Removable group shows the stick; it is not locked", async ({
+	test("the stick is in the list, marked removable; it is not locked", async ({
 		page,
 		server,
 	}) => {
 		await firstRunSetup(page, server);
 		await gotoApp(page, "/disk/drives");
-		const disk = appFrame(page, "disk");
-		const group = disk.getByRole("region", { name: "Removable" });
-		await expect(group).toBeVisible();
-		const stick = group
+		const stick = appFrame(page, "disk")
+			.getByRole("region", { name: "Drives" })
 			.locator(".card")
 			.filter({ hasText: "SanDisk Ultra Fit" });
 		await expect(stick.getByText("sdc · USB · 32 GB")).toBeVisible();
@@ -107,16 +101,5 @@ test.describe("with a USB stick plugged in", () => {
 		await expect(stick.getByText("Can be changed")).toBeVisible();
 		await expect(stick.getByText("TRAVEL")).toBeVisible();
 		await expect(stick.getByText("exfat")).toBeVisible();
-		// the internal drives stay in their own group
-		await expect(
-			disk
-				.getByRole("region", { name: "Drives" })
-				.getByText("Samsung SSD 970 EVO Plus 500GB", { exact: true }),
-		).toBeVisible();
-		await expect(
-			disk
-				.getByRole("region", { name: "Drives" })
-				.getByText("SanDisk Ultra Fit"),
-		).toHaveCount(0);
 	});
 });

@@ -2,10 +2,6 @@ import type { RawSystemFacts } from "@neo/host";
 import type { ActivityRow, SystemFacts } from "@neo/shared";
 import { forecastFill, type UsedPoint } from "./forecast.js";
 
-/** SMART needs a root helper operation (`smartctl`), which this build does not have; the panel says so instead of guessing. */
-export const SMART_UNAVAILABLE =
-	"Disk health (SMART) needs a read-only helper operation that this version of neod does not have yet. Check it with smartctl on the host.";
-
 /** The raw readings plus the fill forecast of each disk (`usedPoints` gives a mount's used bytes of the last 7 days). */
 export function buildSystemFacts(
 	raw: RawSystemFacts,
@@ -25,7 +21,6 @@ export function buildSystemFacts(
 		})),
 		sensors: raw.sensors,
 		failedUnits: raw.failedUnits,
-		smart: { available: false, reason: SMART_UNAVAILABLE },
 	};
 }
 

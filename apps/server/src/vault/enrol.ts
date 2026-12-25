@@ -231,7 +231,7 @@ export async function enrolVm(options: EnrolOptions): Promise<EnrolResult> {
 		if (isHostKeyChanged(text))
 			throw new NeoError(
 				"CONFLICT",
-				`The host key of ${machine.name} changed; remove it in Settings > Security & keys if this is expected`,
+				`The host key of ${machine.name} changed; remove it in Settings > Keys & tokens if this is expected`,
 			);
 		if (code === 0 && said("neo-enrol:ok")) {
 			const fingerprints = fingerprintsInFile(

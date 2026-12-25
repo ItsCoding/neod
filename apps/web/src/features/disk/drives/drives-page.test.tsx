@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
 			stop: { mutate: vi.fn() },
 			status: { query: vi.fn() },
 		},
+		health: { list: { query: vi.fn() } },
 	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
@@ -177,6 +178,20 @@ beforeEach(() => {
 	api.disk.filesystems.query.mockResolvedValue([nas()]);
 	api.disk.scan.status.query.mockResolvedValue({ running: null, roots: [] });
 	api.disk.drives.query.mockResolvedValue(list(NVME, SPARE));
+	// no health yet: the cards are the drives alone (drive-health.test.tsx has the health)
+	api.disk.health.list.query.mockResolvedValue({
+		boxes: [
+			{
+				box: "local",
+				name: "host",
+				color: null,
+				away: null,
+				noTool: false,
+			},
+		],
+		drives: [],
+		at: 1,
+	});
 });
 
 describe("Disk > Drives", () => {
@@ -227,25 +242,16 @@ describe("Disk > Drives", () => {
 		expect(bar.querySelectorAll("i").length).toBeGreaterThanOrEqual(3);
 	});
 
-	it("has no Removable group while nothing is plugged in, and shows it when a drive is", async () => {
-		renderNative("/disk/drives", { device: "desktop", features: FEATURES });
-		const win = await screen.findByRole("region", { name: /^Disk/ });
-		await within(win).findByText(/Samsung SSD 970/, {
-			selector: ".card-title",
-		});
-		expect(
-			within(win).queryByRole("heading", { name: /^Removable/ }),
-		).toBeNull();
-	});
-
-	it("lists a plugged-in drive under Removable with its badge; a card reader without a medium says so", async () => {
+	it("lists a plugged-in drive with the others, with its badge; a card reader without a medium says so", async () => {
 		api.disk.drives.query.mockResolvedValue(list(NVME, STICK, READER));
 		renderNative("/disk/drives", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Disk/ });
-		const group = await within(win).findByRole("region", { name: "Removable" });
-		const stick = within(group)
-			.getByText(/SanDisk Ultra Fit/, { selector: ".card-title" })
-			.closest(".card") as HTMLElement;
+		const group = await within(win).findByRole("region", { name: "Drives" });
+		const stick = (
+			await within(group).findByText(/SanDisk Ultra Fit/, {
+				selector: ".card-title",
+			})
+		).closest(".card") as HTMLElement;
 		expect(within(stick).getByText("Removable")).toBeTruthy();
 		expect(within(stick).getByText("sdc · USB · 32 GB")).toBeTruthy();
 		expect(within(stick).getByText("TRAVEL")).toBeTruthy();
@@ -316,7 +322,7 @@ describe("Disk > Drives", () => {
 				selector: ".card-title",
 			}),
 		).toBeTruthy();
-		expect(within(app).getByRole("region", { name: "Removable" })).toBeTruthy();
+		expect(within(app).getByText("Removable")).toBeTruthy();
 		expect(within(app).getAllByRole("table").length).toBe(2);
 		expect((await axe(container)).violations).toEqual([]);
 	});

@@ -251,6 +251,20 @@ export function checkName(value: unknown): string {
 }
 
 /**
+ * Why the bytes of a whole file are not text the editor shows, or null: a NUL near the start means binary, anything but
+ * UTF-8 another encoding. The one rule for every place that shows a file as text.
+ */
+export function textProblem(content: Buffer): "binary" | "encoding" | null {
+	if (content.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return "binary";
+	try {
+		new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(content);
+	} catch {
+		return "encoding";
+	}
+	return null;
+}
+
+/**
  * The bytes a range means in a file of `total` bytes, as the first byte and the count; null when none of it is in the
  * file. The numbers come from the request and are checked here.
  */
@@ -888,14 +902,8 @@ function buildOps(options: OpsOptions): Ops {
 				throw new FsError("INCOMPLETE", "The file changed while it was read");
 			}
 			const text = content.subarray(0, got);
-			if (text.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-				return { result: { kind: "binary", size } };
-			}
-			try {
-				new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(text);
-			} catch {
-				return { result: { kind: "encoding", size } };
-			}
+			const problem = textProblem(text);
+			if (problem !== null) return { result: { kind: problem, size } };
 			return {
 				result: {
 					kind: "text",
@@ -2604,11 +2612,21 @@ function buildOps(options: OpsOptions): Ops {
 					process.umask(0o002);
 				}
 				switch (request.op) {
-					case "home":
+					case "home": {
+						const home =
+							root === undefined ? os.homedir() : (options.home ?? "/");
+						// A machine's account can be without its home folder; no place is made of one that is not there.
+						const homeMissing =
+							root === undefined &&
+							!(await stat(home).then(
+								(found) => found.isDirectory(),
+								() => false,
+							));
 						return {
 							result: {
-								home: root === undefined ? os.homedir() : (options.home ?? "/"),
+								home,
 								user,
+								...(homeMissing ? { homeMissing } : {}),
 								// The account the helper runs as: what a folder made in the home folder belongs to.
 								// Left out where the platform has no ids: a made-up 0 would pass for root.
 								...(process.getuid && process.getgid
@@ -2616,6 +2634,7 @@ function buildOps(options: OpsOptions): Ops {
 									: {}),
 							},
 						};
+					}
 					case "resolve":
 						return await resolvePaths(request.paths, request.avoid ?? []);
 					case "list":

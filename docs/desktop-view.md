@@ -78,8 +78,8 @@ desktops*, closing or minimising. A click on the desktop itself leaves no window
 - Features `desktop` and `desktop.services` in `NEO_FEATURES`. They are part of the installer's default: a new install has
   them, and an upgrade whose list is still exactly the previous default gets them added (a list you edited is left alone: add
   the two names by hand). `--skip-gateway` leaves out `desktop.services`. The installer also adds `desktop` to a list that lacks it, because the shell is
-  the only layout now. The gateway must be set up (Settings > Network). Apps in windows
-  need the **panel locked to the gateway** (Settings > Network > "Close the plain HTTP address"), because a window asks for a
+  the only layout now. The gateway must be set up (Settings > Names & DNS). Apps in windows
+  need the **panel locked to the gateway** (Settings > Names & DNS > "Close the plain HTTP address"), because a window asks for a
   one-time ticket that only works over the panel's own `https://neo.<zone>` name.
 - Open the panel at its own name (`https://neo.lab.<base>`). Opened under any other address (the plain LAN address, a
   `localhost` tunnel) the app cannot sign in to its window, because the sign-in cookie only works inside the zone; the window

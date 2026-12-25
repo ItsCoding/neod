@@ -222,7 +222,7 @@ describe("SignInDialog", () => {
 			.mockReset()
 			.mockRejectedValue(
 				trpcError(
-					"neod cannot offer a sign-in: it has no certificate yet. Set up the names under Settings, Network.",
+					"neod cannot offer a sign-in: it has no certificate yet. Set up the names under Settings, Names & DNS.",
 					"BAD_REQUEST",
 				),
 			);

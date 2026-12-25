@@ -45,9 +45,11 @@ import type { ServiceGrants } from "./desktop/grants.js";
 import type { DesktopServices } from "./desktop/service.js";
 import type { WallpaperStore } from "./desktop/wallpaper.js";
 import type { DiskAttention } from "./disk/attention.js";
+import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
 import type { DiskStore } from "./disk/store.js";
+import type { DiskUseService } from "./diskuse/service.js";
 import type { DnsDeps, DnsService } from "./dns/service.js";
 import type { ImageProjectService } from "./docker/image-projects/service.js";
 import type { DockerServices } from "./docker/services.js";
@@ -301,6 +303,10 @@ export interface AppServices {
 	historyRuns?: LatestOnly;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
 	disk?: DiskParts;
+	/** The health of the drives of every box (`disk.health`). */
+	driveHealth?: DriveHealthService;
+	/** Who reads and writes how much (Activity > Disk use): what was counted. */
+	diskUse?: DiskUseService;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */
 	drop?: DropParts;
 	/** TV versions for Jellyfin stacks: the scan, the queue and the moves; present with Docker. */
@@ -683,7 +689,7 @@ export interface BoxesOptions {
 	/** Another way to reach a box than ssh (the mock box runs the agent as a local child process). */
 	transportFor?: import("./boxes/service.js").BoxServiceDeps["transportFor"];
 	/** Dev mode (`NEO_MOCK_BOX=1`): one mock box whose agent runs as a child process with this entry, no ssh. */
-	mock?: { entry: string; stackProjects?: string };
+	mock?: { entry: string; stackProjects?: string; offline?: boolean };
 	/** Waits and timers (tests). */
 	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
 	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */

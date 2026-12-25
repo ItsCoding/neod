@@ -267,6 +267,32 @@ describe("a running machine", () => {
 		expect(snapshots()).toEqual([]);
 	});
 
+	test("a disk outside neod's machine storage: refused by name before anything is snapshotted or sent", async () => {
+		await twoDisks();
+		const real = rig.vm.get.bind(rig.vm);
+		vi.spyOn(rig.vm, "get").mockImplementation(async (name) => {
+			const detail = await real(name);
+			return detail
+				? {
+						...detail,
+						disks: detail.disks.map((d, i) =>
+							i === 1
+								? { ...d, pool: null, volume: null, path: "/mnt/ssd/x.qcow2" }
+								: d,
+						),
+					}
+				: detail;
+		});
+		const begin = vi.spyOn(rig.vm, "beginBackupSnapshot");
+		const { view } = await run(WIN);
+		expect(view.state).toBe("failed");
+		expect(view.message).toContain(
+			"cannot be backed up: it lies at /mnt/ssd/x.qcow2, outside neod's machine storage.",
+		);
+		expect(begin).not.toHaveBeenCalled();
+		expect(snapshots()).toEqual([]);
+	});
+
 	test("a disk that cannot be read: merged, no head, the staging folder gone, the first part stays", async () => {
 		await twoDisks();
 		const real = rig.vm.readVolume.bind(rig.vm);

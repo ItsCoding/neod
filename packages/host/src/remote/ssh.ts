@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdtemp, open, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { oneLineHas } from "@neo/shared";
 import { type RemoteConn, RemoteError, type RemoteHostKey } from "./types.js";
 
 // The ssh and rsync command lines of other servers (B6). One function builds each; nothing else in neo starts ssh for this.
@@ -399,10 +400,12 @@ export function describeRsyncFailure(
 /** What ssh printed when it could not run the command, as a failure of one kind. `stderr` is cut to its first lines. */
 export function classifySshFailure(stderr: string): RemoteError {
 	const text = stderr.replace(/[^\x20-\x7e\n]/g, "?").trim();
+	// no `.*` and no two open-ended parts around one mark: the other side chooses these lines, see `oneLineHas`
 	if (
-		/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|host key for .* has changed/i.test(
+		/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i.test(
 			text,
-		)
+		) ||
+		oneLineHas(text, ["host key for "], " has changed")
 	)
 		return new RemoteError("host-key-changed", "its host key changed");
 	// Only ssh's own refusal of the login: a line that starts with `Permission denied (publickey,password).` (after an optional
@@ -412,7 +415,8 @@ export function classifySshFailure(stderr: string): RemoteError {
 	const first = text.split("\n").find((l) => l.trim() !== "") ?? "";
 	const cleaned = first
 		.replace(/^ssh: /, "")
-		.replace(/^[^ ]+@[^ ]+: /, "")
+		// `user@host: `; the part before the first `@` holds no other, so there is one place to split
+		.replace(/^[^ ][^ @]*@[^ ]+: /, "")
 		.slice(0, 200);
 	if (
 		/Connection (refused|timed out|reset|closed)|timed out|No route|Could not resolve|Name or service not known|Network is unreachable|Host is down|kex_exchange|banner exchange/i.test(

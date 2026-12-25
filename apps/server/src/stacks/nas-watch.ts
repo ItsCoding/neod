@@ -24,6 +24,23 @@ export class NasWanted {
 		private readonly clock: () => number,
 	) {}
 
+	/** The newest revision a stack had when it was stopped, since neod started. */
+	private readonly stoppedAt = new Map<string, number>();
+
+	/** The stack was stopped or downed; `rev` is its newest revision. */
+	stopped(stackId: string, rev: number): void {
+		this.stoppedAt.set(stackId, rev);
+		this.clear(stackId);
+	}
+
+	/**
+	 * Revision `rev` was deployed: the stack is wanted, unless it was stopped after that deploy. The word of a deploy can come
+	 * late (it waits for Docker, or for the deletes of a start).
+	 */
+	deployed(stackId: string, rev: number): void {
+		if (rev > (this.stoppedAt.get(stackId) ?? 0)) this.mark(stackId);
+	}
+
 	mark(stackId: string): void {
 		this.db
 			.insert(stackNasWanted)

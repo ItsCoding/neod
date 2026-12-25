@@ -12,15 +12,21 @@ import {
 /** The helper could not be reached or gave no answer (the socket is not there, the process died): not a file system error. */
 export class HelperUnavailable extends Error {
 	/**
-	 * Set when the call never started for a reason of neod's own: a sentence for the owner, without paths or keys.
-	 * Without it, what did not answer is at the other end.
+	 * Set when this is not the other end's silence: the call never started for a reason of neod's own, or the other end
+	 * answered and neod was turned away. A sentence for the owner, without paths or keys.
 	 */
 	readonly own: string | undefined;
+	/** What kind of failure it was and what to do, in neod's words, for a page that has a title of its own. */
+	readonly why: string | undefined;
 
-	constructor(message: string, options?: ErrorOptions & { own?: string }) {
+	constructor(
+		message: string,
+		options?: ErrorOptions & { own?: string; why?: string },
+	) {
 		super(message, options);
 		this.name = "HelperUnavailable";
 		this.own = options?.own;
+		this.why = options?.why;
 	}
 }
 
@@ -215,8 +221,10 @@ export function createLocalExecutor(
 				stdout.end();
 				return code;
 			});
+			// As with the socket: a call that is stopped before the answer (no `end`, only `close`) must not wait for ever.
+			const closed = new Promise<void>((done) => stdout.once("close", done));
 			return {
-				header: awaitHeader(stdout, () => ""),
+				header: awaitHeader(stdout, () => "", closed),
 				body: stdout,
 				stdin,
 				abort() {

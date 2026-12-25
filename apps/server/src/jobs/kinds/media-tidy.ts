@@ -56,6 +56,7 @@ export function createMediaTidyJob(getDeps: () => MediaDeps) {
 		run: async (ctx) => {
 			const deps = getDeps();
 			const stack = ctx.params.stack;
+			await deps.leftoversGone?.();
 			const svc = await deps.serviceOf(stack);
 			if (!svc) throw new Error(`${stack} has no Jellyfin service`);
 			const hosts = new Set(svc.mediaBinds.map((b) => b.host));

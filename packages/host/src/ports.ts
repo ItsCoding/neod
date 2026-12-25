@@ -5,6 +5,7 @@ import type {
 	BoxId,
 	Container,
 	DiskBus,
+	DiskCounters,
 	ExportFormat,
 	FailedUnit,
 	GuestExecRequest,
@@ -157,6 +158,8 @@ export interface ActivityDriver {
 	nfsTables(): Promise<NfsTables>;
 	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
 	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
+	/** The read and write counters of the drives and cgroups since the start of the host, for the counting of disk use. */
+	diskCounters(): Promise<DiskCounters>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----
@@ -1598,6 +1601,12 @@ export interface DockerDriver {
 	containers(filter?: {
 		project?: string;
 		all?: boolean;
+		/**
+		 * For a list that is only shown: one container that cannot be inspected then comes with what `docker ps` knows of it
+		 * (no mounts, privileges, ports or networks) instead of failing the whole list. Never for a decision about volumes,
+		 * folders or privileges.
+		 */
+		partial?: boolean;
 	}): Promise<ContainerRecord[]>;
 	container(id: string): Promise<ContainerRecord | null>;
 	containerAction(

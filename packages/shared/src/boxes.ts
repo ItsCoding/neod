@@ -19,6 +19,7 @@ import { DOCKER_OPS } from "./box-docker.js";
 import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
 import { BoxColor } from "./colors.js";
+import { DiskCounters } from "./disk-use.js";
 import { BoxId } from "./ids.js";
 
 export * from "./agent-wire.js";
@@ -79,6 +80,9 @@ export const AGENT_HELPER_OPS: readonly string[] = [
 	"hwcheck.status",
 	"hwcheck.cancel",
 	"smart.read",
+	// drive health of the box: both only read; no `drive.*` operation that changes a drive is ever on this list
+	"disk.drives",
+	"drive.health",
 ];
 
 // ---- the release on a box (milestone 4: both boxes on one release) ----
@@ -199,6 +203,13 @@ export const AGENT_OPS = {
 	"terminal.info": {
 		args: z.strictObject({}),
 		result: z.strictObject({ loginUser: BoxLoginUser }),
+	},
+	// The read and write counters of the box's drives and cgroups, asked every minute (no root, nothing started). Not core: both
+	// boxes run one release for this.
+	"disk.counters": {
+		args: z.strictObject({}),
+		result: DiskCounters,
+		timeoutMs: 10_000,
 	},
 	"net.sink": {
 		args: NetTestArgs,

@@ -202,7 +202,7 @@ export function RedeployStacksDialog({
 						kind="error"
 						title={`Stopped at ${stopped.stack}`}
 						action={
-							<NavLink href={stackHref(stopped.stack)} onClick={onClose}>
+							<NavLink href={stackHref(stopped.stack)} onFollow={onClose}>
 								{`Open ${stopped.stack}`}
 							</NavLink>
 						}

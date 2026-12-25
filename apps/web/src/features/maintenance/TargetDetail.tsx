@@ -1,6 +1,16 @@
-import type { ImageUpdateView, JobView, OverviewRow } from "@neo/shared";
+import {
+	type AptKernelUpdate,
+	type AptManualKernel,
+	type AptPackage,
+	type ImageUpdateView,
+	type JobView,
+	kernelHoldText,
+	kernelsBeside,
+	type OverviewRow,
+	SECURITY_KERNEL_HOW,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -19,7 +29,11 @@ import { AutoUpdateLine } from "./autoupdate/AutoUpdateLine";
 import { ChangelogVerdict } from "./changelogs/ChangelogVerdict";
 import { ageText, spanText } from "./labels";
 import { PackageTable } from "./PackageTable";
-import { maintenanceRefreshKeys, overviewKey } from "./queries";
+import {
+	maintenanceRefreshKeys,
+	overviewKey,
+	useRefreshHostAfterCheck,
+} from "./queries";
 import { RecentHostRuns, RecentJobRuns } from "./RecentRuns";
 import { InstallBanner, type LogSource, RunLog } from "./RunLog";
 import { VmUpgradeDialog } from "./VmUpgradeDialog";
@@ -59,15 +73,43 @@ export const inlineFrame: DetailFrame = ({
 	</div>
 );
 
-function KeptBack({ names }: { names: string[] }) {
-	if (names.length === 0) return null;
+function KeptBack({
+	names,
+	packages,
+	kernels,
+	manual,
+}: {
+	names: string[];
+	packages: AptPackage[];
+	kernels: AptKernelUpdate[];
+	manual: AptManualKernel[];
+}) {
+	// a kernel is said on its own: a security one in the sentence below, a newer one of the main archive in the row
+	const rest = names.filter(
+		(n) => ![...kernels, ...manual].some((k) => k.meta === n),
+	);
+	// a held one is told with the root script's sentence, whether or not it is also in the table above
+	const held = kernels.filter((k) => k.held !== null);
+	const free = kernelsBeside(packages, kernels).filter((k) => k.held === null);
+	const metas = (list: AptKernelUpdate[]) => list.map((k) => k.meta).join(", ");
+	if (rest.length === 0 && held.length === 0 && free.length === 0) return null;
 	return (
 		<p className="help">
-			{names.length} package{names.length === 1 ? " is" : "s are"} held back
-			because {names.length === 1 ? "it needs" : "they need"} new dependencies
-			or removals ({names.slice(0, 4).join(", ")}
-			{names.length > 4 ? ", …" : ""}). neod never does that by itself; install
-			them from a terminal if you want them.
+			{rest.length > 0 ? (
+				<>
+					{rest.length} package{rest.length === 1 ? " is" : "s are"} held back
+					because {rest.length === 1 ? "it needs" : "they need"} new
+					dependencies or removals ({rest.slice(0, 4).join(", ")}
+					{rest.length > 4 ? ", …" : ""}). neod never does that by itself;
+					install them from a terminal if you want them.{" "}
+				</>
+			) : null}
+			{held.length > 0
+				? `A security kernel is held (${metas(held)}): ${held.map((k) => k.held).join(" ")} `
+				: null}
+			{free.length > 0
+				? `A security kernel waits (${metas(free)}). ${SECURITY_KERNEL_HOW}`
+				: null}
 		</p>
 	);
 }
@@ -81,19 +123,10 @@ function HostDetail({
 	verdict: ReactNode;
 }) {
 	const status = useAptStatus();
-	const queryClient = useQueryClient();
+	useRefreshHostAfterCheck();
 	const [installing, setInstalling] = useState(false);
 	const [rebooting, setRebooting] = useState(false);
 	const data = status.data;
-	// When a run ends the overview row (its summary and dot) is read again at once, not at the next poll.
-	const wasRunning = useRef(false);
-	const runningNow = data?.running != null;
-	useEffect(() => {
-		if (wasRunning.current && !runningNow)
-			for (const queryKey of maintenanceRefreshKeys)
-				void queryClient.invalidateQueries({ queryKey });
-		wasRunning.current = runningNow;
-	}, [runningNow, queryClient]);
 	if (status.isError)
 		return frame({
 			verdict,
@@ -112,7 +145,18 @@ function HostDetail({
 			actions: null,
 			after: null,
 		});
-	const { running, lastCheck, reboot, available } = data;
+	const { running, lastCheck, reboot, available, kernelHold } = data;
+	const hold = kernelHold ? kernelHoldText(kernelHold) : null;
+	const rebootButton = (
+		<Button
+			size="sm"
+			icon="power"
+			disabled={running !== null}
+			onClick={() => setRebooting(true)}
+		>
+			Reboot…
+		</Button>
+	);
 	const packages = lastCheck?.packages ?? [];
 	const hostSource: LogSource | null = running
 		? {
@@ -143,21 +187,17 @@ function HostDetail({
 					{data.lastCheckError}
 				</Banner>
 			) : null}
-			{reboot.required ? (
+			{hold ? (
+				// no request to reboot; the button stays for the owner who decides to, and its question says the danger
 				<Banner
-					kind="warn"
-					title="A reboot is waiting"
-					action={
-						<Button
-							size="sm"
-							icon="power"
-							disabled={running !== null}
-							onClick={() => setRebooting(true)}
-						>
-							Reboot…
-						</Button>
-					}
+					kind={kernelHold?.why === "incomplete" ? "error" : "warn"}
+					title={hold.title}
+					action={rebootButton}
 				>
+					{hold.detail}
+				</Banner>
+			) : reboot.required ? (
+				<Banner kind="warn" title="A reboot is waiting" action={rebootButton}>
 					Installed updates take effect after a reboot
 					{reboot.packages.length > 0
 						? ` (${reboot.packages.slice(0, 3).join(", ")}${reboot.packages.length > 3 ? ", …" : ""})`
@@ -166,7 +206,14 @@ function HostDetail({
 				</Banner>
 			) : null}
 			{packages.length > 0 ? <PackageTable packages={packages} /> : null}
-			{lastCheck ? <KeptBack names={lastCheck.keptBack} /> : null}
+			{lastCheck ? (
+				<KeptBack
+					names={lastCheck.keptBack}
+					packages={packages}
+					kernels={lastCheck.kernels ?? []}
+					manual={lastCheck.manualKernels ?? []}
+				/>
+			) : null}
 		</>
 	);
 	const actions = (

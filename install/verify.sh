@@ -48,6 +48,15 @@ libvirtd_watchdog_verify() {
 	esac
 }
 
+# smartmontools (stage 63, both roles): what reads the health of a drive. Optional, so never a failure.
+smartctl_verify() {
+	if [ -x /usr/sbin/smartctl ]; then
+		pass "drives: smartctl is installed (Disk > Drives reads the health of the drives)"
+	else
+		info "drives: smartctl is not installed, so Disk > Drives shows no drive health (run install.sh again, or: apt-get install smartmontools)"
+	fi
+}
+
 # Where neo-helper keeps the UEFI and TPM files a step removes or replaces (TPM keys: root alone; stage 65 makes it).
 kept_firmware_verify() {
 	check "/var/lib/libvirt/neo-firmware is 0700 root:root (neod keeps the UEFI and TPM files it replaces there)" \
@@ -532,6 +541,7 @@ verify_worker() {
 	check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" worker_libvirt_pool_ok "$NEO_POOL_ISO"
 	libvirtd_watchdog_verify
 	kept_firmware_verify
+	smartctl_verify
 	if [ -c /dev/kvm ]; then
 		pass "KVM available"
 	elif [ "$(env_get "$NEO_ENV_FILE" NEO_VM_ACCEL)" = tcg ]; then
@@ -1343,6 +1353,7 @@ NEO_MEDIA_ROOT=/media/neo
 drives_allow_loop_absent() {
 	[ ! -e "$NEO_ETC/drives-allow-loop" ] && [ ! -L "$NEO_ETC/drives-allow-loop" ]
 }
+smartctl_verify
 check "$NEO_ETC/drives-allow-loop (the loop-device test aid of Disk > Drives) is absent" "$NEO_ETC/drives-allow-loop exists: it makes loop devices formattable drives. Remove it (rm $NEO_ETC/drives-allow-loop) unless this is a test host" drives_allow_loop_absent
 # The folders of removable drives are named after the drives' labels: $NEO_MEDIA_ROOT is a tmpfs (units/media-neo.mount), so they never reach
 # the root disk and none outlives a reboot. A plain folder there (the unit did not start, or stage 63 did not run) is a FAIL.

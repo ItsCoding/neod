@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	checkServerHop,
 	classifyServerFailure,
@@ -21,6 +21,7 @@ import {
 	serverFailureText,
 	serverSshArgs,
 	serverSshConfig,
+	withoutServerWords,
 } from "./server-ssh.js";
 
 const ED25519 =
@@ -543,7 +544,9 @@ describe("failures", () => {
 		);
 		expect(
 			text("ssh: connect to host 192.168.1.50 port 22: Connection timed out"),
-		).toBe("web-02 (192.168.1.50:22) cannot be reached: connection timed out.");
+		).toBe(
+			"web-02 (192.168.1.50:22) cannot be reached: connection timed out. Check that it is on and that no firewall drops the connection.",
+		);
 		// real ssh ends every line it logs with `\r\n` (OpenSSH log.c)
 		expect(
 			text(
@@ -551,7 +554,9 @@ describe("failures", () => {
 				true,
 				"ssh: connect to host bastion.example.com port 22: Connection refused\r\n",
 			),
-		).toBe("The jump host bastion cannot be reached: connection refused.");
+		).toBe(
+			"The jump host bastion cannot be reached: connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
+		);
 		// All ssh says at `LogLevel ERROR` when the jump cannot open the connection, whatever the cause (OpenSSH 10.0 ssh.c
 		// `ssh_stdio_confirm`, fatal). The reason (channels.c `open failed`) and the outer ssh's closing line are INFO.
 		expect(text("", true, "stdio forwarding failed\r\n")).toBe(
@@ -598,7 +603,31 @@ describe("failures", () => {
 	});
 
 	// a jump host that dies half way, or cannot agree on an algorithm, says words neod has no sentence for
-	test("words neod does not know are shown under the name of the hop that said them", () => {
+	// what ssh prints, and all neod says of it: its own words for the kind, with advice that fits
+	test.each([
+		[
+			"ssh: Could not resolve hostname web-02: Name or service not known",
+			"cannot be reached: name not found. Check the address.",
+		],
+		[
+			"ssh: connect to host 192.168.1.50 port 22: No route to host",
+			"cannot be reached: no route to it. Check that it is on and can be reached from this server.",
+		],
+		[
+			"kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 192.168.1.50 port 22",
+			"cannot be reached: it closed the connection at once. It may block this server after failed sign-ins (a ban list such as fail2ban), or take no more connections just now: wait before trying again.",
+		],
+		[
+			"Unable to negotiate with 192.168.1.50 port 22: no matching key exchange method found. Their offer: diffie-hellman-group1-sha1",
+			"cannot be reached: no common key exchange or cipher. Its ssh server and this one have no algorithm in common: update its ssh server.",
+		],
+	])("ssh's %j is said in neod's words", (stderr, said) => {
+		expect(
+			serverFailureText(classifyServerFailure(stderr, { dest }), words).message,
+		).toBe(`web-02 (192.168.1.50:22) ${said}`);
+	});
+
+	test("words neod does not know are not repeated; the sentence names the hop that said them", () => {
 		const error = classifyServerFailure(
 			"Connection closed by UNKNOWN port 65535\r\n",
 			{ dest, jump },
@@ -606,9 +635,52 @@ describe("failures", () => {
 			"client_loop: send disconnect: Broken pipe\r\n",
 		);
 		expect(error.hop).toBe("jump");
-		expect(serverFailureText(error, words).message).toMatch(
-			/^ssh to bastion failed: /,
+		expect(serverFailureText(error, words).message).toBe(
+			"ssh to bastion failed for a reason neod has no words for",
 		);
+	});
+
+	const RESET_AT_ONCE = "it closed the connection at once";
+	const RESET_IN_USE = "the connection was reset while in use";
+	test.each([
+		[
+			"Read from remote host 192.168.1.50: Connection reset by peer",
+			RESET_IN_USE,
+		],
+		["client_loop: send disconnect: Connection reset by peer", RESET_IN_USE],
+		["Connection reset by 192.168.1.50 port 22", RESET_AT_ONCE],
+		[
+			"kex_exchange_identification: read: Connection reset by peer",
+			RESET_AT_ONCE,
+		],
+	])(
+		"%j is told as %j, also where a password takes ssh's words",
+		(stderr, said) => {
+			const failure = classifyServerFailure(stderr, { dest });
+			for (const error of [failure, withoutServerWords(failure)])
+				expect(serverFailureText(error, words).message).toContain(
+					`: ${said}. `,
+				);
+		},
+	);
+
+	test("words neod has none for are logged, unless the connection has a password", () => {
+		const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const failure = classifyServerFailure(
+			"ssh: something odd happened\r\nand more\r\n",
+			{ dest },
+		);
+		const { message } = serverFailureText(failure, words);
+		expect(message).toBe(
+			"ssh to web-02 failed for a reason neod has no words for",
+		);
+		expect(warned.mock.calls).toEqual([
+			["ssh to web-02 failed (failed): something odd happened"],
+		]);
+		warned.mockClear();
+		serverFailureText(withoutServerWords(failure), words);
+		expect(warned).not.toHaveBeenCalled();
+		warned.mockRestore();
 	});
 
 	test("what the server printed is cut to printable text", () => {

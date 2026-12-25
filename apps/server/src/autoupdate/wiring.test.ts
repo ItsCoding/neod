@@ -2,6 +2,7 @@ import type { Machine } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { AutoUpdateStore } from "./store.js";
 import { NEEDS_SUDO_CHECK } from "./vm-sudo.js";
 import { createAutoUpdate } from "./wiring.js";
 
@@ -238,6 +239,78 @@ describe("the sudo card of a VM item", () => {
 		const result = await t.service.checkVmSudo(item?.id as string, "user");
 		expect(result.ok).toBe(false);
 		expect(result.missing).toHaveLength(4);
+	});
+});
+
+describe("the host item while the kernel holds reboots", () => {
+	test("neither Home nor the history asks for the reboot an earlier run waited for", () => {
+		const db = openDb(":memory:");
+		opened.push(db);
+		runMigrations(db);
+		let hold: object | null = null;
+		let asked = 0;
+		const clock = () => Date.UTC(2026, 10, 23, 12, 0);
+		const service = createAutoUpdate({
+			db,
+			clock,
+			jobs: { register: () => {}, list: () => [] } as never,
+			updates: {
+				apt: {
+					waiting: () => null,
+					kernelHold: () => {
+						asked += 1;
+						return hold;
+					},
+				},
+			} as never,
+			helper: { call: async () => ({}) } as never,
+			onError: () => {},
+		});
+		const store = new AutoUpdateStore(db, clock);
+		const item = store.upsertItem("host", "host", "Host");
+		const runId = "22222222-2222-4222-8222-222222222222";
+		store.startRun(item.id, runId, null);
+		store.finishRun(runId, {
+			outcome: "updated",
+			summary: "1 update installed, a reboot is waiting",
+			held: [{ what: "Reboot", reason: "reboot", detail: "Reboot needed." }],
+			safety: null,
+			level: null,
+			rebootWaiting: true,
+		});
+		const shown = () => ({
+			home: service.attention().map((a) => a.id),
+			run: service.runs({ limit: 10 })[0],
+		});
+		expect(shown().home).toEqual([
+			`autoupdate-run:${item.id}`,
+			`autoupdate-reboot:${item.id}`,
+		]);
+		hold = { why: "not-used" };
+		expect(shown().home).toEqual([]);
+		expect(shown().run).toMatchObject({
+			summary: "1 update installed",
+			held: [],
+			rebootWaiting: false,
+		});
+		expect(service.run(runId).rebootWaiting).toBe(false);
+		// the stored run is as it was
+		hold = null;
+		expect(shown().run?.rebootWaiting).toBe(true);
+		// `/boot` is read once for a list, not once for each run in it
+		const second = "33333333-3333-4333-8333-333333333333";
+		store.startRun(item.id, second, null);
+		store.finishRun(second, {
+			outcome: "updated",
+			summary: "1 update installed",
+			held: [],
+			safety: null,
+			level: null,
+			rebootWaiting: false,
+		});
+		asked = 0;
+		expect(service.runs({ limit: 10 })).toHaveLength(2);
+		expect(asked).toBe(1);
 	});
 });
 

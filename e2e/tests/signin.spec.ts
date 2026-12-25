@@ -32,9 +32,9 @@ async function newDeviceOn(
 	});
 }
 
-/** Sets up two-factor from the LAN (Settings > Security & keys); returns the secret. Off the LAN a password alone never signs in. */
+/** Sets up two-factor from the LAN (Settings > Sign-in security); returns the secret. Off the LAN a password alone never signs in. */
 async function enrollTwoFactor(page: Page): Promise<string> {
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page.getByRole("button", { name: "Set up two-factor" }).click();
 	// Setting up two-factor is a critical call: the password first.
 	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
@@ -93,7 +93,7 @@ test.describe("on the LAN", () => {
 		await signIn(await other.newPage(), server);
 		await other.close();
 
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const devices = appFrame(page, "settings").getByRole("list", {
 			name: "Known devices",
 		});
@@ -116,7 +116,7 @@ test.describe("on the LAN", () => {
 			"the lock screen is covered on the desktop",
 		);
 		await firstRunSetup(page, server);
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const id = neoCli(server, "device", "list").split(/\s+/)[0] as string;
 		expect(neoCli(server, "device", "revoke", id)).toMatch(/^Revoked /);
 		await page.clock.install();
@@ -236,7 +236,7 @@ test.describe("inside a session", () => {
 		);
 		await page.clock.install();
 		await firstRunSetup(page, server);
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const frame = appFrame(page, "settings");
 		await expect(frame).toBeVisible();
 		// The shell saves the layout a moment after a window opens.
@@ -256,7 +256,7 @@ test.describe("inside a session", () => {
 		await expect(lock).toBeVisible();
 		// The window is still mounted under it, the address did not change, and the saved layout is untouched.
 		await expect(frame).toBeAttached();
-		await expect(page).toHaveURL(/\/settings\/security$/);
+		await expect(page).toHaveURL(/\/settings\/sign-in$/);
 		expect(
 			await page.evaluate(() => localStorage.getItem("neo-desktop:v2")),
 		).toBe(saved);
@@ -266,7 +266,7 @@ test.describe("inside a session", () => {
 		await lock.getByRole("button", { name: "Sign in" }).click();
 		await expect(lock).toHaveCount(0);
 		await expect(frame).toBeVisible();
-		await expect(page).toHaveURL(/\/settings\/security$/);
+		await expect(page).toHaveURL(/\/settings\/sign-in$/);
 	});
 
 	test("saving the network access asks to confirm first, once", async ({

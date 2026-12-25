@@ -12,7 +12,7 @@ with the Read ceiling and no shell, it can only `POST /api/drop/inbox` to add fi
 
 ## Set up Claude Code
 
-1. In neod, open Settings > API tokens and choose New token.
+1. In neod, open Settings > Keys & tokens and, under API tokens, choose New token.
 2. Give it a name (for example the name of your laptop), pick a ceiling and a lifetime (below), and choose Create token.
    neod asks for your password again if you signed in more than 12 hours ago.
 3. neod shows the token and the command once. Copy the command and run it on the computer where Claude Code runs:
@@ -121,7 +121,7 @@ days before a token expires and another while it is expired. Revoking the token 
 
 ## Where calls are logged
 
-- Settings > API tokens > View calls: every call of a token, newest first (time, tool, a short summary, the outcome Ran, Refused
+- Settings > Keys & tokens > API tokens > View calls: every call of a token, newest first (time, tool, a short summary, the outcome Ran, Refused
   or Failed, the reason, and the address it came from). Refused calls are included. The newest 1000 calls of each token are kept.
   The summary names the target (a stack, a machine, a path), never the input itself.
 - The audit log: one row per call, with the actor `token:<name>` and the token id in the detail. Making and revoking tokens is
@@ -130,7 +130,7 @@ days before a token expires and another while it is expired. Revoking the token 
 
 ## Revoking
 
-In Settings > API tokens, choose the menu of the token, then Revoke. It takes effect on the next call: that call is answered
+In Settings > Keys & tokens, under API tokens, choose the menu of the token, then Revoke. It takes effect on the next call: that call is answered
 with HTTP 401. A revoked or expired token stays in the list, with its calls, so you can see what it did.
 
 **A restore of neod ends every API token**, the upload tokens of Drop included. Afterwards connect Claude Code again with a new

@@ -1,11 +1,18 @@
 import { MOCK_APT_CHECK_LOG } from "@neo/host";
 import { describe, expect, test } from "vitest";
 import {
+	cutText,
 	isSecurityOrigin,
 	parseCheckLog,
 	parseSimulate,
 	summaryOfCheck,
 } from "./parse.js";
+
+test("cutText keeps the limit and does not take a surrogate pair apart", () => {
+	expect(cutText("abcd", 4)).toBe("abcd");
+	expect(cutText("abcde", 4)).toBe("abc…");
+	expect(cutText("ab😀de", 4)).toBe("ab…");
+});
 
 describe("parseCheckLog", () => {
 	test("a Debian 13 check: packages with versions, origin, security flag, size, restart reason; security first", () => {
@@ -185,7 +192,9 @@ describe("the kernel section of a check", () => {
 		);
 		expect(held.kernels?.[0]?.held).toBe(sentence);
 		// a kernel alone is not "up to date"
-		expect(summaryOfCheck(held)).toBe("1 update found (1 security)");
+		expect(summaryOfCheck(held)).toBe(
+			`1 update found (1 security); a security kernel is held: ${sentence}`,
+		);
 	});
 
 	test("lines of another shape, or outside the section, are not a kernel", () => {
@@ -196,5 +205,61 @@ describe("the kernel section of a check", () => {
 			log("").replace("== simulate ==\n", `== simulate ==\n${WAITING}`),
 		])
 			expect(parseCheckLog(text).kernels).toBeUndefined();
+	});
+});
+
+describe("a newer kernel of Debian's main archive", () => {
+	const log = (kernel: string, simulate = "Calculating upgrade...\n") =>
+		`== update ==\n== simulate ==\n${simulate}== uris ==\n== kernel ==\n${kernel}== end ==\n`;
+	const MANUAL = "neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1\n";
+
+	test("is named beside the check, is not an update neod installs, and the summary says what helps", () => {
+		const out = parseCheckLog(log(MANUAL));
+		expect(out.manualKernels).toEqual([
+			{ meta: "linux-image-amd64", from: "6.12.41-1", to: "6.12.57-1" },
+		]);
+		expect(out.kernels).toBeUndefined();
+		expect(out.packages).toEqual([]);
+		expect(summaryOfCheck(out)).toBe(
+			"No updates, but a newer kernel waits: sudo apt upgrade",
+		);
+	});
+
+	test("a line of another shape is none", () => {
+		for (const text of [
+			log("neo-kernel-manual: linux-image-amd64 6.12.57-1\n"),
+			log("neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1; rm\n"),
+		])
+			expect(parseCheckLog(text).manualKernels).toBeUndefined();
+	});
+});
+
+describe("kernels that are held, or among the packages", () => {
+	const log = (simulate: string, kernel: string) =>
+		`== update ==\n== simulate ==\n${simulate}== uris ==\n== kernel ==\n${kernel}== end ==\n`;
+	const inPlace =
+		"Inst linux-image-amd64 [6.12.38-1] (6.12.38-2 Debian:13.1/stable [amd64])\n";
+
+	test("the summary of a check says why a security kernel is held", () => {
+		const out = parseCheckLog(
+			log(
+				"",
+				"neo-kernel-waiting: linux-image-amd64 6.12.38-1 6.12.48-1 linux-image-6.12.48+deb13-amd64\nneo-kernel-held: linux-image-amd64 /boot has 20 MB free.\n",
+			),
+		);
+		expect(summaryOfCheck(out)).toBe(
+			"1 update found (1 security); a security kernel is held: /boot has 20 MB free.",
+		);
+	});
+
+	test("a newer kernel that is among the packages is not said a second time", () => {
+		const out = parseCheckLog(
+			log(
+				inPlace,
+				"neo-kernel-manual: linux-image-amd64 6.12.38-1 6.12.38-2\n",
+			),
+		);
+		expect(out.packages).toHaveLength(1);
+		expect(out.manualKernels).toBeUndefined();
 	});
 });

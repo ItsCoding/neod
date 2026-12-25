@@ -41,6 +41,6 @@ export const WINDOW_LEASE_TTL_MS = 3 * 60_000;
 /**
  * A server that had a window, and has none now, is stopped once this long has passed since the last window went away
  * (closed, or its lease lapsed) and nobody has used the editor in that time either (a tab opened by "Open in new tab"
- * keeps it running). Separate from, and usually shorter than, the idle time of Settings > Security & keys.
+ * keeps it running). Separate from, and usually shorter than, the idle time of Settings > Terminal & Claude Code.
  */
 export const NO_WINDOW_STOP_MS = 10 * 60_000;

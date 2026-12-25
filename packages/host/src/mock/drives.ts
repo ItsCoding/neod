@@ -167,7 +167,59 @@ const USB_STICK: Drive = {
 	lockedReason: null,
 };
 
-/** True when the mock flag asks for the USB stick: `NEO_MOCK_DRIVES=usb` (a comma list of flags; only `usb` is known). */
+/** The one drive of the second box of the mock host: its system disk. */
+const SECOND_NVME: Drive = {
+	id: "wwn-eui.002538c100000002",
+	path: "/dev/nvme0n1",
+	model: "Samsung SSD 980 PRO 1TB",
+	vendor: null,
+	serial: "S5MOCK0000000002",
+	bus: "nvme",
+	sizeBytes: 1000 * GIB,
+	removable: false,
+	readOnly: false,
+	table: "gpt",
+	tableId: "5f3c1a2e-7a40-4d0b-9a4c-0000000000b1",
+	partitions: [
+		part({
+			path: "/dev/nvme0n1p1",
+			number: 1,
+			start: 1 * MIB,
+			sizeBytes: 512 * MIB,
+			fsType: "vfat",
+			label: "EFI",
+			uuid: "3C1D-77A0",
+			mountpoints: ["/boot/efi"],
+			usedBytes: 6 * MIB,
+			use: ["system", "mounted"],
+		}),
+		part({
+			path: "/dev/nvme0n1p2",
+			number: 2,
+			start: 513 * MIB,
+			sizeBytes: 1000 * GIB - 513 * MIB,
+			fsType: "ext4",
+			uuid: "9d2e4f10-1a77-4c02-9b1d-6c3a5b8e2001",
+			mountpoints: ["/"],
+			usedBytes: 188 * GIB,
+			use: ["system", "mounted"],
+		}),
+	],
+	use: ["system", "mounted"],
+	changeable: false,
+	lockedReason: "Holds the system",
+};
+
+/** The ids of the mock host's drives, for what is scripted about them (`disk-use.ts`). */
+export const MOCK_DRIVE_IDS = {
+	system: NVME.id,
+	data: SATA_DATA.id,
+	spare: SATA_SPARE.id,
+	usb: USB_STICK.id,
+	second: SECOND_NVME.id,
+} as const;
+
+/** True when the mock flag asks for the USB stick:`NEO_MOCK_DRIVES=usb` (a comma list of flags; only `usb` is known). */
 export function mockDrivesFlag(env: string | undefined): boolean {
 	return (env ?? "")
 		.split(",")
@@ -184,13 +236,14 @@ export function mockDriveFormats(
 }
 
 /** The drives of the mock host; a fresh copy every call. */
-export function mockDrives(opts: { usb: boolean; at: number }): DriveList {
-	const drives = [
-		NVME,
-		SATA_DATA,
-		SATA_SPARE,
-		...(opts.usb ? [USB_STICK] : []),
-	];
+export function mockDrives(opts: {
+	usb: boolean;
+	at: number;
+	secondBox?: boolean;
+}): DriveList {
+	const drives = opts.secondBox
+		? [SECOND_NVME]
+		: [NVME, SATA_DATA, SATA_SPARE, ...(opts.usb ? [USB_STICK] : [])];
 	return { drives: structuredClone(drives), at: opts.at };
 }
 
@@ -206,6 +259,7 @@ const MEDIA_ROOT = "/media/neo";
 const BASE_LOCK: Readonly<Record<string, string>> = {
 	[NVME.id]: "Holds the system",
 	[SATA_DATA.id]: "Holds the disks of the machines",
+	[SECOND_NVME.id]: "Holds the system",
 };
 const MOUNTABLE_FS = new Set([
 	"ext4",
@@ -219,6 +273,8 @@ const MOUNTABLE_FS = new Set([
 
 export interface MockDriveHostOptions {
 	usb: boolean;
+	/** The second box's drives instead of this box's. */
+	secondBox?: boolean | undefined;
 	/** Which file systems the mock host can make (default: all three; `ext4` only for the "tools missing" case). */
 	formats?: ("ext4" | "exfat" | "vfat")[];
 	/** Where the mock makes a mount's folder (the file browser's tree); default: no folder is made. */
@@ -270,12 +326,11 @@ const mountName = (label: string | null, uuid: string | null, path: string) =>
 		.slice(0, 32) || "drive";
 
 export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
-	const drives: Drive[] = structuredClone([
-		NVME,
-		SATA_DATA,
-		SATA_SPARE,
-		...(opts.usb ? [USB_STICK] : []),
-	]);
+	const drives: Drive[] = structuredClone(
+		opts.secondBox
+			? [SECOND_NVME]
+			: [NVME, SATA_DATA, SATA_SPARE, ...(opts.usb ? [USB_STICK] : [])],
+	);
 	const root = opts.mediaRoot ?? MEDIA_ROOT;
 	let uuidSeq = 0;
 	const newUuid = (): string => {

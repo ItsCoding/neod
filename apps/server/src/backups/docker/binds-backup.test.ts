@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bindKey } from "@neo/shared";
+import { bindKey, UNREAD_DEPLOYED } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type DockerBackupRig, dockerBackupRig } from "./test-support.js";
 
@@ -327,4 +327,141 @@ describe("a switched-on bind mount that went bad does not hold the stack back (R
 			else process.env.NEO_NOTES_DIR = old;
 		}
 	});
+});
+
+describe("a compose file that cannot be read is not a stack without bind mounts", () => {
+	const switchedOn = async () => {
+		const media = join(rig.bindsDir, "media");
+		put(join(media, "a.txt"), "a");
+		await rig.setUp();
+		await rig.deploy(
+			"app",
+			`services:\n  db:\n    image: postgres:16\n    volumes:\n      - pg:/var/lib/postgresql/data\n      - ${media}:/media\nvolumes:\n  pg: {}\n`,
+			["bind_outside_roots"],
+		);
+		await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+		return media;
+	};
+	const stack = () => {
+		const row = rig.h.service.store.byName("app");
+		if (!row) throw new Error("no stack");
+		return row;
+	};
+
+	test("a broken draft and a run: the switch stays, the volumes are taken, the run is not green and says why", async () => {
+		const media = await switchedOn();
+		const { sha256 } = await rig.h.service.composeGet("app");
+		await rig.h.service.composeSave({
+			name: "app" as never,
+			text: "services: [",
+			baseSha256: sha256,
+		});
+		// the settings page, then a save of it: neither forgets the switch
+		expect(await rig.service.bindsOfHealed("app")).toMatchObject([
+			{ source: media, enabled: true },
+		]);
+		await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+		// no list of services, so the containers say that a database is stopped for the copy
+		expect((await rig.service.stackConfig("app")).stopDuringBackup).toBe(true);
+
+		const { jobId } = await rig.service.runNow("app");
+		await rig.done(jobId);
+		const job = rig.h.jobs.get(jobId);
+		expect(job?.state).toBe("failed");
+		expect(job?.message).toBe(
+			`The bind mount ${media} was not backed up: The saved compose file of the stack cannot be read`,
+		);
+		expect(rig.restic.repo?.snapshots[0]?.tags).toContain("volume:app_pg");
+		expect(await rig.service.bindsOf("app")).toMatchObject([
+			{ source: media, enabled: true },
+		]);
+		await rig.service.refreshParts("app");
+		expect(rig.service.missingParts(stack().id)).toContain(media);
+	});
+
+	test("what an editor checks and has not saved forgets nothing", async () => {
+		const media = await switchedOn();
+		await rig.h.service.validate({
+			name: "app" as never,
+			text: composeWith(),
+		});
+		expect(await rig.service.bindsOfHealed("app")).toMatchObject([
+			{ source: media, enabled: true },
+		]);
+	});
+});
+
+describe("a saved draft that is not deployed does not end a switch", () => {
+	const draft = async (...binds: string[]) => {
+		const { sha256 } = await rig.h.service.composeGet("app");
+		await rig.h.service.composeSave({
+			name: "app" as never,
+			text: composeWith(...binds),
+			baseSha256: sha256,
+		});
+	};
+
+	for (const [what, renamed] of [
+		["drops", false],
+		["renames", true],
+	] as const)
+		test(`a draft that ${what} a bind mount: the run still takes the folder the app runs with, until it is deployed`, async () => {
+			const media = join(rig.bindsDir, "media");
+			const other = join(rig.bindsDir, "other");
+			put(join(media, "a.txt"), "a");
+			put(join(other, "b.txt"), "b");
+			await stackWithBind(media);
+			await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+			const binds = renamed ? [`${other}:/media`] : [];
+			await draft(...binds);
+
+			const { jobId } = await rig.service.runNow("app");
+			await rig.done(jobId);
+			expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+			expect(rig.restic.repo?.snapshots[0]?.tags).toContain(
+				`bind:${bindKey(media)}`,
+			);
+			expect(await rig.service.bindsOf("app")).toContainEqual(
+				expect.objectContaining({ source: media, enabled: true }),
+			);
+
+			// deployed: the app does not bind it any more, so the switch is forgotten
+			await rig.redeploy("app", ["bind_outside_roots"]);
+			expect(
+				(await rig.service.bindsOfHealed("app")).map((b) => b.source),
+			).toEqual(renamed ? [other] : []);
+		});
+
+	for (const [what, spoil] of [
+		["is missing", (path: string) => rmSync(path)],
+		["is damaged", (path: string) => writeFileSync(path, '{"services":')],
+	] as const)
+		test(`a draft without a bind mount while the deployed model ${what}: the switch stays and the run is not green`, async () => {
+			const media = join(rig.bindsDir, "media");
+			put(join(media, "a.txt"), "a");
+			await stackWithBind(media);
+			await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+			await draft();
+			const row = rig.h.service.store.byName("app");
+			if (!row) throw new Error("no stack");
+			spoil(rig.h.service.layoutOf(row).frozen);
+
+			expect(await rig.service.bindsOfHealed("app")).toMatchObject([
+				{ source: media, enabled: true, problem: UNREAD_DEPLOYED },
+			]);
+			const { jobId } = await rig.service.runNow("app");
+			await rig.done(jobId);
+			const job = rig.h.jobs.get(jobId);
+			expect(job?.state).toBe("failed");
+			expect(job?.message).toBe(
+				`The bind mount ${media} was not backed up: ${UNREAD_DEPLOYED}`,
+			);
+			expect(await rig.service.bindsOf("app")).toMatchObject([
+				{ source: media, enabled: true },
+			]);
+
+			// a deploy writes the model again: the app does not bind the folder any more
+			await rig.redeploy("app", ["bind_outside_roots"]);
+			expect(await rig.service.bindsOfHealed("app")).toEqual([]);
+		});
 });

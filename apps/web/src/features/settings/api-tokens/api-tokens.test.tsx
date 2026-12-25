@@ -15,7 +15,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
-import { ApiTokensPage } from "./ApiTokensPage";
+import { ApiTokensSection } from "./ApiTokensSection";
 
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
@@ -98,13 +98,13 @@ function renderPage() {
 	const routeTree = root.addChildren([
 		createRoute({
 			getParentRoute: () => root,
-			path: "/settings/api-tokens",
-			component: ApiTokensPage,
+			path: "/settings/keys",
+			component: ApiTokensSection,
 		}),
 	]);
 	const router = createRouter({
 		routeTree,
-		history: createMemoryHistory({ initialEntries: ["/settings/api-tokens"] }),
+		history: createMemoryHistory({ initialEntries: ["/settings/keys"] }),
 	});
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -151,7 +151,7 @@ beforeEach(() => {
 describe.each([
 	["desktop", true],
 	["phone", false],
-])("Settings > API tokens on the %s", (_shell, desktop) => {
+])("Settings > Keys & tokens > API tokens on the %s", (_shell, desktop) => {
 	beforeEach(() => mockViewport(desktop));
 	// A menu is a popover with menu items on the desktop and an action sheet of plain buttons on the phone.
 	const menuRole = desktop ? "menuitem" : "button";

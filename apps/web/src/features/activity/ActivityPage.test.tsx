@@ -167,7 +167,7 @@ beforeEach(() => {
 });
 
 describe("tabs", () => {
-	it("shows Overview, Processes, Hardware, Containers, Machines, System", async () => {
+	it("shows Overview, Processes, Disk use, Hardware, Containers, Machines, System", async () => {
 		mount();
 		const tablist = await screen.findByRole("tablist", {
 			name: "Activity sections",
@@ -180,6 +180,7 @@ describe("tabs", () => {
 			).toEqual([
 				"Overview",
 				"Processes",
+				"Disk use",
 				"Hardware",
 				"Containers",
 				"Machines",
@@ -202,7 +203,7 @@ describe("tabs", () => {
 				within(tablist)
 					.getAllByRole("tab")
 					.map((t) => t.textContent),
-			).toEqual(["Overview", "Processes", "Hardware", "System"]),
+			).toEqual(["Overview", "Processes", "Disk use", "Hardware", "System"]),
 		);
 		expect(screen.queryByRole("heading", { name: "Containers" })).toBeNull();
 		expect(screen.getByRole("tabpanel", { name: "Overview" })).toBeTruthy();
@@ -676,7 +677,7 @@ describe("Machines", () => {
 });
 
 describe("System", () => {
-	it("shows load, memory, pressure, disks with their forecast, sensors, failed units and the SMART card left out until it works", async () => {
+	it("shows load, memory, pressure, disks with their forecast, sensors and failed units, and no card for the health of drives", async () => {
 		mount("system");
 		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalled());
 		emit({ kind: "snapshot", latest: snapshot() });
@@ -693,11 +694,8 @@ describe("System", () => {
 		expect(screen.getByText("54 °C")).toBeTruthy();
 		expect(screen.getByText("1180 rpm")).toBeTruthy();
 		expect(screen.getByText("neo-backup.service")).toBeTruthy();
-		// SMART cannot be read in this build: no card that only apologises
+		// the health of the drives is on Disk > Drives, not here
 		expect(screen.queryByText("Disk health (SMART)")).toBeNull();
-		expect(
-			screen.queryByText("SMART needs a helper this version lacks."),
-		).toBeNull();
 		// services come from the live numbers, with column headers, and each row opens Processes
 		expect(screen.getByText("docker.service")).toBeTruthy();
 		const units = document.querySelector(".act-units");

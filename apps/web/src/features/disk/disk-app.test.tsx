@@ -358,7 +358,7 @@ describe("the old Settings > Storage addresses", () => {
 	it("Settings no longer lists Storage", async () => {
 		renderNative("/settings", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Settings/ });
-		await within(win).findByRole("link", { name: /Security/ });
+		await within(win).findByRole("link", { name: /^Sign-in security/ });
 		expect(within(win).queryByRole("link", { name: /^Storage/ })).toBeNull();
 	});
 });

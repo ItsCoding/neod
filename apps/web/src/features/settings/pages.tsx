@@ -5,7 +5,6 @@ import { settingsStorageRedirects } from "@/features/disk/pages";
 import { type AnyPageDef, definePage } from "@/page-def";
 import { AboutPage } from "./about/AboutPage";
 import { AccessPage } from "./access/AccessPage";
-import { ApiTokensPage } from "./api-tokens/ApiTokensPage";
 import { BoxesPage } from "./boxes/BoxesPage";
 import { HardwareCheckPage } from "./boxes/hardware/HardwareCheckPage";
 import { HardwareComparePage } from "./boxes/hardware/HardwareComparePage";
@@ -16,11 +15,14 @@ import { DevicePage } from "./device/DevicePage";
 import { DockerSettingsPage } from "./docker/DockerSettingsPage";
 import { GuestPage } from "./guests/GuestPage";
 import { GuestsPage } from "./guests/GuestsPage";
-import { NetworkPage } from "./network/NetworkPage";
+import { KeysPage } from "./KeysPage";
+import { NamesPage } from "./network/NamesPage";
+import { TailscalePage } from "./network/TailscalePage";
 import { NotificationsPage } from "./notifications/NotificationsPage";
-import { SecurityKeysPage } from "./SecurityKeysPage";
+import { SignInPage } from "./SecurityKeysPage";
 import { SettingsPage } from "./SettingsPage";
-import { SystemPage } from "./system/SystemPage";
+import { LEGACY_ADDRESSES } from "./sections";
+import { TerminalSettingsPage } from "./terminal/TerminalSettingsPage";
 import { UpdatesPage } from "./updates/UpdatesPage";
 
 /** A Settings sub page: the one Settings window, "up" is the Settings list. */
@@ -35,13 +37,13 @@ const settingsPage = (path: string, render: () => ReactNode) =>
 	});
 
 /**
- * Old Settings addresses that saved links, window layouts and the shell's own links still use. Each row stays in the table and
- * takes the place of itself with the page that now holds the part: `/settings/desktop` is Appearance & Dock, and
- * `/settings/connectivity` (a stub that only pointed there) is Network > Automation, where the checks live.
+ * Old Settings addresses that saved links, window layouts and sent messages still use (`LEGACY_ADDRESSES`). Each row stays in
+ * the table and takes the place of itself with the page that now holds the part.
  */
-const desktopRedirect = settingsPage("/settings/desktop", () => (
-	<Navigate to="/settings/appearance" replace />
-));
+const legacyRedirects = LEGACY_ADDRESSES.map(({ from, to, hash }) =>
+	settingsPage(from, () => <Navigate to={to} hash={hash} replace />),
+);
+/** `/settings/connectivity` (a stub that only pointed there) is Network > Automation, where the checks live. */
 const connectivityRedirect = definePage({
 	path: "/settings/connectivity",
 	app: "network",
@@ -60,15 +62,17 @@ export const settingsPages: AnyPageDef[] = [
 		title: () => "Settings",
 		render: () => <SettingsPage />,
 	}),
-	settingsPage("/settings/security", () => <SecurityKeysPage />),
+	...legacyRedirects,
+	settingsPage("/settings/sign-in", () => <SignInPage />),
+	settingsPage("/settings/keys", () => <KeysPage />),
 	settingsPage("/settings/access", () => <AccessPage />),
-	settingsPage("/settings/api-tokens", () => <ApiTokensPage />),
-	settingsPage("/settings/network", () => <NetworkPage />),
+	settingsPage("/settings/names", () => <NamesPage />),
+	settingsPage("/settings/tailscale", () => <TailscalePage />),
+	settingsPage("/settings/terminal", () => <TerminalSettingsPage />),
 	...settingsStorageRedirects,
 	settingsPage("/settings/cloudflare", () => <CloudflarePage />),
 	settingsBackupsRedirect,
 	settingsPage("/settings/appearance", () => <DesktopSettingsPage />),
-	desktopRedirect,
 	settingsPage("/settings/boxes", () => <BoxesPage />),
 	// the hardware check of a box: choose and run, the result of one check, two results side by side
 	// (the one Settings window; "up" is the list of boxes)
@@ -96,7 +100,6 @@ export const settingsPages: AnyPageDef[] = [
 		parent: ({ a }) => `/settings/boxes/result/${a}`,
 		render: ({ params }) => <HardwareComparePage a={params.a} b={params.b} />,
 	}),
-	settingsPage("/settings/system", () => <SystemPage />),
 	settingsPage("/settings/about", () => <AboutPage />),
 	settingsPage("/settings/docker", () => <DockerSettingsPage />),
 	settingsPage("/settings/updates", () => <UpdatesPage />),

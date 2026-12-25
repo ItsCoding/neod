@@ -7,11 +7,10 @@ import {
 	type MouseEvent,
 	type ReactElement,
 	type ReactNode,
-	useState,
 } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { isPlainClick, useGo } from "@/components/shell/nav";
-import { useIsDesktop } from "@/lib/hooks";
+import { useControllable, useIsDesktop } from "@/lib/hooks";
 import { useSheetPresence } from "@/lib/sheet-presence";
 import { Badge, Kbd } from "./badge";
 import { Button } from "./button";
@@ -179,6 +178,8 @@ export function Menu({
 	align = "start",
 	label = "Menu",
 	onCloseAutoFocus,
+	open: openProp,
+	onOpenChange,
 }: {
 	trigger: ReactElement;
 	items: MenuItem[];
@@ -186,15 +187,18 @@ export function Menu({
 	label?: string;
 	/** The menu has closed and is about to give the focus back to its trigger; `preventDefault` keeps it from doing so. */
 	onCloseAutoFocus?: (event: Event) => void;
+	/** Opened by something else than the trigger (a long press); without these the menu keeps its own state. */
+	open?: boolean;
+	onOpenChange?: (open: boolean) => void;
 }) {
 	const desktop = useIsDesktop();
 	const layer = useLayer();
-	const [open, setOpen] = useState(false);
+	const [open, setOpen] = useControllable(openProp, false, onOpenChange);
 	// A menu is an action sheet below 720 px: the phone dock slides away while it is open.
 	useSheetPresence(open && !desktop);
 	if (desktop) {
 		return (
-			<Dropdown.Root modal={layer.modal}>
+			<Dropdown.Root modal={layer.modal} open={open} onOpenChange={setOpen}>
 				<Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
 				<Dropdown.Portal container={layer.container}>
 					<Dropdown.Content

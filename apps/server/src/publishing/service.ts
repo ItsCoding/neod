@@ -83,6 +83,7 @@ export interface PublishingDeps {
 		StackService,
 		| "store"
 		| "get"
+		| "knownServices"
 		| "touch"
 		| "onDeployed"
 		| "onDeleted"
@@ -450,8 +451,9 @@ export class Publishing {
 	// ---- changes ----
 
 	private async assertService(name: string, service: string): Promise<void> {
-		const detail = await this.d.stacks.get(name);
-		const found = detail?.services.find((s) => s.name === service);
+		// throws where the services are not known, which is not a stack without this one
+		const services = await this.d.stacks.knownServices(name);
+		const found = services.find((s) => s.name === service);
 		if (!found)
 			throw new NeoError(
 				"INVALID",

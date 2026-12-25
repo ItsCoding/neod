@@ -16,7 +16,7 @@ const SECTION_SUBTITLE: Record<DiskSectionId, string> = {
 	nas: "NFS shares that neod mounts for ISO images and backups",
 	where:
 		"Which folders neod uses, who uses them and whether a backup holds them",
-	drives: "The drives of this host, their partitions and what uses them",
+	drives: "The drives of your boxes, their health and what is on them",
 	reserve: "Space the machines' pool keeps free",
 };
 

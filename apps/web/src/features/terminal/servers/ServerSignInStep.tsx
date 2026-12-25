@@ -115,7 +115,7 @@ export function ServerSignInStep({
 	saved: boolean;
 	choice: SignInChoice;
 	onChoice: (choice: SignInChoice) => void;
-	/** The names of the keys in Security & keys; undefined while they load. */
+	/** The names of the keys in Keys & tokens; undefined while they load. */
 	vaultKeys: readonly string[] | undefined;
 	vaultKey: string;
 	onVaultKey: (name: string) => void;
@@ -149,8 +149,8 @@ export function ServerSignInStep({
 			desc: !can.keys
 				? noKeys
 				: vaultKeys?.length === 0
-					? "No key in Security & keys yet."
-					: "From Security & keys.",
+					? "No key in Keys & tokens yet."
+					: "From Keys & tokens.",
 			off: !can.keys || !vaultKeys?.length,
 		},
 		...(can.passwords

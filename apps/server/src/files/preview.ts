@@ -1,10 +1,49 @@
-// The parts of `GET /api/files/preview` that need no request and no service (routes.ts, docs/files-browser.md).
+// The parts of `GET /api/files/preview` that need no request and no service (routes.ts, docs/files-browser.md). A file of a
+// Docker volume is shown by the same rules (docker/volume-route.ts).
 import { pipeline, type Readable, Transform } from "node:stream";
-import type { FilePreviewKind } from "@neo/shared";
+import {
+	FILE_PREVIEW_TYPES,
+	type FilePreviewKind,
+	fileExtension,
+	type PreviewType,
+} from "@neo/shared";
 import type { ByteRange } from "./protocol.js";
 
 /** The kinds the route serves (Markdown is read as text instead). */
 type ServedKind = Exclude<FilePreviewKind, "markdown">;
+
+/** What a file of this name is shown as: from its extension, never from the file. Undefined: it is not shown. */
+export function previewTypeOf(name: string): PreviewType | undefined {
+	const extension = fileExtension(name);
+	return extension !== null && Object.hasOwn(FILE_PREVIEW_TYPES, extension)
+		? FILE_PREVIEW_TYPES[extension]
+		: undefined;
+}
+
+/**
+ * Stricter than the gate, which lets a same-site page through: only neo's own page shows a preview. A browser that sends no
+ * `Sec-Fetch-Site` is let through; the gate still applies.
+ */
+export function previewSiteAllowed(
+	site: string | string[] | undefined,
+): boolean {
+	return site === undefined || site === "same-origin";
+}
+
+/** The headers of a file shown by the page, the same wherever it comes from. `disposition` is an `inline` one. */
+export function previewHeaders(
+	type: PreviewType,
+	disposition: string,
+): Record<string, string> {
+	return {
+		"content-type": type.contentType,
+		"content-disposition": disposition,
+		"cache-control": "no-store",
+		"x-content-type-options": "nosniff",
+		"cross-origin-resource-policy": "same-origin",
+		"content-security-policy": previewPolicy(type.kind),
+	};
+}
 
 /**
  * The one range of a `Range` header in the `bytes=` unit, or null for anything else (several ranges, another unit, an end

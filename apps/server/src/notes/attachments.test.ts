@@ -768,7 +768,11 @@ describe("the sweep", () => {
 			});
 			const work =
 				what === "the sweep" ? other.sweep() : other.purgeNote("gonenote1234");
-			expect((await failure(work)).status).toBe(409);
+			expect(await failure(work)).toMatchObject({
+				status: 409,
+				// the storage's own words: it did not change, it is away
+				message: "down",
+			});
 			expect(db.select().from(noteFile).all()).toHaveLength(1);
 		},
 	);
