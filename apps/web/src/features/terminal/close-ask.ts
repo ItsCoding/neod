@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useToast } from "@/components/ui/toast";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import type { SessionContext } from "./session-info";
 
 /**
  * The close question of a running session (kill it or leave it running) is asked by the session's own tab strip and by the
@@ -34,6 +35,12 @@ export const notReached = (error: unknown): boolean =>
 export const isSilent = (
 	session: TerminalSession | null | undefined,
 ): boolean => session?.answering?.state === "silent" && !session.kept;
+
+/** The computer of a session as the close question names it: a box that is away, else the session's own. */
+export const whereOf = (
+	context: SessionContext | undefined,
+	session: TerminalSession,
+): string => context?.group.away ?? context?.group.label ?? session.target;
 
 /** Takes a running session off neod's list without ending it. Nothing is ended later either. */
 export const forgetSession = async (id: string): Promise<void> => {
@@ -99,7 +106,7 @@ export function useCloseCalls() {
 			toast(`Killed “${name}”`, { kind: "success" });
 			return false;
 		},
-		/** "Close anyway". False: neod refused (the computer answers again), and a toast says so. */
+		/** "Close session". False: neod refused (the computer answers again), and a toast says so. */
 		forget: async (id: string, name: string): Promise<boolean> => {
 			try {
 				await forgetSession(id);

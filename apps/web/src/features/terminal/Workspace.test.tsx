@@ -1507,7 +1507,7 @@ describe("closing a terminal window", () => {
 		expect(mocks.kill).toHaveBeenCalledTimes(1);
 	});
 
-	it("Kill all of silent computers offers Close anyway: off the list, no kill, the window closes", async () => {
+	it("closing a window of silent computers offers Close sessions: off the list, no kill", async () => {
 		const user = userEvent.setup();
 		const answering = { state: "silent", retrySeconds: 30 } as const;
 		mocks.list.mockResolvedValue([
@@ -1526,11 +1526,17 @@ describe("closing a terminal window", () => {
 			).toHaveLength(2),
 		);
 		const closing = w.requestClose();
-		await user.click(await screen.findByRole("button", { name: "Kill all…" }));
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toContain("they may still run there");
+		expect(dialog.textContent).toContain(
+			"This host does not answer. Closing takes the sessions off neod's list; they may still run there.",
+		);
+		expect(buttonsOf(dialog)).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Close sessions",
+		]);
 		await user.click(
-			within(dialog).getByRole("button", { name: "Close anyway" }),
+			within(dialog).getByRole("button", { name: "Close sessions" }),
 		);
 		expect(await closing).toBe(true);
 		expect(mocks.remove.mock.calls.map(([input]) => input)).toEqual([
@@ -1541,6 +1547,47 @@ describe("closing a terminal window", () => {
 		await waitFor(() =>
 			expect(Object.values(readTerminalWindows()).flat()).toEqual([]),
 		);
+	});
+
+	it("Kill all with one computer silent kills the other, then offers to close what is left", async () => {
+		const user = userEvent.setup();
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build" }),
+			session({
+				id: OTHER,
+				name: "logs",
+				controller: null,
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+		]);
+		mocks.kill.mockImplementation(async ({ id }) => {
+			if (id === OTHER) throw new Error("logs did not answer");
+			return { ok: true };
+		});
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
+		const w = guardedWindow();
+		renderWorkspace({}, w.win);
+		await live();
+		await waitFor(() => expect(w.guards).toHaveLength(1));
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId("title-bar")).getAllByRole("tab"),
+			).toHaveLength(2),
+		);
+		void w.requestClose();
+		await user.click(await screen.findByRole("button", { name: "Kill all…" }));
+		expect(screen.queryByRole("button", { name: /^Close session/ })).toBeNull();
+		await user.click(
+			screen.getByRole("button", { name: "Kill all and close" }),
+		);
+		expect((await screen.findByRole("alert")).textContent).toContain(
+			"logs did not answer",
+		);
+		expect(buttonsOf(screen.getByRole("dialog"))).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Close session",
+		]);
 	});
 
 	it("a device that only mirrors is not offered the kill; it names who controls", async () => {
@@ -3755,7 +3802,7 @@ describe("the colour of the session on screen", () => {
 		expect(document.querySelector(".trm-pstat .bx-dot")).not.toBeNull();
 	});
 
-	it("leaves the phone's header as it was without a colour", async () => {
+	it("has no border in the phone's header without a colour, and the triangle all the same", async () => {
 		mockViewport(false);
 		mocks.targets.mockResolvedValue([HOST_TARGET]);
 		mocks.list.mockResolvedValue([
@@ -3767,7 +3814,10 @@ describe("the colour of the session on screen", () => {
 			name: "Switch session",
 		});
 		expect(switcher.hasAttribute("data-colour")).toBe(false);
-		expect(switcher.querySelector(".trm-silent")).toBeNull();
+		await waitFor(() =>
+			expect(switcher.querySelector(".trm-silent")).not.toBeNull(),
+		);
+		expect(switcher.querySelector(".trm-dot")).toBeNull();
 		expect(document.querySelector(".trm-pstat-t")).toBeNull();
 	});
 });
@@ -3882,15 +3932,38 @@ describe("a computer that does not answer", () => {
 		).toBeTruthy();
 	});
 
-	it("the tab's close question offers Close anyway, which closes the tab without a kill", async () => {
+	const footer = (dialog: HTMLElement) =>
+		[...dialog.querySelectorAll(".dlg-f button")].map((b) => b.textContent);
+	const unreachable = () =>
+		new TRPCClientError("vm-web did not answer", {
+			result: {
+				error: {
+					message: "vm-web did not answer",
+					code: -32603,
+					data: { neoCode: "UNAVAILABLE" },
+				},
+			},
+		});
+	const silentButtons = [
+		"Cancel",
+		"Leave running in the background",
+		"Close session",
+	];
+
+	it("the close question of a silent computer has three buttons; Close session closes the tab without a kill", async () => {
 		const { router } = await open();
 		await card();
 		await press("Close build");
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toContain("it may still run there");
+		expect(footer(dialog)).toEqual(silentButtons);
+		expect(dialog.textContent).toContain(
+			"vm-web does not answer. Closing takes the session off neod's list; it may still run there.",
+		);
+		expect(dialog.textContent).toContain("Leaving it running keeps it");
+		expect(dialog.textContent).not.toContain("tmux");
 		await userEvent
 			.setup()
-			.click(within(dialog).getByRole("button", { name: "Close anyway" }));
+			.click(within(dialog).getByRole("button", { name: "Close session" }));
 		await waitFor(() =>
 			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
 		);
@@ -3898,36 +3971,39 @@ describe("a computer that does not answer", () => {
 		expect(mocks.kill).not.toHaveBeenCalled();
 	});
 
-	it("a kill that could not reach it offers Close anyway; Leave running works while it hangs", async () => {
+	it("changes to those buttons, the reason above, when the kill did not reach the computer", async () => {
+		mocks.list.mockResolvedValue(onVm());
+		await open();
+		await screen.findByText(/^Connected/);
+		mocks.kill.mockRejectedValue(unreachable());
+		await press("Close build");
+		expect(footer(await screen.findByRole("dialog"))).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Kill session and close",
+		]);
+		await press("Kill session and close");
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"vm-web did not answer",
+		);
+		const changed = screen.getByRole("dialog");
+		expect(footer(changed)).toEqual(silentButtons);
+		expect(changed.textContent?.indexOf("vm-web did not answer")).toBeLessThan(
+			changed.textContent?.indexOf("vm-web does not answer.") ?? -1,
+		);
+	});
+
+	it("Leave running closes the tab while the kill hangs; the result is a toast", async () => {
 		mocks.list.mockResolvedValue(onVm());
 		const { router } = await open();
 		await screen.findByText(/^Connected/);
-		mocks.kill.mockRejectedValueOnce(
-			new TRPCClientError("vm-web did not answer", {
-				result: {
-					error: {
-						message: "vm-web did not answer",
-						code: -32603,
-						data: { neoCode: "UNAVAILABLE" },
-					},
-				},
-			}),
-		);
-		await press("Close build");
-		const dialog = await screen.findByRole("dialog");
-		expect(
-			within(dialog).queryByRole("button", { name: "Close anyway" }),
-		).toBeNull();
-		await press("Kill session and close");
-		expect(
-			await screen.findByRole("button", { name: "Close anyway" }),
-		).toBeTruthy();
 		let fail: (error: Error) => void = () => {};
 		mocks.kill.mockReturnValue(
 			new Promise((_resolve, reject) => {
 				fail = reject;
 			}),
 		);
+		await press("Close build");
 		await press("Kill session and close");
 		await press("Leave running in the background");
 		await waitFor(() =>

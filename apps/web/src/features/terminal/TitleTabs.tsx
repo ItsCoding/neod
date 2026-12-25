@@ -2,10 +2,16 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { type ReactNode, useEffect, useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
-import { isSilent, killFailure, notReached, useCloseCalls } from "./close-ask";
+import {
+	isSilent,
+	killFailure,
+	notReached,
+	useCloseCalls,
+	whereOf,
+} from "./close-ask";
 import { useTargetColours } from "./servers/queries";
 import { useSessionActions } from "./session-actions";
-import { useSessionTitles } from "./session-info";
+import { useSessionContext, useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
@@ -46,6 +52,7 @@ export function useTitleTabs({
 	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
 	const moves = useTabMoves(sessions);
 	const titleOf = useSessionTitles(sessions, tabs);
+	const contextOf = useSessionContext(sessions);
 	const actions = useSessionActions(sessions);
 	const colourOf = useTargetColours(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
@@ -152,6 +159,7 @@ export function useTitleTabs({
 						busy={ask.busy}
 						error={ask.error}
 						silent={isSilent(asked) || ask.unreached}
+						where={asked ? whereOf(contextOf(asked), asked) : undefined}
 						controlledBy={askedBy}
 						onChoice={(choice) => void answer(choice)}
 					/>

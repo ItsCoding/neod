@@ -44,6 +44,7 @@ import {
 	killFailure,
 	notReached,
 	useCloseCalls,
+	whereOf,
 } from "./close-ask";
 import { currentDevice } from "./device";
 import { filesAccess } from "./files-access";
@@ -81,7 +82,7 @@ import {
 } from "./servers/ServerOverlay";
 import { lostTmux, ownState, serverState } from "./servers/server-state";
 import { useSessionActions } from "./session-actions";
-import { useSessionTitles } from "./session-info";
+import { useSessionContext, useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
@@ -1224,6 +1225,12 @@ export function Workspace({
 		unreached?: boolean;
 	} | null>(null);
 	const calls = useCloseCalls();
+	const contextOf = useSessionContext(sessions.data);
+	const askedRow = sessions.data?.find((s) => s.id === closeAsk?.id);
+	/** The computer of the session the close question is about. */
+	const askedWhere = askedRow
+		? whereOf(contextOf(askedRow), askedRow)
+		: undefined;
 	// Closing the window asks once, about every running session among its tabs.
 	const windowClose = useWindowClose({
 		sessions: sessions.data,
@@ -1573,6 +1580,7 @@ export function Workspace({
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}
+					where={askedWhere}
 					kept={sessions.data?.find((s) => s.id === closeAsk.id)?.kept}
 					busy={closeAsk.busy}
 					error={closeAsk.error}

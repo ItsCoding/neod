@@ -23,9 +23,10 @@ import {
 	notReached,
 	otherController,
 	useTurn,
+	whereOf,
 } from "./close-ask";
 import { sessionsKey } from "./queries";
-import { useSessionTitles } from "./session-info";
+import { useSessionContext, useSessionTitles } from "./session-info";
 import { useTerminalLists, useTerminalWindow } from "./useTerminalWindow";
 import {
 	ownerOf,
@@ -130,6 +131,7 @@ export function useWindowClose({
 	const tabs = useTerminalLists()[name] ?? NO_TABS;
 	const now = useSessionNow(device, current);
 	const titleOf = useSessionTitles(sessions, tabs);
+	const contextOf = useSessionContext(sessions);
 
 	const ids =
 		current && !tabs.includes(current.id) && current.askable
@@ -200,6 +202,7 @@ export function useWindowClose({
 					kept: session.kept,
 					controlledBy: controlledBy ?? ask?.taken[id],
 					silent: isSilent(session) || ask?.unreached?.includes(id) === true,
+					where: whereOf(contextOf(session), session),
 				}
 			: undefined;
 	};
@@ -301,24 +304,13 @@ export function useWindowClose({
 		});
 	};
 
-	// "Close anyway": what does not answer leaves neod's list, and its computer is not waited for.
+	// "Close session", offered when nothing that could be killed is on a computer that answers: those leave neod's list,
+	// their computers are not waited for, and the window closes.
 	const force = () => {
 		const gone = rows.filter((s) => s.controlledBy === undefined && s.silent);
-		const rest = rows.filter((s) => !gone.includes(s));
-		if (rest.some((s) => s.controlledBy === undefined)) {
-			turn.stop();
-			setAsk({
-				...ask,
-				ids: rest.map((s) => s.id),
-				single: rest.length === 1,
-				busy: undefined,
-				error: undefined,
-			});
-		} else {
-			if (current?.askable && !gone.some((s) => s.id === current.id))
-				current.detach();
-			answer(true);
-		}
+		if (current?.askable && !gone.some((s) => s.id === current.id))
+			current.detach();
+		answer(true);
 		for (const session of gone)
 			void forgetSession(session.id).then(
 				() =>
@@ -341,6 +333,7 @@ export function useWindowClose({
 				busy={killing}
 				error={ask.error}
 				silent={only.silent}
+				where={only.where}
 				controlledBy={only.controlledBy}
 				onChoice={(choice) => {
 					if (choice === "cancel") answer(false);
@@ -351,7 +344,7 @@ export function useWindowClose({
 			/>
 		);
 	const onChoice = (choice: WindowCloseChoice) => {
-		// Cancel, leaving them running and "Close anyway" work also while the kills run.
+		// Cancel, leaving them running and "Close session" work also while the kills run.
 		if (choice === "cancel") answer(false);
 		else if (choice === "close") leave();
 		else if (choice === "force") force();

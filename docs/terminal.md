@@ -61,18 +61,20 @@ Where neod knows more (a changed host key, a refused password, a tmux that is go
 session** too, as "Cannot connect" has. A shell that neod holds is killed, not forgotten.
 
 In the close question, **Cancel** and **Leave running** work at any time, also while a kill is under way; what came of the
-kill is then said in a short message. When the computer does not answer, or the kill did not reach it, **Close anyway**
-does what Close session does. neod refuses it for a session on a computer that answers and still has it: that one is
-killed. A computer that neod does not know to be silent has 3 seconds to say so.
+kill is then said in a short message. When the computer does not answer, or the kill did not reach it, there is no kill to
+choose: the question has **Cancel**, **Leave running** and **Close session**, which does what the card's button does. A
+window asks the same way when none of the sessions it could kill is on a computer that answers. "Kill session…" in the
+sidebar, the sessions list and a tab's menu goes by the same rules. neod refuses to close a session on a computer that
+answers and still has it: that one is killed. A computer that neod does not know to be silent has 3 seconds to say so.
 
 ## Colours
 
 A tab has a border in the colour of what runs in it: a machine's own colour, else its computer's; a saved server and this
 server their own; a container its computer's. The open tab has the wider border and a faint tint. The sidebar, the sessions
-list, the status line, the frame of the terminal and, on a phone, the session's name at the top carry the same colour. A tab
-whose target does not respond keeps its colour and shows a small triangle where its dot is. With one computer and no colour
-picked nothing is marked, apart from saved servers, which always have their own colour. How colours are picked:
-`second-box.md`, "Names and colours".
+list, the status line, the frame of the terminal and, on a phone, the session's name at the top carry the same colour. A
+session whose target does not respond shows a small triangle where its dot is (its tab, the sidebar, the sessions list, the
+phone's header), with or without a colour. With one computer and no colour picked no colour is shown, apart from saved
+servers, which always have their own. How colours are picked: `second-box.md`, "Names and colours".
 
 ## Menus
 
