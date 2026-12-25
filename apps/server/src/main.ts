@@ -248,6 +248,8 @@ const Env = z.object({
 	NEO_MOCK_RELEASE_FEED: z.enum(["1"]).optional().catch(undefined),
 	// Mock host only: more Docker volumes to look at in Files (scripts/dev.mjs and the volumes spec).
 	NEO_MOCK_VOLUMES: z.enum(["1"]).optional().catch(undefined),
+	// "0": the mock host asks an Anthropic client (a fake one, in a spec) instead of its stand-in for facts
+	NEO_MOCK_DRAW: z.enum(["0"]).optional().catch(undefined),
 	NEO_MOCK_UPDATE_FAIL: z
 		.enum(["install", "health", "signature"])
 		.optional()
@@ -632,7 +634,8 @@ const app = await createApp({
 		nasBind: env.NEO_HOST === "real",
 		socket: env.NEO_HOST === "real" ? env.NEO_MEMORY_SOCKET : undefined,
 		fetch: env.NEO_HOST === "real" ? globalThis.fetch : undefined,
-		mockDraw: env.NEO_HOST === "mock",
+		// the mock host draws with a stand-in and writes no pages; a spec with a fake Anthropic turns the stand-in off
+		mockDraw: env.NEO_HOST === "mock" && env.NEO_MOCK_DRAW !== "0",
 	},
 	// Updating neo itself needs the root helper and the installer's folders: real host only.
 	neoUpdate: mockUpdate

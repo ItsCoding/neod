@@ -1,6 +1,7 @@
 // Which lines of a page "Turn into to-do list" takes, and what becomes of each item. Only read here; the flow that makes
 // the database and replaces the lines is turn-into-todo.ts.
 import {
+	MEMORY_PARAGRAPH_ELEMENT,
 	NOTES_DB_FROM_LIST_ITEMS,
 	type NotesDbFromListInput,
 } from "@neo/shared";
@@ -103,6 +104,8 @@ function listAt(blocks: readonly ListBlock[], start: number) {
 	let at = start;
 	for (; at < blocks.length; at++) {
 		const block = blocks[at] as ListBlock;
+		// one of neod's paragraphs never goes into an entry, however far it is indented
+		if (block.type === MEMORY_PARAGRAPH_ELEMENT) break;
 		const last = items.at(-1);
 		if (isTodo(block) && depth(block) <= base) base = depth(block);
 		else if (depth(block) <= base) break;
@@ -163,6 +166,12 @@ export function collectCheckList(
 	const head = chosen[0];
 	const tail = chosen.at(-1);
 	if (!head || !tail) return null;
+	// what a taken-over paragraph came from holds on its page only: moved away, neod would read it as removed
+	if (blocks.slice(head.head, tail.end).some((block) => "from" in block))
+		return {
+			refused:
+				"A list with a paragraph you took over from neod stays on this page. It cannot be turned into a to-do list.",
+		};
 
 	const items: CheckListItem[] = [];
 	for (const item of chosen) {

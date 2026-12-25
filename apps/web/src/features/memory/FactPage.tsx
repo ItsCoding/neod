@@ -20,6 +20,8 @@ import {
 	tellLine,
 } from "./facts-model";
 import { MemoryFrame } from "./MemoryFrame";
+import { showInMap } from "./map/show";
+import { mapSource } from "./map/source";
 import { type Names, nameOf } from "./model";
 import { useFact, useNames, useProjects } from "./queries";
 import { visible } from "./safe-text";
@@ -379,6 +381,24 @@ export function FactPage({ id }: { id: string }) {
 								{action("Mark wrong", markWrong)}
 							</>
 						)}
+						{mapSource ? (
+							<Button
+								size="sm"
+								icon="network"
+								onClick={() =>
+									showInMap(
+										{
+											id: fact.id,
+											project: fact.project,
+											date: fact.happenedAt,
+										},
+										go,
+									)
+								}
+							>
+								Show in map
+							</Button>
+						) : null}
 						{action("Delete…", () => setOpen("delete"), { variant: "danger" })}
 					</div>
 				</div>

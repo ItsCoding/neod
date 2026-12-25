@@ -29,6 +29,7 @@ export type Api = {
 	jobs: { watch: { subscribe: Fn } };
 	memory: {
 		overview: Q;
+		map: Q;
 		projects: Record<"list" | "get", Q> &
 			Record<"setAnswer" | "block" | "keep" | "forget", M>;
 		computers: Record<"list" | "links" | "preview", Q> &
@@ -67,6 +68,10 @@ export type Api = {
 						M
 					>;
 			};
+		writing: Record<"get" | "status" | "runs", Q> & Record<"set" | "runNow", M>;
+		check: { list: Q } & Record<"dismiss" | "right", M>;
+		pages: Record<"section" | "list" | "get" | "history", Q> &
+			Record<"restoreVersion" | "showAgain" | "remove", M>;
 		invite: M;
 		receiving: { state: Q; confirm: M; putBack: M; confirmKeep: M };
 		facts: Record<"list" | "get" | "told", Q> &
@@ -95,6 +100,24 @@ export const makeApi = (): Api => ({
 	jobs: { watch: { subscribe: vi.fn() } },
 	memory: {
 		overview: query(),
+		map: refused(),
+		writing: {
+			get: refused(),
+			status: refused(),
+			runs: refused(),
+			set: mutate(),
+			runNow: mutate(),
+		},
+		check: { list: refused(), dismiss: mutate(), right: mutate() },
+		pages: {
+			section: refused(),
+			list: refused(),
+			get: refused(),
+			history: refused(),
+			restoreVersion: mutate(),
+			showAgain: mutate(),
+			remove: mutate(),
+		},
 		projects: {
 			list: query(),
 			get: query(),

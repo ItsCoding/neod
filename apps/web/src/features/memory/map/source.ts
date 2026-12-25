@@ -1,7 +1,8 @@
 import type { MemoryMap, MemoryMapFilter } from "@neo/shared";
+import { useServerMap } from "./use-server-map";
 
-// Where the map's data comes from: one hook. neod does not serve the map yet, so there is no source, and the app shows no
-// way to the map: no entry in the sidebar, no graph beside a search.
+// Where the map's data comes from: one hook. The app's ways to the map (the sidebar's entry, the graph beside a search)
+// are there as long as it is.
 
 export interface MapAnswer {
 	/** The map under the filter asked for; the one before it while that is on its way; undefined before the first. */
@@ -13,5 +14,5 @@ export interface MapAnswer {
 /** Called like any hook: at the top of a component, with the filter as it stands. */
 export type UseMemoryMap = (filter: MemoryMapFilter) => MapAnswer;
 
-/** Set this to the hook that reads `memory.map`, and the map appears. */
-export const mapSource = null as UseMemoryMap | null;
+/** The hook that reads `memory.map`; null would take the map out of the app. */
+export const mapSource = useServerMap as UseMemoryMap | null;

@@ -1,12 +1,12 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { mockViewport } from "@/test/media";
 import { memoryNav } from "../app-nav";
 import { computer, project } from "../fixtures";
 import { type Api, makeApi, renderMemory } from "../test-utils";
-import { mapSource } from "./source";
+import { fixtureDots, fixtureServer } from "./fixtures";
 
-// neod as it is: the server serves no map yet.
+// The ways to the map in the app, with the map the server serves.
 
 const api = vi.hoisted(() => ({}) as Api);
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
@@ -34,22 +34,37 @@ beforeEach(() => {
 	});
 	api.memory.projects.list.query.mockResolvedValue([project()]);
 	api.memory.computers.list.query.mockResolvedValue([computer()]);
+	const serve = fixtureServer(
+		fixtureDots({ projects: 1, pages: 1, conversations: 1, facts: 2 }),
+	);
+	api.memory.map.query.mockImplementation(async (filter) => serve(filter));
 });
 
-describe("without a source", () => {
-	test("neod shows no way to the map", async () => {
-		expect(mapSource).toBeNull();
-		expect(memoryNav.roots.map((r) => r.id)).not.toContain("map");
-		renderMemory("/memory");
-		await screen.findByRole("searchbox");
-		await screen.findByRole("tab", { name: /Timeline/ });
-		expect(screen.queryByRole("tab", { name: /^Map/ })).toBeNull();
-		expect(screen.queryByRole("button", { name: /graph/i })).toBeNull();
-		expect(screen.queryByRole("application")).toBeNull();
+describe("with the map served", () => {
+	test("the app has a Map entry and its page reads the map", async () => {
+		expect(memoryNav.roots.map((r) => r.id)).toContain("map");
+		renderMemory("/memory/map");
+		await waitFor(() =>
+			expect(api.memory.map.query).toHaveBeenCalledWith(
+				expect.objectContaining({
+					kinds: ["page", "fact", "conversation"],
+					old: true,
+				}),
+			),
+		);
+		expect(screen.queryByText("There is no map yet")).toBeNull();
+		expect(
+			await screen.findByRole("button", { name: "Old and replaced" }),
+		).toBeTruthy();
 	});
 
-	test("its address says there is no map yet", async () => {
+	test("a map that cannot be read says so", async () => {
+		api.memory.map.query.mockRejectedValue(new Error("Memory is switched off"));
 		renderMemory("/memory/map");
-		expect(await screen.findByText("There is no map yet")).toBeTruthy();
+		expect(
+			await screen.findByText(/Memory is switched off/, undefined, {
+				timeout: 5000,
+			}),
+		).toBeTruthy();
 	});
 });

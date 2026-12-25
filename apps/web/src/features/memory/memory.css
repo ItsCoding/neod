@@ -1012,3 +1012,50 @@
 .us-card .tbl-scroll th {
 	color: var(--fg-2);
 }
+
+/* Page writing and the weekly check */
+.mm-sent {
+	margin: 0;
+	padding-left: 18px;
+	list-style: disc;
+}
+.mm-log,
+.mm-checks {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mm-checks {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.mm-checks h2 {
+	font-size: 14px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.mm-checks .mm-p {
+	overflow-wrap: anywhere;
+}
+.mm-check-k {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--warn);
+}
+.mm-log {
+	margin-top: 8px;
+}
+.mm-log li {
+	display: flex;
+	flex-direction: column;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+	font-size: 12.5px;
+}
+.mm-choices {
+	margin: 8px 0;
+}

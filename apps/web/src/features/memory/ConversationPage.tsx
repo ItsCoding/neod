@@ -2,6 +2,7 @@ import { type MemoryViewRow, withoutPasteTags } from "@neo/shared";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
+import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
@@ -11,6 +12,8 @@ import { trpcClient } from "@/lib/trpc";
 import { ConversationFacts } from "./ConversationFacts";
 import { ConversationNotes } from "./ConversationNotes";
 import { MemoryFrame } from "./MemoryFrame";
+import { showInMap } from "./map/show";
+import { mapSource } from "./map/source";
 import {
 	type ConversationItem,
 	groupRows,
@@ -277,6 +280,7 @@ export function ConversationPage({
 	at: number;
 }) {
 	const query = useConversation(session, at);
+	const go = useGo();
 	const projects = useProjects().data;
 	const names = useNames();
 	const { q } = useSearch();
@@ -442,6 +446,22 @@ export function ConversationPage({
 						"Next match",
 						"chevron-down",
 					)}
+				</div>
+			) : null}
+			{mapSource ? (
+				<div className="row mm-gap">
+					<Button
+						size="sm"
+						icon="network"
+						onClick={() =>
+							showInMap(
+								{ id: session, project: head.project, date: head.lastAt },
+								go,
+							)
+						}
+					>
+						Show in map
+					</Button>
 				</div>
 			) : null}
 			<ConversationNotes

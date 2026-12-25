@@ -10,6 +10,11 @@ it is off, neod has no Memory app, no routes for computers and stores nothing fo
 - Computers can be added, send, and be answered; stored conversations can be read, exported, kept for a set time and deleted.
 - What is stored can be searched, by words and by meaning ([Searching](#searching)).
 - neod draws facts from conversations once you switch **Draw facts** on ([Facts](#facts)). That sends text to Anthropic.
+- neod writes pages from the facts once you switch **Page writing** on ([Pages in Notes](#pages-in-notes)). That sends
+  text to Anthropic too. A **weekly check** lists what is worth a look, and a **map** shows how it all hangs together.
+- [Running notes](#running-notes) of each session are written once you choose who writes them. What claude-mem noted on a
+  computer can be [imported](#moving-from-claude-mem), and so can [web chats](#web-chats-from-chatgpt-and-claude) from
+  ChatGPT and Claude.
 - "Only facts" folders send only while neod can draw facts.
 - The [timeline](#timeline), [usage](#usage-and-limits) and [Agent files](#agent-files) are filled by what your computers report.
 - neod's backup holds the stored conversations, sealed, beside its database (`docs/backups-disaster-recovery.md`).
@@ -762,6 +767,20 @@ ask for your password.
 
 ### Pages in Notes
 
+- **A page** is a note in the folder "Memory". The folder shows all pages; a page with something to look at has a dot in
+  the tree. neod's paragraphs carry numbers for the facts they rest on, listed under **Sources**. **History** shows what
+  neod and you changed. **Edit** turns a paragraph into your own text, which neod keeps; a disagreement with a newer fact
+  stands under your sentence with **Change my sentence**, **My sentence is right** and **See the fact**. A check list with a
+  paragraph you took over cannot be turned into a to-do list.
+- **Page writing** (Memory, "Page writing") is off until you switch it on. Before that it says what goes to Anthropic, with
+  the tick for your own paragraphs; nothing is sent until you confirm, and switching on asks for your password. There you
+  also set the start time, the monthly limit and the model, see what the month has cost (counted from Anthropic's own
+  numbers), start a run with **Write now** and read the log of runs.
+- **Deleting and forgetting** say how many paragraphs on how many pages go. Where a whole project or everything goes you
+  choose: **Keep what I wrote** (ticked) turns a page you wrote on into an ordinary note with only your text, and **Also
+  delete what I took over from neod** (not ticked) reaches the paragraphs you made your own with **Edit**.
+- **The map** (Memory, "Map", and beside search results) shows pages, facts and conversations and what links them. **List**
+  holds the same items and actions and is what a phone starts with. **Show in map** is on a fact and on a conversation.
 - **The Assistant** reads the pages, and when you ask it to in a chat it writes one, rewrites neod's paragraphs or puts a
   page in the trash of Notes. Each time is one card that shows the lines added and removed (or all that goes, your own
   paragraphs too), and only what the card showed is done: if the page changed in between, nothing happens. It cannot change

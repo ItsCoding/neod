@@ -24,6 +24,8 @@ export type MemorySection =
 	| "usage"
 	| "facts"
 	| "map"
+	| "writing"
+	| "check"
 	| "projects"
 	| "computers"
 	| "files"
