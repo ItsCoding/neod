@@ -82,6 +82,8 @@ const NEW: Record<string, () => TElement> = {
 			children: [text(line)],
 		})),
 	}),
+	// The table of contents: nothing in it is typed, it lists the headings.
+	toc: () => ({ type: "toc", neoVoid: true, children: [text("")] }),
 	action_two_columns: () => columns(2),
 	action_three_columns: () => columns(3),
 	action_tabs: () => ({
@@ -92,6 +94,15 @@ const NEW: Record<string, () => TElement> = {
 
 /** Where the cursor goes in a new block; a formula is selected, so that its text is asked for. */
 function selectNew(editor: SlateEditor, type: string, at: Path) {
+	if (type === "toc") {
+		const after = PathApi.next(at);
+		const next = editor.api.node<TElement>(after)?.[0];
+		if (next?.type !== KEYS.p)
+			editor.tf.insertNodes(paragraph(), { at: after });
+		const start = editor.api.start(after);
+		if (start) editor.tf.select(start);
+		return;
+	}
 	const inside =
 		type === TABS
 			? editor.api.start([...at, 0, 1])

@@ -35,6 +35,12 @@ const DatePlugin = createPlatePlugin({
 const ContentsPlugin = createPlatePlugin({
 	key: "toc",
 	node: { isElement: true, isVoid: true, component: guarded(ContentsElement) },
-});
+}).overrideEditor(({ api: { isEmpty } }) => ({
+	api: {
+		// It has no text, but it is something: it is not removed as an empty line.
+		isEmpty: (target, options) =>
+			(target as { type?: string }).type !== "toc" && isEmpty(target, options),
+	},
+}));
 
 export const TextBlocksKit = [DatePlugin, ContentsPlugin, RevealPlugin];
