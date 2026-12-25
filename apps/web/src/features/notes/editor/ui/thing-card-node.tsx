@@ -36,9 +36,9 @@ import { thingGroups, useFound } from "../../db/ThingPicker";
 import {
 	staleWords,
 	ThingState,
+	useFeedIfAny,
 	useStaleSince,
 	useThing,
-	useThingFeed,
 } from "../../things/react";
 import { isSelf, THING_INFO } from "../../things/words";
 import { cardToMention, setCard } from "../mention-transforms";
@@ -131,7 +131,7 @@ function CardBody({
 	const ref = { kind, id };
 	const thing = useThing(ref);
 	const since = useStaleSince();
-	const { feed } = useThingFeed();
+	const feed = useFeedIfAny();
 	const go = useGo();
 	const [choosing, setChoosing] = useState(false);
 	const self = isSelf(ref);
@@ -141,7 +141,7 @@ function CardBody({
 
 	const pick = (next: NotesThing) => {
 		if (next.name === null) return;
-		feed.put(next);
+		feed?.put(next);
 		setCard(editor as never, element, next.kind, next.id, next.name);
 		setChoosing(false);
 	};

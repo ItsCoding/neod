@@ -69,6 +69,9 @@ export function useThingFeed() {
 	return context;
 }
 
+/** To tell the feed what was just picked. Undefined in a bare editor, which shows the stored names only. */
+export const useFeedIfAny = () => useContext(FeedContext)?.feed;
+
 const NOTHING = () => () => {};
 
 /** What neod says about a thing that is on the screen; undefined until it has answered. */

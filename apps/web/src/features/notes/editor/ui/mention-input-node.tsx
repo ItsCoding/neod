@@ -7,7 +7,7 @@ import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { thingGroups, useFound } from "../../db/ThingPicker";
 import { usePages } from "../../mentions/scope";
-import { ThingState, useThingFeed } from "../../things/react";
+import { ThingState, useFeedIfAny } from "../../things/react";
 import { isSelf, kindList, THING_INFO } from "../../things/words";
 import { putCard, putMention } from "../mention-transforms";
 import {
@@ -34,7 +34,7 @@ export function MentionInputElement(props: PlateElementProps) {
 		query.slice(0, 100),
 		card ? [...CARD_KINDS] : undefined,
 	);
-	const { feed } = useThingFeed();
+	const feed = useFeedIfAny();
 	const needle = query.trim().toLocaleLowerCase();
 	const pages = [...(usePages()?.values() ?? [])]
 		.filter(
@@ -49,7 +49,7 @@ export function MentionInputElement(props: PlateElementProps) {
 
 	const pick = (thing: NotesThing) => {
 		if (thing.name === null) return;
-		feed.put(thing);
+		feed?.put(thing);
 		if (card) putCard(editor, thing.kind, thing.id, thing.name);
 		else putMention(editor, thing.kind, thing.id, thing.name);
 	};
