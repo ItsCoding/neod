@@ -71,9 +71,13 @@ export function dayIn(
 	zone: string | undefined,
 	dayEndsHour: number,
 ): string {
-	let clock = clockIn(at, zone);
-	if (clock.hour < dayEndsHour) clock = clockIn(at - dayEndsHour * HOUR, zone);
-	return `${clock.year}-${String(clock.month).padStart(2, "0")}-${String(clock.day).padStart(2, "0")}`;
+	const { year, month, day, hour } = clockIn(at, zone);
+	// by the calendar, not by hours back: a night the clock is set back in is longer than it reads
+	return new Date(
+		Date.UTC(year, month - 1, hour < dayEndsHour ? day - 1 : day),
+	)
+		.toISOString()
+		.slice(0, 10);
 }
 
 /** The instant a day of a zone begins, when a day ends at `dayEndsHour`. */
@@ -95,8 +99,12 @@ export function dayStartIn(
 			Math.floor(at / 60_000) * 60_000
 		);
 	};
-	// once by the offset there, once more by the offset where that lands: the clock may move in between
-	return wall - ahead(wall - ahead(wall));
+	// by the offset of the day before and of the day after: where the clock moves in between, one of the two is the start
+	const found = [wall - 24 * HOUR, wall + 24 * HOUR]
+		.map((near) => wall - ahead(near))
+		.filter((at) => dayIn(at, zone, dayEndsHour) === day)
+		.sort((a, b) => a - b)[0];
+	return found ?? wall - ahead(wall - ahead(wall));
 }
 
 const isoDay = (date: Date) =>
@@ -105,7 +113,8 @@ const isoDay = (date: Date) =>
 /** The day an instant belongs to, as `YYYY-MM-DD`, when a day ends at `dayEndsHour` of the local clock. */
 export function dayOf(at: number, dayEndsHour: number): string {
 	const date = new Date(at);
-	if (date.getHours() < dayEndsHour) date.setTime(at - dayEndsHour * HOUR);
+	// by the calendar, not by hours back, as `dayIn` does
+	if (date.getHours() < dayEndsHour) date.setDate(date.getDate() - 1);
 	return isoDay(date);
 }
 
