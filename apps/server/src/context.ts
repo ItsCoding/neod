@@ -27,6 +27,7 @@ import type { CatchUpGate } from "./catchup.js";
 import type { ApprovalService } from "./claude-view/approval/service.js";
 import type { ClaudeBridgeServices } from "./claude-view/bridge/services.js";
 import type { EventHub } from "./claude-view/events.js";
+import type { ClaudeServers } from "./claude-view/servers.js";
 import type { ClaudeViewService } from "./claude-view/service.js";
 import type { TmuxSender } from "./claude-view/tmux-sender.js";
 import type { CloudflareService } from "./cloudflare/service.js";
@@ -287,6 +288,8 @@ export interface AppServices {
 	boxes?: BoxService;
 	/** The saved ssh servers (Terminal > Servers); present with the feature `terminal`. */
 	sshServers?: SshServerService;
+	/** Claude Code on saved ssh servers: the switch per server, the listener and the state; present with the saved servers. */
+	claudeServers?: ClaudeServers;
 	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
 	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */

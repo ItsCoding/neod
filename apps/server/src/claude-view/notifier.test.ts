@@ -440,6 +440,60 @@ describe("ClaudeNotifier", () => {
 	});
 });
 
+describe("pushes of saved servers", () => {
+	const server = (id: string) => ({ target: id, name: "work" });
+
+	it("names the server and opens the session's terminal, not a chat view", () => {
+		const time = fakeTime();
+		const sent: Array<{ body: string; href: string }> = [];
+		const notifier = new ClaudeNotifier({
+			notify: {
+				send: (async (message: (typeof sent)[number]) => {
+					sent.push(message);
+				}) as never,
+				eventOn: () => true,
+				deviceCount: () => 1,
+			},
+			watched: () => false,
+			serverName: (target) =>
+				target.startsWith("srv-") ? "web-02" : undefined,
+			clock: time.now,
+			timers: time.timers,
+		});
+		const o: Observation = {
+			...server("srv-0000000a"),
+			terminalId: "abcdefghij",
+			claudeSession: "s1",
+			state: "busy",
+			at: 0,
+		};
+		notifier.observe(o);
+		notifier.observe({ ...o, state: "waiting", at: 1 });
+		time.run(20_000);
+		expect(sent).toMatchObject([
+			{
+				body: "work on web-02 shows a dialog.",
+				href: "/terminal/abcdefghij",
+			},
+		]);
+	});
+
+	it("gives every server its own share of the hour, so one cannot use up the others'", () => {
+		const { notifier: n, sent, obs } = setup();
+		const turns = (target: string, count: number) => {
+			for (let i = 0; i < count; i++) {
+				const terminalId = `${target.slice(-1)}00000000${i}`;
+				n.observe(obs("busy", 0, { target, terminalId }));
+				n.observe(obs("idle", 120_000, { target, terminalId }));
+			}
+		};
+		turns("srv-0000000a", 9);
+		expect(sent).toHaveLength(5);
+		turns("srv-0000000b", 3);
+		expect(sent).toHaveLength(8);
+	});
+});
+
 describe("pushText and durationText", () => {
 	const o: Observation = {
 		target: "box",

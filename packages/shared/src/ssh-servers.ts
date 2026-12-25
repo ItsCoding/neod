@@ -440,3 +440,34 @@ export const SshServerRemoveResult = z.strictObject({
 	message: z.string().nullable(),
 });
 export type SshServerRemoveResult = z.infer<typeof SshServerRemoveResult>;
+
+/** What neod found on a saved server for its "Claude Code" switch; fixed words only, no text of the server. */
+export const SshServerClaudeCheck = z.strictObject({
+	claude: z.boolean(),
+	jq: z.boolean(),
+	perl: z.boolean(),
+	tmux: z.boolean(),
+	plugin: z.enum([
+		"installed",
+		"outdated",
+		"modified",
+		"disabled",
+		"not-installed",
+		"no-cli",
+	]),
+});
+export type SshServerClaudeCheck = z.infer<typeof SshServerClaudeCheck>;
+
+/** The "Claude Code" section of a saved server's details. */
+export const SshServerClaude = z.strictObject({
+	on: z.boolean(),
+	/** Off in neod, and neod's plugin may still be on the server. */
+	left: z.boolean(),
+	/** Null while neod has not looked (off, or the server is not asked or does not answer). */
+	check: SshServerClaudeCheck.nullable(),
+	/** neod hears from the server now. */
+	listening: z.boolean(),
+	/** Why nothing is shown at the moment, in neod's words; null while listening or off. */
+	note: z.string().nullable(),
+});
+export type SshServerClaude = z.infer<typeof SshServerClaude>;
