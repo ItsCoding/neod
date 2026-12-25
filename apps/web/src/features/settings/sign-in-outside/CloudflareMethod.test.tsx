@@ -91,6 +91,7 @@ const at = (over: Partial<CfMethodStatus> = {}): CfMethodStatus => ({
 	orphan: false,
 	byNeod: true,
 	fields: [],
+	added: [],
 	name: "neod neo-host",
 	held: null,
 	waiting: false,

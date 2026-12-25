@@ -905,9 +905,9 @@ describe("the public sign-in", () => {
 		const agent = browser();
 		const { verifier, code } = await signIn(agent);
 		const as = basic({ ...ONE, client_secret: next });
-		expect((await redeem(agent, code as string, verifier, ONE, as)).status).toBe(
-			200,
-		);
+		expect(
+			(await redeem(agent, code as string, verifier, ONE, as)).status,
+		).toBe(200);
 	});
 
 	test("a body of 1 MiB, a URL of 20 KiB and headers of 40 KiB are refused", async () => {

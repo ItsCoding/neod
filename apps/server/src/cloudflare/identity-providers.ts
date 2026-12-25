@@ -20,9 +20,14 @@ export interface IdpEntry {
 	claims: string[];
 	emailClaim: string | null;
 	readOnly: boolean;
+	/** The names of settings neod does not send, which a write of neod's therefore drops. Never their values. */
+	added: string[];
 }
 
-/** What neod sends. PUT replaces the entry, and Cloudflare's pages do not say that a left-out secret is kept. */
+/**
+ * What neod sends. PUT replaces the entry. Cloudflare's OpenID Connect guide says that a left-out `client_secret` is kept;
+ * neod sends it all the same, so that what is there is what it meant.
+ */
 export interface IdpBody {
 	name: string;
 	type: "oidc";
@@ -57,6 +62,42 @@ const unclear = () =>
 		"Cloudflare gave an answer about its login methods that neod does not understand.",
 	);
 
+/** The settings of an OpenID Connect entry neod sends, and `redirect_url`, which is Cloudflare's own and no setting. */
+const OURS = new Set([
+	"client_id",
+	"client_secret",
+	"auth_url",
+	"token_url",
+	"certs_url",
+	"pkce_enabled",
+	"scopes",
+	"claims",
+	"email_claim_name",
+	"redirect_url",
+]);
+
+/** Whether somebody set it: Cloudflare may answer for a setting nobody switched on. */
+const isSet = (v: unknown): boolean => {
+	if (v === undefined || v === null || v === false || v === "") return false;
+	if (Array.isArray(v)) return v.length > 0;
+	if (typeof v !== "object") return true;
+	return (
+		Object.keys(v).length > 0 && (v as { enabled?: unknown }).enabled !== false
+	);
+};
+
+const addedTo = (
+	item: Record<string, unknown>,
+	config: Record<string, unknown>,
+): string[] =>
+	[
+		...(isSet(item.scim_config) ? ["SCIM"] : []),
+		...Object.keys(config)
+			.filter((key) => !OURS.has(key) && isSet(config[key]))
+			// a name is Cloudflare's text: only one that reads like a setting's goes on
+			.map((key) => (/^\w{1,40}$/.test(key) ? key : "another setting")),
+	].sort();
+
 function read(raw: unknown): IdpEntry {
 	if (typeof raw !== "object" || raw === null) throw unclear();
 	const item = raw as Record<string, unknown>;
@@ -79,6 +120,7 @@ function read(raw: unknown): IdpEntry {
 		claims: texts(config.claims),
 		emailClaim: text(config.email_claim_name),
 		readOnly: item.read_only === true,
+		added: addedTo(item, config),
 	};
 }
 

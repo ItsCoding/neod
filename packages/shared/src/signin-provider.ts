@@ -214,6 +214,8 @@ export interface CfMethodStatus {
 	byNeod: boolean;
 	/** What differs, as Cloudflare's form calls it. Never a value. */
 	fields: string[];
+	/** Settings added at Cloudflare that neod does not send, so that Repair and a new secret drop them. Names only. */
+	added: string[];
 	name: string | null;
 	/** neod changes nothing at Cloudflare by itself: it was restored, or this is another server. */
 	held: "restore" | "other-server" | null;

@@ -160,8 +160,8 @@ export interface FakeCloudflare {
 	failNext: Array<{ method: string; path: string; page?: string }>;
 	/** The list of Access applications answers its first page whatever `page` asks for. */
 	ignorePage: boolean;
-	/** As `failNext`, but the call is carried out first: an answer that got lost on the way back. `then` runs after it. */
-	failAfter: Array<{ method: string; path: string; then?: () => void }>;
+	/** As `failNext`, but the call is carried out first: an answer that got lost on the way back. `done` runs after it. */
+	failAfter: Array<{ method: string; path: string; done?: () => void }>;
 	/** Every record that was ever created, whether or not it was deleted again. */
 	created: FakeRecord[];
 	requests: Array<{ method: string; path: string; authorization: string }>;
@@ -404,9 +404,9 @@ export async function startFakeCloudflare(
 				(f) => f.method === method && url.pathname.includes(f.path),
 			);
 			if (after >= 0) {
-				const then = failAfter.splice(after, 1)[0]?.then;
+				const done = failAfter.splice(after, 1)[0]?.done;
 				lost = true;
-				if (then) res.once("finish", then);
+				if (done) res.once("finish", done);
 			}
 			const token = tokens.get(authorization.replace(/^Bearer /, ""));
 			const path = url.pathname.replace(/^\/client\/v4/, "");

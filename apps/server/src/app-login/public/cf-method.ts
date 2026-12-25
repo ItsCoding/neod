@@ -4,11 +4,11 @@ import {
 	CF_METHOD_RIGHT_MISSING,
 	CF_ONLY_METHOD,
 	CF_SHORT_LIST,
-	cfSecretDoubt,
 	type CfApplication,
 	type CfApplications,
 	type CfMethodStatus,
 	type CfRemoved,
+	cfSecretDoubt,
 	NeoError,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
@@ -335,7 +335,9 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		d: AccessDeps,
 		made: Stored | null,
 		app: string,
-	): Promise<Pick<CfMethodStatus, "state"> & { fields?: string[] }> {
+	): Promise<
+		Pick<CfMethodStatus, "state"> & { fields?: string[]; added?: string[] }
+	> {
 		const entries = await listEntries(d);
 		const anothers = () => ({
 			state: entries.some((e) => e.clientId === app)
@@ -353,7 +355,11 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		if (!entry) return { state: "gone" };
 		if (entry.clientId !== made.clientId) return { state: "not-ours" };
 		const fields = differences(entry, made, deps.host() ?? made.host);
-		return { state: fields.length ? "changed" : "ready", fields };
+		return {
+			state: fields.length ? "changed" : "ready",
+			fields,
+			added: entry.added,
+		};
 	}
 
 	/** Null: there is no app for Cloudflare and nothing of neod's there; then Cloudflare is not asked. */
@@ -371,6 +377,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				orphan: false,
 				byNeod: true,
 				fields: [],
+				added: [],
 				name: null,
 				held: null,
 				waiting: false,
@@ -387,6 +394,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			orphan: made !== null && !appOf(made.clientId),
 			byNeod: made !== null,
 			fields: [],
+			added: [],
 			name: made?.name ?? null,
 			held: made ? holdOf(made) : null,
 			waiting: clients.secrets.waiting(app),

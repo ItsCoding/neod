@@ -930,7 +930,7 @@ describe("a new secret whose arrival neod does not know", () => {
 		let during: string | undefined;
 		fake.failAfter.push({
 			...PUT,
-			then: () => {
+			done: () => {
 				during = given(app.id)?.client_secret_next;
 			},
 		});
@@ -942,7 +942,7 @@ describe("a new secret whose arrival neod does not know", () => {
 		const { app } = await made();
 		fake.failAfter.push({
 			...PUT,
-			then: () => {
+			done: () => {
 				token().idpEdit = false;
 			},
 		});
@@ -1027,9 +1027,7 @@ describe("what changes while a new secret waits its turn", () => {
 		const { app } = await made();
 		await expect(
 			sure(
-				meanwhile(() =>
-					db.delete(setting).where(eq(setting.key, KEY)).run(),
-				),
+				meanwhile(() => db.delete(setting).where(eq(setting.key, KEY)).run()),
 			).clientNewSecret({ id: app.id }),
 		).rejects.toThrow("meanwhile");
 	});
@@ -1211,9 +1209,9 @@ describe("what keeps neod from writing", () => {
 		await made();
 		const before = writes().length;
 		await expect(
-			sure(
-				meanwhile(() => patchRecord({ idpId: "another" })),
-			).cloudflareRepair({}),
+			sure(meanwhile(() => patchRecord({ idpId: "another" }))).cloudflareRepair(
+				{},
+			),
 		).rejects.toThrow("changed meanwhile");
 		expect(writes()).toHaveLength(before);
 	});
@@ -1224,5 +1222,36 @@ describe("what keeps neod from writing", () => {
 		const before = writes().length;
 		await expect(sure().cloudflareRepair({})).rejects.toThrow("read-only");
 		expect(writes()).toHaveLength(before);
+	});
+});
+
+describe("what the owner added at Cloudflare", () => {
+	test("is named before a Repair or a new secret drops it, without its values", async () => {
+		await made();
+		expect((await calls().cloudflareMethod())?.added).toEqual([]);
+		const entry = mine() as FakeIdp;
+		Object.assign(entry.config as object, {
+			directory_id: "directory-value",
+			support_groups: true,
+			// what Cloudflare may answer for a setting nobody switched on
+			public_client: false,
+			conditional_access_enabled: null,
+			prompt: "",
+		});
+		Object.assign(entry, {
+			scim_config: { enabled: true, secret: "scim-secret-value" },
+		});
+
+		const answer = await calls().cloudflareMethod();
+
+		expect(answer?.added).toEqual(["SCIM", "directory_id", "support_groups"]);
+		expect(JSON.stringify(answer)).not.toContain("directory-value");
+		expect(JSON.stringify(answer)).not.toContain("scim-secret-value");
+	});
+
+	test("SCIM that is off is not named", async () => {
+		await made();
+		Object.assign(mine() as FakeIdp, { scim_config: { enabled: false } });
+		expect((await calls().cloudflareMethod())?.added).toEqual([]);
 	});
 });
