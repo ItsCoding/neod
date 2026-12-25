@@ -311,7 +311,13 @@ test(
 		expect(piece.value).toEqual(result);
 		const ran = await $.tool.call({ tool: "Bash", command: "ls" });
 		expect(ran).toEqual({ result: { stdout: "OK" } });
-		await $.turn.complete({ turnId: "t1", reason: "answer", answer: "" });
+		await $.turn.complete({
+			turnId: "t1",
+			reason: "answer",
+			answer: "",
+			durationMs: 0,
+			isAborted: false,
+		});
 		await clock.advance(10_000);
 		const activity = sent
 			.filter((s) => s.path === "activity")
