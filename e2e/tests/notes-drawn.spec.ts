@@ -91,11 +91,39 @@ test("boxes, formulas, a diagram, tabs and columns are made, drawn and synced, w
 		editor(page).getByRole("button", { name: "Warning", exact: true }),
 	).toBeVisible();
 
+	// the symbol stands beside the title, not above it
+	const top = async (name: string | RegExp) =>
+		(
+			await editor(page)
+				.getByRole("button", { name, exact: true })
+				.boundingBox()
+		)?.y ?? 0;
+	expect(
+		Math.abs((await top(/^Change the kind of box/)) - (await top("Warning"))),
+	).toBeLessThan(8);
+
 	await toEnd(page);
 	await page.keyboard.press("Enter");
 	await slash(page, "Diagram");
 	await expect.poll(async () => (await drawing(page)).width).toBeGreaterThan(0);
 	expect((await drawing(page)).src).toMatch(/^blob:/);
+	// its colours are there: a box of the drawing is not left black
+	const fill = await page.evaluate(
+		async (src) => {
+			const img = new Image();
+			img.src = src;
+			await img.decode();
+			const canvas = document.createElement("canvas");
+			canvas.width = img.naturalWidth;
+			canvas.height = img.naturalHeight;
+			const draw = canvas.getContext("2d");
+			draw?.drawImage(img, 0, 0);
+			// inside the first box, beside its word
+			return [...(draw?.getImageData(16, 28, 1, 1).data ?? [])];
+		},
+		(await drawing(page)).src,
+	);
+	expect((fill[0] ?? 0) + (fill[1] ?? 0) + (fill[2] ?? 0)).toBeGreaterThan(60);
 
 	await editor(page).locator("[data-slate-node=element]").last().click();
 	await page.keyboard.type("Days are $$\\frac{free}{daily}$$ here.");
@@ -155,10 +183,14 @@ test("boxes, formulas, a diagram, tabs and columns are made, drawn and synced, w
 	).toBeVisible();
 	await expect(other.getByRole("tab", { name: "build-vm" })).toBeVisible();
 	await expect(editor(other).locator(".katex")).toHaveCount(2);
-	await expect.poll(async () => (await drawing(other)).width).toBeGreaterThan(0);
+	await expect
+		.poll(async () => (await drawing(other)).width)
+		.toBeGreaterThan(0);
 
 	// folding is part of the page
-	await editor(page).getByRole("button", { name: "Warning", exact: true }).click();
+	await editor(page)
+		.getByRole("button", { name: "Warning", exact: true })
+		.click();
 	await expect(editor(other).getByText("The pot gets very hot.")).toBeHidden();
 	await other.close();
 	expect([...faults, ...otherFaults]).toEqual([]);
@@ -203,9 +235,9 @@ test("a hostile diagram and formula do nothing", async ({ page, server }) => {
 	}, lines.join("\n"));
 	await expect(editor(page)).toContainText("javascript:alert(3)");
 	await expect(
-		page.getByRole("img", { name: /^Diagram \(/ }).or(
-			editor(page).getByText("Cannot draw this yet"),
-		),
+		page
+			.getByRole("img", { name: /^Diagram \(/ })
+			.or(editor(page).getByText("Cannot draw this yet")),
 	).toBeVisible();
 	await page.waitForLoadState("networkidle");
 	const pictures = await page.evaluate(() =>
@@ -232,7 +264,9 @@ test("boxes, a diagram and tabs can be read and used on the phone", async ({
 	await newPage(page, "Phone");
 	await page.keyboard.type(":::tip ");
 	await page.keyboard.type("A tray of water.");
-	await expect(editor(page).getByRole("button", { name: "Tip", exact: true })).toBeVisible();
+	await expect(
+		editor(page).getByRole("button", { name: "Tip", exact: true }),
+	).toBeVisible();
 	await editor(page).locator("[data-slate-node=element]").last().click();
 	await slash(page, "Diagram");
 	await expect.poll(async () => (await drawing(page)).width).toBeGreaterThan(0);

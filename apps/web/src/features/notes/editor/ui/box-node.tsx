@@ -116,87 +116,89 @@ export function BoxElement({
 				"data-plate-open-context-menu": true,
 				"data-box": kind,
 			}}
-			className={[
-				"nt-box my-1.5 flex gap-2.5 rounded-md px-3 py-2.5",
-				className ?? "",
-			].join(" ")}
+			className={["nt-box my-1.5 rounded-md px-3 py-2.5", className ?? ""].join(
+				" ",
+			)}
 			{...props}
 		>
-			<div className="select-none" contentEditable={false}>
-				{readOnly ? (
-					<span className="nt-box-symbol flex size-6 items-center justify-center">
-						{symbol}
-					</span>
-				) : (
-					<Popover onOpenChange={setChoosing} open={choosing}>
-						<PopoverTrigger asChild>
-							<Button
-								aria-label={`Change the kind of box (now ${name})`}
-								className="nt-box-symbol size-6 p-0"
-								variant="ghost"
-							>
-								{symbol}
-							</Button>
-						</PopoverTrigger>
-						<PopoverContent align="start" className="w-44 p-1">
-							<fieldset aria-label="Kind of box" className="flex flex-col">
-								{BOX_KINDS.map((other) => {
-									const look = BOX_LOOKS[other];
-									return (
-										<Button
-											aria-pressed={other === kind}
-											className="nt-box-choice h-8 justify-start gap-2 px-2"
-											data-box={other}
-											key={other}
-											onClick={() => choose(other)}
-											variant="ghost"
-										>
-											<look.Icon aria-hidden />
-											{look.name}
-										</Button>
-									);
-								})}
-							</fieldset>
-							{element.variant === undefined ? (
-								<div className="mt-1 grid grid-cols-4 gap-1 border-border border-t pt-1">
-									{EMOJIS.map((emoji) => (
-										<Button
-											aria-label={`Use ${emoji}`}
-											className="size-8 text-[18px]"
-											key={emoji}
-											onClick={() => {
-												set({ icon: emoji });
-												setChoosing(false);
-											}}
-											variant="ghost"
-										>
-											{emoji}
-										</Button>
-									))}
-								</div>
-							) : null}
-						</PopoverContent>
-					</Popover>
-				)}
-			</div>
-			<div className="min-w-0 flex-1">
-				<button
-					aria-expanded={!folded}
-					className="nt-box-head flex w-full select-none items-center gap-1.5 text-left font-semibold"
-					contentEditable={false}
-					onClick={fold}
-					// The cursor stays where it is.
-					onMouseDown={(event) => event.preventDefault()}
-					type="button"
-				>
-					{name}
-					{folded ? (
-						<ChevronRightIcon aria-hidden className="ml-auto size-3.5" />
+			{/* One row of its own: Plate may wrap what an element holds in another. */}
+			<div className="flex w-full gap-2.5">
+				<div className="select-none" contentEditable={false}>
+					{readOnly ? (
+						<span className="nt-box-symbol flex size-6 items-center justify-center">
+							{symbol}
+						</span>
 					) : (
-						<ChevronDownIcon aria-hidden className="ml-auto size-3.5" />
+						<Popover onOpenChange={setChoosing} open={choosing}>
+							<PopoverTrigger asChild>
+								<Button
+									aria-label={`Change the kind of box (now ${name})`}
+									className="nt-box-symbol size-6 p-0"
+									variant="ghost"
+								>
+									{symbol}
+								</Button>
+							</PopoverTrigger>
+							<PopoverContent align="start" className="w-44 p-1">
+								<fieldset aria-label="Kind of box" className="flex flex-col">
+									{BOX_KINDS.map((other) => {
+										const look = BOX_LOOKS[other];
+										return (
+											<Button
+												aria-pressed={other === kind}
+												className="nt-box-choice h-8 justify-start gap-2 px-2"
+												data-box={other}
+												key={other}
+												onClick={() => choose(other)}
+												variant="ghost"
+											>
+												<look.Icon aria-hidden />
+												{look.name}
+											</Button>
+										);
+									})}
+								</fieldset>
+								{element.variant === undefined ? (
+									<div className="mt-1 grid grid-cols-4 gap-1 border-border border-t pt-1">
+										{EMOJIS.map((emoji) => (
+											<Button
+												aria-label={`Use ${emoji}`}
+												className="size-8 text-[18px]"
+												key={emoji}
+												onClick={() => {
+													set({ icon: emoji });
+													setChoosing(false);
+												}}
+												variant="ghost"
+											>
+												{emoji}
+											</Button>
+										))}
+									</div>
+								) : null}
+							</PopoverContent>
+						</Popover>
 					)}
-				</button>
-				<div className={folded ? "nt-folded" : undefined}>{children}</div>
+				</div>
+				<div className="min-w-0 flex-1">
+					<button
+						aria-expanded={!folded}
+						className="nt-box-head flex w-full select-none items-center gap-1.5 text-left font-semibold"
+						contentEditable={false}
+						onClick={fold}
+						// The cursor stays where it is.
+						onMouseDown={(event) => event.preventDefault()}
+						type="button"
+					>
+						{name}
+						{folded ? (
+							<ChevronRightIcon aria-hidden className="ml-auto size-3.5" />
+						) : (
+							<ChevronDownIcon aria-hidden className="ml-auto size-3.5" />
+						)}
+					</button>
+					<div className={folded ? "nt-folded" : undefined}>{children}</div>
+				</div>
 			</div>
 		</PlateElement>
 	);
