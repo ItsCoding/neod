@@ -438,6 +438,49 @@ describe("a forward to a saved server", () => {
 		expect(master.child.killed).toBe(true);
 	});
 
+	test("two openings of one socket at once: the first is over before the second is asked, and closing it then cancels nothing", async () => {
+		const f = fixture();
+		// as VS Code does: the connection stays when a forward of it ends
+		const hold = f.driver.holdServer?.(TARGET);
+		const first = f.driver.openTunnel?.(forward());
+		const second = f.driver.openTunnel?.(forward());
+		await f.listen();
+		(await f.next("forward")).child.end(0);
+		const older = await first;
+		(await f.next("cancel")).child.end(0);
+		(await f.next("forward", 1)).child.end(0);
+		const newer = await second;
+		let ended = false;
+		newer?.onExit(() => {
+			ended = true;
+		});
+		older?.close();
+		await tick();
+		await tick();
+		expect(f.kinds()).toEqual(["master", "forward", "cancel", "forward"]);
+		expect(ended).toBe(false);
+		newer?.close();
+		(await f.next("cancel", 1)).child.end(0);
+		await expect.poll(() => ended).toBe(true);
+		hold?.release();
+	});
+
+	test("a new opening waits for the cancel of the one before", async () => {
+		const f = fixture();
+		const { tunnel } = await open(f);
+		const hold = f.driver.holdServer?.(TARGET);
+		tunnel.close();
+		const cancel = await f.next("cancel");
+		const again = f.driver.openTunnel?.(forward());
+		await tick();
+		await tick();
+		expect(f.kinds()).toEqual(["master", "forward", "cancel"]);
+		cancel.child.end(0);
+		(await f.next("forward", 1)).child.end(0);
+		await again;
+		hold?.release();
+	});
+
 	test("ends when the connection does", async () => {
 		const f = fixture();
 		const { master, tunnel } = await open(f);

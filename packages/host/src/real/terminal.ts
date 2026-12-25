@@ -395,6 +395,7 @@ export function createRealTerminal(
 	});
 	/** The forwards to saved servers, by target and local socket: an old one is cancelled before the next is asked for. */
 	const sharedForwards = new Map<string, () => Promise<void>>();
+	const forwardTurns = new Map<string, Promise<void>>();
 
 	async function endpointOf(targetId: string | undefined): Promise<Endpoint> {
 		if (targetId === undefined || targetId === "host")
@@ -1008,13 +1009,42 @@ export function createRealTerminal(
 		}
 	}
 
+	/**
+	 * One change of a forward after the other: an opening, or the end of one. So a cancel that comes late finds its own
+	 * forward over already and never meets a newer one on the same local socket.
+	 */
+	function inForwardTurn<T>(key: string, change: () => Promise<T>): Promise<T> {
+		const run = (forwardTurns.get(key) ?? Promise.resolve()).then(change);
+		const done = run.then(
+			() => {},
+			() => {},
+		);
+		forwardTurns.set(key, done);
+		void done.then(() => {
+			if (forwardTurns.get(key) === done) forwardTurns.delete(key);
+		});
+		return run;
+	}
+
 	/** `ssh -L` over the shared connection: asked of the master, and cancelled there when the tunnel is closed. */
-	async function openSharedForward(
+	function openSharedForward(
 		target: string,
 		localSocket: string,
 		remoteSocket: string,
 	): Promise<Tunnel> {
 		const key = `${target}\0${localSocket}`;
+		return inForwardTurn(key, () =>
+			askForward(key, target, localSocket, remoteSocket),
+		);
+	}
+
+	/** The opening itself, in the socket's turn. */
+	async function askForward(
+		key: string,
+		target: string,
+		localSocket: string,
+		remoteSocket: string,
+	): Promise<Tunnel> {
 		// the master takes a second ask for the same forward as done already: the old one goes first
 		await sharedForwards.get(key)?.();
 		const line = await shared.forward(target);
@@ -1044,8 +1074,8 @@ export function createRealTerminal(
 		const listeners: Array<(code: number | null, stderr: string) => void> = [];
 		let over: { code: number | null } | undefined;
 		let ending: Promise<void> | undefined;
-		/** `cancel`: the connection is still there and is told to stop listening. */
-		const end = (code: number | null, cancel: boolean): Promise<void> => {
+		/** In the socket's turn only. `cancel`: the connection is still there and is told to stop listening. */
+		const stop = (code: number | null, cancel: boolean): Promise<void> => {
 			ending ??= (async () => {
 				if (cancel) await ask("cancel").catch(() => {});
 				await rm(localSocket, { force: true }).catch(() => {});
@@ -1056,7 +1086,9 @@ export function createRealTerminal(
 			})();
 			return ending;
 		};
-		sharedForwards.set(key, () => end(null, true));
+		const end = (code: number | null, cancel: boolean) =>
+			inForwardTurn(key, () => stop(code, cancel));
+		sharedForwards.set(key, () => stop(null, true));
 		void line.ended.then(() => end(SSH_FAILED, false));
 		return {
 			close() {
