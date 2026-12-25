@@ -946,7 +946,7 @@ describe("storage and settings", () => {
 		const box = await dialog();
 		expect(box.textContent).toContain("Delete all conversations?");
 		expect(box.textContent).toContain(
-			"What computers reported goes too, and the files they wrote into Agent files.",
+			"What computers reported goes too, and the files they wrote into Agent files. A file you changed or replaced since stays.",
 		);
 		const go = within(box).getByRole("button", { name: "Delete 3 sessions" });
 		expect((go as HTMLButtonElement).disabled).toBe(true);
@@ -980,7 +980,7 @@ describe("storage and settings", () => {
 		);
 		// more than conversations goes, and the dialog says so
 		expect(box.textContent).toContain(
-			"What this computer reported goes too, and the files it wrote into Agent files.",
+			"What this computer reported goes too, and the files it wrote into Agent files. A file you changed or replaced since stays.",
 		);
 	});
 

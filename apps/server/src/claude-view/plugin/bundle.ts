@@ -40,12 +40,14 @@ export const SHARED_COPIES = [
 /** The memory part of the mod, beside `register.ts` as in the source. */
 const MEMORY_FILES = [
 	"activity.ts",
+	"agent-files.ts",
 	"ask.ts",
 	"counts.ts",
 	"folders.ts",
 	"gate.ts",
 	"memory.ts",
 	...SHARED_COPIES,
+	"question.ts",
 	"rows.ts",
 	"scan.ts",
 	"send.ts",

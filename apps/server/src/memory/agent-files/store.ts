@@ -93,6 +93,13 @@ export interface AgentFiles {
 	about(name: string): Promise<AgentAbout>;
 	/** The owner has read it in Memory. */
 	looked(name: string): Promise<void>;
+	/** What is at a name now, for a question before it is changed. `text` null: it is no text to compare. */
+	now(name: string): Promise<{
+		exists: boolean;
+		size: number | null;
+		text: string | null;
+		base: string | null;
+	}>;
 	preview(name: string, text: string): Promise<AgentPreview>;
 	/** `base`, from `preview`: nothing is written if the file is another by now. What was there is kept as a version. */
 	write(
@@ -107,8 +114,8 @@ export interface AgentFiles {
 	readVersion(name: string, id: string, offset?: number): Promise<AgentRead>;
 	/** Puts an earlier version back, as the owner's. */
 	restore(name: string, id: string): Promise<void>;
-	/** Moves it into the folder's trash. */
-	delete(name: string): Promise<void>;
+	/** Moves it into the folder's trash. `base` as for `write`. */
+	delete(name: string, base?: string | null): Promise<void>;
 	/** Takes these files away for good, also those waiting in the trash: what a deletion of Memory's data takes with it. */
 	erase(what: AgentErasure): Promise<void>;
 	/** Removes what has lain in the trash for 30 days. */
@@ -364,8 +371,24 @@ export function createAgentFiles(deps: {
 			await dropVersion(within, old.id);
 	}
 
+	async function now(name: string) {
+		if (agentFileName(name) === null || removeSecrets(name).removed > 0)
+			throw badName();
+		const within = await folder();
+		const info = within ? await entry(`${within}/${name}`) : null;
+		if (info && info.type !== "file")
+			throw new NeoError("CONFLICT", "That name is taken already");
+		return {
+			exists: info !== null,
+			size: info?.size ?? null,
+			text: info ? await textAt(`${within}/${name}`, info) : null,
+			base: baseOf(info),
+		};
+	}
+
 	return {
 		path,
+		now,
 
 		async about(name) {
 			const { info } = await file(name);
@@ -394,21 +417,15 @@ export function createAgentFiles(deps: {
 		},
 
 		async preview(name, text) {
-			if (agentFileName(name) === null || removeSecrets(name).removed > 0)
-				throw badName();
 			const next = removeSecrets(text).text;
-			const within = await folder();
-			const info = within ? await entry(`${within}/${name}`) : null;
-			if (info && info.type !== "file")
-				throw new NeoError("CONFLICT", "That name is taken already");
-			const now = info ? await textAt(`${within}/${name}`, info) : "";
+			const there = await now(name);
 			return {
-				exists: info !== null,
-				was: info?.size ?? null,
+				exists: there.exists,
+				was: there.size,
 				size: Buffer.byteLength(next),
-				...changed(now ?? "", next),
-				compared: now !== null,
-				base: baseOf(info),
+				...changed(there.text ?? "", next),
+				compared: !there.exists || there.text !== null,
+				base: there.base,
 			};
 		},
 
@@ -577,9 +594,14 @@ export function createAgentFiles(deps: {
 				return { name, size: data.length };
 			}),
 
-		delete: (name) =>
+		delete: (name, base) =>
 			alone(async () => {
-				const { at } = await file(name);
+				const { at, info } = await file(name);
+				if (base !== undefined && baseOf(info) !== base)
+					throw new NeoError(
+						"CONFLICT",
+						"The file changed since it was shown. Nothing was deleted.",
+					);
 				const trash = `${await path()}/${TRASH}`;
 				await made(trash);
 				if ((await entry(trash))?.type !== "dir") throw notAFolder();

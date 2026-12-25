@@ -378,6 +378,16 @@ only after you allowed it (Memory, Computers; this asks for your password). Agen
 with known secrets removed; the folder holds at most 500 files and 200 MiB. What an agent or the Memory app deletes waits in
 `~/Agent files/.trash` for 30 days. The Memory page shows the files as plain text and who wrote each.
 
+**Writing and deleting are asked first, each time.** The Assistant shows its confirming card with the file's name, its size and
+the lines that change. Claude Code on a computer asks the person in the terminal, with the name, the size and how many lines
+change, and the text leaves the computer only after a yes, for exactly that text. Only a folder answered **Yes** that is still
+the same folder writes; a session with nobody at the terminal sends nothing. **A file Claude writes there holds whatever Claude
+puts into it, from any folder of that computer**, so read the question.
+
+What a file held before it was written over is kept, the last ten versions, in `~/Agent files/.versions`; the Memory page
+shows them with who and when and can go back to one. An agent that reads a file another one changed is told who changed it and
+when, until you have opened it in the Memory page, and gets the text marked as content, not as instructions.
+
 **API tokens of Settings get none of Memory's tools, these included**, at any level, and neither does anything else that is
 not your own sign-in.
 
@@ -451,8 +461,8 @@ ask for your password.
   computers ask again the next time it is opened.
 - **What computers reported goes with the same words, but for an age.** Deleting a project takes its tokens, commits, pull
   requests and notes off the timeline and out of usage, and the files of Agent files its computers wrote for it, also those in
-  the trash. Deleting by computer takes what that computer reported and wrote. Token sums of folders answered No have their own
-  delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
+  the trash. Deleting by computer takes what that computer reported and wrote. A file you or the Assistant changed or replaced
+  since stays; versions a computer wrote go. Token sums of folders answered No have their own delete. **The numbers and notes are otherwise kept without a time limit**; the keep time removes conversations only.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
   and the key is gone).
 

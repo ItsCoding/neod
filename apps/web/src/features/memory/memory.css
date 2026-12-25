@@ -681,6 +681,21 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+.mm-af-versions {
+	margin-top: 16px;
+}
+.mm-af-version {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 12px;
+	padding: 6px 0;
+	border-top: 1px solid var(--line);
+}
+.mm-af-version span {
+	flex: 1;
+	min-width: 180px;
+}
 
 /* a choice as a settings row */
 .mm-pick .select,

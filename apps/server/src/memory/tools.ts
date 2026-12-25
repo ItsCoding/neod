@@ -88,14 +88,25 @@ export const MEMORY_INPUTS = {
 		name: z.string().min(1).max(200),
 		offset: z.number().int().min(0).optional(),
 	}),
-	// `project`: the plugin's, never the model's; whose deletion takes the file
+	// `preview`, `base` and `project` are the plugin's, never the model's. A computer first asks what is there (`preview`), asks
+	// the person at its terminal, and names what it showed (`base`); `project` says whose deletion takes the file.
 	agent_files_write: z.object({
 		name: z.string().min(1).max(200),
-		text: z.string().max(1024 * 1024),
+		text: z
+			.string()
+			.max(1024 * 1024)
+			.optional(),
 		overwrite: z.boolean().optional(),
 		project: id.optional(),
+		preview: z.boolean().optional(),
+		base: z.string().max(100).nullable().optional(),
 	}),
-	agent_files_delete: z.object({ name: z.string().min(1).max(200) }),
+	agent_files_delete: z.object({
+		name: z.string().min(1).max(200),
+		project: id.optional(),
+		preview: z.boolean().optional(),
+		base: z.string().max(100).nullable().optional(),
+	}),
 } satisfies Record<MemoryToolName, z.ZodType>;
 
 export interface Remembered {

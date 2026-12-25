@@ -76,6 +76,13 @@ export class Neod {
 	activity = new Map<string, MemoryActivityEvent[]>();
 	/** How many reports computers said they had no room for. */
 	dropped = 0;
+	/** What a preview of a file of the shared folder says of it. */
+	file: {
+		exists: boolean;
+		size: number | null;
+		text: string | null;
+		base: string | null;
+	} = { exists: false, size: null, text: null, base: null };
 	/** A neod from before the timeline: it has no activity or counts route. */
 	older = false;
 	/** neod is asked too often, or cannot write just now. */
@@ -271,13 +278,16 @@ export class Neod {
 				: { stop: true, answer };
 		}
 		if (path === "mcp") {
-			const { params } = data as { params: { name: string } };
+			const { params } = data as {
+				params: { name: string; arguments: { preview?: boolean } };
+			};
+			const text = params.arguments.preview
+				? JSON.stringify(this.file)
+				: `RESULT of ${params.name}`;
 			return {
 				jsonrpc: "2.0",
 				id: 1,
-				result: {
-					content: [{ type: "text", text: `RESULT of ${params.name}` }],
-				},
+				result: { content: [{ type: "text", text }] },
 			};
 		}
 		const request = data as RowsRequest;

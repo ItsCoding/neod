@@ -28,8 +28,11 @@ export type Api = {
 		projects: Record<"list" | "get", Q> &
 			Record<"setAnswer" | "block" | "keep" | "forget", M>;
 		computers: { list: Q } & Record<"remove" | "setGrants", M>;
-		agentFiles: Record<"list" | "read" | "rights", Q> &
-			Record<"delete" | "setAssistant" | "setComputer", M>;
+		agentFiles: Record<
+			"list" | "read" | "rights" | "versions" | "readVersion",
+			Q
+		> &
+			Record<"delete" | "restore" | "setAssistant" | "setComputer", M>;
 		timeline: Record<"range" | "place" | "settings", Q> &
 			Record<"answer" | "noteAdd" | "noteDelete" | "setSettings", M>;
 		usage: Record<"limits" | "spend" | "days" | "countNo", Q> &
@@ -68,7 +71,10 @@ export const makeApi = (): Api => ({
 			list: query(),
 			read: query(),
 			rights: query(),
+			versions: query(),
+			readVersion: query(),
 			delete: mutate(),
+			restore: mutate(),
 			setAssistant: mutate(),
 			setComputer: mutate(),
 		},

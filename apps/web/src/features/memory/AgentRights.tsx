@@ -74,7 +74,7 @@ export function AgentRightsCard() {
 			<div className="card-b">
 				<Switch
 					label="The Assistant may read and write"
-					desc="In Files, folder “Agent files” in your home folder."
+					desc="In Files, folder “Agent files” in your home folder. It asks before it writes or deletes."
 					checked={rights.assistant}
 					onChange={(event) => void set(event.target.checked)}
 				/>
@@ -82,7 +82,7 @@ export function AgentRightsCard() {
 					<Switch
 						key={computer.id}
 						label={computerLabel(computer.name)}
-						desc="Only this folder, through the neod plugin."
+						desc="Only this folder, through the neod plugin. It asks you in the terminal before it writes or deletes."
 						checked={computer.allowed}
 						onChange={(event) => void set(event.target.checked, computer.id)}
 					/>

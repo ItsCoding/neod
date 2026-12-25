@@ -74,11 +74,11 @@ function deletionOf(mode: Mode, value: string): MemoryDelete | null {
 
 /** What a deletion takes besides conversations, said in its dialog. By age only conversations go. */
 const KEEP_SENDING = "Computers that say Yes keep sending new conversations.";
+const OWN_STAYS = "A file you changed or replaced since stays.";
 const alsoGoes: Record<MemoryDelete["by"], string | undefined> = {
-	project: `What computers reported about it goes too, and the files they wrote into Agent files. ${KEEP_SENDING}`,
-	device: `What this computer reported goes too, and the files it wrote into Agent files. ${KEEP_SENDING}`,
-	everything:
-		"What computers reported goes too, and the files they wrote into Agent files.",
+	project: `What computers reported about it goes too, and the files they wrote into Agent files. ${OWN_STAYS} ${KEEP_SENDING}`,
+	device: `What this computer reported goes too, and the files it wrote into Agent files. ${OWN_STAYS} ${KEEP_SENDING}`,
+	everything: `What computers reported goes too, and the files they wrote into Agent files. ${OWN_STAYS}`,
 	age: undefined,
 };
 

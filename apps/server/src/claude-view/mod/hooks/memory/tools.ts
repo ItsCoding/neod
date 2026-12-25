@@ -2,6 +2,7 @@
 // or Only facts; everything that leaves through them is cleaned of secrets first. What counts as said by the owner is decided
 // by where it came from: the words the owner typed at this terminal, never what a model or a message claims.
 
+import { askThenChange, mayNotChange, toolText } from "./agent-files.js";
 import { levelFromQuote } from "./memory-quote.js";
 import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
 import { approvedFolder, passTexts, post, type Runtime } from "./send.js";
@@ -135,6 +136,12 @@ export async function callTool(
 	try {
 		const localId = await approvedFolder($, rt);
 		if (!localId) return NOT_REMEMBERED;
+		const changes =
+			name === "agent_files_write" || name === "agent_files_delete";
+		if (changes) {
+			const why = await mayNotChange($, rt, localId);
+			if (why) return why;
+		}
 		// the tool's own arguments and nothing else of the call, each text cleaned
 		const args: Record<string, unknown> = {};
 		const texts: [string, string][] = [];
@@ -157,9 +164,7 @@ export async function callTool(
 			// a file is named as it was asked for or not at all
 			if (key === "name" && passed[at] !== value) return SECRET;
 		}
-		// which of this computer's projects a file is written for: it goes when that project's data is deleted
-		if (name === "agent_files_write")
-			args.project = await projectOf($, rt, localId);
+		if (changes) return await askThenChange($, rt, localId, name, args);
 		if (name === "memory_remember") {
 			if (secret) return SECRET;
 			const { text, quote, replaces, kind } = args as Record<
@@ -190,12 +195,7 @@ export async function callTool(
 			params: { name, arguments: args },
 		});
 		if (reply.why !== "ok") return AWAY;
-		const content = (reply.data.result as { content?: unknown } | undefined)
-			?.content;
-		const text = Array.isArray(content)
-			? (content[0] as { text?: unknown } | undefined)?.text
-			: undefined;
-		return typeof text === "string" ? text : AWAY;
+		return toolText(reply.data) ?? AWAY;
 	} catch {
 		return AWAY;
 	}

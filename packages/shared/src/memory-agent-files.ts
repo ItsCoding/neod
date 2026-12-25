@@ -43,6 +43,20 @@ export const MemoryAgentContent = z.union([
 ]);
 export type MemoryAgentContent = z.infer<typeof MemoryAgentContent>;
 
+export const MemoryAgentVersionId = z.uuid();
+
+/** What a file held before it was written over; `by` null: it had been put there outside neod. */
+export const MemoryAgentVersion = z.strictObject({
+	id: MemoryAgentVersionId,
+	by: z.enum(["assistant", "computer", "owner"]).nullable(),
+	computer: z.string().nullable(),
+	/** When it was written. */
+	at: At,
+	size: Count,
+});
+export const MemoryAgentVersions = z.array(MemoryAgentVersion).max(10);
+export type MemoryAgentVersions = z.infer<typeof MemoryAgentVersions>;
+
 export const MemoryAgentRights = z.strictObject({
 	/** The Assistant may read and write. */
 	assistant: z.boolean(),

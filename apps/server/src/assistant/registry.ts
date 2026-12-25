@@ -126,7 +126,7 @@ export interface ToolDef<I> {
 	 * What the card of a call that asks shows beside the tool's name, composed by the server from what it has stored. A
 	 * `ToolFailure` or `NeoError` means there is nothing to ask: the model gets the reason and no card is shown.
 	 */
-	card?(input: I, call: string): ApprovalCardData;
+	card?(input: I, call: string): ApprovalCardData | Promise<ApprovalCardData>;
 	/**
 	 * True for a tool whose result can carry screenshots (`ToolResult.shotIds`). Only these results are cleared when they get old
 	 * (`screenshotClearing` in `messages.ts`); every other tool's results are kept for good. A tool that returns pictures and

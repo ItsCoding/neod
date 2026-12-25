@@ -2279,9 +2279,122 @@ describe("memory inside a session", () => {
 		},
 	);
 
+	describe("writing into Agent files", () => {
+		const sent = (neod: Neod) =>
+			after(neod, "mcp").map((c) => c.params.arguments as object);
+		const PLAN = {
+			name: "plan.md",
+			text: "one\ntwo\nthree\n",
+			overwrite: true,
+		};
+
+		it("asks first, with the name, the size and how many lines change, and that very text goes", async () => {
+			const { pc, neod, claude } = await answered();
+			neod.file = {
+				exists: true,
+				size: 8,
+				text: "one\nold\n",
+				base: "8:17",
+			};
+			pc.replies.push("Yes, write it");
+			expect(await claude.tool("agent_files_write", PLAN)).toBe(
+				"RESULT of agent_files_write",
+			);
+			const question = pc.asked.at(-1)?.question ?? "";
+			expect(question).toContain("“plan.md”");
+			expect(question).toContain("14 bytes (was 8)");
+			expect(question).toContain("2 lines added, 1 removed");
+			expect(sent(neod)).toEqual([
+				{ name: "plan.md", preview: true },
+				{ ...PLAN, project: "p-garden", base: "8:17" },
+			]);
+		});
+
+		it("a new file is asked about as one", async () => {
+			const { pc, neod, claude } = await answered();
+			pc.replies.push("Yes, write it");
+			await claude.tool("agent_files_write", PLAN);
+			expect(pc.asked.at(-1)?.question).toContain("a new file of 3 lines");
+			expect(sent(neod).at(-1)).toMatchObject({ base: null });
+		});
+
+		it.each([
+			["No", "No"],
+			[
+				"no answer",
+				new Error("$.ui.ask: no answer (The user doesn't want to proceed)"),
+			],
+		])("%s: nothing of the text leaves", async (_, reply) => {
+			const { pc, neod, claude } = await answered();
+			pc.replies.push(reply);
+			expect(await claude.tool("agent_files_write", PLAN)).toContain(
+				"Not written",
+			);
+			expect(sent(neod)).toEqual([{ name: "plan.md", preview: true }]);
+			expect(neod.bytes()).not.toContain("three");
+		});
+
+		it("where nobody can be asked, nothing is sent", async () => {
+			const pc = setup([...YES_NEW]);
+			const neod = new Neod();
+			const first = claudeCode(pc, neod);
+			await first.start();
+			await pass(pc, HOLD);
+			const asked = pc.asked.length;
+			pc.interactive = false;
+			const script = claudeCode(pc, neod);
+			await script.start();
+			expect(await script.tool("agent_files_write", PLAN)).toContain("nobody");
+			expect(pc.asked).toHaveLength(asked);
+			expect(sent(neod)).toEqual([]);
+		});
+
+		it("a folder that sends Only facts writes nothing", async () => {
+			const { pc, neod, claude } = await answered([
+				"Only facts, no full conversation",
+			]);
+			pc.replies.push("Yes, write it");
+			expect(await claude.tool("agent_files_write", PLAN)).toContain(
+				"full Yes",
+			);
+			expect(await claude.tool("agent_files_delete", PLAN)).toContain(
+				"full Yes",
+			);
+			expect(sent(neod)).toEqual([]);
+		});
+
+		it("a delete asks too", async () => {
+			const { pc, neod, claude } = await answered();
+			neod.file = { exists: true, size: 8, text: "one\nold\n", base: "8:17" };
+			pc.replies.push("No");
+			expect(
+				await claude.tool("agent_files_delete", { name: "plan.md" }),
+			).toContain("Not deleted");
+			expect(pc.asked.at(-1)?.question).toContain("delete “plan.md”");
+			pc.replies.push("Yes, delete it");
+			await claude.tool("agent_files_delete", { name: "plan.md" });
+			expect(sent(neod).at(-1)).toEqual({
+				name: "plan.md",
+				project: "p-garden",
+				base: "8:17",
+			});
+		});
+
+		it("the model cannot say itself that it was asked", async () => {
+			const { pc, neod, claude } = await answered();
+			pc.replies.push("No");
+			await claude.tool("agent_files_write", {
+				...PLAN,
+				base: null,
+				preview: false,
+			});
+			expect(sent(neod)).toEqual([{ name: "plan.md", preview: true }]);
+		});
+	});
+
 	it("a file for the shared folder says which project it is of, and leaves cut", async () => {
 		const value = "Zq9-plover-77x";
-		const pc = setup([...YES_NEW]);
+		const pc = setup([...YES_NEW, "Yes, write it"]);
 		write(pc, `${ROOT}/.env`, `DB_PASSWORD=${value}\n`);
 		const neod = new Neod();
 		neod.summary = SUMMARY;
@@ -2297,11 +2410,13 @@ describe("memory inside a session", () => {
 			project: "p-of-the-model",
 		});
 		expect(calls()).toEqual([
+			{ name: "plan.md", preview: true },
 			{
 				name: "plan.md",
 				text: expect.stringContaining("log in with"),
 				overwrite: true,
 				project: "p-garden",
+				base: null,
 			},
 		]);
 		expect(neod.bytes()).not.toContain(value);
@@ -2314,7 +2429,7 @@ describe("memory inside a session", () => {
 			expect(await claude.tool(name, { name: `${value}.md`, text: "x" })).toBe(
 				"Not stored: it looks like a key or password.",
 			);
-		expect(calls()).toHaveLength(1);
+		expect(calls()).toHaveLength(2);
 		await claude.tool("memory_timeline", {
 			from: "2026-12-01",
 			to: "2026-12-07",

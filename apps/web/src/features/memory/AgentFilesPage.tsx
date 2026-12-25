@@ -30,7 +30,7 @@ import { visible } from "./safe-text";
 const SUBTITLE =
 	"A shared folder for you, the Assistant and Claude Code on your computers.";
 
-const putBy = (file: MemoryAgentFile): string =>
+const putBy = (file: Pick<MemoryAgentFile, "by" | "computer">): string =>
 	file.by === "assistant"
 		? "Assistant"
 		: file.by === "computer"
@@ -53,6 +53,74 @@ function putWhere(file: MemoryAgentFile): string {
 }
 
 type Open = { type: "file" | "delete"; name: string };
+
+/** What the file held before it was written over, the newest first. */
+function Versions({ file }: { file: MemoryAgentFile }) {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const [shown, setShown] = useState<string>();
+	const versions = useQuery({
+		queryKey: [...memoryKeys.agentFile(file.name), "versions", file.at],
+		queryFn: () =>
+			trpcClient.memory.agentFiles.versions.query({ name: file.name }),
+		gcTime: 0,
+	});
+	const content = useQuery({
+		queryKey: [...memoryKeys.agentFile(file.name), "version", shown],
+		queryFn: () =>
+			trpcClient.memory.agentFiles.readVersion.query({
+				name: file.name,
+				id: shown as string,
+			}),
+		enabled: shown !== undefined,
+		gcTime: 0,
+	});
+	if (!versions.data?.length) return null;
+	const now = Date.now();
+	const back = (id: string) =>
+		trpcClient.memory.agentFiles.restore
+			.mutate({ name: file.name, id })
+			.then(() => {
+				setShown(undefined);
+				toast("Put back", { kind: "success" });
+				return queryClient.invalidateQueries({
+					queryKey: memoryKeys.agentFiles,
+				});
+			})
+			.catch((cause) => toast(errorText(cause), { kind: "error" }));
+	return (
+		<div className="mm-af-versions">
+			<h4>Earlier versions</h4>
+			{versions.data.map((version) => (
+				<div key={version.id}>
+					<div className="mm-af-version">
+						<span className="t12">
+							{`${putBy(version)} · ${ago(version.at, now)} · ${formatBytes(version.size)}`}
+						</span>
+						<Button
+							size="sm"
+							onClick={() =>
+								setShown(shown === version.id ? undefined : version.id)
+							}
+						>
+							{shown === version.id ? "Hide" : "Show"}
+						</Button>
+						<Button size="sm" onClick={() => void back(version.id)}>
+							Go back to this
+						</Button>
+					</div>
+					{shown === version.id && content.data ? (
+						"text" in content.data ? (
+							<pre className="mm-af-pre">{content.data.text}</pre>
+						) : (
+							<p className="t12 dim">No preview for this version.</p>
+						)
+					) : null}
+				</div>
+			))}
+		</div>
+	);
+}
 
 export function AgentFilesPage() {
 	const interval = useInFrontInterval(10_000, memoryKeys.agentFiles);
@@ -349,6 +417,7 @@ function FileDialog({
 				</p>
 			) : null}
 			{body}
+			<Versions file={file} />
 		</Dialog>
 	);
 }

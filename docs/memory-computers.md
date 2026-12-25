@@ -36,7 +36,8 @@ In a project with a Yes (or Only facts), the plugin also gives Claude Code:
 - the tools `memory_search`, `memory_read`, `memory_remember` and `memory_project`,
 - `memory_timeline`, which says what happened on given days,
 - `agent_files_list`, `agent_files_read`, `agent_files_write` and `agent_files_delete` for the folder
-  [Agent files](memory.md#agent-files). They refuse until you allow this computer to use it (Memory, Computers),
+  [Agent files](memory.md#agent-files). They refuse until you allow this computer to use it (Memory, Computers). Writing
+  and deleting ask you in the terminal first, and only in a folder answered Yes,
 - the command `/neo-remember <text>`, which keeps one thing for the project.
 
 A computer sees what it sent itself. What other computers sent to the same project it sees only after you allowed it under

@@ -1,4 +1,8 @@
-import { type MemoryAgentFolder, NeoError } from "@neo/shared";
+import {
+	type MemoryAgentFolder,
+	type MemoryAgentVersions,
+	NeoError,
+} from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
@@ -79,6 +83,27 @@ function shown(db: Db, file: AgentFile): MemoryAgentFolder["files"][number] {
 		session: session ?? null,
 		changedOutside: file.changedOutside,
 	};
+}
+
+export async function agentVersions(
+	db: Db,
+	files: AgentFiles,
+	name: string,
+): Promise<MemoryAgentVersions> {
+	return (await files.versions(name)).map(({ id, by, device, at, size }) => ({
+		id,
+		by,
+		computer:
+			(device &&
+				db
+					.select({ name: memoryDevice.name })
+					.from(memoryDevice)
+					.where(eq(memoryDevice.id, device))
+					.get()?.name) ||
+			null,
+		at,
+		size,
+	}));
 }
 
 export async function agentFolder(

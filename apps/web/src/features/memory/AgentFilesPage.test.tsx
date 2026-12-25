@@ -147,6 +147,50 @@ describe("Agent files", () => {
 	});
 });
 
+describe("earlier versions", () => {
+	const older = {
+		id: "0f4f2a0c-8d4e-4c58-9a57-2f6b2f0b0a11",
+		by: null,
+		computer: null,
+		at: 1_800_000_000_000,
+		size: 17,
+	};
+
+	test("are listed with who and when, shown as text, and can be gone back to", async () => {
+		api.memory.agentFiles.read.query.mockResolvedValue({ text: "now" });
+		api.memory.agentFiles.versions.query.mockResolvedValue([older]);
+		api.memory.agentFiles.readVersion.query.mockResolvedValue({
+			text: "<b>as it was</b>",
+		});
+		api.memory.agentFiles.restore.mutate.mockResolvedValue(undefined);
+		renderMemory("/memory/files");
+		const { user, dialog } = await open("plan.md");
+		expect(await within(dialog).findByText("Earlier versions")).toBeTruthy();
+		expect(within(dialog).getByText(/^You ·/)).toBeTruthy();
+		await user.click(within(dialog).getByRole("button", { name: "Show" }));
+		expect(await within(dialog).findByText("<b>as it was</b>")).toBeTruthy();
+		expect(dialog.querySelector("pre b")).toBeNull();
+		await user.click(
+			within(dialog).getByRole("button", { name: "Go back to this" }),
+		);
+		await waitFor(() =>
+			expect(api.memory.agentFiles.restore.mutate).toHaveBeenCalledWith({
+				name: "plan.md",
+				id: older.id,
+			}),
+		);
+	});
+
+	test("a file without any says nothing of versions", async () => {
+		api.memory.agentFiles.read.query.mockResolvedValue({ text: "now" });
+		api.memory.agentFiles.versions.query.mockResolvedValue([]);
+		renderMemory("/memory/files");
+		const { dialog } = await open("plan.md");
+		expect(await within(dialog).findByText("now")).toBeTruthy();
+		expect(within(dialog).queryByText("Earlier versions")).toBeNull();
+	});
+});
+
 describe("who may use Agent files", () => {
 	test("a computer is switched on through the password step", async () => {
 		api.memory.agentFiles.setComputer.mutate.mockResolvedValue(undefined);

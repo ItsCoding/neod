@@ -4,6 +4,8 @@ import {
 	MemoryAgentFileName,
 	MemoryAgentFolder,
 	MemoryAgentRights,
+	MemoryAgentVersionId,
+	MemoryAgentVersions,
 	MemoryAppSearchReply,
 	MemoryComputer,
 	MemoryConversation,
@@ -43,7 +45,7 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { agentFolder } from "../memory/agent-files/views.js";
+import { agentFolder, agentVersions } from "../memory/agent-files/views.js";
 import { MemoryLater } from "../memory/errors.js";
 import { MEMORY_EXPORT_PATH } from "../memory/export.js";
 import { IndexDown } from "../memory/index/client.js";
@@ -230,11 +232,40 @@ const agentFiles = router({
 	read: panelOnly
 		.input(AgentName.extend({ offset: z.number().int().min(0).optional() }))
 		.output(MemoryAgentContent)
-		.query(({ ctx, input }) => shared(ctx).read(input.name, input.offset)),
+		.query(async ({ ctx, input }) => {
+			const files = shared(ctx);
+			const found = await files.read(input.name, input.offset);
+			// seen by the owner: what agents read no longer says that nobody looked
+			if (!input.offset) await files.looked(input.name);
+			return found;
+		}),
 	delete: panelOnly.input(AgentName).mutation(async ({ ctx, input }) => {
 		await shared(ctx).delete(input.name);
 		audit(ctx, "memory.agentFiles.delete");
 	}),
+	versions: panelOnly
+		.input(AgentName)
+		.output(MemoryAgentVersions)
+		.query(({ ctx, input }) =>
+			agentVersions(ctx.deps.db, shared(ctx), input.name),
+		),
+	readVersion: panelOnly
+		.input(
+			AgentName.extend({
+				id: MemoryAgentVersionId,
+				offset: z.number().int().min(0).optional(),
+			}),
+		)
+		.output(MemoryAgentContent)
+		.query(({ ctx, input }) =>
+			shared(ctx).readVersion(input.name, input.id, input.offset),
+		),
+	restore: panelOnly
+		.input(AgentName.extend({ id: MemoryAgentVersionId }))
+		.mutation(async ({ ctx, input }) => {
+			await shared(ctx).restore(input.name, input.id);
+			audit(ctx, "memory.agentFiles.restore");
+		}),
 	rights: panelOnly
 		.output(MemoryAgentRights)
 		.query(({ ctx }) => memoryOf(ctx).agentRights.get()),

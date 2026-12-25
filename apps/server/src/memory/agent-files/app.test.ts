@@ -11,6 +11,7 @@ import type {
 	MemoryAgentContent,
 	MemoryAgentFolder,
 	MemoryAgentRights,
+	MemoryAgentVersions,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -20,17 +21,19 @@ import {
 } from "../../../test/memory-app.js";
 import { createLocalExecutor } from "../../files/executor.js";
 import { FilesService } from "../../files/service.js";
+import { createAgentFiles } from "./store.js";
 
 // "Agent files" through the running app's calls. Made-up names and contents only.
 let dir: string;
 let app: MemoryApp;
+let service: FilesService;
 
 const folder = () => join(dir, "files", "home", "user", "Agent files");
 
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-agent-app-"));
 	mkdirSync(join(dir, "files", "home", "user"), { recursive: true });
-	const files = new FilesService({
+	service = new FilesService({
 		user: "user",
 		maxUploadBytes: 8 * 1024 * 1024,
 		executor: createLocalExecutor({
@@ -40,7 +43,7 @@ beforeEach(async () => {
 		}),
 	});
 	app = await startMemoryApp(join(dir, "memory"), {
-		appDeps: { files, memory: { dir: join(dir, "memory") } },
+		appDeps: { files: service, memory: { dir: join(dir, "memory") } },
 	});
 });
 afterEach(async () => {
@@ -85,6 +88,49 @@ describe("memory.agentFiles", () => {
 		);
 		expect(audit).toContain("memory.agentFiles.delete");
 		expect(audit).not.toContain("MARKERplan");
+	});
+
+	test("earlier versions are listed with who wrote them, read, and put back", async () => {
+		const files = createAgentFiles({
+			db: app.h.db,
+			files: service,
+			clock: () => Date.now(),
+		});
+		const computer = await app.computer("laptop");
+		put("plan.md", "the owner's plan");
+		await files.write(
+			"plan.md",
+			"another plan",
+			{ by: "computer", device: computer.device },
+			true,
+		);
+		await files.write("plan.md", "a third", { by: "assistant" }, true);
+		const versions = await app.get<MemoryAgentVersions>(
+			"memory.agentFiles.versions",
+			{ name: "plan.md" },
+		);
+		expect(versions.map((v) => [v.by, v.computer])).toEqual([
+			["computer", "laptop"],
+			[null, null],
+		]);
+		const first = versions[1]?.id as string;
+		expect(
+			await app.get<MemoryAgentContent>("memory.agentFiles.readVersion", {
+				name: "plan.md",
+				id: first,
+			}),
+		).toEqual({ text: "the owner's plan" });
+		await app.run("memory.agentFiles.restore", { name: "plan.md", id: first });
+		expect(
+			await app.get<MemoryAgentContent>("memory.agentFiles.read", {
+				name: "plan.md",
+			}),
+		).toEqual({ text: "the owner's plan" });
+		const audit = JSON.stringify(
+			app.h.db.$client.prepare("select * from audit").all(),
+		);
+		expect(audit).toContain("memory.agentFiles.restore");
+		expect(audit).not.toContain("plan.md");
 	});
 
 	test("a folder that is a link is said to be blocked", async () => {
