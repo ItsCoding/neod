@@ -67,6 +67,8 @@ export interface ArmView {
 	socket: "ready" | "down";
 	/** Whether the plugin on the machine carries the decision hook: `outdated` means neo's plugin there is not the installed current one. */
 	hook: "ready" | "outdated" | "unknown";
+	/** The session is on a saved ssh server: the card names the way there and the place of its plugin accordingly. */
+	server?: true;
 }
 
 export interface ApprovalsMessage {

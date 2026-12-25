@@ -174,6 +174,7 @@ async function setup(limits: { reconnectMs?: number[] } = {}) {
 		notify: {
 			send: async (event) => {
 				pushes.push(event);
+				return { idle: false, delivered: 1, failed: 0, held: 0 };
 			},
 		},
 		audit: (row) => rows.push(row),

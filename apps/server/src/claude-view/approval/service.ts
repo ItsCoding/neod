@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { NeoError } from "@neo/shared";
+import { isServerTarget, NeoError } from "@neo/shared";
 import type { NotifyService } from "../../notify/service.js";
 import type { SpoolEvent } from "../plugin/spool.js";
 import type { RunScript } from "../probe.js";
@@ -653,6 +653,7 @@ export class ApprovalService {
 							: trusted === false
 								? "outdated"
 								: "unknown",
+					...(isServerTarget(record.target) ? { server: true as const } : {}),
 				}
 			: null;
 		let requests = this.#inbox.views(terminalId);
