@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { memoryLine, NeoError } from "@neo/shared";
+import { memoryFactTold, memoryLine, NeoError } from "@neo/shared";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import {
 	createMemory,
@@ -21,7 +21,7 @@ export function createNoteMirror(db: Db): NoteMirror {
 		db.select().from(assistantMemory).where(eq(assistantMemory.id, id)).get();
 	return {
 		put(noteId, fact) {
-			const manual = fact.level === "owner";
+			const manual = memoryFactTold(fact.level);
 			const have = rowOf(noteId);
 			if (have) {
 				// the note as it was written stays as it is while it says the same

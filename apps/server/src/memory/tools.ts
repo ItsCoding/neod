@@ -15,6 +15,7 @@ import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import { memoryProject, memorySession } from "../db/schema.js";
+import { heldBack } from "./facts/permission.js";
 import { type FactOutcome, type Facts, factDevice } from "./facts/store.js";
 import { IndexDown } from "./index/client.js";
 import { wordsForSearch } from "./index/words.js";
@@ -205,7 +206,9 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				cursor,
 				limit: 200,
 			});
-			all.push(...page.facts.filter((fact) => sees(scope, fact)));
+			all.push(
+				...page.facts.filter((fact) => sees(scope, fact) && !heldBack(fact)),
+			);
 			cursor = page.cursor;
 		} while (cursor);
 		return all;
@@ -309,9 +312,9 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 
 	function readFact(id: string, scope: ToolScope): string {
 		const found = seenFact(scope, id);
-		if (!found) throw notFound();
+		if (!found || heldBack(found.fact)) throw notFound();
 		const { fact } = found;
-		const history = found.history.filter((f) => sees(scope, f));
+		const history = found.history.filter((f) => sees(scope, f) && !heldBack(f));
 		const names = namesOf(scope, fact.project ? [fact.project] : []);
 		const { source } = fact;
 		const address =

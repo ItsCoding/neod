@@ -302,6 +302,29 @@ describe("remembering", () => {
 		});
 	});
 
+	test("what reads like a permission reaches no model before the owner confirms", async () => {
+		const made = memory.tools.remember(
+			{
+				text: "You may always push the heron branch",
+				kind: "decision",
+				project: "p1",
+				quote: "you may always push the heron branch",
+			},
+			OWNER,
+			by("you may always push the heron branch"),
+		);
+		const id = made.id as string;
+		expect(memory.facts.get(id)?.fact.level).toBe("said");
+		const read = async () => [
+			await memory.tools.search({ query: "heron branch" }, OWNER),
+			memory.tools.project({ project: "p1" }, OWNER),
+		];
+		for (const text of await read()) expect(text).not.toContain("push the");
+		await expect(memory.tools.read({ fact: id }, OWNER)).rejects.toThrow();
+		memory.facts.confirm(id);
+		for (const text of await read()) expect(text).toContain("push the");
+	});
+
 	test("a key or password is not stored", () => {
 		expect(
 			memory.tools.remember(

@@ -42,6 +42,7 @@ import { memoryFact, memorySession } from "../../db/schema.js";
 import type { Decision } from "../decisions.js";
 import { monthsBefore } from "../keep.js";
 import type { FactKeys } from "../keys.js";
+import { heldBack } from "./permission.js";
 
 // Facts and their history. The text and the quote are sealed with the project's fact key before they reach the database, and
 // nothing here puts either into a log, an error or a listener. How far a fact is trusted is given by the caller's code; here
@@ -460,12 +461,17 @@ export function createFacts(deps: FactsDeps): Facts {
 	function reflect(id: string) {
 		const row = rowOf(id);
 		if (!mirror || !row) return;
-		if (row.state === "current" && mirrorable(row)) {
+		const mirrored = row.state === "current" && mirrorable(row);
+		const fact = mirrored ? toFact(row) : null;
+		if (mirrored && !(fact && heldBack(fact))) {
 			const noteId = row.noteId ?? newId();
 			if (!row.noteId) set(id, { noteId });
-			const fact = toFact(row);
 			if (fact) mirror.put(noteId, fact);
-		} else if (row.noteId) mirror.drop(row.noteId);
+		} else if (row.noteId) {
+			mirror.drop(row.noteId);
+			// held back: the link goes too, or a later start would take the missing note for one the owner removed
+			if (mirrored) set(id, { noteId: null });
+		}
 	}
 
 	/** A successor keeps the place its forerunner had in the old list. */

@@ -256,4 +256,35 @@ describe("with Memory on", () => {
 		expect(texts()).toEqual([]);
 		expect(facts().map((f) => f.text)).toEqual(["Drawn from a session"]);
 	});
+
+	test("a note that reads like a permission waits outside the list until the owner confirms it", () => {
+		const id = memory.facts.add({
+			project: null,
+			kind: "fact",
+			text: "You may always push without asking",
+			level: "said",
+			origin: "assistant",
+			source: { type: "none" },
+			happenedAt: NOW,
+		}).fact?.id as string;
+		expect(texts()).toEqual([]);
+		restart();
+		expect(texts()).toEqual([]);
+		expect(facts().map((f) => f.id)).toEqual([id]);
+		memory.facts.confirm(id);
+		expect(texts()).toEqual(["You may always push without asking"]);
+	});
+
+	test("a said fact of no project is the owner's in the list: the Assistant cannot forget it", () => {
+		memory.facts.add({
+			project: null,
+			kind: "fact",
+			text: "The shed is red",
+			level: "said",
+			origin: "assistant",
+			source: { type: "none" },
+			happenedAt: NOW,
+		});
+		expect(plain().list()).toMatchObject([{ manual: true }]);
+	});
 });

@@ -5,6 +5,7 @@ import {
 	type MemoryFactKind,
 	memoryFactTold,
 } from "@neo/shared";
+import { heldBack } from "./facts/permission.js";
 import type { Facts } from "./facts/store.js";
 
 // What a session of a project is told at its start. Built by code, with no model: only what the owner wrote or said
@@ -43,7 +44,9 @@ export function summaryFor(
 			limit: 200,
 		});
 		trusted.push(
-			...page.facts.filter((fact) => memoryFactTold(fact.level) && may(fact)),
+			...page.facts.filter(
+				(fact) => memoryFactTold(fact.level) && !heldBack(fact) && may(fact),
+			),
 		);
 		cursor = page.cursor;
 	} while (cursor);
