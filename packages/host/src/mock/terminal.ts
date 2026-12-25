@@ -573,11 +573,11 @@ export function createMockTerminal(
 			return { ...fake.io, exited, kill: () => fake.close() };
 		},
 
-		async spawnServerScript({ target, script }) {
+		async spawnServerScript({ target, script, args }) {
 			const server = await reach(target, true);
 			if (!server)
 				throw new NeoError("INVALID", "Only a saved server takes this");
-			return claudeOnServer(server.address, script);
+			return claudeOnServer(server.address, script, args);
 		},
 
 		async removePaste(_target, name) {

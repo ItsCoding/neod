@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
 import type { RemoteExit, RemoteProcess } from "../ports.js";
+import { createMockServerApprovals } from "./claude-server-approvals.js";
 
 // The pretend saved servers answering neod's scripts for the "Claude Code" switch: nothing runs, the answers are made from
 // what was "installed" here. Told apart by words of the scripts themselves.
@@ -16,6 +17,7 @@ interface Installed {
 
 export function createMockClaudeServers() {
 	const installed = new Map<string, Installed>();
+	const approvals = createMockServerApprovals();
 
 	const install = (address: string, stdin: string) => {
 		const files = new Map<string, string>();
@@ -56,7 +58,12 @@ export function createMockClaudeServers() {
 	};
 
 	/** One script "on" the server at `address`. The listener stays until its input ends or it is killed. */
-	return function run(address: string, script: string): RemoteProcess {
+	return function run(
+		address: string,
+		script: string,
+		args?: string[],
+	): RemoteProcess {
+		approvals.script(address, script, args);
 		const stdin = new PassThrough();
 		const stdout = new PassThrough();
 		let done: (exit: RemoteExit) => void = () => {};
@@ -64,9 +71,11 @@ export function createMockClaudeServers() {
 			done = resolve;
 		});
 		let over = false;
+		let gone: (() => void) | undefined;
 		const finish = (code: number | null, out = "") => {
 			if (over) return;
 			over = true;
+			gone?.();
 			stdout.end(out);
 			done({ code, stderr: "" });
 		};
@@ -90,7 +99,10 @@ export function createMockClaudeServers() {
 			// the look for running Claude sessions: none
 			finish(0, "end\n");
 		});
-		if (listening) stdout.write("ready\n");
+		if (listening) {
+			stdout.write("ready\n");
+			gone = approvals.listener(address, (line) => stdout.write(`${line}\n`));
+		}
 		return { stdin, stdout, exited, kill: () => finish(null) };
 	};
 }
