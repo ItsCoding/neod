@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+	type MemoryFact,
 	type MemoryFactSource,
 	type MemoryViewRow,
 	NeoError,
@@ -19,7 +20,8 @@ import {
 	memorySession,
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
-import type { Facts } from "../facts/store.js";
+import { type Facts, factDevice } from "../facts/store.js";
+import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
 import { notesBy } from "../running/settings.js";
 import type { AddedNote, RunningNotes } from "../running/store.js";
@@ -202,6 +204,32 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// ------------------------------------------------------------------------------------------------ both kinds
 
+	/** A fact of a computer stays home once that computer no longer says yes to the project; the owner's always goes. */
+	const goes = (project: string | null, fact: MemoryFact) => {
+		const from = factDevice(fact);
+		if (from === undefined) return true;
+		return project !== null && mayWriteFrom(db, project, from);
+	};
+
+	/** The newest current facts that may be sent, at most `KNOWN_MAX`: one that stays home takes no place. */
+	const sendable = (project: string | null, device?: string) => {
+		const found: MemoryFact[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = facts.list({
+				projects: project === null ? [] : [project],
+				everywhere: project === null,
+				state: "current",
+				device,
+				limit: KNOWN_MAX,
+				cursor,
+			});
+			found.push(...page.facts.filter((fact) => goes(project, fact)));
+			cursor = page.cursor;
+		} while (cursor !== undefined && found.length < KNOWN_MAX);
+		return found.slice(0, KNOWN_MAX);
+	};
+
 	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
 	// session could have the model repeat what others sent.
 	const knownOf = (project: string | null, device?: string): Known => {
@@ -219,20 +247,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					),
 				)
 				.get() !== undefined;
-		return facts
-			.list({
-				projects: project === null ? [] : [project],
-				everywhere: project === null,
-				state: "current",
-				device: given ? undefined : device,
-				limit: KNOWN_MAX,
-			})
-			.facts.map((fact, i) => ({
-				id: fact.id,
-				n: i + 1,
-				kind: fact.kind,
-				text: fact.text,
-			}));
+		return sendable(project, given ? undefined : device).map((fact, i) => ({
+			id: fact.id,
+			n: i + 1,
+			kind: fact.kind,
+			text: fact.text,
+		}));
 	};
 
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>

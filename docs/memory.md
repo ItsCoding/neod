@@ -252,8 +252,9 @@ what a fact replaced, with the date.
 - 20 quiet minutes after a conversation's last message, neod sends it to Anthropic (`api.anthropic.com`), with the API key of
   the Assistant, and stores the facts that come back. What goes: your messages and Claude's answers, commands (with the first
   500 characters of what they printed), file changes (the first 1,000 characters), and the facts neod already has for the
-  project. Secrets are removed on the computer, on neod when it arrives, and once more right before it is sent. A file that
-  was only read is not sent.
+  project. A fact that came from a computer is among them only while that computer's answer for the project is "Yes" or
+  "Only facts"; what you typed in neod always is. Secrets are removed on the computer, on neod when it arrives, and once more
+  right before it is sent. A file that was only read is not sent.
 - **Also from Assistant chats** (on by default with Draw facts): your messages and the answers of your chats. No tool result,
   attachment, context note or reasoning, and no answer that looked in Memory.
 - Only what ends after you switched it on. Older conversations of a project are drawn when you ask; the app first says how

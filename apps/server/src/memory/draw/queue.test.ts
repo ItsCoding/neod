@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	memoryAnswer,
 	memoryDevice,
+	memoryGrant,
 	memoryPending,
 	memoryProject,
 	memorySession,
@@ -734,5 +735,97 @@ describe("what a call is told is already known", () => {
 		await s.quiet();
 		expect(sender).toBe("dev1");
 		expect(s.calls[0]?.known).toEqual([]);
+	});
+
+	/** Another computer in p1 that answered this, one folder each. dev1 may see what others sent. */
+	function other(
+		device: string,
+		answers: ("yes" | "facts" | "no" | "later")[],
+	) {
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: device,
+				name: device,
+				platform: "linux",
+				tokenId: `tok-${device}`,
+				createdAt: NOW,
+			})
+			.run();
+		for (const [i, answer] of answers.entries())
+			h.db
+				.insert(memoryAnswer)
+				.values({
+					projectId: "p1",
+					deviceId: device,
+					localId: `${device}-${i}`,
+					answer,
+				})
+				.run();
+		h.db
+			.insert(memoryGrant)
+			.values({ deviceId: "dev1", projectId: "p1" })
+			.onConflictDoNothing()
+			.run();
+	}
+	const stored = (
+		s: ReturnType<typeof setup>,
+		text: string,
+		device?: string,
+		at = NOW,
+	) =>
+		s.facts.add({
+			project: "p1",
+			kind: "decision",
+			text,
+			level: "said",
+			origin: "command",
+			source: { type: "none", ...(device ? { device } : {}) },
+			happenedAt: at,
+		});
+
+	test("a fact of a computer that no longer says yes or only facts is left out; the owner's stays", async () => {
+		const s = setup();
+		await s.session("p1", [row("u1", "the gate is green")]);
+		other("says-yes", ["yes"]);
+		other("says-facts", ["facts"]);
+		other("says-no", ["no"]);
+		other("says-later", ["later"]);
+		other("says-both", ["yes", "no"]);
+		other("says-nothing", []);
+		for (const device of [
+			"says-yes",
+			"says-facts",
+			"says-no",
+			"says-later",
+			"says-both",
+			"says-nothing",
+		])
+			stored(s, `the computer that ${device}`, device);
+		stored(s, "typed in neod");
+
+		await s.quiet();
+
+		expect(s.calls[0]?.known.map((fact) => fact.text).sort()).toEqual([
+			"the computer that says-facts",
+			"the computer that says-yes",
+			"typed in neod",
+		]);
+		// numbered as sent: what a call says it replaces is looked up by this number
+		expect(s.calls[0]?.known.map((fact) => fact.n)).toEqual([1, 2, 3]);
+	});
+
+	test("facts that stay home take none of the places of the others", async () => {
+		const s = setup();
+		await s.session("p1", [row("u1", "the gate is green")]);
+		other("says-no", ["no"]);
+		stored(s, "typed in neod long ago", undefined, NOW - HOUR);
+		for (let i = 0; i < 250; i++) stored(s, `kept at home ${i}`, "says-no");
+
+		await s.quiet();
+
+		expect(s.calls[0]?.known.map((fact) => fact.text)).toEqual([
+			"typed in neod long ago",
+		]);
 	});
 });
