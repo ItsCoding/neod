@@ -43,7 +43,7 @@ describe("the sign-in sentences", () => {
 			"If a press does nothing, another device asked too: use the command.",
 		);
 		expect(APPROVAL_BUSY).toBe(
-			"Another device is waiting for approval. Try again in two minutes.",
+			"Another browser is waiting for approval. Try again in a few minutes.",
 		);
 		expect(APPROVAL_TIMEOUT).toBe("The approval timed out. Sign in again.");
 		expect(CONFIRM_MESSAGE).toBe("Confirm with your password and code.");

@@ -68,8 +68,9 @@ test.describe("on the LAN", () => {
 		// The wait says which button, and how long it takes.
 		await expect(second.getByText(PRESS_BUTTON)).toBeVisible();
 		await expect(second.getByText(RUN_CLI)).toBeVisible();
+		// five minutes where the owner's devices can approve too
 		await expect(second.getByTestId("approval-countdown")).toHaveText(
-			/^[01]:\d\d$/,
+			/^[0-4]:\d\d$/,
 		);
 		await expect(second).toHaveURL(/\/login$/);
 

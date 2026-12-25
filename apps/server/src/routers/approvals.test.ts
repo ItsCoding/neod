@@ -47,7 +47,9 @@ function openPolicy() {
 async function setup() {
 	const db = openDb(":memory:");
 	runMigrations(db);
-	cleanup.push(() => db.$client.close());
+	cleanup.push(() => {
+		db.$client.close();
+	});
 	const clock = { now: T0 };
 	const auth = createAuth(db, { now: () => clock.now });
 	await auth.setupWithToken(issueSetupToken(db, T0), PASSWORD);
@@ -360,10 +362,7 @@ describe("the code", () => {
 				version: "9.9.9",
 				cookieSecure: "false",
 			},
-			logger: {
-				level: "trace",
-				stream: { write: (line: string) => lines.push(line) },
-			},
+			logger: { stream: { write: (line: string) => lines.push(line) } },
 		});
 		cleanup.push(async () => {
 			await app.close();
@@ -473,10 +472,12 @@ describe("live updates", () => {
 			controller.abort();
 			await feed.return?.(undefined);
 		});
-		expect((await feed.next()).value.requests).toEqual([]);
+		expect((await feed.next()).value).toMatchObject({ requests: [] });
 		const next = feed.next();
 		const asked = t.ask();
-		expect((await next).value.requests).toMatchObject([{ id: asked.id }]);
+		expect((await next).value).toMatchObject({
+			requests: [{ id: asked.id }],
+		});
 		const after = feed.next();
 		t.auth.devices.approve("cli", asked.code);
 		expect((await after).value).toMatchObject({

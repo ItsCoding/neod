@@ -86,7 +86,9 @@ const smtp: SmtpInput = {
 function rig() {
 	const db = openDb(":memory:");
 	runMigrations(db);
-	cleanup.push(() => db.$client.close());
+	cleanup.push(() => {
+		db.$client.close();
+	});
 	const now = { t: T0 };
 	const clock = () => now.t;
 	const auth = createAuth(db, { now: clock });
