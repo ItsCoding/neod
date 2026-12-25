@@ -6,23 +6,27 @@ import { chatRows } from "./draw/chats.js";
 import type { Facts } from "./facts/store.js";
 import type { IndexDocs } from "./index/indexer.js";
 import type { IndexRow } from "./index/protocol.js";
+import type { Pages } from "./pages/store.js";
 import type { RunningNotes } from "./running/store.js";
 
-// The facts, Assistant chats, running notes and summaries as the search index takes them: each is one session of its own. All
-// facts stand in one project of the index and all chats in another; no computer's search holds either. The notes and
-// summaries of a project stand in a project of the index beside its conversations, with the computer whose session it was, so
-// that a search of them can be held to what that computer may see. A conversation's search asks for the projects of
-// conversations only.
+// The facts, Assistant chats, running notes, summaries and page paragraphs as the search index takes them: each is one session
+// of its own. All facts stand in one project of the index, all chats in another and all paragraphs in a third; no computer's
+// search holds any of them. The notes and summaries of a project stand in a project of the index beside its conversations,
+// with the computer whose session it was, so that a search of them can be held to what that computer may see. A conversation's
+// search asks for the projects of conversations only.
 
 export const FACT_DOCS = "_facts";
 export const CHAT_DOCS = "_assistant";
+/** The paragraphs neod wrote on pages, one session each. Only the owner's searches ask for them. */
+export const PAGE_DOCS = "_pages";
 export const factDoc = (id: string) => `fact_${id}`;
 export const chatDoc = (id: string) => `chat_${id}`;
 export const noteDoc = (id: string) => `note_${id}`;
 export const summaryDoc = (id: string) => `summary_${id}`;
+export const pageDoc = (id: string) => `page_${id}`;
 /** The project of the index that holds the notes and summaries of one project. */
 export const notesDocs = (project: string) => `_notes-${project}`;
-/** The id of the fact, chat, note or summary a session of the index stands for. */
+/** The id of the fact, chat, note, summary or paragraph a session of the index stands for. */
 export const docId = (session: string) =>
 	session.slice(session.indexOf("_") + 1);
 
@@ -40,8 +44,10 @@ export function createIndexDocs(deps: {
 	db: Db;
 	facts: Pick<Facts, "get">;
 	running: Pick<RunningNotes, "refs" | "get" | "summary">;
+	/** neod's paragraphs that are true now; absent while Notes is off. */
+	pages?: Pick<Pages, "paragraphs" | "paragraph">;
 }): IndexDocs {
-	const { db, facts, running } = deps;
+	const { db, facts, running, pages } = deps;
 	const one = (
 		id: string,
 		kind: IndexRow["kind"],
@@ -92,11 +98,22 @@ export function createIndexDocs(deps: {
 					})),
 				...notes.map(written(noteDoc)),
 				...summaries.map(written(summaryDoc)),
+				...(pages?.paragraphs({}) ?? []).map((p) => ({
+					session: pageDoc(p.id),
+					project: PAGE_DOCS,
+					version: seconds(p.changedAt),
+				})),
 			];
 		},
 		read(session) {
 			const id = docId(session);
 			if (session.startsWith("chat_")) return chatRows(db, id, 0);
+			if (session.startsWith("page_")) {
+				const paragraph = pages?.paragraph(id);
+				return paragraph
+					? one(paragraph.id, "page", paragraph.changedAt, paragraph.text)
+					: [];
+			}
 			if (session.startsWith("note_")) {
 				const note = running.get(id);
 				return note ? one(note.id, "note", note.at, noteText(note)) : [];

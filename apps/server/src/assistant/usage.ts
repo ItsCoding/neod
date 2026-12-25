@@ -99,6 +99,14 @@ export function costMicros(model: string, usage: TokenUsage): number {
 	return Math.ceil(total / 1000);
 }
 
+/**
+ * The cost of one request of a Message Batch: half of `costMicros`, on every kind of token (Claude Platform docs, "Batch
+ * processing", read on 2026-12-25), rounded up.
+ */
+export function batchCostMicros(model: string, usage: TokenUsage): number {
+	return Math.ceil(costMicros(model, usage) / 2);
+}
+
 const count = (value: unknown): number =>
 	typeof value === "number" && Number.isFinite(value) && value > 0
 		? Math.floor(value)
@@ -277,6 +285,8 @@ export interface UsageWarning {
 	limitMicros: number;
 }
 
+export type UsageSource = "chat" | "maintenance" | "memory" | "pages";
+
 export interface Usage {
 	/**
 	 * Stores one usage row for a model call and adds its cost to the chat's `cost_micros`, in one transaction. An unknown model
@@ -304,10 +314,19 @@ export interface Usage {
 		usage: TokenUsage,
 		runId?: string | null,
 	): { costMicros: number };
+	/**
+	 * Stores the usage row of one request of a batch that wrote Memory's pages (`source` `pages`, no chat) and returns its
+	 * cost, at the batch price.
+	 */
+	recordPages(
+		model: string,
+		usage: TokenUsage,
+		runId: string,
+	): { costMicros: number };
 	/** What the month so far (UTC) has cost, over every chat and every source. */
 	monthMicros(): number;
-	/** What the month so far (UTC) has cost for one source (`chat`, `maintenance` or `memory`). */
-	sourceMonthMicros(source: "chat" | "maintenance" | "memory"): number;
+	/** What the month so far (UTC) has cost for one source (`chat`, `maintenance`, `memory` or `pages`). */
+	sourceMonthMicros(source: UsageSource): number;
 	/** What one chat has cost; 0 for an unknown chat. */
 	chatMicros(chatId: string): number;
 	/** The limits that are reached, for the chat (when given) and the month. Advice only: nothing is ever blocked. */
@@ -334,9 +353,7 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 			.from(assistantUsage)
 			.where(gte(assistantUsage.createdAt, monthStart(clock())))
 			.get()?.total ?? 0;
-	const sourceMonthMicros = (
-		source: "chat" | "maintenance" | "memory",
-	): number =>
+	const sourceMonthMicros = (source: UsageSource): number =>
 		db
 			.select({
 				total: sql<number>`coalesce(sum(${assistantUsage.costMicros}), 0)`,
@@ -351,7 +368,7 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 			.get()?.total ?? 0;
 	/** The row of a call that belongs to no chat. */
 	const alone = (
-		source: "maintenance" | "memory",
+		source: Exclude<UsageSource, "chat">,
 		model: string,
 		usage: TokenUsage,
 		cost: number,
@@ -385,6 +402,9 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 		recordMemory(model, usage, runId = null) {
 			const cost = costMicros(model, usage);
 			return alone("memory", model, usage, cost, runId);
+		},
+		recordPages(model, usage, runId) {
+			return alone("pages", model, usage, batchCostMicros(model, usage), runId);
 		},
 		sourceMonthMicros,
 		record(chatId, model, usage, runId = null) {

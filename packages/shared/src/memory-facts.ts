@@ -193,6 +193,22 @@ const FoundFact = MemoryFact.extend({
 
 /** The app's search: the conversations, and for the owner alone the facts and Assistant chats that match. */
 export const MemoryAppSearchReply = MemorySearchReply.extend({
+	/** Pages neod wrote, for the owner alone: the best paragraph of each. */
+	pages: z
+		.array(
+			z.strictObject({
+				page: MemoryId,
+				noteId: z.string(),
+				title: z.string().nullable(),
+				/** A paragraph is no row of a conversation: its text and what to mark in it, no address. */
+				best: z.strictObject({
+					text: z.string(),
+					marks: z.array(z.tuple([At, At])).max(200),
+				}),
+			}),
+		)
+		.max(10)
+		.optional(),
 	/** How many there are in all; `facts` and `chats` hold the best of them. */
 	factsTotal: z.number().int().nonnegative().optional(),
 	chatsTotal: z.number().int().nonnegative().optional(),

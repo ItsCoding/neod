@@ -1,26 +1,36 @@
 // Live collaboration of one note: a Yjs provider for neo's sync socket `GET /ws/notes/<noteId>`
 // (docs/superpowers/specs/notes-N1-as-built.md). The wire format is y-websocket's: every message starts with a varuint
-// (0 sync, 1 awareness, 3 query awareness). This provider adds what the editor needs on top: reconnects with a growing
+// (0 sync, 1 awareness, 3 query awareness, and neod's own 4: whether changes are taken). This provider adds what the editor needs on top: reconnects with a growing
 // delay, a state for the banner, and the server's close codes (signed out, page gone, too big) which end the retrying.
 //
 // Plate's `YjsPlugin` builds providers from a registered type, so `registerNotesProvider()` registers `NotesProvider`
 // under the type "notes". The document keeps every local edit in memory while the socket is down; the state-vector exchange
 // of the next connection merges both sides.
-import { NOTES_CLOSE } from "@neo/shared";
+import { NOTES_ACCESS_MESSAGE, NOTES_CLOSE } from "@neo/shared";
 import { registerProviderType, type UnifiedProvider } from "@platejs/yjs";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+/** How long a question may stay without any answer before the connection is taken to be dead, and made anew. */
+const ANSWER_MS = 8_000;
+/** The same for the question asked after waking up: it is asked because the connection is in doubt. */
+const PROBE_MS = 3_000;
+/** The server ignores a question that follows another within a second. */
+const ASK_GAP_MS = 1_100;
+
 const MESSAGE_QUERY_AWARENESS = 3;
 
 /** What the banner shows. `gone`, `signed-out` and `too-big` are final: the provider stops trying. */
 export type CollabState =
 	"connecting" | "synced" | "offline" | "gone" | "signed-out" | "too-big";
+
+/** What the status line says of a page: its connection, or that something typed is not confirmed. */
+export type LiveState = CollabState | "unconfirmed";
 
 /** The part of `WebSocket` the provider uses (tests pass a fake). */
 export interface SocketLike {
@@ -31,6 +41,7 @@ export interface SocketLike {
 	onclose: ((event: { code: number }) => void) | null;
 	onerror: ((event: unknown) => void) | null;
 	send(data: Uint8Array): void;
+	readonly bufferedAmount?: number;
 	close(code?: number): void;
 }
 
@@ -55,6 +66,20 @@ export type NotesProviderOptions = {
 	createSocket?: (url: string) => SocketLike;
 	backoff?: Backoff;
 	random?: () => number;
+	/** Hands over how to ask the server what it holds; the answer comes as `onHeld`. */
+	connected?: (ask: () => void) => void;
+	/** The server holds everything that is in the document. */
+	onHeld?: () => void;
+	/** The server has what was typed before the last question; `newer`: more was typed since. */
+	onAnswer?: (newer: boolean) => void;
+	/** The server says that it drops this client's changes (false), or takes them again (true). */
+	onAccess?: (may: boolean) => void;
+	/** What the server says it has: its whole state vector (`all`), or how far the changes it sent go. */
+	serverHas?: (
+		vector: Map<number, number>,
+		all: boolean,
+		deleted?: Map<number, { clock: number; len: number }[]>,
+	) => void;
 };
 
 type Handlers = {
@@ -73,6 +98,50 @@ export function notesSocketUrl(
 ): string {
 	const scheme = loc.protocol === "https:" ? "wss:" : "ws:";
 	return `${scheme}//${loc.host}/ws/notes/${noteId}`;
+}
+
+/** The payload of a sync message. */
+function secondOf(message: Uint8Array): Uint8Array {
+	const decoder = decoding.createDecoder(message);
+	decoding.readVarUint(decoder);
+	decoding.readVarUint(decoder);
+	return decoding.readVarUint8Array(decoder);
+}
+
+/** Whether an answer to "what do you have beyond all but the last change of each writer" covers all that is in `doc`. */
+export function serverHolds(doc: Y.Doc, answer: Uint8Array): boolean {
+	const theirs = Y.decodeUpdate(answer);
+	const ends = new Map<number, number>();
+	for (const struct of theirs.structs) {
+		if (struct instanceof Y.Skip) continue;
+		const { client, clock } = struct.id;
+		ends.set(client, Math.max(ends.get(client) ?? 0, clock + struct.length));
+	}
+	const clocks = Y.decodeStateVector(Y.encodeStateVector(doc));
+	for (const [client, clock] of clocks) {
+		if ((ends.get(client) ?? 0) < clock) return false;
+	}
+	// Deletions do not move a clock: each one here must be in the server's list. Both lists are walked once, side by side:
+	// a page with a long past has tens of thousands of them, and this is asked after every pause in typing.
+	const mine = Y.createDeleteSetFromStructStore(doc.store);
+	for (const [client, items] of mine.clients) {
+		const held = [...(theirs.ds.clients.get(client) ?? [])].sort(
+			(a, b) => a.clock - b.clock,
+		);
+		let next = 0;
+		// how far the server's ranges that start at or before the place looked at reach
+		let to = 0;
+		for (const item of items) {
+			for (
+				let range = held[next];
+				range && range.clock <= Math.max(item.clock, to);
+				range = held[++next]
+			)
+				to = Math.max(to, range.clock + range.len);
+			if (to < item.clock + item.len) return false;
+		}
+	}
+	return true;
 }
 
 export class NotesProvider implements UnifiedProvider {
@@ -95,6 +164,16 @@ export class NotesProvider implements UnifiedProvider {
 	 * it would depend on data the server does not have yet.
 	 */
 	#answered = false;
+	/** A question about what the server holds is waiting for its answer. */
+	#asked = false;
+	/** How far this document's own writing went when the unanswered question was asked. */
+	#askedClock = 0;
+	#askedAt = 0;
+	#askLater: ReturnType<typeof setTimeout> | null = null;
+	/** Runs until the server says anything at all. */
+	#deadline: ReturnType<typeof setTimeout> | null = null;
+	/** The server said that it drops this socket's changes. */
+	#noChanges = false;
 	#state: CollabState = "connecting";
 
 	constructor({
@@ -116,7 +195,9 @@ export class NotesProvider implements UnifiedProvider {
 		this.awareness.on("update", this.#onAwarenessUpdate);
 		if (typeof window !== "undefined") {
 			window.addEventListener("online", this.#onOnline);
+			document.addEventListener("visibilitychange", this.#onWake);
 		}
+		options.connected?.(this.#ask);
 	}
 
 	get isConnected() {
@@ -157,6 +238,7 @@ export class NotesProvider implements UnifiedProvider {
 		this.awareness.off("update", this.#onAwarenessUpdate);
 		if (typeof window !== "undefined") {
 			window.removeEventListener("online", this.#onOnline);
+			document.removeEventListener("visibilitychange", this.#onWake);
 		}
 	};
 
@@ -203,6 +285,11 @@ export class NotesProvider implements UnifiedProvider {
 		const wasConnected = this.#connected;
 		this.#connected = false;
 		this.#answered = false;
+		this.#asked = false;
+		this.#noChanges = false;
+		this.#answeredInTime();
+		if (this.#askLater !== null) clearTimeout(this.#askLater);
+		this.#askLater = null;
 		this.#setSynced(false);
 		// The other devices' cursors are only valid while we hear from them.
 		const others = Array.from(this.awareness.getStates().keys()).filter(
@@ -232,6 +319,7 @@ export class NotesProvider implements UnifiedProvider {
 		socket.onopen = () => {
 			if (this.#socket !== socket) return;
 			this.#connected = true;
+			this.#askedAt = Date.now();
 			this.#handlers.onConnect?.();
 			this.#send(
 				this.#syncMessage((encoder) =>
@@ -247,6 +335,7 @@ export class NotesProvider implements UnifiedProvider {
 			if (this.#socket !== socket) return;
 			const data = event.data;
 			if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return;
+			this.#answeredInTime();
 			try {
 				this.#receive(
 					data instanceof ArrayBuffer
@@ -303,12 +392,51 @@ export class NotesProvider implements UnifiedProvider {
 	}
 
 	#onOnline = () => {
-		// The network is back: do not wait for the rest of the delay.
-		if (!this.#want || this.#destroyed || this.#socket || this.#isFinal())
+		if (!this.#want || this.#destroyed || this.#isFinal()) return;
+		// The socket may be one of the network before: ask, and do not wait for it to notice.
+		if (this.#socket) {
+			this.#ask(PROBE_MS);
 			return;
+		}
+		// The network is back: do not wait for the rest of the delay.
 		this.#clearTimer();
 		this.#open();
 	};
+
+	/** The window is looked at again, maybe after the computer slept. */
+	#onWake = () => {
+		if (document.visibilityState === "visible") this.#onOnline();
+	};
+
+	#answeredInTime() {
+		if (this.#deadline !== null) clearTimeout(this.#deadline);
+		this.#deadline = null;
+	}
+
+	#expect(within: number, waiting = Number.POSITIVE_INFINITY) {
+		if (within === PROBE_MS) this.#answeredInTime();
+		if (this.#deadline !== null) return;
+		this.#deadline = setTimeout(() => {
+			this.#deadline = null;
+			const left = this.#socket?.bufferedAmount ?? 0;
+			// Still busy sending something large: the question is behind it.
+			if (left > 0 && left < waiting) {
+				this.#expect(within, left);
+				return;
+			}
+			this.#reopen("offline");
+		}, within);
+	}
+
+	/** Drops this socket and makes another at once. */
+	#reopen(state: CollabState) {
+		if (!this.#want || this.#destroyed) return;
+		this.#closeSocket(1000);
+		this.#clearTimer();
+		this.#attempt = Math.max(this.#attempt, 1);
+		this.#setState(state);
+		this.#open();
+	}
 
 	#send(message: Uint8Array) {
 		const socket = this.#socket;
@@ -339,6 +467,13 @@ export class NotesProvider implements UnifiedProvider {
 			case MESSAGE_SYNC: {
 				const encoder = encoding.createEncoder();
 				encoding.writeVarUint(encoder, MESSAGE_SYNC);
+				this.#note(message);
+				// A copy of the answer, before it is read away.
+				const answer =
+					this.#asked &&
+					decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2
+						? secondOf(message)
+						: null;
 				const syncType = syncProtocol.readSyncMessage(
 					decoder,
 					encoder,
@@ -355,6 +490,22 @@ export class NotesProvider implements UnifiedProvider {
 					this.#setSynced(true);
 					this.#setState("synced");
 				}
+				if (answer) {
+					this.#asked = false;
+					const mine = Y.getState(this.document.store, this.document.clientID);
+					const { structs } = Y.decodeUpdate(answer);
+					// Whether it has what was typed before the question.
+					if (
+						this.#askedClock === 0 ||
+						structs.some(
+							(s) =>
+								s.id.client === this.document.clientID &&
+								s.id.clock + s.length >= this.#askedClock,
+						)
+					)
+						this.#options.onAnswer?.(mine > this.#askedClock);
+					if (serverHolds(this.document, answer)) this.#options.onHeld?.();
+				}
 				break;
 			}
 			case MESSAGE_AWARENESS:
@@ -364,6 +515,15 @@ export class NotesProvider implements UnifiedProvider {
 					this,
 				);
 				break;
+			case NOTES_ACCESS_MESSAGE: {
+				const may = decoding.readVarUint(decoder) === 1;
+				if (may === !this.#noChanges) break;
+				this.#noChanges = !may;
+				this.#options.onAccess?.(may);
+				// The first exchange of a new connection carries everything that was dropped on this one.
+				if (may) this.#reopen("connecting");
+				break;
+			}
 			case MESSAGE_QUERY_AWARENESS:
 				this.#send(
 					this.#awarenessMessage(Array.from(this.awareness.getStates().keys())),
@@ -373,6 +533,76 @@ export class NotesProvider implements UnifiedProvider {
 			// An unknown type is ignored (the server never sends one).
 		}
 	}
+
+	/** Tells what a sync message of the server says about what it has, before the message takes effect. */
+	#note(message: Uint8Array) {
+		if (!this.#options.serverHas) return;
+		const decoder = decoding.createDecoder(message);
+		decoding.readVarUint(decoder);
+		const type = decoding.readVarUint(decoder);
+		const payload = decoding.readVarUint8Array(decoder);
+		if (type === syncProtocol.messageYjsSyncStep1) {
+			const states = decoding.createDecoder(payload);
+			const vector = new Map<number, number>();
+			for (let n = decoding.readVarUint(states); n > 0; n--) {
+				const client = decoding.readVarUint(states);
+				vector.set(client, decoding.readVarUint(states));
+			}
+			this.#options.serverHas(vector, true);
+			return;
+		}
+		const ends = new Map<number, number>();
+		const end = (client: number, clock: number) =>
+			ends.set(client, Math.max(ends.get(client) ?? 0, clock));
+		const { structs, ds } = Y.decodeUpdate(payload);
+		for (const struct of structs) {
+			if (struct instanceof Y.Skip) continue;
+			end(struct.id.client, struct.id.clock + struct.length);
+		}
+		// What it says is deleted, it has had: it never keeps a deletion of something it does not know.
+		for (const [client, items] of ds.clients)
+			for (const item of items) end(client, item.clock + item.len);
+		this.#options.serverHas(ends, false, ds.clients);
+	}
+
+	/**
+	 * A sync step 1 that claims to lack the last change of every writer: the server's step 2 then carries it when it has it,
+	 * and its list of deletions, so that "it holds it" is read from what it says and not from what was sent to it.
+	 */
+	#ask = (within = ANSWER_MS) => {
+		if (!this.#synced) return;
+		// (a clock that was set back must not hold the question up)
+		const since = Math.abs(Date.now() - this.#askedAt);
+		if (since < ASK_GAP_MS) {
+			this.#askLater ??= setTimeout(() => {
+				this.#askLater = null;
+				this.#ask(within);
+			}, ASK_GAP_MS - since);
+			return;
+		}
+		this.#askedAt = Date.now();
+		if (!this.#asked)
+			this.#askedClock = Y.getState(
+				this.document.store,
+				this.document.clientID,
+			);
+		const clocks = Y.decodeStateVector(Y.encodeStateVector(this.document));
+		const vector = encoding.createEncoder();
+		encoding.writeVarUint(vector, clocks.size);
+		for (const [client, clock] of clocks) {
+			encoding.writeVarUint(vector, client);
+			encoding.writeVarUint(vector, Math.max(0, clock - 1));
+		}
+		this.#asked = true;
+		// Before it is sent: the answer ends the wait.
+		this.#expect(within);
+		this.#send(
+			this.#syncMessage((encoder) => {
+				encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+				encoding.writeVarUint8Array(encoder, encoding.toUint8Array(vector));
+			}),
+		);
+	};
 
 	#onDocUpdate = (update: Uint8Array, origin: unknown) => {
 		if (origin === this || !this.#answered) return;

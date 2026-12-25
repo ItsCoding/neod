@@ -35,6 +35,7 @@ import {
 	MemoryNoteUsage,
 	MemoryNoteUsageRequest,
 	MemoryOverview,
+	MemoryPageChoice,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
 	MemoryReceiving,
@@ -65,6 +66,10 @@ import {
 	criticalStep,
 	router,
 } from "../trpc.js";
+import { memoryPagesRoutes } from "./memory-pages.js";
+
+// what `memory-pages.ts` builds its calls with: the same gate, the same audit
+export type { audit, memoryOf, panelOnly };
 
 // The Memory app's calls. Everything here is the owner's: a token session is refused before anything else. What opens more
 // (a computer's view, receiving), exports or deletes for good asks for the password. No call puts a conversation's text into
@@ -176,10 +181,11 @@ const projects = router({
 	// critical: the whole project goes, its name and answers too
 	forget: panelOnly
 		.use(criticalStep)
-		.input(Project)
+		.input(Project.extend(MemoryPageChoice.shape))
 		.mutation(async ({ ctx, input }) => {
-			await memoryOf(ctx).removal.forget(input.project);
-			audit(ctx, "memory.project.forget", input.project);
+			const { project, ...choice } = input;
+			await memoryOf(ctx).removal.forget(project, choice);
+			audit(ctx, "memory.project.forget", project);
 		}),
 });
 
@@ -761,6 +767,8 @@ export const memoryRouter = router({
 	facts,
 	draw,
 	imports,
+	// pages, their writing and the map
+	...memoryPagesRoutes({ owner: panelOnly, memoryOf, audit }),
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */
 		get: panelOnly

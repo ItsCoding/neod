@@ -1,6 +1,6 @@
 import { MemoryKind, type Passage } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -13,13 +13,28 @@ import { trpcClient } from "@/lib/trpc";
 import { AddComputerDialog } from "./AddComputerDialog";
 import { FilterChip } from "./filter-chip";
 import { MemoryFrame } from "./MemoryFrame";
-import { matchCount, nameOf, numberOf, plural, type TimeFilter } from "./model";
+import { mapSource } from "./map/source";
+import { useMapView } from "./map/store";
+import { usePhone } from "./map/use-map";
+import {
+	matchCount,
+	nameOf,
+	numberOf,
+	plural,
+	TIME_OPTIONS,
+	type TimeFilter,
+} from "./model";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
 import { SearchExtras } from "./SearchExtras";
 import { SafeText, visible } from "./safe-text";
 import { type Filters, NO_FILTERS, setSearch, useSearch } from "./search-store";
 import { setTimeline } from "./timeline-store";
 import { isNotReady, isNotRunning, useSearchResults } from "./use-search";
+
+// loaded only where there is a map to draw
+const SearchGraph = lazy(() =>
+	import("./map/SearchGraph").then((m) => ({ default: m.SearchGraph })),
+);
 
 export const KINDS: Record<
 	Exclude<MemoryKind, "read">,
@@ -32,13 +47,6 @@ export const KINDS: Record<
 };
 const kindOf = (kind: MemoryKind) =>
 	kind === "read" ? { label: "File read", icon: "eye" as const } : KINDS[kind];
-
-const TIMES: Record<TimeFilter, string> = {
-	"": "Any time",
-	"7": "Last 7 days",
-	"30": "Last 30 days",
-	"365": "Last 12 months",
-};
 
 const EXAMPLES = [
 	"caddy reload",
@@ -77,9 +85,7 @@ function FilterChips() {
 			/>
 			<FilterChip
 				value={filters.days}
-				options={Object.entries(TIMES).sort(
-					([a], [b]) => Number(a) - Number(b),
-				)}
+				options={TIME_OPTIONS}
 				onPick={(days) => set({ days: days as TimeFilter })}
 			/>
 			<FilterChip
@@ -331,6 +337,7 @@ function Conversations({
 						<div className="mm-group" key={conversation.session}>
 							<a
 								className="mm-hit"
+								data-map-id={conversation.session}
 								href={hrefOf(conversation.session, conversation.best)}
 							>
 								<div className="mm-hit-title">
@@ -403,6 +410,10 @@ export function SearchPage() {
 	// a conversation opened from here leads back here
 	useEffect(() => setTimeline({ origin: "search" }), []);
 	const data = overview.data;
+	const phone = usePhone();
+	const { graphHidden } = useMapView();
+	// the graph beside the results, once neod serves a map and there is something on it
+	const useMap = (data?.sessions ?? 0) > 0 ? mapSource : null;
 
 	let body: React.ReactNode;
 	if (data === undefined)
@@ -452,7 +463,12 @@ export function SearchPage() {
 	else body = <Results />;
 
 	return (
-		<MemoryFrame section="search" title="Search" narrow>
+		<MemoryFrame
+			section="search"
+			title="Search"
+			narrow={!useMap || phone || graphHidden}
+			fill={!!useMap && !phone && !graphHidden}
+		>
 			<label className="mm-search">
 				<Icon name="search" />
 				<input
@@ -468,7 +484,15 @@ export function SearchPage() {
 				/>
 			</label>
 			<FilterChips />
-			<div aria-live="polite">{body}</div>
+			{useMap ? (
+				<Suspense fallback={<div aria-live="polite">{body}</div>}>
+					<SearchGraph useMap={useMap}>
+						<div aria-live="polite">{body}</div>
+					</SearchGraph>
+				</Suspense>
+			) : (
+				<div aria-live="polite">{body}</div>
+			)}
 			{adding ? <AddComputerDialog onClose={() => setAdding(false)} /> : null}
 		</MemoryFrame>
 	);

@@ -4,6 +4,7 @@ import {
 	importSourceOf,
 	type MemoryFact,
 	type MemoryKeepMonths,
+	type MemoryPage,
 } from "@neo/shared";
 import { asc, gt } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -63,6 +64,11 @@ export function createExport(deps: {
 	facts?: Pick<Facts, "list">;
 	/** Running notes and the summaries of sessions, as a model wrote them. */
 	running?: Pick<RunningNotes, "all">;
+	/** Memory's written pages; absent while Notes is off. */
+	pages?: {
+		rows(): { id: string }[];
+		read(id: string): MemoryPage | null;
+	};
 }): MemoryExport {
 	const { db, raw, places, clock } = deps;
 	const tickets = new Tickets<true>({ clock });
@@ -216,6 +222,22 @@ export function createExport(deps: {
 							version: 1,
 							writtenBy: "a model, from earlier conversations",
 							...deps.running.all(),
+						}),
+					};
+				const written = deps.pages;
+				if (written)
+					yield {
+						name: "memory/pages.json",
+						mtime: now,
+						// neod's paragraphs; what the owner wrote on a page is a note
+						body: json({
+							version: 1,
+							pages: written.rows().flatMap((row) => {
+								const page = written.read(row.id);
+								if (!page) return [];
+								const { flags: _, removed: __, version: ___, ...kept } = page;
+								return [kept];
+							}),
 						}),
 					};
 				for (const session of sessions)

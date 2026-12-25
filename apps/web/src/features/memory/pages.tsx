@@ -34,6 +34,10 @@ const Storage = lazyRouteComponent(
 );
 const Facts = lazyRouteComponent(() => import("./FactsPage"), "FactsPage");
 const Fact = lazyRouteComponent(() => import("./FactPage"), "FactPage");
+const MemoryMapScreen = lazyRouteComponent(
+	() => import("./map/MapPage"),
+	"MapPage",
+);
 
 /** The row number of a conversation's address; anything else opens it at the start. */
 const rowOf = (at: string) => (/^[1-9][0-9]{0,8}$/.test(at) ? Number(at) : 0);
@@ -85,6 +89,8 @@ export const memoryPages: AnyPageDef[] = [
 		parent: () => "/memory/facts",
 		render: ({ params }) => <Fact key={params.id} id={params.id} />,
 	}),
+	// shown as an entry only once neod serves the map
+	page("/memory/map", "Map", () => <MemoryMapScreen />),
 	page("/memory/projects", "Projects", () => <Projects />),
 	definePage({
 		path: "/memory/projects/$id",

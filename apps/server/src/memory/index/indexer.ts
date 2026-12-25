@@ -55,7 +55,8 @@ export interface IndexDoc {
 	device?: string;
 }
 /** Conversations have random ids; these beginnings are no such id. */
-const isDoc = (session: string) => /^(?:fact|chat|note|summary)_/.test(session);
+const isDoc = (session: string) =>
+	/^(?:fact|chat|note|summary|page)_/.test(session);
 
 export interface Indexer {
 	/** A fact or a chat changed or went. */

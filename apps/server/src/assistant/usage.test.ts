@@ -4,6 +4,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { assistantChat } from "../db/schema.js";
 import {
+	batchCostMicros,
 	costMicros,
 	createUsage,
 	knownModel,
@@ -567,6 +568,43 @@ describe("createUsage, Memory's calls", () => {
 		expect(usage.sourceMonthMicros("memory")).toBe(3_000);
 		expect(usage.sourceMonthMicros("maintenance")).toBe(0);
 		expect(usage.monthMicros()).toBe(3_000);
+	});
+
+	test("a page request of a batch is half the price, also for cache tokens, and has a sum of its own", () => {
+		const { db, usage } = setup();
+		const counted = {
+			...none,
+			inputTokens: 1_000,
+			cacheWriteTokens: 1_000,
+			cacheReadTokens: 1_000,
+			outputTokens: 100,
+		};
+		// $2, $2.50, $0.10 and $10 a million, halved
+		expect(usage.recordPages("claude-sonnet-5-5", counted, "run1")).toEqual({
+			costMicros: 2_800,
+		});
+		expect(
+			db.$client
+				.prepare("select * from assistant_usage where source = 'pages'")
+				.get(),
+		).toMatchObject({ chat_id: null, run_id: "run1", cost_micros: 2_800 });
+		expect(usage.sourceMonthMicros("pages")).toBe(2_800);
+		expect(usage.sourceMonthMicros("memory")).toBe(0);
+		expect(usage.monthMicros()).toBe(2_800);
+	});
+
+	test("half a micro-dollar is rounded up, and the long tier of Haiku is halved too", () => {
+		expect(
+			batchCostMicros("claude-sonnet-5-5", { ...none, inputTokens: 1 }),
+		).toBe(1);
+		expect(
+			batchCostMicros("claude-haiku-5-5", {
+				...none,
+				inputTokens: 200_000,
+				outputTokens: 1_000,
+			}),
+		).toBe((200_000 * 0.5 + 1_000 * 2.5) / 2);
+		expect(() => batchCostMicros("unknown", none)).toThrow("no price");
 	});
 });
 

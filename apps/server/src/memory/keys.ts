@@ -4,6 +4,7 @@ import {
 	memoryFactKeyName,
 	memoryKeyName,
 	memoryNoteKeyName,
+	memoryPageKeyName,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 
@@ -58,3 +59,7 @@ export const createNoteKeys = (secrets: Secrets): ProjectKeys =>
 
 export const createFactKeys = (secrets: Secrets): FactKeys =>
 	keysAt<string | null>(secrets, memoryFactKeyName);
+
+/** The keys paragraphs of pages are sealed with: `memory/pages/<project>`. Every paragraph is of one project. */
+export const createPageKeys = (secrets: Secrets): ProjectKeys =>
+	keysAt<string>(secrets, memoryPageKeyName);

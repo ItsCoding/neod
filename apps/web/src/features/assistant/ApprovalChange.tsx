@@ -8,14 +8,20 @@ import { Button } from "@/components/ui/button";
 const FOLDED = 20;
 const KIND: Record<string, string> = { "+": "is-add", "-": "is-del" };
 
-export function ApprovalChange({ lines }: { lines: string[] }) {
+export function ApprovalChange({
+	lines,
+	heading = "The change",
+}: {
+	lines: string[];
+	heading?: string;
+}) {
 	const [open, setOpen] = useState(false);
 	const shown = open ? lines : lines.slice(0, FOLDED);
 	return (
 		<div className="asst-sh asst-ch">
 			<div className="asst-sh-h">
 				<Icon name="edit" />
-				The change
+				{heading}
 			</div>
 			{lines.length === 0 ? (
 				<div className="asst-ch-none">No line changes.</div>

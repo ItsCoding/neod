@@ -23,8 +23,10 @@ import {
 } from "@neo/shared";
 import {
 	and,
+	asc,
 	desc,
 	eq,
+	gt,
 	gte,
 	inArray,
 	isNotNull,
@@ -112,6 +114,15 @@ export interface Facts {
 	get(id: string): { fact: MemoryFact; history: MemoryFact[] } | null;
 	/** Newest first. */
 	list(filter: FactFilter): { facts: MemoryFact[]; cursor?: string };
+	/**
+	 * The facts of a project that changed after a place, the oldest change first: what pages are written from. `at`: when the
+	 * fact was last changed. Every row comes, so that a reader gets past one that cannot be opened (`fact` null).
+	 */
+	changed(
+		project: string,
+		after: { at: number; id: string } | null,
+		limit: number,
+	): { id: string; at: number; fact: MemoryFact | null }[];
 	/** The owner's text: a new `owner` fact, the old one `replaced`. */
 	correct(id: string, text: string, kind?: MemoryFactKind): MemoryFact;
 	/** What a wrong fact had replaced is current again. */
@@ -951,6 +962,30 @@ export function createFacts(deps: FactsDeps): Facts {
 					? { cursor: `${last.happenedAt} ${last.id}` }
 					: {}),
 			};
+		},
+
+		changed(project, after, limit) {
+			return db
+				.select()
+				.from(memoryFact)
+				.where(
+					and(
+						eq(memoryFact.projectId, project),
+						after
+							? or(
+									gt(memoryFact.updatedAt, after.at),
+									and(
+										eq(memoryFact.updatedAt, after.at),
+										gt(memoryFact.id, after.id),
+									),
+								)
+							: undefined,
+					),
+				)
+				.orderBy(asc(memoryFact.updatedAt), asc(memoryFact.id))
+				.limit(limit)
+				.all()
+				.map((row) => ({ id: row.id, at: row.updatedAt, fact: toFact(row) }));
 		},
 
 		correct(id, text, kind) {

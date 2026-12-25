@@ -2,6 +2,7 @@ import { setImmediate as breathe } from "node:timers/promises";
 import {
 	type MemoryDelete,
 	type MemoryDeleteSize,
+	type MemoryPageChoice,
 	NeoError,
 } from "@neo/shared";
 import { and, count, eq, gt, inArray, lt, type SQL } from "drizzle-orm";
@@ -94,7 +95,7 @@ export interface Removal {
 	anyBefore(before: number): boolean;
 	deleteBefore(before: number): Promise<MemoryDeleteSize>;
 	/** The whole project: its name, answers, grants, conversations, files and key. */
-	forget(projectId: string): Promise<void>;
+	forget(projectId: string, choice?: MemoryPageChoice): Promise<void>;
 	/** Goes on with what was noted and did not happen: an interrupted deletion, files left on a share. */
 	finish(): Promise<void>;
 	/** Files of a deletion may still be there: `finish` tries them again. */
@@ -130,6 +131,11 @@ export function createRemoval(deps: {
 	agentFiles?: Pick<AgentFiles, "erase">;
 	/** Notes and summaries imported from claude-mem. */
 	imported?: Imported;
+	/** Memory's pages: how much of them goes with whole projects, and what is noted for them beside the deletion. */
+	pages?: {
+		size(projects: string[]): Partial<MemoryDeleteSize>;
+		records(projects: string[], choice: MemoryPageChoice): Decision[];
+	};
 }): Removal {
 	const { db, raw, decisions, clock, drawn } = deps;
 	const listeners = new Set<RemovalListener>();
@@ -371,12 +377,13 @@ export function createRemoval(deps: {
 		const before =
 			what.by === "age" ? monthsBefore(clock(), what.months) : undefined;
 		const imported = deps.imported?.going(what, list, before) ?? [];
+		const size = sizeWith(what, sizeOf(list, imported, facts.length));
 		note([
 			...noted(list),
 			...factRecords(facts),
 			...(deps.imported?.marks(imported) ?? []),
+			...pageRecords([...whole], what),
 		]);
-		const size = sizeOf(list, imported, facts.length);
 		deps.imported?.drop(imported);
 		// first: a conversation that goes takes with it what its facts are found by
 		await drawn?.remove(what, facts, {
@@ -389,6 +396,23 @@ export function createRemoval(deps: {
 
 	const projectOf = (id: string) =>
 		db.select().from(memoryProject).where(eq(memoryProject.id, id)).get();
+
+	/** With what of the pages goes, where whole projects do. */
+	function sizeWith(
+		what: MemoryDelete,
+		size: MemoryDeleteSize,
+	): MemoryDeleteSize {
+		const whole = [...wholeFolders(what)];
+		return whole.length > 0 && deps.pages
+			? { ...size, ...deps.pages.size(whole) }
+			: size;
+	}
+
+	const pageRecords = (projects: string[], choice: object): Decision[] => {
+		if (projects.length === 0 || !deps.pages) return [];
+		const { keepMine, takenToo } = choice as MemoryPageChoice;
+		return deps.pages.records(projects, { keepMine, takenToo });
+	};
 
 	/** Takes files of the shared folder; their names leave the database's old pages too. */
 	async function eraseFiles(what: AgentErasure) {
@@ -481,10 +505,13 @@ export function createRemoval(deps: {
 			const list = matching(what);
 			const before =
 				what.by === "age" ? monthsBefore(clock(), what.months) : undefined;
-			return sizeOf(
-				list,
-				deps.imported?.going(what, list, before) ?? [],
-				drawn?.matching(what).length ?? 0,
+			return sizeWith(
+				what,
+				sizeOf(
+					list,
+					deps.imported?.going(what, list, before) ?? [],
+					drawn?.matching(what).length ?? 0,
+				),
 			);
 		},
 		delete: (what) => {
@@ -520,7 +547,7 @@ export function createRemoval(deps: {
 		},
 		deleteBefore: (before) =>
 			alone(() => deleteOld(found(endedBefore(before)), before)),
-		forget: (projectId) => {
+		forget: (projectId, choice = {}) => {
 			for (const listener of asked) listener({ forget: projectId });
 			return alone(async () => {
 				if (!projectOf(projectId))
@@ -531,6 +558,8 @@ export function createRemoval(deps: {
 				const imported = deps.imported?.going(what, sessions) ?? [];
 				note([
 					...noted(sessions),
+					// before the project's own record, so that the choice is there whenever the deletion is
+					...pageRecords([projectId], choice),
 					{ kind: "project", id: projectId, at: clock() },
 					...factRecords(facts),
 					...(deps.imported?.marks(imported) ?? []),

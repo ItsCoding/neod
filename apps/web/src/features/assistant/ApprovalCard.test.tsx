@@ -76,6 +76,28 @@ describe("a card that says what changes", () => {
 		shown([]);
 		expect(screen.getByText("No line changes.")).toBeTruthy();
 	});
+
+	it("shows the change also when neod wrote lines for the card, under its own heading", () => {
+		render(
+			<ApprovalCard
+				view={view({
+					tool: "memory_page_write",
+					command: null,
+					title: "New page in Memory",
+					details: '{"paragraphs":[{"text":"the input"}]}',
+					lines: [{ label: "Page", text: "Shed" }],
+					change: ["+ The shed is green."],
+					heading: "The new page",
+				})}
+				access={{ kind: "actionable" }}
+				onAnswer={vi.fn()}
+			/>,
+		);
+		expect(screen.getByText("Shed")).toBeTruthy();
+		expect(screen.getByText("The new page")).toBeTruthy();
+		expect(lines()).toEqual(["+ The shed is green."]);
+		expect(document.body.textContent).not.toContain("the input");
+	});
 });
 
 describe("the approval card's buttons", () => {

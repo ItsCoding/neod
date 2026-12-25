@@ -55,6 +55,18 @@ describe("the status line", () => {
 		expect(within(line).getByText("Synced")).toBeTruthy();
 	});
 
+	it("says when something typed is not confirmed", () => {
+		render(
+			<StatusLine
+				failed={false}
+				live="unconfirmed"
+				now={0}
+				status={undefined}
+			/>,
+		);
+		expect(screen.getByText("Not confirmed yet")).toBeTruthy();
+	});
+
 	it("does not offer to hide a fault", () => {
 		render(
 			<StatusLine

@@ -13,7 +13,7 @@ import { buildCopy, type CopyNode, hasOwnPicture } from "./copy-pictures";
 import { isOwnFileUrl } from "./embed";
 import { createPictureStore, drawPicture } from "./picture-store";
 
-function leftOutMessage(tooMany: number, notLoaded: number): string {
+export function leftOutMessage(tooMany: number, notLoaded: number): string {
 	const count = tooMany + notLoaded;
 	const why = [
 		tooMany > 0 ? "at most 10 pictures and 20 MB per copy" : "",

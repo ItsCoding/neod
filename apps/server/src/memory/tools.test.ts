@@ -214,6 +214,7 @@ describe("searching conversations", () => {
 					asked.push(request, scope());
 					return reply;
 				},
+				pages: async () => [],
 			},
 		});
 		const found = await tools.search(
@@ -250,6 +251,9 @@ describe("searching conversations", () => {
 					throw new IndexDown("unreachable");
 				},
 				search: async () => {
+					throw new IndexDown("unreachable");
+				},
+				pages: async () => {
 					throw new IndexDown("unreachable");
 				},
 			},

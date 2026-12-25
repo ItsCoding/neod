@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	memoryAnswer,
 	memoryDevice,
+	memoryParagraphOrigin,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -344,6 +345,24 @@ describe("one repository, two computers", () => {
 		expect(entry("a", a).projectId).toBe(entry("b", b).projectId);
 		expect(count()).toBe(1);
 		expect(projects.sameRepositoryAs(entry("a", a).projectId)).toBeNull();
+	});
+
+	// a block the owner took over from a page stays "of that project", also once the project is part of another
+	test("joining takes along which project a taken-over paragraph came from", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		say("a", a, "no");
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		sent("b", b);
+		h.db
+			.insert(memoryParagraphOrigin)
+			.values({ paragraphId: "gone", projectId: entry("a", a).projectId })
+			.run();
+		say("a", a, "yes");
+		expect(h.db.select().from(memoryParagraphOrigin).all()).toEqual([
+			{ paragraphId: "gone", projectId: entry("b", b).projectId },
+		]);
 	});
 
 	test("with something stored on its side both stay, also when the Yes comes from the app", () => {

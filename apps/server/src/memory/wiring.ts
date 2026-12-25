@@ -83,6 +83,12 @@ import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import { mayWriteFrom } from "./pages/input.js";
+import { createMemoryMap } from "./pages/map.js";
+import {
+	createMemoryPages,
+	type MemoryPages,
+	type PageNotes,
+} from "./pages/wiring.js";
 import {
 	type MemoryPluginDeps,
 	registerMemoryPluginRoute,
@@ -171,10 +177,27 @@ export interface MemoryDeps {
 	 */
 	draw?: {
 		apiKey(): string | undefined;
-		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros">;
+		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros"> &
+			/** Without it no page is written: nothing is sent that cannot be counted. */
+			Partial<Pick<Usage, "recordPages">>;
 		baseURL?: string;
 		fetch?: typeof fetch;
 		model?: DrawModel;
+	};
+	/** Where Memory writes its pages. Absent while Notes is off: then there are none. */
+	pageNotes?: PageNotes;
+}
+
+/** What pages are sent with; nothing where the model is a stand-in or their cost cannot be counted. */
+function pageSender(drawing: MemoryDeps["draw"]) {
+	const recordPages = drawing?.usage.recordPages;
+	if (!drawing || drawing.model || !recordPages) return undefined;
+	const { apiKey, usage, baseURL, fetch } = drawing;
+	return {
+		apiKey,
+		baseURL,
+		fetch,
+		usage: { recordPages, sourceMonthMicros: usage.sourceMonthMicros },
 	};
 }
 
@@ -237,6 +260,9 @@ export interface Memory {
 	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** Memory's pages in Notes; absent while Notes is off. */
+	pages?: MemoryPages;
+	map: ReturnType<typeof createMemoryMap>;
 	/** The Assistant's corrections and deletions, each after a click. */
 	changes: MemoryChanges;
 	/** What the screens ask about facts and drawing. */
@@ -362,6 +388,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const factKeys = createFactKeys(deps.secrets);
 	/** A deleted fact leaves the search index at once; set once there is one. */
 	let leaveIndex = () => {};
+	/** And the pages; set once there are any. */
+	let factsGone = (_ids: string[]) => {};
 	/** Deleted since the Assistant last stored a step: that step may have been made before the deletion. */
 	const lately: { id: string; noteId: string | null }[] = [];
 	const facts = createFacts({
@@ -378,6 +406,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			lately.push(...gone);
 			scrubFacts(db, gone);
 			leaveIndex();
+			factsGone(gone.map((fact) => fact.id));
 		},
 		log,
 	});
@@ -461,6 +490,25 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 		log,
 	});
+	// Pages in Notes, written at night. A stand-in model (the mock host) sends nothing.
+	const pages =
+		deps.pageNotes &&
+		createMemoryPages({
+			db,
+			clock,
+			secrets: deps.secrets,
+			facts,
+			notes: deps.pageNotes,
+			send: pageSender(deps.draw),
+			ready: () => listed() && !restore.pending(),
+			deleted: (project) => deletedOf(decisions).projects.has(project),
+			decisions,
+			zone: activityViews.zone,
+			log,
+		});
+	/** A fact that went takes its paragraphs' text along at once. */
+	const offPages = (ids?: string[]) => pages?.removal.reconcile(ids);
+	factsGone = offPages;
 	/** What a deletion takes besides the conversations. */
 	const drawn: Drawn = {
 		matching: facts.matching,
@@ -475,6 +523,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			// what was drawn while the waiting text went
 			facts.removeFor(what);
 			facts.dropKeys(whole);
+			offPages();
 		},
 		aged: facts.unquote,
 		async finish({ facts: noted, projects, sessions, aged }) {
@@ -485,6 +534,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			scrubMemory(db, projects);
 			await Promise.all(waiting);
 			facts.dropKeys(projects);
+			offPages();
 		},
 	};
 	const removal = createRemoval({
@@ -504,10 +554,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 				leaveIndex();
 			},
 		},
+		pages: pages?.removal,
 	});
 	restore.follow(removal);
 	// before the search index listens: the notes of what goes are out of the database when it looks
 	removal.onRemove(running.remove);
+	// the pages of a project whose data goes as a whole
+	if (pages) removal.onRemove(({ projects }) => pages.removal.remove(projects));
 	// a forgotten project's activity key goes with it
 	removal.onRemove(({ projects }) => {
 		for (const id of projects) if (!projectExists(id)) activity.forget(id);
@@ -539,7 +592,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			places,
 			dirs,
 			model,
-			docs: createIndexDocs({ db, facts, running }),
+			docs: createIndexDocs({ db, facts, running, pages: pages?.pages }),
 			holds: deps.holds,
 			restoring: () => restore.pending(),
 			// the model is fetched only for a process that runs: a server without the unit downloads nothing
@@ -553,6 +606,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	// a corrected or deleted fact leaves the index at once
 	if (indexer) facts.onChange(() => indexer.changed());
 	if (indexer) running.onChange(() => indexer.changed());
+	// and a paragraph written anew is indexed anew
+	if (indexer) pages?.pages.onChange(() => indexer.changed());
 	if (indexer)
 		leaveIndex = () =>
 			void indexer
@@ -578,6 +633,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activity,
 		facts,
 		running,
+		pages: pages && {
+			rows: pages.pages.rows,
+			read: pages.section.read,
+		},
 	});
 	// an upload of a run before this one: nothing waits for it
 	rmSync(dirs.import, { recursive: true, force: true });
@@ -810,6 +869,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 						},
 						note: running.get,
 						summary: running.summary,
+						page: pages?.views.found,
 					},
 				})
 			: undefined;
@@ -850,8 +910,18 @@ export function createMemory(deps: MemoryDeps): Memory {
 		sendable: createSendable(db),
 		model: () => drawModel,
 	});
+	const limits = limitAttention(activityViews, clock);
 	return {
 		devices,
+		pages,
+		// without Notes there are no pages, and the rest of the map stands
+		map: createMemoryMap({
+			db,
+			facts,
+			pages: pages?.pages ?? { rows: () => [], paragraphs: () => [] },
+			note: (noteId) => pages?.section.note(noteId) ?? null,
+			clock,
+		}),
 		weekAnswer,
 		machines: createMemoryMachines({
 			db,
@@ -867,7 +937,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activityViews,
 		counts,
 		github,
-		attention: limitAttention(activityViews, clock),
+		attention: () => [...limits(), ...(pages?.attention() ?? [])],
 		agentFiles,
 		agentRights,
 		running,
@@ -945,6 +1015,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
 			queue.start();
+			pages?.start();
 		},
 		stop() {
 			stopped = true;
@@ -952,6 +1023,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			clearInterval(asking);
 			clearTimeout(retry);
 			queue.stop();
+			pages?.stop();
 			keep.stop();
 			void imports.stop();
 			indexer?.stop();

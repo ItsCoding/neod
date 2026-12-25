@@ -3,6 +3,8 @@
 // about Slate. Writing keeps to blocks the editor has (paragraph, headings, lists, task list, quote, rule); reading turns any
 // block into one or more lines, so a page with tables, files or columns still reads.
 
+import { MEMORY_PARAGRAPH_ELEMENT } from "@neo/shared";
+
 type Json = Record<string, unknown>;
 
 const isJson = (value: unknown): value is Json =>
@@ -110,6 +112,8 @@ function linesOf(node: unknown, out: string[], depth: number): void {
 		return;
 	}
 	const type = typeof node.type === "string" ? node.type : "";
+	// Where a paragraph of Memory stands: its text is not in the note, and the reference says nothing.
+	if (type === MEMORY_PARAGRAPH_ELEMENT) return;
 	const children = Array.isArray(node.children) ? node.children : [];
 	const heading = /^h([1-6])$/.exec(type);
 	if (heading) {

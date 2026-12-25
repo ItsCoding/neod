@@ -115,6 +115,18 @@ export const Decision = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("activity"), what: MemoryDelete, at: At }),
 	/** The counts of folders answered No were deleted. */
 	z.object({ kind: z.literal("counts"), at: At }),
+	/**
+	 * The pages of a project whose data was deleted, made by then: what the owner chose for their own words, and the ids of
+	 * the paragraphs they had taken over.
+	 */
+	z.object({
+		kind: z.literal("pages"),
+		project: MemoryId,
+		keepMine: z.boolean(),
+		takenToo: z.boolean(),
+		taken: z.array(MemoryId),
+		at: At,
+	}),
 ]);
 export type Decision = z.infer<typeof Decision>;
 

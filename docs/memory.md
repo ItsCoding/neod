@@ -656,6 +656,33 @@ ask for your password.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
   and the key is gone).
 
+### Pages in Notes
+
+- **The Assistant** reads the pages, and when you ask it to in a chat it writes one, rewrites neod's paragraphs or puts a
+  page in the trash of Notes. Each time is one card that shows the lines added and removed (or all that goes, your own
+  paragraphs too), and only what the card showed is done: if the page changed in between, nothing happens. It cannot change
+  your own paragraphs or the rules for writing, what it writes rests on facts and passes the same checks as the night's
+  text, and the night does not write it over without a newer fact. No API token, computer, guest or run without you has
+  these tools. What a page read put into a chat goes when its project's data is deleted.
+- **Your sentences against newer facts.** With "Also check my own paragraphs" on (it is, when you switch page writing on),
+  the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
+  asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,
+  shows it at the sentence while the sentence still reads so and the fact still holds, and does not ask again once you say
+  your sentence is right. Code blocks and tables are not sent; secrets are removed first.
+- **The search** of Memory finds neod's paragraphs too, for you and your Assistant: one hit for each page. A computer's
+  search, an API token and a guest never get them.
+- **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and
+  costs nothing: two facts that disagree, a decision or preference older than half a year that you never confirmed or pinned,
+  a page without a link, a paragraph whose conversations are no longer kept.
+- Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
+  single fact that is deleted takes its paragraphs' text the same way.
+- **What you wrote stays.** The project's page becomes a note of yours, outside Memory, where you had written on it, unless
+  you choose not to keep that. A paragraph you took over with **Edit** is yours and stays, unless you choose to delete
+  those too; then they also leave the kept versions of the pages.
+- Not solved: your own words may name the project; older backups keep the pages until they expire; and Anthropic keeps
+  what it already received under its own retention rules (the batch itself is deleted). A paragraph you took over and
+  copied to a note outside Memory is that note's, and stays.
+
 ## When neod takes nothing
 
 The app says so at the top. A full disk or a NAS that does not answer passes by itself. After a restore without the list of

@@ -12,6 +12,7 @@ import {
 } from "platejs/react";
 import type * as React from "react";
 import { useCallback } from "react";
+import { selectBlockForMenu } from "@/features/notes/editor/block-menu-target";
 import { isOwnFileUrl } from "@/features/notes/editor/embed";
 import { useImageActions } from "@/features/notes/editor/image-actions";
 import { setBlockType } from "@/features/notes/editor/transforms";
@@ -59,7 +60,26 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 		[editor],
 	);
 
-	if (isTouch) return children;
+	// Around the page inside what opens the menu, so that it is asked first.
+	const page = (
+		<div
+			className="contents"
+			onContextMenu={(event) => {
+				const target = event.target as HTMLElement;
+				if (target.dataset.slateEditor !== "true")
+					return selectBlockForMenu(editor, event);
+				// The menu key in text: the browser's own menu, as for a right click in the line of the cursor. (A picture
+				// has the block menu, below.)
+				const keyboard = event.button !== 2 && !event.ctrlKey;
+				if (keyboard && editor.api.isFocused() && !selectedImage(editor))
+					event.stopPropagation();
+			}}
+		>
+			{children}
+		</div>
+	);
+
+	if (isTouch) return page;
 
 	return (
 		<ContextMenu
@@ -110,7 +130,7 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 					}, 0);
 				}}
 			>
-				<div className="w-full">{children}</div>
+				<div className="w-full">{page}</div>
 			</ContextMenuTrigger>
 			{isOpen && (
 				<ContextMenuContent

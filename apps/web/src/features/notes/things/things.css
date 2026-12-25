@@ -1,0 +1,83 @@
+/* A state is a shape and a colour: circle running, ring stopped, triangle problem, diamond failed, dash gone, dotted ring
+   not visible, hollow square unknown. The word is beside it or read out. */
+.th-dot {
+	display: inline-block;
+	flex: none;
+	width: 9px;
+	height: 9px;
+}
+.th-running {
+	border-radius: 50%;
+	background: var(--ok);
+}
+.th-stopped {
+	border: 2px solid var(--fg-3);
+	border-radius: 50%;
+}
+.th-problem {
+	width: 11px;
+	height: 10px;
+	background: var(--warn);
+	clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.th-failed {
+	width: 8px;
+	height: 8px;
+	border-radius: 2px;
+	background: var(--bad);
+	transform: rotate(45deg);
+}
+.th-gone {
+	height: 2px;
+	background: var(--fg-3);
+}
+.th-hidden {
+	border: 1.5px dashed var(--fg-3);
+	border-radius: 50%;
+}
+.th-unknown {
+	border: 1.5px solid var(--fg-3);
+}
+
+.th-state,
+.th-thing {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.th-thing > svg {
+	flex: none;
+	color: var(--fg-3);
+}
+.th-thing.is-gone {
+	color: var(--fg-3);
+}
+.th-thing.is-gone .th-name {
+	text-decoration: line-through;
+}
+.th-thing.is-stale {
+	opacity: 0.6;
+}
+.th-aside {
+	flex: none;
+	color: var(--fg-3);
+	font-size: 11px;
+}
+
+.th-card {
+	padding: 8px 10px;
+	line-height: 1.5;
+}
+.th-card-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.th-card-s {
+	margin: 6px 0 2px;
+}
+.th-card button {
+	margin-top: 8px;
+}

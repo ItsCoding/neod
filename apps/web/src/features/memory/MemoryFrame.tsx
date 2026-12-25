@@ -1,5 +1,6 @@
 import type { MemoryReceiving } from "@neo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import clsx from "clsx";
 import type { ReactNode } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ export type MemorySection =
 	| "timeline"
 	| "usage"
 	| "facts"
+	| "map"
 	| "projects"
 	| "computers"
 	| "files"
@@ -42,6 +44,7 @@ export function MemoryFrame({
 	primary,
 	phoneAction,
 	narrow,
+	fill,
 	children,
 }: {
 	section: MemorySection;
@@ -57,6 +60,8 @@ export function MemoryFrame({
 	primary?: ReactNode;
 	phoneAction?: ScreenAction;
 	narrow?: boolean;
+	/** The page takes the whole height and width of its window: the map, and a search with the graph beside it. */
+	fill?: boolean;
 	children: ReactNode;
 }) {
 	const host = useAppHost();
@@ -76,7 +81,7 @@ export function MemoryFrame({
 	);
 	const ownTabs = host === null || (host.kind === "window" && !host.wide);
 	return (
-		<div className={narrow ? "mm-page mm-narrow" : "mm-page"}>
+		<div className={clsx("mm-page", narrow && "mm-narrow", fill && "mm-fill")}>
 			{ownTabs && root ? (
 				<RootTabs
 					nav={memoryNav}

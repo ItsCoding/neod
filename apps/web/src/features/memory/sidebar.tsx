@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { AppSidebar } from "@/features/native/AppSidebar";
 import { lookSince } from "./facts-store";
+import { mapSource } from "./map/source";
 import { waits } from "./model";
 import { useComputers, useNewFacts, useProjects } from "./queries";
 
@@ -42,6 +43,16 @@ export function MemorySidebar() {
 							icon: "diamond",
 							...(fresh ? { count: fresh } : {}),
 						},
+						...(mapSource
+							? [
+									{
+										id: "map",
+										label: "Map",
+										href: "/memory/map",
+										icon: "network" as const,
+									},
+								]
+							: []),
 					],
 				},
 				{

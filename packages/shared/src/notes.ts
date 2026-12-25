@@ -51,6 +51,10 @@ export const NoteNode = z.object({
 	createdAt: EpochMs,
 	updatedAt: EpochMs,
 	trashedAt: EpochMs.nullable(),
+	/** This page is a database (its row in the tree; `notes.db.*`). */
+	database: z.literal(true).optional(),
+	/** This page belongs to an entry of that database: not shown in the tree, the move targets or the trash. */
+	entryOf: NoteId.optional(),
 	/** The page uses the whole width of the window. */
 	fullWidth: z.boolean(),
 });
@@ -123,6 +127,12 @@ export type NoteSearchInput = z.infer<typeof NoteSearchInput>;
  * The server reads it to fill the search text and the JSON backup.
  */
 export const NOTES_YJS_CONTENT_KEY = "content";
+
+/**
+ * The type of the message, beside y-websocket's sync and awareness, with which neod says whether it takes this socket's
+ * changes: a 0 (they are dropped: view only on this network, an unlock that ended) or a 1.
+ */
+export const NOTES_ACCESS_MESSAGE = 4;
 
 /** Close codes of `/ws/notes/:id` (the standard ones, plus 4xxx for what the client must act on). */
 export const NOTES_CLOSE = {

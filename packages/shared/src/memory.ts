@@ -721,6 +721,16 @@ export type MemorySessionPage = z.infer<typeof MemorySessionPage>;
 export const MemoryExportLink = z.strictObject({ url: z.string().max(500) });
 export type MemoryExportLink = z.infer<typeof MemoryExportLink>;
 
+/**
+ * What happens to the owner's own words on the pages of a project whose data goes as a whole. Absent: their text on the
+ * project's page is kept as a note of theirs, and what they took over with "Edit" stays.
+ */
+export const MemoryPageChoice = z.strictObject({
+	keepMine: z.boolean().optional(),
+	takenToo: z.boolean().optional(),
+});
+export type MemoryPageChoice = z.infer<typeof MemoryPageChoice>;
+
 /** What "Delete conversations" (or a project's page) deletes. */
 export const MemoryDelete = z.discriminatedUnion("by", [
 	z.strictObject({
@@ -728,13 +738,17 @@ export const MemoryDelete = z.discriminatedUnion("by", [
 		project: MemoryId,
 		/** Only what these computers sent; absent: all of the project. */
 		devices: z.array(MemoryId).min(1).max(MEMORY_LIST_MAX).optional(),
+		...MemoryPageChoice.shape,
 	}),
 	z.strictObject({ by: z.literal("device"), device: MemoryId }),
 	z.strictObject({
 		by: z.literal("age"),
 		months: z.union([z.literal(1), z.literal(3), z.literal(6)]),
 	}),
-	z.strictObject({ by: z.literal("everything") }),
+	z.strictObject({
+		by: z.literal("everything"),
+		...MemoryPageChoice.shape,
+	}),
 ]);
 export type MemoryDelete = z.infer<typeof MemoryDelete>;
 
@@ -746,5 +760,10 @@ export const MemoryDeleteSize = z.strictObject({
 	/** Running and imported notes and summaries. */
 	notes: Count,
 	summaries: Count,
+	/** Where pages go: neod's paragraphs, the pages with any, those with the owner's words, and the paragraphs they took over. */
+	paragraphs: Count.optional(),
+	pages: Count.optional(),
+	mine: Count.optional(),
+	taken: Count.optional(),
 });
 export type MemoryDeleteSize = z.infer<typeof MemoryDeleteSize>;
