@@ -646,23 +646,21 @@ describe.skipIf(skipRealHost)(
 				// The database of the old release comes back, and with it a history that does not know this run: the result is
 				// read from the status file of the unit, which is the one record that survives.
 				await waitFor(
-					"the old release to run",
+					"the status file to say the rollback succeeded",
 					() => {
-						const s = tryState();
-						return s && s.runningVersion === v1 && !s.active ? s : null;
+						const file = statusFile();
+						return file.kind === "rollback" && file.state === "succeeded";
 					},
 					12 * 60_000,
 					2000,
 				);
-				await waitFor(
-					"the status file to say succeeded",
-					() => statusFile().state === "succeeded",
-					120_000,
-					2000,
-				);
 				await unitGone();
-				expect(statusFile()).toMatchObject({ kind: "rollback" });
 				expect(current()).toBe(`releases/${v1}`);
+				await api.waitHealthy();
+				// everybody is signed out in the copy that came back: the browser signs in and is approved again
+				expect(tryState()).toBeNull();
+				api.login(PASSWORD);
+				expect(state()).toMatchObject({ runningVersion: v1, active: null });
 				expect(survivorPid()).toBe(survivor);
 				// the database that was replaced is kept
 				expect(
