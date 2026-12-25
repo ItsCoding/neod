@@ -100,6 +100,12 @@
 	font-size: 12px;
 	margin-bottom: 8px;
 }
+/* over what is only near what was asked */
+.mm-near {
+	font-size: 13px;
+	font-weight: 600;
+	margin: 24px 0 8px;
+}
 .mm-examples {
 	display: flex;
 	flex-wrap: wrap;

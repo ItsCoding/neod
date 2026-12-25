@@ -149,7 +149,6 @@ const hrefOf = (session: string, passage: Passage) =>
 
 function Results() {
 	const state = useSearch();
-	const names = useNames();
 	const projects = useProjects().data ?? [];
 	const results = useSearchResults();
 	const { conversations, asked } = results;
@@ -219,22 +218,27 @@ function Results() {
 
 	const facts = results.facts ?? [];
 	const chats = results.chats ?? [];
-	const extras = (
-		<SearchExtras
-			facts={facts}
-			chats={chats}
-			projects={projects}
-			words={asked.split(/\s+/).filter(Boolean)}
-		/>
+	const words = asked.split(/\s+/).filter(Boolean);
+	// what none of the words stands in is kept apart: it is only the nearest neod has
+	const half = (near: boolean) => ({
+		conversations: conversations.filter((c) => isNear(c) === near),
+		facts: facts.filter((f) => !!f.nearest === near),
+		chats: chats.filter((c) => isNear(c) === near),
+	});
+	const exact = half(false);
+	const near = half(true);
+	const listed = ({
+		conversations: some,
+		facts: of,
+		chats: from,
+	}: typeof exact) => (
+		<>
+			<SearchExtras facts={of} chats={from} projects={projects} words={words} />
+			{some.length > 0 ? <Conversations conversations={some} /> : null}
+		</>
 	);
-	if (conversations.length === 0 && facts.length + chats.length > 0)
-		return (
-			<>
-				{note}
-				{extras}
-			</>
-		);
-	if (conversations.length === 0)
+
+	if (conversations.length + facts.length + chats.length === 0)
 		return (
 			<>
 				{note}
@@ -255,17 +259,67 @@ function Results() {
 			</>
 		);
 
+	// the number of all hits, where the page holds only the best of them
+	const unshown = [
+		[results.total, conversations.length, "conversation"],
+		[results.factsTotal, facts.length, "fact"],
+		[results.chatsTotal, chats.length, "Assistant chat"],
+	]
+		.filter(([total, shown]) => Number(total ?? 0) > Number(shown))
+		.map(([total, , word]) => plural(Number(total), String(word)));
+	const anyNear =
+		near.conversations.length + near.facts.length + near.chats.length > 0;
+	return (
+		<>
+			{note}
+			{unshown.length > 0 ? (
+				<p className="mm-count">
+					In all: {unshown.join(", ")}. The best are shown.
+				</p>
+			) : null}
+			{listed(exact)}
+			{anyNear ? (
+				<>
+					<h2 className="mm-near">Not an exact match</h2>
+					{listed(near)}
+				</>
+			) : null}
+			{results.hasNextPage ? (
+				<div className="mm-next">
+					<Button
+						loading={results.isFetchingNextPage}
+						onClick={() => void results.fetchNextPage()}
+					>
+						Show more results
+					</Button>
+				</div>
+			) : null}
+		</>
+	);
+}
+
+/** No word of the search stands in any passage of it. */
+const isNear = ({ best, more }: { best: Marked; more: Marked[] }) =>
+	[best, ...more].every((passage) => passage.marks.length === 0);
+type Marked = { marks: unknown[] };
+
+function Conversations({
+	conversations,
+}: {
+	conversations: ReturnType<typeof useSearchResults>["conversations"];
+}) {
+	const state = useSearch();
+	const names = useNames();
+	const projects = useProjects().data ?? [];
 	const projectName = (id: string) =>
 		projects.find((p) => p.id === id)?.name ?? "";
 	return (
 		<>
-			{note}
-			{extras}
 			<p className="mm-count">
 				{plural(matchCount(conversations), "match", "matches")} in{" "}
 				{plural(conversations.length, "conversation")}
 			</p>
-			<div className="card mm-hits">
+			<div className="card mm-hits mm-gap">
 				{conversations.map((conversation) => {
 					const open = state.open[conversation.session] === true;
 					const more = [...conversation.more].sort(
@@ -337,16 +391,6 @@ function Results() {
 					);
 				})}
 			</div>
-			{results.hasNextPage ? (
-				<div className="mm-next">
-					<Button
-						loading={results.isFetchingNextPage}
-						onClick={() => void results.fetchNextPage()}
-					>
-						Show more results
-					</Button>
-				</div>
-			) : null}
 		</>
 	);
 }

@@ -65,6 +65,10 @@ export function useSearchResults() {
 		conversations: query.data?.pages.flatMap((p) => p.conversations) ?? [],
 		facts: first?.facts,
 		chats: first?.chats,
+		/** All hits there are, of which the page may hold only the best. */
+		total: first?.total,
+		factsTotal: first?.factsTotal,
+		chatsTotal: first?.chatsTotal,
 		rebuilding: query.data?.pages.some((p) => p.rebuilding) ?? false,
 		meaning: query.data?.pages[0]?.meaning,
 	};

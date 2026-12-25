@@ -58,7 +58,7 @@ beforeEach(() => {
 	});
 	api.memory.facts.list.query.mockResolvedValue({ facts: [fact()], total: 3 });
 	api.memory.facts.told.query.mockResolvedValue({
-		text: "Notes from neod's memory about invoice-tool.\n- 21 Dec: <b>host</b>",
+		text: '<neod-memory tag="ab12" projects="p-invoice">\nNotes from neod\'s memory about invoice-tool.\n- 21 Dec: <b>host</b>\n</neod-memory>',
 	});
 	api.memory.storage.deleteSize.query.mockResolvedValue({
 		sessions: 2,
@@ -84,6 +84,9 @@ describe("a project's page", () => {
 		).toBeTruthy();
 		expect(await text(/Notes from neod's memory/)).toBeTruthy();
 		expect(container.querySelector("pre b")).toBeNull();
+		expect(container.querySelector("pre")?.textContent).not.toContain(
+			"neod-memory",
+		);
 		expect(
 			screen.getByRole("button", { name: /All 3 facts of this project/ }),
 		).toBeTruthy();
@@ -168,6 +171,32 @@ describe("a conversation", () => {
 	});
 });
 
+describe("a conversation with more facts than a page", () => {
+	test("counts them all, and marking all wrong takes every one", async () => {
+		api.memory.conversations.get.query.mockResolvedValue(
+			conversation([row(1, { text: "hello" })]),
+		);
+		api.memory.facts.list.query.mockImplementation(
+			async (filter: { cursor?: string }) =>
+				filter.cursor
+					? { facts: [fact({ id: "f-2", text: "Second." })], total: 2 }
+					: { facts: [fact()], total: 2, cursor: "1 f-hosts" },
+		);
+		api.memory.facts.wrong.mutate.mockResolvedValue(undefined);
+		renderMemory("/memory/c/s-pdf");
+		await userEvent.click(await button("Mark all wrong"));
+		await waitFor(() =>
+			expect(api.memory.facts.wrong.mutate).toHaveBeenCalledWith({
+				ids: ["f-hosts", "f-2"],
+			}),
+		);
+		expect(
+			screen.getByRole("region", { name: "Facts from this conversation" })
+				.textContent,
+		).toContain("Facts from this conversation 2");
+	});
+});
+
 describe("search", () => {
 	test("shows facts and Assistant chats above the conversations, as text", async () => {
 		api.memory.search.mutate.mockResolvedValue({
@@ -198,6 +227,81 @@ describe("search", () => {
 		).toBe("/assistant/c-nas");
 		expect(container.querySelector("img")).toBeNull();
 		expect(screen.queryByText("Nothing found")).toBeNull();
+	});
+
+	test("keeps what is only near apart, under Not an exact match", async () => {
+		const passage = (
+			session: string,
+			text: string,
+			marks: [number, number][],
+		) => ({
+			session,
+			project: "p-hosts",
+			device: "d-laptop",
+			title: text,
+			at: NOW,
+			best: { address: `${session}/1`, kind: "message", text, marks },
+			more: [],
+		});
+		api.memory.search.mutate.mockResolvedValue({
+			// the near one comes first from the server: the page keeps it below all the same
+			conversations: [
+				passage("s-near", "a proxy in front", []),
+				passage("s-exact", "caddy in front", [[0, 5]]),
+			],
+			total: 2,
+			rebuilding: false,
+			facts: [
+				fact({
+					id: "f-near",
+					text: "The proxy renews by itself.",
+					nearest: true,
+				}),
+				fact({ id: "f-exact", text: "Caddy renews by itself." }),
+			],
+			factsTotal: 2,
+			chats: [],
+			chatsTotal: 0,
+		});
+		setSearch({ q: "caddy" });
+		const { container } = renderMemory("/memory");
+		const heading = await screen.findByRole("heading", {
+			name: "Not an exact match",
+		});
+		const links = [...container.querySelectorAll("a.mm-hit")];
+		const below = (link: Element) =>
+			!!(
+				heading.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING
+			);
+		expect(
+			links.map((link) => [link.getAttribute("href"), below(link)]),
+		).toEqual([
+			["/memory/facts/f-exact", false],
+			[expect.stringContaining("s-exact"), false],
+			["/memory/facts/f-near", true],
+			[expect.stringContaining("s-near"), true],
+		]);
+		expect(screen.queryByText(/In all:/)).toBeNull();
+	});
+
+	test("says how many it found when not all of them are shown", async () => {
+		api.memory.search.mutate.mockResolvedValue({
+			conversations: [],
+			total: 0,
+			rebuilding: false,
+			facts: [fact({ id: "f-1" })],
+			factsTotal: 37,
+			chats: [],
+			chatsTotal: 24,
+		});
+		setSearch({ q: "caddy" });
+		renderMemory("/memory");
+		expect(
+			await text("In all: 37 facts, 24 Assistant chats. The best are shown."),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("heading", { name: "Not an exact match" }),
+		).toBeNull();
 	});
 
 	test("one fact past the first four is one more fact", async () => {
