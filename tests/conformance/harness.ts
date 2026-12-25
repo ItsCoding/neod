@@ -54,11 +54,12 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 <button id="signin" type="button">Sign in</button>
 <script>
 document.getElementById("signin").onclick = function () {
+	// synchronous, so the click itself leaves the page: the suite's browser does not wait for a background request
 	var call = new XMLHttpRequest();
-	call.open("POST", location.pathname + "/verify");
+	call.open("POST", location.pathname + "/verify", false);
 	call.setRequestHeader("content-type", "application/json");
-	call.onload = function () { location.assign(JSON.parse(call.responseText).redirectTo); };
 	call.send("{}");
+	location.assign(JSON.parse(call.responseText).redirectTo);
 };
 </script></body></html>`;
 
@@ -98,7 +99,37 @@ createServer(
 				},
 			},
 			(reply) => {
-				answer.writeHead(reply.statusCode ?? 502, reply.headers);
+				// for a run that fails: the suite's own log does not say what was refused
+				const status = reply.statusCode ?? 502;
+				if (status >= 400)
+					console.log(
+						`${status} ${incoming.method} ${incoming.url?.split("?")[0]}`,
+					);
+				// the suite's browser takes its screenshot only of an HTML page: the sign-in's refusal in plain words is
+				// passed on as one, with the same status and words
+				if (
+					status === 400 &&
+					incoming.url?.startsWith("/authorize?") &&
+					reply.headers["content-type"]?.startsWith("text/plain")
+				) {
+					let words = "";
+					reply.setEncoding("utf8");
+					reply.on("data", (part) => {
+						words += part;
+					});
+					reply.on("end", () => {
+						const { "content-length": _, ...headers } = reply.headers;
+						answer.writeHead(status, {
+							...headers,
+							"content-type": "text/html; charset=utf-8",
+						});
+						answer.end(
+							`<!doctype html><pre>${words.replaceAll("<", "&lt;")}</pre>`,
+						);
+					});
+					return;
+				}
+				answer.writeHead(status, reply.headers);
 				reply.pipe(answer);
 			},
 		);

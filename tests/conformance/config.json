@@ -24,7 +24,17 @@
 					"task": "Sign in",
 					"optional": true,
 					"match": "https://op.example.com:9443/interaction/*",
-					"commands": [["click", "id", "signin"]]
+					"commands": [
+						[
+							"wait",
+							"xpath",
+							"//*",
+							10,
+							"Sign in",
+							"update-image-placeholder-optional"
+						],
+						["click", "id", "signin"]
+					]
 				},
 				{
 					"task": "Back at the suite",
@@ -33,5 +43,53 @@
 				}
 			]
 		}
-	]
+	],
+	"override": {
+		"oidcc-ensure-registered-redirect-uri": {
+			"browser": [
+				{
+					"match": "https://op.example.com:9443/authorize*",
+					"tasks": [
+						{
+							"task": "The refusal",
+							"match": "https://op.example.com:9443/authorize*",
+							"commands": [
+								[
+									"wait",
+									"xpath",
+									"//*",
+									10,
+									"invalid_redirect_uri",
+									"update-image-placeholder"
+								]
+							]
+						}
+					]
+				}
+			]
+		},
+		"oidcc-ensure-request-object-with-redirect-uri": {
+			"browser": [
+				{
+					"match": "https://op.example.com:9443/authorize*",
+					"tasks": [
+						{
+							"task": "The refusal",
+							"match": "https://op.example.com:9443/authorize*",
+							"commands": [
+								[
+									"wait",
+									"xpath",
+									"//*",
+									10,
+									"invalid_redirect_uri",
+									"update-image-placeholder"
+								]
+							]
+						}
+					]
+				}
+			]
+		}
+	}
 }
