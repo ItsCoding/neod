@@ -19,8 +19,8 @@ needs, what the command changes, and how to update and remove it.
 
 Each computer has its own access. **Remove access** ends it at once; what it already sent stays.
 
-A computer only sends: it cannot search or read what neod keeps yet. Under Computers you can already choose which other
-projects a computer may read once it can (this asks for your password); until then the choice does nothing.
+In Claude Code a computer can also search and read what it sent itself. Under Computers you can choose which other projects
+it may read as well (this asks for your password).
 
 **A project that several computers send is not open to all of them.** Computers land in one project when they name the same
 repository address, and any connected computer can name any address. So in such a project a computer sees only what it sent
@@ -238,8 +238,9 @@ what a fact replaced, with the date.
 ### How far a fact is trusted
 
 - **You said** (or you wrote it): neod found the quoted words in a message you typed, and they say most of what the fact says.
-- **Seen in a conversation:** there is a sentence it comes from, but you did not type it (an answer, an output, pasted text).
-  It is trusted no more than a guess, and it stays "seen" also when the quoted sentence is no longer kept.
+- **Seen in a session:** there is a sentence it comes from, but you did not type it (an answer, an output, pasted text).
+  It is trusted no more than a guess, and it stays "seen" also when the quoted sentence is no longer kept. No new session is
+  told it until you confirm it with **It is true** on the fact's page.
 - **Guess:** no sentence in the conversation was found for it.
 
 Whether you typed something is decided by how it arrived, never by what it claims about itself. The check of the quote
@@ -252,8 +253,9 @@ which it is. **No fact gives a permission.** Facts are text to read, not instruc
 ### A fact that is wrong
 
 The Facts page lists every fact with its source. **Mark wrong** takes it out and brings back what it had replaced; neod does not
-take it again. You can also correct its text, add facts, pin them, join two that say the same, or delete them. A fact that
-speaks against what you said, or that reads like a permission, is listed for you to look at.
+take it again. You can also correct its text, add facts, pin them or delete them, and put another fact of the project in its
+place (**Replace with…**), which is also how two that say the same become one. A fact that speaks against what you said, or
+that reads like a permission, is listed for you to look at.
 
 In a chat, the Assistant can correct or delete **any** fact, also one you wrote, when you ask it to. Each change is its own
 card: the fact as it is, what becomes of it, its project and who said it, and nothing happens until you click Allow. There is
@@ -266,7 +268,10 @@ In a session, `/neo-remember <text>` keeps one thing for the project. The Assist
 
 The Memory app searches what your computers sent: messages, answers, commands with what they printed, and file changes; of a
 file that was only read, its name. Filters narrow it to a project, a computer, a time or a kind. It also finds facts (not
-the ones marked wrong) and your Assistant chats; computers are given neither by this search.
+the ones marked wrong) and your Assistant chats and shows them above the conversations, at most ten facts and twenty chats;
+a hit opens the fact or the chat. A chat belongs to no project and no computer, so those two filters leave chats out, and a
+kind of message leaves out both; the kinds **Facts** and **Assistant chats** show only those. Computers are given neither by
+this search.
 
 - A word is found wherever it stands. A search by meaning also finds what says the same in other words, in German and
   English. Of a very long output, only the beginning and the end are found by meaning; words find all of it.
