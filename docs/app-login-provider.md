@@ -4,8 +4,7 @@ An app that can sign people in through OpenID Connect, and Cloudflare Access its
 anywhere. A visitor proves it with a passkey on one public name of yours; nothing else of neod is reachable there. Feature
 `app-login.provider`, **off by default**: add `app-login.provider` to `NEO_FEATURES` beside `app-login` and restart neod.
 
-It has no screens yet. Apps are registered on the server (`sudo neo app-login provider …`) or through the API
-(`signInProvider.*`); the public name is published, and your own passkey for outside is added, through the API only.
+You set it up on **Settings > Sign-in from outside**; most of it works on the server too (`sudo neo app-login provider …`).
 
 ## What it needs
 
@@ -15,22 +14,25 @@ It has no screens yet. Apps are registered on the server (`sudo neo app-login pr
 
 ## Setting it up
 
-1. Publish the name, for example `signin.example.com`: `signInProvider.publish` with the label. It asks for your password.
-   **No Cloudflare Access policy may cover this name**, a wildcard one included: the service that signs people in cannot
-   itself sit behind a sign-in.
-2. Check it: `sudo neo app-login provider check`. It reads the discovery document and the keys from the public name, and
-   says so when Cloudflare Access stands in front of it.
-3. Register each app:
+All of it is on **Settings > Sign-in from outside**, under "Account & security". Each step that lets more in asks for
+your password; taking something away does not.
 
-       sudo neo app-login provider client add <name> --redirect https://<app>/<its callback path>
+1. **Put it online**, for example as `signin.example.com`. **No Cloudflare Access policy may cover this name**, a
+   wildcard one included: the service that signs people in cannot itself sit behind a sign-in.
+2. **Check**: it reads the discovery document and the keys from the public name, and says so when Cloudflare Access stands
+   in front of it (on the server: `sudo neo app-login provider check`).
+3. **Add app**, or **Add Cloudflare**. The secret is shown **once**. In the app, give the app ID and the secret, and as
+   issuer `https://signin.example.com`. On the server:
+   `sudo neo app-login provider client add <name> --redirect https://<app>/<its callback path>`.
+4. **Who may use it** gives the app to guests (`sudo neo app-login provider client give <id> <short name>`). You may use
+   every app yourself. A guest signs in from outside with the passkey they made at home; what you gave them for your home
+   addresses says nothing here.
+5. **Add passkey**: your own passkey for outside. Add it while you have neod open at its own name (for example
+   `https://neo.example.com`), not at an IP address. The passkeys you sign in to the panel with do not work outside, and
+   this one does not open the panel.
 
-   The secret is shown **once**. In the app, give the client id and the secret, and as issuer `https://signin.example.com`.
-4. Give it to guests: `sudo neo app-login provider client give <id> <short name>`. You may use every app yourself. A guest
-   signs in from outside with the passkey they made at home; what you gave them for your home addresses says nothing here.
-5. Your own passkey for outside: `signInProvider.ownerPasskeyOptions` and `ownerPasskeyAdd`, from the panel. The passkeys
-   you sign in to the panel with do not work there, and this one does not open the panel.
-
-`sudo neo app-login provider show` lists the name, its addresses and how many apps there are.
+A guest's page lists the apps outside they may use. **Take down** removes the public name and keeps passkeys, apps and
+secrets. `sudo neo app-login provider show` lists the name, its addresses and how many apps there are.
 
 ### What an app must be able to do
 
@@ -43,7 +45,8 @@ short name) and `groups`: `owner` or `guest`.
 
 ### Cloudflare Access
 
-`sudo neo app-login provider client add-cloudflare <team name>` registers it. Then, in Cloudflare (Zero Trust, the login
+**Add Cloudflare** on the settings page registers it by the team name (on the server:
+`sudo neo app-login provider client add-cloudflare <team name>`). Then, in Cloudflare (Zero Trust, the login
 methods under Authentication), add an **OpenID Connect** login method:
 
 | Field | Value |
@@ -96,15 +99,15 @@ An app that checks a token itself, without asking neod, takes it for up to five 
 
 - `sudo neo app-login provider rotate-key` lists a new signing key at once and signs with it after an hour; `--now` signs
   with it at once, and an app that keeps an old list of keys refuses sign-ins until it has read it again.
-- `signInProvider.unpublish` takes the public name down. It works with the feature switched off too, as everything that
-  takes away does.
+- **Take down** on Settings > Sign-in from outside takes the public name down. It works with the feature switched off too,
+  as everything that takes away does.
 
 ### After a restore
 
 A restore of neod ends every sign-in and switches every guest off ([after a restore](app-login.md#after-a-restore)). Also
 **your own passkeys for outside do not work until you have looked through them and confirmed** with your password
-(`signInProvider.ownerPasskeysConfirm`, or on the server: `sudo neo app-login provider passkey list`, remove what you no
-longer have, then `sudo neo app-login provider passkey confirm`). One you make after the restore works at once.
+(**Confirm them** on Settings > Sign-in from outside, or on the server: `sudo neo app-login provider passkey list`, remove
+what you no longer have, then `sudo neo app-login provider passkey confirm`). One you make after the restore works at once.
 
 The apps you registered come back as the backup had them: an app you removed after the backup is there again, a secret you
 made anew after the backup is the old one again, and who may use which app is as it was then. Look at
