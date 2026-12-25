@@ -1,3 +1,5 @@
+import { readdirSync, utimesSync } from "node:fs";
+import { join } from "node:path";
 // "Turn into to-do list": what the server does beside making the database. The page the list comes from gets a version,
 // its files get copies of their own in the new pages, and an undo can put the database into the trash again.
 
@@ -47,6 +49,8 @@ const stored = (t: T, noteId: string) =>
 
 const trashed = (t: T, id: string) =>
 	t.count("note", `id = '${id}' and trashed_at is not null`) === 1;
+
+const onDisk = (t: T) => readdirSync(join(t.dir, "files"));
 
 async function upload(t: T, noteId: string) {
 	return t.attachments.store({
@@ -166,6 +170,25 @@ describe("the files of a list", () => {
 		}
 	});
 
+	test("copies without their rows yet count as an upload, so that the daily look leaves them", async () => {
+		const t = await setup();
+		const { file, sent } = await withFile(t);
+		const copies = await t.attachments.prepareCopies([file.fileId]);
+		expect(t.attachments.activeUploads()).toBe(1);
+		// as old as the file they are another name of
+		const old = new Date(t.app.clock.now - 30 * 24 * 3_600_000);
+		for (const name of onDisk(t))
+			utimesSync(join(t.dir, "files", name), old, old);
+		expect(await t.attachments.sweep()).toEqual({ rows: 0, files: 0 });
+		expect(onDisk(t)).toHaveLength(2);
+		await copies.discard();
+		copies.release();
+		copies.release();
+		expect(t.attachments.activeUploads()).toBe(0);
+		await t.dbs.fromList(sent);
+		expect(t.attachments.activeUploads()).toBe(0);
+	});
+
 	test("a storage that is away makes nothing", async () => {
 		const t = await setup();
 		const { sent } = await withFile(t);
@@ -189,6 +212,9 @@ describe("the files of a list", () => {
 		expect(t.count("note_file")).toBe(1);
 		expect(t.count("note_database")).toBe(0);
 		expect(t.count("note_version")).toBe(0);
+		// the copies are gone from the storage too
+		expect(onDisk(t)).toHaveLength(1);
+		expect(t.attachments.activeUploads()).toBe(0);
 	});
 });
 

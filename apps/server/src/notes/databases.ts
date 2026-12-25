@@ -1664,6 +1664,8 @@ export function createNoteDatabases(deps: {
 				"UNAVAILABLE",
 				"The list could not be turned into a database, so nothing was made.",
 			);
+		} finally {
+			copies?.release();
 		}
 	};
 

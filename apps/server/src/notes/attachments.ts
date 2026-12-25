@@ -99,6 +99,11 @@ export interface FileCopies {
 	ids: (string | undefined)[];
 	insert(at: number, noteId: string): void;
 	discard(): Promise<void>;
+	/**
+	 * Ends the copying, after `insert` or `discard`: until then it counts as a running upload, so that the daily look for
+	 * files without a row leaves the copies alone.
+	 */
+	release(): void;
 }
 
 export interface Attachments {
@@ -644,6 +649,12 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				: null;
 		},
 		async prepareCopies(fileIds) {
+			active++;
+			let released = false;
+			const release = () => {
+				if (!released) active--;
+				released = true;
+			};
 			const rows = fileIds.map(rowOf);
 			const made: string[] = [];
 			const discard = async (root: string) => {
@@ -664,7 +675,12 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			);
 			let root = "";
 			if (copies.some(Boolean)) {
-				root = (await usableRoot()).root;
+				root = (
+					await usableRoot().catch((error) => {
+						release();
+						throw error;
+					})
+				).root;
 				try {
 					for (const copy of copies) {
 						if (!copy) continue;
@@ -679,6 +695,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 					}
 				} catch (error) {
 					await discard(root);
+					release();
 					return mapFsError(error);
 				}
 			}
@@ -694,6 +711,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 						.run();
 				},
 				discard: () => discard(root),
+				release,
 			};
 		},
 		async purgeNote(noteId) {

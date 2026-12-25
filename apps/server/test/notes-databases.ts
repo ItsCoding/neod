@@ -180,6 +180,8 @@ export async function setup({ timeZone = "UTC" } = {}) {
 		found,
 		audits,
 		attachments,
+		/** Where the files of pages lie. */
+		dir,
 		storage,
 		csrf,
 		session,
