@@ -6,6 +6,7 @@ import { type Db, openDb } from "../db/open.js";
 import {
 	memoryAnswer,
 	memoryDevice,
+	memoryLift,
 	memoryProject,
 	memorySame,
 } from "../db/schema.js";
@@ -60,6 +61,7 @@ const answered = (
 			localId: folder,
 			answer,
 			decidedAt: at,
+			takenAt: at,
 		})
 		.run();
 };
@@ -71,7 +73,12 @@ const entry = (device: string, folder = "folder") =>
 			and(eq(memoryAnswer.deviceId, device), eq(memoryAnswer.localId, folder)),
 		)
 		.get();
-const projects = () => createProjects({ db, clock: () => 1000 });
+let now = 1000;
+beforeEach(() => {
+	now = 1000;
+});
+const projects = () => createProjects({ db, clock: () => now });
+const lifts = () => db.select().from(memoryLift).all();
 
 /** `old` said Yes in `p`, `again` is the same computer connected once more. */
 function reconnected(later: MemoryAnswer | null, inProject = "p2") {
@@ -234,6 +241,7 @@ describe("the answer of now, counted for all the computer sent", () => {
 				deviceId: "third",
 				localId: "folder",
 				held: "facts",
+				takenAt: 5,
 			})
 			.run();
 		expect(givenBy(db, "p", "old")).toBe("facts");
@@ -293,6 +301,126 @@ describe("the answer of now, counted for all the computer sent", () => {
 		expect(() => projects().countNow("p", "missing")).toThrow("no folder");
 		db.update(memoryProject).set({ blocked: true }).run();
 		expect(() => projects().countNow("p", "old")).toThrow("all computers");
+	});
+
+	test("is refused for a removed connection", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "no", 10);
+		answered("again", "p", "yes", 20);
+		db.update(memoryDevice)
+			.set({ revokedAt: 30 })
+			.where(eq(memoryDevice.id, "again"))
+			.run();
+		expect(() => projects().countNow("p", "again")).toThrow("was removed");
+		expect(lifts()).toEqual([]);
+	});
+
+	test.each([
+		["taken in after it", 30],
+		["taken in at the same time", 20],
+	])("lifts no No that neod has %s", (_, at) => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "no", at);
+		answered("again", "p", "yes", 20);
+		expect(() => projects().countNow("p", "again")).toThrow(
+			"after that answer",
+		);
+		expect(lifts()).toEqual([]);
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	const yes = (device: string) =>
+		projects().answer(device, {
+			v: 1,
+			localId: "folder",
+			name: "garden",
+			answer: "yes",
+		});
+	const no = (device: string) =>
+		projects().answer(device, {
+			v: 1,
+			localId: "folder",
+			name: "garden",
+			answer: "no",
+		});
+
+	test("goes by when neod took an answer in, never by a computer's clock", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "yes", 10);
+		answered("again", "p", null, 10);
+		yes("again");
+		// said long ago there, and heard only now
+		now = 2000;
+		projects().hold("old", [
+			{ localId: "folder", answer: "no", revision: 5, age: 1_900 },
+		]);
+		expect(entry("old")?.decidedAt).toBe(100);
+		expect(() => projects().countNow("p", "again")).toThrow(
+			"after that answer",
+		);
+	});
+
+	/** `old` said No, `again` Yes later, and the owner counted the Yes. */
+	const counted = () => {
+		computer("old");
+		computer("again");
+		computer("third");
+		answered("old", "p", "no", 10);
+		answered("again", "p", "yes", 20);
+		projects().countNow("p", "again");
+		expect(givenBy(db, "p", "old")).toBe("all");
+	};
+
+	test.each([
+		["at the computer", () => no("old")],
+		[
+			"in a repeated holds",
+			() =>
+				projects().hold("old", [
+					{ localId: "folder", answer: "no", revision: 0, age: 50 },
+				]),
+		],
+		[
+			"in neod",
+			() => {
+				projects().setAnswer("p", "old", "no");
+			},
+		],
+		[
+			"as Only facts",
+			() =>
+				projects().hold("old", [
+					{ localId: "folder", answer: "facts", revision: 0, age: 50 },
+				]),
+		],
+	])("ends where the No is said again %s", (_, again) => {
+		counted();
+		again();
+		expect(lifts()).toEqual([]);
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test.each([
+		["another connection", "third"],
+		["the one it was counted from", "again"],
+	])("ends for good where %s says No, also after a new Yes", (_, device) => {
+		counted();
+		no(device);
+		yes(device);
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test("to Only facts stays where Only facts is said again", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "no", 10);
+		answered("again", "p", "facts", 20);
+		projects().countNow("p", "again");
+		projects().setAnswer("p", "again", "facts");
+		expect(givenBy(db, "p", "old")).toBe("facts");
 	});
 });
 

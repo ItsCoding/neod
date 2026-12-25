@@ -12,6 +12,7 @@ import { and, asc, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
+	memoryDevice,
 	memoryFact,
 	memoryGrant,
 	memoryImported,
@@ -257,17 +258,54 @@ export function createProjects(deps: {
 						(a, b) => Number(hasSessions(b.id)) - Number(hasSessions(a.id)),
 					);
 
-	/** Sets the answer on every folder of this computer in the project. */
+	/**
+	 * A No (3) or "Only facts" (2) said of a folder, new or again: what the owner counted of that folder or its project no
+	 * longer stands beyond it, and nothing counted over that very answer stands at all.
+	 */
+	function overtake(
+		deviceId: string,
+		localId: string,
+		projectId: string | undefined,
+		level: 2 | 3,
+	) {
+		const group = [...connectionsOf(db, deviceId)];
+		const lifts = db
+			.select()
+			.from(memoryLift)
+			.where(inArray(memoryLift.deviceId, group))
+			.all();
+		for (const lift of lifts) {
+			const itself = lift.deviceId === deviceId && lift.localId === localId;
+			const near =
+				lift.localId === localId ||
+				entryOf(lift.deviceId, lift.localId)?.projectId === projectId;
+			if (!itself && !(near && lift.level < level)) continue;
+			db.delete(memoryLift)
+				.where(
+					and(
+						eq(memoryLift.deviceId, lift.deviceId),
+						eq(memoryLift.localId, lift.localId),
+						eq(memoryLift.byDevice, lift.byDevice),
+					),
+				)
+				.run();
+		}
+	}
+
+	/** Sets the answer on every folder of this computer in the project. `said`: somebody said it now, also if unchanged. */
 	function apply(
 		projectId: string,
 		deviceId: string,
 		answer: MemoryAnswer,
 		older: boolean | undefined,
 		by: "device" | "app",
+		said = true,
 	) {
 		const blocked = projectOf(projectId)?.blocked === true;
 		for (const entry of entriesIn(projectId)) {
 			if (entry.deviceId !== deviceId) continue;
+			if (answer === "no" || answer === "facts")
+				overtake(deviceId, entry.localId, projectId, answer === "no" ? 3 : 2);
 			const given = sends(answer) && entry.answer !== answer;
 			// wanted older sessions belong to the Yes they were answered under
 			const kept = entry.answer === "yes" ? entry.older : null;
@@ -307,6 +345,7 @@ export function createProjects(deps: {
 					keepPending,
 					folder: answer === "no" ? null : entry.folder,
 					...(changed ? { revision, decidedAt: clock(), decidedIn: by } : {}),
+					...(changed || said ? { takenAt: clock() } : {}),
 				})
 				.where(whereEntry(entry))
 				.run();
@@ -357,7 +396,7 @@ export function createProjects(deps: {
 		});
 		if (!target) return own.id;
 		join(own.id, target.id);
-		apply(target.id, deviceId, "yes", older, by);
+		apply(target.id, deviceId, "yes", older, by, false);
 		return target.id;
 	}
 
@@ -477,6 +516,8 @@ export function createProjects(deps: {
 				for (const { localId, answer, revision, age } of holds) {
 					let entry = entryOf(deviceId, localId);
 					const made = !entry;
+					const level = answer === "no" ? 3 : 2;
+					overtake(deviceId, localId, entry?.projectId, level);
 					if (!entry) {
 						// the project of another connection's same folder, one with conversations first
 						const known = db
@@ -507,14 +548,22 @@ export function createProjects(deps: {
 							.run();
 						entry = entryOf(deviceId, localId) as Entry;
 					}
+					// said again: as new as now, for what was said before what
+					if (holdsBack(entry) >= level) {
+						db.update(memoryAnswer)
+							.set({ takenAt: clock() })
+							.where(whereEntry(entry))
+							.run();
+						continue;
+					}
 					// what neod has decided since counts
 					if (!made && entry.revision >= revision) continue;
-					if (holdsBack(entry) >= (answer === "no" ? 3 : 2)) continue;
 					const next = Math.max(revision, entry.revision + 1);
 					const decided = {
 						revision: next,
 						decidedAt: Math.max(0, clock() - age),
 						decidedIn: "device" as const,
+						takenAt: clock(),
 					};
 					// "Only facts" where no Yes stands holds back, and lets nothing leave the computer
 					if (answer === "facts" && entry.answer !== "yes") {
@@ -564,12 +613,23 @@ export function createProjects(deps: {
 						"CONFLICT",
 						"The project is under No on all computers",
 					);
+				const device = db
+					.select({ revokedAt: memoryDevice.revokedAt })
+					.from(memoryDevice)
+					.where(eq(memoryDevice.id, deviceId))
+					.get();
+				if (device?.revokedAt !== null)
+					throw new NeoError("CONFLICT", "This connection was removed");
 				const now = Math.max(...own.map(holdsBack));
 				if (now === 0)
 					throw new NeoError(
 						"INVALID",
 						"This computer has not answered for the project",
 					);
+				// when neod took the answer in that is to count; unknown counts as long ago
+				const said = Math.min(
+					...own.filter((e) => holdsBack(e) === now).map((e) => e.takenAt ?? 0),
+				);
 				const group = connectionsOf(db, deviceId);
 				const entries = db
 					.select()
@@ -589,6 +649,12 @@ export function createProjects(deps: {
 						holdsBack(entry) <= now
 					)
 						continue;
+					// only what was said before it: a later No, or one of the same moment, holds
+					if ((entry.takenAt ?? said) >= said)
+						throw new NeoError(
+							"CONFLICT",
+							`This computer said ${holdsBack(entry) === 3 ? "No" : '"Only facts"'} after that answer`,
+						);
 					const lift = { level: now, revision: entry.revision };
 					db.insert(memoryLift)
 						.values({
