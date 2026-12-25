@@ -117,6 +117,8 @@ interface Value {
 	secret: boolean;
 	/** It stands behind a name. */
 	named?: boolean;
+	/** The name is one of the environment that says so itself (`MASTER_PASSWORD=`), not one that may point to another (`key:`). */
+	own?: boolean;
 }
 
 /** `NAME=value` and `NAME:value` as one word. */
@@ -167,7 +169,6 @@ function counts(
 			!/^(?:\d{1,3}[a-zA-Z]|[\d.]*\.[\d.]*)$/.test(value)
 		);
 	if (settings) return isToken(value);
-	if (isConstant(value)) return false;
 	return value.length >= LONG && !isOrdinary(value);
 }
 
@@ -207,7 +208,12 @@ function* valuesIn(
 ): Generator<Value> {
 	const secret = around || saysSecret(name);
 	for (const value of settled(written)) {
-		yield { value, secret, named: name !== "" };
+		yield {
+			value,
+			secret,
+			named: name !== "",
+			own: /^[A-Z][A-Z0-9_]*$/.test(name) && saysSecret(name),
+		};
 		// a key on one line, with its line ends written out
 		if (/\\r?\\n|\\n/.test(value))
 			for (const piece of value.split(/(?:\\r)?\\n/))
@@ -737,6 +743,7 @@ export function valueCutter(
 	const lines = new Set<string>();
 	const needles = new Map<string, Needle>();
 	const known = new Set<string>();
+	const secrets = new Set<string>();
 	const add = (value: string) => {
 		const alone = piecesOf(value).length === 1 && isWord(value);
 		// (`name=value` as one word: a part of it is one of the value)
@@ -767,7 +774,9 @@ export function valueCutter(
 					const value = one.value.trim();
 					// what is written with its name is known by its value, which was found by itself
 					if (isAssigned({ ...one, value })) continue;
-					if (counts({ ...one, value }, own, settings)) add(value);
+					if (!counts({ ...one, value }, own, settings)) continue;
+					add(value);
+					if (one.own) secrets.add(value);
 				}
 			} else {
 				const { line = "" } = found;
@@ -779,7 +788,9 @@ export function valueCutter(
 	}
 	if (lines.size === 0 && needles.size === 0) return (text) => text;
 	// a value that is a name of the files (`key: DB_PASSWORD`) tells nothing
-	for (const name of known) if (isConstant(name)) needles.delete(name);
+	for (const name of known)
+		if (secrets.has(name)) known.delete(name);
+		else if (isConstant(name)) needles.delete(name);
 	const values = finder(needles.values(), known);
 	return (text) => {
 		const parts = text.split(BREAK);

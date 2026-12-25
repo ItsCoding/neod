@@ -347,6 +347,7 @@ describe("several calls in one answer", () => {
 	const inner = (pc: Computer) => {
 		write(pc, `${CLIENT}/.git/HEAD`, "x");
 		write(pc, `${CLIENT}/src/c.ts`, "x");
+		write(pc, `${ROOT}/run.sh`, "x");
 	};
 	const told = (neod: Neod) =>
 		neod
@@ -407,6 +408,16 @@ describe("several calls in one answer", () => {
 				{ command: "git status" },
 			],
 			["only docker", "OUT1", "OUT2"],
+		],
+		[
+			"a folder's path alone, which some shells go into",
+			[{ command: "../billing" }, { command: "git log -p -1" }],
+			["only a command", "only git"],
+		],
+		[
+			"the path of a program that is not there any more",
+			[{ command: "./gone.sh" }, { command: "git status" }],
+			["OUT0", "only git"],
 		],
 		[
 			"a word that may be a function of the owner's",

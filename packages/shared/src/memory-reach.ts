@@ -2248,9 +2248,13 @@ const MOVES =
 
 /**
  * Whether a command surely leaves the shell in the folder it was in, also where it is not understood otherwise: every program in
- * it is one that runs by itself, and none a word of the shell or a name that may be a function of the owner's.
+ * it is one that runs by itself, and none a word of the shell or a name that may be a function of the owner's. A program named by
+ * its path is told to `path`: some shells go into a folder whose path is the whole command.
  */
-export function staysPut(command: string): boolean {
+export function staysPut(
+	command: string,
+	path: (name: string) => void = () => {},
+): boolean {
 	const chains = readShell(command);
 	const still = (list: Chain[]): boolean =>
 		list.every((chain) =>
@@ -2261,6 +2265,7 @@ export function staysPut(command: string): boolean {
 					if (one.is === "either") return one.parts.every(still);
 					if (one.is === "test" || one.words.length === 0) return true;
 					const [name] = plainWords(one.words.slice(0, 1));
+					if (name?.includes("/")) path(name);
 					return (
 						name != null &&
 						!MOVES.test(name) &&

@@ -3,7 +3,6 @@
 
 import type { Gate } from "./gate.js";
 import type { MemoryRow } from "./memory.js";
-import { staysPut } from "./memory-reach.js";
 import { bashModeOutput, resultsOf, splitRow } from "./memory-rows.js";
 import type { Api, Went } from "./state.js";
 
@@ -202,13 +201,6 @@ const toolOf = (part: Json | undefined): { name: string; command: string } => ({
 const callsOf = (row: Json | null): Json[] =>
 	parts(row).filter((part) => part.type === "tool_use");
 
-/** Whether a call surely leaves the session in the folder it was in. */
-const isStill = (part: Json): boolean => {
-	const { name, command } = toolOf(part);
-	if (name === "Bash") return staysPut(command);
-	return name !== "PowerShell" && !/worktree/i.test(name);
-};
-
 /**
  * The lines in order as segments, each ending where no command is still waiting for its result. `more`: there is more to read
  * after the last segment.
@@ -262,17 +254,26 @@ export async function readSegments(
 	if (ends.length === 0 && !whole) ends.push(lines.length - 1);
 
 	let went = before;
+	/** Whether a call surely leaves the session in the folder it was in. */
+	const isStill = async (
+		part: Json,
+		from: readonly string[],
+	): Promise<boolean> => {
+		const { name, command } = toolOf(part);
+		if (name === "Bash") return gate.isStill(command, from);
+		return name !== "PowerShell" && !/worktree/i.test(name);
+	};
 	/**
 	 * Where the session may be after a call. Claude Code writes the calls of one answer with the folder it had before the first
 	 * of them, so the grammar says where each may have led. The result's own folder is taken as new only where it is one the
 	 * call cannot have started in: then something moved the session, and nothing but this call when none after it can.
 	 */
-	const after = (
+	const after = async (
 		part: Json,
 		starts: string[] | null,
 		line: number,
 		at: number,
-	): string[] | null => {
+	): Promise<string[] | null> => {
 		const { name, command } = toolOf(part);
 		const result = results.get(String(part.id));
 		const noted = typeof result?.cwd === "string" ? result.cwd : undefined;
@@ -284,17 +285,15 @@ export async function readSegments(
 					? callsOf(row).filter((_, i) => n > 0 || i > at)
 					: [],
 			);
-		if (
-			starts &&
-			noted !== undefined &&
-			!starts.includes(noted) &&
-			later.every(isStill)
-		)
-			return [noted];
-		const ends = isStill(part)
+		if (starts && noted !== undefined && !starts.includes(noted)) {
+			let still = true;
+			for (const call of later) still &&= await isStill(call, [noted]);
+			if (still) return [noted];
+		}
+		const ends = (await isStill(part, starts ?? []))
 			? starts
 			: name === "Bash" && starts
-				? gate.leaves(command, starts)
+				? await gate.leaves(command, starts)
 				: null;
 		if (!ends) return null;
 		const all = new Set([...ends, ...(noted === undefined ? [] : [noted])]);
@@ -321,7 +320,7 @@ export async function readSegments(
 				const starts = id === undefined ? [cwd] : (went?.folders ?? null);
 				const [use] = id === undefined ? [] : callsOf(part as Json);
 				if (use && id !== undefined)
-					went = { id, folders: after(use, starts, next, ++at) };
+					went = { id, folders: await after(use, starts, next, ++at) };
 				if (!mine) continue;
 				const passed = await gate.pass(
 					{

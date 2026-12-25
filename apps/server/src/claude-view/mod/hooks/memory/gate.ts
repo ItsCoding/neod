@@ -299,7 +299,10 @@ export function createGate($: Api, scope: Scope) {
 	 * The folders the shell may be in after a command that started in one of `starts`; null: nobody can say. The files a
 	 * transcript names are no part of this.
 	 */
-	const leaves = (text: string, starts: readonly string[]): string[] | null => {
+	const leaves = async (
+		text: string,
+		starts: readonly string[],
+	): Promise<string[] | null> => {
 		const out = new Set<string>();
 		for (const start of starts) {
 			const root = around(start) ?? start;
@@ -309,10 +312,43 @@ export function createGate($: Api, scope: Scope) {
 				root: normalPath(root),
 				temps: scope.temps,
 			});
-			if (!reading.understood) return staysPut(text) ? [...starts] : null;
+			if (!reading.understood)
+				return (await isStill(text, [start])) ? [...starts] : null;
+			const paths: string[] = [];
+			staysPut(text, (path) => paths.push(path));
+			if (!(await arePrograms(paths, [start, ...reading.ends]))) return null;
 			for (const end of reading.ends) out.add(end);
 		}
 		return [...out];
+	};
+
+	/** Whether what a command runs by its path are files: a folder is gone into by some shells, and what is not there may be one. */
+	const arePrograms = async (
+		paths: readonly string[],
+		from: readonly string[],
+	): Promise<boolean> => {
+		for (const path of paths) {
+			let found = false;
+			for (const folder of from) {
+				const at = absolute(path, folder);
+				if (await isFolder(at)) return false;
+				found ||= await exists(at);
+			}
+			if (!found) return false;
+		}
+		return true;
+	};
+
+	/** Whether a command that ran in one of these folders surely left the session where it was. */
+	const isStill = async (
+		text: string,
+		from: readonly string[],
+	): Promise<boolean> => {
+		const paths: string[] = [];
+		return (
+			staysPut(text, (path) => paths.push(path)) &&
+			(await arePrograms(paths, from))
+		);
 	};
 
 	/** Whether a Glob's or Grep's own pattern stays in the project. */
@@ -473,7 +509,7 @@ export function createGate($: Api, scope: Scope) {
 		});
 	};
 
-	return { pass, belongs, leaves };
+	return { pass, belongs, leaves, isStill };
 }
 
 export type Gate = ReturnType<typeof createGate>;

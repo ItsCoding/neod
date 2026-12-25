@@ -571,6 +571,21 @@ describe("names", () => {
 					}
 			});
 
+	test.each([
+		["LICENSE=AB12_CD34_EF56_GH78\n", "AB12_CD34_EF56_GH78"],
+		["VALUE=QX7K_M2PL_9RTZ_AB4C\n", "QX7K_M2PL_9RTZ_AB4C"],
+		// the same word is a name elsewhere, but here it is a password
+		[
+			"MASTER_PASSWORD=ADMIN_PASS_2026\nADMIN_PASS_2026=on\n",
+			"ADMIN_PASS_2026",
+		],
+	])("a value that only looks like a name is cut: %j", (text, value) => {
+		const cut = valueCutter([{ text, path: "/p/.env" }], []);
+		expect(cut(`the value ${value} it is`)).toBe(
+			"the value [secret removed: secret file] it is",
+		);
+	});
+
 	test("a whole line of such a file still goes whole", () => {
 		const cut = valueCutter(
 			[

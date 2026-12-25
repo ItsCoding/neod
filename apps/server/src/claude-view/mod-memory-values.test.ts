@@ -479,6 +479,47 @@ describe("values of the project's files of secrets", () => {
 		expect(told().at(-1)).toBe(false);
 	}, 60_000);
 
+	it.each([
+		["in a small vendor folder", ["vendor/lib/a.php"], "vendor/lib/.env"],
+		[
+			"below a folder with many files",
+			[...Array.from({ length: 1_001 }, (_, i) => `data/f${i}`), "data/sub/x"],
+			"data/sub/.env",
+		],
+	])("made between two turns are read, %s", async (_what, files, place) => {
+		const { pc, neod, claude } = await sent([typed("FIRST")], (made) => {
+			for (const file of files) write(made, `${ROOT}/${file}`, "x");
+		});
+		write(pc, `${ROOT}/${place}`, "K=OTHERq8-harbour-4\n");
+		pc.now += 30_000;
+		append(
+			pc,
+			CURRENT,
+			lines([
+				typed(`KEEP_ASK OTHERq8-harbour-4`, pc.now),
+				...ran("pnpm test", `KEEP_OUT OTHERq8-harbour-4`, pc.now),
+			]),
+		);
+		await claude.turn();
+		await pass(pc, 60_000);
+		for (const kept of ["KEEP_ASK", "KEEP_OUT"])
+			expect(neod.bytes()).toContain(kept);
+		expect(neod.bytes()).not.toContain("OTHERq8");
+	});
+
+	it("behind a link to a folder that is not wholly seen: of commands only the name goes", async () => {
+		const { neod } = await sent(
+			[typed("KEEP_ASK"), ...ran("pnpm test", "HELD_BACK")],
+			(pc) => {
+				pc.endless = { folder: "/srv/settings", folders: 40 };
+				write(pc, "/srv/settings/x", "x");
+				pc.links.set(`${ROOT}/config`, "/srv/settings");
+			},
+		);
+		expect(neod.bytes()).toContain("KEEP_ASK");
+		expect(neod.bytes()).not.toContain("HELD_BACK");
+	}, 60_000);
+
 	it("of another project are found in a repository of ordinary size", async () => {
 		const other = `${HOME}/work/other`;
 		const { neod } = await sent([typed("KEEP")], (pc) => {

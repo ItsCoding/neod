@@ -19,18 +19,11 @@ interface Limits {
 	names: number;
 	/** After this long it stops as well. */
 	ms: number;
-	/** Only the ordinary places: not what lies in very full folders. */
-	ordinary?: true;
 }
-/** All of a project, once in a while. */
+/** All of a project: at the first look, and of a large one once in a while. */
 const ALL: Limits = { folders: 60_000, names: 1_500_000, ms: 30_000 };
-/** Its ordinary places, at each look: most projects are wholly seen by that. */
-const FIRST: Limits = {
-	folders: 3_000,
-	names: 300_000,
-	ms: 5_000,
-	ordinary: true,
-};
+/** What is seen anew at each look; a project with more than this is a large one. */
+const FIRST: Limits = { folders: 3_000, names: 300_000, ms: 5_000 };
 /** Another place this conversation has to do with, and what a command goes through below a folder of fetched things. */
 const NEAR: Limits = { folders: 5_000, names: 300_000, ms: 3_000 };
 /** For how long what the last whole look at a large project found is remembered. */
@@ -39,6 +32,9 @@ const REMEMBER_MS = 600_000;
 const FULL = 1_000;
 /** Folders with what others wrote: last as well. */
 const LAST = new Set("vendor bower_components third_party".split(" "));
+
+/** How many linked folders outside the project are looked at. */
+const LINKED_MAX = 20;
 
 /** How many files of secrets are read, how much of one, and of all together; `.env` files come first and may be larger. */
 const FILES_MAX = 200;
@@ -76,6 +72,8 @@ export interface Tree {
 	passed: string[];
 	/** False: there is more than is looked at. */
 	whole: boolean;
+	/** There is more than can be looked at each time. */
+	large?: boolean;
 }
 
 /** What the last whole look at a large project found, by its folder; in memory only, places and never contents. */
@@ -119,7 +117,8 @@ export async function scanTree(
 		passed: [],
 		whole: true,
 	};
-	const until = (await $.clock.now()) + limits.ms;
+	const began = await $.clock.now();
+	const until = began + limits.ms;
 	let folders = 0;
 	let names = 0;
 	type Next = { folder: string; only?: "files" };
@@ -134,7 +133,6 @@ export async function scanTree(
 	for (let next = 0; next < queue.length + last.length; next++) {
 		const late = next >= queue.length;
 		if (
-			(late && limits.ordinary) ||
 			++folders > limits.folders ||
 			names > limits.names ||
 			(folders % 200 === 0 && (await $.clock.now()) > until)
@@ -183,25 +181,31 @@ export async function scanTree(
 			else note(path, path);
 		}
 	}
+	tree.large =
+		folders > FIRST.folders ||
+		names > FIRST.names ||
+		(await $.clock.now()) - began > FIRST.ms;
 	return tree;
 }
 
-/** A project's tree: its ordinary places as they are now, and of a large one also what the last whole look found. */
+/** A project's tree as it is now; of a large one the places near the top, with what the last look at all of it found. */
 async function treeOf(
 	$: Api,
 	root: string,
 	remembered: Remembered,
 ): Promise<Tree> {
+	const now = await $.clock.now();
+	const known = remembered.get(root);
+	if (!known || now - known.at > REMEMBER_MS) {
+		const tree = await scanTree($, root, ALL);
+		if (tree.whole && !tree.large) remembered.delete(root);
+		else remembered.set(root, { at: now, tree });
+		return tree;
+	}
 	const first = await scanTree($, root, FIRST);
 	if (first.whole) {
 		remembered.delete(root);
 		return first;
-	}
-	const now = await $.clock.now();
-	let known = remembered.get(root);
-	if (!known || now - known.at > REMEMBER_MS) {
-		known = { at: now, tree: await scanTree($, root, ALL) };
-		remembered.set(root, known);
 	}
 	const { tree } = known;
 	const both = <T extends { at: string }>(a: T[], b: T[]) => [
@@ -363,15 +367,18 @@ export async function lookAround(
 	// a folder of settings kept elsewhere and linked into the project: programs of the project read it
 	const linked: Tree[] = [];
 	for (const { to } of look.trees.flatMap((tree) => tree.links)) {
-		if (
-			linked.length >= 20 ||
-			outer.some((o) => inside(to, o) || inside(o, to))
-		)
-			continue;
+		if (outer.some((o) => inside(to, o) || inside(o, to))) continue;
 		if (seen.has(to) || parentOf(to) === "/") continue;
 		seen.add(to);
 		const found = await $.fs.stat(to, { resolve: true }).catch(() => null);
-		if (found?.kind === "dir") linked.push(await scanTree($, to));
+		if (found?.kind !== "dir") continue;
+		if (linked.length >= LINKED_MAX) {
+			look.whole = false;
+			break;
+		}
+		const tree = await scanTree($, to);
+		linked.push(tree);
+		look.whole &&= tree.whole;
 	}
 	await readSecrets($, [...look.trees, ...linked], look);
 	return look;
