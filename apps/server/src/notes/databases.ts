@@ -400,6 +400,39 @@ function fromDevice(
 	});
 }
 
+/** The blocks that show a file, with words in the place of one that is not there any more. */
+function saidMissing(
+	node: unknown,
+	url: string,
+	name: string | undefined,
+): unknown {
+	const { type, children, indent, ...more } = node as {
+		type?: string;
+		url?: string;
+		name?: string;
+		indent?: number;
+		children?: unknown[];
+	};
+	if (more.url === url && FILE_BLOCKS.has(type ?? "")) {
+		const called = name ?? more.name;
+		return {
+			type: "p",
+			...(indent ? { indent } : {}),
+			children: [
+				{ text: `A file was missing here${called ? `: ${called}` : ""}` },
+			],
+		};
+	}
+	return children
+		? {
+				...(node as object),
+				children: children.map((child) => saidMissing(child, url, name)),
+			}
+		: node;
+}
+
+const FILE_BLOCKS = new Set(["img", "file", "video", "audio", "media_embed"]);
+
 export function createNoteDatabases(deps: {
 	db: Db;
 	clock: () => number;
@@ -1565,13 +1598,21 @@ export function createNoteDatabases(deps: {
 			const items = input.items.map((item, i) => {
 				const ids = shown[i] as string[];
 				if (ids.length === 0) return item;
-				let json = JSON.stringify(item.content);
+				let content = item.content as unknown[];
 				for (const old of ids) {
 					const copy = copies?.ids[at];
+					const name = copies?.names[at];
 					owner[at++] = i;
-					if (copy) json = json.replaceAll(noteFileUrl(old), noteFileUrl(copy));
+					content = copy
+						? (JSON.parse(
+								JSON.stringify(content).replaceAll(
+									noteFileUrl(old),
+									noteFileUrl(copy),
+								),
+							) as unknown[])
+						: content.map((node) => saidMissing(node, noteFileUrl(old), name));
 				}
-				return { ...item, content: JSON.parse(json) as unknown[] };
+				return { ...item, content };
 			});
 			const written = await pagesOf(items);
 			const kept = await pageAsItIs(input.source);

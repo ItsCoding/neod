@@ -1,4 +1,4 @@
-import { readdirSync, utimesSync } from "node:fs";
+import { readdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 // "Turn into to-do list": what the server does beside making the database. The page the list comes from gets a version,
 // its files get copies of their own in the new pages, and an undo can put the database into the trash again.
@@ -186,6 +186,35 @@ describe("the files of a list", () => {
 		copies.release();
 		expect(t.attachments.activeUploads()).toBe(0);
 		await t.dbs.fromList(sent);
+		expect(t.attachments.activeUploads()).toBe(0);
+	});
+
+	test("a picture that is missing does not stop the list, and the entry says so", async () => {
+		const t = await setup();
+		const { page } = await source(t);
+		const gone = await upload(t, page.id);
+		const [lost] = onDisk(t);
+		const there = await upload(t, page.id);
+		rmSync(join(t.dir, "files", lost as string));
+		const made = await t.dbs.fromList(
+			request({
+				source: page.id,
+				items: [
+					{
+						title: "one",
+						done: false,
+						content: [picture(gone.url), picture(there.url)],
+					},
+				],
+			}),
+		);
+		const { entries } = await t.list(made.id);
+		const pageId = entries[0]?.pageId as string;
+		const content = JSON.stringify(await contentOf(t, pageId));
+		expect(content).toContain("A file was missing here: a.png");
+		expect(content).not.toContain(gone.url);
+		expect(content).not.toContain(there.url);
+		expect(stored(t, pageId)).toHaveLength(1);
 		expect(t.attachments.activeUploads()).toBe(0);
 	});
 

@@ -95,8 +95,10 @@ export interface OpenedFile {
 }
 
 export interface FileCopies {
-	/** The id of the copy, by the place of the file in what was asked for. */
+	/** The id of the copy, by the place of the file in what was asked for; none for one that is not there any more. */
 	ids: (string | undefined)[];
+	/** The name of each file that neod knows, by the same place. */
+	names: (string | undefined)[];
 	insert(at: number, noteId: string): void;
 	discard(): Promise<void>;
 	/**
@@ -562,6 +564,20 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		}
 	}
 
+	/** Whether only this file is gone: the folder of the files still answers. */
+	async function isGone(root: string, path: string, error: unknown) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+		const there = (at: string) =>
+			io(() => lstat(at)).then(
+				() => true,
+				(e: NodeJS.ErrnoException) => {
+					if (e.code === "ENOENT") return false;
+					throw e;
+				},
+			);
+		return (await there(joinInside(root, FILES_DIR))) && !(await there(path));
+	}
+
 	/** At most `maxConcurrent` uploads run at the same time: each one holds a temporary file on the storage. */
 	async function store(input: StoreInput): Promise<NoteFileInfo> {
 		if (active >= maxConcurrent)
@@ -682,15 +698,21 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 					})
 				).root;
 				try {
-					for (const copy of copies) {
+					for (const [at, copy] of copies.entries()) {
 						if (!copy) continue;
 						const from = joinInside(root, FILES_DIR, copy.from);
 						const to = joinInside(root, FILES_DIR, copy.storedName);
-						// a second name for the same bytes where the storage can do that: it takes no room and no time
-						await io(() => link(from, to)).catch((error) => {
-							if (error instanceof DeadlineError) throw error;
-							return io(() => copyFile(from, to, constants.COPYFILE_EXCL));
-						});
+						try {
+							// a second name for the same bytes where the storage can do that: it takes no room and no time
+							await io(() => link(from, to)).catch((error) => {
+								if (error instanceof DeadlineError) throw error;
+								return io(() => copyFile(from, to, constants.COPYFILE_EXCL));
+							});
+						} catch (error) {
+							if (!(await isGone(root, from, error))) throw error;
+							copies[at] = undefined;
+							continue;
+						}
 						made.push(copy.storedName);
 					}
 				} catch (error) {
@@ -701,6 +723,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			}
 			return {
 				ids: copies.map((copy) => copy?.id),
+				names: rows.map((row) => row?.name),
 				insert(at, noteId) {
 					const copy = copies[at];
 					if (!copy) return;
