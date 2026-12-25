@@ -515,7 +515,7 @@ function Guest({ guest }: { guest: GuestView }) {
 				open={asking?.what === "off"}
 				onOpenChange={(open) => !open && setAsking(null)}
 				title={`Switch off ${guest.displayName}?`}
-				message="They are signed out and can’t sign in. A live connection that is already open, such as a video stream, may run on for a while."
+				message={`${guest.behindAccess ? "They are signed out at neod and can’t sign in. At a public address neod refuses their e-mail address." : "They are signed out and can’t sign in."} A live connection that is already open, such as a video stream, may run on for a while.`}
 				confirmLabel="Switch off"
 				danger
 				onConfirm={() =>
@@ -549,7 +549,11 @@ function Guest({ guest }: { guest: GuestView }) {
 				open={asking?.what === "remove"}
 				onOpenChange={(open) => !open && setAsking(null)}
 				title={`Remove ${guest.displayName}?`}
-				message="Their passkeys and sign-ins are deleted. You can undo this."
+				message={
+					guest.behindAccess
+						? "Their passkeys and their sign-ins at neod are deleted. At a public address neod refuses their e-mail address. You can undo this."
+						: "Their passkeys and sign-ins are deleted. You can undo this."
+				}
 				confirmLabel="Remove guest"
 				danger
 				onConfirm={async () => {

@@ -286,6 +286,33 @@ describe("badgesOf", () => {
 	});
 });
 
+describe("what a change ends, with a public address behind Cloudflare Access", () => {
+	const names = { app: "spotify", guests: new Map([["g1", "Robin"]]) };
+	const lines = (auth: "none" | "neo", behindAccess?: true) => {
+		const a = address({
+			guests: ["g1"],
+			policy: policy({ tellApp: true }),
+			...(behindAccess && { behindAccess }),
+		});
+		return openingLines(a, { ...draftOf(a), auth }, names).join(" ");
+	};
+
+	it("claims the end only at home and over Tailscale", () => {
+		expect(lines("none", true)).toContain(
+			"At home and over Tailscale the app no longer learns who is using it.",
+		);
+		expect(lines("neo", true)).toContain(
+			"At home and over Tailscale, spotify opens only inside neod’s desktop instead: guests can no longer open it there, and neod’s sign-in page no longer guards it. At a public address Cloudflare decides who gets in.",
+		);
+		expect(lines("none")).toContain(
+			" The app no longer learns who is using it.",
+		);
+		expect(lines("neo")).toContain(
+			"spotify opens only inside neod’s desktop instead. Guests can no longer open it, and neod’s sign-in page no longer guards it.",
+		);
+	});
+});
+
 describe("a public name beside, that lets anyone in", () => {
 	const FILMS = "films.example.test";
 	const signIn = { from: "lan", path: "/", status: 401, outcome: "sign-in" };

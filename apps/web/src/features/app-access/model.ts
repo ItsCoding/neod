@@ -228,11 +228,14 @@ export function openingLines(
 		);
 		if (guests.length > 0)
 			lines.push(
-				`It is then not only for ${guests.join(" and ")}: your choice of guests stops counting.${a.policy?.tellApp ? " The app no longer learns who is using it." : ""}`,
+				`It is then not only for ${guests.join(" and ")}: your choice of guests stops counting.${a.policy?.tellApp ? ` ${a.behindAccess ? "At home and over Tailscale the" : "The"} app no longer learns who is using it.` : ""}`,
 			);
 	} else if (d.auth === "neo") {
+		// behind Cloudflare Access the public address stays as Cloudflare has it
 		lines.push(
-			`${app} opens only inside neod’s desktop instead. Guests can no longer open it, and neod’s sign-in page no longer guards it.`,
+			a.behindAccess
+				? `At home and over Tailscale, ${app} opens only inside neod’s desktop instead: guests can no longer open it there, and neod’s sign-in page no longer guards it. At a public address Cloudflare decides who gets in.`
+				: `${app} opens only inside neod’s desktop instead. Guests can no longer open it, and neod’s sign-in page no longer guards it.`,
 		);
 	} else {
 		const was =

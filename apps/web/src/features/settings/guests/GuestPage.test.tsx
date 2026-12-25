@@ -270,6 +270,26 @@ describe("GuestPage", () => {
 		expect(document.body.textContent).not.toContain("signed out everywhere");
 	});
 
+	it("says of a switched off or removed guest only what neod does at a public address", async () => {
+		stored = [guest({ behindAccess: true })];
+		const { user } = show();
+		await click(user, "Switch off");
+		const off = await screen.findByRole("dialog", {
+			name: "Switch off Robin Example?",
+		});
+		expect(off.textContent).toContain(
+			"They are signed out at neod and can’t sign in. At a public address neod refuses their e-mail address. A live connection that is already open, such as a video stream, may run on for a while.",
+		);
+		await click(user, "Cancel", off);
+		await click(user, "Remove");
+		const remove = await screen.findByRole("dialog", {
+			name: "Remove Robin Example?",
+		});
+		expect(remove.textContent).toContain(
+			"Their passkeys and their sign-ins at neod are deleted. At a public address neod refuses their e-mail address. You can undo this.",
+		);
+	});
+
 	it("does not say a removed passkey signs that device out of a public address", async () => {
 		stored = [guest({ behindAccess: true })];
 		const { user } = show();
