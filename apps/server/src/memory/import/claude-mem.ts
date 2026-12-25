@@ -25,6 +25,7 @@ import type { Projects } from "../projects.js";
 import type { Deletion } from "../remove.js";
 import type { ImportedItem } from "../running/imported.js";
 import type { RunningNotes } from "../running/store.js";
+import { givenBy } from "../search.js";
 
 // The import from claude-mem, neod's side. A computer says what claude-mem holds there, the owner switches the import on
 // for it and says where the projects without a folder belong, and the computer sends notes and summaries in batches. What
@@ -138,10 +139,12 @@ export function createClaudeMemImport(deps: {
 			.get()?.blocked === false;
 	/**
 	 * A name may be taken into a project that is not blocked, where every folder this computer has in it (none, mostly) is
-	 * answered Yes: No, "Only facts", Ask later and no answer each send nothing.
+	 * answered Yes: No, "Only facts", Ask later and no answer each send nothing, also where the computer said so over another
+	 * connection.
 	 */
 	const mayTake = (device: string, project: string) =>
 		openProject(project) &&
+		givenBy(db, project, device) === "all" &&
 		db
 			.select({ answer: memoryAnswer.answer })
 			.from(memoryAnswer)
@@ -197,6 +200,14 @@ export function createClaudeMemImport(deps: {
 							stop: true,
 							answer: gate.allowed ? "facts" : gate.answer,
 						},
+					},
+				};
+			// a later No or "Only facts" the computer said over another connection
+			const given = givenBy(db, gate.projectId, device);
+			if (given !== "all")
+				return {
+					end: {
+						reply: { stop: true, answer: given === "facts" ? "facts" : "no" },
 					},
 				};
 			if ((batch.yesAt ?? null) !== gate.yesAt)

@@ -97,7 +97,7 @@ export interface WriteInput {
 
 /**
  * Whether a project's facts may be sent for pages: it is there and not blocked, and where computers were asked about it, one
- * of them said yes or only facts. In doubt, no.
+ * of them said yes or only facts and has not said No since over another connection. In doubt, no.
  */
 export function mayWrite(db: Db, project: string): boolean {
 	const found = db
@@ -106,14 +106,18 @@ export function mayWrite(db: Db, project: string): boolean {
 		.where(eq(memoryProject.id, project))
 		.get();
 	if (found?.blocked !== false) return false;
-	const answers = db
-		.select({ answer: memoryAnswer.answer })
+	const rows = db
+		.select({ answer: memoryAnswer.answer, device: memoryAnswer.deviceId })
 		.from(memoryAnswer)
 		.where(eq(memoryAnswer.projectId, project))
-		.all()
-		.map((row) => row.answer);
+		.all();
 	return (
-		answers.length === 0 || answers.includes("yes") || answers.includes("facts")
+		rows.length === 0 ||
+		rows.some(
+			({ answer, device }) =>
+				(answer === "yes" || answer === "facts") &&
+				saidByComputer(db, project, device) !== "nothing",
+		)
 	);
 }
 

@@ -730,6 +730,22 @@ describe("whether a project's facts may be sent", () => {
 		expect(mayWrite(h.db, "p1")).toBe(true);
 	});
 
+	test("not once the computer that said yes says no over a later connection", () => {
+		answered("d1", "yes", "p1", "folder");
+		answered("d2", "no", "p1", "folder");
+		h.db.update(memoryDevice).set({ installation: "one machine" }).run();
+		for (const [device, decidedAt] of [
+			["d1", 1],
+			["d2", 2],
+		] as const)
+			h.db
+				.update(memoryAnswer)
+				.set({ decidedAt })
+				.where(eq(memoryAnswer.deviceId, device))
+				.run();
+		expect(mayWrite(h.db, "p1")).toBe(false);
+	});
+
 	test("not where the answers are no or still open, not a blocked project and not an unknown one", () => {
 		h.fact("p1", "The pond is filled in May");
 		answered("d1", "no");

@@ -7,6 +7,7 @@ import {
 	memoryProject,
 	stack,
 } from "../../db/schema.js";
+import { saidByComputer } from "../installation.js";
 import type { GithubKeys, GithubSecrets } from "./keys.js";
 
 // Which repositories are asked about, and with which token. A stack's token goes only to the repository that stack is
@@ -28,12 +29,16 @@ export interface GithubToken {
 const REPOSITORY =
 	/^github\.com\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
 
-/** The GitHub repositories of the projects answered Yes that are not blocked. */
+/**
+ * The GitHub repositories of the projects answered Yes that are not blocked. A computer's Yes does not count once it has
+ * said No or "Only facts" over another connection.
+ */
 export function githubRepos(db: Db): GithubRepo[] {
-	const found = db
-		.selectDistinct({
+	const said = db
+		.select({
 			project: memoryProject.id,
 			key: memoryProject.repositoryKey,
+			device: memoryDevice.id,
 		})
 		.from(memoryProject)
 		.innerJoin(memoryAnswer, eq(memoryAnswer.projectId, memoryProject.id))
@@ -47,8 +52,13 @@ export function githubRepos(db: Db): GithubRepo[] {
 			),
 		)
 		.all();
-	return found
-		.flatMap(({ project, key }) => {
+	const found = new Map(
+		said
+			.filter((r) => saidByComputer(db, r.project, r.device) === "all")
+			.map((r) => [r.project, r.key]),
+	);
+	return [...found]
+		.flatMap(([project, key]) => {
 			const [, owner, name] = REPOSITORY.exec(key ?? "") ?? [];
 			return owner && name && !/^\.+$/.test(name)
 				? [{ project, repository: `${owner}/${name}`, owner }]

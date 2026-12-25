@@ -18,6 +18,7 @@ import {
 	startMemoryApp,
 } from "../../../test/memory-app.js";
 import {
+	memoryDevice,
 	memoryImported,
 	memoryProject,
 	memorySession,
@@ -391,6 +392,32 @@ describe("only what the owner said Yes to", () => {
 				notes: all.notes,
 			});
 			expect(sent.json()).toEqual({ stop: true, answer: null });
+			expect(rows()).toHaveLength(0);
+		},
+	);
+
+	test.each(["no", "facts"])(
+		"nothing is taken where the computer, connected again, has said %s since",
+		async (answer) => {
+			const laptop = await computer();
+			await laptop.found([{ name: "old-pump", notes: 2 }]);
+			await laptop.send();
+			const project = app.h.db.select().from(memoryProject).all()[0]?.id;
+			await laptop.start([{ name: "old-pump", project: project as string }]);
+			// the old connection still asks, the new one of the same installation says otherwise
+			const again = await app.computer("laptop again");
+			app.h.db.update(memoryDevice).set({ installation: "one machine" }).run();
+			app.h.clock.now += 1000;
+			await again.folder("pump", laptop.folder.localId).answer(answer);
+			const byName = await laptop.post({
+				v: 1,
+				name: "old-pump",
+				progress,
+				notes: all.notes,
+			});
+			expect(byName.json()).toEqual({ stop: true, answer: null });
+			const byFolder = await laptop.send(all);
+			expect(byFolder.json()).toEqual({ stop: true, answer });
 			expect(rows()).toHaveLength(0);
 		},
 	);
