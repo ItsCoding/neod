@@ -14,6 +14,7 @@ import {
 	memoryAnswer,
 	memoryFact,
 	memoryGrant,
+	memoryImported,
 	memoryPending,
 	memoryProject,
 	memorySession,
@@ -144,6 +145,7 @@ export function createProjects(deps: {
 			eq(memoryAnswer.deviceId, entry.deviceId),
 			eq(memoryAnswer.localId, entry.localId),
 		);
+	/** Conversations, or what was imported into the project. */
 	const hasSessions = (projectId: string, deviceId?: string) =>
 		db
 			.select({ id: memorySession.id })
@@ -152,6 +154,17 @@ export function createProjects(deps: {
 				and(
 					eq(memorySession.projectId, projectId),
 					deviceId ? eq(memorySession.deviceId, deviceId) : undefined,
+				),
+			)
+			.limit(1)
+			.get() !== undefined ||
+		db
+			.select({ id: memoryImported.id })
+			.from(memoryImported)
+			.where(
+				and(
+					eq(memoryImported.projectId, projectId),
+					deviceId ? eq(memoryImported.deviceId, deviceId) : undefined,
 				),
 			)
 			.limit(1)

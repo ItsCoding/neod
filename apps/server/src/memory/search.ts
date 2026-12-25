@@ -13,6 +13,7 @@ import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
 	memoryGrant,
+	memoryImported,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -74,7 +75,21 @@ export function othersIn(db: Db, project: string, device: string): boolean {
 		)
 		.limit(1)
 		.get();
-	return answer !== undefined || session !== undefined;
+	// an imported note can be in a project its computer has neither a folder nor a conversation in
+	const imported = db
+		.select({ device: memoryImported.deviceId })
+		.from(memoryImported)
+		.where(
+			and(
+				eq(memoryImported.projectId, project),
+				ne(memoryImported.deviceId, device),
+			),
+		)
+		.limit(1)
+		.get();
+	return (
+		answer !== undefined || session !== undefined || imported !== undefined
+	);
 }
 
 /**
@@ -263,7 +278,7 @@ export function createSearch(deps: {
 			const found = note ?? summary;
 			if (
 				!found ||
-				going.has(found.session) ||
+				(found.session !== null && going.has(found.session)) ||
 				!showsFrom(now, found.project, found.device) ||
 				(device !== undefined && found.device !== device)
 			)

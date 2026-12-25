@@ -124,6 +124,37 @@ const keyRow = (project: string) =>
 		.where(eq(sealedSecret.name, memoryNoteKeyName(project)))
 		.get();
 
+describe("what was imported", () => {
+	const item = (key: string, external = "ext-s1") => ({
+		key,
+		project: "p1",
+		device: "d1",
+		external,
+		at: h.now.value - 1000,
+		content: { summary: summary("unused") },
+	});
+
+	test("is no part of what is told of a session, to a computer or a model", () => {
+		const { notes } = makeStore();
+		expect(notes.addImported([item("k1")])).toMatchObject({ stored: 1 });
+		// drawing facts on neod reads this: it must never see what was imported
+		expect(notes.ofSession("s1")).toEqual({ summary: null, notes: [] });
+		expect(notes.imported.ofSession("s1").summaries).toHaveLength(1);
+		expect(notes.refs().summaries).toMatchObject([{ sessionId: "s1" }]);
+	});
+
+	test("goes with its conversation, and keeps the project's key while it stays", () => {
+		const { notes } = makeStore();
+		notes.addImported([item("k1"), item("k2", "")]);
+		notes.remove({ projects: [], sessions: [{ id: "s1", projectId: "p1" }] });
+		expect(notes.refs().summaries).toMatchObject([{ sessionId: null }]);
+		expect(keyRow("p1")).toBeDefined();
+		notes.remove({ projects: ["p1"], sessions: [] });
+		expect(notes.refs().summaries).toEqual([]);
+		expect(keyRow("p1")).toBeUndefined();
+	});
+});
+
 describe("adding", () => {
 	test("keeps notes and a summary sealed, and reads them back", () => {
 		const { notes, changes } = makeStore();

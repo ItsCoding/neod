@@ -54,6 +54,10 @@ import {
 } from "./facts/notes.js";
 import { createFacts, type Facts, factDevice } from "./facts/store.js";
 import { createGithub, type Github } from "./github/sync.js";
+import {
+	type ClaudeMemImport,
+	createClaudeMemImport,
+} from "./import/claude-mem.js";
 import { defaultReader, type ExportReader } from "./import/reader.js";
 import { type ChatImports, createChatImports } from "./import/service.js";
 import { createIndexClient } from "./index/client.js";
@@ -224,6 +228,8 @@ export interface Memory {
 	runningApp: RunningApp;
 	/** The import of web chats. */
 	imports: ChatImports;
+	/** The import of what claude-mem collected on the computers. */
+	claudeMem: ClaudeMemImport;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -486,6 +492,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 		activity,
 		drawn,
 		agentFiles,
+		imported: {
+			going: running.imported.going,
+			marks: running.imported.marks,
+			drop(ids) {
+				scrubMemory(db, running.drop(ids));
+				leaveIndex();
+			},
+		},
 	});
 	restore.follow(removal);
 	// before the search index listens: the notes of what goes are out of the database when it looks
@@ -580,6 +594,16 @@ export function createMemory(deps: MemoryDeps): Memory {
 		log,
 	});
 	removal.onDelete(imports.deleted);
+	const claudeMem = createClaudeMemImport({
+		db,
+		clock,
+		projects,
+		running,
+		keepMonths: keep.months,
+		gone: decisions.gone,
+		deleteNotes: (ids) => deleteNotes(ids),
+	});
+	removal.onDelete(claudeMem.deleted);
 	const views = createViews({
 		db,
 		raw,
@@ -843,6 +867,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		agentRights,
 		running,
 		deleteNotes,
+		claudeMem,
 		runningApp: createRunningApp({
 			db,
 			clock,
@@ -943,6 +968,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			gone: decisions.gone,
 			writesNotes: (device) => notesBy(db, "computer", device),
 			running,
+			claudeMem,
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,

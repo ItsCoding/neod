@@ -57,6 +57,7 @@ export * from "./maintenance.js";
 export * from "./memory.js";
 export * from "./memory-activity.js";
 export * from "./memory-agent-files.js";
+export * from "./memory-claude-mem.js";
 export * from "./memory-diff.js";
 export * from "./memory-facts.js";
 export * from "./memory-forecast.js";

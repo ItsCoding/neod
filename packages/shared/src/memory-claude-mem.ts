@@ -1,0 +1,168 @@
+import { z } from "zod";
+import {
+	HelloReply,
+	MemoryAnswer,
+	MemoryId,
+	MemoryLocalId,
+	MemoryName,
+} from "./memory.js";
+import { MemoryImportedNote, MemoryImportedSummary } from "./memory-import.js";
+
+// What a computer and neod say to each other to import what claude-mem collected there (`POST /api/memory/device/import`),
+// and what the owner's screen asks. Nothing of a project leaves a computer unless its folder is answered Yes, or, for a
+// claude-mem project whose folder is gone, the owner gave its name a project in neod. The plugin reads and maps
+// (`mapObservation`, `mapSummary`); neod adds who and where, keys each thing against doubles and keeps deleted ones out.
+
+/** The most notes and summaries, together, of one request. */
+export const MEMORY_CLAUDE_MEM_ITEMS_MAX = 100;
+/** The most folders, and the most claude-mem projects without one, a computer tells of. */
+export const MEMORY_CLAUDE_MEM_PROJECTS_MAX = 200;
+
+const Count = z.number().int().nonnegative();
+const At = z.number().int().nonnegative();
+/** Claude Code's id of the session (`content_session_id`); absent where claude-mem does not know it. */
+const session = MemoryId.optional();
+
+export const ClaudeMemNoteInput = z.strictObject({
+	...MemoryImportedNote.shape,
+	/** claude-mem's `content_hash`. */
+	hash: z.string().min(1).max(200),
+	session,
+});
+export type ClaudeMemNoteInput = z.infer<typeof ClaudeMemNoteInput>;
+
+export const ClaudeMemSummaryInput = z.strictObject({
+	...MemoryImportedSummary.shape,
+	/** claude-mem's `session_id` of the summary, and `created_at_epoch` as it stands there: what it is known again by. */
+	of: z.string().min(1).max(200),
+	created: z.number().nonnegative(),
+	session,
+});
+export type ClaudeMemSummaryInput = z.infer<typeof ClaudeMemSummaryInput>;
+
+/**
+ * What the computer has: all notes of claude-mem, those of each folder answered Yes, and the projects of claude-mem whose
+ * folder it no longer finds, by name. Folders answered anything else are not named, here or anywhere.
+ */
+export const ClaudeMemFound = z.strictObject({
+	total: Count,
+	folders: z
+		.array(z.strictObject({ localId: MemoryLocalId, notes: Count }))
+		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX),
+	unfiled: z
+		.array(z.strictObject({ name: MemoryName, notes: Count }))
+		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX),
+});
+export type ClaudeMemFound = z.infer<typeof ClaudeMemFound>;
+
+/** How far the computer is, and what its own mapping left out; each the whole so far, not this request's. */
+export const ClaudeMemProgress = z.strictObject({
+	done: Count,
+	total: Count,
+	/** Notes of a kind that is not imported. */
+	leftKind: Count,
+	/** Notes and summaries with nothing in them. */
+	leftEmpty: Count,
+});
+export type ClaudeMemProgress = z.infer<typeof ClaudeMemProgress>;
+
+export const ClaudeMemImportRequest = z.union([
+	z.strictObject({ v: z.literal(1), found: ClaudeMemFound }),
+	z
+		.strictObject({
+			v: z.literal(1),
+			/** The folder these are of; or `name`, never both. */
+			localId: MemoryLocalId.optional(),
+			/** As with rows: the `yesAt` of the folder's answer in force. */
+			yesAt: At.optional(),
+			/** A claude-mem project without a folder, as `wanted.names` has it. */
+			name: MemoryName.optional(),
+			notes: z
+				.array(ClaudeMemNoteInput)
+				.max(MEMORY_CLAUDE_MEM_ITEMS_MAX)
+				.optional(),
+			summaries: z
+				.array(ClaudeMemSummaryInput)
+				.max(MEMORY_CLAUDE_MEM_ITEMS_MAX)
+				.optional(),
+			progress: ClaudeMemProgress,
+		})
+		.refine((r) => (r.localId === undefined) !== (r.name === undefined))
+		.refine(
+			(r) =>
+				(r.notes?.length ?? 0) + (r.summaries?.length ?? 0) <=
+				MEMORY_CLAUDE_MEM_ITEMS_MAX,
+		),
+]);
+export type ClaudeMemImportRequest = z.infer<typeof ClaudeMemImportRequest>;
+
+/** The owner wants the import: of every folder answered Yes, and of these claude-mem projects without one. */
+export const ClaudeMemWanted = HelloReply.shape.claudeMem.unwrap();
+export type ClaudeMemWanted = z.infer<typeof ClaudeMemWanted>;
+
+export const ClaudeMemImportReply = z.union([
+	/** To `found`. Null: the owner has not asked for an import. */
+	z.strictObject({ wanted: ClaudeMemWanted.nullable() }),
+	/**
+	 * The batch is done with. `deleted`: the owner deleted it, or its conversation. `old`: older than neod keeps.
+	 * `refused`: nothing a note may say, or over the limit of one computer.
+	 */
+	z.strictObject({
+		stored: Count,
+		known: Count,
+		deleted: Count,
+		old: Count,
+		refused: Count,
+	}),
+	/** This folder or name is not taken: not answered Yes (`answer`), or the name has no project. Leave it, go on. */
+	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	/** The owner stopped the import of this computer, or never asked: send no more. */
+	z.strictObject({ off: z.literal(true) }),
+]);
+export type ClaudeMemImportReply = z.infer<typeof ClaudeMemImportReply>;
+
+// ------------------------------------------------------------------------------------------------------------- the screens
+
+/** What neod counted of one computer's import since the owner last started it. */
+export const MemoryClaudeMemProgress = z.strictObject({
+	...ClaudeMemProgress.shape,
+	added: Count,
+	known: Count,
+	deleted: Count,
+	old: Count,
+	refused: Count,
+	at: At,
+});
+export type MemoryClaudeMemProgress = z.infer<typeof MemoryClaudeMemProgress>;
+
+export const MemoryClaudeMem = z.strictObject({
+	computers: z.array(
+		z.strictObject({
+			device: MemoryId,
+			/** As the computer last said; null: it never said (its plugin found no claude-mem, or is older). */
+			found: ClaudeMemFound.nullable(),
+			/** The import is switched on. */
+			on: z.boolean(),
+			/** Claude-mem projects without a folder that the owner gave a project. */
+			names: z.array(z.strictObject({ name: MemoryName, project: MemoryId })),
+			/** Folders answered Yes that the owner left out. */
+			skip: z.array(MemoryLocalId),
+			progress: MemoryClaudeMemProgress.nullable(),
+		}),
+	),
+	/** What neod holds of claude-mem, by project. */
+	imported: z.array(
+		z.strictObject({ project: MemoryId, notes: Count, summaries: Count }),
+	),
+});
+export type MemoryClaudeMem = z.infer<typeof MemoryClaudeMem>;
+
+export const MemoryClaudeMemStart = z.strictObject({
+	device: MemoryId,
+	names: z
+		.array(z.strictObject({ name: MemoryName, project: MemoryId }))
+		.max(MEMORY_CLAUDE_MEM_PROJECTS_MAX),
+	/** Folders answered Yes that the owner unticked: nothing of them is imported. */
+	skip: z.array(MemoryLocalId).max(MEMORY_CLAUDE_MEM_PROJECTS_MAX).optional(),
+});
+export type MemoryClaudeMemStart = z.infer<typeof MemoryClaudeMemStart>;

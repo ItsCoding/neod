@@ -13,6 +13,7 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import { writeDrawSettings } from "./draw/settings.js";
+import { createRemoval } from "./remove.js";
 import {
 	filesBelow,
 	makeStorage,
@@ -100,6 +101,42 @@ const noted = () =>
 		.read()
 		.decisions.flatMap((d) => (d.kind === "session" ? [d.id] : []))
 		.sort();
+
+describe("an import of many thousands", () => {
+	test("is noted down whole, in pieces no larger than a call can take", async () => {
+		const many = Array.from({ length: 300_000 }, (_, i) => `i${i}`);
+		let written = 0;
+		let dropped = 0;
+		const removal = createRemoval({
+			db: h.db,
+			raw: memory.raw,
+			clock: h.clock,
+			decisions: {
+				record(...list) {
+					written += list.length;
+					return true;
+				},
+				read: memory.decisions.read,
+			},
+			imported: {
+				going: () => many,
+				marks: (list) =>
+					list.map((id) => ({
+						kind: "note",
+						id,
+						device: "claude-mem",
+						external: id,
+						at: NOW,
+					})),
+				drop: (list) => {
+					dropped = list.length;
+				},
+			},
+		});
+		await removal.delete({ by: "everything" });
+		expect([written, dropped]).toEqual([many.length, many.length]);
+	});
+});
 
 describe("deleting conversations", () => {
 	test("by project: its conversations, files and key go; the project and its Yes stay", async () => {

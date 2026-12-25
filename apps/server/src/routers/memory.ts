@@ -7,6 +7,8 @@ import {
 	MemoryAgentVersionId,
 	MemoryAgentVersions,
 	MemoryAppSearchReply,
+	MemoryClaudeMem,
+	MemoryClaudeMemStart,
 	MemoryComputer,
 	MemoryConversation,
 	MemoryConversationNotes,
@@ -452,8 +454,7 @@ const storage = router({
 				input.keepMonths === null
 					? null
 					: monthsBefore(ctx.deps.clock(), input.keepMonths);
-			const goes =
-				before !== null && memory.removal.sizeBefore(before).sessions > 0;
+			const goes = before !== null && memory.removal.anyBefore(before);
 			if (goes) {
 				notWhileRestoring(memory);
 				consumeConfirmation(ctx);
@@ -634,8 +635,36 @@ const draw = router({
 	}),
 });
 
+/** The import of claude-mem: which computers have it, switching it on and off, and removing what came. */
+const claudeMem = router({
+	status: panelOnly
+		.output(MemoryClaudeMem)
+		.query(({ ctx }) => memoryOf(ctx).claudeMem.status()),
+	// what sends more asks for the password
+	start: panelOnly.input(MemoryClaudeMemStart).mutation(({ ctx, input }) => {
+		consumeConfirmation(ctx);
+		memoryOf(ctx).claudeMem.start(input);
+		audit(ctx, "memory.claudemem.start", input.device);
+	}),
+	stop: panelOnly
+		.input(z.strictObject({ device: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).claudeMem.stop(input.device);
+			audit(ctx, "memory.claudemem.stop", input.device);
+		}),
+	remove: panelOnly
+		.input(z.strictObject({ project: MemoryId.optional() }))
+		.output(z.strictObject({ removed: z.number().int().nonnegative() }))
+		.mutation(({ ctx, input }) => {
+			const removed = memoryOf(ctx).claudeMem.remove(input.project);
+			audit(ctx, "memory.claudemem.remove", input.project ?? "all");
+			return { removed };
+		}),
+});
+
 /** Web chats from a ZIP; the file itself comes by `PUT /api/memory/import`. Numbers only, never a word of a chat. */
 const imports = router({
+	claudeMem,
 	status: panelOnly
 		.output(MemoryImportStatus)
 		.query(({ ctx }) => memoryOf(ctx).imports.status()),
@@ -814,8 +843,7 @@ export const memoryRouter = router({
 			notWhileRestoring(memory);
 			if (
 				months !== null &&
-				memory.removal.sizeBefore(monthsBefore(ctx.deps.clock(), months))
-					.sessions > 0
+				memory.removal.anyBefore(monthsBefore(ctx.deps.clock(), months))
 			)
 				consumeConfirmation(ctx);
 			memory.receiving.confirmKeep();

@@ -34,7 +34,7 @@ export function createRunningApp(deps: {
 	clock: () => number;
 	/** Whether neod draws facts now: notes "on neod" come with that call. */
 	draws(): boolean;
-	running: Pick<RunningNotes, "ofSession">;
+	running: Pick<RunningNotes, "ofSession" | "imported">;
 	/** Deletes, also out of the search index and the Assistant's chats. */
 	deleteNotes(ids: string[]): void;
 }): RunningApp {
@@ -44,14 +44,25 @@ export function createRunningApp(deps: {
 		draws: deps.draws(),
 	});
 	return {
-		conversation: (session) => running.ofSession(session),
+		// the imported notes beside the running ones; where no summary was made here, the newest imported one
+		conversation(session) {
+			const { summary, notes } = running.ofSession(session);
+			const imported = running.imported.ofSession(session);
+			return {
+				summary: summary ?? imported.summaries.at(-1) ?? null,
+				notes: [...notes, ...imported.notes].sort((a, b) => a.at - b.at),
+			};
+		},
 		delete: (ids) => deps.deleteNotes(ids),
 		deleteAll(session) {
 			const { summary, notes } = running.ofSession(session);
+			const imported = running.imported.ofSession(session);
 			const ids = [
-				...notes.map((note) => note.id),
-				...(summary ? [summary.id] : []),
-			];
+				...notes,
+				...(summary ? [summary] : []),
+				...imported.notes,
+				...imported.summaries,
+			].map((note) => note.id);
 			deps.deleteNotes(ids);
 			return ids;
 		},

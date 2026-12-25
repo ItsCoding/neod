@@ -328,6 +328,15 @@ export const HelloReply = z.strictObject({
 	 * This computer writes running notes, for its folders answered Yes, and sends them to `notes`; absent: it writes none.
 	 */
 	runningNotes: z.boolean().optional(),
+	/** The owner asked this computer to import what claude-mem collected (`memory-claude-mem.ts`); absent: send nothing. */
+	claudeMem: z
+		.strictObject({
+			/** The claude-mem projects without a folder that neod takes besides the folders answered Yes. */
+			names: z.array(MemoryName).max(MEMORY_FOLDERS_MAX),
+			/** Folders answered Yes that are not to be imported. */
+			skip: z.array(MemoryLocalId).max(MEMORY_FOLDERS_MAX).optional(),
+		})
+		.optional(),
 	/**
 	 * The computer's other folders that neod takes from: a folder answered No is not named again, so this is how it hears of
 	 * an answer changed in neod.

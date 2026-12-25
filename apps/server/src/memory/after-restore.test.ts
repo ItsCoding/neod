@@ -15,7 +15,12 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
 import { type Db, openDb } from "../db/open.js";
-import { memoryProject, memorySession, setting } from "../db/schema.js";
+import {
+	memoryImported,
+	memoryProject,
+	memorySession,
+	setting,
+} from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
 import {
 	filesBelow,
@@ -250,6 +255,50 @@ describe("with the conversations on the NAS", () => {
 			`${stays.projectId}/${stays.id}.mem`,
 		]);
 		expect(await readdir(restoredDir())).toEqual([]);
+	});
+
+	test("what was imported and deleted after the backup stays deleted, and is not taken again", async () => {
+		const { memory, c } = await onNas();
+		const imported = (of: Memory, key: string, project: string) =>
+			of.running.addImported([
+				{
+					key,
+					project,
+					device: "laptop-of-the-import",
+					external: "",
+					at: h.now.value,
+					content: {
+						note: { kind: "found", title: "The pump", text: "It hums." },
+					},
+				},
+			]);
+		const other = computer(memory);
+		for (const [key, project] of [
+			["by-hand", c.project],
+			["all-imported", c.project],
+			["forgotten", other.project],
+		] as const)
+			expect(imported(memory, key, project).stored).toBe(1);
+		const idOf = (key: string) =>
+			h.db
+				.select()
+				.from(memoryImported)
+				.where(eq(memoryImported.importKey, key))
+				.get()?.id as string;
+		const copy = await backup(memory);
+		memory.deleteNotes([idOf("by-hand")]);
+		expect(memory.claudeMem.remove(c.project)).toBe(1);
+		await memory.removal.forget(other.project);
+
+		const again = await restore(copy);
+		await again.memory.restore.run();
+
+		expect(again.db.select().from(memoryImported).all()).toEqual([]);
+		for (const key of ["by-hand", "all-imported"])
+			expect(imported(again.memory, key, c.project)).toMatchObject({
+				stored: 0,
+				deleted: 1,
+			});
 	});
 
 	test("a NAS that does not answer loses nothing, and it is finished later", async () => {

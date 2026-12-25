@@ -21,6 +21,8 @@ import type { RawSession, RawStore } from "./raw-store.js";
 
 /** How many sessions go in one step. */
 const STEP = 25;
+/** How many decisions are written down in one call. */
+const NOTED_AT_ONCE = 10_000;
 
 /** What is about to be deleted: sessions, and projects that go as a whole. */
 export interface Removing {
@@ -58,6 +60,19 @@ export interface Drawn {
 	}): Promise<void>;
 }
 
+/** What was imported without a conversation of its own, or beside one: the deletions take it too. */
+export interface Imported {
+	/** The ids `what` takes; `sessions`: the conversations it takes; `before`: the time an age takes what is older than. */
+	going(
+		what: MemoryDelete | { forget: string } | { before: number },
+		sessions: { deviceId: string; externalId: string }[],
+		before?: number,
+	): string[];
+	/** What the list of decisions has to say about them, so that no import brings them back. */
+	marks(ids: string[]): Decision[];
+	drop(ids: string[]): void;
+}
+
 export interface Removal {
 	/** How much a `MemoryDelete` would delete. */
 	size(what: MemoryDelete): MemoryDeleteSize;
@@ -67,6 +82,8 @@ export interface Removal {
 	counts(): Promise<void>;
 	/** The conversations that ended before `before` (ms). */
 	sizeBefore(before: number): MemoryDeleteSize;
+	/** Whether a keep time from `before` on would delete something: conversations, or what was imported. */
+	anyBefore(before: number): boolean;
 	deleteBefore(before: number): Promise<MemoryDeleteSize>;
 	/** The whole project: its name, answers, grants, conversations, files and key. */
 	forget(projectId: string): Promise<void>;
@@ -101,6 +118,8 @@ export function createRemoval(deps: {
 	drawn?: Drawn;
 	/** The shared folder: what computers wrote there goes like what they reported. */
 	agentFiles?: Pick<AgentFiles, "erase">;
+	/** Notes and summaries imported from claude-mem. */
+	imported?: Imported;
 }): Removal {
 	const { db, raw, decisions, clock, drawn } = deps;
 	const listeners = new Set<RemovalListener>();
@@ -156,11 +175,13 @@ export function createRemoval(deps: {
 	}
 
 	function note(list: Decision[]) {
-		if (list.length > 0 && !decisions.record(...list))
-			throw new NeoError(
-				"UNAVAILABLE",
-				"This cannot be noted down, so nothing was deleted",
-			);
+		// in pieces: what was imported is more than one call can take as arguments
+		for (let from = 0; from < list.length; from += NOTED_AT_ONCE)
+			if (!decisions.record(...list.slice(from, from + NOTED_AT_ONCE)))
+				throw new NeoError(
+					"UNAVAILABLE",
+					"This cannot be noted down, so nothing was deleted",
+				);
 	}
 
 	async function tell(going: Removing) {
@@ -276,9 +297,11 @@ export function createRemoval(deps: {
 	const factRecords = (ids: string[]): Decision[] =>
 		ids.map((id) => ({ kind: "fact", id, at: clock() }));
 
-	/** What the keep time deletes: conversations only. */
-	async function deleteOld(list: Found) {
-		note(noted(list, "kept"));
+	/** What the keep time deletes: conversations, and what was imported of them or is as old. */
+	async function deleteOld(list: Found, before: number) {
+		const imported = deps.imported?.going({ before }, list) ?? [];
+		note([...noted(list, "kept"), ...(deps.imported?.marks(imported) ?? [])]);
+		deps.imported?.drop(imported);
 		drawn?.aged(list.map((s) => s.id));
 		await remove(list);
 		return sizeOf(list);
@@ -290,7 +313,15 @@ export function createRemoval(deps: {
 		const whole = wholeFolders(what);
 		// looked up now: by age, a fact goes with its conversation
 		const facts = drawn?.matching(what) ?? [];
-		note([...noted(list), ...factRecords(facts)]);
+		const before =
+			what.by === "age" ? monthsBefore(clock(), what.months) : undefined;
+		const imported = deps.imported?.going(what, list, before) ?? [];
+		note([
+			...noted(list),
+			...factRecords(facts),
+			...(deps.imported?.marks(imported) ?? []),
+		]);
+		deps.imported?.drop(imported);
 		// first: a conversation that goes takes with it what its facts are found by
 		await drawn?.remove(what, facts, {
 			whole: [...whole],
@@ -411,8 +442,15 @@ export function createRemoval(deps: {
 				deps.activity?.removeCounts(at);
 			}),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
+		anyBefore(before) {
+			const list = found(endedBefore(before));
+			return (
+				sizeOf(list).sessions > 0 ||
+				(deps.imported?.going({ before }, list).length ?? 0) > 0
+			);
+		},
 		deleteBefore: (before) =>
-			alone(() => deleteOld(found(endedBefore(before)))),
+			alone(() => deleteOld(found(endedBefore(before)), before)),
 		forget: (projectId) => {
 			for (const listener of asked) listener({ forget: projectId });
 			return alone(async () => {
@@ -420,11 +458,15 @@ export function createRemoval(deps: {
 					throw new NeoError("NOT_FOUND", "No such project");
 				const what = { forget: projectId };
 				const facts = drawn?.matching(what) ?? [];
+				const sessions = found(eq(memorySession.projectId, projectId));
+				const imported = deps.imported?.going(what, sessions) ?? [];
 				note([
-					...noted(found(eq(memorySession.projectId, projectId))),
+					...noted(sessions),
 					{ kind: "project", id: projectId, at: clock() },
 					...factRecords(facts),
+					...(deps.imported?.marks(imported) ?? []),
 				]);
+				deps.imported?.drop(imported);
 				await drawn?.remove(what, facts, { whole: [projectId], touched: [] });
 				await drop(projectId);
 			});

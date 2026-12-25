@@ -1,9 +1,4 @@
-import {
-	createCipheriv,
-	createDecipheriv,
-	randomBytes,
-	randomUUID,
-} from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
 	type MemoryNote,
 	type MemoryNoteBy,
@@ -13,7 +8,11 @@ import {
 } from "@neo/shared";
 import { and, asc, count, desc, eq, gte, inArray, type SQL } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
-import { memoryRunningNote, memoryRunningSummary } from "../../db/schema.js";
+import {
+	memoryImported,
+	memoryRunningNote,
+	memoryRunningSummary,
+} from "../../db/schema.js";
 import type { Decision, DecisionLog } from "../decisions.js";
 import type { ProjectKeys } from "../keys.js";
 import type { Removing } from "../remove.js";
@@ -23,46 +22,26 @@ import {
 	type IncomingNote,
 	type IncomingSummary,
 } from "./clean.js";
+import {
+	createImportedNotes,
+	type ImportedItem,
+	type ImportedNotes,
+	type ImportedOutcome,
+	pieces,
+} from "./imported.js";
+import { seal, unseal } from "./seal.js";
 
 // Running notes and the summary of a session. Everything they say is sealed with the project's note key before it reaches the
-// database; a row is gone with its session and its project. Nothing here logs a word of one.
+// database; a row is gone with its session and its project. Nothing here logs a word of one. Imported ones (`imported.ts`)
+// are read, searched, exported and deleted here with them; what is told of a session (`ofSession`) holds none of them.
 
 /** The most notes one session keeps. */
 export const NOTES_PER_SESSION = 500;
 /** The most notes one computer adds in 24 hours. */
 export const NOTES_PER_DAY = 1000;
 const DAY_MS = 86_400_000;
-
-const NONCE = 12;
-const TAG = 16;
-
-function seal(key: Buffer, id: string, content: object): Buffer {
-	const nonce = randomBytes(NONCE);
-	const cipher = createCipheriv("aes-256-gcm", key, nonce);
-	cipher.setAAD(Buffer.from(id));
-	return Buffer.concat([
-		nonce,
-		cipher.update(JSON.stringify(content), "utf8"),
-		cipher.final(),
-		cipher.getAuthTag(),
-	]);
-}
-
-function unseal(key: Buffer, id: string, sealed: Buffer): unknown {
-	const decipher = createDecipheriv(
-		"aes-256-gcm",
-		key,
-		sealed.subarray(0, NONCE),
-	);
-	decipher.setAAD(Buffer.from(id));
-	decipher.setAuthTag(sealed.subarray(sealed.length - TAG));
-	return JSON.parse(
-		Buffer.concat([
-			decipher.update(sealed.subarray(NONCE, sealed.length - TAG)),
-			decipher.final(),
-		]).toString("utf8"),
-	);
-}
+/** How many decisions are written down in one call. */
+const PIECE = 10_000;
 
 /** The session a note is of, as the database has it. */
 export interface NoteSession {
@@ -89,7 +68,8 @@ export interface NoteRef {
 	id: string;
 	projectId: string;
 	deviceId: string;
-	sessionId: string;
+	/** Null: an imported one whose conversation neod does not hold. */
+	sessionId: string | null;
 	/** When it was last written, on neod's clock. */
 	writtenAt: number;
 }
@@ -123,8 +103,15 @@ export interface RunningNotes {
 	delete(ids: string[]): string[];
 	/** Takes the notes of sessions and projects that are being deleted, and keys with nothing left. */
 	remove(going: Removing): void;
-	/** Deletes what a restored database holds of notes the owner had deleted. */
-	drop(ids: string[]): void;
+	/** Deletes rows that are noted as deleted, or that a restored database holds again; returns their projects. */
+	drop(ids: string[]): string[];
+	/** Keeps what an import brought (`imported.ts`); of the owner's answers the caller has made sure. */
+	addImported(items: ImportedItem[]): Record<ImportedOutcome, number>;
+	/** What was imported: of one conversation, by project, and what a deletion takes. */
+	imported: Pick<
+		ImportedNotes,
+		"ofSession" | "going" | "marks" | "counts" | "ids"
+	>;
 	/** Something was added or went. */
 	onChange(listener: () => void): void;
 }
@@ -144,6 +131,13 @@ export function createRunningNotes(deps: {
 	const changed = () => {
 		for (const listener of listeners) listener();
 	};
+	const imported = createImportedNotes({
+		db,
+		keys,
+		clock,
+		deleted: deps.deleted,
+		log,
+	});
 
 	function open<T>(row: {
 		id: string;
@@ -201,7 +195,10 @@ export function createRunningNotes(deps: {
 	function dropKeys(projects: Iterable<string>) {
 		for (const project of new Set(projects)) {
 			const has = (
-				table: typeof memoryRunningNote | typeof memoryRunningSummary,
+				table:
+					| typeof memoryRunningNote
+					| typeof memoryRunningSummary
+					| typeof memoryImported,
 			) =>
 				db
 					.select({ id: table.id })
@@ -209,7 +206,11 @@ export function createRunningNotes(deps: {
 					.where(eq(table.projectId, project))
 					.limit(1)
 					.get() !== undefined;
-			if (!has(memoryRunningNote) && !has(memoryRunningSummary))
+			if (
+				!has(memoryRunningNote) &&
+				!has(memoryRunningSummary) &&
+				!has(memoryImported)
+			)
 				keys.remove(project);
 		}
 	}
@@ -351,30 +352,40 @@ export function createRunningNotes(deps: {
 	}
 
 	const noteRows = (ids: string[]) =>
-		db
-			.select()
-			.from(memoryRunningNote)
-			.where(inArray(memoryRunningNote.id, ids))
-			.all();
+		pieces(ids).flatMap((piece) =>
+			db
+				.select()
+				.from(memoryRunningNote)
+				.where(inArray(memoryRunningNote.id, piece))
+				.all(),
+		);
 	const summaryRows = (ids: string[]) =>
-		db
-			.select()
-			.from(memoryRunningSummary)
-			.where(inArray(memoryRunningSummary.id, ids))
-			.all();
+		pieces(ids).flatMap((piece) =>
+			db
+				.select()
+				.from(memoryRunningSummary)
+				.where(inArray(memoryRunningSummary.id, piece))
+				.all(),
+		);
 
-	function drop(ids: string[]) {
-		if (ids.length === 0) return;
-		const projects = [...noteRows(ids), ...summaryRows(ids)].map(
+	function drop(ids: string[]): string[] {
+		if (ids.length === 0) return [];
+		let projects = [...noteRows(ids), ...summaryRows(ids)].map(
 			(row) => row.projectId,
 		);
-		db.delete(memoryRunningNote)
-			.where(inArray(memoryRunningNote.id, ids))
-			.run();
-		db.delete(memoryRunningSummary)
-			.where(inArray(memoryRunningSummary.id, ids))
-			.run();
+		for (const piece of pieces(ids)) {
+			db.delete(memoryRunningNote)
+				.where(inArray(memoryRunningNote.id, piece))
+				.run();
+			db.delete(memoryRunningSummary)
+				.where(inArray(memoryRunningSummary.id, piece))
+				.run();
+		}
+		// not `push(...)`: an import is more than one call can take as arguments
+		projects = projects.concat(imported.drop(ids));
 		dropKeys(projects);
+		changed();
+		return [...new Set(projects)];
 	}
 
 	return {
@@ -399,12 +410,18 @@ export function createRunningNotes(deps: {
 		},
 		get(id) {
 			const [row] = noteRows([id]);
-			return row ? noteOf(row) : null;
+			return row ? noteOf(row) : imported.note(id);
 		},
 		summary(id) {
 			const [row] = summaryRows([id]);
-			return row ? summaryOf(row) : null;
+			return row ? summaryOf(row) : imported.summary(id);
 		},
+		addImported(items) {
+			const result = imported.add(items);
+			if (result.stored > 0) changed();
+			return result;
+		},
+		imported,
 		ofSession(session) {
 			const summary = db
 				.select()
@@ -423,50 +440,58 @@ export function createRunningNotes(deps: {
 			};
 		},
 		refs() {
+			const more = imported.refs();
+			const notes: NoteRef[] = db
+				.select({
+					id: memoryRunningNote.id,
+					projectId: memoryRunningNote.projectId,
+					deviceId: memoryRunningNote.deviceId,
+					sessionId: memoryRunningNote.sessionId,
+					writtenAt: memoryRunningNote.createdAt,
+				})
+				.from(memoryRunningNote)
+				.all();
+			const summaries: NoteRef[] = db
+				.select({
+					id: memoryRunningSummary.id,
+					projectId: memoryRunningSummary.projectId,
+					deviceId: memoryRunningSummary.deviceId,
+					sessionId: memoryRunningSummary.sessionId,
+					writtenAt: memoryRunningSummary.updatedAt,
+				})
+				.from(memoryRunningSummary)
+				.all();
 			return {
-				notes: db
-					.select({
-						id: memoryRunningNote.id,
-						projectId: memoryRunningNote.projectId,
-						deviceId: memoryRunningNote.deviceId,
-						sessionId: memoryRunningNote.sessionId,
-						writtenAt: memoryRunningNote.createdAt,
-					})
-					.from(memoryRunningNote)
-					.all(),
-				summaries: db
-					.select({
-						id: memoryRunningSummary.id,
-						projectId: memoryRunningSummary.projectId,
-						deviceId: memoryRunningSummary.deviceId,
-						sessionId: memoryRunningSummary.sessionId,
-						writtenAt: memoryRunningSummary.updatedAt,
-					})
-					.from(memoryRunningSummary)
-					.all(),
+				notes: notes.concat(more.notes),
+				summaries: summaries.concat(more.summaries),
 			};
 		},
 		all() {
+			const more = imported.all();
 			return {
 				notes: db
 					.select()
 					.from(memoryRunningNote)
 					.orderBy(desc(memoryRunningNote.at))
 					.all()
-					.flatMap((row) => noteOf(row) ?? []),
+					.flatMap((row) => noteOf(row) ?? [])
+					.concat(more.notes),
 				summaries: db
 					.select()
 					.from(memoryRunningSummary)
 					.orderBy(desc(memoryRunningSummary.at))
 					.all()
-					.flatMap((row) => summaryOf(row) ?? []),
+					.flatMap((row) => summaryOf(row) ?? [])
+					.concat(more.summaries),
 			};
 		},
 		delete(ids) {
 			const notes = noteRows(ids);
 			const summaries = summaryRows(ids);
+			const others = imported.marks(ids);
 			const at = clock();
 			const decisions: Decision[] = [
+				...others,
 				...notes.map((row) => ({
 					kind: "note" as const,
 					id: row.id,
@@ -484,18 +509,29 @@ export function createRunningNotes(deps: {
 				})),
 			];
 			if (decisions.length === 0) return [];
-			if (!deps.record(...decisions))
+			// in pieces: an import is more than one call can take as arguments
+			const noted = () => {
+				for (let from = 0; from < decisions.length; from += PIECE)
+					if (!deps.record(...decisions.slice(from, from + PIECE)))
+						return false;
+				return true;
+			};
+			if (!noted())
 				throw new NeoError(
 					"UNAVAILABLE",
 					"This cannot be noted down, so nothing was deleted",
 				);
-			drop([...notes, ...summaries].map((row) => row.id));
+			const gone = drop([
+				...[...notes, ...summaries].map((row) => row.id),
+				...others.map((mark) => ("id" in mark ? mark.id : "")),
+			]);
 			// the write-ahead log holds old pages: written into the database, zeroed there, and the log emptied
 			db.$client.pragma("wal_checkpoint(TRUNCATE)");
-			changed();
-			return [...new Set([...notes, ...summaries].map((r) => r.projectId))];
+			return gone;
 		},
 		remove({ projects, sessions }) {
+			// while the rows of the conversations still say which computer and which session they were
+			imported.remove(projects, sessions);
 			const ids = sessions.map((s) => s.id);
 			for (const table of [memoryRunningNote, memoryRunningSummary]) {
 				if (ids.length)

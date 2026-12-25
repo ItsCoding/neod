@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
 	AnswerRequest,
+	ClaudeMemImportRequest,
 	ConnectRequest,
 	type HelloReply,
 	HelloRequest,
@@ -35,6 +36,7 @@ import type { DeviceRow, Devices } from "./devices.js";
 import type { Pending } from "./draw/pending.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Facts, factDevice } from "./facts/store.js";
+import type { ClaudeMemImport } from "./import/claude-mem.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
 import type { RunningNotes } from "./running/store.js";
@@ -58,6 +60,7 @@ const NAMES = [
 	"mcp",
 	"activity",
 	"counts",
+	"import",
 ] as const;
 type Name = (typeof NAMES)[number];
 
@@ -82,6 +85,8 @@ export interface MemoryLimits {
 	deviceRequests: number;
 	deviceBytes: number;
 	addressRequests: number;
+	/** Requests of one computer's import of claude-mem, of 100 things each. */
+	importRequests: number;
 }
 
 const LIMITS: MemoryLimits = {
@@ -89,6 +94,7 @@ const LIMITS: MemoryLimits = {
 	deviceRequests: 300,
 	deviceBytes: 64 * 1024 * 1024,
 	addressRequests: 600,
+	importRequests: 60,
 };
 
 /** Wrong codes from all addresses together, so many addresses do not help to guess one. */
@@ -148,6 +154,8 @@ export interface MemoryRouteDeps {
 	writesNotes(device: string): boolean;
 	/** Where its notes and summaries go. */
 	running: Pick<RunningNotes, "add">;
+	/** The import of claude-mem; without it there is none. */
+	claudeMem?: Pick<ClaudeMemImport, "wanted" | "receive">;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -250,12 +258,44 @@ export function registerMemoryRoute(
 			device.id,
 			folders.map((folder) => folder.localId),
 		);
+		const wanted = deps.claudeMem?.wanted(device.id);
 		return reply.send({
 			projects: heard,
 			...(others.length > 0 && { others }),
 			...(deps.counts.counting(device.id) && { countNo: true }),
 			...(deps.writesNotes(device.id) && { runningNotes: true }),
+			...(wanted && { claudeMem: wanted }),
 		} satisfies HelloReply);
+	}
+
+	/** What a computer's claude-mem holds, and batches of it (`import/claude-mem.ts`). */
+	async function importBatch(
+		body: unknown,
+		device: DeviceRow,
+		token: ApiTokenRow,
+		reply: FastifyReply,
+	) {
+		if (!deps.claudeMem) return refuse(reply, 404, "not-found");
+		const request = ClaudeMemImportRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		// a budget of its own: an import of years must not take what the sessions at work need
+		const wait = budget(
+			`import ${token.id}`,
+			0,
+			clock(),
+			limits.importRequests,
+		);
+		if (wait) return refuse(reply, 429, "later", wait);
+		const answer = await deps.claudeMem.receive(
+			device.id,
+			request.data,
+			() => devices.active(device.id) && tokens.isActive(token.id),
+		);
+		if ("refuse" in answer)
+			return answer.refuse === "later"
+				? refuse(reply, 503, "later", 5)
+				: refuse(reply, 403, "forbidden");
+		return reply.send(answer.reply);
 	}
 
 	function answer(body: unknown, device: DeviceRow, reply: FastifyReply) {
@@ -700,6 +740,8 @@ export function registerMemoryRoute(
 						devices.seen(device.id);
 						if (name === "notes")
 							return await notes(body, device, token, reply);
+						if (name === "import")
+							return await importBatch(body, device, token, reply);
 						if (name === "mcp") {
 							if (!deps.mcp) return refuse(reply, 404, "not-found");
 							reply.hijack();

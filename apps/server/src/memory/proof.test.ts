@@ -24,6 +24,7 @@ import {
 import { createStore } from "../assistant/store.js";
 import {
 	memoryFact,
+	memoryImported,
 	memoryRunningNote,
 	memoryRunningSummary,
 	memorySession,
@@ -1079,4 +1080,93 @@ test("imported web chats are nowhere once deleted, and what is left out is never
 	]);
 	expect((await upload(refused)).state).toBe("refused");
 	expect(await found(gpt)).toEqual([]);
+}, 60_000);
+
+/** What claude-mem said of the project, with a conversation and without. */
+const IMPORTED = {
+	title: "MARKERcmtitle7qzavocet",
+	text: "MARKERcmtext7qzbittern",
+	file: "MARKERcmfile7qzcorncrake",
+	asked: "MARKERcmasked7qzdotterel",
+	done: "MARKERcmdone7qzeider",
+	learned: "MARKERcmlearned7qzfulmar",
+	next: "MARKERcmnext7qzgadwall",
+	orphan: "MARKERcmorphan7qzharrier",
+};
+
+test("what was imported from claude-mem is nowhere once its project's conversations are deleted", async () => {
+	const laptop = await app.computer("laptop");
+	const folder = laptop.folder("site");
+	await folder.answer("yes");
+	await folder.send("ext-1", [message("u1", "a row")]);
+	const post = (body: unknown) => app.post("import", body, laptop.token);
+	await post({
+		v: 1,
+		found: {
+			total: 2,
+			folders: [{ localId: folder.localId, notes: 2 }],
+			unfiled: [],
+		},
+	});
+	await app.confirm();
+	await app.run("memory.imports.claudeMem.start", {
+		device: laptop.device,
+		names: [],
+	});
+	const yesAt = (
+		(await folder.hello()).json() as { projects: { yesAt?: number }[] }
+	).projects[0]?.yesAt;
+	const note = (hash: string, session: string, text: string) => ({
+		hash,
+		session,
+		at: AT - 1000,
+		kind: "found",
+		title: IMPORTED.title,
+		text,
+		files: [`src/${IMPORTED.file}.ts`],
+	});
+	const sent = await post({
+		v: 1,
+		localId: folder.localId,
+		yesAt,
+		progress: { done: 2, total: 2, leftKind: 0, leftEmpty: 0 },
+		notes: [
+			note("h1", "ext-1", IMPORTED.text),
+			note("h2", "gone-long-ago", IMPORTED.orphan),
+		],
+		summaries: [
+			{
+				of: "mem-1",
+				created: AT - 1000,
+				session: "ext-1",
+				at: AT - 1000,
+				asked: IMPORTED.asked,
+				done: IMPORTED.done,
+				learned: IMPORTED.learned,
+				next: IMPORTED.next,
+			},
+		],
+	});
+	expect(sent.json()).toMatchObject({ stored: 3 });
+	const rows = app.h.db.select().from(memoryImported).all();
+	const project = rows[0]?.projectId as string;
+	const sealed = rows.map((row) => row.sealed);
+	const readable = Object.keys(IMPORTED).length;
+	// it is in the search index, and nowhere else as words
+	await expect
+		.poll(async () => (await inTheIndex(IMPORTED)).length)
+		.toBe(readable);
+	expect(await found(IMPORTED)).toHaveLength(readable);
+	expect((await databaseBytes()).includes(sealed[0] as Buffer)).toBe(true);
+
+	// the conversations of the project: the one without a conversation here goes with them
+	await app.confirm();
+	await app.run("memory.storage.delete", { by: "project", project });
+
+	expect(await found(IMPORTED)).toEqual([]);
+	expect(app.h.db.select().from(memoryImported).all()).toEqual([]);
+	// the database is what a backup of neod takes
+	const bytes = await databaseBytes();
+	for (const of of sealed) expect(bytes.includes(of)).toBe(false);
+	expect(noteKey(project)).toBeUndefined();
 }, 60_000);

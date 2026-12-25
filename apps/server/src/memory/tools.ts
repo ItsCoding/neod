@@ -434,13 +434,18 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		const found = note ?? summary;
 		if (!found || !showsFrom(scope, found.project, found.device))
 			throw notFound();
-		const session = sessionIn(found.session, scope);
+		// an imported one may have no conversation here
+		const session =
+			found.session === null ? null : sessionIn(found.session, scope);
 		const names = namesOf(scope, [found.project]);
 		const zone = deps.days?.().zone ?? "UTC";
+		const of = session
+			? `Of the conversation "${session.title}" of ${named(names, found.project)}`
+			: `Of ${named(names, found.project)}`;
 		return fence(
 			[found.project],
 			[
-				`Of the conversation "${session.title}" of ${named(names, found.project)}, ${dayIn(found.at, zone, 0)}; ${WRITTEN_BY}.`,
+				`${of}, ${dayIn(found.at, zone, 0)}; ${found.imported ? "imported from claude-mem; " : ""}${WRITTEN_BY}.`,
 				...(note
 					? [
 							`Note (${note.kind}): ${note.title}`,
@@ -450,7 +455,11 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 								: []),
 						]
 					: [`Summary: ${summaryLine(summary as MemoryRunningSummary)}`]),
-				`memory_read ${formatAddress(found.session, note?.first ?? 1)} shows the conversation itself.`,
+				...(found.session === null
+					? []
+					: [
+							`memory_read ${formatAddress(found.session, note?.first ?? 1)} shows the conversation itself.`,
+						]),
 			],
 		);
 	}

@@ -34,10 +34,13 @@ const Number_ = z.number().int().positive().nullable();
 const from = {
 	id: MemoryId,
 	project: MemoryId,
-	session: MemoryId,
+	/** The conversation it is of; null: an imported one whose conversation neod does not hold. */
+	session: MemoryId.nullable(),
 	/** The computer whose conversation it is of. */
 	device: MemoryId,
 	by: MemoryNoteBy,
+	/** Set on what was imported; `at` is then its time there. */
+	imported: z.literal("claude-mem").optional(),
 };
 
 /** A note as neod shows it. `first`, `last`: row numbers of its conversation, null when not known. */
