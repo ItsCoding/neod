@@ -535,6 +535,7 @@ export function createService(deps: AssistantDeps) {
 			runner: deps.runner,
 			// Memory is for the owner's own sign-in: a run of anyone else has none of its tools
 			registry: ownRun(run.owner) ? registry : withoutMemory(registry),
+			ownersRun: ownRun(run.owner),
 			settings: () => deps.settings(),
 			log,
 			caller: ({ chatId }) =>
