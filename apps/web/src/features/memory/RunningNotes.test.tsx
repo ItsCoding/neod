@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
+import { passesAxe } from "./axe-check";
 import { computer, DAY, NOW } from "./fixtures";
 import { RunningNotesCard } from "./RunningNotes";
 import { type Api, makeApi } from "./test-utils";
@@ -214,4 +215,53 @@ describe("Running notes in the settings", () => {
 			expect(c.textContent).toContain("No computer is connected yet."),
 		);
 	});
+});
+
+describe("choosing by keyboard", () => {
+	test("arrows only move; Space and Enter choose", async () => {
+		api.memory.runningNotes.get.query.mockResolvedValue(status({ who: "off" }));
+		api.memory.runningNotes.set.mutate.mockImplementation(async ({ who }) =>
+			status({ who }),
+		);
+		show();
+		await card();
+		const radio = (name: RegExp) => screen.getByRole("radio", { name });
+		radio(/^Off/).focus();
+		await userEvent.keyboard("{ArrowDown}");
+		expect(document.activeElement).toBe(radio(/^While you work/));
+		await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
+		expect(api.memory.runningNotes.set.mutate).not.toHaveBeenCalled();
+		expect(radio(/^Off/)).toHaveProperty("checked", true);
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(api.memory.runningNotes.set.mutate).toHaveBeenCalledTimes(1),
+		);
+		radio(/^Off/).focus();
+		await userEvent.keyboard("{ArrowDown}[Space]");
+		await waitFor(() =>
+			expect(api.memory.runningNotes.set.mutate).toHaveBeenLastCalledWith({
+				who: "computer",
+			}),
+		);
+	});
+});
+
+test("passes axe, off, with computers and with a pause", async () => {
+	api.memory.runningNotes.get.query.mockResolvedValue(
+		status({
+			paused: [
+				{
+					device: "d-laptop",
+					project: "p-invoice",
+					why: "plan",
+					since: NOW - DAY,
+					until: NOW + DAY,
+				},
+			],
+		}),
+	);
+	show();
+	await card();
+	await screen.findByRole("switch", { name: "Write notes on laptop" });
+	await passesAxe();
 });

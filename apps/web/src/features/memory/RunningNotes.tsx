@@ -93,6 +93,27 @@ function paysFor(usage: MemoryNoteUsage | undefined, device: string): string {
 		: "Pays with its API key: each note call is billed to that key";
 }
 
+/** A choice here saves at once, so the arrow keys only move between the choices: Space, Enter or a click chooses. */
+function arrowsOnlyMove(group: HTMLDivElement) {
+	const onKey = (event: KeyboardEvent) => {
+		const radios = [...group.querySelectorAll<HTMLInputElement>("input")];
+		const at = radios.indexOf(event.target as HTMLInputElement);
+		if (at < 0) return;
+		const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[
+			event.key
+		];
+		if (step) {
+			event.preventDefault();
+			radios[(at + step + radios.length) % radios.length]?.focus();
+		} else if (event.key === "Enter") {
+			event.preventDefault();
+			radios[at]?.click();
+		}
+	};
+	group.addEventListener("keydown", onKey);
+	return () => group.removeEventListener("keydown", onKey);
+}
+
 export function RunningNotesCard() {
 	const query = useNotesStatus();
 	const status = query.data;
@@ -163,19 +184,21 @@ export function RunningNotesCard() {
 				compaction. Notes begin on the day you switch them on: older
 				conversations get none.
 			</p>
-			<div className="mm-notes-opts">
+			<div className="mm-notes-opts" ref={arrowsOnlyMove}>
 				<RadioCards
 					name="running-notes"
 					label="Running notes"
-					options={OPTIONS.map((o) => ({ ...o, disabled: busy }))}
+					options={OPTIONS}
 					value={status.who}
-					onValueChange={(value) =>
-						void change(() =>
-							trpcClient.memory.runningNotes.set.mutate({
-								who: value as MemoryNotesWho,
-							}),
-						)
-					}
+					// not disabled while it saves: the focus would fall off the choice
+					onValueChange={(value) => {
+						if (!busy)
+							void change(() =>
+								trpcClient.memory.runningNotes.set.mutate({
+									who: value as MemoryNotesWho,
+								}),
+							);
+					}}
 				/>
 			</div>
 			<Notice who={status.who} />
