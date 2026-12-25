@@ -171,6 +171,10 @@ async function refusedWithReload(call: Promise<unknown>, what: string) {
 	expect(error?.message, what).toContain(
 		"Reload neod and change it under Sign-in",
 	);
+	// where the feature is off there are no such settings, and the message says so and what works there
+	expect(error?.message, what).toMatch(
+		/Sign-in, which is there while the feature app-login is on.+`sudo neo /,
+	);
 	expect(error?.cause?.code, what).toBe("INVALID");
 }
 

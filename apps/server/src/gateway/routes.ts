@@ -133,7 +133,7 @@ export function assertStaysProtected(
 	if (stored === "login" && wanted !== undefined && wanted !== "login")
 		throw new NeoError(
 			"INVALID",
-			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Reload neod and change it under Sign-in, or on the server `sudo neo gateway route-auth <label> none` opens it.",
+			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Reload neod and change it under Sign-in, which is there while the feature app-login is on, or on the server `sudo neo gateway route-auth <label> none` opens it.",
 		);
 }
 
@@ -158,7 +158,7 @@ export function assertNoGuestsLetIn(
 	if (letsGuestsIn(db, owner, stored, wanted))
 		throw new NeoError(
 			"INVALID",
-			`Not done from here: ${GUESTS_GET_IN}. Reload neod and change it under Sign-in.`,
+			`Not done from here: ${GUESTS_GET_IN}. Reload neod and change it under Sign-in, which is there while the feature app-login is on; without it, \`sudo neo app-login guest take\` takes their access on the server.`,
 		);
 }
 
@@ -200,7 +200,7 @@ export type AllowOpening = (opening: Opening) => void;
 
 /** The way that works where a call cannot carry the password step. */
 export const openFirst = (label: string) =>
-	`open ${label} itself first with \`sudo neo gateway route-auth ${label} none\` on the server`;
+	`open ${label} itself first under its Sign-in settings, or with \`sudo neo gateway route-auth ${label} none\` on the server`;
 
 /** One password covers every opening of one change: a confirmation counts once, so it is asked for once. */
 export function askedOnce(allow?: AllowOpening): AllowOpening | undefined {

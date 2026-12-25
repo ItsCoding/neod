@@ -1262,8 +1262,9 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		const first = await put("a1a1a1a1a1a1", "dev", 3000);
 		await gateway.setRouteAuth(first.id, "login");
 
+		// the panel's own way is named first, the command line beside it
 		await expect(gateway.removeRoute(first.owner)).rejects.toThrow(
-			/route-auth dev none/,
+			/open dev itself first under its Sign-in settings, or with `sudo neo gateway route-auth dev none` on the server/,
 		);
 		await expect(put("b2b2b2b2b2b2", "side", 3001)).rejects.toThrow(
 			/dev asks for sign-in/,
