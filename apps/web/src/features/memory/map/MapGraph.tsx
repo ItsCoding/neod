@@ -71,6 +71,13 @@ export function MapGraph({
 	const cardBox = useRef<HTMLDivElement>(null);
 	const engine = useRef<MapEngine | null>(null);
 	const [said, setSaid] = useState("");
+	/** Whether the keyboard is on the card: when the card goes, it goes back to the drawing. */
+	const inCard = useRef(false);
+	useEffect(() => {
+		if (card || !inCard.current) return;
+		inCard.current = false;
+		canvas.current?.focus({ preventScroll: true });
+	}, [card]);
 	// the engine is made once; what it calls is always the newest
 	const on = useRef({ onPick, onOpen, onOpenBubble, onCloseGroups, sheet });
 	on.current = { onPick, onOpen, onOpenBubble, onCloseGroups, sheet };
@@ -128,7 +135,19 @@ export function MapGraph({
 				aria-label="Map of the memory as a picture. Arrow keys move along the lines, Enter opens, plus and minus zoom, 0 shows everything, Escape goes back. The same items are in the list."
 			/>
 			{card ? (
-				<div className="mm-gcard" ref={cardBox} data-map-reserve>
+				// biome-ignore lint/a11y/noStaticElementInteractions: it only notes where the keyboard is
+				<div
+					className="mm-gcard"
+					ref={cardBox}
+					data-map-reserve
+					onFocus={() => {
+						inCard.current = true;
+					}}
+					onBlur={(event) => {
+						// a removed card sends no blur with a next place
+						if (event.relatedTarget) inCard.current = false;
+					}}
+				>
 					{card}
 				</div>
 			) : null}

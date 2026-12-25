@@ -318,6 +318,8 @@ describe("the graph", () => {
 		expect(card()?.contains(document.activeElement)).toBe(true);
 		await user.click(await button("Close"));
 		expect(card()).toBeNull();
+		// the keyboard is not left nowhere
+		expect(document.activeElement).toBe(await canvas());
 	});
 });
 
