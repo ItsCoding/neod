@@ -708,3 +708,30 @@ describe("deleting", () => {
 		);
 	});
 });
+
+describe("what changed in a project", () => {
+	test("comes oldest change first, of that project only, and after a place in it", () => {
+		const s = makeStore();
+		const at = h.now.value;
+		const first = added(s, { text: "The first" });
+		h.now.value = at + 10;
+		const second = added(s, { text: "The second" });
+		added(s, { project: "p2", text: "Of another project" });
+		added(s, { project: null, text: "Of no project" });
+		const texts = (list: { fact: MemoryFact }[]) =>
+			list.map((c) => c.fact.text);
+		const all = s.facts.changed("p1", null, 10);
+		expect(texts(all)).toEqual(["The first", "The second"]);
+		expect(all.map((c) => c.at)).toEqual([at, at + 10]);
+		expect(texts(s.facts.changed("p1", null, 1))).toEqual(["The first"]);
+		const place = { at, id: first.id };
+		expect(texts(s.facts.changed("p1", place, 10))).toEqual(["The second"]);
+		// a change of an old fact brings it back, at the end
+		h.now.value = at + 20;
+		s.facts.end(first.id);
+		const after = s.facts.changed("p1", { at: at + 10, id: second.id }, 10);
+		expect(after.map((c) => [c.fact.id, c.fact.state, c.at])).toEqual([
+			[first.id, "replaced", at + 20],
+		]);
+	});
+});
