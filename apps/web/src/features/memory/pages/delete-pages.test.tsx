@@ -40,6 +40,15 @@ describe("the delete dialog and the pages", () => {
 		expect(text()).toContain("4 paragraphs you made your own with Edit.");
 	});
 
+	// a topic page is about more than one project: neod's count of pages with the owner's words holds no such page
+	test("says that lines on a topic page stay, whatever is ticked", () => {
+		deleting();
+		fireEvent.click(
+			screen.getByRole("checkbox", { name: /Keep what I wrote/ }),
+		);
+		expect(text()).toContain("What you wrote on a topic page stays there.");
+	});
+
 	test("keeps the owner's words unless a box says otherwise", async () => {
 		const run = deleting();
 		press("Delete 2 sessions");
@@ -72,6 +81,7 @@ describe("the delete dialog and the pages", () => {
 	test("says nothing of pages where there are none", () => {
 		deleting({ paragraphs: 0, pages: 0, mine: 0, taken: 0 });
 		expect(text()).not.toContain("Notes");
+		expect(text()).not.toContain("topic page");
 		expect(screen.queryByRole("checkbox")).toBeNull();
 	});
 
@@ -87,6 +97,7 @@ describe("the delete dialog and the pages", () => {
 			/>,
 		);
 		expect(text()).toContain("12 paragraphs neod wrote");
+		expect(text()).toContain("What you wrote on a topic page stays there.");
 		press("Forget project");
 		await waitFor(() =>
 			expect(run).toHaveBeenCalledWith({ keepMine: true, takenToo: false }),

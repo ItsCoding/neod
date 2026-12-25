@@ -51,9 +51,12 @@ export function PageChoices({
 	choose: boolean;
 	state: ReturnType<typeof usePageChoice>;
 }) {
-	const { mine = 0, taken = 0 } = counts;
-	if (!mine && !taken) return null;
-	if (!choose) return <p className="mm-p">What you wrote yourself stays.</p>;
+	const { paragraphs = 0, mine = 0, taken = 0 } = counts;
+	if (!choose)
+		return mine || taken ? (
+			<p className="mm-p">What you wrote yourself stays.</p>
+		) : null;
+	if (!paragraphs && !mine && !taken) return null;
 	return (
 		<div className="stack-8 mm-choices">
 			{mine ? (
@@ -75,6 +78,9 @@ export function PageChoices({
 					label="Also delete what I took over from neod"
 					desc={`${plural(taken, "paragraph")} you made your own with Edit. Without the tick they stay.`}
 				/>
+			) : null}
+			{paragraphs ? (
+				<p className="mm-p">What you wrote on a topic page stays there.</p>
 			) : null}
 		</div>
 	);
