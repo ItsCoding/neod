@@ -93,7 +93,8 @@ function deletesMuch(doc: Y.Doc, update: Uint8Array): boolean {
 }
 
 export interface ChangeCause {
-	kind: "device" | "ai" | "restore";
+	/** `neod`: its own empty reference elements (Memory's pages): nothing is kept and nothing noted. */
+	kind: "device" | "ai" | "restore" | "neod";
 	/** Who makes the change: `login_device.id` or "assistant". */
 	device: string;
 	/** The update about to be applied, where there is one (a socket's). */
@@ -179,7 +180,9 @@ export function createVersionKeeper(deps: {
 					cause = next;
 					due = much = false;
 					try {
-						if (next.kind === "restore") return;
+						// a copy taken before does not have neod's references: the next change takes a new one
+						if (next.kind === "neod") copy = undefined;
+						if (next.kind === "restore" || next.kind === "neod") return;
 						const now = versions.clock();
 						every = interval();
 						due =
@@ -198,6 +201,10 @@ export function createVersionKeeper(deps: {
 				},
 
 				changed(update) {
+					if (cause.kind === "neod") {
+						cause = { kind: "device", device: "" };
+						return;
+					}
 					const now = versions.clock();
 					let failed = false;
 					try {

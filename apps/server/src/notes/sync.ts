@@ -594,14 +594,18 @@ export function registerNotesSync(
 	);
 
 	const live: NotesLive = {
-		edit(id, author, change, restore) {
+		edit(id, author, change, restore, options) {
 			if (!deps.enabled || !livePage(id))
 				throw new NeoError("NOT_FOUND", "No such page");
 			const open = openDoc(id);
+			const quiet = options?.quiet === true;
 			try {
 				// Far below the limit: the caller bounds what it adds, this only stops a page that is already close to it.
-				// A restore brings back what the page had, so it only has to fit (below).
-				if (open.failed || (!restore && open.docBytes > limits.maxDocBytes / 2))
+				// A restore brings back what the page had, and neod's references are a few bytes: they only have to fit (below).
+				if (
+					open.failed ||
+					(!restore && !quiet && open.docBytes > limits.maxDocBytes / 2)
+				)
 					throw new NeoError("INVALID", "That page is too big to change here");
 				// The result is judged too: the change runs once, on a copy, and what it adds must fit under the limit before it
 				// is applied to the page. Like the socket, fold first when only the not yet folded updates make it too big.
@@ -634,9 +638,11 @@ export function registerNotesSync(
 					},
 				);
 				open.kept?.before(
-					restore
-						? { kind: "restore", device: restore.device }
-						: { kind: "ai", device: "assistant" },
+					quiet
+						? { kind: "neod", device: "" }
+						: restore
+							? { kind: "restore", device: restore.device }
+							: { kind: "ai", device: "assistant" },
 				);
 				if (made) Y.applyUpdate(open.doc, made, LIVE_ORIGIN);
 				if (open.failed) {
