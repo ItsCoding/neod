@@ -11,8 +11,8 @@ import {
 } from "./home-tiles.js";
 
 describe("the tile kinds", () => {
-	test("the base ten and the twenty tiles of the gallery are all kinds a placement takes", () => {
-		expect(GALLERY_TILE_KINDS).toHaveLength(20);
+	test("the base ten and the twenty-one tiles of the gallery are all kinds a placement takes", () => {
+		expect(GALLERY_TILE_KINDS).toHaveLength(21);
 		for (const kind of GALLERY_TILE_KINDS) {
 			expect(TileKind.safeParse(kind).success).toBe(true);
 			expect(
@@ -20,8 +20,8 @@ describe("the tile kinds", () => {
 					.success,
 			).toBe(true);
 		}
-		expect(new Set(GALLERY_TILE_KINDS).size).toBe(20);
-		expect(TileKind.options).toHaveLength(30);
+		expect(new Set(GALLERY_TILE_KINDS).size).toBe(21);
+		expect(TileKind.options).toHaveLength(31);
 	});
 });
 
