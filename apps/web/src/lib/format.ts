@@ -96,6 +96,14 @@ export function formatShortDate(moment: Moment, timeZone?: string): string {
 	return shortDate(at(moment), false, timeZone);
 }
 
+/** "Sat": the day of the week alone, for the next few days. */
+export function formatWeekday(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return formatter(undefined, { weekday: "short", timeZone }).format(
+		at(moment),
+	);
+}
+
 /** "14 Dec 04:01": day and time without the year, for chart axes over days and logs of the last weeks. */
 export function formatShortDateTime(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;

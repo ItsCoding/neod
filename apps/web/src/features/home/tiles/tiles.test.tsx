@@ -39,11 +39,11 @@ const stack = (name: string, state: Stack["state"]) =>
 	({ id: name, name, state }) as Stack;
 
 describe("the base tiles", () => {
-	it("registers the ten base tiles in the order of the default layout, then the twenty of the gallery", () => {
+	it("registers the ten base tiles in the order of the default layout, then the twenty-one of the gallery", () => {
 		const kinds = allTiles()
 			.map((d) => d.kind)
 			.slice(0, 10);
-		expect(allTiles()).toHaveLength(30);
+		expect(allTiles()).toHaveLength(31);
 		expect(kinds).toEqual([
 			"cpu",
 			"memory",

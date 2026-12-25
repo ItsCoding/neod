@@ -125,9 +125,9 @@ function sheet(onAdd = vi.fn(), onClose = vi.fn(), columns = 4) {
 }
 
 describe("every registered tile", () => {
-	it("is one of the thirty kinds, declares its sizes with the default among them, and has a blurb and an icon", () => {
+	it("is one of the thirty-one kinds, declares its sizes with the default among them, and has a blurb and an icon", () => {
 		const kinds = allTiles().map((d) => d.kind);
-		expect(new Set(kinds).size).toBe(30);
+		expect(new Set(kinds).size).toBe(31);
 		for (const kind of GALLERY_TILE_KINDS) expect(tileDef(kind)).toBeDefined();
 		for (const def of allTiles()) {
 			expect(def.sizes.length).toBeGreaterThan(0);
@@ -182,6 +182,7 @@ describe("every registered tile", () => {
 				"published-apps",
 				"tailscale",
 				"notes",
+				"today",
 				"assistant",
 				"web-apps",
 				"network-globe",
@@ -251,7 +252,7 @@ describe("the Add tile gallery", () => {
 	it("has a card for every tile, with its name, its line and a chip per size", () => {
 		sheet();
 		const cards = document.querySelectorAll("li.hm-gc");
-		expect(cards).toHaveLength(30);
+		expect(cards).toHaveLength(31);
 		const memory = document.querySelector(
 			'li[data-kind="memory"]',
 		) as HTMLElement;
