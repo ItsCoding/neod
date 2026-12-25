@@ -2,9 +2,10 @@ import type { ApprovalView } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useKeepMounted } from "@/lib/window";
+import { CardText } from "./CardText";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
-import { Extras, FactorNote, FlagLines } from "./Extras";
+import { Extras, FlagLines } from "./Extras";
 import { EndedNote, MAX_REASON } from "./PermissionCard";
 import { PlanBody } from "./PlanBody";
 import { ShownText } from "./ShownText";
@@ -50,7 +51,7 @@ export function PlanCard({
 			<header className="cv-approval-head">
 				<b>Claude's plan</b>
 			</header>
-			<div className="cv-approval-body">
+			<CardText confirm={open && view.class === "critical"}>
 				<FlagLines display={view.display} />
 				{planFilePath ? <ShownText value={planFilePath} /> : null}
 				<div className="cv-plan">
@@ -58,22 +59,19 @@ export function PlanCard({
 				</div>
 				<Extras display={view.display} />
 				{open ? (
-					<>
-						<FactorNote view={view} />
-						<label className="cv-reason">
-							<span className="cv-cap">Feedback for Claude (optional)</span>
-							<input
-								type="text"
-								className="input"
-								value={feedback}
-								maxLength={MAX_REASON}
-								onChange={(e) => setFeedback(e.target.value)}
-							/>
-							<span className="cv-cap">{`${feedback.length}/${MAX_REASON}`}</span>
-						</label>
-					</>
+					<label className="cv-reason">
+						<span className="cv-cap">Feedback for Claude (optional)</span>
+						<input
+							type="text"
+							className="input"
+							value={feedback}
+							maxLength={MAX_REASON}
+							onChange={(e) => setFeedback(e.target.value)}
+						/>
+						<span className="cv-cap">{`${feedback.length}/${MAX_REASON}`}</span>
+					</label>
 				) : null}
-			</div>
+			</CardText>
 			{open ? (
 				<div className="cv-approval-actions">
 					<Button
