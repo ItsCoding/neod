@@ -367,6 +367,16 @@ describe("ClaudeViewService", () => {
 			at: 1,
 		} as SpoolEvent);
 		expect(t.delays.at(-1)).toBe(500);
+		// and after something was typed there, without waiting for an event
+		await t.run(500);
+		const armed = t.delays.length;
+		svc.watchDelivery(
+			target,
+			"abcdefghij",
+			{ sendId: "s1", text: "hello" },
+			() => {},
+		);
+		expect(t.delays.slice(armed)).toEqual([500]);
 		view.close();
 		// nobody watches: nothing more is asked
 		const asked = d.runScript.mock.calls.length;

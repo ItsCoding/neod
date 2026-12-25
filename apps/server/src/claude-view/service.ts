@@ -445,11 +445,16 @@ export class ClaudeViewService {
 		entry.follower.hookEvent(event).catch(() => {
 			// a follower reports its failures through its status
 		});
-		if (event.session !== entry.follower.sessionId) return;
+		if (event.session === entry.follower.sessionId) this.#readSoon(entry);
+	}
+
+	/**
+	 * Pull the next read forward, never push it out: a read that is already due soon stays where it is (events closer together
+	 * than eventPollMs would otherwise keep postponing it for as long as Claude works), and a failing read keeps its backoff
+	 * (an event is no sign that the machine answers).
+	 */
+	#readSoon(entry: Entry): void {
 		if (entry.viewers.size === 0 || this.#stopped || !entry.poll) return;
-		// Pull the next read forward, never push it out: a read that is already due soon stays where it is (events closer
-		// together than eventPollMs would otherwise keep postponing it for as long as Claude works), and a failing read keeps its
-		// backoff (an event is no sign that the machine answers).
 		if (entry.poll.brought || entry.follower.pollFailing) return;
 		this.#timers.clearTimeout(entry.poll.handle);
 		const { eventPollMs } = isServerTarget(entry.target)
@@ -851,6 +856,8 @@ export class ClaudeViewService {
 			throw new NeoError("NOT_FOUND", "Open the chat view first");
 		entry.watches.set(watch.sendId, onUpdate);
 		this.#settle(entry, entry.watcher.add({ ...watch, sessionId }));
+		// a saved server is read rarely: what was just typed there is looked for at once
+		if (isServerTarget(target)) this.#readSoon(entry);
 		return () => {
 			entry.watches.delete(watch.sendId);
 			entry.watcher.cancel(watch.sendId);
