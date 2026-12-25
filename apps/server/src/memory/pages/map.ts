@@ -157,6 +157,7 @@ export function createMemoryMap(deps: MapDeps) {
 				date: fact.at,
 				level: fact.level,
 				...(current ? {} : { replaced: true }),
+				...(fact.state === "wrong" ? { wrong: true } : {}),
 				...(current &&
 				!fact.pinned &&
 				(fact.kind === "decision" || fact.kind === "preference") &&
@@ -178,6 +179,7 @@ export function createMemoryMap(deps: MapDeps) {
 				kind: "page",
 				label: cut(note.title),
 				project: page.project,
+				note: page.noteId,
 				date: Math.max(0, ...its.map((p) => p.changedAt)),
 				near: [...new Set(its.flatMap((p) => p.facts))],
 			});
@@ -382,8 +384,8 @@ export function createMemoryMap(deps: MapDeps) {
 				const { x, y } = at.get(thing.id) as PlacedDot;
 				if (thing.item) {
 					if (!visible(thing.item)) continue;
-					const { date: _, near: __, ...node } = thing.item;
-					nodes.push({ ...node, x, y });
+					const { date, near: _, ...node } = thing.item;
+					nodes.push({ ...node, ...(date > 0 ? { date } : {}), x, y });
 					drawn.set(thing.id, thing.id);
 				} else if (thing.bubble) {
 					if (filter.project && thing.project !== filter.project) continue;

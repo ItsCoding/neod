@@ -1,5 +1,5 @@
 import { MemoryMap, type MemoryMapFilter } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { memoryMapPlace, memorySession } from "../../db/schema.js";
 import { createMemoryMap } from "./map.js";
 import { makePages, type PagesHarness } from "./test-support.js";
@@ -166,6 +166,34 @@ describe("the map of a small memory", () => {
 		expect(lines(draw()).join()).not.toContain(first.id);
 	});
 
+	test("says when each item last happened or changed, a page's note, and what was marked wrong", () => {
+		h.project("p1");
+		const page = own("p1");
+		const talkedAt = h.now.value - 1000;
+		const talk = conversation("p1", "Pond", talkedAt);
+		const old = h.fact("p1", "The hedge is cut in June");
+		const wrong = h.fact("p1", "The pond is filled in May");
+		h.facts.markWrong([wrong.id]);
+		h.paragraph(page.id, "p1", "About the hedge.", [old]);
+		const map = draw({ old: true });
+		expect(node(map, "p1")).toMatchObject({ date: 1 });
+		expect(node(map, talk)).toMatchObject({ date: talkedAt });
+		expect(node(map, old.id)).toMatchObject({ date: old.happenedAt });
+		expect(node(map, page.id)).toMatchObject({
+			date: h.now.value,
+			note: page.noteId,
+		});
+		expect(node(map, wrong.id)).toMatchObject({ replaced: true, wrong: true });
+		expect(node(map, old.id)?.wrong).toBeUndefined();
+		expect(MemoryMap.parse(map)).toEqual(map);
+	});
+
+	test("a page with nothing on it has no date", () => {
+		h.project("p1");
+		const page = own("p1");
+		expect(node(draw(), page.id)?.date).toBeUndefined();
+	});
+
 	test("a filter moves nothing", () => {
 		h.project("p1");
 		h.project("p2", "other-project");
@@ -320,10 +348,14 @@ describe("the map of a large memory", () => {
 			many(id, 1000);
 		}
 		draw();
+		// what makes it quick: no fact behind a bubble is opened
+		const opened = vi.spyOn(h.facts, "list");
 		const started = performance.now();
 		const map = draw();
 
-		expect(performance.now() - started).toBeLessThan(500);
+		// wide, for a busy machine: it takes tens of milliseconds
+		expect(performance.now() - started).toBeLessThan(5000);
+		expect(opened).not.toHaveBeenCalled();
 		expect(map.total).toBe(5005);
 		expect(map.nodes.length).toBeLessThanOrEqual(1500);
 		expect(draw({ open: ["g_p1"] }).nodes.length).toBeLessThanOrEqual(1500);
