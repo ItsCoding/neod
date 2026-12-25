@@ -531,6 +531,14 @@ ask for your password.
 
 ### Pages in Notes
 
+- **Your sentences against newer facts.** With "Also check my own paragraphs" on (it is, when you switch page writing on),
+  the night's run also sends your own sentences and headings on a project's Memory pages with that project's new facts, and
+  asks only which of them disagree. The answer is two numbers. neod keeps a hash of your sentence and the fact, never a word,
+  shows it at the sentence while the sentence still reads so and the fact still holds, and does not ask again once you say
+  your sentence is right. Code blocks and tables are not sent; secrets are removed first.
+- **The weekly check** runs on Mondays after the night's time, while page writing is on. It asks no model, sends nothing and
+  costs nothing: two facts that disagree, a decision or preference older than half a year that you never confirmed or pinned,
+  a page without a link, a paragraph whose conversations are no longer kept.
 - Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
   single fact that is deleted takes its paragraphs' text the same way.
 - **What you wrote stays.** The project's page becomes a note of yours, outside Memory, where you had written on it, unless
