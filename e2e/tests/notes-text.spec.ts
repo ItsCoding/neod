@@ -187,6 +187,7 @@ test("the toolbar scrolls and the menu is a sheet on the phone", async ({
 		),
 	).toBeTruthy();
 	await page.keyboard.press("Escape");
+	await expect(editor(page)).toBeFocused();
 	await page.keyboard.press("Backspace");
 
 	// a match far above is brought into sight, under the toolbar and the search
