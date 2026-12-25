@@ -25,8 +25,7 @@ const el = (type: string, children: Node[], more: object = {}): Node => ({
 	children,
 });
 const p = (...children: Node[]) => el("p", children);
-const formula = (tex: string) =>
-	el("equation", [t(tex)], { neoVoid: true });
+const formula = (tex: string) => el("equation", [t(tex)], { neoVoid: true });
 const inline = (tex: string) =>
 	el("inline_equation", [t(tex)], { neoInline: true, neoVoid: true });
 const tab = (title: string, ...blocks: Node[]) =>
