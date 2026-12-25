@@ -591,6 +591,12 @@ describe("public hostnames", () => {
 			expect(svc.signInHostname()).toBeNull();
 			expect(await svc.publishSignIn("signin")).toBe(`signin.${BASE}`);
 			expect(svc.signInHostname()).toBe(`signin.${BASE}`);
+			// a name that works is not a stuck one; one without a good record is
+			expect(svc.signInBroken()).toBeNull();
+			db.update(publicHostname).set({ dnsState: "conflict" }).run();
+			expect(svc.signInHostname()).toBeNull();
+			expect(svc.signInBroken()).toBe(`signin.${BASE}`);
+			db.update(publicHostname).set({ dnsState: "ok" }).run();
 			expect(fake.apps.size).toBe(0);
 			expect(tunnelOf()?.ingress.map((e) => e.hostname)).toContain(
 				`signin.${BASE}`,

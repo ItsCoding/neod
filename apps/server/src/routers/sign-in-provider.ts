@@ -39,6 +39,8 @@ import {
 const Id = z.string().regex(SIGNIN_ID);
 const Ref = z.strictObject({ id: Id });
 const Given = z.strictObject({ id: Id, person: Id });
+/** Several at once: one confirmation covers them. */
+const GivenTo = z.strictObject({ id: Id, persons: z.array(Id).min(1).max(20) });
 const DONE = { ok: true } as const;
 /** How long the panel has for the passkey's answer. */
 const CEREMONY_MS = 5 * 60 * 1000;
@@ -140,6 +142,15 @@ export const signInProviderRouter = router({
 		const at = (path: string) => (issuer === null ? null : `${issuer}${path}`);
 		return {
 			name,
+			/** The domain a public name is made under; null while neod has no names. */
+			base: readGatewaySettings(w.db).names?.base ?? null,
+			/** The one address of the panel an outside passkey can be added from. */
+			panel: ctx.services.gateway?.panelOrigin() ?? null,
+			/** A public name that is there and does not work; it can only be taken down. */
+			broken:
+				name === null
+					? (ctx.services.cloudflare?.signInBroken() ?? null)
+					: null,
 			issuer,
 			authorizeUrl: at("/authorize"),
 			tokenUrl: at("/token"),
@@ -220,9 +231,14 @@ export const signInProviderRouter = router({
 		return { secret: w.clients.newSecret(input.id, w.by) };
 	}),
 
-	clientGive: criticalProcedure.input(Given).mutation(({ ctx, input }) => {
+	clientGive: criticalProcedure.input(GivenTo).mutation(({ ctx, input }) => {
 		const w = world(ctx);
-		w.clients.give(input.id, input.person, w.by);
+		w.db.$client
+			.transaction(() => {
+				for (const person of input.persons)
+					w.clients.give(input.id, person, w.by);
+			})
+			.immediate();
 		return DONE;
 	}),
 

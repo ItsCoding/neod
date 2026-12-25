@@ -1785,6 +1785,13 @@ export class CloudflareService {
 		return row?.enabled && row.dnsState === "ok" ? row.hostname : null;
 	}
 
+	/** The sign-in's name when it is there and `signInHostname` does not give it: switched off or without a good record. */
+	signInBroken(): string | null {
+		const row = this.rows().find((r) => r.kind === "signin");
+		if (!row || (row.enabled && row.dnsState === "ok")) return null;
+		return row.hostname;
+	}
+
 	/** As `publishDrop`, for the sign-in. */
 	async publishSignIn(label: string): Promise<string> {
 		return this.publishOwnName("signin", label);

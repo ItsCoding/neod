@@ -181,7 +181,7 @@ describe("the sign-in from outside in the panel", () => {
 			["clientNewSecret", () => calls().clientNewSecret({ id: app.id })],
 			[
 				"clientGive",
-				() => calls().clientGive({ id: app.id, person: "guest-robin" }),
+				() => calls().clientGive({ id: app.id, persons: ["guest-robin"] }),
 			],
 			["ownerPasskeyOptions", () => calls().ownerPasskeyOptions()],
 		] as const)
@@ -192,7 +192,7 @@ describe("the sign-in from outside in the panel", () => {
 	test("taking away needs no password, and ends what was open", async () => {
 		const app = await added();
 		confirm();
-		await calls().clientGive({ id: app.id, person: "guest-robin" });
+		await calls().clientGive({ id: app.id, persons: ["guest-robin"] });
 		const records = createRecords(db, () => T0);
 		const holds = () => records.find("AccessToken", "t") !== null;
 		const signIn = () =>
@@ -378,6 +378,51 @@ describe("the sign-in from outside in the panel", () => {
 		await calls().ownerPasskeyRemove({ id: passkeyId });
 		await calls().clientRemove({ id: app.id });
 		expect((await calls().status()).apps).toEqual([]);
+	});
+
+	test("one confirmation gives an app to several guests, all of them or none", async () => {
+		const app = await added();
+		db.insert(appPerson)
+			.values({
+				id: "guest-kim",
+				kind: "guest",
+				shortName: "kim",
+				email: "kim@example.com",
+				state: "active",
+				createdAt: 2,
+				updatedAt: 2,
+			})
+			.run();
+		confirm();
+		await expect(
+			calls().clientGive({ id: app.id, persons: ["guest-kim", "nobody"] }),
+		).rejects.toThrow(/no such person/);
+		expect((await calls().status()).apps[0]?.people).toEqual([]);
+		confirm();
+		await calls().clientGive({
+			id: app.id,
+			persons: ["guest-robin", "guest-kim"],
+		});
+		expect((await calls().status()).apps[0]?.people.sort()).toEqual([
+			"guest-kim",
+			"guest-robin",
+		]);
+	});
+
+	test("status says where the public name is, where the panel is and whether a name is stuck", async () => {
+		await expect(calls().status()).resolves.toMatchObject({
+			base: "example.test",
+			panel: PANEL,
+			broken: null,
+		});
+		name = null;
+		const cloudflare = {
+			signInHostname: () => null,
+			signInBroken: () => "signin.example.test",
+		};
+		await expect(
+			calls({ services: { gateway, cloudflare } as never }).status(),
+		).resolves.toMatchObject({ name: null, broken: "signin.example.test" });
 	});
 
 	test("status says what the settings page needs: the owner's e-mail, a restore, which app is Cloudflare", async () => {
