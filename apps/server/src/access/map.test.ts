@@ -590,6 +590,7 @@ describe("appOfRoute", () => {
 			// Memory's computers: a token per computer
 			["POST", "/api/memory/device/connect", "outside"],
 			["POST", "/api/memory/device/rows", "outside"],
+			["PUT", "/api/memory/import", "memory"],
 			["POST", "/hooks/git/abc", "outside"],
 			// the setup of a new box: the adoption id and a proof are its own credential
 			["GET", "/api/boxes/setup/box-0a1b2c3d/script", "outside"],

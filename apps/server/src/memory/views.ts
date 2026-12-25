@@ -1,6 +1,7 @@
 import { readdir, stat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+	importSourceOf,
 	MEMORY_LATEST_MAX,
 	MEMORY_LIST_MAX,
 	type MemoryAnswer,
@@ -299,6 +300,8 @@ export function createViews(deps: {
 					.from(memoryDevice)
 					.orderBy(asc(memoryDevice.createdAt), asc(memoryDevice.id))
 					.all()
+					// what stands for a service of imported web chats is no computer
+					.filter((d) => !importSourceOf(d.id))
 					.map((d) => ({
 						id: d.id,
 						name: d.name,

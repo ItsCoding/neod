@@ -1,0 +1,536 @@
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { mkdir, open, rm, statfs } from "node:fs/promises";
+import { join } from "node:path";
+import { setImmediate as breathe } from "node:timers/promises";
+import {
+	MEMORY_IMPORT_DEVICE,
+	MEMORY_IMPORT_ZIP_MAX,
+	type MemoryChatSource,
+	MemoryId,
+	type MemoryImportPreview,
+	MemoryImportReport,
+	type MemoryImportStatus,
+	NeoError,
+} from "@neo/shared";
+import { and, asc, eq } from "drizzle-orm";
+import type { Db } from "../../db/open.js";
+import {
+	memoryDevice,
+	memoryProject,
+	memorySession,
+	setting,
+} from "../../db/schema.js";
+import type { DecisionLog } from "../decisions.js";
+import type { Devices } from "../devices.js";
+import { MemoryLater, MemoryStopped } from "../errors.js";
+import { monthsBefore } from "../keep.js";
+import type { RawSession, RawStore } from "../raw-store.js";
+import type { Deletion } from "../remove.js";
+import { SERVICE } from "./chat.js";
+import type { CutChat } from "./read.js";
+import type { ExportReader } from "./reader.js";
+
+// The import of web chats: one ZIP at a time, staged on neod's disk, looked through, then stored as conversations of a
+// "computer" that stands for the service. What the owner deleted is known again by the list of decisions and not taken. The
+// staged file holds chats as they came, secrets included: it goes as soon as the import ends, and at every start.
+
+const FILE = "upload.zip";
+/** A ZIP that waits for the owner goes after this time. */
+const WAITS_MS = 24 * 3600_000;
+/** What stays free on neod's disk beside an upload. */
+const SPARE = 1024 ** 3;
+/** The project of chats that belong nowhere, and the last report. */
+const PROJECT_KEY = "memory.import.project";
+const LAST_KEY = "memory.import.last";
+const PROJECT_NAME = "Web chats";
+const ROWS_AT_ONCE = 500;
+
+export interface ChatImports {
+	status(): MemoryImportStatus;
+	/** Stores the ZIP and starts to look through it. `bytes`: what the browser said it sends. Throws `NeoError`. */
+	upload(body: AsyncIterable<Buffer>, bytes: number): Promise<{ id: string }>;
+	/** Stores the chats of the upload that was looked through. Throws `NeoError`. */
+	start(id: string, project: string | null): void;
+	/** Ends what runs and takes the file away. What is stored stays. */
+	cancel(): Promise<void>;
+	/** The owner deletes: an import that would bring that back stops. */
+	deleted(what: Deletion): void;
+	/** Settles when nothing runs. */
+	idle(): Promise<void>;
+	stop(): Promise<void>;
+}
+
+export interface ChatImportDeps {
+	db: Db;
+	raw: Pick<RawStore, "append">;
+	/** The folder of the staged ZIP. */
+	dir: string;
+	reader: ExportReader;
+	decisions: Pick<DecisionLog, "gone" | "state" | "begin">;
+	devices: Pick<Devices, "known">;
+	keepMonths(): number | null;
+	/** Whether neod takes conversations now. */
+	open(): boolean;
+	clock: () => number;
+	/** Tells the search index of rows that were stored. */
+	stored(session: RawSession): void;
+	/** The free bytes of the disk; tests replace it. */
+	free?: (dir: string) => Promise<number>;
+	log?: (message: string, detail?: Record<string, unknown>) => void;
+}
+
+type Reason = NonNullable<MemoryImportStatus["reason"]>;
+
+interface Run {
+	id: string;
+	state: MemoryImportStatus["state"];
+	percent: number;
+	preview: MemoryImportPreview | null;
+	/** What the owner chose; null: the project of web chats. */
+	project: string | null;
+	report: MemoryImportReport | null;
+	reason: Reason | null;
+	message: string | null;
+	/** Set to end what runs, with why. */
+	ending: Reason | null;
+}
+
+const freeOn = async (path: string) => {
+	const found = await statfs(path);
+	return found.bavail * found.bsize;
+};
+
+const BUSY = new Set<MemoryImportStatus["state"]>([
+	"uploading",
+	"checking",
+	"importing",
+]);
+
+export function createChatImports(deps: ChatImportDeps): ChatImports {
+	const { db, raw, decisions, clock, log } = deps;
+	const file = join(deps.dir, FILE);
+	let run: Run | null = null;
+	let work: Promise<void> = Promise.resolve();
+	let forgetting: ReturnType<typeof setTimeout> | undefined;
+
+	const discard = () => rm(file, { force: true });
+
+	const setting_ = (key: string): unknown =>
+		db.select().from(setting).where(eq(setting.key, key)).get()?.value;
+	const save = (key: string, value: unknown) =>
+		db
+			.insert(setting)
+			.values({ key, value, updatedAt: clock() })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value, updatedAt: clock() },
+			})
+			.run();
+
+	const lastReport = () =>
+		MemoryImportReport.safeParse(setting_(LAST_KEY)).data ?? null;
+
+	const projectRow = (id: string) =>
+		db.select().from(memoryProject).where(eq(memoryProject.id, id)).get();
+	/** The project of chats that belong nowhere, if it is there. */
+	const webChats = () => {
+		const id = MemoryId.safeParse(setting_(PROJECT_KEY)).data;
+		return id === undefined ? undefined : projectRow(id);
+	};
+	const makeWebChats = () => {
+		const have = webChats();
+		if (have) return have;
+		// an id that was never used: a deleted project's stays deleted
+		const id = randomUUID();
+		db.insert(memoryProject)
+			.values({ id, name: PROJECT_NAME, createdAt: clock() })
+			.run();
+		save(PROJECT_KEY, id);
+		return projectRow(id) as NonNullable<ReturnType<typeof projectRow>>;
+	};
+
+	/**
+	 * The computer a service's chats stand under: no token, no access, never listed. The conversations table asks for one,
+	 * and deleting by computer then works as for any.
+	 */
+	const serviceDevice = (source: MemoryChatSource) => {
+		const id = MEMORY_IMPORT_DEVICE[source];
+		// the first content neod holds starts the list of decisions, as the first computer does
+		if (!deps.devices.known() && decisions.state() !== "ok")
+			decisions.begin(clock());
+		db.insert(memoryDevice)
+			.values({
+				id,
+				name: SERVICE[source],
+				platform: "import",
+				tokenId: `import:${source}`,
+				createdAt: clock(),
+				revokedAt: clock(),
+			})
+			.onConflictDoNothing()
+			.run();
+		return id;
+	};
+
+	/** One chat into the store, and what became of it in the report. Returns why the import cannot go on. */
+	async function store(
+		current: Run,
+		device: string,
+		chat: CutChat,
+		report: MemoryImportReport,
+	): Promise<Reason | null> {
+		if (chat.rows.length === 0) {
+			report.left.empty++;
+			return null;
+		}
+		if (decisions.gone(device, chat.key)) {
+			report.left.deleted++;
+			return null;
+		}
+		const have = db
+			.select()
+			.from(memorySession)
+			.where(
+				and(
+					eq(memorySession.deviceId, device),
+					eq(memorySession.externalId, chat.key),
+				),
+			)
+			.orderBy(asc(memorySession.startedAt))
+			.get();
+		const months = deps.keepMonths();
+		if (
+			!have &&
+			months !== null &&
+			chat.lastAt < monthsBefore(clock(), months)
+		) {
+			report.left.old++;
+			return null;
+		}
+		// a chat that is here stays where it is, whatever was chosen this time
+		const project = have
+			? projectRow(have.projectId)
+			: current.project === null
+				? makeWebChats()
+				: projectRow(current.project);
+		if (!project) return "deletion";
+		if (project.blocked) {
+			report.left.blocked++;
+			return null;
+		}
+		const session = { id: have?.id ?? randomUUID(), projectId: project.id };
+		if (!have) {
+			const now = clock();
+			db.insert(memorySession)
+				.values({
+					...session,
+					deviceId: device,
+					externalId: chat.key,
+					startedAt: now,
+					lastAt: now,
+				})
+				.run();
+		}
+		/** Asked in the same step that keeps the count: nothing lands in what was deleted meanwhile. */
+		const allowed = () =>
+			current.ending === null &&
+			deps.open() &&
+			!decisions.gone(device, chat.key) &&
+			projectRow(project.id)?.blocked === false;
+		const rename = () => {
+			if (chat.title !== "")
+				db.update(memorySession)
+					.set({ title: chat.title })
+					.where(eq(memorySession.id, session.id))
+					.run();
+		};
+		try {
+			let stored = 0;
+			// in parts, so that others get a turn and a cancelled import ends soon
+			for (let from = 0; from < chat.rows.length; from += ROWS_AT_ONCE) {
+				const result = await raw.append(
+					session,
+					chat.rows.slice(from, from + ROWS_AT_ONCE),
+					{ allowed, onStored: rename },
+				);
+				stored += result.stored;
+				await breathe();
+			}
+			if (stored === 0) {
+				report.unchanged++;
+				if (allowed() && have && have.title !== chat.title) rename();
+				return null;
+			}
+			if (have) report.updated++;
+			else report.added++;
+			report.messages += stored;
+			deps.stored(session);
+			return null;
+		} catch (error) {
+			if (error instanceof MemoryLater) return current.ending ?? "storage";
+			if (!(error instanceof MemoryStopped)) throw error;
+			if (current.ending) return current.ending;
+			if (decisions.gone(device, chat.key)) report.left.deleted++;
+			else if (projectRow(project.id)?.blocked) report.left.blocked++;
+			else return projectRow(project.id) ? "storage" : "deletion";
+			return null;
+		} finally {
+			// a session that never got a row is not one
+			db.delete(memorySession)
+				.where(and(eq(memorySession.id, session.id), eq(memorySession.rows, 0)))
+				.run();
+		}
+	}
+
+	/** A ZIP that waits does not wait forever. */
+	function expire(current: Run) {
+		clearTimeout(forgetting);
+		forgetting = setTimeout(() => {
+			if (run === current && !BUSY.has(current.state)) {
+				run = null;
+				void discard();
+			}
+		}, WAITS_MS);
+		forgetting.unref();
+	}
+
+	async function check(current: Run) {
+		for await (const event of deps.reader({
+			path: file,
+			mode: "check",
+			now: clock(),
+		})) {
+			if (current.ending) return;
+			if (event.type === "progress") current.percent = event.percent;
+			else if (event.type === "refused") return refuse(current, event.message);
+			else if (event.type === "done") {
+				current.preview = event.preview;
+				current.percent = 100;
+				current.state = "ready";
+				expire(current);
+			}
+		}
+	}
+
+	async function refuse(current: Run, message: string) {
+		current.state = "refused";
+		current.message = message;
+		await discard();
+	}
+
+	async function importAll(current: Run, preview: MemoryImportPreview) {
+		const report: MemoryImportReport = {
+			source: preview.source,
+			added: 0,
+			updated: 0,
+			unchanged: 0,
+			messages: 0,
+			attachments: preview.attachments,
+			left: { deleted: 0, old: 0, empty: 0, blocked: 0 },
+			at: 0,
+		};
+		current.report = report;
+		let reason: Reason | null = null;
+		try {
+			const device = serviceDevice(preview.source);
+			for await (const event of deps.reader({
+				path: file,
+				mode: "import",
+				now: clock(),
+			})) {
+				reason = current.ending;
+				// the check passed on the same file: a refusal now is a failure of neod's
+				if (event.type === "refused") reason ??= "failed";
+				else if (event.type === "chat" && !reason) {
+					reason = await store(current, device, event.chat, report);
+					current.percent = event.percent;
+				}
+				if (reason) break;
+			}
+			reason ??= current.ending;
+		} catch (error) {
+			log?.("memory: an import failed", { code: (error as Error).name });
+			reason = current.ending ?? "failed";
+		}
+		report.at = clock();
+		current.reason = reason;
+		current.state = reason ? "stopped" : "done";
+		if (!reason) current.percent = 100;
+		save(LAST_KEY, report);
+		// after a full disk or a share that left, the owner starts again without a new upload
+		if (reason !== "storage") await discard();
+		else expire(current);
+	}
+
+	const background = (current: Run, task: () => Promise<void>) => {
+		work = task().catch(async (error) => {
+			// the code or name only: a message could hold words of the file
+			log?.("memory: an export could not be read", {
+				code: (error as Error).name,
+			});
+			await refuse(
+				current,
+				"This file could not be read. It may be too large. Nothing was imported.",
+			).catch(() => {});
+		});
+	};
+
+	const end = (reason: Reason) => {
+		if (!run) return;
+		if (BUSY.has(run.state)) {
+			run.ending = reason;
+			return;
+		}
+		run = null;
+		// at once: whoever deletes finds the file gone
+		rmSync(file, { force: true });
+	};
+
+	return {
+		status() {
+			if (!run)
+				return {
+					state: "idle",
+					id: null,
+					percent: 0,
+					preview: null,
+					project: null,
+					report: lastReport(),
+					reason: null,
+					message: null,
+				};
+			const { ending: _, ...shown } = run;
+			return { ...shown, report: run.report && { ...run.report } };
+		},
+
+		async upload(body, bytes) {
+			if (run && BUSY.has(run.state))
+				throw new NeoError("CONFLICT", "An import is running");
+			if (!deps.open())
+				throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
+			if (bytes <= 0) throw new NeoError("INVALID", "The file is empty");
+			if (bytes > MEMORY_IMPORT_ZIP_MAX)
+				throw new NeoError("INVALID", "The file is too large");
+			const current: Run = {
+				id: randomUUID(),
+				state: "uploading",
+				percent: 0,
+				preview: null,
+				project: null,
+				report: null,
+				reason: null,
+				message: null,
+				ending: null,
+			};
+			run = current;
+			clearTimeout(forgetting);
+			try {
+				await mkdir(deps.dir, { recursive: true, mode: 0o700 });
+				await discard();
+				if ((await (deps.free ?? freeOn)(deps.dir)) < bytes + SPARE)
+					throw new NeoError(
+						"UNAVAILABLE",
+						"There is not enough free space on neod for this file",
+					);
+				const handle = await open(file, "wx", 0o600);
+				try {
+					let received = 0;
+					for await (const chunk of body) {
+						received += chunk.length;
+						if (received > bytes || current.ending) break;
+						await handle.write(chunk);
+						current.percent = Math.floor((received * 100) / bytes);
+					}
+					if (current.ending)
+						throw new NeoError("CONFLICT", "The upload was cancelled");
+					if (received !== bytes)
+						throw new NeoError("INVALID", "The upload was cut off");
+				} finally {
+					await handle.close();
+				}
+			} catch (error) {
+				await discard();
+				if (run === current) run = null;
+				throw error;
+			}
+			current.state = "checking";
+			current.percent = 0;
+			background(current, async () => {
+				await check(current);
+				// cancelled while it was looked through
+				if (current.ending) {
+					await discard();
+					if (run === current) run = null;
+				}
+			});
+			return { id: current.id };
+		},
+
+		start(id, project) {
+			const current = run;
+			const preview = current?.preview;
+			if (
+				!current ||
+				current.id !== id ||
+				!preview ||
+				(current.state !== "ready" &&
+					!(current.state === "stopped" && current.reason === "storage"))
+			)
+				throw new NeoError("CONFLICT", "There is no upload ready to import");
+			if (!deps.open())
+				throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
+			if (project !== null) {
+				const found = projectRow(project);
+				if (!found) throw new NeoError("NOT_FOUND", "No such project");
+				if (found.blocked)
+					throw new NeoError("CONFLICT", "This project is blocked");
+			}
+			clearTimeout(forgetting);
+			Object.assign(current, {
+				state: "importing",
+				percent: 0,
+				project,
+				reason: null,
+				ending: null,
+			});
+			background(current, () => importAll(current, preview));
+		},
+
+		async cancel() {
+			end("cancelled");
+			await work;
+		},
+
+		deleted(what) {
+			if (!run) return;
+			if ("forget" in what) {
+				const target = run.project ?? webChats()?.id;
+				if (run.state === "importing" && what.forget === target)
+					end("deletion");
+				return;
+			}
+			const service = run.preview && MEMORY_IMPORT_DEVICE[run.preview.source];
+			if (
+				what.by === "everything" ||
+				// old chats it has not stored yet would arrive after the deletion
+				(what.by === "age" && run.state === "importing") ||
+				(what.by === "device" && what.device === service) ||
+				(what.by === "project" &&
+					run.state === "importing" &&
+					(what.devices
+						? what.devices.includes(service as string)
+						: what.project === (run.project ?? webChats()?.id)))
+			)
+				end("deletion");
+		},
+
+		idle: () => work,
+
+		async stop() {
+			clearTimeout(forgetting);
+			end("cancelled");
+			await work;
+		},
+	};
+}

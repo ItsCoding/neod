@@ -250,6 +250,7 @@ import { conversationsForBackup } from "./memory/backup-source.js";
 import { createMockDrawModel } from "./memory/draw/mock.js";
 import { readDrawSettings } from "./memory/draw/settings.js";
 import { registerMemoryExport } from "./memory/export.js";
+import { registerMemoryImport } from "./memory/import/route.js";
 import { inProcessIndex } from "./memory/index/mock.js";
 import { socketTransport } from "./memory/index/transport.js";
 import { memoryDirs } from "./memory/location.js";
@@ -4147,6 +4148,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			refusal: refusals,
 			peerAddress: deps.terminal?.peerAddress,
 			exporter: memory.export,
+		});
+
+	// The ZIP of a web chat export, sent by the signed-in owner.
+	if (memory)
+		registerMemoryImport(app, {
+			db: deps.db,
+			clock: deps.clock,
+			auth: deps.auth,
+			networkOf: networkOfRequest,
+			csrf,
+			policy,
+			refusal: refusals,
+			peerAddress: deps.terminal?.peerAddress,
+			imports: memory.imports,
 		});
 
 	// The setup script of a new box, its release and its ready message (served only while an adoption is open).

@@ -315,6 +315,8 @@ const ROUTES: ReadonlyArray<readonly [RegExp, AppId | "open" | "outside"]> = [
 	[/^\/api\/memory\/device(\/|$)/, "outside"],
 	// the one-time download of Memory's export
 	[/^\/api\/memory\/export(\/|$)/, "memory"],
+	// the ZIP of a web chat export
+	[/^\/api\/memory\/import(\/|$)/, "memory"],
 	// the setup script of a new box, its release and its ready message: the adoption id and a proof are their own credential
 	[/^\/api\/boxes\/setup(\/|$)/, "outside"],
 	[/^\/api\/drop(\/|$)/, "drop"],

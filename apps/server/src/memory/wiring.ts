@@ -53,6 +53,8 @@ import {
 } from "./facts/notes.js";
 import { createFacts, type Facts } from "./facts/store.js";
 import { createGithub, type Github } from "./github/sync.js";
+import { defaultReader, type ExportReader } from "./import/reader.js";
+import { type ChatImports, createChatImports } from "./import/service.js";
 import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
@@ -140,6 +142,8 @@ export interface MemoryDeps {
 	statfs?: LocationDeps["statfs"];
 	/** How often a restore that could not be finished is tried again (a minute; tests shorten it). */
 	restoreRetryMs?: number;
+	/** How an export of web chats is read; tests replace the thread. */
+	importReader?: ExportReader;
 	/** How the search index is reached; absent: this server has none, and nothing is searched. */
 	index?: { transport: Transport };
 	/** A hardware check runs: the index takes nothing in meanwhile. */
@@ -212,6 +216,8 @@ export interface Memory {
 	running: RunningNotes;
 	/** The owner deletes notes or summaries: also out of the search index and the Assistant's chats. */
 	deleteNotes(ids: string[]): void;
+	/** The import of web chats. */
+	imports: ChatImports;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -549,6 +555,25 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		running,
 	});
+	// an upload of a run before this one: nothing waits for it
+	rmSync(dirs.import, { recursive: true, force: true });
+	const imports = createChatImports({
+		db,
+		raw,
+		dir: dirs.import,
+		reader: deps.importReader ?? defaultReader(),
+		decisions,
+		devices,
+		keepMonths: keep.months,
+		// asked at the call: what receiving says is put together below
+		open: () => open(),
+		clock,
+		stored(session) {
+			for (const listener of listeners) listener(session);
+		},
+		log,
+	});
+	removal.onDelete(imports.deleted);
 	const views = createViews({
 		db,
 		raw,
@@ -801,6 +826,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			scrubMemory(db, projects);
 			leaveIndex();
 		},
+		imports,
 		notes,
 		draw: { model: drawModel, queue },
 		changes,
@@ -871,6 +897,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			clearTimeout(retry);
 			queue.stop();
 			keep.stop();
+			void imports.stop();
 			indexer?.stop();
 			model.stop();
 			client?.close();
@@ -930,7 +957,11 @@ export function registerMemory(
 		peerAddress: http.peerAddress,
 	});
 	app.addHook("onReady", async () => memory.start());
-	app.addHook("onClose", async () => memory.stop());
+	app.addHook("onClose", async () => {
+		memory.stop();
+		// an import that runs ends before the database closes
+		await memory.imports.idle();
+	});
 }
 
 /** `createMemory` when the feature is on and there is a folder for it; nothing otherwise. */
@@ -941,6 +972,8 @@ export function wireMemory(
 ): Memory | undefined {
 	if (enabled && dir) return createMemory({ ...deps, dir });
 	// switched off, nothing would delete the text that waits for drawing after its day: it goes at once
-	if (dir) rmSync(memoryDirs(dir).pending, { recursive: true, force: true });
+	if (dir)
+		for (const gone of [memoryDirs(dir).pending, memoryDirs(dir).import])
+			rmSync(gone, { recursive: true, force: true });
 	return undefined;
 }

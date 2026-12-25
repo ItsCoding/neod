@@ -31,6 +31,8 @@ export const memoryDirs = (dir: string) => ({
 	index: `${dir}-index`,
 	model: `${dir}-model`,
 	pending: `${dir}-pending`,
+	/** An uploaded export of web chats, until its import ends. */
+	import: `${dir}-import`,
 });
 
 /**

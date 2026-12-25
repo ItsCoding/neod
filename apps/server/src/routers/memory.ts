@@ -20,6 +20,8 @@ import {
 	MemoryGithubOwner,
 	MemoryGithubStatus,
 	MemoryId,
+	MemoryImportStart,
+	MemoryImportStatus,
 	MemoryInvite,
 	MemoryKeepMonths,
 	MemoryLimits,
@@ -629,6 +631,21 @@ const draw = router({
 	}),
 });
 
+/** Web chats from a ZIP; the file itself comes by `PUT /api/memory/import`. Numbers only, never a word of a chat. */
+const imports = router({
+	status: panelOnly
+		.output(MemoryImportStatus)
+		.query(({ ctx }) => memoryOf(ctx).imports.status()),
+	start: panelOnly.input(MemoryImportStart).mutation(({ ctx, input }) => {
+		memoryOf(ctx).imports.start(input.id, input.project);
+		audit(ctx, "memory.import.start", input.project ?? "no-project");
+	}),
+	cancel: panelOnly.mutation(async ({ ctx }) => {
+		await memoryOf(ctx).imports.cancel();
+		audit(ctx, "memory.import.cancel");
+	}),
+});
+
 export const memoryRouter = router({
 	overview: panelOnly
 		.output(MemoryOverview)
@@ -642,6 +659,7 @@ export const memoryRouter = router({
 	storage,
 	facts,
 	draw,
+	imports,
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */
 		get: panelOnly
