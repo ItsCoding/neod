@@ -281,7 +281,7 @@ export interface Project extends Identity {
 	/** When neod was last heard about this folder, and how far this computer's clock was from neod's then. */
 	heard?: { at: number; offset: number };
 	used: number;
-	/** It has more folders than are looked at; and what neod was last told of that. */
+	/** It was not searched wholly; and what neod was last told of that. */
 	tooLarge?: boolean;
 	toldLarge?: boolean;
 	/** Rows of it are held here, for a folder that is gone or in doubt, or a file that cannot be read; and as neod was told. */

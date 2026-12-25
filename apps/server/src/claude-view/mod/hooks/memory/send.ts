@@ -865,7 +865,7 @@ async function tellLarge(
 	rt.again = true;
 	if (tooLarge)
 		$.ui.log(
-			`neod memory: ${project.name} has more folders than are searched for .env and key files, so of its commands only the program’s name is sent. Messages, answers and changes go on.`,
+			`neod memory: ${project.name} is too large to be searched wholly for .env and key files, so of its commands only the program’s name is sent. Messages, answers and changes go on.`,
 		);
 }
 

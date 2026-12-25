@@ -42,12 +42,26 @@ app, per computer.
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
 - A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
   nothing of it is sent.
-- **An answer is for what stood in the folder when you gave it.** A repository with an address is known by that address, on this
-  computer in all its folders. Before each sending the plugin looks whether each of them still is what it was: the address of the
-  repository, without one the commit it was at, and for a folder that is no repository its files (name, size and time; this
-  stays on the computer). When something else stands there now, nothing from there is sent and its commands count as another
-  folder's. Claude Code says so in the terminal, and asks when it is started there. This also happens when you change the
-  repository's address yourself. When it cannot be read what stands there, the project waits.
+- **An answer is for what stood in the folder when you gave it.** When Claude Code starts there, before each sending and while
+  Claude works, the plugin looks whether that still is so. What it notes for this (names, sizes and times of up to 40 files, the
+  names in the folder, the commit) stays on the computer.
+  - **A repository with an address** is known by that address and nothing else, on this computer in all its folders.
+  - **A repository without an address** is the same while it is at the commit noted last, or git's own log there names it.
+  - **Any other folder** is the same while at least half of the files noted last are unchanged. While Claude works in it, it is
+    also enough that the names in it are the same ones, none more and none less.
+  - **An empty folder** says nothing: Claude Code asks at every start in it.
+- **In doubt nothing is sent and Claude Code asks**, at the next start in that folder, as if it were new. It can then ask once
+  too often: after many files were changed outside Claude Code, say, or when a folder got its first repository address, or
+  another one. **The new answer reaches back to that start and no further**: "older sessions" does not offer what was written in
+  that folder before.
+- **What was written in a folder that is gone, empty or in doubt waits on the computer**, messages too, and so does what comes
+  after it in the same conversation. Claude Code says so in the terminal, and the Storage page names the project. When the folder
+  is back and is the same, it is sent. No for the project ends the waiting, and so does deleting the conversations on the
+  computer (Claude Code deletes old ones itself, after 30 days unless you changed that). When a repository with **another**
+  address stands there, what is written there is not this project's: it is left out and does not wait.
+- **A folder you rename** is a new one with a question of its own when Claude Code starts there; what was not sent under the old
+  name waits as above. Only a repository with an address goes on under its answer. When it cannot be read what stands in a
+  folder, the project waits.
 - A folder without an address is found again by its path. So a folder you said No
   to, **renamed or moved** inside an approved folder and no repository, is new to neod: it is held back from the moment
   Claude Code is started in it, and until then, what a session of the outer folder reads in it counts as the outer folder's.
@@ -109,8 +123,10 @@ files, Ansible vaults, password databases, `/etc/shadow` and the like. A link co
 - **A project too large to look through** (more than some 60,000 folders or 1.5 million files, or half a minute): the folders near
   the top are searched first, very full ones and `vendor` last. When the search does not finish, a `.env` far down may not have
   been found: of the project's commands only the program's name is sent then. Messages, answers and changes go on, cleaned by
-  what was found and by shapes and names. Claude Code says so in the terminal, and the Storage page names the project. What was
-  found is remembered for ten minutes while Claude Code runs; the first 3,000 folders are looked at anew each time.
+  what was found and by shapes and names. Claude Code says so in the terminal, and the Storage page names the project. The same
+  holds when more than 20 links lead to folders outside the project.
+- **A project of more than some 3,000 folders** is searched wholly every ten minutes while Claude Code runs, and its first 3,000
+  folders before every sending. Smaller ones are searched wholly each time.
 - For values that are in no file any more (an old version in git, say): in what a command printed, a line `NAME=value` or
   `NAME: value` with the name in capitals keeps the name and loses the value, on the computer and again on neod.
 - What stands under a secret file's name is cut too: the parts of a diff that belong to it (`git diff`, `git show`,
@@ -160,8 +176,8 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
   capitals next to it.
 - A value that reads like an ordinary word, a short number or an address under a name that says nothing, shown anywhere but
   as its whole line.
-- What was put far down in a very large project in the last ten minutes, and what other projects keep below their first 5,000
-  folders.
+- What was put far down in a project of more than some 3,000 folders in the last ten minutes, and what other projects keep
+  below their first 5,000 folders.
 - Secret files in folders the plugin does not look into (`node_modules`, `.git`, virtual environments and caches; of `build`,
   `dist`, `target` and `coverage` only the files that lie directly in them), in places outside the project that no command of
   the conversation reached, or deleted before the sending: what they held is caught only by the other rules.
@@ -172,8 +188,10 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
 - The rules look at the files, folders and links **as they are when the row is sent**, not as they were when the command ran:
   usually at the end of the turn, but days later when neod was away, or for older sessions. A link to another place that was
   made and removed again in between is not seen any more.
-- A folder that was replaced by one that looks the same: without a repository's address, one file with the same name, size and
-  time, or all the same names, is enough to count as the same folder.
+- A folder that was replaced by one that looks the same. Without a repository's address that is one with the noted commit in its
+  log (a copy of the repository), or with half of the noted files unchanged (a copy of the folder, an archive unpacked again).
+- What stood in a folder before the plugin first looked at it. When another project was there earlier, "older sessions" offers its
+  conversations too: Claude Code keeps them under the same path. The question names the time they are from.
 - The rules read commands as people and Claude write them. They are no fence against a program written to get around them.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
@@ -263,8 +281,12 @@ You can delete by project, by computer, by age, or everything (Storage and setti
 ask for your password.
 
 - What you delete is gone from the app and from the search **at once**, with a project's key.
-- **Older encrypted backups still contain it** (names, answers, keys and conversations) until
-  those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
+- **Older encrypted backups of neod still contain it** (names, answers, keys and conversations), each for as long as that backup
+  is kept. That can be much longer than the schedule's rule says: one you keep until you delete it stays, the newest backup that
+  has all conversations stays while later ones lack some, and while the backup of neod is off, none goes by itself. To be rid of
+  it sooner, make a new backup of neod, then delete the older ones in the Backups app. Their data leaves the repository with
+  its next weekly upkeep.
+- Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
   again before it shows anything.
 - **A deleted conversation is not taken again.** neod keeps its id, without any text, and takes nothing more of it from
   that computer: not when the computer sends it anew, not with older sessions, and not what you write when you go on with it

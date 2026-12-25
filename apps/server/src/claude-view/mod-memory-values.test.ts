@@ -460,7 +460,7 @@ describe("values of the project's files of secrets", () => {
 		expect(got.filter((r) => r.kind === "command")).toMatchObject([
 			{ text: "pnpm", outputLeftOut: true },
 		]);
-		const said = () => pc.logs.filter((l) => l.includes("more folders than"));
+		const said = () => pc.logs.filter((l) => l.includes("too large to be"));
 		expect(said()).toHaveLength(1);
 		const told = () =>
 			neod.sent
