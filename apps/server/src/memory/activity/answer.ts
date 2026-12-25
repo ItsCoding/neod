@@ -85,6 +85,19 @@ function sourceOf(entry: Dated): MemoryWeekSource | null {
 /** An entry of the timeline; `since`: a session's first day, where it stands on several. */
 type Dated = MemoryTimelineEntry & { since?: number };
 
+/** Which entry it is, whatever else has changed about it meanwhile. */
+function idOf(entry: Dated): string {
+	const own =
+		entry.kind === "session"
+			? `${entry.device} ${entry.key}`
+			: entry.kind === "commit"
+				? entry.sha
+				: entry.kind === "pr"
+					? entry.number
+					: entry.id;
+	return `${entry.kind} ${entry.project} ${own}`;
+}
+
 /** A session that stands on several days, once: at its newest entry, and since its oldest. */
 function once(entries: readonly MemoryTimelineEntry[]): Dated[] {
 	const sessions = new Map<string, Dated>();
@@ -258,16 +271,25 @@ export function createWeekAnswer(deps: {
 			: null;
 	}
 
+	/** Of a blocked project nothing: no line, no number, not the owner's own words either. */
+	const entriesOf = (request: MemoryWeekRequest) =>
+		once(
+			deps.views
+				.timeline(request)
+				.entries.filter(
+					(entry) => entry.project === null || !deps.blocked(entry.project),
+				),
+		);
+
+	/** What of an entry may be given to a model: itself where all of it may; a held fact goes to none. */
+	const allowedOf = (entry: Dated): Dated | null => {
+		if (entry.kind !== "fact") return deps.sendable(entry);
+		return !entry.held && deps.mayGo(entry.id, entry.project) ? entry : null;
+	};
+
 	return {
 		async answer(request) {
-			// of a blocked project nothing: no line, no number, not the owner's own words either
-			const entries = once(
-				deps.views
-					.timeline(request)
-					.entries.filter(
-						(entry) => entry.project === null || !deps.blocked(entry.project),
-					),
-			);
+			const entries = entriesOf(request);
 			const counts = countsOf(entries);
 			const sources = sourcesOf(entries);
 			const list = (
@@ -288,25 +310,37 @@ export function createWeekAnswer(deps: {
 			// a held fact, and one that stays home, is listed for the owner and given to no model
 			const unconfirmed = new Set<MemoryWeekSource>();
 			let leftOut = false;
+			const sent: { id: string; whole: boolean }[] = [];
 			const told = entries.flatMap<Dated>((entry) => {
 				if (entry.kind === "fact" && entry.held) return [];
-				const allowed =
-					entry.kind !== "fact"
-						? deps.sendable(entry)
-						: deps.mayGo(entry.id, entry.project)
-							? entry
-							: null;
+				const allowed = allowedOf(entry);
 				if (allowed !== entry) leftOut = true;
+				if (allowed && sourceOf(allowed))
+					sent.push({ id: idOf(entry), whole: allowed === entry });
 				return allowed ?? [];
 			});
 			const given = sourcesOf(told, unconfirmed);
 			if (given.length === 0)
 				return list(leftOut ? "withheld" : "failed", leftOut);
-			const found = await model.write({
-				system: SYSTEM,
-				prompt: prompt(given, unconfirmed, request),
-				schema: SCHEMA,
-			});
+			// the call may wait its turn: what was deleted, blocked or may say less by then stops it
+			const still = () => {
+				const now = new Map(entriesOf(request).map((e) => [idOf(e), e]));
+				return sent.every(({ id, whole }) => {
+					const found = now.get(id);
+					const allowed = found && allowedOf(found);
+					if (!allowed || !sourceOf(allowed)) return false;
+					return !whole || allowed === found;
+				});
+			};
+			const found = await model.write(
+				{
+					system: SYSTEM,
+					prompt: prompt(given, unconfirmed, request),
+					schema: SCHEMA,
+				},
+				still,
+			);
+			if (!found.ok && found.code === "held") return list("withheld", true);
 			if (!found.ok)
 				return list(
 					found.code === "off" ||

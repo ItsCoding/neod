@@ -1,4 +1,5 @@
 import { anthropicBaseURL } from "../../assistant/runner.js";
+import type { Still } from "../draw/model.js";
 import type { PageRequest } from "./prompt.js";
 
 // The Message Batches calls of page writing, on `fetch`: no tool, no retry, and no word of a request, an answer or the key in
@@ -21,7 +22,7 @@ export type BatchResult =
 
 export class BatchError extends Error {
 	constructor(
-		readonly code: "no-key" | "gone" | "api",
+		readonly code: "no-key" | "gone" | "api" | "held",
 		readonly status: number | null,
 		/** A batch may have been made although the call failed: no answer came, or the server's own error. */
 		readonly mayHaveRun: boolean,
@@ -36,8 +37,14 @@ export class BatchError extends Error {
 }
 
 export interface Batches {
-	/** The ids are random and kept before the call: they are all a batch can be known by where no answer came. */
-	submit(requests: { id: string; params: PageRequest }[]): Promise<string>;
+	/**
+	 * The ids are random and kept before the call: they are all a batch can be known by where no answer came. `still` as
+	 * in `draw/model.ts`: asked right before the requests go; no is `held`, and nothing is sent.
+	 */
+	submit(
+		requests: { id: string; params: PageRequest }[],
+		still: Still,
+	): Promise<string>;
 	/** `gone`: deleted, unknown, or older than the 29 days its results are kept for. */
 	status(batch: string): Promise<BatchStatus>;
 	/** In any order: match them by `id`. */
@@ -150,7 +157,8 @@ export function createBatches(deps: BatchesDeps): Batches {
 	}
 
 	return {
-		async submit(requests) {
+		async submit(requests, still) {
+			if (!still()) throw new BatchError("held", null, false);
 			const made = await read<Partial<Shown>>("POST", "", {
 				requests: requests.map(({ id, params }) => ({
 					custom_id: id,

@@ -59,7 +59,9 @@ function setup(settings: { chats?: boolean } = {}) {
 		ready: () => "ready",
 		keyed: () => true,
 		affords: () => true,
-		async draw(call) {
+		async draw(call, still) {
+			// as the real one does: asked right before anything goes
+			if (!still()) return { ok: false, code: "held" };
 			calls.push(call);
 			await state.during();
 			return state.fail
@@ -164,6 +166,39 @@ describe("what of a chat goes into a call", () => {
 });
 
 describe("drawing from a chat", () => {
+	/** Long enough for four calls. */
+	const long = () =>
+		Array.from({ length: 9 }, (_, i) =>
+			say(`${i} ${"the shed door sticks ".repeat(2_400)}`),
+		);
+
+	test("a long chat is drawn in four calls", async () => {
+		const s = setup();
+		s.chat(...long());
+		await s.quiet();
+		expect(s.calls).toHaveLength(4);
+	});
+
+	test.each([
+		["is deleted", (id: string) => createStore(h.db, h.clock).deleteChat(id)],
+		[
+			"may no longer be read",
+			() =>
+				writeDrawSettings(
+					h.db,
+					MemoryDrawSettings.parse({ on: true, chats: false }),
+					NOW,
+				),
+		],
+	])("no further call goes once the chat %s", async (_, change) => {
+		const s = setup();
+		const id = s.chat(...long());
+		s.state.during = async () => void change(id);
+		await s.quiet();
+		expect(s.calls).toHaveLength(1);
+		expect(s.all()).toEqual([]);
+	});
+
 	test("is due 20 quiet minutes after its last message, once", async () => {
 		const s = setup();
 		const id = s.chat(say("The shed key hangs behind the door"));

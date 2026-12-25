@@ -360,21 +360,24 @@ describe("stopped half way", () => {
 		await createBatches({
 			apiKey: () => key,
 			baseURL: `${fake.url}/v1`,
-		}).submit([
-			{
-				id: "somebody-elses",
-				params: {
-					model: "claude-haiku-5-5",
-					max_tokens: 10,
-					system: "s",
-					messages: [{ role: "user", content: "c" }],
-					output_config: {
-						effort: "low",
-						format: { type: "json_schema", schema: {} },
+		}).submit(
+			[
+				{
+					id: "somebody-elses",
+					params: {
+						model: "claude-haiku-5-5",
+						max_tokens: 10,
+						system: "s",
+						messages: [{ role: "user", content: "c" }],
+						output_config: {
+							effort: "low",
+							format: { type: "json_schema", schema: {} },
+						},
 					},
 				},
-			},
-		]);
+			],
+			() => true,
+		);
 		const it = curator();
 		await it.tick();
 		later(2 * HOUR);

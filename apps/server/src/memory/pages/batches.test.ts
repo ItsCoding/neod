@@ -24,13 +24,22 @@ const counting: typeof fetch = (input, init) => {
 	urls.push(String(input));
 	return fetch(input, init);
 };
-const batches = (over: { fetch?: typeof fetch } = {}) =>
+const real = (over: { fetch?: typeof fetch } = {}) =>
 	createBatches({
 		apiKey: () => key,
 		baseURL: `${fake.url}/v1`,
 		fetch: counting,
 		...over,
 	});
+/** As a caller whose projects stay answered. */
+const batches = (over: { fetch?: typeof fetch } = {}) => {
+	const api = real(over);
+	return {
+		...api,
+		submit: (asked: Parameters<typeof api.submit>[0]) =>
+			api.submit(asked, () => true),
+	};
+};
 
 const params = (text: string): PageRequest => ({
 	model: "claude-sonnet-5-5",
@@ -175,6 +184,12 @@ describe("a batch", () => {
 });
 
 describe("when something is wrong", () => {
+	test("what no longer holds is not sent", async () => {
+		const error = await failure(() => real().submit(requests, () => false));
+		expect([error.code, error.mayHaveRun]).toEqual(["held", false]);
+		expect(urls).toEqual([]);
+	});
+
 	test("without a key nothing is sent", async () => {
 		key = undefined;
 		const error = await failure(() => batches().submit(requests));

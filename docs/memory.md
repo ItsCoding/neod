@@ -307,6 +307,9 @@ what a fact replaced, with the date.
   project. A fact that came from a computer is among them only while that computer's answer for the project is "Yes" or
   "Only facts"; what you typed in neod always is. Secrets are removed on the computer, on neod when it arrives, and once more
   right before it is sent. A file that was only read is not sent.
+- A long conversation goes in up to four calls. Before each of them, and before each retry, neod looks again whether it may
+  still go: the folder's answer, a block, and whether the project, the conversation or the chat is still there. Where it may
+  not, nothing more is sent, and a call that is out is stopped. The same holds for the answer about a week.
 - **Also from Assistant chats** (on by default with Draw facts): your messages and the answers of your chats. No tool result,
   attachment, context note or reasoning, and no answer that looked in Memory.
 - Only what ends after you switched it on. Older conversations of a project are drawn when you ask; the app first says how

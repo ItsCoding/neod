@@ -12,8 +12,9 @@ export const createMockDrawModel = (
 	keyed: () => true,
 	affords: () => true,
 	// the answer about a week: a part for each of the first entries, citing it
-	async write({ prompt }) {
+	async write({ prompt }, still) {
 		if (!settings().on) return { ok: false, code: "off" };
+		if (!still()) return { ok: false, code: "held" };
 		const entries = [...prompt.matchAll(/^\{"n":(\d+),.*"text":(".*")\}$/gm)];
 		return {
 			ok: true,
@@ -26,8 +27,9 @@ export const createMockDrawModel = (
 			},
 		};
 	},
-	async draw(call) {
+	async draw(call, still) {
 		if (!settings().on) return { ok: false, code: "off" };
+		if (!still()) return { ok: false, code: "held" };
 		const typedRows = call.rows.filter((row) => row.who === "owner");
 		// imported notes hold no typed message: one guess of the first, so that a run shows something
 		const from =

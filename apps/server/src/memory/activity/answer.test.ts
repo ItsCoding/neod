@@ -21,8 +21,11 @@ let on: boolean;
 let goes: (fact: string, project: string) => boolean;
 let sendable: <T extends MemoryTimelineEntry>(entry: T) => T | null;
 let blocked: (project: string) => boolean;
+/** What changes while the call waits its turn. */
+let meanwhile: () => void;
 
 beforeEach(() => {
+	meanwhile = () => {};
 	blocked = () => false;
 	goes = () => true;
 	sendable = (entry) => entry;
@@ -57,7 +60,10 @@ const answer = async (extra: { zone?: string } = {}) =>
 				keyed: () => true,
 				affords: () => true,
 				draw: async () => ({ ok: false, code: "off" }),
-				write: async (request) => {
+				write: async (request, still) => {
+					// as the real one does: what waited its turn is asked about right before it goes
+					meanwhile();
+					if (!still()) return { ok: false, code: "held" };
 					asked.push(request);
 					return writes
 						? { ok: true, output: written }
@@ -275,6 +281,49 @@ describe("what may not go to a model", () => {
 			counts: [],
 			sources: [],
 		});
+	});
+
+	const beds = () => session("Raise the beds");
+	const door = () => session("Oil the door", "p2");
+	const kept: MemoryTimelineEntry = {
+		kind: "fact",
+		at: FROM + HOUR,
+		id: "f-hinge",
+		project: "p2",
+		factKind: "decision",
+		level: "owner",
+		text: "The hinge is brass",
+	};
+
+	test.each([
+		["a project is blocked", () => (blocked = (id) => id === "p2")],
+		["an answer became No", () => (sendable = noShed)],
+		[
+			"an answer became Only facts",
+			() =>
+				(sendable = (entry) =>
+					entry.kind === "session" && entry.project === "p2"
+						? { ...entry, title: "" }
+						: entry),
+		],
+		["a fact may no longer go", () => (goes = () => false)],
+		["an entry is deleted", () => (entries = entries.slice(0, 1))],
+	])("nothing goes where %s while the call waits", async (_, change) => {
+		entries = [beds(), door(), kept];
+		meanwhile = () => void change();
+		const found = await answer();
+		expect(asked).toEqual([]);
+		expect(found).toMatchObject({ why: "withheld", written: null });
+	});
+
+	test("what was added meanwhile does not hold the call", async () => {
+		entries = [beds()];
+		meanwhile = () => {
+			entries = [door(), ...entries];
+		};
+		await answer();
+		expect(asked).toHaveLength(1);
+		expect(asked[0]?.prompt).not.toContain("Oil the door");
 	});
 
 	test("asks no model at all where nothing is left", async () => {

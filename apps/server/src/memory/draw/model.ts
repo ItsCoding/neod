@@ -13,11 +13,18 @@ import { drawPrompt, drawRequest } from "./prompt.js";
 import type { DrawCall, DrawnFact } from "./types.js";
 
 // Memory's calls to the model, drawing facts and writing the answer about a week: no tools, a fixed answer shape, a monthly
-// limit that is checked before anything is sent. Nothing of a row or an answer is logged. This is the only place of Memory
-// that sends text to Anthropic.
+// limit that is checked before anything is sent. Nothing of a row or an answer is logged. Memory sends text to Anthropic
+// here and, for the pages, as batches (`pages/batches.ts`), nowhere else.
 
 export type DrawFail =
-	"off" | "no-key" | "limit" | "refused" | "cut" | "invalid" | "api";
+	"off" | "no-key" | "limit" | "held" | "refused" | "cut" | "invalid" | "api";
+
+/**
+ * Whether what a call holds may still go: the project's answer, its block, and that it is all still there. Every call takes
+ * one, so that no caller can send without it. It is asked right before every request, a retry too, and while one is out,
+ * which is then stopped. No, or no answer: `held`, and nothing is sent.
+ */
+export type Still = () => boolean;
 
 export interface DrawModel {
 	ready(): "ready" | "no-key" | "limit" | "off";
@@ -28,6 +35,7 @@ export interface DrawModel {
 	/** `notes`, `summary`: what the answer holds of them, when the call asked (`acceptNotes`). */
 	draw(
 		call: DrawCall,
+		still: Still,
 		signal?: AbortSignal,
 	): Promise<
 		| { ok: true; facts: DrawnFact[]; notes?: unknown; summary?: unknown }
@@ -36,6 +44,7 @@ export interface DrawModel {
 	/** Writes from data in a fixed shape (the answer about a week), under the same switch, key, limit and meter. */
 	write?(
 		request: WriteRequest,
+		still: Still,
 		signal?: AbortSignal,
 	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }>;
 }
@@ -53,6 +62,8 @@ const maxOutput = (call: Pick<DrawCall, "notes">) =>
 	call.notes ? MAX_OUTPUT_NOTING : MAX_OUTPUT;
 /** A call that hangs would stop everything after it. */
 const TIMEOUT_MS = 5 * 60_000;
+/** How often a call that is out is asked whether it may still be. */
+const WATCH_MS = 1000;
 
 export interface DrawModelDeps {
 	apiKey(): string | undefined;
@@ -62,6 +73,7 @@ export interface DrawModelDeps {
 	baseURL?: string;
 	fetch?: typeof fetch;
 	maxRetries?: number;
+	watchMs?: number;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -99,19 +111,36 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		return over(settings, chars, output) ? "limit" : null;
 	}
 
+	/** The one way out to the model: no request leaves it without `still` saying yes. */
 	async function send(
 		{ system, prompt, schema }: WriteRequest,
+		still: Still,
 		signal?: AbortSignal,
 		output_ = MAX_OUTPUT,
 	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }> {
 		const code = blocked(system.length + prompt.length, output_);
 		if (code) return { ok: false, code };
+		const withdrawn = new AbortController();
+		/** Asks, and stops what is out when the answer is no. */
+		const may = () => {
+			let yes = false;
+			try {
+				yes = still();
+			} catch {
+				// what cannot be told is not sent
+			}
+			if (!yes) withdrawn.abort();
+			return yes;
+		};
+		if (!may()) return { ok: false, code: "held" };
 		const { model } = deps.settings();
 		let tokens: CountedTokens | undefined;
 		let stop: unknown;
 		const base = deps.fetch ?? fetch;
 		// read from the answer itself, so that an answer that cannot be used is paid for too
 		const metered: typeof fetch = async (input, init) => {
+			// here every request passes, the retries too
+			if (!may()) throw new Error("held");
 			const response = await base(input, init);
 			if (response.ok)
 				try {
@@ -132,6 +161,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		});
 		let output: unknown;
 		let failed: string | null = null;
+		const watch = setInterval(may, deps.watchMs ?? WATCH_MS);
 		try {
 			const timeout = AbortSignal.timeout(TIMEOUT_MS);
 			const result = await generateText({
@@ -146,11 +176,17 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 				},
 				maxOutputTokens: output_,
 				maxRetries: deps.maxRetries ?? 2,
-				abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+				abortSignal: AbortSignal.any([
+					withdrawn.signal,
+					timeout,
+					...(signal ? [signal] : []),
+				]),
 			});
 			output = result.output;
 		} catch (error) {
 			failed = (error as Error).name;
+		} finally {
+			clearInterval(watch);
 		}
 		if (tokens)
 			try {
@@ -158,6 +194,8 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 			} catch {
 				log?.("memory: the cost of a call could not be recorded");
 			}
+		if (failed !== null && withdrawn.signal.aborted)
+			return { ok: false, code: "held" };
 		if (stop === "refusal") return { ok: false, code: "refused" };
 		if (stop === "max_tokens") return { ok: false, code: "cut" };
 		if (failed === null && typeof output === "object" && output !== null)
@@ -172,10 +210,12 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 
 	async function ask(
 		call: DrawCall,
+		still: Still,
 		signal?: AbortSignal,
 	): ReturnType<DrawModel["draw"]> {
 		const found = await send(
 			{ ...drawRequest(call), prompt: drawPrompt(call) },
+			still,
 			signal,
 			maxOutput(call),
 		);
@@ -216,7 +256,8 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 				settings.limitUsd * 1_000_000
 			);
 		},
-		draw: (call, signal) => alone(() => ask(call, signal)),
-		write: (request, signal) => alone(() => send(request, signal)),
+		draw: (call, still, signal) => alone(() => ask(call, still, signal)),
+		write: (request, still, signal) =>
+			alone(() => send(request, still, signal)),
 	};
 }

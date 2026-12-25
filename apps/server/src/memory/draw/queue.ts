@@ -31,7 +31,12 @@ import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
 import { chatRows } from "./chats.js";
 import { DRAW_CHARS, drawCalls } from "./input.js";
-import { charsOf, type DrawModel, worstCaseMicros } from "./model.js";
+import {
+	charsOf,
+	type DrawModel,
+	type Still,
+	worstCaseMicros,
+} from "./model.js";
 import { acceptNotes, type Summary } from "./notes.js";
 import type { Pending, PendingSession } from "./pending.js";
 import { addOlder, readDrawSettings } from "./settings.js";
@@ -280,12 +285,14 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			{ interactive },
 		);
 
-	/** `still`: asked before every call; `at`: the time of a row. */
+	/** `still`: whether what these calls hold may still go (`Still`); `at`: the time of a row. */
 	async function ask(
 		calls: DrawCall[],
-		still: () => boolean = () => true,
+		still: Still,
 		at: (row: number | null) => number = () => clock(),
 	): Promise<Asked> {
+		/** Also not while what was deleted may not be applied. */
+		const may = () => deps.open?.() !== false && still();
 		// all of them or none: a session that stops halfway would pay for its first call again
 		if (calls.length > 0 && !model.affords(calls)) {
 			// notes never cost a session its facts: without the room their answers take, it may fit
@@ -302,22 +309,22 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		let summary: Summary | null = null;
 		let soFar = calls[0]?.notes?.summary ?? null;
 		for (const each of calls) {
-			if (!still()) return { skip: true };
 			// each call takes in the summary of the one before
 			let call = each.notes ? { ...each, notes: { summary: soFar } } : each;
-			let result = await model.draw(call, stop.signal);
+			let result = await model.draw(call, may, stop.signal);
 			if (stop.signal.aborted) return { stop: true };
 			// the notes took the room of the answer: notes never cost a session its facts
 			if (!result.ok && result.code === "cut" && call.notes) {
-				if (!still()) return { skip: true };
 				call = { ...call, notes: undefined };
-				result = await model.draw(call, stop.signal);
+				result = await model.draw(call, may, stop.signal);
 				if (stop.signal.aborted) return { stop: true };
 			}
-			if (!result.ok)
+			if (!result.ok) {
+				if (result.code === "held") return { skip: true };
 				return ["no-key", "limit", "off"].includes(result.code)
 					? { stop: true }
 					: { failed: result.code };
+			}
 			found.push(...acceptDrawn(result.facts, call));
 			if (!call.notes) continue;
 			const written = acceptNotes(result, call, at);
@@ -599,6 +606,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		);
 	}
 
+	/** Whether the waiting text is still kept, and not noted as deleted. */
+	const waitingStill = (id: string) =>
+		!deps.deleted?.().sessions.has(id) &&
+		db
+			.select({ id: memoryPending.id })
+			.from(memoryPending)
+			.where(eq(memoryPending.id, id))
+			.get() !== undefined;
+
 	/** What may not wait any longer goes, whether or not anything can be drawn. */
 	async function expire() {
 		if (!pending) return;
@@ -644,7 +660,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		}
 		if (rows.length === 0) return true;
 		const known = knownOf(p.projectId, p.deviceId);
-		const asked = await ask(callsOf(rows, known, p.interactive));
+		const asked = await ask(
+			callsOf(rows, known, p.interactive),
+			() => wanted(p) && waitingStill(p.id),
+		);
 		if ("stop" in asked) return false;
 		if ("dear" in asked || "skip" in asked) return true;
 		if ("failed" in asked) {
@@ -717,7 +736,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		// quiet from its last message: a chat that was only renamed is not new
 		if (last && last.at > clock() - quietMs) return true;
 		const known = knownOf(null);
-		const asked = await ask(callsOf(rows, known, true));
+		// gone, or chats are no longer read
+		const asked = await ask(
+			callsOf(rows, known, true),
+			() => chats(c.id).length > 0,
+		);
 		if ("stop" in asked) return false;
 		if ("dear" in asked || "skip" in asked) return true;
 		if ("failed" in asked) {

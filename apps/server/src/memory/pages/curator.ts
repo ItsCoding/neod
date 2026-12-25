@@ -585,6 +585,10 @@ export function createCurator(deps: CuratorDeps): Curator {
 		try {
 			const batch = await batches.submit(
 				[...send, ...checks].map(({ id, params }) => ({ id, params })),
+				() =>
+					[...send, ...checks].every((request) =>
+						deps.allowed(request.project),
+					),
 			);
 			update(run.id, { state: "waiting", batchId: batch });
 			polledAt = clock();
@@ -596,7 +600,8 @@ export function createCurator(deps: CuratorDeps): Curator {
 			// nothing of it is out: nothing to count, nothing to delete
 			const reason = error.code === "no-key" ? "no-key" : "api";
 			db.transaction(() => {
-				if (reason === "api")
+				// held back by neod itself: no failure of the project's
+				if (reason === "api" && error.code !== "held")
 					failing(
 						send.map((request) => request.project),
 						false,

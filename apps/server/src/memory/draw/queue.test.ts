@@ -78,7 +78,9 @@ function setup() {
 		affords: (calls) =>
 			state.affords &&
 			!calls.some((c) => c.rows.some((r) => r.text.includes(state.dear))),
-		async draw(call) {
+		async draw(call, still) {
+			// as the real one does: asked right before anything goes
+			if (!still()) return { ok: false, code: "held" };
 			calls.push(call);
 			await state.during();
 			return state.fail
@@ -492,6 +494,37 @@ describe("only-facts sessions that wait", () => {
 		return h.db.select().from(memoryPending).all().at(-1)?.id as string;
 	}
 	const waitingFiles = () => filesBelow(join(h.dir, "memory-pending"));
+
+	/** Long enough for four calls. */
+	const long = () =>
+		Array.from({ length: 9 }, (_, i) =>
+			said(`u${i}`, `${i} ${"the shed door sticks ".repeat(2_400)}`),
+		);
+
+	test("a long one is drawn in four calls", async () => {
+		const s = setup();
+		await wait(s, long());
+		await s.quiet();
+		expect(s.calls).toHaveLength(4);
+		expect(s.all().length).toBeGreaterThan(0);
+	});
+
+	test.each([
+		["the answer is No", () => h.db.update(memoryAnswer).set({ answer: "no" })],
+		[
+			"the project is blocked",
+			() => h.db.update(memoryProject).set({ blocked: true }),
+		],
+		["the project is deleted", () => h.db.delete(memoryProject)],
+		["the waiting text is deleted", () => h.db.delete(memoryPending)],
+	])("no further call goes once %s", async (_, change) => {
+		const s = setup();
+		await wait(s, long());
+		s.state.during = async () => void change().run();
+		await s.quiet();
+		expect(s.calls).toHaveLength(1);
+		expect(s.all()).toEqual([]);
+	});
 
 	test("are drawn after 20 quiet minutes, keep no quote, and then nothing is left", async () => {
 		const s = setup();
