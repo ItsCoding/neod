@@ -144,3 +144,8 @@ describe("a click on a heading in the list", () => {
 		expect(editor.getOption(TogglePlugin, "openIds")?.size).toBe(1);
 	});
 });
+
+it("answers that nothing is empty, as the editor itself does", async () => {
+	const { editor } = await open([p(t("a"))]);
+	expect(() => editor.api.isEmpty(null as never)).not.toThrow();
+});

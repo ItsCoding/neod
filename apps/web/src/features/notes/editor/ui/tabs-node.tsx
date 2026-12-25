@@ -1,4 +1,5 @@
 // Tabs: a bar of names, and below it the blocks of the chosen tab. Which tab is shown is not stored.
+
 import {
 	EllipsisIcon,
 	MoveLeftIcon,
@@ -12,13 +13,11 @@ import {
 	PlateElement,
 	type PlateElementProps,
 	useEditorRef,
-	usePath,
 	usePluginOption,
 	useReadOnly,
 } from "platejs/react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-
 import { Button } from "@/features/notes/editor/ui/button";
 import {
 	Dialog,
@@ -42,6 +41,7 @@ import {
 	sideOf,
 	tabName,
 } from "../drawn-transforms";
+import { focusText } from "../focus-text";
 import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
 import { useHoldsCursor } from "../use-holds-cursor";
@@ -51,10 +51,13 @@ import "./drawn.css";
 /** The tab that is dragged. Its own kind, so that nothing else takes it. */
 const DRAGGED = "application/x-neo-tab";
 
-/** Which tab is shown; null: all of them. */
-const Shown = createContext<number | null>(null);
+/**
+ * Which tab is shown, by keyOf; null: all of them. Never by its place: a tab that was moved still has its old path when
+ * it is drawn again.
+ */
+const Shown = createContext<unknown>(null);
 /** Told by a tab that the cursor came into it. */
-const CursorIn = createContext<(index: number) => void>(() => {});
+const CursorIn = createContext<(key: unknown) => void>(() => {});
 
 export function TabsElement(props: PlateElementProps) {
 	const editor = useEditorRef();
@@ -98,6 +101,8 @@ export function TabsElement(props: PlateElementProps) {
 		else run(index);
 	};
 	const bar = useRef<HTMLDivElement>(null);
+	/** How often the keyboard went from the bar into a tab. */
+	const wentIn = useRef(0);
 	const show = (index: number) => {
 		setChosen({ id: tabs[index]?.id, index });
 		setRenaming(null);
@@ -115,13 +120,14 @@ export function TabsElement(props: PlateElementProps) {
 	const into = (index: number) => {
 		const path = editor.api.findPath(element);
 		if (!path) return;
+		wentIn.current++;
 		// at once, so that the next key already lands in the tab
 		flushSync(() => show(index));
 		const at = [...path, index];
 		const here = editor.selection?.anchor.path;
 		if (!here || !PathApi.isAncestor(at, here))
 			editor.tf.select(editor.api.start([...at, 1]) as never);
-		editor.tf.focus();
+		focusText(editor);
 	};
 	const focusTab = (index: number) =>
 		bar.current?.querySelectorAll<HTMLElement>('[role="tab"]')[index]?.focus();
@@ -177,8 +183,8 @@ export function TabsElement(props: PlateElementProps) {
 										event.stopPropagation();
 										if (event.key !== "Enter" && event.key !== "Escape") return;
 										event.preventDefault();
-										setRenaming(null);
-										setTimeout(() => focusTab(index), 0);
+										flushSync(() => setRenaming(null));
+										focusTab(index);
 									}}
 								/>
 							) : (
@@ -234,9 +240,20 @@ export function TabsElement(props: PlateElementProps) {
 											event.preventDefault();
 											const to = index + step;
 											if (to < 0 || to >= tabs.length) return;
-											if (event.altKey && !readOnly) move(index, to);
-											else choose(to);
-											setTimeout(() => focusTab(to), 0);
+											if (event.altKey && !readOnly) {
+												move(index, to);
+												// once the bar is drawn in its new order, and only if the
+												// keyboard has not gone on into the text meanwhile
+												const before = wentIn.current;
+												setTimeout(() => {
+													if (wentIn.current === before) focusTab(to);
+												}, 0);
+											} else {
+												// at once: later, it would take the keyboard back from
+												// where the next key has put it
+												choose(to);
+												focusTab(to);
+											}
 										} else if (event.key === "F2" && !readOnly) {
 											event.preventDefault();
 											show(index);
@@ -340,11 +357,14 @@ export function TabsElement(props: PlateElementProps) {
 			)}
 			<CursorIn.Provider
 				// The tab the cursor is in is the one that is shown (an undo, a search, the arrow keys).
-				value={(index) => {
-					if (index !== active) show(index);
+				value={(key) => {
+					const index = placeOf(key);
+					if (index >= 0 && index !== active) show(index);
 				}}
 			>
-				<Shown.Provider value={showsAll ? null : active}>
+				<Shown.Provider
+					value={showsAll || !tabs[active] ? null : keyOf(tabs[active])}
+				>
 					<div className="nt-tabs-body">{props.children}</div>
 				</Shown.Provider>
 			</CursorIn.Provider>
@@ -401,13 +421,13 @@ export function TabsElement(props: PlateElementProps) {
 
 export function TabElement(props: PlateElementProps) {
 	const shown = useContext(Shown);
-	const path = usePath();
-	const hidden = shown !== null && path.at(-1) !== shown;
+	const key = keyOf(props.element as TElement);
+	const hidden = shown !== null && key !== shown;
 	const holdsCursor = useHoldsCursor(props.element as TElement);
 	const cursorIn = useContext(CursorIn);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: only when the cursor comes into this tab
 	useEffect(() => {
-		if (holdsCursor) cursorIn(path.at(-1) as number);
+		if (holdsCursor) cursorIn(key);
 	}, [holdsCursor]);
 	return (
 		<PlateElement {...props} className={hidden ? "nt-folded" : "nt-tab-panel"}>

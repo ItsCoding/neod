@@ -1,4 +1,5 @@
 // The search of the page: its bar under the toolbar, its button, and Ctrl+F while the page has the keyboard.
+
 import {
 	ChevronDownIcon,
 	ChevronUpIcon,
@@ -13,9 +14,9 @@ import {
 	usePluginOption,
 } from "platejs/react";
 import { useEffect, useRef, useState } from "react";
-
 import { Button } from "@/features/notes/editor/ui/button";
 import { FindPlugin, findMatches, replaceAll } from "../find";
+import { focusText } from "../focus-text";
 import { reveal } from "../reveal";
 import { ToolbarButton } from "./toolbar";
 import "./text.css";
@@ -135,7 +136,7 @@ export function FindBar() {
 		if (readOnly) return;
 		// The cursor goes to what was looked at.
 		if (current) editor.tf.select(current);
-		editor.tf.focus();
+		focusText(editor);
 	};
 	const onEscape = (event: React.KeyboardEvent) => {
 		if (event.key !== "Escape") return;

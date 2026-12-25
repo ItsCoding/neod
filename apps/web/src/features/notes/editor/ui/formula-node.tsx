@@ -1,5 +1,6 @@
 // A formula, on its own line or inside one. Its source is edited in a small field below it, live, as text is.
-import type { TElement } from "platejs";
+
+import { PathApi, type TElement } from "platejs";
 import {
 	PlateElement,
 	type PlateElementProps,
@@ -8,7 +9,6 @@ import {
 	useSelected,
 } from "platejs/react";
 import { useEffect, useRef, useState } from "react";
-
 import { Button } from "@/features/notes/editor/ui/button";
 import {
 	Popover,
@@ -16,6 +16,7 @@ import {
 	PopoverContent,
 } from "@/features/notes/editor/ui/popover";
 import { sideOf, sourceOf, writeSource } from "../drawn-transforms";
+import { focusText } from "../focus-text";
 import { MAX_FORMULA, renderFormula } from "../formula";
 import { useReconnects, useSeen } from "../use-drawn";
 import "./drawn.css";
@@ -141,11 +142,20 @@ function Formula(props: PlateElementProps & { display: boolean }) {
 	useEffect(() => {
 		if (writing) editor.tf.deselect();
 	}, [writing, editor]);
+	// Closed with a key or "Done": the cursor goes on after the formula. On it, typing would do nothing.
 	const done = () => {
 		setOpen(false);
 		const path = editor.api.findPath(element);
-		if (path) editor.tf.select(editor.api.start(path));
-		editor.tf.focus();
+		if (path) {
+			const next = PathApi.next(path);
+			const [after] = editor.api.node<TElement>(next) ?? [];
+			// a block of its own needs a line under it that can be written into
+			if (display && (!after || editor.api.isVoid(after)))
+				editor.tf.insertNodes(editor.api.create.block(), { at: next });
+			const to = editor.api.start(next);
+			if (to) editor.tf.select(to);
+		}
+		focusText(editor);
 	};
 
 	const Tag = display ? "div" : "span";
@@ -200,6 +210,10 @@ function Formula(props: PlateElementProps & { display: boolean }) {
 				<PopoverContent
 					align="start"
 					className="w-80 max-w-[92vw] p-2"
+					onEscapeKeyDown={(event) => {
+						event.preventDefault();
+						done();
+					}}
 					onOpenAutoFocus={(event) => event.preventDefault()}
 				>
 					<SourceField element={element} onDone={done} />

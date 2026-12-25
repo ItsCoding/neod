@@ -22,7 +22,7 @@ import type { PointRef, TElement } from "platejs";
 import { useComposedRef, useEditorRef } from "platejs/react";
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { refocus } from "../mention-transforms";
+import { useKeyboardBack } from "../use-keyboard-back";
 
 type FilterFn = (
 	item: { value: string; group?: string; keywords?: string[]; label?: string },
@@ -136,6 +136,7 @@ const InlineCombobox = ({
 		};
 	}, [editor, element]);
 
+	const keyboardBack = useKeyboardBack();
 	const { props: inputProps, removeInput } = useComboboxInput({
 		cancelInputOnBlur: true,
 		cursorState,
@@ -154,8 +155,7 @@ const InlineCombobox = ({
 				});
 			}
 			// Closed with a key: the keyboard was in the list's own field, which is gone now.
-			if (cause !== "blur" && cause !== "deselect")
-				setTimeout(() => refocus(editor as never), 0);
+			if (cause !== "blur" && cause !== "deselect") keyboardBack();
 		},
 	});
 

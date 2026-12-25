@@ -39,7 +39,8 @@ const ContentsPlugin = createPlatePlugin({
 	api: {
 		// It has no text, but it is something: it is not removed as an empty line.
 		isEmpty: (target, options) =>
-			(target as { type?: string }).type !== "toc" && isEmpty(target, options),
+			(target as { type?: string } | null)?.type !== "toc" &&
+			isEmpty(target, options),
 	},
 }));
 

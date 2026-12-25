@@ -375,3 +375,94 @@ test("a kind of diagram that was never loaded waits for the connection", async (
 	await context.setOffline(false);
 	await expect(drawn).toHaveAccessibleName(/mindmap/, { timeout: 15_000 });
 });
+
+// Every letter typed right after the keyboard comes back into the text has to be there: nothing waits here between the
+// key that goes back and the typing.
+test("no letter is lost on the way back into the text", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/notes");
+	await newPage(page, "Back");
+	const keys = page.keyboard;
+	await slash(page, "Tabs");
+	await keys.type("first. ");
+	const panel = (name: string) =>
+		editor(page).locator(".nt-tab-panel").filter({ hasText: name });
+
+	// from the bar, to the other tab and back again, by each of the three keys
+	const ways = ["Escape", "ArrowDown", "Alt+F10", "Escape"];
+	for (const [turn, way] of ways.entries()) {
+		await keys.press("Alt+F10");
+		await keys.press(turn % 2 ? "ArrowLeft" : "ArrowRight");
+		await keys.press(way);
+		await keys.type(`Word${turn}. `);
+		await expect(panel(`Word${turn}. `)).toBeVisible();
+	}
+	// Tab 1 is the one shown
+	await expect(panel("first.")).toContainText("Word3. Word1. first. ");
+	await page.getByRole("tab", { name: "Tab 2" }).click();
+	await expect(panel("Word0.")).toContainText("Word2. Word0. ");
+	// the shown one pressed again asks for its name; another one is still shown when it is pressed then
+	await page.getByRole("tab", { name: "Tab 2" }).click();
+	await expect(
+		page.getByRole("textbox", { name: "Name of the tab" }),
+	).toBeFocused();
+	await page.getByRole("tab", { name: "Tab 1" }).click();
+	await expect(panel("first.")).toBeVisible();
+
+	// Alt+arrow and Enter in the name field leave the keyboard on the bar, and it does not come back there later
+	await newPage(page, "Back after moving");
+	await slash(page, "Tabs");
+	await page.getByRole("tab", { name: "Tab 1" }).press("Alt+ArrowRight");
+	await expect(page.getByRole("tab", { name: "Tab 1" })).toBeFocused();
+	await keys.press("Escape");
+	await keys.type("Moved. ");
+	await expect(panel("Moved.")).toContainText("Moved. ");
+
+	// from the lists of "/" and "@"
+	await newPage(page, "Back from a list");
+	for (const sign of ["/", "@"]) {
+		await keys.type(`aa ${sign}`);
+		await keys.press("Escape");
+		await keys.type(`bb${sign} `);
+		await expect(editor(page)).toContainText(`aa ${sign}bb${sign} `);
+		await keys.press("Enter");
+	}
+	await slash(page, "Heading 2");
+	await keys.type("Chosen. ");
+	await expect(editor(page).locator("h2")).toHaveText("Chosen. ");
+
+	// from the field of a date and from the find bar
+	await newPage(page, "Back from a date");
+	await keys.type("aa // bb");
+	for (const key of ["Enter", "Escape"]) {
+		await editor(page)
+			.getByRole("button", { name: /^Date / })
+			.click();
+		await page.getByLabel("Day").focus();
+		await keys.press(key);
+		await keys.type(`${key}Date. `);
+		await expect(editor(page)).toContainText(`${key}Date. `);
+	}
+	await keys.press("ControlOrMeta+f");
+	await keys.type("bb");
+	await keys.press("Escape");
+	await keys.type("Found. ");
+	await expect(editor(page)).toContainText("Found. ");
+
+	// from the field of a formula
+	await newPage(page, "Back from a formula");
+	await keys.type("aa $$x^2$$ bb");
+	for (const key of ["Enter", "Escape"]) {
+		await editor(page)
+			.getByRole("button", { name: "Edit the formula x^2" })
+			.click();
+		const field = page.getByRole("textbox", { name: "Formula (KaTeX)" });
+		await expect(field).toBeFocused();
+		await keys.press(key);
+		await keys.type(`${key}Typed. `);
+		await expect(editor(page)).toContainText(`${key}Typed. `);
+	}
+});

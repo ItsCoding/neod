@@ -1,5 +1,6 @@
 // The block "Database" in the editor. What it shows is not part of the page: nothing done inside it reaches the text,
 // and only its view and its filter are written into the page.
+import { focusText } from "../focus-text";
 import "../../db/db.css";
 import { BlockSelectionPlugin } from "@platejs/selection/react";
 import { PathApi } from "platejs";
@@ -83,7 +84,7 @@ export function DatabaseElement(
 		(document.activeElement as HTMLElement | null)?.blur();
 		window.getSelection()?.removeAllRanges();
 		editor.tf.select(point);
-		editor.tf.focus();
+		focusText(editor);
 	};
 
 	const select = () => {
