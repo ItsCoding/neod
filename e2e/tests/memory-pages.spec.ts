@@ -59,6 +59,8 @@ test("switch on, write, take a paragraph over, the map, and forget the project",
 	await expect(
 		notes.getByText("from your conversations. Change anything"),
 	).toBeVisible();
+	// what the paragraphs rest on, under the text
+	await expect(notes.locator(".mp-src")).toHaveCount(2);
 
 	// the keyboard reaches neod's paragraph from the line under it, and Tab its buttons
 	await text
@@ -94,6 +96,13 @@ test("switch on, write, take a paragraph over, the map, and forget the project",
 	await expect(text).toContainText(`${PARAGRAPHS[0]}${MINE}`);
 	await expect(text).toContainText("Changed by you. neod keeps your wording.");
 	await expect(text).toContainText("A newer fact says otherwise");
+
+	// the history shows what neod and the owner did, and closes again on every width
+	await notes.getByRole("button", { name: "History" }).click();
+	const history = page.getByRole("complementary", { name: "History" });
+	await expect(history).toContainText("You made this paragraph yours");
+	await history.getByRole("button", { name: "Close the history" }).click();
+	await expect(history).toHaveCount(0);
 
 	await gotoApp(page, "/memory/check");
 	// the same disagreement stands in the list of the weekly check
