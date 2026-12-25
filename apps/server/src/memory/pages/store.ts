@@ -97,7 +97,7 @@ export interface UnshownParagraph {
 	page: string;
 	/** A run took it out; else a fact of it no longer holds. */
 	dropped: boolean;
-	/** Its facts that are still true and current; of a dropped one, those no paragraph that is read rests on. */
+	/** Its facts that are still true and current and that no paragraph that is read rests on. */
 	facts: string[];
 }
 
@@ -483,10 +483,10 @@ export function createPages(deps: PagesDeps): Pages {
 			return rows.flatMap((row) => {
 				const dropped = row.droppedAt !== null;
 				if (dropped ? row.againAt !== null : truth(row, known)) return [];
+				// one that stands on a paragraph that is read would be written twice
 				const still = factIds(row.id, row.version).filter(
 					(id) =>
-						holding(id, project, known)?.state === "current" &&
-						!(dropped && read.has(id)),
+						holding(id, project, known)?.state === "current" && !read.has(id),
 				);
 				return [{ id: row.id, page: row.pageId, dropped, facts: still }];
 			});

@@ -557,6 +557,26 @@ describe("paragraphs that are not read any more", () => {
 		expect(must(read).input.facts.map((f) => f.id)).toEqual([good.id]);
 	});
 
+	test("a fact that already stands on a paragraph is not offered with a hidden one", () => {
+		const page = own("p1");
+		const bad = h.fact("p1", "zzmarker bad");
+		const shared = h.fact("p1", "The pond is filled in May");
+		h.paragraph(page.id, "p1", "About the pond.", [shared]);
+		const id = h.paragraph(page.id, "p1", "Both.", [bad, shared]);
+		const read = must().next;
+		h.now.value += 1;
+		h.facts.markWrong([bad.id]);
+		// nothing of it is missing from the page
+		expect(collect(read)).toBeNull();
+		h.now.value += 1;
+		const fresh = h.fact("p1", "The hedge is cut in June");
+		const { input } = must(read);
+		expect(input.forget).toEqual([id]);
+		// "shared" rides along with the paragraph it stands on
+		expect(input.paragraphs.map((p) => p.text)).toEqual(["About the pond."]);
+		expect(input.facts.map((f) => f.id)).toEqual([shared.id, fresh.id]);
+	});
+
 	test("facts given again never take the place of new ones", () => {
 		const page = own("p1");
 		const read = (i: number) => {
