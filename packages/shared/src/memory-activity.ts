@@ -65,8 +65,8 @@ export const MemoryActivityUsage = z.strictObject({
 	output: Count,
 	cacheRead: Count,
 	cacheWrite: Count,
-	/** The estimated cost of the whole session so far, as Claude Code gives it. */
-	costTotal: z.number().min(0).max(1e6).optional(),
+	/** What this request added to the session's estimated cost; left out where Claude Code gives no price for it. */
+	cost: z.number().min(0).max(1e6).optional(),
 });
 export const MemoryActivityLimit = z.strictObject({
 	type: z.literal("limit"),
@@ -79,7 +79,10 @@ export const MemoryActivityLimit = z.strictObject({
 });
 export const MemoryActivityCommit = z.strictObject({
 	type: z.literal("commit"),
+	/** When it was written (git's author time), which a rebase or an amend keep. */
 	at: At,
+	/** The first 16 hex digits of the SHA-256 of the author's address. With `at` it says which work this is. */
+	author: z.string().regex(/^[0-9a-f]{16}$/),
 	sha: z.string().regex(/^[0-9a-f]{40}$/),
 	branch: MemoryBranch.optional(),
 	added: Count,
@@ -113,6 +116,8 @@ export const MemoryActivityRequest = z.strictObject({
 	/** The `yesAt` the computer goes by, as with rows: reports under another one are not taken. */
 	yesAt: z.number().int().nonnegative().optional(),
 	events: z.array(MemoryActivityEvent).min(1).max(MEMORY_ACTIVITY_MAX),
+	/** How many reports the computer had no room for since it last said so: neod's numbers are lower by these. */
+	dropped: z.number().int().positive().max(1e9).optional(),
 });
 export type MemoryActivityRequest = z.infer<typeof MemoryActivityRequest>;
 
@@ -290,6 +295,8 @@ export const MemoryTimeline = z.strictObject({
 	/** There is more in the range than one answer holds. */
 	more: z.boolean(),
 	late: z.array(z.strictObject({ device: MemoryId, count: Count })),
+	/** Reports computers could not keep while neod was out of reach, as told in the last week. */
+	lost: z.array(z.strictObject({ device: MemoryId, count: Count })),
 	/** Computers not heard from for a day that were in use in the last week. */
 	silent: z.array(z.strictObject({ device: MemoryId, since: At })),
 	/** The oldest thing on the timeline; null: there is none. */
@@ -421,7 +428,8 @@ export const MemorySpend = z.strictObject({
 			limitPart: z.number().nullable(),
 		}),
 	),
-	total: z.strictObject(Spent),
+	/** `unpriced`: the tokens `costUsd` does not cover, as neod has no price for them; 0 where no cost is shown. */
+	total: z.strictObject({ ...Spent, unpriced: Count }),
 });
 export type MemorySpend = z.infer<typeof MemorySpend>;
 

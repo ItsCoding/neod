@@ -1,7 +1,7 @@
 // Everything that leaves the computer goes through `post` here, and each request is built by one function that names every
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
-import { changeQueue, look, type Queued, queued } from "./activity.js";
+import { changeQueue, DROPPED, look, type Queued, queued } from "./activity.js";
 import { batchCounts, countBatches, counting, heardCounts } from "./counts.js";
 import { floorOf, loadPlaces, lookAtPlaces, type Places } from "./folders.js";
 import { createGate, cutSecrets } from "./gate.js";
@@ -39,6 +39,7 @@ import {
 	type Config,
 	type Cursor,
 	claim,
+	commitFloor,
 	cursorKey,
 	homesOf,
 	inside,
@@ -80,6 +81,8 @@ export interface Runtime {
 	interactive: boolean;
 	/** This neod has no timeline yet: nothing more of it is sent by this process. */
 	activityMissing?: boolean;
+	/** The session's estimated cost as last read (`spent`). */
+	spent?: number;
 	/** neod refused the token: nothing more in this process. */
 	refused: boolean;
 	/** neod said "later": nothing is asked of it before this time. */
@@ -386,8 +389,10 @@ function adopt(project: Project, server: HelloProject, now: number): void {
 		delete project.taking;
 		delete project.yesAt;
 		// without neod's time for it, a Yes starts now
-		if (answer === "yes" && server.yesAt === undefined)
+		if (answer === "yes" && server.yesAt === undefined) {
 			project.since = Math.max(project.since, now);
+			project.saidAt = now;
+		}
 	}
 	if (answer !== "yes") {
 		// what lets less leave, decided in the app, ends the minute; a Yes there does not shorten it
@@ -415,6 +420,7 @@ function restart(project: Project, server: HelloProject, now: number): void {
 				)
 			: now;
 	project.since = Math.max(project.since, from);
+	project.saidAt = from;
 	project.yesAt = server.yesAt;
 	project.older = null;
 }
@@ -1372,9 +1378,11 @@ function standsFor(
 	project: Project,
 	elsewhere: readonly string[],
 	cwd: string,
-	at: number,
+	event: MemoryActivityEvent,
 ): "go" | "wait" | "never" {
-	if (at < Math.max(project.since, floorOf(known.stood, cwd))) return "never";
+	// a commit never from before the Yes itself, whatever older sessions are sent
+	const from = event.type === "commit" ? commitFloor(project) : project.since;
+	if (event.at < Math.max(from, floorOf(known.stood, cwd))) return "never";
 	const nearest = (folders: Iterable<string>) =>
 		Math.max(
 			-1,
@@ -1419,7 +1427,7 @@ async function eventOf(
 			output,
 			cacheRead,
 			cacheWrite,
-			...(event.costTotal === undefined ? {} : { costTotal: event.costTotal }),
+			...(event.cost === undefined ? {} : { cost: event.cost }),
 		};
 	}
 	if (event.type === "limit")
@@ -1432,10 +1440,12 @@ async function eventOf(
 			account: event.account,
 		};
 	if (event.type === "commit") {
-		const { sha, branch, added, removed, files, subject, byClaude } = event;
+		const { author, sha, branch, added, removed, files, subject, byClaude } =
+			event;
 		return {
 			type: "commit",
 			at,
+			author,
 			sha,
 			...(full && branch !== undefined
 				? { branch: await cutText($, known, branch) }
@@ -1466,12 +1476,14 @@ const activityRequest = (
 	grant: Grant,
 	session: string,
 	events: MemoryActivityEvent[],
+	dropped: number,
 ): ActivityRequest => ({
 	v: 1,
 	localId: grant.localId,
 	session,
 	...(grant.yesAt === undefined ? {} : { yesAt: grant.yesAt }),
 	events,
+	...(dropped > 0 ? { dropped } : {}),
 });
 
 interface Report {
@@ -1516,7 +1528,7 @@ async function sendActivity(
 		const others = Object.values(projects)
 			.filter((p) => p.localId !== item.localId)
 			.flatMap((p) => p.roots);
-		const stands = standsFor(known, project, others, item.cwd, item.event.at);
+		const stands = standsFor(known, project, others, item.cwd, item.event);
 		if (stands === "never") done.add(item.id);
 		if (stands !== "go") continue;
 		const key = JSON.stringify([item.localId, item.session]);
@@ -1537,6 +1549,7 @@ async function sendActivity(
 				why = "blocked";
 				break sending;
 			}
+			const lost = Number(await $.store.get(DROPPED)) || 0;
 			const reply = await post(
 				$,
 				rt,
@@ -1545,8 +1558,15 @@ async function sendActivity(
 					grant,
 					session,
 					events.slice(from, from + ACTIVITY_MAX),
+					lost,
 				),
 			);
+			// neod has heard of it: only what was lost since is left to say
+			if (lost > 0 && reply.why === "ok" && "stored" in reply.data)
+				await $.store.set(
+					DROPPED,
+					Math.max(0, (Number(await $.store.get(DROPPED)) || 0) - lost),
+				);
 			if (reply.why === "away" && reply.status === 404) {
 				rt.activityMissing = true;
 				break sending;

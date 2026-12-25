@@ -36,6 +36,7 @@ const answer = async () =>
 					entries,
 					more: false,
 					late: [],
+					lost: [],
 					silent: [],
 					first: FROM,
 				}),

@@ -74,6 +74,8 @@ export class Neod {
 	counted: MemoryCountsRequest[] = [];
 	/** What arrived about the work, by session. */
 	activity = new Map<string, MemoryActivityEvent[]>();
+	/** How many reports computers said they had no room for. */
+	dropped = 0;
 	/** A neod from before the timeline: it has no activity or counts route. */
 	older = false;
 	/** neod is asked too often, or cannot write just now. */
@@ -243,6 +245,7 @@ export class Neod {
 			if (sent.yesAt !== project.yesAt) return null;
 			const have = this.activity.get(sent.session) ?? [];
 			this.activity.set(sent.session, [...have, ...sent.events]);
+			this.dropped += sent.dropped ?? 0;
 			return { stored: sent.events.length, known: 0 };
 		}
 		if (path === "answer") {
@@ -346,7 +349,10 @@ export interface Computer {
 	/** Programs the mod ran; `git` answers them. */
 	ran: string[][];
 	git:
-		| ((argv: string[], cwd: string) => { exitCode: number; stdout: string })
+		| ((
+				argv: string[],
+				cwd: string,
+		  ) => { exitCode: number; stdout: string; isStdoutTruncated?: boolean })
 		| undefined;
 }
 
@@ -754,8 +760,12 @@ export function claudeCode(
 
 /** Lets everything that is under way finish. */
 export async function settle() {
-	for (let i = 0; i < 20; i++)
-		await new Promise((resolve) => setImmediate(resolve));
+	// a digest is computed off the loop: one real moment in between lets it come back
+	for (let round = 0; round < 2; round++) {
+		for (let i = 0; i < 20; i++)
+			await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setTimeout(resolve, 1));
+	}
 }
 
 /** Time goes by: due timers fire, one after the other. */

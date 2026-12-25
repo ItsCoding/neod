@@ -73,7 +73,7 @@ async function delivered() {
 					output: 10,
 					cacheRead: 5,
 					cacheWrite: 0,
-					costTotal: 2,
+					cost: 2,
 				},
 				{
 					type: "limit",

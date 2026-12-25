@@ -60,6 +60,7 @@ beforeEach(() => {
 		entries: [],
 		more: false,
 		late: [],
+		lost: [],
 		silent: [],
 		first: at(1),
 	});

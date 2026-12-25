@@ -65,6 +65,7 @@ const commit = (
 	type: "commit",
 	at: NOW - HOUR,
 	sha: sha.repeat(40),
+	author: "0123456789abcdef",
 	branch: BRANCH,
 	added: 12,
 	removed: 3,
@@ -159,18 +160,68 @@ describe("keeping", () => {
 		});
 	});
 
+	test("a commit rewritten by a rebase or an amend replaces the earlier one, numbers included", () => {
+		activity.add(from(), [commit("a", { byClaude: true })]);
+		activity.add(from(), [
+			commit("b", {
+				added: 40,
+				removed: 1,
+				files: 4,
+				subject: "Zauberwort raise them higher",
+			}),
+		]);
+		expect(activity.commits(all)).toHaveLength(1);
+		expect(activity.commits(all)[0]).toMatchObject({
+			sha: "b".repeat(40),
+			added: 40,
+			removed: 1,
+			files: 4,
+			subject: "Zauberwort raise them higher",
+			byClaude: true,
+		});
+	});
+
+	test("another author or another author time is another commit", () => {
+		activity.add(from(), [
+			commit("a"),
+			commit("b", { author: "f".repeat(16) }),
+			commit("c", { at: NOW - 2 * HOUR }),
+		]);
+		expect(activity.commits(all).map((c) => c.sha[0])).toEqual(["c", "a", "b"]);
+		activity.add(from("p2"), [commit("d")]);
+		expect(activity.commits(all)).toHaveLength(4);
+	});
+
+	test("reports a computer could not keep are counted by computer, and go with its data", () => {
+		activity.lost("d1", 5);
+		activity.lost("d1", 3);
+		activity.lost("d2", 1);
+		expect(activity.losses(NOW - HOUR)).toEqual([
+			{ device: "d1", count: 8 },
+			{ device: "d2", count: 1 },
+		]);
+		expect(activity.losses(NOW + 1)).toEqual([]);
+		activity.remove({ by: "project", project: "p1" }, NOW);
+		expect(activity.losses(0)).toHaveLength(2);
+		activity.remove({ by: "device", device: "d1" }, NOW);
+		expect(activity.losses(0)).toEqual([{ device: "d2", count: 1 }]);
+		activity.remove({ by: "everything" }, NOW);
+		expect(activity.losses(0)).toEqual([]);
+	});
+
 	test("a time ahead of the clock becomes now", () => {
 		activity.add(from(), [usage("t1:main:0", NOW + HOUR)]);
 		expect(activity.usage(all)[0]?.at).toBe(NOW);
 	});
 
-	test("the cost of a row is what it added to its session, also across the range's start", () => {
+	test("a row carries only what its own request cost, and none where no price is known", () => {
 		activity.add(from(), [
-			usage("t1:main:0", NOW - 3 * HOUR, { costTotal: 1 }),
-			usage("t2:main:0", NOW - HOUR, { costTotal: 1.5 }),
+			usage("t1:main:0", NOW - 3 * HOUR, { cost: 1 }),
+			usage("t2:main:0", NOW - HOUR, { cost: 0.5 }),
+			usage("t3:main:0", NOW - HOUR + 1),
 		]);
 		const rows = activity.usage({ from: NOW - 2 * HOUR, to: NOW });
-		expect(rows.map((r) => r.cost)).toEqual([0.5]);
+		expect(rows.map((r) => r.cost)).toEqual([0.5, null]);
 	});
 
 	test("ranges take the start and leave the end, and can ask for one project or computer", () => {

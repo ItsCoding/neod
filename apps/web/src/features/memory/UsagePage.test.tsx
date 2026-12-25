@@ -70,7 +70,12 @@ const spend: MemorySpend = {
 			limitPart: null,
 		},
 	],
-	total: { tokens: 4_000_000, cacheRead: 20_000_000, costUsd: 30 },
+	total: {
+		tokens: 4_000_000,
+		cacheRead: 20_000_000,
+		costUsd: 30,
+		unpriced: 0,
+	},
 };
 const days: MemoryDays = {
 	rows: [
@@ -319,6 +324,19 @@ describe("tokens per day and who used it", () => {
 				period: "week",
 				by: "project",
 			}),
+		);
+	});
+
+	test("tokens without a price are said to be missing from the amount", async () => {
+		api.memory.usage.spend.query.mockResolvedValue({
+			...spend,
+			total: { ...spend.total, unpriced: 1_000_000 },
+		});
+		renderMemory("/memory/usage");
+		const section = await card("Who used it");
+		await within(section).findByRole("table");
+		expect(section.textContent).toContain(
+			"The amount leaves out 1.0 M tokens neod has no price for.",
 		);
 	});
 

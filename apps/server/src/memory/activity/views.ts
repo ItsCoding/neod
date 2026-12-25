@@ -38,6 +38,7 @@ import type {
 	ActivityRange,
 	StoredCount,
 	StoredPrEvent,
+	StoredUsage,
 } from "./store.js";
 
 // What the timeline and usage screens ask. Instants only: the browser makes days of them in its own time zone. A source the
@@ -423,6 +424,9 @@ export function createActivityViews(deps: {
 			entries: entries.slice(0, MEMORY_ENTRIES_MAX),
 			more: entries.length > MEMORY_ENTRIES_MAX,
 			late: [...late].map(([id, count]) => ({ device: id, count })),
+			lost: activity
+				.losses(clock() - 7 * DAY)
+				.filter((loss) => device === undefined || loss.device === device),
 			silent: silent(device),
 			first: first(),
 		};
@@ -494,14 +498,15 @@ export function createActivityViews(deps: {
 				: (row.project ?? null);
 
 	/**
-	 * What counted tokens would have cost, at the same model's cost per token of the last 30 days. Null where one of the
-	 * models has none: then no part of a limit can be told.
+	 * What tokens without a price (counts of folders answered No, requests Claude Code gave none for) would have cost, at
+	 * the same model's cost per token of the last 30 days. Null where one of the models has none: then no part of a limit
+	 * can be told.
 	 */
 	function estimator(
-		counted: StoredCount[],
+		unpriced: (StoredCount | StoredUsage)[],
 		now: number,
-	): ((row: StoredCount) => number) | null {
-		if (counted.length === 0) return () => 0;
+	): ((row: StoredCount | StoredUsage) => number) | null {
+		if (unpriced.length === 0) return () => 0;
 		const every = (row: {
 			input: number;
 			output: number;
@@ -525,7 +530,7 @@ export function createActivityViews(deps: {
 				? sum.cost / sum.tokens
 				: null;
 		};
-		return counted.every((row) => rate(row.model) !== null)
+		return unpriced.every((row) => rate(row.model) !== null)
 			? (row) => (rate(row.model) ?? 0) * every(row)
 			: null;
 	}
@@ -552,7 +557,8 @@ export function createActivityViews(deps: {
 		const range = { from, to: now + 1 };
 		const all = usageRows(range);
 		const counted = countRows(range);
-		const estimate = estimator(counted, now);
+		const unpriced = [...all.filter((row) => row.cost === null), ...counted];
+		const estimate = estimator(unpriced, now);
 		const rows = [
 			...(project === undefined
 				? all
@@ -563,7 +569,7 @@ export function createActivityViews(deps: {
 		// the share is of everything the window saw, not of what the filter leaves
 		const windowCost =
 			all.reduce((n, row) => n + (row.cost ?? 0), 0) +
-			counted.reduce((n, row) => n + (estimate?.(row) ?? 0), 0);
+			unpriced.reduce((n, row) => n + (estimate?.(row) ?? 0), 0);
 		const showCost = settings().cost;
 		const sums = new Map<
 			string | null,
@@ -572,8 +578,9 @@ export function createActivityViews(deps: {
 				cacheRead: number;
 				/** As Claude Code reported it. */
 				cost: number | null;
-				/** neod's estimate, for the counts of folders answered No. */
+				/** neod's estimate, for the tokens without a price. */
 				estimated: number | null;
+				unpriced: number;
 			}
 		>();
 		for (const row of rows) {
@@ -583,12 +590,17 @@ export function createActivityViews(deps: {
 				cacheRead: 0,
 				cost: null,
 				estimated: null,
+				unpriced: 0,
 			};
-			sum.tokens += row.input + row.output + row.cacheWrite;
+			const tokens = row.input + row.output + row.cacheWrite;
+			sum.tokens += tokens;
 			sum.cacheRead += row.cacheRead;
-			if ("cost" in row) {
-				if (row.cost !== null) sum.cost = (sum.cost ?? 0) + row.cost;
-			} else if (estimate) sum.estimated = (sum.estimated ?? 0) + estimate(row);
+			if ("cost" in row && row.cost !== null)
+				sum.cost = (sum.cost ?? 0) + row.cost;
+			else {
+				sum.unpriced += tokens;
+				if (estimate) sum.estimated = (sum.estimated ?? 0) + estimate(row);
+			}
 			sums.set(key, sum);
 		}
 		const found = [...sums].sort(
@@ -618,6 +630,10 @@ export function createActivityViews(deps: {
 					showCost && costs.length > 0
 						? costs.reduce((n, c) => n + c, 0)
 						: null,
+				unpriced:
+					showCost && costs.length > 0
+						? found.reduce((n, [, s]) => n + s.unpriced, 0)
+						: 0,
 			},
 		};
 	}

@@ -73,7 +73,7 @@ export type MemoryActivityEvent =
 			output: number;
 			cacheRead: number;
 			cacheWrite: number;
-			costTotal?: number;
+			cost?: number;
 	  }
 	| {
 			type: "limit";
@@ -86,6 +86,7 @@ export type MemoryActivityEvent =
 	| {
 			type: "commit";
 			at: number;
+			author: string;
 			sha: string;
 			branch?: string;
 			added: number;
@@ -123,4 +124,5 @@ export interface ActivityRequest {
 	session: string;
 	yesAt?: number;
 	events: MemoryActivityEvent[];
+	dropped?: number;
 }

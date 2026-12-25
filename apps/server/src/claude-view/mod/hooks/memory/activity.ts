@@ -7,6 +7,7 @@ import { cleanRemote } from "./memory-rows.js";
 import { removeSecrets } from "./memory-secrets.js";
 import {
 	type Api,
+	commitFloor,
 	homesOf,
 	inside,
 	loadProjects,
@@ -17,10 +18,19 @@ import {
 
 const QUEUE = "activity.queue";
 const QUEUE_MAX = 2_000;
+/** How many reports there was no room for since neod last heard it. */
+export const DROPPED = "activity.dropped";
 const DAY = 86_400_000;
 const LOOK_BACK = 30 * DAY;
 const SHAS_KEPT = 500;
 const GIT_MS = 10_000;
+/** How many commits one `git log` is asked for, and how often it is asked for more. */
+const PAGE = 200;
+const PAGES = 40;
+/** A limit reading that stays the same is said again after this long: neod shows it with its time. */
+const SAY_AGAIN_MS = 15 * 60_000;
+/** A subject waits this long at the most; it is cut to what may leave only after the values of secrets are cut out of it. */
+const SUBJECT_HELD = 2_000;
 const WINDOWS = ["five_hour", "seven_day", "spend_limit"];
 const ACTIONS = [
 	"created",
@@ -101,10 +111,12 @@ async function add(
 		cwd,
 		event,
 	}));
+	let dropped = 0;
 	await changeQueue($, (list) => {
 		const all = [...list, ...more];
 		// the oldest token counts go first: there are the most of them
 		let over = all.length - QUEUE_MAX;
+		dropped = Math.max(0, over);
 		if (over <= 0) return all;
 		const kept = all.filter((item) => {
 			if (over <= 0 || item.event.type !== "usage") return true;
@@ -113,6 +125,8 @@ async function add(
 		});
 		return kept.slice(-QUEUE_MAX);
 	});
+	if (dropped > 0)
+		await $.store.set(DROPPED, count(await $.store.get(DROPPED)) + dropped);
 }
 
 /** The session's project, where its folder is answered Yes, or "Only facts" and neod takes it. */
@@ -128,18 +142,38 @@ async function answered(
 		: null;
 }
 
+/**
+ * What the session's cost has grown by since it was last read. It is read at every request, also of a folder that reports
+ * nothing, so that what was spent before the Yes or somewhere else is never put on a request that does. Undefined where
+ * nothing was read before, or Claude Code has no price for what was used.
+ */
+export async function spent(
+	$: Api,
+	rt: { spent?: number },
+): Promise<number | undefined> {
+	const cost = (await $.session.usage()).cost;
+	if (!cost || !(cost.usd >= 0 && cost.usd <= 1_000_000)) return;
+	// read and noted in one go: two requests that end together do not both count it
+	const before = rt.spent;
+	rt.spent = cost.usd;
+	if (before === undefined) return;
+	// it starts again at 0 after `/clear`
+	const added = cost.usd >= before ? cost.usd - before : cost.usd;
+	return cost.hasUnknownPrice && added <= 0 ? undefined : added;
+}
+
 export async function stepped(
 	$: Api,
-	open: string | undefined,
+	rt: { open?: string; spent?: number },
 	e: unknown,
 	result: unknown,
 ): Promise<void> {
 	const usage = object(object(result).usage);
 	if (typeof usage.model !== "string") return;
-	const project = await answered($, open);
+	const cost = await spent($, rt);
+	const project = await answered($, rt.open);
 	if (!project) return;
 	const { turnId, index, agentId } = object(e);
-	const cost = (await $.session.usage()).cost;
 	await add($, project, [
 		{
 			type: "usage",
@@ -154,12 +188,7 @@ export async function stepped(
 			output: count(usage.output_tokens),
 			cacheRead: count(usage.cache_read_input_tokens),
 			cacheWrite: count(usage.cache_creation_input_tokens),
-			...(cost &&
-			!cost.hasUnknownPrice &&
-			cost.usd >= 0 &&
-			cost.usd <= 1_000_000
-				? { costTotal: cost.usd }
-				: {}),
+			...(cost === undefined ? {} : { cost }),
 		},
 	]);
 }
@@ -218,22 +247,27 @@ export async function ran(
 	]);
 }
 
+/** The first 16 hex digits of the SHA-256 of a text. */
+async function shortHash(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(text),
+	);
+	return [...new Uint8Array(digest).slice(0, 8)]
+		.map((byte) => byte.toString(16).padStart(2, "0"))
+		.join("");
+}
+
 // one digest per account and process: reading the limits happens often
 let hashed: { id: string; hash: string } | undefined;
 
-/** The first 16 hex digits of the SHA-256 of the account's id; "" where Claude Code names none. */
+/** The short hash of the account's id; "" where Claude Code names none. */
 async function accountOf($: Api): Promise<string> {
 	try {
 		const id = (await $.session.identity()).accountId;
 		if (!id) return "";
 		if (hashed?.id === id) return hashed.hash;
-		const digest = await crypto.subtle.digest(
-			"SHA-256",
-			new TextEncoder().encode(id),
-		);
-		const hash = [...new Uint8Array(digest).slice(0, 8)]
-			.map((byte) => byte.toString(16).padStart(2, "0"))
-			.join("");
+		const hash = await shortHash(id);
 		hashed = { id, hash };
 		return hash;
 	} catch {
@@ -241,7 +275,10 @@ async function accountOf($: Api): Promise<string> {
 	}
 }
 
-/** The limits as Claude Code last heard them, one reading per window and whole percent. */
+/**
+ * The limits as Claude Code last heard them: one reading per window and whole percent, and one that stays the same again
+ * after a while.
+ */
 async function limits($: Api, project: Project): Promise<void> {
 	const rateLimits = (await $.session.usage()).rateLimits;
 	if (!Array.isArray(rateLimits) || rateLimits.length === 0) return;
@@ -254,8 +291,9 @@ async function limits($: Api, project: Project): Promise<void> {
 			continue;
 		const reset = resetsAt ? Date.parse(resetsAt) : Number.NaN;
 		const mark = `${account}:${Math.floor(percentUsed)}:${Number.isFinite(reset) ? Math.round(reset / 60_000) : ""}`;
-		if (seen[kind] === mark) continue;
-		seen[kind] = mark;
+		const last = object(seen[kind]);
+		if (last.mark === mark && at - count(last.at) < SAY_AGAIN_MS) continue;
+		seen[kind] = { mark, at };
 		events.push({
 			type: "limit",
 			at,
@@ -270,12 +308,14 @@ async function limits($: Api, project: Project): Promise<void> {
 	await $.store.set("activity.limits", seen);
 }
 
-/** A subject or branch name as it may leave: one line, without known secrets, cut to fit. */
+/**
+ * A subject or branch name as it waits to be sent: one line, without known secrets. It is cut to what may leave only there,
+ * after the values of the files of secrets are cut out: a value cut in half would not be found.
+ */
 async function line($: Api, text: string): Promise<string> {
 	const one = text.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").trim();
 	const clean = await $.session.redact(removeSecrets(one).text);
-	const cut = clean.slice(0, 200);
-	return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+	return clean.slice(0, SUBJECT_HELD);
 }
 
 /** The owner's own commits since the Yes, at most of the last 30 days, with their changed lines. */
@@ -303,67 +343,106 @@ async function commits($: Api, project: Project): Promise<void> {
 	if (email === "") return;
 
 	const now = await $.clock.now();
-	// nothing from before the answer in force (0: older sessions are wanted too)
-	const floor = Math.max(now - LOOK_BACK, project.since);
-	const cursorKey = `activity.git.${project.localId}`;
+	// never from before the Yes, also where older sessions are sent, and told by when the work was written: a rebase
+	// gives old work a new commit date
+	const floor = Math.max(now - LOOK_BACK, commitFloor(project));
+	if (floor > now) return;
+	// each clone and worktree has its own history
+	const cursorKey = `activity.git.${project.localId}:${normalPath(root)}`;
 	const cursor = object(await $.store.get(cursorKey));
 	const sent = strings(cursor.sent);
 	const looked = count(cursor.at);
 	const start = Math.max(floor, looked - DAY);
-	const found = await git([
-		"log",
-		"--branches",
-		"--no-merges",
-		"--no-ext-diff",
-		"--no-textconv",
-		"--fixed-strings",
-		`--committer=<${email}>`,
-		`--since=${new Date(start).toISOString()}`,
-		"--numstat",
-		"--format=%x00%H%x09%ct%x09%ce%x09%S%x09%s",
-		"-n",
-		"200",
-	]);
-	if (found.exitCode !== 0) return;
 	const claude = strings(
 		await $.store.get(`activity.claude.${project.localId}`),
 	);
 	const full = project.answer === "yes";
 	const events: MemoryActivityEvent[] = [];
-	for (const chunk of found.stdout.split("\0")) {
-		const [head = "", ...numstat] = chunk.split("\n");
-		const [sha = "", time = "", committer = "", ref = "", ...subject] =
-			head.split("\t");
-		if (!SHA.test(sha) || committer.toLowerCase() !== email.toLowerCase())
+	// most are written under one address
+	const authors = new Map<string, string>();
+	const authorOf = async (address: string) => {
+		const known = authors.get(address);
+		if (known !== undefined) return known;
+		const hash = await shortHash(address);
+		authors.set(address, hash);
+		return hash;
+	};
+	let size = PAGE;
+	let skip = 0;
+	for (let page = 0; page < PAGES; page++) {
+		const found = await git([
+			"log",
+			"--branches",
+			"--no-merges",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--fixed-strings",
+			`--committer=<${email}>`,
+			`--since=${new Date(start).toISOString()}`,
+			"--numstat",
+			"--format=%x00%H%x09%at%x09%ae%x09%ce%x09%S%x09%s",
+			"-n",
+			String(size),
+			`--skip=${skip}`,
+		]);
+		if (found.exitCode !== 0) return;
+		const chunks = found.stdout.split("\0").filter(Boolean);
+		// what was cut off is asked for again: its last commit is half there
+		const cut = found.isStdoutTruncated === true;
+		if (cut) chunks.pop();
+		if (cut && chunks.length === 0) {
+			// not even one fits: fewer at a time, and a single commit too large for it is passed over
+			if (size > 1) size = Math.max(1, size >> 2);
+			else skip += 1;
 			continue;
-		const byClaude = claude.some((short) => sha.startsWith(short));
-		const mark = byClaude ? `${sha}c` : sha;
-		if (sent.includes(`${sha}c`) || sent.includes(mark)) continue;
-		let added = 0;
-		let removed = 0;
-		let files = 0;
-		for (const row of numstat) {
-			const changed = /^(\d+|-)\t(\d+|-)\t/.exec(row);
-			if (!changed) continue;
-			files++;
-			added += Number(changed[1]) || 0;
-			removed += Number(changed[2]) || 0;
 		}
-		const branch = ref.replace(/^refs\/heads\//, "");
-		events.push({
-			type: "commit",
-			at: count(Number(time)) * 1000,
-			sha,
-			...(full && branch ? { branch: await line($, branch) } : {}),
-			added,
-			removed,
-			files,
-			...(full ? { subject: await line($, subject.join("\t")) } : {}),
-			byClaude,
-		});
-		sent.push(mark);
+		for (const chunk of chunks) {
+			const [head = "", ...numstat] = chunk.split("\n");
+			const [
+				sha = "",
+				time = "",
+				author = "",
+				committer = "",
+				ref = "",
+				...subject
+			] = head.split("\t");
+			if (!SHA.test(sha) || committer.toLowerCase() !== email.toLowerCase())
+				continue;
+			const at = count(Number(time)) * 1000;
+			if (at < floor) continue;
+			const byClaude = claude.some((short) => sha.startsWith(short));
+			const mark = byClaude ? `${sha}c` : sha;
+			if (sent.includes(`${sha}c`) || sent.includes(mark)) continue;
+			let added = 0;
+			let removed = 0;
+			let files = 0;
+			for (const row of numstat) {
+				const changed = /^(\d+|-)\t(\d+|-)\t/.exec(row);
+				if (!changed) continue;
+				files++;
+				added += Number(changed[1]) || 0;
+				removed += Number(changed[2]) || 0;
+			}
+			const branch = ref.replace(/^refs\/heads\//, "");
+			events.push({
+				type: "commit",
+				at,
+				author: await authorOf(author.toLowerCase()),
+				sha,
+				...(full && branch ? { branch: await line($, branch) } : {}),
+				added,
+				removed,
+				files,
+				...(full ? { subject: await line($, subject.join("\t")) } : {}),
+				byClaude,
+			});
+			sent.push(mark);
+		}
+		if (!cut && chunks.length < size) break;
+		skip += chunks.length;
 	}
-	await add($, project, events, root);
+	// listed newest first, sent oldest first: of an old commit and its rewrite neod keeps the one it got last
+	await add($, project, events.reverse(), root);
 	await $.store.set(cursorKey, { at: now, sent: sent.slice(-SHAS_KEPT) });
 }
 

@@ -122,7 +122,7 @@ export interface MemoryRouteDeps {
 	tokens: TokenService;
 	devices: Devices;
 	projects: Projects;
-	activity: Pick<Activity, "add">;
+	activity: Pick<Activity, "add" | "lost">;
 	/** The token sums of folders answered No. */
 	counts: Pick<Counts, "counting" | "add">;
 	/** Which sources the owner collects. */

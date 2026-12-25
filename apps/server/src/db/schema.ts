@@ -2869,8 +2869,8 @@ export const memoryUsage = sqliteTable(
 		output: integer("output").notNull(),
 		cacheRead: integer("cache_read").notNull(),
 		cacheWrite: integer("cache_write").notNull(),
-		/** The whole session's estimated cost so far. */
-		costTotal: real("cost_total"),
+		/** What this request added to the estimated cost; null where no price is known. */
+		cost: real("cost"),
 		receivedAt: integer("received_at").notNull().default(0),
 	},
 	(table) => [
@@ -2897,13 +2897,18 @@ export const memoryLimit = sqliteTable(
 	],
 );
 
+/** A commit is known by its author time and author: a rebase or an amend keeps both and gives it another id. */
 export const memoryCommit = sqliteTable(
 	"memory_commit",
 	{
 		projectId: memoryProjectRef().notNull(),
+		/** The id it was last seen with. */
 		sha: text("sha").notNull(),
+		/** A hash of the author's address. */
+		author: text("author").notNull(),
 		deviceId: text("device_id").notNull(),
 		session: text("session"),
+		/** The author time. */
 		at: integer("at").notNull(),
 		added: integer("added").notNull(),
 		removed: integer("removed").notNull(),
@@ -2914,9 +2919,20 @@ export const memoryCommit = sqliteTable(
 		receivedAt: integer("received_at").notNull().default(0),
 	},
 	(table) => [
-		primaryKey({ columns: [table.projectId, table.sha] }),
+		primaryKey({ columns: [table.projectId, table.at, table.author] }),
 		index("memory_commit_at_idx").on(table.at),
 	],
+);
+
+/** Reports a computer's queue was too full to keep, one row per delivery that said so. */
+export const memoryActivityLoss = sqliteTable(
+	"memory_activity_loss",
+	{
+		deviceId: text("device_id").notNull(),
+		at: integer("at").notNull(),
+		count: integer("count").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.at] })],
 );
 
 export const memoryPr = sqliteTable(

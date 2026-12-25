@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { costSteps, dayOf, weekStartOf } from "./memory-timeline.js";
+import { dayOf, weekStartOf } from "./memory-timeline.js";
 
 // Local times: `dayOf` counts in the zone of whoever calls it.
 const local = (y: number, m: number, d: number, h: number, min = 0) =>
@@ -35,35 +35,5 @@ describe("weekStartOf", () => {
 		expect(weekStartOf("2026-12-27", 1)).toBe("2026-12-21");
 		expect(weekStartOf("2026-12-27", 0)).toBe("2026-12-27");
 		expect(weekStartOf("2027-01-01", 1)).toBe("2026-12-28");
-	});
-});
-
-describe("costSteps", () => {
-	const row = (session: string, at: number, costTotal: number | null) => ({
-		session,
-		at,
-		costTotal,
-	});
-
-	test("takes the difference to the total before, per session, whatever the order", () => {
-		expect(
-			costSteps([row("a", 2, 3), row("b", 1, 10), row("a", 1, 1)]),
-		).toEqual([2, 10, 1]);
-	});
-
-	test("cost starting again at 0 counts from 0", () => {
-		expect(costSteps([row("a", 1, 5), row("a", 2, 1), row("a", 3, 4)])).toEqual(
-			[5, 1, 3],
-		);
-	});
-
-	test("a row without a cost adds nothing and loses nothing", () => {
-		expect(
-			costSteps([row("a", 1, 1), row("a", 2, null), row("a", 3, 3)]),
-		).toEqual([1, 0, 2]);
-	});
-
-	test("rows of one instant count in the order of their totals", () => {
-		expect(costSteps([row("a", 1, 3), row("a", 1, 2)])).toEqual([1, 2]);
 	});
 });

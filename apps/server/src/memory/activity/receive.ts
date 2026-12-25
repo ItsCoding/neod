@@ -35,7 +35,7 @@ export function receiveActivity(
 		projects: Pick<Projects, "gate">;
 		/** Whether the owner deleted this computer's conversation of this id. */
 		gone(device: string, session: string): boolean;
-		activity: Pick<Activity, "add">;
+		activity: Pick<Activity, "add" | "lost">;
 		collect(): MemoryTimelineSettings["collect"];
 		devices: Pick<Devices, "active" | "seen">;
 		tokens: Pick<TokenService, "isActive">;
@@ -68,6 +68,7 @@ export function receiveActivity(
 			.send({ error: "later", retryAfter: 5 });
 	if (!deps.devices.active(device.id) || !deps.tokens.isActive(token.id))
 		return reply.code(403).send({ error: "forbidden" });
+	if (request.data.dropped) deps.activity.lost(device.id, request.data.dropped);
 	// deleted by the owner: nothing of it is taken again. To the computer neod has it, so it moves on.
 	if (deps.gone(device.id, session))
 		return reply.send({

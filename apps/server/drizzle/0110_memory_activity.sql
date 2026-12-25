@@ -1,8 +1,8 @@
 -- Memory: what computers report about their work, pull requests, and the owner's notes on the timeline. No column holds a commit
 -- subject, a branch, a pull request title or a note as plain text: they are sealed with the key `memory/activity/<project>` of the
 -- secret store (`memory/activity/everywhere` for a note of no project). Deleting a project row takes its rows with it.
--- `session`: Claude Code's session id. `key`: one request, so that a second delivery is known. `cost_total`: the estimated cost of
--- the whole session so far. `received_at`: when neod got the row, to name a late delivery.
+-- `session`: Claude Code's session id. `key`: one request, so that a second delivery is known. `cost`: what this request added to
+-- the estimated cost, null where no price is known. `received_at`: when neod got the row, to name a late delivery.
 CREATE TABLE IF NOT EXISTS `memory_usage` (
 	`device_id` text NOT NULL,
 	`session` text NOT NULL,
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS `memory_usage` (
 	`output` integer NOT NULL,
 	`cache_read` integer NOT NULL,
 	`cache_write` integer NOT NULL,
-	`cost_total` real,
+	`cost` real,
 	`received_at` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`device_id`, `session`, `key`)
 );
@@ -37,9 +37,11 @@ CREATE TABLE IF NOT EXISTS `memory_limit` (
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_limit_at_idx` ON `memory_limit` (`at`);
 --> statement-breakpoint
+-- A commit is known by its author time (`at`) and a hash of its author: a rebase or an amend keeps both and gives it another id.
 CREATE TABLE IF NOT EXISTS `memory_commit` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`sha` text NOT NULL,
+	`author` text NOT NULL,
 	`device_id` text NOT NULL,
 	`session` text,
 	`at` integer NOT NULL,
@@ -49,10 +51,18 @@ CREATE TABLE IF NOT EXISTS `memory_commit` (
 	`sealed` blob,
 	`by_claude` integer NOT NULL,
 	`received_at` integer DEFAULT 0 NOT NULL,
-	PRIMARY KEY(`project_id`, `sha`)
+	PRIMARY KEY(`project_id`, `at`, `author`)
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_commit_at_idx` ON `memory_commit` (`at`);
+--> statement-breakpoint
+-- Reports a computer's queue was too full to keep.
+CREATE TABLE IF NOT EXISTS `memory_activity_loss` (
+	`device_id` text NOT NULL,
+	`at` integer NOT NULL,
+	`count` integer NOT NULL,
+	PRIMARY KEY(`device_id`, `at`)
+);
 --> statement-breakpoint
 -- One pull request. `state` and the times are set only where GitHub was asked.
 CREATE TABLE IF NOT EXISTS `memory_pr` (

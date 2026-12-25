@@ -63,6 +63,7 @@ const timeline = (
 	entries,
 	more: false,
 	late: [],
+	lost: [],
 	silent: [],
 	first: at(1),
 	...over,
@@ -197,6 +198,14 @@ describe("the timeline", () => {
 		expect(await screen.findByText("Arrived today 09:58")).toBeTruthy();
 		expect(
 			screen.getByText("laptop was offline and has delivered now"),
+		).toBeTruthy();
+	});
+
+	test("reports a computer could not keep are said", async () => {
+		answer([session()], { lost: [{ device: "d-laptop", count: 12 }] });
+		renderMemory("/memory/timeline");
+		expect(
+			await screen.findByText("laptop could not keep 12 reports"),
 		).toBeTruthy();
 	});
 
@@ -344,7 +353,7 @@ describe("what the timeline touches", () => {
 				limitPart: null,
 			},
 		],
-		total: { tokens: 1_500_000, cacheRead: 10, costUsd: 4.2 },
+		total: { tokens: 1_500_000, cacheRead: 10, costUsd: 4.2, unpriced: 0 },
 	};
 
 	test("a project says its last 30 days and leads to its timeline", async () => {

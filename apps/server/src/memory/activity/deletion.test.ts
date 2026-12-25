@@ -62,6 +62,7 @@ const events = (subject = SUBJECT): MemoryActivityEvent[] => [
 		type: "commit",
 		at: AT - 1000,
 		sha: "c".repeat(40),
+		author: "0123456789abcdef",
 		added: 1,
 		removed: 1,
 		files: 1,

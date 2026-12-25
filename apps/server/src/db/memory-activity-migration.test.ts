@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 import {
+	memoryActivityLoss,
 	memoryAgentFile,
 	memoryAgentRight,
 	memoryCommit,
@@ -40,6 +41,7 @@ const TABLES = [
 	memoryUsage,
 	memoryLimit,
 	memoryCommit,
+	memoryActivityLoss,
 	memoryPr,
 	memoryPrSeen,
 	memoryGithubRepo,
@@ -137,7 +139,7 @@ describe("migrations 0110 and 0111", () => {
 		);
 		run(
 			db,
-			"insert into memory_commit (project_id, sha, device_id, at, added, removed, files, by_claude) values ('p', 'abc', 'd', 1, 1, 1, 1, 0)",
+			"insert into memory_commit (project_id, sha, author, device_id, at, added, removed, files, by_claude) values ('p', 'abc', 'x', 'd', 1, 1, 1, 1, 0)",
 		);
 		run(db, "insert into memory_pr (project_id, number) values ('p', 1)");
 		run(

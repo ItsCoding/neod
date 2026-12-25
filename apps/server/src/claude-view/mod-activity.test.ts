@@ -47,14 +47,46 @@ const fakeGit =
 			: argv.includes("log")
 				? { exitCode: 0, stdout: log }
 				: { exitCode: 1, stdout: "" };
+/** One commit as `git log` writes it: its id, when and by whom it was written, who committed it, the branch, the subject. */
 const logged = (
 	sha: string,
 	subject = SUBJECT,
 	email = EMAIL,
 	// after the answer: nothing from before it leaves
 	at = START + 10_000,
+	author = EMAIL,
 ) =>
-	`\0${sha}\t${at / 1000}\t${email}\trefs/heads/feat/beds\t${subject}\n\n3\t1\tsrc/NAME-beds.ts\n-\t-\tpicture.png\n`;
+	`\0${sha}\t${at / 1000}\t${author}\t${email}\trefs/heads/feat/beds\t${subject}\n\n3\t1\tsrc/NAME-beds.ts\n-\t-\tpicture.png\n`;
+
+/** A history of `count` commits, newest first, as `git log -n <n> --skip=<s>` pages through it. */
+const history =
+	(count: number, fits = Number.POSITIVE_INFINITY) =>
+	(argv: string[]) => {
+		if (argv.includes("user.email"))
+			return { exitCode: 0, stdout: `${EMAIL}\n` };
+		const size = Number(argv[argv.indexOf("-n") + 1]);
+		const skip = Number(
+			argv.find((a) => a.startsWith("--skip="))?.slice(7) ?? 0,
+		);
+		const page = Array.from(
+			{ length: Math.max(0, Math.min(size, count - skip)) },
+			(_, i) =>
+				logged(
+					(skip + i).toString(16).padStart(40, "0"),
+					`commit ${skip + i}`,
+					EMAIL,
+					START + 10_000 + (count - skip - i) * 1000,
+				),
+		);
+		// what git wrote past the limit is cut off, in the middle of a commit
+		return page.length > fits
+			? {
+					exitCode: 0,
+					stdout: `${page.slice(0, fits).join("")}\0half`,
+					isStdoutTruncated: true,
+				}
+			: { exitCode: 0, stdout: page.join("") };
+	};
 
 const usage = (extra: object = {}) => ({
 	turnId: "turn-1",
@@ -100,9 +132,11 @@ async function session(
 const repo = { root: ROOT, remote: REMOTE };
 
 describe("what a folder answered Yes reports", () => {
-	it("tokens per request with the cost so far; a subagent's request is marked and counted once", async () => {
-		const s = await session(YES, { cost: { usd: 0.25 } });
+	it("tokens per request with what the request cost; a subagent's request is marked and counted once", async () => {
+		const s = await session(YES, { cost: { usd: 0 } });
+		s.pc.cost = { usd: 0.25 };
 		await s.step();
+		s.pc.cost = { usd: 0.375 };
 		await s.step({ agentId: "a1" });
 		await s.turn();
 		await s.turn();
@@ -115,18 +149,41 @@ describe("what a folder answered Yes reports", () => {
 				output: 20,
 				cacheRead: 30,
 				cacheWrite: 40,
-				costTotal: 0.25,
+				cost: 0.25,
 			}),
-			expect.objectContaining({ key: "turn-1:a1:0", agent: true }),
+			expect.objectContaining({
+				key: "turn-1:a1:0",
+				agent: true,
+				cost: 0.125,
+			}),
 		]);
 		expect(s.neod.refused).toEqual([]);
 	});
 
-	it("a cost with an unknown price is left out", async () => {
-		const s = await session(YES, { cost: { usd: 1, hasUnknownPrice: true } });
+	it("what the session had cost before, resumed or before the Yes, is put on no request", async () => {
+		// a session that is taken up again brings its cost with it
+		const s = await session(NO, { cost: { usd: 4 } });
+		s.pc.cost = { usd: 5 };
 		await s.step();
+		s.neod.decide("yes");
+		await pass(s.pc, 120_000);
 		await s.turn();
-		expect(s.of("usage")[0]).not.toHaveProperty("costTotal");
+		await s.turn();
+		s.pc.cost = { usd: 5.5 };
+		await s.step({ index: 1 }, usage({ index: 1 }));
+		await s.turn();
+		expect(s.of("usage").map((u) => u.cost)).toEqual([0.5]);
+	});
+
+	it("a request neod has no price for says no cost, one with a price still does", async () => {
+		const s = await session(YES, { cost: { usd: 0 } });
+		s.pc.cost = { usd: 0, hasUnknownPrice: true };
+		await s.step();
+		s.pc.cost = { usd: 0.5, hasUnknownPrice: true };
+		await s.step({ index: 1 }, usage({ index: 1 }));
+		await s.turn();
+		expect(s.of("usage")[0]).not.toHaveProperty("cost");
+		expect(s.of("usage")[1]).toMatchObject({ cost: 0.5 });
 	});
 
 	it("limit readings once per whole percent, with the account only as a hash", async () => {
@@ -160,6 +217,23 @@ describe("what a folder answered Yes reports", () => {
 		expect(s.neod.bytes()).not.toContain("MARKACCOUNT");
 	});
 
+	it("an unchanged reading is said again after a quarter of an hour", async () => {
+		const s = await session(YES, {
+			rateLimits: [{ kind: "five_hour", percentUsed: 40, resetsAt: RESET }],
+		});
+		await s.turn();
+		await pass(s.pc, 5 * 60_000);
+		await s.turn();
+		expect(s.of("limit")).toHaveLength(1);
+		await pass(s.pc, 11 * 60_000);
+		await s.turn();
+		await s.turn();
+		expect(s.of("limit")).toHaveLength(2);
+		expect(
+			(s.of("limit")[1]?.at ?? 0) - (s.of("limit")[0]?.at ?? 0),
+		).toBeGreaterThanOrEqual(15 * 60_000);
+	});
+
 	it("empty rate limits send no reading", async () => {
 		const s = await session(YES);
 		await s.step();
@@ -180,6 +254,7 @@ describe("what a folder answered Yes reports", () => {
 			{
 				type: "commit",
 				at: START + 10_000,
+				author: expect.stringMatching(/^[0-9a-f]{16}$/),
 				sha: SHA,
 				branch: "feat/beds",
 				added: 3,
@@ -202,6 +277,17 @@ describe("what a folder answered Yes reports", () => {
 		await s.turn();
 		expect(s.of("commit")).toEqual([]);
 		expect(s.neod.bytes()).not.toContain(SUBJECT);
+	});
+
+	it("a Yes given in the app: what was committed before it stays here", async () => {
+		const s = await session(NO, { repo, git: fakeGit(logged(SHA)) });
+		s.neod.decide("yes");
+		await pass(s.pc, 120_000);
+		await s.turn();
+		await s.turn();
+		// it was asked, the folder reports now, and the commit is older than the Yes
+		expect(s.pc.ran.some((argv) => argv.includes("log"))).toBe(true);
+		expect(s.of("commit")).toEqual([]);
 	});
 
 	it("a commit Claude made is marked", async () => {
@@ -231,17 +317,88 @@ describe("what a folder answered Yes reports", () => {
 		expect(since).toBeGreaterThanOrEqual(START - 60_000);
 	});
 
-	it("with older sessions allowed, the last 30 days are looked at", async () => {
+	it("with older sessions sent too, commits still start at the Yes", async () => {
 		const pc = computer();
 		for (const name of ["older-a", "older-b"])
 			write(pc, `${pc.dir}/${name}.jsonl`, "{}\n", START - 48 * HOUR);
 		const s = await session(["Yes", "Yes, send these 2 sessions"], {
 			files: pc.files,
 			repo,
-			git: fakeGit(logged(SHA, SUBJECT, EMAIL, START - 24 * HOUR)),
+			git: fakeGit(
+				logged(SHA, SUBJECT, EMAIL, START + 10_000) +
+					logged(
+						"b".repeat(40),
+						"written before the yes",
+						EMAIL,
+						START - 24 * HOUR,
+					),
+			),
 		});
 		await s.turn();
-		expect(s.of("commit")).toHaveLength(1);
+		await pass(s.pc, 120_000);
+		await s.turn();
+		expect(s.of("commit").map((c) => c.sha)).toEqual([SHA]);
+		expect(s.neod.bytes()).not.toContain("written before the yes");
+	});
+
+	it("a rebased or amended commit keeps who and when it was written", async () => {
+		const s = await session(YES, { repo, git: fakeGit(logged(SHA)) });
+		await s.turn();
+		// the same work under a new id, committed later
+		s.pc.git = fakeGit(logged("c".repeat(40), "raise the beds higher"));
+		await pass(s.pc, 60_000);
+		await s.turn();
+		await s.turn();
+		const [first, second] = s.of("commit");
+		expect(second).toMatchObject({ at: first?.at, author: first?.author });
+		expect(second?.sha).not.toBe(first?.sha);
+	});
+
+	it("where the old and the rewritten commit are both listed, the rewritten one is sent after it", async () => {
+		// `git log` lists the newer one first; neod keeps the one it got last
+		const s = await session(YES, {
+			repo,
+			git: fakeGit(
+				logged("c".repeat(40), "raise the beds higher") + logged(SHA),
+			),
+		});
+		await s.turn();
+		expect(s.of("commit").map((c) => c.sha)).toEqual([SHA, "c".repeat(40)]);
+	});
+
+	it("rebasing work from before the Yes sends nothing of it", async () => {
+		// written before the yes, committed anew after it: `--since` lists it, its author time tells
+		const s = await session(YES, {
+			repo,
+			git: fakeGit(logged(SHA, "old work, rebased", EMAIL, START - 10 * HOUR)),
+		});
+		await s.turn();
+		expect(s.of("commit")).toEqual([]);
+		expect(s.neod.bytes()).not.toContain("old work, rebased");
+	});
+
+	it("more commits than one page of git are all reported", async () => {
+		const s = await session(YES, { repo, git: history(450) });
+		await s.turn();
+		await s.turn();
+		expect(s.of("commit")).toHaveLength(450);
+	});
+
+	it("and where git's output is cut off, the next pages bring the rest", async () => {
+		const s = await session(YES, { repo, git: history(120, 30) });
+		await s.turn();
+		await s.turn();
+		expect(s.of("commit")).toHaveLength(120);
+	});
+
+	it("each clone or worktree of a repository has its own place in the history", async () => {
+		const s = await session(YES, { repo, git: fakeGit(logged(SHA)) });
+		await s.turn();
+		const keys = [...s.pc.store.keys()].filter((k) =>
+			k.startsWith("activity.git."),
+		);
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).toContain(ROOT);
 	});
 
 	it("a pull request of this repository, and nothing of another", async () => {
@@ -391,6 +548,16 @@ describe("what does not leave", () => {
 		expect(s.neod.bytes()).not.toContain("s3cr3tPumpValue9x");
 	});
 
+	it("a value of the .env that lies across the cut does not leave in part", async () => {
+		const value = "s3cr3tPumpV9x#q";
+		const s = await session(YES, { repo, git: fakeGit("") });
+		write(s.pc, `${ROOT}/.env`, `PUMP_TOKEN=${value}\n`);
+		s.pc.git = fakeGit(logged(SHA, `${"tidy ".repeat(38)}${value}`));
+		await s.turn();
+		expect(s.of("commit")).toHaveLength(1);
+		expect(s.neod.bytes()).not.toContain(value.slice(0, 6));
+	});
+
 	it("what waited is not sent once the folder became another project", async () => {
 		const s = await session(YES, { repo, git: fakeGit("") });
 		s.neod.away = true;
@@ -498,6 +665,12 @@ describe("delivery", () => {
 		});
 		await s.step({ index: 2 }, usage({ index: 2 }));
 		expect(await s.claude.queued()).toBe(2_000);
+		// neod hears how many reports there was no room for
+		s.neod.away = false;
+		await pass(s.pc, 120_000);
+		await s.turn();
+		await s.turn();
+		expect(s.neod.dropped).toBe(1);
 	});
 });
 

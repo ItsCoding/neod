@@ -5,7 +5,6 @@ import {
 	randomUUID,
 } from "node:crypto";
 import {
-	costSteps,
 	type MemoryActivityEvent,
 	type MemoryDelete,
 	type MemoryLimitWindow,
@@ -30,6 +29,7 @@ import {
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Db } from "../../db/open.js";
 import {
+	memoryActivityLoss,
 	memoryCommit,
 	memoryCount,
 	memoryCountBatch,
@@ -86,6 +86,9 @@ export interface StoredCommit {
 	device: string;
 	session: string | null;
 	sha: string;
+	/** A hash of the author's address. */
+	author: string;
+	/** The author time. */
 	at: number;
 	added: number;
 	removed: number;
@@ -136,7 +139,7 @@ export interface StoredUsage {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
-	/** What this request added to the estimated cost; null where no cost was reported. */
+	/** What this request added to the estimated cost; null where no price is known. */
 	cost: number | null;
 }
 
@@ -178,6 +181,10 @@ export interface Activity {
 	/** The token sums of folders answered No. A project filter leaves nothing: they know none. */
 	counts(range: ActivityRange): StoredCount[];
 	limits(since: number): StoredLimit[];
+	/** A computer says its queue was too full to keep this many reports. */
+	lost(device: string, count: number): void;
+	/** How many each computer could not keep, of those it told of since then. */
+	losses(since: number): { device: string; count: number }[];
 	/** What GitHub said; the title is sealed like a commit's subject. */
 	github: {
 		put(project: string, pr: GithubPr): void;
@@ -244,7 +251,8 @@ function unseal<T>(
 const clean = (text: string | undefined) =>
 	text === undefined ? undefined : removeSecrets(text).text;
 
-const commitAad = (project: string, sha: string) => `commit:${project}:${sha}`;
+const commitAad = (project: string, at: number, author: string) =>
+	`commit:${project}:${at}:${author}`;
 const noteAad = (id: string) => `note:${id}`;
 const prAad = (project: string, number: number) => `pr:${project}:${number}`;
 
@@ -305,7 +313,7 @@ export function createActivity(deps: {
 								output: event.output,
 								cacheRead: event.cacheRead,
 								cacheWrite: event.cacheWrite,
-								costTotal: event.costTotal ?? null,
+								cost: event.cost ?? null,
 								receivedAt: now,
 							})
 							.onConflictDoNothing()
@@ -329,7 +337,8 @@ export function createActivity(deps: {
 				else if (event.type === "commit") {
 					const where = and(
 						eq(memoryCommit.projectId, project),
-						eq(memoryCommit.sha, event.sha),
+						eq(memoryCommit.at, at),
+						eq(memoryCommit.author, event.author),
 					);
 					const content = {
 						subject: clean(event.subject),
@@ -338,20 +347,24 @@ export function createActivity(deps: {
 					const sealed =
 						key &&
 						(content.subject !== undefined || content.branch !== undefined)
-							? seal(key, commitAad(project, event.sha), content)
+							? seal(key, commitAad(project, at, event.author), content)
 							: null;
 					const have = db.select().from(memoryCommit).where(where).get();
+					const numbers = {
+						sha: event.sha,
+						added: event.added,
+						removed: event.removed,
+						files: event.files,
+					};
 					if (!have) {
 						db.insert(memoryCommit)
 							.values({
 								projectId: project,
-								sha: event.sha,
+								author: event.author,
 								deviceId: device,
 								session,
 								at,
-								added: event.added,
-								removed: event.removed,
-								files: event.files,
+								...numbers,
 								sealed,
 								byClaude: event.byClaude,
 								receivedAt: now,
@@ -359,14 +372,17 @@ export function createActivity(deps: {
 							.run();
 						took(1);
 					} else {
-						// A second sight may know more: that Claude made it, or its subject.
+						// Under another id it was rewritten and replaces the earlier one. A second sight of the same one may
+						// know more: that Claude made it, or its subject.
+						const rewritten = have.sha !== event.sha;
 						const more = {
+							...(rewritten ? numbers : {}),
 							...(event.byClaude && !have.byClaude ? { byClaude: true } : {}),
-							...(sealed && !have.sealed ? { sealed } : {}),
+							...(sealed && (rewritten || !have.sealed) ? { sealed } : {}),
 						};
 						if (Object.keys(more).length > 0)
 							db.update(memoryCommit).set(more).where(where).run();
-						took(0);
+						took(rewritten ? 1 : 0);
 					}
 				} else {
 					const url = full ? (event.url ?? null) : null;
@@ -407,12 +423,8 @@ export function createActivity(deps: {
 	}
 
 	function usage(range: ActivityRange): StoredUsage[] {
-		// A row's cost is what it added to its session, so all earlier rows of each session in the range are needed.
-		const touched = db
-			.selectDistinct({
-				device: memoryUsage.deviceId,
-				session: memoryUsage.session,
-			})
+		return db
+			.select()
 			.from(memoryUsage)
 			.where(
 				within(
@@ -422,48 +434,13 @@ export function createActivity(deps: {
 					memoryUsage.deviceId,
 				),
 			)
-			.all();
-		const found: StoredUsage[] = [];
-		for (const one of touched) {
-			const rows = db
-				.select()
-				.from(memoryUsage)
-				.where(
-					and(
-						eq(memoryUsage.deviceId, one.device),
-						eq(memoryUsage.session, one.session),
-						lt(memoryUsage.at, range.to),
-					),
-				)
-				.all();
-			const steps = costSteps(
-				rows.map((row) => ({
-					session: "",
-					at: row.at,
-					costTotal: row.costTotal,
-				})),
-			);
-			for (const [i, row] of rows.entries()) {
-				if (row.at < range.from) continue;
-				if (range.project !== undefined && row.projectId !== range.project)
-					continue;
-				found.push({
-					device: row.deviceId,
-					project: row.projectId,
-					session: row.session,
-					at: row.at,
-					model: row.model,
-					agent: row.agent,
-					input: row.input,
-					output: row.output,
-					cacheRead: row.cacheRead,
-					cacheWrite: row.cacheWrite,
-					cost: row.costTotal === null ? null : (steps[i] as number),
-					receivedAt: row.receivedAt,
-				});
-			}
-		}
-		return found.sort((a, b) => a.at - b.at);
+			.orderBy(asc(memoryUsage.at), asc(memoryUsage.key))
+			.all()
+			.map(({ deviceId, projectId, key, ...row }) => ({
+				device: deviceId,
+				project: projectId,
+				...row,
+			}));
 	}
 
 	function sessions(range: ActivityRange): StoredSession[] {
@@ -545,7 +522,7 @@ export function createActivity(deps: {
 			.map((row) => {
 				const content = unseal<{ subject?: string; branch?: string }>(
 					keys.get(row.projectId),
-					commitAad(row.projectId, row.sha),
+					commitAad(row.projectId, row.at, row.author),
 					row.sealed,
 				);
 				return {
@@ -553,6 +530,7 @@ export function createActivity(deps: {
 					device: row.deviceId,
 					session: row.session,
 					sha: row.sha,
+					author: row.author,
 					at: row.at,
 					added: row.added,
 					removed: row.removed,
@@ -841,6 +819,14 @@ export function createActivity(deps: {
 				case "device":
 					removeRows(before, undefined, [what.device]);
 					removeCounts(before, what.device);
+					db.delete(memoryActivityLoss)
+						.where(
+							and(
+								lte(memoryActivityLoss.at, before),
+								eq(memoryActivityLoss.deviceId, what.device),
+							),
+						)
+						.run();
 					db.delete(memoryLimit)
 						.where(
 							and(
@@ -853,6 +839,9 @@ export function createActivity(deps: {
 				case "everything":
 					removeWhole(before, undefined);
 					removeCounts(before);
+					db.delete(memoryActivityLoss)
+						.where(lte(memoryActivityLoss.at, before))
+						.run();
 					db.delete(memoryLimit).where(lte(memoryLimit.at, before)).run();
 					return;
 				// By age only conversations go: the numbers and the notes stay.
@@ -861,6 +850,28 @@ export function createActivity(deps: {
 			}
 		});
 	}
+
+	function lost(device: string, count: number) {
+		db.insert(memoryActivityLoss)
+			.values({ deviceId: device, at: clock(), count })
+			.onConflictDoUpdate({
+				target: [memoryActivityLoss.deviceId, memoryActivityLoss.at],
+				set: { count: sql`${memoryActivityLoss.count} + ${count}` },
+			})
+			.run();
+	}
+
+	const losses = (since: number) =>
+		db
+			.select({
+				device: memoryActivityLoss.deviceId,
+				count: sql<number>`sum(${memoryActivityLoss.count})`,
+			})
+			.from(memoryActivityLoss)
+			.where(gte(memoryActivityLoss.at, since))
+			.groupBy(memoryActivityLoss.deviceId)
+			.orderBy(asc(memoryActivityLoss.deviceId))
+			.all();
 
 	const limits = (since: number): StoredLimit[] =>
 		db
@@ -902,6 +913,8 @@ export function createActivity(deps: {
 		sessions,
 		exportLines,
 		limits,
+		lost,
+		losses,
 		github,
 		commits,
 		prs,

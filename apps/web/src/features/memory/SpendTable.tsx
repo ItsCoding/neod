@@ -136,6 +136,9 @@ export function SpendTable({
 						<b className="num">{money(total.costUsd)}</b> at API list prices{" "}
 						<Badge kind="outline">Estimate</Badge> Your plan is not billed per
 						token.
+						{total.unpriced > 0
+							? ` The amount leaves out ${tokensText(total.unpriced)} tokens neod has no price for.`
+							: null}
 					</>
 				) : null}
 			</p>

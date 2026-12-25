@@ -93,11 +93,17 @@ Only from projects with a Yes:
 
 And about the work there, numbers and a few lines:
 
-- the tokens of each request and the model, and the session's cost as Claude Code estimates it,
+- the tokens of each request and the model, and what the request added to the session's cost as Claude Code estimates it,
 - the percentages of your Claude limits and when they reset, with the account only as a hash,
-- your commits since the Yes, at most of the last 30 days: the message's first line, the branch, how many lines and files
-  changed. No file name and no file content. Only commits whose committer is the repository's `user.email`,
+- your commits written since the Yes, at most of the last 30 days: the message's first line, the branch, how many lines and
+  files changed. No file name and no file content. Only commits whose committer is the repository's `user.email`; the author
+  goes only as a hash. "Older sessions" never brings commits from before the Yes, and neither does a rebase of older work. A
+  commit is known by when it was written and by whom: a rebase or an amend replaces the earlier one instead of adding one (so
+  two commits of one author in the same second count as one),
 - the pull requests Claude Code made or changed: number, what happened, address.
+
+What waits for neod is kept on the computer, 2000 reports at most. Where neod was away for longer than that, the oldest are
+left out, and the timeline says how many.
 
 A folder answered **Only facts** sends the numbers without any of the texts: no commit message, no branch, no address. It
 sends nothing at all, numbers included, before **Draw facts** is on. The same secrets are cut from these texts as from a
@@ -351,7 +357,8 @@ subscription only, after the first answer of a session. neod shows the last read
 computer, model and day.
 
 **Estimated by neod**, and marked so: whether a window will run out before it resets, each computer's, project's and model's
-part of a limit (the percentage split by what the tokens would cost), and the cost. **Not seen:** Claude on the web and phone
+part of a limit (the percentage split by what the tokens would cost), and the cost. Where neod has no price for some tokens
+(a model Claude Code knows none for), the total says how many it leaves out. **Not seen:** Claude on the web and phone
 and folders that send nothing (inside the percentages only), background requests of Claude Code, a limit of a single model,
 and limit resets (only the drop shows).
 

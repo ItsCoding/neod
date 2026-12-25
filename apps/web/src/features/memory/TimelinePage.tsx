@@ -180,7 +180,7 @@ export function TimelinePage() {
 		</div>
 	);
 
-	function banners({ silent, late, entries }: MemoryTimeline) {
+	function banners({ silent, late, lost, entries }: MemoryTimeline) {
 		const lateAt = Math.max(
 			0,
 			...entries.map((e) => ("late" in e ? (e.late ?? 0) : 0)),
@@ -194,6 +194,18 @@ export function TimelinePage() {
 							title={`${computerName(device)} was offline and has delivered now`}
 						>
 							{`${plural(count, "entry", "entries")} arrived today at ${clockText(lateAt)}. They stand at the time they happened and are marked. The numbers for those days and for this week have changed.`}
+						</Banner>
+					</div>
+				))}
+				{lost.map(({ device, count }) => (
+					<div className="mm-gap" key={device}>
+						<Banner
+							kind="warn"
+							title={`${computerName(device)} could not keep ${plural(count, "report")}`}
+						>
+							neod was out of reach for so long that its waiting list was full,
+							and the oldest were left out. The numbers for that time are too
+							low.
 						</Banner>
 					</div>
 				))}

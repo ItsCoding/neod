@@ -50,6 +50,7 @@ const events: MemoryActivityEvent[] = [
 		type: "commit",
 		at: AT - 1000,
 		sha: "c".repeat(40),
+		author: "0123456789abcdef",
 		branch: "feat/beds",
 		added: 5,
 		removed: 1,
@@ -125,6 +126,14 @@ describe("POST /api/memory/device/activity", () => {
 		expect(count("memory_usage")).toBe(1);
 		expect(count("memory_commit")).toBe(1);
 		expect(count("memory_limit")).toBe(1);
+	});
+
+	test("what a computer says it could not keep is noted for that computer", async () => {
+		const { send } = await answered("yes");
+		expect((await send({ dropped: 12 })).statusCode).toBe(200);
+		expect(rows("select count from memory_activity_loss")).toEqual([
+			{ count: 12 },
+		]);
 	});
 
 	test.each([

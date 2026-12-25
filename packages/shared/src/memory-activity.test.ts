@@ -20,7 +20,7 @@ const usage = {
 	output: 20,
 	cacheRead: 30,
 	cacheWrite: 40,
-	costTotal: 0.5,
+	cost: 0.5,
 } as const;
 const limit = {
 	type: "limit",
@@ -34,6 +34,7 @@ const commit = {
 	type: "commit",
 	at: 1_000,
 	sha: "a".repeat(40),
+	author: "0123456789abcdef",
 	branch: "feat/beds",
 	added: 1,
 	removed: 2,

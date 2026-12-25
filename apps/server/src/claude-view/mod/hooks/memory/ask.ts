@@ -1,7 +1,7 @@
 // The memory part of the mod: its hooks, and the question whether neod remembers a project. Without an address and a token it
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
-import { ran, stepped } from "./activity.js";
+import { ran, spent, stepped } from "./activity.js";
 import { counted, counting, SAYS, SWITCH, saidCounts } from "./counts.js";
 import {
 	floorOf,
@@ -90,13 +90,14 @@ const rank = (answer: MemoryAnswer | null) =>
 
 /** Keeps what stood before an answer that lets more leave, so that it can be undone. */
 function hold(project: Project): void {
-	const { answer, older, since, pending, described, yesAt } = project;
+	const { answer, older, since, saidAt, pending, described, yesAt } = project;
 	project.held = {
 		until: OPEN,
 		before: project.held?.before ?? {
 			answer,
 			older,
 			since,
+			saidAt,
 			pending,
 			described,
 			yesAt,
@@ -345,7 +346,10 @@ async function askProject(
 		// "Only facts" starts anew: from when neod next takes it
 		if (answer !== before) delete mine.taking;
 		// what was written before the Yes stays here
-		if (answer === "yes" && before !== "yes") mine.since = now;
+		if (answer === "yes" && before !== "yes") {
+			mine.since = now;
+			mine.saidAt = now;
+		}
 		if (answer !== before || (answer !== "yes" && answer !== "facts")) {
 			// older sessions are asked about again under each Yes
 			mine.older = null;
@@ -694,6 +698,8 @@ export function registerMemory(on: On, options: unknown): void {
 			try {
 				if (await newEnough($)) {
 					rt.started = await $.clock.now();
+					// what a session that is taken up again cost before
+					await spent($, rt).catch(() => {});
 					await $.command.register({
 						name: "neo-memory",
 						description: "Ask again whether neod remembers this project",
@@ -777,7 +783,7 @@ export function registerMemory(on: On, options: unknown): void {
 	on("turn.step", { turnId: /(?:)/ }, async function* ($, e, next) {
 		const result = yield* next(e) as AsyncGenerator<unknown, unknown>;
 		try {
-			await stepped($, rt.open, e, result);
+			await stepped($, rt, e, result);
 			await counted($, rt.open, rt.interactive, result);
 		} catch {
 			// never anything Claude Code would notice

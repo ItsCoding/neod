@@ -117,6 +117,7 @@ const commit = (sha: string, at = NOW - HOUR): MemoryActivityEvent => ({
 	type: "commit",
 	at,
 	sha: sha.repeat(40),
+	author: sha.repeat(16),
 	branch: "main",
 	added: 12,
 	removed: 3,
@@ -214,6 +215,14 @@ describe("timeline", () => {
 		expect(found.late).toEqual([{ device: "laptop", count: 1 }]);
 		clock = NOW + DAY;
 		expect(views.timeline(week).late).toEqual([]);
+	});
+
+	test("reports a computer could not keep are named for a week", () => {
+		activity.lost("laptop", 12);
+		expect(timeline().lost).toEqual([{ device: "laptop", count: 12 }]);
+		expect(timeline({ device: "desk" }).lost).toEqual([]);
+		clock = NOW + 8 * DAY;
+		expect(views.timeline(week).lost).toEqual([]);
 	});
 
 	test("a computer not heard from that was in use is said to be silent", () => {
@@ -316,8 +325,8 @@ describe("spend", () => {
 		MemorySpend.parse(views.spend({ period: "week", by }));
 
 	test("a row's part of the limit follows its share of the cost", () => {
-		send([usage(NOW - 2 * HOUR, { costTotal: 3 }), limit(40)]);
-		send([usage(NOW - HOUR, { costTotal: 1 })], {
+		send([usage(NOW - 2 * HOUR, { cost: 3 }), limit(40)]);
+		send([usage(NOW - HOUR, { cost: 1 })], {
 			device: "desk",
 			session: "claude-2",
 		});
@@ -332,8 +341,37 @@ describe("spend", () => {
 			},
 			{ key: "desk", tokens: 150, cacheRead: 1000, costUsd: 1, limitPart: 10 },
 		]);
-		expect(found.total).toEqual({ tokens: 300, cacheRead: 2000, costUsd: 4 });
+		expect(found.total).toEqual({
+			tokens: 300,
+			cacheRead: 2000,
+			costUsd: 4,
+			unpriced: 0,
+		});
 		expect(found.from).toBe(RESET - 7 * DAY);
+	});
+
+	test("a request without a price counts in the shares at its model's rate, and the total says it is left out", () => {
+		send([usage(NOW - 2 * HOUR, { cost: 3 }), limit(40)]);
+		send([usage(NOW - HOUR)], { device: "desk", session: "claude-2" });
+		const found = spend("computer");
+		expect(
+			found.rows.map((r) => [r.key, r.costUsd, Math.round(r.limitPart ?? 0)]),
+		).toEqual([
+			["laptop", 3, 20],
+			["desk", null, 20],
+		]);
+		expect(found.total).toMatchObject({ costUsd: 3, unpriced: 150 });
+	});
+
+	test("a model nothing has a price for leaves every share open, not the others too high", () => {
+		send([
+			usage(NOW - 2 * HOUR, { cost: 3 }),
+			usage(NOW - HOUR, { model: "claude-next-1" }),
+			limit(40),
+		]);
+		const found = spend("model");
+		expect(found.rows.map((r) => r.limitPart)).toEqual([null, null]);
+		expect(found.total).toMatchObject({ costUsd: 3, unpriced: 150 });
 	});
 
 	test("no cost means no part and no invented 0", () => {
@@ -346,7 +384,7 @@ describe("spend", () => {
 	});
 
 	test("cost switched off is in no row", () => {
-		send([usage(NOW - HOUR, { costTotal: 3 }), limit(40)]);
+		send([usage(NOW - HOUR, { cost: 3 }), limit(40)]);
 		views.setSettings({ ...MEMORY_TIMELINE_DEFAULTS, cost: false });
 		expect(spend("model").rows[0]?.costUsd).toBeNull();
 		// the part of the limit is no amount of money: it stays
@@ -365,7 +403,7 @@ describe("folders answered No", () => {
 		MemorySpend.parse(views.spend({ period: "week", by: "project" }));
 
 	test("their part of a limit is estimated at the model's cost per token", () => {
-		send([usage(NOW - 2 * HOUR, { costTotal: 3 }), limit(40)]);
+		send([usage(NOW - 2 * HOUR, { cost: 3 }), limit(40)]);
 		// half as many tokens as the request that cost 3
 		count("claude-opus-5-6", 575);
 		const [known, unnamed] = spend().rows;
@@ -376,7 +414,7 @@ describe("folders answered No", () => {
 	});
 
 	test("with a model nothing was paid for, no part is shown at all", () => {
-		send([usage(NOW - 2 * HOUR, { costTotal: 3 }), limit(40)]);
+		send([usage(NOW - 2 * HOUR, { cost: 3 }), limit(40)]);
 		count("claude-haiku-5-5", 575);
 		expect(spend().rows.map((row) => row.limitPart)).toEqual([null, null]);
 	});

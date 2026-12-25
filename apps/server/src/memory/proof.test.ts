@@ -379,6 +379,7 @@ async function work(sent: Awaited<ReturnType<typeof send>>) {
 						type: "commit",
 						at: AT - 1000,
 						sha: "c".repeat(40),
+						author: "0123456789abcdef",
 						branch: WORK.branch,
 						added: 1,
 						removed: 0,
