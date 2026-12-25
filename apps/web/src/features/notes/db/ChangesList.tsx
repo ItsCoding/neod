@@ -8,6 +8,7 @@ import {
 	type DbSchema,
 	dbState,
 	type NotesDbEntryChange,
+	reminderValueText,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
@@ -92,6 +93,8 @@ function Value({
 			);
 		case "page":
 			return context.pageTitle(String(value)) ?? "A deleted page";
+		case "reminder":
+			return reminderValueText(value, context.timeZone) || empty;
 		default: {
 			if (typeof value === "object") {
 				const { name } = value as { name?: unknown };
