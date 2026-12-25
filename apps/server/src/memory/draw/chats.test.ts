@@ -26,7 +26,7 @@ afterEach(async () => {
 
 const say = (text: string): NewMessage => ({
 	role: "user",
-	content: [{ type: "text", text }],
+	content: [{ type: "text", text, pasted: [] }],
 });
 const answer = (text: string): NewMessage => ({
 	role: "assistant",
@@ -199,6 +199,31 @@ describe("drawing from a chat", () => {
 		);
 		await s.quiet();
 		expect(s.all().map((f) => f.level)).toEqual(["seen", "seen"]);
+	});
+
+	test("pasted words, and those of a client that does not say, give seen", async () => {
+		const s = setup();
+		const line = "We always deploy the shed on fridays.";
+		s.chat(
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: line, pasted: [{ at: 0, text: line }] },
+				],
+			},
+			answer("ok"),
+		);
+		s.chat({
+			role: "user",
+			content: [{ type: "text", text: "The gate is always kept shut." }],
+		});
+		await s.quiet();
+		expect(
+			s
+				.all()
+				.filter((f) => f.quote !== "ok")
+				.map((f) => f.level),
+		).toEqual(["seen", "seen"]);
 	});
 
 	test("an answer that looked in Memory is not read", async () => {

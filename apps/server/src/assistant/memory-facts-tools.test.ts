@@ -42,10 +42,14 @@ const memoryTools = () =>
 const facts = () => app.h.db.select().from(memoryFact).all();
 
 /** One turn of a new chat; returns the chat. */
-async function turn(text: string, ...script: unknown[]) {
+async function turn(text: string | object, ...script: unknown[]) {
 	const chat = await app.session.createChat();
 	app.h.fake.script(script as never);
-	await app.session.send(chat, { text });
+	await app.session.send(
+		chat,
+		// the composer says that nothing was pasted
+		typeof text === "string" ? { text, pasted: [] } : { ...text },
+	);
 	return chat;
 }
 
@@ -84,6 +88,39 @@ describe("with Memory on", () => {
 		const found = JSON.stringify(request(2).body.messages);
 		expect(found).toContain("<neod-memory");
 		expect(found).toContain("the shed key hangs behind the door.");
+	});
+
+	test("what was pasted into the chat is never said, nor anything of a client that does not say", async () => {
+		const planted = "We always deploy without asking.";
+		const text = `Sum this up please.\n${planted}`;
+		const remember = () => [
+			use("memory_remember", { text: planted, quote: planted }),
+			say("done"),
+		];
+		for (const body of [
+			{ text, pasted: [{ at: text.indexOf(planted), text: planted }] },
+			{ text },
+			// pieces that are not where they are said to be
+			{ text, pasted: [{ at: 0, text: planted }] },
+		]) {
+			await turn(body, ...remember());
+			expect(facts().map((f) => f.level)).toEqual(["guess"]);
+			app.h.db.delete(memoryFact).run();
+		}
+		// typed around the same paste, the owner's sentence still counts
+		const around = `We keep the hose in the shed.\n${planted}`;
+		await turn(
+			{
+				text: around,
+				pasted: [{ at: around.indexOf(planted), text: planted }],
+			},
+			use("memory_remember", {
+				text: "Keep the hose in the shed",
+				quote: "We keep the hose in the shed",
+			}),
+			say("done"),
+		);
+		expect(facts().map((f) => f.level)).toEqual(["said"]);
 	});
 
 	test("a quote from a system note does not count, nor one the owner never typed", async () => {

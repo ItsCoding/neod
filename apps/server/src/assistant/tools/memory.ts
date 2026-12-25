@@ -20,6 +20,7 @@ import {
 	type Memory as Notes,
 	SHORT_ID,
 } from "../memory.js";
+import { markedText } from "../pasted.js";
 import { ToolFailure, type ToolModule } from "../registry.js";
 
 // The memory tools (spec 5, 9). The Assistant writes what it wants to keep across chats and takes back its own entries. What it
@@ -109,7 +110,7 @@ function factTools(
 			id: row.id,
 			text: row.content
 				.filter((part) => part.type === "text")
-				.map((part) => String(part.text))
+				.map(markedText)
 				.join("\n\n"),
 		};
 	};

@@ -526,7 +526,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	/** One chat. False: nothing can be drawn now. */
 	async function drawChat(c: Chat): Promise<boolean> {
-		const rows = chatRows(db, c.id, c.since);
+		const rows = chatRows(db, c.id, c.since, true);
 		const last = rows.at(-1);
 		// quiet from its last message: a chat that was only renamed is not new
 		if (last && last.at > clock() - quietMs) return true;

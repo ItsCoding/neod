@@ -3,6 +3,7 @@ import {
 	type MemoryViewRow,
 	removeSecrets,
 } from "@neo/shared";
+import { markedText } from "../../assistant/pasted.js";
 import { createStore } from "../../assistant/store.js";
 import type { Db } from "../../db/open.js";
 
@@ -23,6 +24,8 @@ export function chatRows(
 	db: Db,
 	chatId: string,
 	since: number,
+	/** For drawing: what was pasted into the owner's message stands inside `<pasted_content>`. */
+	marked = false,
 ): MemoryViewRow[] {
 	const chats = createStore(db);
 	const leaf = chats.getChat(chatId)?.leafId;
@@ -38,7 +41,9 @@ export function chatRows(
 		if (message.content.some(looked)) continue;
 		const all = message.content
 			.filter((part) => part.type === "text")
-			.map((part) => String(part.text ?? ""))
+			.map((part) =>
+				marked && role === "user" ? markedText(part) : String(part.text ?? ""),
+			)
 			.join("\n\n")
 			.trim();
 		const text = removeSecrets(all).text;

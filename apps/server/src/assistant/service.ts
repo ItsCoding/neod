@@ -32,6 +32,7 @@ import {
 	createShellGate,
 	type ShellGate,
 } from "./gates.js";
+import type { PastedPiece } from "./pasted.js";
 import { errorDetail, type Logger, type Registry } from "./registry.js";
 import type { Runner } from "./runner.js";
 import type { Shots } from "./shots.js";
@@ -103,6 +104,8 @@ export interface AssistantDeps {
 export interface StartRunInput {
 	chatId: string;
 	text?: string;
+	/** What of `text` was pasted or dropped; absent: the client did not say (`pasted.ts`). */
+	pasted?: PastedPiece[];
 	/** The message the new one answers; omitted: the chat's leaf. With neither text nor files, the run answers `parentId` again. */
 	parentId?: string | null;
 	attachmentIds?: string[];
@@ -726,7 +729,15 @@ export function createService(deps: AssistantDeps) {
 				"bad_attachment",
 			);
 		const content = [
-			...(input.text !== undefined ? [{ type: "text", text: input.text }] : []),
+			...(input.text !== undefined
+				? [
+						{
+							type: "text",
+							text: input.text,
+							...(input.pasted && { pasted: input.pasted }),
+						},
+					]
+				: []),
 			...found.flatMap((file) => (file ? [attachmentPart(file)] : [])),
 		];
 		// All of this is synchronous: no other request can take the files between the check above and their binding.
