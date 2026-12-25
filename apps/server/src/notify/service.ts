@@ -178,6 +178,11 @@ export class NotifyService {
 		return this.d.store.deviceCount();
 	}
 
+	/** How many reminders were tried since `since`, for their own limit. */
+	notesSentSince(since: number): number {
+		return this.d.store.attemptsSince("push", since, "notes");
+	}
+
 	/** Whether the owner left this event's switch on. */
 	eventOn(event: NotificationEvent): boolean {
 		return this.d.store.events()[event] !== false;
@@ -359,6 +364,8 @@ export class NotifyService {
 		at: number,
 		event: NotifyEvent,
 	): boolean {
+		// Reminders keep their own limit (notes/db-reminders.ts): what is beyond it comes together in one message.
+		if (event.kind === "notes.reminder") return false;
 		return event.kind === "claude.approval"
 			? this.d.store.attemptsSince(channel, at - HOUR, "approval") >=
 					NOTIFY_APPROVAL_MAX_PER_HOUR
