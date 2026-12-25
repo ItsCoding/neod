@@ -416,6 +416,9 @@ html[data-theme="light"] {
 	border-radius: 6px;
 	color: var(--fg-3);
 	font-size: 13px;
+}
+.notes-editor .nt-broken-note,
+.notes-editor .nt-broken-note *:not(input, textarea) {
 	user-select: none;
 }
 .nt-broken-page {
