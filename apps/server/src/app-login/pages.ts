@@ -6,6 +6,11 @@ import { logoSvg, type RouteOwner, sourceUrl } from "@neo/shared";
 import type { Held } from "./settings.js";
 import { PAGE_STYLE, STYLE_SOURCE, TONES } from "./style.js";
 
+// Where a public name is behind Cloudflare Access (`access`), a sign-out here does not end what Cloudflare holds: no
+// page promises that it does.
+export const AT_PUBLIC =
+	"At a public address Cloudflare decides who gets in. Signing out here does not end it there.";
+
 /** As tall as on the panel's own sign-in page. */
 const LOGO_HEIGHT = 30;
 
@@ -428,16 +433,17 @@ export const signOutPage = (app: string, host: string): Page => ({
 	],
 });
 
-/** `apps`: the guest's own page; null for the owner. */
+/** `apps`: the guest's own page; null for the owner. `access`: a public name of this server is behind Cloudflare Access. */
 export const signedOutPage = (
 	app: string,
 	host: string,
 	apps: string | null,
+	access = false,
 ): Page => ({
 	status: 200,
 	title: `You are signed out of ${app}`,
 	mark: "check",
-	lines: ["Your other apps stay signed in."],
+	lines: ["Your other apps stay signed in.", ...(access ? [AT_PUBLIC] : [])],
 	actions: [
 		{ label: "Sign in again", href: `https://${host}/` },
 		...(apps ? [{ label: "Your apps", href: apps, ghost: true }] : []),
@@ -449,8 +455,9 @@ export const guestSignedOutPage = (
 	app: string,
 	host: string,
 	login: string,
+	access = false,
 ): Page => {
-	const page = signedOutPage(app, host, `https://${login}/`);
+	const page = signedOutPage(app, host, `https://${login}/`, access);
 	return {
 		...page,
 		lines: [

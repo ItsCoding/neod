@@ -3,7 +3,14 @@
 // escaped.
 
 import { GUEST_INVITE_TTL_MS } from "./guests.js";
-import { icon, markOf, type Page, escapeHtml as safe, tile } from "./pages.js";
+import {
+	AT_PUBLIC,
+	icon,
+	markOf,
+	type Page,
+	escapeHtml as safe,
+	tile,
+} from "./pages.js";
 
 export interface PageApp {
 	name: string;
@@ -37,11 +44,6 @@ export const signInPage = (): Page => ({
 	lines: ["For guests of this server."],
 	passkey: true,
 });
-
-// Where a public name is behind Cloudflare Access (`access`), a sign-out here does not end what Cloudflare holds: no
-// page promises that it does.
-const AT_PUBLIC =
-	"At a public address Cloudflare decides who gets in. Signing out here does not end it there.";
 
 /** After a sign-out from the guest's own page. */
 export const gonePage = (everywhere: boolean, access: boolean): Page => ({

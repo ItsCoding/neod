@@ -208,6 +208,17 @@ describe("the texts of the mock", () => {
 		);
 		expect(PAGES["signed out"]).not.toContain("Your apps</a>");
 		has("a guest signed out", "Your apps</a>", "Sign out everywhere</a>");
+		// beside a public name behind Cloudflare Access, "signed out" is said of this address only
+		const note = "Signing out here does not end it there.";
+		for (const [plain, behind] of [
+			["signed out", signedOutPage("Immich", HOST, null, true)],
+			["a guest signed out", guestSignedOutPage("Immich", HOST, LOGIN, true)],
+		] as const) {
+			expect(PAGES[plain], plain).not.toContain(note);
+			expect(behind.lines, plain).toContain(
+				`At a public address Cloudflare decides who gets in. ${note}`,
+			);
+		}
 	});
 
 	test("inside a frame", () => {

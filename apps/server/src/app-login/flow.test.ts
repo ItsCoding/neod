@@ -2,7 +2,13 @@ import { eq } from "drizzle-orm";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
-import { appGrant, appPerson, audit, session } from "../db/schema.js";
+import {
+	appGrant,
+	appPerson,
+	audit,
+	publicHostname,
+	session,
+} from "../db/schema.js";
 import { CHECK_PATH } from "../gateway/caddy-config.js";
 import { CODE_TTL_MS } from "./codes.js";
 import { PASS_TYPE } from "./pass.js";
@@ -1007,6 +1013,27 @@ describe("signing out of one app", () => {
 		expect(w.db.select().from(appGrant).all()).toHaveLength(1);
 		expect((await browser.request(appUrl("/", APP2))).app).toEqual(WHO);
 		expect((await browser.request(appUrl())).app).toBeUndefined();
+	});
+
+	test("beside a public name behind Cloudflare Access, it does not say the sign-out ends it there", async () => {
+		const w = await world();
+		const browser = w.browser();
+		w.db
+			.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: "0".repeat(32),
+				hostname: "films.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "access", emails: ["robin@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		await signInTo(browser);
+		const out = await browser.request(appUrl("/.well-known/neo-login/logout"));
+		expect(out.body).toContain("Signing out here does not end it there.");
 	});
 
 	test("a link somewhere else signs nobody out: it leads to a page that asks", async () => {

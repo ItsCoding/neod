@@ -25,6 +25,7 @@ import {
 } from "./pages.js";
 import { PASS_HEADER, signPass } from "./pass.js";
 import { pendingCookie, TOKEN } from "./pending.js";
+import { behindAccess } from "./public-rules.js";
 import {
 	BINDING_COOKIE,
 	clearCookie,
@@ -454,10 +455,11 @@ export function createGate(state: AppLoginState): LoginGate {
 			const holder =
 				grant === null ? null : state.grants.revoke(grant, request.host);
 			const login = state.loginHost();
+			const access = behindAccess(state.db);
 			return page(
 				holder === "guest" && login
-					? guestSignedOutPage(name, request.host, login)
-					: signedOutPage(name, request.host, null),
+					? guestSignedOutPage(name, request.host, login, access)
+					: signedOutPage(name, request.host, null, access),
 				[clearCookie(SVC_COOKIE), clearCookie(ROUND_COOKIE)],
 			);
 		},
