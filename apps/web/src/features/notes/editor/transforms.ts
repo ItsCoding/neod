@@ -16,6 +16,7 @@ import {
 	type TElement,
 } from "platejs";
 import type { PlateEditor } from "platejs/react";
+import { makeRoom } from "@/features/notes/editor/room";
 import { DATABASE_BLOCK } from "./database-element";
 import { DRAWN_BOXES, drawnBlockMap } from "./drawn-transforms";
 
@@ -72,6 +73,7 @@ export const insertBlock = (
 ) => {
 	const { upsert = false } = options;
 	editor.tf.withoutNormalizing(() => {
+		makeRoom(editor, type);
 		const block = editor.api.block();
 		if (!block) return;
 		const [currentNode, path] = block;
@@ -106,6 +108,7 @@ export const insertBlock = (
 };
 
 export const insertInlineElement = (editor: PlateEditor, type: string) => {
+	makeRoom(editor, "inline");
 	insertInlineMap[type]?.(editor, type);
 };
 

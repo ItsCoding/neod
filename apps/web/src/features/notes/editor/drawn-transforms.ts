@@ -3,6 +3,7 @@
 // - a formula is an element without editable text whose text is its source, so that everything that reads a page reads it,
 // - a diagram is a code block in the language "mermaid",
 // - tabs are `tabs` > `tab` > a `tab_title` (its text is the name) and the blocks of the tab.
+
 import { DIFF_KEY } from "@neo/shared";
 import {
 	ElementApi,
@@ -13,6 +14,7 @@ import {
 	type SlateEditor,
 	type TElement,
 } from "platejs";
+import { makeRoom } from "@/features/notes/editor/room";
 
 export const TABS = "tabs";
 export const TAB = "tab";
@@ -134,6 +136,7 @@ export const drawnBlockMap = Object.fromEntries(
 );
 
 export function insertInlineFormula(editor: SlateEditor, tex = "") {
+	makeRoom(editor, "inline");
 	editor.tf.insertNodes(
 		{
 			type: KEYS.inlineEquation,

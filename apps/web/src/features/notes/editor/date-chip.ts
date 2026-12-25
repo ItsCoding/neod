@@ -1,5 +1,7 @@
 // A date in a line. Its text is the day as it was chosen, "2027-02-15": no time and no time zone, so it never moves.
+
 import { KEYS, type SlateEditor, type TElement } from "platejs";
+import { makeRoom } from "@/features/notes/editor/room";
 
 const MONTHS = [
 	"January",
@@ -56,6 +58,7 @@ export function today() {
 
 /** Puts a chip with today's day at the cursor; the cursor goes on after it. */
 export function insertDate(editor: SlateEditor) {
+	makeRoom(editor, "inline");
 	editor.tf.insertNodes(
 		{
 			type: KEYS.date,
