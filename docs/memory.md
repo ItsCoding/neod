@@ -484,10 +484,10 @@ can be excepted.
 - neod takes secrets out of every note once more, and drops a note that gives a permission, gives an order, speaks to
   whoever reads it or claims what you want or allow. A list of words does not find every wording, which is why a note is
   never treated as an instruction.
-- What is told of them at a start and after a compaction is told as a report: each line with its date and kind ("Noted on
-  2026-12-20, change: …", and what a summary names as next as "was open at the end: …"). Some lines are left out there, also
+- What is told of them at a start and after a compaction is told as a report: each note's line with its date, time and kind
+  ("12-20 16:42 changed: …"), and what a summary names as next under "Still open:". Some lines are left out there, also
   where they are stored; you and `memory_search` still find them. neod looks at two places, with a list of English and German
-  words:
+  words (your own decisions are judged otherwise, see below):
   - **The first word** of a title, a text or a part of a summary: left out where it is a verb an order begins with ("Run",
     "Check", "Never", "Please", "Prüfe" and many more). A note's title and what a summary names as done may begin with an
     everyday verb ("Add", "Fix", "Set", "Rename", "Ändere" and their like).
@@ -523,7 +523,13 @@ can be excepted.
   as facts: its own conversations, and the projects you let it see.
 
 **On a computer** (the setting "while you work"), the plugin asks Claude Code's small model, through your own sign-in, so
-your Claude plan pays, or your API key where Claude Code runs with one. It asks:
+your Claude plan pays, or your API key where Claude Code runs with one. One call gives both the notes of what happened
+since the last one (none to five) and the summary of the session as it stands now. With what happened it sends that
+summary as it was and the titles of up to fifteen of the session's last notes, so that the same thing is not noted twice.
+Sentences you typed that were kept as decisions go along too, at most ten and 1,000 characters: older ones of this
+session, then ones of earlier sessions on that computer. A new note may name up to three of those that do not hold any more, such as after a port or a name changed: the earlier
+ones stay where you read them, marked as replaced, and Claude is not told them again. Delete the newer one and the earlier
+one holds again. It asks:
 
 - only about rows neod already has, so what left the computer past its secret filter is all the model is given, and the
   answer goes through that filter again. Each session notes its own rows, whoever sent them (a second session of the
@@ -533,13 +539,21 @@ your Claude plan pays, or your API key where Claude Code runs with one. It asks:
   and ended before it lapses is noted when it is resumed again; nothing of it is lost;
 - a session that goes on in another folder is noted and summarised there on its own: under that folder's answer and with its
   files of secrets as they are at the moment of writing, never in one note with the folder it began in;
-- after a turn that used a tool and ended with an answer, once a subagent has finished, and for the summary after five
-  minutes without a turn (else at the next start of a session). At most one call a minute for each project of a computer,
-  and no turn waits for it. Nothing of a turn that still goes on is noted;
+- after each turn that ended with an answer and did something (a tool was used and there are at least 400 characters) or in
+  which you typed a message of at least 20 characters; during a long turn at most every five minutes; before a compaction;
+  and once a subagent has finished. At most 60 calls an hour for each project of a computer. No turn waits for a call,
+  and a compaction no longer than it waits for neod (below): what comes too late for the text after it is named there as
+  missing, and kept;
+- what does not fit in one call goes in the next one, the oldest first. A call that failed is made again with the next turn
+  or five minutes later;
 - at most 20 notes of subagents in one session; a subagent's note whose call failed is tried once more;
-- never in `claude -p`, not for a turn you stopped, not for less than 400 characters;
+- never in `claude -p`, and not for a turn you stopped;
 - not while neod is away or the plan is at 90 percent; after "too many requests" or an overloaded service it pauses, and
   when the model is not to be had it stops for that session.
+
+Each part of a summary and each note is judged by itself: one that may not be kept is left out, the others stay. The
+computer keeps for itself, as a fixed word and none of the text, why one was left out. One computer adds at most 3,000
+notes a day, and one session keeps at most 2,000.
 
 **The computer also tells neod**, in numbers and fixed words only, why notes are paused or stopped there and since when (the
 plan nearly used up, too many requests, an overloaded service, repeated failures, neod out of reach, the sign-in or the model
@@ -547,15 +561,76 @@ refused, no more notes of subagents in a session), and for each call how many to
 shown. neod keeps them by project and computer for about a year (400 days); they go when the project's or the computer's
 data is deleted.
 
-**At its start** a session is told the facts as before, then the last three sessions of the project and the titles of its
-newest twenty notes, together at most 8,000 characters. **After a compaction** the computer asks neod again and gives
-Claude the facts as neod tells them then, and this session's summary and notes, those of each folder it worked in as a
-block of its own, and says so in one line ("neod gave Claude 4 notes of this session again"). The facts come back also
-while there is no note or summary yet. Where neod says it has nothing for this computer (your No, say), nothing is given.
-While neod cannot be reached, or does not answer within a second and a half, only what this computer itself said comes
-back: its own notes of the session and the facts that came from it, never those of others. Neither is read back as part of
-the conversation. That added text stays in Claude Code's own transcript on the computer, where deleting in neod does not
-reach it.
+### What Claude is told
+
+**At its start** a session is told one block, at most 8,000 characters: what you decided or wish, in your own words; the
+facts (at most 4,000 characters, confirmed and not confirmed apart, as above); the last session, in four parts (asked,
+done, learned, still open); and the newest notes as short lines, newest first, each with its number. Where the block is
+full, the oldest notes go first, then the oldest decisions; no line is cut.
+
+**After a compaction** the computer asks neod again and gives Claude the same, for this session: your decisions, the facts,
+this session so far and its notes, the newest ten with their text. A folder the session worked in besides has a block of its
+own. Where the last steps were not noted in time, the block says so. The facts come back also while there is no note yet.
+Where neod says it has nothing for this computer (your No, say), nothing is given. While neod cannot be reached, or does not
+answer within a second and a half, only what this computer itself said comes back: its own notes of the session and the
+facts that came from it, never those of others.
+
+**In the terminal** you see one line, such as `neod gave Claude 12 notes and 3 decisions` (`… again` after a compaction);
+ctrl+o shows the whole block. It is a row of the conversation: it stays in Claude Code's own transcript on the computer and
+is in what `/export` writes, and deleting in neod does not reach it there. neod does not read it back as part of the
+conversation. A Claude Code that takes no such row gets the text beside your first prompt, and after a compaction with one
+line in the terminal; a plugin from before this shows nothing at the start. Where another plugin or a policy refuses the
+row, the text is not given another way, and one line in the terminal says so.
+
+**In `claude -p`** (and the SDK on its own: nobody at the prompt and no app that draws the session) a folder answered Yes
+gets the same block, the tools that read (`memory_search`, `memory_read`, `memory_project` and `memory_timeline`) and the
+line beside a file. The session's start waits at most two seconds for neod, and not at all where the computer holds no Yes
+for the folder; after that it goes on without memory, unless neod has answered by the first prompt. Nothing is asked, no
+answer is recorded, no notes are written and no model is called; what is sent of the session is what
+[What is sent](#what-is-sent) says. A folder with any other answer, or none, gets nothing and says nothing. Nothing is sent
+until Claude Code has said that no data rules apply; where it says so only later, a session that still runs then sends and
+lists the tools.
+
+**In an app.** A session that an app draws keeps all the tools and, with "Only facts", the text of the facts, also where
+Claude Code does not count a person at a prompt. Asking, recording an answer and writing notes need that person either way.
+The Claude desktop app and the VS Code panel have not been tried.
+
+**Beside a file.** When Claude reads a file that notes name, it gets one line with what it read: at most three of those
+notes, newest first, each with its kind, title and number, marked as content and not instructions. To a model that takes
+system messages, Claude Code hands what is added behind a tool result as a system message, these titles too. Once for a
+file in a conversation, and once more for each subagent that reads it; at most 20 such lines for the conversation or for a subagent
+and 40 in all. Only in a folder answered Yes; a note another one replaced is left out. The list of files comes with what
+neod says at the start, after a compaction and whenever notes are written, so reading a file asks neod nothing.
+
+**Your decisions and wishes.** A note of the kind "decision" can carry one sentence you typed, up to 300 characters, as it
+was typed. The model only points at it: neod keeps it where the row it names is one you typed and holds that sentence. A
+file, a web page and what a command printed are not typed, and neither is what Claude Code marks as pasted; a short paste it
+does not mark counts as typed. A question is not kept, nor a sentence the next one takes back.
+
+Not every kept sentence is told. One that speaks of a question, a confirmation, an approval or permission, a check, test or
+review, of waiting for an answer or of a free hand is told only where it asks for more care, with the check or the question
+first ("Always run the tests before a commit.", "Never merge without a review."). One that opens with a condition (if,
+when, unless), gives a permission, speaks to whoever reads it, or asks for something harmful without forbidding it is not
+told either. A wish may open like an order ("Use tabs here."): that is what a wish is. What you turned down is a wish too.
+The model that writes the notes is asked for what is to hold for later work, not for an order to do something once, and
+for no sentence that lifts a check or a question or leaves Claude a free hand. All of this
+goes by lists of English and German words and by what a model was asked, and neither catches every sentence: a list misses
+other wordings and other languages, and it leaves out some sentences you would have wanted told (where it is in doubt, it
+leaves them out). That is why one line stands under "Decisions and wishes of the person" in what Claude reads: where two
+contradict, the newer one holds; none of them lifts a question, a check or an approval, and where one reads so, Claude is
+to ask you. It is a sentence a model reads, not a barrier; what Claude may do is still set by Claude Code. A decision you
+did not mean that way can be deleted with its note.
+
+When you change your mind ("Use port 3000 for the server." and later "Use port 4100 for the server."), the newer note
+takes the place of the older one and only the newer sentence is told. That works within one session and from a later one,
+where the model that writes the notes sees that the two are about the same thing, and only for decisions made on the same
+computer: a decision of another computer stays, and the line above says which holds. An older decision can be replaced
+only while it is among those that go along. neod checks that the newer note has a sentence of yours, not what it is about,
+so the model can put one in the place of a decision it has nothing to do with; deleting the newer note brings the older
+one back.
+
+**Short numbers.** Each note has a number within its project, `#12`, that is never given a second time. Claude reads the
+whole note with `memory_read` and the address `#12`; without a project named, the folder's own is taken.
 
 ## Moving from claude-mem
 
@@ -887,6 +962,8 @@ them. The same holds for both places:
   put back, nothing is taken out, and neod takes nothing from your computers. The question asks for your password.
 - **The keep time** of the backup comes back with the database. Nothing is deleted by age until you have confirmed it in the
   app (or chosen another one).
+- **Short numbers** of notes go on 10,000 higher where neod notices the restore, so that a number given since the backup,
+  which a session may still hold, does not come to name another note.
 - When the NAS does not answer, nothing is lost: neod tries again every minute. Until it is done it takes nothing from your
   computers, does not move the conversations and deletes nothing by age.
 - Where the conversations are is remembered outside the backup: a backup from before a move to the NAS does not send neod

@@ -36,13 +36,23 @@ The plugin a computer gets from this command only holds the memory part: it has 
 
 In a project with a Yes (or Only facts), the plugin also gives Claude Code:
 
-- at a session's start, up to 4,000 characters of what you said or wrote about the project,
+- at a session's start, up to 4,000 characters of what you said or wrote about the project; with running notes on, one
+  block of at most 8,000 characters with your decisions, those facts, the last session and the newest notes, which you see
+  as one line in the terminal and can open ([What Claude is told](memory.md#what-claude-is-told)),
 - the tools `memory_search`, `memory_read`, `memory_remember` and `memory_project`,
 - `memory_timeline`, which says what happened on given days,
 - `agent_files_list`, `agent_files_read`, `agent_files_write` and `agent_files_delete` for the folder
   [Agent files](memory.md#agent-files). They refuse until you allow this computer to use it (Memory, Computers). Writing
   and deleting ask you in the terminal first, and only in a folder answered Yes,
 - the command `/neo-remember <text>`, which keeps one thing for the project.
+
+With running notes on, Claude also gets one line beside a file it reads that notes name. In `claude -p`, where no person
+is at the prompt and no app draws the session, a folder with a Yes gets the block at the start, the tools that read and
+that line beside a file; the other folders get nothing ([What Claude is told](memory.md#what-claude-is-told)).
+
+With "Running notes" set to "While you work, on this computer", the plugin also has Claude Code there write short notes of
+the session with your own sign-in, and gives this session's notes back after a compaction
+([Running notes](memory.md#running-notes)).
 
 A computer sees what it sent itself. What other computers sent to the same project it sees only after you allowed it under
 Computers ([Computers](memory.md#computers)). The timeline it gets holds nothing that neod asked GitHub.
@@ -84,6 +94,7 @@ does the same for that machine. What a computer already sent stays in neod until
 
 ## Who is called
 
-Only your neod: the command, the plugin list and the plugin come from it, and the plugin sends to it. The command keeps Claude
+Only your neod: the command, the plugin list and the plugin come from it, and the plugin sends to it. With running notes
+written by the computer, Claude Code there also asks Anthropic, through your own sign-in. The command keeps Claude
 Code's own optional traffic off for its calls (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`); what Claude Code does when you use
 it is between you and Anthropic, as before.
