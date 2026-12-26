@@ -277,7 +277,7 @@ const serverUnitFields = {
 	bindMounts: z.array(ServerBindConfig).max(100),
 	/** Read only and ignored when saved. */
 	changes: ServerUnitChanges.optional(),
-	/** Read only: the commands are shown only with full access on this network, and are left out here. */
+	/** Read only: the commands are shown only with full access on this network; each one that is set is `WITHHELD` here. */
 	withheld: z.literal(true).optional(),
 	stopDuringBackup: z.boolean(),
 	commands: z.strictObject({

@@ -15,7 +15,8 @@ View only is for looking. The pages of the app open and nothing of it can be cha
 - what a shell shows: terminal and console screens, histories and clipboards
 - downloads of machine disks, exports, volume files, backups and Memory's export from the pages of those apps
 
-A value that is not shown is never written back: a page that was loaded at view only and is saved later is asked to reload.
+A value that is not shown is never written back: when a page that was loaded at view only is saved later, it is asked to
+reload, or the stored value is kept.
 
 A job says of a stack no more than the stack's pages do, and a job of an app that is hidden says only its kind and state.
 
@@ -35,4 +36,4 @@ there.
 Logs (of containers, machines, the Cloudflare tunnel and jobs), the running processes with their command lines, notes,
 Assistant chats and Memory are what these apps show, and are readable at view only with whatever they contain. In the process
 list the values of build arguments and the script of a deploy hook are masked; the programs a hook starts are listed like any
-other.
+other. The commands of terminal quick starts and of another server's backup are listed too while they run.

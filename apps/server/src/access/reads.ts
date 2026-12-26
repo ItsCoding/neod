@@ -3,7 +3,8 @@
  * can hold passwords, a link that lets somebody act, a whole copy to take away, the output of a shell) is named here; every
  * other tRPC query and GET route is named in `LOOKING`. The tests walk the real router and fail on one that is in neither.
  *
- * - `full`: judged as a change, so it needs full access on the network it comes from (`kindOfProcedure`, `kindOfRoute`).
+ * - `full`: needs full access on the network it comes from, as a change does, and is refused in words of its own
+ *   (`kindOfProcedure`, `kindOfRoute`).
  * - `trimmed`: answered at view too; its handler leaves the secret out where the level is not full (`mayReadSecrets`).
  *
  * Procedures by their path, routes as `GET <the pattern the router registered>`.
