@@ -12,6 +12,7 @@ import {
 	RemoveSessionInput,
 	RenameQuickStartInput,
 	RenameSessionInput,
+	SessionGone,
 	SessionIdInput,
 	type TerminalEvent,
 	TerminalSession,
@@ -196,6 +197,14 @@ export const terminalRouter = router({
 			.mutation(({ ctx, input }) =>
 				guard(() => terminalOf(ctx).rename(input.id, input.name)),
 			),
+
+		/** Whether the owner took a session off the list: asked by a tab that still shows it once its row is gone. */
+		gone: authedProcedure
+			.input(SessionIdInput)
+			.output(SessionGone)
+			.query(({ ctx, input }) => ({
+				why: terminalOf(ctx).goneBy(input.id) ?? null,
+			})),
 
 		kill: authedProcedure
 			.input(SessionIdInput)

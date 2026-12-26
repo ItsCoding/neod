@@ -7,7 +7,7 @@ import {
 	type TerminalSpec,
 } from "@neo/host";
 import type { DeviceInfo } from "@neo/shared";
-import { SessionId } from "@neo/shared";
+import { SessionId, TERMINAL_GONE } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -246,6 +246,29 @@ describe("create, rename, kill", () => {
 		expect(t.registry.get(id)?.state).toBe("ended");
 		t.clock.advance(1);
 		expect(t.registry.get(id)).toBeUndefined();
+		// nobody took it: an open tab of it keeps its last screen
+		expect(t.registry.goneBy(id)).toBeUndefined();
+	});
+
+	test("says of an ended row the owner removes that they did", async () => {
+		const t = setup();
+		const ids: string[] = [];
+		for (let i = 0; i < 4; i++)
+			ids.push((await t.registry.create({ target: "host" })).id);
+		t.clock.advance(1000);
+		t.remote.length = 0;
+		await t.registry.reconcile();
+		const [removed, killed, cleared, too] = ids as [
+			string,
+			string,
+			string,
+			string,
+		];
+		await t.registry.remove(removed);
+		await t.registry.kill(killed);
+		expect(t.registry.clearEnded()).toBe(2);
+		for (const id of [removed, killed, cleared, too])
+			expect(t.registry.goneBy(id)).toBe(TERMINAL_GONE.removed);
 	});
 });
 

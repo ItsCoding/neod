@@ -241,7 +241,10 @@ export class TerminalRegistry {
 	/** Counts the ends, and which one ended a session: a listing asked before it cannot bring the session back. */
 	#ends = 0;
 	readonly #endedAt = new Map<string, number>();
-	/** The sessions the owner ended or took off the list since neod started: what an open tab of one is told. */
+	/**
+	 * The sessions the owner ended, took off the list or removed since neod started: what an open tab of one is told. One
+	 * that the clean-up took after its day is not among them.
+	 */
 	readonly #gone = new Map<string, TerminalGone>();
 	readonly #log: (line: string) => void;
 	#handles: unknown[] = [];
@@ -610,7 +613,7 @@ export class TerminalRegistry {
 		if (!this.#row(id) && this.#endedAt.has(id)) return;
 		const session = this.#require(id);
 		if (session.state === "ended") {
-			this.#drop([id]);
+			this.#removedByOwner([id]);
 			return;
 		}
 		// said before the call: the shell can exit, and its sockets close, while the call still runs
@@ -684,8 +687,16 @@ export class TerminalRegistry {
 			this.#log(
 				`terminal session ${id} on ${session.target} ended: forgotten by the owner`,
 			);
+			this.#drop([id]);
+			return;
 		}
-		this.#drop([id]);
+		this.#removedByOwner([id]);
+	}
+
+	/** Ended rows the owner takes away: a tab that still shows one closes. */
+	#removedByOwner(ids: string[]): void {
+		for (const id of ids) this.#gone.set(id, TERMINAL_GONE.removed);
+		this.#drop(ids);
 	}
 
 	/** Removes every ended session (of one target, or of all). Returns how many. */
@@ -703,7 +714,7 @@ export class TerminalRegistry {
 			)
 			.all()
 			.map((row) => row.id);
-		this.#drop(ids);
+		this.#removedByOwner(ids);
 		return ids.length;
 	}
 

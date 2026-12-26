@@ -3,6 +3,7 @@ import {
 	DEFAULT_TERMINAL_SETTINGS,
 	type DeviceInfo,
 	type FeatureId,
+	TERMINAL_GONE,
 	type TerminalSession,
 	TRANSPORT_REFUSED_MESSAGE,
 } from "@neo/shared";
@@ -318,6 +319,12 @@ describe("terminal router", () => {
 			["terminal.clear", "host"],
 			["terminal.clear", "*"],
 		]);
+		// what a page with one of them on screen asks: whether the owner took it
+		const why = (id: string) => t.caller.terminal.sessions.gone({ id });
+		expect(await why(a.id)).toEqual({ why: TERMINAL_GONE.removed });
+		expect(await why(b.id)).toEqual({ why: TERMINAL_GONE.removed });
+		expect(await why(live.id)).toEqual({ why: null });
+		expect(await why("zzzzzzzzzz")).toEqual({ why: null });
 	});
 
 	test("remove and clearEnded need a login and the CSRF token, and stay open to an older login", async () => {

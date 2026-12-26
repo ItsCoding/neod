@@ -301,14 +301,22 @@ export const TERMINAL_CLOSE = {
 } as const;
 
 /**
- * The close reason with `ENDED` and `NO_SESSION` where neod knows why the session is not listed: the owner ended it, or
- * took it off the list (it may run on). Any other reason says neither: it ended by itself, or neod does not know.
+ * Why a session is not listed, where neod knows: the owner ended it, took it off the list (it may run on), or removed it
+ * after it had ended. The close reason with `ENDED` and `NO_SESSION`, and the answer of `terminal.sessions.gone`. Anything
+ * else says none of these: it ended by itself, or neod does not know.
  */
 export const TERMINAL_GONE = {
 	killed: "ended by the owner",
 	forgotten: "taken off the list",
+	removed: "removed by the owner",
 } as const;
 export type TerminalGone = (typeof TERMINAL_GONE)[keyof typeof TERMINAL_GONE];
+
+/** Output of `terminal.sessions.gone`; null: the owner did not take it, or neod no longer knows. */
+export const SessionGone = z.object({
+	why: z.enum(TERMINAL_GONE).nullable(),
+});
+export type SessionGone = z.infer<typeof SessionGone>;
 export type TerminalCloseCode =
 	(typeof TERMINAL_CLOSE)[keyof typeof TERMINAL_CLOSE];
 

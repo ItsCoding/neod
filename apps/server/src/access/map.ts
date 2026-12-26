@@ -173,6 +173,7 @@ function terminalProcedure(
 		case "terminal.targets.list":
 		case "terminal.sessions.list":
 		case "terminal.sessions.watch":
+		case "terminal.sessions.gone":
 		case "terminal.events":
 		case "terminal.settings.get":
 		case "terminal.settings.set":
