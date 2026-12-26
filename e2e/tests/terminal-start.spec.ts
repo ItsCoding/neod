@@ -350,6 +350,7 @@ test.describe("desktop", () => {
 		expect((await tabNames(page))[0]).toContain(picked);
 
 		// ended by the owner: gone at once, with its tab, and nothing to remove
+		const ended = page.url();
 		await arrow(page).click();
 		await page.getByRole("option", { name: "Start screen" }).click();
 		await open.getByRole("button", { name: /^More actions for/ }).click();
@@ -364,6 +365,20 @@ test.describe("desktop", () => {
 		await page.reload();
 		await expect(screen.getByText("No sessions yet")).toBeVisible();
 		await expect(recent).toHaveCount(0);
+
+		// a link to it says that the owner ended it: the socket carries what neod knows
+		await page.goto(ended);
+		await expect(page.getByText("This session has ended")).toBeVisible();
+		// a link that names a place neod does not have picks no other one
+		await gotoApp(page, "/terminal/new?target=not-there&command=uptime");
+		const options = page.getByRole("dialog", { name: "New terminal session" });
+		await expect(
+			options.getByText("That place is not available. Pick another one."),
+		).toBeVisible();
+		await expect(
+			options.getByRole("button", { name: /^(Create|Start) session$/ }),
+		).toBeDisabled();
+		await gotoApp(page, "/terminal/sessions");
 
 		// ended by itself: the shell was left, neod keeps it for a day
 		await where(screen).click();

@@ -2,6 +2,7 @@ import {
 	APP_IDS,
 	refusalMessage,
 	TERMINAL_CLOSE,
+	TERMINAL_GONE,
 	type TerminalSession,
 } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -38,7 +39,7 @@ import { ThemeProvider } from "@/lib/theme";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { mockViewport } from "@/test/media";
 import { renderApp } from "@/test/render-app";
-import { takeEndedHere } from "./close-ask";
+import { takeEndedHere, takeForgottenHere } from "./close-ask";
 import { targetsKey } from "./NewSessionDialog";
 import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
@@ -2083,12 +2084,28 @@ describe("connection loss", () => {
 		).toBe("/terminal/new?target=host&cwd=%2Fsrv%2Fapp");
 	});
 
-	it("4404, as a link to an ended session gets, says that it has ended", async () => {
+	it("4404 for a session neod knows the owner ended says that it has ended", async () => {
 		renderWorkspace();
 		const socket = await socketOf();
-		act(() => socket.serverClose(4404));
+		act(() => socket.serverClose(4404, TERMINAL_GONE.killed));
 		expect(await screen.findByText("This session has ended")).toBeTruthy();
 	});
+
+	it.each([
+		["does not know why", "no_session"],
+		["took it off the list only", TERMINAL_GONE.forgotten],
+	])(
+		"4404 where neod %s says only that it is not in the list",
+		async (_, reason) => {
+			renderWorkspace();
+			const socket = await socketOf();
+			act(() => socket.serverClose(4404, reason));
+			expect(
+				await screen.findByText("This session is no longer in the list"),
+			).toBeTruthy();
+			expect(screen.queryByText(/has ended|was ended/)).toBeNull();
+		},
+	);
 
 	it("a session the owner ended somewhere else takes its tab with it, with no card to dismiss", async () => {
 		// an earlier test of this file ended the same id from this page
@@ -2097,7 +2114,7 @@ describe("connection loss", () => {
 		const router = renderWorkspace();
 		const socket = await live();
 		// ended on another device: its line closes, and the list neod pushes holds no row of it
-		act(() => socket.serverClose(4410));
+		act(() => socket.serverClose(4410, TERMINAL_GONE.killed));
 		act(() => {
 			lastQueryClient?.setQueryData(sessionsKey, []);
 		});
@@ -2106,6 +2123,55 @@ describe("connection loss", () => {
 		);
 		expect(screen.queryByText("Session ended")).toBeNull();
 		expect(await screen.findByText(/was ended/)).toBeTruthy();
+	});
+
+	it("a session taken off the list elsewhere closes its tab and does not claim it was ended", async () => {
+		// an earlier test of this file took the same id off from this page
+		takeForgottenHere(ID);
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		act(() => socket.serverClose(4410, TERMINAL_GONE.forgotten));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		expect(
+			await screen.findByText("This session is no longer in the list."),
+		).toBeTruthy();
+		expect(screen.queryByText(/was ended/)).toBeNull();
+	});
+
+	it("a session that ended by itself keeps its screen and tab until the owner closes the tab", async () => {
+		const user = userEvent.setup();
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		act(() => socket.serverClose(4410, "session ended"));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, [
+				session({ id: ID, name: "build", state: "ended" }),
+			]);
+		});
+		expect(await screen.findByText("Session ended")).toBeTruthy();
+		// a day later neod drops the row
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await act(() => new Promise((done) => setTimeout(done, 20)));
+		expect(router.state.location.pathname).not.toBe("/terminal/sessions");
+		expect(screen.getByText(/“build” ended/)).toBeTruthy();
+		expect(screen.queryByText(/was ended|no longer in the list/)).toBeNull();
+		expect(screen.getByRole("tab", { name: /build/ })).toBeTruthy();
+
+		await user.click(screen.getByRole("button", { name: "Close build" }));
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		// nothing runs there: no question
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });
 

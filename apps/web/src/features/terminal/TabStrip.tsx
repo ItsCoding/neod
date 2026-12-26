@@ -527,11 +527,14 @@ export function TabStrip({
 	colourOf,
 	newTab,
 	commandWindow,
+	past,
 }: {
 	currentId: string;
 	tabs: readonly string[];
 	/** Undefined while the list loads. */
 	sessions: readonly TerminalSession[] | undefined;
+	/** The session on screen once neod holds no row of it: its tab keeps its name and picture, and has no menu of it. */
+	past?: TerminalSession | null;
 	device: DeviceInfo;
 	onOpen: (id: string) => void;
 	onClose: (id: string) => void;
@@ -707,11 +710,12 @@ export function TabStrip({
 				onScroll={overflow.measure}
 			>
 				{shown.map((id) => {
-					const session = byId.get(id);
+					const listed = byId.get(id);
+					const session = listed ?? (past?.id === id ? past : undefined);
 					const active = id === currentId;
 					const title = session ? titleOf(session) : undefined;
 					const name = title?.full ?? id;
-					const entries = entriesOf(session);
+					const entries = entriesOf(listed);
 					const colour = session ? colourOf?.(session.target) : undefined;
 					const icon = (
 						<span className="trm-tg-i">
@@ -778,7 +782,7 @@ export function TabStrip({
 												if (!drag.swallows(event.detail)) onOpen(id);
 											}}
 											onDoubleClick={() => {
-												if (session) setRenaming(id);
+												if (listed) setRenaming(id);
 											}}
 											onKeyDown={(event) => onKeyDown(id, event)}
 											onPointerDown={(event) => drag.onPointerDown(id, event)}
@@ -831,7 +835,7 @@ export function TabStrip({
 										label="Rename…"
 										sub="or double-click the tab"
 										kbd="F2"
-										disabled={!session}
+										disabled={!listed}
 										onSelect={() => {
 											renameNext.current = id;
 										}}

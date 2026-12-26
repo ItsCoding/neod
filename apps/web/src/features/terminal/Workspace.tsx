@@ -1,6 +1,7 @@
 import {
 	type ClipboardEntry,
 	isServerTarget,
+	TERMINAL_GONE,
 	type TerminalRole,
 	type TerminalSession,
 } from "@neo/shared";
@@ -44,6 +45,7 @@ import {
 	killFailure,
 	notReached,
 	takeEndedHere,
+	takeForgottenHere,
 	useCloseCalls,
 	whereOf,
 } from "./close-ask";
@@ -407,7 +409,12 @@ function Overlay({
 				<Card
 					icon="terminal"
 					tone="bad"
-					title="This session has ended"
+					// "ended" only where neod knows that the owner ended it: one taken off the list may still run
+					title={
+						socket.gone === TERMINAL_GONE.killed
+							? "This session has ended"
+							: "This session is no longer in the list"
+					}
 					actions={
 						<>
 							<AllSessions />
@@ -421,8 +428,9 @@ function Overlay({
 						</>
 					}
 				>
-					neod keeps nothing of a session that was ended. There is nothing to
-					remove.
+					{socket.gone === TERMINAL_GONE.killed
+						? "neod keeps nothing of a session that was ended. There is nothing to remove."
+						: "A session leaves the list when you end or forget it, and a day after it ends by itself."}
 				</Card>
 			);
 			break;
@@ -809,7 +817,19 @@ export function Workspace({
 	}, [interactive]);
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);
-	const session = listed ?? socket.session;
+	// The screen stays after neod has dropped the row of a session that ended: it is named by what was last seen of it,
+	// and it is over once the socket has said so (the socket's own copy of it still says running).
+	const seen = useRef<TerminalSession>(undefined);
+	if (listed) seen.current = listed;
+	const last =
+		socket.session ?? (seen.current?.id === sessionId ? seen.current : null);
+	const over = useMemo(
+		() => last && { ...last, state: "ended" as const },
+		[last],
+	);
+	const session = listed ?? (socket.state === "ended" ? over : socket.session);
+	/** The row this screen's session no longer has: its tab is still named by it. */
+	const past = !listed && socket.state === "ended" ? over : null;
 	// what it is called among this window's tabs; a session the list does not hold yet is titled by what the socket said
 	const titleOf = useSessionTitles(
 		sessions.data && !listed && socket.session
@@ -1339,22 +1359,34 @@ export function Workspace({
 	};
 
 	// The owner ended it somewhere else (another window or device): neod keeps no row of it, so there is nothing to show
-	// and nothing to remove, and the tab goes. One that ended by itself keeps its row, and its card stays.
+	// and nothing to remove, and the tab goes. So it does for one taken off the list there, which is not called ended: it
+	// may still run. One that ended by itself keeps its screen and its tab until the owner closes the tab, also after neod
+	// has dropped its row.
 	const inList = sessions.data?.some((s) => s.id === sessionId);
 	const wasListed = useRef<string | undefined>(undefined);
 	if (inList) wasListed.current = sessionId;
-	const endedByOwner =
-		socket.state === "ended" &&
+	const takenAway =
+		(socket.state === "ended" || socket.state === "missing") &&
+		socket.gone !== null &&
 		unlisted === undefined &&
 		inList === false &&
 		wasListed.current === sessionId;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when it turns out to be gone
 	useEffect(() => {
-		if (!endedByOwner || !tabs.includes(sessionId)) return;
-		// said for an end from elsewhere: one made here has its own message
-		if (!takeEndedHere(sessionId)) toast(`“${name}” was ended`);
+		if (!takenAway || !tabs.includes(sessionId)) return;
+		const killed = socket.gone === TERMINAL_GONE.killed;
+		// said for a step taken elsewhere: one taken here has its own message
+		const here = killed
+			? takeEndedHere(sessionId)
+			: takeForgottenHere(sessionId);
+		if (!here)
+			toast(
+				killed
+					? `“${name}” was ended`
+					: "This session is no longer in the list.",
+			);
 		finishTabClose(sessionId);
-	}, [endedByOwner]);
+	}, [takenAway]);
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
 		if (!ask) return;
@@ -1426,6 +1458,7 @@ export function Workspace({
 		currentId: sessionId,
 		tabs,
 		sessions: sessions.data,
+		past,
 		device,
 		onOpen: (id: string) => go(tw.href(`/terminal/${id}`)),
 		onClose: closeTab,

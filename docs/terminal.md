@@ -47,6 +47,15 @@ once, and its tab with it: there is nothing to remove afterwards. Where the end 
 so. The audit log keeps the entry; a link to the session says that it has ended. Sessions that were already ended before
 this version go after 24 hours like the others.
 
+neod says "ended" only where it knows that you ended the session, and it knows this until it restarts. Else, for a session
+taken off the list or a link from before a restart, it says that the session is no longer in the list. A tab on a session
+that ended by itself keeps its last screen until you close it, also after the day is over. That screen lasts while the tab
+stays in front.
+
+**New session with options** chooses its place once, when it opens, and does not change it by itself. A link that names a
+place which cannot be used chooses none: pick one. The start screen asks about Claude Code only while it is on show, and
+not on a network that may only look.
+
 ### Quick starts
 
 A quick start is a name, a place, and optionally a folder and a command. Tick **Keep as a quick start** in the options to
