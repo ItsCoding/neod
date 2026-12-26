@@ -362,6 +362,30 @@ describe("the processes of a second box", () => {
 		h.activity.stop();
 	});
 
+	// The box's own agent cuts its list; the panel does not count on that.
+	test("more processes than a server has are counted, not followed", async () => {
+		const h = harness();
+		h.state.answer = () => {
+			const one = sample(h.state.seconds, []);
+			return {
+				...one,
+				totalProcesses: 1,
+				processes: Array.from({ length: 6000 }, (_, i) => ({
+					...one.processes[0],
+					pid: i + 1,
+					startTime: i + 1,
+				})),
+			};
+		};
+		h.activity.start();
+		const stop = h.watch();
+		for (let i = 0; i < 3; i++) await h.look(3);
+		const last = h.events.at(-1);
+		expect(last).toMatchObject({ totalProcesses: 6000, truncated: true });
+		stop();
+		h.activity.stop();
+	});
+
 	test("a removed box is not asked again", async () => {
 		const h = harness();
 		h.activity.start();

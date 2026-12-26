@@ -347,3 +347,26 @@ describe("settleEnded: more cases", () => {
 		});
 	});
 });
+
+// What a box says about its processes' parents is its own choice: the walk up them is bounded.
+describe("settleEnded: a tree of any shape", () => {
+	/** 1 is the parent of 2, 2 of 3, and so on; each read 1 MB and has one fault. */
+	const chain = (n: number) =>
+		Array.from({ length: n }, (_, i) =>
+			p(i + 1, { ppid: i, read: 1, faults: 1 }),
+		);
+
+	it("looks no further up than 64 ancestors", () => {
+		// only process 1 is left: 2 to 65 are within its reach, 66 is one step further
+		// its own 100 MB hold what it was handed: 64 children of 1 MB come off, not 65
+		const after = look([p(1, { read: 101, faults: 1, childFaults: 1000 })]);
+		expect(run(look(chain(66)), after).out[0]?.[1]).toEqual([36, 0, true]);
+	});
+
+	it("a chain of thousands is settled at once", () => {
+		const after = look([p(1, { read: 1, faults: 1, childFaults: 100_000 })]);
+		const from = performance.now();
+		run(look(chain(7000)), after);
+		expect(performance.now() - from).toBeLessThan(1000);
+	});
+});

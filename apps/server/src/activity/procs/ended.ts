@@ -52,15 +52,26 @@ const reaped = (before: ProcCounters | undefined, now: ProcCounters): boolean =>
 const same = (a: Identity | undefined, b: Identity): boolean =>
 	a !== undefined && a.startTime === b.startTime;
 
+/**
+ * How far up an ended process's bytes are looked for. No real tree is this deep; a box says what its processes' parents
+ * are, and without a limit a long chain of them costs the square of its length.
+ */
+const ANCESTORS_MAX = 64;
+
 function creditOf(
 	last: ProcCounters,
 	seen: (pid: number) => ProcCounters | undefined,
 ): Credit {
 	const ancestors: Identity[] = [];
 	const passed = new Set([last.pid]);
-	for (let p = seen(last.ppid); p && !passed.has(p.pid); p = seen(p.ppid)) {
+	for (
+		let p = seen(last.ppid);
+		p && !passed.has(p.pid) && ancestors.length < ANCESTORS_MAX;
+		p = seen(p.ppid)
+	) {
 		passed.add(p.pid);
-		ancestors.push({ pid: p.pid, startTime: p.startTime });
+		// the look's own row, not a copy: thousands of ended processes have dozens of ancestors each
+		ancestors.push(p);
 	}
 	return {
 		pid: last.pid,
@@ -147,6 +158,7 @@ export function settleEnded(
 	};
 
 	const kept: Credit[] = [];
+	const ofThisLook = new Set(credits);
 	// Parents before their children, then by pid.
 	for (const credit of [...pending, ...credits].sort(
 		(a, b) => a.ancestors.length - b.ancestors.length || a.pid - b.pid,
@@ -156,7 +168,7 @@ export function settleEnded(
 		if (change) {
 			change.readBytes = grown(credit.readBytes, change.readBytes);
 			change.writeBytes = grown(credit.writeBytes, change.writeBytes);
-		} else if (credits.includes(credit)) {
+		} else if (ofThisLook.has(credit)) {
 			kept.push(credit);
 			// The parent may have reaped between the reads of its `stat` and its `io`: then its bytes hold the child's
 			// already, with `childFaults` not yet risen. The nearest living ancestor is marked for this look.

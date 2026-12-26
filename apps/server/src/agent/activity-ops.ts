@@ -25,6 +25,7 @@ import {
 	BoxScope,
 	BoxScopes,
 	BoxSystemFacts,
+	cutBoxProcs,
 	NeoError,
 	POWER_UNREADABLE_MESSAGE,
 	PowerReadResult,
@@ -206,13 +207,14 @@ function fit(reading: BoxActivityReading): BoxActivityReading {
  * does not change from one look to the next), and the list says that it is cut.
  */
 function procsOf(sample: ProcSampleResult): ProcSampleResult {
+	const cut = cutBoxProcs(sample);
 	const out: ProcSampleResult = {
-		...sample,
-		processes: sample.processes.map((p) => ({
+		...cut,
+		processes: cut.processes.map((p) => ({
 			...p,
 			name: clean(p.name, 64),
 		})),
-		details: sample.details.map((d) => ({
+		details: cut.details.map((d) => ({
 			...d,
 			user: clean(d.user, 32),
 			command: clean(d.command, 200),

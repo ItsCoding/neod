@@ -155,7 +155,11 @@ export class RollingWindows {
 	read(
 		groups: readonly ShareGroup[],
 		memberOf: (pid: number, startTime: number) => Member,
-		{ down = false, since }: { down?: boolean; since?: number } = {},
+		{
+			down = false,
+			since,
+			sums = true,
+		}: { down?: boolean; since?: number; sums?: boolean } = {},
 	): WindowRead | null {
 		const end = this.#entries.at(-1)?.at;
 		if (end === undefined) return null;
@@ -191,7 +195,8 @@ export class RollingWindows {
 		// after a look with nothing to compare with, the rates start again: none of them is averaged over it
 		const counted = recent.slice(recent.findLastIndex((e) => e.gap) + 1);
 		const processes: WindowRead["processes"] = new Map();
-		for (const entry of counted)
+		// per process: not for a reader that only judges the shares (`sums`), as it takes every process of every look
+		for (const entry of sums ? counted : [])
 			for (const c of entry.changes ?? []) {
 				const id = processId(c.pid, c.startTime);
 				const sum = processes.get(id) ?? {
@@ -235,7 +240,7 @@ export class RollingWindows {
 				ioHeldUp: span.some((e) => e.ioHeldUp === true),
 			},
 			processes,
-			tcp: tcpOf(recent),
+			tcp: tcpOf(sums ? recent : []),
 			files,
 		};
 	}
@@ -274,6 +279,10 @@ function programsOf(
 	inWindow: ReadonlySet<SamplerEntry>,
 	memberOf: (pid: number, startTime: number) => Member,
 ): { programs: JudgeProgram[]; files: WindowRead["files"] } {
+	// Programs are those that held something: with nobody, going through every process of every look finds nothing. That
+	// is every look of a second box, which has no shares.
+	if (!span.some((e) => (e.files?.holders.length ?? 0) > 0))
+		return { programs: [], files: new Map() };
 	const changed = span.map(
 		(e) => new Set((e.changes ?? []).map((c) => processId(c.pid, c.startTime))),
 	);

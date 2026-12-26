@@ -176,6 +176,8 @@ export class ProcessSampler {
 	readonly #asked = new Map<string, number>();
 	/** By container id, as Docker last gave each, and when a process of it was last seen. */
 	readonly #names = new Map<string, { name: ContainerName; usedAt: number }>();
+	/** The ids of `#names` in order, for finding one by its beginning; null after they changed. */
+	#order: string[] | null = null;
 	#namesAt = Number.NEGATIVE_INFINITY;
 	/** The ids there were at the last request: one that is not among them has not been asked about. */
 	#namesFor = new Set<string>();
@@ -230,6 +232,7 @@ export class ProcessSampler {
 		this.#details.clear();
 		this.#asked.clear();
 		this.#names.clear();
+		this.#order = null;
 		this.#namesAt = Number.NEGATIVE_INFINITY;
 		this.#namesFor = new Set();
 		this.#latest = null;
@@ -665,9 +668,16 @@ export class ProcessSampler {
 				}),
 			),
 		];
+		for (const id of ids)
+			for (const full of this.#named(id)) {
+				const kept = this.#names.get(full);
+				if (kept) kept.usedAt = at;
+			}
 		for (const [full, kept] of this.#names)
-			if (ids.some((id) => full.startsWith(id))) kept.usedAt = at;
-			else if (at - kept.usedAt > REMEMBER_MS) this.#names.delete(full);
+			if (at - kept.usedAt > REMEMBER_MS) {
+				this.#names.delete(full);
+				this.#order = null;
+			}
 		if (!containers || this.#namesAsked || ids.length === 0) return;
 		const unknown = ids.filter((id) => !this.#container(id));
 		const watched = this.#watchers.size > 0;
@@ -702,6 +712,7 @@ export class ProcessSampler {
 						!mode.startsWith("container:"),
 				};
 				this.#names.set(c.id, { name, usedAt: this.#now() });
+				this.#order = null;
 			}
 		} catch {
 			// the old names stay
@@ -710,10 +721,26 @@ export class ProcessSampler {
 		}
 	}
 
+	/**
+	 * The kept container ids that begin with `id`. Found by halving, not by going through them all: it is asked for every
+	 * process of every look.
+	 */
+	*#named(id: string): Generator<string> {
+		this.#order ??= [...this.#names.keys()].sort();
+		const order = this.#order;
+		let low = 0;
+		let high = order.length;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			if ((order[middle] as string) < id) low = middle + 1;
+			else high = middle;
+		}
+		for (let i = low; order[i]?.startsWith(id); i++) yield order[i] as string;
+	}
+
 	#container(id: string): ContainerName | undefined {
-		for (const [full, kept] of this.#names)
-			if (full.startsWith(id)) return kept.name;
-		return undefined;
+		const [full] = this.#named(id);
+		return full === undefined ? undefined : this.#names.get(full)?.name;
 	}
 
 	#identify(pid: number, startTime: number): Identity {

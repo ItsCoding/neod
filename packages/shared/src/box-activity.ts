@@ -367,6 +367,48 @@ export const BoxProcSample = ProcSampleResult.extend({
 		.max(PROC_DESCRIBE_MAX),
 });
 
+/**
+ * The most processes of one look that the panel follows: more than a busy server runs. What the sampler, the recorder and
+ * the process list do with a look, and what they keep, grows with this number.
+ */
+export const BOX_PROCS_MAX = 4000;
+
+/**
+ * One row per pid, at most `BOX_PROCS_MAX` of them: of too many, the ones that used the most CPU time stay (a choice that
+ * does not change from one look to the next), the rest are counted and the list says that it is cut. Nothing is said of a
+ * process that is not listed.
+ */
+export function cutBoxProcs(sample: ProcSampleResult): ProcSampleResult {
+	const byPid = new Map<number, ProcCounters>();
+	for (const p of sample.processes) if (!byPid.has(p.pid)) byPid.set(p.pid, p);
+	let processes = [...byPid.values()];
+	const listed = processes.length;
+	const over = processes.length > BOX_PROCS_MAX;
+	if (over) {
+		const keep = new Set(
+			[...processes]
+				.sort((a, b) => b.ticks - a.ticks || a.pid - b.pid)
+				.slice(0, BOX_PROCS_MAX),
+		);
+		processes = processes.filter((p) => keep.has(p));
+		for (const [pid, p] of byPid) if (!keep.has(p)) byPid.delete(pid);
+	}
+	const described = new Set<number>();
+	const details = sample.details.filter((d) => {
+		if (byPid.get(d.pid)?.startTime !== d.startTime || described.has(d.pid))
+			return false;
+		described.add(d.pid);
+		return true;
+	});
+	return {
+		...sample,
+		processes,
+		details,
+		totalProcesses: Math.max(sample.totalProcesses, listed),
+		truncated: sample.truncated || over,
+	};
+}
+
 export const BoxTcpSockets = z.object({
 	sockets: z
 		.array(

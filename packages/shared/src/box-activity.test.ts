@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest";
 import {
 	BOX_ACTIVITY_LIMITS,
+	BOX_PROCS_MAX,
 	BOX_TCP_SOCKETS_MAX,
 	BoxActivityArgs,
 	BoxActivityReading,
 	BoxProcSample,
 	BoxTcpSockets,
+	cutBoxProcs,
 } from "./box-activity.js";
 
 const reading = (): BoxActivityReading => ({
@@ -173,5 +175,71 @@ describe("the processes of a box", () => {
 		expect(BoxTcpSockets.safeParse({ sockets, truncated: true }).success).toBe(
 			false,
 		);
+	});
+});
+
+describe("the process list of a box, cut to what a server has", () => {
+	const counters = (pid: number, ticks = pid) => ({
+		pid,
+		startTime: pid,
+		ppid: 1,
+		name: `p${pid}`,
+		ticks,
+		rssBytes: 0,
+		kernel: false,
+		faults: 0,
+		childFaults: 0,
+		ended: false,
+		io: null,
+	});
+	const detail = (pid: number, startTime = pid) => ({
+		pid,
+		startTime,
+		user: "u",
+		command: "c",
+		brief: "c",
+		scope: { kind: "host" as const, name: "" },
+	});
+	const look = (processes: ReturnType<typeof counters>[], total: number) => ({
+		sampledAt: 1,
+		monotonicMs: 1,
+		cpuCount: 1,
+		memTotalBytes: 1,
+		totalProcesses: total,
+		truncated: false,
+		processes,
+		details: [detail(1), detail(BOX_PROCS_MAX + 500), detail(999_999)],
+	});
+
+	test("one that fits is as it was", () => {
+		const small = { ...look([counters(1)], 1), details: [detail(1)] };
+		expect(cutBoxProcs(small)).toEqual(small);
+	});
+
+	test("the busiest stay, the rest are counted and the list says it is cut", () => {
+		const all = Array.from({ length: BOX_PROCS_MAX + 500 }, (_, i) =>
+			counters(i + 1),
+		);
+		const cut = cutBoxProcs(look(all, 2));
+		expect(cut.processes).toHaveLength(BOX_PROCS_MAX);
+		expect(cut.processes[0]?.pid).toBe(501);
+		expect(cut.processes.at(-1)?.pid).toBe(BOX_PROCS_MAX + 500);
+		expect(cut.truncated).toBe(true);
+		expect(cut.totalProcesses).toBe(BOX_PROCS_MAX + 500);
+		expect(cut.details.map((d) => d.pid)).toEqual([BOX_PROCS_MAX + 500]);
+	});
+
+	test("a pid is one process, and nothing is said of one that is not listed", () => {
+		const cut = cutBoxProcs({
+			...look([counters(1), counters(1, 9), counters(2)], 3),
+			details: [detail(1), detail(1), detail(2, 77), detail(3)],
+		});
+		expect(cut.processes.map((p) => [p.pid, p.ticks])).toEqual([
+			[1, 1],
+			[2, 2],
+		]);
+		expect(cut.details).toEqual([detail(1)]);
+		expect(cut.totalProcesses).toBe(3);
+		expect(cut.truncated).toBe(false);
 	});
 });

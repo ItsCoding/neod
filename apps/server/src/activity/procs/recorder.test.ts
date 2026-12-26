@@ -75,7 +75,13 @@ const container = (id: string): ProcessScope => ({
 const unit = (name: string): ProcessScope => ({ kind: "unit", name });
 
 function harness(
-	options: { diskBps?: number; rowMax?: number; shares?: string[] } = {},
+	options: {
+		diskBps?: number;
+		rowMax?: number;
+		shares?: string[];
+		maxRemembered?: number;
+		maxPerMinute?: number;
+	} = {},
 ) {
 	const db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
@@ -86,6 +92,8 @@ function harness(
 	const recorder = new ProcessRecorder({
 		store,
 		diskBps: () => options.diskBps ?? 0,
+		maxRemembered: options.maxRemembered,
+		maxPerMinute: options.maxPerMinute,
 		onError,
 	});
 
@@ -1290,5 +1298,41 @@ describe("a program that replaced itself", () => {
 		h.look({ bytes: { 100: { read: MIB } } });
 		for (let i = 0; i < 5; i += 1) h.look();
 		expect(h.users()).toMatchObject([{ program: "node", command: null }]);
+	});
+});
+
+// Processes that come and go without end, as a second box can say they do, must not fill the memory.
+describe("how many processes are remembered", () => {
+	it("in one minute is limited: the first to come stay", () => {
+		const h = harness({ maxPerMinute: 2 });
+		for (const [pid, name] of [
+			[1, "first"],
+			[2, "second"],
+			[3, "third"],
+		] as const)
+			h.add({ pid, name });
+		const all = { 1: { read: MIB }, 2: { read: MIB }, 3: { read: MIB } };
+		for (let i = 0; i < 7; i += 1) h.look({ bytes: all });
+		expect(h.users().map((u) => [u.program, u.processes])).toEqual([
+			["first", 1],
+			["second", 1],
+		]);
+	});
+
+	it("is limited, and the ones seen longest ago go first", () => {
+		const h = harness({ maxRemembered: 2 });
+		h.add({ pid: 1, name: "early" });
+		h.look({ bytes: { 1: { read: MIB } } });
+		h.procs.delete(1);
+		h.add({ pid: 2, name: "second" });
+		h.add({ pid: 3, name: "third" });
+		for (let i = 0; i < 5; i += 1)
+			h.look({ bytes: { 2: { read: MIB }, 3: { read: MIB } } });
+		h.look();
+		// nobody knows any more what process 1 was: the two seen since took its place
+		expect(h.users().map((u) => u.program)).not.toContain("early");
+		expect(h.users().map((u) => u.program)).toEqual(
+			expect.arrayContaining(["second", "third"]),
+		);
 	});
 });

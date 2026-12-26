@@ -13,6 +13,7 @@ import {
 	type ScopeSnapshot,
 } from "@neo/host";
 import {
+	BOX_PROCS_MAX,
 	type BoxContainer,
 	type BoxContainerStats,
 	type BoxDomainStats,
@@ -435,6 +436,17 @@ describe("the processes of a box", () => {
 		expect(got.processes.length).toBeGreaterThan(1000);
 		expect(got.processes.at(-1)?.pid).toBe(12_000);
 		expect(Buffer.byteLength(JSON.stringify(got))).toBeLessThan(900_000);
+	});
+
+	test("are no more than a server has, also when more would fit the line", async () => {
+		const some = Array.from({ length: 5000 }, (_, i) => counters(i + 1));
+		const { helper } = helperSaying(() => sample(some));
+		const box = await boxWith(mockDeps({ helper }));
+		const got = await box.connection.request("activity.procs", {
+			describe: [],
+		});
+		expect(got.processes).toHaveLength(BOX_PROCS_MAX);
+		expect(got).toMatchObject({ truncated: true, totalProcesses: 5000 });
 	});
 
 	test("odd characters in a name do not cost the whole list", async () => {

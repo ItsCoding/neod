@@ -7,9 +7,11 @@ import {
 	type ActivityBoxState,
 	type ActivityBoxView,
 	type AttentionItem,
+	BOX_PROCS_MAX,
 	type BoxActivityReading,
 	type BoxId,
 	compareRelease,
+	cutBoxProcs,
 	NeoError,
 	type ProcSampleResult,
 	type ProcSocketsResult,
@@ -359,6 +361,9 @@ export class BoxActivity {
 		});
 		const recorder = new ProcessRecorder({
 			store: new HistoryStore({ db, box: id, onError }),
+			// what a box says about its processes bounds what is kept of them
+			maxRemembered: 2 * BOX_PROCS_MAX,
+			maxPerMinute: 2 * BOX_PROCS_MAX,
 			diskBps: () => {
 				const host = service.snapshot()?.rows.find((r) => r.kind === "host");
 				return host ? host.ioReadBps + host.ioWriteBps : 0;
@@ -396,10 +401,13 @@ export class BoxActivity {
 			);
 		try {
 			const connection = this.#deps.boxes.connection(box);
+			// the box's agent cuts its list too; what the sampler does with one grows with its length
 			if (op === "proc.sample")
-				return await connection.request(
-					"activity.procs",
-					args as { describe: number[] },
+				return cutBoxProcs(
+					await connection.request(
+						"activity.procs",
+						args as { describe: number[] },
+					),
 				);
 			if (op === "proc.sockets")
 				return await connection.request(

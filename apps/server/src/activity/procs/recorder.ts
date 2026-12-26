@@ -3,6 +3,7 @@ import {
 	type HistoryNas,
 	type HolderCertainty,
 	PROC_BRIEF_CHARS,
+	PROC_SAMPLE_MAX,
 	PROC_USE_FILES_MAX,
 	PROCESS_HISTORY_BIGGEST,
 	PROCESS_HISTORY_HOLDERS,
@@ -46,6 +47,8 @@ const PRUNE_MS = 60 * MINUTE_MS;
 const MAX_LOOK_MS = 25_000;
 /** A process is remembered this long after its last look: the minute and the 35 s before it. */
 const REMEMBER_MS = 120_000;
+/** And no more processes than this, as the sampler; those of the newest look are always kept. */
+const REMEMBER_MAX = 2 * PROC_SAMPLE_MAX;
 /** A minute of which less was seen says too little: it is not written. */
 const MIN_SECONDS = 10;
 /** What a row keeps at most: characters of one path, bytes of its `nas` as stored. Its command is the helper's `brief`. */
@@ -61,6 +64,10 @@ export interface RecorderDeps {
 	store: Pick<HistoryStore, "write" | "prune">;
 	/** What the server's own drives read and write now, in bytes a second; 0 when not known. */
 	diskBps?: () => number;
+	/** Default `REMEMBER_MAX`; less for a second box, whose processes are what it says they are. */
+	maxRemembered?: number;
+	/** The most processes one minute adds up, the first to come; default `REMEMBER_MAX`. Less for a second box. */
+	maxPerMinute?: number;
 	onError?: (error: unknown) => void;
 }
 
@@ -195,8 +202,12 @@ export class ProcessRecorder {
 		minute.groups = tick.groups;
 
 		const ids: string[] = [];
+		const perMinute = this.#deps.maxPerMinute ?? REMEMBER_MAX;
 		for (const change of entry.changes ?? []) {
 			const id = processId(change.pid, change.startTime);
+			// processes that come and go without end: the minute holds so many, and the rest are not added up
+			if (minute.processes.size >= perMinute && !minute.processes.has(id))
+				continue;
 			ids.push(id);
 			this.#see(id, change.pid, change.startTime, tick);
 			const used = this.#used(minute, id);
@@ -225,8 +236,13 @@ export class ProcessRecorder {
 			this.#addNetwork(minute, tick, ms / 1000);
 		this.#addSockets(minute, tick);
 
-		for (const [id, seen] of this.#seen)
-			if (entry.at - seen.at > REMEMBER_MS) this.#seen.delete(id);
+		// in the order of the last sighting: the first that stays ends the search
+		const max = this.#deps.maxRemembered ?? REMEMBER_MAX;
+		for (const [id, seen] of this.#seen) {
+			if (seen.at === entry.at) break;
+			if (entry.at - seen.at <= REMEMBER_MS && this.#seen.size <= max) break;
+			this.#seen.delete(id);
+		}
 	}
 
 	#see(id: string, pid: number, startTime: number, tick: SamplerTick): void {
@@ -234,9 +250,12 @@ export class ProcessRecorder {
 		let last = this.#seen.get(id);
 		// it replaced itself with another program: nothing of before is its own
 		if (last && last.who.comm !== who.comm) last = undefined;
+		// set anew below, so that the map stays in the order of the last sighting
+		this.#seen.delete(id);
 		// what is known of a described process is not given up for less
 		if (last?.who.described && !who.described) {
 			last.at = tick.entry.at;
+			this.#seen.set(id, last);
 			return;
 		}
 		const details = tick.details(pid, startTime);
@@ -330,8 +349,9 @@ export class ProcessRecorder {
 		const memberOf = (pid: number, startTime: number): Identity => {
 			const id = processId(pid, startTime);
 			let who = known.get(id) ?? this.#seen.get(id)?.who;
-			// described only now, with the look after
-			if (!who?.described) {
+			// described only now, with the look after. Without details there is nothing new to learn, and there may be
+			// thousands of processes nobody has described.
+			if (!who || (!who.described && next.details(pid, startTime))) {
 				const later = next.identify(pid, startTime);
 				if (later.described || !who) who = later;
 			}
@@ -340,6 +360,7 @@ export class ProcessRecorder {
 		};
 		const read = this.#windows.read(minute.groups, memberOf, {
 			since: minute.since,
+			sums: false,
 		});
 		if (!read) return;
 		const judgements = judge(read.window);
@@ -382,7 +403,17 @@ export class ProcessRecorder {
 		const rows = new Map<string, Row>();
 		/** By the program key the judgement names holders with, and the files the helper left out. */
 		const programs = new Map<string, { row: Row; more: Map<string, number> }>();
-		const member = (id: string) => {
+		/** Worked out once a process: it is asked for again for every look the process was in. */
+		const members = new Map<string, ReturnType<typeof place>>();
+		const member = (id: string): ReturnType<typeof place> => {
+			let found = members.get(id);
+			if (!found) {
+				found = place(id);
+				members.set(id, found);
+			}
+			return found;
+		};
+		const place = (id: string) => {
 			const [pid, startTime] = id.split(":").map(Number) as [number, number];
 			const who = memberOf(pid, startTime);
 			const key = rowKey(who);
