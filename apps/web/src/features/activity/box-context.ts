@@ -27,6 +27,22 @@ export const boxInput = (box: BoxId): { box?: BoxId } =>
 export const activityHref = (tab: string, box: BoxId): string =>
 	`${tab === "overview" ? "/activity" : `/activity/${tab}`}${box === "local" ? "" : `?box=${box}`}`;
 
+/**
+ * A link from outside Activity (Home, the menu bar, an Attention item). Activity stays open in the background with the
+ * computer last chosen in it, and an address that names none is filled in with that one; so an address of Activity gets
+ * this server's name here, which the page takes out again. Every other address, and one that names a computer, as it is.
+ */
+export function fromOutside(href: string): string {
+	const [path = "", query] = href.split("?", 2);
+	const [, app, tab, segment] = path.split("/");
+	if (app !== "activity") return href;
+	const rest = query === undefined ? "" : `?${query}`;
+	// Disk use has the computer in its path
+	if (tab === "use") return segment ? href : `/activity/use/local${rest}`;
+	if (new URLSearchParams(query).has("box")) return href;
+	return `${path}${rest ? `${rest}&` : "?"}box=local`;
+}
+
 /** The distance of two saved points of a range, in the server's tiers. */
 const STEP_MS: Record<ActivityRange, number> = {
 	"15m": 60_000,

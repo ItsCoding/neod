@@ -9,5 +9,5 @@ export const diskIoTile: TileDef = {
 	sizes: ["1x1", "2x1", "2x2"],
 	defaultSize: "1x1",
 	component: ({ size }) => <MetricTile metric="disk-io" size={size} />,
-	open: () => "/activity/hardware",
+	open: () => "/activity/hardware?box=local",
 };

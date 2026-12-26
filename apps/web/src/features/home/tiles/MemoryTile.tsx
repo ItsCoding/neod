@@ -9,5 +9,5 @@ export const memoryTile: TileDef = {
 	sizes: ["1x1", "2x1", "2x2"],
 	defaultSize: "1x1",
 	component: ({ size }) => <MetricTile metric="memory" size={size} />,
-	open: () => "/activity/processes",
+	open: () => "/activity/processes?box=local",
 };

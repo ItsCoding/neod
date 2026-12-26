@@ -10,6 +10,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { fromOutside } from "@/features/activity/box-context";
 import { useItems } from "@/features/backups/queries";
 import { RunAllDialog } from "@/features/backups/shell/dialogs";
 import { refreshAfterCheckStart } from "@/features/maintenance/queries";
@@ -104,7 +105,7 @@ function ActionButton({ action }: { action: QuickAction }) {
 	if (action.type === "open")
 		return (
 			<Button size="sm" variant="secondary" icon={actionIcon(action)} asChild>
-				<NavLink href={action.href}>{action.label}</NavLink>
+				<NavLink href={fromOutside(action.href)}>{action.label}</NavLink>
 			</Button>
 		);
 	if (action.type === "wake") return <WakeButton action={action} />;

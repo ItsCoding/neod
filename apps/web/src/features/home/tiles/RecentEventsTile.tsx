@@ -30,7 +30,7 @@ export function eventHref(e: ActivityEvent): string {
 		case "vm":
 			return "/machines";
 		default:
-			return "/activity";
+			return "/activity?box=local";
 	}
 }
 
@@ -78,7 +78,7 @@ function EventsBody({ size }: { size: string }) {
 			)}
 			{rows.length > limit ? (
 				<p className="hm-more">
-					<NavLink href="/activity">View all</NavLink>
+					<NavLink href="/activity?box=local">View all</NavLink>
 				</p>
 			) : null}
 		</div>
@@ -94,5 +94,5 @@ export const recentEventsTile: TileDef = {
 	defaultSize: "2x1",
 	feature: "activity",
 	component: ({ size }) => <EventsBody size={size} />,
-	open: () => "/activity",
+	open: () => "/activity?box=local",
 };

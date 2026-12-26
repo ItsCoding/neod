@@ -18,7 +18,7 @@ function HardwareBody({ size }: { size: TileSize }) {
 				icon="gauge"
 				title="Hardware"
 				text="The hardware readings do not answer."
-				href="/activity/hardware"
+				href="/activity/hardware?box=local"
 				linkLabel="Open Hardware"
 			/>
 		) : (
@@ -82,5 +82,5 @@ export const hardwareTile: TileDef = {
 	feature: "activity",
 	featureOff: "Needs the Activity app, which is off on this host.",
 	component: ({ size }) => <HardwareBody size={size} />,
-	open: () => "/activity/hardware",
+	open: () => "/activity/hardware?box=local",
 };

@@ -45,7 +45,7 @@ function TopProcessesBody({ size }: { size: TileSize }) {
 				icon="cpu"
 				title="Top processes"
 				text={state.unavailable}
-				href="/activity/processes"
+				href="/activity/processes?box=local"
 				linkLabel="Open Processes"
 			/>
 		);
@@ -66,7 +66,7 @@ function TopProcessesBody({ size }: { size: TileSize }) {
 				<ul className="hm-list hm-procs">
 					{shown.map((p) => (
 						<li key={p.pid}>
-							<RowLink href="/activity/processes">
+							<RowLink href="/activity/processes?box=local">
 								<span className="hm-rn" title={p.command}>
 									{p.name}
 									{wide && p.scope.kind !== "host" ? (
@@ -99,5 +99,5 @@ export const topProcessesTile: TileDef = {
 	feature: "activity",
 	featureOff: "Needs the Activity app, which is off on this host.",
 	component: ({ size }) => <TopProcessesBody size={size} />,
-	open: () => "/activity/processes",
+	open: () => "/activity/processes?box=local",
 };

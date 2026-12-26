@@ -66,16 +66,16 @@ describe("the base tiles", () => {
 	it("each tile opens its app at the right screen", () => {
 		const open = (kind: Parameters<typeof tileDef>[0]) =>
 			tileDef(kind)?.open(undefined);
-		expect(open("cpu")).toBe("/activity/processes");
-		expect(open("memory")).toBe("/activity/processes");
-		expect(open("disk-io")).toBe("/activity/hardware");
+		expect(open("cpu")).toBe("/activity/processes?box=local");
+		expect(open("memory")).toBe("/activity/processes?box=local");
+		expect(open("disk-io")).toBe("/activity/hardware?box=local");
 		expect(open("network")).toBe("/network/traffic");
 		expect(open("machines")).toBe("/machines");
 		expect(open("stacks")).toBe("/docker");
 		expect(open("backups")).toBe("/backups");
 		expect(open("disks")).toBe("/disk");
 		expect(open("reachability")).toBe("/settings/names");
-		expect(open("recent-events")).toBe("/activity");
+		expect(open("recent-events")).toBe("/activity?box=local");
 	});
 
 	it("the sizes follow the spec: the load tiles 1x1, 2x1, 2x2; Disks 2x1 first; Recent events 2x1 first", () => {
@@ -217,6 +217,6 @@ describe("tile content rules", () => {
 		expect(eventHref(e({ kind: "upgrade" }))).toBe("/maintenance");
 		expect(eventHref(e({ kind: "backup" }))).toBe("/backups");
 		expect(eventHref(e({ kind: "vm" }))).toBe("/machines");
-		expect(eventHref(e({ kind: "outage" }))).toBe("/activity");
+		expect(eventHref(e({ kind: "outage" }))).toBe("/activity?box=local");
 	});
 });

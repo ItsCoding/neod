@@ -2,6 +2,7 @@ import type { AttentionItem } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
+import { fromOutside } from "@/features/activity/box-context";
 import { useFeatureIds } from "@/features/machines/detail/queries";
 import { meQueryKey } from "@/lib/session";
 import { useSharedSubscription } from "@/lib/shared-subscription";
@@ -73,7 +74,8 @@ export function useAttentionState(options?: { enabled?: boolean }): {
  */
 export function attentionHref(item: AttentionItem): string | null {
 	const { href } = item;
-	if (!href?.startsWith("/stacks/")) return href;
+	// one that points into Activity without a box means this server
+	if (!href?.startsWith("/stacks/")) return href && fromOutside(href);
 	const name = href.slice("/stacks/".length);
 	if (item.id.startsWith("stack-crashloop:")) return `/docker/${name}/logs`;
 	if (item.id.startsWith("stack-deploy-failed:"))

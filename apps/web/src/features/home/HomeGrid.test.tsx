@@ -456,7 +456,7 @@ describe("the Overview grid in edit mode", () => {
 		renderHome();
 		await screen.findByRole("region", { name: "Disks" });
 		const open = within(region("CPU")).getByRole("link", { name: "Open CPU" });
-		expect(open.getAttribute("href")).toBe("/activity/processes");
+		expect(open.getAttribute("href")).toBe("/activity/processes?box=local");
 		expect(
 			within(region("Disks"))
 				.getByRole("link", { name: "Open Disks" })

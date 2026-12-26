@@ -141,9 +141,9 @@ describe("every registered tile", () => {
 	it("opens the page of the spec table (a tile of buttons or a clock opens nothing of its own)", () => {
 		const open = (kind: (typeof GALLERY_TILE_KINDS)[number], config?: never) =>
 			tileDef(kind)?.open(config);
-		expect(open("top-processes")).toBe("/activity/processes");
-		expect(open("top-containers")).toBe("/activity/containers");
-		expect(open("hardware")).toBe("/activity/hardware");
+		expect(open("top-processes")).toBe("/activity/processes?box=local");
+		expect(open("top-containers")).toBe("/activity/containers?box=local");
+		expect(open("hardware")).toBe("/activity/hardware?box=local");
 		expect(open("speed-test")).toBe("/network/speed");
 		expect(open("network-devices")).toBe("/network/devices");
 		expect(open("updates")).toBe("/maintenance");

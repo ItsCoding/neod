@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/mock-server.ts";
-import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { appFrame, gotoApp, openFromDock } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
 // Activity of the second box on the mock host (`NEO_MOCK_BOX=1`: a second box "box-2" whose agent runs in the same
@@ -150,6 +150,43 @@ test.describe("a second box", () => {
 		await expect(activity.getByText("Load", { exact: true })).toBeVisible(
 			FIRST_ROUND,
 		);
+	});
+
+	test("a tile about this server opens this server, with Activity still open on the box", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/activity");
+		const activity = appFrame(page, "activity");
+		const boxes = activity.getByRole("group", { name: "Box" });
+		await expect(boxes.getByRole("button")).toHaveCount(2, FIRST_ROUND);
+		const here = boxes.getByRole("button").first();
+		const second = boxes.getByRole("button", { name: "box-2" });
+
+		// to Home through the dock, so that Activity stays open behind it; twice, as the choice is made anew in between
+		for (let time = 0; time < 2; time += 1) {
+			await second.click();
+			await expect(second).toHaveAttribute("aria-pressed", "true");
+			if (test.info().project.name === "phone") {
+				// the recent apps take the dock's places: Home is found in the library
+				await openFromDock(page, "All apps");
+				await page
+					.getByRole("region", { name: "neod" })
+					.getByRole("button", { name: "Overview" })
+					.click();
+			} else
+				await page
+					.getByRole("toolbar", { name: "Dock" })
+					.getByRole("button", { name: /^Overview/ })
+					.click();
+			await appFrame(page, "home")
+				.getByRole("link", { name: "Open CPU" })
+				.click();
+			await expect(page).toHaveURL(/\/activity\/processes$/);
+			await expect(here).toHaveAttribute("aria-pressed", "true");
+			await expect(second).toHaveAttribute("aria-pressed", "false");
+		}
 	});
 
 	test("has a row of its own on Home, which opens its Activity", async ({

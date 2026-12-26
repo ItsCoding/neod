@@ -11,9 +11,11 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
+import { tileDef } from "@/features/home/tiles/registry";
 import { mockViewport } from "@/test/media";
 import { ActivityPage } from "./ActivityPage";
 import { resetBoxChoice } from "./box-choice";
+import { fromOutside } from "./box-context";
 import { BOX, HERE, SECOND } from "./box-test-support";
 import { resetHardwareBuffer } from "./hardware/useHardware";
 
@@ -131,13 +133,38 @@ describe("the computer is in the address", () => {
 		["/activity/use", `/activity/use/${BOX}`],
 		["/activity/use?range=7", `/activity/use/${BOX}?range=7`],
 	])(
-		"is written into %s when a link without it is followed",
+		"is written into %s when a link inside Activity leaves it out",
 		async (to, then) => {
 			const { history } = open(`/activity?box=${BOX}`);
 			await chosen(/second-box/);
 			act(() => history.push(to));
 			await waitFor(() => expect(address(history)).toBe(then));
 			await chosen(/second-box/);
+		},
+	);
+
+	// Activity stays mounted in the background with its choice; a link from Home, the menu bar or Attention names its computer
+	// (`fromOutside`), and that wins over the choice, also a second time.
+	it.each([
+		["the CPU tile", () => tileDef("cpu")?.open(undefined)],
+		["the Disk I/O tile", () => tileDef("disk-io")?.open(undefined)],
+		["the Recent events tile", () => tileDef("recent-events")?.open(undefined)],
+		["a quick action", () => fromOutside("/activity")],
+		["Disk use", () => fromOutside("/activity/use")],
+	])(
+		"gives way to this server when %s is followed while the other computer is chosen",
+		async (_from, link) => {
+			const href = link() as string;
+			const tidied = href.replace("?box=local", "");
+			const { history } = open(`/activity?box=${BOX}`);
+			await chosen(/second-box/);
+			for (let time = 0; time < 2; time += 1) {
+				act(() => history.push(href));
+				await chosen(/neo-host/);
+				await waitFor(() => expect(address(history)).toBe(tidied));
+				await userEvent.click(await chip(/second-box/));
+				await chosen(/second-box/);
+			}
 		},
 	);
 

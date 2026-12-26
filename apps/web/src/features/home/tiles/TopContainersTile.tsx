@@ -33,7 +33,7 @@ function TopContainersBody({ size }: { size: TileSize }) {
 				<ul className="hm-list">
 					{shown.map((c) => (
 						<li key={c.key}>
-							<RowLink href={hrefOf(c) ?? "/activity/containers"}>
+							<RowLink href={hrefOf(c) ?? "/activity/containers?box=local"}>
 								<span className="hm-rn">
 									{c.name}
 									{wide && c.stack ? (
@@ -64,5 +64,5 @@ export const topContainersTile: TileDef = {
 	feature: "activity",
 	featureOff: "Needs the Activity app, which is off on this host.",
 	component: ({ size }) => <TopContainersBody size={size} />,
-	open: () => "/activity/containers",
+	open: () => "/activity/containers?box=local",
 };
