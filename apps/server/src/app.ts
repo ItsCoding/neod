@@ -243,6 +243,12 @@ import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
 import { headerLimit, PANEL_COOKIES } from "./header-limit.js";
+import {
+	cutSources,
+	HOLDING_TEXT,
+	holdJobs,
+	RestartGate,
+} from "./host-settings/gate.js";
 import type { HwcheckService } from "./hwcheck/service.js";
 import {
 	createHwcheck,
@@ -647,6 +653,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const hwcheckHolds = (): boolean => holdsThisBox(hwcheckService);
 	const hwcheckBlocks = (): string | null =>
 		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
+	// What a restart of neod would cut off, and the hold on new work while a change that ends in one is under way. The
+	// sources are added below, where the services exist.
+	const restartGate = deps.services?.restart ?? new RestartGate();
+	const restartHolds = (): string | null =>
+		restartGate.holding() ? HOLDING_TEXT : null;
+	holdJobs(restartGate, jobs);
 	// Machines: the cache and the op queue exist only when the owner switched them on; they talk to libvirt once ready.
 	const machinesOn = config.features.includes("machines");
 	const reservePercent = () => readStorageSettings(deps.db).reservePercent;
@@ -3773,6 +3785,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				}
 			: undefined,
 		override: deps.services?.drop,
+		held: restartHolds,
 		log: (message, detail) => app.log.error(detail, message),
 	});
 	// The hourly clean-up of Drop (expired guest items, stale uploads): one run at start, then every hour.
@@ -4108,6 +4121,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources,
 		guard,
 		jobs,
+		restart: restartGate,
 		machines,
 		moves,
 		uploads,
@@ -4230,6 +4244,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => assistant.start());
 		app.addHook("onClose", async () => assistant.stop());
 	}
+	for (const source of cutSources({
+		jobs,
+		boxes,
+		machines,
+		workers: [stacks, catalog, dockerServices?.images],
+		assistant: {
+			answering: () => (services.assistant?.activeChat() ?? null) !== null,
+		},
+		drop: drop.uploads,
+		hwcheck: hwcheckBlocks,
+	}))
+		restartGate.add(source);
 
 	app.addHook("onSend", async (request, reply) => {
 		const names = gateway?.names() ?? null;
@@ -4317,6 +4343,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			}
 			return reply.code(403).send({ error: "Forbidden" });
 		}
+	});
+
+	// While neod is about to restart nothing that changes starts outside tRPC either (uploads, MCP); tRPC calls are judged by
+	// their own middleware. An upload only lives while its request does, so it is counted for what asks whether a restart
+	// would cut something off.
+	app.addHook("onRequest", async (request, reply) => {
+		if (SAFE_METHODS.has(request.method)) return;
+		const path = request.url.split("?")[0] ?? "";
+		if (path.startsWith("/trpc/")) return;
+		if (restartGate.holding())
+			return reply.code(503).send({ error: HOLDING_TEXT });
+		if (path !== FILES.UPLOAD_PATH) return;
+		const done = restartGate.track(
+			"A file is being uploaded. Wait until that is done.",
+		);
+		reply.raw.once("close", done);
 	});
 
 	// The network access policy for everything that is not a tRPC call: the HTTP routes under /api, /download and /upload and the

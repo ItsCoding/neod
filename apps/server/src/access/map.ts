@@ -38,6 +38,12 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["passkeys", "settings"],
 	["health", "open"],
 	["host.info", "open"],
+	// Settings > Date, time & name: the rest of `host` is a setting of the server.
+	["host.time", "settings"],
+	["host.timezones", "settings"],
+	["host.timezone", "settings"],
+	["host.ntp", "settings"],
+	["host.name", "settings"],
 	["features.list", "open"],
 	["desktop.prefs", "open"],
 	["home.layout", "open"],

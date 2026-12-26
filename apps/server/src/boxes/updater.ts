@@ -133,6 +133,11 @@ export class BoxUpdater {
 		return step === "sending" || step === "installing" || step === "waiting";
 	}
 
+	/** Whether any box is in the middle of an update. */
+	anyBusy(): boolean {
+		return [...this.entries.keys()].some((id) => this.busy(id));
+	}
+
 	/** Resolves when no run of this box is going on (tests, and a clean stop). */
 	async settled(id: string): Promise<void> {
 		await this.entries.get(id)?.run;

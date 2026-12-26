@@ -47,7 +47,8 @@ Mount names (`nas`, `private`, `movies`) never change; a share can also have a *
 
 The **box folder** is the folder of one box below neod's share. This host's folder is made from the host name
 (`Neo-Host.local` becomes `neo-host-local`; letters, digits and `-`, at most 31 characters, `box` when nothing is left) and is
-stored with the first save of the layout. A box that is renamed keeps its folder. Another box gets its folder once, when it is
+stored with the first save of the layout, or when this server is renamed (Settings > Date, time & name): the folder keeps the
+name it had. A box that is renamed keeps its folder. Another box gets its folder once, when it is
 adopted (`assignBoxFolder`), and no two boxes share one.
 
 ## The setting `storage.layout`

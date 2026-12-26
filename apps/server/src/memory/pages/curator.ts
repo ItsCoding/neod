@@ -21,7 +21,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { type Usage, usageFromMessage } from "../../assistant/usage.js";
-import { lastPlanned } from "../../backups/time.js";
+import { hostZone, lastPlanned } from "../../backups/time.js";
 import type { Db } from "../../db/open.js";
 import {
 	memoryPageCursor,
@@ -1052,7 +1052,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 			now,
 			deps.settings().at,
 			[],
-			deps.serverZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+			deps.serverZone ?? hostZone(),
 		);
 		if (planned === null || planned <= from) return false;
 		write(FROM_KEY, now);

@@ -11,6 +11,7 @@ import {
 	thinVersions,
 } from "@neo/shared";
 import { desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { hostZone } from "../backups/time.js";
 import type { Db } from "../db/open.js";
 import {
 	noteLastEdit,
@@ -116,8 +117,7 @@ export function createNoteVersions(deps: {
 	timeZone?: string;
 }): NoteVersions {
 	const { db, clock } = deps;
-	const timeZone =
-		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const timeZone = deps.timeZone ?? hostZone();
 	let cached: NotesVersionsSettings | undefined;
 	let thinning: Promise<number> | null = null;
 

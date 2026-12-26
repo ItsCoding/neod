@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { MemoryCheckItem, MemoryCheckKind, MemoryFact } from "@neo/shared";
 import { and, eq, isNull } from "drizzle-orm";
-import { lastPlanned } from "../../backups/time.js";
+import { hostZone, lastPlanned } from "../../backups/time.js";
 import type { Db } from "../../db/open.js";
 import {
 	memoryCheckItem,
@@ -330,7 +330,7 @@ export function createWeekly(
 				now,
 				deps.at(),
 				["mon"],
-				deps.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+				deps.zone ?? hostZone(),
 			);
 			const due = since !== null && planned !== null && planned > since;
 			if (due) run();

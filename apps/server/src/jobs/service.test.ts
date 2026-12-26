@@ -856,9 +856,12 @@ describe("JobService with a runner", () => {
 		const pending = service.start("iso.download", { name: "a.iso" });
 		await ticks();
 		await service.poll();
+		// a restart of neod now would leave the job without its unit
+		expect(service.cutByRestart()).toMatchObject([{ kind: "iso.download" }]);
 		starting.open();
 		const started = await pending;
 		expect(started.state).toBe("running");
+		expect(service.cutByRestart()).toEqual([]);
 		await service.poll();
 		expect(service.get(started.id)?.state).toBe("running");
 	});

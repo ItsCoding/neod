@@ -9,9 +9,12 @@ export type DropReason =
 	| "checksum"
 	| "not-found"
 	| "incomplete"
-	| "forbidden";
+	| "forbidden"
+	/** neod is about to restart: nothing new is taken for a moment. */
+	| "busy";
 
 const STATUS: Record<DropReason, number> = {
+	busy: 503,
 	"bad-input": 400,
 	quota: 413,
 	"too-large": 413,
@@ -23,6 +26,7 @@ const STATUS: Record<DropReason, number> = {
 };
 
 const CODE: Record<DropReason, NeoErrorCode> = {
+	busy: "UNAVAILABLE",
 	"bad-input": "INVALID",
 	quota: "INVALID",
 	"too-large": "INVALID",

@@ -10,6 +10,7 @@ import {
 	thinVersions,
 } from "@neo/shared";
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { hostZone } from "../backups/time.js";
 import type { Db } from "../db/open.js";
 import { noteDatabaseVersion, setting } from "../db/schema.js";
 import { canonicalContent, FIRST_VERSIONS } from "./versions.js";
@@ -117,8 +118,7 @@ export function createDbVersions(deps: {
 	timeZone?: string;
 }): DbVersions {
 	const { db, clock, settings } = deps;
-	const timeZone =
-		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const timeZone = deps.timeZone ?? hostZone();
 
 	const newest = (databaseId: string) =>
 		db

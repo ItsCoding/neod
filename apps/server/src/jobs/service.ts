@@ -336,6 +336,22 @@ export class JobService {
 		return this.store.activeRows().map((row) => row.id);
 	}
 
+	/**
+	 * The active jobs that a restart of neod must not meet: those that run inside this process or are just being started
+	 * (the others run in units of their own, or on a box, and go on), and any restore, wherever it runs.
+	 */
+	cutByRestart(): { kind: string; target: string | null }[] {
+		return this.store
+			.activeRows()
+			.filter(
+				(row) =>
+					row.kind.endsWith(".restore") ||
+					(row.remote === null &&
+						(row.runner !== "runner" || this.starting.has(row.id))),
+			)
+			.map((row) => ({ kind: row.kind, target: row.target }));
+	}
+
 	/** The directory of a job (`<root>/<id>`): where the server hands a job a secret as a file. */
 	dirOf(id: string): string {
 		return jobDir(this.opts.root, id);

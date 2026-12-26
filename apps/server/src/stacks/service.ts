@@ -681,6 +681,11 @@ export class StackService {
 		}
 	}
 
+	/** A stack an operation is under way on (running or waiting for its turn), if there is one. */
+	busyWith(): string | null {
+		return this.queue.active();
+	}
+
 	async start(): Promise<void> {
 		this.stopped = false;
 		this.store.scrubStoredKeys();

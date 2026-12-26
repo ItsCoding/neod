@@ -525,6 +525,13 @@ export class MachineService {
 		);
 	}
 
+	/** A machine an operation is under way on (running, held, being created or waited for), if there is one. */
+	busyWith(): string | null {
+		for (const names of [this.holds, this.waits, this.reserved])
+			for (const name of names.keys()) return name;
+		return this.queue.active();
+	}
+
 	// ---- internals ----
 
 	private busyOf(name: string): Busy | null {

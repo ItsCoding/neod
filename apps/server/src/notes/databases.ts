@@ -85,6 +85,7 @@ import {
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import * as Y from "yjs";
+import { hostZone } from "../backups/time.js";
 import type { Db } from "../db/open.js";
 import {
 	note,
@@ -490,8 +491,7 @@ export function createNoteDatabases(deps: {
 	reminders?: Pick<Reminders, "follow">;
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
-	const timeZone =
-		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const timeZone = deps.timeZone ?? hostZone();
 	const versions = deps.versions ?? createNoteVersions({ db, clock });
 	const changeLists = createDbChanges({ db, clock });
 	const kept = createDbVersions({

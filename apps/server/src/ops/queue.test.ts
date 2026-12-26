@@ -109,6 +109,19 @@ describe("OpQueue", () => {
 		expect(q.busy("m")).toBeNull();
 	});
 
+	test("says which key has something running or waiting, from the call on", async () => {
+		const q = queue();
+		expect(q.active()).toBeNull();
+		const hold = gate();
+		const first = q.run("m", "a", "start", () => hold.promise);
+		const second = q.run("m", "b", "stop", async () => {});
+		expect(q.active()).toBe("m");
+		hold.open();
+		await Promise.all([first, second]);
+		await new Promise((done) => setImmediate(done));
+		expect(q.active()).toBeNull();
+	});
+
 	test("onChange fires when an op starts and when it ends", async () => {
 		const seen: string[] = [];
 		const q = queue({

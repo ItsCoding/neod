@@ -240,6 +240,8 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"home.layout.get",
 	"home.noteText",
 	"host.info",
+	"host.time.get",
+	"host.timezones",
 	"hwcheck.compare",
 	"hwcheck.get",
 	"hwcheck.history",

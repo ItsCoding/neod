@@ -58,6 +58,8 @@ export interface DropUploadsDeps {
 	inlineCommitBytes?: number;
 	/** Where a step that fails in the background says so (nothing in the background may throw). */
 	log?: (message: string, detail?: Record<string, unknown>) => void;
+	/** Why nothing new is taken right now (neod is about to restart), or null. */
+	held?: () => string | null;
 }
 
 const FILES = "files";
@@ -120,6 +122,7 @@ export class DropUploads {
 		who: Who,
 		admit?: () => void,
 	): Promise<{ id: string; chunkBytes: number }> {
+		this.takesNew();
 		const parsed = UploadBeginInput.safeParse(input);
 		if (!parsed.success) {
 			throw new DropError("bad-input", "That upload is not valid");
@@ -166,6 +169,7 @@ export class DropUploads {
 		body: AsyncIterable<Uint8Array>,
 		sha256: string,
 	): Promise<{ received: number }> {
+		this.takesNew();
 		const row = this.open(id, owner);
 		const fail = (reason: "offset" | "too-large" | "checksum", text: string) =>
 			new DropError(reason, text, { received: row.received });
@@ -255,6 +259,7 @@ export class DropUploads {
 			expiresAt?: number | null;
 		},
 	): Promise<DropItemView> {
+		this.takesNew();
 		const name = normaliseName(sanitiseName(input.name));
 		const id = newDropId();
 		{
@@ -339,6 +344,7 @@ export class DropUploads {
 		expiresAt: number | null,
 		options: CommitOptions = {},
 	): Promise<DropItemView> {
+		this.takesNew();
 		const row = this.prepareCommit(id, owner);
 		try {
 			return await this.finishCommit(
@@ -465,6 +471,7 @@ export class DropUploads {
 			if (job.state === "committing") return { state: "committing" };
 			this.jobs.delete(id);
 		}
+		this.takesNew();
 		const row = this.prepareCommit(id, owner);
 		let remote: boolean;
 		try {
@@ -540,6 +547,11 @@ export class DropUploads {
 		}
 		const row = this.open(id, owner);
 		return { state: "open", received: row.received };
+	}
+
+	/** A chunk is being received, or an upload is being finished or moved: a restart would cut it off. */
+	underWay(): boolean {
+		return this.busy.size > 0;
 	}
 
 	/** Whether `itemId` is the folder of a move to the NAS that is still running (the clean-up must leave it alone). */
@@ -832,6 +844,12 @@ export class DropUploads {
 	 * The check and the insert of an upload's reservation: the open uploads of the owner, the room in the quota, the row. No
 	 * `await` anywhere in it (better-sqlite3 is synchronous), so two calls can never both see the room that one of them takes.
 	 */
+	/** Throws while nothing new is taken. */
+	private takesNew(): void {
+		const why = this.deps.held?.();
+		if (why) throw new DropError("busy", why);
+	}
+
 	private reserve(
 		owner: string,
 		who: Who,

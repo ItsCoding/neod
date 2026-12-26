@@ -286,6 +286,11 @@ export class ImageService {
 		});
 	}
 
+	/** What an image operation of this service is under way on, if one is. */
+	busyWith(): string | null {
+		return this.queue.active();
+	}
+
 	async checkUpdates(): Promise<ImageInfo[]> {
 		await this.h.updates.checkAll({ manual: true });
 		return this.list();

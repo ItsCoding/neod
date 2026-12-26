@@ -1,7 +1,51 @@
-import { describe, expect, test } from "vitest";
-import { lastPlanned, nextPlanned, zonedParts, zonedToUtc } from "./time.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+	hostZone,
+	lastPlanned,
+	nextPlanned,
+	zonedParts,
+	zonedToUtc,
+} from "./time.js";
 
 const Z = "Europe/Berlin";
+
+describe("the host's zone", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	// a zone set by hand that times cannot be computed in: the schedulers go on, in UTC
+	test.each(["Etc/Unknown", ""])("%j counts as UTC", (timeZone) => {
+		const resolved = new Intl.DateTimeFormat().resolvedOptions();
+		vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
+			...resolved,
+			timeZone,
+		});
+		expect(hostZone()).toBe("UTC");
+	});
+});
+
+test("no other server code reads the system's zone: one Node cannot compute with must not reach Intl", () => {
+	const src = fileURLToPath(new URL("..", import.meta.url));
+	const raw = readdirSync(src, { recursive: true, encoding: "utf8" })
+		.filter(
+			(file) =>
+				file.endsWith(".ts") &&
+				!file.endsWith(".test.ts") &&
+				// the one place; and the Claude Code mod, which runs on the computer Claude runs on
+				file !== join("backups", "time.ts") &&
+				!file.startsWith("claude-view"),
+		)
+		.filter((file) =>
+			/resolvedOptions\(\)\s*\.timeZone/.test(
+				readFileSync(join(src, file), "utf8"),
+			),
+		);
+	expect(raw).toEqual([]);
+});
 
 describe("wall clock in the host zone", () => {
 	test("converts both ways on a normal day", () => {

@@ -75,6 +75,7 @@ import type { GatewayDeps, GatewayService } from "./gateway/service.js";
 import type { GitExec } from "./git/git.js";
 import type { GitStacks } from "./git/service.js";
 import type { GitSourceDeps } from "./git/source.js";
+import type { RestartGate } from "./host-settings/gate.js";
 import type { HwcheckService } from "./hwcheck/service.js";
 import { ingressOf, tunnelGateOf } from "./ingress/mark.js";
 import type { NasRules, NasService } from "./iso/nas.js";
@@ -161,6 +162,8 @@ export function useSecureCookie(
  */
 export interface AppServices {
 	jobs: JobService;
+	/** What a restart of neod would cut off, and whether new work is held back for one. Always present in the app. */
+	restart?: RestartGate;
 	/** What is open and follows the access policy (`access/follow.ts`). Always present in the app; tests may leave it out. */
 	follow?: Follow;
 	/** The network access policy at run time: the network classifier. Always present in the app; tests may leave it out. */

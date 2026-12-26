@@ -8,6 +8,7 @@ import {
 	assignBoxFolder,
 	clearShareRoles,
 	LAYOUT_KEY,
+	pinLocalBoxFolder,
 	readLayout,
 	saveLayout,
 	writeLayout,
@@ -170,6 +171,49 @@ describe("assignBoxFolder", () => {
 		expect(() => assignBoxFolder(db, "../x", "neo-host", 1, host)).toThrow(
 			NeoError,
 		);
+	});
+});
+
+describe("pinLocalBoxFolder (before the host is renamed)", () => {
+	const renamed = () => "attic";
+
+	test("keeps the folder of the old name, on a host that never saved a layout", () => {
+		pinLocalBoxFolder(db, host, 5);
+		expect(readLayout(db, renamed).boxFolders.local).toBe("neo-host-local");
+		expect(readLayout(db, renamed).neoShare).toBeNull();
+	});
+
+	test("adds only the folder to a saved layout", () => {
+		writeLayout(
+			db,
+			{ ...base, neoShare: "nas", labels: { nas: "Big" } },
+			["nas"],
+			1,
+		);
+		pinLocalBoxFolder(db, host, 5);
+		expect(readLayout(db, renamed)).toEqual({
+			...base,
+			neoShare: "nas",
+			labels: { nas: "Big" },
+			boxFolders: { local: "neo-host-local" },
+		});
+	});
+
+	test("leaves a stored folder as it is", () => {
+		writeLayout(db, { ...base, boxFolders: { local: "kept" } }, [], 1);
+		pinLocalBoxFolder(db, host, 5);
+		expect(stored()?.updatedAt).toBe(1);
+		expect(readLayout(db, renamed).boxFolders.local).toBe("kept");
+	});
+
+	test("refuses rather than writing over a row that is not a layout", () => {
+		db.insert(setting)
+			.values({ key: LAYOUT_KEY, value: { v: 9 }, updatedAt: 1 })
+			.run();
+		expect(() => pinLocalBoxFolder(db, host, 5)).toThrowError(
+			expect.objectContaining({ code: "CONFLICT" }),
+		);
+		expect(stored()?.value).toEqual({ v: 9 });
 	});
 });
 

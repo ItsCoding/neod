@@ -345,6 +345,12 @@ export class BoxService {
 		return this.adoption.start(input, origin);
 	}
 
+	/** What is under way for a box that a restart of neod would cut into, or null. */
+	underWay(): "setup" | "update" | null {
+		if (this.adoption.pending()) return "setup";
+		return this.updater?.anyBusy() ? "update" : null;
+	}
+
 	adoptionState(id: string): BoxAdoptionState {
 		return this.adoption.state(id);
 	}

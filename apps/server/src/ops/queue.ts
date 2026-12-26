@@ -43,6 +43,12 @@ export class OpQueue<Op extends string = MachineOp> {
 		return hit ? { op: hit.op, since: hit.since } : null;
 	}
 
+	/** A key with an operation running or waiting for its turn, if there is one. */
+	active(): string | null {
+		for (const key of this.tails.keys()) return key;
+		return null;
+	}
+
 	run<T>(key: string, opId: string, op: Op, fn: () => Promise<T>): Promise<T> {
 		const now = this.clock();
 		for (const [id, entry] of this.seen)

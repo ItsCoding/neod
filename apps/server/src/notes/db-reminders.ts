@@ -17,6 +17,7 @@ import {
 	reminderText,
 	remindKey,
 } from "@neo/shared";
+import { hostZone } from "../backups/time.js";
 import type { Db } from "../db/open.js";
 import type { NotifyEvent, NotifyService } from "../notify/service.js";
 import { createScheduler } from "../schedule/scheduler.js";
@@ -118,8 +119,7 @@ export function createReminders(deps: {
 	onError?: (what: string, error: unknown) => void;
 }): Reminders {
 	const { db, clock, notify } = deps;
-	const timeZone =
-		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const timeZone = deps.timeZone ?? hostZone();
 	const client = db.$client;
 	const store = createScheduleStore(db);
 	const scheduler = createScheduler({

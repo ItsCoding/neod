@@ -19,6 +19,7 @@ import { auditActor } from "./auth/audit.js";
 import type { Session } from "./auth/sessions.js";
 import type { Context } from "./context.js";
 import { type AllowOpening, openFirst } from "./gateway/routes.js";
+import { HOLDING_TEXT } from "./host-settings/gate.js";
 import { transportAllowed } from "./terminal/transport.js";
 
 const t = initTRPC.context<Context>().create({
@@ -67,8 +68,26 @@ const neoErrors = t.middleware(async ({ next }) => {
 	return result;
 });
 
+const FILES_RUNNING =
+	"A file is being copied, moved or unpacked. Wait until that is done.";
+
+// While neod is about to restart nothing new starts: reading and signing in go on. A file operation only lives while its
+// call does, so it is counted here for what asks whether a restart would cut something off.
+const restartGate = t.middleware(async ({ ctx, path, type, next }) => {
+	const gate = ctx.services?.restart;
+	if (!gate || type !== "mutation" || path.startsWith("auth.")) return next();
+	if (gate.holding()) throw new NeoError("CONFLICT", HOLDING_TEXT);
+	if (!path.startsWith("files.")) return next();
+	const done = gate.track(FILES_RUNNING);
+	try {
+		return await next();
+	} finally {
+		done();
+	}
+});
+
 /** For the few calls that run before sign-in (login, setup, me, health). Everything else uses `authedProcedure`. */
-export const procedure = t.procedure.use(neoErrors);
+export const procedure = t.procedure.use(neoErrors).use(restartGate);
 
 /**
  * Whether a session is still live. A browser session is a live row of the `session` table; the in-process session of an API token

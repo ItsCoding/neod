@@ -1,12 +1,15 @@
 import { createHost, createMockHelperHandle } from "@neo/host";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { knownDevice, sessionCookieOf } from "../../test/signin.js";
+import { tokenContext } from "../api-tokens/session.js";
 import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
+import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { LookStore } from "../look/store.js";
+import { appRouter } from "./index.js";
 
 const ORIGIN = "https://neo.test";
 const PASSWORD = "correct horse battery";
@@ -102,4 +105,45 @@ describe("host.info", () => {
 		const res = await app.inject({ method: "GET", url: "/trpc/host.info" });
 		expect(res.statusCode).toBe(401);
 	});
+});
+
+describe("who may change the time zone, the clock and the name", () => {
+	const call = vi.fn();
+	// only what stands before the handler: the session, and the helper that must never be asked
+	const base = {
+		deps: {
+			auth: { isActive: () => true, anyLive: () => true },
+			clock: () => T0,
+			host: { helper: { call } },
+		},
+		services: { apiTokens: { isActive: () => true, get: () => null } },
+		session: { id: "s1", ownerId: "owner1" },
+		csrf: { valid: () => true, token: () => "t" },
+		csrfHeader: "t",
+		ip: "127.0.0.1",
+	} as unknown as Context;
+	const changes = {
+		"host.timezone.set": (c: ReturnType<typeof appRouter.createCaller>) =>
+			c.host.timezone.set({ zone: "Asia/Tokyo" }),
+		"host.ntp.set": (c: ReturnType<typeof appRouter.createCaller>) =>
+			c.host.ntp.set({ enabled: false }),
+		"host.name.set": (c: ReturnType<typeof appRouter.createCaller>) =>
+			c.host.name.set({ name: "attic" }),
+	};
+	const callers: [string, Context, string][] = [
+		["an API token", tokenContext(base, { id: "t1", name: "ci" }), "FORBIDDEN"],
+		["the Assistant", { ...base, assistant: { chatId: "c1" } }, "FORBIDDEN"],
+		["a caller without a session", { ...base, session: null }, "UNAUTHORIZED"],
+	];
+
+	for (const [procedure, change] of Object.entries(changes))
+		test.each(callers)(
+			`${procedure} is refused to %s`,
+			async (_, context, code) => {
+				await expect(
+					change(appRouter.createCaller(context)),
+				).rejects.toMatchObject({ code });
+				expect(call).not.toHaveBeenCalled();
+			},
+		);
 });

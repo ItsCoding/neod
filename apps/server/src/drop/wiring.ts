@@ -21,6 +21,8 @@ export interface DropWiringDeps {
 	/** The NAS shares; absent when the storage feature is off (a NAS target is then UNAVAILABLE). */
 	storage?: Pick<StorageService, "ensureMounted" | "pathOf">;
 	clock: () => number;
+	/** Why no upload is taken right now (neod is about to restart), or null. */
+	held?: () => string | null;
 	/** Where the local Drop folder is (`NEO_DROP_DIR`, default `/var/lib/neo/drop`). */
 	root?: string;
 	/** Tests point this at a file that does (not) exist. */
@@ -80,6 +82,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			events,
 			clock: deps.clock,
 			log: deps.log,
+			held: deps.held,
 		});
 	const devices =
 		deps.override?.devices ??

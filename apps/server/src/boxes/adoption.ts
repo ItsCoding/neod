@@ -275,6 +275,15 @@ export class AdoptionService {
 			this.wrongProofs.delete(id);
 	}
 
+	/** Whether a setup is open (its command may run at any time) or a box is being admitted now. */
+	pending(): boolean {
+		const now = this.d.clock();
+		return (
+			this.working.size > 0 ||
+			this.d.store.adoptions().some((a) => open(a, now))
+		);
+	}
+
 	private openOrThrow(id: string): StoredAdoption {
 		const a = this.d.store.adoption(id);
 		// one answer for "never was", "ran out", "used" and "ended": nothing tells a stranger which

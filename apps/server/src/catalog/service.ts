@@ -214,6 +214,11 @@ export class CatalogService {
 		return true;
 	}
 
+	/** An app of the App Store that is being installed or changed, if one is. */
+	busyWith(): string | null {
+		return this.installs.active();
+	}
+
 	/** A refresh is running (the owner's or the daily one). */
 	get refreshing(): boolean {
 		return this.running !== null;

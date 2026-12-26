@@ -102,6 +102,30 @@ export function saveLayout(
 	);
 }
 
+/**
+ * Stores the folder of this host below the neo share when it is not stored yet, before the host is renamed: it is made from the
+ * host name, so a new name would move where the backups of this server are looked for. A row that is not a layout stays as it
+ * is, and the rename is refused rather than writing over it.
+ */
+export function pinLocalBoxFolder(
+	db: Db,
+	hostname: () => string,
+	now: number,
+): void {
+	const row = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, LAYOUT_KEY))
+		.get();
+	if (row && !StorageLayout.safeParse(row.value).success)
+		throw new NeoError(
+			"CONFLICT",
+			"The stored storage layout cannot be read, so the folder of this server's backups cannot be kept. Nothing was renamed.",
+		);
+	if (readStored(db).boxFolders.local !== undefined) return;
+	put(db, readLayout(db, hostname), now);
+}
+
 /** `base`, or `base-2`, `base-3`, ... within 31 characters, the first one not in `taken`. */
 function uniqueFolder(base: string, taken: string[]): string {
 	if (!taken.includes(base)) return base;

@@ -1171,7 +1171,7 @@ export function createService(deps: AssistantDeps) {
 		/** Stops the run and waits for it to be stored (the server shuts down). */
 		stopAll: (waitMs?: number) => slot.stopAll(waitMs),
 
-		/** Tells every chat that a run left: used by tests. */
+		/** The chat that has a run, if one has. */
 		activeChat: () => slot.current()?.chatId ?? null,
 	};
 }

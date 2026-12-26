@@ -1,4 +1,4 @@
-import type { Weekday } from "@neo/shared";
+import { isKnownZone, type Weekday } from "@neo/shared";
 
 // Wall-clock arithmetic in the host's time zone (times are stored as UTC epoch ms; D8 says 03:30 host time). Daylight
 // saving: a local time that does not exist (the hour skipped in spring) is moved forward by that hour, a local time that
@@ -122,9 +122,14 @@ export const nextPlanned = (
 	zone: string,
 ): number | null => at(now, time, days, zone, 1);
 
-/** The host's time zone (`TZ` or the system's). */
-export const hostZone = (): string =>
-	Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+/**
+ * The host's time zone (`TZ` or the system's). A zone set by hand that times cannot be computed in counts as UTC, so that
+ * the schedulers go on.
+ */
+export const hostZone = (): string => {
+	const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	return zone && isKnownZone(zone) ? zone : "UTC";
+};
 
 /** Starts of the local day, ISO week (Monday) and month of an instant, as keys. */
 export function bucketKeys(
