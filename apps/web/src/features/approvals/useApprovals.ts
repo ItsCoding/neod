@@ -64,12 +64,19 @@ export function useClosePushMessages(view: ApprovalsView | undefined): void {
 		if (!view || typeof navigator === "undefined") return;
 		const waiting = new Set(view.requests.map((r) => `${PUSH_TAG}${r.id}`));
 		void (async () => {
-			const registration = await navigator.serviceWorker
-				?.getRegistration("/")
-				.catch(() => undefined);
-			for (const shown of (await registration?.getNotifications?.()) ?? [])
-				if (shown.tag.startsWith(PUSH_TAG) && !waiting.has(shown.tag))
-					shown.close();
+			try {
+				const registration =
+					await navigator.serviceWorker?.getRegistration("/");
+				for (const shown of (await registration?.getNotifications?.()) ?? [])
+					if (shown.tag.startsWith(PUSH_TAG) && !waiting.has(shown.tag))
+						shown.close();
+			} catch (error) {
+				// a message that stays on the screen harms nothing
+				console.warn(
+					"closing the push message failed",
+					error instanceof Error ? error.name : "unknown",
+				);
+			}
 		})();
 	}, [view]);
 }

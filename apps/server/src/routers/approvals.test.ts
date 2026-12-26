@@ -521,6 +521,39 @@ describe("live updates", () => {
 		expect(ids((await next).value)).not.toContain("signin-browser-waiting");
 	}, 10_000);
 
+	test("a write that fails while needs attention looks by itself is logged, and ends nothing", async () => {
+		const t = await setup();
+		t.ask();
+		const controller = new AbortController();
+		const failed: string[] = [];
+		const ctx = t.context("lan", {
+			services: {
+				failure: (what: string, error: unknown) =>
+					failed.push(`${what}: ${(error as Error).name}`),
+			},
+		});
+		const stream = await appRouter
+			.createCaller(ctx, { signal: controller.signal })
+			.attention.watch();
+		const feed = stream[Symbol.asyncIterator]();
+		cleanup.push(async () => {
+			controller.abort();
+			await feed.return?.(undefined);
+		});
+		await feed.next();
+		const next = feed.next();
+		next.catch(() => {});
+		// the request runs out, and writing that down fails
+		t.db.$client.exec(
+			"create trigger full before update on login_request begin select raise(abort, 'database or disk is full'); end",
+		);
+		t.clock.now += 6 * MINUTE;
+		await expect
+			.poll(() => failed[0], { timeout: 6_000 })
+			.toBe("looking for the browsers that wait failed: SqliteError");
+		t.db.$client.exec("drop trigger full");
+	}, 10_000);
+
 	test("ends for a session whose device is revoked", async () => {
 		const t = await setup();
 		const controller = new AbortController();

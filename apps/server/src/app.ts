@@ -3953,6 +3953,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		icloud,
 		takeout,
 		notify,
+		failure: (what, error) =>
+			app.log.error(
+				{ name: error instanceof Error ? error.name : "unknown" },
+				what,
+			),
 		backupServers,
 		backupScheduler,
 		files: deps.files,

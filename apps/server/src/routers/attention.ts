@@ -90,7 +90,15 @@ export const attentionRouter = router({
 				// While a browser is listed, look for itself whether it still waits.
 				const look = listed
 					? setInterval(() => {
-							if (idsOf(waitingFor(ctx)) !== listed) onChange();
+							// Thrown inside a timer an error would end the server, and this read writes when a request has run out.
+							try {
+								if (idsOf(waitingFor(ctx)) !== listed) onChange();
+							} catch (error) {
+								ctx.services.failure?.(
+									"looking for the browsers that wait failed",
+									error,
+								);
+							}
 						}, BROWSER_POLL_MS)
 					: undefined;
 				await new Promise<void>((resolve) => {

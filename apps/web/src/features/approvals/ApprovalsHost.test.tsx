@@ -473,6 +473,29 @@ describe("push messages", () => {
 		expect(mocks.claim).not.toHaveBeenCalled();
 	});
 
+	it("logs by name alone when the messages cannot be read", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		vi.stubGlobal("navigator", {
+			userAgent: navigator.userAgent,
+			platform: navigator.platform,
+			serviceWorker: {
+				getRegistration: async () => ({
+					getNotifications: async () => {
+						throw new TypeError("a detail that stays here");
+					},
+				}),
+			},
+		});
+		show(view());
+		await waitFor(() =>
+			expect(warn).toHaveBeenCalledWith(
+				"closing the push message failed",
+				"TypeError",
+			),
+		);
+		warn.mockRestore();
+	});
+
 	it("takes the message of an answered browser off the screen, and no other", async () => {
 		const note = (tag: string) => ({ tag, close: vi.fn() });
 		const shown = [
