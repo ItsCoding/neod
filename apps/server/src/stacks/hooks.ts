@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { dockerEnv } from "@neo/host";
+import { HOOK_ARGV0 } from "../helper/proc-redact.js";
 
 /** The longest a pre- or post-deploy hook may run. */
 export const HOOK_TIMEOUT_MS = 10 * 60_000;
@@ -48,7 +49,8 @@ export function hookEnv(
  */
 export function runHook(script: string, ctx: HookContext): Promise<HookResult> {
 	return new Promise((resolve, reject) => {
-		const child = spawn("/bin/sh", ["-e", "-c", script], {
+		// the name after the script is how the process list knows a hook (`helper/proc-redact.ts`)
+		const child = spawn("/bin/sh", ["-e", "-c", script, HOOK_ARGV0], {
 			cwd: ctx.cwd,
 			env: hookEnv(ctx.stack, ctx.revision),
 			stdio: ["ignore", "pipe", "pipe"],

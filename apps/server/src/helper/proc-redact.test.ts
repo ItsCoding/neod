@@ -2,11 +2,46 @@ import { describe, expect, test } from "vitest";
 import {
 	briefCommandLine,
 	cleanText,
+	HOOK_ARGV0,
 	redactCommandLine,
 } from "./proc-redact.js";
 
 const R = "[redacted]";
 const show = (...args: string[]) => redactCommandLine(args);
+
+describe("what neod itself runs with a stored text", () => {
+	test("a build argument keeps its name and loses its value, whatever the name", () => {
+		expect(
+			show("docker", "build", "--build-arg", "GREETING=hello there", "."),
+		).toBe(`docker build --build-arg GREETING=${R} .`);
+		expect(show("docker", "build", "--build-arg=GREETING=hello", ".")).toBe(
+			`docker build --build-arg=GREETING=${R} .`,
+		);
+		// a name alone takes its value from the environment: nothing to hide
+		expect(show("docker", "build", "--build-arg", "GREETING", ".")).toBe(
+			"docker build --build-arg GREETING .",
+		);
+	});
+
+	test("a deploy hook's script is not shown", () => {
+		expect(
+			show(
+				"/bin/sh",
+				"-e",
+				"-c",
+				"curl https://example.com/hook/abc123",
+				HOOK_ARGV0,
+			),
+		).toBe(`/bin/sh -e -c ${R} ${HOOK_ARGV0}`);
+		// longer than what is looked at: the mark is read all the same
+		expect(show("/bin/sh", "-e", "-c", "x ".repeat(20_000), HOOK_ARGV0)).toBe(
+			`/bin/sh -e -c ${R} ${HOOK_ARGV0}`,
+		);
+		expect(show("/bin/sh", "-e", "-c", "echo plain")).toBe(
+			"/bin/sh -e -c echo plain",
+		);
+	});
+});
 
 describe("flags that name a secret", () => {
 	test.each([
