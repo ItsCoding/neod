@@ -1,6 +1,6 @@
 import { PRESET } from "@neo/shared";
 import { describe, expect, it } from "vitest";
-import { changesOf, type Draft, warningsOf } from "./changes";
+import { changesOf, type Draft, rebase, warningsOf } from "./changes";
 
 const draft = (): Draft => ({
 	levels: structuredClone(PRESET.levels),
@@ -77,5 +77,49 @@ describe("warningsOf", () => {
 		form.signin.tailscale.allowed = true;
 		form.signin.tailscale.newDevices = "cli";
 		expect(warningsOf(form)).toEqual([]);
+	});
+});
+
+describe("rebase", () => {
+	it("keeps the person's own edits on top of a policy that changed under them", () => {
+		const base = draft();
+		base.signin.internet.allowed = true;
+		base.extraLan = ["10.1.0.0/16", "10.2.0.0/16"];
+		const mine = structuredClone(base);
+		mine.levels.notes.tailscale = "view";
+		mine.signin.tailscale.idleMinutes = 5;
+		mine.extraLan = ["10.2.0.0/16", "10.3.0.0/16", ""];
+		const theirs = structuredClone(base);
+		theirs.signin.internet.allowed = false;
+		theirs.levels.docker.tailscale = "hidden";
+		theirs.extraLan = ["10.1.0.0/16", "10.2.0.0/16", "10.4.0.0/16"];
+
+		const merged = rebase(base, mine, theirs);
+
+		expect(changesOf(theirs, merged)).toEqual([
+			"Idle session on Tailscale: " +
+				`${base.signin.tailscale.idleMinutes ?? "stays open"} min → 5 min`,
+			"Notes from Tailscale: Full → View only",
+			"Extra LAN range removed: 10.1.0.0/16",
+			"Extra LAN range added: 10.3.0.0/16",
+		]);
+		// theirs stays where the person changed nothing
+		expect(merged.signin.internet.allowed).toBe(false);
+		expect(merged.levels.docker.tailscale).toBe("hidden");
+		// the range still being typed is kept
+		expect(merged.extraLan).toEqual([
+			"10.2.0.0/16",
+			"10.4.0.0/16",
+			"10.3.0.0/16",
+			"",
+		]);
+	});
+
+	it("leaves the form as typed while nothing changed under it", () => {
+		const base = draft();
+		base.extraLan = ["10.1.0.0/16"];
+		const mine = structuredClone(base);
+		mine.extraLan = ["10.", "10.1.0.0/16"];
+		expect(rebase(base, mine, structuredClone(base))).toBe(mine);
 	});
 });

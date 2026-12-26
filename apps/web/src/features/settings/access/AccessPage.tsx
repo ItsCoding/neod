@@ -9,7 +9,6 @@ import {
 	NETWORKS,
 	type Network,
 	type Policy,
-	PRESET,
 } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -25,6 +24,7 @@ import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { errorText } from "../format";
 import { PASSKEYS_QUERY_KEY } from "../PasskeysCard";
@@ -32,14 +32,17 @@ import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
 import "./access.css";
 import { ApprovalsUpdateNote, NoPushWarning } from "./ApprovalsNotices";
+import { AtAGlance } from "./AtAGlance";
 import {
 	changesOf,
 	type Draft,
 	LEVEL_LABELS,
 	policyOf,
+	rebase,
 	warningsOf,
 } from "./changes";
 import { isNetworkRange } from "./cidr";
+import { Presets } from "./Presets";
 import { SignInBlock, signInValid } from "./SignInBlock";
 
 /** The owner has read that the 2FA code level is gone (shown once, until dismissed). */
@@ -113,7 +116,13 @@ export function AccessPage() {
 		rpId: passkeyList.data?.rpId ?? null,
 		passwordless: passkeyList.data?.account.passwordless ?? false,
 	};
-	const [draft, setDraft] = useState<Draft | null>(null);
+	// `since`: the stored policy when the first edit was made. `base`: the one the form was last edited on. Another window can
+	// change the stored one under an open edit; the edits then go on top of it, and the page says what changed.
+	const [draft, setDraft] = useState<{
+		since: Draft;
+		base: Draft;
+		form: Draft;
+	} | null>(null);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	const [goneSeen, setGoneSeen] = useState(codeGoneSeen);
@@ -130,8 +139,9 @@ export function AccessPage() {
 	} else {
 		const { network, lanCidr } = policy.data;
 		const stored = draftOf(policy.data.policy);
-		const form = draft ?? stored;
-		const dirty = draft !== null && !sameDraft(draft, stored);
+		const form = draft ? rebase(draft.base, draft.form, stored) : stored;
+		const elsewhere = draft ? changesOf(draft.since, stored) : [];
+		const dirty = draft !== null && !sameDraft(form, stored);
 		const valid = signInValid(form.signin);
 		const changes = changesOf(stored, form);
 		const warnings = warningsOf(form);
@@ -140,7 +150,7 @@ export function AccessPage() {
 
 		const edit = (next: Draft) => {
 			setError(undefined);
-			setDraft(next);
+			setDraft({ since: draft?.since ?? stored, base: stored, form: next });
 		};
 		const setLevel = (app: AppId, net: Network, level: Level) => {
 			const next = draftOf(policyOf(form));
@@ -171,7 +181,12 @@ export function AccessPage() {
 				// A critical call: the confirm dialog opens and the save runs once more after a good password and code.
 				// The dialog lists what the password is for.
 				await retryAfterConfirm(
-					() => trpcClient.access.save.mutate({ policy: policyOf(form) }),
+					() =>
+						trpcClient.access.save.mutate({
+							policy: policyOf(form),
+							// what the list of changes was made against: the server refuses if it stores another by now
+							base: policyOf(stored),
+						}),
 					{ summary: changes },
 				);
 				setDraft(null);
@@ -181,6 +196,12 @@ export function AccessPage() {
 				]);
 				toast("Access by network saved", { kind: "success" });
 			} catch (cause) {
+				// Changed elsewhere: read it again. The edits go on top, and the new list waits for another Save.
+				if (neoCode(cause) === "CONFLICT")
+					await Promise.all([
+						queryClient.invalidateQueries({ queryKey: accessPolicyKey }),
+						queryClient.invalidateQueries({ queryKey: accessMineKey }),
+					]);
 				if (!(cause instanceof ConfirmCancelledError))
 					setError(errorText(cause));
 			} finally {
@@ -212,7 +233,14 @@ export function AccessPage() {
 					/>
 				) : null}
 				<ApprovalsUpdateNote editable={editable} />
-				<section>
+				<Presets
+					policy={form}
+					network={network}
+					editable={editable && !saving}
+					onPick={edit}
+				/>
+				<AtAGlance policy={form} passkeyWorks={passkeyFacts.working} />
+				<section className="set-lg">
 					<SectionHead
 						title="Sign-in"
 						desc="What each network asks for before it lets a browser in. A stricter rule applies to sessions that are already open."
@@ -233,24 +261,7 @@ export function AccessPage() {
 				<section className="set-lg">
 					<SectionHead
 						title="Apps"
-						desc="A level per app and network: hidden, view only or full. The server checks it with every call. A network's levels apply once sign-in is on for that network."
-						actions={
-							editable ? (
-								<Button
-									disabled={saving}
-									onClick={() =>
-										// The recommended levels; the ranges are the owner's own and stay.
-										edit({
-											levels: structuredClone(PRESET.levels),
-											signin: structuredClone(PRESET.signin),
-											extraLan: form.extraLan,
-										})
-									}
-								>
-									Use recommended
-								</Button>
-							) : undefined
-						}
+						desc="A level per app and network: hidden, view only or full. The server checks it with every call. Browsers get in once sign-in is on for a network; API tokens follow the levels either way."
 					/>
 					<div className="acc-view">
 						<p>
@@ -378,7 +389,51 @@ export function AccessPage() {
 					</div>
 				</section>
 
-				{error ? (
+				{elsewhere.length > 0 ? (
+					<div className="acc-elsewhere">
+						<Banner
+							kind="warn"
+							title="This policy was changed elsewhere"
+							action={
+								// with own edits left, Save or Discard ends it; without them nothing else would
+								dirty ? undefined : (
+									<Button
+										size="sm"
+										onClick={() => {
+											setError(undefined);
+											setDraft(null);
+										}}
+									>
+										Dismiss
+									</Button>
+								)
+							}
+						>
+							{dirty
+								? "Your own edits are on top of it. Changed meanwhile:"
+								: "Changed meanwhile:"}
+							<ul aria-label="Changed elsewhere">
+								{elsewhere.map((line) => (
+									<li key={line}>{line}</li>
+								))}
+							</ul>
+						</Banner>
+					</div>
+				) : null}
+
+				{dirty && changes.length > 0 ? (
+					<section className="acc-changes" aria-labelledby="acc-changes-h">
+						<h2 id="acc-changes-h">What Save will change</h2>
+						<ul>
+							{changes.map((line) => (
+								<li key={line}>{line}</li>
+							))}
+						</ul>
+					</section>
+				) : null}
+
+				{/* a refused save with nothing left to save: the notice above says it, without asking for a Save */}
+				{error && (dirty || elsewhere.length === 0) ? (
 					<Banner kind="error" title="Not saved">
 						{error}
 					</Banner>

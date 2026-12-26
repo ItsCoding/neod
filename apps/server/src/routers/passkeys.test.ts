@@ -651,10 +651,10 @@ describe("the passkey sign-in and confirm through the router", () => {
 		expect(result.csrfToken).toBeTruthy();
 		const policy = structuredClone(PRESET);
 		policy.levels.docker.tailscale = "hidden";
-		await caller.access.save({ policy });
+		await caller.access.save({ policy, base: PRESET });
 		expect(readPolicy(t.db).levels.docker.tailscale).toBe("hidden");
 		// The second save needs a new confirm.
-		await expect(caller.access.save({ policy })).rejects.toThrow(
+		await expect(caller.access.save({ policy, base: policy })).rejects.toThrow(
 			CONFIRM_MESSAGE,
 		);
 	});

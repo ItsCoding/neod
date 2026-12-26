@@ -243,7 +243,10 @@ describe("tRPC: a procedure follows the network it comes from", () => {
 		expect((await t.call("access.policy", undefined, true)).statusCode).toBe(
 			200,
 		);
-		const refused = await t.call("access.save", { policy: PRESET });
+		const refused = await t.call("access.save", {
+			policy: PRESET,
+			base: PRESET,
+		});
 		expect(messageOf(refused)).toBe(
 			"Settings and system is view only from Tailscale. Changes need your LAN.",
 		);

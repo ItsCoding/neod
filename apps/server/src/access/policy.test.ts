@@ -1,3 +1,4 @@
+import { applyPreset, presetOf } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
@@ -383,6 +384,22 @@ describe("readPolicy / writePolicy", () => {
 			changes: ["docker.tailscale: view -> hidden", "extraLan: 192.168.9.0/24"],
 		});
 	});
+	test("a write that names the policy it started from is refused once another one is stored", () => {
+		const db = freshDb();
+		const theirs = copy();
+		theirs.levels.docker.tailscale = "hidden";
+		writePolicy(db, theirs, "owner", 1);
+		const mine = copy();
+		mine.levels.notes.tailscale = "view";
+		expect(() => writePolicy(db, mine, "owner", 2, { base: copy() })).toThrow(
+			/changed elsewhere/,
+		);
+		// nothing stored, nothing audited
+		expect(readPolicy(db)).toEqual(theirs);
+		expect(db.select().from(audit).all()).toHaveLength(1);
+		writePolicy(db, mine, "owner", 3, { base: theirs });
+		expect(readPolicy(db)).toEqual(mine);
+	});
 	test("garbage stored reads as the preset", () => {
 		const db = freshDb();
 		db.insert(setting)
@@ -457,6 +474,37 @@ describe("readPolicy / writePolicy", () => {
 		expect(read.levels.notes).toEqual(PRESET.levels.notes);
 		expect(read.levels.network).toEqual(read.levels.activity);
 		expect(read.levels.files.internet).toBe("hidden");
+	});
+	test("an app a stored policy lacks is hidden on a network where every stored app is hidden", () => {
+		const db = freshDb();
+		const home = applyPreset(PRESET, "home");
+		db.insert(setting)
+			.values({
+				key: "access.policy",
+				value: without(home, "memory", "drop"),
+				updatedAt: 1,
+			})
+			.run();
+		const read = readPolicy(db);
+		expect(read).toEqual(home);
+		expect(presetOf(read)).toBe("home");
+	});
+	test("an app a stored policy lacks takes its recommended level where some stored app is not hidden", () => {
+		const db = freshDb();
+		const stored = applyPreset(PRESET, "home");
+		stored.levels.notes.tailscale = "view";
+		db.insert(setting)
+			.values({
+				key: "access.policy",
+				value: without(stored, "memory"),
+				updatedAt: 1,
+			})
+			.run();
+		expect(readPolicy(db).levels.memory).toEqual({
+			lan: PRESET.levels.memory.lan,
+			tailscale: PRESET.levels.memory.tailscale,
+			internet: "hidden",
+		});
 	});
 	test("a stored policy with a malformed cell still reads as the preset", () => {
 		const db = freshDb();
