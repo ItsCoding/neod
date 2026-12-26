@@ -1,9 +1,11 @@
 import { createECDH, randomBytes } from "node:crypto";
 import { NeoError, type SmtpInput } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { decodeJwt } from "jose";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { loginDevice } from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
 import {
 	type NotifyEvent,
@@ -22,6 +24,7 @@ afterEach(() => {
 });
 
 interface Rig {
+	db: ReturnType<typeof openDb>;
 	now: { t: number };
 	service: NotifyService;
 	store: NotifyStore;
@@ -71,7 +74,17 @@ function rig(opts: { key?: boolean; noSubject?: boolean } = {}): Rig {
 			return { refused: 0 };
 		},
 	});
-	return { now, service, store, secrets, mails, pushes, mailFails, pushStatus };
+	return {
+		db,
+		now,
+		service,
+		store,
+		secrets,
+		mails,
+		pushes,
+		mailFails,
+		pushStatus,
+	};
 }
 
 const smtp: SmtpInput = {
@@ -209,6 +222,38 @@ describe("devices", () => {
 		r.service.unsubscribe({ endpoint: sub(1).endpoint });
 		expect(r.service.view().push.devices).toHaveLength(0);
 		expect(() => r.service.renameDevice("nope", "x")).toThrow(NeoError);
+	});
+
+	test("the view counts whom a push would reach now: not a device that was signed out", () => {
+		const r = rig();
+		for (const id of ["a", "b"])
+			r.db
+				.insert(loginDevice)
+				.values({
+					id,
+					tokenHash: id,
+					name: id,
+					createdAt: r.now.t,
+					approvedAt: r.now.t,
+					approvedVia: "cli",
+				})
+				.run();
+		r.service.subscribe(sub(1), "a");
+		r.service.subscribe(sub(2), "b");
+		expect(r.service.view().push.reachable).toBe(2);
+		r.db
+			.update(loginDevice)
+			.set({ revokedAt: r.now.t })
+			.where(eq(loginDevice.id, "a"))
+			.run();
+		expect(r.service.view().push.devices).toHaveLength(2);
+		expect(r.service.view().push.reachable).toBe(1);
+	});
+
+	test("the view counts no reach where the push key cannot be opened", () => {
+		const r = rig({ key: false });
+		r.service.subscribe(sub(1));
+		expect(r.service.view().push.reachable).toBe(0);
 	});
 
 	test("at most 20 devices", () => {

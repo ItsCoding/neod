@@ -124,6 +124,9 @@ export class NotifyService {
 			push: {
 				available: this.d.secrets.available,
 				devices: this.d.store.devices().map(deviceView),
+				reachable: this.d.secrets.available
+					? this.d.store.deliverable().length
+					: 0,
 			},
 			secretsAvailable: this.d.secrets.available,
 		};
