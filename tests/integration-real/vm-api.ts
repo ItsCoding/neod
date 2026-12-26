@@ -338,6 +338,7 @@ export class Api {
 		}>("access.policy");
 		this.do("auth.confirm", { password });
 		this.do("access.save", {
+			base: policy,
 			policy: {
 				...policy,
 				extraLan: [...new Set([...policy.extraLan, ...cidrs])],

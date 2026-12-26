@@ -341,6 +341,82 @@ describe("layers a backup left behind", () => {
 		await vi.waitFor(async () => expect(await layers()).toEqual([]));
 	});
 
+	// preClose comes while a round is under way: what that round has not begun is left too
+	test("a stop while one merge runs leaves the next layer to the next start", async () => {
+		await setup();
+		await rig.vm.power(HAOS, "start");
+		await rig.machines.refresh();
+		await leaveLayer(WIN);
+		await leaveLayer(HAOS, "deadbeef0001");
+		const merge = rig.vm.endBackupSnapshot.bind(rig.vm);
+		const end = vi
+			.spyOn(rig.vm, "endBackupSnapshot")
+			.mockImplementation(async (...args) => {
+				rig.backups.stopMerging();
+				return merge(...args);
+			});
+		await rig.backups.recoverOverlays();
+		expect(end).toHaveBeenCalledTimes(1);
+		const left = new Set((await layers()).map((l) => l.machine));
+		expect(left.size).toBe(1);
+		end.mockRestore();
+		await rig.backups.start();
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+	});
+
+	test("a stop that arrives while the machine is being taken starts no merge and lets the machine go", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		const end = vi.spyOn(rig.vm, "endBackupSnapshot");
+		const hold = rig.machines.hold.bind(rig.machines);
+		vi.spyOn(rig.machines, "hold").mockImplementationOnce(async (name, op) => {
+			const release = await hold(name, op);
+			rig.backups.stopMerging();
+			return release;
+		});
+		await rig.backups.recoverOverlays();
+		expect(end).not.toHaveBeenCalled();
+		(await rig.machines.hold(WIN, "backup"))();
+		await rig.backups.start();
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+	});
+
+	// the backup's job is a unit of its own: it outlives neod, and its layer stays its own
+	test("a stop while a backup holds its layer merges nothing, and the next start leaves it to the job", async () => {
+		await setup();
+		let go!: () => void;
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const merge = rig.vm.endBackupSnapshot.bind(rig.vm);
+		// the job's own merge waits: it has its layer on the disks until then
+		const end = vi
+			.spyOn(rig.vm, "endBackupSnapshot")
+			.mockImplementationOnce(async (...args) => {
+				await held;
+				return merge(...args);
+			});
+		const started = await rig.backups.run({ name: WIN });
+		await vi.waitFor(() => expect(end).toHaveBeenCalledTimes(1));
+		const before = await layers();
+		expect(before).not.toEqual([]);
+
+		rig.backups.stop();
+		await rig.backups.recoverOverlays();
+		await rig.backups.start();
+		await rig.backups.recoverOverlays();
+		expect(end).toHaveBeenCalledTimes(1);
+		expect(await layers()).toEqual(before);
+
+		go();
+		expect((await finished(rig.jobs, started.jobId)).state).toBe("succeeded");
+		await vi.waitFor(() =>
+			expect(rig.backups.store.get(started.backupId)?.state).toBe("succeeded"),
+		);
+		expect(await layers()).toEqual([]);
+		expect(end).toHaveBeenCalledTimes(1);
+	});
+
 	test("a merge that fails is on Home until a later one succeeds, and backups of the machine wait", async () => {
 		await setup();
 		await leaveLayer(WIN);

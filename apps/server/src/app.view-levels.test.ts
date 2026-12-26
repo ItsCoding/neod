@@ -1357,6 +1357,7 @@ const NOT_CHECKED_BECAUSE: Record<string, readonly string[]> = {
 		"backups.icloud.move.preview",
 		"backups.takeout.move.preview",
 	],
+	"needs a settings file to start with": ["settings.env.get"],
 	"needs a second server": [
 		"boxes.addState",
 		"machines.moveCheck",

@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { captureShareKey } from "@/features/drop/share-intake";
 import { watchForApprovalLinks } from "@/lib/approve-link";
 import { startIdleWatch } from "@/lib/idle";
+import { captureInstallPrompt } from "@/lib/install-prompt";
 import { queryClient } from "@/lib/trpc";
 import { installRandomUUID } from "@/lib/uuid-polyfill";
 import { registerServiceWorker } from "@/pwa-register";
@@ -19,6 +20,8 @@ captureShareKey();
 // A tapped push message about a waiting browser, likewise.
 watchForApprovalLinks();
 registerServiceWorker();
+// The browser offers to install neod once, early; Settings > This device asks it later.
+captureInstallPrompt();
 // `data-idle` on the root while the window is in the background or unfocused: nothing animates then.
 startIdleWatch();
 const router = createAppRouter();

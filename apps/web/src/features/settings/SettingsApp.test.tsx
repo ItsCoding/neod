@@ -88,19 +88,25 @@ describe("Settings in a desktop window", () => {
 		).toEqual([
 			"Appearance & Dock",
 			"This device",
+			"Accountsoon",
 			"Sign-in security",
 			"Keys & tokens",
 			"Names & DNS",
 			"Tailscale",
 			"Cloudflare",
 			"Access by network",
+			"Firewall & portssoon",
 			"Docker",
 			"Terminal & Claude Code",
 			"Backups",
 			"Disks",
+			"File sharingsoon",
 			"Boxes",
 			"Updates",
 			"Notifications",
+			"Power & servicessoon",
+			"Logs & auditsoon",
+			"Advanced",
 			"About",
 		]);
 		// five titled groups, the same as the phone's list
@@ -181,12 +187,18 @@ describe("Settings in a desktop window", () => {
 		expect(names).toEqual([
 			"Appearance & Dock",
 			"This device",
+			"Accountsoon",
 			"Sign-in security",
 			"Keys & tokens",
 			"Access by network",
+			"Firewall & portssoon",
 			"Disks",
+			"File sharingsoon",
 			"Boxes",
 			"Notifications",
+			"Power & servicessoon",
+			"Logs & auditsoon",
+			"Advanced",
 			"About",
 		]);
 	});
@@ -258,10 +270,13 @@ describe("Settings on a phone", () => {
 			"/settings/appearance",
 			"/settings/device",
 		]);
-		expect(hrefs.slice(-4)).toEqual([
+		expect(hrefs.slice(-7)).toEqual([
 			"/settings/boxes",
 			"/settings/updates",
 			"/settings/notifications",
+			"/settings/power",
+			"/settings/logs",
+			"/settings/advanced",
 			"/settings/about",
 		]);
 		expect(hrefs).toContain("/backups");

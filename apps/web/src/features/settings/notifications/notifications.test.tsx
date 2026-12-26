@@ -57,7 +57,7 @@ const EVENTS = {
 const view = (over: Partial<NotificationsView> = {}): NotificationsView => ({
 	smtp: null,
 	events: { ...EVENTS },
-	push: { available: true, devices: [] },
+	push: { available: true, devices: [], reachable: 0 },
 	secretsAvailable: true,
 	...over,
 });
@@ -308,7 +308,7 @@ describe.each([
 
 	it("lists the devices with the service, and renames and removes one", async () => {
 		api.notifications.get.query.mockResolvedValue(
-			view({ push: { available: true, devices: [device] } }),
+			view({ push: { available: true, devices: [device], reachable: 1 } }),
 		);
 		const user = userEvent.setup();
 		renderIn(<NotificationsPage />);
@@ -420,7 +420,7 @@ describe("Settings > Notifications > Claude Code sessions", () => {
 
 	it("shows no banner when a device has push", async () => {
 		api.notifications.get.query.mockResolvedValue(
-			view({ push: { available: true, devices: [device] } }),
+			view({ push: { available: true, devices: [device], reachable: 1 } }),
 		);
 		renderIn(<NotificationsPage />);
 		const card = await screen.findByRole("region", {
@@ -483,7 +483,10 @@ describe("Backups > Settings > Notifications card", () => {
 
 	it("says where messages go, saves each event switch at once and links to the Settings page", async () => {
 		api.notifications.get.query.mockResolvedValue(
-			view({ smtp, push: { available: true, devices: [device] } }),
+			view({
+				smtp,
+				push: { available: true, devices: [device], reachable: 1 },
+			}),
 		);
 		const user = userEvent.setup();
 		const { router } = renderIn(<NotificationsCard />, "/backups/settings");

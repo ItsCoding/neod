@@ -110,3 +110,46 @@ export function warningsOf(form: Draft): string[] {
 	}
 	return out;
 }
+
+/**
+ * The person's edits put on top of a policy that changed under them: what they changed from `base` stays theirs, everything
+ * else is what `current` says. While nothing changed under them the form is left as typed.
+ */
+export function rebase(base: Draft, mine: Draft, current: Draft): Draft {
+	if (changesOf(base, current).length === 0) return mine;
+	const keep = <T>(was: T, edit: T, now: T): T => (edit === was ? now : edit);
+	const out: Draft = structuredClone(current);
+	for (const net of NETWORKS) {
+		const [was, edit, now] = [base, mine, current].map((d) => d.signin[net]);
+		if (!was || !edit || !now) continue;
+		out.signin[net] = {
+			// spread first: the fields keep their order, by which the page tells an edited form from the stored one
+			...now,
+			allowed: keep(was.allowed, edit.allowed, now.allowed),
+			newDevices: keep(was.newDevices, edit.newDevices, now.newDevices),
+			passkeyOnly: keep(was.passkeyOnly, edit.passkeyOnly, now.passkeyOnly),
+			idleMinutes: keep(was.idleMinutes, edit.idleMinutes, now.idleMinutes),
+			maxHours: keep(was.maxHours, edit.maxHours, now.maxHours),
+		};
+		for (const app of APP_IDS)
+			out.levels[app][net] = keep(
+				base.levels[app][net],
+				mine.levels[app][net],
+				current.levels[app][net],
+			);
+	}
+	// The ranges are a list: what the person took out stays out, what they added (or are typing) comes after the rest.
+	const was = policyOf(base).extraLan;
+	const edit = policyOf(mine).extraLan;
+	const removed = was.filter((range) => !edit.includes(range));
+	const kept = current.extraLan.filter((range) => !removed.includes(range));
+	out.extraLan = [
+		...kept,
+		...mine.extraLan.filter(
+			(range) =>
+				range.trim() === "" ||
+				(!was.includes(range.trim()) && !kept.includes(range.trim())),
+		),
+	];
+	return out;
+}

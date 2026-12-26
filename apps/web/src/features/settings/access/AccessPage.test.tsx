@@ -263,13 +263,13 @@ describe("Settings > Network access", () => {
 		expect(saveButton().disabled).toBe(false);
 	});
 
-	it("fills the recommended preset into the form on Use recommended, and saves only on Save", async () => {
+	it("fills the recommended preset into the form on its card, and saves only on Save", async () => {
 		const user = userEvent.setup();
 		renderPage();
 		await screen.findByText("This browser counts as LAN (192.168.1.5)");
 		expect(cell("docker", "tailscale").value).toBe("full");
 
-		await user.click(screen.getByRole("button", { name: "Use recommended" }));
+		await user.click(screen.getByRole("button", { name: "Home + Tailscale" }));
 		expect(cell("docker", "tailscale").value).toBe("view");
 		expect(api.access.save.mutate).not.toHaveBeenCalled();
 		expect(saveButton().disabled).toBe(false);
@@ -279,6 +279,87 @@ describe("Settings > Network access", () => {
 			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
 		);
 		expect(sentPolicy()).toEqual(PRESET);
+	});
+
+	it("shows first what another window stored, with the own edits on it, and saves on a second Save", async () => {
+		const user = userEvent.setup();
+		const was = stored();
+		was.signin.internet.allowed = true;
+		serve("lan", { policy: was });
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.selectOptions(cell("notes", "tailscale"), "view");
+
+		// another window switches the Internet sign-in off meanwhile
+		const theirs = clone(was);
+		theirs.signin.internet.allowed = false;
+		serve("lan", { policy: theirs });
+		api.access.save.mutate.mockRejectedValueOnce(
+			trpcError(
+				"This policy was changed elsewhere meanwhile. Look at the list again, then save.",
+				"CONFLICT",
+			),
+		);
+		await user.click(saveButton());
+
+		const elsewhere = await screen.findByRole("list", {
+			name: "Changed elsewhere",
+		});
+		expect(elsewhere.textContent).toBe("May sign in from Internet: on → off");
+		// with own edits left the notice stays: it goes with Save or Discard
+		expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+		expect(signinSwitch("internet").checked).toBe(false);
+		expect(cell("notes", "tailscale").value).toBe("view");
+		const list = screen.getByRole("region", { name: "What Save will change" });
+		expect(
+			within(list)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual(["Notes from Tailscale: Full → View only"]);
+
+		await user.click(saveButton());
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(2),
+		);
+		const calls = api.access.save.mutate.mock.calls as unknown as [
+			{ policy: Policy; base: Policy },
+		][];
+		expect(calls[0]?.[0].base).toEqual(was);
+		expect(calls[1]?.[0].base).toEqual(theirs);
+		expect(calls[1]?.[0].policy.signin.internet.allowed).toBe(false);
+		expect(calls[1]?.[0].policy.levels.notes.tailscale).toBe("view");
+		expect(await screen.findByText("Access by network saved")).toBeTruthy();
+		expect(
+			screen.queryByRole("list", { name: "Changed elsewhere" }),
+		).toBeNull();
+	});
+
+	it("says only that it was changed elsewhere where no own edit is left, until dismissed", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.selectOptions(cell("notes", "tailscale"), "view");
+
+		// another window made the very same change
+		const theirs = stored();
+		theirs.levels.notes.tailscale = "view";
+		serve("lan", { policy: theirs });
+		api.access.save.mutate.mockRejectedValueOnce(
+			trpcError(
+				"This policy was changed elsewhere meanwhile. Look at the list again, then save.",
+				"CONFLICT",
+			),
+		);
+		await user.click(saveButton());
+
+		expect(
+			await screen.findByText("This policy was changed elsewhere"),
+		).toBeTruthy();
+		expect(screen.queryByText(/Your own edits are on top of it/)).toBeNull();
+		// nothing is left to save, so nothing says to save
+		expect(screen.queryByText("Not saved")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Dismiss" }));
+		expect(screen.queryByText("This policy was changed elsewhere")).toBeNull();
 	});
 
 	it("asks for the password again when the server asks for a confirmation, then saves", async () => {
@@ -401,9 +482,10 @@ describe("Settings > Network access", () => {
 		for (const select of screen.getAllByRole("combobox"))
 			expect((select as HTMLSelectElement).disabled).toBe(true);
 		expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-		expect(
-			screen.queryByRole("button", { name: "Use recommended" }),
-		).toBeNull();
+		for (const name of ["Home only", "Home + Tailscale"])
+			expect(
+				(screen.getByRole("button", { name }) as HTMLButtonElement).disabled,
+			).toBe(true);
 		expect(screen.queryByRole("button", { name: "Add range" })).toBeNull();
 	});
 
@@ -424,6 +506,178 @@ describe("Settings > Network access", () => {
 		const { container } = renderPage();
 		await screen.findByText("This browser counts as LAN (192.168.1.5)");
 		expect(await screen.findByText(CODE_LEVEL_GONE)).toBeTruthy();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+});
+
+describe("Settings > Network access > presets", () => {
+	const preset = (name: string) =>
+		screen.getByRole("button", { name }) as HTMLButtonElement;
+	const card = (name: string) =>
+		preset(name).closest(".acc-preset") as HTMLElement;
+	const ready = () =>
+		screen.findByText("This browser counts as LAN (192.168.1.5)");
+	const passkey = (works: boolean) =>
+		api.passkeys.list.query.mockResolvedValue({
+			rpId: "example.com",
+			passkeys: [{ id: "a", works }],
+			account: { passwordless: false },
+		});
+	const sentences = () =>
+		[...document.querySelectorAll(".acc-sent > div")].map(
+			(line) => line.textContent,
+		);
+	const changes = () =>
+		screen
+			.queryByRole("region", { name: "What Save will change" })
+			?.querySelectorAll("li");
+
+	beforeEach(() => {
+		serve("lan", { policy: clone(PRESET) });
+		passkey(true);
+	});
+
+	it("offers two starting points, side by side", async () => {
+		renderPage();
+		await ready();
+		const presets = screen.getByRole("region", { name: "Presets" });
+		expect(
+			within(presets)
+				.getAllByRole("button")
+				.map((button) => button.textContent),
+		).toEqual(["Home only", "Home + Tailscale"]);
+	});
+
+	it("marks the preset the policy is, and says when it is the owner's own", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await ready();
+		expect(preset("Home + Tailscale").getAttribute("aria-pressed")).toBe(
+			"true",
+		);
+		expect(preset("Home only").getAttribute("aria-pressed")).toBe("false");
+		expect(screen.queryByText("Custom")).toBeNull();
+		await user.selectOptions(cell("files", "internet"), "view");
+		expect(screen.getByText("Custom")).toBeTruthy();
+		for (const name of ["Home only", "Home + Tailscale"])
+			expect(preset(name).getAttribute("aria-pressed")).toBe("false");
+	});
+
+	it("shows what each card means for each network before it is picked", async () => {
+		renderPage();
+		await ready();
+		expect(card("Home only").textContent).toContain(
+			"Sign-in is off and every app is hidden.",
+		);
+		expect(card("Home + Tailscale").textContent).toContain(
+			"11 apps in full, 4 view only. Settings can only be viewed.",
+		);
+	});
+
+	it("lists exactly what Save will change before it is saved, and saves through the confirmation", async () => {
+		const user = userEvent.setup();
+		api.access.save.mutate.mockRejectedValueOnce(confirmRequiredError());
+		renderPage();
+		await ready();
+		expect(changes()).toBeUndefined();
+		await user.click(preset("Home only"));
+		const listed = [...(changes() ?? [])].map((li) => li.textContent);
+		expect(listed).toContain("May sign in from Tailscale: on → off");
+		expect(listed).toContain("Docker from Tailscale: View only → Hidden");
+		expect(listed).toContain("Files from Internet: Full → Hidden");
+		expect(listed.some((line) => line?.includes("LAN"))).toBe(false);
+		expect(api.access.save.mutate).not.toHaveBeenCalled();
+		await user.click(saveButton());
+		const dialog = within(await screen.findByRole("dialog"));
+		expect(
+			dialog.getByText("May sign in from Tailscale: on → off"),
+		).toBeTruthy();
+	});
+
+	it("leaves the extra ranges alone and says that they count as the home network", async () => {
+		const user = userEvent.setup();
+		const policy = clone(PRESET);
+		policy.extraLan = ["10.9.0.0/16", "10.8.0.0/16"];
+		serve("lan", { policy });
+		renderPage();
+		await ready();
+		expect(
+			screen.getByText(/2 extra ranges also count as your home network\./),
+		).toBeTruthy();
+		await user.click(preset("Home only"));
+		await user.click(saveButton());
+		await waitFor(() => expect(api.access.save.mutate).toHaveBeenCalled());
+		expect(sentPolicy().extraLan).toEqual(policy.extraLan);
+		expect(sentPolicy().signin.lan).toEqual(policy.signin.lan);
+		expect(sentPolicy().levels.files.tailscale).toBe("hidden");
+	});
+
+	it("keeps a card off, with the server's sentence, that would take the policy away from here", async () => {
+		const open = clone(PRESET);
+		open.levels.settings.tailscale = "full";
+		serve("tailscale", { policy: open });
+		renderPage();
+		await screen.findByText(
+			"This browser counts as Tailscale (100.101.102.103)",
+		);
+		for (const name of ["Home only", "Home + Tailscale"]) {
+			expect(preset(name).disabled).toBe(true);
+			expect(card(name).textContent).toContain(
+				"This would stop you from changing the policy from Tailscale.",
+			);
+		}
+	});
+
+	it("shows at a glance a sentence for each network and a mark for each app", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await ready();
+		expect(sentences()).toEqual([
+			`LANAll ${APP_IDS.length} apps in full.`,
+			"Tailscale11 apps in full, 4 view only. Settings can only be viewed.",
+			"InternetSign-in is off for browsers; API tokens still follow the app levels.",
+		]);
+		expect(
+			screen.getByText(
+				/Browsers get in once sign-in is on for a network; API tokens follow the levels either way\./,
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Public links and published apps are not changed by this.",
+			),
+		).toBeTruthy();
+		const glance = () =>
+			within(screen.getByRole("table", { name: "At a glance" }));
+		const marks = (app: string) =>
+			[
+				...(glance().getByRole("rowheader", { name: app }).parentElement
+					?.children ?? []),
+			]
+				.slice(1)
+				.map((c) => c.querySelector(".sr-only")?.textContent);
+		expect(glance().getAllByRole("row")).toHaveLength(APP_IDS.length + 1);
+		// sign-in off wins over the levels
+		expect(marks("Files")).toEqual(["Full", "Full", "Sign-in is off"]);
+		expect(marks("Docker")).toEqual(["Full", "View only", "Sign-in is off"]);
+		// it follows the form, not only what is saved
+		await user.click(preset("Home only"));
+		expect(marks("Docker")).toEqual([
+			"Full",
+			"Sign-in is off",
+			"Sign-in is off",
+		]);
+		await user.click(
+			screen.getByRole("switch", { name: "Sign-in on Internet" }),
+		);
+		expect(marks("Docker")).toEqual(["Full", "Sign-in is off", "Hidden"]);
+	});
+
+	it("is axe clean with a preset picked", async () => {
+		const user = userEvent.setup();
+		const { container } = renderPage();
+		await ready();
+		await user.click(preset("Home only"));
 		expect((await axe(container)).violations).toEqual([]);
 	});
 });
@@ -751,16 +1005,18 @@ describe("Settings > Network access > Sign-in", () => {
 		expect(sentPolicy().signin.internet.allowed).toBe(true);
 	});
 
-	it("Use recommended puts the recommended rules back into the form", async () => {
+	it("the recommended card puts the recommended rules back, and leaves the home network's rule alone", async () => {
 		const user = userEvent.setup();
 		const odd = stored();
 		odd.signin.tailscale.idleMinutes = 99;
+		odd.signin.lan.maxHours = 3;
 		serve("lan", { policy: odd });
 		renderPage();
 		await screen.findByText("This browser counts as LAN (192.168.1.5)");
 		expect(idleMinutes("tailscale").value).toBe("99");
-		await user.click(screen.getByRole("button", { name: "Use recommended" }));
+		await user.click(screen.getByRole("button", { name: "Home + Tailscale" }));
 		expect(idleMinutes("tailscale").value).toBe("10");
+		expect(maxHours("lan").value).toBe("3");
 	});
 
 	it("is read only with the rest of the page when Settings is view only from this network", async () => {

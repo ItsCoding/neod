@@ -4,6 +4,7 @@ import type { FeatureId } from "@/lib/trpc";
 export type SectionId =
 	| "appearance"
 	| "device"
+	| "account"
 	| "signin"
 	| "keys"
 	| "guests"
@@ -12,13 +13,19 @@ export type SectionId =
 	| "tailscale"
 	| "cloudflare"
 	| "access"
+	| "firewall"
 	| "docker"
+	| "vms"
 	| "terminal"
 	| "backups"
 	| "disks"
+	| "sharing"
 	| "boxes"
 	| "updates"
 	| "notifications"
+	| "power"
+	| "logs"
+	| "advanced"
 	| "about";
 
 export type GroupId = "general" | "account" | "network" | "apps" | "system";
@@ -41,7 +48,20 @@ export type SettingsSection = {
 	feature?: FeatureId | readonly FeatureId[];
 	/** The entry opens another app instead of a page of Settings; the app's name. */
 	opens?: "Backups" | "Disk";
+	/**
+	 * Set for a page that is not built yet (its `sub` is then `SOON_TEXT`): drawn quietly, left out of the search, never
+	 * where Settings opens. The text is what the page says beside that line, or "" for nothing more. To drop such a row,
+	 * delete its entry below and its id above; to build it, delete `soon` and add its page to `pages.tsx`.
+	 */
+	soon?: SoonNote;
 };
+
+/** Where something of a page that is not built yet is found today: `before`, a link, `after`. */
+export type SoonNote =
+	"" | { before: string; link: string; href: string; after: string };
+
+/** The line under the title of a page that is not built yet. */
+export const SOON_TEXT = "Under construction, coming soon";
 
 /** The titled groups of the sidebar and the phone list, in order: the same list on the desktop and on the phone (P-51). */
 export const SETTINGS_GROUPS: readonly { id: GroupId; title: string }[] = [
@@ -73,7 +93,21 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		href: "/settings/device",
 		group: "general",
 		icon: "smartphone",
-		sub: "Install on iPhone, shortcuts, log out",
+		sub: "Install on iPhone, Android, computer",
+	},
+	{
+		id: "account",
+		label: "Account",
+		href: "/settings/account",
+		group: "account",
+		icon: "user",
+		sub: SOON_TEXT,
+		soon: {
+			before: "Change your password under ",
+			link: "Sign-in security",
+			href: "/settings/sign-in#change-password",
+			after: ".",
+		},
 	},
 	{
 		id: "signin",
@@ -151,6 +185,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		sub: "Sign-in and app levels per network",
 	},
 	{
+		id: "firewall",
+		label: "Firewall & ports",
+		href: "/settings/firewall",
+		group: "network",
+		icon: "shield-alert",
+		sub: SOON_TEXT,
+		soon: "",
+	},
+	{
 		id: "docker",
 		label: "Docker",
 		href: "/settings/docker",
@@ -158,6 +201,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		icon: "container",
 		sub: "Deploy history and revisions kept",
 		feature: "docker",
+	},
+	{
+		id: "vms",
+		label: "Virtual machines",
+		href: "/settings/vms",
+		group: "apps",
+		icon: "monitor",
+		sub: SOON_TEXT,
+		feature: "machines",
+		soon: "",
 	},
 	{
 		id: "terminal",
@@ -188,6 +241,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		opens: "Disk",
 	},
 	{
+		id: "sharing",
+		label: "File sharing",
+		href: "/settings/sharing",
+		group: "apps",
+		icon: "share-2",
+		sub: SOON_TEXT,
+		soon: "",
+	},
+	{
 		id: "boxes",
 		label: "Boxes",
 		href: "/settings/boxes",
@@ -211,6 +273,38 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "system",
 		icon: "inbox",
 		sub: "E-mail and push messages",
+	},
+	{
+		id: "power",
+		label: "Power & services",
+		href: "/settings/power",
+		group: "system",
+		icon: "power",
+		sub: SOON_TEXT,
+		soon: {
+			before: "When updates need a restart, ",
+			link: "Maintenance",
+			href: "/maintenance",
+			after: " offers it.",
+		},
+	},
+	{
+		id: "logs",
+		label: "Logs & audit",
+		href: "/settings/logs",
+		group: "system",
+		icon: "file-text",
+		sub: SOON_TEXT,
+		soon: "",
+	},
+	{
+		id: "advanced",
+		label: "Advanced",
+		href: "/settings/advanced",
+		group: "system",
+		icon: "wrench",
+		sub: "The neo.env file, read only",
+		words: "environment variables neo.env",
 	},
 	{
 		id: "about",
@@ -255,12 +349,24 @@ export function visibleSections(
 	return SETTINGS_SECTIONS.filter((s) => isVisible(s, features));
 }
 
-/** Where `/settings` goes in a wide window: the first row that does not open another app. */
+/** The pages the search offers: not the rows that open another app, and nothing that is not built yet. */
+export function searchablePages(
+	features: readonly FeatureId[] | undefined,
+): SettingsSection[] {
+	return visibleSections(features).filter(
+		(s) => !s.opens && s.soon === undefined,
+	);
+}
+
+/** Where `/settings` goes in a wide window: the first built page of Settings itself. */
 export function firstPage(
 	features: readonly FeatureId[] | undefined,
+	sections: readonly SettingsSection[] = SETTINGS_SECTIONS,
 ): SettingsSection {
 	// Appearance & Dock needs no feature, so there is always such a row.
-	return visibleSections(features).find((s) => !s.opens) as SettingsSection;
+	return sections.find(
+		(s) => isVisible(s, features) && !s.opens && s.soon === undefined,
+	) as SettingsSection;
 }
 
 /** The groups with their visible sections; a group whose sections are all off is left out. */

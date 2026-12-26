@@ -64,6 +64,7 @@ describe("SettingsTabs", () => {
 			"Boxes",
 			"Updates",
 			"Notifications",
+			"Advanced",
 			"About",
 		]);
 	});

@@ -2,13 +2,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import {
 	ScreenChromeProvider,
 	useScreenState,
 } from "@/features/native/ScreenChrome";
+import {
+	captureInstallPrompt,
+	forgetInstallPrompt,
+} from "@/lib/install-prompt";
 import { getCsrfToken, meQueryKey, setCsrfToken } from "@/lib/session";
 import { useShellEvent } from "@/lib/shell-events";
 import { ThemeProvider } from "@/lib/theme";
@@ -122,6 +126,150 @@ describe("Settings > This device", () => {
 		expect(items[1]).toMatch(/Add to Home Screen/);
 		expect(items[2]).toMatch(/Home Screen/);
 		expect(items[3]).toMatch(/Sign in once/);
+	});
+
+	describe("the install cards", () => {
+		const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)";
+		const ANDROID = "Mozilla/5.0 (Linux; Android 16; Pixel 9) Chrome/140.0";
+		const COMPUTER = "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0";
+		const MAC_LIKE = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
+
+		function onDevice(userAgent: string, maxTouchPoints = 0, secure = true) {
+			vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+			Object.defineProperty(navigator, "maxTouchPoints", {
+				configurable: true,
+				value: maxTouchPoints,
+			});
+			vi.stubGlobal("isSecureContext", secure);
+		}
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			forgetInstallPrompt();
+		});
+
+		/** The cards as drawn: their names, and which of them are open. */
+		const cards = () =>
+			[...document.querySelectorAll<HTMLElement>("section.set-install")].map(
+				(section) => [
+					section.getAttribute("aria-label"),
+					section.querySelector("details")?.open,
+				],
+			);
+
+		it.each([
+			["an iPhone", IPHONE, 5, "Install on iPhone"],
+			["an iPad that says it is a Mac", MAC_LIKE, 5, "Install on iPhone"],
+			["an Android phone", ANDROID, 5, "Install on Android"],
+			["a computer", COMPUTER, 0, "Install on a computer"],
+			["a Mac", MAC_LIKE, 0, "Install on a computer"],
+		])(
+			"puts the card of %s first, and only it open",
+			async (_what, ua, touch, first) => {
+				onDevice(ua, touch);
+				renderPage({ host: host("phone") });
+				await screen.findByText(first);
+				const drawn = cards();
+				expect(drawn.map(([, open]) => open)).toEqual([true, false, false]);
+				expect(drawn[0]?.[0]).toBe(first);
+				expect(drawn.map(([name]) => name).sort()).toEqual([
+					"Install on Android",
+					"Install on a computer",
+					"Install on iPhone",
+				]);
+			},
+		);
+
+		it("says of Firefox what holds with and without its web apps button", async () => {
+			onDevice(COMPUTER);
+			renderPage({ host: host("phone") });
+			const card = await screen.findByRole("region", {
+				name: "Install on a computer",
+			});
+			const firefox = [...card.querySelectorAll("li")].find((li) =>
+				li.textContent?.startsWith("Firefox"),
+			);
+			expect(firefox?.textContent).toBe(
+				"Firefox: use the web apps button in the address bar where it has one (on Windows). Without it, pin the tab.",
+			);
+		});
+
+		it("offers to install once the browser says it can, and asks the browser", async () => {
+			onDevice(ANDROID, 5);
+			const prompt = vi.fn().mockResolvedValue({ outcome: "accepted" });
+			const target = new EventTarget();
+			captureInstallPrompt(target);
+			renderPage({ host: host("phone") });
+			await screen.findByText("Install on Android");
+			expect(screen.queryByRole("button", { name: "Install neod" })).toBeNull();
+			const event = Object.assign(
+				new Event("beforeinstallprompt", { cancelable: true }),
+				{ prompt },
+			);
+			act(() => {
+				target.dispatchEvent(event);
+			});
+			// the browser's own bar is held back for this button
+			expect(event.defaultPrevented).toBe(true);
+			await userEvent.click(
+				screen.getByRole("button", { name: "Install neod" }),
+			);
+			expect(prompt).toHaveBeenCalledTimes(1);
+			// an offer is good for one question
+			await waitFor(() =>
+				expect(
+					screen.queryByRole("button", { name: "Install neod" }),
+				).toBeNull(),
+			);
+		});
+
+		it("keeps an offer that came before the page was opened", async () => {
+			onDevice(COMPUTER);
+			const target = new EventTarget();
+			captureInstallPrompt(target);
+			target.dispatchEvent(
+				Object.assign(new Event("beforeinstallprompt"), { prompt: vi.fn() }),
+			);
+			renderPage({ host: host("window") });
+			const card = within(
+				await screen.findByRole("region", { name: "Install on a computer" }),
+			);
+			expect(card.getByRole("button", { name: "Install neod" })).toBeTruthy();
+		});
+
+		it("says on a plain http address that Chrome and Edge need https, and where to set it up", async () => {
+			onDevice(COMPUTER, 0, false);
+			renderPage({
+				host: host("window"),
+				features: ["home", "settings", "settings.network"],
+			});
+			const card = within(
+				await screen.findByRole("region", { name: "Install on a computer" }),
+			);
+			expect(card.getByText(/only over https/)).toBeTruthy();
+			const link = await card.findByRole("link", { name: "Names & DNS" });
+			expect(link.getAttribute("href")).toBe("/settings/names");
+			// Safari takes a plain address: the iPhone card says nothing of https
+			expect(
+				within(
+					screen.getByRole("region", { name: "Install on iPhone" }),
+				).queryByText(/https/),
+			).toBeNull();
+		});
+
+		it("says nothing of https on a secure address", async () => {
+			onDevice(COMPUTER);
+			renderPage({ host: host("window") });
+			await screen.findByText("Install on a computer");
+			expect(screen.queryByText(/https/)).toBeNull();
+		});
+
+		it("names no page that is not there", async () => {
+			onDevice(ANDROID, 5, false);
+			renderPage({ host: host("phone") });
+			expect(await screen.findAllByText(/only over https/)).toHaveLength(2);
+			expect(screen.queryByRole("link", { name: "Names & DNS" })).toBeNull();
+		});
 	});
 
 	describe("Keyboard shortcuts", () => {

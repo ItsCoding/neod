@@ -6,10 +6,12 @@ import {
 	IDLE_MINUTES_MIN,
 	LEVELS,
 	type Level,
+	lockedOutMessage,
 	MAX_HOURS_MAX,
 	MAX_HOURS_MIN,
 	NETWORK_TEXT,
 	NEW_DEVICES,
+	NeoError,
 	type NewDevices,
 	type Policy,
 	PRESET,
@@ -205,8 +207,7 @@ export function saveGuard(
 	network: Network,
 	reclassify?: (extraLan: readonly string[]) => Network,
 ): string | null {
-	const lockedOut = () =>
-		`This would stop you from changing the policy from ${NETWORK_TEXT[network]}.`;
+	const lockedOut = () => lockedOutMessage(network);
 	if (next.levels.settings[network] !== "full") return lockedOut();
 	// The saver stays signed in until their next call, but could never sign in again from here.
 	const noSignIn = (from: Network) =>
@@ -228,7 +229,8 @@ const KEY = "access.policy";
  * A stored policy from before an app existed or before the sign-in rules: the apps it lacks are filled in, the `code` level (gone)
  * reads as `full`, the sign-in rules are read tolerantly (`readSignIn`), then it is validated like any other (a malformed cell is
  * still null). `network` starts from the stored `activity` cells (it was part of Activity); any other absent app takes its preset
- * row. Only `readPolicy` uses this; what the owner saves must be complete (`validatePolicy`).
+ * row, hidden on a network where every stored app is hidden. Only `readPolicy` uses this; what the owner saves must be
+ * complete (`validatePolicy`).
  */
 export function upgradePolicy(stored: unknown): Policy | null {
 	if (typeof stored !== "object" || stored === null) return null;
@@ -236,13 +238,23 @@ export function upgradePolicy(stored: unknown): Policy | null {
 	if (typeof levels !== "object" || levels === null) return null;
 	const have = levels as Record<string, unknown>;
 	const filled: Record<string, unknown> = { ...have };
+	// A network that was closed to every app stays closed to one that comes new.
+	const rows = APP_IDS.map((app) => have[app]).filter(
+		(cells) => typeof cells === "object" && cells !== null,
+	) as Partial<Record<Network, unknown>>[];
+	const closed = NETWORKS.filter(
+		(network) =>
+			rows.length > 0 && rows.every((cells) => cells[network] === "hidden"),
+	);
 	for (const app of APP_IDS) {
 		if (have[app] !== undefined) continue;
 		const from =
 			app === "network" && have.activity !== undefined
 				? have.activity
 				: PRESET.levels[app];
-		filled[app] = structuredClone(from);
+		const cells = structuredClone(from) as Record<string, unknown>;
+		for (const network of closed) cells[network] = "hidden";
+		filled[app] = cells;
 	}
 	// `code` was "full once a 2FA code unlocked the app"; sign-in asks for 2FA now, so the stored intent is `full`.
 	for (const app of APP_IDS) {
@@ -306,9 +318,18 @@ function changedCells(before: Policy, after: Policy): string[] {
 		}
 	return changes;
 }
+/** A save names the policy it started from; if another one is stored, the page shows it first (CONFLICT). */
+export function assertUnchanged(before: Policy, base: Policy): void {
+	if (changedCells(before, base).length > 0)
+		throw new NeoError(
+			"CONFLICT",
+			"This policy was changed elsewhere meanwhile. Look at the list again, then save.",
+		);
+}
+
 /**
  * Stores the policy and audits `access.policy.changed` (or `opts.action`) with the cells that changed.
- * Throws on a policy that does not validate.
+ * Throws on a policy that does not validate, and, with `opts.base`, on a stored one that is no longer that.
  */
 export function writePolicy(
 	db: Db,
@@ -318,6 +339,8 @@ export function writePolicy(
 	opts: {
 		ip?: string;
 		action?: string;
+		/** The policy the change was made on; checked against the stored one in the same transaction. */
+		base?: Policy;
 		/** Added to the audit row's `detail` next to the changed cells. */
 		detail?: Record<string, unknown>;
 	} = {},
@@ -326,6 +349,7 @@ export function writePolicy(
 	if (!value) throw new Error("not a valid access policy");
 	db.$client.transaction(() => {
 		const before = readPolicy(db);
+		if (opts.base) assertUnchanged(before, opts.base);
 		db.insert(setting)
 			.values({ key: KEY, value, updatedAt: now })
 			.onConflictDoUpdate({

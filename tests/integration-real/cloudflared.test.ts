@@ -696,6 +696,7 @@ describe.skipIf(skipRealHost)(
 						signin: { internet: Record<string, unknown> };
 					};
 				}>("access.policy");
+				const base = structuredClone(policy);
 				for (const levels of Object.values(policy.levels))
 					levels.internet = "full";
 				policy.signin.internet = {
@@ -706,7 +707,7 @@ describe.skipIf(skipRealHost)(
 					passkeyOnly: false,
 				};
 				host.api.do("auth.confirm", { password: PASSWORD });
-				host.api.do("access.save", { policy });
+				host.api.do("access.save", { policy, base });
 				host.api.do("auth.confirm", { password: PASSWORD });
 				const begun = host.api.do<{ secret: string }>("totp.begin", {});
 				const enrolledStep = Math.floor(Date.now() / 30_000);

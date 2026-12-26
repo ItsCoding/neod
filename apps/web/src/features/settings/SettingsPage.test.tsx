@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import {
 	ScreenChromeProvider,
@@ -16,8 +16,19 @@ import {
 } from "@/features/native/ScreenChrome";
 import type { FeatureId } from "@/lib/trpc";
 import { mockViewport } from "@/test/media";
+import { type checklistApi, serveChecklist } from "./checklist/fixtures";
 import { SettingsPage } from "./SettingsPage";
 import { SETTINGS_GROUPS } from "./sections";
+
+const api = await vi.hoisted(async () =>
+	(await import("./checklist/fixtures")).checklistApi(),
+);
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+
+// (the setup list is hidden, unless a test says otherwise)
+beforeEach(() => {
+	serveChecklist(api as ReturnType<typeof checklistApi>, { hidden: true });
+});
 
 const ALL: FeatureId[] = [
 	"settings",
@@ -59,6 +70,7 @@ function renderRoot(options: {
 	const routeTree = root.addChildren([
 		page("/settings", SettingsPage),
 		page("/settings/appearance", () => <p>Appearance page</p>),
+		page("/settings/setup", () => <p>Setup page</p>),
 	]);
 	const router = createRouter({
 		routeTree,
@@ -87,6 +99,52 @@ function renderRoot(options: {
 	);
 	return router;
 }
+
+describe("SettingsPage with a setup list", () => {
+	const at = (router: ReturnType<typeof renderRoot>) =>
+		waitFor(() => router.state.location.pathname);
+
+	it("opens a wide window on the list while a recommended step waits", async () => {
+		serveChecklist(api as ReturnType<typeof checklistApi>);
+		const router = renderRoot({ host: host() });
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/settings/setup"),
+		);
+	});
+
+	it("opens on the first page as before once every step is done", async () => {
+		serveChecklist(api as ReturnType<typeof checklistApi>, { done: true });
+		const router = renderRoot({ host: host() });
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/settings/appearance"),
+		);
+		expect(await at(router)).toBe("/settings/appearance");
+	});
+
+	it("does not keep a wide window waiting for an answer that does not come", async () => {
+		serveChecklist(api as ReturnType<typeof checklistApi>, { done: true });
+		api.network.tailscale.status.query.mockReturnValue(new Promise(() => {}));
+		const router = renderRoot({ host: host() });
+		await waitFor(
+			() => expect(router.state.location.pathname).toBe("/settings/appearance"),
+			{ timeout: 4000 },
+		);
+	});
+
+	it("puts the short card on top of the phone's list, and none once all is done", async () => {
+		serveChecklist(api as ReturnType<typeof checklistApi>);
+		renderRoot({ host: host({ kind: "phone", wide: false }) });
+		const card = await screen.findByRole("link", {
+			name: /Finish setting up/,
+		});
+		expect(card.getAttribute("href")).toBe("/settings/setup");
+		// above the first group of the list
+		const first = screen.getByRole("group", { name: "General" });
+		expect(
+			card.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+	});
+});
 
 describe("SettingsPage in a native app", () => {
 	it("goes straight to Appearance & Dock in a wide window, where the sidebar lists the pages", async () => {
@@ -136,18 +194,24 @@ describe("SettingsPage in a native app", () => {
 		const order = [
 			"Appearance & Dock",
 			"This device",
+			"Account",
 			"Sign-in security",
 			"Keys & tokens",
 			"Names & DNS",
 			"Tailscale",
 			"Cloudflare",
 			"Access by network",
+			"Firewall & ports",
 			"Docker",
 			"Backups",
 			"Disks",
+			"File sharing",
 			"Boxes",
 			"Updates",
 			"Notifications",
+			"Power & services",
+			"Logs & audit",
+			"Advanced",
 			"About",
 		];
 		let from = 0;
@@ -176,6 +240,21 @@ describe("SettingsPage in a native app", () => {
 			"Network & remote access",
 			"Apps & data",
 			"System",
+		]);
+	});
+
+	it("draws the rows of pages that are not built yet quietly", async () => {
+		renderRoot({ host: host({ kind: "phone", wide: false }) });
+		await screen.findByText("Account & security");
+		const quiet = [
+			...document.querySelectorAll<HTMLElement>(".lrow.is-quiet"),
+		].map((row) => row.dataset.href);
+		expect(quiet).toEqual([
+			"/settings/account",
+			"/settings/firewall",
+			"/settings/sharing",
+			"/settings/power",
+			"/settings/logs",
 		]);
 	});
 

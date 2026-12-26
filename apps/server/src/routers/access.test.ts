@@ -109,7 +109,7 @@ async function setup(opts: { totp?: boolean } = {}) {
 	};
 	const save = async (caller: ReturnType<typeof callerOn>, policy: Policy) => {
 		await confirm();
-		return caller.access.save({ policy });
+		return caller.access.save({ policy, base: readPolicy(db) });
 	};
 	const actions = () =>
 		db
@@ -269,12 +269,15 @@ describe("access.policy and access.save", () => {
 			const caller = t.callerOn("lan");
 			await t.confirm();
 			await expect(
-				caller.access.save({ policy: internetOnly() }),
+				caller.access.save({ policy: internetOnly(), base: readPolicy(t.db) }),
 			).rejects.toThrow("Add a passkey first (Settings › Sign-in security).");
 			expect(readPolicy(t.db).signin.internet.passkeyOnly).toBe(false);
 			// The same confirmation still lets the next call through once a passkey exists.
 			addPasskeyRow(t.db, { rpId: "example.test" });
-			await caller.access.save({ policy: internetOnly() });
+			await caller.access.save({
+				policy: internetOnly(),
+				base: readPolicy(t.db),
+			});
 			expect(readPolicy(t.db).signin.internet.passkeyOnly).toBe(true);
 			const row = t.db
 				.select()
@@ -328,6 +331,23 @@ describe("access.policy and access.save", () => {
 			await expect(t.save(caller, internetOnly())).rejects.toThrow(
 				"Add a passkey first",
 			);
+		});
+
+		test("switching sign-in on with Passkey only already chosen needs a passkey too", async () => {
+			const t = await setup();
+			setGatewayNames(t.db, "example.test");
+			// Chosen, never switched on, and there is no passkey.
+			writePolicy(t.db, internetOnly(), "owner", T0);
+			const on = internetOnly();
+			on.signin.internet.allowed = true;
+			on.signin.internet.newDevices = "cli";
+			const caller = t.callerOn("lan");
+			await expect(t.save(caller, on)).rejects.toThrow("Add a passkey first");
+			expect(readPolicy(t.db).signin.internet.allowed).toBe(false);
+			// With one that works it is saved; once on, losing the passkey does not block an unrelated save.
+			addPasskeyRow(t.db, { rpId: "example.test" });
+			await t.save(caller, on);
+			expect(readPolicy(t.db).signin.internet.allowed).toBe(true);
 		});
 
 		test("the LAN's Passkey only is refused as invalid, with a passkey too", async () => {
@@ -421,9 +441,10 @@ describe("access.policy and access.save", () => {
 		const t = await setup();
 		await t.confirm();
 		await expect(
-			t
-				.callerOn("lan")
-				.access.save({ policy: { levels: {}, extraLan: [] } as never }),
+			t.callerOn("lan").access.save({
+				policy: { levels: {}, extraLan: [] } as never,
+				base: PRESET,
+			}),
 		).rejects.toThrow(/not a valid policy/);
 	});
 
@@ -440,24 +461,24 @@ describe("access.policy and access.save", () => {
 		const t = await setup();
 		const caller = t.callerOn("lan");
 		// no confirmation at all
-		await expect(caller.access.save({ policy: lowered() })).rejects.toThrow(
-			CONFIRM_MESSAGE,
-		);
+		await expect(
+			caller.access.save({ policy: lowered(), base: readPolicy(t.db) }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
 		expect(readPolicy(t.db)).toEqual(PRESET);
 		// one confirmation, one save
 		await t.confirm();
-		await caller.access.save({ policy: lowered() });
+		await caller.access.save({ policy: lowered(), base: readPolicy(t.db) });
 		expect(readPolicy(t.db).levels.docker.tailscale).toBe("hidden");
-		await expect(caller.access.save({ policy: PRESET })).rejects.toThrow(
-			CONFIRM_MESSAGE,
-		);
+		await expect(
+			caller.access.save({ policy: PRESET, base: readPolicy(t.db) }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
 		expect(readPolicy(t.db).levels.docker.tailscale).toBe("hidden");
 		// a confirmation is good for two minutes, not for three
 		await t.confirm();
 		t.clock.now += 3 * 60_000;
-		await expect(caller.access.save({ policy: PRESET })).rejects.toThrow(
-			CONFIRM_MESSAGE,
-		);
+		await expect(
+			caller.access.save({ policy: PRESET, base: readPolicy(t.db) }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
 		// a login hours old is no obstacle: nothing asks for the 12 h login any more
 		t.clock.now += 13 * HOUR;
 		await t.save(caller, PRESET);
@@ -470,9 +491,9 @@ describe("access.policy and access.save", () => {
 		await expect(
 			t.auth.confirm(t.session, PASSWORD, undefined, "127.0.0.1"),
 		).rejects.toThrow();
-		await expect(caller.access.save({ policy: lowered() })).rejects.toThrow(
-			CONFIRM_MESSAGE,
-		);
+		await expect(
+			caller.access.save({ policy: lowered(), base: readPolicy(t.db) }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
 		await t.save(caller, lowered());
 		expect(readPolicy(t.db).levels.docker.tailscale).toBe("hidden");
 	});
@@ -487,7 +508,7 @@ describe("access.policy and access.save", () => {
 					...ctx,
 					services: { ...ctx.services, apiTokens: { isActive: () => true } },
 				} as unknown as Context)
-				.access.save({ policy: lowered() }),
+				.access.save({ policy: lowered(), base: readPolicy(t.db) }),
 		).rejects.toThrow();
 		expect(readPolicy(t.db)).toEqual(PRESET);
 	});
@@ -501,20 +522,26 @@ describe("access.policy and access.save", () => {
 		await t.confirm();
 		// invalid
 		await expect(
-			t.callerOn("lan").access.save({ policy: { levels: {} } as never }),
+			t
+				.callerOn("lan")
+				.access.save({ policy: { levels: {} } as never, base: PRESET }),
 		).rejects.toThrow(/not a valid policy/);
 		// a lock-out: Tailscale takes its own Settings away
 		const lockOut = structuredClone(open);
 		lockOut.levels.settings.tailscale = "view";
 		await expect(
-			t.callerOn("tailscale").access.save({ policy: lockOut }),
+			t
+				.callerOn("tailscale")
+				.access.save({ policy: lockOut, base: readPolicy(t.db) }),
 		).rejects.toThrow(/stop you from changing the policy/);
 		expect(readPolicy(t.db)).toEqual(open);
 		// the confirmation of before is still good for exactly one save, and a second one needs another
-		await t.callerOn("lan").access.save({ policy: lowered() });
+		await t
+			.callerOn("lan")
+			.access.save({ policy: lowered(), base: readPolicy(t.db) });
 		expect(readPolicy(t.db).levels.docker.tailscale).toBe("hidden");
 		await expect(
-			t.callerOn("lan").access.save({ policy: PRESET }),
+			t.callerOn("lan").access.save({ policy: PRESET, base: readPolicy(t.db) }),
 		).rejects.toThrow(CONFIRM_MESSAGE);
 	});
 
@@ -524,12 +551,56 @@ describe("access.policy and access.save", () => {
 		await expect(
 			t
 				.callerOn("lan", { assistant: { chatId: "chat-1" } })
-				.access.save({ policy: lowered() }),
+				.access.save({ policy: lowered(), base: readPolicy(t.db) }),
 		).rejects.toThrow(CONFIRM_MESSAGE);
 		expect(readPolicy(t.db)).toEqual(PRESET);
 		// the owner's own confirmation is still there for the owner
-		await t.callerOn("lan").access.save({ policy: lowered() });
+		await t
+			.callerOn("lan")
+			.access.save({ policy: lowered(), base: readPolicy(t.db) });
 		expect(readPolicy(t.db).levels.docker.tailscale).toBe("hidden");
+	});
+
+	test("a save names the policy it started from; if another one is stored, the page shows it first", async () => {
+		const t = await setup();
+		const caller = t.callerOn("lan");
+		const base = readPolicy(t.db);
+		// another window saves first
+		writePolicy(t.db, lowered(), "owner", T0);
+		const mine = structuredClone(base);
+		mine.levels.notes.tailscale = "view";
+		const stale = () => caller.access.save({ policy: mine, base });
+		// said at once: no password is asked for a save that cannot be made
+		await expect(stale()).rejects.toMatchObject({
+			cause: { code: "CONFLICT" },
+		});
+		// and a confirmation given for the old list is used up, so the new list is confirmed again
+		await t.confirm();
+		await expect(stale()).rejects.toMatchObject({
+			cause: { code: "CONFLICT" },
+		});
+		expect(readPolicy(t.db)).toEqual(lowered());
+		await expect(
+			caller.access.save({ policy: mine, base: lowered() }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
+		await t.confirm();
+		await caller.access.save({ policy: mine, base: lowered() });
+		expect(readPolicy(t.db)).toEqual(mine);
+	});
+
+	test("a save that names no policy asks to reload the page, and stores nothing", async () => {
+		const t = await setup();
+		await t.confirm();
+		await expect(
+			t.callerOn("lan").access.save({ policy: lowered() }),
+		).rejects.toMatchObject({
+			message: "Reload this page, then save.",
+			cause: { code: "INVALID" },
+		});
+		expect(readPolicy(t.db)).toEqual(PRESET);
+		// the confirmation is still good for the save after the reload
+		await t.callerOn("lan").access.save({ policy: lowered(), base: PRESET });
+		expect(readPolicy(t.db)).toEqual(lowered());
 	});
 
 	test("saving needs a CSRF token like any mutation", async () => {
@@ -538,7 +609,7 @@ describe("access.policy and access.save", () => {
 		await expect(
 			t
 				.callerOn("lan", { csrfHeader: undefined })
-				.access.save({ policy: lowered() }),
+				.access.save({ policy: lowered(), base: readPolicy(t.db) }),
 		).rejects.toThrow("CSRF");
 	});
 });

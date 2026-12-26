@@ -2113,14 +2113,19 @@ export class CloudflareService {
 
 	// ---- status and attention ----
 
-	async status(): Promise<CloudflareStatus> {
+	/**
+	 * What publishing is now. `stored`: from what neod holds, with nothing asked of Cloudflare (for places that only want
+	 * to know what is set up): the tunnel's state is the last one read, and the gate of the panel is not checked.
+	 */
+	async status({ stored = false } = {}): Promise<CloudflareStatus> {
 		this.loadPanelAud();
-		if (this.settings().teamDomain) await this.ensureKnown();
+		if (!stored && this.settings().teamDomain) await this.ensureKnown();
 		const s = this.settings();
 		const h = s.health;
 		const panelRow = this.rows().find((r) => r.kind === "panel");
 		let conn = this.lastTunnelState;
 		if (
+			!stored &&
 			s.tunnel &&
 			this.hasToken &&
 			h?.valid &&
@@ -2135,12 +2140,18 @@ export class CloudflareService {
 				// the earlier state stays; status must not fail because Cloudflare is slow
 			}
 		}
-		const gate = this.hasToken
-			? await this.gateStatus(s).catch(() => ({
-					ok: false,
-					reason: "Not checked",
-				}))
-			: { ok: false, reason: "Set the Cloudflare token first" };
+		const gate =
+			this.hasToken && !stored
+				? await this.gateStatus(s).catch(() => ({
+						ok: false,
+						reason: "Not checked",
+					}))
+				: {
+						ok: false,
+						reason: this.hasToken
+							? "Not checked"
+							: "Set the Cloudflare token first",
+					};
 		return {
 			configured: this.hasToken,
 			token: h

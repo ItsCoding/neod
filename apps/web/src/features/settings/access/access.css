@@ -154,6 +154,247 @@
 	color: var(--fg-3);
 }
 
+/* The presets: two cards beside each other, each a whole starting point. */
+.acc-presets {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+}
+
+.acc-preset {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 16px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+.acc-preset.is-on {
+	border-color: var(--accent);
+}
+
+.acc-preset p,
+.acc-preset dl {
+	margin: 0;
+}
+
+.acc-preset-h {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+}
+
+.acc-preset h3 {
+	margin: 0;
+	font-size: 14px;
+}
+
+.acc-preset h3 button {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	color: var(--fg);
+	cursor: pointer;
+}
+
+/* The whole card picks it. */
+.acc-preset h3 button:not(:disabled)::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 12px;
+}
+
+.acc-preset h3 button:disabled {
+	color: var(--fg-3);
+	cursor: default;
+}
+
+.acc-preset h3 button:focus-visible {
+	outline: none;
+}
+
+.acc-preset:has(h3 button:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+.acc-preset:not(.is-off):hover {
+	background: var(--hover);
+}
+
+.acc-preset dl {
+	display: grid;
+	gap: 8px;
+	margin-top: auto;
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+}
+
+.acc-preset dt {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--fg-3);
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+.acc-preset dd {
+	margin: 0;
+}
+
+.acc-preset-why {
+	color: var(--warn);
+}
+
+.acc-preset-foot {
+	margin: 10px 0 0;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+
+/* At a glance: a sentence per network, then a mark per app and network. */
+.acc-sent {
+	display: grid;
+	gap: 6px;
+	margin: 0;
+	font-size: 13px;
+}
+
+.acc-sent > div {
+	display: grid;
+	grid-template-columns: 96px minmax(0, 1fr);
+	gap: 8px;
+}
+
+.acc-sent dt {
+	font-weight: 500;
+}
+
+.acc-sent dd {
+	margin: 0;
+	color: var(--fg-2);
+}
+
+.acc-glance {
+	width: 100%;
+	margin-top: 14px;
+	border-collapse: collapse;
+	font-size: 13px;
+}
+
+.acc-glance th,
+.acc-glance td {
+	padding: 7px 4px;
+	border-bottom: 1px solid var(--line-2);
+	text-align: center;
+}
+
+.acc-glance thead th {
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--fg-3);
+}
+
+.acc-glance tbody th {
+	font-weight: 400;
+}
+
+.acc-glance th + th {
+	width: 17%;
+}
+
+.acc-glance th:first-child {
+	text-align: left;
+}
+
+.acc-lv {
+	display: inline-block;
+	width: 14px;
+	height: 14px;
+	border: 1.5px solid var(--line);
+	border-radius: 50%;
+	vertical-align: middle;
+}
+
+.acc-lv.is-full {
+	border-color: var(--ok);
+	background: var(--ok);
+}
+
+.acc-lv.is-view {
+	border-color: var(--warn);
+	background: linear-gradient(90deg, var(--warn) 50%, transparent 50%);
+}
+
+.acc-lv.is-hidden {
+	border-color: var(--fg-3);
+}
+
+.acc-lv.is-off {
+	height: 0;
+	border-width: 1px 0 0;
+	border-color: var(--fg-3);
+	border-radius: 0;
+}
+
+.acc-key {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	margin: 12px 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+.acc-key li {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+}
+
+/* Said before Save: the changes one by one, as the password question lists them. */
+.acc-elsewhere {
+	margin-top: 20px;
+}
+
+.acc-changes + * {
+	margin-top: 12px;
+}
+
+.acc-changes {
+	margin-top: 28px;
+	font-size: 13px;
+}
+
+.acc-changes h2 {
+	margin: 0 0 8px;
+	font-size: 14px;
+}
+
+.acc-changes ul {
+	display: grid;
+	gap: 4px;
+	margin: 0;
+	padding-left: 20px;
+	list-style: disc;
+	color: var(--fg-2);
+}
+
+@container app (max-width: 759.98px) {
+	.acc-presets {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
 /* A frame under 640 px (a narrow window, the phone): every app is a block with its three pickers under it. */
 @container app (max-width: 639.98px) {
 	.acc-head {

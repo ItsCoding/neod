@@ -176,6 +176,10 @@ export const PRESET: Policy = {
 	signin: structuredClone(SIGNIN_DEFAULTS),
 };
 
+/** Why a save is refused that would take the policy away from the network it is made on; the page says it beforehand. */
+export const lockedOutMessage = (network: Network): string =>
+	`This would stop you from changing the policy from ${NETWORK_TEXT[network]}.`;
+
 /**
  * What stands where a stored value is not given to the network that asks. It is never stored: a save that holds it is
  * turned down, so that a page cannot write the stand-in over the value it was not shown.

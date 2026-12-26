@@ -3,6 +3,7 @@ import { z } from "zod";
 import { levelsOn } from "../access/enforce.js";
 import { networkOf } from "../access/network.js";
 import {
+	assertUnchanged,
 	hadCodeCells,
 	type Policy,
 	readPolicy,
@@ -49,15 +50,38 @@ export const accessRouter = router({
 				policy: z.custom<Policy>(
 					(value) => typeof value === "object" && value !== null,
 				),
+				/** The policy the caller's changes were made on, as `access.policy` gave it. Every save names it. */
+				base: z
+					.custom<Policy>(
+						(value) => typeof value === "object" && value !== null,
+					)
+					.optional(),
 			}),
 		)
 		.mutation(({ ctx, input }) => {
+			// A page that was opened before this server was updated sends none: its own error text is all it can show.
+			if (!input.base)
+				throw new NeoError("INVALID", "Reload this page, then save.");
 			const next = validatePolicy(input.policy);
-			if (!next)
+			const base = validatePolicy(input.base);
+			if (!next || !base)
 				throw new NeoError(
 					"INVALID",
 					"That is not a valid policy: every app needs a level on every network, the LAN's Settings must stay Full, the sign-in rules must be in range and extra LAN ranges must be valid networks.",
 				);
+			// A save made on a policy that is no longer the stored one cannot be made: said before any password is asked. A
+			// confirmation already given was for the old list of changes, so it is used up and the new list is confirmed again.
+			const stored = readPolicy(ctx.deps.db);
+			try {
+				assertUnchanged(stored, base);
+			} catch (conflict) {
+				try {
+					consumeConfirmation(ctx);
+				} catch {
+					// none was given
+				}
+				throw conflict;
+			}
 			const refusal = saveGuard(
 				next,
 				ctx.network,
@@ -71,12 +95,14 @@ export const accessRouter = router({
 					}),
 			);
 			if (refusal) throw new NeoError("FORBIDDEN", refusal);
-			// Turning Passkey only on needs a passkey that works (D6). Only a cell that is newly on counts: a stored cell that went
+			// A save that newly puts Passkey only into force on a network needs a passkey that works (D6). A stored cell that went
 			// inert (the last passkey was removed, the base domain changed) must not block an unrelated save. Checked before the
 			// confirmation is spent, like the guard above.
-			const stored = readPolicy(ctx.deps.db);
 			const newlyOn = NETWORKS.filter(
-				(n) => next.signin[n].passkeyOnly && !stored.signin[n].passkeyOnly,
+				(n) =>
+					next.signin[n].passkeyOnly &&
+					(!stored.signin[n].passkeyOnly ||
+						(next.signin[n].allowed && !stored.signin[n].allowed)),
 			);
 			if (newlyOn.length > 0 && ctx.deps.auth.passkeys.countWorking() === 0)
 				throw new NeoError("FORBIDDEN", PASSKEY_ONLY_NEEDS_PASSKEY);
@@ -88,7 +114,7 @@ export const accessRouter = router({
 				next,
 				auditActor(ctx).actor ?? "owner",
 				ctx.deps.clock(),
-				{ ip: ctx.ip },
+				{ ip: ctx.ip, base },
 			);
 			// The extra LAN ranges count from the next request on.
 			ctx.services.access?.reloadPolicy();

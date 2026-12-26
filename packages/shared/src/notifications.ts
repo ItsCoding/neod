@@ -289,6 +289,8 @@ export const NotificationsView = z.strictObject({
 		/** The server can seal the push key (the data key is loaded). */
 		available: z.boolean(),
 		devices: z.array(PushDeviceView),
+		/** How many of them a message would go to now: none of a device that is signed out, none without the push key. */
+		reachable: z.number().int().nonnegative(),
 	}),
 	/** Secrets can be stored (the data key is loaded); without it the SMTP password cannot be kept. */
 	secretsAvailable: z.boolean(),

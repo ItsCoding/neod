@@ -68,6 +68,17 @@ function world(
 }
 
 describe("recoverBackupOverlays", () => {
+	test("a stop that arrives while the machine is being taken starts no merge, and the machine is let go", async () => {
+		let asked = 0;
+		// asked before the layer: not yet; asked again once the machine is held: the stop has come
+		const w = world(
+			[layer("web", "aaaaaaaaaaaa"), layer("db", "bbbbbbbbbbbb")],
+			{ stopping: () => ++asked > 1 },
+		);
+		expect((await w.run()).merged).toEqual([]);
+		expect(w.calls).toEqual(["hold web", "release web"]);
+	});
+
 	test("once neod is stopping, no further merge or removal is started", async () => {
 		let stopping = false;
 		const w = world(

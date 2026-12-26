@@ -1,14 +1,23 @@
-import { DockerRetentionSettings, PriceSetting } from "@neo/shared";
+import {
+	ChecklistChange,
+	ChecklistState,
+	DockerRetentionSettings,
+	EnvFileView,
+	NeoError,
+	PriceSetting,
+} from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import {
 	readActivityPrice,
 	writeActivityPrice,
 } from "../settings/activity-price.js";
+import { changeChecklist, readChecklist } from "../settings/checklist.js";
 import {
 	readDockerRetention,
 	writeDockerRetention,
 } from "../settings/docker-retention.js";
-import { authedProcedure, router } from "../trpc.js";
+import { readEnvFile } from "../settings/env-file.js";
+import { authedProcedure, requirePanelSession, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
 
 /**
@@ -16,6 +25,49 @@ import { featureOn } from "./machines.js";
  * Every change is audited. Refused (UNAVAILABLE, like the other feature-gated routers) when `docker` is off.
  */
 export const settingsRouter = router({
+	/** "Finish setting up": what the owner skipped, and whether the list is hidden. */
+	checklist: router({
+		get: authedProcedure
+			.output(ChecklistState)
+			.query(({ ctx }) => readChecklist(ctx.deps.db)),
+		set: authedProcedure
+			.input(ChecklistChange)
+			.output(ChecklistState)
+			.mutation(({ ctx, input }) => {
+				const next = changeChecklist(ctx.deps.db, input, ctx.deps.clock());
+				const [what, target] =
+					"hide" in input
+						? ["hide", undefined]
+						: "skip" in input
+							? ["skip", input.skip]
+							: ["unskip", input.unskip];
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: `settings.checklist.${what}`,
+					...(target ? { target } : {}),
+					ip: ctx.ip,
+				});
+				return next;
+			}),
+	}),
+
+	/**
+	 * Settings > Advanced: `neo.env`, read only. The panel's owner only, and only where Settings is full (`BEYOND_LOOKING`).
+	 * Values are hidden by a list of harmless keys (`settings/env-file.ts`).
+	 */
+	env: router({
+		get: authedProcedure.output(EnvFileView).query(({ ctx }) => {
+			requirePanelSession(ctx);
+			const { envFile, runningEnv } = ctx.deps.config;
+			if (!envFile)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"There is no neo.env file on this server.",
+				);
+			return readEnvFile(envFile, runningEnv ?? process.env);
+		}),
+	}),
+
 	docker: router({
 		get: authedProcedure.output(DockerRetentionSettings).query(({ ctx }) => {
 			featureOn(ctx, "docker");

@@ -661,7 +661,7 @@ test("a window's dialog stays inside its content area, is modal to that window o
 	expect(dlg.y + dlg.height).toBeLessThanOrEqual(frame.y + frame.height);
 	// Not modal to the desktop: the other window works.
 	await win(page, "Settings")
-		.getByRole("heading", { name: "Appearance & Dock" })
+		.getByRole("heading", { name: "Finish setting up", level: 1 })
 		.click();
 	await expect(win(page, "Settings")).toHaveClass(/is-focus/);
 	// Back in the machine window the dialog still holds the focus; the title bar moves the window.
@@ -772,12 +772,12 @@ test("the Settings app embeds the classic settings pages; its sections stay in t
 }) => {
 	await openDesktop(page, server);
 	const settings = await openApp(page, "Settings");
-	// `/settings` goes to the first section (a REPLACE inside the window).
+	// `/settings` goes to the setup list while a step waits, as on this new server (a REPLACE inside the window).
 	await expect(
-		settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
+		settings.getByRole("heading", { name: "Finish setting up", level: 1 }),
 	).toBeVisible();
 	// The address bar names the page of the front window.
-	await expect(page).toHaveURL(/\/settings\/appearance$/);
+	await expect(page).toHaveURL(/\/settings\/setup$/);
 	await expect(win(page, "Settings")).toHaveCount(1);
 });
 

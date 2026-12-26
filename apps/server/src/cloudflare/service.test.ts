@@ -24,6 +24,7 @@ import {
 	TOKEN_SECRET,
 	TUNNEL_TOKEN_SECRET,
 } from "./service.js";
+import { readCloudflareSettings, writeCloudflareSettings } from "./settings.js";
 
 const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
 const BASE = "example.test";
@@ -250,6 +251,45 @@ describe("setToken", () => {
 		expect(secrets.has(TOKEN_SECRET)).toBe(false);
 		expect(audit).toContain("cloudflare.token.removed");
 		expect((await svc.status()).configured).toBe(false);
+	});
+});
+
+describe("status from what is stored", () => {
+	beforeEach(() => start());
+
+	test("says what is set up without asking Cloudflare anything", async () => {
+		await ready(false);
+		// a service just started: it has read nothing from Cloudflare yet
+		svc = build();
+		fake.requests.length = 0;
+		const view = await svc.status({ stored: true });
+		expect(fake.requests).toEqual([]);
+		expect(view.configured).toBe(true);
+		expect(view.token?.valid).toBe(true);
+		expect(view.tunnel?.name).toBe("neo-host");
+		expect(view.panel.gate).toEqual({ ok: false, reason: "Not checked" });
+		// the full answer does ask
+		await svc.status();
+		expect(fake.requests.length).toBeGreaterThan(0);
+	});
+
+	test("does not fetch the login methods it has never read", async () => {
+		await ready();
+		// a team domain is set, and no list of login methods is stored yet: the full answer reads it
+		const stored = readCloudflareSettings(db);
+		writeCloudflareSettings(
+			db,
+			{ ...stored, idps: { ...stored.idps, known: null, checkedAt: null } },
+			now,
+		);
+		svc = build();
+		fake.requests.length = 0;
+		await svc.status({ stored: true });
+		expect(fake.requests).toEqual([]);
+		await svc.status();
+		expect(
+			fake.requests.some((r) => r.path.includes("/identity_providers")),
+		).toBe(true);
 	});
 });
 

@@ -45,24 +45,32 @@ test("the sidebar lists the sections of Settings, with no strip of tabs, and Bac
 	await firstRunSetup(page, server);
 	await gotoApp(page, "/settings");
 	const settings = appFrame(page, "settings");
-	// a wide window opens on the first section
+	// a new server has steps waiting: a wide window opens on their list
 	await expect(
-		settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
+		settings.getByRole("heading", { name: "Finish setting up", level: 1 }),
 	).toBeVisible();
 	const nav = settings.getByRole("navigation", { name: "Settings sections" });
 	await expect(nav.getByRole("link")).toHaveText([
+		/^Finish setting up/,
 		"Appearance & Dock",
 		"This device",
+		"Accountsoon",
 		"Sign-in security",
 		"Keys & tokens",
 		"Names & DNS",
 		"Tailscale",
 		"Access by network",
+		"Firewall & portssoon",
+		"Virtual machinessoon",
 		"Terminal & Claude Code",
 		"Backups",
 		"Disks",
+		"File sharingsoon",
 		"Boxes",
 		"Notifications",
+		"Power & servicessoon",
+		"Logs & auditsoon",
+		"Advanced",
 		"About",
 	]);
 	// the network pages sit together under one title, not on tabs far apart
@@ -101,9 +109,12 @@ test("Settings opens its pages from the list on the phone and the bar goes back 
 		"/settings/appearance",
 		"/settings/device",
 	]);
-	expect(hrefs.slice(-3)).toEqual([
+	expect(hrefs.slice(-6)).toEqual([
 		"/settings/boxes",
 		"/settings/notifications",
+		"/settings/power",
+		"/settings/logs",
+		"/settings/advanced",
 		"/settings/about",
 	]);
 });
@@ -220,11 +231,14 @@ test("This device: install steps and Log out asks first; the theme and the versi
 	await firstRunSetup(page, server);
 	await gotoApp(page, "/settings");
 	const settings = await openSection(page, Boolean(isMobile), "This device");
+	// the card of this kind of device is open, the others open on a tap (the phone project is an iPhone or an Android)
+	const iphone = settings.getByRole("region", { name: "Install on iPhone" });
 	await expect(
-		settings
-			.getByRole("region", { name: "Install on iPhone" })
-			.getByRole("listitem"),
-	).toHaveCount(4);
+		settings.getByRole("region", { name: /^Install on / }),
+	).toHaveCount(3);
+	const steps = iphone.getByRole("listitem").first();
+	if (!(await steps.isVisible())) await iphone.locator("summary").click();
+	await expect(iphone.getByRole("listitem")).toHaveCount(4);
 	await expect(settings.getByRole("group", { name: "Theme" })).toHaveCount(0);
 	await expect(settings.getByText("Version")).toHaveCount(0);
 	// the keyboard shortcuts are the desktop's

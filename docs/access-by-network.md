@@ -1,8 +1,20 @@
 # Access by network
 
 **Settings > Access by network** sets one level per app for each of the three networks: your home network, Tailscale and the
-Internet. The levels are **Hidden**, **View only** and **Full**. A network's levels apply once signing in is switched on for it.
-The server checks the level with every call.
+Internet. The levels are **Hidden**, **View only** and **Full**. A browser gets in once signing in is switched on for its
+network; an API token follows the levels whether it is on or not. The server checks the level with every call.
+
+## Starting points
+
+The top of the page offers two presets. Picking one only fills the form, and Save stores it.
+
+- **Home only:** every app is full on your home network and hidden from Tailscale and the Internet. Signing in is off for both.
+- **Home + Tailscale** (recommended, and what a new installation has): from Tailscale every app is full, except Docker,
+  Virtual machines, Publishing and names, and Settings and system, which are view only. Signing in from the Internet is off;
+  its column has Files and Drop at full and hides the rest.
+
+Neither changes the sign-in rule of your home network or the extra LAN ranges. Both leave Settings below full away from home,
+so they are saved from the home network.
 
 ## What view gives
 

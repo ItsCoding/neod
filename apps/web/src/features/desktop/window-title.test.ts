@@ -45,6 +45,12 @@ describe("pageLabelOf", () => {
 		expect(pageLabelOf("settings", "/settings")).toBeNull();
 	});
 
+	it("names the setup list, which has no section of its own", () => {
+		expect(pageLabelOf("settings", "/settings/setup")).toBe(
+			"Finish setting up",
+		);
+	});
+
 	it("names a section of another app by its root, and the app's start page nothing", () => {
 		expect(pageLabelOf("docker", "/docker/containers")).toBe("Containers");
 		expect(pageLabelOf("docker", "/docker")).toBeNull();

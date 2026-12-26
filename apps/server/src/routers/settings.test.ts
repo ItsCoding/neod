@@ -1,13 +1,18 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHost, createMockHelperHandle } from "@neo/host";
-import type { FeatureId } from "@neo/shared";
+import { CONFIRM_MESSAGE, type FeatureId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
-import { knownDevice, sessionCookieOf } from "../../test/signin.js";
+import { knownDevice, sessionCookieOf, signIn } from "../../test/signin.js";
 import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
+import type { AppConfig, Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
+import { appRouter } from "./index.js";
 
 const ORIGIN = "https://neo.test";
 const PASSWORD = "correct horse battery";
@@ -18,7 +23,10 @@ afterEach(async () => {
 	for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-async function setup(features: FeatureId[] = ["docker"]) {
+async function setup(
+	features: FeatureId[] = ["docker"],
+	config: Pick<AppConfig, "envFile" | "runningEnv"> = {},
+) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const clock = { t: T0 };
@@ -34,6 +42,7 @@ async function setup(features: FeatureId[] = ["docker"]) {
 			features,
 			version: "1",
 			cookieSecure: "false",
+			...config,
 		},
 	});
 	cleanup.push(async () => {
@@ -227,5 +236,133 @@ describe("settings.activity.price", () => {
 			url: "/trpc/settings.activity.price.get",
 		});
 		expect(res.statusCode).toBe(401);
+	});
+});
+
+describe("settings.checklist", () => {
+	const read = async (c: Ctx) =>
+		(await query(c, "settings.checklist.get")).json().result.data;
+	const change = (c: Ctx, body: unknown) =>
+		mutate(c, "settings.checklist.set", body);
+
+	test("starts with nothing skipped and not hidden", async () => {
+		expect(await read(await setup())).toEqual({ skipped: [], hidden: false });
+	});
+
+	test("keeps what is skipped, once, and takes it back", async () => {
+		const c = await setup();
+		await change(c, { skip: "tailscale" });
+		await change(c, { skip: "tailscale" });
+		const after = await change(c, { skip: "push" });
+		expect(after.json().result.data).toEqual({
+			skipped: ["tailscale", "push"],
+			hidden: false,
+		});
+		await change(c, { unskip: "tailscale" });
+		expect(await read(c)).toEqual({ skipped: ["push"], hidden: false });
+	});
+
+	test("is hidden for good: there is no call that shows it again", async () => {
+		const c = await setup();
+		await change(c, { hide: true });
+		expect((await read(c)).hidden).toBe(true);
+		expect((await change(c, { hide: false })).statusCode).toBe(400);
+		await change(c, { skip: "push" });
+		expect((await read(c)).hidden).toBe(true);
+		expect(
+			c.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((row) => row.action === "settings.checklist.hide"),
+		).toHaveLength(1);
+	});
+
+	test("refuses an id it does not know and a change that says two things", async () => {
+		const c = await setup();
+		for (const body of [{ skip: "coffee" }, { skip: "push", hide: true }, {}])
+			expect((await change(c, body)).statusCode).toBe(400);
+		expect(await read(c)).toEqual({ skipped: [], hidden: false });
+	});
+});
+
+describe("settings.env.get", () => {
+	const CANARY = "s3cr3t-canary-value";
+	const fileWith = (text: string) => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-settings-env-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const path = join(dir, "neo.env");
+		writeFileSync(path, text);
+		return path;
+	};
+
+	test("gives the harmless values and nothing of the others", async () => {
+		const c = await setup([], {
+			envFile: fileWith(`NEO_PORT=8080\n# ${CANARY}\nOTHER_KEY=${CANARY}\n`),
+			runningEnv: { NEO_PORT: "8080", OTHER_KEY: CANARY },
+		});
+		const reply = await query(c, "settings.env.get");
+		expect(reply.statusCode).toBe(200);
+		expect(reply.body).not.toContain(CANARY);
+		expect(reply.json().result.data.rows).toEqual([
+			{
+				key: "NEO_PORT",
+				saved: "8080",
+				running: "8080",
+				hidden: false,
+				unreadable: false,
+				runningUnreadable: false,
+				differs: false,
+			},
+			{
+				key: "OTHER_KEY",
+				saved: null,
+				running: null,
+				hidden: true,
+				unreadable: false,
+				runningUnreadable: false,
+				differs: false,
+			},
+		]);
+	});
+
+	test("says that there is no file where the server was given none", async () => {
+		const reply = await query(await setup(), "settings.env.get");
+		expect(reply.body).toContain("There is no neo.env file on this server.");
+	});
+
+	test("is for the owner's own browser: neither an API token nor an Assistant run reads it", async () => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const auth = createAuth(db, { now: () => T0 });
+		await auth.setupWithToken(issueSetupToken(db, T0), PASSWORD);
+		const login = await signIn(auth, PASSWORD, "127.0.0.1", "test", false);
+		if (!("session" in login)) throw new Error("expected a session");
+		cleanup.push(() => void db.$client.close());
+		const envFile = fileWith("NEO_PORT=8080\n");
+		const callerOf = (over: Partial<Context> = {}) =>
+			appRouter.createCaller({
+				deps: {
+					db,
+					auth,
+					clock: () => T0,
+					config: { envFile, runningEnv: {}, features: ["settings"] },
+				},
+				services: { apiTokens: { isActive: () => true } },
+				session: login.session,
+				ip: "127.0.0.1",
+				network: "lan",
+				...over,
+			} as unknown as Context);
+
+		const owner = await callerOf().settings.env.get();
+		expect(owner.rows.map((r) => r.key)).toEqual(["NEO_PORT"]);
+		for (const over of [
+			{ session: { ...login.session, tokenId: "tok" } },
+			{ assistant: { chatId: "chat-1" } },
+		])
+			await expect(callerOf(over).settings.env.get()).rejects.toThrow(
+				CONFIRM_MESSAGE,
+			);
 	});
 });
