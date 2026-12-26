@@ -167,7 +167,24 @@ function InFrame({ start, children }: { start: boolean; children: ReactNode }) {
 	);
 }
 
+/** `/terminal/new?…` with an address that changes while the page stays, as a second link does it. */
+type Link = { target: string; cwd?: string; command?: string };
+let follow: (link: Link) => void = () => {};
+function Linked({ first }: { first: Link }) {
+	const [link, set] = useState(first);
+	follow = (next) => act(() => set(next));
+	return (
+		<SessionsPage
+			newSession
+			initialTarget={link.target}
+			initialCwd={link.cwd}
+			initialCommand={link.command}
+		/>
+	);
+}
+
 function renderPage({
+	link,
 	newSession = false,
 	initialTarget,
 	access = false,
@@ -175,6 +192,7 @@ function renderPage({
 	staleTime,
 	cachedTargets,
 }: {
+	link?: Link;
 	/** What the app read of the targets on an earlier visit. */
 	cachedTargets?: readonly unknown[];
 	newSession?: boolean;
@@ -188,7 +206,11 @@ function renderPage({
 } = {}) {
 	const content = (
 		<>
-			<SessionsPage newSession={newSession} initialTarget={initialTarget} />
+			{link ? (
+				<Linked first={link} />
+			) : (
+				<SessionsPage newSession={newSession} initialTarget={initialTarget} />
+			)}
 			<TakeoverToast />
 		</>
 	);
@@ -964,6 +986,59 @@ describe("new session dialog", () => {
 		);
 	});
 
+	it("follows a second link while the options are open, and only a new address does", async () => {
+		mocks.targets.mockResolvedValue([HOST, VM]);
+		renderPage({ link: { target: "host", command: "uptime" } });
+		const panel = () =>
+			screen.getByRole("dialog", { name: "New terminal session" });
+		const place = () =>
+			within(panel()).getByRole("button", { name: /^Where:/ }).textContent;
+		const command = () =>
+			(within(panel()).getByLabelText(/^Start command/) as HTMLInputElement)
+				.value;
+		await waitFor(() => expect(place()).toContain("neo-host"));
+		await userEvent.type(
+			within(panel()).getByLabelText(/^Session name/),
+			"typed",
+		);
+		// drawn again with the same address: what was typed stays
+		follow({ target: "host", command: "uptime" });
+		pushSessions([HERE]);
+		expect(
+			(within(panel()).getByLabelText(/^Session name/) as HTMLInputElement)
+				.value,
+		).toBe("typed");
+
+		// "Terminal" of another machine, clicked while this is open
+		follow({ target: "dev-box", command: "top" });
+		await waitFor(() => expect(place()).toContain("dev-box"));
+		expect(command()).toBe("top");
+		await userEvent.click(
+			within(panel()).getByRole("button", { name: "Create session" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			target: "dev-box",
+			command: "top",
+		});
+	});
+
+	it("empties the field for a second link whose place is not there", async () => {
+		renderPage({ link: { target: "host" } });
+		const panel = () =>
+			screen.getByRole("dialog", { name: "New terminal session" });
+		await waitFor(() =>
+			expect(
+				within(panel()).getByRole("button", { name: /^Where: neo-host/ }),
+			).toBeTruthy(),
+		);
+		follow({ target: "gone-box" });
+		await screen.findByText("That place is not available. Pick another one.");
+		expect(
+			within(panel()).getByRole("button", { name: /^Where: Choose a place/ }),
+		).toBeTruthy();
+	});
+
 	it("does not preselect or allow a stopped machine, and says why", async () => {
 		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "stopped" }]);
 		renderPage({ newSession: true, initialTarget: "dev-box" });
@@ -1221,6 +1296,21 @@ describe("the look for Claude Code on the start screen", () => {
 		["are hidden", "hidden"],
 	])("asks nothing where shells %s on this network", async (_, level) => {
 		levels(level, level);
+		renderPage({ access: true });
+		await screen.findByText("there");
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(mocks.probe).not.toHaveBeenCalled();
+	});
+
+	it("asks nothing over a connection a shell is refused on", async () => {
+		// plain HTTP: the network's levels say full, the transport rule says no
+		mocks.accessMine.mockResolvedValue({
+			network: "lan",
+			ip: "192.168.1.5",
+			levels: { hostTerminal: "full", shells: "full" },
+			shellTransport: false,
+			totpEnrolled: false,
+		});
 		renderPage({ access: true });
 		await screen.findByText("there");
 		await act(() => new Promise((done) => setTimeout(done, 50)));

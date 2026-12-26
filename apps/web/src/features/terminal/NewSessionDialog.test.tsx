@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	act,
 	fireEvent,
@@ -8,7 +12,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { passwordSignIn, server } from "./servers/fixtures.test.support";
@@ -304,6 +308,46 @@ describe("New terminal session: the preselected place", () => {
 			});
 		},
 	);
+});
+
+describe("New terminal session: a place that leaves the list", () => {
+	afterEach(() => focusManager.setFocused(undefined));
+	/** The list of targets is read again, as when the window comes back to the front. */
+	const readAgain = () => {
+		act(() => focusManager.setFocused(false));
+		act(() => focusManager.setFocused(true));
+	};
+
+	it.each([
+		["was preselected", async () => {}],
+		[
+			"was picked",
+			async (user: ReturnType<typeof userEvent.setup>) => {
+				await user.click(field());
+				await user.click(option(/dev-box/));
+			},
+		],
+	])("says so when the place that %s is gone", async (how, choose) => {
+		if (how === "was preselected")
+			localStorage.setItem("neo-terminal-last-target", "dev-box");
+		const user = userEvent.setup();
+		renderDialog();
+		await screen.findByRole("button", { name: /^Where: (This|dev-box)/ });
+		await choose(user);
+		await screen.findByRole("button", { name: /^Where: dev-box/ });
+
+		mocks.targets.mockResolvedValue([TARGETS[0]]);
+		readAgain();
+		await screen.findByText("That place is not available. Pick another one.");
+		expect(field().textContent).toContain("Choose a place");
+		expect(
+			(
+				screen.getByRole("button", {
+					name: "Create session",
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+	});
 });
 
 describe("New terminal session: where", () => {

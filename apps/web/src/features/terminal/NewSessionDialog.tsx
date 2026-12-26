@@ -164,7 +164,10 @@ export function NewSessionDialog({
 		});
 	const target = picked ?? first?.id;
 	/** The link's place cannot be used and nothing is picked in its stead. */
-	const linkGone = !!first && !first.id && !picked && !!initialTarget;
+	const linkGone = !!first && !target && !!initialTarget;
+	/** The field is empty: for such a link, or because the place it showed is not listed any more. */
+	const gone =
+		linkGone || (!!target && !!first && !all.some((o) => o.id === target));
 	// A shell in a container is `docker exec -it`: no tmux, so no start directory and no start command.
 	const picking = all.find((option) => option.id === target);
 	const inContainer = picking?.kind === "container";
@@ -420,7 +423,7 @@ export function NewSessionDialog({
 					</>
 				)}
 			/>
-			{linkGone ? (
+			{gone ? (
 				<p className="trm-nd-off" role="status">
 					That place is not available. Pick another one.
 				</p>

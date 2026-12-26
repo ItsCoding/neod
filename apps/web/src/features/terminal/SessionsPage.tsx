@@ -497,6 +497,9 @@ export function SessionsPage({
 			</section>
 
 			<NewSessionDialog
+				// The options follow their address: a second link into an open panel starts them again with its place, folder
+				// and command. The same address drawn again changes nothing.
+				key={JSON.stringify([initialTarget, initialCwd, initialCommand])}
 				open={newSession}
 				// beside the screen in a window; the phone's sheet and the classic view's dialog otherwise
 				panel={host?.kind === "window"}
