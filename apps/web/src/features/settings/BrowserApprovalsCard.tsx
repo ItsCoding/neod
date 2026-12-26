@@ -1,8 +1,4 @@
-import {
-	BROWSER_NETWORK,
-	type BrowserApproval,
-	type Network,
-} from "@neo/shared";
+import { type BrowserApproval, browserNetworkName } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { Badge, type BadgeKind } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -25,9 +21,6 @@ const OUTCOME: Record<
 	"too-many": { label: "3 wrong codes", kind: "warn" },
 	waiting: { label: "Waiting", kind: "neutral" },
 };
-
-const network = (n: Network) =>
-	BROWSER_NETWORK[n].charAt(0).toUpperCase() + BROWSER_NETWORK[n].slice(1);
 
 const answeredBy = ({ answeredBy, outcome }: BrowserApproval) => {
 	if (answeredBy?.via === "button") return "Power button";
@@ -54,7 +47,7 @@ const columns: Column<BrowserApproval>[] = [
 		label: "Network",
 		render: (l) => (
 			<>
-				{network(l.network)}
+				{browserNetworkName(l.network)}
 				<div className="muted mono t12">{l.address}</div>
 			</>
 		),
@@ -91,7 +84,7 @@ export function BrowserApprovalsCard() {
 					sub={(l) => (
 						<>
 							<span className="block">
-								{`${formatShortDateTime(l.createdAt)}, ${network(l.network)}`}
+								{`${formatShortDateTime(l.createdAt)}, ${browserNetworkName(l.network)}, ${l.address}`}
 							</span>
 							<span className="block">
 								{l.answeredBy ? `By ${answeredBy(l)}` : "No one answered"}

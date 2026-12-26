@@ -89,6 +89,10 @@ describe("browser approvals", () => {
 		await screen.findByText("Browser a");
 		expect(screen.getByText("By Safari on iOS")).toBeTruthy();
 		expect(screen.getByText("No one answered")).toBeTruthy();
+		// from which address it asked is what the list is looked at for, beside who answered
+		expect(screen.getAllByText(/Home network, 192\.168\.1\.42$/)).toHaveLength(
+			2,
+		);
 		vi.unstubAllGlobals();
 	});
 
