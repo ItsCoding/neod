@@ -873,9 +873,10 @@ listens on either computer, and the box saves none of it: it answers when it is 
   delays only its own Activity, and however many processes, machines or scopes it names, the work stays bounded.
 - **A box on an older release** that does not know the questions yet is reported as needing the update.
 - **A file system that is nearly full** (more than 85 %) is raised as an item on Home, as this server's are. While the
-  box is away the item stays and says when the box was last heard from. Such an item also reaches push notifications,
-  the Assistant and MCP, so the mount point is named only when it is an ordinary path of at most 64 letters, digits and
-  `/ . _ -`; else the item says "A file system".
+  box is away the item stays and says when the box was last heard from. A mount point is the box's own text: Home names
+  it when it is an ordinary path of at most 64 letters, digits and `/ . _ -`, else the item says "A file system". The
+  Assistant, MCP and API tokens read the same items and never the mount point: for them it is always "A file system", on
+  the box by the name you gave it. No push notification is sent for these items.
 - **The list of events** in Activity is about this server only.
 - **Removing the box** removes everything the first box saved about it.
 

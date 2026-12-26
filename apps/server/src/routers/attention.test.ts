@@ -67,6 +67,39 @@ describe("attention router", () => {
 		expect(items.map((i) => i.id)).toEqual(["pool-below-reserve"]);
 	});
 
+	// A source with words someone else chose (the mounts of a second box) keeps them for the owner's own panel.
+	test.each([
+		["the owner's panel", {}, "the panel"],
+		["an Assistant run", { assistant: { chatId: "chat-1" } }, "a program"],
+		[
+			"an API token, as over MCP",
+			{ apiToken: { id: "t1", name: "script" } },
+			"a program",
+		],
+	])("a source is told that %s reads the list", async (_who, over, title) => {
+		const base = ctx(null as unknown as undefined);
+		const context = {
+			...base,
+			...over,
+			services: {
+				...base.services,
+				attentionSources: [
+					(reader: { panel: boolean }) => [
+						{
+							id: "from-source",
+							level: "warn",
+							title: reader.panel ? "the panel" : "a program",
+							detail: "d",
+							href: "/",
+						},
+					],
+				],
+			},
+		} as unknown as Context;
+		const items = await appRouter.createCaller(context).attention.list();
+		expect(items.map((i) => i.title)).toEqual([title]);
+	});
+
 	test("without the machines feature the list is empty, not an error", async () => {
 		expect(
 			await appRouter

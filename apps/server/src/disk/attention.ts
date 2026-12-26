@@ -63,12 +63,14 @@ export interface BoxFilesystems {
 	mounts: { mount: string; usedBytes: number; totalBytes: number }[];
 	/** Null while the box is heard from; else when it was last (epoch ms). */
 	since: number | null;
+	/**
+	 * Whether an item may name the mount point, which is the box's own text: on the owner's Home, never for the Assistant,
+	 * MCP or an API token, which act on what they read.
+	 */
+	mountNames: boolean;
 }
 
-/**
- * The only mount points of a second box that an item names: an item reaches Home, push notifications, the Assistant and
- * MCP, and a box writes none of its own words there.
- */
+/** The only mount points of a second box that an item names at all. */
 const PLAIN_MOUNT = /^\/[A-Za-z0-9/._-]{0,63}$/;
 
 /**
@@ -80,13 +82,14 @@ export function boxDiskFullItems({
 	name,
 	mounts,
 	since,
+	mountNames,
 }: BoxFilesystems): AttentionItem[] {
 	const out: AttentionItem[] = [];
 	const told = new Set<string>();
 	for (const f of mounts) {
 		if (!(f.totalBytes > 0) || told.has(f.mount)) continue;
 		told.add(f.mount);
-		const plain = PLAIN_MOUNT.test(f.mount);
+		const plain = mountNames && PLAIN_MOUNT.test(f.mount);
 		// another mount is another item, without its text
 		const key = plain
 			? f.mount

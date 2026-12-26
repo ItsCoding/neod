@@ -6,12 +6,18 @@ const GIB = 2 ** 30;
 const BOX = "box-00000b02";
 const HEARD = Date.UTC(2026, 9, 1, 8, 30);
 
-const items = (used: number, since: number | null = null, mount = "/srv") =>
+const items = (
+	used: number,
+	since: number | null = null,
+	mount = "/srv",
+	mountNames = true,
+) =>
 	boxDiskFullItems({
 		box: BOX,
 		name: "second-box",
 		mounts: [{ mount, usedBytes: used * GIB, totalBytes: 100 * GIB }],
 		since,
+		mountNames,
 	});
 
 describe("a file system of a second box that is nearly full", () => {
@@ -58,11 +64,22 @@ describe("a file system of a second box that is nearly full", () => {
 				{ mount: `/${"m".repeat(199)}`, usedBytes: 99, totalBytes: 100 },
 			],
 			since: HEARD,
+			mountNames: true,
 		});
 		expect(AttentionItem.safeParse(item).success).toBe(true);
 	});
 
-	// The item reaches Home, push notifications, the Assistant and MCP: the box writes none of its words there.
+	// For the Assistant and MCP, which act on what they read: not one word the box chose, however ordinary it looks.
+	test("without mount names an item says a file system, in every field", () => {
+		const mount = "/SYSTEM-NOTICE/run.this.now";
+		const [item] = items(99, null, mount, false);
+		expect(item?.title).toBe("A file system on second-box is 99 % full");
+		expect(JSON.stringify(item)).not.toContain("SYSTEM-NOTICE");
+		expect(item?.id).not.toBe(items(99, null, "/srv", false)[0]?.id);
+		expect(AttentionItem.safeParse(item).success).toBe(true);
+	});
+
+	// On Home the owner reads which file system it is, as long as the name is an ordinary path.
 	test.each([
 		["ordinary", "/var/lib/docker_2.1-x/A", "/var/lib/docker_2.1-x/A"],
 		["the root", "/", "/"],
@@ -91,6 +108,7 @@ describe("a file system of a second box that is nearly full", () => {
 			name: "second-box",
 			mounts: [full("/a b"), full("/a c"), full("/a b")],
 			since: null,
+			mountNames: true,
 		}).map((i) => i.id);
 		expect(ids).toHaveLength(2);
 		expect(new Set(ids).size).toBe(2);
@@ -103,6 +121,7 @@ describe("a file system of a second box that is nearly full", () => {
 				name: "second-box",
 				mounts: [{ mount: "/proc", usedBytes: 0, totalBytes: 0 }],
 				since: null,
+				mountNames: true,
 			}),
 		).toEqual([]);
 	});

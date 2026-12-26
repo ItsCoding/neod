@@ -19,6 +19,8 @@ import { BOX_SILENCE_MS, BoxActivity } from "./boxes.js";
 const BOX = "box-00000b02" as BoxId;
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
+/** The owner's own panel reads the attention list. */
+const HOME = { panel: true };
 
 /** Timers a test fires by hand. */
 function manualTimers() {
@@ -782,14 +784,25 @@ describe("a full file system of a second box", () => {
 		full(h, 90);
 		h.activity.start();
 		await h.fire();
-		expect(h.activity.attention()).toMatchObject([
+		expect(h.activity.attention(HOME)).toMatchObject([
 			{ level: "warn", title: "/srv on second-box is 90 % full" },
 		]);
-		expect(h.activity.attention()[0]?.detail).not.toContain("last heard");
+		expect(h.activity.attention(HOME)[0]?.detail).not.toContain("last heard");
 		h.link({ link: "offline", since: h.state.now });
-		expect(h.activity.attention()[0]?.detail).toContain("last heard from");
+		expect(h.activity.attention(HOME)[0]?.detail).toContain("last heard from");
 		h.link(null);
-		expect(h.activity.attention()).toEqual([]);
+		expect(h.activity.attention(HOME)).toEqual([]);
+		h.activity.stop();
+	});
+
+	test("names the mount for Home only: a program reads a file system, and the owner's name of the box", async () => {
+		const h = harness();
+		full(h, 90);
+		h.activity.start();
+		await h.fire();
+		const [item] = h.activity.attention({ panel: false });
+		expect(item?.title).toBe("A file system on second-box is 90 % full");
+		expect(JSON.stringify(item)).not.toContain("/srv");
 		h.activity.stop();
 	});
 
@@ -798,10 +811,10 @@ describe("a full file system of a second box", () => {
 		full(h, 97);
 		h.activity.start();
 		await h.fire();
-		expect(h.activity.attention()[0]?.level).toBe("error");
+		expect(h.activity.attention(HOME)[0]?.level).toBe("error");
 		full(h, 20);
 		await h.round();
-		expect(h.activity.attention()).toEqual([]);
+		expect(h.activity.attention(HOME)).toEqual([]);
 		h.activity.stop();
 	});
 
@@ -820,10 +833,12 @@ describe("a full file system of a second box", () => {
 			since: later.state.now,
 		});
 		later.activity.start();
-		expect(later.activity.attention()).toMatchObject([
+		expect(later.activity.attention(HOME)).toMatchObject([
 			{ title: "/srv on second-box is 90 % full" },
 		]);
-		expect(later.activity.attention()[0]?.detail).toContain("last heard from");
+		expect(later.activity.attention(HOME)[0]?.detail).toContain(
+			"last heard from",
+		);
 		later.activity.stop();
 	});
 });

@@ -70,20 +70,30 @@ export function computeAttention(
 	];
 }
 
+/** Who a list is for: the owner's own panel, or a program (the Assistant, MCP, an API token). */
+export interface AttentionReader {
+	panel: boolean;
+}
+
+/** A source with words that someone else chose tells them to the panel only. */
+export type AttentionSource = (reader: AttentionReader) => AttentionItem[];
+
 /** Reads the cache of the machine service plus the pool, and tells when the answer changes. */
 export class AttentionService {
 	constructor(
 		private readonly machines: MachineService | undefined,
 		private readonly stacks?: StackService,
 		/** Other services' items (git polling 3.4, the NAS watch 3.18, Cloudflare 3.11, Docker backups 4.4): read on every list. */
-		private readonly sources: (() => AttentionItem[])[] = [],
+		private readonly sources: AttentionSource[] = [],
 		/** Shares that do not answer (4.2b); read from the last status, no helper call. */
 		private readonly storage?: Pick<StorageService, "attention">,
 		/** Failed and overdue VM backups (4.3b). */
 		private readonly backups?: { attention(): AttentionItem[] },
 	) {}
 
-	async list(): Promise<AttentionItem[]> {
+	async list(
+		reader: AttentionReader = { panel: false },
+	): Promise<AttentionItem[]> {
 		let own: AttentionItem[] = [];
 		if (this.machines) {
 			let capacity: HostCapacity | null = null;
@@ -109,7 +119,7 @@ export class AttentionService {
 		}
 		for (const source of this.sources) {
 			try {
-				fromStacks = [...fromStacks, ...source()];
+				fromStacks = [...fromStacks, ...source(reader)];
 			} catch {
 				// a source that fails adds nothing
 			}

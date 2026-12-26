@@ -16,6 +16,7 @@ import {
 	type ProcSampleResult,
 	type ProcSocketsResult,
 } from "@neo/shared";
+import type { AttentionReader } from "../attention.js";
 import type { BoxService } from "../boxes/service.js";
 import type { Db } from "../db/open.js";
 import {
@@ -201,8 +202,8 @@ export class BoxActivity {
 		return entry.service;
 	}
 
-	/** Home's items for file systems of the boxes that are nearly full. */
-	attention(): AttentionItem[] {
+	/** The items for file systems of the boxes that are nearly full; a mount point is named to the owner's panel only. */
+	attention(reader: AttentionReader): AttentionItem[] {
 		const views = this.#deps.boxes.list();
 		return [...this.#entries.values()].flatMap((entry) => {
 			const view = views.find((b) => b.id === entry.id);
@@ -213,6 +214,7 @@ export class BoxActivity {
 				name: view.name,
 				mounts: entry.mounts,
 				since: state === "live" ? null : lastAt,
+				mountNames: reader.panel,
 			});
 		});
 	}

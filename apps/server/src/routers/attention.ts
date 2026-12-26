@@ -7,6 +7,7 @@ import type { Context } from "../context.js";
 import {
 	approvedBrowserSession,
 	authedProcedure,
+	isPanelSession,
 	router,
 	sessionActive,
 } from "../trpc.js";
@@ -32,7 +33,7 @@ const listFor = async (ctx: Context, service: AttentionService) => {
 	const waiting = waitingFor(ctx);
 	return [
 		...waitingBrowserItems(waiting, waiting.length > 0 && mayApproveHere(ctx)),
-		...(await service.list()),
+		...(await service.list({ panel: isPanelSession(ctx) })),
 	];
 };
 

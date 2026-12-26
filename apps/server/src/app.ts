@@ -21,7 +21,6 @@ import {
 	parseDomainXml,
 } from "@neo/host";
 import {
-	type AttentionItem,
 	type BoxCredentials,
 	type BoxId,
 	type BoxView,
@@ -105,6 +104,7 @@ import { keyFromSecrets } from "./assistant/runner.js";
 import { readAssistantSettings } from "./assistant/settings.js";
 import { createUsage } from "./assistant/usage.js";
 import { createAssistant } from "./assistant/wiring.js";
+import type { AttentionSource } from "./attention.js";
 import { signInEvents } from "./auth/attention.js";
 import { writeAudit } from "./auth/audit.js";
 import { rpIdOf } from "./auth/passkeys.js";
@@ -1074,7 +1074,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		catalog = service;
 	}
 	// Git sources (3.4): deploy keys, polling, signed webhooks on the tunnel ingress listener.
-	const attentionSources: (() => AttentionItem[])[] = [
+	const attentionSources: AttentionSource[] = [
 		...(deps.services?.attentionSources ?? []),
 	];
 	if (neoUpdate) attentionSources.push(() => neoUpdate.attention());
@@ -3675,7 +3675,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	app.addHook("onReady", async () => boxActivity?.start());
 	app.addHook("onClose", async () => boxActivity?.stop());
-	if (boxActivity) attentionSources.push(() => boxActivity.attention());
+	if (boxActivity)
+		attentionSources.push((reader) => boxActivity.attention(reader));
 	// Without the feature nothing else would remove what was saved about a box that is removed.
 	if (boxSource && !boxActivity) {
 		const forget = () =>

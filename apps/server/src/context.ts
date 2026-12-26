@@ -1,6 +1,6 @@
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import type { HostDrivers, JobRunner, SpawnTextPty } from "@neo/host";
-import { type AttentionItem, type FeatureId, NeoError } from "@neo/shared";
+import { type FeatureId, NeoError } from "@neo/shared";
 import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify";
 import type { Network } from "./access/network.js";
 import type { AccessService } from "./access/service.js";
@@ -17,6 +17,7 @@ import type { AppService } from "./apps/service.js";
 import type { AppsSettingsService } from "./apps/settings.js";
 import type { AssistantService } from "./assistant/service.js";
 import type { AssistantOptions } from "./assistant/wiring.js";
+import type { AttentionSource } from "./attention.js";
 import { overPlainHttp } from "./auth/session-transport.js";
 import type { Auth, Session } from "./auth/sessions.js";
 import type { AutoUpdateService } from "./autoupdate/service.js";
@@ -224,7 +225,7 @@ export interface AppServices {
 	/** Internal names, direct ports and LAN access of stacks, and the tunnel server input (3.8). Present with `stacks`. */
 	publishing?: Publishing;
 	/** Items other services add to Home's attention list (git polling 3.4, the NAS watch 3.18, the Assistant). */
-	attentionSources?: (() => AttentionItem[])[];
+	attentionSources?: AttentionSource[];
 	/** The shares Docker may use: 2c's StorageService (3.18). */
 	nasStorage?: NasStorage;
 	/** The mounts of stacks and the NAS shares they depend on (3.18). Present with `dockerServices`. */
