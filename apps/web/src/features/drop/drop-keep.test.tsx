@@ -143,6 +143,16 @@ describe("Drop keeps its phone app mounted", () => {
 		expect(
 			(screen.getByLabelText(/Default expiry/) as HTMLInputElement).value,
 		).toBe("3");
+		// the form took the other field over, so there is nothing a save would write over
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		rerender(
+			ui({
+				...DEFAULT_DROP_SETTINGS,
+				defaultExpiryDays: 3,
+				quotaBytes: DEFAULT_DROP_SETTINGS.quotaBytes * 2,
+			}),
+		);
+		expect(quota.value).toBe("77");
 		expect(screen.getByText("Changed meanwhile")).toBeTruthy();
 		await user.click(
 			screen.getByRole("button", { name: "Load the new values" }),
