@@ -34,6 +34,10 @@ import {
 import { LinkKit } from "@/features/notes/editor/plugins/link-kit";
 import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
+import {
+	MemoryHeadKit,
+	MemoryKit,
+} from "@/features/notes/editor/plugins/memory-kit";
 import { MentionKit } from "@/features/notes/editor/plugins/mention-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
@@ -62,6 +66,8 @@ export const NotesEditorKit = [
 	...TextBlocksKit,
 	...LinkKit,
 	...DatabaseKit,
+	// A paragraph neod wrote on a Memory page
+	...MemoryKit,
 
 	// Marks
 	...BasicMarksKit,
@@ -90,6 +96,8 @@ export const NotesEditorKit = [
 	// UI
 	...BlockPlaceholderKit,
 	...FixedToolbarKit,
+	// after the toolbar, so that it stands under it
+	...MemoryHeadKit,
 	...FloatingToolbarKit,
 
 	...LaterLastKit,

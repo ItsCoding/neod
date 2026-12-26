@@ -17,6 +17,7 @@ import { filesPages } from "@/features/files/pages";
 import { homePages } from "@/features/home/pages";
 import { machinesPages } from "@/features/machines/pages";
 import { maintenancePages } from "@/features/maintenance/pages";
+import { memoryPages } from "@/features/memory/pages";
 import { networkPages } from "@/features/network/pages";
 import { notesPages } from "@/features/notes/pages";
 import { settingsPages } from "@/features/settings/pages";
@@ -33,6 +34,7 @@ export const PAGES: AnyPageDef[] = [
 	...dockerPages,
 	...terminalPages,
 	...notesPages,
+	...memoryPages,
 	...activityPages,
 	...maintenancePages,
 	...assistantPages,

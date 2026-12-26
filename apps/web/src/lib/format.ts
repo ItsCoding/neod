@@ -148,16 +148,22 @@ export function calendarDay(moment: Moment, timeZone?: string): string {
 }
 
 /**
- * Words of a day ("2026-12-24") for the titles of a calendar, such as "24 – 30 Dec 2026". The one place with a fixed locale:
- * these titles are put together from parts in the order of the app's English, which another locale's words would not fit.
+ * Words of a day ("2026-12-24") for the titles of a calendar, such as "24 – 30 Dec 2026", and for days named inside an English
+ * sentence. The one place with a fixed locale: these texts are put together from parts in the order of the app's English,
+ * which another locale's words would not fit.
  */
 export const calendarWords = (
 	day: string,
-	options: Pick<Intl.DateTimeFormatOptions, "weekday" | "day" | "month">,
-): string =>
-	formatter("en-GB", { ...options, timeZone: "UTC" }).format(
-		Date.parse(`${day}T12:00:00Z`),
-	);
+	options: Pick<
+		Intl.DateTimeFormatOptions,
+		"weekday" | "day" | "month" | "year"
+	>,
+): string => {
+	const noon = Date.parse(`${day}T12:00:00Z`);
+	return Number.isNaN(noon)
+		? DASH
+		: formatter("en-GB", { ...options, timeZone: "UTC" }).format(noon);
+};
 
 /**
  * What an instant is on the clock of a zone, as numbers to reckon with (bar boundaries, axis labels). Without a time zone,

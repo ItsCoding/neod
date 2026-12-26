@@ -64,7 +64,6 @@ function Strip() {
 			onClose={vi.fn()}
 			onKill={vi.fn()}
 			onReorder={vi.fn()}
-			onNavigate={vi.fn()}
 			moves={moves}
 		/>
 	);

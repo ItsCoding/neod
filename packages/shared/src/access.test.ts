@@ -2,12 +2,54 @@ import { describe, expect, it } from "vitest";
 import {
 	APP_IDS,
 	APP_LABELS,
+	atServer,
 	LEVELS,
+	mayApproveFrom,
 	NETWORKS,
+	NEW_DEVICES,
+	type Network,
+	offersDevices,
 	PRESET,
 	parseRefusal,
 	refusalMessage,
+	SIGNIN_DEFAULTS,
 } from "./access.js";
+
+describe("new browsers", () => {
+	it("approving from a device works on the home network and on Tailscale, never from the internet", () => {
+		for (const settings of ["view", "full"] as const)
+			expect(NETWORKS.filter((n) => mayApproveFrom(n, settings))).toEqual([
+				"lan",
+				"tailscale",
+			]);
+		expect(mayApproveFrom("elsewhere" as Network, "full")).toBe(false);
+	});
+
+	it("a network on which Settings is hidden only refuses", () => {
+		expect(NETWORKS.filter((n) => mayApproveFrom(n, "hidden"))).toEqual([]);
+	});
+
+	it("says which choices include the owner's devices, and what answers at the server", () => {
+		expect(NEW_DEVICES.filter(offersDevices)).toEqual([
+			"device-button",
+			"device-cli",
+		]);
+		expect(
+			NEW_DEVICES.filter((v) => v !== "none").map((v) => [v, atServer(v)]),
+		).toEqual([
+			["device-button", "button"],
+			["button", "button"],
+			["device-cli", "cli"],
+			["cli", "cli"],
+		]);
+	});
+
+	it("gives the devices to the home network only, as recommended", () => {
+		expect(SIGNIN_DEFAULTS.lan.newDevices).toBe("device-button");
+		expect(SIGNIN_DEFAULTS.tailscale.newDevices).toBe("cli");
+		expect(SIGNIN_DEFAULTS.internet.newDevices).toBe("none");
+	});
+});
 
 describe("the access policy's shared data", () => {
 	it("the preset has a known level for every app on every network", () => {

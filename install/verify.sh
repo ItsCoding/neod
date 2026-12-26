@@ -627,9 +627,9 @@ check "unit: ProtectHome=yes" "systemd applies a different value (systemctl show
 check "unit: PrivateTmp=yes" "systemd applies a different value (systemctl show neo.service)" prop_is PrivateTmp yes
 # With the state lock configured the drop-in 61-neo-unlock-dns.conf adds -/etc/neo/unlock-dns to ReadWritePaths (E3b bug 11)
 if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
-	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop /srv/stacks" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 1)"
+	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/var/lib/neomemorynas -/run/neo-drop /srv/stacks" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 1)"
 else
-	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 0)"
+	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/var/lib/neomemorynas -/run/neo-drop" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 0)"
 fi
 check "unit: UV_THREADPOOL_SIZE=16 (a hung NFS share cannot stall the thread pool)" "systemd applies a different Environment (systemctl show neo.service)" bash -c "systemctl show neo.service --property Environment --value | tr ' ' '\\n' | grep -qx UV_THREADPOOL_SIZE=16"
 check "unit: no PrivateMounts or MountFlags (mounts the helper makes reach neod)" "systemd applies PrivateMounts=yes or MountFlags=private" bash -c "[ \"\$(systemctl show neo.service --property PrivateMounts --value)\" != yes ] && [ \"\$(systemctl show neo.service --property MountFlags --value)\" != private ]"
@@ -800,6 +800,35 @@ helper_answers_neo() {
 	setsid --wait runuser -u "$NEO_USER" -- timeout 20 "$NEO_OPT/node/bin/node" -e "$script" "$NEO_HELPER_RUN/helper.sock" "$request" | grep -q '"ok":true'
 }
 check "the neo user gets an answer from neo-helper" "a helper.ping from the neo user failed (journalctl -u neo-helper)" helper_answers_neo
+
+# Memory's search index (stage 81). The socket listens on every host, as neod's alone; the process behind it is asked only with
+# the feature on, so that a check starts nothing otherwise. All of it warns only: neod runs without, and an update is not undone
+# for a search.
+memory_warn() {
+	local name="$1" fact="$2"
+	shift 2
+	if "$@" >/dev/null 2>&1; then pass "$name"; else warn_check "$name: $fact"; fi
+}
+memory_socket_is_neos() {
+	[ "$(stat -c '%a %U:%G' "$NEO_MEMORY_RUN/index.sock")" = "600 $NEO_USER:$NEO_USER" ]
+}
+memory_folders_are_neos() {
+	[ "$(stat -c '%a %U:%G' "$NEO_STATE/memory-index")" = "700 $NEO_USER:$NEO_USER" ] &&
+		[ "$(stat -c '%a %U:%G' "$NEO_STATE/memory-model")" = "700 $NEO_USER:$NEO_USER" ]
+}
+# One request over the socket, as neod asks it (`progress` reads and loads no model): 4 bytes of length, then JSON.
+memory_index_answers_neo() {
+	local script
+	script='const s=require("node:net").connect(process.argv[1]);const q=Buffer.from(JSON.stringify({id:1,request:{op:"progress",to:"live"}}));const h=Buffer.alloc(4);h.writeUInt32BE(q.length);let b=Buffer.alloc(0);s.on("connect",()=>s.write(Buffer.concat([h,q])));s.on("data",d=>{b=Buffer.concat([b,d]);if(b.length>=4&&b.length>=4+b.readUInt32BE(0))process.exit(JSON.parse(b.subarray(4).toString()).reply.ok===true?0:1)});s.on("error",()=>process.exit(1));s.on("close",()=>process.exit(1));setTimeout(()=>process.exit(1),15000)'
+	setsid --wait runuser -u "$NEO_USER" -- timeout 20 "$NEO_OPT/node/bin/node" -e "$script" "$NEO_MEMORY_RUN/index.sock"
+}
+memory_warn "neo-memory.socket is active" "Memory's search does not work (systemctl status neo-memory.socket)" systemctl is-active --quiet neo-memory.socket
+memory_warn "neo-memory.socket starts at boot" "it is not enabled: run install.sh again" unit_enabled neo-memory.socket
+memory_warn "the search index socket is 0600 $NEO_USER:$NEO_USER" "$NEO_MEMORY_RUN/index.sock is missing or has the wrong mode or owner" memory_socket_is_neos
+memory_warn "Memory's index and model folders are $NEO_USER's alone" "$NEO_STATE/memory-index or memory-model is missing or not 0700: run install.sh again" memory_folders_are_neos
+if neo_feature_on memory; then
+	memory_warn "the neo user gets an answer from the search index" "no answer (journalctl -u neo-memory)" memory_index_answers_neo
+fi
 
 # The power button (stage 61): logind must ignore the key (the drop-in), and neo-power.service, which reads the button, starts at boot.
 # A host without a power button (a VM) leaves the service stopped on purpose: it logs "no power button" and exits 0.
@@ -1360,6 +1389,21 @@ if command -v mount.nfs >/dev/null 2>&1; then
 		info "no NAS share is chosen for the Notes app"
 	fi
 	check "an unmounted $NEO_NOTES_MOUNT is not writable by $NEO_USER (Notes never falls back to local disk)" "neo can write into the empty mount point" notes_bind_dir_closed_when_unmounted
+	# Memory's mount point, built the same way (memory.bind.*): a root-owned folder neo cannot write into while nothing is there.
+	memory_mount_point_is_roots() {
+		[ -d "$NEO_MEMORY_MOUNT" ] && [ ! -L "$NEO_MEMORY_MOUNT" ] || return 1
+		if memory_mount_point_mounted; then return 0; fi
+		[ "$(stat -c '%a %U:%G' "$NEO_MEMORY_MOUNT")" = "755 root:root" ] &&
+			! setsid --wait runuser -u "$NEO_USER" -- test -w "$NEO_MEMORY_MOUNT"
+	}
+	memory_bind_unit_is_neos() {
+		[ "$(head -n 1 "$NEO_MEMORY_BIND_UNIT")" = "# written by neo-helper" ] &&
+			[ "$(stat -c '%a %U:%G' "$NEO_MEMORY_BIND_UNIT")" = "644 root:root" ]
+	}
+	check "$NEO_MEMORY_MOUNT (the Memory mount point) is a root-owned folder neo cannot write into unmounted" "it is missing, a link or not root:root 0755: run install.sh again (stage 20 makes it)" memory_mount_point_is_roots
+	if [ -e "$NEO_MEMORY_BIND_UNIT" ]; then
+		check "the Memory bind unit is neod's, 0644 root:root" "var-lib-neomemorynas.mount lacks the neo-helper marker or has the wrong mode or owner" memory_bind_unit_is_neos
+	fi
 	# neo-helper reads a share's state inside its sandbox; a mount that systemd makes later only shows up there when / is shared.
 	if [ "$(findmnt -no PROPAGATION / 2>/dev/null | head -n 1)" != shared ]; then
 		warn_check "the root mount is not shared (mount --make-rshared /): neo-helper cannot see NFS shares inside its sandbox"

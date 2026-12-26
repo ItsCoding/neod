@@ -105,7 +105,12 @@ test("session.start reads the config, registers /neo-status, polls over the unix
 	expect(poll.socketPath).toBe("/run/neo/bridge.sock");
 	expect(poll.auth).toBe(`Bearer ${TOKEN}`);
 	expect(poll.body).toMatchObject({ v: 1, state: "idle" });
-	const answer = await $.command.run({ command: "neo-status", args: "" });
+	const answer = await $.command.run({
+		command: "neo-status",
+		args: "",
+		origin: { kind: "composer" },
+		presentation: { isFullscreen: false, columns: 80 },
+	});
 	expect(answer.text).toContain("connected");
 });
 

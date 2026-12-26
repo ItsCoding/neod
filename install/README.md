@@ -71,6 +71,12 @@ The project is called neod, but on a host the services, the service user, the pa
 - `verify.sh` says whether the tool is there and never fails on it. `uninstall.sh` leaves the package.
 - **The programs that change a drive (same stage, panel only):** `e2fsprogs`, `fdisk`, `exfatprogs`, `dosfstools` and, for the erase of the old system disk after a system move, `nvme-cli` and on a UEFI host `efibootmgr`. Optional as well: `verify.sh` says which is missing and never fails on it, and `uninstall.sh` leaves them.
 
+## Memory's search index (stage 81)
+
+- **What it is:** `neo-memory.socket` (`/run/neo-memory/index.sock`, 0600, `neo`) and `neo-memory.service`, the process that holds the search index of the Memory app (`docs/memory.md`). It runs as `neo` without a network and in a PID namespace of its own, sees `memory-index` and `memory-model` of `/var/lib/neo` and nothing else of it, and goes after ten idle minutes. `neo.service` names no unit of it.
+- **Feature `memory` on or off:** the socket is enabled and only listens; the process starts when neod connects, which it does with the feature on only. Nothing has to be done on the host to switch the feature on.
+- A socket that does not start is a warning of the installer and of `verify.sh`, never a failure: an update is not undone for the search.
+
 ## Hardware check (stage 78, with the self-update)
 
 - **What it is:** the memory, disk and processor check of a box (second box phase 2, milestone 4, `docs/second-box.md`). Stage 78 installs it on panels and workers alike, so either box can be checked.

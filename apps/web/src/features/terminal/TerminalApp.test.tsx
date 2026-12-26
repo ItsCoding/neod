@@ -102,6 +102,7 @@ beforeEach(() => {
 		{ id: "web01", label: "web01", kind: "vm", state: "available" },
 	]);
 	mocks.settingsGet.mockResolvedValue({
+		templates: [],
 		autoDetach: false,
 		autoDetachMin: 30,
 		scrollbackLines: 5000,
@@ -143,7 +144,7 @@ const titleBarTabs = (frame: HTMLElement) =>
 	).queryAllByRole("tab");
 
 describe("the Terminal in a desktop window", () => {
-	it("has a sidebar with the overview, New session and the sessions grouped by machine", async () => {
+	it("has a sidebar with the start screen and the sessions grouped by machine", async () => {
 		renderNative("/terminal/sessions", {
 			device: "desktop",
 			features: FEATURES,
@@ -153,13 +154,13 @@ describe("the Terminal in a desktop window", () => {
 			name: "Terminal sections",
 		});
 		expect(
-			within(sidebar).getByRole("link", { name: /All sessions/ }),
-		).toBeTruthy();
-		expect(
 			within(sidebar)
-				.getByRole("link", { name: "New session" })
+				.getByRole("link", { name: /^Start/ })
 				.getAttribute("href"),
-		).toBe("/terminal/new");
+		).toBe("/terminal/sessions");
+		expect(
+			within(sidebar).queryByRole("link", { name: "New session" }),
+		).toBeNull();
 		// Grouped by target: the host first, then the machine.
 		const titles = await within(sidebar).findAllByText(/^(This host|web01)$/);
 		expect(titles.map((t) => t.textContent)).toEqual(["This host", "web01"]);
@@ -269,15 +270,7 @@ describe("the Terminal in a desktop window", () => {
 			(within(dialog).getByLabelText(/^Start command/) as HTMLInputElement)
 				.value,
 		).toBe("docker compose logs");
-		await waitFor(() =>
-			expect(
-				(
-					within(dialog).getByRole("radio", {
-						name: /web01/,
-					}) as HTMLInputElement
-				).checked,
-			).toBe(true),
-		);
+		await within(dialog).findByRole("button", { name: /^Where: web01/ });
 		await user.click(
 			within(dialog).getByRole("button", { name: "Create session" }),
 		);
@@ -285,6 +278,9 @@ describe("the Terminal in a desktop window", () => {
 			target: "web01",
 			cwd: "/srv/app",
 			command: "docker compose logs",
+			// the automatic name of a session nobody named
+			name: "web01",
+			named: false,
 		});
 		await waitFor(() =>
 			expect(titleBarTabs(frame).map((t) => t.textContent)).toEqual([
@@ -344,15 +340,15 @@ describe("the Terminal on the phone", () => {
 		return socket;
 	}
 
-	it("starts at the grouped sessions, with the dock", async () => {
+	it("starts at the open sessions, with the dock", async () => {
 		renderNative("/terminal/sessions", { device: "phone", features: FEATURES });
-		expect(
-			await screen.findByRole("region", { name: "This host" }),
-		).toBeTruthy();
+		expect(await screen.findByRole("region", { name: "Open" })).toBeTruthy();
 		// The root shows the large title and the navigation bar's New session; the dock is in place.
 		expect(
-			screen.getByRole("heading", { level: 1, name: "Sessions" }),
+			screen.getByRole("heading", { level: 1, name: "Terminal" }),
 		).toBeTruthy();
+		expect(screen.getByRole("button", { name: /^Where:/ })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Start session" })).toBeTruthy();
 		expect(dockAway()).toBeNull();
 	});
 
@@ -374,7 +370,7 @@ describe("the Terminal on the phone", () => {
 		renderNative(`/terminal/${BUILD}`, { device: "phone", features: FEATURES });
 		await liveSocket();
 		expect(
-			await screen.findByRole("button", { name: "Switch session" }),
+			await screen.findByRole("button", { name: /^Switch session/ }),
 		).toBeTruthy();
 		expect(screen.getByRole("group", { name: "Terminal keys" })).toBeTruthy();
 		expect(screen.queryByRole("tablist")).toBeNull();

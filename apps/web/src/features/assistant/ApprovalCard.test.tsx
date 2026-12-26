@@ -17,6 +17,7 @@ const view = (patch: Partial<ApprovalView> = {}): ApprovalView => ({
 	canGrant: false,
 	web: null,
 	canGrantWeb: false,
+	lines: null,
 	output: null,
 	failure: null,
 	...patch,
@@ -25,6 +26,78 @@ const view = (patch: Partial<ApprovalView> = {}): ApprovalView => ({
 const buttons = () => ({
 	allow: screen.getByRole("button", { name: "Allow" }),
 	deny: screen.getByRole("button", { name: "Deny" }),
+});
+
+describe("a card that says what changes", () => {
+	const shown = (change: string[]) =>
+		render(
+			<ApprovalCard
+				view={view({
+					tool: "agent_files_write",
+					command: null,
+					title: "Write over a file in Agent files",
+					details: '{"name":"plan.md","text":"the input"}',
+					change,
+				})}
+				access={{ kind: "actionable" }}
+				onAnswer={vi.fn()}
+			/>,
+		);
+	const lines = () =>
+		Array.from(
+			document.querySelectorAll(".asst-ch-l"),
+			(line) => line.textContent,
+		);
+
+	it("draws the change in place of the input, folded after 20 lines, and opens all of it", async () => {
+		const user = userEvent.setup();
+		const change = [
+			"- old",
+			...Array.from({ length: 30 }, (_, i) => `+ step ${i + 1}`),
+		];
+		shown(change);
+		expect(document.body.textContent).not.toContain("the input");
+		expect(lines()).toEqual(change.slice(0, 20));
+		expect(document.querySelector(".asst-ch-l")?.className).toContain("is-del");
+		await user.click(screen.getByRole("button", { name: "Show all 31 lines" }));
+		expect(lines()).toEqual(change);
+		await user.click(screen.getByRole("button", { name: "Show fewer lines" }));
+		expect(lines()).toHaveLength(20);
+	});
+
+	it("a short change needs no button, and lines are text", () => {
+		shown(["+ <img src=x onerror=alert(1)>"]);
+		expect(lines()).toEqual(["+ <img src=x onerror=alert(1)>"]);
+		expect(document.querySelector("img")).toBeNull();
+		expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+	});
+
+	it("says where no line changes", () => {
+		shown([]);
+		expect(screen.getByText("No line changes.")).toBeTruthy();
+	});
+
+	it("shows the change also when neod wrote lines for the card, under its own heading", () => {
+		render(
+			<ApprovalCard
+				view={view({
+					tool: "memory_page_write",
+					command: null,
+					title: "New page in Memory",
+					details: '{"paragraphs":[{"text":"the input"}]}',
+					lines: [{ label: "Page", text: "Shed" }],
+					change: ["+ The shed is green."],
+					heading: "The new page",
+				})}
+				access={{ kind: "actionable" }}
+				onAnswer={vi.fn()}
+			/>,
+		);
+		expect(screen.getByText("Shed")).toBeTruthy();
+		expect(screen.getByText("The new page")).toBeTruthy();
+		expect(lines()).toEqual(["+ The shed is green."]);
+		expect(document.body.textContent).not.toContain("the input");
+	});
 });
 
 describe("the approval card's buttons", () => {

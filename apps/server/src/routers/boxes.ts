@@ -134,6 +134,8 @@ export const boxesRouter = router({
 			const service = serviceOf(ctx);
 			const name = nameOf(service, input.id);
 			const result = await service.remove(input.id, { forget: input.forget });
+			// its access to Memory goes with it
+			ctx.services?.memory?.machines.forget(input.id);
 			audit(ctx, "box.remove", name, {
 				id: input.id,
 				forget: input.forget,

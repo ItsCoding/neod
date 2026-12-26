@@ -15,6 +15,7 @@ import { toolCaller } from "../assistant/caller.js";
 import { TOKEN_SHELL_MESSAGE } from "../assistant/gates.js";
 import {
 	errorDetail,
+	isMemoryTool,
 	type Logger,
 	type Registry,
 	type ToolCtx,
@@ -31,12 +32,11 @@ import { appRouter } from "../routers/index.js";
 // and runs the tool with a token `ToolCtx` whose router caller is the owner's, so every guard of the routers still applies.
 
 /**
- * The tools that only make sense in a chat, never offered over MCP (spec 4.3): memory, the web gate, the computer toolset, and
- * the use of an app the owner allowed for one conversation.
+ * The tools that only make sense in a chat, never offered over MCP (spec 4.3): the web gate, the computer toolset, and the use
+ * of an app the owner allowed for one conversation. The tools of Memory are not named here: they are refused by what they are
+ * (`isMemoryTool`), so that a new one is too.
  */
 export const MCP_EXCLUDED: readonly string[] = [
-	"memory_remember",
-	"memory_forget",
 	"web_access",
 	"computer",
 	"machine_use",
@@ -242,8 +242,9 @@ const MAX_REASON = 200;
 const rank = (value: unknown): number => RISK_ORDER.indexOf(value as Ceiling);
 
 /**
- * The tools a token may be offered at all: the registry's, without the chat-only ones (`MCP_EXCLUDED`) and without any tool that
- * is registered with the model provider (`providerTool`) or whose result carries screenshots (`returnsScreenshots`).
+ * The tools a token may be offered at all: the registry's, without the chat-only ones (`MCP_EXCLUDED`), without any tool of
+ * Memory (owner decision: API tokens of Settings get none) and without any tool that is registered with the model provider
+ * (`providerTool`) or whose result carries screenshots (`returnsScreenshots`).
  */
 export function offeredTools(
 	registry: Pick<Registry, "tools">,
@@ -253,6 +254,7 @@ export function offeredTools(
 		.filter(
 			(tool) =>
 				!MCP_EXCLUDED.includes(tool.name) &&
+				!isMemoryTool(tool) &&
 				!tool.providerTool &&
 				!tool.returnsScreenshots,
 		);

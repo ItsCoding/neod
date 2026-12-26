@@ -152,14 +152,25 @@
 	background: var(--surface-2);
 	color: var(--fg);
 }
-.trm-plus {
+/* "+" and its arrow, one control right of the tabs */
+.trm-new {
+	display: flex;
+	flex: none;
+	align-items: center;
 	margin: 0 0 4px 4px;
 }
-.trm-sess-btn {
-	margin: 0 0 4px auto;
+.trm-plus {
+	border-radius: var(--r-sm, 6px) 0 0 var(--r-sm, 6px);
 }
-.trm-sess-btn .count {
-	margin-left: 2px;
+.trm-plus-more.btn-icon {
+	width: 20px;
+	min-width: 20px;
+	border-radius: 0 var(--r-sm, 6px) var(--r-sm, 6px) 0;
+}
+.trm-plus[aria-disabled="true"],
+.trm-plus-more:disabled {
+	opacity: 0.45;
+	cursor: default;
 }
 /* The same strip in a window's title bar (native UI B2.1): the bar's own height, tabs as chips, the buttons at the right. */
 .wm-titlebar .trm-tabs {
@@ -194,12 +205,11 @@
 	background: var(--surface-2);
 	box-shadow: inset 0 0 0 1px var(--line-2);
 }
-.wm-titlebar .trm-plus {
+.wm-titlebar .trm-new {
 	margin: 0;
 }
-.wm-titlebar .trm-sess-btn {
-	margin: 0 0 0 auto;
-	flex: none;
+.wm-titlebar .trm-winno {
+	margin-left: auto;
 }
 /* As in the mock: a tab that is not in front shows its close button under the pointer or the focus only. */
 @media (hover: hover) {

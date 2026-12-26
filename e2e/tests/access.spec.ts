@@ -158,7 +158,7 @@ test("a save is one button in a footer that counts the changes, and its password
 	await page.getByLabel("Docker on Tailscale").selectOption("full");
 	await page.getByLabel("Sign-in on Internet").check({ force: true });
 	await expect(page.getByText("2 unsaved changes")).toBeVisible();
-	// Internet sign-in with "New devices: Not allowed" gets a hint before the save.
+	// Internet sign-in with "New browsers: Not allowed" gets a hint before the save.
 	await expect(
 		page.getByText(/new devices are not allowed there/),
 	).toBeVisible();
@@ -217,7 +217,7 @@ test("from the Internet, Docker is not in the Dock and a link to it says so", as
 	// Signing in from the Internet is off in the recommended policy: the LAN switches it on, and new devices come with the CLI.
 	await gotoApp(page, "/settings/access");
 	await page.getByLabel("Sign-in on Internet").check({ force: true });
-	await page.getByLabel("New devices on Internet").selectOption("cli");
+	await page.getByLabel("New browsers on Internet").selectOption("cli");
 	await page.getByRole("button", { name: "Save" }).click();
 	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
 	await confirm.getByLabel("Password").fill(PASSWORD);

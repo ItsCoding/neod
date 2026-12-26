@@ -68,6 +68,7 @@ import {
 	UnlockTlsSyncResult,
 } from "./statelock.js";
 import { MountName, NfsMountSpec, NfsMountStatus } from "./storage.js";
+import { BoxFolder } from "./storage-layout.js";
 import {
 	SYSTEM_MOVE_ERASE_TIMEOUT_MS,
 	SystemMoveEraseProgress,
@@ -211,6 +212,21 @@ export const NOTES_NAS_FOLDER = "neo-notes";
 export const NotesBindStartArgs = z.strictObject({ share: MountName });
 /** `notes.bind.stop`: remove the bind (nothing to do when there is none). */
 export const NotesBindStopArgs = z.strictObject({});
+
+/**
+ * Where the helper bind-mounts `<share>/<box>/memory` for Memory's stored conversations, built like `NOTES_NAS_PATH`
+ * (root:root 0755, made by the installer, the only path neod writes them at on a share).
+ */
+export const MEMORY_NAS_PATH = "/var/lib/neomemorynas";
+export const MEMORY_NAS_UNIT = "var-lib-neomemorynas.mount";
+
+/** `memory.bind.start`: bind `<share>/<box>/memory` (made if missing) onto `MEMORY_NAS_PATH`; `box` is one folder name. */
+export const MemoryBindStartArgs = z.strictObject({
+	share: MountName,
+	box: BoxFolder,
+});
+/** `memory.bind.stop`: remove the bind (nothing to do when there is none). */
+export const MemoryBindStopArgs = z.strictObject({});
 
 // ---- UEFI and TPM state of a machine (4.3a read, 4.3c write): the two directories libvirt keeps it in, nothing else ----
 
@@ -414,6 +430,16 @@ export const HELPER_OPS = {
 	},
 	"notes.bind.stop": {
 		args: NotesBindStopArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.stop,
+	},
+	"memory.bind.start": {
+		args: MemoryBindStartArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.start + MOUNT_OP_TIMEOUT_MS.write,
+	},
+	"memory.bind.stop": {
+		args: MemoryBindStopArgs,
 		result: HelperOk,
 		timeoutMs: MOUNT_OP_TIMEOUT_MS.stop,
 	},

@@ -444,6 +444,32 @@ async function collect(
 			);
 		return true;
 	});
+	// Memory's stored conversations, when they are (or are still being moved from or to) a NAS
+	const memoryUser = { type: "neod", name: "Memory" } as const;
+	setting_("memory.raw", memoryUser, (value) => {
+		const place = z.looseObject({
+			location: z.enum(["disk", "nas"]),
+			share: MountName.optional(),
+			folder: z.string().optional(),
+		});
+		const p = z
+			.looseObject({
+				at: place,
+				moving: place.optional(),
+				leftover: place.optional(),
+			})
+			.safeParse(value);
+		if (!p.success) return false;
+		for (const field of ["at", "moving", "leftover"] as const) {
+			const { location, share, folder } = p.data[field] ?? {
+				location: "disk" as const,
+			};
+			if (location !== "nas") continue;
+			if (!share || !folder) return false;
+			shareRef(memoryUser, "setting", "memory.raw", field, share, folder);
+		}
+		return true;
+	});
 	const appsUser = { type: "apps", name: "App builder" } as const;
 	setting_("apps.root", appsUser, (value) => {
 		const p = z.looseObject({ path: z.string().nullable() }).safeParse(value);
@@ -1128,6 +1154,11 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 			NOTES_NAS_PATH,
 			"neod",
 			"Where the Notes folder of the NAS is bound for neod",
+		],
+		[
+			"/var/lib/neomemorynas",
+			"neod",
+			"Where the Memory folder of the NAS is bound for neod",
 		],
 		["/media/neo", "neod", "Where USB drives are mounted"],
 	];

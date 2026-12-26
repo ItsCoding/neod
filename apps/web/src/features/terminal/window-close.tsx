@@ -17,6 +17,7 @@ import {
 	type WindowSession,
 } from "./CloseTerminalDialog";
 import {
+	endSession,
 	forgetSession,
 	isSilent,
 	killFailure,
@@ -262,7 +263,7 @@ export function useWindowClose({
 			}
 			const forgotten = watchForget(session.id);
 			try {
-				await trpcClient.terminal.sessions.kill.mutate({ id: session.id });
+				await endSession(session.id);
 				killed.push(session.id);
 			} catch (error) {
 				// closed meanwhile: that it was not killed is what the owner chose

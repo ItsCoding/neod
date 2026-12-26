@@ -56,7 +56,7 @@ describe("PRESET", () => {
 		expect(PRESET.signin).toEqual({
 			lan: {
 				allowed: true,
-				newDevices: "button",
+				newDevices: "device-button",
 				idleMinutes: null,
 				maxHours: 168,
 				passkeyOnly: false,

@@ -5,6 +5,17 @@ import type {
 	HeldPart,
 	HistoryNas,
 	LanDeviceKind,
+	MapKind,
+	MemoryAnswer,
+	MemoryFactKind,
+	MemoryFactLevel,
+	MemoryFactOrigin,
+	MemoryFactState,
+	MemoryNoteWhy,
+	MemoryPageKind,
+	MemoryPageWriter,
+	MemoryRunReason,
+	MemoryRunState,
 	Network,
 	PasswordRefusal,
 	RunStep,
@@ -19,6 +30,7 @@ import { sql } from "drizzle-orm";
 import {
 	type AnySQLiteColumn,
 	blob,
+	foreignKey,
 	index,
 	integer,
 	primaryKey,
@@ -2063,7 +2075,7 @@ export const apiToken = sqliteTable(
 		lastUsedAt: integer("last_used_at"),
 		lastSource: text("last_source"),
 		revokedAt: integer("revoked_at"),
-		/** `mcp` (Claude Code) or `drop-upload` (the iPhone Shortcut of neo Drop). */
+		/** `ApiTokenKind`: `mcp` (Claude Code), `drop-upload` (the iPhone Shortcut of neo Drop) or `memory-device` (a computer). */
 		kind: text("kind").notNull().default("mcp"),
 	},
 	(table) => [
@@ -2297,45 +2309,65 @@ export const loginDevice = sqliteTable(
 		name: text("name").notNull(),
 		createdAt: integer("created_at").notNull(),
 		approvedAt: integer("approved_at").notNull(),
-		approvedVia: text("approved_via").notNull().$type<"button" | "cli">(),
+		approvedVia: text("approved_via")
+			.notNull()
+			.$type<"button" | "cli" | "device">(),
 		lastSeenAt: integer("last_seen_at"),
 		lastNetwork: text("last_network").$type<Network>(),
 		revokedAt: integer("revoked_at"),
+		/** The device that approved this one (`approved_via` is `device`). Revoking that one changes nothing here. */
+		approvedBy: text("approved_by"),
 	},
 	(table) => [
 		uniqueIndex("login_device_token_hash_unique").on(table.tokenHash),
 	],
 );
 
-/** Sign-in per network (0059): the one device that waits to be approved (`id` is always 1; a new one replaces it). Hashes only. */
-export const loginApproval = sqliteTable("login_approval", {
-	id: integer("id").primaryKey(),
-	challengeHash: text("challenge_hash").notNull(),
-	ipHash: text("ip_hash").notNull(),
-	deviceName: text("device_name").notNull(),
-	network: text("network").notNull().$type<Network>(),
-	via: text("via").notNull().$type<"button" | "cli">(),
-	createdAt: integer("created_at").notNull(),
-	expiresAt: integer("expires_at").notNull(),
-	approvedAt: integer("approved_at"),
-	approvedVia: text("approved_via").$type<"button" | "cli">(),
-	/** How the waiting device proved who it is: the password (and code) or a passkey. */
-	method: text("method")
-		.notNull()
-		.default("password")
-		.$type<"password" | "passkey">(),
-	/** The passkey that proved it (`method` is `passkey`): the sign-in audit row names it once the device is approved. */
-	passkeyId: text("passkey_id"),
-	/** A passkey that also took the 2FA code. */
-	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
-});
-
-/** Beside the one waiting approval: the code its page shows, and whether another device asked while it waited. */
-export const loginApprovalMark = sqliteTable("login_approval_mark", {
-	id: integer("id").primaryKey(),
-	code: text("code").notNull(),
-	contested: integer("contested", { mode: "boolean" }).notNull().default(false),
-});
+/**
+ * The browsers that ask to be let in (0159) and how each was answered. `state` leaves `waiting` once. Select the columns a
+ * caller may see by name: `code` is for the command and the check of a typed code only, and is emptied once answered.
+ */
+export const loginRequest = sqliteTable(
+	"login_request",
+	{
+		id: text("id").primaryKey(),
+		challengeHash: text("challenge_hash").notNull(),
+		ipHash: text("ip_hash").notNull(),
+		ip: text("ip").notNull(),
+		deviceName: text("device_name").notNull(),
+		network: text("network").notNull().$type<Network>(),
+		/** What answers at the server: the power button and the command, or the command only. */
+		via: text("via").notNull().$type<"button" | "cli">(),
+		/** The network offered the owner's devices when the browser asked. */
+		devices: integer("devices", { mode: "boolean" }).notNull().default(false),
+		method: text("method").notNull().$type<"password" | "passkey">(),
+		passkeyId: text("passkey_id"),
+		withCode: integer("with_code", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		code: text("code").notNull(),
+		wrongCodes: integer("wrong_codes").notNull().default(0),
+		wrongAt: integer("wrong_at"),
+		/** Another browser asked while this one waited: the power button approves neither. */
+		contested: integer("contested", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		state: text("state")
+			.notNull()
+			.default("waiting")
+			.$type<"waiting" | "approved" | "refused" | "expired" | "too-many">(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+		answeredAt: integer("answered_at"),
+		answeredVia: text("answered_via").$type<"device" | "button" | "cli">(),
+		answeredDeviceId: text("answered_device_id"),
+		takenAt: integer("taken_at"),
+		pushedAt: integer("pushed_at"),
+	},
+	(table) => [
+		index("login_request_state_idx").on(table.state, table.createdAt),
+	],
+);
 
 /** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
 export const signinFailure = sqliteTable("signin_failure", {
@@ -2358,6 +2390,8 @@ export const pushSubscription = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		lastOkAt: integer("last_ok_at"),
 		lastError: text("last_error"),
+		/** The approved device that turned it on (0159); null for one from before, until that browser claims it. */
+		deviceId: text("device_id"),
 	},
 	(table) => [uniqueIndex("push_subscription_endpoint_idx").on(table.endpoint)],
 );
@@ -3047,6 +3081,698 @@ export const appGrant = sqliteTable(
 	],
 );
 
+/**
+ * Memory (0150): sessions of Claude Code stored on neod. A project is what the owner answers for; `repositoryKey` makes the
+ * clones of several computers one. `blocked`: No on all computers. Its key is in the secret store (`memoryKeyName`), its
+ * sessions are sealed files; deleting the row takes answers, grants and session rows with it.
+ */
+export const memoryProject = sqliteTable(
+	"memory_project",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		repositoryKey: text("repository_key"),
+		blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		index("memory_project_repository_key_idx").on(table.repositoryKey),
+	],
+);
+
+/** A computer with access; `tokenId` is its `api_token` of kind `memory-device`. */
+export const memoryDevice = sqliteTable(
+	"memory_device",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		/** `MemoryPlatform`. */
+		platform: text("platform").notNull(),
+		tokenId: text("token_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastSeenAt: integer("last_seen_at"),
+		revokedAt: integer("revoked_at"),
+		/** How many rows the computer last said still wait there. */
+		waiting: integer("waiting"),
+	},
+	(table) => [uniqueIndex("memory_device_token_unique").on(table.tokenId)],
+);
+
+/** What the owner said for one folder (`localId`) of one computer. */
+export const memoryAnswer = sqliteTable(
+	"memory_answer",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		localId: text("local_id").notNull(),
+		/** Null: asked, not answered. */
+		answer: text("answer").$type<MemoryAnswer>(),
+		older: integer("older", { mode: "boolean" }),
+		/** Rises with every change of the answer. */
+		revision: integer("revision").notNull().default(0),
+		decidedAt: integer("decided_at"),
+		/** Where the answer was given. */
+		decidedIn: text("decided_in", { enum: ["device", "app"] }),
+		/** A Yes was taken back and the owner has not said whether to keep or delete what is stored. */
+		keepPending: integer("keep_pending", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		/** The folder as the app shows it (the home folder as `~`), sent with a Yes. */
+		folder: text("folder"),
+		/** When the Yes in force began; a computer sends nothing written before it. */
+		yesAt: integer("yes_at"),
+		/** What a computer connected again holds back before it was asked here. */
+		held: text("held", { enum: ["facts"] }),
+		/** When neod last took an answer in, by its own clock. */
+		takenAt: integer("taken_at"),
+		/** When the owner last answered in neod. */
+		appAt: integer("app_at"),
+		/** How much the computer's other connections held this answer back when last looked at. */
+		heldBy: integer("held_by"),
+		/** A No held here once, this connection's own or another's. */
+		wasNo: integer("was_no", { mode: "boolean" }),
+	},
+	(table) => [
+		uniqueIndex("memory_answer_device_local_unique").on(
+			table.deviceId,
+			table.localId,
+		),
+		index("memory_answer_project_idx").on(table.projectId),
+	],
+);
+
+/** The hashes of the installation ids a connection has said (`memory/installation.ts`). */
+export const memoryInstallation = sqliteTable(
+	"memory_installation",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		installation: text("installation").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.installation] })],
+);
+
+/** The owner's "this is the same computer as …". */
+export const memorySame = sqliteTable(
+	"memory_same",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		asId: text("as_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.asId] })],
+);
+
+/** The owner let the answer of `byDevice` count for what another connection's holds back. */
+export const memoryLift = sqliteTable(
+	"memory_lift",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		localId: text("local_id").notNull(),
+		byDevice: text("by_device")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		/** Up to what it counts: 1, all; 2, facts. */
+		level: integer("level").notNull(),
+		/** The revision of the answer it was said of; a later one counts again. */
+		revision: integer("revision").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.localId, table.byDevice] }),
+		foreignKey({
+			columns: [table.deviceId, table.localId],
+			foreignColumns: [memoryAnswer.deviceId, memoryAnswer.localId],
+		}).onDelete("cascade"),
+	],
+);
+
+/** A further project a computer may search and read, besides those it sends. */
+export const memoryGrant = sqliteTable(
+	"memory_grant",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.projectId] })],
+);
+
+/** One session of Claude Code; `externalId` is Claude Code's own id. */
+export const memorySession = sqliteTable(
+	"memory_session",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id),
+		externalId: text("external_id").notNull(),
+		title: text("title").notNull().default(""),
+		startedAt: integer("started_at").notNull(),
+		lastAt: integer("last_at").notNull(),
+		/** Rows stored; also the highest number given. */
+		rows: integer("rows").notNull().default(0),
+		/** The length of the session's file that counts. */
+		bytes: integer("bytes").notNull().default(0),
+		/** How far the search index has read. */
+		indexedRows: integer("indexed_rows").notNull().default(0),
+	},
+	(table) => [
+		uniqueIndex("memory_session_project_external_device_unique").on(
+			table.projectId,
+			table.externalId,
+			table.deviceId,
+		),
+		index("memory_session_device_idx").on(table.deviceId),
+	],
+);
+
+/**
+ * Memory's facts (0151). `sealed` holds the text and the quote, sealed with the project's fact key; no column holds a byte of
+ * either. `projectId` null: a fact of no project.
+ */
+export const memoryFact = sqliteTable(
+	"memory_fact",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id").references(() => memoryProject.id, {
+			onDelete: "cascade",
+		}),
+		kind: text("kind").$type<MemoryFactKind>().notNull(),
+		level: text("level").$type<MemoryFactLevel>().notNull(),
+		state: text("state").$type<MemoryFactState>().notNull(),
+		origin: text("origin").$type<MemoryFactOrigin>().notNull(),
+		pinned: integer("pinned", { mode: "boolean" }).notNull().default(false),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		/** An HMAC of the text with the project's fact key: the same fact said again is found by it. */
+		hash: text("hash").notNull(),
+		happenedAt: integer("happened_at").notNull(),
+		/** Since when it is no longer current. */
+		endedAt: integer("ended_at"),
+		replaces: text("replaces"),
+		replacedBy: text("replaced_by"),
+		contradicts: text("contradicts"),
+		sessionId: text("session_id"),
+		/** The row's number in its session. */
+		number: integer("number"),
+		/** False: the conversation is not kept ("Only facts"). */
+		stored: integer("stored", { mode: "boolean" }),
+		deviceId: text("device_id"),
+		chatId: text("chat_id"),
+		messageId: text("message_id"),
+		/** Its row in `assistant_memory`, when it is mirrored there. */
+		noteId: text("note_id"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		index("memory_fact_project_hash_idx").on(table.projectId, table.hash),
+		index("memory_fact_happened_idx").on(table.happenedAt, table.id),
+		index("memory_fact_session_idx").on(table.sessionId),
+		index("memory_fact_device_idx").on(table.deviceId),
+		index("memory_fact_chat_idx").on(table.chatId),
+		uniqueIndex("memory_fact_note_unique").on(table.noteId),
+	],
+);
+
+/** How far a stored session was drawn, and when it is tried again. */
+export const memoryDraw = sqliteTable("memory_draw", {
+	sessionId: text("session_id")
+		.primaryKey()
+		.references(() => memorySession.id, { onDelete: "cascade" }),
+	/** The last row number drawn. */
+	upto: integer("upto").notNull().default(0),
+	/** False: no person typed in it. */
+	interactive: integer("interactive", { mode: "boolean" })
+		.notNull()
+		.default(true),
+	attempts: integer("attempts").notNull().default(0),
+	nextAt: integer("next_at"),
+});
+
+/** A session of an "Only facts" folder whose rows wait in a sealed file for their facts; `rows` 0: drawn or dropped. */
+export const memoryPending = sqliteTable(
+	"memory_pending",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		deviceId: text("device_id").notNull(),
+		externalId: text("external_id").notNull(),
+		interactive: integer("interactive", { mode: "boolean" })
+			.notNull()
+			.default(true),
+		rows: integer("rows").notNull().default(0),
+		bytes: integer("bytes").notNull().default(0),
+		firstAt: integer("first_at").notNull(),
+		lastAt: integer("last_at").notNull(),
+		attempts: integer("attempts").notNull().default(0),
+		nextAt: integer("next_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_pending_project_external_device_unique").on(
+			table.projectId,
+			table.externalId,
+			table.deviceId,
+		),
+	],
+);
+
+/** The ids of rows already taken from a waiting session. */
+export const memoryPendingSeen = sqliteTable(
+	"memory_pending_seen",
+	{
+		pendingId: text("pending_id")
+			.notNull()
+			.references(() => memoryPending.id, { onDelete: "cascade" }),
+		uuid: text("uuid").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.pendingId, table.uuid] })],
+);
+
+/** How far an Assistant chat was drawn. */
+export const memoryChatDraw = sqliteTable("memory_chat_draw", {
+	chatId: text("chat_id")
+		.primaryKey()
+		.references(() => assistantChat.id, { onDelete: "cascade" }),
+	/** The time of its last drawn message. */
+	uptoAt: integer("upto_at").notNull().default(0),
+	attempts: integer("attempts").notNull().default(0),
+	nextAt: integer("next_at"),
+});
+
+// Memory: timeline and usage (0152). Subjects, branches, titles and notes are only in the `sealed` columns.
+
+const memoryProjectRef = () =>
+	text("project_id").references(() => memoryProject.id, {
+		onDelete: "cascade",
+	});
+
+/** One request's tokens. */
+export const memoryUsage = sqliteTable(
+	"memory_usage",
+	{
+		deviceId: text("device_id").notNull(),
+		/** Claude Code's session id. */
+		session: text("session").notNull(),
+		key: text("key").notNull(),
+		projectId: memoryProjectRef().notNull(),
+		at: integer("at").notNull(),
+		model: text("model").notNull(),
+		agent: integer("agent", { mode: "boolean" }).notNull(),
+		input: integer("input").notNull(),
+		output: integer("output").notNull(),
+		cacheRead: integer("cache_read").notNull(),
+		cacheWrite: integer("cache_write").notNull(),
+		/** What this request added to the estimated cost; null where no price is known. */
+		cost: real("cost"),
+		receivedAt: integer("received_at").notNull().default(0),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.session, table.key] }),
+		index("memory_usage_at_idx").on(table.at),
+		index("memory_usage_project_idx").on(table.projectId),
+	],
+);
+
+/** One reading of a limit; `account` "": not known. */
+export const memoryLimit = sqliteTable(
+	"memory_limit",
+	{
+		deviceId: text("device_id").notNull(),
+		window: text("window").notNull(),
+		at: integer("at").notNull(),
+		account: text("account").notNull().default(""),
+		percent: real("percent").notNull(),
+		resetsAt: integer("resets_at"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.window, table.at] }),
+		index("memory_limit_at_idx").on(table.at),
+	],
+);
+
+/**
+ * A commit is known by its author time, its author and its place among that author's commits of that second: a rebase or an
+ * amend keeps all three and gives it another id.
+ */
+export const memoryCommit = sqliteTable(
+	"memory_commit",
+	{
+		projectId: memoryProjectRef().notNull(),
+		/** The id it was last seen with. */
+		sha: text("sha").notNull(),
+		/** A hash of the author's address. */
+		author: text("author").notNull(),
+		deviceId: text("device_id").notNull(),
+		session: text("session"),
+		/** The author time. */
+		at: integer("at").notNull(),
+		/** Counted from 0. */
+		nth: integer("nth").notNull(),
+		added: integer("added").notNull(),
+		removed: integer("removed").notNull(),
+		files: integer("files").notNull(),
+		/** The subject and the branch. */
+		sealed: blob("sealed", { mode: "buffer" }),
+		byClaude: integer("by_claude", { mode: "boolean" }).notNull(),
+		receivedAt: integer("received_at").notNull().default(0),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.projectId, table.at, table.author, table.nth],
+		}),
+		index("memory_commit_at_idx").on(table.at),
+	],
+);
+
+/** Reports a computer's queue was too full to keep, one row per delivery that said so. */
+export const memoryActivityLoss = sqliteTable(
+	"memory_activity_loss",
+	{
+		deviceId: text("device_id").notNull(),
+		at: integer("at").notNull(),
+		count: integer("count").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.at] })],
+);
+
+export const memoryPr = sqliteTable(
+	"memory_pr",
+	{
+		projectId: memoryProjectRef().notNull(),
+		number: integer("number").notNull(),
+		url: text("url"),
+		sealedTitle: blob("sealed_title", { mode: "buffer" }),
+		/** From GitHub, as are the times. */
+		state: text("state"),
+		openedAt: integer("opened_at"),
+		mergedAt: integer("merged_at"),
+		closedAt: integer("closed_at"),
+		fetchedAt: integer("fetched_at"),
+	},
+	(table) => [primaryKey({ columns: [table.projectId, table.number] })],
+);
+
+/** What a computer did to a pull request. */
+export const memoryPrSeen = sqliteTable(
+	"memory_pr_seen",
+	{
+		projectId: memoryProjectRef().notNull(),
+		number: integer("number").notNull(),
+		action: text("action").notNull(),
+		at: integer("at").notNull(),
+		deviceId: text("device_id").notNull(),
+		session: text("session"),
+		receivedAt: integer("received_at").notNull().default(0),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.projectId, table.number, table.action, table.at],
+		}),
+		index("memory_pr_seen_at_idx").on(table.at),
+	],
+);
+
+export const memoryGithubRepo = sqliteTable("memory_github_repo", {
+	projectId: memoryProjectRef().primaryKey(),
+	etag: text("etag"),
+	/** The last answer with the list, or that it is unchanged. */
+	checkedAt: integer("checked_at"),
+	problem: text("problem"),
+	/** Whose token gave that answer: `key` or `stack:<id>`. */
+	via: text("via"),
+	/** What was opened before this is not brought back: the project's data was deleted then. */
+	floor: integer("floor"),
+	/** The last time asking was tried. */
+	triedAt: integer("tried_at"),
+});
+
+/** Token sums of folders answered No. Nothing here says which folder. */
+export const memoryCount = sqliteTable(
+	"memory_count",
+	{
+		deviceId: text("device_id").notNull(),
+		hour: integer("hour").notNull(),
+		model: text("model").notNull(),
+		input: integer("input").notNull(),
+		output: integer("output").notNull(),
+		cacheRead: integer("cache_read").notNull(),
+		cacheWrite: integer("cache_write").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.hour, table.model] }),
+		index("memory_count_hour_idx").on(table.hour),
+	],
+);
+
+export const memoryCountBatch = sqliteTable(
+	"memory_count_batch",
+	{
+		deviceId: text("device_id").notNull(),
+		batch: text("batch").notNull(),
+		day: integer("day").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.batch] })],
+);
+
+/** A note of the owner's on the timeline. */
+export const memoryNote = sqliteTable(
+	"memory_note",
+	{
+		id: text("id").primaryKey(),
+		projectId: memoryProjectRef(),
+		at: integer("at").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [index("memory_note_at_idx").on(table.at)],
+);
+
+/** Who wrote a file of "Agent files" last, and with what content (0153). */
+export const memoryAgentFile = sqliteTable("memory_agent_file", {
+	name: text("name").primaryKey(),
+	by: text("by").$type<"assistant" | "computer" | "owner">().notNull(),
+	deviceId: text("device_id"),
+	projectId: text("project_id"),
+	session: text("session"),
+	at: integer("at").notNull(),
+	size: integer("size").notNull(),
+	sha256: text("sha256").notNull(),
+	/** When the owner last read it in Memory. */
+	lookedAt: integer("looked_at"),
+});
+
+/** What a file of "Agent files" held before it was written over (0153). */
+export const memoryAgentVersion = sqliteTable(
+	"memory_agent_version",
+	{
+		/** Its name in the folder's `.versions`. */
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		/** Null: it was put there outside Memory. */
+		by: text("by").$type<"assistant" | "computer" | "owner">(),
+		deviceId: text("device_id"),
+		projectId: text("project_id"),
+		session: text("session"),
+		/** When it was written. */
+		at: integer("at").notNull(),
+		size: integer("size").notNull(),
+		sha256: text("sha256").notNull(),
+		replacedAt: integer("replaced_at").notNull(),
+	},
+	(table) => [index("memory_agent_version_name_idx").on(table.name)],
+);
+
+/** Which computers may use "Agent files". */
+export const memoryAgentRight = sqliteTable("memory_agent_right", {
+	deviceId: text("device_id")
+		.primaryKey()
+		.references(() => memoryDevice.id, { onDelete: "cascade" }),
+	allowed: integer("allowed", { mode: "boolean" }).notNull(),
+});
+
+/**
+ * A running note (0154): written by a model about one session. `sealed` holds its title, text and files, sealed with the
+ * project's note key. `noteId`: the id its maker gave it, taken once per computer.
+ */
+export const memoryRunningNote = sqliteTable(
+	"memory_running_note",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		sessionId: text("session_id")
+			.notNull()
+			.references(() => memorySession.id, { onDelete: "cascade" }),
+		/** The computer whose session it is. */
+		deviceId: text("device_id").notNull(),
+		madeBy: text("made_by").$type<"computer" | "neod">().notNull(),
+		noteId: text("note_id").notNull(),
+		/** The subagent whose run it is of; null: the main conversation. One note for each. */
+		agent: text("agent"),
+		/** `MemoryNoteKind`. */
+		kind: text("kind").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		firstNumber: integer("first_number"),
+		lastNumber: integer("last_number"),
+		at: integer("at").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_running_note_device_note_unique").on(
+			table.deviceId,
+			table.noteId,
+		),
+		uniqueIndex("memory_running_note_session_agent_unique").on(
+			table.sessionId,
+			table.agent,
+		),
+		index("memory_running_note_project_idx").on(table.projectId, table.at),
+	],
+);
+
+/** The summary of one session (0154), replaced when the session goes on; `sealed`: asked, done, learned, next. */
+export const memoryRunningSummary = sqliteTable(
+	"memory_running_summary",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		sessionId: text("session_id")
+			.notNull()
+			.references(() => memorySession.id, { onDelete: "cascade" }),
+		deviceId: text("device_id").notNull(),
+		madeBy: text("made_by").$type<"computer" | "neod">().notNull(),
+		noteId: text("note_id").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		at: integer("at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_running_summary_session_unique").on(table.sessionId),
+		index("memory_running_summary_project_idx").on(table.projectId, table.at),
+	],
+);
+
+/** One call of a computer's model for its running notes: numbers only (migration 0155). */
+export const memoryNoteCall = sqliteTable(
+	"memory_note_call",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		id: text("id").notNull(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		inputTokens: integer("input_tokens").notNull(),
+		outputTokens: integer("output_tokens").notNull(),
+		plan: integer("plan", { mode: "boolean" }).notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.id] }),
+		index("memory_note_call_at_idx").on(table.at),
+	],
+);
+
+/** Why a computer's notes are paused or stopped, and since when (migration 0155). */
+export const memoryNotePause = sqliteTable(
+	"memory_note_pause",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		id: text("id").notNull(),
+		/** Null: of the whole computer. */
+		projectId: text("project_id").references(() => memoryProject.id, {
+			onDelete: "cascade",
+		}),
+		why: text("why").$type<MemoryNoteWhy>().notNull(),
+		since: integer("since").notNull(),
+		/** Null: until a later call is answered. */
+		until: integer("until"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.id] }),
+		index("memory_note_pause_since_idx").on(table.since),
+	],
+);
+
+/**
+ * Notes and summaries imported from claude-mem (0157): most have no conversation here. `sealed` as in the running notes;
+ * `importKey` is what one is known again by, from any computer; `externalSession` is "" where claude-mem did not know it.
+ */
+export const memoryImported = sqliteTable(
+	"memory_imported",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		/** The computer it came from. */
+		deviceId: text("device_id").notNull(),
+		externalSession: text("external_session").notNull(),
+		importKey: text("import_key").notNull(),
+		type: text("type").$type<"note" | "summary">().notNull(),
+		/** `MemoryNoteKind`; null for a summary. */
+		kind: text("kind"),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		at: integer("at").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_imported_key_unique").on(table.importKey),
+		index("memory_imported_project_idx").on(table.projectId, table.at),
+		index("memory_imported_session_idx").on(
+			table.deviceId,
+			table.externalSession,
+		),
+	],
+);
+
+/** The imported notes a model has read for facts (0158), so that none is read twice. */
+export const memoryImportedDraw = sqliteTable("memory_imported_draw", {
+	importedId: text("imported_id")
+		.primaryKey()
+		.references(() => memoryImported.id, { onDelete: "cascade" }),
+	drawnAt: integer("drawn_at").notNull(),
+});
+
+/**
+ * The imported note a fact was drawn from (0158): the fact goes when the note does. No reference to the note, so that the
+ * row is still there to say which fact that is.
+ */
+export const memoryImportedFact = sqliteTable(
+	"memory_imported_fact",
+	{
+		factId: text("fact_id")
+			.primaryKey()
+			.references(() => memoryFact.id, { onDelete: "cascade" }),
+		importedId: text("imported_id").notNull(),
+	},
+	(table) => [index("memory_imported_fact_imported_idx").on(table.importedId)],
+);
+
 /** The public half of a key that signs the pass of an app (`app-login/keys.ts`); the private half is in the secret store. */
 export const appPassKey = sqliteTable("app_pass_key", {
 	/** The `kid`: the thumbprint of the public key. */
@@ -3175,6 +3901,261 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	/** The counting's own state, parsed again when it is loaded. */
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });
+
+// Memory: pages (0156). A paragraph's text is only in the `sealed` columns; a page's title is its note's.
+export const memoryPage = sqliteTable(
+	"memory_page",
+	{
+		id: text("id").primaryKey(),
+		noteId: text("note_id").notNull(),
+		kind: text("kind").$type<MemoryPageKind>().notNull(),
+		/** Set: the page of that project. No reference: the removal needs the row to move or delete its note. */
+		projectId: text("project_id"),
+		/** The project whose run made a topic page. */
+		madeBy: text("made_by"),
+		/** The hash of the title neod gave the note: a title that no longer has it is the owner's. */
+		titleHash: text("title_hash"),
+		rev: integer("rev").notNull().default(0),
+		createdAt: integer("created_at").notNull(),
+		goneAt: integer("gone_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_page_note_unique").on(table.noteId),
+		uniqueIndex("memory_page_project_unique")
+			.on(table.projectId)
+			.where(sql`kind = 'project'`),
+	],
+);
+
+const paragraphRef = () =>
+	text("paragraph_id")
+		.notNull()
+		.references(() => memoryParagraph.id, { onDelete: "cascade" });
+const pageRef = () =>
+	text("page_id")
+		.notNull()
+		.references(() => memoryPage.id, { onDelete: "cascade" });
+const ofProject = () =>
+	text("project_id")
+		.notNull()
+		.references(() => memoryProject.id, { onDelete: "cascade" });
+
+export const memoryParagraph = sqliteTable(
+	"memory_paragraph",
+	{
+		id: text("id").primaryKey(),
+		pageId: pageRef(),
+		projectId: ofProject(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		level: text("level").$type<MemoryFactLevel>().notNull(),
+		writtenBy: text("written_by")
+			.$type<MemoryPageWriter>()
+			.notNull()
+			.default("run"),
+		version: integer("version").notNull().default(1),
+		runId: text("run_id"),
+		createdAt: integer("created_at").notNull(),
+		changedAt: integer("changed_at").notNull(),
+		/** When its reference was first seen in the page's note. */
+		insertedAt: integer("inserted_at"),
+		/** A run took it out: kept, with its versions, and not read. */
+		droppedAt: integer("dropped_at"),
+		/** When the facts of a dropped one were offered to a run again. */
+		againAt: integer("again_at"),
+		/** How often the facts of a hidden one were offered and not written, and a hash of those facts. */
+		missed: integer("missed").notNull().default(0),
+		missedMark: text("missed_mark"),
+	},
+	(table) => [
+		index("memory_paragraph_page_idx").on(table.pageId),
+		index("memory_paragraph_project_idx").on(table.projectId),
+	],
+);
+
+/** Which project a paragraph came from, also once it is gone: a block the owner took over still names it. */
+export const memoryParagraphOrigin = sqliteTable(
+	"memory_paragraph_origin",
+	{
+		paragraphId: text("paragraph_id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+	},
+	(table) => [index("memory_paragraph_origin_project_idx").on(table.projectId)],
+);
+
+/**
+ * A paragraph the owner took off a page or took over, with each fact it rested on. Kept when the paragraph is gone, so
+ * that those facts are not written on that page again while they say the same (`mark`, a hash of the fact's words), and
+ * never while the owner's own paragraph made from it stands there (`standing`).
+ */
+export const memoryParagraphOff = sqliteTable(
+	"memory_paragraph_off",
+	{
+		pageId: pageRef(),
+		/** No reference: the row may go. */
+		paragraphId: text("paragraph_id").notNull(),
+		factId: text("fact_id").notNull(),
+		projectId: ofProject(),
+		mark: text("mark").notNull(),
+		standing: integer("standing", { mode: "boolean" }).notNull().default(false),
+		at: integer("at").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.pageId, table.paragraphId, table.factId],
+		}),
+		index("memory_paragraph_off_project_idx").on(table.projectId),
+	],
+);
+
+export const memoryParagraphVersion = sqliteTable(
+	"memory_paragraph_version",
+	{
+		paragraphId: paragraphRef(),
+		n: integer("n").notNull(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		level: text("level").$type<MemoryFactLevel>().notNull(),
+		writtenBy: text("written_by")
+			.$type<MemoryPageWriter>()
+			.notNull()
+			.default("run"),
+		runId: text("run_id"),
+		at: integer("at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.paragraphId, table.n] })],
+);
+
+export const memoryParagraphFact = sqliteTable(
+	"memory_paragraph_fact",
+	{
+		paragraphId: paragraphRef(),
+		version: integer("version").notNull(),
+		n: integer("n").notNull(),
+		/** No reference: a missing fact hides the paragraph. */
+		factId: text("fact_id").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.paragraphId, table.version, table.n] }),
+		index("memory_paragraph_fact_fact_idx").on(table.factId),
+	],
+);
+
+export const memoryRun = sqliteTable("memory_run", {
+	id: text("id").primaryKey(),
+	state: text("state").$type<MemoryRunState>().notNull(),
+	startedAt: integer("started_at").notNull(),
+	endedAt: integer("ended_at"),
+	pages: integer("pages").notNull().default(0),
+	paragraphs: integer("paragraphs").notNull().default(0),
+	costMicros: integer("cost_micros").notNull().default(0),
+	reason: text("reason").$type<MemoryRunReason>(),
+	batchId: text("batch_id"),
+	batchRemovedAt: integer("batch_removed_at"),
+});
+
+export const memoryRunRequest = sqliteTable(
+	"memory_run_request",
+	{
+		customId: text("custom_id").primaryKey(),
+		runId: text("run_id")
+			.notNull()
+			.references(() => memoryRun.id, { onDelete: "cascade" }),
+		kind: text("kind").$type<"write" | "check">().notNull(),
+		/** Null: the project was deleted while the request was out. */
+		projectId: text("project_id").references(() => memoryProject.id, {
+			onDelete: "set null",
+		}),
+		pageId: text("page_id"),
+		model: text("model").notNull(),
+		worstMicros: integer("worst_micros").notNull(),
+		cursorAt: integer("cursor_at"),
+		cursorFact: text("cursor_fact"),
+		appliedAt: integer("applied_at"),
+	},
+	(table) => [
+		index("memory_run_request_run_idx").on(table.runId),
+		index("memory_run_request_project_idx").on(table.projectId),
+	],
+);
+
+export const memoryRunSource = sqliteTable(
+	"memory_run_source",
+	{
+		customId: text("custom_id")
+			.notNull()
+			.references(() => memoryRunRequest.customId, { onDelete: "cascade" }),
+		kind: text("kind")
+			.$type<"fact" | "paragraph" | "page" | "forget" | "again" | "mine">()
+			.notNull(),
+		n: integer("n").notNull(),
+		ref: text("ref").notNull(),
+		/** A paragraph's, when it was sent. */
+		version: integer("version"),
+		/** Of a `forget`: a hash of the facts offered with it. */
+		mark: text("mark"),
+	},
+	(table) => [primaryKey({ columns: [table.customId, table.kind, table.n] })],
+);
+
+export const memoryPageCursor = sqliteTable("memory_page_cursor", {
+	projectId: text("project_id")
+		.primaryKey()
+		.references(() => memoryProject.id, { onDelete: "cascade" }),
+	at: integer("at").notNull(),
+	factId: text("fact_id").notNull(),
+});
+
+export const memoryFlag = sqliteTable(
+	"memory_flag",
+	{
+		id: text("id").primaryKey(),
+		pageId: pageRef(),
+		projectId: ofProject(),
+		textHash: text("text_hash").notNull(),
+		factId: text("fact_id").notNull(),
+		foundAt: integer("found_at").notNull(),
+		rightAt: integer("right_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_flag_unique").on(
+			table.pageId,
+			table.textHash,
+			table.factId,
+		),
+	],
+);
+
+export const memoryCheckItem = sqliteTable(
+	"memory_check_item",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").notNull(),
+		ref: text("ref").notNull(),
+		ref2: text("ref2").notNull().default(""),
+		foundAt: integer("found_at").notNull(),
+		dismissedAt: integer("dismissed_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_check_item_unique").on(
+			table.kind,
+			table.ref,
+			table.ref2,
+		),
+	],
+);
+
+export const memoryMapPlace = sqliteTable(
+	"memory_map_place",
+	{
+		kind: text("kind").$type<MapKind>().notNull(),
+		ref: text("ref").notNull(),
+		projectId: memoryProjectRef(),
+		x: real("x").notNull(),
+		y: real("y").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.kind, table.ref] })],
+);
 
 /** Which page names what (0144). Made from the content of the pages (`notes/mentions.ts`), so it can be made again. */
 export const noteMention = sqliteTable(

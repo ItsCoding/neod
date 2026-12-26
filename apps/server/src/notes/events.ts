@@ -69,6 +69,11 @@ export interface NotesLive {
 				last: { at: number; device: string },
 			): void;
 		},
+		/**
+		 * `quiet`: the change is neod's own empty reference elements (Memory's pages), not a change of the text: no version is
+		 * kept for it and the page's last change stays who made it.
+		 */
+		options?: { quiet?: boolean },
 	): void;
 }
 

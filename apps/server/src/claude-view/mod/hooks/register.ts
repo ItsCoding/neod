@@ -9,9 +9,11 @@
 // Static-analysis rules of `claude plugin validate`: every `$.x.y` call is written out, event names are literals,
 // `$` is only passed to top-level functions.
 
+import { registerMemory } from "./memory/ask.js";
+
 const PROTOCOL = 1;
 /** The version of this file, sent in every poll so neo can tell an older mod from the one it ships. */
-export const MOD_VERSION = "0.3.1";
+export const MOD_VERSION = "0.4.0";
 const POLL_MS = 1500;
 // neo's link to a machine is open only while a chat view of it is open, so between views every poll fails on a missing
 // socket; a freshly opened view must see the mod within seconds, and a failed connect to a local socket is cheap
@@ -546,7 +548,8 @@ function statusLine(): string {
 	return `neod bridge: ${bridge.paused ? "paused, " : ""}${ok} via ${via}; commands neod may run: ${c.commands.join(", ") || "none"}`;
 }
 
-export function register(on: On): void {
+export function register(on: On, options?: unknown): void {
+	registerMemory(on as never, options);
 	on("session.start", async ($: Api, e: unknown, next: Next) => {
 		try {
 			bridge.timer?.cancel();

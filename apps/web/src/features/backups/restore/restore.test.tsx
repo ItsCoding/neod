@@ -166,9 +166,11 @@ describe("the words of each choice", () => {
 		expect(text).not.toContain("before-restore");
 		// every part of a backup of neo except its configuration file (kept to compare, never put in place) is listed
 		for (const part of NEO_SELF_CONTENTS.included.filter(
-			(c) => c.id !== "config",
+			(c) => c.id !== "config" && c.id !== "memory",
 		))
 			expect(text.toLowerCase()).toContain(part.label.toLowerCase());
+		// Memory's conversations are not replaced: only what is missing comes back
+		expect(text).toContain("only what is missing is put back");
 		expect(text).toContain("configuration");
 		expect(text).toContain("stacks that are running are stopped");
 		expect(inPlaceWarning(neo, "today").text).toContain(NEO_KEPT_ASIDE);

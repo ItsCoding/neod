@@ -28,7 +28,8 @@ export const NEO_KEPT_ASIDE = `${RESTORED_DIR}/neo-before-…`;
 const lowerFirst = (text: string): string =>
 	text.charAt(0).toLowerCase() + text.slice(1);
 export const NEO_REPLACED: string = NEO_SELF_CONTENTS.included
-	.filter((c) => c.id !== "config")
+	// the configuration is only kept to compare; of Memory's conversations only what is missing is put back
+	.filter((c) => c.id !== "config" && c.id !== "memory")
 	.map((c) => lowerFirst(c.label))
 	.join(", ");
 
@@ -713,7 +714,7 @@ export function inPlaceText(
 	if (what.kind === "paths")
 		return `Replaces the picked files and folders. What is there now is first moved (renamed, nothing is copied) into a hidden folder named ${ASIDE_WORDS} at the top of the ${item.kind === "stack" ? "volume or project folder" : "folder"} it is in, under the same path, and stays there until you delete it. ${item.kind === "stack" ? stackStopWords(item, config) : "Programs, containers and machines that use these files keep the old ones open until they are restarted."}`;
 	if (item.kind === "neo")
-		return `Replaces ${NEO_REPLACED} with those of the backup (neod's configuration file stays as it is; the backup's copy is kept next to the old data). neod stops and starts again; everything since this backup is lost. You sign in again. The stacks that are running are stopped first and started again after neod is back, from the restored folders. What is replaced is first kept in ${NEO_KEPT_ASIDE}, so you can go back.`;
+		return `Replaces ${NEO_REPLACED} with those of the backup (neod's configuration file stays as it is; the backup's copy is kept next to the old data). Of Memory’s conversations only what is missing is put back; nothing there is written over, and what you deleted since stays deleted. neod stops and starts again; everything since this backup is lost. You sign in again. The stacks that are running are stopped first and started again after neod is back, from the restored folders. What is replaced is first kept in ${NEO_KEPT_ASIDE}, so you can go back.`;
 	if (item.kind === "host-folders")
 		return `Replaces the live files${isPart(what) ? " you picked" : ""}. The old files are first renamed into a hidden folder named ${ASIDE_WORDS} inside each folder (nothing is copied), and stay there until you delete them. Stop what uses the folder first: running programs, containers and machines keep writing into the renamed files until they are restarted. Not offered for system folders or folders that hold another drive, a share or parts left out of the backup: restore those as a copy.`;
 	const binds = what.kind === "whole" ? (point?.binds?.length ?? 0) : 0;

@@ -91,6 +91,7 @@ export async function dockerBackupRig(
 	const h = stackHarness({ key: randomBytes(32), tmpRoot });
 	const restic = new FakeRestic(() => h.now.value);
 	h.host.docker.runOnce = restic.runOnce;
+	h.host.docker.runOnceStream = restic.runOnceStream;
 	const databases = new FakeDatabases(h.host.docker);
 	h.host.docker.execStream = databases.execStream;
 	(h.host.docker as unknown as MockDocker).addRegistryImage("postgres:16");

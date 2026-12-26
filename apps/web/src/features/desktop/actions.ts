@@ -1,3 +1,5 @@
+import { runTerminalCommand } from "@/features/terminal/commands";
+import { windowNameOf } from "@/features/terminal/windows";
 import { stepDesk } from "./desk-actions";
 import { buildDockModel, dockClickAction, openApp } from "./dock-model";
 import { toggleFrameFullscreen } from "./fullscreen";
@@ -55,6 +57,10 @@ export function runShortcut(
 			return;
 		case "layouts":
 			if (current) openPicker(controller, current.id);
+			return;
+		case "terminal":
+			if (current?.app === "terminal")
+				runTerminalCommand(windowNameOf(current.key), action.command);
 			return;
 		case "desk":
 			return stepDesk(controller, action.dir);

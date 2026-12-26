@@ -20,7 +20,7 @@ export class FakeWebSocket {
 	closedWith: number | undefined;
 	onopen: Handler<unknown> = null;
 	onmessage: Handler<{ data: unknown }> = null;
-	onclose: Handler<{ code: number }> = null;
+	onclose: Handler<{ code: number; reason?: string }> = null;
 	onerror: Handler<unknown> = null;
 
 	constructor(readonly url: string) {
@@ -70,9 +70,9 @@ export class FakeWebSocket {
 		this.onmessage?.({ data: bytes.buffer });
 	}
 
-	serverClose(code: number) {
+	serverClose(code: number, reason = "") {
 		this.readyState = 3;
-		this.onclose?.({ code });
+		this.onclose?.({ code, reason });
 	}
 }
 

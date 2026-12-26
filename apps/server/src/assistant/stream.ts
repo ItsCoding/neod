@@ -17,6 +17,16 @@ const KEEP_ALIVE_MS = 15_000;
 const Body = z
 	.object({
 		text: z.string().trim().min(1).max(100_000).optional(),
+		/** What of the text came in by paste or drop, as the composer noted it; absent: the client does not say. */
+		pasted: z
+			.array(
+				z.strictObject({
+					at: z.number().int().nonnegative(),
+					text: z.string().max(100_000),
+				}),
+			)
+			.max(200)
+			.optional(),
 		parentId: z.string().min(1).max(64).nullable().optional(),
 		/** The waiting files of this chat that the message carries. A message needs a text or a file. */
 		attachments: z
@@ -173,6 +183,7 @@ export function registerChatStream(
 		const started = await deps.service.startRun({
 			chatId: id.data,
 			...(body.data.text !== undefined && { text: body.data.text }),
+			...(body.data.pasted !== undefined && { pasted: body.data.pasted }),
 			...(body.data.parentId !== undefined && { parentId: body.data.parentId }),
 			attachmentIds: body.data.attachments ?? [],
 			owner: deps.ownerOf(request),

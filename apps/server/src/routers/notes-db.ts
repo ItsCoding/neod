@@ -31,7 +31,8 @@ import { LookStore } from "../look/store.js";
 import type { StoredDbVersion } from "../notes/db-versions.js";
 import { deleteNoteForever } from "../notes/delete-note.js";
 import type { NotesService } from "../notes/events.js";
-import { authedProcedure, router, sessionActive } from "../trpc.js";
+import { router, sessionActive } from "../trpc.js";
+import { notesProcedure } from "./notes-reserved.js";
 
 /** More unsent events than this and the device reads anew. */
 const QUEUED_MAX = 50;
@@ -85,25 +86,25 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		named(ctx, [row])[0] as NotesDbVersionInfo;
 
 	const historyRouter = router({
-		entry: authedProcedure
+		entry: notesProcedure
 			.input(NotesDbEntryInput)
 			.query(async ({ ctx, input }) => {
 				await warmed(ctx, input.id);
 				return named(ctx, history(ctx).entry(input.id, input.entryId));
 			}),
 
-		deleted: authedProcedure
+		deleted: notesProcedure
 			.input(NotesDbDeletedInput)
 			.query(async ({ ctx, input }) => {
 				await warmed(ctx, input.id);
 				return history(ctx).deleted(input);
 			}),
 
-		versions: authedProcedure
+		versions: notesProcedure
 			.input(NotesDbIdInput)
 			.query(({ ctx, input }) => named(ctx, history(ctx).versions(input.id))),
 
-		versionContent: authedProcedure
+		versionContent: notesProcedure
 			.input(NotesDbVersionInput)
 			.query(
 				({ ctx, input }) =>
@@ -112,7 +113,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 					])[0] as NotesDbVersionContent,
 			),
 
-		keepVersion: authedProcedure
+		keepVersion: notesProcedure
 			.input(NotesDbKeepVersionInput)
 			.mutation(({ ctx, input }) => {
 				const kept = history(ctx).keepVersion(input, device(ctx));
@@ -124,7 +125,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return version(ctx, kept);
 			}),
 
-		restoreVersion: authedProcedure
+		restoreVersion: notesProcedure
 			.input(NotesDbRestoreVersionInput)
 			.mutation(async ({ ctx, input }) => {
 				await warmed(ctx, input.id);
@@ -138,7 +139,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 	return router({
 		history: historyRouter,
 
-		create: authedProcedure
+		create: notesProcedure
 			.input(NotesDbCreateInput)
 			.output(NoteNode)
 			.mutation(({ ctx, input }) => {
@@ -149,27 +150,25 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return node;
 			}),
 
-		get: authedProcedure
-			.input(NotesDbIdInput)
-			.query(async ({ ctx, input }) => ({
-				...(await (await warmed(ctx, input.id)).databases.get(input.id)),
-				// What the owner named this server, as `host.info` says it.
-				serverName: new LookStore(ctx.deps.db).local().name ?? hostname(),
-			})),
+		get: notesProcedure.input(NotesDbIdInput).query(async ({ ctx, input }) => ({
+			...(await (await warmed(ctx, input.id)).databases.get(input.id)),
+			// What the owner named this server, as `host.info` says it.
+			serverName: new LookStore(ctx.deps.db).local().name ?? hostname(),
+		})),
 
-		entries: authedProcedure
+		entries: notesProcedure
 			.input(NotesDbEntriesInput)
 			.query(async ({ ctx, input }) =>
 				(await warmed(ctx, input.id)).databases.entries(input),
 			),
 
-		todos: authedProcedure
+		todos: notesProcedure
 			.input(NotesDbTodosInput)
 			.query(({ ctx, input }) => of(ctx).databases.todos(input)),
 
-		reminders: authedProcedure.query(({ ctx }) => reminders(ctx).status()),
+		reminders: notesProcedure.query(({ ctx }) => reminders(ctx).status()),
 
-		setReminderTime: authedProcedure
+		setReminderTime: notesProcedure
 			.input(NotesDbReminderTimeInput)
 			.mutation(({ ctx, input }) => {
 				const status = reminders(ctx).setDayTime(input.time);
@@ -178,7 +177,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			}),
 
 		// A word, without a value: the to-dos may be others now. Also once at the start, for what a device missed.
-		todosChanged: authedProcedure.subscription(async function* ({
+		todosChanged: notesProcedure.subscription(async function* ({
 			ctx,
 			signal,
 		}) {
@@ -214,22 +213,22 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			}
 		}),
 
-		range: authedProcedure
+		range: notesProcedure
 			.input(NotesDbRangeInput)
 			.query(({ ctx, input }) => of(ctx).databases.range(input)),
 
-		entry: authedProcedure
+		entry: notesProcedure
 			.input(NotesDbEntryInput)
 			.query(async ({ ctx, input }) =>
 				(await warmed(ctx, input.id)).databases.entry(input.id, input.entryId),
 			),
 
-		entryByPage: authedProcedure
+		entryByPage: notesProcedure
 			.input(NotesDbByPageInput)
 			.query(({ ctx, input }) => of(ctx).databases.entryByPage(input.pageId)),
 
 		// Not `apply`: tRPC reserves that name.
-		change: authedProcedure
+		change: notesProcedure
 			.input(NotesDbApplyInput)
 			.mutation(async ({ ctx, input }) => {
 				const notes = await warmed(ctx, input.id);
@@ -249,7 +248,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return pagesKept > 0 ? { ...done.answer, pagesKept } : done.answer;
 			}),
 
-		quickAdd: authedProcedure
+		quickAdd: notesProcedure
 			.input(NotesDbQuickAddInput)
 			.mutation(({ ctx, input }) => {
 				const { databases, events } = of(ctx);
@@ -260,7 +259,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return done.answer;
 			}),
 
-		fromList: authedProcedure
+		fromList: notesProcedure
 			.input(NotesDbFromListInput)
 			.mutation(async ({ ctx, input }) => {
 				const { databases, events } = of(ctx);
@@ -270,7 +269,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return done.answer;
 			}),
 
-		discardList: authedProcedure
+		discardList: notesProcedure
 			.input(NotesDbDiscardListInput)
 			.mutation(({ ctx, input }) => {
 				const { databases, events } = of(ctx);
@@ -283,11 +282,11 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			}),
 
 		// A value of a cell: no audit line, as for any other.
-		tick: authedProcedure
+		tick: notesProcedure
 			.input(NotesDbTickInput)
 			.mutation(({ ctx, input }) => of(ctx).databases.tick(input, device(ctx))),
 
-		openPage: authedProcedure
+		openPage: notesProcedure
 			.input(NotesDbEntryInput)
 			.mutation(async ({ ctx, input }) => {
 				const { databases } = await warmed(ctx, input.id);
@@ -300,7 +299,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				return { pageId };
 			}),
 
-		watch: authedProcedure
+		watch: notesProcedure
 			.input(NotesDbWatchInput)
 			.subscription(async function* ({ ctx, input, signal }) {
 				const { databases } = of(ctx);
@@ -343,7 +342,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				}
 			}),
 
-		planType: authedProcedure
+		planType: notesProcedure
 			.input(NotesDbPlanTypeInput)
 			.query(async ({ ctx, input }) =>
 				(await warmed(ctx, input.id)).databases.planType(input),

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRealTerminal, type TerminalDriver } from "@neo/host";
+import { TERMINAL_GONE } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -312,10 +313,10 @@ describe("a listing asked before the owner ended a session", () => {
 		await t.registry.kill(id);
 		gate.release();
 		await round;
-		expect(t.state(id)).toBe("ended");
+		expect(t.state(id)).toBeUndefined();
 	});
 
-	test("does not bring back a killed and removed one", async () => {
+	test("does not bring back a killed one that was made while the listing was out", async () => {
 		const t = rig();
 		const gate = held();
 		t.hold.list = gate.promise;
@@ -337,7 +338,6 @@ describe("a listing asked before the owner ended a session", () => {
 			})
 			.run();
 		await t.registry.kill("latecomer0");
-		await t.registry.remove("latecomer0");
 		gate.release();
 		await round;
 		expect(t.registry.list()).toEqual([]);
@@ -637,5 +637,8 @@ describe("what the log holds", () => {
 			`terminal session ${id} on host ended: forgotten by the owner`,
 			`terminal session ${other.id} on host ended: the target was removed`,
 		]);
+		// what an open tab is told: taken off the list is not ended by the owner
+		expect(t.registry.goneBy(id)).toBe(TERMINAL_GONE.forgotten);
+		expect(t.registry.goneBy(other.id)).toBeUndefined();
 	});
 });

@@ -1094,6 +1094,30 @@ a.asst-att:hover {
 	font-weight: 400;
 	color: var(--fg-2);
 }
+/* what neod says about a change, one row a line; its texts are plain text */
+.asst-ap-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 9px 0 0;
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+.asst-ap-rows > div {
+	display: grid;
+	grid-template-columns: 64px 1fr;
+	gap: 10px;
+}
+.asst-ap-rows dt {
+	color: var(--fg-3);
+}
+.asst-ap-rows dd {
+	margin: 0;
+	min-width: 0;
+	color: var(--fg);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 .asst-sh {
 	margin-top: 9px;
 	border: 1px solid var(--line-2);
@@ -1139,6 +1163,35 @@ a.asst-att:hover {
 	font-size: 11.5px;
 	white-space: pre;
 	overflow-x: auto;
+}
+
+/* the change the server composed for a card (ApprovalChange): every line a row, what goes and comes told apart */
+.asst-sh pre.asst-ch-lines {
+	padding: 6px 0;
+	max-height: 50vh;
+	overflow: auto;
+}
+.asst-ch-l {
+	display: block;
+	min-height: 1.6em;
+	padding: 0 10px;
+}
+.asst-ch-l.is-add {
+	background: var(--ok-soft);
+}
+.asst-ch-l.is-del {
+	background: var(--bad-pill);
+}
+.asst-ch-l.is-ctx {
+	color: var(--fg-3);
+}
+.asst-ch-none {
+	padding: 8px 10px;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.asst-ch > button {
+	margin: 4px 6px 6px;
 }
 
 /* the card of a file tool: the change itself (ApprovalDetails) */

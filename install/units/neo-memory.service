@@ -1,0 +1,65 @@
+# The search index of Memory (docs/memory.md, "Searching"). neo-memory.socket starts it and passes the socket in; it goes away
+# after ten idle minutes. It holds conversations in clear text, so it gets no network, its two folders and no core dump.
+# neo.service names no unit of it: neod starts and runs without.
+[Unit]
+Description=neo-memory (the search index of Memory)
+Requires=neo-memory.socket
+# A process that was killed or could not start is started again by the next request, however often that was. A limit here
+# would take the socket down with the service; neo-memory.socket paces the starts.
+StartLimitIntervalSec=0
+
+[Service]
+User=neo
+Group=neo
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/memory/index/main.js
+UMask=0077
+LimitCORE=0
+
+# It gives way to everything else on the host.
+MemoryHigh=1536M
+MemoryMax=2G
+MemorySwapMax=0
+OOMScoreAdjust=500
+CPUWeight=20
+IOWeight=20
+Nice=10
+TasksMax=64
+
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+# Of /var/lib/neo it sees the index, which it writes, and the model, which it reads: not the database, the key or the sessions.
+TemporaryFileSystem=/var/lib/neo:ro
+BindPaths=/var/lib/neo/memory-index
+BindReadOnlyPaths=/var/lib/neo/memory-model
+# No socket of the host: the user neo may open those of the root helper, Docker and libvirt, this process needs none of them.
+TemporaryFileSystem=/run:ro
+# neod's other folders, the two NAS folders neo-helper binds (Notes in clear; Memory's sealed files), the shares themselves,
+# and all of /srv: the stacks with their .env files and, with the state lock, the volume, through which /var/lib/neo and the
+# rest would be reached by another path.
+InaccessiblePaths=-/etc/neo -/var/lib/neo-gateway -/var/lib/neo-caddy -/var/lib/neo-update
+InaccessiblePaths=-/var/lib/neonotesnas -/var/lib/neomemorynas -/mnt/neo -/srv
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# A PID namespace of its own: it sees no process of neod's, though both run as neo, and so cannot reach the database, the
+# key or a socket through /proc/<pid>/root.
+PrivatePIDs=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

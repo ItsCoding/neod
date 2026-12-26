@@ -275,7 +275,8 @@ describe("login with TOTP on", () => {
 		expect(auth.totp.status().recoveryCodesRemaining).toBe(9);
 		// a button press cannot tell the two apart: it approves neither
 		expect(auth.devices.approve("button")).toBeNull();
-		clock.t += 2 * MIN;
+		// where the owner's devices can approve, a browser waits five minutes
+		clock.t += 5 * MIN;
 		expect((await attempt(second)).answer.kind).toBe("approval");
 		expect(auth.totp.status().recoveryCodesRemaining).toBe(8);
 	});

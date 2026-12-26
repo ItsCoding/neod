@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	calendarDay,
+	calendarWords,
 	formatBytes,
 	formatDate,
 	formatDateTime,
@@ -186,6 +187,19 @@ describe("calendarDay", () => {
 
 	it("is empty for a timestamp that is none", () => {
 		expect(calendarDay(Number.NaN, "UTC")).toBe("");
+	});
+});
+
+describe("calendarWords", () => {
+	it("words a day in the app's English, with the year when asked for", () => {
+		expect(
+			calendarWords("2026-12-24", { month: "long", year: "numeric" }),
+		).toBe("December 2026");
+		expect(calendarWords("2026-12-24", { weekday: "long" })).toBe("Thursday");
+	});
+
+	it("is a dash for a day that is none", () => {
+		expect(calendarWords("", { month: "long" })).toBe("—");
 	});
 });
 

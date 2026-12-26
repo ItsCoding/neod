@@ -153,6 +153,14 @@ describe("access.mine", () => {
 		expect(net.levels.files).toBe("full");
 	});
 
+	test("says whether a shell may be used over this connection at all", async () => {
+		const t = await setup();
+		expect((await t.callerOn("lan").access.mine()).shellTransport).toBe(true);
+		// plain HTTP from the LAN: the terminal's transport rule refuses every shell call
+		const plain = t.callerOn("lan", { peer: "192.168.1.20" });
+		expect((await plain.access.mine()).shellTransport).toBe(false);
+	});
+
 	test("without TOTP it says so", async () => {
 		const t = await setup();
 		expect((await t.callerOn("lan").access.mine()).totpEnrolled).toBe(false);
@@ -177,7 +185,7 @@ describe("access.policy and access.save", () => {
 		expect(out.policy).toEqual(PRESET);
 		expect(out.policy.signin.lan).toEqual({
 			allowed: true,
-			newDevices: "button",
+			newDevices: "device-button",
 			idleMinutes: null,
 			maxHours: 168,
 			passkeyOnly: false,

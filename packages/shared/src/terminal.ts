@@ -127,7 +127,36 @@ export const TerminalSession = z.object({
 });
 export type TerminalSession = z.infer<typeof TerminalSession>;
 
+/** The most quick starts there can be. */
+export const MAX_QUICK_STARTS = 12;
+export const QUICK_START_NAME_MAX = 40;
+
+/**
+ * A named combination the owner starts with one click (card 14, 3.5.3). The command runs when the session starts, so only
+ * the panel writes and reads these. A target that no longer exists stays stored.
+ */
+export const QuickStart = z.object({
+	id: z.string().regex(/^[a-z0-9]{1,16}$/),
+	name: z
+		.string()
+		.min(1)
+		.max(QUICK_START_NAME_MAX)
+		.refine(noControl, CONTROL_MESSAGE),
+	target: ResourceName,
+	cwd: AbsolutePath.optional(),
+	command: SessionCommand.optional(),
+});
+export type QuickStart = z.infer<typeof QuickStart>;
+
 export const TerminalSettings = z.object({
+	// No default in the schema: `partial()` would fill it in, and a patch without them would take them all away.
+	templates: z
+		.array(QuickStart)
+		.max(MAX_QUICK_STARTS)
+		.refine(
+			(list) => new Set(list.map((q) => q.id)).size === list.length,
+			"Every quick start needs its own id",
+		),
 	autoDetach: z.boolean(),
 	autoDetachMin: z.number().int().min(1).max(1440),
 	scrollbackLines: z.number().int().min(500).max(50_000),
@@ -144,6 +173,7 @@ export const TerminalSettings = z.object({
 export type TerminalSettings = z.infer<typeof TerminalSettings>;
 
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
+	templates: [],
 	autoDetach: false,
 	autoDetachMin: 30,
 	scrollbackLines: 5000,
@@ -152,9 +182,20 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
 	bell: false,
 };
 
-/** Input of `terminal.settings.set`: any subset of the settings. */
-export const TerminalSettingsPatch = TerminalSettings.partial();
+/**
+ * Input of `terminal.settings.set`: any subset of the preferences. The quick starts are not among them: they change one
+ * at a time (`terminal.settings.quickStarts`), so a page's older copy of the list is never written back.
+ */
+export const TerminalSettingsPatch = TerminalSettings.omit({
+	templates: true,
+}).partial();
 export type TerminalSettingsPatch = z.infer<typeof TerminalSettingsPatch>;
+
+/** Inputs of `terminal.settings.quickStarts.rename` and `.remove`; `.add` takes a whole `QuickStart`. */
+export const RenameQuickStartInput = QuickStart.pick({ id: true, name: true });
+export type RenameQuickStartInput = z.infer<typeof RenameQuickStartInput>;
+export const RemoveQuickStartInput = QuickStart.pick({ id: true });
+export type RemoveQuickStartInput = z.infer<typeof RemoveQuickStartInput>;
 
 // WebSocket /ws/terminal/:sessionId
 
@@ -258,6 +299,24 @@ export const TERMINAL_CLOSE = {
 	ENDED: 4410,
 	TOO_MANY_ATTACHMENTS: 4429,
 } as const;
+
+/**
+ * Why a session is not listed, where neod knows: the owner ended it, took it off the list (it may run on), or removed it
+ * after it had ended. The close reason with `ENDED` and `NO_SESSION`, and the answer of `terminal.sessions.gone`. Anything
+ * else says none of these: it ended by itself, or neod does not know.
+ */
+export const TERMINAL_GONE = {
+	killed: "ended by the owner",
+	forgotten: "taken off the list",
+	removed: "removed by the owner",
+} as const;
+export type TerminalGone = (typeof TERMINAL_GONE)[keyof typeof TERMINAL_GONE];
+
+/** Output of `terminal.sessions.gone`; null: the owner did not take it, or neod no longer knows. */
+export const SessionGone = z.object({
+	why: z.enum(TERMINAL_GONE).nullable(),
+});
+export type SessionGone = z.infer<typeof SessionGone>;
 export type TerminalCloseCode =
 	(typeof TERMINAL_CLOSE)[keyof typeof TERMINAL_CLOSE];
 
@@ -317,6 +376,15 @@ export type CreateSessionInput = z.infer<typeof CreateSessionInput>;
 /** Input of `sessions.kill`. */
 export const SessionIdInput = z.object({ id: SessionId });
 export type SessionIdInput = z.infer<typeof SessionIdInput>;
+
+/**
+ * Input of `claude.probe`. `glance`: a look from a list of sessions. What neod holds is read, and a saved server that is
+ * away is left alone; only its session's own screen has it tried again.
+ */
+export const ClaudeProbeInput = SessionIdInput.extend({
+	glance: z.boolean().optional(),
+});
+export type ClaudeProbeInput = z.infer<typeof ClaudeProbeInput>;
 
 /**
  * Input of `sessions.remove`: takes the row of an ended session out of the list. `forget` also lets it drop a running

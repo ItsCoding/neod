@@ -1,0 +1,302 @@
+/* Usage, after the approved mock. */
+
+/* Series colours of the charts (dataviz reference palette, checked against neod's card surface in both themes). Each one
+   also has its own pattern, so that the charts read without colour. */
+html,
+html[data-theme="dark"] {
+	--us-s1: #338ced;
+	--us-s2: #e76624;
+	--us-s3: #00a888;
+	--us-s4: #d28e05;
+}
+html[data-theme="light"] {
+	--us-s1: #257de0;
+	--us-s2: #f47230;
+	--us-s3: #00b894;
+	--us-s4: #f2a600;
+}
+
+.us-limits {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px;
+}
+.us-lh {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+}
+.us-lh h2 {
+	font-size: 13px;
+	font-weight: 600;
+}
+.us-big {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin: 6px 0 8px;
+}
+.us-big b {
+	font-size: 34px;
+	line-height: 1.1;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+}
+.us-big span {
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.us-meter {
+	position: relative;
+	height: 8px;
+	overflow: hidden;
+	border-radius: 4px;
+	background: var(--track);
+}
+.us-meter i {
+	position: absolute;
+	inset: 0 auto 0 0;
+	border-radius: 4px;
+	background: var(--accent);
+}
+.us-meter u {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	margin-left: 2px;
+	background: repeating-linear-gradient(
+		115deg,
+		var(--accent) 0 2px,
+		transparent 2px 5px
+	);
+	opacity: 0.75;
+}
+.us-meter.is-full i {
+	background: var(--bad);
+}
+.us-reset {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.us-say {
+	margin-top: 8px;
+	font-size: 13.5px;
+	line-height: 1.5;
+}
+.us-fine {
+	margin-top: 6px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--fg-3);
+}
+.us-gapb {
+	margin: 0 0 10px;
+}
+.us-card .card-h {
+	flex-wrap: wrap;
+	row-gap: 8px;
+}
+.us-range {
+	margin: 0 0 10px;
+}
+
+/* charts */
+.us-chart {
+	position: relative;
+	cursor: crosshair;
+	outline-offset: 2px;
+}
+.us-tip {
+	top: 0;
+	transform: none;
+}
+.us-line {
+	fill: none;
+	stroke: var(--accent);
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+.us-cast {
+	fill: none;
+	stroke: var(--accent);
+	stroke-width: 2;
+	stroke-dasharray: 5 4;
+}
+.us-area {
+	fill: var(--accent);
+	opacity: 0.12;
+}
+.us-limitline {
+	stroke: var(--fg-3);
+	stroke-width: 1.25;
+}
+.us-now {
+	stroke: var(--fg-2);
+	stroke-width: 1;
+	stroke-dasharray: 2 2;
+}
+.us-dot {
+	fill: var(--accent);
+	stroke: var(--surface);
+	stroke-width: 2;
+}
+.us-hit {
+	fill: var(--surface);
+	stroke: var(--accent);
+	stroke-width: 2;
+}
+.us-lbl {
+	font: 500 10.5px var(--font-mono);
+	fill: var(--fg-3);
+}
+.us-lbl.us-on {
+	fill: var(--fg);
+	stroke: var(--surface);
+	stroke-width: 3px;
+	paint-order: stroke;
+}
+.us-hatchbox,
+.us-nodata {
+	stroke: var(--line-2);
+	stroke-dasharray: 3 3;
+}
+.us-hatchbox {
+	fill-opacity: 0.45;
+}
+.us-pick {
+	fill: var(--fg);
+	opacity: 0.07;
+}
+.us-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.us-legend > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.us-sw {
+	display: inline-block;
+	flex: none;
+}
+.us-swgap {
+	display: inline-block;
+	width: 12px;
+	height: 12px;
+	border: 1px dashed var(--fg-3);
+	border-radius: 3px;
+}
+
+/* shares */
+.us-shhead {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 12px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.us-name {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 500;
+}
+.us-share {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.us-share .num {
+	flex: none;
+	width: 40px;
+	font-size: 12px;
+	text-align: right;
+}
+.us-bar {
+	display: block;
+	flex: 1;
+	height: 6px;
+	overflow: hidden;
+	border-radius: 3px;
+	background: var(--track);
+}
+.us-bar i {
+	display: block;
+	height: 100%;
+	border-radius: 3px;
+	background: var(--fg-3);
+}
+.us-colbar {
+	width: 26%;
+	min-width: 130px;
+}
+.us-total {
+	padding: 10px 14px;
+	border-top: 1px solid var(--line);
+	font-size: 12.5px;
+	line-height: 1.8;
+	color: var(--fg-2);
+}
+.us-total b {
+	color: var(--fg);
+}
+.us-prow {
+	gap: 10px;
+}
+.us-prow .us-bar {
+	margin-top: 4px;
+}
+.us-part {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	font: 500 13px var(--font-mono);
+	color: var(--fg);
+}
+.us-part small {
+	font: 400 11px var(--font-sans);
+	color: var(--fg-3);
+}
+.us-about {
+	display: grid;
+	grid-template-columns: 130px minmax(0, 1fr);
+	gap: 10px 12px;
+	margin: 0;
+	font-size: 12.5px;
+	line-height: 1.55;
+}
+.us-about dt {
+	display: flex;
+	align-self: start;
+	align-items: center;
+	gap: 7px;
+	font-weight: 500;
+}
+.us-about dd {
+	margin: 0;
+	color: var(--fg-2);
+}
+@media (max-width: 700px) {
+	.us-limits {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.us-about {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 4px;
+	}
+	.us-about dd {
+		margin-bottom: 10px;
+	}
+}

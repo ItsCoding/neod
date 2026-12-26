@@ -47,6 +47,8 @@ export const FeatureId = z.enum([
 	// Sign in to apps from outside: neod as the identity provider on a public name of its own, for apps and Cloudflare Access
 	// (needs "app-login"). Off by default.
 	"app-login.provider",
+	// Memory: sessions of Claude Code from the owner's computers, stored and searched on neod. Off by default.
+	"memory",
 ]);
 
 export type FeatureId = z.infer<typeof FeatureId>;

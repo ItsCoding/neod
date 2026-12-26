@@ -9,11 +9,13 @@ import {
 	useCloseCalls,
 	whereOf,
 } from "./close-ask";
+import { NewTabButton } from "./NewTabButton";
 import { useTargetColours } from "./servers/queries";
 import { useSessionActions } from "./session-actions";
 import { useSessionContext, useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
+import { useNewSession } from "./useNewSession";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import {
 	useSeenController,
@@ -49,6 +51,7 @@ export function useTitleTabs({
 }): { bar: ReactNode | undefined; dialog: ReactNode } {
 	const go = useGo();
 	const win = useTerminalWindow();
+	const starter = useNewSession();
 	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
 	const moves = useTabMoves(sessions);
 	const titleOf = useSessionTitles(sessions, tabs);
@@ -121,7 +124,8 @@ export function useTitleTabs({
 
 	return {
 		bar:
-			show && tabs.length > 0 ? (
+			// "+" is there with no tab too; a network that may only look has no tabs to show (card 14, 6)
+			show && !starter.viewOnly ? (
 				<TabStrip
 					currentId=""
 					tabs={tabs}
@@ -142,14 +146,14 @@ export function useTitleTabs({
 					onReorder={reorder}
 					moves={moves}
 					windowNumber={win.number}
-					onNavigate={go}
 					colourOf={colourOf}
-					newHref={win.href("/terminal/new")}
-					sessionsHref={win.href("/terminal/sessions")}
+					commandWindow={starter.window}
+					newTab={<NewTabButton starter={starter} active={undefined} />}
 				/>
 			) : undefined,
 		dialog: (
 			<>
+				{starter.dialog}
 				{windowClose}
 				{actions.dialog}
 				{ask ? (

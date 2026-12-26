@@ -1,8 +1,15 @@
 import { AttentionItem, NeoError } from "@neo/shared";
 import { z } from "zod";
+import { mayApproveHere } from "../access/enforce.js";
 import { AttentionService } from "../attention.js";
+import { waitingBrowserItems } from "../auth/attention.js";
 import type { Context } from "../context.js";
-import { authedProcedure, router, sessionActive } from "../trpc.js";
+import {
+	approvedBrowserSession,
+	authedProcedure,
+	router,
+	sessionActive,
+} from "../trpc.js";
 
 const POLL_MS = 30_000;
 const DEBOUNCE_MS = 250;
@@ -16,10 +23,28 @@ const serviceOf = (ctx: Context) =>
 		ctx.services.backups,
 	);
 
+/** The browsers this caller is told of: none unless it is the panel of an approved browser. */
+const waitingFor = (ctx: Context) =>
+	approvedBrowserSession(ctx) ? ctx.deps.auth.devices.waiting() : [];
+
+/** The list of the services, and in front of it the browsers that wait. */
+const listFor = async (ctx: Context, service: AttentionService) => {
+	const waiting = waitingFor(ctx);
+	return [
+		...waitingBrowserItems(waiting, waiting.length > 0 && mayApproveHere(ctx)),
+		...(await service.list()),
+	];
+};
+
+/** The command and the power button answer in another process, and a request runs out without a word. */
+const BROWSER_POLL_MS = 2000;
+const idsOf = (waiting: readonly { id: string }[]) =>
+	waiting.map((w) => w.id).join(" ");
+
 export const attentionRouter = router({
 	list: authedProcedure
 		.output(z.array(AttentionItem))
-		.query(({ ctx }) => serviceOf(ctx).list()),
+		.query(({ ctx }) => listFor(ctx, serviceOf(ctx))),
 
 	/** The list now, then again whenever it changes (machines change, the pool is looked at every 30 s). */
 	watch: authedProcedure.subscription(async function* ({ ctx, signal }) {
@@ -40,6 +65,10 @@ export const attentionRouter = router({
 		const offAssistant = ctx.services.assistant?.onAttentionChange(onChange);
 		// A box that goes away or comes back, or is refused, is an item that appears or goes at once.
 		const offBoxes = ctx.services.boxes?.onChange(onChange);
+		// A browser that starts to wait, or is answered here.
+		const offBrowsers = approvedBrowserSession(ctx)
+			? ctx.deps.auth.devices.onChange(onChange)
+			: undefined;
 		signal?.addEventListener("abort", () => wake());
 		const active = () => {
 			if (!ctx.session || !sessionActive(ctx, ctx.session))
@@ -51,12 +80,27 @@ export const attentionRouter = router({
 				active();
 				// Cleared before the read: an event that arrives during it is not lost.
 				dirty = false;
-				const items = await service.list();
+				const listed = idsOf(waitingFor(ctx));
+				const items = await listFor(ctx, service);
 				const text = JSON.stringify(items);
 				if (text !== last) {
 					last = text;
 					yield items;
 				}
+				// While a browser is listed, look for itself whether it still waits.
+				const look = listed
+					? setInterval(() => {
+							// Thrown inside a timer an error would end the server, and this read writes when a request has run out.
+							try {
+								if (idsOf(waitingFor(ctx)) !== listed) onChange();
+							} catch (error) {
+								ctx.services.failure?.(
+									"looking for the browsers that wait failed",
+									error,
+								);
+							}
+						}, BROWSER_POLL_MS)
+					: undefined;
 				await new Promise<void>((resolve) => {
 					const timer = setTimeout(resolve, POLL_MS);
 					wake = () => {
@@ -65,6 +109,7 @@ export const attentionRouter = router({
 					};
 					if (dirty || signal?.aborted) wake();
 				});
+				clearInterval(look);
 				// A burst of machine events is one re-read.
 				if (dirty && !signal?.aborted)
 					await new Promise((done) => setTimeout(done, DEBOUNCE_MS));
@@ -75,6 +120,7 @@ export const attentionRouter = router({
 			offStorage?.();
 			offAssistant?.();
 			offBoxes?.();
+			offBrowsers?.();
 		}
 	}),
 });

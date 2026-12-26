@@ -433,6 +433,12 @@ export const NEO_SELF_CONTENTS = {
 			label: "Notes files kept on this host",
 			detail: "Attachments of your notes.",
 		},
+		{
+			id: "memory",
+			label: "Memory’s conversations",
+			detail:
+				"As they are stored, sealed, from neod’s disk or the NAS. Not the search index.",
+		},
 	],
 	excluded: [
 		{

@@ -117,6 +117,12 @@ export function humanizeTool(name: string): string {
 	return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Tool";
 }
 
+/** The two tools that change a fact of Memory: named in words, and their input is never on the page. */
+const MEMORY_CHANGES: Record<string, string> = {
+	memory_correct: "Correct a fact",
+	memory_delete: "Delete a fact",
+};
+
 const WEB_VERB: Record<string, { verb: string; key: string }> = {
 	web_search: { verb: "Searched:", key: "query" },
 	web_fetch: { verb: "Fetched:", key: "url" },
@@ -131,6 +137,8 @@ export function toolLabel(view: Pick<ToolView, "name" | "title" | "input">): {
 	// The server tools of web access read as what they did: "Searched: <query>", "Fetched: <address>".
 	const web = WEB_VERB[view.name];
 	if (web) return { verb: web.verb, target: asString(input?.[web.key]) ?? "" };
+	const change = MEMORY_CHANGES[view.name];
+	if (change) return { verb: change, target: "" };
 	let target = "";
 	if (input) {
 		for (const key of TARGET_KEYS) {
@@ -259,6 +267,8 @@ export type ApprovalView = {
 	title: string;
 	/** The exact command of a host shell call. Never cut, never summarised (mock note 9). */
 	command: string | null;
+	/** What neod says about the call, as labelled rows; a card with them shows no input. */
+	lines: { label: string; text: string }[] | null;
 	/** The exact input of any other call (indented JSON), or of a shell call whose command is not a string. */
 	details: string | null;
 	/** The input the model gave, as it came (the card of a file tool draws the change from it). */
@@ -272,6 +282,10 @@ export type ApprovalView = {
 	web: { reason: string; queries: string[] } | null;
 	/** "Allow for this conversation" is offered: the web gate, still waiting, in Normal. In Ask the owner is asked every time. */
 	canGrantWeb: boolean;
+	/** The change the server composed for the card, line by line, while the question is open. It stands in place of the input. */
+	change?: string[] | null;
+	/** What the change is called on the card; "The change" without it. */
+	heading?: string;
 	/** The output of a host shell command, once it ran. */
 	output: string | null;
 	/** The failure sentence of a call that failed. */
@@ -346,18 +360,29 @@ export function approvalView(
 		toolCallId: view?.toolCallId ?? info?.approvalId ?? "",
 		tool: name,
 		status,
-		title: gate
-			? "Web access"
-			: info?.summary ||
-				(isShell(name)
-					? "Host command"
-					: `${label.verb}${label.target ? ` ${label.target}` : ""}`),
+		lines: info?.card?.lines ?? null,
+		title: info?.card
+			? info.card.title
+			: gate
+				? "Web access"
+				: info?.summary ||
+					(isShell(name)
+						? "Host command"
+						: `${label.verb}${label.target ? ` ${label.target}` : ""}`),
 		command: commandText,
 		input,
 		// The web card shows the reason and the queries in their own form, not the input's JSON.
-		details: !gate && detailText && detailText !== "{}" ? detailText : null,
+		// a change of a fact that waits without neod's lines shows the input, so that nothing is allowed unseen
+		details:
+			info?.card || (name in MEMORY_CHANGES && status !== "wait")
+				? null
+				: !gate && detailText && detailText !== "{}"
+					? detailText
+					: null,
 		web: gate ? { reason: asString(record?.reason) ?? "", queries } : null,
 		canGrantWeb: gate && status === "wait" && level === "normal",
+		change: info?.card?.change ?? null,
+		...(info?.card?.heading && { heading: info.card.heading }),
 		machine,
 		risk,
 		canGrant: status === "wait" && risk === "control" && machine !== null,

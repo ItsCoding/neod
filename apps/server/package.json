@@ -14,6 +14,7 @@
 		"@ai-sdk/anthropic": "4.0.120",
 		"@fastify/static": "11.0.0",
 		"@fastify/websocket": "11.3.8",
+		"@huggingface/tokenizers": "0.3.0",
 		"@modelcontextprotocol/sdk": "1.32.2",
 		"@neo/catalog": "workspace:*",
 		"@neo/host": "workspace:*",
@@ -30,6 +31,7 @@
 		"lib0": "^0.2.121",
 		"mmdb-lib": "3.0.5",
 		"oidc-provider": "9.16.3",
+		"onnxruntime-node": "1.31.1",
 		"y-protocols": "^1.0.7",
 		"yaml": "2.9.1",
 		"yjs": "^13.6.33",
@@ -40,6 +42,7 @@
 		"@types/oidc-provider": "9.16.1",
 		"@types/ws": "8.18.2",
 		"drizzle-kit": "0.31.11",
+		"sqlite-vec": "0.1.9",
 		"ws": "8.23.2"
 	}
 }

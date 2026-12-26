@@ -1,7 +1,8 @@
 import { type NotesNaming, NotesNamingInput, PAGE_TARGET } from "@neo/shared";
 import type { Context } from "../context.js";
 import type { NotesService } from "../notes/events.js";
-import { authedProcedure, router } from "../trpc.js";
+import { router } from "../trpc.js";
+import { notesProcedure } from "./notes-reserved.js";
 import { hiddenKinds } from "./notes-things.js";
 
 // `notes.mentions.*`: which pages name a page or a thing. Reading Notes is what it takes (the access map judges it under
@@ -10,7 +11,7 @@ import { hiddenKinds } from "./notes-things.js";
 /** `notesOf`: throws NOT_FOUND while Notes is off. */
 export function notesMentionsRouter(notesOf: (ctx: Context) => NotesService) {
 	return router({
-		naming: authedProcedure
+		naming: notesProcedure
 			.input(NotesNamingInput)
 			.query(async ({ ctx, input }): Promise<NotesNaming> => {
 				const { mentions } = notesOf(ctx);

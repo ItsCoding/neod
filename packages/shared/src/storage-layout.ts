@@ -67,8 +67,8 @@ export const EMPTY_STORAGE_LAYOUT: StorageLayout = {
 	boxFolders: {},
 };
 
-/** The four kinds of folder neod keeps for a box below the neo share. */
-export type NeoPart = "docker" | "backups" | "machines" | "images";
+/** The kinds of folder neod keeps for a box below the neo share (`memory`: the conversations of Memory). */
+export type NeoPart = "docker" | "backups" | "machines" | "images" | "memory";
 
 /** A plain folder name: not empty, no `/` or `\`, no control character. */
 const isSegment = (segment: string): boolean =>

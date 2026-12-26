@@ -73,6 +73,11 @@ A new contributor's first pull request may also wait for approval before any wor
 
 Failed real-host and e2e runs upload their logs as artifacts (`real-host-logs-*`, `e2e-results-*`); they are kept for 7 days.
 
+## Database migrations
+
+The numbers 0145 to 0149 in `apps/server/drizzle/` stay unused, because Drizzle applies only an entry with a later `when` than the
+last one applied: a migration added there with an earlier time would silently never run on an installation that already has 0150.
+
 ## The OpenID conformance suite
 
 `.github/workflows/conformance.yml` runs the OpenID Foundation's suite against the public sign-in. It starts by hand only

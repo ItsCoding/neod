@@ -90,7 +90,7 @@ function stub() {
 	return { service, calls };
 }
 
-async function setup(withService = true) {
+async function setup(withService = true, more: object = {}) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => T0 });
@@ -115,7 +115,7 @@ async function setup(withService = true) {
 		},
 		csrf,
 		metrics: {},
-		services: withService ? { boxes: service } : {},
+		services: { ...(withService ? { boxes: service } : {}), ...more },
 		session,
 		ip: "127.0.0.1",
 		origin: "https://192.168.1.10",
@@ -139,6 +139,20 @@ async function setup(withService = true) {
 		rows: () => db.select().from(audit).all(),
 	};
 }
+
+describe("boxes.remove with Memory on", () => {
+	test("takes the box's access away", async () => {
+		const forgotten: string[] = [];
+		const t = await setup(true, {
+			memory: {
+				machines: { forget: (target: string) => forgotten.push(target) },
+			},
+		});
+		await t.confirm();
+		await t.caller.boxes.remove({ id: "box-0a1b2c3d", forget: false });
+		expect(forgotten).toEqual(["box-0a1b2c3d"]);
+	});
+});
 
 describe("boxes.list", () => {
 	test("is the service's list, this server first", async () => {

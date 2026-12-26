@@ -36,6 +36,7 @@ import {
 	NEO_UPDATE_PATHS,
 	NeoError,
 	panelHost,
+	panelOrigin,
 	type StackName,
 	zoneOf,
 } from "@neo/shared";
@@ -274,6 +275,17 @@ import {
 import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
+import { conversationsForBackup } from "./memory/backup-source.js";
+import { createMockDrawModel } from "./memory/draw/mock.js";
+import { readDrawSettings } from "./memory/draw/settings.js";
+import { registerMemoryExport } from "./memory/export.js";
+import { registerMemoryImport } from "./memory/import/route.js";
+import { inProcessIndex } from "./memory/index/mock.js";
+import { socketTransport } from "./memory/index/transport.js";
+import { memoryDirs } from "./memory/location.js";
+import { createMemoryNasBind } from "./memory/nas-bind.js";
+import { isMemoryDevicePath } from "./memory/route.js";
+import { registerMemory, wireMemory } from "./memory/wiring.js";
 import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
@@ -418,6 +430,25 @@ declare module "fastify" {
 export const CONTENT_SECURITY_POLICY = contentSecurityPolicy(null);
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+/** Memory's search index: a process of its own behind a socket, or without one in this process. */
+function memoryIndexOf({ memory, clock }: AppDeps) {
+	if (!memory?.dir) return {};
+	return memory.socket
+		? {
+				index: { transport: socketTransport(memory.socket) },
+				fetch: memory.fetch,
+			}
+		: {
+				index: {
+					transport: inProcessIndex(
+						memoryDirs(memory.dir).index,
+						clock,
+						memory.store,
+					),
+				},
+			};
+}
 
 /** The routes are registered; the caller listens (or injects). */
 export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -1418,6 +1449,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			mockPushOrigin,
 			onError: (what, error) => failed(what)(error),
 		});
+	// A browser that waits for the owner's approval is told to their approved devices. Not awaited: the sign-in that asked
+	// answers the same, and as fast, whether or not a device can be reached.
+	const offBrowserPush = deps.auth.devices.onWaiting((request) => {
+		notify
+			.browserWaiting(
+				request,
+				() => deps.auth.devices.claimPush(request.id),
+				hostZone(),
+			)
+			.catch(failed("the push message about a waiting browser failed"));
+	});
+	app.addHook("onClose", async () => offBrowserPush());
 	// The items layer of the Backups app (B1): every backed-up thing in one list, one state rule, one attention source. It reads the
 	// VM engine and the Docker service, and the kinds that have a table of their own (neo, host folders) live in `backup_item`.
 	const backupItems =
@@ -1447,6 +1490,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			restic: dockerBackups,
 			clock: deps.clock,
 			zone: hostZone,
+			// Memory's conversations, also while the feature is off (`memory` is made further down, before any backup runs)
+			conversations: deps.memory?.dir
+				? conversationsForBackup(
+						{
+							db: deps.db,
+							clock: deps.clock,
+							dir: deps.memory.dir,
+							nas: nasStorage,
+							bind: deps.memory.nasBind
+								? createMemoryNasBind(deps.host.helper)
+								: undefined,
+							hostname,
+						},
+						() => memory,
+					)
+				: undefined,
 			onError: (what, error) => failed(what)(error),
 		});
 		if (neoSelf) {
@@ -2837,7 +2896,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => notesFiles.backup.scheduleAll());
 		// a backup that has not got through for a while is on Home, like the other failing backups
 		attentionSources.push(() =>
-			notesBackupAttention(notesFiles.backup, deps.clock()),
+			notesBackupAttention(notesFiles.backup, deps.clock(), deps.db),
 		);
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
 		// Page versions follow the page backup into the storage.
@@ -3729,6 +3788,46 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const apiTokens =
 		deps.services?.apiTokens ?? createTokenService(deps.db, deps.clock);
 	attentionSources.push(() => tokenAttention(apiTokens, deps.clock()));
+	// Memory: nothing of it exists while the feature is off.
+	const memory = wireMemory(
+		config.features.includes("memory"),
+		deps.memory?.dir,
+		{
+			db: deps.db,
+			secrets,
+			tokens: apiTokens,
+			clock: deps.clock,
+			nas: nasStorage,
+			jobs,
+			...(deps.files && { files: deps.files }),
+			...(notesOn && {
+				pageNotes: {
+					store: notes.store,
+					events: notes.events,
+					live: () => notes.live,
+					files: notes.files,
+				},
+			}),
+			...(deps.memory?.fetch && { githubFetch: deps.memory.fetch }),
+			nasBind: deps.memory?.nasBind
+				? createMemoryNasBind(deps.host.helper)
+				: undefined,
+			log: (message, detail) => app.log.warn(detail ?? {}, message),
+			...memoryIndexOf(deps),
+			// facts are drawn with the Assistant's key and counted on its meter
+			draw: {
+				apiKey: deps.assistant?.apiKey ?? keyFromSecrets(secrets),
+				usage: createUsage(deps.db, deps.clock),
+				baseURL: deps.assistant?.baseURL,
+				fetch: deps.assistant?.fetch,
+				model: deps.memory?.mockDraw
+					? createMockDrawModel(() => readDrawSettings(deps.db))
+					: undefined,
+			},
+			holds: hwcheckHolds,
+		},
+	);
+	if (memory) attentionSources.push(() => memory.attention());
 	// The unlock log of the encrypted state (main.ts makes the service on every real host): Home hears of failed tries. Every piece below
 	// asks `unlockLog.configured` when it works, so a host that gets its preboot.conf while neod runs is covered without a restart, and a
 	// plain host does nothing (an import that returns at once, a check that is not run, an item that is not made).
@@ -3905,6 +4004,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		...deps.services,
 		access: accessService,
 		apiTokens,
+		memory,
 		updates,
 		maintenance,
 		autoUpdate,
@@ -3976,6 +4076,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		icloud,
 		takeout,
 		notify,
+		failure: (what, error) =>
+			app.log.error(
+				{ name: error instanceof Error ? error.name : "unknown" },
+				what,
+			),
 		backupServers,
 		backupScheduler,
 		files: deps.files,
@@ -4052,7 +4157,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 				}),
 				...(apps && { apps }),
+				...(memory?.agentFiles && {
+					agentFiles: { files: memory.agentFiles, rights: memory.agentRights },
+				}),
 				...(machinesOn && { vmDriver: deps.host.vm }),
+				...(memory && {
+					memoryTools: memory.tools,
+					memoryNotes: memory.notes,
+					memoryChanges: memory.changes,
+					chatRemoved: (chat: string) => void memory.facts.removeFor({ chat }),
+					stepStored: () => memory.scrubAgain(),
+					...(memory.pages && { memoryPages: memory.pages.assist }),
+				}),
 				...(config.features.includes("app-login") && { appLogin: true }),
 				options: deps.assistant,
 			})
@@ -4129,6 +4245,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (!upgrade && request.url.split("?")[0] === MCP_PATH) return;
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
+		// And for Memory's computers: a token each, no cookie.
+		if (!upgrade && isMemoryDevicePath(request.url)) return;
 		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
 		if (!upgrade && isBoxSetupPostPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
@@ -4421,6 +4539,48 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		items: drop.items,
 		originAllowed: (origin) => isAllowedOrigin(policy.allowedOrigins(), origin),
 	});
+
+	// Memory's computers send here (`/api/memory/device/*`), on this app only, never on the tunnel ingress app.
+	if (memory)
+		registerMemory(app, memory, {
+			originAllowed: (origin) =>
+				isAllowedOrigin(policy.allowedOrigins(), origin),
+			peerAddress: deps.terminal?.peerAddress,
+			clientIp: (request, peer) => policy.clientIp(request, peer),
+			// the private name only, as in the command of "Add a computer"
+			origin: () => {
+				const names = gateway?.names();
+				return names ? panelOrigin(names) : undefined;
+			},
+		});
+
+	// Memory's export, downloaded by the signed-in browser with a one-time ticket.
+	if (memory)
+		registerMemoryExport(app, {
+			db: deps.db,
+			clock: deps.clock,
+			auth: deps.auth,
+			networkOf: networkOfRequest,
+			csrf,
+			policy,
+			refusal: refusals,
+			peerAddress: deps.terminal?.peerAddress,
+			exporter: memory.export,
+		});
+
+	// The ZIP of a web chat export, sent by the signed-in owner.
+	if (memory)
+		registerMemoryImport(app, {
+			db: deps.db,
+			clock: deps.clock,
+			auth: deps.auth,
+			networkOf: networkOfRequest,
+			csrf,
+			policy,
+			refusal: refusals,
+			peerAddress: deps.terminal?.peerAddress,
+			imports: memory.imports,
+		});
 
 	// The setup script of a new box, its release and its ready message (served only while an adoption is open).
 	if (boxes)

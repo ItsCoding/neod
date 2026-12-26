@@ -1,7 +1,19 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { passwordSignIn, server } from "./servers/fixtures.test.support";
 
@@ -13,6 +25,8 @@ const mocks = vi.hoisted(() => ({
 	servers: vi.fn(),
 	machines: vi.fn(),
 	boxes: vi.fn(),
+	settings: vi.fn(),
+	save: vi.fn(),
 }));
 
 // what the list of machines without terminal access reads
@@ -32,6 +46,10 @@ vi.mock("@/lib/trpc", () => ({
 		terminal: {
 			targets: { list: { query: mocks.targets } },
 			sessions: { create: { mutate: mocks.create } },
+			settings: {
+				get: { query: mocks.settings },
+				quickStarts: { add: { mutate: mocks.save } },
+			},
 		},
 	},
 }));
@@ -64,12 +82,33 @@ function renderDialog(
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<NewSessionDialog open onOpenChange={() => {}} {...props} />
+			<ToastProvider>
+				<NewSessionDialog open onOpenChange={() => {}} {...props} />
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 }
 
+const field = () => screen.getByRole("button", { name: /^Where:/ });
+
+/** Opens the panel of the place field, once the targets are there. */
+async function openPlaces(user: ReturnType<typeof userEvent.setup>) {
+	await screen.findByText(/./, { selector: ".trm-pf-field b" });
+	await user.click(field());
+}
+
+const option = (name: RegExp) => screen.getByRole("option", { name });
+
+/** The headings of the groups in the open panel, in their order. */
+const groups = () =>
+	within(screen.getByRole("listbox"))
+		.getAllByRole("group")
+		.map((group) => group.querySelector(".trm-pf-h")?.textContent);
+
 beforeEach(() => {
+	localStorage.clear();
+	mocks.settings.mockReset();
+	mocks.save.mockReset();
 	mocks.targets.mockReset().mockResolvedValue(TARGETS);
 	mocks.create.mockReset().mockResolvedValue({ id: "abc1234567" });
 	mocks.go.mockReset();
@@ -92,6 +131,7 @@ describe("New terminal session: a machine without terminal access", () => {
 		const onOpenChange = vi.fn();
 		const user = userEvent.setup();
 		renderDialog({ onOpenChange });
+		await openPlaces(user);
 		const link = await screen.findByRole("link", {
 			name: "Set up terminal access for media-server",
 		});
@@ -121,20 +161,20 @@ describe("New terminal session: a machine without terminal access", () => {
 });
 
 describe("New terminal session: containers", () => {
-	it("lists the running containers as targets, with their stack", async () => {
+	it("lists the running containers as places, under their stack", async () => {
 		renderDialog();
-		expect(await screen.findByText("webapp-web-1")).toBeTruthy();
-		expect(screen.getByText("Stack webapp")).toBeTruthy();
-		expect(screen.getByText("dev-box")).toBeTruthy();
+		await openPlaces(userEvent.setup());
+		expect(option(/^webapp-web-1/).textContent).toContain("Stack webapp");
+		expect(option(/^dev-box/)).toBeTruthy();
+		expect(screen.getByRole("group", { name: "webapp" })).toBeTruthy();
 	});
 
 	it("a container has no start directory or start command, and the session is named like it", async () => {
 		const user = userEvent.setup();
 		renderDialog();
 		expect(await screen.findByLabelText(/Start command/)).toBeTruthy();
-		await user.click(
-			await screen.findByRole("radio", { name: /webapp-web-1/ }),
-		);
+		await openPlaces(user);
+		await user.click(option(/^webapp-web-1/));
 		expect(screen.queryByLabelText(/Start command/)).toBeNull();
 		expect(screen.queryByLabelText(/Start directory/)).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Create session" }));
@@ -159,28 +199,169 @@ describe("New terminal session: containers", () => {
 			expect(mocks.create).toHaveBeenCalledWith({
 				target: "host",
 				command: "ls",
+				// nothing typed: the automatic name, which gives way to what runs there (card 14, 3.5)
+				name: "This host",
+				named: false,
 			}),
 		);
+		expect(localStorage.getItem("neo-terminal-last-target")).toBe("host");
+	});
+
+	it("preselects the last used target, and keeps the combination as a quick start when asked", async () => {
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		mocks.save.mockImplementation(async (quick) => ({ templates: [quick] }));
+		const user = userEvent.setup();
+		renderDialog();
+		await screen.findByRole("button", { name: /^Where: dev-box/ });
+		await user.type(screen.getByLabelText(/Session name/), "Logs");
+		await user.type(screen.getByLabelText(/Start command/), "top");
+		await user.click(
+			screen.getByRole("checkbox", { name: /Keep as a quick start/ }),
+		);
+		expect(screen.getByText(/readable for neod/)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Create session" }));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+		// the one new quick start alone: the server adds it to what it holds
+		expect(mocks.save.mock.calls[0]?.[0]).toEqual({
+			id: expect.stringMatching(/^[a-z0-9]{8}$/),
+			name: "Logs",
+			target: "dev-box",
+			command: "top",
+		});
+	});
+
+	it("a quick start's name takes at most 40 characters", async () => {
+		const user = userEvent.setup();
+		renderDialog();
+		await user.type(
+			await screen.findByLabelText(/Session name/),
+			"x".repeat(41),
+		);
+		await user.click(
+			screen.getByRole("checkbox", { name: /Keep as a quick start/ }),
+		);
+		await user.click(screen.getByRole("button", { name: "Create session" }));
+		expect(screen.getByText(/at most 40 characters/)).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("starts one session for one form, however often it is sent", async () => {
+		mocks.create.mockReturnValue(new Promise(() => {}));
+		renderDialog();
+		await screen.findByText("This host", { selector: "b" });
+		const form = document.getElementById("new-session-form") as HTMLFormElement;
+		// both before anything is drawn again
+		act(() => {
+			fireEvent.submit(form);
+			fireEvent.submit(form);
+		});
+		expect(mocks.create).toHaveBeenCalledTimes(1);
 	});
 });
 
-describe("New terminal session: the target list", () => {
-	it("groups the targets and puts the options above them", async () => {
+describe("New terminal session: the preselected place", () => {
+	const OFF = { id: "off-box", label: "off-box", kind: "vm", state: "stopped" };
+	const create = () =>
+		screen.getByRole("button", { name: "Create session" }) as HTMLButtonElement;
+
+	it("stays where it was when another window starts somewhere else", async () => {
+		const user = userEvent.setup();
 		renderDialog();
-		await screen.findByText("webapp-web-1");
-		for (const title of ["This server", "Machines", "Containers"]) {
-			expect(screen.getByRole("group", { name: title })).toBeTruthy();
-		}
-		const name = screen.getByLabelText(/Session name/);
-		const host = screen.getByRole("radio", { name: /This host/ });
-		expect(
-			name.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING,
-		).toBeTruthy();
-		// few targets: no search field
-		expect(screen.queryByLabelText("Search targets")).toBeNull();
+		await screen.findByRole("button", { name: /^Where: This host/ });
+		// a start in another window or tab is now the last used place
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		await user.type(screen.getByLabelText(/Start command/), "apt upgrade");
+		expect(field().textContent).toContain("This host");
+		await user.click(create());
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ target: "host" });
 	});
 
-	it("many targets get a search that keeps the picked one", async () => {
+	it.each([
+		["neod does not list", "gone-box"],
+		["is off", "off-box"],
+	])(
+		"picks no other one when the link names a place that %s",
+		async (_, id) => {
+			mocks.targets.mockResolvedValue([...TARGETS, OFF]);
+			localStorage.setItem("neo-terminal-last-target", "dev-box");
+			const user = userEvent.setup();
+			renderDialog({ initialTarget: id });
+			await screen.findByText("That place is not available. Pick another one.");
+			expect(field().textContent).toContain("Choose a place");
+			expect(create().disabled).toBe(true);
+			act(() => {
+				fireEvent.submit(
+					document.getElementById("new-session-form") as HTMLFormElement,
+				);
+			});
+			expect(mocks.create).not.toHaveBeenCalled();
+
+			await user.click(field());
+			await user.click(option(/dev-box/));
+			expect(screen.queryByText(/That place is not available/)).toBeNull();
+			expect(create().disabled).toBe(false);
+			await user.click(create());
+			await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+			expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+				target: "dev-box",
+			});
+		},
+	);
+});
+
+describe("New terminal session: a place that leaves the list", () => {
+	afterEach(() => focusManager.setFocused(undefined));
+	/** The list of targets is read again, as when the window comes back to the front. */
+	const readAgain = () => {
+		act(() => focusManager.setFocused(false));
+		act(() => focusManager.setFocused(true));
+	};
+
+	it.each([
+		["was preselected", async () => {}],
+		[
+			"was picked",
+			async (user: ReturnType<typeof userEvent.setup>) => {
+				await user.click(field());
+				await user.click(option(/dev-box/));
+			},
+		],
+	])("says so when the place that %s is gone", async (how, choose) => {
+		if (how === "was preselected")
+			localStorage.setItem("neo-terminal-last-target", "dev-box");
+		const user = userEvent.setup();
+		renderDialog();
+		await screen.findByRole("button", { name: /^Where: (This|dev-box)/ });
+		await choose(user);
+		await screen.findByRole("button", { name: /^Where: dev-box/ });
+
+		mocks.targets.mockResolvedValue([TARGETS[0]]);
+		readAgain();
+		await screen.findByText("That place is not available. Pick another one.");
+		expect(field().textContent).toContain("Choose a place");
+		expect(
+			(
+				screen.getByRole("button", {
+					name: "Create session",
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+	});
+});
+
+describe("New terminal session: where", () => {
+	it("asks where first, as one field, and groups the places in its panel", async () => {
+		renderDialog();
+		await openPlaces(userEvent.setup());
+		expect(groups()).toEqual(["Hosts", "Machines", "webapp"]);
+		expect(
+			field().compareDocumentPosition(screen.getByLabelText(/Session name/)) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+	});
+
+	it("a search narrows the places and keeps the picked one in the field", async () => {
 		const user = userEvent.setup();
 		mocks.targets.mockResolvedValue([
 			...TARGETS,
@@ -192,12 +373,14 @@ describe("New terminal session: the target list", () => {
 			})),
 		]);
 		renderDialog();
-		await screen.findByText("svc-5");
-		await user.type(screen.getByLabelText("Search targets"), "svc-5");
-		expect(screen.getByText("svc-5")).toBeTruthy();
-		expect(screen.queryByText("svc-4")).toBeNull();
-		// the picked target (the host) stays so the form never loses its target
-		expect(screen.getByRole("radio", { name: /This host/ })).toBeTruthy();
+		await openPlaces(user);
+		await user.type(
+			screen.getByRole("combobox", { name: "Search places" }),
+			"svc-5",
+		);
+		expect(screen.getAllByRole("option")).toHaveLength(1);
+		await user.keyboard("{Escape}");
+		expect(field().textContent).toContain("This host");
 	});
 });
 
@@ -246,30 +429,22 @@ describe("New terminal session: saved servers", () => {
 			},
 		]);
 		renderDialog();
-		expect(
-			await screen.findByText("box-2 is away. Sessions in it are kept."),
-		).toBeTruthy();
-		expect(await screen.findByText("user@192.168.1.50:22")).toBeTruthy();
+		await openPlaces(userEvent.setup());
+		expect(option(/^dev-box/).textContent).toContain(
+			"box-2 is away. Sessions in it are kept.",
+		);
+		await waitFor(() =>
+			expect(option(/^web-02/).textContent).toContain("user@192.168.1.50:22"),
+		);
 		expect(screen.queryByText(/Not reachable over ssh/)).toBeNull();
 	});
 
 	it("lists the places in their order, servers last with a way to add one", async () => {
 		renderDialog();
+		await openPlaces(userEvent.setup());
 		await screen.findByText("Add a server…");
-		// the way to add one is there before the targets are
-		await screen.findByText("shed");
-		expect(
-			screen
-				.getAllByRole("group")
-				.map((group) => group.querySelector("legend")?.textContent)
-				.filter((title) => title !== "Target"),
-		).toEqual([
-			"This server",
-			"Other computers",
-			"Machines",
-			"Containers",
-			"Servers",
-		]);
+		expect(groups()).toEqual(["Hosts", "Machines", "webapp", "Servers"]);
+		expect(option(/^shed/).textContent).toContain("Other computer");
 		expect(
 			screen.getByRole("link", { name: /Add a server…/ }).getAttribute("href"),
 		).toBe("/terminal/servers?add=true");
@@ -288,29 +463,31 @@ describe("New terminal session: saved servers", () => {
 			{ id: "dev", label: "dev", kind: "vm", state: "available" },
 		]);
 		renderDialog();
-		const server = await screen.findByRole("radio", { name: /web-02/ });
-		expect(server.closest("label")?.style.getPropertyValue("--c-light")).toBe(
-			"#0b63e5",
+		await openPlaces(userEvent.setup());
+		const tile = (name: RegExp) =>
+			option(name).querySelector(".trm-pf-tile") as HTMLElement;
+		expect(tile(/^web-02/).style.getPropertyValue("--c-light")).toBe("#0b63e5");
+		expect(tile(/^This host/).style.getPropertyValue("--c-dark")).toBe(
+			"#a1b2c3",
 		);
-		const host = screen
-			.getByRole("radio", { name: /This host/ })
-			.closest("label");
-		expect(host?.style.getPropertyValue("--c-dark")).toBe("#a1b2c3");
-		expect(host?.querySelector(".bx-dot")).not.toBeNull();
-		const vm = screen.getByRole("radio", { name: /^dev/ }).closest("label");
-		expect(vm?.hasAttribute("data-colour")).toBe(false);
-		expect(vm?.querySelector(".bx-dot")).toBeNull();
+		expect(tile(/^dev/).hasAttribute("data-colour")).toBe(false);
+		// the closed field carries the colour of the chosen place too
+		expect(field().querySelector("[data-colour]")).not.toBeNull();
 	});
 
-	it("greys a server neod is not signed in to, with the reason", async () => {
-		renderDialog();
+	it("says why a server neod is not signed in to cannot be chosen, and leads to Servers", async () => {
+		const user = userEvent.setup();
+		const onOpenChange = vi.fn();
+		renderDialog({ onOpenChange });
+		await openPlaces(user);
 		await screen.findByText("Not signed in");
-		const nas = screen.getByRole("radio", { name: /nas-01/ });
-		expect((nas as HTMLInputElement).disabled).toBe(true);
-		expect(
-			(screen.getByRole("radio", { name: /web-02/ }) as HTMLInputElement)
-				.disabled,
-		).toBe(false);
+		const nas = option(/^nas-01/);
+		expect(nas.textContent).toContain("Open Servers");
+		expect(option(/^web-02/).textContent).not.toContain("Open Servers");
+		await user.click(nas);
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+		expect(mocks.go).toHaveBeenCalledWith("/terminal/servers");
+		expect(field().textContent).not.toContain("nas-01");
 	});
 
 	it("names a session on a server after it, and says when neod keeps it", async () => {

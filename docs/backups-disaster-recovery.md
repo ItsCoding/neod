@@ -18,6 +18,17 @@ count towards these; `docs/backups.md` says how long each stays.
 | Stack project folders | `/srv/stacks` and the files neod generates for each stack (`/var/lib/neo/stacks`). |
 | Desktop wallpaper and icons | What you uploaded for the desktop. |
 | Notes files on this host | The attachments of your notes, when they are kept on the host and not on a share. |
+| Memory’s conversations | With the feature `memory`: the stored conversations as they are, sealed with keys that are in the database, from neod’s disk or from the NAS. Not the search index, which is built again. |
+
+When the conversations cannot be read (they are on the NAS and it does not answer), the rest is backed up, the run is marked
+**Saved with warnings** and says so. Older backups are cleaned up as usual, but the newest one that has all the conversations is
+kept, however old it gets. A restore puts them into `/var/lib/neo/memory-restored`, never over the ones that are there;
+`docs/memory.md` says what neod then does.
+
+Conversations on the NAS are read by neod itself (a NAS may refuse root) and go straight into the repository, as one archive in a
+snapshot of its own (tag `part:conversations`), which belongs to the backup made in the same run. Nothing of them is written to
+neod's disk. neod restores the two together. When a backup is deleted, its archive goes with it; while another backup of neod
+runs, or when the repository does not answer, at the end of the next backup or within a day.
 
 **Not in it:** machines (back them up as their own items), stack volumes (they are backed up with their stacks), NAS content,
 neod Drop files, caches, jobs, uploads and exports. Files that neod keeps outside its own folders are not in it either: the
@@ -112,9 +123,8 @@ Backups › neod › Restore:
   then restores the backup into staging; then the root helper stops neod, swaps the data in (the replaced data is kept in the same
   `neo-before-<date>` folder), starts neod and checks that it answers. The page reconnects after the restart and asks you to sign
   in ([Signing in after a restore](#signing-in-after-a-restore)); the result shows in Backups › Timeline. It refuses while other
-  jobs are running, because neod stops for a moment. Close or reload every neod
-  tab before you restore: a tab left open sends its Notes page again to the older neod (if that happened, the page's
-  Version history still has the restored text).
+  jobs are running, because neod stops for a moment. Close or reload every neod tab before you restore: a tab left open sends
+  its Notes page again to the older neod (if that happened, the page's Version history still has the restored text).
 
 The swap replaces the project folders of the stacks, which their containers use directly, so neod stops every running stack before
 the swap and starts them again (`up`, from the folders that are there then) once neod is back, also when the swap was undone. A
@@ -149,6 +159,7 @@ database of the backup, the restore stops and nothing changes.
 - **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
   token in Settings > Keys & tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
+- **Add the computers of Memory again** (Memory, Computers), with a new command for each ([memory.md](memory.md#after-a-restore-of-neod)).
 - Guests of your apps are switched off: switch on those who should get in again, and remove the passkeys of theirs that
   you had removed since the backup
   ([app-login.md](app-login.md#after-a-restore)).
@@ -202,6 +213,16 @@ The restored tree is `/var/tmp/restore/neo-self/`:
 | `stack-files/generated` | `/var/lib/neo/stacks` |
 | `desktop/wallpaper`, `desktop/icons` | `/var/lib/neo/desktop/wallpaper`, `/var/lib/neo/desktop/icons` |
 | `notes-files` | `/var/lib/neo/notes` |
+| `memory` | `/var/lib/neo/memory-restored`; neod puts back what is missing when it starts |
+
+A backup with the tag `conversations:apart` has Memory's conversations in an archive of their own. Take the `run:<id>` tag of the
+backup you restored, look up the archive with the same id, and unpack it (before `unset RESTIC_PASSWORD`):
+
+```sh
+eval $RUN -v $REPO:/repo:ro "$IMAGE" -r /repo --no-lock snapshots --tag part:conversations,of:<id>
+sudo install -d -o neo -g neo -m 700 /var/tmp/restore/neo-self/memory
+eval $RUN -v $REPO:/repo:ro "$IMAGE" -r /repo --no-lock dump <ID> /conversations.tar | sudo -u neo tar -x -C /var/tmp/restore/neo-self/memory
+```
 
 Give everything to the neo user (`sudo chown -R neo:neo <path>`), then `sudo systemctl start neo`.
 

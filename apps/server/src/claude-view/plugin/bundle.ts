@@ -25,6 +25,46 @@ export const BUNDLE_SOURCES = [
 export const MOD_SOURCE = ["..", "mod", "hooks", "register.ts"] as const;
 export const MOD_BUNDLE_PATH = "neo/hooks/register.ts";
 
+/** Modules of packages/shared the mod needs, kept as copies in `mod/hooks/memory/` (bundle.test.ts holds them equal). */
+export const SHARED_COPIES = [
+	"memory-claude-mem-map.ts",
+	"memory-code.ts",
+	"memory-diff.ts",
+	"memory-fence.ts",
+	"memory-gives.ts",
+	"memory-note-clean.ts",
+	"memory-outputs.ts",
+	"memory-quote.ts",
+	"memory-reach.ts",
+	"memory-rows.ts",
+	"memory-secrets.ts",
+	"memory-shell.ts",
+	"memory-tools.ts",
+	"memory-values.ts",
+] as const;
+/** The memory part of the mod, beside `register.ts` as in the source. */
+const MEMORY_FILES = [
+	"activity.ts",
+	"agent-files.ts",
+	"ask.ts",
+	"claude-mem.ts",
+	"counts.ts",
+	"folders.ts",
+	"gate.ts",
+	"memory.ts",
+	"note-status.ts",
+	"note-store.ts",
+	"notes.ts",
+	...SHARED_COPIES,
+	"question.ts",
+	"rows.ts",
+	"scan.ts",
+	"send.ts",
+	"state.ts",
+	"summary.ts",
+	"tools.ts",
+];
+
 export interface BundleFile {
 	/** Relative to the marketplace root. */
 	path: string;
@@ -47,7 +87,7 @@ export function marketplaceJson(version: string): string {
 				name: PLUGIN_NAME,
 				source: "./neo",
 				description:
-					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session.",
+					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session. With neod's memory set up, it sends a project's conversations to your neod only for a project you answered Yes, and in approved projects Claude can search and keep notes there. Before an answer only the folder's name, a random id of the folder and one of this installation go there. A No or Only facts you answered is remembered and said to neod again, by the folder's random id, so that it holds after neod was restored or this computer was connected anew.",
 				version,
 			},
 		],
@@ -90,6 +130,13 @@ export function readBundle(pluginDir: string): Bundle {
 			mode: 0o644,
 			content: read(join(...MOD_SOURCE)),
 		},
+		...MEMORY_FILES.map(
+			(name): BundleFile => ({
+				path: `neo/hooks/memory/${name}`,
+				mode: 0o644,
+				content: read(join(...MOD_SOURCE.slice(0, -1), "memory", name)),
+			}),
+		),
 	];
 	return { version, files, sha256: bundleSha(files) };
 }

@@ -1,0 +1,1066 @@
+/* The Memory app. Its own classes start with mm-. */
+
+/* pages */
+.mm-page {
+	width: 100%;
+	max-width: 940px;
+	margin: 0 auto;
+	min-width: 0;
+}
+.mm-narrow {
+	max-width: 800px;
+}
+.mm-gap {
+	margin-bottom: 16px;
+}
+.mm-p {
+	color: var(--fg-2);
+	font-size: 13px;
+	line-height: 1.55;
+}
+.mm-p + .mm-p,
+.mm-goes + .mm-p,
+.banner + .mm-p,
+.mm-p + .banner {
+	margin-top: 10px;
+}
+.mm-wrap {
+	white-space: normal !important;
+}
+.mm-flex-text {
+	flex: 1 1 220px;
+}
+.mm-select {
+	width: 150px;
+	flex: none;
+}
+.mm-set {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	flex-wrap: wrap;
+}
+.mm-set > p {
+	flex: 1 1 260px;
+}
+.mm-banner-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+.mm-line {
+	display: block;
+}
+.mm-line + .mm-line {
+	margin-top: 10px;
+}
+.mm-next {
+	display: flex;
+	justify-content: center;
+	margin-top: 12px;
+}
+
+/* search */
+.mm-search {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 44px;
+	padding: 0 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	color: var(--fg-3);
+}
+.mm-search:focus-within {
+	border-color: var(--accent);
+}
+.mm-search input {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--fg);
+	font-size: 15px;
+}
+.mm-filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 12px 0 16px;
+}
+.mm-clear {
+	margin-left: 4px;
+}
+.mm-count {
+	color: var(--fg-3);
+	font-size: 12px;
+	margin-bottom: 8px;
+}
+/* over what is only near what was asked */
+.mm-near {
+	font-size: 13px;
+	font-weight: 600;
+	margin: 24px 0 8px;
+}
+.mm-examples {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	align-items: center;
+	gap: 8px;
+}
+.mm-grow {
+	display: block;
+	margin-top: 8px;
+}
+.mm-hits {
+	overflow: hidden;
+}
+.mm-group {
+	border-bottom: 1px solid var(--line);
+}
+.mm-group:last-child {
+	border-bottom: 0;
+}
+.mm-hit,
+.mm-sub {
+	display: block;
+	min-width: 0;
+	padding: 12px 14px;
+	color: inherit;
+}
+.mm-hit:hover,
+.mm-sub:hover {
+	background: var(--hover);
+}
+.mm-hit:focus-visible,
+.mm-sub:focus-visible,
+.mm-more-btn:focus-visible {
+	outline-offset: -2px;
+}
+.mm-hit-title {
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.005em;
+	overflow-wrap: anywhere;
+}
+.mm-hit-h {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	column-gap: 10px;
+	row-gap: 2px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mm-hit-title + .mm-hit-h {
+	margin-top: 2px;
+}
+.mm-hit-k {
+	margin-top: 8px;
+}
+.mm-kind {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--fg-2);
+	font-weight: 500;
+}
+.mm-hit-p {
+	color: var(--fg);
+	font-weight: 500;
+}
+.mm-hit-time {
+	margin-left: auto;
+	white-space: nowrap;
+}
+.mm-hit-t {
+	margin-top: 4px;
+	font-size: 13.5px;
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 4;
+	overflow: hidden;
+}
+.mm-hit-t.is-code {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	white-space: pre-wrap;
+	color: var(--fg-2);
+}
+.mm-more-btn {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	min-height: 34px;
+	padding: 0 14px;
+	border: 0;
+	border-top: 1px dashed var(--line);
+	background: transparent;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--accent);
+	cursor: pointer;
+}
+.mm-more-btn:hover {
+	background: var(--hover);
+}
+.mm-more-btn > svg {
+	transition: transform 0.12s;
+}
+.mm-more-btn[aria-expanded="true"] > svg {
+	transform: rotate(90deg);
+}
+.mm-subs {
+	border-top: 1px solid var(--line);
+	background: var(--raised);
+}
+.mm-subs[hidden] {
+	display: none;
+}
+.mm-sub {
+	padding-left: 34px;
+	border-bottom: 1px solid var(--line);
+}
+.mm-sub:last-child {
+	border-bottom: 0;
+}
+.mm-page mark {
+	background: rgba(var(--accent-rgb), 0.28);
+	color: var(--fg);
+	border-radius: 3px;
+	padding: 0 1px;
+	box-shadow: 0 0 0 1px var(--accent-line);
+}
+.mm-secret {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	vertical-align: baseline;
+	padding: 0 6px;
+	border: 1px dashed var(--line-2);
+	border-radius: 4px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font: 500 11.5px / 1.6 var(--font-sans);
+	white-space: nowrap;
+}
+.mm-url {
+	display: inline;
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	color: var(--accent);
+	text-align: start;
+	text-decoration: underline;
+	overflow-wrap: anywhere;
+	word-break: break-all;
+	cursor: pointer;
+}
+.mm-address {
+	padding: 8px 12px;
+	margin-bottom: 10px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r);
+	background: var(--code-bg);
+	font: 12.5px / 1.6 var(--font-mono);
+	overflow-wrap: anywhere;
+	word-break: break-all;
+	max-height: 40vh;
+	overflow: auto;
+}
+
+/* conversation */
+.mm-matchbar {
+	position: sticky;
+	top: 0;
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 8px 8px 12px;
+	margin-bottom: 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+}
+/* the phone scrolls with less room above */
+.nx-scroll .mm-matchbar {
+	top: -6px;
+}
+.mm-match-q {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--fg-2);
+}
+.mm-matchbar .is-disabled {
+	pointer-events: none;
+	opacity: 0.45;
+}
+.mm-conv {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.mm-msg {
+	padding: 10px 14px;
+	border: 1px solid transparent;
+	border-radius: var(--r-md);
+	min-width: 0;
+}
+.mm-msg p {
+	font-size: 14px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.mm-msg.is-user {
+	background: var(--surface-2);
+	border-color: var(--line);
+}
+.mm-who {
+	display: flex;
+	gap: 8px;
+	font-size: 12px;
+	font-weight: 600;
+	margin-bottom: 3px;
+}
+.mm-who span {
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.mm-read {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 0 14px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+	border: 1px solid transparent;
+	border-radius: var(--r-md);
+}
+.mm-read > svg {
+	align-self: center;
+}
+.mm-read > span:first-of-type {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	line-height: 1.9;
+}
+.mm-read code {
+	margin-right: 6px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.mm-fold {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+	min-width: 0;
+}
+.mm-fold summary {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-height: 36px;
+	padding: 0 12px;
+	cursor: pointer;
+	list-style: none;
+	color: var(--fg-2);
+	font-size: 12.5px;
+}
+.mm-fold summary::-webkit-details-marker {
+	display: none;
+}
+.mm-fold summary > svg:last-child {
+	color: var(--fg-3);
+	transition: transform 0.12s;
+}
+.mm-fold[open] summary > svg:last-child {
+	transform: rotate(90deg);
+}
+.mm-fold-t {
+	flex: 1;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.mm-stat {
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	white-space: nowrap;
+}
+.mm-stat b {
+	font-weight: 500;
+}
+.mm-fold-b {
+	border-top: 1px solid var(--line);
+	padding: 10px 12px;
+	max-height: 60vh;
+	overflow: auto;
+}
+.mm-fold pre {
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}
+.mm-cmdline {
+	color: var(--fg);
+	margin-bottom: 8px !important;
+}
+.mm-diff span.mm-secret {
+	display: inline-flex;
+	min-height: 0;
+}
+.mm-diff > span {
+	display: block;
+	min-height: 1.6em;
+	padding: 0 4px;
+}
+.mm-diff .is-add {
+	background: var(--ok-soft);
+}
+.mm-diff .is-del {
+	background: var(--bad-pill);
+}
+.mm-cut {
+	margin-top: 6px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mm-conv .is-found {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.mm-end {
+	text-align: center;
+	color: var(--fg-3);
+	font-size: 12px;
+	padding: 12px 0 4px;
+}
+
+/* projects and computers */
+.mm-tblcard {
+	overflow: hidden;
+}
+.mm-tblcard .tbl {
+	width: 100%;
+}
+.mm-tblcard .tbl tbody tr {
+	cursor: pointer;
+}
+.mm-tblcard .tbl td .name-2 {
+	padding: 2px 0;
+}
+.mm-ans {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+}
+.mm-ans small {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+@container app (max-width: 700px) {
+	.mm-col-c {
+		display: none;
+	}
+}
+.mm-prow {
+	padding: 10px 10px 10px 14px;
+}
+.mm-session .name-2 b {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.mm-answer {
+	cursor: default;
+}
+.mm-answer:hover {
+	background: none;
+}
+.mm-foot-t {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+.mm-page .card-f {
+	flex-wrap: wrap;
+}
+.mm-more {
+	display: block;
+	line-height: 1.8;
+	border-top: 1px solid var(--line);
+}
+.mm-more .btn-link {
+	vertical-align: baseline;
+}
+.mm-forget {
+	margin-top: 12px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+.mm-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+/* a chip that says what may be seen is a short sentence: it wraps where the card is narrow */
+.mm-chips .chip {
+	height: auto;
+	min-height: 28px;
+	padding-block: 4px;
+	flex: 0 1 auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+/* on a phone a chip lays a larger touch area over itself: what is tapped inside it has to lie above that */
+.mm-chips .chip a,
+.mm-chips .chip-x {
+	position: relative;
+	z-index: 1;
+}
+.mm-chips .chip-x {
+	flex: none;
+}
+.mm-chips .chip em {
+	font-family: var(--font-sans);
+}
+.mm-cfoot {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+/* storage */
+.mm-stats {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px;
+}
+.mm-stats div {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.mm-stats span {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mm-stats b {
+	font-size: 22px;
+	font-weight: 600;
+}
+.mm-stats small {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mm-del {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.mm-del .select {
+	flex: 1 1 180px;
+	max-width: 320px;
+	width: auto;
+}
+
+/* dialogs */
+.mm-goes {
+	margin: 8px 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.mm-goes li {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 12px;
+	border-bottom: 1px solid var(--line);
+}
+.mm-goes li:last-child {
+	border-bottom: 0;
+}
+.mm-cbs .cb {
+	display: flex;
+}
+.mm-type {
+	margin-top: 16px;
+}
+.mm-cmdbox {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 10px 0;
+	padding: 8px 6px 8px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r);
+	background: var(--code-bg);
+}
+.mm-cmdbox code {
+	flex: 1;
+	min-width: 0;
+	font-size: 12.5px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	user-select: all;
+}
+.mm-wait {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-top: 14px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	color: var(--fg-2);
+}
+
+/* the pill of "Projects": a question waits, as the sidebar's dot says it */
+[data-app-frame="memory"] .nx-pill-dot {
+	background: var(--warn);
+}
+
+/* phone */
+[data-app-frame="memory"] .nx-pills {
+	gap: 6px;
+}
+[data-app-frame="memory"] .nx-pill {
+	padding: 0 12px;
+}
+@media (max-width: 719.98px) {
+	.mm-page .ph-title {
+		font-size: 19px;
+		line-height: 25px;
+		flex-wrap: wrap;
+		overflow-wrap: anywhere;
+	}
+	.mm-filters {
+		gap: 6px;
+	}
+	.mm-filters .chip {
+		height: 34px;
+	}
+	.mm-more-btn {
+		min-height: 44px;
+		font-size: 14px;
+	}
+	.mm-sub {
+		padding-left: 26px;
+	}
+	.mm-select {
+		width: 128px;
+	}
+	.mm-stats b {
+		font-size: 20px;
+	}
+	.mm-fold summary {
+		min-height: 44px;
+	}
+}
+
+/* Agent files: names and contents are words of others, shown as text */
+.mm-af-name {
+	font-weight: 500;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+.mm-af-name:hover {
+	color: var(--accent);
+}
+.mm-af-where {
+	max-width: 300px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.mm-af-pre {
+	max-height: 46vh;
+	overflow: auto;
+	margin: 0 0 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.mm-af-versions {
+	margin-top: 16px;
+}
+.mm-af-version {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 12px;
+	padding: 6px 0;
+	border-top: 1px solid var(--line);
+}
+.mm-af-version > span {
+	flex: 1;
+	min-width: 180px;
+}
+
+/* a choice as a settings row */
+.mm-pick .select,
+.mm-pick .mm-keyrow {
+	flex: none;
+	width: 320px;
+}
+/* on a phone the choice stands below its words, and a banner's link below its text */
+@media (max-width: 719.98px) {
+	.mm-pick {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+	.mm-pick .select,
+	.mm-pick .mm-keyrow {
+		width: 100%;
+	}
+	.mm-af-ban .banner {
+		flex-wrap: wrap;
+	}
+	.mm-af-ban .banner .bt {
+		flex-basis: calc(100% - 36px);
+	}
+}
+.mm-keyrow {
+	display: flex;
+	gap: 8px;
+}
+.mm-keyrow .input {
+	min-width: 0;
+	flex: 1;
+}
+
+/* Running notes: the settings card, a conversation's summary and notes */
+.mm-h3 {
+	margin: 18px 0 8px;
+	font-size: 13px;
+	font-weight: 600;
+}
+.mm-notes-opts {
+	margin: 12px 0;
+}
+.mm-notes-opts .rcards {
+	grid-template-columns: minmax(0, 1fr);
+}
+.mm-notes-of {
+	margin-bottom: 16px;
+}
+.mm-sum {
+	margin: 0;
+}
+.mm-sum > div {
+	display: grid;
+	grid-template-columns: 92px minmax(0, 1fr);
+	gap: 4px 12px;
+}
+.mm-sum > div + div {
+	margin-top: 8px;
+}
+.mm-sum dt {
+	color: var(--fg-3);
+}
+.mm-sum dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.mm-not-told {
+	display: block;
+	color: var(--fg-2);
+	font-size: 12px;
+	margin: 2px 0 6px;
+}
+.mm-note-by,
+.mm-nonotes {
+	padding: 10px 16px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mm-nonotes {
+	padding: 0;
+	margin-bottom: 12px;
+}
+.mm-notes {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mm-note {
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+.mm-note > b {
+	display: block;
+	margin-top: 6px;
+	font-weight: 500;
+}
+.mm-note > p {
+	margin-top: 2px;
+	color: var(--fg-2);
+}
+.mm-note-h {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	align-items: center;
+}
+.mm-note-time {
+	margin-left: auto;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mm-note-files {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 6px;
+}
+.mm-note-files code {
+	padding: 1px 6px;
+	color: var(--fg-3);
+	font-size: 11.5px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+}
+.mm-note-a {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+	margin-top: 8px;
+}
+.mm-note-a > a {
+	margin-left: -8px;
+}
+@container app (max-width: 700px) {
+	.mm-sum > div {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2px;
+	}
+}
+.mm-days {
+	display: grid;
+	grid-template-columns: repeat(7, minmax(0, 1fr));
+	gap: 8px;
+	align-items: end;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mm-days li {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mm-days i {
+	width: 60%;
+	max-width: 34px;
+	background: var(--accent);
+	border-radius: 3px 3px 0 0;
+}
+
+/* A computer's card: what is held back, and the computers it was named the same as */
+.mm-held {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 10px 16px;
+	border-top: 1px solid var(--line);
+}
+.mm-held:empty {
+	display: none;
+}
+.kv > dd.mm-same {
+	flex-direction: column;
+	align-items: flex-start;
+	justify-content: center;
+}
+.mm-held-line,
+.mm-same-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.mm-held-line > span {
+	flex: 1 1 220px;
+}
+.mm-held-line > svg {
+	color: var(--warn);
+}
+.mm-effects {
+	margin: 8px 0 0;
+	padding-left: 18px;
+}
+
+/* Import */
+.mm-imp-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+}
+.mm-imp-row:first-child {
+	border-top: 0;
+}
+.mm-imp-main {
+	display: flex;
+	flex: 1 1 200px;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+.mm-imp-main > span {
+	color: var(--fg-3);
+}
+.mm-imp-main .progress {
+	margin: 6px 0;
+}
+.mm-imp-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.mm-imp-price {
+	align-self: center;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.mm-imp-empty {
+	padding: 12px 16px;
+}
+.mm-imp-kv {
+	display: grid;
+	grid-template-columns: minmax(0, 180px) minmax(0, 1fr);
+	gap: 6px 12px;
+	margin: 0;
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+}
+.mm-imp-kv dt {
+	color: var(--fg-3);
+}
+.mm-imp-kv dd {
+	margin: 0;
+}
+.mm-imp-box {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+}
+.mm-imp-name {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	overflow-wrap: anywhere;
+}
+.mm-imp-name .d {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mm-imp-ask {
+	padding: 0;
+	border-top: 0;
+}
+@container app (max-width: 700px) {
+	.mm-imp-kv {
+		grid-template-columns: minmax(0, 1fr);
+		gap: 2px;
+	}
+}
+/* the choice of the moment goes below the title where both do not fit */
+.mm-told-h {
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+/* the small grey of these stands below 4.5:1 on a tinted ground */
+.mm-notes-opts .rcard .d,
+.mm-note-h .badge,
+.us-card .tbl-scroll th {
+	color: var(--fg-2);
+}
+
+/* Page writing and the weekly check */
+.mm-sent {
+	margin: 0;
+	padding-left: 18px;
+	list-style: disc;
+}
+.mm-log,
+.mm-checks {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.mm-checks {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.mm-checks h2 {
+	font-size: 14px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.mm-checks .mm-p {
+	overflow-wrap: anywhere;
+}
+.mm-check-k {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--warn);
+}
+.mm-log {
+	margin-top: 8px;
+}
+.mm-log li {
+	display: flex;
+	flex-direction: column;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+	font-size: 12.5px;
+}
+.mm-choices {
+	margin: 8px 0;
+}

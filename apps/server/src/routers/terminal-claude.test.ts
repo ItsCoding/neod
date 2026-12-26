@@ -241,6 +241,7 @@ async function setup(
 		ctx,
 		caller,
 		host,
+		registry,
 		fake,
 		claudeView,
 		clock,
@@ -617,6 +618,11 @@ describe("terminal.claude", () => {
 			},
 		});
 		const kinds = () => wake.mock.calls.map(([, kind]) => kind);
+		// a list of sessions only glances at what neod knows: a server that is away is left alone
+		await expect(
+			t.caller.terminal.claude.probe({ id, glance: true }),
+		).resolves.toEqual({ present: false, state: "unreachable" });
+		expect(wake).not.toHaveBeenCalled();
 		// opening the page asks for the state
 		await t.caller.terminal.claude.probe({ id });
 		expect(wake.mock.calls).toEqual([["srv-0a1b2c3d", "look"]]);
@@ -849,7 +855,10 @@ describe("terminal.claude", () => {
 				cursor: "f:1",
 			}),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
-		await t.caller.terminal.sessions.kill({ id });
+		// its shell ends by itself
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		await expect(t.caller.terminal.claude.probe({ id })).rejects.toMatchObject({
 			code: "CONFLICT",
 		});

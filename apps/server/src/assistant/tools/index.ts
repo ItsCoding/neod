@@ -1,4 +1,5 @@
 import type { ToolModule } from "../registry.js";
+import { agentFilesTools } from "./agent-files.js";
 import { appAccessTools } from "./app-access.js";
 import { appTools } from "./apps.js";
 import { diskTools } from "./disk.js";
@@ -8,6 +9,7 @@ import { imageTools } from "./images.js";
 import { lanTools } from "./lan.js";
 import { machineModule } from "./machines.js";
 import { memoryTools } from "./memory.js";
+import { memoryPagesTools } from "./memory-pages.js";
 import { notesTools } from "./notes.js";
 import { settingsTools } from "./settings.js";
 import { vmToolModule } from "./vm.js";
@@ -22,7 +24,10 @@ import { webTools } from "./web.js";
  * shell as its own argument, so that no other module can reach `host.shell` through the deps.
  */
 export const toolModules: ToolModule[] = [
+	agentFilesTools,
 	memoryTools,
+	// inside a function, as said above: its module reads the registry
+	(registry, deps) => memoryPagesTools(registry, deps),
 	machineModule(),
 	dockerTools,
 	appTools,

@@ -140,10 +140,11 @@ export function createTokenService(db: Db, clock: () => number): TokenService {
 
 	return {
 		create(given) {
-			// An upload-only token can do one thing; whatever else is asked, it is stored as a read token with no shell.
+			// An upload-only token and a computer's token for Memory can do one thing; whatever else is asked, they are stored as a
+			// read token with no shell.
 			const kind: ApiTokenKind = given.kind ?? "mcp";
 			const input: Omit<CreateTokenInput, "kind"> =
-				kind === "drop-upload"
+				kind !== "mcp"
 					? { ...given, ceiling: "read", allowShell: false }
 					: given;
 			// The shell is for a token that may already control things; a read or safe token never gets it (the adapter checks again).

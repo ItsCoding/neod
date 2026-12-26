@@ -28,11 +28,17 @@ if neo_is_worker; then
 	return 0
 fi
 install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/catalog"
+# Where a restore of neod's own backup leaves the stored conversations for neod to take over. Made here too, and whether Memory
+# is on or not: the restore makes a folder that is missing as root's, and neod could not read it. neo owns the folder above, so
+# a link in its place is not followed.
+[ -L "$NEO_STATE/memory-restored" ] || install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/memory-restored"
 install -d -m 0750 -o root -g "$NEO_USER" "$NEO_ETC"
 # The mount point of the Notes folder of a NAS share (neo-helper mounts onto it as root, so it is root's, not neo's, and it must
 # exist before neo.service starts: its ReadWritePaths names it). Mode 0755: with nothing mounted neo cannot write into it.
 # Not touched while the share is mounted on it (an upgrade runs with the bind live; see ensure_notes_mount_point).
 ensure_notes_mount_point
+# The same for Memory's folder on a NAS share (neo.service's ReadWritePaths names it too).
+ensure_memory_mount_point
 # Earlier builds bound the Notes folder onto /var/lib/neo/notesnas, a folder neo owns (root would mount onto a place neo
 # controls), and enabled the unit. Take it down and delete it when neo-helper wrote it; neo asks the helper for the bind again
 # when it starts. The current unit was once written with an install section too: it is only started now, never enabled.

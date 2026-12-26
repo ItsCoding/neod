@@ -3,6 +3,7 @@
 .superpowers
 dist-release
 install/dev-target
+scripts/memory-bench
 .env
 .env.*
 **/.env
@@ -12,3 +13,4 @@ install/dev-target
 **/*.tsbuildinfo
 **/__pycache__
 apps/server/templates/*/data
+apps/server/native

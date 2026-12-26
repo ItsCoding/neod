@@ -1,30 +1,61 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { keptApp } from "@/test/kept-app";
 import { MemoryPane } from "./MemoryPane";
 
+const server = vi.hoisted(() => ({
+	features: [] as string[],
+	entries: [] as object[],
+}));
+const plain = {
+	id: "m1",
+	text: "backups go to the NAS",
+	source: "manual",
+	chatId: null,
+	createdAt: 0,
+	updatedAt: 0,
+};
+
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
+		features: { list: { query: async () => server.features } },
 		assistant: {
-			memory: {
-				list: {
-					query: async () => [
-						{
-							id: "m1",
-							text: "backups go to the NAS",
-							source: "manual",
-							chatId: null,
-							createdAt: 0,
-							updatedAt: 0,
-						},
-					],
-				},
-			},
+			memory: { list: { query: async () => server.entries } },
 		},
 	},
 }));
+
+beforeEach(() => {
+	server.features = [];
+	server.entries = [plain];
+});
+
+const show = () =>
+	render(
+		<QueryClientProvider client={new QueryClient()}>
+			<MemoryPane openChat={() => {}} />
+		</QueryClientProvider>,
+	);
+
+describe("a row that is a fact in Memory", () => {
+	it("opens the fact there", async () => {
+		server.features = ["memory"];
+		server.entries = [{ ...plain, fact: "f-1" }];
+		show();
+		const link = await screen.findByRole("link", { name: "Open this fact" });
+		expect(link.getAttribute("href")).toBe("/memory/facts/f-1");
+	});
+
+	it("has no link without a fact", async () => {
+		server.features = ["memory"];
+		show();
+		await screen.findByText("backups go to the NAS");
+		await screen.findByRole("link", { name: "Open in Memory" });
+		expect(screen.queryByRole("link", { name: "Open this fact" })).toBeNull();
+	});
+});
 
 describe("the Memory pane on a phone", () => {
 	it("keeps its app mounted while a memory is written or changed", async () => {

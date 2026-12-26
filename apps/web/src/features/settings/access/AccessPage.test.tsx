@@ -42,6 +42,10 @@ const api = vi.hoisted(() => ({
 		mine: { query: vi.fn() },
 		save: { mutate: vi.fn() },
 	},
+	approvals: {
+		note: { query: vi.fn() },
+		dismissNote: { mutate: vi.fn() },
+	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
@@ -127,7 +131,7 @@ const signinSwitch = (network: Network) =>
 	screen.getByLabelText(`Sign-in on ${NET_LABEL[network]}`) as HTMLInputElement;
 const newDevices = (network: Network) =>
 	screen.getByLabelText(
-		`New devices on ${NET_LABEL[network]}`,
+		`New browsers on ${network === "lan" ? "Home network" : NET_LABEL[network]}`,
 	) as HTMLSelectElement;
 const idleMinutes = (network: Network) =>
 	screen.getByLabelText(
@@ -147,6 +151,10 @@ const saveButton = () =>
 
 beforeEach(() => {
 	mockViewport(true);
+	api.approvals.note.query
+		.mockReset()
+		.mockResolvedValue({ show: false, pushDevices: 1 });
+	api.approvals.dismissNote.mutate.mockReset().mockResolvedValue({ ok: true });
 	api.features.list.query.mockReset().mockResolvedValue(["settings"]);
 	api.totp.status.query
 		.mockReset()
@@ -523,7 +531,7 @@ describe("Settings > Network access > Sign-in", () => {
 		await screen.findByText("This browser counts as LAN (192.168.1.5)");
 		expect(signinSwitch("tailscale").checked).toBe(true);
 		expect(signinSwitch("internet").checked).toBe(false);
-		expect(newDevices("lan").value).toBe("button");
+		expect(newDevices("lan").value).toBe("device-button");
 		expect(newDevices("tailscale").value).toBe("cli");
 		expect(newDevices("internet").value).toBe("none");
 		// Stays open is said in words, not as a disabled field.
@@ -560,7 +568,59 @@ describe("Settings > Network access > Sign-in", () => {
 			within(newDevices("tailscale"))
 				.getAllByRole("option")
 				.map((o) => o.textContent),
-		).toEqual(["Button or CLI", "CLI only", "Not allowed"]);
+		).toEqual([
+			"Devices, button or command",
+			"Button or command",
+			"Devices or command",
+			"Command only",
+			"Not allowed",
+		]);
+		expect(screen.getByText("Also from your devices.")).toBeTruthy();
+		expect(screen.getByText("Only the command on the server.")).toBeTruthy();
+	});
+
+	it("shows the note of the update once, and takes it away on Got it", async () => {
+		const user = userEvent.setup();
+		api.approvals.note.query
+			.mockResolvedValueOnce({ show: true, pushDevices: 1 })
+			.mockResolvedValue({ show: false, pushDevices: 1 });
+		renderPage();
+		expect(
+			await screen.findByText("New: approve a browser from your devices"),
+		).toBeTruthy();
+		expect(screen.queryByText("No device gets push messages")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Got it" }));
+		expect(api.approvals.dismissNote.mutate).toHaveBeenCalled();
+		await waitFor(() =>
+			expect(
+				screen.queryByText("New: approve a browser from your devices"),
+			).toBeNull(),
+		);
+	});
+
+	it("gives each network of New browsers a line with its full name", async () => {
+		renderPage();
+		await screen.findByText("New browsers");
+		const row = newDevices("lan").closest(".acc-row") as HTMLElement;
+		// room for the longest choice: a line each, not a narrow column each
+		expect(row.classList.contains("is-wide")).toBe(true);
+		expect(within(row).getByText("Home network")).toBeTruthy();
+		expect(within(row).queryByText("LAN")).toBeNull();
+	});
+
+	it("warns when devices are offered and none gets push messages", async () => {
+		const user = userEvent.setup();
+		api.approvals.note.query.mockResolvedValue({
+			show: false,
+			pushDevices: 0,
+		});
+		renderPage();
+		expect(
+			await screen.findByText("No device gets push messages"),
+		).toBeTruthy();
+		// no network offers devices: nothing to warn about
+		await user.selectOptions(newDevices("lan"), "cli");
+		expect(screen.queryByText("No device gets push messages")).toBeNull();
 	});
 
 	it("sends the changed rules with Save", async () => {

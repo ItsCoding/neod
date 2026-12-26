@@ -5,6 +5,7 @@ import {
 	type FeatureId,
 	type ServerFrame,
 	TERMINAL_CLOSE,
+	TERMINAL_GONE,
 	type TerminalSession,
 	TRANSPORT_REFUSED_MESSAGE,
 } from "@neo/shared";
@@ -202,6 +203,9 @@ async function setup(options: SetupOptions = {}) {
 				closed: new Promise((done) => {
 					ws.on("close", (code) => done(code));
 				}),
+				reason: new Promise((done) => {
+					ws.on("close", (_, reason) => done(reason.toString()));
+				}),
 				status: undefined,
 				send: (data) =>
 					ws.send(typeof data === "string" ? Buffer.from(data) : data),
@@ -271,6 +275,7 @@ interface Client {
 	chunks: Buffer[];
 	text(): string;
 	closed: Promise<number>;
+	reason: Promise<string>;
 	status: number | undefined;
 	send(data: string | Uint8Array): void;
 	sendText(data: string): void;
@@ -450,8 +455,14 @@ describe("terminal websocket: refusals", () => {
 		const t = await setup();
 		expect(await (await t.connect("abcde12345")).closed).toBe(4404);
 		const id = await create(t);
-		await t.registry.kill(id);
+		// its shell ends by itself
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		expect(await (await t.connect(id)).closed).toBe(4410);
+		// the owner ends it: nothing is left of it
+		await t.registry.kill(id);
+		expect(await (await t.connect(id)).closed).toBe(4404);
 		const live = await create(t);
 		for (const query of ["", "device=nope&mode=controller", `mode=boss`]) {
 			expect(await (await t.connect(live, { query })).closed).toBe(1008);
@@ -975,6 +986,15 @@ describe("terminal websocket: sessions", () => {
 		await t.registry.kill(id);
 		expect(await a.closed).toBe(TERMINAL_CLOSE.ENDED);
 		expect(await b.closed).toBe(TERMINAL_CLOSE.ENDED);
+		expect(await a.reason).toBe(TERMINAL_GONE.killed);
+		expect(await b.reason).toBe(TERMINAL_GONE.killed);
+		// a device that comes back later is told the same; an id neod never had is not
+		const late = await t.connect(id);
+		expect(await late.closed).toBe(TERMINAL_CLOSE.NO_SESSION);
+		expect(await late.reason).toBe(TERMINAL_GONE.killed);
+		const never = await t.connect("zzzzzzzzzz");
+		expect(await never.closed).toBe(TERMINAL_CLOSE.NO_SESSION);
+		expect(await never.reason).toBe("no_session");
 	});
 
 	test("the shell exiting ends the session: exit frame, then 4410", async () => {
@@ -987,6 +1007,7 @@ describe("terminal websocket: sessions", () => {
 		a.send("exit 3\n");
 		expect(await a.frame("exit")).toMatchObject({ code: 3 });
 		expect(await a.closed).toBe(TERMINAL_CLOSE.ENDED);
+		expect(await a.reason).toBe("session ended");
 		expect(t.registry.get(id)?.state).toBe("ended");
 	});
 

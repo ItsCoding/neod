@@ -8,6 +8,7 @@ import {
 	ClaudeLaneInput,
 	ClaudePeek,
 	ClaudeProbe,
+	ClaudeProbeInput,
 	ClaudeSendInput,
 	isServerTarget,
 	NeoError,
@@ -155,10 +156,10 @@ const ownerOf = (ctx: Context): string => requirePanelSession(ctx).id;
 export const terminalClaudeRouter = router({
 	/** Is Claude Code running in this session, and in what state. One look, nothing is kept. */
 	probe: claudeProcedure
-		.input(SessionIdInput)
+		.input(ClaudeProbeInput)
 		.output(ClaudeProbe)
 		.query(async ({ ctx, input }) => {
-			const found = await checked(ctx, input.id, true);
+			const found = await checked(ctx, input.id, true, input.glance);
 			if (found === "container") return { present: false, state: "none" };
 			// a saved server is looked at over its own, rarer look (`ClaudeServers`)
 			const servers = ctx.services.claudeServers;

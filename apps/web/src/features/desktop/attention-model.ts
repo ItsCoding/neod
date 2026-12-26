@@ -1,6 +1,7 @@
 import type { AttentionItem } from "@neo/shared";
 import type { MenuItem } from "@/components/ui/menu";
 import { attentionHref } from "@/features/home/AttentionCard";
+import { approveIdOf } from "@/lib/approve-link";
 import { matchPage } from "@/pages";
 
 /**
@@ -15,7 +16,9 @@ export function attentionByApp(
 	const counts: Record<string, number> = {};
 	for (const item of items) {
 		const href = attentionHref(item);
-		const app = href ? matchPage(href)?.page.app : undefined;
+		// the link to the popup of a waiting browser is no page of any app
+		const app =
+			href && !approveIdOf(href) ? matchPage(href)?.page.app : undefined;
 		if (app) counts[app] = (counts[app] ?? 0) + 1;
 	}
 	return counts;

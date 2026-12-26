@@ -6,6 +6,7 @@ import {
 } from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import * as Y from "yjs";
+import { keepReferences } from "../memory/pages/doc.js";
 import type { NotesLive } from "./events.js";
 import { blocksOf } from "./version-keeper.js";
 import { matchBlocks, type Node, textual } from "./version-match.js";
@@ -363,7 +364,8 @@ export function restoreVersion(
 			// Said here, before anything reads the page as a version: it could not be kept first.
 			if (isTooDeepForVersion(blocksOf(content)))
 				throw new NeoError("INVALID", NOTES_TOO_DEEP);
-			replaceBlocks(content, blocks);
+			// the paragraphs of Memory on the page stay: their references are neod's, not the version's
+			replaceBlocks(content, keepReferences(blocksOf(content), blocks));
 		},
 		{
 			device,

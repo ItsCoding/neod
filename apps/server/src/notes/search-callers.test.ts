@@ -20,6 +20,8 @@ const KNOWN = {
 	"server/src/assistant/tools/notes.ts": 1,
 	// The router: asks the databases for the owner only; the other two lines are the one query.
 	"server/src/routers/notes.ts": 3,
+	// Not a search: the name of its rule (who is shown Memory's pages, `notes-reserved.test.ts`).
+	"server/src/routers/notes-reserved.ts": 1,
 	// The search itself.
 	"server/src/notes/store.ts": 1,
 	"server/src/notes/databases.ts": 2,

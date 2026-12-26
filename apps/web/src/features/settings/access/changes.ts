@@ -1,6 +1,7 @@
 import {
 	APP_IDS,
 	APP_LABELS,
+	browserNetworkName,
 	type Level,
 	NETWORK_LABELS,
 	NETWORKS,
@@ -22,8 +23,10 @@ export const LEVEL_LABELS: Record<Level, string> = {
 };
 
 const NEW_DEVICE_LABELS: Record<NewDevices, string> = {
-	button: "Button or CLI",
-	cli: "CLI only",
+	"device-button": "Devices, button or command",
+	button: "Button or command",
+	"device-cli": "Devices or command",
+	cli: "Command only",
 	none: "Not allowed",
 };
 
@@ -56,7 +59,7 @@ export function changesOf(stored: Draft, form: Draft): string[] {
 			);
 		if (a.newDevices !== b.newDevices)
 			out.push(
-				`New devices on ${where}: ${NEW_DEVICE_LABELS[a.newDevices]} → ${NEW_DEVICE_LABELS[b.newDevices]}`,
+				`New browsers on ${browserNetworkName(net)}: ${NEW_DEVICE_LABELS[a.newDevices]} → ${NEW_DEVICE_LABELS[b.newDevices]}`,
 			);
 		if (a.passkeyOnly !== b.passkeyOnly)
 			out.push(

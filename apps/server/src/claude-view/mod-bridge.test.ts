@@ -422,10 +422,12 @@ describe("the bridge in a session", () => {
 		expect(h.pending()).toHaveLength(1); // the next poll is already scheduled
 	});
 
+	// a computer of the owner that neod cannot reach over ssh has no such file
 	it("does nothing without a config file", async () => {
 		const h = makeHost({ nope: true });
 		await h.start();
 		expect(h.pending()).toHaveLength(0);
+		expect(h.posts).toEqual([]);
 		expect(await h.runCommand("neo-status")).toEqual({
 			text: "neod bridge: not configured",
 		});

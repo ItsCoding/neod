@@ -139,7 +139,7 @@ function cutBytes(text: string, max: number): string {
 }
 
 /** A note title as one path segment: no separators or characters Windows refuses, no leading dot, at most 120 bytes. */
-function segmentOf(title: string): string {
+export function segmentOf(title: string): string {
 	let s = stripUnsafe(title.normalize("NFC"))
 		.replace(/[/\\:*?"<>|]/g, "_")
 		.replace(/\s+/g, " ")

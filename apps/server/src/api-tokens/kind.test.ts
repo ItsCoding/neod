@@ -3,7 +3,8 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { createTokenService, type TokenService } from "./service.js";
 
-// The kinds of a token (migration 0053): `mcp` is Claude Code's, `drop-upload` the iPhone Shortcut's.
+// The kinds of a token (migration 0053): `mcp` is Claude Code's, `drop-upload` the iPhone Shortcut's, `memory-device` a
+// computer's for Memory.
 
 let db: ReturnType<typeof openDb>;
 let tokens: TokenService;
@@ -60,6 +61,24 @@ describe("token kinds", () => {
 		});
 		expect(tokens.authenticate(mcp.token)?.kind).toBe("mcp");
 		expect(tokens.authenticate(drop.token)?.kind).toBe("drop-upload");
+	});
+
+	test("a computer's token for Memory is stored with the read ceiling and no shell, and is in no other kind's list", () => {
+		const { id } = tokens.create({
+			name: "memory:d-1",
+			ceiling: "always",
+			allowShell: true,
+			lifetime: "none",
+			kind: "memory-device",
+		});
+		expect(tokens.get(id)).toMatchObject({
+			kind: "memory-device",
+			ceiling: "read",
+			allowShell: false,
+		});
+		expect(tokens.list("mcp")).toEqual([]);
+		expect(tokens.list("drop-upload")).toEqual([]);
+		expect(tokens.list("memory-device").map((t) => t.id)).toEqual([id]);
 	});
 
 	test("list can be told a kind and shows the kind of every token", () => {

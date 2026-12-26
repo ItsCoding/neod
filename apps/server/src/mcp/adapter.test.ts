@@ -67,14 +67,13 @@ const registryOf = (...tools: ToolDef<unknown>[]) => {
 };
 
 describe("the exclusion list", () => {
-	test("is the chat-only tools: memory, the web, the computer and a leave for one app", () => {
+	// Memory is not named: its tools are refused by what they are (`isMemoryTool`), see `memory-owner-tools.test.ts`.
+	test("is the chat-only tools: the web, the computer and a leave for one app", () => {
 		expect([...MCP_EXCLUDED].sort()).toEqual([
 			"app_list",
 			"app_request",
 			"computer",
 			"machine_use",
-			"memory_forget",
-			"memory_remember",
 			"web_access",
 		]);
 	});
@@ -105,6 +104,10 @@ describe("the exclusion list", () => {
 			db: {},
 			shellGate,
 			vm: { driver: {}, shellGate },
+			// Memory on: its tools are there, and none of them is offered, the shared folder's neither
+			agentFiles: {},
+			memoryTools: {},
+			memoryChanges: {},
 		};
 		registerToolModules(registry, deps, toolModules);
 		registerToolModules(registry, deps, [
@@ -1858,13 +1861,23 @@ describe("tokenToolCtx", () => {
 // ---- the real registry, pinned (see the test above) ----
 
 const EXCLUDED_IN_REAL_REGISTRY: string[] = [
+	"agent_files_delete",
+	"agent_files_list",
+	"agent_files_read",
+	"agent_files_write",
 	"app_list",
 	"app_request",
 	"computer",
 	"machine_use",
 	"machine_wait",
+	"memory_correct",
+	"memory_delete",
 	"memory_forget",
+	"memory_project",
+	"memory_read",
 	"memory_remember",
+	"memory_search",
+	"memory_timeline",
 	"web_access",
 ];
 const OFFERED: string[] = [

@@ -48,9 +48,9 @@ ARG PNPM_VERSION
 ARG PNPM_SHA256
 ARG NEO_VERSION
 
-# Compilers for node-gyp, in case a native module has no prebuilt binary for this target.
+# Compilers for node-gyp, in case a native module has no prebuilt binary for this target; unzip for build-vec1.sh.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl xz-utils python3 make g++ \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils unzip python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
 
 # Node from the official tarball, SHA-256 checked against the pinned list in the repo.
@@ -76,7 +76,10 @@ RUN set -eux; \
 WORKDIR /src
 COPY . .
 RUN pnpm install --frozen-lockfile
-RUN pnpm exec tsc -b apps/server
+# The vector extension of Memory's search index, from the pinned SQLite source release (its SHA-256 is in the script).
+RUN sh install/release/build-vec1.sh /out-vec1
+# The server's types take more than the default heap limit of node (about 2 GB).
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm exec tsc -b apps/server
 RUN pnpm --filter @neo/web build
 
 # pnpm 10+ refuses to deploy workspace packages unless they are injected. The setting is passed
@@ -87,17 +90,22 @@ RUN set -eux; \
     mkdir -p /out/neo; \
     pnpm --filter @neo/server deploy --prod --config.inject-workspace-packages=true /out/neo/app; \
     cp -R apps/web/dist /out/neo/web; \
+    mkdir -p /out/neo/app/native; \
+    cp /out-vec1/vec1.so /out/neo/app/native/vec1.so; \
+    (cd /out/neo/app && node -e 'const D = require("better-sqlite3"); new D(":memory:").loadExtension("./native/vec1.so")'); \
     printf '%s\n' "$NEO_VERSION" > /out/neo/VERSION; \
     (cd /out/neo/app && npm pkg set version="$NEO_VERSION"); \
     test -f /out/neo/app/dist/main.js; \
     test -f /out/neo/app/dist/helper/main.js; \
     test -f /out/neo/app/dist/power/main.js; \
     test -f /out/neo/app/dist/agent/main.js; \
+    test -f /out/neo/app/dist/memory/index/main.js; \
     test -d /out/neo/app/drizzle; \
     test -f /out/neo/web/index.html
 
 # Prune what the server does not load: sources, tests, TypeScript build caches, and better-sqlite3
-# prebuilds for other platforms (only linux-<this arch> is loaded). @lydell/node-pty needs no pruning: pnpm installs
+# prebuilds for other platforms (only linux-<this arch> is loaded) and the binaries of other systems and processors that the
+# onnxruntime-node package carries (Memory's search model). @lydell/node-pty needs no pruning: pnpm installs
 # only the optional platform package of this build, and the test below insists on it. pnpm's install state files are dropped too:
 # they hold build-time timestamps, which would make the release non-reproducible. app/dist/ and app/drizzle/ stay.
 RUN set -eux; \
@@ -108,6 +116,9 @@ RUN set -eux; \
     find /out/neo/app -path '*/better-sqlite3/prebuilds/*.node' ! -name "linux-${node_arch}.node" -delete; \
     test -f "/out/neo/app/node_modules/better-sqlite3/prebuilds/linux-${node_arch}.node"; \
     test -n "$(find /out/neo/app/node_modules/.pnpm -path "*/@lydell/node-pty-linux-${node_arch}/pty.node" -type f)"; \
+    find /out/neo/app/node_modules/.pnpm -path '*/onnxruntime-node/bin/napi-v6/*/*' -prune -type d ! -path "*/linux/${node_arch}" -exec rm -rf {} +; \
+    test -n "$(find /out/neo/app/node_modules/.pnpm -path "*/onnxruntime-node/bin/napi-v6/linux/${node_arch}/onnxruntime_binding.node" -type f)"; \
+    test -n "$(find /out/neo/app/node_modules/.pnpm -path "*/onnxruntime-node/bin/napi-v6/linux/${node_arch}/libonnxruntime.so.1" -type f)"; \
     test -f /out/neo/app/dist/main.js
 
 # The app templates (apps/server/templates) ship next to dist/ and drizzle/. They are copied after the prune above, which

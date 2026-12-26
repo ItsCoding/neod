@@ -14,8 +14,15 @@
 
 /* Focused on arrival by its address, and nothing to operate: no ring around the whole part. */
 #api-tokens:focus,
-#encryption:focus {
+#encryption:focus,
+#change-password:focus,
+#passkeys:focus,
+#devices:focus {
 	outline: none;
+}
+
+.set-password {
+	max-width: 420px;
 }
 
 .set-lg {

@@ -2,7 +2,7 @@
 // devices, so it must leave them as they are. It goes by the marks a later element carries, never by its type:
 // `neoInline: true` for an element inside a line, `neoVoid: true` for one without editable text.
 
-import { THING_CARD } from "@neo/shared";
+import { MEMORY_PARAGRAPH_ELEMENT, THING_CARD } from "@neo/shared";
 import {
 	ElementApi,
 	getPluginByType,
@@ -31,6 +31,7 @@ const isBox = (editor: SlateEditor, node: unknown) =>
 	isLaterVoid(editor, node) ||
 	(ElementApi.isElement(node) &&
 		(node.type === DATABASE_BLOCK ||
+			node.type === MEMORY_PARAGRAPH_ELEMENT ||
 			node.type === THING_CARD ||
 			DRAWN_BOXES.has(node.type)));
 

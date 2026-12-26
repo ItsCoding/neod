@@ -31,6 +31,7 @@ import { PASSKEYS_QUERY_KEY } from "../PasskeysCard";
 import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
 import "./access.css";
+import { ApprovalsUpdateNote, NoPushWarning } from "./ApprovalsNotices";
 import {
 	changesOf,
 	type Draft,
@@ -70,6 +71,7 @@ const COVERS: Record<AppId, string> = {
 	media: "Media server tools, such as the TV versions of Jellyfin",
 	assistant: "Assistant chats and runs",
 	serviceApps: "The apps that only the desktop opens",
+	memory: "Conversations from your computers, stored and searched",
 };
 
 const LEVEL_ORDER: readonly Level[] = ["hidden", "view", "full"];
@@ -209,6 +211,7 @@ export function AccessPage() {
 						}
 					/>
 				) : null}
+				<ApprovalsUpdateNote editable={editable} />
 				<section>
 					<SectionHead
 						title="Sign-in"
@@ -221,6 +224,7 @@ export function AccessPage() {
 						passkeys={passkeyFacts}
 					/>
 				</section>
+				<NoPushWarning rules={form.signin} />
 				{warnings.map((line) => (
 					<Banner key={line} kind="warn" title="Check this combination">
 						{line}

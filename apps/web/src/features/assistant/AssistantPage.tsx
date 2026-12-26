@@ -50,6 +50,7 @@ import {
 } from "./console-control";
 import { lastFailure } from "./failure";
 import { Glyph } from "./icons";
+import { type Draft, EMPTY_DRAFT, piecesOf, track } from "./pasted";
 import {
 	announceChatsChanged,
 	useAssistantConfig,
@@ -337,6 +338,17 @@ function AssistantView(
 	const drafts = useRef(new Map<string, string>());
 	const [text, setText] = useState("");
 	const draftKey = chatId ?? NEW;
+	/** By chat: what of its draft was pasted or dropped. */
+	const marks = useRef(new Map<string, Draft>());
+	/** The marks of this chat's draft, brought to the text it has now: a change not seen counts as pasted. */
+	const marked = () => {
+		const draft = marks.current.get(draftKey) ?? EMPTY_DRAFT;
+		return draft.value === text ? draft : track(draft, text, false);
+	};
+	const write = (value: string, typed: boolean) => {
+		marks.current.set(draftKey, track(marked(), value, typed));
+		setText(value);
+	};
 	const lastKey = useRef(draftKey);
 	/** The files waiting in a chat the owner left, by chat: a file belongs to the chat it was uploaded into. */
 	const fileDrafts = useRef(new Map<string, Waiting[]>());
@@ -403,6 +415,7 @@ function AssistantView(
 	const send = async () => {
 		const message = text.trim();
 		if (noKey || (!message && files.list.length === 0)) return;
+		const pasted = piecesOf(marked(), message);
 		const taken = files.take();
 		setSending(true);
 		setNoticeText(null);
@@ -411,6 +424,7 @@ function AssistantView(
 		try {
 			await chat.send(message, {
 				attachments: filedOf(taken).map((file) => file.id),
+				pasted,
 			});
 		} catch (error) {
 			// The send was refused (no key, another run holds the slot, a file is gone): nothing was stored, so the words and the
@@ -820,7 +834,7 @@ function AssistantView(
 				/>
 				<Composer
 					value={text}
-					onChange={setText}
+					onChange={write}
 					block={block}
 					phone={phone}
 					model={model}

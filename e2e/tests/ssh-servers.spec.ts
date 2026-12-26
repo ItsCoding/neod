@@ -130,14 +130,17 @@ test("a server with a key: added, a session left and reopened, a file pasted, re
 	});
 	await expect(page.getByText(/^Pasted as /)).toBeVisible();
 
-	// leaving keeps it running: it is in the server's group of the sessions list
+	// leaving keeps it running: it is in the open sessions, with the server as its place
 	await page.goto("/terminal/sessions");
-	const group = page.getByRole("region", { name: "web-02" });
-	await expect(group.getByText("user@192.168.1.50")).toBeVisible();
+	const openRow = page
+		.getByRole("region", { name: "Open" })
+		.getByRole("listitem")
+		.filter({ hasText: "web-02" });
+	await expect(openRow).toBeVisible();
 	// a fresh load of this screen has the tabs' styles without having been on a session
 	if (test.info().project.name === "desktop")
 		await expect(page.locator(".trm-tabs")).toHaveCSS("display", "flex");
-	await group.getByRole("link", { name: "web-02", exact: true }).click();
+	await openRow.getByRole("link").click();
 	await expect(page).toHaveURL(new RegExp(`${session}$`));
 	await expect(output(page)).toContainText("hello-from-web");
 
@@ -534,6 +537,7 @@ test.describe("VS Code on a server", () => {
 
 	test("off until its switch, which the greyed entry names; confirmed, and off again", async ({
 		page,
+		isMobile,
 	}) => {
 		const add = await addWithKey(page, "web-02", "192.168.1.50");
 		await expect(add.getByText("Linux 6.12.0")).toBeVisible();
@@ -541,7 +545,13 @@ test.describe("VS Code on a server", () => {
 		const menu = async () => {
 			await page.goto(session);
 			await expect(output(page)).toContainText("a local shell stands in");
-			await page.getByRole("button", { name: "Open in VS Code" }).click();
+			// the phone's header keeps the VS Code entries in its "More" menu
+			await page
+				.getByRole("button", {
+					name: isMobile ? "More" : "Open in VS Code",
+					exact: true,
+				})
+				.click();
 		};
 		const openDetails = async () => {
 			await page.goto("/terminal/servers");

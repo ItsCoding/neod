@@ -4,6 +4,7 @@ import { accessRouter } from "./access.js";
 import { activityRouter } from "./activity.js";
 import { apiTokensRouter } from "./api-tokens.js";
 import { appLoginRouter } from "./app-login.js";
+import { approvalsRouter } from "./approvals.js";
 import { appsRouter } from "./apps.js";
 import { attentionRouter } from "./attention.js";
 import { authRouter } from "./auth.js";
@@ -36,6 +37,7 @@ import { lookRouter } from "./look.js";
 import { machinesRouter } from "./machines.js";
 import { maintenanceRouter } from "./maintenance.js";
 import { mediaRouter } from "./media.js";
+import { memoryRouter } from "./memory.js";
 import { metricsRouter } from "./metrics.js";
 import { neoUpdateRouter } from "./neo-update.js";
 import { netflowsRouter } from "./netflows.js";
@@ -62,6 +64,7 @@ export const appRouter = router({
 	activity: activityRouter,
 	apiTokens: apiTokensRouter,
 	appLogin: appLoginRouter,
+	approvals: approvalsRouter,
 	apps: appsRouter,
 	assistant: assistantRouter,
 	attention: attentionRouter,
@@ -95,6 +98,7 @@ export const appRouter = router({
 	machines: machinesRouter,
 	maintenance: maintenanceRouter,
 	media: mediaRouter,
+	memory: memoryRouter,
 	metrics: metricsRouter,
 	neoUpdate: neoUpdateRouter,
 	netflows: netflowsRouter,

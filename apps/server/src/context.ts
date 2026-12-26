@@ -159,6 +159,8 @@ export interface AppServices {
 	access?: AccessService;
 	/** API tokens (MCP access): the table, the call log and the check of a token session. Always present in the app; tests may leave it out. */
 	apiTokens?: TokenService;
+	/** Memory (the stored sessions of the owner's computers). Present when `memory` is in the features list. */
+	memory?: import("./memory/wiring.js").Memory;
 	/** The unlock log of the encrypted state volume (migration 0054). Present when the host is built with the state lock configured; main.ts makes it. */
 	statelock?: UnlockLog;
 	/** Preboot disk encryption: the facts the root helper reads (Settings > Sign-in security, Home, the lockout watch). Present when the host is built for it; main.ts makes it. */
@@ -208,6 +210,8 @@ export interface AppServices {
 	takeout?: import("./backups/takeout/service.js").TakeoutService;
 	/** E-mail and Web Push notifications (B7). Always present in the app; tests may leave it out. */
 	notify?: NotifyService;
+	/** A failure where nothing else would hear it (a timer of a feed): logged by its name alone. Tests may leave it out. */
+	failure?: (what: string, error: unknown) => void;
 	/** Other servers over SSH (B6): their keys, tests and items; present with the items layer, the Docker backups and a remote driver. */
 	backupServers?: ServersService;
 	guard: DiskGuard;
@@ -381,6 +385,20 @@ export interface AppDeps {
 	services?: Partial<AppServices>;
 	/** The mock host's stand-in for a machine's files (`files/mock.ts`); a real host reaches the machine over ssh. */
 	machineFilesBuild?: BuildMachineFiles;
+	/** Memory's folder (`NEO_MEMORY_DIR`). Absent: no Memory, whatever the features say. */
+	/** `nasBind`: the NAS folder is reached through the root helper's bind (the real host). */
+	memory?: {
+		dir: string;
+		nasBind?: boolean;
+		/** The index process's socket. Absent (the mock host, tests): the index runs in this process, with a stand-in. */
+		socket?: string;
+		/** The store of the index that runs in this process. Absent: the plain one. */
+		store?: import("./memory/index/store.js").StoreKind;
+		/** Fetches the search model; absent: nothing is downloaded. */
+		fetch?: typeof fetch;
+		/** Facts are drawn by a stand-in that sends nothing (the mock host). */
+		mockDraw?: boolean;
+	};
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;
 	/** Where exports are kept and staged (`NEO_EXPORTS_DIR`, `NEO_STAGING_DIR`); default to temporary directories. */

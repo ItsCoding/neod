@@ -3,6 +3,7 @@ import {
 	DEFAULT_TERMINAL_SETTINGS,
 	type DeviceInfo,
 	type FeatureId,
+	TERMINAL_GONE,
 	type TerminalSession,
 	TRANSPORT_REFUSED_MESSAGE,
 } from "@neo/shared";
@@ -255,8 +256,18 @@ describe("terminal router", () => {
 			t.caller.terminal.sessions.rename({ id: "abcde12345", name: "x" }),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 
-		expect(await t.caller.terminal.sessions.kill({ id })).toEqual({ ok: true });
+		// its shell ends by itself: it stays in the list, with no history
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		expect((await t.caller.terminal.sessions.list())[0]?.state).toBe("ended");
+		await expect(
+			t.caller.terminal.history({ id, lines: 10 }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+
+		// the owner ends one: it is gone at once, and the audit row stays
+		expect(await t.caller.terminal.sessions.kill({ id })).toEqual({ ok: true });
+		expect(await t.caller.terminal.sessions.list()).toEqual([]);
 		expect(t.auditRows().map((row) => row.action)).toEqual([
 			"terminal.create",
 			"terminal.kill",
@@ -266,7 +277,7 @@ describe("terminal router", () => {
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 		await expect(
 			t.caller.terminal.history({ id, lines: 10 }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
 	});
 
 	test("remove and clearEnded take ended rows out of the list, audited, and refuse a live session", async () => {
@@ -280,8 +291,11 @@ describe("terminal router", () => {
 		await expect(
 			t.caller.terminal.sessions.remove({ id: live.id, forget: true }),
 		).rejects.toMatchObject({ code: "CONFLICT" });
-		await t.caller.terminal.sessions.kill({ id: a.id });
-		await t.caller.terminal.sessions.kill({ id: b.id });
+		// two shells end by themselves
+		await t.host.terminal.kill(a.id);
+		await t.host.terminal.kill(b.id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		expect(await t.caller.terminal.sessions.remove({ id: a.id })).toEqual({
 			ok: true,
 		});
@@ -301,18 +315,24 @@ describe("terminal router", () => {
 			["terminal.create", a.id],
 			["terminal.create", b.id],
 			["terminal.create", live.id],
-			["terminal.kill", a.id],
-			["terminal.kill", b.id],
 			["terminal.remove", a.id],
 			["terminal.clear", "host"],
 			["terminal.clear", "*"],
 		]);
+		// what a page with one of them on screen asks: whether the owner took it
+		const why = (id: string) => t.caller.terminal.sessions.gone({ id });
+		expect(await why(a.id)).toEqual({ why: TERMINAL_GONE.removed });
+		expect(await why(b.id)).toEqual({ why: TERMINAL_GONE.removed });
+		expect(await why(live.id)).toEqual({ why: null });
+		expect(await why("zzzzzzzzzz")).toEqual({ why: null });
 	});
 
 	test("remove and clearEnded need a login and the CSRF token, and stay open to an older login", async () => {
 		const t = await setup();
 		const { id } = await t.caller.terminal.sessions.create({ target: "host" });
-		await t.caller.terminal.sessions.kill({ id });
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		const good = t.ctx.csrfHeader;
 		t.ctx.csrfHeader = "wrong";
 		await expect(
@@ -524,10 +544,16 @@ describe("terminal router", () => {
 			await expect(
 				t.caller.terminal.clipboard.list({ id: "../etc" }),
 			).rejects.toMatchObject({ code: "BAD_REQUEST" });
-			await t.registry.kill(id);
+			await t.host.terminal.kill(id);
+			t.clock.now += 1000;
+			await t.registry.reconcile();
 			await expect(
 				t.caller.terminal.clipboard.list({ id }),
 			).rejects.toMatchObject({ code: "CONFLICT" });
+			await t.registry.kill(id);
+			await expect(
+				t.caller.terminal.clipboard.list({ id }),
+			).rejects.toMatchObject({ code: "NOT_FOUND" });
 
 			const off = await setup(["home"]);
 			await expect(
@@ -578,6 +604,126 @@ describe("terminal router", () => {
 			).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		}
 		expect((await t.caller.terminal.settings.get()).fontSize).toBe(16);
+	});
+
+	describe("quick starts", () => {
+		const logs = {
+			id: "q1",
+			name: "Logs",
+			target: "host",
+			cwd: "/srv/app",
+			command: "docker compose logs -f",
+		};
+
+		const deploy = { id: "q2", name: "Deploy", target: "dev-box" };
+
+		test("are stored with the settings and kept by a change that does not name them", async () => {
+			const t = await setup();
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([]);
+			const saved = await t.caller.terminal.settings.quickStarts.add(logs);
+			expect(saved.templates).toEqual([logs]);
+			const after = await t.caller.terminal.settings.set({ bell: true });
+			expect(after.templates).toEqual([logs]);
+		});
+
+		test("are changed one at a time by id: a page with an older list loses none of the others", async () => {
+			const t = await setup();
+			const { quickStarts } = t.caller.terminal.settings;
+			await quickStarts.add(deploy);
+			// added on the phone while the desktop still shows only "Deploy"
+			await quickStarts.add(logs);
+			expect(
+				(await quickStarts.rename({ id: "q2", name: "Ship" })).templates,
+			).toEqual([{ ...deploy, name: "Ship" }, logs]);
+			expect((await quickStarts.remove({ id: "q2" })).templates).toEqual([
+				logs,
+			]);
+			// removed twice is removed
+			expect((await quickStarts.remove({ id: "q2" })).templates).toEqual([
+				logs,
+			]);
+			await expect(
+				quickStarts.rename({ id: "q2", name: "Back" }),
+			).rejects.toMatchObject({ code: "NOT_FOUND" });
+			// the whole list is not written through the preferences any more
+			await t.caller.terminal.settings.set({ templates: [] } as never);
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([
+				logs,
+			]);
+		});
+
+		test("refuses more than 12, a long name, a relative folder, a NUL and a double id", async () => {
+			const t = await setup();
+			const { quickStarts } = t.caller.terminal.settings;
+			for (const bad of [
+				{ ...logs, name: "x".repeat(41) },
+				{ ...logs, name: "" },
+				{ ...logs, cwd: "srv/app" },
+				{ ...logs, command: "a\0b" },
+			]) {
+				await expect(quickStarts.add(bad)).rejects.toMatchObject({
+					code: "BAD_REQUEST",
+				});
+			}
+			await quickStarts.add(logs);
+			await expect(quickStarts.add(logs)).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			for (const name of ["", "x".repeat(41), "a\0b"])
+				await expect(
+					quickStarts.rename({ id: logs.id, name }),
+				).rejects.toMatchObject({ code: "BAD_REQUEST" });
+			for (let i = 2; i <= 12; i++)
+				await quickStarts.add({ ...logs, id: `n${i}` });
+			await expect(
+				quickStarts.add({ ...logs, id: "n13" }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			const stored = (await t.caller.terminal.settings.get()).templates;
+			expect(stored).toHaveLength(12);
+			expect(stored[0]).toEqual(logs);
+		});
+
+		test("are written and read by the panel only, never by an API token or an Assistant run", async () => {
+			const t = await setup();
+			await t.caller.terminal.settings.quickStarts.add(logs);
+			for (const extra of [
+				{ apiToken: { id: "t1", name: "script" } },
+				{ assistant: { chatId: "c1" } },
+			]) {
+				const other = appRouter.createCaller({ ...t.ctx, ...extra });
+				const { quickStarts } = other.terminal.settings;
+				for (const call of [
+					() => quickStarts.add({ ...logs, id: "q9" }),
+					() => quickStarts.rename({ id: logs.id, name: "Mine" }),
+					() => quickStarts.remove({ id: logs.id }),
+				])
+					await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+				expect((await other.terminal.settings.get()).templates).toEqual([]);
+				const changed = await other.terminal.settings.set({ bell: true });
+				expect(changed).toMatchObject({ bell: true, templates: [] });
+			}
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([
+				logs,
+			]);
+		});
+
+		test("are not written over a connection terminals are refused on", async () => {
+			const t = await setup();
+			t.ctx.peer = "192.168.1.20";
+			const { quickStarts } = t.caller.terminal.settings;
+			for (const call of [
+				() => quickStarts.add(logs),
+				() => quickStarts.rename({ id: logs.id, name: "Mine" }),
+				() => quickStarts.remove({ id: logs.id }),
+			])
+				await expect(call()).rejects.toMatchObject({
+					message: TRANSPORT_REFUSED_MESSAGE,
+				});
+			// the other preferences are no command
+			await expect(
+				t.caller.terminal.settings.set({ bell: true }),
+			).resolves.toMatchObject({ bell: true, templates: [] });
+		});
 	});
 
 	test("stored garbage falls back to the defaults", async () => {

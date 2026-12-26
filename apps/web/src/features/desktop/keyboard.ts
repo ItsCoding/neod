@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { TerminalCommand } from "@/features/terminal/commands";
 import { coverUp } from "@/lib/signed-out";
 import { BUILTIN_APPS } from "./builtin-apps";
 
@@ -24,7 +25,21 @@ export type ShortcutAction =
 	| { type: "dock"; index: number }
 	| { type: "fullscreen" }
 	/** "G" then a letter: open or focus that app (`app` is a built-in app id). */
-	| { type: "go"; app: string };
+	| { type: "go"; app: string }
+	/** A tab command of the focused Terminal window (card 14, 3.6); with another window in front the key is not ours. */
+	| { type: "terminal"; command: TerminalCommand };
+
+/** The Terminal's chords by `code`: the desktop's Alt+Shift family, so a shell keeps Ctrl and Alt+letter. */
+const TERMINAL_KEYS: Readonly<Record<string, TerminalCommand>> = {
+	KeyT: "new",
+	KeyP: "picker",
+	BracketRight: "next",
+	BracketLeft: "previous",
+	PageDown: "move-right",
+	PageUp: "move-left",
+	KeyU: "undock",
+	KeyX: "close",
+};
 
 /** The parts of a KeyboardEvent the matcher reads (so tests do not need DOM events). */
 export type KeyLike = {
@@ -97,6 +112,8 @@ export function matchShortcut(
 		}
 		const digit = /^Digit([1-9])$/.exec(event.code);
 		if (digit) return { type: "dock", index: Number(digit[1]) - 1 };
+		const command = TERMINAL_KEYS[event.code];
+		if (command) return { type: "terminal", command };
 		return null;
 	}
 	if (event.altKey && !event.shiftKey && event.code === "Backquote") {
@@ -288,6 +305,13 @@ export function useDesktopKeyboard(options: {
 			if (!action || o.accepts?.(action) === false) return;
 			event.preventDefault();
 			event.stopPropagation();
+			// A held "new session" or "choose where" key acts once. Its repeats are taken all the same: no shell gets them.
+			if (
+				event.repeat &&
+				action.type === "terminal" &&
+				(action.command === "new" || action.command === "picker")
+			)
+				return;
 			o.onAction(action);
 		};
 		const onKeyUp = (event: KeyboardEvent) => {

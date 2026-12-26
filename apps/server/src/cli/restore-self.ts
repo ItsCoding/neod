@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createRealDocker } from "@neo/host";
+import { createRealDocker, type DockerDriver } from "@neo/host";
 import {
 	DEFAULT_DOCKER_BACKUP_FOLDER,
 	itemTag,
@@ -25,7 +25,6 @@ import {
 import Database from "better-sqlite3";
 import { signEverybodyOut } from "../auth/sign-outs.js";
 import {
-	type ResticSetup,
 	resticFailure,
 	resticRun,
 	resticSnapshots,
@@ -33,6 +32,7 @@ import {
 	SnapshotListError,
 } from "../backups/docker/restic.js";
 import { stampOf } from "../backups/docker/service.js";
+import { restoreConversations } from "../backups/neo-self/conversations-stream.js";
 import {
 	NEO_ENV_FILE,
 	neoSelfPathsFromEnv,
@@ -41,6 +41,7 @@ import {
 	SELF_TREE,
 	stagingBaseOf,
 } from "../backups/neo-self/paths.js";
+import { CONVERSATIONS_NOT_READ } from "../backups/neo-self/restore.js";
 import {
 	BEFORE_PREFIX,
 	type SwapDeps,
@@ -88,7 +89,7 @@ export interface RestoreSelfIo {
 
 export interface RestoreSelfDeps {
 	uid(): number;
-	docker: ResticSetup["docker"];
+	docker: Pick<DockerDriver, "runOnce" | "runOnceStream">;
 	/** Mounts an NFS export read-only on `dir`. */
 	mount(
 		spec: { server: string; export: string; version: string },
@@ -536,7 +537,7 @@ export async function restoreSelf(
 		} else repoDir = source.path as string;
 
 		const cacheDir = join(tmp, "cache");
-		const setup: ResticSetup = {
+		const setup = {
 			docker: deps.docker,
 			image,
 			repoDir,
@@ -629,6 +630,16 @@ export async function restoreSelf(
 			io.err(resticFailure(restored.lines, restored.code));
 			return X.failed;
 		}
+		if (
+			!(await restoreConversations({
+				setup,
+				snapshot: chosen,
+				folder: staged,
+				signal: new AbortController().signal,
+				log: (line) => io.err(line),
+			}))
+		)
+			io.err(`${CONVERSATIONS_NOT_READ}.`);
 		await giveTreeTo(staged, swapDeps.neoUid, swapDeps.neoGid);
 		// the repository is not needed any more
 		if (mounted) {
@@ -660,7 +671,7 @@ export async function restoreSelf(
 			io.out(`What was replaced is kept in ${result.keptAside}`);
 		if (result.ok)
 			io.out(
-				"Everybody is signed out; each browser is approved again (the power button, or sudo neo device approve with the code the page shows). All API tokens are ended: connect Claude Code and the iPhone upload again.",
+				"Everybody is signed out; each browser is approved again (the power button, or sudo neo device approve with the code the page shows). All API tokens are ended: connect Claude Code and the iPhone upload again, and add Memory’s computers again. Then look through Memory’s answers: a computer you add again says its own No and “Only facts” again, one that is gone cannot.",
 			);
 		if (result.ok && result.healthy) {
 			io.out(

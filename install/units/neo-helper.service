@@ -43,6 +43,8 @@ After=media-neo.mount
 #     neo's namespace. This is no guarantee, and none at all against a compromised neo, which can ask the helper to
 #     remount a share. The bind unit has no install section: the helper starts it after its checks and reads the result
 #     back; nothing mounts it at boot.
+#   - Memory's folder on a NAS share (memory.bind.start/stop): built the same way, <share>/<box>/memory onto
+#     /var/lib/neomemorynas with the unit var-lib-neomemorynas.mount.
 #   - the two libvirt folders for a restored machine's firmware state (nvram, swtpm) are writable too. They are made by
 #     install stage 65 before the helper ever runs: a path with a leading "-" that does not exist when the service
 #     starts stays read-only for that process even after it appears (a helper that started first failed with EROFS).

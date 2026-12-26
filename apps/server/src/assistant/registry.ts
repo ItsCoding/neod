@@ -26,6 +26,13 @@ export interface ToolResult {
 export interface ToolCtx {
 	chatId: string;
 	runId: string;
+	/** The id of this call, in a turn of the Assistant. */
+	callId?: string;
+	/**
+	 * True only in a turn of the owner's own sign-in. Where it is not, a tool keeps to itself what Memory adds to what it
+	 * reads: a token's call and a guest's run hear nothing Memory knows.
+	 */
+	ownersRun?: boolean;
 	/** Fires when the run stops; a tool must end when it does. */
 	signal: AbortSignal;
 	/** The owner's session, through the existing routers: every guard (session, transport rule) applies. */
@@ -94,6 +101,16 @@ export interface ToolPolicy {
 	kind: Kind;
 }
 
+/** The lines of an approval card that the server composed. */
+export interface ApprovalCardData {
+	title: string;
+	lines: { label: string; text: string }[];
+	/** The change of a text, line by line (`shownChange`), shown below the lines. It is not part of the one-line summary. */
+	change?: string[];
+	/** What stands over the change; "The change" where none is given. */
+	heading?: string;
+}
+
 /** A tool as the registry takes it. `I` is the parsed input. */
 export interface ToolDef<I> {
 	name: string;
@@ -115,11 +132,21 @@ export interface ToolDef<I> {
 	machine?(input: I, run: MachineRun): string | undefined;
 	execute(input: I, ctx: ToolCtx): Promise<ToolResult>;
 	/**
+	 * What the card of a call that asks shows beside the tool's name, composed by the server from what it has stored. A
+	 * `ToolFailure` or `NeoError` means there is nothing to ask: the model gets the reason and no card is shown.
+	 */
+	card?(input: I, call: string): ApprovalCardData | Promise<ApprovalCardData>;
+	/**
 	 * True for a tool whose result can carry screenshots (`ToolResult.shotIds`). Only these results are cleared when they get old
 	 * (`screenshotClearing` in `messages.ts`); every other tool's results are kept for good. A tool that returns pictures and
 	 * lacks the flag is simply not cleared, so its pictures stay in the model's context.
 	 */
 	returnsScreenshots?: boolean;
+	/**
+	 * A tool of Memory: the owner's own runs have it, never an API token, at any level, and never a run that is not the owner's
+	 * own sign-in. `registerToolModules` sets it on every tool of a module that takes something of Memory (`isMemoryTool`).
+	 */
+	memory?: boolean;
 	/**
 	 * Registers the tool with the model provider as a provider-defined tool (the Anthropic computer toolset:
 	 * `providerTool: (hooks) => anthropic.tools.computerToolset_20260801(hooks)`) instead of a plain function tool. The turn gives
@@ -323,5 +350,54 @@ export function registerToolModules(
 	deps: ToolDeps,
 	modules: ToolModule[] = toolModules,
 ): void {
-	for (const register of modules) register(registry, deps);
+	for (const register of modules) {
+		// by what a module takes, not by what its tools are called: a new tool of Memory is one of Memory from its first day
+		let ofMemory = false;
+		const seen = new Proxy(deps, {
+			get(target, key, receiver) {
+				if (typeof key === "string" && MEMORY_DEP.test(key)) ofMemory = true;
+				return Reflect.get(target, key, receiver);
+			},
+		});
+		const own: ToolDef<unknown>[] = [];
+		register(
+			{
+				...registry,
+				registerTool(tool) {
+					const def = { ...tool } as ToolDef<unknown>;
+					registry.registerTool(def);
+					own.push(def);
+				},
+			} as Registry,
+			seen,
+		);
+		if (ofMemory) for (const def of own) def.memory = true;
+	}
+}
+
+/** The names of the dependencies that hold what Memory keeps. */
+const MEMORY_DEP = /^(memory|agentFiles)/;
+
+/**
+ * Whether a tool is one of Memory: it came with a module that takes something of Memory, it acts in the Memory app, or it is
+ * named as Memory's tools are. Any one of these is enough.
+ */
+export function isMemoryTool(
+	tool: Pick<ToolDef<unknown>, "name" | "memory" | "policy">,
+): boolean {
+	if (tool.memory || /^(memory|agent_files)_/.test(tool.name)) return true;
+	if (typeof tool.policy !== "object") return false;
+	return [tool.policy.app].flat().includes("memory");
+}
+
+/** The registry without the tools of Memory: what a run that is not the owner's own sign-in works with. */
+export function withoutMemory(registry: Registry): Registry {
+	return {
+		...registry,
+		tools: () => registry.tools().filter((tool) => !isMemoryTool(tool)),
+		tool: (name) => {
+			const tool = registry.tool(name);
+			return tool && isMemoryTool(tool) ? undefined : tool;
+		},
+	};
 }

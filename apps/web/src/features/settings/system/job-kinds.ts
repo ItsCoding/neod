@@ -41,6 +41,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"geoip.update": "Update location data",
 	"autoupdate.run": "Auto-update run",
 	"disk.scan": "Disk scan",
+	"memory.move": "Move Memory conversations",
 	"preboot.refresh": "Rebuild the unlock environment",
 	"system-move.erase": "Erase the old system disk",
 	"media.scan": "Media scan",

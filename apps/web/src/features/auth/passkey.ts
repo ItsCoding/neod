@@ -23,6 +23,8 @@ export type SignInAnswer =
 			via: "button" | "cli";
 			code: string;
 			expiresAt: number;
+			/** The network lets the owner's approved devices approve too. */
+			devices: boolean;
 	  };
 
 /** True when this page's address is the RP ID or under it: the only place a passkey of that RP ID can be used. */

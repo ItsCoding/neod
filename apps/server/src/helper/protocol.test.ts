@@ -185,6 +185,8 @@ describe("helper protocol", () => {
 			"hwcheck.cancel",
 			"hwcheck.start",
 			"hwcheck.status",
+			"memory.bind.start",
+			"memory.bind.stop",
 			"mount.list",
 			"mount.remove",
 			"mount.start",

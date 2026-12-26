@@ -15,7 +15,7 @@ import { sidebarMenus } from "./sidebar-menus";
 import { useTerminalWindow } from "./useTerminalWindow";
 import { resolveTerminalHref } from "./windows";
 
-/** The sidebar of a Terminal window: overview, New session, History, then the sessions grouped by machine. */
+/** The sidebar of a Terminal window: Start, History, then the sessions grouped by machine. */
 function useTerminalSidebar(): SidebarSection[] {
 	const go = useGo();
 	const sessions = useSessionList();
@@ -44,7 +44,7 @@ function useTerminalSidebar(): SidebarSection[] {
 
 /**
  * The Terminal is one app with one window or several on the desktop (one app on the phone). It has no root sections: the
- * phone's root is the grouped sessions, and the desktop sidebar lists the overview, New session, History and the sessions.
+ * phone's root is the grouped sessions, and the desktop sidebar lists Start, History and the sessions.
  */
 export const terminalNav: AppNav = {
 	app: "terminal",

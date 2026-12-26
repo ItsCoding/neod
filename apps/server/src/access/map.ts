@@ -22,6 +22,16 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Turning the second factor on, confirming it or turning it off is a security setting: it follows the Settings row, or a network
 	// the policy distrusts could enrol its own authenticator and then unlock the apps that need a code.
 	["auth", "open"],
+	// The one thing under `auth` that is a setting: a view only network does not change the password.
+	["auth.changePassword", "settings"],
+	// Approving a new browser (`routers/approvals.ts`): seeing and refusing from every network. Approving is left out of
+	// "Changes need your LAN" on purpose, and judged by `mayApproveFrom` instead (home network and Tailscale). The rest of
+	// the feature (the list of approvals, the note) is a matter of Settings.
+	["approvals", "settings"],
+	["approvals.waiting", "open"],
+	["approvals.watch", "open"],
+	["approvals.refuse", "open"],
+	["approvals.approve", "open"],
 	["totp", "settings"],
 	["totp.status", "open"],
 	["passkeys", "settings"],
@@ -104,6 +114,7 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Settings and system.
 	["settings", "settings"],
 	["apiTokens", "settings"],
+	["memory", "memory"],
 	["appLogin", "settings"],
 	["devices", "settings"],
 	["sshKeys", "settings"],
@@ -116,6 +127,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["maintenance", "settings"],
 	["backups", "settings"],
 	["notifications", "settings"],
+	// An approved device says which subscription is its own: it opens nothing and is needed from a view only network too.
+	["notifications.claim", "open"],
 	["storage", "settings"],
 	// Settings > Boxes: the second servers of this panel (adding, removing, rebooting and switching off are critical calls)
 	["boxes", "settings"],
@@ -173,9 +186,13 @@ function terminalProcedure(
 		case "terminal.targets.list":
 		case "terminal.sessions.list":
 		case "terminal.sessions.watch":
+		case "terminal.sessions.gone":
 		case "terminal.events":
 		case "terminal.settings.get":
 		case "terminal.settings.set":
+		case "terminal.settings.quickStarts.add":
+		case "terminal.settings.quickStarts.rename":
+		case "terminal.settings.quickStarts.remove":
 			return BOTH_TERMINALS;
 		case "terminal.sessions.create":
 		case "terminal.sessions.clearEnded":
@@ -285,7 +302,12 @@ const SHELL_READS = new Set([
 ]);
 
 // Reads that travel as a mutation because their input is too long for a URL.
-const READS_SENT_AS_CHANGES = new Set(["files.placeInfo"]);
+// Memory's search is a POST so that no search text is in an address; it changes nothing, nor does waking its index.
+const READS_SENT_AS_CHANGES = new Set([
+	"files.placeInfo",
+	"memory.search",
+	"memory.warm",
+]);
 
 /** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what reads a shell's output or runs VS Code. */
 export function kindOfProcedure(
@@ -308,6 +330,12 @@ const ROUTES: ReadonlyArray<readonly [RegExp, AppId | "open" | "outside"]> = [
 	[/^\/mcp(\/|$)/, "open"],
 	[/^\/hooks(\/|$)/, "outside"],
 	[/^\/api\/drop\/inbox(\/|$)/, "outside"],
+	// Memory's computers: each has its own token
+	[/^\/api\/memory\/device(\/|$)/, "outside"],
+	// the one-time download of Memory's export
+	[/^\/api\/memory\/export(\/|$)/, "memory"],
+	// the ZIP of a web chat export
+	[/^\/api\/memory\/import(\/|$)/, "memory"],
 	// the setup script of a new box, its release and its ready message: the adoption id and a proof are their own credential
 	[/^\/api\/boxes\/setup(\/|$)/, "outside"],
 	[/^\/api\/drop(\/|$)/, "drop"],

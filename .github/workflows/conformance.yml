@@ -29,6 +29,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: pnpm exec tsc -b apps/server
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
 
       - name: A certificate for this run
         run: |

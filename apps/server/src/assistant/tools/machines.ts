@@ -327,7 +327,11 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			risk: "read",
 			input: EMPTY,
 			run: async (_input, ctx) => {
-				const items = await expectFailures(() => ctx.caller.attention.list());
+				const all = await expectFailures(() => ctx.caller.attention.list());
+				// Memory's lines (a Claude limit) are for the owner's own runs, as its tools are
+				const items = ctx.ownersRun
+					? all
+					: all.filter((item) => !item.id.startsWith("memory-"));
 				if (items.length === 0) return "Nothing needs the owner's attention.";
 				return items
 					.map(

@@ -711,6 +711,14 @@ export function createMockHelperHandle(
 				bound = null;
 				return { ok: true } as never;
 			}
+			// Memory's bind: the mock writes no mount table, so it only answers for a share that is set up.
+			if (op === "memory.bind.start") {
+				const { share } = checked.data as { share: string };
+				if (!shares.has(share))
+					throw new NeoError("NOT_FOUND", "That share is not set up");
+				return { ok: true } as never;
+			}
+			if (op === "memory.bind.stop") return { ok: true } as never;
 			if (
 				op.startsWith("apt.") ||
 				op.startsWith("autoupdate.") ||

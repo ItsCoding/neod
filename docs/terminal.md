@@ -3,9 +3,102 @@
 Sessions run in tmux (on the host, a machine, another computer or a saved ssh server); a shell in a container, and on a
 server without tmux, is kept by neod. See `ssh-servers.md` for saved servers.
 
+## Starting a session
+
+**+** in a window's title bar starts a session at once where the terminal in front runs: the same host, machine, other
+computer, saved server or container. It copies the place only, never the folder or the command. With no terminal in front
+(the start screen, or an ended session) it takes the place a session was started on last. Where that cannot be used
+(stopped, away, not listed any more, not allowed from this network), nothing is started and the list behind the arrow opens
+and says why. A double click or a slow answer starts one session.
+
+The arrow beside it lists the places: the one **+** would take, the others, **Containers…** (which opens the panel of the
+place field), your quick starts, the start screen and **New session with options…** (name, start directory, start
+command).
+
+### Picking a place
+
+On the start screen, in the options and on a phone, a place is picked in one field. It shows the chosen place; up to three
+places used before stand under it, and choosing one of them starts nothing yet. **Start session** beside it does.
+
+Open, the field has a search over every place (name, stack, kind, a server's address), the kinds with how many places each
+has (All, Hosts, Machines, Containers, Servers) and the places: containers under their stack, what is not running last,
+each with the reason and, where neod knows one, the way to put it right (a stopped machine's page, the Servers page). With
+the keyboard: arrows, Home and End move, typing searches, Enter takes the place, Escape closes and gives the field the
+focus back. On a phone it is a sheet, the kinds are chips and a stack folds open.
+
+### The start screen
+
+It shows when a window has nothing open, from **Start** in the sidebar and from the arrow. From top to bottom: the place
+field, a search (Enter does what the line under it says), **Waiting for you**, **Open**, **Recent**, your quick starts and,
+closed at first, "How sessions work".
+
+- **Waiting for you** holds the sessions where Claude Code asks you something, and no others.
+- **Open** lists what runs, one row each: the place, what runs there and in which folder, and how it stands (**Working**,
+  **Quiet for …**, **Open on your phone**, **Read-only by …**, or why it cannot be reached). neod does not watch the
+  output: "quiet" counts from the last time the session was attached or typed into. From two places on, chips show one
+  place at a time. The row opens the session; taking over, mirroring, the history and the rest are in its menu. A session
+  that is open in a window says which; opening it brings that window forward.
+- **Recent** holds only sessions that ended without you: the shell was left, or its machine restarted. **Start again**
+  opens a plain shell on the same target, in the folder neod last saw it in; neod keeps no start command, so none is run
+  again. **Remove** takes one away, and after 24 hours they go by themselves.
+
+A session **you** end (a tab, the close question, a menu, the side bar, a phone, on any device) is gone from every list at
+once, and its tab with it: there is nothing to remove afterwards. Where the end did not happen, the session stays and says
+so. The audit log keeps the entry; a link to the session says that it has ended. Sessions that were already ended before
+this version go after 24 hours like the others.
+
+neod says "ended" only where it knows that you ended the session, and it knows this until it restarts. Else, for a session
+taken off the list or a link from before a restart, it says that the session is no longer in the list. A tab on a session
+that ended by itself keeps its last screen until you close it, also after the day is over. That screen lasts while the tab
+stays in front. **Remove** and **Clear all ended**, in any window or on any device, close such a tab at once.
+
+**New session with options** chooses its place once, when it opens, and does not change it by itself. A link that names a
+place which cannot be used chooses none: pick one. The start screen's place field does the same: it takes the place used
+last when the screen opens, and then only you change it, by picking or by starting something from that screen. When the
+place it shows is gone, it is empty until you pick one. The start screen asks about Claude Code only while it is on show,
+and not where a shell would be refused: on a network that may only look, or over plain HTTP. The Claude Code card in
+Settings asks nothing there either, and says what to open instead.
+
+### Quick starts
+
+A quick start is a name, a place, and optionally a folder and a command. Tick **Keep as a quick start** in the options to
+make one (12 at most); rename or remove it from its menu. It is stored with the Terminal's settings, so it is in neod's
+backups, readable for neod: think twice before a password goes into the command.
+
+Only the panel writes and reads quick starts; an API token and the Assistant cannot. A browser that has not seen a quick
+start's command as it is now shows it in full and asks before it runs it.
+
+## Keys
+
+In a Terminal window on the desktop (Option and Shift on a Mac):
+
+| Keys | What |
+| --- | --- |
+| Alt+Shift+T | New session, as **+** |
+| Alt+Shift+P | Choose where |
+| Alt+Shift+] and Alt+Shift+[ | Next and previous tab |
+| Alt+Shift+Page Down and Page Up | Move the tab right and left |
+| Alt+Shift+U | Move the tab to a new window |
+| Alt+Shift+X | Close the tab (asks if the session runs) |
+| F2 on a tab | Rename |
+| Alt+Shift+W | Close the window |
+
+They work while the terminal has the keyboard. An open dialog in the window holds them back.
+
+## On a phone
+
+The Terminal opens on the sessions: the place field with **Start session** under it, what waits for you, what is open and
+what ended without you. The options (name, folder, command) are behind **+** at the top. In a session, tap its name for the open sessions: hold the handle and drag to reorder, swipe a row to the
+left to close it. A swipe across the header goes to the neighbouring open session; a swipe down on the terminal opens its
+history.
+
+A session's header has back, its name, **Detach** (**Leave** where this phone only watches) and **More**: Files, Attach
+file, Clipboard history, History and VS Code. Beside the Chat and Terminal switch, and on a phone narrower than 360 px,
+Detach is in **More** as well, so that the name keeps its room.
+
 ## What a session is called
 
-A name you gave a session (in "New session" or with Rename…) always stays. A session nobody named is called by what runs
+A name you gave a session (in "New session with options" or with Rename…) always stays. A session nobody named is called by what runs
 in it:
 
 | In the session | Title | Second line (sidebar, sessions list) |
@@ -90,7 +183,8 @@ the row's ⋮ has the same entries. Which ones show depends on the session:
 - **Detach**: every device lets go; the session keeps running.
 - **Kill session…**: asks first. A tab does not offer it while another device controls the session.
 - **Forget…**: only for a session neod cannot reach; takes it off the list, nothing is stopped.
-- **Remove**: an ended session.
+- **Remove**: a session that ended without you.
+- **Take over**, **Mirror** (only while another device holds it) and **History**: a row of the sessions list.
 
 A machine's heading in the sidebar, and a saved server's entry, offer **New session here** and **Files** (the machine's or
 the server's files in the Files app, no session needed: `docs/files-browser.md`, "Files in a machine"); a server also

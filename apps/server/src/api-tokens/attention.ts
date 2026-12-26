@@ -2,7 +2,8 @@ import type { AttentionItem } from "@neo/shared";
 import type { TokenService } from "./service.js";
 
 // Home's notices for API tokens (spec 4.7): one from 7 days before a token expires, and one while it is expired and not revoked.
-// Attention items have no dismiss; revoking the token clears its item. A token without a lifetime never has one.
+// Attention items have no dismiss; revoking the token clears its item. A token without a lifetime never has one. A computer's
+// token for Memory is not managed on that page and has none.
 
 const DAY_MS = 86_400_000;
 const WARN_BEFORE_MS = 7 * DAY_MS;
@@ -23,7 +24,12 @@ export function tokenAttention(
 	const out: AttentionItem[] = [];
 	const rows = tokens
 		.list()
-		.filter((t) => t.revokedAt === null && t.expiresAt !== null)
+		.filter(
+			(t) =>
+				t.kind !== "memory-device" &&
+				t.revokedAt === null &&
+				t.expiresAt !== null,
+		)
 		.sort((a, b) => a.name.localeCompare(b.name));
 	for (const token of rows) {
 		const expiresAt = token.expiresAt as number;

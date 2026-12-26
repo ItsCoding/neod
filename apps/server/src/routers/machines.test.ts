@@ -242,6 +242,26 @@ describe("machines router", () => {
 		expect(forgotten).toEqual([haos?.id]);
 	});
 
+	test("delete takes the machine's access to Memory away", async () => {
+		const forgotten: string[] = [];
+		const base = signedIn();
+		const ctx = {
+			...base,
+			services: {
+				...base.services,
+				memory: {
+					machines: { forget: (target: string) => forgotten.push(target) },
+				},
+			},
+		} as unknown as Context;
+		await appRouter.createCaller(ctx).machines.delete({
+			name: "haos",
+			deleteDisks: false,
+			opId: randomUUID(),
+		});
+		expect(forgotten).toEqual(["haos"]);
+	});
+
 	test("the audit row of a router call is the owner's for the panel, and `assistant` with the chat id for a call a tool made", async () => {
 		const renameBy = async (ctx: Context, title: string) =>
 			appRouter.createCaller(ctx).machines.rename({ name: "haos", title });

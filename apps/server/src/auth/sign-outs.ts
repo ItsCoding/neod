@@ -20,6 +20,8 @@ export const ENDED_TABLES: readonly string[] = [
 	"login_approval",
 	"login_approval_mark",
 	"login_device",
+	// a waiting browser and an approval not yet picked up; the answered ones stay in the owner's list
+	"login_request",
 	"oidc_key",
 	"oidc_record",
 	"sealed_secret",
@@ -38,6 +40,10 @@ export const KEPT_TABLES: readonly string[] = [
 	"drop_device",
 	"drop_link",
 	"lan_device",
+	// Memory: a computer signs in with its API token, which ends; these three hold no access of their own
+	"memory_device",
+	"memory_grant",
+	"memory_session",
 	"oidc_client",
 	"oidc_client_access",
 	"passkey",
@@ -81,6 +87,12 @@ export function signEverybodyOut(database: string, now: number): string | null {
 				"oidc_key",
 			])
 				if (has(table)) open.prepare(`delete from ${table}`).run();
+			if (has("login_request"))
+				open
+					.prepare(
+						"delete from login_request where state = 'waiting' or (state = 'approved' and taken_at is null)",
+					)
+					.run();
 			if (has("sealed_secret"))
 				open
 					.prepare(

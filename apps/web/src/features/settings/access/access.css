@@ -106,13 +106,51 @@
 	margin-top: 18px;
 }
 
+/* The note after an update, above the Sign-in heading. */
+.acc-note {
+	margin-bottom: 18px;
+}
+
+/* A row whose choices are too long for a column: a line per network, named on the line. */
+.acc-row.is-wide {
+	grid-template-columns: minmax(180px, 1.5fr) minmax(0, 3fr);
+}
+
+.acc-row.is-wide .acc-app {
+	grid-row: span 3;
+	align-self: start;
+}
+
+.acc-row.is-wide .acc-cell {
+	grid-column: 2;
+	display: grid;
+	grid-template-columns: 100px minmax(0, 1fr);
+	gap: 8px;
+	align-items: start;
+}
+
+.acc-row.is-wide .acc-net {
+	display: block;
+	padding-top: 7px;
+}
+
+.acc-row.is-wide .acc-num {
+	align-items: stretch;
+}
+
+.acc-row.is-wide .acc-num small {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
 /* A frame under 640 px (a narrow window, the phone): every app is a block with its three pickers under it. */
 @container app (max-width: 639.98px) {
 	.acc-head {
 		display: none;
 	}
 
-	.acc-row {
+	.acc-row,
+	.acc-row.is-wide {
 		grid-template-columns: minmax(0, 1fr);
 	}
 
@@ -125,5 +163,15 @@
 
 	.acc-net {
 		display: block;
+	}
+
+	.acc-row.is-wide .acc-app {
+		grid-row: auto;
+	}
+
+	/* room for "Home network" on one line */
+	.acc-row.is-wide .acc-cell {
+		grid-column: auto;
+		grid-template-columns: 96px minmax(0, 1fr);
 	}
 }

@@ -30,6 +30,7 @@ const OF_DESKTOP_APP: Readonly<Record<string, readonly AppId[]>> = {
 	settings: ["settings"],
 	backups: ["settings"],
 	drop: ["drop"],
+	memory: ["memory"],
 };
 
 export const accessAppsOf = (desktopApp: string): readonly AppId[] =>

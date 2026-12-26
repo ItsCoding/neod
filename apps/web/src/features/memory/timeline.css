@@ -1,0 +1,360 @@
+/* The timeline, after the approved mock. */
+
+.tl-fsep {
+	width: 1px;
+	height: 20px;
+	background: var(--line);
+}
+.tl-range {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 4px 0 12px;
+}
+.tl-range h2 {
+	font-size: 16px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.tl-range p {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.tl-range > div {
+	margin-left: 6px;
+}
+
+/* days */
+.tl-day {
+	margin-bottom: 18px;
+}
+.tl-dayh {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 4px 12px;
+	margin-bottom: 6px;
+	font-size: 13px;
+	font-weight: 600;
+}
+.tl-daysum {
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.tl-spread {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-bottom: 8px;
+}
+.tl-spread .chip em {
+	margin-left: 2px;
+}
+.tl-none {
+	margin: 0 0 18px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.tl-none.is-missing {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 12px;
+	border: 1px dashed var(--line-2);
+	border-radius: var(--r-md);
+}
+.tl-day .tl-none {
+	margin: 8px 0 0;
+}
+.tl-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.tl-e {
+	display: grid;
+	grid-template-columns: 42px 26px minmax(0, 1fr);
+	column-gap: 8px;
+	padding: 10px 14px 10px 12px;
+	border-bottom: 1px solid var(--line);
+}
+.tl-e:last-child {
+	border-bottom: 0;
+}
+.tl-e.is-note {
+	background: var(--surface-2);
+}
+.tl-time {
+	font: 400 11.5px / 20px var(--font-mono);
+	color: var(--fg-3);
+}
+.tl-ic {
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	margin-top: -2px;
+	border: 1px solid var(--line-2);
+	border-radius: 7px;
+	color: var(--fg-2);
+}
+.tl-main {
+	min-width: 0;
+}
+.tl-title {
+	display: inline;
+	font-size: 13.5px;
+	font-weight: 500;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+a.tl-title:hover,
+button.tl-title:hover {
+	color: var(--accent);
+}
+.tl-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	column-gap: 10px;
+	row-gap: 2px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.tl-proj {
+	font-weight: 500;
+	color: var(--fg-2);
+}
+.tl-note {
+	font-size: 13.5px;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.tl-sub {
+	list-style: none;
+	margin: 6px 0 0;
+	padding: 0 0 0 2px;
+	border-left: 1px solid var(--line-2);
+}
+.tl-subrow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 26px;
+	padding: 2px 8px;
+	border-radius: 0 5px 5px 0;
+	font-size: 12.5px;
+	text-align: left;
+	color: var(--fg-2);
+}
+a.tl-subrow:hover,
+button.tl-subrow:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.tl-sub .i {
+	flex: none;
+	color: var(--fg-3);
+}
+.tl-sub-t {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.tl-sub-t.is-wrap {
+	white-space: normal;
+}
+.tl-k {
+	margin-right: 2px;
+	font-weight: 600;
+	color: var(--fg);
+}
+.tl-morec {
+	color: var(--fg-3);
+}
+.tl-more {
+	display: flex;
+	justify-content: center;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	padding: 9px;
+	border-top: 1px solid var(--line);
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.tl-more:hover {
+	background: var(--hover);
+}
+
+/* weeks */
+.tl-weektop {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 14px;
+}
+.tl-weektop p {
+	flex: 1 1 220px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.tl-strip {
+	display: grid;
+	grid-template-columns: repeat(7, 30px);
+	gap: 4px;
+}
+.tl-cell {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+}
+.tl-cell i {
+	font-style: normal;
+	font-size: 10.5px;
+	color: var(--fg-3);
+}
+.tl-cell em {
+	min-height: 15px;
+	font: 400 11px var(--font-mono);
+	font-style: normal;
+	color: var(--fg-2);
+}
+.tl-cell b {
+	position: relative;
+	display: block;
+	width: 100%;
+	height: 26px;
+	overflow: hidden;
+	border-radius: 4px;
+	background: var(--track);
+}
+.tl-cell b::after {
+	content: "";
+	position: absolute;
+	inset: auto 0 0 0;
+	height: var(--h);
+	background: var(--accent);
+}
+.tl-cell.is-future b {
+	border: 1px dashed var(--line-2);
+	background: none;
+}
+.tl-weektop + table,
+.tl-weektop + .list {
+	border-top: 1px solid var(--line);
+}
+.tl-weeksub {
+	margin: 0;
+	padding: 6px 8px 8px;
+	border-top: 1px solid var(--line);
+	border-left: 0;
+}
+
+/* "What did I do last week?" */
+.tl-askbox {
+	margin-bottom: 14px;
+}
+.tl-asks {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+}
+.tl-asks .dim {
+	flex: 1;
+	min-width: 220px;
+}
+.tl-ans {
+	margin-top: 10px;
+	font-size: 13.5px;
+	line-height: 1.6;
+}
+.tl-ans > p {
+	margin-top: 10px;
+	overflow-wrap: anywhere;
+}
+.tl-ans-h {
+	display: flex;
+	justify-content: space-between;
+	align-items: flex-start;
+	gap: 12px;
+}
+.tl-ans-h h3 {
+	font-size: 15px;
+	font-weight: 600;
+}
+.tl-ans-h p {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.tl-cite {
+	display: inline-grid;
+	place-items: center;
+	min-width: 17px;
+	height: 17px;
+	margin-left: 3px;
+	padding: 0 4px;
+	border: 1px solid var(--line-2);
+	border-radius: 5px;
+	font: 500 10.5px var(--font-mono);
+	color: var(--accent);
+	vertical-align: text-top;
+}
+a.tl-cite:hover {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.tl-srch {
+	margin: 14px 0 4px;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--fg-3);
+}
+.tl-sources {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+	gap: 2px 12px;
+}
+.tl-sources li {
+	min-width: 0;
+}
+.tl-sources li > * {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	min-width: 0;
+}
+.tl-sources a:hover {
+	background: var(--hover);
+}
+.tl-num {
+	width: 18px;
+	flex: none;
+	font: 500 11px var(--font-mono);
+	color: var(--fg-3);
+	text-align: right;
+}
+.tl-plain {
+	margin: 10px 0;
+	padding-left: 18px;
+	list-style: disc;
+	overflow-wrap: anywhere;
+}
+.tl-plain a {
+	color: var(--accent);
+}

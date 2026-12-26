@@ -2,6 +2,7 @@ import {
 	CONFIRM_MESSAGE,
 	NeoError,
 	type NeoErrorCode,
+	NOT_APPROVED_BROWSER,
 	OTHER_NETWORK,
 	TOKEN_NEEDS_SESSION,
 	TRANSPORT_REFUSED_MESSAGE,
@@ -255,6 +256,25 @@ export function requirePanelSession(
 	return session;
 }
 
+/**
+ * The panel session of a browser the owner approved and has not revoked, else null: never an API token and never an Assistant
+ * run. Asked of the device itself, whatever the session says.
+ */
+export function approvedBrowserSession(
+	ctx: Pick<Context, "session" | "apiToken" | "assistant" | "deps">,
+): Session | null {
+	const { session } = ctx;
+	if (!session?.deviceId || !isPanelSession(ctx)) return null;
+	return ctx.deps.auth.devices.isApproved(session.deviceId) ? session : null;
+}
+
+/** `authedProcedure` for an approved browser of the owner only (`NOT_APPROVED_BROWSER`). */
+export const approvedBrowserProcedure = authedProcedure.use(({ ctx, next }) => {
+	if (!approvedBrowserSession(ctx))
+		throw new NeoError("FORBIDDEN", NOT_APPROVED_BROWSER);
+	return next();
+});
+
 export const criticalStep = t.middleware(({ ctx, next }) => {
 	consumeConfirmation(ctx);
 	return next();
@@ -262,6 +282,17 @@ export const criticalStep = t.middleware(({ ctx, next }) => {
 
 /** `authedProcedure` and then `criticalStep`. */
 export const criticalProcedure = authedProcedure.use(criticalStep);
+
+/** Whether the transport rule of the terminal socket lets this request use a shell. */
+export const shellTransport = (ctx: Context): boolean =>
+	transportAllowed({
+		peer: ctx.peer,
+		forwardedProto: ctx.forwardedProto,
+		listener: ctx.listener,
+		ingress: ctx.ingress,
+		gatePassed: ctx.gatePassed,
+		mode: ctx.policy.transportMode(),
+	});
 
 /**
  * A call that starts a shell or reads its output obeys the transport rule of the terminal socket (judged on the TCP peer, FORBIDDEN
@@ -271,16 +302,7 @@ function requireShell(
 	ctx: Context & { session: NonNullable<Context["session"]> },
 	which: "refusal" | "consoleRefusal",
 ): void {
-	if (
-		!transportAllowed({
-			peer: ctx.peer,
-			forwardedProto: ctx.forwardedProto,
-			listener: ctx.listener,
-			ingress: ctx.ingress,
-			gatePassed: ctx.gatePassed,
-			mode: ctx.policy.transportMode(),
-		})
-	) {
+	if (!shellTransport(ctx)) {
 		ctx[which]("transport", ctx.ip, undefined, ctx.session.ownerId);
 		throw new NeoError("FORBIDDEN", TRANSPORT_REFUSED_MESSAGE);
 	}

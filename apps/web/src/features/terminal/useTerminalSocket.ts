@@ -3,6 +3,8 @@ import {
 	type DeviceInfo,
 	ServerFrame,
 	TERMINAL_CLOSE,
+	TERMINAL_GONE,
+	type TerminalGone,
 	type TerminalRole,
 	type TerminalSession,
 } from "@neo/shared";
@@ -59,6 +61,8 @@ export type TerminalSocket = {
 	moved: DeviceInfo | null;
 	/** The server's words for a refusal. */
 	reason: string | null;
+	/** `ended` or `missing` only, where neod knows: the owner ended the session, or took it off the list. */
+	gone: TerminalGone | null;
 	/** Exit code of the shell, once it ended (null: killed by a signal). */
 	exitCode: number | null | undefined;
 	/** From the last `hello`: how long this device was away, if it was. */
@@ -97,6 +101,7 @@ const INITIAL: Snapshot = {
 	latencyMs: null,
 	moved: null,
 	reason: null,
+	gone: null,
 	exitCode: undefined,
 	gapMs: null,
 	retryAt: null,
@@ -404,6 +409,10 @@ export function useTerminalSocket(
 					patch({
 						state: final.state,
 						reason: final.reason ?? lastError,
+						gone:
+							Object.values(TERMINAL_GONE).find(
+								(why) => why === event.reason,
+							) ?? null,
 						heldForServer: false,
 						retryAt: null,
 					});

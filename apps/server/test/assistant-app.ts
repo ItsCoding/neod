@@ -30,6 +30,10 @@ export const T0 = 1_800_000_000_000;
 export const STORED_KEY = "sk-ant-api03-TEST0123456789abcdefABCDEF_-xyz";
 
 export interface AppHarnessOptions {
+	/** A database file instead of one in memory, for a test that reads the file afterwards. */
+	dbPath?: string;
+	/** What the clock shows when the server starts (a later start over the same database). */
+	startAt?: number;
 	/** Turns the server's log on (info and above) and pushes each line here. */
 	logs?: string[];
 	/**
@@ -61,10 +65,10 @@ export async function createAppHarness(options: AppHarnessOptions = {}) {
 	});
 	const dir = mkdtempSync(join(tmpdir(), "neo-assistant-app-"));
 	let assistant: Assistant | undefined;
-	const db = openDb(":memory:");
+	const db = openDb(options.dbPath ?? ":memory:");
 	runMigrations(db);
 	options.seed?.(db);
-	const clock = { now: T0 };
+	const clock = { now: options.startAt ?? T0 };
 	const auth = createAuth(db, { now: () => clock.now });
 	const app: FastifyInstance = await createApp({
 		db,

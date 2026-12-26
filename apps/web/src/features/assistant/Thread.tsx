@@ -4,6 +4,7 @@ import { type ReactNode, useRef } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { RememberedCard, rememberedFact } from "@/features/memory/in-assistant";
 import {
 	AppAccessCard,
 	type AppAsk,
@@ -419,6 +420,13 @@ function PartView({
 				/>
 			);
 		}
+		// "remember this": the fact itself, with a way back
+		const fact =
+			tool.name === "memory_remember" && tool.state === "ok"
+				? rememberedFact(tool.output)
+				: null;
+		if (fact)
+			return <RememberedCard id={fact} fallback={<ToolRow view={tool} />} />;
 		const ask = appAsks.get(tool.toolCallId);
 		return (
 			<>

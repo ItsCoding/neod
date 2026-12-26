@@ -13,6 +13,8 @@ import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
 import { useAccess } from "@/features/access/useAccess";
+import { MemoryNoteScope } from "@/features/memory/pages/MemoryNoteScope";
+import { MemoryFolder, useMemoryTree } from "@/features/memory/pages/tree";
 import { moveFocusOnArrows } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
@@ -161,6 +163,8 @@ function NotesShell({
 	const [peers, setPeers] = useState<Peer[]>([]);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [label, setLabel] = useState(getDeviceLabel);
+	// which folder of the tree is Memory's, and which of its pages have something to look at
+	const memoryTree = useMemoryTree();
 	// "Version history" of one page; `versionId` null: no version chosen.
 	const [history, setHistory] = useState<{
 		noteId: string;
@@ -284,6 +288,8 @@ function NotesShell({
 		);
 	}, [selectedId]);
 	const shownPage = livePage ?? historyNote;
+	// "Rules for writing": Memory keeps it where it is, under its name
+	const kept = !!livePage && !!memoryTree?.fixed.has(livePage.id);
 	const versionShown =
 		historyNote !== undefined && (narrow || history?.versionId != null);
 	const selectVersion = useCallback(
@@ -514,6 +520,7 @@ function NotesShell({
 							onMove: (input) => mutations.move.mutate(input),
 						}}
 						expanded={expanded}
+						memory={memoryTree}
 						nodes={nodes}
 						onProblem={problem}
 						onToggle={toggle}
@@ -683,16 +690,18 @@ function NotesShell({
 														variant="ghost"
 													/>
 												)}
-												<Button
-													aria-label="Rename"
-													icon="edit"
-													iconOnly
-													onClick={() =>
-														setDialog({ kind: "rename", node: livePage })
-													}
-													size="sm"
-													variant="ghost"
-												/>
+												{kept ? null : (
+													<Button
+														aria-label="Rename"
+														icon="edit"
+														iconOnly
+														onClick={() =>
+															setDialog({ kind: "rename", node: livePage })
+														}
+														size="sm"
+														variant="ghost"
+													/>
+												)}
 												<Menu
 													align="end"
 													items={[
@@ -735,7 +744,7 @@ function NotesShell({
 																		},
 																	},
 																]),
-														...(readOnly
+														...(readOnly || kept
 															? []
 															: [
 																	{
@@ -833,29 +842,36 @@ function NotesShell({
 											/>
 										) : null}
 										{livePage && !database ? (
-											// Stays mounted behind a version: it goes on syncing, and it is what a version is compared with.
-											<div className="nt-editor" hidden={versionShown}>
-												<LazyNoteEditor
-													autoFocus={
-														livePage.id === justMade || livePage.id === madeHere
-													}
-													createSocket={createSocket}
-													fullWidth={livePage.fullWidth}
-													key={livePage.id}
-													label={label}
-													noteId={livePage.id}
-													title={livePage.title}
-													notify={notify}
-													onPage={setPageNow}
-													onHistory={() =>
-														setHistory({ noteId: livePage.id, versionId: null })
-													}
-													onPeers={setPeers}
-													onLive={setLive}
-													readOnly={readOnly}
-												/>
-												<LinkedFrom onOpen={open} pageId={livePage.id} />
-											</div>
+											// a page of Memory and its rules have parts of their own around the text
+											<MemoryNoteScope noteId={livePage.id}>
+												{/* Stays mounted behind a version: it goes on syncing, and it is what a version is compared with. */}
+												<div className="nt-editor" hidden={versionShown}>
+													<LazyNoteEditor
+														autoFocus={
+															livePage.id === justMade ||
+															livePage.id === madeHere
+														}
+														createSocket={createSocket}
+														fullWidth={livePage.fullWidth}
+														key={livePage.id}
+														label={label}
+														noteId={livePage.id}
+														title={livePage.title}
+														notify={notify}
+														onPage={setPageNow}
+														onHistory={() =>
+															setHistory({
+																noteId: livePage.id,
+																versionId: null,
+															})
+														}
+														onPeers={setPeers}
+														onLive={setLive}
+														readOnly={readOnly}
+													/>
+													<LinkedFrom onOpen={open} pageId={livePage.id} />
+												</div>
+											</MemoryNoteScope>
 										) : null}
 										{historyNote ? (
 											<History
@@ -905,27 +921,29 @@ function NotesShell({
 									/>
 								</div>
 							) : selected && selected.kind === "folder" ? (
-								<div className="nt-blank">
-									<Empty
-										actions={
-											<Button
-												icon="plus"
-												onClick={() =>
-													setDialog({
-														kind: "create",
-														type: "page",
-														parentId: selected.id,
-													})
-												}
-												variant="primary"
-											>
-												New page in this folder
-											</Button>
-										}
-										icon="folder"
-										title={selected.title}
-									/>
-								</div>
+								<MemoryFolder id={selected.id}>
+									<div className="nt-blank">
+										<Empty
+											actions={
+												<Button
+													icon="plus"
+													onClick={() =>
+														setDialog({
+															kind: "create",
+															type: "page",
+															parentId: selected.id,
+														})
+													}
+													variant="primary"
+												>
+													New page in this folder
+												</Button>
+											}
+											icon="folder"
+											title={selected.title}
+										/>
+									</div>
+								</MemoryFolder>
 							) : selectedId && !tree.isPending ? (
 								<div className="nt-blank">
 									<Empty

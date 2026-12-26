@@ -10,10 +10,15 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const build = spawnSync("pnpm", ["exec", "tsc", "-b", "apps/server"], {
 	cwd: root,
 	stdio: "inherit",
+	// the server's types take more than the default heap limit of node
+	env: {
+		...process.env,
+		NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --max-old-space-size=4096`,
+	},
 });
 if (build.status !== 0) process.exit(build.status ?? 1);
 
-// All features of the e2e fixtures plus Notes, Activity, the Desktop view, Docker and Machines with their sub-features, and the
+// All features of the e2e fixtures plus Notes, Memory, Activity, the Desktop view, Docker and Machines with their sub-features, and the
 // Settings pages. Left out because they need a real Caddy and Cloudflare account: "gateway", "gateway.lan-dns",
 // "machines.web-address", "desktop.services" and "vscode". Set NEO_FEATURES yourself to change the list.
 // NEO_MOCK_BOX=1 adds a second box (box-2): the real agent runs as a child process of the dev server with the mock helper behind it (no ssh).
@@ -43,11 +48,12 @@ const DEV_FEATURES = [
 	"updates",
 	"activity",
 	"assistant",
+	"memory",
 ].join(",");
 
 const dir = mkdtempSync(join(tmpdir(), "neo-dev-"));
 // The data key, made as `neo secrets init` does on a host: the secret store (a second box's ssh key, a stack's secret
-// variables) and the keyed hashes of risky stack settings need it.
+// variables, Memory's project keys) and the keyed hashes of risky stack settings need it.
 const secretKey = join(dir, "secret.key");
 const init = spawnSync(
 	process.execPath,
@@ -85,6 +91,7 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		NEO_EXPORTS_DIR: join(dir, "exports"),
 		NEO_STAGING_DIR: join(dir, "staging"),
 		NEO_DROP_DIR: join(dir, "drop"),
+		NEO_MEMORY_DIR: join(dir, "memory"),
 		NEO_DROP_RUN_DIR: join(dir, "drop-run"),
 		NEO_WALLPAPER_DIR: join(dir, "wallpaper"),
 		NEO_ICONS_DIR: join(dir, "icons"),

@@ -35,7 +35,7 @@ describe("session status", () => {
 		expect(sessionStatus(ended, DEVICE, true)).toBe("ended");
 		expect(Object.values(STATUS_LABEL)).toEqual([
 			"Running",
-			"Waiting for you",
+			"Not attached",
 			"Detached",
 			"Ended",
 		]);
@@ -55,7 +55,7 @@ describe("session status", () => {
 			),
 		).toBe("Running: mirroring");
 		expect(statusDescription(session({ controller: null }), DEVICE)).toBe(
-			"Waiting for you",
+			"Not attached",
 		);
 		expect(attachmentOf(session({ controller: null }), DEVICE)).toBe("none");
 	});

@@ -11,10 +11,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, describe, expect, test } from "vitest";
+import { migrateUpTo } from "../../test/notes-today.js";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
 // Migration 0062 (passkeys): the `passkey` table, `login_approval.method`, the two account flags of `owner`. 0061 comes first.
+const BEFORE_REQUESTS = "0158_memory_imported_draw";
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = () =>
 	JSON.parse(
@@ -76,8 +78,9 @@ describe("migration 0062_passkeys", () => {
 			)
 			.run();
 
-		runMigrations(db);
-		runMigrations(db);
+		// 0159 empties the waiting approval, so only up to there
+		migrateUpTo(db, BEFORE_REQUESTS);
+		migrateUpTo(db, BEFORE_REQUESTS);
 
 		expect(columns(db, "passkey")).toEqual([
 			"id",
@@ -110,7 +113,7 @@ describe("migration 0062_passkeys", () => {
 		).toEqual({ passwordless: 0, codeWithPasskey: 0 });
 		expect(
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
-		).toBe(all.entries.length);
+		).toBe(all.entries.findIndex((e) => e.tag === BEFORE_REQUESTS) + 1);
 		expect(sql.pragma("integrity_check", { simple: true })).toBe("ok");
 	});
 

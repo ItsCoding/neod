@@ -18,8 +18,8 @@ import {
 	useCloseCalls,
 	whereOf,
 } from "./close-ask";
-import { attachmentsOf } from "./SessionGroups";
 import { useSessionContext, useSessionTitles } from "./session-info";
+import { attachmentsOf } from "./session-links";
 
 const reason = (error: unknown) => errorText(error, "The request failed.");
 

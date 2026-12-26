@@ -151,6 +151,7 @@ describe("appOfProcedure", () => {
 			["desktop.services.list", "serviceApps"],
 			["settings.docker.set", "settings"],
 			["apiTokens.create", "settings"],
+			["memory.invite", "memory"],
 			["sshKeys.generate", "settings"],
 			["updates.apt.upgrade", "settings"],
 			["maintenance.get", "settings"],
@@ -413,6 +414,7 @@ describe("appOfProcedure", () => {
 			"terminal.targets.list",
 			"terminal.sessions.list",
 			"terminal.sessions.watch",
+			"terminal.sessions.gone",
 			"terminal.events",
 			"terminal.settings.get",
 		])
@@ -600,6 +602,10 @@ describe("appOfRoute", () => {
 			// Another credential: the Drop inbox token and webhooks.
 			["POST", "/api/drop/inbox", "outside"],
 			["POST", "/api/drop/inbox/x", "outside"],
+			// Memory's computers: a token per computer
+			["POST", "/api/memory/device/connect", "outside"],
+			["POST", "/api/memory/device/rows", "outside"],
+			["PUT", "/api/memory/import", "memory"],
 			["POST", "/hooks/git/abc", "outside"],
 			// the setup of a new box: the adoption id and a proof are its own credential
 			["GET", "/api/boxes/setup/box-0a1b2c3d/script", "outside"],

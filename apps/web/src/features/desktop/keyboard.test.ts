@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createGoChord,
 	createReleaseTracker,
@@ -8,7 +9,61 @@ import {
 	type KeyLike,
 	keepsArrows,
 	matchShortcut,
+	useDesktopKeyboard,
 } from "./keyboard";
+
+describe("a held key", () => {
+	const press = (code: string, repeat: boolean) => {
+		const event = new KeyboardEvent("keydown", {
+			key: "x",
+			code,
+			altKey: true,
+			shiftKey: true,
+			repeat,
+			bubbles: true,
+			cancelable: true,
+		});
+		document.body.dispatchEvent(event);
+		return event;
+	};
+
+	it.each(["KeyT", "KeyP"])(
+		"acts once for Alt+Shift+%s, and its repeats reach no shell",
+		(code) => {
+			const onAction = vi.fn();
+			const hook = renderHook(() =>
+				useDesktopKeyboard({
+					platform: "other",
+					capture: () => false,
+					onAction,
+					onRelease: () => {},
+				}),
+			);
+			press(code, false);
+			const held = press(code, true);
+			press(code, true);
+			expect(onAction).toHaveBeenCalledTimes(1);
+			expect(held.defaultPrevented).toBe(true);
+			hook.unmount();
+		},
+	);
+
+	it("still moves a tab on and on", () => {
+		const onAction = vi.fn();
+		const hook = renderHook(() =>
+			useDesktopKeyboard({
+				platform: "other",
+				capture: () => false,
+				onAction,
+				onRelease: () => {},
+			}),
+		);
+		press("PageDown", false);
+		press("PageDown", true);
+		expect(onAction).toHaveBeenCalledTimes(2);
+		hook.unmount();
+	});
+});
 
 describe("isTyping and inTerminal", () => {
 	it("a VM screen's canvas counts as typing, a plain canvas does not", () => {
@@ -123,6 +178,34 @@ describe("matchShortcut: window chords", () => {
 		).toEqual({ type: "cycle", dir: 1 });
 	});
 
+	it.each([
+		["KeyT", "new"],
+		["KeyP", "picker"],
+		["BracketRight", "next"],
+		["BracketLeft", "previous"],
+		["PageDown", "move-right"],
+		["PageUp", "move-left"],
+		["KeyU", "undock"],
+		["KeyX", "close"],
+	])(
+		"Alt+Shift+%s is the Terminal's %s, also in a terminal",
+		(code, command) => {
+			for (const platform of ["mac", "other"] as const) {
+				expect(matchShortcut(chord(code), platform)).toEqual({
+					type: "terminal",
+					command,
+				});
+				expect(
+					matchShortcut({ ...chord(code), terminal: true }, platform),
+				).toEqual({ type: "terminal", command });
+				// with Ctrl or Cmd it is the browser's or the shell's
+				expect(
+					matchShortcut({ ...chord(code), ctrlKey: true }, platform),
+				).toBeNull();
+			}
+		},
+	);
+
 	it("does not take Digit0 or other Alt+Shift keys", () => {
 		expect(matchShortcut(chord("Digit0"), "other")).toBeNull();
 		expect(matchShortcut(chord("KeyZ"), "other")).toBeNull();
@@ -233,9 +316,9 @@ describe("the G chords (go to an app)", () => {
 		expect(chord.feed(plain("m"), 1500)).toBe("machines");
 	});
 
-	it("every letter of the registry's chords: the classic h m d t n a u i s b, then w f k p o (Network, Files, Disk, Drop, App Store)", () => {
+	it("every letter of the registry's chords: the classic h m d t n a u i s b, then w f k p o y (Network, Files, Disk, Drop, App Store, Memory)", () => {
 		const apps = Object.fromEntries(
-			[..."hmdtnauisbwfkpo"].map((letter) => {
+			[..."hmdtnauisbwfkpoy"].map((letter) => {
 				const chord = createGoChord();
 				chord.feed(plain("g"), 0);
 				return [letter, chord.feed(plain(letter), 10)];
@@ -257,8 +340,9 @@ describe("the G chords (go to an app)", () => {
 			k: "disk",
 			p: "drop",
 			o: "store",
+			y: "memory",
 		});
-		expect(Object.keys(GO_KEYS).sort()).toEqual([..."hmdtnauisbwfkpo"].sort());
+		expect(Object.keys(GO_KEYS).sort()).toEqual([..."hmdtnauisbwfkpoy"].sort());
 	});
 
 	it("is case-insensitive", () => {

@@ -60,11 +60,13 @@ export const trimSlash = (p: string): string => p.replace(/\/+$/, "");
 export function isShareFolder(
 	bound: MountInfoEntry | null,
 	shareSource: string,
+	/** The folder of the export that was bound; Memory's is `<box>/memory`. */
+	folder: string = NOTES_NAS_FOLDER,
 ): boolean {
 	if (bound === null) return false;
 	if (!bound.fstype.startsWith("nfs")) return false;
 	return (
 		bound.root === "/" &&
-		trimSlash(bound.source) === `${trimSlash(shareSource)}/${NOTES_NAS_FOLDER}`
+		trimSlash(bound.source) === `${trimSlash(shareSource)}/${folder}`
 	);
 }

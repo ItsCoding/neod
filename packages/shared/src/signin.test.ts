@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
 	APPROVAL_BUSY,
-	APPROVAL_TIMEOUT,
 	BUTTON_QUIET,
 	CODE_LEVEL_GONE,
 	CONFIRM_MESSAGE,
@@ -43,9 +42,8 @@ describe("the sign-in sentences", () => {
 			"If a press does nothing, another device asked too: use the command.",
 		);
 		expect(APPROVAL_BUSY).toBe(
-			"Another device is waiting for approval. Try again in two minutes.",
+			"Another browser is waiting for approval. Try again in a few minutes.",
 		);
-		expect(APPROVAL_TIMEOUT).toBe("The approval timed out. Sign in again.");
 		expect(CONFIRM_MESSAGE).toBe("Confirm with your password and code.");
 		expect(TOKEN_NEEDS_SESSION).toBe("Sign in to neod to use this token.");
 		expect(CODE_LEVEL_GONE).toBe(

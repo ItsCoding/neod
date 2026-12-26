@@ -15,6 +15,7 @@ import {
 import type { UIMessageChunk } from "ai";
 import { checkAccess } from "../access/enforce.js";
 import type { AuditEntry } from "../auth/audit.js";
+import { OWNER_ID } from "../auth/sessions.js";
 import type { Context } from "../context.js";
 import type { Db } from "../db/open.js";
 import type { ApiKeys } from "./apikey.js";
@@ -32,7 +33,13 @@ import {
 	createShellGate,
 	type ShellGate,
 } from "./gates.js";
-import { errorDetail, type Logger, type Registry } from "./registry.js";
+import type { PastedPiece } from "./pasted.js";
+import {
+	errorDetail,
+	type Logger,
+	type Registry,
+	withoutMemory,
+} from "./registry.js";
 import type { Runner } from "./runner.js";
 import type { Shots } from "./shots.js";
 import { createSlot, type Slot, type SlotView } from "./slot.js";
@@ -81,6 +88,10 @@ export interface AssistantDeps {
 	settings(): AssistantSettings;
 	log: Logger;
 	clock(): number;
+	/** Told after a step was stored: what was deleted while it was made is taken from it then. */
+	stepStored?: () => void;
+	/** Told before a chat goes, so that what was drawn from it goes with it. Throws to keep the chat. */
+	chatRemoved?: (chatId: string) => void;
 	/** Writes an audit row (`writeAudit` of the app's database). */
 	audit(entry: AuditEntry): void;
 	/**
@@ -101,6 +112,8 @@ export interface AssistantDeps {
 export interface StartRunInput {
 	chatId: string;
 	text?: string;
+	/** What of `text` was pasted or dropped; absent: the client did not say (`pasted.ts`). */
+	pasted?: PastedPiece[];
 	/** The message the new one answers; omitted: the chat's leaf. With neither text nor files, the run answers `parentId` again. */
 	parentId?: string | null;
 	attachmentIds?: string[];
@@ -220,6 +233,17 @@ interface ActiveRun {
 	>["data"];
 }
 
+/** Whether a run acts for the owner's own sign-in: not an API token's, not a guest's, not one that has ended. */
+function ownRun(owner: RunOwner): boolean {
+	const { session, apiToken } = owner.context();
+	return (
+		session !== null &&
+		session.tokenId === undefined &&
+		session.ownerId === OWNER_ID &&
+		apiToken === undefined
+	);
+}
+
 export function createService(deps: AssistantDeps) {
 	const { store, usage, shots, attachments, registry, log } = deps;
 	const listeners = new Set<(event: AssistantWatchEvent) => void>();
@@ -332,6 +356,7 @@ export function createService(deps: AssistantDeps) {
 		risk: pending.risk,
 		...(pending.machine !== undefined && { machine: pending.machine }),
 		input: pending.input === undefined ? null : pending.input,
+		...(pending.card && { card: pending.card }),
 	});
 	const approvalPart = (
 		pending: PendingApproval,
@@ -513,7 +538,9 @@ export function createService(deps: AssistantDeps) {
 				},
 			},
 			runner: deps.runner,
-			registry,
+			// Memory is for the owner's own sign-in: a run of anyone else has none of its tools
+			registry: ownRun(run.owner) ? registry : withoutMemory(registry),
+			ownersRun: ownRun(run.owner),
 			settings: () => deps.settings(),
 			log,
 			caller: ({ chatId }) =>
@@ -555,6 +582,7 @@ export function createService(deps: AssistantDeps) {
 			onStep: ({ chatId, message }) => {
 				const part = message.content.find((item) => item.type === "data-step");
 				if (part) run.channel.push(part as unknown as AssistantDataPart);
+				deps.stepStored?.();
 				publishChat(chatId);
 			},
 			userContent: createUserContent(attachments),
@@ -723,7 +751,15 @@ export function createService(deps: AssistantDeps) {
 				"bad_attachment",
 			);
 		const content = [
-			...(input.text !== undefined ? [{ type: "text", text: input.text }] : []),
+			...(input.text !== undefined
+				? [
+						{
+							type: "text",
+							text: input.text,
+							...(input.pasted && { pasted: input.pasted }),
+						},
+					]
+				: []),
 			...found.flatMap((file) => (file ? [attachmentPart(file)] : [])),
 		];
 		// All of this is synchronous: no other request can take the files between the check above and their binding.
@@ -865,9 +901,13 @@ export function createService(deps: AssistantDeps) {
 			need(chatId);
 			if (slot.holds(chatId))
 				throw new NeoError("CONFLICT", "This chat is running. Stop it first.");
+			// first: what cannot be noted down as deleted keeps its chat
+			deps.chatRemoved?.(chatId);
 			await shots.removeChat(chatId);
 			await attachments.removeFilesOf(chatId);
 			store.deleteChat(chatId);
+			// again: a drawing that ended while the files went found the chat and may have stored a fact
+			deps.chatRemoved?.(chatId);
 			// The row leaves every open page's rail (a created or changed chat is a `chat` event).
 			publish({ type: "chat-removed", chatId });
 		},

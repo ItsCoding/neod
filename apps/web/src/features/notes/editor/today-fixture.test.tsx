@@ -141,6 +141,7 @@ describe("pages written before the upgrade, in the editor", () => {
 			"thing_card",
 			"mention_input",
 			"date",
+			"memory_paragraph",
 			"toc",
 			"textColor",
 			"textBg",

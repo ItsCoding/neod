@@ -71,6 +71,7 @@ describe("job enums", () => {
 			"media.tv-version",
 			"media.tidy",
 			"app.archive",
+			"memory.move",
 			"icloud.sync",
 			"icloud.test",
 			"icloud.folder",

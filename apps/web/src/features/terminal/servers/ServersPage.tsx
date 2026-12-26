@@ -16,6 +16,7 @@ import { useScreen } from "@/features/native/ScreenChrome";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
+import { rememberTarget } from "../new-session";
 import { useTerminalWindow } from "../useTerminalWindow";
 import { AddServerSheet } from "./AddServerSheet";
 import { serverEntries, useTestServer } from "./actions";
@@ -63,7 +64,10 @@ export function ServersPage({
 				named: false,
 			})
 			.then(
-				(session) => go(win.href(`/terminal/${session.id}`)),
+				(session) => {
+					rememberTarget(server.id);
+					go(win.href(`/terminal/${session.id}`));
+				},
 				(error: unknown) => {
 					toast.error("The session was not opened", error);
 					void refresh();

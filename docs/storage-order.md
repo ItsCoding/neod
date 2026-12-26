@@ -10,13 +10,29 @@ their own pages as they land.)
 |---|---|---|---|
 | **yours** | your files | the login user's home folder, the **Home share** on the NAS | the login user |
 | **apps** | what Docker stacks and built apps keep | `/srv/stacks/<stack>`, Docker volumes, `<neo share>/<box>/docker/<stack>` | the app, or `neo` |
-| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt` (with `neo-firmware`: kept UEFI and TPM files, root only), `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images}`, `<notes share>/neo-notes` (Notes: attachments and the backup copies of pages, versions and databases; in the database also the list of which page names what, which is made from the pages and can be made again) | `neo` or root |
+| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt` (with `neo-firmware`: kept UEFI and TPM files, root only), `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images,memory}`, `<notes share>/neo-notes` (Notes: attachments and the backup copies of pages, versions and databases; in the database also the list of which page names what, which is made from the pages and can be made again) | `neo` or root |
 
 A new feature says which kind its data is, and puts it there.
 
+Memory (the stored Claude Code sessions) is kind **neod**: `/var/lib/neo/memory/`, or `<neo share>/<box>/memory` when it was
+moved to the NAS, always sealed with one key per project. neod writes the NAS folder only through the bind the root helper
+makes of it onto `/var/lib/neomemorynas` (`memory.bind.start` / `memory.bind.stop`, like the Notes folder), and the files are
+moved by the job `memory.move`. Beside the raw folder are `/var/lib/neo/memory-deletions/` (the ids of what was deleted, so a
+restored backup does not bring it back, and in `state.json` where the conversations are and what of a restore is still open),
+`memory-index/` and `memory-model/` (the search index and its model, both can be made again); none of the three is backed up.
+`/var/lib/neo/memory-pending/` holds the sealed text of "Only facts" sessions while it waits for its facts, one day at the
+most; it is kind **neod**, stays on neod's own disk and is **never in a backup**. Facts themselves are rows of the database.
+`/var/lib/neo/memory-restored/` is where a restore leaves the backup's copy of the conversations, until neod has taken what
+is missing from it; it is emptied then and is not backed up either. The installer makes that folder, and neod when it is gone. "Export everything" is made while it is downloaded and leaves no file on neod.
+
+"Agent files", the folder the owner, the Assistant and Claude Code share, is kind **yours**: `~/Agent files` of the login user,
+with what an agent or the Memory app deleted in `~/Agent files/.trash` for 30 days (deleting in Files is final). neod reaches it
+only as that user, through the file service. It is **not** part of neod's own backup: a folder backup of yours holds it when its
+paths cover it, and the page in Memory says whether one does. `neo.db` keeps only who last wrote each file under its name.
+
 **Fixed paths are never moved.** The installer, the root helper, `verify.sh` and the self-update expect `/opt/neo` (with
 `releases` and `current`), `/var/lib/neo` (with `neo.db`, `secret.key`, `jobs/`), `/etc/neo`, `/var/lib/neo-update`,
-`/var/lib/libvirt`, `/srv/stacks`, `/var/lib/neonotesnas`, `/run/neo-*`, `/media/neo` and the `/mnt/neo/<name>` mount points
+`/var/lib/libvirt`, `/srv/stacks`, `/var/lib/neonotesnas`, `/var/lib/neomemorynas`, `/run/neo-*`, `/media/neo` and the `/mnt/neo/<name>` mount points
 where they are. Large media (`movies`) stays a share of its own.
 
 ## Two roles for NAS shares, and the box folder
@@ -24,7 +40,7 @@ where they are. Large media (`movies`) stays a share of its own.
 Two NAS shares can have a role. A share has at most one, and the same share cannot have both:
 
 - **neod's share** (display name suggestion "neo"): below it each box has its own folder, `<box>/docker`, `<box>/backups`,
-  `<box>/machines`, `<box>/images`.
+  `<box>/machines`, `<box>/images`, `<box>/memory`.
 - **Home share** (display name suggestion "Personal"): common to all boxes, the login user's files on the NAS.
 
 Mount names (`nas`, `private`, `movies`) never change; a share can also have a **display name** (1 to 40 characters).
@@ -66,7 +82,7 @@ With a neod's share and a folder for the box:
 `apps/server/src/storage/where.ts` answers "who uses which folder, and where is that path written":
 
 - `pathRefs` reads every place a share path, a `/srv` path or a home path is stored: the settings `backups.docker`,
-  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `apps.root`, `apps.offload`, `backups.takeout`,
+  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `memory.raw`, `apps.root`, `apps.offload`, `backups.takeout`,
   `drop.settings`; the tables `nas_mount`, `backup_schedule`, `vm_backup`, `backup_item` (iCloud, host folders; the kind is the
   column of the row, the config does not hold it), `stack_mount`, `image_project`;
   the compose file and `.env` of every inline stack; the disks of the machines. A place that cannot be read or understood is

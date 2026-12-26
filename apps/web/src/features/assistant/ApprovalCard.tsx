@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { visible } from "@/features/memory/safe-text";
+import { ApprovalChange } from "./ApprovalChange";
 import { ApprovalDetails, parseFileCall } from "./ApprovalDetails";
 import { parseRollbackCall, RollbackApproval } from "./RollbackApproval";
 import type { ApprovalAccess } from "./slot";
@@ -117,7 +119,16 @@ export function ApprovalCard({
 				</span>
 			</div>
 			<div className="asst-ap-t">{view.title}</div>
-			{shell ? (
+			{view.lines ? (
+				<dl className="asst-ap-rows">
+					{view.lines.map((line) => (
+						<div key={line.label}>
+							<dt>{line.label}</dt>
+							<dd dir="auto">{visible(line.text)}</dd>
+						</div>
+					))}
+				</dl>
+			) : shell ? (
 				<div className="asst-sh">
 					<div className="asst-sh-h">
 						<Icon name="terminal" />
@@ -150,7 +161,7 @@ export function ApprovalCard({
 						</ul>
 					) : null}
 				</div>
-			) : fileCall ? (
+			) : view.change ? null : fileCall ? (
 				<ApprovalDetails call={fileCall} />
 			) : rollbackCall ? (
 				<RollbackApproval call={rollbackCall} waiting={waiting && !stale} />
@@ -162,6 +173,13 @@ export function ApprovalCard({
 					</div>
 					<pre className="asst-cmd">{view.details}</pre>
 				</div>
+			) : null}
+			{/* below neod's lines too: a card that has both must not hide what changes */}
+			{view.change && !shell && !view.web ? (
+				<ApprovalChange
+					lines={view.change}
+					{...(view.heading && { heading: view.heading })}
+				/>
 			) : null}
 			{view.failure ? (
 				<div className="asst-ap-n is-bad">{view.failure}</div>

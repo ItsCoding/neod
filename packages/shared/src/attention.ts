@@ -14,11 +14,12 @@ export const AttentionItem = z.object({
 	 * `?filter=(never|failed|overdue|incomplete|off)` (on `/backups` paths only). The only fragments are `#api-tokens` of
 	 * `/settings/keys` and `#encryption` of `/settings/sign-in`, the parts of those pages the token and the encryption notices point at.
 	 * On `/activity` paths also `?box=<id>`: the tab of a second box.
+	 * `/?approve=<id>` is no page: it opens the popup that answers a waiting browser.
 	 */
 	href: z
 		.string()
 		.regex(
-			/^\/(?!\/)[A-Za-z0-9/_.~%-]*(\?filter=(new|never|failed|overdue|incomplete|off)|\?box=box-[0-9a-f]{8}|#api-tokens|#encryption)?$/,
+			/^(\/\?approve=[A-Za-z0-9-]{1,64}|\/(?!\/)[A-Za-z0-9/_.~%-]*(\?filter=(new|never|failed|overdue|incomplete|off)|\?box=box-[0-9a-f]{8}|#api-tokens|#encryption)?)$/,
 		)
 		.refine(
 			(value) =>

@@ -25,6 +25,20 @@ describe("AttentionItem", () => {
 			expect(AttentionItem.safeParse({ ...ok, href }).success).toBe(false);
 	});
 
+	test("accepts the link that opens the popup of a waiting browser, on the start page only", () => {
+		const parse = (href: string) =>
+			AttentionItem.safeParse({ ...ok, href }).success;
+		expect(parse("/?approve=6f1d1c52-0f0b-4c35-8f0e-4d7d2f6a0a02")).toBe(true);
+		for (const href of [
+			"/?approve=",
+			"/?approve=a&x=1",
+			"/settings?approve=a",
+			"/?other=a",
+			"//evil.test/?approve=a",
+		])
+			expect(parse(href), href).toBe(false);
+	});
+
 	test("accepts the two links into a part of a page: the API tokens and the Encryption card", () => {
 		const parse = (href: string) =>
 			AttentionItem.safeParse({ ...ok, href }).success;

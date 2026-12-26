@@ -1,0 +1,301 @@
+[
+	{
+		"q": "Wie schneide ich eine zu lange Zeile im Layout ab und zeige am Ende drei Punkte?",
+		"lang": "de",
+		"target": "de",
+		"other": "How do I cut off a line that is too long in a layout and show three dots at the end?",
+		"expect": [
+			"files/de/web/css/reference/properties/text-overflow/index.md",
+			"files/en-us/web/css/reference/properties/text-overflow/index.md"
+		]
+	},
+	{
+		"q": "Welche Antwort bekommt ein Programm vom Server, wenn es in kurzer Zeit zu oft angefragt hat?",
+		"lang": "de",
+		"target": "de",
+		"other": "What answer does a program get from the server when it has asked too often in a short time?",
+		"expect": [
+			"files/de/web/http/reference/status/429/index.md",
+			"files/en-us/web/http/reference/status/429/index.md"
+		]
+	},
+	{
+		"q": "Wie bringe ich den Browser dazu, meine Domain künftig nur noch verschlüsselt aufzurufen?",
+		"lang": "de",
+		"target": "de",
+		"other": "How do I make the browser open my domain only over an encrypted connection from now on?",
+		"expect": [
+			"files/de/web/http/reference/headers/strict-transport-security/index.md",
+			"files/en-us/web/http/reference/headers/strict-transport-security/index.md",
+			"files/de/glossary/hsts/index.md",
+			"files/en-us/glossary/hsts/index.md"
+		]
+	},
+	{
+		"q": "Wie merkt mein Stylesheet, dass jemand am Gerät die dunkle Darstellung eingestellt hat?",
+		"lang": "de",
+		"target": "de",
+		"other": "How does my stylesheet notice that someone has set the dark appearance on their device?",
+		"expect": [
+			"files/de/web/css/reference/at-rules/@media/prefers-color-scheme/index.md",
+			"files/en-us/web/css/reference/at-rules/@media/prefers-color-scheme/index.md"
+		]
+	},
+	{
+		"q": "Wie lasse ich das Handy eines Besuchers aus einer Webseite heraus kurz brummen?",
+		"lang": "de",
+		"target": "de",
+		"other": "How do I make a visitor's phone buzz briefly from a web page?",
+		"expect": [
+			"files/de/web/api/vibration_api/index.md",
+			"files/en-us/web/api/vibration_api/index.md",
+			"files/de/web/api/navigator/vibrate/index.md",
+			"files/en-us/web/api/navigator/vibrate/index.md"
+		]
+	},
+	{
+		"q": "Warum haben sich Einwanderer aus der Schweiz auf einer brasilianischen Kaffeeplantage gegen die Besitzer erhoben?",
+		"lang": "de",
+		"target": "de",
+		"other": "Why did immigrants from Switzerland rise up against the owners on a Brazilian coffee plantation?",
+		"expect": ["Aufstand von Ibicaba"]
+	},
+	{
+		"q": "Wogegen haben die Sámi im Norden Norwegens rund um ein Wasserkraftprojekt protestiert?",
+		"lang": "de",
+		"target": "de",
+		"other": "What did the Sámi in the north of Norway protest against around a hydropower project?",
+		"expect": ["Alta-Konflikt"]
+	},
+	{
+		"q": "Weshalb wiegt ein Fahrzeug etwas weniger, wenn es nach Osten fährt statt nach Westen?",
+		"lang": "de",
+		"target": "de",
+		"other": "Why does a vehicle weigh a little less when it drives east instead of west?",
+		"expect": ["Eötvös-Effekt"]
+	},
+	{
+		"q": "Wie lässt sich abschätzen, wie lange man braucht, um mit dem Mauszeiger ein kleines, weit entferntes Feld zu treffen?",
+		"lang": "de",
+		"target": "de",
+		"other": "How can one estimate how long it takes to hit a small, distant field with the mouse pointer?",
+		"expect": ["Fitts’ Gesetz"]
+	},
+	{
+		"q": "Wie nennt man den Drang von Hobbymusikern, ständig neue Ausrüstung zu kaufen, obwohl sie sie gar nicht brauchen?",
+		"lang": "de",
+		"target": "de",
+		"other": "What do you call the urge of hobby musicians to keep buying new gear although they do not need it at all?",
+		"expect": ["Gear Acquisition Syndrome"]
+	},
+	{
+		"q": "Werden Passwörter verdeckt, wenn ich mir anschaue, welche Programme gerade auf meinem Server laufen?",
+		"lang": "de",
+		"target": "en",
+		"other": "Are passwords hidden when I look at which programs are running on my server right now?",
+		"expect": ["docs/processes.md"]
+	},
+	{
+		"q": "Was passiert, wenn sich der Fingerabdruck eines in meiner Liste gespeicherten Rechners geändert hat und ich mich verbinden will?",
+		"lang": "de",
+		"target": "en",
+		"other": "What happens when the fingerprint of a computer saved in my list has changed and I want to connect?",
+		"expect": ["docs/ssh-servers.md"]
+	},
+	{
+		"q": "Wie finde ich heraus, welche Ordner meinen Speicherplatz belegen und wie stark sie zuletzt gewachsen sind?",
+		"lang": "de",
+		"target": "en",
+		"other": "How do I find out which folders take up my disk space and how much they have grown lately?",
+		"expect": ["docs/disk.md"]
+	},
+	{
+		"q": "Mein Server ist komplett hinüber. Was muss ich woanders aufbewahrt haben, damit ich alles zurückholen kann?",
+		"lang": "de",
+		"target": "en",
+		"other": "My server is completely broken. What must I have kept somewhere else so that I can get everything back?",
+		"expect": ["docs/backups-disaster-recovery.md"]
+	},
+	{
+		"q": "Was darf der eingebaute KI-Helfer ausführen, ohne mich vorher um Erlaubnis zu fragen?",
+		"lang": "de",
+		"target": "en",
+		"other": "What may the built-in AI helper run without asking me for permission first?",
+		"expect": ["docs/assistant-runbook.md", "docs/assistant-host-shell.md"]
+	},
+	{
+		"q": "Wie hole ich meine Bilder aus Googles Fotodienst auf meinen eigenen Server?",
+		"lang": "de",
+		"target": "en",
+		"other": "How do I get my pictures out of Google's photo service onto my own server?",
+		"expect": ["docs/google-photos-import.md"]
+	},
+	{
+		"q": "Weshalb klappt die Anmeldung bei Web-Anwendungen in Fenstern nicht, wenn ich die Oberfläche über die IP-Adresse öffne?",
+		"lang": "de",
+		"target": "en",
+		"other": "Why does signing in to web applications in windows fail when I open the interface by its IP address?",
+		"expect": ["docs/desktop-view.md"]
+	},
+	{
+		"q": "Kann ich vom Handy aus die Rückfragen des Programmier-Agenten beantworten, der in meinem Terminal arbeitet?",
+		"lang": "de",
+		"target": "en",
+		"other": "Can I answer from my phone the questions of the coding agent that works in my terminal?",
+		"expect": ["docs/claude-view.md"]
+	},
+	{
+		"q": "Bekomme ich beim Zurücksetzen eines Container-Projekts auf einen früheren Stand auch die alten Konfigurationsdateien zurück?",
+		"lang": "de",
+		"target": "en",
+		"other": "When I set a container project back to an earlier state, do I also get the old configuration files back?",
+		"expect": ["docs/stack-files.md"]
+	},
+	{
+		"q": "Welche Daten schickt mein Server von sich aus ins Internet, und wohin?",
+		"lang": "de",
+		"target": "en",
+		"other": "Which data does my server send into the internet on its own, and where to?",
+		"expect": ["docs/outside-connections.md"]
+	},
+	{
+		"q": "How can the coding assistant on my other computer operate this server?",
+		"lang": "en",
+		"target": "en",
+		"other": "Wie kann der Programmierassistent auf meinem anderen Rechner diesen Server bedienen?",
+		"expect": ["docs/api-tokens.md"]
+	},
+	{
+		"q": "If somebody carries off the machine while it is switched off, what can they read from it?",
+		"lang": "en",
+		"target": "en",
+		"other": "Wenn jemand das Gerät mitnimmt, während es ausgeschaltet ist, was kann er davon lesen?",
+		"expect": ["docs/encrypted-state.md"]
+	},
+	{
+		"q": "Will a single file that cannot be read on a remote machine make the whole copy job fail?",
+		"lang": "en",
+		"target": "en",
+		"other": "Lässt eine einzige nicht lesbare Datei auf einem entfernten Rechner den ganzen Kopiervorgang scheitern?",
+		"expect": ["docs/backups-other-servers.md"]
+	},
+	{
+		"q": "Can a web app that I rarely use be shut down automatically and come back when someone opens its address?",
+		"lang": "en",
+		"target": "en",
+		"other": "Kann eine Web-Anwendung, die ich selten benutze, automatisch heruntergefahren werden und wiederkommen, wenn jemand ihre Adresse öffnet?",
+		"expect": ["docs/stack-sleep.md"]
+	},
+	{
+		"q": "After moving from the nightly builds back to the beta ones, why does my panel not install the older version?",
+		"lang": "en",
+		"target": "en",
+		"other": "Warum installiert meine Oberfläche nach dem Wechsel von den Nightly-Versionen zurück zu den Beta-Versionen nicht die ältere Version?",
+		"expect": ["docs/updates.md"]
+	},
+	{
+		"q": "How long do things that visitors sent me stay around before they are removed?",
+		"lang": "en",
+		"target": "en",
+		"other": "Wie lange bleiben Sachen, die mir Besucher geschickt haben, liegen, bevor sie entfernt werden?",
+		"expect": ["docs/drop.md"]
+	},
+	{
+		"q": "Can two of my devices type into one document at the same moment?",
+		"lang": "en",
+		"target": "en",
+		"other": "Können zwei meiner Geräte gleichzeitig in dasselbe Dokument tippen?",
+		"expect": ["docs/notes.md"]
+	},
+	{
+		"q": "If I delete a picture from Apple's cloud, does my local copy lose it too?",
+		"lang": "en",
+		"target": "en",
+		"other": "Wenn ich ein Bild aus Apples Cloud lösche, verliert meine lokale Kopie es dann auch?",
+		"expect": ["docs/icloud-backup.md"]
+	},
+	{
+		"q": "What does a second computer need before I can connect it to my panel?",
+		"lang": "en",
+		"target": "en",
+		"other": "Was braucht ein zweiter Rechner, bevor ich ihn mit meiner Oberfläche verbinden kann?",
+		"expect": ["docs/second-box.md"]
+	},
+	{
+		"q": "How do I get my films to play on an old living room television without touching the originals?",
+		"lang": "en",
+		"target": "en",
+		"other": "Wie bringe ich meine Filme auf einem alten Fernseher im Wohnzimmer zum Laufen, ohne die Originale anzufassen?",
+		"expect": ["docs/tv-versions.md"]
+	},
+	{
+		"q": "What happens when a program in the shell asks to read what is on my clipboard?",
+		"lang": "en",
+		"target": "code",
+		"other": "Was passiert, wenn ein Programm in der Shell lesen will, was in meiner Zwischenablage steht?",
+		"expect": ["apps/server/src/terminal/osc52.ts"]
+	},
+	{
+		"q": "How is a point on the globe chosen for a remote address when only its country is known?",
+		"lang": "en",
+		"target": "code",
+		"other": "Wie wird für eine entfernte Adresse ein Punkt auf dem Globus gewählt, wenn nur ihr Land bekannt ist?",
+		"expect": ["apps/server/src/netflows/geoip.ts"]
+	},
+	{
+		"q": "Where are private keys and bearer tokens blanked out of job output?",
+		"lang": "en",
+		"target": "code",
+		"other": "Wo werden private Schlüssel und Bearer-Tokens aus der Ausgabe von Aufträgen geschwärzt?",
+		"expect": ["apps/server/src/jobs/redact.ts"]
+	},
+	{
+		"q": "Which network addresses is the server forbidden to download a disk image from, so it cannot be tricked into calling itself?",
+		"lang": "en",
+		"target": "code",
+		"other": "Von welchen Netzwerkadressen darf der Server kein Festplattenabbild herunterladen, damit man ihn nicht dazu bringen kann, sich selbst aufzurufen?",
+		"expect": ["apps/server/src/iso/ssrf.ts"]
+	},
+	{
+		"q": "How are arguments made safe before they go onto a command line that runs on another machine?",
+		"lang": "en",
+		"target": "code",
+		"other": "Wie werden Argumente sicher gemacht, bevor sie auf eine Befehlszeile kommen, die auf einem anderen Rechner läuft?",
+		"expect": ["packages/host/src/quote.ts"]
+	},
+	{
+		"q": "Wie wird der Datenschlüssel der gespeicherten Geheimnisse verpackt, damit man ihn mit einem Notfallcode zurückbekommt?",
+		"lang": "de",
+		"target": "code",
+		"other": "How is the data key of the stored secrets wrapped so that it can be got back with an emergency code?",
+		"expect": ["apps/server/src/secrets/recovery.ts"]
+	},
+	{
+		"q": "Welche Funktion baut das Datenpaket, das einen ausgeschalteten Rechner über das Netzwerk einschaltet?",
+		"lang": "de",
+		"target": "code",
+		"other": "Which function builds the data packet that switches on a powered-off computer over the network?",
+		"expect": ["apps/server/src/lan/mac.ts"]
+	},
+	{
+		"q": "Wo werden Mitteilungen für das Handy verschlüsselt, bevor sie an den Dienst des Browserherstellers gehen?",
+		"lang": "de",
+		"target": "code",
+		"other": "Where are messages for the phone encrypted before they go to the browser vendor's service?",
+		"expect": ["apps/server/src/notify/webpush.ts"]
+	},
+	{
+		"q": "Wo wird aus der Uhrzeit und einem geheimen Wert der sechsstellige Einmalcode berechnet?",
+		"lang": "de",
+		"target": "code",
+		"other": "Where is the six-digit one-time code computed from the time and a secret value?",
+		"expect": ["apps/server/src/auth/totp.ts"]
+	},
+	{
+		"q": "Wie wird ein Kennwort automatisch eingetippt, wenn ein Programm am Terminal danach fragt?",
+		"lang": "de",
+		"target": "code",
+		"other": "How is a password typed in automatically when a program on the terminal asks for it?",
+		"expect": ["packages/host/src/pty-password.ts"]
+	}
+]

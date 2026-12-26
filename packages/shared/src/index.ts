@@ -3,6 +3,7 @@ export * from "./activity.js";
 export * from "./activity-gaps.js";
 export * from "./api-tokens.js";
 export * from "./app-login.js";
+export * from "./approvals.js";
 export * from "./assistant.js";
 export * from "./attention.js";
 export * from "./auto-update.js";
@@ -57,6 +58,37 @@ export * from "./logo.js";
 export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
+export * from "./memory.js";
+export * from "./memory-activity.js";
+export * from "./memory-agent-files.js";
+export * from "./memory-claude-mem.js";
+export * from "./memory-diff.js";
+export * from "./memory-facts.js";
+export * from "./memory-forecast.js";
+export { givesPermission } from "./memory-gives.js";
+export * from "./memory-import.js";
+export * from "./memory-map.js";
+export * from "./memory-note-clean.js";
+export * from "./memory-notes.js";
+export { withoutSecretOutputs } from "./memory-outputs.js";
+export * from "./memory-pages.js";
+export * from "./memory-quote.js";
+export {
+	FOLLOWED as FOLLOWED_PROGRAMS,
+	programName,
+	touchesSecretFile,
+} from "./memory-reach.js";
+export { KINDS as MEMORY_KINDS, withoutPasteTags } from "./memory-rows.js";
+export {
+	isSecretFile,
+	namesSecretFile,
+	namesSecretPath,
+	printsEnvironment,
+	removeSecrets,
+} from "./memory-secrets.js";
+export * from "./memory-timeline.js";
+export * from "./memory-tools.js";
+export { blankAssignments } from "./memory-values.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";
 export * from "./neo-update.js";

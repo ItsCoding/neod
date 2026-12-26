@@ -1,0 +1,263 @@
+{
+	"total": 1000000,
+	"min": {
+		"de": 150000
+	},
+	"time": {
+		"from": "2024-12-01T00:00:00Z",
+		"to": "2026-12-01T00:00:00Z"
+	},
+	"sources": [
+		{
+			"name": "neod",
+			"repo": "https://github.com/ItsCoding/neod.git",
+			"commit": "ad87d941f3133af24918f6bf156d40dda06b1a0e",
+			"lang": "en",
+			"license": "AGPL-3.0-or-later"
+		},
+		{
+			"name": "mdn-de",
+			"repo": "https://github.com/mdn/translated-content-de.git",
+			"commit": "9c454b8c92c8de74eaa1aa57459c3656f7506441",
+			"lang": "de",
+			"sparse": ["files/de"],
+			"license": "CC-BY-SA-2.5"
+		},
+		{
+			"name": "wiki-de",
+			"type": "parquet",
+			"url": "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.de/train-00014-of-00020.parquet",
+			"sha256": "5bc699c4870a406c678350a3969981764e75b9fc37b550ef82e84dcc6345c58a",
+			"lang": "de",
+			"license": "CC-BY-SA-3.0"
+		},
+		{
+			"name": "mdn-en",
+			"repo": "https://github.com/mdn/content.git",
+			"commit": "bf3ae29c839071db41d54ba917e01b5571a809fc",
+			"lang": "en",
+			"sparse": ["files/en-us"],
+			"license": "CC-BY-SA-2.5"
+		},
+		{
+			"name": "node",
+			"repo": "https://github.com/nodejs/node.git",
+			"commit": "b469d3fd9401ecbd5de334f4b7043dd0286e4a7b",
+			"lang": "en",
+			"sparse": ["lib", "doc"],
+			"license": "MIT"
+		},
+		{
+			"name": "linux",
+			"repo": "https://github.com/torvalds/linux.git",
+			"commit": "c03c1a14507dfaf8b856c2608f9ac216021fc222",
+			"lang": "en",
+			"license": "GPL-2.0",
+			"sparse": [
+				"arch",
+				"drivers/clk",
+				"drivers/gpu",
+				"drivers/infiniband",
+				"drivers/media",
+				"drivers/net",
+				"drivers/pinctrl",
+				"drivers/scsi",
+				"drivers/usb",
+				"fs",
+				"include",
+				"kernel",
+				"mm",
+				"net",
+				"sound"
+			],
+			"exclude": ["drivers/gpu/drm/amd/include/asic_reg"]
+		}
+	],
+	"files": [
+		{
+			"url": "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model_quantized.onnx",
+			"sha256": "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+			"dest": "models/e5-small/model.onnx",
+			"license": "MIT",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/tokenizer.json",
+			"sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+			"dest": "models/e5-small/tokenizer.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/tokenizer_config.json",
+			"sha256": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b",
+			"dest": "models/e5-small/tokenizer_config.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/resolve/d6cffd338414d6a1c1f5decfad5fec62eebc90d5/model.onnx",
+			"sha256": "387e6f91dce3c651cb3dc06661d74fb1d3947f20ed9c3ecf49d2b3b77086b954",
+			"dest": "models/granite-107m/model.onnx",
+			"license": "Apache-2.0",
+			"precision": "full"
+		},
+		{
+			"url": "https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/resolve/d6cffd338414d6a1c1f5decfad5fec62eebc90d5/tokenizer.json",
+			"sha256": "7fc9e475f2ac473f070052d92b0c46ec2b91d9cd672935feb6fd837a65d33f78",
+			"dest": "models/granite-107m/tokenizer.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/resolve/d6cffd338414d6a1c1f5decfad5fec62eebc90d5/tokenizer_config.json",
+			"sha256": "740c9d63e16f34a7915b4c2be299db105d1fd2e6753f2a981769a353f8902280",
+			"dest": "models/granite-107m/tokenizer_config.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/onnx/model_int8.onnx",
+			"sha256": "03d923bb1850ebdccb068e2f3abd8aa43fe81c50d07d037ef103fe3d0fb78e3b",
+			"dest": "models/arctic-m-v2/model.onnx",
+			"license": "Apache-2.0",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/tokenizer.json",
+			"sha256": "f1cc44ad7faaeec47241864835473fd5403f2da94673f3f764a77ebcb0a803ec",
+			"dest": "models/arctic-m-v2/tokenizer.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/tokenizer_config.json",
+			"sha256": "6f00514620aff01ba8b7291b2394e98daca5be264cb743805232d9ae27494b2a",
+			"dest": "models/arctic-m-v2/tokenizer_config.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/resolve/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c/onnx/model.onnx",
+			"sha256": "d676a3d4f769e63de4bf6778068761eced1721f29b1b6909e94b3f9544e2edd3",
+			"dest": "models/bekko-a25m/model.onnx",
+			"license": "MIT",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/resolve/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c/tokenizer.json",
+			"sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392",
+			"dest": "models/bekko-a25m/tokenizer.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/resolve/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c/tokenizer_config.json",
+			"sha256": "2ee40d1066ac855e1ea38ac422dbe1f3ddf84c9d415e79272adce569668f3de4",
+			"dest": "models/bekko-a25m/tokenizer_config.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_quantized.onnx",
+			"sha256": "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953",
+			"dest": "models/gemma-2/model.onnx",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_quantized.onnx_data",
+			"sha256": "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b",
+			"dest": "models/gemma-2/model_quantized.onnx_data",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer.json",
+			"sha256": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+			"dest": "models/gemma-2/tokenizer.json",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer_config.json",
+			"sha256": "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874",
+			"dest": "models/gemma-2/tokenizer_config.json",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy"
+		}
+	],
+	"projects": [
+		{
+			"name": "neod",
+			"source": "neod",
+			"all": true
+		},
+		{
+			"name": "mdn-de",
+			"source": "mdn-de",
+			"paths": ["files/de"],
+			"all": true
+		},
+		{
+			"name": "wiki-de",
+			"source": "wiki-de",
+			"count": 125000
+		},
+		{
+			"name": "mdn-en",
+			"source": "mdn-en",
+			"paths": ["files/en-us"],
+			"all": true
+		},
+		{
+			"name": "node",
+			"source": "node",
+			"paths": ["lib", "doc"],
+			"all": true
+		},
+		{
+			"name": "kernel-drivers",
+			"source": "linux",
+			"paths": ["drivers/net", "drivers/gpu", "drivers/media"],
+			"count": 300000
+		},
+		{
+			"name": "kernel-core",
+			"source": "linux",
+			"paths": ["kernel"],
+			"count": 10000
+		},
+		{
+			"name": "kernel-mm",
+			"source": "linux",
+			"paths": ["mm"],
+			"count": 1000
+		},
+		{
+			"name": "kernel-fs",
+			"source": "linux",
+			"paths": ["fs"]
+		},
+		{
+			"name": "kernel-net",
+			"source": "linux",
+			"paths": ["net"]
+		},
+		{
+			"name": "kernel-sound",
+			"source": "linux",
+			"paths": ["sound"]
+		},
+		{
+			"name": "kernel-include",
+			"source": "linux",
+			"paths": ["include"]
+		},
+		{
+			"name": "kernel-arch",
+			"source": "linux",
+			"paths": ["arch"]
+		},
+		{
+			"name": "kernel-buses",
+			"source": "linux",
+			"paths": [
+				"drivers/clk",
+				"drivers/infiniband",
+				"drivers/pinctrl",
+				"drivers/scsi",
+				"drivers/usb"
+			]
+		}
+	]
+}

@@ -5,6 +5,7 @@ import { NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { trpcClient } from "@/lib/trpc";
+import { rememberTarget } from "../new-session";
 import { Banner, Card } from "../OverlayCard";
 import type { SocketState } from "../useTerminalSocket";
 import { useTerminalWindow } from "../useTerminalWindow";
@@ -145,7 +146,10 @@ export function ServerEnded({
 				...(again.named === undefined ? {} : { named: again.named }),
 			})
 			.then(
-				(session) => go(win.href(`/terminal/${session.id}`)),
+				(session) => {
+					rememberTarget(server.target);
+					go(win.href(`/terminal/${session.id}`));
+				},
 				(error: unknown) => {
 					setBusy(false);
 					toast.error("The session was not opened", error);

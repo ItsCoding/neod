@@ -12,9 +12,10 @@ export type TokenLifetime = z.infer<typeof TokenLifetime>;
 
 /**
  * What a token is for: `mcp` is the token of Claude Code (the `/mcp` endpoint), `drop-upload` the upload-only token of the iPhone
- * Shortcut of neo Drop (one plain upload endpoint, nothing else). The two never work for each other's endpoint.
+ * Shortcut of neo Drop (one plain upload endpoint, nothing else), `memory-device` the token of one computer for Memory's device
+ * routes. None of them works for another's endpoint.
  */
-export const ApiTokenKind = z.enum(["mcp", "drop-upload"]);
+export const ApiTokenKind = z.enum(["mcp", "drop-upload", "memory-device"]);
 export type ApiTokenKind = z.infer<typeof ApiTokenKind>;
 
 export const CreateTokenInput = z.strictObject({
@@ -22,8 +23,11 @@ export const CreateTokenInput = z.strictObject({
 	ceiling: TokenCeiling.default("control"),
 	allowShell: z.boolean().default(false),
 	lifetime: TokenLifetime.default("90d"),
-	/** A `drop-upload` token is stored with the `read` ceiling and no shell, whatever is asked. */
-	kind: ApiTokenKind.default("mcp"),
+	/**
+	 * A `drop-upload` token is stored with the `read` ceiling and no shell, whatever is asked. A `memory-device` token is not made
+	 * here: Memory makes it when a computer connects.
+	 */
+	kind: ApiTokenKind.exclude(["memory-device"]).default("mcp"),
 });
 export type CreateTokenInput = z.infer<typeof CreateTokenInput>;
 

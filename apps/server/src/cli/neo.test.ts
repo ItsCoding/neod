@@ -222,8 +222,7 @@ describe("neo reset-password", () => {
 		expect(count("oidc_record where person_id is not null")).toBe(1);
 		expect(await f.run("reset-password")).toBe(EXIT.done);
 		expect(count("login_device where revoked_at is null")).toBe(0);
-		expect(count("login_approval")).toBe(0);
-		expect(count("login_approval_mark")).toBe(0);
+		expect(count("login_request where state = 'waiting'")).toBe(0);
 		expect(count("app_passkey")).toBe(0);
 		expect(count("oidc_record where person_id is not null")).toBe(0);
 		expect(createRecords(f.db, () => T).endedAt(person)).not.toBeNull();
@@ -240,7 +239,7 @@ describe("neo reset-password", () => {
 		const { count } = await known(f);
 		expect(await f.run("reset-password", "--keep-devices")).toBe(EXIT.done);
 		expect(count("login_device where revoked_at is null")).toBeGreaterThan(0);
-		expect(count("login_approval")).toBe(0);
+		expect(count("login_request where state = 'waiting'")).toBe(0);
 		expect(count("app_passkey")).toBe(0);
 		expect(f.out).toContain("The approved devices are kept.");
 		expect(await f.run("reset-password", "--keep-all")).toBe(EXIT.usage);
@@ -431,6 +430,15 @@ describe("neo device", () => {
 		).toBe("approved");
 	});
 
+	test("approve takes the code typed in the two groups the page shows", async () => {
+		const { db, run, out } = await fixture();
+		const { code } = waiting(db, "cli");
+		expect(
+			await run("device", "approve", code.slice(0, 3), code.slice(3)),
+		).toBe(EXIT.done);
+		expect(out).toEqual(["Approved Safari on macOS (tailscale)."]);
+	});
+
 	test("approve without or with a wrong code approves nothing", async () => {
 		const { db, run, out, err } = await fixture();
 		const { challenge, code } = waiting(db, "cli");
@@ -530,7 +538,7 @@ describe("neo device", () => {
 		const { run, err } = await fixture();
 		expect(await run("device")).toBe(EXIT.usage);
 		expect(await run("device", "list", "now")).toBe(EXIT.usage);
-		expect(await run("device", "approve", "a", "b")).toBe(EXIT.usage);
+		expect(await run("device", "approve", "--button", "b")).toBe(EXIT.usage);
 		expect(await run("device", "revoke")).toBe(EXIT.usage);
 		expect(await run("device", "revoke", "a", "b")).toBe(EXIT.usage);
 		expect(await run("device", "wipe")).toBe(EXIT.usage);

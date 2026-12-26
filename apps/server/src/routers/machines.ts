@@ -805,6 +805,17 @@ export const machinesRouter = router({
 			}
 			// Its charts go with it (a machine made again with this UUID must not inherit them).
 			if (gone) ctx.services.vmMetrics?.forget(gone.id);
+			// Its access to Memory goes with it.
+			try {
+				if (gone) ctx.services.memory?.machines.forget(input.name);
+			} catch (error) {
+				machines.record(
+					input.name,
+					"warn",
+					"neo",
+					`The Memory access of ${input.name} could not be removed (${error instanceof Error ? error.name : "error"})`,
+				);
+			}
 			// So does its colour.
 			try {
 				if (gone) machines.forgetColor(gone.id);

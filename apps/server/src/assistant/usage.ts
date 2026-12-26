@@ -99,6 +99,14 @@ export function costMicros(model: string, usage: TokenUsage): number {
 	return Math.ceil(total / 1000);
 }
 
+/**
+ * The cost of one request of a Message Batch: half of `costMicros`, on every kind of token (Claude Platform docs, "Batch
+ * processing", read on 2026-12-25), rounded up.
+ */
+export function batchCostMicros(model: string, usage: TokenUsage): number {
+	return Math.ceil(costMicros(model, usage) / 2);
+}
+
 const count = (value: unknown): number =>
 	typeof value === "number" && Number.isFinite(value) && value > 0
 		? Math.floor(value)
@@ -277,7 +285,21 @@ export interface UsageWarning {
 	limitMicros: number;
 }
 
+export type UsageSource = "chat" | "maintenance" | "memory" | "pages";
+
+/** A call written down before it went: counted at its worst until its answer says what it took. */
+export interface Reserved {
+	settle(usage: TokenUsage): void;
+	/** Nothing is billed for it. */
+	drop(): void;
+}
+
 export interface Usage {
+	/**
+	 * Stores the row of one of Memory's calls before it goes, at the most it can cost: a call that breaks off, also with
+	 * neod itself, stays counted. Throws where nothing can be written; the call then must not go.
+	 */
+	reserveMemory(model: string, worst: TokenUsage): Reserved;
 	/**
 	 * Stores one usage row for a model call and adds its cost to the chat's `cost_micros`, in one transaction. An unknown model
 	 * is refused and nothing is written. Returns the call's cost and the new chat and month totals.
@@ -298,10 +320,25 @@ export interface Usage {
 		webSearches: number,
 		runId?: string | null,
 	): { costMicros: number };
+	/** Stores the usage row of one of Memory's calls (`source` `memory`, no chat) and returns its cost. */
+	recordMemory(
+		model: string,
+		usage: TokenUsage,
+		runId?: string | null,
+	): { costMicros: number };
+	/**
+	 * Stores the usage row of one request of a batch that wrote Memory's pages (`source` `pages`, no chat) and returns its
+	 * cost, at the batch price.
+	 */
+	recordPages(
+		model: string,
+		usage: TokenUsage,
+		runId: string,
+	): { costMicros: number };
 	/** What the month so far (UTC) has cost, over every chat and every source. */
 	monthMicros(): number;
-	/** What the month so far (UTC) has cost for one source (`chat` or `maintenance`). */
-	sourceMonthMicros(source: "chat" | "maintenance"): number;
+	/** What the month so far (UTC) has cost for one source (`chat`, `maintenance`, `memory` or `pages`). */
+	sourceMonthMicros(source: UsageSource): number;
 	/** What one chat has cost; 0 for an unknown chat. */
 	chatMicros(chatId: string): number;
 	/** The limits that are reached, for the chat (when given) and the month. Advice only: nothing is ever blocked. */
@@ -328,7 +365,7 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 			.from(assistantUsage)
 			.where(gte(assistantUsage.createdAt, monthStart(clock())))
 			.get()?.total ?? 0;
-	const sourceMonthMicros = (source: "chat" | "maintenance"): number =>
+	const sourceMonthMicros = (source: UsageSource): number =>
 		db
 			.select({
 				total: sql<number>`coalesce(sum(${assistantUsage.costMicros}), 0)`,
@@ -341,28 +378,69 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 				),
 			)
 			.get()?.total ?? 0;
+	/** The row of a call that belongs to no chat. */
+	const alone = (
+		source: Exclude<UsageSource, "chat">,
+		model: string,
+		usage: TokenUsage,
+		cost: number,
+		runId: string | null,
+		id: string = randomUUID(),
+	) => {
+		db.insert(assistantUsage)
+			.values({
+				id,
+				chatId: null,
+				runId,
+				model,
+				inputTokens: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cacheWriteTokens:
+					usage.cacheWriteTokens + (usage.cacheWrite1hTokens ?? 0),
+				cacheReadTokens: usage.cacheReadTokens,
+				costMicros: cost,
+				source,
+				createdAt: clock(),
+			})
+			.run();
+		return { costMicros: cost };
+	};
 	return {
+		reserveMemory(model, worst) {
+			const id = randomUUID();
+			alone("memory", model, worst, costMicros(model, worst), null, id);
+			const row = eq(assistantUsage.id, id);
+			return {
+				settle(usage) {
+					db.update(assistantUsage)
+						.set({
+							inputTokens: usage.inputTokens,
+							outputTokens: usage.outputTokens,
+							cacheWriteTokens:
+								usage.cacheWriteTokens + (usage.cacheWrite1hTokens ?? 0),
+							cacheReadTokens: usage.cacheReadTokens,
+							costMicros: costMicros(model, usage),
+						})
+						.where(row)
+						.run();
+				},
+				drop() {
+					db.delete(assistantUsage).where(row).run();
+				},
+			};
+		},
 		recordMaintenance(model, usage, webSearches, runId = null) {
 			const cost =
 				costMicros(model, usage) +
 				Math.max(0, Math.floor(webSearches)) * WEB_SEARCH_PRICE_MICROS;
-			db.insert(assistantUsage)
-				.values({
-					id: randomUUID(),
-					chatId: null,
-					runId,
-					model,
-					inputTokens: usage.inputTokens,
-					outputTokens: usage.outputTokens,
-					cacheWriteTokens:
-						usage.cacheWriteTokens + (usage.cacheWrite1hTokens ?? 0),
-					cacheReadTokens: usage.cacheReadTokens,
-					costMicros: cost,
-					source: "maintenance",
-					createdAt: clock(),
-				})
-				.run();
-			return { costMicros: cost };
+			return alone("maintenance", model, usage, cost, runId);
+		},
+		recordMemory(model, usage, runId = null) {
+			const cost = costMicros(model, usage);
+			return alone("memory", model, usage, cost, runId);
+		},
+		recordPages(model, usage, runId) {
+			return alone("pages", model, usage, batchCostMicros(model, usage), runId);
 		},
 		sourceMonthMicros,
 		record(chatId, model, usage, runId = null) {

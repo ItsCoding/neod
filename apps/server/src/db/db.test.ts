@@ -3,6 +3,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -34,6 +35,11 @@ function freshDb() {
 const KEEP_SINCE = {
 	key: "backup.keep-since",
 	value: expect.stringMatching(/^\d{13}$/),
+	updated_at: expect.any(Number),
+};
+const DEVICES_NOTE = {
+	key: "signin.devicesNote",
+	value: "true",
 	updated_at: expect.any(Number),
 };
 
@@ -252,6 +258,19 @@ describe("migration journal", () => {
 			const before = journal.entries[i - 1];
 			if (before) expect(entry.when, entry.tag).toBeGreaterThan(before.when);
 		}
+	});
+
+	test("0145 to 0149 stay unused: the journal went from 0144 to Memory's 0150, and one added between would never run there", () => {
+		const taken = readdirSync(new URL("../../drizzle", import.meta.url)).filter(
+			(name) => /^014[5-9]_/.test(name),
+		);
+		expect(taken).toEqual([]);
+		expect(
+			readFileSync(
+				new URL("../../../../docs/contributing.md", import.meta.url),
+				"utf8",
+			),
+		).toContain("The numbers 0145 to 0149");
 	});
 });
 
@@ -1312,7 +1331,8 @@ describe("upgrade from a phase 2 database (final review I-2)", () => {
 		for (const [table, { columns, rows: kept }] of before) {
 			expect(kept.length, table).toBeGreaterThan(0);
 			expect(dump(table, columns), table).toEqual(
-				table === "setting" ? [...kept, KEEP_SINCE] : kept,
+				// an owner from before is told once that the home network takes approvals from devices
+				table === "setting" ? [...kept, KEEP_SINCE, DEVICES_NOTE] : kept,
 			);
 		}
 		// The new tables exist, empty, next to the old ones.
