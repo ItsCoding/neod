@@ -30,8 +30,11 @@ migrations only go forward.
 ## A release or a beta
 
 1. Set `package.json` (root) to the target `X.Y.Z`. For a release write `docs/releases/X.Y.Z.md` (see [`docs/releases/README.md`](releases/README.md):
-   Markdown with an optional front matter `security: true|false` and `minFrom: X.Y.Z`). A beta uses that file when it exists,
-   otherwise the note "Pre-release of X.Y.Z from <commit>".
+   Markdown with an optional front matter `security: true|false` and `minFrom: X.Y.Z`, at most 16 KiB of text after it). For a
+   beta write `docs/releases/X.Y.Z-beta.N.md`; without it the beta takes `docs/releases/X.Y.Z.md`, or else only the note
+   "Pre-release of X.Y.Z from <commit>", and the run warns about the missing file. A `security` or `minFrom` that the beta's file
+   does not hold is taken from `docs/releases/X.Y.Z.md` when that exists (the build log says which file gave which value). The
+   text goes into the signed manifest, and the GitHub release is made from it.
 2. Merge to `main` and wait for the full run (`real-host.yml`) to finish with success on that commit (a merge repeats no test that already passed on the same commit; see `docs/contributing.md`).
 3. Push the tag: `git tag vX.Y.Z` (or `vX.Y.Z-beta.1`, `-rc.1`, `-alpha.1`), `git push origin vX.Y.Z`.
 4. The workflow `release.yml` checks the tag, builds, and then **waits for your approval** of the environment `release` (Actions, the

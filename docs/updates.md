@@ -16,6 +16,28 @@ A nightly build is named after the release it comes before, for example `0.1.1-n
 `0.1.1-beta.N` (they are lower), only a `0.1.1-rc.N` or the release itself. After a switch from Nightly to Beta the host stays on
 the nightly it runs until a release candidate or the release comes; the page says so ("behind") instead of offering a lower build.
 
+## Skipping versions
+
+You may skip versions: the newest build is offered, and it brings every earlier change of the database. (A release can ask for a
+newer one first; then the page offers that one, and the newest after it.) The page shows the notes of the offered build and,
+under **Also new since your version**, those of each release of your channel in between, newest first; one that fixes security
+problems is marked **Security fixes**. The offer is shown first and these notes a moment later. They are checked like the
+offered build's: what cannot be checked is listed as such, without notes, day or mark. What did not arrive is asked for again at
+the next look.
+
+The limits of that list:
+
+- at most 20 versions; of the nightly builds only the newest three, with a count of the others (GitHub keeps only the newest few
+  nightlies, so older ones are not counted);
+- at most 8 KiB of one release's notes (a longer one is cut, and the page says so) and 48 KiB for all of them together (after
+  that a version is listed with "Its notes are not shown here");
+- only GitHub's newest 30 releases are read; when they do not reach back to your version, the page says there may be older ones;
+- at most 20 seconds for loading them.
+
+neod asks GitHub for these files whatever version you run, up to date or far behind, so GitHub cannot read your version from
+which files are asked for, as long as the newest build can be installed over it. It does see your address, the architecture and
+your channel (see `docs/outside-connections.md`).
+
 ## How keys work
 
 neod installs only a build that is signed with a key this host trusts. There is no way to install an unsigned build, and no

@@ -1,11 +1,22 @@
 # Release notes
 
-One file per release or pre-release target: `docs/releases/<X.Y.Z>.md`. The release workflow refuses a `vX.Y.Z` tag without it.
-A beta (`vX.Y.Z-beta.N`, `-rc.N`, `-alpha.N`) uses the file of its `X.Y.Z` when it exists; otherwise the workflow writes the note
-"Pre-release of X.Y.Z from <commit>". Nightlies get a generated plain-text list of the commit subjects since the previous nightly.
+Which file the release workflow takes for a tag:
 
-The file is Markdown. It becomes the `notes` field of the signed manifest, so it is shown in neod's update screen, signed, and may
-be at most 16 KiB. Write what changed for the person who runs the panel, not a commit list.
+| Tag | Notes |
+|---|---|
+| a release, `vX.Y.Z` | `docs/releases/X.Y.Z.md`. The workflow refuses the tag without it |
+| a beta, `vX.Y.Z-beta.N` (also `-rc.N`, `-alpha.N`) | `docs/releases/X.Y.Z-beta.N.md` (the full version) when it exists, else `docs/releases/X.Y.Z.md`, else the generated line "Pre-release of X.Y.Z from <commit>". Without its own file the run shows a warning with the missing path; it does not fail |
+| a nightly | neither: a generated plain-text list of the commit subjects since the previous nightly |
+
+Give each beta its own file and write in it what is new since the beta before it: someone who updates over several versions sees
+the notes of each of them. `security` and `minFrom` (see below) may stay in `X.Y.Z.md`: a key that the beta's own front matter
+does not hold is taken from there, one that it holds wins, and the step "Write the manifest" prints which file gave which
+value.
+
+The file is Markdown. It becomes the `notes` field of the signed manifest, so it is shown in neod's update screen, signed, and the
+same text is the description of the GitHub release (nothing to edit there afterwards). It may be at most 16 KiB (16384 bytes,
+without the front matter); a longer one stops the build. Of a skipped version the update screen shows at most 8 KiB. Write what
+changed for the person who runs the panel, not a commit list.
 
 ## Front matter
 
