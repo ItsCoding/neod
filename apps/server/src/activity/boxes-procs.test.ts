@@ -6,12 +6,26 @@ import type {
 	ProcSampleResult,
 } from "@neo/shared";
 import { NeoError, PROCESS_HISTORY_KEEP_MS } from "@neo/shared";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import type { Timers } from "../metrics/service.js";
 import { BoxActivity } from "./boxes.js";
 import { historyTimeline, historyTop } from "./procs/history-query.js";
+import type * as recorder from "./procs/recorder.js";
+
+/** What every recorder of this file was made with. */
+const made = vi.hoisted(() => [] as unknown[]);
+vi.mock("./procs/recorder.js", async (load) => {
+	const real = await load<typeof recorder>();
+	class Recorder extends real.ProcessRecorder {
+		constructor(deps: ConstructorParameters<typeof real.ProcessRecorder>[0]) {
+			super(deps);
+			made.push(deps);
+		}
+	}
+	return { ...real, ProcessRecorder: Recorder };
+});
 
 // The processes of a second box: the panel's own sampler and recorder over what the box's helper says, into the box's own
 // tables.
@@ -427,6 +441,56 @@ describe("the processes of a second box", () => {
 		const last = h.events.at(-1);
 		expect(last).toMatchObject({ totalProcesses: 6000, truncated: true });
 		stop();
+		h.activity.stop();
+	});
+
+	// What a box says its processes are is its own choice, so what is kept of them has a limit of its own, far below this
+	// server's: a minute adds up 8,000 and as many are remembered.
+	test("a box that names new processes without end has 8,000 of a minute added up", async () => {
+		const h = harness();
+		let looks = 0;
+		h.state.answer = () => {
+			looks += 1;
+			const one = sample(h.state.seconds, []);
+			return {
+				...one,
+				totalProcesses: 4000,
+				// only ever processes not seen before, each of which has read 1 MiB
+				processes: Array.from({ length: 4000 }, (_, i) => ({
+					...one.processes[0],
+					pid: looks * 10_000 + i,
+					startTime: looks * 10_000 + i,
+					name: "crowd",
+					io: { readBytes: MIB, writeBytes: 0 },
+				})),
+				details: [],
+			};
+		};
+		h.activity.start();
+		for (let i = 0; i < 8; i++) await h.look();
+		const read = h.db.$client
+			.prepare(
+				"select sum(read_bytes) from process_box_minute where minute = (select min(minute) from process_box_minute)",
+			)
+			.pluck()
+			.get() as number;
+		// the minute saw five looks and more of 4,000 new processes each; it adds up 8,000 of them
+		expect(read).toBeGreaterThan(0);
+		expect(read).toBeLessThanOrEqual(8000 * MIB);
+		h.activity.stop();
+	});
+
+	// How many are remembered from one minute to the next shows in nothing but memory, so what the recorder is made with
+	// is looked at itself; what it does with the number is in recorder.test.ts.
+	test("a box's recorder is made with the box's limits", () => {
+		made.length = 0;
+		const h = harness();
+		h.activity.start();
+		expect(made).toHaveLength(1);
+		expect(made[0]).toMatchObject({
+			maxRemembered: 8000,
+			maxPerMinute: 8000,
+		});
 		h.activity.stop();
 	});
 
