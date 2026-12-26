@@ -257,8 +257,10 @@ export class BoxActivity {
 		if (!may) return;
 		try {
 			pruneBoxHistories({ db: this.#deps.db }, may.now, may);
-			pruneBoxActivity(this.#deps.db, may.now);
+			pruneBoxActivity(this.#deps.db, may.now, failed);
 		} catch {
+			failed();
+		const failed = () =>
 			this.#deps.onError(new Error("the history of a box was not pruned"));
 		}
 	}

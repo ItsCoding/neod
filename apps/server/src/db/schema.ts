@@ -1328,6 +1328,7 @@ export const activityBoxSample = sqliteTable(
 			table.ts,
 		),
 		index("activity_box_sample_tier_ts_idx").on(table.tier, table.ts),
+		index("activity_box_sample_box_ts_idx").on(table.box, table.ts),
 	],
 );
 

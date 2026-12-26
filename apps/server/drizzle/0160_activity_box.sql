@@ -21,6 +21,9 @@ CREATE INDEX IF NOT EXISTS `activity_box_sample_series_idx` ON `activity_box_sam
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `activity_box_sample_tier_ts_idx` ON `activity_box_sample` (`tier`, `ts`);
 --> statement-breakpoint
+-- when a box was last saved is asked for at every look at Home: one step, not the box's whole history
+CREATE INDEX IF NOT EXISTS `activity_box_sample_box_ts_idx` ON `activity_box_sample` (`box`, `ts`);
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `activity_box_metric` (
 	`box` text NOT NULL,
 	`series` text NOT NULL,

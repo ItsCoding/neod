@@ -1,9 +1,12 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ActivityRow, BoxId } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { MetricStore } from "./metric-store.js";
-import { ActivityStore, forgetBoxActivity } from "./store.js";
+import { ActivityStore, forgetBoxActivity, pruneBoxActivity } from "./store.js";
 
 // The same stores over the tables of a second box: nothing of one computer is ever read or removed for another.
 
@@ -30,6 +33,56 @@ const row = (cpuPct: number): ActivityRow => ({
 	totalBytes: 100,
 	pids: null,
 	state: null,
+});
+
+// Home, the box list and the glance ask for it, each time they are asked themselves.
+describe("when a box was last saved", () => {
+	test("is found by one step in an index, however long its history is", () => {
+		const { db, samples } = setup();
+		const query = samples(A).newestAtQuery().toSQL();
+		const plan = db.$client
+			.prepare(`explain query plan ${query.sql}`)
+			.all(...query.params) as { detail: string }[];
+		expect(plan.map((p) => p.detail)).toEqual([
+			"SEARCH activity_box_sample USING COVERING INDEX activity_box_sample_box_ts_idx (box=?)",
+		]);
+	});
+});
+
+// The hourly ageing shares the database with everything else.
+describe("ageing a box's history while the database is busy", () => {
+	test("is left for the next hour, without waiting", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-"));
+		const path = join(dir, "neo.db");
+		const db = openDb(path);
+		const other = openDb(path);
+		try {
+			runMigrations(db);
+			db.$client.exec(
+				`insert into activity_box_sample (box, ts, tier, kind, key) values ('${A}', 1, 'm1', 'host', 'host')`,
+			);
+			other.$client.exec("begin immediate");
+			const errors: unknown[] = [];
+			const from = performance.now();
+			pruneBoxActivity(db, T0, (e) => errors.push(e));
+			// the busy timeout is 5 s: nothing waited for it, and it is back afterwards
+			expect(performance.now() - from).toBeLessThan(1000);
+			expect(db.$client.pragma("busy_timeout", { simple: true })).toBe(5000);
+			expect(errors).toEqual([]);
+			other.$client.exec("commit");
+			pruneBoxActivity(db, T0, (e) => errors.push(e));
+			expect(
+				db.$client
+					.prepare("select count(*) from activity_box_sample")
+					.pluck()
+					.get(),
+			).toBe(0);
+		} finally {
+			other.$client.close();
+			db.$client.close();
+			rmSync(dir, { recursive: true });
+		}
+	});
 });
 
 function setup() {

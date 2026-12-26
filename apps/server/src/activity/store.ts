@@ -278,13 +278,15 @@ export class ActivityStore {
 
 	/** When the newest row was written; null with none. */
 	newestAt(): number | null {
-		return (
-			this.#db
-				.select({ at: sql<number | null>`max(${this.#table.ts})` })
-				.from(this.#table)
-				.where(this.#mine)
-				.get()?.at ?? null
-		);
+		return this.newestAtQuery().get()?.at ?? null;
+	}
+
+	/** The query of `newestAt`, for a test of how the database answers it. */
+	newestAtQuery() {
+		return this.#db
+			.select({ at: sql<number | null>`max(${this.#table.ts})` })
+			.from(this.#table)
+			.where(this.#mine);
 	}
 
 	/** The file systems of the newest saved round: what a box that is away said last. */
@@ -403,30 +405,44 @@ export class ActivityStore {
 export const SERIES_LIMIT = 200;
 
 /**
- * Old Activity history of every box. The stores drop it when they save, and a box that stays away saves nothing.
+ * Old Activity history of every box. The stores drop it when they save, and a box that stays away saves nothing. A busy
+ * database is not waited for: the next hour does it.
  */
-export function pruneBoxActivity(db: Db, now: number): void {
-	db.transaction((tx) => {
-		for (const tier of TIER_NAMES) {
-			const since = keepSince(tier, now);
-			tx.delete(activityBoxSample)
-				.where(
-					and(
-						eq(activityBoxSample.tier, tier),
-						lt(activityBoxSample.ts, since),
-					),
-				)
-				.run();
-			tx.delete(activityBoxMetric)
-				.where(
-					and(
-						eq(activityBoxMetric.tier, tier),
-						lt(activityBoxMetric.at, since),
-					),
-				)
-				.run();
-		}
-	});
+export function pruneBoxActivity(
+	db: Db,
+	now: number,
+	onError: (error: unknown) => void,
+): void {
+	writeWithoutWaiting(
+		db,
+		() => {
+			db.transaction(
+				(tx) => {
+					for (const tier of TIER_NAMES) {
+						const since = keepSince(tier, now);
+						tx.delete(activityBoxSample)
+							.where(
+								and(
+									eq(activityBoxSample.tier, tier),
+									lt(activityBoxSample.ts, since),
+								),
+							)
+							.run();
+						tx.delete(activityBoxMetric)
+							.where(
+								and(
+									eq(activityBoxMetric.tier, tier),
+									lt(activityBoxMetric.at, since),
+								),
+							)
+							.run();
+					}
+				},
+				{ behavior: "immediate" },
+			);
+		},
+		{ onBusy: () => {}, onError },
+	);
 }
 
 /** Removes everything saved about a box: it was removed. One transaction, so half a history is never left. */
