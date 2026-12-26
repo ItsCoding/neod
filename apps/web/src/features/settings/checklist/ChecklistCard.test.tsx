@@ -1,3 +1,4 @@
+import { NOTIFICATION_EVENTS } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -6,7 +7,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -108,6 +115,37 @@ describe("Finish setting up", () => {
 		expect(
 			await region.findByText("The place for backups is not ready"),
 		).toBeTruthy();
+	});
+
+	it("counts machines in a plain folder, and asks for the items only then", async () => {
+		renderWith(ChecklistCard);
+		await (await card()).findByText("The place for backups is not ready");
+		expect(api.backups.items.list.query).not.toHaveBeenCalled();
+		cleanup();
+		api.backups.items.summary.query.mockResolvedValue({
+			repository: { state: "no-share", share: null, lastCheckOk: null },
+			counts: { protected: 1, incomplete: 0 },
+		});
+		api.backups.items.list.query.mockResolvedValue([
+			{ kind: "machine", state: "protected", target: { mount: "nas" } },
+		]);
+		renderWith(ChecklistCard);
+		const region = await card();
+		// done, and an optional step that is done leaves the list
+		await waitFor(() => expect(region.queryByText("Backups")).toBeNull());
+		expect(region.getByText("Public addresses (Cloudflare)")).toBeTruthy();
+		expect(api.backups.items.list.query).toHaveBeenCalled();
+	});
+
+	it("says that every alert is switched off, whatever else is set up", async () => {
+		api.notifications.get.query.mockResolvedValue({
+			smtp: { user: "", passwordSet: false },
+			events: Object.fromEntries(NOTIFICATION_EVENTS.map((e) => [e, false])),
+			push: { devices: [], reachable: 1 },
+		});
+		renderWith(ChecklistCard);
+		const region = await card();
+		expect(await region.findByText("Every alert is switched off")).toBeTruthy();
 	});
 
 	it("says Could not check where an answer is missing, and does not call it done", async () => {

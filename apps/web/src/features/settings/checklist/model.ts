@@ -2,6 +2,8 @@ import {
 	CHECKLIST_ITEMS,
 	type ChecklistId,
 	type ChecklistTier,
+	NOTIFICATION_GROUPS,
+	type NotificationEvent,
 } from "@neo/shared";
 
 // "Finish setting up", as data: what each step is, and how the answers of the server read. Nothing here asks anything;
@@ -100,13 +102,35 @@ export function tailscaleFact(
 	});
 }
 
+/** Under which features the messages of a group can come. */
+const SENT_WITH: Record<keyof typeof NOTIFICATION_GROUPS, readonly string[]> = {
+	backups: ["settings.backups", "machines.backups", "docker.backups"],
+	claude: ["terminal"],
+	notes: ["notes"],
+};
+
+/** `features`: what this server has; a switch of something it has not sends nothing. */
 export function pushFact(
 	view: Read<{
 		smtp: { user: string; passwordSet: boolean } | null;
+		events: Partial<Record<NotificationEvent, boolean>>;
 		push: { reachable: number };
 	}>,
+	features?: readonly string[],
 ): Fact {
-	return fact(view, ({ smtp, push }) => {
+	return fact(view, ({ smtp, events, push }) => {
+		const sendable = (["backups", "claude", "notes"] as const)
+			.filter(
+				(group) =>
+					features === undefined ||
+					SENT_WITH[group].some((feature) => features.includes(feature)),
+			)
+			.flatMap((group) => NOTIFICATION_GROUPS[group]);
+		if (
+			sendable.length > 0 &&
+			sendable.every((event) => events[event] === false)
+		)
+			return { state: "todo", detail: "Every alert is switched off" };
 		// only what a message could go out on now
 		const devices = push.reachable;
 		const to =
@@ -165,41 +189,93 @@ export function nasFact(mounts: Mounts): Fact {
 	});
 }
 
-export function backupsFact(
-	summary: Read<{
-		repository: {
-			state: string;
-			share: string | null;
-			lastCheckOk: boolean | null;
-		};
-		counts: { protected: number; incomplete: number };
-	}>,
+type Summary = {
+	repository: {
+		state: string;
+		share: string | null;
+		lastCheckOk: boolean | null;
+	};
+	counts: { protected: number; incomplete: number };
+};
+
+// both states have a current backup of a thing that is switched on, and so has a schedule
+const isCurrent = (state: string) =>
+	state === "protected" || state === "incomplete";
+const currentOf = ({ counts }: Summary) => counts.protected + counts.incomplete;
+
+/** No repository was ever set up, and something is backed up: machines can go to a plain folder on a share then. */
+export const mayUseFolders = (summary: Summary): boolean =>
+	(summary.repository.state === "no-share" ||
+		summary.repository.state === "missing") &&
+	currentOf(summary) > 0;
+
+const NO_PLACE: Fact = {
+	state: "todo",
+	detail: "The place for backups is not ready",
+};
+const UNCHECKED: Fact = { state: "error" };
+
+/** Whether one of these shares is mounted now. "ready" or "current" is what neod stored; the share is what can be seen. */
+function onShare(
 	mounts: Mounts,
+	names: readonly (string | null)[],
+	then: () => Fact,
 ): Fact {
-	return fact(summary, ({ repository, counts }) => {
+	if (mounts === "off") return UNCHECKED;
+	return fact(mounts, (list) =>
+		list.some(
+			(m) =>
+				m.status.state === "mounted" &&
+				m.spec !== undefined &&
+				names.includes(m.spec.name),
+		)
+			? then()
+			: UNCHECKED,
+	);
+}
+
+const scheduled = (n: number, one: string, many: string): Fact =>
+	done(
+		n === 1
+			? `1 ${one} is backed up on a schedule`
+			: `${n} ${many} are backed up on a schedule`,
+	);
+
+export function backupsFact(
+	summary: Read<Summary>,
+	mounts: Mounts,
+	items: Read<
+		readonly {
+			kind: string;
+			state: string;
+			target?: { mount: string } | null;
+		}[]
+	>,
+): Fact {
+	return fact(summary, (data) => {
+		const { repository } = data;
+		if (mayUseFolders(data))
+			return fact(items, (list) => {
+				const folders = list.flatMap((item) =>
+					item.kind === "machine" && isCurrent(item.state) && item.target
+						? [item.target.mount]
+						: [],
+				);
+				if (folders.length === 0) return NO_PLACE;
+				return onShare(mounts, folders, () =>
+					scheduled(folders.length, "machine", "machines"),
+				);
+			});
 		if (repository.state !== "ready" || repository.lastCheckOk === false)
-			return { state: "todo", detail: "The place for backups is not ready" };
-		// both states have a current backup of a thing that is switched on, and so has a schedule
-		const things = counts.protected + counts.incomplete;
-		// "ready" is what neod stored. It is said here only where the share is there to be seen now.
-		const unchecked: Fact = { state: "error" };
-		if (mounts === "off") return unchecked;
-		return fact(mounts, (list) => {
-			const here = list.some(
-				(m) =>
-					m.spec?.name === repository.share && m.status.state === "mounted",
-			);
-			if (!here) return unchecked;
+			return NO_PLACE;
+		const things = currentOf(data);
+		return onShare(mounts, [repository.share], () => {
 			if (things === 0)
 				return {
 					state: "todo",
 					detail: "The place is ready, there is no current scheduled backup",
 				};
-			return done(
-				things === 1
-					? "1 thing is backed up on a schedule"
-					: `${things} things are backed up on a schedule`,
-			);
+			return scheduled(things, "thing", "things");
 		});
 	});
 }

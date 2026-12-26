@@ -10,6 +10,7 @@ import {
 	buildChecklist,
 	cloudflareFact,
 	type Item,
+	mayUseFolders,
 	namesFact,
 	nasFact,
 	progress,
@@ -137,17 +138,29 @@ export function useChecklist({ optional = false } = {}) {
 		wanted && optional,
 		"settings.backups",
 	);
+	// the items, only where the summary cannot say where the backups go: plain folders of machines
+	const folders = useSource(
+		["backups", "items", "list"],
+		() => trpcClient.backups.items.list.query(),
+		wanted &&
+			optional &&
+			backups !== "off" &&
+			backups.data !== undefined &&
+			mayUseFolders(backups.data),
+		"settings.backups",
+	);
+	const features = useFeatures();
 
 	const items = buildChecklist(
 		{
 			"security-updates": securityFact(apt, auto),
 			names: namesFact(gateway),
 			tailscale: tailscaleFact(tailscale),
-			push: pushFact(push),
+			push: pushFact(push, features),
 			"second-factor": secondFactorFact(totp, passkeys),
 			cloudflare: cloudflareFact(cloudflare),
 			nas: nasFact(mounts),
-			backups: backupsFact(backups, mounts),
+			backups: backupsFact(backups, mounts, folders),
 		},
 		state.data?.skipped ?? [],
 	);

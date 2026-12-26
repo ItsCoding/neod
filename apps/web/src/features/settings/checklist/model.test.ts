@@ -1,8 +1,13 @@
-import type { ChecklistId } from "@neo/shared";
-import { CHECKLIST_IDS, CHECKLIST_ITEMS } from "@neo/shared";
+import {
+	CHECKLIST_IDS,
+	CHECKLIST_ITEMS,
+	type ChecklistId,
+	NOTIFICATION_EVENTS,
+	type NotificationEvent,
+} from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import {
-	backupsFact,
+	backupsFact as backupsStep,
 	buildChecklist,
 	cloudflareFact,
 	type Fact,
@@ -107,6 +112,7 @@ describe("what is done is what was checked", () => {
 		) =>
 			got({
 				smtp,
+				events: switches(),
 				push: {
 					reachable,
 					devices: Array.from({ length: stored }, () => ({})),
@@ -133,6 +139,29 @@ describe("what is done is what was checked", () => {
 			detail: "E-mail is set up, push to 2 devices",
 		});
 		expect(pushFact(failed).state).toBe("error");
+	});
+
+	it("alerts: not done while every message is switched off", () => {
+		const view = (...on: NotificationEvent[]) =>
+			got({
+				smtp: { user: "", passwordSet: false },
+				events: switches(on),
+				push: { reachable: 1 },
+			});
+		const silent = { state: "todo", detail: "Every alert is switched off" };
+		expect(pushFact(view())).toEqual(silent);
+		expect(pushFact(view("backup.failed")).state).toBe("done");
+		// a switch of something this server does not have sends nothing
+		const features = ["settings", "settings.backups"];
+		expect(pushFact(view("claude.waiting"), features)).toEqual(silent);
+		expect(pushFact(view("notes.reminder"), features)).toEqual(silent);
+		expect(pushFact(view("backup.failed"), features).state).toBe("done");
+		expect(
+			pushFact(view("claude.waiting"), [...features, "terminal"]).state,
+		).toBe("done");
+		expect(pushFact(view("notes.reminder"), [...features, "notes"]).state).toBe(
+			"done",
+		);
 	});
 
 	it("second proof: an authenticator or a passkey that works", () => {
@@ -199,6 +228,10 @@ describe("what is done is what was checked", () => {
 		) => got({ repository: { state, share: "nas", lastCheckOk }, counts });
 		const shares = (state: string, name = "nas") =>
 			got([{ spec: { name }, status: { state } }]);
+		const backupsFact = (
+			of: Parameters<typeof backupsStep>[0],
+			mounts: Parameters<typeof backupsStep>[1],
+		) => backupsStep(of, mounts, got([]));
 		expect(backupsFact(summary("ready"), shares("mounted"))).toEqual({
 			state: "done",
 			detail: "1 thing is backed up on a schedule",
@@ -242,7 +275,72 @@ describe("what is done is what was checked", () => {
 			expect(backupsFact(summary(state), shares("mounted"))).toEqual(noPlace);
 		expect(backupsFact(off, shares("mounted")).state).toBe("unavailable");
 	});
+
+	it("backups: machines in a plain folder count, where their share is mounted now", () => {
+		const summary = (state: string, current = 1) =>
+			got({
+				repository: { state, share: null, lastCheckOk: null },
+				counts: { protected: current, incomplete: 0 },
+			});
+		const shares = (state: string) =>
+			got([{ spec: { name: "nas" }, status: { state } }]);
+		const machine = (state = "protected", kind = "machine") => ({
+			kind,
+			state,
+			target: { mount: "nas" },
+		});
+		const done = (detail: string) => ({ state: "done", detail });
+		const of = (
+			current: ReturnType<typeof summary>,
+			...list: Parameters<typeof machine>[]
+		) =>
+			backupsStep(
+				current,
+				shares("mounted"),
+				got(list.map((args) => machine(...args))),
+			);
+		for (const state of ["no-share", "missing"])
+			expect(of(summary(state), [])).toEqual(
+				done("1 machine is backed up on a schedule"),
+			);
+		expect(of(summary("no-share", 2), [], ["incomplete"], ["failed"])).toEqual(
+			done("2 machines are backed up on a schedule"),
+		);
+		// the share is not there to be seen
+		expect(
+			backupsStep(summary("no-share"), shares("unmounted"), got([machine()])),
+		).toEqual({ state: "error" });
+		expect(
+			backupsStep(summary("no-share"), shares("mounted"), waiting).state,
+		).toBe("loading");
+		const noPlace = {
+			state: "todo",
+			detail: "The place for backups is not ready",
+		};
+		// only a machine with a current backup and a share chosen is one of these
+		for (const other of [
+			machine("never"),
+			machine("protected", "icloud"),
+			{ kind: "machine", state: "protected", target: null },
+		])
+			expect(
+				backupsStep(summary("no-share"), shares("mounted"), got([other])),
+			).toEqual(noPlace);
+		// with nothing current there is nothing to ask the list for
+		expect(
+			backupsStep(summary("no-share", 0), shares("mounted"), waiting),
+		).toEqual(noPlace);
+		// a repository that was set up and cannot be reached is not replaced by a folder
+		expect(of(summary("unreachable"), [])).toEqual(noPlace);
+	});
 });
+
+/** Every message's switch: all on, or only the named ones. */
+function switches(on?: readonly NotificationEvent[]) {
+	return Object.fromEntries(
+		NOTIFICATION_EVENTS.map((e) => [e, on?.includes(e) ?? true]),
+	) as Record<NotificationEvent, boolean>;
+}
 
 const facts = (
 	over: Partial<Record<ChecklistId, Fact>> = {},

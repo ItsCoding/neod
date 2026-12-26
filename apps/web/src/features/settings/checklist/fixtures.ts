@@ -35,7 +35,7 @@ export function checklistApi() {
 		passkeys: { list: asked() },
 		cloudflare: { status: asked() },
 		storage: { mounts: { list: asked() } },
-		backups: { items: { summary: asked() } },
+		backups: { items: { summary: asked(), list: asked() } },
 	};
 }
 
@@ -90,6 +90,7 @@ export function serveChecklist(
 	});
 	answer(api.notifications.get.query, {
 		smtp: done ? { user: "", passwordSet: false } : null,
+		events: { "backup.failed": true },
 		push: { devices: [], reachable: 0 },
 	});
 	answer(api.totp.status.query, { enabled: true });
