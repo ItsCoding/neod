@@ -2,6 +2,7 @@ import { existsSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ComposeProject, DockerDriver } from "@neo/host";
+import { messageOf } from "../message-of.js";
 import type { StepSink } from "./apply.js";
 import { recoverApplyState } from "./apply-journal.js";
 import { assertProjectIsOwn } from "./box-checks.js";
@@ -37,9 +38,6 @@ export interface BoxRemoveEnv extends StepSink {
 
 const LABEL = "dev.neo.stack";
 const PROJECT = "com.docker.compose.project";
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** Returns what the owner is told about what stayed, or null. */
 export async function removeFromBox(

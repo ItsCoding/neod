@@ -23,6 +23,7 @@ import {
 import { MEDIA_ACTIVE, type MediaRow } from "../../media/store.js";
 import { type Verdict, verdictOf } from "../../media/tv-profile.js";
 import { checkOutput } from "../../media/verify.js";
+import { messageOf } from "../../message-of.js";
 import { defineJob } from "../service.js";
 
 // `media.tv-version`: one job runs the queue of a stack (docs/superpowers/specs/2026-11-27-tv-versions-design.md, "The conversion
@@ -37,9 +38,6 @@ export type MediaTvVersionParams = z.infer<typeof MediaTvVersionParams>;
 const LOG_LINES = 200;
 /** Free space a conversion needs, as a multiple of the movie's size. */
 const SPACE_FACTOR = { audio: 1.2, video: 2 } as const;
-
-const message = (e: unknown): string =>
-	e instanceof Error ? e.message : String(e);
 
 const GB = 1024 ** 3;
 const gb = (bytes: number) =>
@@ -252,7 +250,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 					try {
 						await assertNoLink(row.bindHost, row.relPath);
 					} catch (e) {
-						throw new RowFailure(`the movie cannot be used: ${message(e)}`);
+						throw new RowFailure(`the movie cannot be used: ${messageOf(e)}`);
 					}
 					const folderHost = dirname(srcPath);
 					const srcName = basename(row.relPath);
@@ -272,7 +270,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 							probe = await probeFile(base, row.bindHost, row.relPath);
 						} catch (e) {
 							throw new RowFailure(
-								`the movie changed and cannot be read: ${message(e)}`,
+								`the movie changed and cannot be read: ${messageOf(e)}`,
 							);
 						}
 						verdict = verdictOf(probe, undefined, srcName);
@@ -323,7 +321,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 						if (row.partJob && deps.isOwnConversionJob(row.partJob)) {
 							await runRm(cleanBase, folderHost, partName).catch((e) => {
 								throw new RowFailure(
-									`the .part file of an earlier attempt cannot be removed: ${message(e)}`,
+									`the .part file of an earlier attempt cannot be removed: ${messageOf(e)}`,
 								);
 							});
 						} else {
@@ -418,7 +416,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 					try {
 						out = await probeFile(base, folderHost, partName);
 					} catch (e) {
-						throw new RowFailure(`the result cannot be read: ${message(e)}`);
+						throw new RowFailure(`the result cannot be read: ${messageOf(e)}`);
 					}
 					const verified = checkOutput(probe, out, verdict);
 					if (!verified.ok)
@@ -430,7 +428,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 						await runMv(base, folderHost, partName, target);
 					} catch (e) {
 						throw new RowFailure(
-							`the result could not be renamed: ${message(e)}`,
+							`the result could not be renamed: ${messageOf(e)}`,
 						);
 					}
 					if ((await exists(partPath)) || !(await exists(targetPath)))
@@ -456,7 +454,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 							await runRm(cleanBase, folderHost, partName);
 						return true;
 					} catch (e) {
-						ctx.log(`${partName}: not removed (${message(e)})`);
+						ctx.log(`${partName}: not removed (${messageOf(e)})`);
 						return false;
 					}
 				};
@@ -489,7 +487,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 							});
 							break;
 						}
-						const reason = e instanceof RowFailure ? e.message : message(e);
+						const reason = e instanceof RowFailure ? e.message : messageOf(e);
 						deps.store.update(row.id, {
 							status: "failed",
 							progress: null,
@@ -510,7 +508,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 				// they go back to "needs" with the reason, and nothing restarts the queue (wiring.ts).
 				deps.store.resetActive(
 					stack,
-					`The conversion could not run: ${message(e)}`,
+					`The conversion could not run: ${messageOf(e)}`,
 				);
 				throw e;
 			} finally {

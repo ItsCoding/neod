@@ -18,6 +18,7 @@ import { publicHostname } from "../db/schema.js";
 import { Registries, registryLogins } from "../docker/registries.js";
 import type { StackDeployParams } from "../jobs/kinds/stack-deploy.js";
 import type { ValueRedactor } from "../jobs/redact.js";
+import { messageOf } from "../message-of.js";
 import { publishedServices } from "../publishing/routes.js";
 import {
 	frozenModel,
@@ -89,9 +90,6 @@ import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
 const AUTO_TRIGGERS = ["webhook", "poll", "image-update"];
 const MAX_NOTE = 500;
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /**
  * What the log says when a deploy stops for the owner: that nothing was started, what the stack asks for (the title of

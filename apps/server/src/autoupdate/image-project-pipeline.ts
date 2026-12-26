@@ -1,5 +1,6 @@
 import { isLocalImageRef } from "@neo/shared";
 import type { WaitResult } from "../jobs/wait.js";
+import { messageOf } from "../message-of.js";
 import type { Pipeline } from "./service.js";
 
 // The run of an image project (spec 3.7): when the base image of its Dockerfile has an update, pull it and build the
@@ -50,9 +51,6 @@ class Cancelled extends Error {
 		super("Cancelled");
 	}
 }
-
-const messageOf = (e: unknown): string =>
-	e instanceof Error ? e.message : String(e);
 
 export function createImageProjectPipeline(
 	d: ImageProjectPipelineDeps,

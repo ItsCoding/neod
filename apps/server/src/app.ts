@@ -853,6 +853,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined);
 	app.addHook("onReady", async () => backups?.start());
+	// before any onClose hook: those run last-registered first, and a layer must not start merging while they run
+	app.addHook("preClose", async () => backups?.stopMerging());
 	app.addHook("onClose", async () => backups?.stop());
 	// One scheduler for every kind of backup (machines now, stacks in phase 3); a share is in use shortly before a backup is due.
 	const backupScheduler =

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { createRealDocker, type DockerDriver, type WallState } from "@neo/host";
 import { escapeUnsafeNameChars, StackSource } from "@neo/shared";
 import Database from "better-sqlite3";
+import { messageOf } from "../message-of.js";
 import type { StackRoots } from "../stacks/layout.js";
 import { checkStacks, type WallStack } from "../stacks/wall-check.js";
 import { wallOptions } from "../stacks/wall-options.js";
@@ -48,9 +49,6 @@ function stacksOf(path: string): WallStack[] {
 
 const answer = (state: WallState): string =>
 	state.on ? "yes" : `no: ${wallReason(state.why)}`;
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 export async function wallCheck(
 	env: NodeJS.ProcessEnv,

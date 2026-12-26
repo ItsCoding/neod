@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import type { DiskStore } from "../../disk/store.js";
+import { messageOf } from "../../message-of.js";
 import { defineJob } from "../service.js";
 
 // The Disk app's scan (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): one job at a time, one `disk.scan` call of the
@@ -41,9 +42,6 @@ export interface DiskScanJobDeps {
 	/** The bytes a local file system uses (what the walk is measured against); null when unknown. Failures are treated as unknown. */
 	usedBytes?: (root: string) => Promise<number | null>;
 }
-
-const message = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** The walk is shown as at most this fraction of its root until it is done (it counts disk use, the file system's figure also holds its own overhead). */
 const MAX_FRACTION = 0.99;
@@ -143,7 +141,7 @@ export function createDiskScanJob(getDeps: () => DiskScanJobDeps) {
 					deps.store.prune(root);
 					await deps.afterScan?.(root).catch((error: unknown) => {
 						ctx.log(
-							`The Home warnings could not be refreshed: ${message(error)}`,
+							`The Home warnings could not be refreshed: ${messageOf(error)}`,
 						);
 					});
 				} catch (error) {
@@ -154,10 +152,10 @@ export function createDiskScanJob(getDeps: () => DiskScanJobDeps) {
 						ctx.log(`${root}: stopped`);
 						break;
 					}
-					deps.store.fail(id, message(error));
-					failures.push(message(error));
+					deps.store.fail(id, messageOf(error));
+					failures.push(messageOf(error));
 					ctx.step(i, "failed");
-					ctx.log(`${root}: ${message(error)}`);
+					ctx.log(`${root}: ${messageOf(error)}`);
 					// A failed row has no tree; prune keeps only a few of them, so weeks of failures stay small.
 					deps.store.prune(root);
 				}

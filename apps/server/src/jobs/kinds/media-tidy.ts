@@ -12,6 +12,7 @@ import {
 	runRmdir,
 } from "../../media/run.js";
 import { MEDIA_ACTIVE } from "../../media/store.js";
+import { messageOf } from "../../message-of.js";
 import { defineJob } from "../service.js";
 
 // `media.tidy`: "Move into own folder" for a selection of loose movies (docs/superpowers/specs/2026-11-27-tv-versions-design.md,
@@ -25,9 +26,6 @@ export const MediaTidyParams = z.strictObject({
 	items: z.array(z.string().min(1).max(64)).min(1).max(200),
 });
 export type MediaTidyParams = z.infer<typeof MediaTidyParams>;
-
-const message = (e: unknown): string =>
-	e instanceof Error ? e.message : String(e);
 
 async function exists(path: string): Promise<boolean> {
 	try {
@@ -131,15 +129,15 @@ export function createMediaTidyJob(getDeps: () => MediaDeps) {
 							if (await exists(join(dirHost, m.to)))
 								throw new Error("still there");
 						} catch (u) {
-							problems.push(`${m.from}: ${message(u)}`);
+							problems.push(`${m.from}: ${messageOf(u)}`);
 						}
 					}
 					if (madeDir && problems.length === 0)
 						await runRmdir(undoBase, dirHost, plan.targetDir).catch((u) =>
-							problems.push(`${plan.targetDir}: ${message(u)}`),
+							problems.push(`${plan.targetDir}: ${messageOf(u)}`),
 						);
 					refuse(
-						`${message(e)}${problems.length ? `; not moved back: ${problems.join("; ")}` : "; everything was moved back"}`,
+						`${messageOf(e)}${problems.length ? `; not moved back: ${problems.join("; ")}` : "; everything was moved back"}`,
 					);
 					continue;
 				}
