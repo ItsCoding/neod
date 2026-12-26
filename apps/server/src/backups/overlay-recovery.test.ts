@@ -23,6 +23,7 @@ function world(
 		says?: () => "data" | "used" | "busy" | "empty";
 		/** What a merge changes in the pool. */
 		onEnd?: () => void;
+		stopping?: () => boolean;
 	} = {},
 ) {
 	const calls: string[] = [];
@@ -56,6 +57,7 @@ function world(
 			return () => calls.push(`release ${machine}`);
 		},
 		log: () => {},
+		...(opts.stopping ? { stopping: opts.stopping } : {}),
 	};
 	return {
 		calls,
@@ -66,6 +68,31 @@ function world(
 }
 
 describe("recoverBackupOverlays", () => {
+	test("once neod is stopping, no further merge or removal is started", async () => {
+		let stopping = false;
+		const w = world(
+			[
+				layer("web", "aaaaaaaaaaaa"),
+				layer("db", "bbbbbbbbbbbb"),
+				layer(null, "cccccccccccc"),
+			],
+			{
+				stopping: () => stopping,
+				onEnd: () => {
+					stopping = true;
+				},
+			},
+		);
+		const out = await w.run();
+		// the merge that was running is finished with; the next start does the rest
+		expect(out.merged).toEqual(["web"]);
+		expect(w.calls).toEqual([
+			"hold web",
+			"end web aaaaaaaaaaaa",
+			"release web",
+		]);
+	});
+
 	test("the layer of a job that still runs is left alone", async () => {
 		for (const state of ["queued", "running"]) {
 			const w = world(

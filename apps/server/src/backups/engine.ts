@@ -274,6 +274,8 @@ export class BackupService {
 	/** Why the last look for layers that were left behind failed (on Home), per computer. */
 	private readonly layersUnknown = new Map<BoxId, string>();
 	private retryLayers: ReturnType<typeof setTimeout> | undefined;
+	/** neod is shutting down: no merge of a layer is started any more (`stopMerging`). */
+	private stopping = false;
 	/** Computers that said `resync` and whose layers were not looked at since. */
 	private readonly justBack = new Set<BoxId>();
 
@@ -346,6 +348,7 @@ export class BackupService {
 
 	/** Takes up the rows of backups whose job ended while neo was down, and sweeps scratch volumes (after jobs.startup). */
 	async start(): Promise<void> {
+		this.stopping = false;
 		await this.reconcile().catch(
 			this.err("backup rows could not be reconciled"),
 		);
@@ -372,7 +375,16 @@ export class BackupService {
 			});
 	}
 
+	/**
+	 * The first thing of a shutdown, before anything is taken down: a merge that would start now would be cut, or still run when
+	 * libvirt-guests saves the machines. The next start does it.
+	 */
+	stopMerging(): void {
+		this.stopping = true;
+	}
+
 	stop(): void {
+		this.stopMerging();
 		if (this.timer) clearInterval(this.timer);
 		if (this.retryLayers) clearTimeout(this.retryLayers);
 		this.unwatch?.();
@@ -431,6 +443,7 @@ export class BackupService {
 	 * box. Never throws. `back`: a computer said `resync`.
 	 */
 	recoverOverlays({ back = false } = {}): Promise<void> {
+		if (this.stopping) return Promise.resolve();
 		const driver = this.deps.machines.driver;
 		const boxes: BoxId[] = [
 			"local",
@@ -465,7 +478,7 @@ export class BackupService {
 				do {
 					state.again = false;
 					await this.recoverOnce(box);
-				} while (state.again);
+				} while (state.again && !this.stopping);
 			} finally {
 				this.recovering.delete(box);
 			}
@@ -496,6 +509,7 @@ export class BackupService {
 					),
 				clock: this.deps.clock,
 				unused,
+				stopping: () => this.stopping,
 			});
 			this.keptLayers.set(box, out.kept);
 			this.unreadLayers.set(box, out.unread);
