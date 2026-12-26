@@ -3,15 +3,16 @@ import {
 	type DbDateValue,
 	dayOfInstant,
 	type NotesDbRepeated,
-	shortDay,
 	timeOfInstant,
 } from "@neo/shared";
+import { formatClock } from "@/lib/format";
+import { writtenDay } from "./written";
 
 const dueWords = (due: DbDateValue, timeZone: string): string => {
 	const at = due.end ?? due.start;
 	return typeof at === "number"
-		? `${shortDay(dayOfInstant(at, timeZone))}, ${timeOfInstant(at, timeZone)}`
-		: shortDay(at);
+		? `${writtenDay(dayOfInstant(at, timeZone))}, ${formatClock(timeOfInstant(at, timeZone))}`
+		: writtenDay(at);
 };
 
 /** "Next one: Thu 31 Dec, 18:00"; null when the change ticked nothing that repeats. */

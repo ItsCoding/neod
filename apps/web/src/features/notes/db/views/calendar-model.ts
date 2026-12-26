@@ -13,7 +13,7 @@ import {
 	queryEntries,
 	timeOfInstant,
 } from "@neo/shared";
-import { calendarWords } from "@/lib/format";
+import { calendarWords, formatDayRange } from "@/lib/format";
 
 export type Period = "month" | "week";
 
@@ -109,13 +109,15 @@ export function periodTitle(
 	const year = (day: string) => day.slice(0, 4);
 	if (period === "month") return `${month(anchor)} ${year(anchor)}`;
 	const { from, to } = rangeOf(anchor, period, firstDay);
-	const end = `${Number(to.slice(8))} ${month(to)} ${year(to)}`;
-	if (from.slice(0, 7) === to.slice(0, 7))
-		return `${Number(from.slice(8))} – ${end}`;
-	const start = `${Number(from.slice(8))} ${month(from)}`;
-	return year(from) === year(to)
-		? `${start} – ${end}`
-		: `${start} ${year(from)} – ${end}`;
+	return formatDayRange(from, to, () => {
+		const end = `${Number(to.slice(8))} ${month(to)} ${year(to)}`;
+		if (from.slice(0, 7) === to.slice(0, 7))
+			return `${Number(from.slice(8))} – ${end}`;
+		const start = `${Number(from.slice(8))} ${month(from)}`;
+		return year(from) === year(to)
+			? `${start} – ${end}`
+			: `${start} ${year(from)} – ${end}`;
+	});
 }
 
 export const dateOf = (

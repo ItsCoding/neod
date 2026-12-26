@@ -11,6 +11,7 @@ import type {
 import { isKernelPackage } from "@neo/shared";
 import type { BadgeKind } from "@/components/ui/badge";
 import { timeAgo } from "@/features/settings/format";
+import { formatClock } from "@/lib/format";
 
 export const KIND_LABEL: Record<AutoUpdateKind, string> = {
 	stack: "Stack",
@@ -110,7 +111,7 @@ export function scheduleText(schedule: AutoUpdateSchedule): string {
 		: schedule.everyDays === 1
 			? "daily"
 			: `every ${schedule.everyDays} days`;
-	return [every, names, schedule.at].filter(Boolean).join(" ");
+	return [every, names, formatClock(schedule.at)].filter(Boolean).join(" ");
 }
 
 /** "updated 2 days ago" (the lower-case outcome, then the age). */

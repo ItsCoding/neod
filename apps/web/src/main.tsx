@@ -4,8 +4,10 @@ import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { loadPrefs } from "@/features/desktop/prefs";
 import { captureShareKey } from "@/features/drop/share-intake";
 import { watchForApprovalLinks } from "@/lib/approve-link";
+import { setRegional } from "@/lib/format";
 import { startIdleWatch } from "@/lib/idle";
 import { captureInstallPrompt } from "@/lib/install-prompt";
 import { queryClient } from "@/lib/trpc";
@@ -15,6 +17,8 @@ import { createAppRouter } from "@/router";
 import "@/styles/index.css";
 
 installRandomUUID();
+// The dates of the first paint are written as this browser last heard the owner wants them.
+setRegional(loadPrefs(localStorage).regional);
 // A share from the OS menu arrives as `?share=<key>`; take the key before the router rewrites the address.
 captureShareKey();
 // A tapped push message about a waiting browser, likewise.

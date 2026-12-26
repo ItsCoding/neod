@@ -4,7 +4,7 @@ import type {
 	ChangelogVerdict,
 } from "@neo/shared";
 import { Badge, type BadgeKind } from "@/components/ui/badge";
-import { formatDate } from "@/lib/format";
+import { formatClock, formatDate } from "@/lib/format";
 
 const RISK: Record<ChangelogVerdict, { kind: BadgeKind; label: string }> = {
 	high: { kind: "error", label: "High" },
@@ -71,7 +71,7 @@ export function scheduleLine(
 	now = Date.now(),
 ): string {
 	if (!schedule.enabled) return "The weekly check is off";
-	const base = `Weekly on ${WEEKDAY[schedule.weekday]} ${schedule.time}`;
+	const base = `Weekly on ${WEEKDAY[schedule.weekday]} ${formatClock(schedule.time)}`;
 	if (nextRunAt === null) return base;
 	const hours = Math.round((nextRunAt - now) / 3_600_000);
 	const next =

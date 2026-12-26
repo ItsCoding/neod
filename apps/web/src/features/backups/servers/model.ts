@@ -7,7 +7,7 @@ import type {
 	ServerView,
 } from "@neo/shared";
 import type { StatusKind } from "@/components/ui/status-dot";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatClock } from "@/lib/format";
 import { stateDot } from "../shell/model";
 
 // The words and the small decisions of the server sheets, apart from the screens. No React here.
@@ -76,8 +76,8 @@ export const backUpAllWords = (n: number): string =>
 	`Back up everything found (${n})`;
 
 /** What the details of a server say about the daily scan. */
-export const SCAN_WHEN =
-	"neod looks at the server once a day, at 12:00, for compose projects and containers that are not backed up.";
+export const scanWhen = (): string =>
+	`neod looks at the server once a day, at ${formatClock("12:00")}, for compose projects and containers that are not backed up.`;
 
 const ENGINE: Record<string, string> = {
 	postgres: "Postgres",

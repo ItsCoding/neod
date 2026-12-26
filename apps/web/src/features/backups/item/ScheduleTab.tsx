@@ -24,6 +24,7 @@ import {
 } from "@/features/backups/shared";
 import { useMachineDetail } from "@/features/machines/detail/queries";
 import { errorText } from "@/features/settings/format";
+import { formatClock } from "@/lib/format";
 import {
 	useConfigChange,
 	useItemActions,
@@ -345,7 +346,7 @@ export function ScheduleTab({ item }: { item: BackupItemView }) {
 							<Kv
 								compact
 								items={[
-									{ k: "Time", value: item.schedule.at },
+									{ k: "Time", value: formatClock(item.schedule.at) },
 									{ k: "Days", value: daysWords(item.schedule.days) },
 									...(item.kind === "icloud"
 										? []

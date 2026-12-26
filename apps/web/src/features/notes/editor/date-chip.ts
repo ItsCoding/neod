@@ -3,6 +3,7 @@
 import { KEYS, type Path, type SlateEditor, type TElement } from "platejs";
 import type { PlateEditor } from "platejs/react";
 import { makeRoom } from "@/features/notes/editor/room";
+import { formatPlainDay } from "@/lib/format";
 import { asOwnStep } from "./undo-step";
 
 const MONTHS = [
@@ -35,18 +36,42 @@ function parts(day: string) {
 		: null;
 }
 
-/** "15 Feb", with the year when it is not `thisYear`. Text that is no day stays as it is. */
-export function formatDay(day: string, thisYear = new Date().getFullYear()) {
+/**
+ * "15 Feb", with the year when it is not `thisYear`, whatever form the owner chose: for a text that is stored (the title
+ * of an entry made from a line). Text that is no day stays as it is.
+ */
+export function dayAsStored(day: string, thisYear = new Date().getFullYear()) {
 	const is = parts(day);
 	if (!is) return day;
 	const short = `${is.date} ${MONTHS[is.month - 1]?.slice(0, 3)}`;
 	return is.year === thisYear ? short : `${short} ${is.year}`;
 }
 
+/** A date chip's words: `dayAsStored` in the owner's date form. */
+export function formatDay(day: string, thisYear = new Date().getFullYear()) {
+	const is = parts(day);
+	if (!is) return day;
+	return formatPlainDay(
+		day,
+		{
+			day: "numeric",
+			month: "short",
+			...(is.year === thisYear ? {} : { year: "numeric" }),
+		},
+		() => dayAsStored(day, thisYear),
+	);
+}
+
 /** "15 February 2027", for a screen reader. */
 export function fullDay(day: string) {
 	const is = parts(day);
-	return is ? `${is.date} ${MONTHS[is.month - 1]} ${is.year}` : day;
+	return is
+		? formatPlainDay(
+				day,
+				{ day: "numeric", month: "long", year: "numeric" },
+				() => `${is.date} ${MONTHS[is.month - 1]} ${is.year}`,
+			)
+		: day;
 }
 
 export const isDay = (day: string) => parts(day) !== null;

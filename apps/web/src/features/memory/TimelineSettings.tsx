@@ -4,6 +4,7 @@ import { useId } from "react";
 import { Select, Switch } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
+import { formatClock } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { CountNoSwitch } from "./CountNoSwitch";
 import { GithubCard } from "./GithubSettings";
@@ -87,7 +88,7 @@ export function TimelineSettingsCards() {
 					value={String(settings.dayEnds)}
 					options={[
 						["0", "Midnight"],
-						["4", "04:00"],
+						["4", formatClock("04:00")],
 					]}
 					onPick={(v) => void save({ dayEnds: v === "4" ? 4 : 0 })}
 				/>

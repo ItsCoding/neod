@@ -29,6 +29,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { useToast } from "@/components/ui/toast";
+import { formatClock } from "@/lib/format";
 import { useIsDesktop } from "@/lib/hooks";
 import { CellPopup } from "../CellPopup";
 import type { CellContext } from "../CellValue";
@@ -436,7 +437,9 @@ export function CalendarView(props: CalendarViewProps) {
 
 	const timeOf = (entry: DbEntry) => {
 		const date = dateOf(entry, column.id);
-		return date?.time ? timeOfInstant(Number(date.start), db.timeZone) : "";
+		return date?.time
+			? formatClock(timeOfInstant(Number(date.start), db.timeZone))
+			: "";
 	};
 	const reminderColumn = dbReminderColumn(context.schema);
 	const ruleOf = (entry: DbEntry) =>

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatDate, setRegional } from "@/lib/format";
 import { loadPrefs, PREFS_KEY } from "./prefs";
 import { desktopPrefsKey, useDesktopPrefs } from "./prefs-api";
 
@@ -51,6 +52,22 @@ describe("useDesktopPrefs", () => {
 		await waitFor(() => expect(result.current.prefs?.accent).toBe("pink"));
 		expect(loadPrefs(localStorage).accent).toBe("pink");
 		expect(loadPrefs(localStorage).startApp).toBe("last");
+	});
+
+	it("dates are written as the server's preferences say, and a change counts at once", async () => {
+		const day = Date.UTC(2026, 11, 18, 12);
+		api.desktop.prefs.get.query.mockResolvedValue(
+			prefs({ regional: { date: "iso", time: "auto" } }),
+		);
+		const { result, unmount } = renderHook(() => useDesktopPrefs(), {
+			wrapper,
+		});
+		await waitFor(() => expect(result.current.prefs).toBeDefined());
+		expect(formatDate(day, "UTC")).toBe("2026-12-18");
+		result.current.save(prefs({ regional: { date: "mdy", time: "auto" } }));
+		expect(formatDate(day, "UTC")).toBe("Dec 18, 2026");
+		unmount();
+		setRegional(undefined);
 	});
 
 	it("a save reaches this browser's mirror at once", async () => {

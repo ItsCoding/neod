@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/features/settings/format";
 import { timeAgo } from "../shell/format";
-import { backUpAllWords, SCAN_WHEN } from "./model";
+import { backUpAllWords, scanWhen } from "./model";
 import { useServerActions } from "./queries";
 
 /** One thing the scan found (a compose project or a container): its title, what Coolify says about it, its ID dimmed, and what can be done with it. */
@@ -86,7 +86,7 @@ export function ScanSection({
 	return (
 		<>
 			<p className="bk-q">What is not backed up</p>
-			<p className="bk-help">{SCAN_WHEN}</p>
+			<p className="bk-help">{scanWhen()}</p>
 			{found?.error ? (
 				<Banner kind="warn">Last scan failed: {found.error}</Banner>
 			) : null}

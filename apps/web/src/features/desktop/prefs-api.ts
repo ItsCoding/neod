@@ -6,6 +6,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
+import { setRegional } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { loadPrefs, savePrefs } from "./prefs";
 
@@ -39,6 +40,19 @@ export function writePrefs(
 	base: DesktopPrefs | undefined,
 ): Promise<DesktopPrefs> {
 	return inTurn(() => writeNow(next, base));
+}
+
+/**
+ * Stores the date and time form and resolves once the server has it, in turn with the other writes. For before a reload,
+ * which would drop a save that still waits.
+ */
+export function keepRegional(
+	regional: DesktopPrefs["regional"],
+): Promise<DesktopPrefs> {
+	return inTurn(async () => {
+		const fresh = await trpcClient.desktop.prefs.get.query();
+		return trpcClient.desktop.prefs.set.mutate({ ...fresh, regional });
+	});
 }
 
 /**
@@ -103,6 +117,8 @@ export function useDesktopPrefs(enabled = true) {
 	const client = useQueryClient();
 	const query = useQuery({ ...prefsQuery, enabled });
 	useEffect(() => mirror(query.data), [query.data]);
+	// Not in an effect: what is drawn below this hook's caller writes its dates in the same pass.
+	if (query.data) setRegional(query.data.regional);
 	// What the shell started from while the server has not answered yet: this browser's mirror as it was at the first render
 	// (the shell writes every change to it before it calls `save`, so it cannot be read again later).
 	const startedFrom = useRef<DesktopPrefs | null>(null);
@@ -147,6 +163,7 @@ export function useDesktopPrefs(enabled = true) {
 				undefined;
 			if (pending.current) clearTimeout(pending.current.timer);
 			void client.cancelQueries({ queryKey: desktopPrefsKey });
+			setRegional(next.regional);
 			client.setQueryData(desktopPrefsKey, next);
 			edits += 1;
 			pending.current = {

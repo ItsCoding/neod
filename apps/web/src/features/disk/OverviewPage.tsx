@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Progress } from "@/components/ui/progress";
 import { errorText, timeAgo } from "@/features/settings/format";
+import { formatClock } from "@/lib/format";
 import { DiskPage } from "./DiskPage";
 import { formatSize, usageKind } from "./format";
 import {
@@ -168,9 +169,9 @@ export function OverviewPage() {
 					</ul>
 				)}
 				<p className="dim dsk-note">
-					Every local disk is scanned at 04:00 and when you press Scan now. NAS
-					shares are scanned only when you ask. The last 30 scans of each are
-					kept to show what grew.
+					Every local disk is scanned at {formatClock("04:00")} and when you
+					press Scan now. NAS shares are scanned only when you ask. The last 30
+					scans of each are kept to show what grew.
 				</p>
 			</div>
 		</DiskPage>

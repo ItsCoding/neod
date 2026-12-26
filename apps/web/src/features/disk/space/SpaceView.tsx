@@ -11,7 +11,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { filesHref } from "@/features/files/href";
 import { errorText, timeAgo } from "@/features/settings/format";
 import { neoCode } from "@/lib/errors";
-import { formatDateTime } from "@/lib/format";
+import { formatClock, formatDateTime } from "@/lib/format";
 import { DiskPage } from "../DiskPage";
 import { filesCanOpen, formatSize, notCounted, sizeText } from "../format";
 import {
@@ -268,7 +268,7 @@ export function SpaceView({
 								text={
 									rootKind === "nas"
 										? "A NAS share is scanned only when you ask. It can take a long time on a big share."
-										: "Every local disk is scanned at 04:00. You can start a scan now."
+										: `Every local disk is scanned at ${formatClock("04:00")}. You can start a scan now.`
 								}
 								actions={scanButton}
 							/>

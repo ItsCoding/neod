@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { errorText, timeAgo } from "@/features/settings/format";
+import { formatClock } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { useRefreshWhenDone } from "@/lib/use-watch-job";
 import { ageText } from "../labels";
@@ -270,7 +271,7 @@ export function VulnsTab({
 				<Empty
 					icon="shield-check"
 					title="No scan has run yet"
-					text="The first scan runs tonight at 03:00. Scan now looks at every target now."
+					text={`The first scan runs tonight at ${formatClock("03:00")}. Scan now looks at every target now.`}
 					actions={
 						<Button variant="primary" onClick={() => void scan()}>
 							Scan now

@@ -17,6 +17,7 @@ import { ThingStatusValue, ThingValue } from "../things/react";
 import { statusThing } from "../things/source";
 import { dateLabel, dateTone, isShownType } from "./model";
 import { ReminderSigns } from "./ReminderSigns";
+import { WRITTEN } from "./written";
 
 export type CellContext = {
 	schema: DbSchema;
@@ -149,7 +150,7 @@ export const CellValue = memo(function CellValue({
 				</span>
 			);
 		case "reminder": {
-			const words = reminderValueText(value, context.timeZone);
+			const words = reminderValueText(value, context.timeZone, WRITTEN);
 			return (
 				<>
 					<ReminderSigns value={value} />

@@ -15,7 +15,6 @@ import {
 	nextOccurrence,
 	remindAt,
 	sameJson,
-	shortDay,
 	timeOfInstant,
 } from "@neo/shared";
 import {
@@ -30,6 +29,7 @@ import {
 import { Icon } from "@/components/icons";
 import { isPlainClick, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
+import { formatClock } from "@/lib/format";
 import { useNotesApi } from "../queries";
 import {
 	forgetTyped,
@@ -40,6 +40,7 @@ import {
 } from "./kept";
 import { NotSaved, Refused } from "./Refused";
 import { useSayUnsaved } from "./say-unsaved";
+import { writtenDay } from "./written";
 import "./reminder.css";
 
 export type ReminderGuard = {
@@ -386,11 +387,11 @@ export function ReminderEditor({
 				})
 			: null;
 	const moment = (at: number) =>
-		`${shortDay(dayOfInstant(at, timeZone))}, ${timeOfInstant(at, timeZone)}`;
+		`${writtenDay(dayOfInstant(at, timeZone))}, ${formatClock(timeOfInstant(at, timeZone))}`;
 	const nextWords = () => {
 		if (!occurrence) return "";
 		const at = occurrence.due.end ?? occurrence.due.start;
-		return typeof at === "number" ? moment(at) : shortDay(at);
+		return typeof at === "number" ? moment(at) : writtenDay(at);
 	};
 	/** When the reminder was for, if that is over: neod does not send it any more. */
 	const passed = (() => {
@@ -503,8 +504,8 @@ export function ReminderEditor({
 			) : null}
 			{due && !due.time && remind && !("at" in remind) ? (
 				<p className="db-remind-note">
-					No time set: neod reminds at {dayTime} on that day. You can change
-					this time in Notes settings.
+					No time set: neod reminds at {formatClock(dayTime)} on that day. You
+					can change this time in Notes settings.
 				</p>
 			) : null}
 			{passed === null ? null : (

@@ -13,7 +13,12 @@ import {
 import type { IconName } from "@/components/icons";
 import type { BadgeKind } from "@/components/ui/badge";
 import type { StatusKind } from "@/components/ui/status-dot";
-import { formatBytes, formatDate, formatShortDate } from "@/lib/format";
+import {
+	formatBytes,
+	formatClock,
+	formatDate,
+	formatShortDate,
+} from "@/lib/format";
 
 // Pure helpers of the Backups app: the words for states and kinds, the filter of the Overview, the order of its sections and the
 // days of the Timeline. No React here, so every rule has a plain test.
@@ -298,7 +303,7 @@ export function scheduleLine(
 	const when = days === "Every day" ? "Daily" : days;
 	// the iCloud archive deletes nothing: it has no retention
 	const keeps = kind === "icloud" ? "" : ` · ${keepWords(schedule.retention)}`;
-	return `${when} ${schedule.at}${keeps}`;
+	return `${when} ${formatClock(schedule.at)}${keeps}`;
 }
 
 const DAY_MS = 86_400_000;

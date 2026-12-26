@@ -23,6 +23,7 @@ import { type CellContext, Choice, filesOf } from "./CellValue";
 import { dbHistoryKeys, useReadAgain } from "./HistoryDialog";
 import { dateLabel, isEditableType, titleColumn } from "./model";
 import { plainError } from "./plain-error";
+import { WRITTEN } from "./written";
 
 /** Longer texts are cut, with a way to read all. */
 const SHORT = 120;
@@ -94,7 +95,7 @@ function Value({
 		case "page":
 			return context.pageTitle(String(value)) ?? "A deleted page";
 		case "reminder":
-			return reminderValueText(value, context.timeZone) || empty;
+			return reminderValueText(value, context.timeZone, WRITTEN) || empty;
 		default: {
 			if (typeof value === "object") {
 				const { name } = value as { name?: unknown };

@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { formatMicros, formatUsd } from "@/features/assistant/money";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
+import { formatClock } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { BannerLink } from "./draw-state";
 import { MemoryFrame } from "./MemoryFrame";
@@ -364,7 +365,10 @@ function Writing({
 							disabled={busy}
 							value={settings.at}
 							onChange={(event) => void save({ at: event.target.value })}
-							options={times}
+							options={times.map((at) => ({
+								value: at,
+								label: formatClock(at),
+							}))}
 						/>
 					</span>
 				</div>

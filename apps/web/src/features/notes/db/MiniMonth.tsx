@@ -2,6 +2,7 @@ import { addDays } from "@neo/shared";
 import clsx from "clsx";
 import { type KeyboardEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { formatPlainDay } from "@/lib/format";
 import { firstDayOfWeek } from "./views/calendar-model";
 
 /** From Monday. */
@@ -29,10 +30,15 @@ const addMonths = (day: string, count: number): string => {
 	return new Date(Date.UTC(y, m - 1 + count, 1)).toISOString().slice(0, 10);
 };
 
-const spoken = (day: string) => {
-	const [y = 0, m = 1, d = 1] = day.split("-").map(Number);
-	return `${d} ${MONTHS[m - 1]} ${y}`;
-};
+const spoken = (day: string) =>
+	formatPlainDay(
+		day,
+		{ day: "numeric", month: "long", year: "numeric" },
+		() => {
+			const [y = 0, m = 1, d = 1] = day.split("-").map(Number);
+			return `${d} ${MONTHS[m - 1]} ${y}`;
+		},
+	);
 
 /** The same day of another month, or its last one. */
 const sameDay = (day: string, months: number): string => {
