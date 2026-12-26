@@ -17,6 +17,8 @@ import { job, setting, stack, stackRevision } from "./db/schema.js";
 import { Gateway } from "./gateway/service.js";
 
 const cleanup: Array<() => Promise<void> | void> = [];
+/** The real clock, also while a test turns the hands of its own. */
+const realTimeout = globalThis.setTimeout;
 afterEach(async () => {
 	vi.useRealTimers();
 	vi.unstubAllEnvs();
@@ -244,7 +246,16 @@ describe("neod while Docker does not answer", () => {
 			for (let i = 0; i < halfSeconds; i++)
 				await vi.advanceTimersByTimeAsync(500);
 		};
-		const ready = app.ready();
+		let started = false;
+		const ready = Promise.resolve(app.ready()).finally(() => {
+			started = true;
+		});
+		// The steps of the start read the disk too, which takes real time. On a busy machine the clock of the test must not run ahead
+		// of them, or a step seems to take longer than it may.
+		for (let i = 0; i < 120 && !started; i++) {
+			await passes(1);
+			await new Promise((resolve) => realTimeout(resolve, 100));
+		}
 		// ten minutes: past every first delay of a timed job
 		await passes(1200);
 		await ready;
