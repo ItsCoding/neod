@@ -1,10 +1,5 @@
-import type {
-	ActivityRange,
-	BoxId,
-	HardwarePoint,
-	HardwareSeries,
-} from "@neo/shared";
-import { and, asc, eq, gte, inArray, lt, type SQL, sql } from "drizzle-orm";
+import type { ActivityRange, BoxId, HardwareSeries } from "@neo/shared";
+import { and, eq, gte, lt, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { activityBoxMetric, activityMetric } from "../db/schema.js";
 import {
@@ -16,6 +11,7 @@ import {
 	ROW_CAP,
 	SERIES_CAP,
 	TIER_NAMES,
+	TIERS,
 	TierRoller,
 	type Tx,
 	writeWithoutWaiting,
@@ -213,25 +209,31 @@ export class MetricStore {
 		const { tier, spanMs } = RANGES[range];
 		const since = this.#clock() - spanMs;
 		const table = this.#table;
-		const rows = this.#db
-			.select()
-			.from(table)
-			.where(
-				and(
-					this.#mine,
-					inArray(table.series, unique),
-					eq(table.tier, tier),
-					gte(table.at, since),
-				),
-			)
-			.orderBy(asc(table.series), asc(table.at))
-			.limit(unique.length * POINTS_PER_SERIES)
-			.all();
-		const bySeries = new Map<string, HardwarePoint[]>(
-			unique.map((name) => [name, []]),
-		);
-		for (const row of rows)
-			bySeries.get(row.series)?.push({ at: row.at, value: row.value });
-		return unique.map((name) => ({ name, points: bySeries.get(name) ?? [] }));
+		// One point for each step of the tier: a box's rounds stop whenever its link does, and each time one row more is
+		// written than the range has steps. Rows a step or more apart, as this server writes them, are points of their own.
+		const step = sql`cast(${table.at} / ${TIERS[tier].stepMs} as integer)`;
+		return unique.map((name) => ({
+			name,
+			// each series on its own, the newest first: none gives up its points for another's
+			points: this.#db
+				.select({
+					at: sql<number>`max(${table.at})`,
+					value: sql<number>`avg(${table.value})`,
+				})
+				.from(table)
+				.where(
+					and(
+						this.#mine,
+						eq(table.series, name),
+						eq(table.tier, tier),
+						gte(table.at, since),
+					),
+				)
+				.groupBy(step)
+				.orderBy(sql`${step} desc`)
+				.limit(POINTS_PER_SERIES)
+				.all()
+				.reverse(),
+		}));
 	}
 }

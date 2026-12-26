@@ -333,6 +333,40 @@ describe("reading", () => {
 		expect(store.series([], "1h")).toEqual([]);
 	});
 
+	// Every loss of a box's link writes one row more per series and tier, so a series can have more rows in a range than
+	// the range has steps.
+	test("every series of a flapping box keeps the whole range, one point a step at most", () => {
+		const { db } = setup();
+		const box = "box-0000000a";
+		const insert = db.$client.prepare(
+			"insert into activity_box_metric (box, series, tier, at, value) values (?, ?, 'm5', ?, ?)",
+		);
+		const days = 5 * 24 * 60 * MIN;
+		db.$client.transaction(() => {
+			// a row every two minutes, by turns 10 and 20
+			for (const name of ["aa", "zz"])
+				for (let i = 0; i * 2 * MIN <= days; i += 1)
+					insert.run(box, name, T0 - i * 2 * MIN, i % 2 ? 20 : 10);
+		})();
+		const store = new MetricStore({ db, clock: () => T0, box });
+		const out = store.series(["aa", "zz"], "7d");
+		expect(HardwareSeries.safeParse(out).success).toBe(true);
+		for (const { points } of out) {
+			expect(points.at(-1)?.at).toBe(T0);
+			expect(points[0]?.at).toBeLessThan(T0 - days + 5 * MIN);
+			// no hole that the chart would draw, and no more points than there are steps
+			expect(points.length).toBeLessThanOrEqual(days / (5 * MIN) + 1);
+			for (let i = 1; i < points.length; i += 1) {
+				const apart = (points[i]?.at ?? 0) - (points[i - 1]?.at ?? 0);
+				expect(apart).toBeGreaterThan(0);
+				expect(apart).toBeLessThanOrEqual(10 * MIN);
+			}
+			// rows of one step are one point, of their mean
+			expect(points[10]?.value).toBeGreaterThan(10);
+			expect(points[10]?.value).toBeLessThan(20);
+		}
+	});
+
 	test("the answer fits the shared schema", () => {
 		const { store } = filled();
 		expect(
