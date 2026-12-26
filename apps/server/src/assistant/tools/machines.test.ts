@@ -179,6 +179,8 @@ function caller(config: { features?: string[]; version?: string } = {}) {
 				version: config.version ?? "9.9.9",
 			},
 			auth: { isActive: () => true },
+			// a host without the part that reads the clock and the name: `host.info` asks the system then
+			host: {},
 		},
 		csrf: { valid: () => true },
 		csrfHeader: "csrf",
