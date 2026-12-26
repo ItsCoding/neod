@@ -1289,6 +1289,57 @@ export const activityMetric = sqliteTable(
 	],
 );
 
+/** Activity of a second box (migration 0160): `activitySample` with the box in every row. */
+export const activityBoxSample = sqliteTable(
+	"activity_box_sample",
+	{
+		box: text("box").notNull(),
+		ts: integer("ts").notNull(),
+		tier: text("tier").$type<"m1" | "m5" | "m30">().notNull(),
+		kind: text("kind").notNull(),
+		key: text("key").notNull(),
+		cpuPct: real("cpu_pct").notNull().default(0),
+		memBytes: integer("mem_bytes").notNull().default(0),
+		ioReadBps: real("io_read_bps").notNull().default(0),
+		ioWriteBps: real("io_write_bps").notNull().default(0),
+		netRxBps: real("net_rx_bps").notNull().default(0),
+		netTxBps: real("net_tx_bps").notNull().default(0),
+		usedBytes: integer("used_bytes"),
+		totalBytes: integer("total_bytes"),
+	},
+	(table) => [
+		index("activity_box_sample_series_idx").on(
+			table.box,
+			table.kind,
+			table.key,
+			table.tier,
+			table.ts,
+		),
+		index("activity_box_sample_tier_ts_idx").on(table.tier, table.ts),
+	],
+);
+
+/** `activityMetric` of a second box (migration 0160). */
+export const activityBoxMetric = sqliteTable(
+	"activity_box_metric",
+	{
+		box: text("box").notNull(),
+		series: text("series").notNull(),
+		tier: text("tier").$type<"m1" | "m5" | "m30">().notNull(),
+		at: integer("at").notNull(),
+		value: real("value").notNull(),
+	},
+	(table) => [
+		uniqueIndex("activity_box_metric_series_tier_at_unique").on(
+			table.box,
+			table.series,
+			table.tier,
+			table.at,
+		),
+		index("activity_box_metric_tier_at_idx").on(table.tier, table.at),
+	],
+);
+
 /** Activity: the events timeline (migration 0032). `dedupeKey` is unique when set, so a polling source can write an event every round. */
 export const activityEvent = sqliteTable(
 	"activity_event",
@@ -2660,6 +2711,54 @@ export const processMinute = sqliteTable(
 		nas: text("nas", { mode: "json" }).$type<HistoryNas[]>(),
 	},
 	(t) => [index("process_minute_minute").on(t.minute)],
+);
+
+/** `processRecorded` of a second box (migration 0160): no share counters, the panel mounts nothing there. */
+export const processBoxRecorded = sqliteTable(
+	"process_box_recorded",
+	{
+		box: text("box").notNull(),
+		minute: integer("minute").notNull(),
+		seconds: integer("seconds").notNull(),
+		processSeconds: integer("process_seconds").notNull().default(0),
+		processesPartial: integer("processes_partial", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		diskBytes: integer("disk_bytes").notNull().default(0),
+	},
+	(t) => [primaryKey({ columns: [t.box, t.minute] })],
+);
+
+/** `processMinute` of a second box (migration 0160). */
+export const processBoxMinute = sqliteTable(
+	"process_box_minute",
+	{
+		box: text("box").notNull(),
+		minute: integer("minute").notNull(),
+		appKind: text("app_kind", {
+			enum: [
+				"stack",
+				"container",
+				"vm",
+				"service",
+				"host",
+				"kernel",
+				"unknown",
+			],
+		}).notNull(),
+		app: text("app").notNull(),
+		service: text("service"),
+		program: text("program").notNull(),
+		processes: integer("processes").notNull().default(1),
+		command: text("command"),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		netRxBytes: integer("net_rx_bytes").notNull().default(0),
+		netTxBytes: integer("net_tx_bytes").notNull().default(0),
+		cpuMs: integer("cpu_ms").notNull().default(0),
+		nas: text("nas", { mode: "json" }).$type<HistoryNas[]>(),
+	},
+	(t) => [index("process_box_minute_minute").on(t.box, t.minute)],
 );
 
 // ---- Saved ssh servers (Terminal > Servers) ----

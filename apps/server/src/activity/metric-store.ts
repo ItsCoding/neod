@@ -1,7 +1,12 @@
-import type { ActivityRange, HardwarePoint, HardwareSeries } from "@neo/shared";
-import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import type {
+	ActivityRange,
+	BoxId,
+	HardwarePoint,
+	HardwareSeries,
+} from "@neo/shared";
+import { and, asc, eq, gte, inArray, lt, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { activityMetric } from "../db/schema.js";
+import { activityBoxMetric, activityMetric } from "../db/schema.js";
 import {
 	CapSchedule,
 	capDrops,
@@ -19,7 +24,8 @@ import {
 // The saved history of the hardware metrics (table `activity_metric`): one number per named series, rolled up in the same three
 // tiers as the Activity samples (tiers.ts holds the shared rules: the running mean, the clock rule, the write that never waits
 // for a busy database, the proportional cap). A series name is bound as an SQL parameter and nothing else; the names the
-// collector makes come from fixed templates, and a name that would not pass `HardwareSeriesName` is not stored.
+// collector makes come from fixed templates, and a name that would not pass `HardwareSeriesName` is not stored. A second box
+// has its series in `activity_box_metric`, with the box in every row (see store.ts).
 
 /** The names `HardwareSeriesInput` accepts, so everything stored can be asked for. */
 const NAME = /^[a-z0-9._:-]{1,120}$/;
@@ -37,6 +43,8 @@ export interface MetricStoreOptions {
 	onError?: (error: unknown) => void;
 	/** Rows kept in all (tests use a small one). */
 	rowCap?: number;
+	/** The second box whose series these are; without it, this server's. */
+	box?: BoxId | undefined;
 }
 
 export class MetricStore {
@@ -46,22 +54,31 @@ export class MetricStore {
 	readonly #tiers = new TierRoller<Acc>();
 	readonly #capSchedule = new CapSchedule();
 	readonly #rowCap: number;
+	readonly #box: BoxId | undefined;
+	readonly #table: typeof activityMetric;
+	readonly #mine: SQL | undefined;
 	#skipped = 0;
 
 	constructor(options: MetricStoreOptions) {
 		this.#db = options.db;
+		this.#box = options.box;
+		this.#table = (
+			options.box ? activityBoxMetric : activityMetric
+		) as typeof activityMetric;
+		this.#mine = options.box
+			? eq(activityBoxMetric.box, options.box)
+			: undefined;
 		this.#rowCap = options.rowCap ?? ROW_CAP;
 		this.#clock = options.clock ?? Date.now;
 		this.#onError = options.onError ?? ((error) => console.error(error));
 		try {
+			const table = this.#table;
 			this.#tiers.restore(
 				this.#db
-					.select({
-						tier: activityMetric.tier,
-						last: sql<number>`max(${activityMetric.at})`,
-					})
-					.from(activityMetric)
-					.groupBy(activityMetric.tier)
+					.select({ tier: table.tier, last: sql<number>`max(${table.at})` })
+					.from(table)
+					.where(this.#mine)
+					.groupBy(table.tier)
 					.all(),
 			);
 		} catch (error) {
@@ -106,22 +123,26 @@ export class MetricStore {
 
 	/** One transaction: the new rows, the rows older than their tier, and now and then the row cap. */
 	#persist(rows: (typeof activityMetric.$inferInsert)[], now: number): void {
+		const table = this.#table;
+		const box = this.#box;
+		const own = box ? rows.map((row) => ({ ...row, box })) : rows;
 		writeWithoutWaiting(
 			this.#db,
 			() => {
 				this.#db.transaction(
 					(tx) => {
-						for (const slice of chunked(rows))
-							tx.insert(activityMetric)
+						for (const slice of chunked(own))
+							tx.insert(table)
 								.values([...slice])
 								.onConflictDoNothing()
 								.run();
 						for (const name of TIER_NAMES)
-							tx.delete(activityMetric)
+							tx.delete(table)
 								.where(
 									and(
-										eq(activityMetric.tier, name),
-										lt(activityMetric.at, keepSince(name, now)),
+										this.#mine,
+										eq(table.tier, name),
+										lt(table.at, keepSince(name, now)),
 									),
 								)
 								.run();
@@ -136,15 +157,18 @@ export class MetricStore {
 
 	/** Over the cap, each tier gives up its oldest rows in proportion to its share of the table. */
 	#enforceCap(tx: Tx): void {
+		const table = this.#table;
 		const counts = tx
-			.select({ tier: activityMetric.tier, n: sql<number>`count(*)` })
-			.from(activityMetric)
-			.groupBy(activityMetric.tier)
+			.select({ tier: table.tier, n: sql<number>`count(*)` })
+			.from(table)
+			.where(this.#mine)
+			.groupBy(table.tier)
 			.all();
+		const mine = this.#mine ? sql`and ${this.#mine}` : sql``;
 		for (const { tier, drop } of capDrops(counts, this.#rowCap))
-			tx.delete(activityMetric)
+			tx.delete(table)
 				.where(
-					sql`rowid in (select rowid from ${activityMetric} where ${activityMetric.tier} = ${tier} order by ${activityMetric.at} asc limit ${drop})`,
+					sql`rowid in (select rowid from ${table} where ${table.tier} = ${tier} ${mine} order by ${table.at} asc limit ${drop})`,
 				)
 				.run();
 	}
@@ -152,8 +176,11 @@ export class MetricStore {
 	/** The rows in the table (for tests and the cap). */
 	count(): number {
 		return (
-			this.#db.select({ n: sql<number>`count(*)` }).from(activityMetric).get()
-				?.n ?? 0
+			this.#db
+				.select({ n: sql<number>`count(*)` })
+				.from(this.#table)
+				.where(this.#mine)
+				.get()?.n ?? 0
 		);
 	}
 
@@ -166,17 +193,19 @@ export class MetricStore {
 		if (unique.length === 0) return [];
 		const { tier, spanMs } = RANGES[range];
 		const since = this.#clock() - spanMs;
+		const table = this.#table;
 		const rows = this.#db
 			.select()
-			.from(activityMetric)
+			.from(table)
 			.where(
 				and(
-					inArray(activityMetric.series, unique),
-					eq(activityMetric.tier, tier),
-					gte(activityMetric.at, since),
+					this.#mine,
+					inArray(table.series, unique),
+					eq(table.tier, tier),
+					gte(table.at, since),
 				),
 			)
-			.orderBy(asc(activityMetric.series), asc(activityMetric.at))
+			.orderBy(asc(table.series), asc(table.at))
 			.limit(unique.length * POINTS_PER_SERIES)
 			.all();
 		const bySeries = new Map<string, HardwarePoint[]>(

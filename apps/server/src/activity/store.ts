@@ -4,10 +4,17 @@ import type {
 	ActivityRange,
 	ActivityRow,
 	ActivitySeries,
+	BoxId,
 } from "@neo/shared";
-import { and, asc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, lt, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { activitySample } from "../db/schema.js";
+import {
+	activityBoxMetric,
+	activityBoxSample,
+	activitySample,
+	processBoxMinute,
+	processBoxRecorded,
+} from "../db/schema.js";
 import {
 	CapSchedule,
 	capDrops,
@@ -29,6 +36,9 @@ import {
 // most the minute in progress. Writes never wait for a busy database (better-sqlite3 would block the whole process for
 // busy_timeout): such a round is skipped and counted. The tiers, ranges, roll-up and cap rules are in tiers.ts, shared with the
 // hardware metric table (metric-store.ts); what is here is what a row of this table holds.
+//
+// A second box has the same history in a table of its own (`activity_box_sample`), with the box in every row: a store is made
+// for this server or for one box, and every read and delete of a box's store names that box.
 
 export { RANGES, ROW_CAP, SERIES_CAP, TIERS, type Tier };
 
@@ -65,6 +75,8 @@ export interface ActivityStoreOptions {
 	onError?: (error: unknown) => void;
 	/** Rows kept in all (tests use a small one). */
 	rowCap?: number;
+	/** The second box whose history this is; without it, this server's. */
+	box?: BoxId | undefined;
 }
 
 export class ActivityStore {
@@ -74,10 +86,22 @@ export class ActivityStore {
 	readonly #tiers = new TierRoller<Acc>();
 	readonly #capSchedule = new CapSchedule();
 	readonly #rowCap: number;
+	readonly #box: BoxId | undefined;
+	/** `activity_sample`, or the box table: the same columns and the box beside them. */
+	readonly #table: typeof activitySample;
+	/** What every statement on the box table is narrowed by. */
+	readonly #mine: SQL | undefined;
 	#skipped = 0;
 
 	constructor(options: ActivityStoreOptions) {
 		this.#db = options.db;
+		this.#box = options.box;
+		this.#table = (
+			options.box ? activityBoxSample : activitySample
+		) as typeof activitySample;
+		this.#mine = options.box
+			? eq(activityBoxSample.box, options.box)
+			: undefined;
 		this.#rowCap = options.rowCap ?? ROW_CAP;
 		this.#clock = options.clock ?? Date.now;
 		this.#onError = options.onError ?? ((error) => console.error(error));
@@ -92,13 +116,12 @@ export class ActivityStore {
 	/** The newest row of each tier tells when it last wrote, so a restart does not write a point at once. */
 	#restore(): void {
 		try {
+			const table = this.#table;
 			const rows = this.#db
-				.select({
-					tier: activitySample.tier,
-					last: sql<number>`max(${activitySample.ts})`,
-				})
-				.from(activitySample)
-				.groupBy(activitySample.tier)
+				.select({ tier: table.tier, last: sql<number>`max(${table.ts})` })
+				.from(table)
+				.where(this.#mine)
+				.groupBy(table.tier)
 				.all();
 			this.#tiers.restore(rows);
 		} catch (error) {
@@ -172,21 +195,25 @@ export class ActivityStore {
 
 	/** One transaction: the new rows, the rows older than their tier, and now and then the row cap. */
 	#persist(rows: (typeof activitySample.$inferInsert)[], now: number): void {
+		const table = this.#table;
+		const box = this.#box;
+		const own = box ? rows.map((row) => ({ ...row, box })) : rows;
 		writeWithoutWaiting(
 			this.#db,
 			() => {
 				this.#db.transaction(
 					(tx) => {
-						for (const slice of chunked(rows))
-							tx.insert(activitySample)
+						for (const slice of chunked(own))
+							tx.insert(table)
 								.values([...slice])
 								.run();
 						for (const name of TIER_NAMES)
-							tx.delete(activitySample)
+							tx.delete(table)
 								.where(
 									and(
-										eq(activitySample.tier, name),
-										lt(activitySample.ts, keepSince(name, now)),
+										this.#mine,
+										eq(table.tier, name),
+										lt(table.ts, keepSince(name, now)),
 									),
 								)
 								.run();
@@ -201,15 +228,18 @@ export class ActivityStore {
 
 	/** Over the cap, each tier gives up its oldest rows in proportion to its share of the table. */
 	#enforceCap(tx: Tx): void {
+		const table = this.#table;
 		const counts = tx
-			.select({ tier: activitySample.tier, n: sql<number>`count(*)` })
-			.from(activitySample)
-			.groupBy(activitySample.tier)
+			.select({ tier: table.tier, n: sql<number>`count(*)` })
+			.from(table)
+			.where(this.#mine)
+			.groupBy(table.tier)
 			.all();
+		const mine = this.#mine ? sql`and ${this.#mine}` : sql``;
 		for (const { tier, drop } of capDrops(counts, this.#rowCap))
-			tx.delete(activitySample)
+			tx.delete(table)
 				.where(
-					sql`rowid in (select rowid from ${activitySample} where ${activitySample.tier} = ${tier} order by ${activitySample.ts} asc limit ${drop})`,
+					sql`rowid in (select rowid from ${table} where ${table.tier} = ${tier} ${mine} order by ${table.ts} asc limit ${drop})`,
 				)
 				.run();
 	}
@@ -217,8 +247,22 @@ export class ActivityStore {
 	/** The rows in the table (for tests and the cap). */
 	count(): number {
 		return (
-			this.#db.select({ n: sql<number>`count(*)` }).from(activitySample).get()
-				?.n ?? 0
+			this.#db
+				.select({ n: sql<number>`count(*)` })
+				.from(this.#table)
+				.where(this.#mine)
+				.get()?.n ?? 0
+		);
+	}
+
+	/** When the newest row was written; null with none. */
+	newestAt(): number | null {
+		return (
+			this.#db
+				.select({ at: sql<number | null>`max(${this.#table.ts})` })
+				.from(this.#table)
+				.where(this.#mine)
+				.get()?.at ?? null
 		);
 	}
 
@@ -230,18 +274,20 @@ export class ActivityStore {
 	): ActivityPoint[] {
 		const { tier, spanMs } = RANGES[range];
 		const since = this.#clock() - spanMs;
+		const table = this.#table;
 		return this.#db
 			.select()
-			.from(activitySample)
+			.from(table)
 			.where(
 				and(
-					eq(activitySample.kind, kind),
-					eq(activitySample.key, key),
-					eq(activitySample.tier, tier),
-					gte(activitySample.ts, since),
+					this.#mine,
+					eq(table.kind, kind),
+					eq(table.key, key),
+					eq(table.tier, tier),
+					gte(table.ts, since),
 				),
 			)
-			.orderBy(asc(activitySample.ts))
+			.orderBy(asc(table.ts))
 			.all()
 			.map(toPoint);
 	}
@@ -253,17 +299,19 @@ export class ActivityStore {
 	): ActivitySeries[] {
 		const { tier, spanMs } = RANGES[range];
 		const since = this.#clock() - spanMs;
+		const table = this.#table;
 		const rows = this.#db
 			.select()
-			.from(activitySample)
+			.from(table)
 			.where(
 				and(
-					eq(activitySample.kind, kind),
-					eq(activitySample.tier, tier),
-					gte(activitySample.ts, since),
+					this.#mine,
+					eq(table.kind, kind),
+					eq(table.tier, tier),
+					gte(table.ts, since),
 				),
 			)
-			.orderBy(asc(activitySample.key), asc(activitySample.ts))
+			.orderBy(asc(table.key), asc(table.ts))
 			.limit(SERIES_LIMIT * 361)
 			.all();
 		const out = new Map<string, ActivitySeries>();
@@ -282,18 +330,20 @@ export class ActivityStore {
 	/** The used-bytes points of a mount over the last 7 days, for the fill forecast. */
 	usedPoints(mount: string): { at: number; used: number }[] {
 		const since = this.#clock() - TIERS.m5.keepMs;
+		const table = this.#table;
 		return this.#db
-			.select({ ts: activitySample.ts, used: activitySample.usedBytes })
-			.from(activitySample)
+			.select({ ts: table.ts, used: table.usedBytes })
+			.from(table)
 			.where(
 				and(
-					eq(activitySample.kind, "disk"),
-					eq(activitySample.key, mount),
-					eq(activitySample.tier, "m5"),
-					gte(activitySample.ts, since),
+					this.#mine,
+					eq(table.kind, "disk"),
+					eq(table.key, mount),
+					eq(table.tier, "m5"),
+					gte(table.ts, since),
 				),
 			)
-			.orderBy(asc(activitySample.ts))
+			.orderBy(asc(table.ts))
 			.all()
 			.filter((r): r is { ts: number; used: number } => r.used !== null)
 			.map((r) => ({ at: r.ts, used: r.used }));
@@ -301,6 +351,19 @@ export class ActivityStore {
 }
 
 export const SERIES_LIMIT = 200;
+
+/** Removes everything saved about a box: it was removed. One transaction, so half a history is never left. */
+export function forgetBoxActivity(db: Db, box: string): void {
+	db.transaction((tx) => {
+		for (const table of [
+			activityBoxSample,
+			activityBoxMetric,
+			processBoxRecorded,
+			processBoxMinute,
+		])
+			tx.delete(table).where(eq(table.box, box)).run();
+	});
+}
 
 function toPoint(row: typeof activitySample.$inferSelect): ActivityPoint {
 	return {

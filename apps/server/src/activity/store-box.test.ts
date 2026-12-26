@@ -1,0 +1,193 @@
+import type { ActivityRow, BoxId } from "@neo/shared";
+import { describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { MetricStore } from "./metric-store.js";
+import { ActivityStore, forgetBoxActivity } from "./store.js";
+
+// The same stores over the tables of a second box: nothing of one computer is ever read or removed for another.
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+const T0 = 1_800_000_000_000;
+const A = "box-0000000a" as BoxId;
+const B = "box-0000000b" as BoxId;
+
+const row = (cpuPct: number): ActivityRow => ({
+	kind: "host",
+	key: "host",
+	name: "Host",
+	stack: null,
+	service: null,
+	cpuPct,
+	memBytes: cpuPct * 1000,
+	ioReadBps: 0,
+	ioWriteBps: 0,
+	netRxBps: 0,
+	netTxBps: 0,
+	usedBytes: 10,
+	totalBytes: 100,
+	pids: null,
+	state: null,
+});
+
+function setup() {
+	const db = openDb(":memory:");
+	runMigrations(db);
+	const state = { now: T0 };
+	const errors: unknown[] = [];
+	const options = {
+		db,
+		clock: () => state.now,
+		onError: (e: unknown) => errors.push(e),
+	};
+	return {
+		db,
+		state,
+		errors,
+		options,
+		samples: (box?: BoxId) => new ActivityStore({ ...options, box }),
+		metrics: (box?: BoxId) => new MetricStore({ ...options, box }),
+	};
+}
+
+const count = (db: ReturnType<typeof openDb>, table: string, where = "1") =>
+	db.$client
+		.prepare(`select count(*) from ${table} where ${where}`)
+		.pluck()
+		.get() as number;
+
+describe("the history of a second box", () => {
+	test("rows of this server and of two boxes with the same kind and key never meet", () => {
+		const { db, state, errors, samples, metrics } = setup();
+		const own = samples();
+		const a = samples(A);
+		const b = samples(B);
+		const ownMetrics = metrics();
+		const aMetrics = metrics(A);
+		for (let i = 0; i <= 2; i++) {
+			own.record([row(10)], state.now);
+			a.record([row(20)], state.now);
+			b.record([row(30)], state.now);
+			ownMetrics.record(new Map([["gpu.busy", 1]]), state.now);
+			aMetrics.record(new Map([["gpu.busy", 2]]), state.now);
+			state.now += 30_000;
+		}
+		expect(errors).toEqual([]);
+		for (const [store, cpu] of [
+			[own, 10],
+			[a, 20],
+			[b, 30],
+		] as const) {
+			expect(store.history("host", "host", "1h").map((p) => p.cpuPct)).toEqual([
+				cpu,
+			]);
+			expect(store.series("vm", "1h")).toEqual([]);
+			expect(store.count()).toBe(1);
+		}
+		expect(ownMetrics.series(["gpu.busy"], "1h")[0]?.points).toEqual([
+			{ at: T0 + MIN, value: 1 },
+		]);
+		expect(aMetrics.series(["gpu.busy"], "1h")[0]?.points).toEqual([
+			{ at: T0 + MIN, value: 2 },
+		]);
+		expect(metrics(B).series(["gpu.busy"], "1h")[0]?.points).toEqual([]);
+		expect(count(db, "activity_sample")).toBe(1);
+		expect(count(db, "activity_metric")).toBe(1);
+		expect(count(db, "activity_box_sample")).toBe(2);
+	});
+
+	test("each tier of a box keeps its own time, and another computer's old rows stay", () => {
+		const { db, state, samples, metrics } = setup();
+		const own = samples();
+		const ownMetrics = metrics();
+		const other = samples(B);
+		const otherMetrics = metrics(B);
+		const write = (store: ActivityStore, m: MetricStore) => {
+			store.record([row(1)], state.now);
+			m.record(new Map([["gpu.busy", 1]]), state.now);
+			state.now += MIN;
+			store.record([row(1)], state.now);
+			m.record(new Map([["gpu.busy", 1]]), state.now);
+		};
+		write(own, ownMetrics);
+		write(other, otherMetrics);
+		state.now = T0 + 2 * DAY;
+		const a = samples(A);
+		const aMetrics = metrics(A);
+		write(a, aMetrics);
+		state.now += 2 * DAY;
+		write(a, aMetrics);
+		// the minute tier of A keeps a day; what this server and box B wrote two days earlier is theirs to remove
+		for (const [table, time] of [
+			["activity_box_sample", "ts"],
+			["activity_box_metric", "at"],
+		] as const) {
+			const minute = `box = '${A}' and tier = 'm1'`;
+			expect(count(db, table, minute)).toBe(2);
+			expect(count(db, table, `${minute} and ${time} < ${T0 + 3 * DAY}`)).toBe(
+				0,
+			);
+			expect(count(db, table, `box = '${B}' and tier = 'm1'`)).toBe(1);
+		}
+		expect(count(db, "activity_sample", "tier = 'm1'")).toBe(1);
+		expect(count(db, "activity_metric", "tier = 'm1'")).toBe(1);
+	});
+
+	test("a store made again goes on where the box's own rows are, not where another's are", () => {
+		const { state, samples } = setup();
+		const own = samples();
+		own.record([row(1)], state.now);
+		state.now += MIN;
+		own.record([row(1)], state.now);
+		// the box's clock of rows is behind this server's: it still writes its first point after one step
+		state.now = T0 - 10 * MIN;
+		const a = samples(A);
+		a.record([row(2)], state.now);
+		state.now += MIN;
+		a.record([row(2)], state.now);
+		expect(a.count()).toBe(1);
+	});
+
+	test("the row cap counts and removes the rows of that box only", () => {
+		const { db, state, options } = setup();
+		const own = new ActivityStore(options);
+		const a = new ActivityStore({ ...options, box: A, rowCap: 2 });
+		for (let i = 0; i < 40; i++) {
+			own.record([row(1)], state.now);
+			a.record([row(1)], state.now);
+			state.now += MIN;
+		}
+		expect(count(db, "activity_box_sample", "tier = 'm1'")).toBeLessThan(15);
+		expect(count(db, "activity_sample", "tier = 'm1'")).toBe(39);
+	});
+
+	test("forgetting a box removes its rows of all four tables and no others", () => {
+		const { db, state, samples, metrics } = setup();
+		for (const store of [samples(), samples(A), samples(B)]) {
+			store.record([row(1)], state.now);
+			store.record([row(1)], state.now + MIN);
+		}
+		for (const store of [metrics(A), metrics(B)]) {
+			store.record(new Map([["gpu.busy", 1]]), state.now);
+			store.record(new Map([["gpu.busy", 1]]), state.now + MIN);
+		}
+		for (const box of [A, B])
+			db.$client.exec(`
+				insert into process_box_recorded (box, minute, seconds) values ('${box}', 60000, 60);
+				insert into process_box_minute (box, minute, app_kind, app, program, read_bytes, write_bytes)
+					values ('${box}', 60000, 'host', 'host', 'p', 1, 2);
+			`);
+		forgetBoxActivity(db, A);
+		for (const table of [
+			"activity_box_sample",
+			"activity_box_metric",
+			"process_box_recorded",
+			"process_box_minute",
+		]) {
+			expect(count(db, table, `box = '${A}'`)).toBe(0);
+			expect(count(db, table, `box = '${B}'`)).toBe(1);
+		}
+		expect(count(db, "activity_sample")).toBe(1);
+	});
+});
