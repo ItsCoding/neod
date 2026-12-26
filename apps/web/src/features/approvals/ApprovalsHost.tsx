@@ -3,6 +3,7 @@ import {
 	BROWSER_NETWORK,
 	type BrowserAnswer,
 	type BrowserRequest,
+	browserNetworkName,
 	type Network,
 	type RequestOutcome,
 } from "@neo/shared";
@@ -65,9 +66,12 @@ const CODE_LENGTH = 6;
 type Facts = {
 	browser: string;
 	network: Network;
+	address?: string;
 	createdAt?: number;
 	expiresAt?: number;
 };
+/** What only the waiting request says: the answer that ends it does not. */
+type Seen = Pick<Facts, "address" | "createdAt">;
 
 /** What the popup shows in place of the question. */
 type Card =
@@ -80,6 +84,8 @@ type Card =
 			notMe?: boolean;
 			/** It was let in before this device answered. */
 			letIn?: boolean;
+			/** It was let in somewhere else: the list of browsers is offered. */
+			known?: boolean;
 	  }
 	| { kind: "approved"; id: string; browser: string }
 	| {
@@ -107,8 +113,11 @@ const NOT_OFFERED: Words = {
 	tone: "warn",
 };
 
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const networkName = (network: Network) => capital(BROWSER_NETWORK[network]);
+const UNKNOWN: Words = {
+	title: "Nothing was approved",
+	text: "neod does not know this request.",
+	tone: "warn",
+};
 
 /** The card for a browser that has been answered without this device. */
 const cardOf = (
@@ -119,14 +128,15 @@ const cardOf = (
 		outcome: RequestOutcome;
 		answeredBy: AnsweredBy | null;
 	},
-	/** When it asked, where this page saw it wait or the list says it. */
-	createdAt?: number,
+	/** Where from and when it asked, where this page saw it wait or the list says it. */
+	seen?: Seen,
 ): Card => ({
 	kind: "words",
 	id,
 	words: closedWords(answer),
-	facts: { browser: answer.browser, network: answer.network, createdAt },
+	facts: { ...seen, browser: answer.browser, network: answer.network },
 	notMe: answer.outcome === "expired",
+	known: answer.outcome === "approved",
 });
 
 /** What became of a browser this device knows only by its link: from the list, where this network shows it. */
@@ -140,13 +150,14 @@ async function lookUp(id: string): Promise<Card> {
 		const facts = {
 			browser: line.browser,
 			network: line.network,
+			address: line.address,
 			createdAt: line.createdAt,
 		};
 		if (line.outcome === "waiting")
 			return { kind: "words", id, words: NOT_OFFERED, facts, notMe: true };
 		if (line.outcome === "expired" || line.outcome === "unused")
 			return { ...ranOut, facts, notMe: line.outcome === "expired" };
-		return cardOf(id, { ...line, outcome: line.outcome }, line.createdAt);
+		return cardOf(id, { ...line, outcome: line.outcome }, facts);
 	} catch {
 		// the list follows the Settings row, which this network may not show
 		return ranOut;
@@ -177,8 +188,8 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 	const shown = useRef<string[]>([]);
 	/** The ones this device is answering: their going is no news. */
 	const mine = useRef(new Set<string>());
-	/** When each browser seen waiting had asked: the answer that ends it does not say. */
-	const askedAt = useRef(new Map<string, number>());
+	/** Each browser seen waiting, for what the answer that ends it does not say. */
+	const seenWaiting = useRef(new Map<string, Seen>());
 
 	const requests = view?.requests ?? [];
 	// Closing hides what was there; a browser that starts to wait later brings the popup back, with all that wait.
@@ -196,7 +207,8 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 
 	useEffect(() => {
 		if (!view) return;
-		for (const r of view.requests) askedAt.current.set(r.id, r.createdAt);
+		for (const { id, address, createdAt } of view.requests)
+			seenWaiting.current.set(id, { address, createdAt });
 		const waiting = new Set(view.requests.map((r) => r.id));
 		const gone = view.answered.find(
 			(a: BrowserAnswer) =>
@@ -207,7 +219,7 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		// one of several that was not picked just leaves the list
 		if (gone && (gone.id === picked || view.requests.length === 0)) {
 			setError(undefined);
-			const seen = askedAt.current.get(gone.id);
+			const seen = seenWaiting.current.get(gone.id);
 			setCard((current) => current ?? cardOf(gone.id, gone, seen));
 		}
 	}, [view, picked]);
@@ -248,7 +260,9 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 			}
 			const answer = fresh.answered.find((a) => a.id === id);
 			setCard(
-				answer ? cardOf(id, answer, askedAt.current.get(id)) : await lookUp(id),
+				answer
+					? cardOf(id, answer, seenWaiting.current.get(id))
+					: await lookUp(id),
 			);
 		},
 		[queryClient],
@@ -282,9 +296,8 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		return () => clearInterval(tick);
 	}, [open]);
 
-	const armKey = card
-		? `${card.kind} ${card.id}`
-		: list.map((r) => r.id).join(" ");
+	// What is asked about: the card, or the request shown. Others that come and go change neither.
+	const armKey = card ? `${card.kind} ${card.id}` : (selectedId ?? "");
 	const [armedKey, setArmedKey] = useState<string>();
 	useEffect(() => {
 		setArmedKey(undefined);
@@ -293,6 +306,29 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		return () => clearTimeout(timer);
 	}, [armKey]);
 	const armed = armedKey === armKey;
+
+	// "That was not me" waits the same moment, but a further change does not start the moment again: somebody who keeps
+	// replacing what is shown cannot keep the owner from refusing.
+	const [canRefuse, setCanRefuse] = useState(false);
+	const refuseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+	const stopRefuseTimer = useCallback(() => {
+		clearTimeout(refuseTimer.current);
+		refuseTimer.current = undefined;
+	}, []);
+	useEffect(() => {
+		if (!armKey) {
+			stopRefuseTimer();
+			setCanRefuse(false);
+			return;
+		}
+		if (refuseTimer.current !== undefined) return;
+		setCanRefuse(false);
+		refuseTimer.current = setTimeout(() => {
+			refuseTimer.current = undefined;
+			setCanRefuse(true);
+		}, ARM_MS);
+	}, [armKey, stopRefuseTimer]);
+	useEffect(() => stopRefuseTimer, [stopRefuseTimer]);
 
 	const dismiss = () => {
 		setError(undefined);
@@ -313,7 +349,7 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		try {
 			const result = await retry(
 				() => trpcClient.approvals.approve.mutate({ id, code: typed }),
-				{ summary: [`Approve ${request.browser}`] },
+				{ summary: [`Approve ${request.browser} at ${request.address}`] },
 			);
 			if (result.outcome === "approved")
 				setCard({ kind: "approved", id, browser: request.browser });
@@ -386,6 +422,9 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 							})
 						: null,
 				);
+			// no such request: nothing says that anybody knows the password
+			else if (result.method === null)
+				setCard({ kind: "words", id, words: UNKNOWN });
 			// ran out, or the code was wrong too often: not you still means somebody has the key
 			else
 				setCard({
@@ -393,7 +432,7 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 					id,
 					title: "Nothing was approved",
 					facts,
-					method: result.method ?? "password",
+					method: result.method,
 				});
 		} catch (cause) {
 			mine.current.delete(id);
@@ -412,6 +451,7 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		view,
 		now,
 		armed,
+		canRefuse,
 		busy,
 		code,
 		error,
@@ -610,7 +650,13 @@ function FactList({ facts, now }: { facts: Facts; now?: number }) {
 			<dt>Browser</dt>
 			<dd>{facts.browser}</dd>
 			<dt>Network</dt>
-			<dd>{networkName(facts.network)}</dd>
+			<dd>{browserNetworkName(facts.network)}</dd>
+			{facts.address === undefined ? null : (
+				<>
+					<dt>Address</dt>
+					<dd className="mono">{facts.address}</dd>
+				</>
+			)}
 			{facts.createdAt === undefined ? null : (
 				<>
 					<dt>Time</dt>
@@ -672,6 +718,7 @@ function contentOf(p: {
 	view: { canApprove: boolean; here: Network } | undefined;
 	now: number;
 	armed: boolean;
+	canRefuse: boolean;
 	busy: boolean;
 	code: string;
 	error: string | undefined;
@@ -685,6 +732,7 @@ function contentOf(p: {
 }): Content | null {
 	const { card, selected, view, now } = p;
 	const off = !p.armed || p.busy;
+	const notYet = !p.canRefuse || p.busy;
 	const problem = p.error ? (
 		<p role="alert" className="ap-err">
 			{p.error}
@@ -798,6 +846,14 @@ function contentOf(p: {
 							) : null}
 						</>
 					) : null}
+					{card.known ? (
+						<Button
+							block
+							onClick={() => p.leaveTo("/settings/sign-in#devices")}
+						>
+							See known browsers
+						</Button>
+					) : null}
 					<Button block onClick={p.dismiss}>
 						Close
 					</Button>
@@ -805,7 +861,7 @@ function contentOf(p: {
 						<Button
 							variant="danger"
 							block
-							disabled={off}
+							disabled={notYet}
 							onClick={() => void p.refuse(card.id, card.facts)}
 						>
 							That was not me
@@ -827,7 +883,7 @@ function contentOf(p: {
 		<Button
 			variant="danger"
 			block
-			disabled={off}
+			disabled={notYet}
 			onClick={() => void p.refuse(selected.id, selected)}
 		>
 			That was not me
@@ -855,8 +911,8 @@ function contentOf(p: {
 								<span className="ap-pick-text">
 									<b>{r.browser}</b>
 									<small>
-										{networkName(r.network)}, {formatTime(r.createdAt)},{" "}
-										{leftText(r.expiresAt, now)} left
+										{browserNetworkName(r.network)}, {r.address},{" "}
+										{formatTime(r.createdAt)}, {leftText(r.expiresAt, now)} left
 									</small>
 								</span>
 							</label>
@@ -880,11 +936,10 @@ function contentOf(p: {
 								onChange={p.setCode}
 							/>
 						</div>
-						{problem ?? (
-							<p className="ap-hint">
-								Type it only if you can see that screen yourself.
-							</p>
-						)}
+						{problem}
+						<p className="ap-hint">
+							Type it only if you can see that screen yourself.
+						</p>
 						<Button
 							type="submit"
 							variant="primary"

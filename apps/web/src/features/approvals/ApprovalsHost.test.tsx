@@ -62,7 +62,12 @@ const request = (over: Partial<BrowserRequest> = {}): BrowserRequest => ({
 	triesLeft: 3,
 	...over,
 });
-const second = () => request({ id: "two", browser: "Firefox on Linux" });
+const second = () =>
+	request({
+		id: "two",
+		browser: "Firefox on Linux",
+		address: "192.168.1.102",
+	});
 const answered = (over: Partial<BrowserAnswer> = {}): BrowserAnswer => ({
 	id: "one",
 	browser: "Chrome on Windows",
@@ -161,6 +166,8 @@ describe("the popup of a waiting browser", () => {
 		expect(dialog.getAttribute("aria-modal")).toBe("false");
 		expect(text()).toContain("Chrome on Windows");
 		expect(text()).toContain("Home network");
+		// the one thing the new browser cannot choose
+		expect(text()).toContain("Address192.168.1.101");
 		// the time of day is written as the browser's locale does
 		expect(text()).toMatch(/\d:\d\d( [AP]M)?, [45]:\d\d left/);
 		expect(text()).toContain(
@@ -186,7 +193,9 @@ describe("the popup of a waiting browser", () => {
 		expect(codeField().value).toBe("k7q4mx");
 		await user.click(await armed("Approve browser"));
 		const password = await screen.findByLabelText("Password");
-		expect(screen.getByText("Approve Chrome on Windows")).toBeTruthy();
+		expect(
+			screen.getByText("Approve Chrome on Windows at 192.168.1.101"),
+		).toBeTruthy();
 		await user.type(password, "correct horse");
 		await user.click(screen.getByRole("button", { name: "Confirm" }));
 		await titled("Browser approved");
@@ -216,6 +225,10 @@ describe("the popup of a waiting browser", () => {
 		expect(text(await screen.findByRole("alert"))).toBe(
 			"That is not the code. 2 tries left.",
 		);
+		// a code read out to somebody is often mistyped once: the warning stays
+		expect(text()).toContain(
+			"Type it only if you can see that screen yourself.",
+		);
 		expect(codeField().value).toBe("");
 		expect(codeField().getAttribute("aria-invalid")).toBe("true");
 		await user.type(codeField(), "333333{Enter}");
@@ -232,6 +245,9 @@ describe("the popup of a waiting browser", () => {
 		const radio = (name: RegExp) =>
 			screen.getByRole("radio", { name }) as HTMLInputElement;
 		expect(radio(/Chrome/).checked).toBe(true);
+		// two that read alike are told apart by where they ask from
+		expect(radio(/Home network, 192\.168\.1\.101,/).checked).toBe(true);
+		expect(radio(/Home network, 192\.168\.1\.102,/).checked).toBe(false);
 		await user.type(codeField(), "22");
 		await user.click(radio(/Firefox/));
 		// a code typed for one is not kept for the other
@@ -339,6 +355,76 @@ describe("the popup of a waiting browser", () => {
 		);
 		expect(button("See known browsers")).toBeTruthy();
 		expect(button("Change password")).toBeTruthy();
+	});
+
+	it("does not claim the password is known for a request neod has never seen", async () => {
+		mocks.refuse.mockResolvedValue({
+			outcome: "closed",
+			state: "expired",
+			answeredBy: null,
+			method: null,
+		});
+		const { user } = show(view());
+		await popup();
+		await user.click(await armed("That was not me"));
+		await titled("Nothing was approved");
+		expect(text()).toContain("neod does not know this request.");
+		expect(text()).not.toContain("Somebody");
+		expect(noButton("Change password")).toBe(true);
+	});
+
+	it("offers the known browsers where another answer let one in", async () => {
+		const { user } = show(view());
+		await popup();
+		await feed(
+			view({
+				requests: [],
+				answered: [answered({ answeredBy: { via: "button", device: null } })],
+			}),
+		);
+		await titled("Already approved");
+		await user.click(await armed("See known browsers"));
+		expect(go).toHaveBeenCalledWith("/settings/sign-in#devices");
+	});
+
+	it("keeps the buttons on while another request than the one shown comes and goes", async () => {
+		const { user } = show(view({ requests: [request(), second()] }));
+		await popup();
+		await user.type(codeField(), "k7q4mx");
+		await armed("Approve browser");
+		for (const n of [103, 104]) {
+			const address = `192.168.1.${n}`;
+			await feed(
+				view({ requests: [request(), request({ id: address, address })] }),
+			);
+			await waitFor(() => expect(text()).toContain(address));
+			expect(button("Approve browser").disabled).toBe(false);
+			expect(button("That was not me").disabled).toBe(false);
+		}
+		expect(codeField().value).toBe("k7q4mx");
+	});
+
+	it("switches the buttons off for a moment when the shown request changes", async () => {
+		show(view());
+		await popup();
+		await armed("That was not me");
+		await feed(view({ requests: [second()] }));
+		await waitFor(() => expect(button("That was not me").disabled).toBe(true));
+		await armed("That was not me");
+	});
+
+	it("never holds That was not me off longer than that moment, however often the shown one changes", async () => {
+		show(view());
+		await popup();
+		await armed("That was not me");
+		let usable = false;
+		const start = Date.now();
+		for (let n = 0; Date.now() - start < 1800; n += 1) {
+			await feed(view({ requests: [request({ id: `again-${n}` })] }));
+			await act(() => new Promise((done) => setTimeout(done, 150)));
+			if (!button("That was not me").disabled) usable = true;
+		}
+		expect(usable).toBe(true);
 	});
 
 	it.each([
