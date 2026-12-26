@@ -866,14 +866,16 @@ listens on either computer, and the box saves none of it: it answers when it is 
   30 days, and the process history for 7 days. It is neod's own data (`/var/lib/neo/neo.db`), so it is part of neod's own
   backup. The box's history is in tables of its own and is never mixed with this server's.
 - **While a box is away** it is not asked and nothing is saved. The history has a hole there, not zeros and not the last
-  values drawn on. A box that has not answered for 90 seconds counts as away too. The first answer after that is shown but
-  not saved, because a rate needs two answers.
+  values drawn on. A box that has not answered for 90 seconds counts as away too, and the last values it gave are not
+  shown as current anywhere. The first answer after that is shown but not saved, because a rate needs two answers.
 - **What a box says is not trusted.** Every answer is checked for its form and the length of each name and list before it
   is used, one that does not fit is dropped, and nothing in it becomes a path or a command. A box that is slow or hangs
-  delays only its own Activity.
+  delays only its own Activity, and however many processes, machines or scopes it names, the work stays bounded.
 - **A box on an older release** that does not know the questions yet is reported as needing the update.
 - **A file system that is nearly full** (more than 85 %) is raised as an item on Home, as this server's are. While the
-  box is away the item stays and says when the box was last heard from.
+  box is away the item stays and says when the box was last heard from. Such an item also reaches push notifications,
+  the Assistant and MCP, so the mount point is named only when it is an ordinary path of at most 64 letters, digits and
+  `/ . _ -`; else the item says "A file system".
 - **The list of events** in Activity is about this server only.
 - **Removing the box** removes everything the first box saved about it.
 
