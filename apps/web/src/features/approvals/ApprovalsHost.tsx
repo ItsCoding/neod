@@ -119,11 +119,13 @@ const cardOf = (
 		outcome: RequestOutcome;
 		answeredBy: AnsweredBy | null;
 	},
+	/** When it asked, where this page saw it wait or the list says it. */
+	createdAt?: number,
 ): Card => ({
 	kind: "words",
 	id,
 	words: closedWords(answer),
-	facts: { browser: answer.browser, network: answer.network },
+	facts: { browser: answer.browser, network: answer.network, createdAt },
 	notMe: answer.outcome === "expired",
 });
 
@@ -144,7 +146,7 @@ async function lookUp(id: string): Promise<Card> {
 			return { kind: "words", id, words: NOT_OFFERED, facts, notMe: true };
 		if (line.outcome === "expired" || line.outcome === "unused")
 			return { ...ranOut, facts, notMe: line.outcome === "expired" };
-		return cardOf(id, { ...line, outcome: line.outcome });
+		return cardOf(id, { ...line, outcome: line.outcome }, line.createdAt);
 	} catch {
 		// the list follows the Settings row, which this network may not show
 		return ranOut;
@@ -175,6 +177,8 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 	const shown = useRef<string[]>([]);
 	/** The ones this device is answering: their going is no news. */
 	const mine = useRef(new Set<string>());
+	/** When each browser seen waiting had asked: the answer that ends it does not say. */
+	const askedAt = useRef(new Map<string, number>());
 
 	const requests = view?.requests ?? [];
 	// Closing hides what was there; a browser that starts to wait later brings the popup back, with all that wait.
@@ -192,6 +196,7 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 
 	useEffect(() => {
 		if (!view) return;
+		for (const r of view.requests) askedAt.current.set(r.id, r.createdAt);
 		const waiting = new Set(view.requests.map((r) => r.id));
 		const gone = view.answered.find(
 			(a: BrowserAnswer) =>
@@ -202,7 +207,8 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		// one of several that was not picked just leaves the list
 		if (gone && (gone.id === picked || view.requests.length === 0)) {
 			setError(undefined);
-			setCard((current) => current ?? cardOf(gone.id, gone));
+			const seen = askedAt.current.get(gone.id);
+			setCard((current) => current ?? cardOf(gone.id, gone, seen));
 		}
 	}, [view, picked]);
 
@@ -241,7 +247,9 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 				return;
 			}
 			const answer = fresh.answered.find((a) => a.id === id);
-			setCard(answer ? cardOf(id, answer) : await lookUp(id));
+			setCard(
+				answer ? cardOf(id, answer, askedAt.current.get(id)) : await lookUp(id),
+			);
 		},
 		[queryClient],
 	);

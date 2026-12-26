@@ -255,6 +255,8 @@ describe("the popup of a waiting browser", () => {
 			await feed(view({ requests: [], answered: [answered({ outcome })] }));
 			await titled(title);
 			expect(text()).toContain(words);
+			// the time it asked was on screen before, and stays
+			expect(text()).toContain("Time");
 			expect(live()).toContain(title);
 		},
 	);
