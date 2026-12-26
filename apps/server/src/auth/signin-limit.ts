@@ -35,6 +35,8 @@ export interface SigninLimit {
 	/** Counts an attempt and returns the count; 0: it has to wait, nothing is counted. One synchronous step. */
 	take(key: SigninKey, now: number): number;
 	clear(key: SigninKey): void;
+	/** Takes back one attempt that `take` counted (its proof was right). Nothing else of the key changes. */
+	refund(key: SigninKey): void;
 	/** How many keys were cleared. Changes `unlockMark`. */
 	clearAll(): number;
 	/** A number that goes up with every `clearAll`, from whichever process. */
@@ -89,6 +91,24 @@ export function createSigninLimit(db: Db): SigninLimit {
 		},
 		clear(key) {
 			db.delete(signinFailure).where(eq(signinFailure.key, key)).run();
+		},
+		refund(key) {
+			const back = db.$client.transaction(() => {
+				const row = db
+					.select()
+					.from(signinFailure)
+					.where(eq(signinFailure.key, key))
+					.get();
+				if (!row) return;
+				if (row.failures <= 1)
+					db.delete(signinFailure).where(eq(signinFailure.key, key)).run();
+				else
+					db.update(signinFailure)
+						.set({ failures: row.failures - 1 })
+						.where(eq(signinFailure.key, key))
+						.run();
+			});
+			back.immediate();
 		},
 		clearAll() {
 			const cleared = db.$client.transaction(() => {
