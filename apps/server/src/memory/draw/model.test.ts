@@ -497,7 +497,7 @@ describe("cost and failures", () => {
 	const hungUpEarly =
 		"Client network socket disconnected before secure TLS connection was established";
 
-	test.each([
+	test.each<[code: string, message?: string]>([
 		["ENOTFOUND"],
 		["ECONNREFUSED"],
 		["ENETUNREACH"],
@@ -523,7 +523,7 @@ describe("cost and failures", () => {
 		},
 	);
 
-	test.each([
+	test.each<[code: string, message?: string]>([
 		["ECONNRESET", "socket hang up"],
 		["ETIMEDOUT"],
 		["EPIPE"],
