@@ -47,7 +47,12 @@ const yes = () => true;
 
 function setup(
 	over: Partial<MemoryDrawSettings> & { key?: string | null } = {},
-	also: { maxRetries?: number; watchMs?: number } = {},
+	also: {
+		maxRetries?: number;
+		watchMs?: number;
+		fetch?: typeof fetch;
+		baseURL?: string;
+	} = {},
 ) {
 	const { key = "test-key", ...settings } = over;
 	const db = openDb(":memory:");
@@ -62,7 +67,8 @@ function setup(
 		apiKey: () => state.key ?? undefined,
 		settings: () => state.settings,
 		usage,
-		baseURL: `${fake.url}/v1`,
+		baseURL: also.baseURL ?? `${fake.url}/v1`,
+		fetch: also.fetch,
 		maxRetries: also.maxRetries ?? 0,
 		watchMs: also.watchMs,
 		log: (message, detail) => void logged.push({ message, detail }),
@@ -478,6 +484,72 @@ describe("cost and failures", () => {
 			code: "api",
 		});
 		expect(s.rows()).toEqual([]);
+	});
+
+	/** What `fetch` throws, with the cause Node gives it. */
+	const failing =
+		(code: string, message: string = code): typeof fetch =>
+		async () => {
+			throw new TypeError("fetch failed", {
+				cause: Object.assign(new Error(message), { code }),
+			});
+		};
+	const hungUpEarly =
+		"Client network socket disconnected before secure TLS connection was established";
+
+	test.each([
+		["ENOTFOUND"],
+		["ECONNREFUSED"],
+		["ENETUNREACH"],
+		["UND_ERR_CONNECT_TIMEOUT"],
+		["ERR_SSL_WRONG_VERSION_NUMBER"],
+		["ERR_TLS_CERT_ALTNAME_INVALID"],
+		["CERT_HAS_EXPIRED"],
+		["CERT_NOT_YET_VALID"],
+		["DEPTH_ZERO_SELF_SIGNED_CERT"],
+		["SELF_SIGNED_CERT_IN_CHAIN"],
+		["UNABLE_TO_VERIFY_LEAF_SIGNATURE"],
+		["ECONNRESET", hungUpEarly],
+	])(
+		"%s costs nothing: the request cannot have arrived",
+		async (code, message) => {
+			const s = setup({}, { fetch: failing(code, message) });
+			await s.model.draw(call);
+			await s.model.write?.(
+				{ system: "Rules.", prompt: "zz", schema: { type: "object" } },
+				undefined,
+			);
+			expect(s.rows()).toEqual([]);
+		},
+	);
+
+	test.each([
+		["ECONNRESET", "socket hang up"],
+		["ETIMEDOUT"],
+		["EPIPE"],
+		["UND_ERR_HEADERS_TIMEOUT"],
+		["ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC"],
+	])(
+		"after %s it stays counted, for it may have arrived",
+		async (code, message) => {
+			const s = setup({}, { fetch: failing(code, message) });
+			await s.model.draw(call);
+			expect(s.rows()).toHaveLength(1);
+		},
+	);
+
+	test("a handshake that really fails costs nothing", async () => {
+		// the fake speaks no TLS
+		const s = setup(
+			{},
+			{ baseURL: `${fake.url.replace("http:", "https:")}/v1` },
+		);
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "api",
+		});
+		expect(s.rows()).toEqual([]);
+		expect(fake.requests()).toEqual([]);
 	});
 
 	test("nothing goes where its cost cannot be written down", async () => {

@@ -199,6 +199,29 @@ describe("when something is wrong", () => {
 		expect(urls).toEqual([]);
 	});
 
+	test("a request that cannot have arrived made no batch; in doubt one may have", async () => {
+		const made = async (code: string, message: string = code) => {
+			const lost: typeof fetch = async () => {
+				throw new TypeError("fetch failed", {
+					cause: Object.assign(new Error(message), { code }),
+				});
+			};
+			const error = await failure(() =>
+				batches({ fetch: lost }).submit(requests),
+			);
+			return error.mayHaveRun;
+		};
+		for (const code of [
+			"ENOTFOUND",
+			"ECONNREFUSED",
+			"CERT_HAS_EXPIRED",
+			"DEPTH_ZERO_SELF_SIGNED_CERT",
+		])
+			await expect(made(code)).resolves.toBe(false);
+		await expect(made("ECONNRESET", "socket hang up")).resolves.toBe(true);
+		await expect(made("ETIMEDOUT")).resolves.toBe(true);
+	});
+
 	test("a key that is not taken is `no-key`", async () => {
 		key = "another-key";
 		expect((await failure(() => batches().submit(requests))).code).toBe(

@@ -1,5 +1,6 @@
 import { anthropicBaseURL } from "../../assistant/runner.js";
 import type { Still } from "../draw/model.js";
+import { neverSent } from "../never-sent.js";
 import type { PageRequest } from "./prompt.js";
 
 // The Message Batches calls of page writing, on `fetch`: no tool, no retry, and no word of a request, an answer or the key in
@@ -116,8 +117,9 @@ export function createBatches(deps: BatchesDeps): Batches {
 			if (response.ok) return await response.text();
 			// what an error says may repeat the request: it is not read
 			await response.body?.cancel();
-		} catch {
-			throw new BatchError("api", status, true);
+		} catch (error) {
+			// without an answer it may have arrived, unless it cannot have left
+			throw new BatchError("api", status, status !== null || !neverSent(error));
 		}
 		if (status === 404) throw new BatchError("gone", status, false);
 		if (status === 401 || status === 403)

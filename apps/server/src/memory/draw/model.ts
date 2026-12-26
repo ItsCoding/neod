@@ -8,6 +8,7 @@ import {
 	type Usage,
 	usageFromMessage,
 } from "../../assistant/usage.js";
+import { neverSent } from "../never-sent.js";
 import { DRAW_CHARS } from "./input.js";
 import { drawPrompt, drawRequest } from "./prompt.js";
 import type { DrawCall, DrawnFact } from "./types.js";
@@ -91,18 +92,6 @@ export const worstCaseMicros = (
 	chars: number,
 	output = MAX_OUTPUT,
 ) => costMicros(model, worstCase(chars, output));
-
-/** No connection was made, so nothing of the request arrived anywhere. */
-const UNSENT = new Set([
-	"ECONNREFUSED",
-	"ENOTFOUND",
-	"EAI_AGAIN",
-	"ENETUNREACH",
-	"EHOSTUNREACH",
-	"UND_ERR_CONNECT_TIMEOUT",
-]);
-const neverSent = (error: unknown) =>
-	UNSENT.has((error as { cause?: { code?: string } }).cause?.code ?? "");
 
 /** The characters a call sends. */
 export const charsOf = (call: DrawCall) =>
