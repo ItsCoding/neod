@@ -9,7 +9,7 @@ import { useFeatures } from "@/lib/features";
 import { AwayNotice } from "./AwayNotice";
 import { activityNav } from "./app-nav";
 import { BoxSwitch } from "./BoxSwitch";
-import { useBoxInAddress } from "./box-address";
+import { useAddressBox, useBoxInAddress } from "./box-address";
 import { chooseBox, useHoldBoxChoice } from "./box-choice";
 import { activityHref, BoxContext } from "./box-context";
 import { useActivityChrome } from "./chrome";
@@ -33,7 +33,11 @@ export function ActivityPage({
 } & ActivityAddress) {
 	const features = useFeatures();
 	const on = features?.includes("activity") === true;
-	const shown = useActivityBox({ address, enabled: on, always: true });
+	const shown = useActivityBox({
+		address: useAddressBox(address),
+		enabled: on,
+		always: true,
+	});
 	useHoldBoxChoice();
 	useBoxInAddress(shown);
 	const { view } = shown;

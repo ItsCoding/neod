@@ -136,6 +136,29 @@ test.describe("a second box", () => {
 		await expect(page).toHaveURL(/\/activity$/);
 	});
 
+	test("Back and Forward show the computer each page was about", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, `/activity?box=${BOX}`);
+		const boxes = appFrame(page, "activity").getByRole("group", {
+			name: "Box",
+		});
+		const here = boxes.getByRole("button").first();
+		const second = boxes.getByRole("button", { name: "box-2" });
+		await expect(second).toHaveAttribute("aria-pressed", "true", FIRST_ROUND);
+		await gotoApp(page, "/activity");
+		await expect(here).toHaveAttribute("aria-pressed", "true", FIRST_ROUND);
+
+		await page.goBack();
+		await expect(second).toHaveAttribute("aria-pressed", "true", FIRST_ROUND);
+		await expect(page).toHaveURL(new RegExp(`/activity\\?box=${BOX}$`));
+		await page.goForward();
+		await expect(here).toHaveAttribute("aria-pressed", "true", FIRST_ROUND);
+		await expect(page).toHaveURL(/\/activity$/);
+	});
+
 	test("an address of a box that is not there shows this server", async ({
 		page,
 		server,

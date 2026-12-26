@@ -13,7 +13,7 @@ import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
 import { ActivityBreakdown } from "./ActivityBreakdown";
 import { AwayNotice } from "./AwayNotice";
-import { useBoxInAddress } from "./box-address";
+import { useAddressBox, useBoxInAddress } from "./box-address";
 import { useHoldBoxChoice } from "./box-choice";
 import { BoxContext } from "./box-context";
 import { bytes, percent, rate } from "./format";
@@ -79,7 +79,10 @@ export function BreakdownScreen({
 }) {
 	const features = useFeatures();
 	const on = features?.includes("activity") === true;
-	const shown = useActivityBox({ address, enabled: on });
+	const shown = useActivityBox({
+		address: useAddressBox(address),
+		enabled: on,
+	});
 	useHoldBoxChoice();
 	useBoxInAddress(shown);
 	const { view, box } = shown;

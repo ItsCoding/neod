@@ -182,7 +182,7 @@ describe("the computer is in the address", () => {
 		await chosen(/second-box/);
 	});
 
-	it("keeps the computer across Back", async () => {
+	it("shows on Back and Forward the computer each entry showed", async () => {
 		const { history } = open("/activity");
 		await chip(/neo-host/);
 		await userEvent.click(tab(/^System/));
@@ -191,7 +191,48 @@ describe("the computer is in the address", () => {
 			expect(address(history)).toBe(`/activity/system?box=${BOX}`),
 		);
 		act(() => history.back());
-		await waitFor(() => expect(address(history)).toBe(`/activity?box=${BOX}`));
+		await chosen(/neo-host/);
+		expect(address(history)).toBe("/activity");
+		act(() => history.forward());
+		await chosen(/second-box/);
+		expect(address(history)).toBe(`/activity/system?box=${BOX}`);
+	});
+
+	it.each(["/activity", "/activity/use"])(
+		"keeps %s about this server when links led on and Back returns to it",
+		async (start) => {
+			const { history } = open(start);
+			await chip(/neo-host/);
+			act(() => history.push(`/activity?box=${BOX}`));
+			await chosen(/second-box/);
+			act(() => history.back());
+			await chosen(/neo-host/);
+			expect(address(history)).toBe(start);
+			act(() => history.forward());
+			await chosen(/second-box/);
+			act(() => history.push("/activity/system?box=local"));
+			await chosen(/neo-host/);
+			await waitFor(() => expect(address(history)).toBe("/activity/system"));
+			act(() => history.back());
+			await chosen(/second-box/);
+			act(() => history.forward());
+			await chosen(/neo-host/);
+			expect(address(history)).toBe("/activity/system");
+		},
+	);
+
+	it("lets a plain link keep the computer that is chosen, after Back too", async () => {
+		const { history } = open("/activity");
+		await chip(/neo-host/);
+		act(() => history.push("/activity/system"));
+		await waitFor(() => expect(tab(/^System/)).toBeTruthy());
+		await chosen(/neo-host/);
+		expect(address(history)).toBe("/activity/system");
+		await userEvent.click(await chip(/second-box/));
+		act(() => history.push("/activity/hardware"));
+		await waitFor(() =>
+			expect(address(history)).toBe(`/activity/hardware?box=${BOX}`),
+		);
 		await chosen(/second-box/);
 	});
 
