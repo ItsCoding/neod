@@ -35,7 +35,9 @@ export function cloudflareOf(ctx: Context) {
 export const cloudflareRouter = router({
 	status: authedProcedure
 		.output(CloudflareStatus)
-		.query(({ ctx }) => cloudflareOf(ctx).status()),
+		// `stored`: what neod holds, with nothing asked of Cloudflare (the setup list asks this way)
+		.input(z.strictObject({ stored: z.boolean() }).optional())
+		.query(({ ctx, input }) => cloudflareOf(ctx).status(input)),
 
 	setToken: authedProcedure
 		.input(SetTokenInput)
