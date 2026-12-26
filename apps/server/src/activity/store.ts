@@ -116,17 +116,27 @@ export class ActivityStore {
 	/** The newest row of each tier tells when it last wrote, so a restart does not write a point at once. */
 	#restore(): void {
 		try {
-			const table = this.#table;
-			const rows = this.#db
-				.select({ tier: table.tier, last: sql<number>`max(${table.ts})` })
-				.from(table)
-				.where(this.#mine)
-				.groupBy(table.tier)
-				.all();
-			this.#tiers.restore(rows);
+			this.#tiers.restore(
+				TIER_NAMES.map((tier) => ({ tier, last: this.#newestOf(tier) })),
+			);
 		} catch (error) {
 			this.#onError(error);
 		}
+	}
+
+	/**
+	 * The newest row of a tier: one step in an index. One question a tier, as the newest of several at once goes through all
+	 * their rows.
+	 */
+	#newestOf(tier: Tier): number | null {
+		const table = this.#table;
+		return (
+			this.#db
+				.select({ at: sql<number | null>`max(${table.ts})` })
+				.from(table)
+				.where(and(this.#mine, eq(table.tier, tier)))
+				.get()?.at ?? null
+		);
 	}
 
 	/** Adds one round of live rows and writes every tier whose step has passed. `at` is the round's time. */
@@ -278,15 +288,12 @@ export class ActivityStore {
 
 	/** When the newest row was written; null with none. */
 	newestAt(): number | null {
-		return this.newestAtQuery().get()?.at ?? null;
-	}
-
-	/** The query of `newestAt`, for a test of how the database answers it. */
-	newestAtQuery() {
-		return this.#db
-			.select({ at: sql<number | null>`max(${this.#table.ts})` })
-			.from(this.#table)
-			.where(this.#mine);
+		let newest: number | null = null;
+		for (const tier of TIER_NAMES) {
+			const at = this.#newestOf(tier);
+			if (at !== null && (newest === null || at > newest)) newest = at;
+		}
+		return newest;
 	}
 
 	/** The file systems of the newest saved round: what a box that is away said last. */

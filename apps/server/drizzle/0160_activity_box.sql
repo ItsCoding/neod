@@ -21,8 +21,10 @@ CREATE INDEX IF NOT EXISTS `activity_box_sample_series_idx` ON `activity_box_sam
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `activity_box_sample_tier_ts_idx` ON `activity_box_sample` (`tier`, `ts`);
 --> statement-breakpoint
--- when a box was last saved is asked for at every look at Home: one step, not the box's whole history
-CREATE INDEX IF NOT EXISTS `activity_box_sample_box_ts_idx` ON `activity_box_sample` (`box`, `ts`);
+-- one box's rows of one tier by age: what a save removes, and when the box was last saved. Both run on the panel's one
+-- thread and must not go through the box's history. Not (`box`, `ts`): SQLite then removes old rows by going through every
+-- row of the box that is older than the tier keeps, of all tiers.
+CREATE INDEX IF NOT EXISTS `activity_box_sample_box_tier_ts_idx` ON `activity_box_sample` (`box`, `tier`, `ts`);
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `activity_box_metric` (
 	`box` text NOT NULL,
@@ -35,6 +37,8 @@ CREATE TABLE IF NOT EXISTS `activity_box_metric` (
 CREATE UNIQUE INDEX IF NOT EXISTS `activity_box_metric_series_tier_at_unique` ON `activity_box_metric` (`box`, `series`, `tier`, `at`);
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `activity_box_metric_tier_at_idx` ON `activity_box_metric` (`tier`, `at`);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `activity_box_metric_box_tier_at_idx` ON `activity_box_metric` (`box`, `tier`, `at`);
 --> statement-breakpoint
 -- A box has no NAS part: no shares of the panel are mounted there.
 CREATE TABLE IF NOT EXISTS `process_box_recorded` (

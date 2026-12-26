@@ -73,13 +73,17 @@ export class MetricStore {
 		this.#onError = options.onError ?? ((error) => console.error(error));
 		try {
 			const table = this.#table;
+			// one question a tier: the newest of several at once goes through all their rows
 			this.#tiers.restore(
-				this.#db
-					.select({ tier: table.tier, last: sql<number>`max(${table.at})` })
-					.from(table)
-					.where(this.#mine)
-					.groupBy(table.tier)
-					.all(),
+				TIER_NAMES.map((tier) => ({
+					tier,
+					last:
+						this.#db
+							.select({ at: sql<number | null>`max(${table.at})` })
+							.from(table)
+							.where(and(this.#mine, eq(table.tier, tier)))
+							.get()?.at ?? null,
+				})),
 			);
 		} catch (error) {
 			this.#onError(error);

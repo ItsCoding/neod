@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ActivityRow, BoxId } from "@neo/shared";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { MetricStore } from "./metric-store.js";
@@ -35,17 +35,93 @@ const row = (cpuPct: number): ActivityRow => ({
 	state: null,
 });
 
-// Home, the box list and the glance ask for it, each time they are asked themselves.
-describe("when a box was last saved", () => {
-	test("is found by one step in an index, however long its history is", () => {
-		const { db, samples } = setup();
-		const query = samples(A).newestAtQuery().toSQL();
-		const plan = db.$client
-			.prepare(`explain query plan ${query.sql}`)
-			.all(...query.params) as { detail: string }[];
-		expect(plan.map((p) => p.detail)).toEqual([
-			"SEARCH activity_box_sample USING COVERING INDEX activity_box_sample_box_ts_idx (box=?)",
-		]);
+// A full history is millions of rows, and every statement of a save and of "when was it last saved" runs on the panel's one
+// thread: each must go by an index straight to the few rows it is about. What the stores really ask the database is taken
+// down and its plan read.
+describe.each([
+	["a second box", A, "box=? AND "],
+	["this server", undefined, ""],
+] as const)("what a history of %s costs", (_name, box, own) => {
+	/** The plans of the statements `run` prepared that begin with `verb`, one line each. */
+	function plans(
+		db: ReturnType<typeof openDb>,
+		verb: "delete" | "select",
+		run: () => void,
+	): string[] {
+		const spy = vi.spyOn(db.$client, "prepare");
+		run();
+		const asked = spy.mock.calls.map(([sql]) => String(sql));
+		spy.mockRestore();
+		return asked
+			.filter((sql) => sql.startsWith(verb))
+			.flatMap((sql) =>
+				(
+					db.$client
+						.prepare(`explain query plan ${sql}`)
+						.all(...Array(sql.split("?").length - 1).fill(1)) as {
+						detail: string;
+					}[]
+				).map((p) => p.detail),
+			);
+	}
+
+	/** Saves a round of every tier, so that each tier's old rows are looked for. */
+	const save = (state: { now: number }, record: (at: number) => void): void => {
+		record(state.now);
+		state.now += 30 * MIN;
+		record(state.now);
+	};
+
+	test("a save looks only at the rows that are too old", () => {
+		const { db, state, errors, samples, metrics } = setup();
+		const s = samples(box);
+		const m = metrics(box);
+		for (const [column, record] of [
+			["ts", (at: number) => s.record([row(1)], at)],
+			["at", (at: number) => m.record(new Map([["gpu.busy", 1]]), at)],
+		] as const) {
+			const found = plans(db, "delete", () => save(state, record));
+			// one for each tier
+			expect(found.length).toBeGreaterThanOrEqual(3);
+			for (const plan of found)
+				expect(plan).toContain(`(${own}tier=? AND ${column}<?)`);
+		}
+		expect(errors).toEqual([]);
+	});
+
+	test("when it was last saved is one step a tier, also at the start", () => {
+		const { db, samples, metrics } = setup();
+		const step = own ? "(box=? AND tier=?)" : "(tier=?)";
+		let s: ActivityStore | undefined;
+		const found = [
+			...plans(db, "select", () => {
+				s = samples(box);
+				metrics(box);
+			}),
+			...plans(db, "select", () => s?.newestAt()),
+		];
+		// three tiers: two stores at their start, and the question
+		expect(found).toHaveLength(9);
+		for (const plan of found) expect(plan).toContain(step);
+	});
+
+	test("and the answers are the newest of all tiers", () => {
+		const { db, state, samples } = setup();
+		const table = box ? "activity_box_sample" : "activity_sample";
+		for (const [tier, at] of [
+			["m1", T0 - 3 * MIN],
+			["m5", T0 - MIN],
+			["m30", T0 - 2 * MIN],
+		] as const)
+			db.$client.exec(
+				`insert into ${table} (${box ? "box, " : ""}ts, tier, kind, key) values (${box ? `'${box}', ` : ""}${at}, '${tier}', 'host', 'host')`,
+			);
+		const store = samples(box);
+		expect(store.newestAt()).toBe(T0 - MIN);
+		// nothing is written where a tier already has a newer row
+		state.now = T0 - 150_000;
+		store.record([row(1)], state.now);
+		expect(count(db, table)).toBe(3);
 	});
 });
 

@@ -1328,7 +1328,11 @@ export const activityBoxSample = sqliteTable(
 			table.ts,
 		),
 		index("activity_box_sample_tier_ts_idx").on(table.tier, table.ts),
-		index("activity_box_sample_box_ts_idx").on(table.box, table.ts),
+		index("activity_box_sample_box_tier_ts_idx").on(
+			table.box,
+			table.tier,
+			table.ts,
+		),
 	],
 );
 
@@ -1350,6 +1354,11 @@ export const activityBoxMetric = sqliteTable(
 			table.at,
 		),
 		index("activity_box_metric_tier_at_idx").on(table.tier, table.at),
+		index("activity_box_metric_box_tier_at_idx").on(
+			table.box,
+			table.tier,
+			table.at,
+		),
 	],
 );
 
