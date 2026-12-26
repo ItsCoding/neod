@@ -24,19 +24,21 @@ export function ApprovalsUpdateNote({ editable }: { editable: boolean }) {
 		await queryClient.invalidateQueries({ queryKey: NOTE_KEY });
 	};
 	return (
-		<Banner
-			kind="info"
-			title="New: approve a browser from your devices"
-			action={
-				editable ? (
-					<Button size="sm" onClick={() => void gotIt()}>
-						Got it
-					</Button>
-				) : undefined
-			}
-		>
-			It is on for your home network only. Change it under New browsers.
-		</Banner>
+		<div className="acc-note">
+			<Banner
+				kind="info"
+				title="New: approve a browser from your devices"
+				action={
+					editable ? (
+						<Button size="sm" onClick={() => void gotIt()}>
+							Got it
+						</Button>
+					) : undefined
+				}
+			>
+				It is on for your home network only. Change it under New browsers.
+			</Banner>
+		</div>
 	);
 }
 

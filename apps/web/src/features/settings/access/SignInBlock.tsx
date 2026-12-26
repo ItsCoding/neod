@@ -1,4 +1,5 @@
 import {
+	browserNetworkName,
 	LAN_KEEPS_PASSWORD,
 	NETWORK_LABELS,
 	NETWORKS,
@@ -116,8 +117,10 @@ export function SignInBlock({
 		title: string,
 		desc: string,
 		cell: (net: Network) => ReactNode,
+		// `wide`: a line per network, for choices too long for a column; `nameOf` names the network on that line
+		{ wide = false, nameOf = (net: Network) => NETWORK_LABELS[net] } = {},
 	) => (
-		<div className="acc-row">
+		<div className={wide ? "acc-row is-wide" : "acc-row"}>
 			<div className="acc-app">
 				<b>{title}</b>
 				<span>{desc}</span>
@@ -125,7 +128,7 @@ export function SignInBlock({
 			{NETWORKS.map((net) => (
 				<div key={net} className="acc-cell">
 					<span className="acc-net" aria-hidden="true">
-						{NETWORK_LABELS[net]}
+						{nameOf(net)}
 					</span>
 					{cell(net)}
 				</div>
@@ -169,7 +172,7 @@ export function SignInBlock({
 				(net) => (
 					<div className="acc-num">
 						<Select
-							aria-label={`New browsers on ${NETWORK_LABELS[net]}`}
+							aria-label={`New browsers on ${browserNetworkName(net)}`}
 							value={rules[net].newDevices}
 							disabled={disabled}
 							options={NEW_DEVICES.map(({ value, label }) => ({
@@ -184,6 +187,7 @@ export function SignInBlock({
 						<small>{hintOf(rules[net].newDevices)}</small>
 					</div>
 				),
+				{ wide: true, nameOf: browserNetworkName },
 			)}
 			{row(
 				"Sign in with",

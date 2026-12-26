@@ -1,6 +1,8 @@
 import { request as httpRequest } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 import { expect, type MockServer, test } from "../fixtures/mock-server.ts";
+import { gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
 
 // A new browser approved, refused or answered from a browser that is approved already (docs/browser-approval.md). The home
@@ -143,6 +145,55 @@ test("approve: the popup, a wrong code, the code, and the list says who approved
 		page.getByRole("heading", { name: "Browser approvals" }),
 	).toBeVisible();
 	await other.context.close();
+});
+
+test("the settings per network: the note stands apart and every choice can be read", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	// what an update from a version without approval from devices leaves behind
+	const db = new DatabaseSync(server.dbPath);
+	try {
+		db.exec("pragma busy_timeout = 5000");
+		db.exec(
+			`insert into setting (key, value, updated_at) values ('signin.devicesNote', 'true', ${Date.now()})`,
+		);
+	} finally {
+		db.close();
+	}
+	await gotoApp(page, "/settings/access");
+	const note = page
+		.getByRole("status")
+		.or(page.locator(".banner"))
+		.filter({ hasText: "New: approve a browser from your devices" })
+		.first();
+	await expect(note).toBeVisible();
+	const heading = page.getByRole("heading", { name: "Sign-in", exact: true });
+	const above = await note.boundingBox();
+	const below = await heading.boundingBox();
+	if (!above || !below) throw new Error("not on screen");
+	expect(below.y - (above.y + above.height)).toBeGreaterThanOrEqual(12);
+
+	for (const network of ["Home network", "Tailscale", "Internet"]) {
+		const choice = page.getByLabel(`New browsers on ${network}`);
+		await choice.selectOption("device-button");
+		const fits = await choice.evaluate((node) => {
+			const select = node as HTMLSelectElement;
+			const style = getComputedStyle(select);
+			const pen = document.createElement("canvas").getContext("2d");
+			if (!pen) return false;
+			pen.font = style.font;
+			const words = select.options[select.selectedIndex]?.text ?? "";
+			return (
+				pen.measureText(words).width <=
+				select.clientWidth -
+					Number.parseFloat(style.paddingLeft) -
+					Number.parseFloat(style.paddingRight)
+			);
+		});
+		expect(fits, network).toBe(true);
+	}
 });
 
 test("refuse: that was not me, then change the password", async ({

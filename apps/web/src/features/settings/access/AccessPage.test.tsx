@@ -131,7 +131,7 @@ const signinSwitch = (network: Network) =>
 	screen.getByLabelText(`Sign-in on ${NET_LABEL[network]}`) as HTMLInputElement;
 const newDevices = (network: Network) =>
 	screen.getByLabelText(
-		`New browsers on ${NET_LABEL[network]}`,
+		`New browsers on ${network === "lan" ? "Home network" : NET_LABEL[network]}`,
 	) as HTMLSelectElement;
 const idleMinutes = (network: Network) =>
 	screen.getByLabelText(
@@ -596,6 +596,16 @@ describe("Settings > Network access > Sign-in", () => {
 				screen.queryByText("New: approve a browser from your devices"),
 			).toBeNull(),
 		);
+	});
+
+	it("gives each network of New browsers a line with its full name", async () => {
+		renderPage();
+		await screen.findByText("New browsers");
+		const row = newDevices("lan").closest(".acc-row") as HTMLElement;
+		// room for the longest choice: a line each, not a narrow column each
+		expect(row.classList.contains("is-wide")).toBe(true);
+		expect(within(row).getByText("Home network")).toBeTruthy();
+		expect(within(row).queryByText("LAN")).toBeNull();
 	});
 
 	it("warns when devices are offered and none gets push messages", async () => {

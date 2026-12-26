@@ -1,6 +1,7 @@
 import {
 	APP_IDS,
 	APP_LABELS,
+	browserNetworkName,
 	type Level,
 	NETWORK_LABELS,
 	NETWORKS,
@@ -58,7 +59,7 @@ export function changesOf(stored: Draft, form: Draft): string[] {
 			);
 		if (a.newDevices !== b.newDevices)
 			out.push(
-				`New browsers on ${where}: ${NEW_DEVICE_LABELS[a.newDevices]} → ${NEW_DEVICE_LABELS[b.newDevices]}`,
+				`New browsers on ${browserNetworkName(net)}: ${NEW_DEVICE_LABELS[a.newDevices]} → ${NEW_DEVICE_LABELS[b.newDevices]}`,
 			);
 		if (a.passkeyOnly !== b.passkeyOnly)
 			out.push(
