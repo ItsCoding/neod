@@ -1,4 +1,10 @@
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+	createReadStream,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1423,6 +1429,21 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		async readVolume(pool, name, opts) {
 			checkPool(pool);
 			opts?.signal?.throwIfAborted();
+			// an image of a NAS pool is the file in its folder
+			if (isNasPool(pool)) {
+				const dir = nasPools.get(pool);
+				const file =
+					dir === undefined
+						? undefined
+						: nasFiles(dir).find((i) => i.name === name);
+				if (dir === undefined || !file)
+					throw notFound(`no volume ${name} in ${pool}`);
+				const stream = createReadStream(join(dir, file.name), {
+					signal: opts?.signal,
+				});
+				stream.on("error", () => {});
+				return { bytes: file.sizeBytes, stream };
+			}
 			const v = volumeOf(pool, name);
 			// What the file holds: a raw volume is its capacity long (what was written first, zeros after it); a qcow2 volume is the
 			// bytes written to it, or a header's worth.

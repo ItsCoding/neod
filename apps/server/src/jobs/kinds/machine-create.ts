@@ -9,17 +9,20 @@ import {
 	statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import type { VmDriver } from "@neo/host";
+import type { HostDrivers, VmDriver } from "@neo/host";
 import { NVRAM_DIR } from "@neo/host";
 import {
+	BoxId,
 	CreateMachineInput,
-	type ImageRef,
+	formatSize,
+	ImageRef,
 	ISO_UPLOAD,
 	isVmDiskPool,
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
 import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
+import { copyImage, imageSha256 } from "../../machines/image-copy.js";
 import {
 	presetIsBios,
 	specFor,
@@ -38,8 +41,35 @@ import {
 } from "./on-box.js";
 
 export const GIB = 2 ** 30;
+/** How often the copy of an image tells how far it is. */
+const PROGRESS_MS = 500;
 /** The largest disk a machine may have (`CreateMachineInput.diskGiB`); an imported image is held to it too. */
 export const MAX_DISK_GIB = 4096;
+
+/**
+ * An image the job brings into the library of the machine's box before anything else: `from` is where it lies. `there` says that
+ * the box has a file of that name and size already, which is then compared instead of copied.
+ */
+export const ImageToCopy = z.strictObject({
+	image: ImageRef,
+	from: BoxId,
+	bytes: z.number().int().nonnegative(),
+	there: z.boolean(),
+	/** What the owner calls the box it lies on. */
+	fromName: z.string().max(100).optional(),
+});
+export type ImageToCopy = z.infer<typeof ImageToCopy>;
+
+/** How much of the images is on disk at this percentage of the copy steps: each one is written, then read back. */
+export function copiedBytes(copies: ImageToCopy[], percent: number): number {
+	let done = (copies.reduce((sum, c) => sum + c.bytes * 2, 0) * percent) / 100;
+	let written = 0;
+	for (const copy of copies) {
+		if (!copy.there) written += Math.min(Math.max(done, 0), copy.bytes);
+		done -= copy.bytes * 2;
+	}
+	return written;
+}
 
 /** The request without its `opId`, plus the uuid the new machine gets (known to the router before the job starts). */
 export const MachineCreateParams = CreateMachineInput.omit({
@@ -48,8 +78,100 @@ export const MachineCreateParams = CreateMachineInput.omit({
 	uuid: z.uuid(),
 	/** The room the disk guard reserved for this job; a restart of neo takes the same reservation again. */
 	reserveBytes: z.number().int().nonnegative().optional(),
+	/** The images to bring to the box first (server-built, never from a request): the install image, the Windows drivers. */
+	copies: z.array(ImageToCopy).max(2).optional(),
+	/** What the owner calls the box the machine is made on, for the words of the steps. */
+	boxName: z.string().max(100).optional(),
+	/** False when the box has no whole driver image for Windows and none is brought: none is attached then. */
+	drivers: z.literal(false).optional(),
 });
 export type MachineCreateParams = z.infer<typeof MachineCreateParams>;
+
+/** The boxes a create job works on: the machine's, and the ones it reads an image from. */
+function boxesOfCreate(p: MachineCreateParams): BoxId[] {
+	const { source } = p;
+	const read = [
+		...(p.copies ?? []).map((c) => c.from),
+		...(source.kind === "import" && source.from ? [source.from] : []),
+	].filter((box) => box !== "local");
+	return [...new Set([...boxesOf(p), ...read])];
+}
+
+/**
+ * Brings every image of `copies` into the library of the machine's box and checks it there; an image that is there already under
+ * that name is compared with the original, and another one stops the job (nothing is written over).
+ */
+async function bringImages(
+	host: HostDrivers,
+	p: MachineCreateParams,
+	ctx: {
+		signal: AbortSignal;
+		progress(percent: number | null, message: string): void;
+	},
+	left: LeftoverNotes,
+	step: (index: number, state: "running" | "done") => void,
+): Promise<void> {
+	const copies = p.copies ?? [];
+	const boxName = p.boxName ?? "this server";
+	const side = (box: BoxId, label: string) => ({
+		vm: vmOfJob(host, box),
+		label,
+	});
+	const to = side(p.box ?? "local", boxName);
+	// every image crosses once and is read back once
+	const total = Math.max(
+		1,
+		copies.reduce((sum, c) => sum + c.bytes * 2, 0),
+	);
+	let before = 0;
+	let told = 0;
+	for (const [index, copy] of copies.entries()) {
+		step(index, "running");
+		const name = copy.image.volume;
+		const from = side(
+			copy.from,
+			copy.fromName ??
+				(copy.from === "local" ? "this server" : "the other box"),
+		);
+		const report = (done: number, what: string) => {
+			const t = Date.now();
+			if (t - told < PROGRESS_MS && done < copy.bytes * 2) return;
+			told = t;
+			ctx.progress(
+				Math.min(99, Math.round((100 * (before + done)) / total)),
+				`${what} ${name}: ${formatSize(Math.min(done, copy.bytes))} of ${formatSize(copy.bytes)}`,
+			);
+		};
+		if (copy.there) {
+			let done = 0;
+			const onBytes = (n: number) => {
+				done += n;
+				report(done, "Checking");
+			};
+			const here: ImageRef = { pool: "neo-iso", volume: name };
+			const original = await imageSha256(from, copy.image, ctx.signal, {
+				onBytes,
+			});
+			const own = await imageSha256(to, here, ctx.signal, { onBytes });
+			if (own.sha256 !== original.sha256)
+				throw new NeoError(
+					"CONFLICT",
+					`${boxName} has another image named ${name}. Delete or rename one of the two, then try again`,
+				);
+		} else
+			await copyImage({
+				from,
+				to,
+				image: copy.image,
+				left,
+				signal: ctx.signal,
+				onProgress: (done) =>
+					report(done, done > copy.bytes ? "Checking" : "Copying"),
+			});
+		before += copy.bytes * 2;
+		step(index, "done");
+	}
+}
 
 /** Formats `qemu-img convert` may read from an image of unknown origin (never anything else). */
 const READABLE = new Set(["qcow2", "raw", "vmdk", "vpc", "vhdx"]);
@@ -229,13 +351,20 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 	return defineJob({
 		kind: "machine.create",
 		params: MachineCreateParams,
+		// The images come first, one step each: `machines/image-copies.ts` reads an image's step to know that it is whole.
 		steps: (p) => [
+			...(p.copies ?? []).map((c) => {
+				const where = p.boxName ?? "this server";
+				return c.there
+					? `Check ${c.image.volume} on ${where}`
+					: `Copy ${c.image.volume} to ${where}`;
+			}),
 			"Create the disk",
 			"Define the machine",
 			...(p.startAfter ? ["Start the machine"] : []),
 		],
 		target: (p) => p.name,
-		boxes: (p) => boxesOf(p),
+		boxes: (p) => boxesOfCreate(p),
 		// a stopped creation deletes what it made through libvirt, after the helper has copied UEFI and TPM files aside
 		stopAfter: (p) => undoNeeds(p),
 		// It converts and decompresses images from the library: no network.
@@ -298,12 +427,23 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			let uefi = false;
 			let defined = false;
 			let defineTried = false;
+			// the steps of the machine itself come after those of the images it needs
+			const first = p.copies?.length ?? 0;
 			let step = 0;
 			let staging: string | null = null;
 
 			try {
+				if (p.copies?.length) {
+					await bringImages(ctx.host, p, ctx, left, (index, state) => {
+						step = index;
+						ctx.step(index, state);
+					});
+					check();
+					await pause();
+				}
 				// ---- 1: the disk ----
-				ctx.step(0, "running");
+				step = first;
+				ctx.step(first, "running");
 				const caps = await vm.capabilities();
 				check();
 				const diskBytes = p.diskGiB * GIB;
@@ -398,6 +538,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				if (p.source.kind === "import") {
 					ctx.progress(null, "Converting the disk image");
 					staging = await importImage(
+						// the image is read where it lies: what is converted goes onto the machine's box, not into its library
+						p.source.from ? vmOfJob(ctx.host, p.source.from) : vm,
 						vm,
 						runTool,
 						ctx,
@@ -416,15 +558,32 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					);
 				}
 				check();
-				ctx.step(0, "done");
+				ctx.step(first, "done");
 				await pause();
 
 				// ---- 2: define ----
-				step = 1;
-				ctx.step(1, "running");
+				step = first + 1;
+				ctx.step(step, "running");
 				ctx.progress(null, "Defining the machine");
+				// an image that came from another box (or its NAS) is installed from the box's own library
+				const input =
+					p.source.kind === "iso" &&
+					p.source.from &&
+					p.source.from !== (p.box ?? "local")
+						? {
+								...p,
+								source: {
+									...p.source,
+									image: {
+										pool: "neo-iso" as const,
+										volume: p.source.image.volume,
+									},
+								},
+							}
+						: p;
 				const virtioWin =
 					p.preset === "windows11" &&
+					p.drivers !== false &&
 					(await vm.volumes("neo-iso")).some((v) => v.name === VIRTIO_WIN_ISO);
 				// asked again right before the define: making the disks takes a while
 				if (uefi) await assertUefiFileFree();
@@ -433,7 +592,7 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				try {
 					await vm.define(
 						specFor(
-							p as unknown as CreateMachineInput,
+							input as unknown as CreateMachineInput,
 							caps,
 							Date.now(),
 							p.uuid,
@@ -459,17 +618,17 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				// What the machine looks like as the job leaves it. The server removes it later (if the job breaks and nothing else does) only
 				// while it still looks like this; one that was changed is somebody's.
 				await left.mark({ kind: "machine", name: p.name }, vm);
-				ctx.step(1, "done");
+				ctx.step(step, "done");
 				check();
 				await pause();
 
 				// ---- 3: start ----
 				if (p.startAfter) {
-					step = 2;
-					ctx.step(2, "running");
+					step = first + 2;
+					ctx.step(step, "running");
 					ctx.progress(null, "Starting the machine");
 					await vm.power(p.name, "start");
-					ctx.step(2, "done");
+					ctx.step(step, "done");
 					check();
 					await pause();
 				}
@@ -676,6 +835,9 @@ export function assertSelfContained(
  * Returns the staging directory (the caller removes it).
  */
 async function importImage(
+	/** The driver of the box the image lies on. */
+	library: VmDriver,
+	/** The driver of the box the disk is made on. */
 	vm: VmDriver,
 	runTool: RunTool,
 	ctx: {
@@ -691,7 +853,7 @@ async function importImage(
 	written: (volume: string) => Promise<void>,
 	stagingRoot = process.env.NEO_STAGING_DIR ?? "/var/lib/neo/staging",
 ): Promise<string | null> {
-	const info = (await vm.volumes(image.pool)).find(
+	const info = (await library.volumes(image.pool)).find(
 		(v) => v.name === image.volume,
 	);
 	if (!info) throw new NeoError("NOT_FOUND", `No image named ${image.volume}`);
@@ -702,7 +864,7 @@ async function importImage(
 	try {
 		const src = join(dir, "src");
 		ctx.progress(null, "Copying the image to the staging area");
-		await vm.downloadVolume(image.pool, image.volume, src);
+		await library.downloadVolume(image.pool, image.volume, src);
 		let file = src;
 		if (xz) {
 			ctx.progress(null, "Decompressing the image");

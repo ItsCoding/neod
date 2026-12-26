@@ -69,9 +69,19 @@ import { auditActor, writeAudit } from "../auth/audit.js";
 import type { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
 import { guessKind } from "../iso/library.js";
+import { copiedBytes } from "../jobs/kinds/machine-create.js";
+import { newJobId } from "../jobs/service.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
+import { planImages } from "../machines/create-image.js";
 import { deleteExport, listExports } from "../machines/exports.js";
-import { boxNeed } from "../machines/guard.js";
+import { boxNeed, type Release } from "../machines/guard.js";
+import {
+	boxNameOf,
+	dropImageCopies,
+	imageRefusal,
+	imageUse,
+	noteImageCopies,
+} from "../machines/image-copies.js";
 import { moveChecks } from "../machines/move.js";
 import {
 	onlyOnCopy,
@@ -299,15 +309,6 @@ async function startCreate(
 		);
 	// A box that is not known (or is away) fails here, before anything is claimed.
 	const driver = vmOn(machines.driver, box);
-	if (
-		box !== "local" &&
-		(input.source.kind === "iso" || input.source.kind === "import") &&
-		input.source.image.pool !== "neo-iso"
-	)
-		throw new NeoError(
-			"UNAVAILABLE",
-			"Images on a NAS share are not available on a second box yet; use an image of that box's library",
-		);
 	// Check and claim in one step, before anything is awaited: two creates of one name (a double click, two tool calls, one for each
 	// box) cannot both pass. The claim is held until the job has ended; the checks that wait (the boxes themselves) come after it.
 	if (machines.list().some((m) => m.name === name) || machines.isReserved(name))
@@ -372,23 +373,30 @@ async function startCreateClaimed(
 			"The NAT network is not available on this host",
 		);
 
+	// Where the image lies, and what has to be copied to this box before the machine can be made.
+	const boxName = (id: BoxId) => boxNameOf(ctx.services.boxes, id);
+	const plan = await planImages(
+		{
+			machines,
+			db: ctx.deps.db,
+			jobs: ctx.services.jobs,
+			now: ctx.deps.clock,
+			boxName,
+			boxes: ctx.services.boxes?.list().map((b) => b.id) ?? [],
+			assertNasImage: async (pool) =>
+				await ctx.services.nas?.assertImageAvailable(pool),
+		},
+		input,
+		box,
+	);
+
 	// How much room the machine needs: its disk, or the disks it is copied from.
 	let bytes = input.diskGiB * GIB;
 	let release: (() => void) | null = null;
 	try {
 		if (input.source.kind === "iso" || input.source.kind === "import") {
 			const { image } = input.source;
-			await ctx.services.nas?.assertImageAvailable(image.pool);
-			const found = await driver
-				.volumes(image.pool)
-				.then((list) => list.find((v) => v.name === image.volume))
-				.catch((error: unknown) => {
-					if (error instanceof NeoError && error.code === "NOT_FOUND")
-						return undefined;
-					throw error;
-				});
-			if (!found)
-				throw new NeoError("NOT_FOUND", `No image named ${image.volume}`);
+			const found = plan.image as { capacityBytes: number };
 			if (input.source.kind === "import") {
 				if (guessKind(image.volume) !== "disk-image")
 					throw new NeoError("INVALID", "That file is not a disk image");
@@ -422,26 +430,70 @@ async function startCreateClaimed(
 			);
 		}
 		// The room stays promised to this job until it ends, so a second request cannot spend it again.
-		const unspace = await machines.guard.check({
+		const undisk = await machines.guard.check({
 			bytes,
 			purpose: "create",
 			...boxNeed(box),
 		});
+		// an image that is copied into the box's library takes room there, in another pool than the disk
+		const imageBytes = plan.copies.reduce(
+			(sum, c) => sum + (c.there ? 0 : c.bytes),
+			0,
+		);
+		let unimage: Release = () => {};
+		if (imageBytes > 0)
+			try {
+				unimage = await machines.guard.check({
+					bytes: imageBytes,
+					purpose: "image",
+					...boxNeed(box),
+				});
+			} catch (error) {
+				undisk();
+				throw error;
+			}
+		const unspace = () => {
+			undisk();
+			unimage();
+		};
 		const { opId: _opId, ...rest } = input;
+		// What the job writes and reads is written down before it starts: a server that stops right after the start knows it.
+		const id = newJobId();
 		try {
-			const job = await ctx.services.jobs.start("machine.create", {
-				...rest,
-				...boxNeed(box),
-				uuid: randomUUID(),
-				reserveBytes: Math.ceil(bytes),
-			});
-			// What the job has written stops counting as room still to be spent.
-			reportWritten(
-				ctx.services.jobs,
-				job.id,
-				unspace,
-				(percent) => (bytes * percent) / 100,
+			noteImageCopies(ctx.deps.db, plan.records(id), ctx.deps.clock());
+			const job = await ctx.services.jobs.start(
+				"machine.create",
+				{
+					...rest,
+					source: plan.source,
+					...boxNeed(box),
+					uuid: randomUUID(),
+					reserveBytes: Math.ceil(bytes),
+					...(plan.copies.length > 0
+						? {
+								copies: plan.copies.map((c) =>
+									c.from === "local" ? c : { ...c, fromName: boxName(c.from) },
+								),
+								boxName: boxName(box),
+							}
+						: {}),
+					...(plan.drivers === false ? { drivers: false } : {}),
+				},
+				id,
 			);
+			// What the job has written stops counting as room still to be spent. While it copies images, its percentage counts
+			// their bytes only, and the steps after that tell none.
+			if (plan.copies.length === 0)
+				reportWritten(
+					ctx.services.jobs,
+					job.id,
+					undisk,
+					(percent) => (bytes * percent) / 100,
+				);
+			else
+				reportWritten(ctx.services.jobs, job.id, unimage, (percent) =>
+					copiedBytes(plan.copies, percent),
+				);
 			const held = release;
 			// Released when the job has really ended: a cancel flips the row at once, the job still undoes its work.
 			holdUntilEnded(ctx.services.jobs, job.id, () => {
@@ -452,12 +504,14 @@ async function startCreateClaimed(
 			release = null;
 			return { jobId: job.id };
 		} catch (error) {
+			dropImageCopies(ctx.deps.db, id, ctx.deps.clock());
 			unreserve();
 			unspace();
 			throw error;
 		}
 	} finally {
 		release?.();
+		plan.release();
 	}
 }
 
@@ -961,6 +1015,21 @@ export const machinesRouter = router({
 				const machines = machinesOf(ctx);
 				if (input.image)
 					await ctx.services.nas?.assertImageAvailable(input.image.pool);
+				// a file that is not whole on the machine's box is not put into a drive
+				if (input.image?.pool === "neo-iso") {
+					const box =
+						machines.list().find((m) => m.name === input.name)?.box ?? "local";
+					const use = imageUse(ctx.deps.db, ctx.services.jobs, {
+						box,
+						name: input.image.volume,
+					});
+					if (use && use !== "reading")
+						throw imageRefusal(
+							use,
+							input.image.volume,
+							boxNameOf(ctx.services.boxes, box),
+						);
+				}
 				await machines.run(input.name, "cdrom", input.opId, () =>
 					machines.driver.setCdrom(
 						input.name,

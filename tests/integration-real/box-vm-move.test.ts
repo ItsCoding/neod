@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,7 +54,8 @@ import {
 	stopSecond,
 } from "./second-target.js";
 
-// Moving a machine between the two boxes over REAL ssh, between a mock box 1 (this process: the panel, the jobs, the composite driver and
+// Moving a machine between the two boxes over REAL ssh, and copying a library image from one to the other for a new machine,
+// between a mock box 1 (this process: the panel, the jobs, the composite driver and
 // the originals) and a real box 2 (the second dev-target container installed with the worker role: a real sshd, the forced agent of the
 // release, the real neo-helper with its firmware operations, a real libvirt, swtpm and UEFI firmware). What the mocks cannot say is real
 // here: libvirt's retire (undefine with the NVRAM and the TPM state kept), its define from a definition of the other box, the helper's
@@ -764,6 +766,152 @@ describe.skipIf(skipRealHost)(
 				false,
 			);
 			expect(rig.machines.originals.get(uuid)).toBeNull();
+		}, 900_000);
+
+		/** Makes a machine on one box whose installer lies on the other: the create job copies it and reads it back first. */
+		const createWithImage = async (o: {
+			name: string;
+			on: BoxId | "local";
+			from: BoxId | "local";
+			image: { pool: "neo-iso" | "neo-nas"; volume: string };
+			bytes: number;
+			there?: boolean;
+		}) => {
+			const steps: string[] = [];
+			await createMachineCreateJob({
+				stagingDir: work,
+				stepDelayMs: () => 0,
+			}).run({
+				signal: new AbortController().signal,
+				step: (i: number, state: string) => {
+					steps[i] = state;
+				},
+				progress: () => {},
+				log: () => {},
+				id: randomBytes(6).toString("hex"),
+				dir: work,
+				params: MachineCreateParams.parse({
+					name: o.name,
+					preset: "linux",
+					source: { kind: "iso", image: o.image, from: o.from },
+					vcpus: 1,
+					memoryMiB: 1024,
+					diskGiB: 1,
+					diskBus: "virtio",
+					network: { kind: "nat" },
+					startAfter: false,
+					uuid: randomUUID(),
+					box: o.on,
+					copies: [
+						{
+							image: o.image,
+							from: o.from,
+							bytes: o.bytes,
+							there: o.there ?? false,
+						},
+					],
+				}),
+				host: { vm: deps.startDeps.vm } as unknown as HostDrivers,
+			} as never);
+			return steps;
+		};
+		/** Random data around a long run of zeros: what a copy that skips the zeros has to get right. */
+		const installer = () =>
+			Buffer.concat([
+				randomBytes(MIB + 17),
+				Buffer.alloc(6 * MIB),
+				randomBytes(MIB),
+			]);
+		/** The SHA-256 of a library file of box 2, taken by the box's own tools. */
+		const onTwo = (volume: string) =>
+			second([
+				"sha256sum",
+				virsh("vol-path", "--pool", "neo-iso", volume).trim(),
+			]).split(" ")[0];
+		const contentOf = async (volume: string) => {
+			const parts: Buffer[] = [];
+			const read = await local.readVolume("neo-iso", volume);
+			for await (const part of read.stream) parts.push(part as Buffer);
+			return Buffer.concat(parts);
+		};
+
+		test("a library image of box 1 is copied into box 2's library for a new machine there, and reads back with the same SHA-256", async () => {
+			const volume = "copy-library.iso";
+			const data = installer();
+			await local.createVolume("neo-iso", volume, data.length, "raw");
+			await local.writeVolume(
+				"neo-iso",
+				volume,
+				data.length,
+				Readable.from([data]),
+			);
+			const image = { pool: "neo-iso" as const, volume };
+
+			const steps = await createWithImage({
+				name: "copy-one",
+				on: BOX_ID,
+				from: "local",
+				image,
+				bytes: data.length,
+			});
+
+			expect(steps).toEqual(["done", "done", "done"]);
+			expect(onTwo(volume)).toBe(sha(data));
+			expect(virsh("dumpxml", "copy-one")).toContain(volume);
+			// there already: a second machine compares it, reading box 2's file through the connection
+			await createWithImage({
+				name: "copy-again",
+				on: BOX_ID,
+				from: "local",
+				image,
+				bytes: data.length,
+				there: true,
+			});
+			expect(onTwo(volume)).toBe(sha(data));
+		}, 900_000);
+
+		// Box 1 is the mock here, so its NAS share is a folder: how a box reads a real network share is not covered.
+		test("an image in box 1's NAS folder is copied into box 2's library, and reads back with the same SHA-256", async () => {
+			const volume = "copy-nas.iso";
+			const data = installer();
+			const share = join(work, "nas-share");
+			mkdirSync(share);
+			writeFileSync(join(share, volume), data);
+			await local.setNasPools([{ pool: "neo-nas", path: share }]);
+
+			await createWithImage({
+				name: "copy-nas",
+				on: BOX_ID,
+				from: "local",
+				image: { pool: "neo-nas", volume },
+				bytes: data.length,
+			});
+
+			expect(onTwo(volume)).toBe(sha(data));
+			expect(virsh("dumpxml", "copy-nas")).toContain(volume);
+		}, 900_000);
+
+		test("an image of box 2 is read from its libvirt into box 1's library with the same SHA-256", async () => {
+			const volume = "copy-back.iso";
+			const data = installer();
+			await driver.createVolume("neo-iso", volume, data.length, "raw");
+			await driver.writeVolume(
+				"neo-iso",
+				volume,
+				data.length,
+				Readable.from([data]),
+			);
+			expect(onTwo(volume)).toBe(sha(data));
+
+			await createWithImage({
+				name: "copy-back",
+				on: "local",
+				from: BOX_ID,
+				image: { pool: "neo-iso", volume },
+				bytes: data.length,
+			});
+
+			expect(sha(await contentOf(volume))).toBe(sha(data));
 		}, 900_000);
 	},
 );

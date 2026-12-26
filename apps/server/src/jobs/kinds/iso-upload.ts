@@ -1,6 +1,11 @@
 import { rm, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { IsoName, NeoError, NormalisedAbsolutePath } from "@neo/shared";
+import {
+	IsoName,
+	imageNameTaken,
+	NeoError,
+	NormalisedAbsolutePath,
+} from "@neo/shared";
 import { z } from "zod";
 import { defineJob } from "../service.js";
 import {
@@ -56,8 +61,10 @@ export const isoUploadJob = defineJob({
 				await vm.createVolume("neo-iso", name, size, "raw");
 			} catch (error) {
 				// the name was taken: that image is someone else's
-				if (error instanceof NeoError && error.code === "CONFLICT")
+				if (error instanceof NeoError && error.code === "CONFLICT") {
 					left.clear(volume);
+					throw new NeoError("CONFLICT", imageNameTaken(name));
+				}
 				throw error;
 			}
 			created = true;

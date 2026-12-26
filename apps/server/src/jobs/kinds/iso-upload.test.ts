@@ -72,7 +72,7 @@ describe("iso.upload job", () => {
 	test("a clash on create does not delete the other volume", async () => {
 		await expect(
 			run({ uploadId: ID, name: "virtio-win-0.1.266.iso", file }).result,
-		).rejects.toThrow();
+		).rejects.toThrow("An image named virtio-win-0.1.266.iso already exists");
 		expect(
 			(await vm.volumes("neo-iso")).some(
 				(v) => v.name === "virtio-win-0.1.266.iso",

@@ -133,6 +133,20 @@ describe("iso.download job", () => {
 		expect(existsSync(staged())).toBe(false);
 	});
 
+	test("a name that is taken while the file downloads is said in the same words", async () => {
+		const name = "taken-meanwhile.iso";
+		const fetch: Fetch = async (...args) => {
+			await vm.createVolume("neo-iso", name, 10, "raw");
+			return writes(10)(...args);
+		};
+		await expect(run(fetch, params({ name })).result).rejects.toThrow(
+			`An image named ${name} already exists`,
+		);
+		expect((await vm.volumes("neo-iso")).some((v) => v.name === name)).toBe(
+			true,
+		);
+	});
+
 	test("an image of that name already in the library fails before anything is downloaded and is not touched", async () => {
 		let fetched = false;
 		const fetch: Fetch = async (...args) => {

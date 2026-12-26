@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { vmOn } from "@neo/host";
 import {
+	type BoxId,
 	ISO_UPLOAD,
 	IsoDownloadInput,
 	IsoImage,
@@ -12,6 +13,7 @@ import {
 	IsoUploadFinishResult,
 	IsoUploadIdInput,
 	IsoUploadStatus,
+	imageNameTaken,
 	NasEntry,
 	NasMount,
 	NasSetting,
@@ -22,7 +24,16 @@ import { z } from "zod";
 import type { Context } from "../context.js";
 import { vetDownloadUrl } from "../iso/download.js";
 import { listIsos } from "../iso/library.js";
+import { newJobId } from "../jobs/service.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
+import {
+	boxNameOf,
+	dropImageCopies,
+	forgetImage,
+	imageRefusal,
+	imageUse,
+	noteImageAdd,
+} from "../machines/image-copies.js";
 import { authedProcedure, router } from "../trpc.js";
 import { auditMachine, featureOn, machinesOf } from "./machines.js";
 import { Ok } from "./stub.js";
@@ -33,6 +44,34 @@ function uploadsOf(ctx: Context) {
 	const uploads = ctx.services.uploads;
 	if (!uploads) throw new NeoError("UNAVAILABLE", "Machines are not enabled");
 	return uploads;
+}
+
+/**
+ * Starts an upload or a download. One to this server is written down first: should it break off and leave its file, that file
+ * is known not to be whole.
+ */
+async function startAdd(
+	ctx: Context,
+	kind: "iso.upload" | "iso.download",
+	params: Record<string, unknown>,
+	place: { box: BoxId; name: string },
+) {
+	const id = newJobId();
+	if (place.box === "local")
+		noteImageAdd(ctx.deps.db, id, place, ctx.deps.clock());
+	try {
+		return await ctx.services.jobs.start(kind, params, id);
+	} catch (error) {
+		dropImageCopies(ctx.deps.db, id, ctx.deps.clock());
+		throw error;
+	}
+}
+
+/** A name that a job is writing into that box's library is not free for another file. */
+function assertNameFree(ctx: Context, box: BoxId, name: string): void {
+	const use = imageUse(ctx.deps.db, ctx.services.jobs, { box, name });
+	if (use === "copying" || use === "adding")
+		throw imageRefusal(use, name, boxNameOf(ctx.services.boxes, box));
 }
 
 function nasOf(ctx: Context) {
@@ -51,19 +90,62 @@ export const isoRouter = router({
 		.output(z.array(IsoImage))
 		.query(async ({ ctx, input }) => {
 			const machines = machinesOf(ctx);
-			const box = input?.box ?? "local";
-			// The library of a second box has no NAS images (the NAS stays on box 1 for now).
-			if (box !== "local")
-				return listIsos(
-					vmOn(machines.driver, box),
-					machines.list().filter((m) => m.box === box),
-				);
-			// A share that does not answer marks its images and is not asked; listing never re-reads a share.
-			return listIsos(
-				machines.driver,
-				machines.list().filter((m) => m.box === "local"),
-				await ctx.services.nas?.listOptions(),
+			const libraryOf = async (box: BoxId): Promise<IsoImage[]> => {
+				const images =
+					// The library of a second box has no NAS images (the NAS stays on box 1 for now).
+					box !== "local"
+						? await listIsos(
+								vmOn(machines.driver, box),
+								machines.list().filter((m) => m.box === box),
+							)
+						: // A share that does not answer marks its images and is not asked; listing never re-reads a share.
+							await listIsos(
+								machines.driver,
+								machines.list().filter((m) => m.box === "local"),
+								await ctx.services.nas?.listOptions(),
+							);
+				// an image that is not whole says so
+				return images.map((image) => {
+					if (image.pool !== "neo-iso") return image;
+					const use = imageUse(ctx.deps.db, ctx.services.jobs, {
+						box,
+						name: image.name,
+					});
+					if (use === "copying" || use === "adding")
+						return { ...image, copying: true };
+					if (use === "incomplete") return { ...image, incomplete: true };
+					return image;
+				});
+			};
+			if (!input?.boxes) return libraryOf(input?.box ?? "local");
+			const boxes: BoxId[] = [
+				...new Set<BoxId>([
+					"local",
+					...(ctx.services.boxes?.list().map((b) => b.id) ?? []),
+				]),
+			];
+			const libraries = await Promise.all(
+				boxes.map(async (box) => {
+					if (box === "local") return libraryOf(box);
+					// Another box never takes the list of this one away. Asked for by itself (`box`) it says what is wrong,
+					// which is how the panel and the Assistant name a box whose library could not be read.
+					try {
+						return (await libraryOf(box)).map((image) => ({ ...image, box }));
+					} catch (error) {
+						ctx.services.warn?.(
+							`the library of box ${box} could not be read (${error instanceof NeoError ? error.code : error instanceof Error ? error.name : "unknown"})`,
+						);
+						return [];
+					}
+				}),
 			);
+			return libraries
+				.flat()
+				.sort(
+					(a, b) =>
+						a.name.localeCompare(b.name) ||
+						(a.box ?? "").localeCompare(b.box ?? ""),
+				);
 		}),
 
 	upload: router({
@@ -71,7 +153,16 @@ export const isoRouter = router({
 			.input(IsoUploadBeginInput)
 			.output(IsoUploadBeginResult)
 			.mutation(async ({ ctx, input }) => {
+				const box = input.box ?? "local";
+				assertNameFree(ctx, box, input.name);
 				const result = await uploadsOf(ctx).begin(input);
+				// the name was free: what was said about an earlier copy of that name is over
+				forgetImage(
+					ctx.deps.db,
+					ctx.services.jobs,
+					{ box, name: input.name },
+					ctx.deps.clock(),
+				);
 				auditMachine(ctx, "iso.upload.begin", input.name);
 				return result;
 			}),
@@ -86,13 +177,18 @@ export const isoRouter = router({
 				const uploads = uploadsOf(ctx);
 				const staged = await uploads.finish(input.uploadId, input.sha256);
 				try {
-					const job = await ctx.services.jobs.start("iso.upload", {
-						uploadId: input.uploadId,
-						name: staged.name,
-						file: staged.file,
-						sha256: input.sha256,
-						...(staged.box ? { box: staged.box } : {}),
-					});
+					const job = await startAdd(
+						ctx,
+						"iso.upload",
+						{
+							uploadId: input.uploadId,
+							name: staged.name,
+							file: staged.file,
+							sha256: input.sha256,
+							...(staged.box ? { box: staged.box } : {}),
+						},
+						{ box: staged.box ?? "local", name: staged.name },
+					);
 					// The library copy needs room until the job has ended, less what it has copied by now.
 					const room = uploads.room(input.uploadId);
 					if (room)
@@ -135,6 +231,17 @@ export const isoRouter = router({
 				);
 			const box = input.box ?? "local";
 			const library = vmOn(machines.driver, box);
+			const use = imageUse(ctx.deps.db, ctx.services.jobs, {
+				box,
+				name: input.name,
+			});
+			if (use === "adding")
+				throw imageRefusal(use, input.name, boxNameOf(ctx.services.boxes, box));
+			if (use === "copying" || use === "reading")
+				throw new NeoError(
+					"CONFLICT",
+					`${input.name} is being ${use === "copying" ? "copied" : "read"} for a new machine. Wait until that job has finished`,
+				);
 			const image = (
 				await listIsos(
 					library,
@@ -164,6 +271,12 @@ export const isoRouter = router({
 				});
 			}
 			await library.deleteVolume("neo-iso", input.name);
+			forgetImage(
+				ctx.deps.db,
+				ctx.services.jobs,
+				{ box, name: input.name },
+				ctx.deps.clock(),
+			);
 			auditMachine(ctx, "iso.delete", input.name);
 			return { ok: true as const };
 		}),
@@ -185,11 +298,14 @@ export const isoRouter = router({
 				ctx.services.jobs
 					.list({ active: true, kind: "iso.download" })
 					.some((j) => j.target === input.name);
-			if (taken)
-				throw new NeoError(
-					"CONFLICT",
-					`An image named ${input.name} already exists`,
-				);
+			if (taken) throw new NeoError("CONFLICT", imageNameTaken(input.name));
+			assertNameFree(ctx, box, input.name);
+			forgetImage(
+				ctx.deps.db,
+				ctx.services.jobs,
+				{ box, name: input.name },
+				ctx.deps.clock(),
+			);
 			// The file may not be larger than the library allows or than the disk has room for (staging plus the copy).
 			const room =
 				(await machines.guard.headroom?.(box)) ?? ISO_UPLOAD.MAX_BYTES;
@@ -199,11 +315,12 @@ export const isoRouter = router({
 					"CONFLICT",
 					"Not enough free disk space for a download",
 				);
-			const job = await ctx.services.jobs.start("iso.download", {
-				...input,
-				dir: uploads.stagingDir,
-				maxBytes,
-			});
+			const job = await startAdd(
+				ctx,
+				"iso.download",
+				{ ...input, dir: uploads.stagingDir, maxBytes },
+				{ box, name: input.name },
+			);
 			// The address can carry a token: only the image name goes into the audit trail.
 			auditMachine(ctx, "iso.download", input.name);
 			return { jobId: job.id };

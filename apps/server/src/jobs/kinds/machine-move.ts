@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { pipeline, Transform, Writable } from "node:stream";
+import { pipeline, Writable } from "node:stream";
 import { pipeline as pipelineDone } from "node:stream/promises";
 import {
 	type BoxId,
@@ -36,6 +35,12 @@ import {
 } from "../../machines/move-ops.js";
 import { writeSparse } from "../../machines/move-sparse.js";
 import type { OriginalRow, OriginalStore } from "../../machines/originals.js";
+import {
+	DEFAULT_LIMITS,
+	hashing,
+	type StreamLimits,
+	watched,
+} from "../../machines/volume-stream.js";
 import { fingerprintOf } from "../firmware-pending.js";
 import { volumePicture } from "../leftovers.js";
 import { defineJob, type JobContext } from "../service.js";
@@ -93,23 +98,6 @@ export interface MoveJobDeps {
 	flushWaitMs?: number;
 }
 
-/**
- * A disk travels as a stream, and the box that sends it may be taken over or broken: the size is capped by the disk's known size, a
- * stream that does not send for `stallMs` is stopped, and the whole copy of a disk may not take longer than `graceMs` plus the time at
- * the slowest speed that is still a copy (`floorBytesPerSecond`).
- */
-export interface StreamLimits {
-	stallMs: number;
-	graceMs: number;
-	floorBytesPerSecond: number;
-}
-
-const DEFAULT_LIMITS: StreamLimits = {
-	stallMs: 3 * 60_000,
-	graceMs: 10 * 60_000,
-	floorBytesPerSecond: 2 ** 18,
-};
-
 /** How often the copy tells how far it is. */
 const PROGRESS_MS = 500;
 const ADDRESS_WAIT_MS = 2 * 60_000;
@@ -118,43 +106,6 @@ const MIB = 2 ** 20;
 /** The largest file a disk of this capacity may be: the capacity and the tables of a qcow2 file (about 2 %) with some room to spare. */
 const largestFile = (capacityBytes: number): number =>
 	capacityBytes + Math.ceil(capacityBytes / 16) + 64 * MIB;
-
-/**
- * Stops a stream that stalls or takes too long (the stream is destroyed with the reason, which ends the copy). Returns how to stop
- * watching. `lastAt` is when the last bytes came.
- */
-function watched(
-	stream: { destroy(error?: Error): unknown },
-	limits: StreamLimits,
-	bytes: number,
-	lastAt: () => number,
-	what: string,
-): () => void {
-	const started = Date.now();
-	const deadline = limits.graceMs + (bytes / limits.floorBytesPerSecond) * 1000;
-	const timer = setInterval(
-		() => {
-			const t = Date.now();
-			if (t - lastAt() > limits.stallMs)
-				stream.destroy(
-					new NeoError(
-						"UNAVAILABLE",
-						`${what} stopped sending for ${Math.round(limits.stallMs / 1000)} seconds, so the move was stopped and the machine stays where it is. Try again when the connection between the boxes is steady (a cable rather than Wi-Fi)`,
-					),
-				);
-			else if (t - started > deadline)
-				stream.destroy(
-					new NeoError(
-						"UNAVAILABLE",
-						`${what} takes longer than a disk of that size may (under ${(limits.floorBytesPerSecond / 1e6).toFixed(2)} MB/s), so the move was stopped and the machine stays where it is. Try again over a faster connection between the boxes (a cable rather than Wi-Fi or a VPN)`,
-					),
-				);
-		},
-		Math.max(5, Math.min(1000, limits.stallMs / 4)),
-	);
-	timer.unref();
-	return () => clearInterval(timer);
-}
 
 function sidesOf(
 	ctx: Pick<JobContext<unknown>, "host">,
@@ -169,40 +120,6 @@ function sidesOf(
 		label: deps.boxLabel(box),
 	});
 	return { from: side(from), to: side(to) };
-}
-
-/**
- * A stream that passes its bytes on, hashes them and counts them. More than `limit` bytes end it: a box that said a disk is that long
- * does not get to send more (an endless stream would otherwise be stopped by nothing but a cancel).
- */
-function hashing(onBytes: (n: number) => void, limit: number) {
-	const hash = createHash("sha256");
-	let bytes = 0;
-	let lastAt = Date.now();
-	const stream = new Transform({
-		transform(chunk: Buffer, _enc, done) {
-			bytes += chunk.length;
-			lastAt = Date.now();
-			if (bytes > limit) {
-				done(
-					new NeoError(
-						"INVALID",
-						"The box sent more bytes of a disk than it said the disk has, so the move was stopped",
-					),
-				);
-				return;
-			}
-			hash.update(chunk);
-			onBytes(chunk.length);
-			done(null, chunk);
-		},
-	});
-	return {
-		stream,
-		digest: () => hash.digest("hex"),
-		count: () => bytes,
-		lastAt: () => lastAt,
-	};
 }
 
 const stepLabels = (p: { backup: boolean }) => [

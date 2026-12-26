@@ -58,7 +58,12 @@ function signedIn(machines: MachineService | undefined = service): Context {
 		peer: "127.0.0.1",
 		ip: "127.0.0.1",
 		network: "lan",
-		services: { guard: permissiveGuard, machines },
+		services: {
+			guard: permissiveGuard,
+			machines,
+			// no job copies or adds an image here
+			jobs: { get: () => null, activeParams: () => [] },
+		},
 		deps: {
 			db,
 			clock: Date.now,
@@ -1364,6 +1369,8 @@ describe("machines create router", () => {
 			return () => {};
 		}),
 		get: vi.fn(() => ({ state: jobState })),
+		// no upload or download is running
+		activeParams: vi.fn((): { params: unknown }[] => []),
 		// the work of the job is over when this resolves (a cancel flips the row first)
 		ended: vi.fn(async () => {
 			await endedGate;

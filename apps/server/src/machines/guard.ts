@@ -16,7 +16,7 @@ export type Release = (() => void) & {
 export type SpaceNeed =
 	| {
 			bytes: number;
-			purpose: "create" | "disk" | "snapshot" | "upload";
+			purpose: "create" | "disk" | "snapshot" | "upload" | "image";
 			/** The box whose pool the bytes go to; box 1 when absent. */
 			box?: BoxId;
 	  }
@@ -278,6 +278,11 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			const staging = located(need.staging, "export staging area");
 			const output = located(need.output, "export folder");
 			return twoCopies(staging, output, output.space);
+		}
+		// an image copied into a library lies in neo-iso
+		if (need.purpose === "image") {
+			const iso = await pool("neo-iso", need.box);
+			return (bytes) => [{ key: iso.key, space: iso.space, bytes, start: 0 }];
 		}
 		if (need.purpose !== "upload") {
 			const vms = await pool("neo-vms", need.box);

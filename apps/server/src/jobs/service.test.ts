@@ -484,6 +484,42 @@ describe("JobService in-process", () => {
 		]);
 	});
 
+	test.each(["failed", "interrupted"] as const)(
+		"a job of the runner that ends %s shows the steps the unit wrote last, not those of the last poll",
+		async (state) => {
+			const runner = new FakeRunner();
+			const { service } = makeService({ mode: "runner", runner });
+			service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+			const started = await service.start("iso.download", { name: "a.iso" });
+			writeProgress(root, started.id, {
+				progress: null,
+				message: "",
+				steps: [
+					{ label: "Fetch", state: "done" },
+					{ label: "Verify", state: "running" },
+				],
+			});
+			if (state === "failed")
+				writeStatus(root, started.id, {
+					state,
+					message: "it broke",
+					result: null,
+				});
+			runner.attachResult.set(started.id, {
+				id: started.id,
+				state,
+				progress: null,
+				message: "",
+			});
+
+			await service.poll();
+
+			const view = service.get(started.id) as JobView;
+			expect(view.state).toBe(state);
+			expect(view.steps.map((s) => s.state)).toEqual(["done", "running"]);
+		},
+	);
+
 	test("list filters by active and kind, newest first", async () => {
 		const { service } = makeService();
 		const hold = gate();

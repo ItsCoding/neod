@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
 	ISO_UPLOAD,
 	IsoDownloadInput,
+	imageNameTaken,
 	NeoError,
 	NormalisedAbsolutePath,
 } from "@neo/shared";
@@ -53,7 +54,7 @@ export function createIsoDownloadJob(
 			const vm = vmOfJob(ctx.host, ctx.params.box);
 			const file = join(dir, `dl-${ctx.id}.part`);
 			if ((await vm.volumes("neo-iso")).some((v) => v.name === name))
-				throw new Error(`An image named ${name} already exists`);
+				throw new Error(imageNameTaken(name));
 			// On another box what is made there is written down first: a box that is away when the undo runs gets it removed later.
 			const left = leftoverNotes(ctx, ctx.params.box);
 			const onBox = boxesOf(ctx.params).length > 0;
@@ -84,8 +85,10 @@ export function createIsoDownloadJob(
 					await vm.createVolume("neo-iso", name, got.bytes, "raw");
 				} catch (error) {
 					// the name was taken: that image is someone else's
-					if (error instanceof NeoError && error.code === "CONFLICT")
+					if (error instanceof NeoError && error.code === "CONFLICT") {
 						left.clear(volume);
+						throw new NeoError("CONFLICT", imageNameTaken(name));
+					}
 					throw error;
 				}
 				created = true;

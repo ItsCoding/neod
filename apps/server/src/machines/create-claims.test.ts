@@ -125,6 +125,44 @@ describe("restoreCreateClaims (a restart of neod while a create job runs)", () =
 		expect(r.service.list().find((m) => m.name === "haos")?.busy).toBeNull();
 	});
 
+	test("a job that copies an image takes the room for its disk and for the image again, until it has ended", async () => {
+		const held = new Map<string, number>();
+		const r = rig({
+			...permissiveGuard,
+			restore: async ({ purpose, bytes }) => {
+				held.set(purpose, bytes);
+				return Object.assign(() => void held.delete(purpose), {
+					written: () => {},
+				});
+			},
+		});
+		await r.service.start();
+		const image = { pool: "neo-iso", volume: "debian.iso" };
+		r.setActive([
+			{
+				id: "abcdef012346",
+				params: cloneParams({
+					name: "made-on-two",
+					box: "box-0a0a0a0a",
+					source: { kind: "iso", image, from: "local" },
+					reserveBytes: 5_000,
+					copies: [
+						{ image, from: "local", bytes: 1_000, there: false },
+						{ image, from: "local", bytes: 70, there: true },
+					],
+				}),
+			},
+		]);
+		await restoreCreateClaims(r.jobs, r.service);
+
+		expect(Object.fromEntries(held)).toEqual({ create: 5_000, image: 1_000 });
+
+		for (const l of r.listeners) l({ state: "succeeded" });
+		r.end();
+		await flush();
+		expect(Object.fromEntries(held)).toEqual({});
+	});
+
 	test("a job that is not a clone only reserves its name", async () => {
 		const r = rig();
 		await r.service.start();

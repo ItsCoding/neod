@@ -385,9 +385,18 @@ export const CreateMachineInput = z.object({
 	name: MachineName,
 	preset: Preset,
 	source: z.discriminatedUnion("kind", [
-		z.object({ kind: z.literal("iso"), image: ImageRef }),
+		// `from`: the box whose library (or NAS) holds the image, when that is not the box the machine is made on
+		z.object({
+			kind: z.literal("iso"),
+			image: ImageRef,
+			from: BoxId.optional(),
+		}),
 		z.object({ kind: z.literal("blank") }),
-		z.object({ kind: z.literal("import"), image: ImageRef }),
+		z.object({
+			kind: z.literal("import"),
+			image: ImageRef,
+			from: BoxId.optional(),
+		}),
 		z.object({ kind: z.literal("clone"), from: DomainName }),
 	]),
 	vcpus: Vcpus,

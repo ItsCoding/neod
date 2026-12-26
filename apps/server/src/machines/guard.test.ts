@@ -93,6 +93,23 @@ describe("disk guard", () => {
 		second();
 	});
 
+	test("an image copied into a library takes its room where the library lies, not where the disks do", async () => {
+		const libraryFull = rig({
+			vms: { availableBytes: 90 * GIB },
+			iso: { availableBytes: 20 * GIB },
+		});
+		await expect(
+			libraryFull.guard.check({ bytes: 11 * GIB, purpose: "image" }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		const disksFull = rig({
+			vms: { availableBytes: 20 * GIB },
+			iso: { availableBytes: 90 * GIB },
+		});
+		await expect(
+			disksFull.guard.check({ bytes: 11 * GIB, purpose: "image" }),
+		).resolves.toBeTypeOf("function");
+	});
+
 	test("checks that run at the same moment cannot all pass the same free space", async () => {
 		const { guard } = rig({ vms: { availableBytes: 50 * GIB } });
 		const results = await Promise.allSettled(

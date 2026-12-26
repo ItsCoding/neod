@@ -161,6 +161,8 @@ export function useSecureCookie(
  * (2a.16); `guard` is permissive until 2a.21.
  */
 export interface AppServices {
+	/** A line for the server's log, for a fault a call answers around instead of failing. */
+	warn?: (message: string) => void;
 	jobs: JobService;
 	/** What a restart of neod would cut off, and whether new work is held back for one. Always present in the app. */
 	restart?: RestartGate;

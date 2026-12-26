@@ -13,6 +13,13 @@ export const ISO_UPLOAD = {
 	OFFSET_HEADER: "x-neo-offset",
 } as const;
 
+/**
+ * What is said of an image name that is taken. An upload or a download that ends with it has made no file: the server reads
+ * the sentence to tell so (`machines/image-copies.ts`).
+ */
+export const imageNameTaken = (name: string): string =>
+	`An image named ${name} already exists`;
+
 export const IsoKind = z.enum(["installer", "drivers", "disk-image", "other"]);
 export type IsoKind = z.infer<typeof IsoKind>;
 
@@ -26,6 +33,12 @@ export const IsoImage = z.object({
 	folder: z.string().nullable(),
 	/** Set on NAS images while their share does not answer: they cannot be attached or read now. */
 	unavailable: z.boolean().optional(),
+	/** The box whose library holds it, when the list is of every box; absent means this server. */
+	box: BoxId.optional(),
+	/** A job is copying this file to the box now: it is not whole yet. */
+	copying: z.boolean().optional(),
+	/** A copy of this file to the box broke off: it is not to be used, only deleted. */
+	incomplete: z.boolean().optional(),
 	sizeBytes: z.number().int().nonnegative(),
 	kind: IsoKind,
 	addedAt: EpochMs.nullable(),
@@ -113,6 +126,11 @@ export const NasEntry = z.object({
 });
 export type NasEntry = z.infer<typeof NasEntry>;
 
-/** Which box's library to list; absent means this server. */
-export const IsoListInput = z.object({ box: BoxId.optional() }).optional();
+/**
+ * Which box's library to list; absent means this server. `boxes`: the libraries of this server and of every box that
+ * answers, each image saying which box it is on.
+ */
+export const IsoListInput = z
+	.object({ box: BoxId.optional(), boxes: z.boolean().optional() })
+	.optional();
 export type IsoListInput = z.infer<typeof IsoListInput>;

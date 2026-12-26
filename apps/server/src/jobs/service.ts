@@ -253,7 +253,12 @@ export class JobService {
 			.map(toView);
 	}
 
-	async start<P>(kind: JobKind, params: P): Promise<JobView> {
+	async start<P>(
+		kind: JobKind,
+		params: P,
+		/** The id of the job, for a caller that writes something down about it before it starts. */
+		id: string = newJobId(),
+	): Promise<JobView> {
 		const impl = this.impls.get(kind);
 		if (!impl) throw new NeoError("INVALID", `unknown job kind: ${kind}`);
 		const parsed = impl.params.safeParse(params);
@@ -294,7 +299,6 @@ export class JobService {
 				throw new NeoError("UNAVAILABLE", "Other boxes are not available");
 			credentials = this.opts.boxes.credentials(boxIds);
 		}
-		const id = newJobId();
 		const box = this.otherBoxes(kind, parsed.data)[0];
 		const steps: JobStep[] = impl
 			.steps(parsed.data)
@@ -817,11 +821,13 @@ export class JobService {
 			// The process may have written its status between the two reads.
 			const late = readStatus(root, id);
 			if (late) return this.settle(id, late);
+			const steps = readProgress(root, id)?.steps;
 			this.apply(id, {
 				state: "interrupted",
 				message: atStartup
 					? RESTART_MESSAGE
 					: (snapshot?.message ?? "The job ended without a result"),
+				...(steps ? { steps } : {}),
 			});
 			return;
 		}
@@ -863,18 +869,20 @@ export class JobService {
 		// A job that says it stopped on purpose before its last step (a deploy that waits for the owner) has its steps as
 		// it left them; any other job that succeeded has done them all.
 		const early = status.result?.stoppedEarly === true;
+		// the steps as the job wrote them last: the last poll may have been a moment earlier
+		const last = steps?.map((s) =>
+			succeeded && !early
+				? { ...s, state: "done" as const }
+				: cancelled && s.state === "running"
+					? { ...s, state: "failed" as const }
+					: s,
+		);
 		this.apply(id, {
 			state: cancelled ? "cancelled" : status.state,
 			message: cancelled ? "Cancelled" : status.message,
 			...(succeeded ? { progress: 100 } : {}),
 			result: status.result,
-			...(steps && succeeded
-				? {
-						steps: early
-							? steps
-							: steps.map((s) => ({ ...s, state: "done" as const })),
-					}
-				: {}),
+			...(last ? { steps: last } : {}),
 		});
 	}
 }
