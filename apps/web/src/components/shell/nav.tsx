@@ -5,6 +5,7 @@ import {
 	useCallback,
 	useContext,
 } from "react";
+import { followApproval } from "@/lib/approve-link";
 import { panelName } from "@/lib/host";
 import { useWindow } from "@/lib/window";
 import { Mark } from "../brand";
@@ -41,6 +42,8 @@ export function useGo() {
 	const router = useRouter({ warn: false });
 	return useCallback(
 		(href: string, state?: GoState) => {
+			// the link of a waiting browser is no page: its popup comes forward
+			if (followApproval(href)) return;
 			if (override) override(href);
 			else if (router && state) router.history.push(href, state);
 			else if (router) router.history.push(href);

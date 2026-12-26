@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { totpStatusQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
+import { BrowserApprovalsCard } from "./BrowserApprovalsCard";
 import { DEVICES_QUERY_KEY, DevicesCard } from "./DevicesCard";
 import { EncryptionCard } from "./EncryptionCard";
 import { PASSKEYS_QUERY_KEY, PasskeysCard } from "./PasskeysCard";
+import { PasswordCard } from "./PasswordCard";
 import { SettingsHead } from "./SettingsHead";
 import { TotpCard } from "./TotpCard";
 import { UnlockLogCard } from "./UnlockLogCard";
@@ -31,8 +33,8 @@ function useCardsAboveSettled() {
 }
 
 /**
- * Settings > Sign-in security: the two-factor card, the passkeys, the known devices, the disk encryption and the unlock log. The
- * file keeps its old name for now, so that a card another change adds above the unlock log still merges into it.
+ * Settings > Sign-in security: the password, the two-factor card, the passkeys, the known devices, the browser approvals, the disk
+ * encryption and the unlock log. The file keeps its old name for now, so that a card another change adds above the unlock log still merges into it.
  */
 export function SignInPage() {
 	// `/settings/sign-in#encryption` (the encryption notices) goes down to that card, again once the cards above are there.
@@ -41,9 +43,18 @@ export function SignInPage() {
 		<div className="set" ref={page}>
 			<SettingsHead current="signin" />
 			<div className="set-sections">
+				{/* not "password": the lock screen's field over this page has that id */}
+				<div id="change-password" tabIndex={-1}>
+					<PasswordCard />
+				</div>
 				<TotpCard />
-				<PasskeysCard />
-				<DevicesCard />
+				<div id="passkeys" tabIndex={-1}>
+					<PasskeysCard />
+				</div>
+				<div id="devices" tabIndex={-1}>
+					<DevicesCard />
+				</div>
+				<BrowserApprovalsCard />
 				<div id="encryption" tabIndex={-1}>
 					<EncryptionCard />
 				</div>

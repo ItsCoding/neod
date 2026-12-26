@@ -214,6 +214,41 @@ describe("sw.js notification click", () => {
 		expect(sw.opened).toEqual(["https://neo.example/backups"]);
 	});
 
+	it("tells open windows of a waiting browser instead of loading them again", async () => {
+		const windowAt = (url: string) => {
+			const client = {
+				url,
+				focus: vi.fn(async (): Promise<Client> => client),
+				navigate: vi.fn(async () => undefined),
+				postMessage: vi.fn(),
+			};
+			return client;
+		};
+		const first = windowAt("https://neo.example/desktop");
+		const second = windowAt("https://neo.example/terminal");
+		const other = windowAt("https://other.example/");
+		const sw = load([other, first, second]);
+		const { waits } = click(sw, "/?approve=abc-1");
+		await Promise.all(waits);
+		for (const client of [first, second])
+			expect(client.postMessage).toHaveBeenCalledWith({
+				type: "neod:approve",
+				id: "abc-1",
+			});
+		expect(first.focus).toHaveBeenCalled();
+		// what is open in the window stays
+		expect(first.navigate).not.toHaveBeenCalled();
+		expect(other.postMessage).not.toHaveBeenCalled();
+		expect(sw.opened).toEqual([]);
+	});
+
+	it("opens the panel on the waiting browser where no window is open", async () => {
+		const sw = load();
+		const { waits } = click(sw, "/?approve=abc-1");
+		await Promise.all(waits);
+		expect(sw.opened).toEqual(["https://neo.example/?approve=abc-1"]);
+	});
+
 	it("a notification without data opens the start page", async () => {
 		const sw = load();
 		const waits: Promise<unknown>[] = [];

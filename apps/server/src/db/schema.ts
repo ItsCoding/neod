@@ -2258,45 +2258,65 @@ export const loginDevice = sqliteTable(
 		name: text("name").notNull(),
 		createdAt: integer("created_at").notNull(),
 		approvedAt: integer("approved_at").notNull(),
-		approvedVia: text("approved_via").notNull().$type<"button" | "cli">(),
+		approvedVia: text("approved_via")
+			.notNull()
+			.$type<"button" | "cli" | "device">(),
 		lastSeenAt: integer("last_seen_at"),
 		lastNetwork: text("last_network").$type<Network>(),
 		revokedAt: integer("revoked_at"),
+		/** The device that approved this one (`approved_via` is `device`). Revoking that one changes nothing here. */
+		approvedBy: text("approved_by"),
 	},
 	(table) => [
 		uniqueIndex("login_device_token_hash_unique").on(table.tokenHash),
 	],
 );
 
-/** Sign-in per network (0059): the one device that waits to be approved (`id` is always 1; a new one replaces it). Hashes only. */
-export const loginApproval = sqliteTable("login_approval", {
-	id: integer("id").primaryKey(),
-	challengeHash: text("challenge_hash").notNull(),
-	ipHash: text("ip_hash").notNull(),
-	deviceName: text("device_name").notNull(),
-	network: text("network").notNull().$type<Network>(),
-	via: text("via").notNull().$type<"button" | "cli">(),
-	createdAt: integer("created_at").notNull(),
-	expiresAt: integer("expires_at").notNull(),
-	approvedAt: integer("approved_at"),
-	approvedVia: text("approved_via").$type<"button" | "cli">(),
-	/** How the waiting device proved who it is: the password (and code) or a passkey. */
-	method: text("method")
-		.notNull()
-		.default("password")
-		.$type<"password" | "passkey">(),
-	/** The passkey that proved it (`method` is `passkey`): the sign-in audit row names it once the device is approved. */
-	passkeyId: text("passkey_id"),
-	/** A passkey that also took the 2FA code. */
-	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
-});
-
-/** Beside the one waiting approval: the code its page shows, and whether another device asked while it waited. */
-export const loginApprovalMark = sqliteTable("login_approval_mark", {
-	id: integer("id").primaryKey(),
-	code: text("code").notNull(),
-	contested: integer("contested", { mode: "boolean" }).notNull().default(false),
-});
+/**
+ * The browsers that ask to be let in (0159) and how each was answered. `state` leaves `waiting` once. Select the columns a
+ * caller may see by name: `code` is for the command and the check of a typed code only, and is emptied once answered.
+ */
+export const loginRequest = sqliteTable(
+	"login_request",
+	{
+		id: text("id").primaryKey(),
+		challengeHash: text("challenge_hash").notNull(),
+		ipHash: text("ip_hash").notNull(),
+		ip: text("ip").notNull(),
+		deviceName: text("device_name").notNull(),
+		network: text("network").notNull().$type<Network>(),
+		/** What answers at the server: the power button and the command, or the command only. */
+		via: text("via").notNull().$type<"button" | "cli">(),
+		/** The network offered the owner's devices when the browser asked. */
+		devices: integer("devices", { mode: "boolean" }).notNull().default(false),
+		method: text("method").notNull().$type<"password" | "passkey">(),
+		passkeyId: text("passkey_id"),
+		withCode: integer("with_code", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		code: text("code").notNull(),
+		wrongCodes: integer("wrong_codes").notNull().default(0),
+		wrongAt: integer("wrong_at"),
+		/** Another browser asked while this one waited: the power button approves neither. */
+		contested: integer("contested", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		state: text("state")
+			.notNull()
+			.default("waiting")
+			.$type<"waiting" | "approved" | "refused" | "expired" | "too-many">(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+		answeredAt: integer("answered_at"),
+		answeredVia: text("answered_via").$type<"device" | "button" | "cli">(),
+		answeredDeviceId: text("answered_device_id"),
+		takenAt: integer("taken_at"),
+		pushedAt: integer("pushed_at"),
+	},
+	(table) => [
+		index("login_request_state_idx").on(table.state, table.createdAt),
+	],
+);
 
 /** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
 export const signinFailure = sqliteTable("signin_failure", {
@@ -2319,6 +2339,8 @@ export const pushSubscription = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		lastOkAt: integer("last_ok_at"),
 		lastError: text("last_error"),
+		/** The approved device that turned it on (0159); null for one from before, until that browser claims it. */
+		deviceId: text("device_id"),
 	},
 	(table) => [uniqueIndex("push_subscription_endpoint_idx").on(table.endpoint)],
 );

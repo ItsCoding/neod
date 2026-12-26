@@ -209,6 +209,8 @@ export interface AppServices {
 	takeout?: import("./backups/takeout/service.js").TakeoutService;
 	/** E-mail and Web Push notifications (B7). Always present in the app; tests may leave it out. */
 	notify?: NotifyService;
+	/** A failure where nothing else would hear it (a timer of a feed): logged by its name alone. Tests may leave it out. */
+	failure?: (what: string, error: unknown) => void;
 	/** Other servers over SSH (B6): their keys, tests and items; present with the items layer, the Docker backups and a remote driver. */
 	backupServers?: ServersService;
 	guard: DiskGuard;

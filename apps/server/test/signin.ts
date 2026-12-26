@@ -233,9 +233,11 @@ export function sessionOn(
 	};
 }
 
-/** The code the page of the waiting device shows. */
+/** The code the page of the newest waiting device shows. */
 export const approvalCode = (db: Db): string =>
 	db.$client
-		.prepare("select code from login_approval_mark")
+		.prepare(
+			"select code from login_request where state = 'waiting' order by created_at desc, rowid desc limit 1",
+		)
 		.pluck()
 		.get() as string;

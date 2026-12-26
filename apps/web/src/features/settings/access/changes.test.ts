@@ -15,6 +15,14 @@ describe("changesOf", () => {
 		expect(changesOf(draft(), form)).toEqual([]);
 	});
 
+	it("calls the home network by the name the approval screens use, in the row of new browsers", () => {
+		const form = draft();
+		form.signin.lan.newDevices = "cli";
+		expect(changesOf(draft(), form)).toEqual([
+			"New browsers on Home network: Devices, button or command → Command only",
+		]);
+	});
+
 	it("says each changed rule in words, with the old and the new value", () => {
 		const form = draft();
 		form.signin.internet.allowed = !form.signin.internet.allowed;
@@ -27,7 +35,7 @@ describe("changesOf", () => {
 		expect(lines).toContain(
 			`May sign in from Internet: ${PRESET.signin.internet.allowed ? "on" : "off"} → ${PRESET.signin.internet.allowed ? "off" : "on"}`,
 		);
-		expect(lines.some((l) => l.startsWith("New devices on Tailscale:"))).toBe(
+		expect(lines.some((l) => l.startsWith("New browsers on Tailscale:"))).toBe(
 			true,
 		);
 		expect(lines.some((l) => l.includes("stays open"))).toBe(true);

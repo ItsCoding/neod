@@ -88,6 +88,15 @@ beforeEach(() => {
 });
 
 describe("Settings > Devices", () => {
+	it("says which device approved one that came in that way", async () => {
+		serve([
+			MAC,
+			{ ...PHONE, approvedVia: "device", approvedBy: "Safari on macOS" },
+		]);
+		renderCard();
+		expect(await screen.findByText(/approved by Safari on macOS/)).toBeTruthy();
+	});
+
 	it("lists the known devices with when they were seen, from where and how they were approved", async () => {
 		renderCard();
 		await screen.findByText("Safari on macOS");

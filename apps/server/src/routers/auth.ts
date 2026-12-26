@@ -21,6 +21,7 @@ import {
 import type { Context } from "../context.js";
 import { owner } from "../db/schema.js";
 import {
+	approvedBrowserProcedure,
 	authedProcedure,
 	logoutProcedure,
 	procedure,
@@ -159,11 +160,21 @@ export const authRouter = router({
 	/**
 	 * The page of a device that waits for its approval asks every two seconds. `approved` comes with the device cookie and the session
 	 * cookie (the page then reads `auth.me` for its CSRF token); `expired` also answers for another address or an unknown challenge.
+	 * With `withdraw` the page gives its place up (the owner went back).
 	 */
 	approval: procedure
-		.input(z.object({ challenge: z.string().min(1).max(256) }))
+		.input(
+			z.object({
+				challenge: z.string().min(1).max(256),
+				withdraw: z.boolean().optional(),
+			}),
+		)
 		.mutation(({ ctx, input }): ApprovalState => {
 			ctx.requireHttp();
+			if (input.withdraw) {
+				ctx.deps.auth.devices.withdraw(input.challenge, ctx.ip, ctx.network);
+				return "expired";
+			}
 			const result = ctx.deps.auth.finishApproval({
 				challenge: input.challenge,
 				ip: ctx.ip,
@@ -237,6 +248,24 @@ export const authRouter = router({
 				...passkeyRequest(ctx),
 			});
 			return { csrfToken: ctx.csrf.token(ctx.session.id) };
+		}),
+
+	/**
+	 * A new password from the panel of an approved browser: the current one (and a current code with 2FA on), then the new one
+	 * twice. Every other session ends. It follows the Settings row of the policy: a view only network refuses it.
+	 */
+	changePassword: approvedBrowserProcedure
+		.input(
+			z.object({
+				currentPassword: password,
+				newPassword: password,
+				newPasswordAgain: password,
+				code: TotpCode.optional(),
+			}),
+		)
+		.mutation(async ({ ctx, input }) => {
+			await ctx.deps.auth.changePassword(ctx.session, input, ctx.ip);
+			return { ok: true as const };
 		}),
 
 	// Also the session of a cookie that already ended by time (`logoutProcedure`): a run that went on under another session stops.

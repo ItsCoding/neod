@@ -150,10 +150,13 @@ export function AuthScreen({
 	caption,
 	facts,
 	overlay = false,
+	lead,
 	children,
 }: {
 	title: string;
 	subtitle?: ReactNode;
+	/** A mark above the title, which centres the page: an end state. */
+	lead?: ReactNode;
 	host?: HostState;
 	/** Under the picture: the host's name. */
 	caption?: string;
@@ -163,7 +166,8 @@ export function AuthScreen({
 	children: ReactNode;
 }) {
 	const body = (
-		<div className="auth-in">
+		<div className={lead ? "auth-in is-centred" : "auth-in"}>
+			{lead}
 			<h1>{title}</h1>
 			{subtitle ? <p className="auth-sub">{subtitle}</p> : null}
 			{children}

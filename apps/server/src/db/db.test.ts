@@ -37,6 +37,11 @@ const KEEP_SINCE = {
 	value: expect.stringMatching(/^\d{13}$/),
 	updated_at: expect.any(Number),
 };
+const DEVICES_NOTE = {
+	key: "signin.devicesNote",
+	value: "true",
+	updated_at: expect.any(Number),
+};
 
 describe("openDb", () => {
 	test("applies the connection pragmas on :memory:", () => {
@@ -1326,7 +1331,8 @@ describe("upgrade from a phase 2 database (final review I-2)", () => {
 		for (const [table, { columns, rows: kept }] of before) {
 			expect(kept.length, table).toBeGreaterThan(0);
 			expect(dump(table, columns), table).toEqual(
-				table === "setting" ? [...kept, KEEP_SINCE] : kept,
+				// an owner from before is told once that the home network takes approvals from devices
+				table === "setting" ? [...kept, KEEP_SINCE, DEVICES_NOTE] : kept,
 			);
 		}
 		// The new tables exist, empty, next to the old ones.

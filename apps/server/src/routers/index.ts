@@ -4,6 +4,7 @@ import { accessRouter } from "./access.js";
 import { activityRouter } from "./activity.js";
 import { apiTokensRouter } from "./api-tokens.js";
 import { appLoginRouter } from "./app-login.js";
+import { approvalsRouter } from "./approvals.js";
 import { appsRouter } from "./apps.js";
 import { attentionRouter } from "./attention.js";
 import { authRouter } from "./auth.js";
@@ -63,6 +64,7 @@ export const appRouter = router({
 	activity: activityRouter,
 	apiTokens: apiTokensRouter,
 	appLogin: appLoginRouter,
+	approvals: approvalsRouter,
 	apps: appsRouter,
 	assistant: assistantRouter,
 	attention: attentionRouter,

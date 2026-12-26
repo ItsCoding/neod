@@ -1448,6 +1448,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			mockPushOrigin,
 			onError: (what, error) => failed(what)(error),
 		});
+	// A browser that waits for the owner's approval is told to their approved devices. Not awaited: the sign-in that asked
+	// answers the same, and as fast, whether or not a device can be reached.
+	const offBrowserPush = deps.auth.devices.onWaiting((request) => {
+		notify
+			.browserWaiting(
+				request,
+				() => deps.auth.devices.claimPush(request.id),
+				hostZone(),
+			)
+			.catch(failed("the push message about a waiting browser failed"));
+	});
+	app.addHook("onClose", async () => offBrowserPush());
 	// The items layer of the Backups app (B1): every backed-up thing in one list, one state rule, one attention source. It reads the
 	// VM engine and the Docker service, and the kinds that have a table of their own (neo, host folders) live in `backup_item`.
 	const backupItems =
@@ -4029,6 +4041,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		icloud,
 		takeout,
 		notify,
+		failure: (what, error) =>
+			app.log.error(
+				{ name: error instanceof Error ? error.name : "unknown" },
+				what,
+			),
 		backupServers,
 		backupScheduler,
 		files: deps.files,

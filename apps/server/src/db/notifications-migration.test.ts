@@ -47,6 +47,8 @@ describe("migration 0065_notifications", () => {
 			"created_at",
 			"last_ok_at",
 			"last_error",
+			// 0159
+			"device_id",
 		]);
 		expect(columns(db, "notification_log")).toEqual([
 			"id",

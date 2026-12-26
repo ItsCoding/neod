@@ -19,6 +19,7 @@ import { Empty } from "@/components/ui/empty";
 import { useToast } from "@/components/ui/toast";
 import { accessAppsOf, mayOpen } from "@/features/access/model";
 import { AccessProvider, useAccess } from "@/features/access/useAccess";
+import { ApprovalsHost } from "@/features/approvals/ApprovalsHost";
 import { AuthGate } from "@/features/auth/AuthGate";
 import { Splash } from "@/features/auth/AuthScreen";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
@@ -294,6 +295,8 @@ function DesktopEntry({
 				</>
 			) : null}
 			<DropListener />
+			{/* Not over the signed-out cover: what is under it is shut. */}
+			{locked ? null : <ApprovalsHost phone={phone} />}
 		</>
 	);
 	const notice = gone ? (

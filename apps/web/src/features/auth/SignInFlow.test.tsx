@@ -1,5 +1,4 @@
 import {
-	APPROVAL_TIMEOUT,
 	BUTTON_QUIET,
 	PASSKEY_CANCELLED,
 	PASSKEY_FAILED,
@@ -30,6 +29,7 @@ import { forgetLogOut, LOGGED_OUT_KEY, logOut } from "./logout";
 import { PASSKEY_ANSWER_MS, PASSKEY_TOO_LATE } from "./passkey";
 import {
 	APPROVAL_POLL_MS,
+	BUTTON_OFF,
 	SESSION_ENDED,
 	SignInFlow,
 	SLOW_STATUS_MS,
@@ -233,7 +233,7 @@ describe("SignInFlow", () => {
 	});
 
 	describe("the wait for the NUC to approve this device", () => {
-		async function toApproval(via: "button" | "cli") {
+		async function toApproval(via: "button" | "cli", devices = false) {
 			vi.useFakeTimers({ shouldAdvanceTime: true });
 			api.auth.login.mutate.mockResolvedValue({
 				kind: "approval",
@@ -241,6 +241,7 @@ describe("SignInFlow", () => {
 				via,
 				code: "k7m2qx",
 				expiresAt: Date.now() + 120_000,
+				devices,
 			});
 			api.auth.approval.mutate.mockResolvedValue("waiting");
 			const onSignedIn = mount();
@@ -293,15 +294,74 @@ describe("SignInFlow", () => {
 			expect(api.auth.approval.mutate).toHaveBeenCalledTimes(3);
 		});
 
-		it("goes back to the password with the timeout sentence when the approval expired", async () => {
-			await toApproval("button");
-			api.auth.approval.mutate.mockResolvedValue("expired");
-			await act(() => vi.advanceTimersByTimeAsync(APPROVAL_POLL_MS));
-			expect(await screen.findByText(APPROVAL_TIMEOUT)).toBeTruthy();
-			expect(screen.getByLabelText("Password")).toBeTruthy();
-			await act(() => vi.advanceTimersByTimeAsync(3 * APPROVAL_POLL_MS));
-			expect(api.auth.approval.mutate).toHaveBeenCalledTimes(1);
+		it.each([
+			["expired", "The code ran out", "Sign in again"],
+			["refused", "This browser was not approved", "Back to sign in"],
+			["too-many", "Too many wrong codes", "Sign in again"],
+		] as const)(
+			"says it when the wait ends as %s, and leads back to the password",
+			async (state, title, button) => {
+				await toApproval("button");
+				api.auth.approval.mutate.mockResolvedValue(state);
+				await act(() => vi.advanceTimersByTimeAsync(APPROVAL_POLL_MS));
+				expect(
+					await screen.findByRole("heading", { name: title }),
+				).toBeTruthy();
+				expect(screen.queryByTestId("approval-countdown")).toBeNull();
+				await act(() => vi.advanceTimersByTimeAsync(3 * APPROVAL_POLL_MS));
+				expect(api.auth.approval.mutate).toHaveBeenCalledTimes(1);
+				const back = screen.getByRole("button", { name: button });
+				expect(document.activeElement).toBe(back);
+				await userEvent
+					.setup({ advanceTimers: vi.advanceTimersByTime })
+					.click(back);
+				expect(screen.getByLabelText("Password")).toBeTruthy();
+				// it ended by itself: there is no place left to give up
+				expect(api.auth.approval.mutate).toHaveBeenCalledTimes(1);
+			},
+		);
+
+		it("shows the code large and says the same words, where the owner's devices can approve", async () => {
+			await toApproval("button", true);
+			expect(
+				screen.getByRole("heading", { name: "Approve this browser" }),
+			).toBeTruthy();
+			expect(
+				screen.getByText(
+					"Open neod on a device you already use and type this code.",
+				),
+			).toBeTruthy();
+			expect(
+				screen.getByRole("img", { name: "Code k 7 m 2 q x" }),
+			).toBeTruthy();
+			expect(
+				screen.getByText(
+					"Or press the power button on the server, or run this there:",
+				),
+			).toBeTruthy();
+			expect(screen.getByText("sudo neo device approve k7m2qx")).toBeTruthy();
+			expect(screen.getByTestId("approval-countdown").textContent).toBe("2:00");
+			// the word the popup on the other device uses
+			expect(screen.getByText("Home network")).toBeTruthy();
+			expect(screen.queryByText("LAN")).toBeNull();
 		});
+
+		it("names the command alone where the button does not approve", async () => {
+			await toApproval("cli", true);
+			expect(screen.getByText("Or run this on the server:")).toBeTruthy();
+		});
+
+		it.each([true, false])(
+			"says the power button is off while more than one browser waits (devices: %s)",
+			async (devices) => {
+				await toApproval("button", devices);
+				api.auth.approval.mutate.mockResolvedValue("waiting-several");
+				await act(() => vi.advanceTimersByTimeAsync(APPROVAL_POLL_MS));
+				expect(screen.getByText(new RegExp(`^${BUTTON_OFF}`))).toBeTruthy();
+				expect(screen.queryByText(PRESS_BUTTON)).toBeNull();
+				expect(screen.getByTestId("approval-countdown")).toBeTruthy();
+			},
+		);
 
 		it("keeps asking when the server does not answer", async () => {
 			await toApproval("button");
@@ -309,7 +369,36 @@ describe("SignInFlow", () => {
 			await act(() => vi.advanceTimersByTimeAsync(2 * APPROVAL_POLL_MS));
 			api.auth.approval.mutate.mockResolvedValue("expired");
 			await act(() => vi.advanceTimersByTimeAsync(APPROVAL_POLL_MS));
-			expect(await screen.findByText(APPROVAL_TIMEOUT)).toBeTruthy();
+			expect(
+				await screen.findByRole("heading", { name: "The code ran out" }),
+			).toBeTruthy();
+		});
+
+		it("gives its place up on Back", async () => {
+			await toApproval("button");
+			await userEvent
+				.setup({ advanceTimers: vi.advanceTimersByTime })
+				.click(screen.getByRole("button", { name: "Back" }));
+			expect(api.auth.approval.mutate).toHaveBeenCalledWith({
+				challenge: "ch",
+				withdraw: true,
+			});
+		});
+
+		it("gives its place up when the page is left", async () => {
+			const sent = vi.fn(async () => new Response("{}"));
+			vi.stubGlobal("fetch", sent);
+			await toApproval("button");
+			window.dispatchEvent(new Event("pagehide"));
+			expect(sent).toHaveBeenCalledWith(
+				"/trpc/auth.approval",
+				expect.objectContaining({
+					method: "POST",
+					keepalive: true,
+					body: JSON.stringify({ challenge: "ch", withdraw: true }),
+				}),
+			);
+			vi.unstubAllGlobals();
 		});
 
 		it("an approval that arrives after Back still signs in: its cookies are set", async () => {

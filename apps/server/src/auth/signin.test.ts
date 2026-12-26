@@ -19,7 +19,7 @@ import {
 import { type Policy, readPolicy, writePolicy } from "../access/policy.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, loginApproval, owner, session } from "../db/schema.js";
+import { audit, loginRequest, owner, session } from "../db/schema.js";
 import { decrypt } from "../secrets/cipher.js";
 import { createAuth } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
@@ -298,7 +298,9 @@ describe("a new device waits for its approval", () => {
 			challenge: expect.any(String),
 			via: "button",
 			code: expect.stringMatching(/^[a-z2-9]{6}$/),
-			expiresAt: T0 + 120_000,
+			// five minutes where the owner's devices can approve
+			expiresAt: T0 + 300_000,
+			devices: true,
 		});
 		if (result.answer.kind !== "approval") throw new Error("approval");
 		const { challenge } = result.answer;
@@ -416,12 +418,12 @@ describe("a new device waits for its approval", () => {
 		expect(auth.devices.list()).toHaveLength(0);
 	});
 
-	test("one waiting approval at a time: a second device is refused and the first keeps its place", async () => {
+	test("one waiting browser per address: the second is refused and the first keeps its place", async () => {
 		const { auth } = await setup();
 		const attempt = (ip: string) =>
 			auth.login({ password: PASSWORD, ip, network: "lan", secure: false });
 		const a = await attempt("10.0.0.1");
-		await expect(attempt("10.0.0.2")).rejects.toThrow(APPROVAL_BUSY);
+		await expect(attempt("10.0.0.1")).rejects.toThrow(APPROVAL_BUSY);
 		if (a.answer.kind !== "approval") throw new Error("approval");
 		const { challenge } = a.answer;
 		expect(
@@ -431,7 +433,7 @@ describe("a new device waits for its approval", () => {
 				network: "lan",
 				secure: false,
 			}).state,
-		).toBe("waiting");
+		).toBe("waiting-several");
 		expect(auth.devices.approve("button")).toBeNull();
 	});
 
@@ -459,7 +461,7 @@ describe("a new device waits for its approval", () => {
 			),
 		).toMatchObject({ code: "FORBIDDEN", message: SIGNIN_OFF("tailscale") });
 		expect(db.select().from(session).all()).toHaveLength(0);
-		expect(db.select().from(loginApproval).all()).toHaveLength(1);
+		expect(db.select().from(loginRequest).all()).toHaveLength(1);
 	});
 
 	test("2FA taken away while the device waited: off the LAN the approval makes no session", async () => {

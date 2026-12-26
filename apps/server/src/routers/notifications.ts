@@ -15,7 +15,7 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { authedProcedure, router } from "../trpc.js";
+import { approvedBrowserProcedure, authedProcedure, router } from "../trpc.js";
 import { Ok } from "./stub.js";
 
 // `notifications.*` (B7): the channels (e-mail and push) and which backup events use them. Panel only: an API token or an Assistant
@@ -74,10 +74,23 @@ export const notificationsRouter = router({
 		.input(PushSubscribeInput)
 		.output(PushDeviceView)
 		.mutation(({ ctx, input }) => {
-			const device = notifyOf(ctx).subscribe(input);
+			const device = notifyOf(ctx).subscribe(input, ctx.session.deviceId);
 			audit(ctx, "notifications.push.subscribe", device.name);
 			return device;
 		}),
+
+	/**
+	 * The app, once opened on an approved device, binds the subscription its browser already has to that device. Without it a
+	 * subscription from before gets no message about a waiting browser. Allowed from every network: it opens nothing.
+	 */
+	claim: approvedBrowserProcedure
+		.input(
+			PushSubscribeInput.pick({ endpoint: true, p256dh: true, auth: true }),
+		)
+		.output(z.strictObject({ known: z.boolean() }))
+		.mutation(({ ctx, input }) => ({
+			known: notifyOf(ctx).claim(input, ctx.session.deviceId),
+		})),
 
 	unsubscribe: panelOnly
 		.input(PushUnsubscribeInput)

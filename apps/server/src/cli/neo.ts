@@ -46,7 +46,6 @@ import {
 } from "../app-login/keys.js";
 import { setOwnerDetails } from "../app-login/owner.js";
 import { PASS_HEADER } from "../app-login/pass.js";
-import { createRecords } from "../app-login/public/records.js";
 import { publicAudience } from "../app-login/public-names.js";
 import {
 	assertPublicNameAllowed,
@@ -72,7 +71,10 @@ import { writeAudit } from "../auth/audit.js";
 import { createDevices } from "../auth/devices.js";
 import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
 import { hashPassword, passwordProblem } from "../auth/password.js";
-import { endTimedOutOnPurpose } from "../auth/sessions.js";
+import {
+	endSignInsForNewPassword,
+	endTimedOutOnPurpose,
+} from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { signEverybodyOut } from "../auth/sign-outs.js";
 import { createSigninLimit } from "../auth/signin-limit.js";
@@ -80,11 +82,8 @@ import { clearTotp, createTotp } from "../auth/totp.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
-	appPasskey,
 	appPerson,
 	appPublic,
-	loginApproval,
-	loginApprovalMark,
 	owner,
 	publicHostname,
 	session,
@@ -193,38 +192,15 @@ export async function resetPassword(
 	return db.$client.transaction(() => {
 		const changed = db.update(owner).set({ passwordHash }).run().changes;
 		if (changed === 0) return false;
-		db.update(session)
-			.set({ revokedAt: now, endedBy: "revoked" })
-			.where(isNull(session.revokedAt))
-			.run();
-		// A session that had already timed out is ended on purpose now too: its run stops.
-		endTimedOutOnPurpose(db);
-		createSigninLimit(db).clearAll();
-		if (!opts.keepDevices) {
-			const devices = createDevices(db, () => now);
+		const devices = createDevices(db, () => now);
+		endSignInsForNewPassword(db, now, { requests: devices });
+		if (!opts.keepDevices)
 			for (const d of devices.list()) devices.revoke(d.id, { actor: ACTOR });
-		}
-		// a device that was waiting asks again, with the new password
-		db.delete(loginApproval).run();
-		db.delete(loginApprovalMark).run();
-		forgetOwnerOutside(db, now);
 		// Resetting the password over SSH means the owner wants to use it: passwordless goes off (D14). The passkeys stay.
 		clearPasswordlessFlag(db, now);
 		writeAudit(db, now, { actor: ACTOR, action: "reset-password" });
 		return true;
 	})();
-}
-
-/** The owner's passkeys for signing in from outside, and what they are signed in with there. */
-function forgetOwnerOutside(db: Db, now: number): void {
-	const person = db
-		.select({ id: appPerson.id })
-		.from(appPerson)
-		.where(eq(appPerson.kind, "owner"))
-		.get();
-	if (!person) return;
-	db.delete(appPasskey).where(eq(appPasskey.personId, person.id)).run();
-	createRecords(db, () => now).endFor(person.id);
 }
 
 /** Removes the second factor. Returns false when there is no owner. */
@@ -1360,7 +1336,7 @@ export async function runNeo(
 	if (
 		command === "device" &&
 		((sub === "list" && rest.length === 0) ||
-			(sub === "approve" && rest.length <= 1) ||
+			(sub === "approve" && (rest[0] !== "--button" || rest.length === 1)) ||
 			(sub === "revoke" && rest.length === 1 && rest[0] !== undefined))
 	) {
 		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
@@ -1375,7 +1351,9 @@ export async function runNeo(
 						[
 							d.id,
 							d.name,
-							d.approvedVia,
+							d.approvedBy === undefined
+								? d.approvedVia
+								: `${d.approvedVia}: ${d.approvedBy}`,
 							when(d.lastSeenAt),
 							d.lastNetwork ?? "-",
 							d.revokedAt === null ? "-" : `revoked ${when(d.revokedAt)}`,
@@ -1384,10 +1362,11 @@ export async function runNeo(
 				return EXIT.done;
 			}
 			if (sub === "approve") {
+				// the page shows the code in two groups: typed with the space between, it comes as two arguments
 				const approved =
 					rest[0] === "--button"
 						? devices.approve("button")
-						: devices.approve("cli", rest[0]);
+						: devices.approve("cli", rest.join("") || undefined);
 				if (!approved) {
 					io.err("Nothing is waiting.");
 					return EXIT.nothing;

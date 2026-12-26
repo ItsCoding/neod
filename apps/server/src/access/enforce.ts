@@ -1,4 +1,4 @@
-import { NeoError } from "@neo/shared";
+import { mayApproveFrom, NeoError } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import type { Mapped } from "./map.js";
 import type { Network } from "./network.js";
@@ -28,6 +28,10 @@ export function levelsOn(db: Db, network: Network): Record<AppId, Level> {
 	for (const app of APP_IDS) out[app] = levels[app][network];
 	return out;
 }
+
+/** `mayApproveFrom` for this request: its network and the level of Settings and system there. */
+export const mayApproveHere = (ctx: Pick<AccessCtx, "network" | "deps">) =>
+	mayApproveFrom(ctx.network, levelsOn(ctx.deps.db, ctx.network).settings);
 
 /**
  * Throws FORBIDDEN with the policy's sentence unless this request may do `kind` on `apps` (one app, or several of which one

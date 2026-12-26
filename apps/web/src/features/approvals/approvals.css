@@ -1,0 +1,225 @@
+/* The popup of a waiting browser: a card on the desktop (under the dialogs, over the windows), a sheet or a bar on the phone. */
+.ap-card {
+	position: fixed;
+	z-index: 105;
+	top: 40px;
+	right: 12px;
+	width: min(360px, calc(100vw - 24px));
+	max-height: calc(100dvh - 56px);
+	overflow-y: auto;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-lg);
+	box-shadow: var(--shadow-dlg);
+	animation: menu-in 0.16s var(--ease);
+}
+.ap-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 14px 14px 0;
+}
+.ap-head h2 {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	font-size: 15px;
+	font-weight: 600;
+}
+.ap-head h2:focus {
+	outline: none;
+}
+.ap-x {
+	flex: none;
+}
+.dlg-icon.ap-ok {
+	background: var(--ok-soft);
+	border-color: transparent;
+	color: var(--ok);
+}
+.dlg-icon.ap-bad {
+	background: var(--bad-pill);
+	border-color: transparent;
+	color: var(--bad);
+}
+.dlg-icon.ap-warn {
+	background: var(--warn-soft);
+	border-color: transparent;
+	color: var(--warn);
+}
+.ap-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 14px;
+	font-size: 13px;
+}
+.ap-body p {
+	margin: 0;
+	line-height: 1.5;
+}
+.ap-facts {
+	grid-template-columns: 80px minmax(0, 1fr);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+}
+.ap-facts.kv > dt,
+.ap-facts.kv > dd {
+	min-height: 0;
+	padding: 5px 12px;
+	border-bottom: 0;
+}
+/* a long address has nowhere else to break */
+.ap-facts.kv > dd,
+.ap-pick-text small {
+	overflow-wrap: anywhere;
+}
+.ap-label {
+	display: block;
+	margin-bottom: 6px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.ap-hint {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.ap-err {
+	font-size: 12.5px;
+	color: var(--bad);
+}
+
+.ap-code {
+	position: relative;
+}
+.ap-cells {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr) 6px repeat(3, 1fr);
+	gap: 6px;
+}
+.ap-cells span {
+	height: 46px;
+	display: grid;
+	place-items: center;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--bg);
+	font-family: var(--font-mono);
+	font-size: 20px;
+	font-weight: 600;
+	text-transform: uppercase;
+}
+.ap-cells span:nth-child(4) {
+	grid-column: 5;
+}
+.ap-cells span:nth-child(5) {
+	grid-column: 6;
+}
+.ap-cells span:nth-child(6) {
+	grid-column: 7;
+}
+.ap-code:focus-within .ap-cells span.is-on {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.ap-code.is-bad .ap-cells span {
+	border-color: var(--bad-line);
+}
+/* the real field lies over the boxes and shows nothing of its own */
+.ap-code input {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	border: 0;
+	background: transparent;
+	color: transparent;
+	caret-color: transparent;
+	font-size: 16px;
+	outline: none;
+}
+.ap-code input::selection {
+	background: transparent;
+}
+
+.ap-picks {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.ap-pick {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	cursor: pointer;
+}
+.ap-pick:has(input:checked) {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.ap-pick-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.ap-pick-text small {
+	color: var(--fg-2);
+}
+
+.ap-sheet .ap-head {
+	padding-top: 4px;
+}
+.ap-sheet .ap-head h2 {
+	font-size: 17px;
+}
+.ap-sheet .ap-body {
+	overflow-y: auto;
+	padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+	font-size: 14px;
+}
+.ap-sheet .btn-block {
+	min-height: 44px;
+}
+
+.ap-bar {
+	position: fixed;
+	z-index: 105;
+	left: 8px;
+	right: 8px;
+	top: calc(8px + env(safe-area-inset-top, 0px));
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	background: var(--surface);
+	border: 1px solid var(--accent-line);
+	border-radius: var(--r-lg);
+	box-shadow: var(--shadow-pop);
+}
+.ap-bar-text {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	font-size: 13px;
+}
+.ap-bar-text small {
+	color: var(--fg-2);
+}
+.ap-bar .btn {
+	min-height: 40px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.ap-card {
+		animation: none;
+	}
+}

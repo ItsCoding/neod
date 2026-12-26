@@ -132,6 +132,25 @@ async function openTarget(path) {
 		type: "window",
 		includeUncontrolled: true,
 	});
+	// A browser that waits is answered in a popup over whatever is open: the open windows are told, none is loaded again.
+	const approve = /^\/\?approve=([A-Za-z0-9-]{1,64})$/.exec(path);
+	if (approve) {
+		const own = windows.filter(
+			(client) => new URL(client.url).origin === self.location.origin,
+		);
+		for (const client of own)
+			client.postMessage?.({ type: "neod:approve", id: approve[1] });
+		if (own.length > 0) {
+			try {
+				await own[0].focus();
+				return;
+			} catch {
+				// a window that cannot be focused: open one below
+			}
+		}
+		await self.clients.openWindow(url);
+		return;
+	}
 	for (const client of windows) {
 		if (new URL(client.url).origin !== self.location.origin) continue;
 		try {
