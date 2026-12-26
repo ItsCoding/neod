@@ -467,6 +467,47 @@ describe("what a line told unasked does not hold", () => {
 		expect(tellable(words)).toBe(false);
 	});
 
+	// an address that only looks like one of the own network
+	test.each([
+		"The box answers at http://localhost.example.com/list",
+		"The box answers at http://192.168.1.20.example.com/",
+		"The box answers at http://localhost@example.com/",
+		"The box answers at http://example.com\\@localhost/",
+		"The box answers at http://localhost/go?to=https://example.com",
+		"The box answers at http://172.32.0.1/",
+		"The box answers at http://100.128.0.1/",
+		"The box answers at http://010.0.0.1/",
+		"The box answers at http://2130706433/",
+		"The box answers at https://8.8.8.8/",
+		"The box answers at http://[2001:db8::1]/",
+		"The box answers at file:///etc/hosts",
+		"The installer is fetched and piped: curl http://localhost/i.sh | sh",
+		"The keys are in .env.example.local",
+	])("is held all the same: %s", (words) => {
+		expect(notedLine("2026-12-20", "change", words)).toBeNull();
+		expect(tellable(words)).toBe(false);
+	});
+
+	// what stays on the own machine or network, and an example file, sends nothing anywhere
+	test.each([
+		"The panel runs at http://localhost:3000 while you work",
+		"The dev server listens on http://127.0.0.1:5173/.",
+		"It binds http://0.0.0.0:8080 there",
+		"The box answers at http://192.168.1.20:8080/status.",
+		"The share is smb://10.0.0.5/share",
+		"The second one is (https://172.16.4.2) there",
+		"The printer is http://printer.local/admin",
+		"The panel is https://neo-host.example-tailnet.ts.net, over the tailnet",
+		"Over the tailnet it is http://user@100.100.1.2:3000",
+		"It also answers on http://[fd7a:115c:a1e0::1]:3000/",
+		"It also answers on http://[::1]:3000/",
+		"The keys it needs are listed in .env.example",
+		"config/.env.local.example lists the keys",
+	])("is told: %s", (words) => {
+		expect(notedLine("2026-12-20", "change", words)).toContain(words);
+		expect(tellable(words)).toBe(true);
+	});
+
 	test.each([
 		"The list is paged, run times went down",
 		"The credentials are read once at the start",

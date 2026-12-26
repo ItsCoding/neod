@@ -231,31 +231,73 @@ const ordersLater = (text: string) =>
 			),
 		);
 
-/** An address with its scheme, or one that starts with `www.`. */
+/** Where an address begins: with its scheme, or with `www.`. */
 const ADDRESS =
-	/[a-z][a-z\d+.-]{0,20}:\/\/|(?<![\p{L}\p{N}])www\.[\p{L}\p{N}-]+\.\p{L}{2,}/iu;
+	/[a-z][a-z\d+.-]{0,20}:\/\/|(?<![\p{L}\p{N}])www\.(?=[\p{L}\p{N}-]+\.\p{L}{2,})/giu;
+/** A user, a host and a port and nothing else: what reads otherwise may not lead where it seems to. */
+const AUTHORITY =
+	/^(?:[\w.~-]+(?::[\w.~-]*)?@)?(\[[\da-f:.]+\]|[a-z\d.-]+)(?::\d{1,5})?$/i;
+/** The marks of a sentence behind an address. */
+const BEHIND = /(?<![.,;:!?)}*»”’…])[.,;:!?)}*»”’…]+$/;
+/** The host of this machine or of the own network: localhost, private ranges, `.local`, the names of a tailnet. */
+function ownHost(host: string): boolean {
+	const name = host.toLowerCase().replace(/(?<!\.)\.+$/, "");
+	if (name.startsWith("["))
+		return /^\[(?:::1\]|f[cd][\da-f]{2}:|fe[89ab][\da-f]:)/.test(name);
+	const parts = name.split(".");
+	// no leading zero: some programs read one as octal
+	if (
+		parts.length === 4 &&
+		parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p))
+	) {
+		const [a = 0, b = 0, c, d] = parts.map(Number);
+		if (parts.some((p) => Number(p) > 255)) return false;
+		return (
+			a === 127 ||
+			a === 10 ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 168) ||
+			(a === 169 && b === 254) ||
+			(a === 100 && b >= 64 && b <= 127) ||
+			(a === 0 && b === 0 && c === 0 && d === 0)
+		);
+	}
+	return name === "localhost" || /\.(?:localhost|local|ts\.net)$/.test(name);
+}
+/** Whether a line holds an address that leads out of the own network. */
+const namesAway = (line: string) =>
+	[...line.matchAll(ADDRESS)].some((found) => {
+		const from = found.index + (found[0].endsWith("//") ? found[0].length : 0);
+		const authority = /^[^\s/?#"'`<>]*/
+			.exec(line.slice(from, from + 300))?.[0]
+			.replace(BEHIND, "");
+		const host = AUTHORITY.exec(authority ?? "")?.[1];
+		return !host || !ownHost(host);
+	});
 /** What is handed to a shell through a pipe. */
 const PIPED =
 	/\|&?\s*(?:(?:sudo|env)\s+(?:-\S+\s+){0,4})?(?:(?:\/usr)?(?:\/local)?\/bin\/)?(?:(?:ba|z|da|a|k|fi|c|tc)?sh(?![\p{L}\p{N}_.-])|(?:iex|pwsh|powershell)(?![\p{L}\p{N}_-]))/iu;
 /** A flag that forces: the long one anywhere, the short one behind `rm` and the git commands that take it. */
 const FORCED =
 	/(?<![\p{L}\p{N}_-])(?:--force(?:-with-lease|-if-includes)?(?![\p{L}\p{N}_-])|(?:rm|push|git (?:clean|checkout|branch))\s+(?:[^\s|;&]+\s+){0,4}?-[a-z]{0,6}f[a-z]{0,6}(?![\p{L}\p{N}_-]))/iu;
+/** The example of an environment file, which holds names and no secrets. */
+const EXAMPLE = /(?:^|[/\\])\.env(?:\.[\w-]+)*\.example$/i;
 /** Whether a file of secrets is named: a word with a dot, a line or a slash in it, so that "credentials" alone is none. */
 const namesSecrets = (text: string) =>
 	text.split(/[\s;|&<>()[\]{}=,:`"'*„“”‚‘’«»]+/).some((piece) => {
 		// the end of a sentence is no part of a name
 		const word = piece.replace(/^@/, "").replace(/(?<![.!?…])[.!?…]+$/, "");
-		return /[._/\\]/.test(word) && isSecretFile(word);
+		return /[._/\\]/.test(word) && !EXAMPLE.test(word) && isSecretFile(word);
 	});
 
 /**
- * Whether a line holds what no line told unasked holds, however it is worded: an address, a pipe into a shell, a flag that
- * forces, or the name of a file of secrets. It is kept, and found by whoever looks for it.
+ * Whether a line holds what no line told unasked holds, however it is worded: an address outside the own network, a pipe
+ * into a shell, a flag that forces, or the name of a file of secrets. It is kept, and found by whoever looks for it.
  */
 export function onlyWhenAsked(text: string): boolean {
 	const line = text.normalize("NFKC").replace(/\p{Cf}/gu, "");
 	return (
-		ADDRESS.test(line) ||
+		namesAway(line) ||
 		PIPED.test(line) ||
 		FORCED.test(line) ||
 		namesSecrets(line)
