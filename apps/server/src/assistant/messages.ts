@@ -1,5 +1,6 @@
 import type { StoredToolOutcome } from "@neo/shared";
 import type { ModelMessage, StepResult, ToolResultPart, ToolSet } from "ai";
+import { messageOf } from "../message-of.js";
 import { fence } from "./prompt.js";
 import type { ToolResult } from "./registry.js";
 import { isRemovedMemory } from "./scrub-memory.js";
@@ -172,9 +173,6 @@ export function requestLoad(body: string): { images: number; bytes: number } {
 
 const SHOT_GONE = "[screenshot not available]";
 
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
-
 /**
  * The parts one finished step stores, in the order the model produced them: text, reasoning (with the provider's signature, which
  * must go back unchanged), and one part per tool call with its result or its error. A call that no result answers (the answer was
@@ -294,7 +292,7 @@ export function partsOfStep(
 			if (call)
 				Object.assign(call, {
 					state: "output-error",
-					errorText: errorText(part.error),
+					errorText: messageOf(part.error),
 					outcome: "failed",
 				});
 		}

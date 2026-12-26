@@ -40,6 +40,7 @@ import {
 	type JobService,
 } from "../../jobs/service.js";
 import { isFinal } from "../../jobs/store.js";
+import { messageOf } from "../../message-of.js";
 import type { StackService } from "../../stacks/service.js";
 import {
 	clearJournal,
@@ -220,9 +221,6 @@ type Pending = z.infer<typeof Pending>;
 type Last = z.infer<typeof Last>;
 
 const MOVING = "busy: the iCloud folders are being moved";
-const text = (error: unknown) =>
-	error instanceof Error ? error.message : String(error);
-
 interface Leg {
 	part: "drive" | "photos";
 	from: FolderEnd;
@@ -379,7 +377,7 @@ export class ICloudMover {
 			throw new NeoError("NOT_FOUND", `No NAS share named ${target.share}`);
 		const place = await targetPlace(this.d.paths, target).catch(
 			(error: unknown) => {
-				throw new NeoError("INVALID", text(error));
+				throw new NeoError("INVALID", messageOf(error));
 			},
 		);
 		if (target.place === "home")
@@ -888,7 +886,7 @@ export class ICloudMover {
 			},
 		).catch((error: unknown) => {
 			if (ctx.signal.aborted) throw error;
-			ctx.log(text(error));
+			ctx.log(messageOf(error));
 			throw new NeoError(
 				"UNAVAILABLE",
 				"The iCloud worker image is missing; install again or run the installer (stage 72).",
@@ -1078,7 +1076,7 @@ export class ICloudMover {
 								by: "icloud-move",
 							});
 						} catch (error) {
-							asideProblem = `The folders are switched, but the old folder could not be renamed: ${text(error)}`;
+							asideProblem = `The folders are switched, but the old folder could not be renamed: ${messageOf(error)}`;
 						}
 					}
 					(last.legs[i] as Last["legs"][number]).oldName = oldName;
@@ -1100,7 +1098,7 @@ export class ICloudMover {
 							"The move was stopped. Start it again to go on where it was.",
 							...this.notes,
 						].join(" ")
-					: text(error).slice(0, 900);
+					: messageOf(error).slice(0, 900);
 			this.phase = null;
 			throw error;
 		} finally {
@@ -1163,7 +1161,7 @@ export class ICloudMover {
 			} catch (error) {
 				folderBack = false;
 				notes.push(
-					`The folder could not be put back under its old name (${text(error)}). It is at its new place; start the move again to go on from there.`,
+					`The folder could not be put back under its old name (${messageOf(error)}). It is at its new place; start the move again to go on from there.`,
 				);
 			}
 		}
@@ -1191,7 +1189,7 @@ export class ICloudMover {
 				);
 				notes.push(stackNote.back);
 			} catch (error) {
-				notes.push(stackNote.failed(text(error)));
+				notes.push(stackNote.failed(messageOf(error)));
 			}
 		return notes;
 	}
@@ -1537,7 +1535,7 @@ export class ICloudMover {
 				// said as it is: the folders are back, the stack and the settings are not; pressing Undo again goes on from here
 				throw new NeoError(
 					"UNAVAILABLE",
-					`The old folder is back under its name, but Immich's stack could not be rolled back (${text(error)}). Press Undo again, or roll the stack back on its page.`,
+					`The old folder is back under its name, but Immich's stack could not be rolled back (${messageOf(error)}). Press Undo again, or roll the stack back on its page.`,
 				);
 			}
 		}

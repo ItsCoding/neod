@@ -7,6 +7,7 @@ import {
 } from "@neo/shared";
 import { VolumePlaceError } from "../backups/docker/unnamed.js";
 import type { WaitResult } from "../jobs/wait.js";
+import { messageOf } from "../message-of.js";
 import type { LocalPin, PinResult } from "./local-pin.js";
 import type { Pipeline, PipelineContext, PipelineResult } from "./service.js";
 import type { RunRow } from "./store.js";
@@ -128,9 +129,6 @@ class Unhealthy extends Error {}
 
 /** The running local image cannot be kept for a rollback: the update is left to the owner. */
 class PinFailed extends Error {}
-
-const messageOf = (e: unknown): string =>
-	e instanceof Error ? e.message : String(e);
 
 /** The id of the unnamed volumes of one place (`backups/docker/unnamed.ts`). */
 const UNNAMED_ID = /^volume:unnamed-[0-9a-f]{16}$/;

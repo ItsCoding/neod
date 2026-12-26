@@ -16,6 +16,7 @@ import {
 } from "@neo/host";
 import type { StackSource } from "@neo/shared";
 import { ValueRedactor } from "../jobs/redact.js";
+import { messageOf } from "../message-of.js";
 import { firstSilent, linksOut } from "./answers.js";
 import {
 	anchorCaches,
@@ -64,9 +65,6 @@ export interface WallCheckDeps {
 	silent?: Set<string>;
 	mounts?: readonly string[];
 }
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** The secret values of the stack as last written: no sentence of the check holds one. */
 function redactorOf(secretsEnv: string): ValueRedactor {

@@ -22,6 +22,7 @@ import {
 } from "@neo/shared";
 import type { JobContext } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
+import { messageOf } from "../message-of.js";
 import { autoUpdateAttention, underKernelHold } from "./attention.js";
 import type { InventoryEntry } from "./inventory.js";
 import { type RunRecorder, RunRecorderImpl } from "./recorder.js";
@@ -120,9 +121,6 @@ interface Registered {
 }
 
 const cut = (text: string): string => text.slice(0, MAX_SUMMARY);
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** The overrides without the fields that are null or absent (those follow the defaults). */
 function stripped(o: AutoUpdateOverrides): AutoUpdateOverrides {
