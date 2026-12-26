@@ -44,6 +44,17 @@ function formatter(
 	return cached;
 }
 
+const partsOf = (
+	date: Date,
+	options: Intl.DateTimeFormatOptions,
+): Record<string, string> =>
+	Object.fromEntries(
+		// a fixed locale: the parts are put together by the caller
+		formatter("en-US", options)
+			.formatToParts(date)
+			.map((p) => [p.type, p.value]),
+	);
+
 /** The IANA name of this device's time zone, to send to the server. */
 export const deviceTimeZone = (): string =>
 	Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -56,6 +67,24 @@ export function canonicalZone(timeZone: string): string {
 	} catch {
 		return timeZone;
 	}
+}
+
+/** Whether this browser knows the zone: with one it does not know no time can be written. */
+export function isZone(timeZone: string): boolean {
+	try {
+		new Intl.DateTimeFormat("en-US", { timeZone });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** "GMT+1": how far a zone this browser knows is from UTC at that moment, as it names it. Not a date. */
+export function zoneOffsetName(moment: Moment, timeZone: string): string {
+	return (
+		partsOf(at(moment), { timeZone, timeZoneName: "shortOffset" })
+			.timeZoneName ?? ""
+	);
 }
 
 /** "14 Dec 2026". `timeZone` (an IANA name, the host's) reads the instant in that zone; without it the browser's zone is used. */
@@ -130,6 +159,38 @@ export function formatWeekdayTime(moment: Moment, timeZone?: string): string {
 export function formatWeekdayDate(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;
 	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatShortDate(moment, timeZone)}`;
+}
+
+/** "14:05:09": the running clock of a named zone, 24-hour. */
+export function formatZoneClock(moment: Moment, timeZone: string): string {
+	if (invalid(moment)) return DASH;
+	return formatter("en-GB", {
+		timeZone,
+		hour: "2-digit",
+		minute: "2-digit",
+		second: "2-digit",
+		hourCycle: "h23",
+	}).format(at(moment));
+}
+
+/** "Fri 18 Dec 2026, 14:05" in a named zone. */
+export function formatZoneDateTime(moment: Moment, timeZone: string): string {
+	if (invalid(moment)) return DASH;
+	const date = at(moment);
+	const part = partsOf(date, {
+		timeZone,
+		weekday: "short",
+		day: "numeric",
+		month: "short",
+		year: "numeric",
+	});
+	const time = formatter("en-GB", {
+		timeZone,
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	}).format(date);
+	return `${part.weekday} ${part.day} ${part.month} ${part.year}, ${time}`;
 }
 
 /** "2026-12-24": the day of the calendar in a zone (the browser's without one). To compare days with, never shown. */
