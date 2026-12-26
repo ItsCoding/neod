@@ -89,8 +89,9 @@ describe("what a restart of neod would cut off", () => {
 			machines: { busyWith: () => "haos" },
 		}))
 			gate.add(source);
+		// the kind would name the app as well
 		expect(gate.running((app) => app !== "docker")).toBe(
-			"A job would be cut off (stack.deploy). Wait until it is done, or cancel it where you started it.",
+			"A job would be cut off. Wait until it is done, or cancel it where you started it.",
 		);
 		const machine = new RestartGate();
 		for (const source of cutSources({

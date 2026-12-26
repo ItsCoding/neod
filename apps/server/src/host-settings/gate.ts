@@ -99,9 +99,12 @@ export function cutSources(deps: CutDeps): RestartSource[] {
 		(sees) => {
 			const [job] = deps.jobs.cutByRestart();
 			if (!job) return null;
-			const named = job.target && appsOfJob(job.kind as JobKind).every(sees);
-			const what = named ? `${job.kind}, ${job.target}` : job.kind;
-			return `A job would be cut off (${what}). Wait until it is done, or cancel it where you started it.`;
+			const named = job.target ? `${job.kind}, ${job.target}` : job.kind;
+			// the kind names its app too
+			const what = appsOfJob(job.kind as JobKind).every(sees)
+				? ` (${named})`
+				: "";
+			return `A job would be cut off${what}. Wait until it is done, or cancel it where you started it.`;
 		},
 		() => {
 			const box = deps.boxes?.underWay();
