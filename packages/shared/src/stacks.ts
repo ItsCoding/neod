@@ -439,6 +439,8 @@ export const Stack = z.object({
 export type Stack = z.infer<typeof Stack>;
 
 export const StackDetail = Stack.extend({
+	/** Hook texts and what the approval names are shown only with full access on this network; they are empty here. */
+	withheld: z.literal(true).optional(),
 	sourceSpec: StackSource,
 	autoDeploy: AutoDeploy,
 	restartPolicy: RestartPolicy,

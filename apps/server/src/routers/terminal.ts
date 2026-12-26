@@ -21,7 +21,12 @@ import {
 	TerminalTarget,
 } from "@neo/shared";
 import { z } from "zod";
-import { devProofOf, reachesHostOf } from "../access/container-risk.js";
+import {
+	devProofOf,
+	reachesHostOf,
+	terminalAppOf,
+} from "../access/container-risk.js";
+import { mayReadSecrets } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { TerminalError, type TerminalRegistry } from "../terminal/registry.js";
@@ -54,11 +59,30 @@ const quickStartProcedure = authedProcedure.use(({ ctx, next }) => {
 });
 
 /** An API token and the Assistant get the preferences without the quick starts: their commands are the owner's. */
-const forCaller = (
+const forCaller = async (
 	ctx: Context,
 	settings: TerminalSettings,
-): TerminalSettings =>
-	isPanelSession(ctx) ? settings : { ...settings, templates: [] };
+): Promise<TerminalSettings> => {
+	if (!isPanelSession(ctx)) return { ...settings, templates: [] };
+	// a command can hold a password: it is given where the terminal of its target is full
+	if (mayReadSecrets(ctx, "hostTerminal") && mayReadSecrets(ctx, "shells"))
+		return settings;
+	const templates = await Promise.all(
+		settings.templates.map(async (quick) => {
+			if (quick.command === undefined) return quick;
+			const app = await terminalAppOf(
+				ctx.deps.host.docker,
+				quick.target,
+				devProofOf(ctx.services?.apps),
+				() => ctx.deps.host.dockers.boxes().length > 0,
+			);
+			if (mayReadSecrets(ctx, app)) return quick;
+			const { command: _command, ...rest } = quick;
+			return { ...rest, withheld: true as const };
+		}),
+	);
+	return { ...settings, templates };
+};
 
 /**
  * The container targets with the access app a shell in them is judged as (`app`) and, for one that is not a dev container, the
@@ -385,22 +409,31 @@ export const terminalRouter = router({
 				.input(QuickStart)
 				.output(TerminalSettings)
 				.mutation(({ ctx, input }) =>
-					changeQuickStarts(ctx.deps.db, { add: input }, ctx.deps.clock()),
+					forCaller(
+						ctx,
+						changeQuickStarts(ctx.deps.db, { add: input }, ctx.deps.clock()),
+					),
 				),
 			rename: quickStartProcedure
 				.input(RenameQuickStartInput)
 				.output(TerminalSettings)
 				.mutation(({ ctx, input }) =>
-					changeQuickStarts(ctx.deps.db, { rename: input }, ctx.deps.clock()),
+					forCaller(
+						ctx,
+						changeQuickStarts(ctx.deps.db, { rename: input }, ctx.deps.clock()),
+					),
 				),
 			remove: quickStartProcedure
 				.input(RemoveQuickStartInput)
 				.output(TerminalSettings)
 				.mutation(({ ctx, input }) =>
-					changeQuickStarts(
-						ctx.deps.db,
-						{ remove: input.id },
-						ctx.deps.clock(),
+					forCaller(
+						ctx,
+						changeQuickStarts(
+							ctx.deps.db,
+							{ remove: input.id },
+							ctx.deps.clock(),
+						),
 					),
 				),
 		}),

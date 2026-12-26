@@ -68,6 +68,7 @@ import {
 	WebhookSecretResult,
 } from "@neo/shared";
 import { z } from "zod";
+import { mayReadSecrets } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { onNotLive } from "../gateway/service.js";
@@ -149,6 +150,32 @@ export const auditStack = (
 };
 
 const MAX_BACKLOG = 200;
+
+/** A stack without the texts that can hold a password: its hooks, and what an approval quotes from the compose file. */
+function withoutTexts(detail: StackDetail): StackDetail {
+	const { approval } = detail;
+	return {
+		...detail,
+		withheld: true,
+		hooks: { pre: "", post: "" },
+		approval: approval && {
+			...approval,
+			details: [],
+			allowed: undefined,
+			token: "",
+		},
+	};
+}
+
+/** The variables by name: every value is left out, whatever the name says about it. */
+function withoutValues(summary: EnvSummary): EnvSummary {
+	return {
+		...summary,
+		vars: summary.vars.map((v) =>
+			v.value === null ? v : { ...v, value: null, withheld: true },
+		),
+	};
+}
 
 export const stacksRouter = router({
 	sleep: router({
@@ -255,7 +282,7 @@ export const stacksRouter = router({
 					"NOT_FOUND",
 					`The stack ${input.name} does not exist`,
 				);
-			return detail;
+			return mayReadSecrets(ctx, "docker") ? detail : withoutTexts(detail);
 		}),
 
 	create: authedProcedure
@@ -483,7 +510,10 @@ export const stacksRouter = router({
 		list: authedProcedure
 			.input(StackRefInput)
 			.output(EnvSummary)
-			.query(({ ctx, input }) => stacksOf(ctx).env.list(input.name)),
+			.query(async ({ ctx, input }) => {
+				const summary = await stacksOf(ctx).env.list(input.name);
+				return mayReadSecrets(ctx, "docker") ? summary : withoutValues(summary);
+			}),
 		// The audit rows name the stack and the key, never a value.
 		set: authedProcedure
 			.input(EnvSetInput)

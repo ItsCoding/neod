@@ -33,6 +33,7 @@ import {
 	StorageView,
 } from "@neo/shared";
 import { z } from "zod";
+import { mayReadSecrets } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import {
@@ -95,6 +96,15 @@ const audit = (ctx: Context, action: string, target: string) =>
 		ip: ctx.ip,
 	});
 
+/** Another server's item without the commands run around its backup, which can hold a password. */
+function withoutCommands(config: ItemConfig): ItemConfig {
+	if (config.kind !== "server-project" && config.kind !== "server-container")
+		return config;
+	const { before, after } = config.commands;
+	if (before === undefined && after === undefined) return config;
+	return { ...config, commands: {}, withheld: true };
+}
+
 export const backupItemsRouter = router({
 	list: authedProcedure
 		.output(z.array(BackupItemView))
@@ -125,7 +135,10 @@ export const backupItemsRouter = router({
 	config: authedProcedure
 		.input(ItemIdInput)
 		.output(ItemConfig)
-		.query(({ ctx, input }) => itemsOf(ctx).getConfig(input.id)),
+		.query(async ({ ctx, input }) => {
+			const config = await itemsOf(ctx).getConfig(input.id);
+			return mayReadSecrets(ctx, "settings") ? config : withoutCommands(config);
+		}),
 
 	runNow: authedProcedure
 		.input(ItemRunNowInput)

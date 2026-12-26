@@ -579,6 +579,8 @@ export function createServerItemDriver(
 					);
 				const next = {
 					...sent,
+					// a page that was not shown the commands does not write over them
+					...(sent.withheld ? { commands: before.commands } : {}),
 					container: before.container,
 					...(sent.dumps
 						? { dumps: underStoredNames(sent.dumps, before.dumps) }
@@ -602,6 +604,7 @@ export function createServerItemDriver(
 			const before = configOf(id) as ServerProjectConfig;
 			const next = {
 				...sent,
+				...(sent.withheld ? { commands: before.commands } : {}),
 				...(sent.dumps
 					? { dumps: underStoredNames(sent.dumps, before.dumps) }
 					: {}),

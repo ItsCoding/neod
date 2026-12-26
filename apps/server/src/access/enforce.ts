@@ -29,6 +29,15 @@ export function levelsOn(db: Db, network: Network): Record<AppId, Level> {
 	return out;
 }
 
+/**
+ * Whether this request may have what an app's answer holds beyond looking (`reads.ts`, `trimmed`): the app is full on its
+ * network. A network that is not known gets nothing of it.
+ */
+export const mayReadSecrets = (
+	ctx: Pick<AccessCtx, "network" | "deps">,
+	app: AppId,
+): boolean => levelsOn(ctx.deps.db, ctx.network)?.[app] === "full";
+
 /** `mayApproveFrom` for this request: its network and the level of Settings and system there. */
 export const mayApproveHere = (ctx: Pick<AccessCtx, "network" | "deps">) =>
 	mayApproveFrom(ctx.network, levelsOn(ctx.deps.db, ctx.network).settings);
