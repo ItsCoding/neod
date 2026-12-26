@@ -15,6 +15,7 @@ import {
 	type AgentOpDef,
 	type AgentOpTable,
 } from "./agent-wire.js";
+import { ACTIVITY_OPS } from "./box-activity.js";
 import { DOCKER_OPS } from "./box-docker.js";
 import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
@@ -258,6 +259,8 @@ export const AGENT_OPS = {
 		mode: "call",
 		core: true,
 	},
+	// The live values of the Activity app (box-activity.ts): read only, not core.
+	...ACTIVITY_OPS,
 	// The virtual machine operations of phase 2 (box-vm.ts); none is core: an older box must not be asked to run machines.
 	...VM_OPS,
 	// Docker of the box (box-docker.ts, phase 3); not core either.

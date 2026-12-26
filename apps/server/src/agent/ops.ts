@@ -16,6 +16,10 @@ import {
 	NeoError,
 } from "@neo/shared";
 import {
+	type ActivityOpsDeps,
+	createActivityHandlers,
+} from "./activity-ops.js";
+import {
 	createDockerHandlers,
 	type DockerOpsDeps,
 	dockerEvents,
@@ -158,6 +162,8 @@ export interface AgentDeps {
 	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
 	containerShell?: DockerOpsDeps["shell"];
 	sweepLogins?: DockerOpsDeps["sweepLogins"];
+	/** The drivers behind `activity.read`; without them the live values are not available here. */
+	activity?: ActivityOpsDeps;
 	/** The counters of this box's drives and cgroups (`disk.counters`). */
 	diskCounters?: () => Promise<DiskCounters>;
 }
@@ -192,6 +198,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 		defs: AGENT_OPS,
 		events: allEvents(vmEvents(deps.vm), dockerEvents(deps.docker)),
 		handlers: {
+			...createActivityHandlers(deps.activity),
 			...createVmHandlers(deps.vm, deps.volumeLocks, {
 				helper: deps.helper,
 				helperAllow: allow,

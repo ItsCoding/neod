@@ -42,3 +42,20 @@ describe("the owner's switch for the limit on Compose, on a second server", () =
 		).not.toHaveProperty("NEO_COMPOSE_WALL");
 	});
 });
+
+describe("the live values of the Activity app on a second server", () => {
+	test("are read with the box's own drivers, and Docker that was left out is not among them", async () => {
+		delete neoEnvFile.NEO_DOCKER;
+		await createFullOps("1.0.0");
+		const built = vi.mocked(createAgentOps).mock.calls.at(-1)?.[0].activity;
+		expect(built?.docker).toBeDefined();
+		expect(built?.helper).toBeDefined();
+		expect(built?.threads()).toBeGreaterThan(0);
+		expect(built?.monotonic()).toBeGreaterThan(0);
+		neoEnvFile.NEO_DOCKER = "0";
+		await createFullOps("1.0.0");
+		const without = vi.mocked(createAgentOps).mock.calls.at(-1)?.[0].activity;
+		expect(without?.docker).toBeUndefined();
+		delete neoEnvFile.NEO_DOCKER;
+	});
+});

@@ -234,6 +234,7 @@ export {
 	type MockSentDatagram,
 	magicTarget,
 } from "./mock/lan.js";
+export { createMockMetrics } from "./mock/metrics.js";
 export {
 	createMockFlowSource,
 	createMockNetflows,
@@ -383,13 +384,16 @@ export {
 	type TextPty,
 } from "./pty-text.js";
 export { remoteCommand, shellQuote } from "./quote.js";
+export { createRealActivity } from "./real/activity.js";
 export { createRealAddresses, networkOf } from "./real/addresses.js";
 export { createRealCaddy } from "./real/caddy.js";
 export { readDiskCounters } from "./real/disk-counters.js";
 export { createRealDocker } from "./real/docker.js";
+export { createHardwareDriver } from "./real/hardware.js";
 export { createRealHostShell } from "./real/host-exec.js";
 export { createRealLan } from "./real/lan.js";
 export { createRealVm } from "./real/libvirt.js";
+export { createRealMetrics } from "./real/metrics.js";
 export { createRealTailscale } from "./real/tailscale.js";
 export {
 	createRealTerminal,

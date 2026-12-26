@@ -1,7 +1,10 @@
+import { availableParallelism } from "node:os";
 import { dirname } from "node:path";
 import {
 	createMockActivity,
+	createMockHardware,
 	createMockHelper,
+	createMockMetrics,
 	type DockerDriver,
 	localShellSpawner,
 	localTransport,
@@ -96,10 +99,30 @@ export function mockTransportFor(o: {
 		const activity = o.docker
 			? createMockActivity({ docker: o.docker, vm })
 			: undefined;
+		const hardware = createMockHardware();
+		const metrics = createMockMetrics();
+		const started = Date.now();
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
-					...(activity ? { diskCounters: () => activity.diskCounters() } : {}),
+					...(activity
+						? {
+								diskCounters: () => activity.diskCounters(),
+								activity: {
+									activity,
+									metrics,
+									hardware,
+									docker: o.docker,
+									vm,
+									helper,
+									threads: availableParallelism,
+									// twelve days, as the other counters of the mock box say
+									uptime: () => 12 * 86_400 + (Date.now() - started) / 1000,
+									now: Date.now,
+									monotonic: () => performance.now(),
+								},
+							}
+						: {}),
 					info: () =>
 						readBoxInfo({
 							...realInfoSources,

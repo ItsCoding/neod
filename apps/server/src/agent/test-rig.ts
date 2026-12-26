@@ -19,6 +19,7 @@ import {
 	type RemoteVmDriver,
 } from "@neo/host";
 import { type AGENT_OPS, AgentHello, type BoxId } from "@neo/shared";
+import type { ActivityOpsDeps } from "./activity-ops.js";
 import { inProcessTransport } from "./in-process.js";
 import type { LayerOpsDeps } from "./layer-ops.js";
 import { type AgentHelper, createAgentOps, hashMachineId } from "./ops.js";
@@ -75,6 +76,8 @@ export async function startTestBox(
 		redact?: (text: string) => string;
 		/** How long box 1 waits for the box to answer a log stream. */
 		answerMs?: number;
+		/** The drivers behind `activity.read`; without them the box says the values are not available. */
+		activity?: ActivityOpsDeps;
 		/** Changes what the agent answers with (a box that was taken over). */
 		agentOps?: (real: AgentOps<typeof AGENT_OPS>) => AgentOps<typeof AGENT_OPS>;
 	} = {},
@@ -109,6 +112,7 @@ export async function startTestBox(
 					helper: o.helper,
 					docker,
 					stacks: o.stacks,
+					activity: o.activity,
 					layers: o.layers,
 					volumeLocks,
 					containerShell: localShellSpawner(),

@@ -1,12 +1,18 @@
 import { existsSync } from "node:fs";
+import { availableParallelism, uptime } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
+	createHardwareDriver,
 	createMockActivity,
 	createMockDocker,
+	createMockHardware,
 	createMockHelper,
+	createMockMetrics,
 	createMockVm,
+	createRealActivity,
 	createRealDocker,
 	createRealHelper,
+	createRealMetrics,
 	createRealVm,
 	type DockerDriver,
 	dockerShellSpawner,
@@ -17,7 +23,14 @@ import type { HelperOp } from "@neo/shared";
 import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
 import { SystemdRunner } from "../jobs/systemd-runner.js";
 import { wallOptions } from "../stacks/wall-options.js";
-import { dockerSocket, loginDir, neoEnv, removeLeftLogins } from "./box-env.js";
+import type { ActivityOpsDeps } from "./activity-ops.js";
+import {
+	dockerSocket,
+	dockerThere,
+	loginDir,
+	neoEnv,
+	removeLeftLogins,
+} from "./box-env.js";
 import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
 import type { LayerOpsDeps } from "./layer-ops.js";
 import {
@@ -140,6 +153,30 @@ function layerDeps(): LayerOpsDeps | undefined {
 	};
 }
 
+/** What `activity.read` reads with: the drivers the panel uses on itself; mocks for a dev-mode box. */
+function activityDeps(
+	docker: DockerDriver | undefined,
+	vm: AgentVm | undefined,
+): ActivityOpsDeps {
+	const mock = process.env.NEO_AGENT_MOCK === "1";
+	return {
+		activity:
+			mock && docker
+				? createMockActivity({ docker, vm: vm ?? createMockVm() })
+				: createRealActivity(),
+		metrics: mock ? createMockMetrics() : createRealMetrics(),
+		hardware: mock ? createMockHardware() : createHardwareDriver(),
+		docker,
+		...(mock ? {} : { dockerThere }),
+		vm,
+		helper,
+		threads: availableParallelism,
+		uptime,
+		now: Date.now,
+		monotonic: () => performance.now(),
+	};
+}
+
 export async function createFullOps(release: string) {
 	const wall = await neoEnv("NEO_COMPOSE_WALL");
 	const docker = await dockerDriver(wall);
@@ -148,7 +185,9 @@ export async function createFullOps(release: string) {
 		process.env.NEO_AGENT_MOCK === "1" && docker
 			? createMockActivity({ docker, vm: createMockVm() })
 			: null;
+	const vm = vmDriver();
 	return createAgentOps({
+		activity: activityDeps(docker, vm),
 		diskCounters: mockActivity
 			? () => mockActivity.diskCounters()
 			: () => readDiskCounters(),
@@ -162,7 +201,7 @@ export async function createFullOps(release: string) {
 			}),
 		now: Date.now,
 		loginUser,
-		vm: vmDriver(),
+		vm,
 		// a dev-mode box is one mock in one process: no lock files
 		...(process.env.NEO_AGENT_MOCK === "1"
 			? { volumeLocks: memoryLocks() }
