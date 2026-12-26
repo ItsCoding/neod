@@ -80,6 +80,36 @@ beforeEach(() => {
 const notes = () => screen.findByRole("region", { name: "Notes" });
 
 describe("a conversation with notes", () => {
+	test("says of a note that a newer one took its place", async () => {
+		api.memory.runningNotes.conversation.query.mockResolvedValue({
+			summary: null,
+			notes: [
+				note({ title: "Port 3000", replacedBy: "n-2" }),
+				note({ id: "n-2", title: "Port 4100" }),
+			],
+		});
+		renderMemory("/memory/c/s-1");
+		const items = within(await notes()).getAllByRole("listitem");
+		expect(items[0]?.textContent).toContain("Replaced");
+		expect(items[1]?.textContent).not.toContain("Replaced");
+	});
+
+	test("shows the developer's own words on a decision, as text", async () => {
+		api.memory.runningNotes.conversation.query.mockResolvedValue({
+			summary: null,
+			notes: [
+				note({ kind: "decision", quote: "Beds in <b>beds.json</b>, always." }),
+				note({ id: "n-2" }),
+			],
+		});
+		renderMemory("/memory/c/s-1");
+		const items = within(await notes()).getAllByRole("listitem");
+		expect(items[0]?.textContent).toContain(
+			"Your words: “Beds in <b>beds.json</b>, always.”",
+		);
+		expect(items[1]?.textContent).not.toContain("Your words");
+	});
+
 	test("the summary on top, the notes as text, a jump where the place is known", async () => {
 		renderMemory("/memory/c/s-1");
 		const card = await notes();

@@ -149,13 +149,14 @@ const readable = (sent: string) =>
 const count = new Intl.NumberFormat("en-US");
 
 /** The text itself, as text, with how much of the room it takes. */
-const ToldText = ({ sent, after }: { sent: string; after?: boolean }) => (
+const ToldText = ({ sent }: { sent: string }) => (
 	<>
 		<pre className="mf-told">{visible(readable(sent))}</pre>
 		<p className="t12 dim mt8">
 			{count.format(sent.length)} of {count.format(MEMORY_TOLD_MAX)} characters.
-			You see nothing of it in the terminal
-			{after ? ", only one line that says it happened" : ""}.
+			In the terminal you see one line that says what Claude was given; ctrl+o
+			shows this text. An older Claude Code or plugin shows nothing at the
+			start.
 		</p>
 	</>
 );
@@ -202,11 +203,12 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 						<>
 							<p className="mm-p">
 								Claude Code gets this once, when a session starts in this
-								project. First what you confirmed, then sentences you said and
-								never confirmed, which it gets as background only; guesses
-								never. With running notes on, the last sessions and the titles
-								of recent notes follow. A computer that may not see what the
-								others sent gets only its own part.
+								project. With running notes on, it begins with what you decided
+								or wished, in your own words. Then what you confirmed, then
+								sentences you said and never confirmed, which it gets as
+								background only; guesses never. With running notes on, the last
+								session and the newest steps follow. A computer that may not see
+								what the others sent gets only its own part.
 							</p>
 							<ToldText sent={sent} />
 						</>
@@ -221,9 +223,9 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 						<p className="mm-p">
 							When Claude Code compacts a long conversation, parts of it are
 							lost. neod then gives Claude this again: the facts that computer
-							sent and, with running notes written on the computer, the
-							session’s summary and notes. It works also when neod can’t be
-							reached, from what the computer holds.
+							sent and, with running notes written on the computer, your
+							decisions, the session’s summary and its newest steps. It works
+							also when neod can’t be reached, from what the computer holds.
 						</p>
 						{after ? (
 							<>
@@ -232,7 +234,7 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 									<bdi>{visible(after.computer)}</bdi>. neod makes it from what
 									it holds; the computer makes its own from its copy.
 								</p>
-								<ToldText sent={after.text} after />
+								<ToldText sent={after.text} />
 							</>
 						) : (
 							<p className="mm-p">

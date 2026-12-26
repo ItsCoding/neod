@@ -141,6 +141,17 @@ describe("Running notes in the settings", () => {
 		expect(c.textContent).toContain("claude -p");
 	});
 
+	test("on the computers: what is sent, and when a call is made", async () => {
+		show();
+		const c = await card();
+		await waitFor(() =>
+			expect(c.textContent).toContain(
+				"the session’s summary so far and the titles of the last notes",
+			),
+		);
+		expect(c.textContent).toContain("at most 60 an hour for each project");
+	});
+
 	test("a computer that has not written yet says both ways of paying", async () => {
 		api.memory.runningNotes.usage.query.mockResolvedValue(usage());
 		show();

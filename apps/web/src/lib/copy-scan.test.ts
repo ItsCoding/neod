@@ -70,6 +70,7 @@ const DATE_EXEMPT: Record<string, string> = {
 	"../../../../packages/shared/src/notes-versions.ts": "reckons with a zone",
 	"../../../../packages/shared/src/memory-timeline.ts": "reckons with a zone",
 	"../../../../packages/shared/src/notes-db-todo.ts": "reckons with a day",
+	"../../../../packages/shared/src/memory-told.ts": "read by the model",
 	// server: zones and reckoning
 	"../../../server/src/memory/pages/curator.ts": "a zone's name",
 	"../../../server/src/memory/activity/attention.ts": "a weekday alone",
@@ -101,6 +102,9 @@ const DATE_EXEMPT: Record<string, string> = {
 		"runs on another computer",
 	"../../../server/src/claude-view/mod/hooks/memory/state.ts":
 		"runs on another computer",
+	"../../../server/src/claude-view/mod/hooks/memory/memory-told.ts":
+		"runs on another computer: read by the model",
+	"../../../server/src/claude-view/mod/hooks/memory/notes.ts": "a zone's name",
 };
 
 describe("the copy of the sources", () => {

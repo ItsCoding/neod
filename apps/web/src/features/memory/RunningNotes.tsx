@@ -52,15 +52,18 @@ const Notice = ({ who }: { who: MemoryNotesWho }) => {
 				key, that key is billed instead.
 			</p>
 			<p>
-				<b>What is sent:</b> after Claude has done something, what was said and
-				done since the last note goes to Anthropic through your own Claude Code.
-				Keys and passwords are taken out before, and again before the note is
-				stored on neod. Only folders you answered Yes.
+				<b>What is sent:</b> what was said and done since the last call, the
+				session’s summary so far and the titles of the last notes go to
+				Anthropic through your own Claude Code. Keys and passwords are taken out
+				before, and again before the note is stored on neod. Only folders you
+				answered Yes.
 			</p>
 			<p>
-				<b>When:</b> at most one note call a minute for each project on a
-				computer. None when Claude Code runs without a terminal (
-				<span className="mono">claude -p</span>).
+				<b>When:</b> one call after each turn that did something or in which you
+				typed something worth keeping, during a long turn at most every five
+				minutes, before a compaction and once a helper agent has finished; at
+				most 60 an hour for each project on a computer. None when Claude Code
+				runs without a terminal (<span className="mono">claude -p</span>).
 			</p>
 		</div>
 	) : (

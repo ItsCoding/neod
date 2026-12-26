@@ -358,3 +358,28 @@ a.tl-cite:hover {
 .tl-plain a {
 	color: var(--accent);
 }
+/* a project's last 30 days; the lines added and removed keep their own colors */
+.tl-stats {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 16px;
+}
+.tl-stats > div {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.tl-stats > div > span,
+.tl-stats small {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.tl-stats > div > b {
+	font-size: 22px;
+	font-weight: 600;
+}
+@media (max-width: 700px) {
+	.tl-stats {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}

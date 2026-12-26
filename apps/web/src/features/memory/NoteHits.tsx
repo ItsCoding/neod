@@ -29,6 +29,9 @@ function Hit({
 	words: string[];
 }) {
 	const agent = "agent" in note && note.agent;
+	const replaced = "replacedBy" in note && note.replacedBy;
+	const quote =
+		"quote" in note && note.quote ? `Your words: “${note.quote}”` : "";
 	const body: ReactNode = (
 		<>
 			<div className="mm-hit-h">
@@ -39,6 +42,7 @@ function Hit({
 				<bdi className="mm-hit-p">{visible(project)}</bdi>
 				{agent ? <Badge kind="outline">Helper agent</Badge> : null}
 				{note.imported ? <Badge kind="outline">From claude-mem</Badge> : null}
+				{replaced ? <Badge kind="outline">Replaced</Badge> : null}
 				<span className="mm-hit-time">{formatShortDate(note.at)}</span>
 			</div>
 			<div className="mm-hit-title" dir="auto">
@@ -49,6 +53,16 @@ function Hit({
 					links={false}
 				/>
 			</div>
+			{quote ? (
+				<div className="mm-hit-t" dir="auto">
+					<SafeText
+						text={quote}
+						marks={wordMarks(quote, words)}
+						flat=" "
+						links={false}
+					/>
+				</div>
+			) : null}
 			<div className="mm-hit-t" dir="auto">
 				<SafeText
 					text={text}

@@ -199,10 +199,14 @@ test("running notes, the same computer, and the two imports", async ({
 	await gotoApp(page, "/memory/projects");
 	await app.getByRole("link", { name: /garden-planner/ }).click();
 	const told = app.getByRole("region", { name: "What Claude is told" });
-	await expect(told.getByText(/Recent notes|Last sessions/)).toBeVisible();
+	await expect(
+		told.getByText(/Last session \(.*Steps, newest first:/s),
+	).toBeVisible();
 	await told.getByRole("button", { name: "After a compaction" }).click();
 	await expect(
-		told.getByText("This session, before the conversation was compacted."),
+		told.getByText(
+			/this session before it was compacted.*This session so far:/s,
+		),
 	).toBeVisible();
 
 	// the search finds the notes, and one leads to its conversation

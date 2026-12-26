@@ -109,10 +109,14 @@ function Note({
 				<Badge>{NOTE_KINDS[note.kind]}</Badge>
 				{note.agent ? <Badge>From a helper agent</Badge> : null}
 				{note.imported ? <Badge>From claude-mem</Badge> : null}
+				{note.replacedBy ? <Badge>Replaced by a newer note</Badge> : null}
 				<span className="mm-note-time">{timeIn(note.at, startedAt)}</span>
 			</div>
 			<b>{title}</b>
 			{lines === "title" ? <NotTold /> : null}
+			{note.quote ? (
+				<p className="mm-note-q">Your words: “{visible(note.quote)}”</p>
+			) : null}
 			<p>{visible(note.text)}</p>
 			{lines === "text" ? <NotTold /> : null}
 			{lines === "note" ? <NotTold what="this note" /> : null}

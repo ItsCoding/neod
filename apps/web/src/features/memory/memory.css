@@ -825,6 +825,12 @@
 	margin-top: 2px;
 	color: var(--fg-2);
 }
+.mm-note > p.mm-note-q {
+	margin: 6px 0;
+	padding-left: 8px;
+	border-left: 2px solid var(--line);
+	color: var(--fg);
+}
 .mm-note-h {
 	display: flex;
 	flex-wrap: wrap;
