@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +14,8 @@ import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 
 // Line checks over .github/workflows/{release,nightly,build-release}.yml and .github/actions/sign-release (no YAML dependency).
-// The workflows are never run by a test: the owner's dry run after the merge is the first real run (docs/releasing.md).
+// The workflows are never run by a test (only the shell of the step "The notes" is): the owner's dry run after the merge is the
+// first real run (docs/releasing.md).
 const REPO = join(import.meta.dirname, "..", "..");
 const read = (path: string): string => readFileSync(join(REPO, path), "utf8");
 
@@ -401,6 +403,249 @@ describe("the build", () => {
 		expect(b.indexOf("Free disk space")).toBeLessThan(
 			b.indexOf("actions/checkout@"),
 		);
+	});
+});
+
+describe("which notes a build takes", () => {
+	/** The shell of a step of build-release.yml, as the workflow holds it. */
+	function step(name: string): string {
+		const all = lines("build");
+		const start = all.indexOf(`      - name: ${name}`);
+		const run = all.indexOf("        run: |", start);
+		expect(start).toBeGreaterThan(-1);
+		expect(run).toBeGreaterThan(start);
+		const script: string[] = [];
+		for (const line of all.slice(run + 1)) {
+			if (line.trim() !== "" && !line.startsWith("          ")) break;
+			script.push(line.slice(10));
+		}
+		return script.join("\n");
+	}
+
+	/**
+	 * Runs the step "The notes" in a folder that holds `files` under docs/releases (a list of names, or names with their
+	 * text); git is a stub with one commit subject. With `manifest` the step "Write the manifest" runs after it.
+	 */
+	function notes(
+		version: string,
+		channel: "release" | "beta" | "nightly",
+		files: string[] | Record<string, string>,
+		requireNotes = true,
+		manifest = false,
+	) {
+		const dir = mkdtempSync(join(tmpdir(), "neo-notes-step-"));
+		try {
+			mkdirSync(join(dir, "docs", "releases"), { recursive: true });
+			const held = Array.isArray(files)
+				? Object.fromEntries(files.map((name) => [name, `${name}\n`]))
+				: files;
+			for (const [name, content] of Object.entries(held))
+				writeFileSync(join(dir, "docs", "releases", name), content);
+			mkdirSync(join(dir, "bin"));
+			writeFileSync(
+				join(dir, "bin", "git"),
+				"#!/bin/sh\necho '- a commit subject'\n",
+				{ mode: 0o755 },
+			);
+			const output = join(dir, "output");
+			writeFileSync(output, "");
+			const env = {
+				PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+				VERSION: version,
+				CHANNEL: channel,
+				REQUIRE_NOTES: String(requireNotes),
+				SINCE: "",
+				GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
+				GITHUB_OUTPUT: output,
+				RUNNER_TEMP: dir,
+			};
+			const run = (name: string, more = {}) =>
+				spawnSync("bash", ["-c", step(name)], {
+					cwd: dir,
+					encoding: "utf8",
+					env: { ...env, ...more },
+				});
+			const r = run("The notes");
+			const out = Object.fromEntries(
+				readFileSync(output, "utf8")
+					.split("\n")
+					.filter(Boolean)
+					.map((l) => l.split("=", 2) as [string, string]),
+			);
+			const file = out.file ?? "";
+			const result = {
+				status: r.status,
+				log: `${r.stdout}${r.stderr}`,
+				flag: out.flag,
+				base: out.base,
+				text: file
+					? readFileSync(file.startsWith("/") ? file : join(dir, file), "utf8")
+					: "",
+				written: undefined as
+					| { security: boolean; minFrom: string; notes: string }
+					| undefined,
+			};
+			if (!manifest) return result;
+			symlinkSync(join(REPO, "install"), join(dir, "install"));
+			const meta = join(dir, "apps", "server", "drizzle", "meta");
+			mkdirSync(meta, { recursive: true });
+			writeFileSync(join(meta, "_journal.json"), '{"entries":[{}]}');
+			mkdirSync(join(dir, "dist-release"));
+			writeFileSync(
+				join(dir, "dist-release", `neo-${version}-linux-amd64.tar.gz`),
+				gzipSync(Buffer.alloc(2048, 3)),
+			);
+			const made = run("Write the manifest", {
+				NOTES_FLAG: out.flag,
+				NOTES_FILE: out.file,
+				NOTES_BASE: out.base ?? "",
+			});
+			expect(made.status, made.stderr).toBe(0);
+			result.log += `${made.stdout}${made.stderr}`;
+			result.written = JSON.parse(
+				readFileSync(
+					join(dir, "dist-release", `neo-${version}-linux-amd64.manifest.json`),
+					"utf8",
+				),
+			);
+			return result;
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	const BETA = "0.1.0-beta.10";
+
+	test("a beta takes the file of its full version before that of its X.Y.Z, without a warning", () => {
+		const r = notes(BETA, "beta", [`${BETA}.md`, "0.1.0.md"]);
+		expect(r).toMatchObject({
+			status: 0,
+			flag: "--notes",
+			text: `${BETA}.md\n`,
+		});
+		expect(r.log).not.toContain("::warning::");
+	});
+
+	test("a beta without its own file takes that of its X.Y.Z and warns with the missing path", () => {
+		const r = notes(BETA, "beta", ["0.1.0.md", "0.1.0-beta.1.md"]);
+		expect(r).toMatchObject({ status: 0, flag: "--notes", text: "0.1.0.md\n" });
+		expect(r.log).toMatch(
+			/^::warning::.*docs\/releases\/0\.1\.0-beta\.10\.md/m,
+		);
+	});
+
+	test("a beta without any file gets the generated line and the warning", () => {
+		const r = notes(BETA, "beta", []);
+		expect(r).toMatchObject({
+			status: 0,
+			flag: "--notes-text",
+			text: "Pre-release of 0.1.0 from 0123456789abcdef0123456789abcdef01234567.\n",
+		});
+		expect(r.log).toContain(`::warning::`);
+	});
+
+	/** A notes file with a front matter of `keys`. */
+	const fronted = (keys: string, body: string) =>
+		`---\n${keys}\n---\n\n${body}\n`;
+	const BASE = fronted("security: true\nminFrom: 0.0.9", "of 0.1.0");
+
+	test("the workflow hands the base file to the manifest", () => {
+		expect(text.build).toContain("NOTES_BASE: ${{ steps.notes.outputs.base }}");
+	});
+
+	test("a beta with only its own file takes the front matter from it, and the defaults", () => {
+		const r = notes(
+			BETA,
+			"beta",
+			{ [`${BETA}.md`]: fronted("minFrom: 0.0.8", "of beta 10") },
+			true,
+			true,
+		);
+		expect(r.base).toBeUndefined();
+		expect(r.written).toMatchObject({
+			security: false,
+			minFrom: "0.0.8",
+			notes: "of beta 10\n",
+		});
+		expect(r.log).toContain("security: false, the default");
+		expect(r.log).toContain(`minFrom: 0.0.8, from docs/releases/${BETA}.md`);
+	});
+
+	test("a beta with only the file of its X.Y.Z takes all of it", () => {
+		const r = notes(BETA, "beta", { "0.1.0.md": BASE }, true, true);
+		expect(r.written).toMatchObject({
+			security: true,
+			minFrom: "0.0.9",
+			notes: "of 0.1.0\n",
+		});
+		expect(r.log).toContain("security: true, from docs/releases/0.1.0.md");
+		expect(r.log).toContain("minFrom: 0.0.9, from docs/releases/0.1.0.md");
+	});
+
+	test("a key the beta's own front matter does not hold comes from the file of its X.Y.Z", () => {
+		const r = notes(
+			BETA,
+			"beta",
+			{ [`${BETA}.md`]: "of beta 10\n", "0.1.0.md": BASE },
+			true,
+			true,
+		);
+		expect(r.written).toMatchObject({
+			security: true,
+			minFrom: "0.0.9",
+			notes: "of beta 10\n",
+		});
+		expect(r.log).toContain("security: true, from docs/releases/0.1.0.md");
+		expect(r.log).toContain("minFrom: 0.0.9, from docs/releases/0.1.0.md");
+	});
+
+	test("what the beta's own front matter holds goes before the file of its X.Y.Z", () => {
+		const r = notes(
+			BETA,
+			"beta",
+			{
+				[`${BETA}.md`]: fronted("security: false", "of beta 10"),
+				"0.1.0.md": BASE,
+			},
+			true,
+			true,
+		);
+		expect(r.written).toMatchObject({ security: false, minFrom: "0.0.9" });
+		expect(r.log).toContain(`security: false, from docs/releases/${BETA}.md`);
+		expect(r.log).toContain("minFrom: 0.0.9, from docs/releases/0.1.0.md");
+	});
+
+	test("a nightly takes neither file", () => {
+		const version = "0.1.1-nightly.202701011000.g1234567";
+		const r = notes(version, "nightly", [`${version}.md`, "0.1.1.md"], false);
+		expect(r).toMatchObject({ status: 0, flag: "--notes-text" });
+		expect(r.text).toContain("Nightly build of main at 0123456.");
+		expect(r.text).toContain("- a commit subject");
+		expect(r.log).not.toContain("::warning::");
+	});
+
+	test("a release takes only its own file, and fails without it when notes are required", () => {
+		expect(
+			notes("0.1.0", "release", ["0.1.0.md", "0.1.0-beta.10.md"]),
+		).toMatchObject({ status: 0, flag: "--notes", text: "0.1.0.md\n" });
+		const missing = notes("0.1.0", "release", ["0.1.0-beta.10.md"]);
+		expect(missing.status).toBe(1);
+		expect(missing.log).toContain("A release needs docs/releases/0.1.0.md.");
+		// the dry run
+		expect(notes("0.1.0", "release", [], false)).toMatchObject({
+			status: 0,
+			flag: "--notes-text",
+		});
+	});
+
+	test("the GitHub release is made from the notes of the signed manifest", () => {
+		for (const name of ["release", "nightly"] as const) {
+			expect(text[name]).toContain(
+				'node scripts/release-tools.mts field --manifest "$prefix.manifest.json" --field notes > ',
+			);
+			expect(text[name]).toContain('--notes-file "$RUNNER_TEMP/notes.');
+			expect(text[name]).not.toContain("docs/releases/$core");
+		}
 	});
 });
 

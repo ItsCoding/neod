@@ -1,13 +1,15 @@
 // Writes the unsigned release manifest of each tarball (spec 3.7 "Manifest"); `sign-release` or `sign.sh` signs it afterwards.
 //
 //   node install/release/manifest.mjs --channel <release|beta|nightly|local> --version <v> --commit <40 hex> \
-//     --published <YYYY-MM-DDTHH:MM:SSZ> [--notes <markdown file> | --notes-text <plain text file>] \
+//     --published <YYYY-MM-DDTHH:MM:SSZ> [--notes <markdown file> [--notes-base <markdown file>] | --notes-text <plain text file>] \
 //     --journal <apps/server/drizzle/meta/_journal.json> --out-dir <dir> <tarball>...
 //
 // One neo-<version>-linux-<arch>.manifest.json per tarball in <dir>; arch and file come from the tarball's name, which must be
 // neo-<version>-linux-<arch>.tar.gz. The notes file is Markdown with an optional front matter that may hold only `security:
-// true|false` and `minFrom: X.Y.Z` (defaults false and 0.0.0); --notes-text is a generated plain text taken as it is. The
-// output is stable: fixed key order, two-space indent, a final newline. node: imports only (CI runs it without pnpm install).
+// true|false` and `minFrom: X.Y.Z` (defaults false and 0.0.0); a key the notes file does not hold is taken from the front
+// matter of --notes-base (a beta's base is the file of its X.Y.Z; its text is not used), and which file gave each value is
+// printed. --notes-text is a generated plain text taken as it is. The output is stable: fixed key order, two-space indent, a
+// final newline. node: imports only (CI runs it without pnpm install).
 import { createHash } from "node:crypto";
 import {
 	createReadStream,
@@ -47,6 +49,7 @@ function parseArgs(argv) {
 		"commit",
 		"published",
 		"notes",
+		"notes-base",
 		"notes-text",
 		"journal",
 		"out-dir",
@@ -67,7 +70,7 @@ function parseArgs(argv) {
 	return opts;
 }
 
-/** The notes of a Markdown file: its front matter (`security`, `minFrom` only) and the body. */
+/** The notes of a Markdown file: the keys its front matter holds (`security`, `minFrom` only) and the body. */
 function readNotesFile(path) {
 	let text;
 	try {
@@ -75,11 +78,10 @@ function readNotesFile(path) {
 	} catch {
 		die(`cannot read the notes file ${path}`);
 	}
-	const meta = { security: false, minFrom: "0.0.0" };
-	if (!text.startsWith("---\n")) return { notes: text, ...meta };
+	const meta = {};
+	if (!text.startsWith("---\n")) return { notes: text, meta };
 	const end = text.indexOf("\n---\n", 3);
 	if (end === -1) die("the front matter of the notes file is never closed");
-	const seen = new Set();
 	for (const line of text.slice(4, end).split("\n")) {
 		if (line.trim() === "") continue;
 		const colon = line.indexOf(":");
@@ -88,8 +90,7 @@ function readNotesFile(path) {
 		const value = line.slice(colon + 1).trim();
 		if (key !== "security" && key !== "minFrom")
 			die(`the front matter may hold only security and minFrom, not ${key}`);
-		if (seen.has(key)) die(`${key} is given twice in the front matter`);
-		seen.add(key);
+		if (key in meta) die(`${key} is given twice in the front matter`);
 		if (key === "security") {
 			if (value !== "true" && value !== "false")
 				die("security must be true or false");
@@ -100,7 +101,7 @@ function readNotesFile(path) {
 		}
 	}
 	// The body starts after the closing line and the blank line that usually follows it.
-	return { notes: text.slice(end + 5).replace(/^\n/, ""), ...meta };
+	return { notes: text.slice(end + 5).replace(/^\n/, ""), meta };
 }
 
 async function inspectTarball(path) {
@@ -162,11 +163,29 @@ try {
 	die("cannot read the migration journal");
 }
 
+if (opts["notes-base"] !== undefined && opts.notes === undefined)
+	die("--notes-base goes with --notes");
+
 let notes;
 let security = false;
 let minFrom = "0.0.0";
 if (opts.notes !== undefined) {
-	({ notes, security, minFrom } = readNotesFile(opts.notes));
+	const own = readNotesFile(opts.notes);
+	notes = own.notes;
+	const files = [[opts.notes, own.meta]];
+	if (opts["notes-base"] !== undefined)
+		files.push([opts["notes-base"], readNotesFile(opts["notes-base"]).meta]);
+	const pick = (key, fallback) => {
+		const found = files.find(([, meta]) => key in meta);
+		const value = found ? found[1][key] : fallback;
+		// stderr: stdout lists the manifests that were written
+		console.error(
+			`${key}: ${value}, ${found ? `from ${found[0]}` : "the default"}`,
+		);
+		return value;
+	};
+	security = pick("security", false);
+	minFrom = pick("minFrom", "0.0.0");
 } else {
 	try {
 		notes = readFileSync(opts["notes-text"], "utf8");

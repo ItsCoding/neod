@@ -80,6 +80,17 @@ jobs:
           set -euo pipefail
           core="${VERSION%%-*}"
           file="docs/releases/$core.md"
+          # A beta (or alpha, rc) takes the file of its full version when there is one, else that of its X.Y.Z. A release's
+          # full version is its X.Y.Z, so it has only the one file.
+          if [ "$CHANNEL" = beta ]; then
+            if [ -f "docs/releases/$VERSION.md" ]; then
+              # security and minFrom that the beta's own front matter does not hold are taken from the file of its X.Y.Z
+              if [ -f "$file" ]; then echo "base=$file" >> "$GITHUB_OUTPUT"; fi
+              file="docs/releases/$VERSION.md"
+            else
+              echo "::warning::This beta has no notes of its own: docs/releases/$VERSION.md does not exist."
+            fi
+          fi
           # A nightly is of the next version: it never takes the notes written for that release.
           if [ "$CHANNEL" != nightly ] && [ -f "$file" ]; then
             echo "flag=--notes" >> "$GITHUB_OUTPUT"
@@ -115,8 +126,11 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           NOTES_FLAG: ${{ steps.notes.outputs.flag }}
           NOTES_FILE: ${{ steps.notes.outputs.file }}
+          NOTES_BASE: ${{ steps.notes.outputs.base }}
         run: |
           set -euo pipefail
+          base=()
+          if [ -n "$NOTES_BASE" ]; then base=(--notes-base "$NOTES_BASE"); fi
           node install/release/manifest.mjs \
             --channel "$CHANNEL" \
             --version "$VERSION" \
@@ -124,7 +138,7 @@ jobs:
             --published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --journal apps/server/drizzle/meta/_journal.json \
             --out-dir dist-release \
-            "$NOTES_FLAG" "$NOTES_FILE" \
+            "$NOTES_FLAG" "$NOTES_FILE" ${base[@]+"${base[@]}"} \
             "dist-release/neo-$VERSION-linux-amd64.tar.gz"
       # The manifest and its tarball must satisfy the strict schema of the shared package (built here) and each other.
       - name: Check the manifest against the shared schema
