@@ -399,6 +399,17 @@ export function createActivityHandlers(
 			const hasDocker =
 				docker !== undefined &&
 				(deps.dockerThere ? await deps.dockerThere() : true);
+			// A part's own time is by the box's wall clock, which may be set while it is read. The panel moves every time
+			// onto the monotonic clock (`monotonicMs - at`), so each is restated from how long after the start it came.
+			const stamp = () => Math.round(at + (deps.monotonic() - monotonicMs));
+			const timed = <T extends { at: number }>(value: T): T => ({
+				...value,
+				at: stamp(),
+			});
+			const timedAll = <T extends { at: number }>(values: T[]): T[] => {
+				const when = stamp();
+				return values.map((value) => ({ ...value, at: when }));
+			};
 			const [
 				host,
 				scopes,
@@ -412,15 +423,17 @@ export function createActivityHandlers(
 				hardwareFacts,
 			] = await Promise.all([
 				part("host", () => deps.metrics.sample()),
-				part("scopes", () => deps.activity.scopes()),
-				part("hardware", () => deps.hardware.read()),
+				part("scopes", async () => timed(await deps.activity.scopes())),
+				part("hardware", async () => timed(await deps.hardware.read())),
 				readPower(),
 				hasDocker
 					? part("containers", () => docker.containers({ all: false }))
 					: null,
-				hasDocker ? part("stats", () => docker.stats()) : null,
+				hasDocker
+					? part("stats", async () => timedAll(await docker.stats()))
+					: null,
 				vm ? part("machines", () => vm.list()) : null,
-				vm ? part("domains", () => vm.stats()) : null,
+				vm ? part("domains", async () => timedAll(await vm.stats())) : null,
 				facts ? part("facts", () => deps.activity.facts()) : null,
 				facts ? part("hardwareFacts", () => deps.hardware.facts()) : null,
 			]);

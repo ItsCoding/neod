@@ -366,6 +366,84 @@ describe("activity.read", () => {
 		expect(JSON.stringify(reading)).not.toContain('"secret"');
 	});
 
+	// The panel counts rates by the box's monotonic clock, and moves every time of a reading onto it.
+	test("a wall clock that is set while the box reads changes no time of the reading", async () => {
+		const deps = mockDeps();
+		let monotonic = 10_000;
+		const scopes = await deps.activity.scopes();
+		const hardware = await deps.hardware.read();
+		const box = await boxWith({
+			...deps,
+			now: () => 1_000_000,
+			monotonic: () => monotonic,
+			activity: {
+				...deps.activity,
+				scopes: async () => {
+					// the real clock counts in fractions, and a time of a reading is whole milliseconds
+					monotonic += 50.4;
+					// an hour ahead: the clock was set just now
+					return { ...scopes, at: 4_600_000 };
+				},
+			},
+			hardware: {
+				facts: deps.hardware.facts,
+				read: async () => ({ ...hardware, at: 7 }),
+			},
+		});
+		const reading = await read(box);
+		expect(reading.monotonicMs).toBe(10_000);
+		expect(reading.scopes?.at).toBe(1_000_050);
+		expect(reading.hardware?.at).toBe(1_000_050);
+		for (const part of [...(reading.stats ?? []), ...(reading.domains ?? [])])
+			expect(part.at).toBe(1_000_050);
+		expect(reading.stats?.length).toBeGreaterThan(0);
+		expect(reading.domains?.length).toBeGreaterThan(0);
+	});
+
+	// The line holds 1 MiB and a longer one drops the connection, so also an honest box's largest answer is cut.
+	test("an answer of long texts in every list is cut to what the line holds", async () => {
+		const deps = mockDeps();
+		const scopes = await deps.activity.scopes();
+		const facts = await deps.activity.facts();
+		// three bytes a character: within every limit of length, and more bytes than the line holds
+		const long = "\u20ac".repeat(300);
+		const box = await boxWith({
+			...deps,
+			activity: {
+				...deps.activity,
+				scopes: async () => ({
+					...scopes,
+					scopes: Array.from({ length: 800 }, (_, i) => ({
+						path: `${i}${long}`.slice(0, 300),
+						cpuUsec: 1,
+						memoryBytes: 1,
+						memoryLimitBytes: null,
+						ioReadBytes: 1,
+						ioWriteBytes: 1,
+						pids: 1,
+					})),
+				}),
+				facts: async () => facts,
+			},
+			docker: {
+				containers: async () =>
+					Array.from({ length: 300 }, (_, i) => ({
+						id: i.toString(16).padStart(64, "0"),
+						name: long,
+						stack: long,
+						project: long,
+						service: long,
+						state: "running" as const,
+					})) as never,
+				stats: async () => [],
+			},
+		});
+		const reading = await read(box, true);
+		expect(Buffer.byteLength(JSON.stringify(reading))).toBeLessThan(900_000);
+		expect(reading.scopes?.scopes.length).toBeGreaterThan(0);
+		expect(reading.containers?.length).toBeGreaterThan(0);
+	});
+
 	test("a box without these sources says the values are not available", async () => {
 		const box = await boxWith(undefined);
 		await expect(read(box)).rejects.toMatchObject({ code: "UNAVAILABLE" });
