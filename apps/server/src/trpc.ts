@@ -263,6 +263,17 @@ export const criticalStep = t.middleware(({ ctx, next }) => {
 /** `authedProcedure` and then `criticalStep`. */
 export const criticalProcedure = authedProcedure.use(criticalStep);
 
+/** Whether the transport rule of the terminal socket lets this request use a shell. */
+export const shellTransport = (ctx: Context): boolean =>
+	transportAllowed({
+		peer: ctx.peer,
+		forwardedProto: ctx.forwardedProto,
+		listener: ctx.listener,
+		ingress: ctx.ingress,
+		gatePassed: ctx.gatePassed,
+		mode: ctx.policy.transportMode(),
+	});
+
 /**
  * A call that starts a shell or reads its output obeys the transport rule of the terminal socket (judged on the TCP peer, FORBIDDEN
  * with `TRANSPORT_REFUSED_MESSAGE`). The refusal is audited like the socket's.
@@ -271,16 +282,7 @@ function requireShell(
 	ctx: Context & { session: NonNullable<Context["session"]> },
 	which: "refusal" | "consoleRefusal",
 ): void {
-	if (
-		!transportAllowed({
-			peer: ctx.peer,
-			forwardedProto: ctx.forwardedProto,
-			listener: ctx.listener,
-			ingress: ctx.ingress,
-			gatePassed: ctx.gatePassed,
-			mode: ctx.policy.transportMode(),
-		})
-	) {
+	if (!shellTransport(ctx)) {
 		ctx[which]("transport", ctx.ip, undefined, ctx.session.ownerId);
 		throw new NeoError("FORBIDDEN", TRANSPORT_REFUSED_MESSAGE);
 	}

@@ -11,7 +11,12 @@ import {
 	writePolicy,
 } from "../access/policy.js";
 import { auditActor } from "../auth/audit.js";
-import { authedProcedure, consumeConfirmation, router } from "../trpc.js";
+import {
+	authedProcedure,
+	consumeConfirmation,
+	router,
+	shellTransport,
+} from "../trpc.js";
 
 export const accessRouter = router({
 	/** Always open: the network this session is on and what each app allows there. The desktop is built from it. */
@@ -20,6 +25,8 @@ export const accessRouter = router({
 		ip: ctx.ip,
 		levels: levelsOn(ctx.deps.db, ctx.network),
 		totpEnrolled: ctx.deps.auth.totp.enabled(),
+		/** False: a shell is refused over this connection (plain HTTP), so the page asks nothing that needs one. */
+		shellTransport: shellTransport(ctx),
 	})),
 
 	/** The stored policy (or the preset) and the network of this request. */
