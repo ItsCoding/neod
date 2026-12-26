@@ -1,5 +1,6 @@
 export * from "./access.js";
 export * from "./activity.js";
+export * from "./activity-gaps.js";
 export * from "./api-tokens.js";
 export * from "./app-login.js";
 export * from "./assistant.js";
@@ -11,6 +12,7 @@ export * from "./backup-keep.js";
 export * from "./backup-paths.js";
 export * from "./backup-servers.js";
 export * from "./backups.js";
+export * from "./box-activity.js";
 export * from "./box-docker.js";
 export * from "./box-stacks.js";
 export * from "./box-vm.js";
