@@ -78,6 +78,8 @@ export interface BoxActivityDeps {
 		  }
 		| undefined;
 	onError(error: unknown): void;
+	/** Removing the history of a removed box failed; without it `onError` hears that too. */
+	onForgetError?(error: unknown): void;
 }
 
 interface Entry {
@@ -123,7 +125,7 @@ export class BoxActivity {
 		this.#forgetter = new BoxForgetter({
 			db: deps.db,
 			boxes: deps.boxes,
-			onError: deps.onError,
+			onError: deps.onForgetError ?? deps.onError,
 			timers: deps.timers,
 			// a box that was listed again while its old rows went is taken up now
 			onGone: (box) => {

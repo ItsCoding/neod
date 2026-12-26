@@ -3666,6 +3666,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", async () => diskUse.stop());
 	// Activity of the second boxes: one service per box, fed over the connection that is open anyway.
 	const boxSource = boxesParts?.service;
+	const historyStayed = failed("removing the history of a removed box failed");
 	const boxActivity =
 		boxSource && config.features.includes("activity")
 			? new BoxActivity({
@@ -3674,6 +3675,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					clock: deps.clock,
 					processes: { perSession: processLists },
 					onError: failed("reading a box failed"),
+					onForgetError: historyStayed,
 				})
 			: undefined;
 	app.addHook("onReady", async () => boxActivity?.start());
@@ -3685,7 +3687,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const forgetter = new BoxForgetter({
 			db: deps.db,
 			boxes: boxSource,
-			onError: failed("the history of a removed box stayed"),
+			onError: historyStayed,
 		});
 		app.addHook("onReady", async () => forgetter.follow());
 		app.addHook("onClose", async () => forgetter.stop());

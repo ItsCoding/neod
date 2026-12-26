@@ -42,6 +42,12 @@ afterEach(async () => {
 async function setup(
 	features: FeatureId[] = ["settings"],
 	over: Record<string, unknown> = {},
+	more: {
+		/** Runs on the database before the server starts. */
+		prepare?: (db: ReturnType<typeof openDb>) => void;
+		/** Takes the server's log, line by line. */
+		log?: string[];
+	} = {},
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "neo-boxes-wiring-"));
 	const packages = join(dir, "packages");
@@ -56,10 +62,15 @@ async function setup(
 	);
 	const db = openDb(":memory:");
 	runMigrations(db);
+	more.prepare?.(db);
 	const auth = createAuth(db, { now: () => Date.now() });
+	const { log } = more;
 	const app = await createApp({
 		db,
 		auth,
+		...(log
+			? { logger: { stream: { write: (l: string) => void log.push(l) } } }
+			: {}),
 		host: createHost({ NEO_HOST: "mock" }),
 		clock: () => Date.now(),
 		dataKey: Buffer.alloc(32, 1),
@@ -131,6 +142,35 @@ async function setup(
 	await app.ready();
 	return { app, db, query, mutate };
 }
+
+describe("the history of a removed box that cannot be removed", () => {
+	// with Activity its service removes it, without it the server does by itself
+	test.each<{ name: string; features: FeatureId[] }>([
+		{ name: "with Activity", features: ["settings", "activity"] },
+		{ name: "without Activity", features: ["settings"] },
+	])("is logged as that, $name", async ({ features }) => {
+		const log: string[] = [];
+		await setup(
+			features,
+			{},
+			{
+				log,
+				prepare: (db) =>
+					db.$client.exec(
+						`insert into activity_box_sample (box, ts, tier, kind, key) values ('box-000000ff', ${Date.now()}, 'm1', 'host', 'host');
+						 create trigger boom before delete on activity_box_sample begin select raise(abort, 'boom'); end`,
+					),
+			},
+		);
+		const written = log
+			.map((line) => JSON.parse(line) as { msg: string; message?: string })
+			.filter((line) => line.message === "boom")
+			.map((line) => line.msg);
+		expect([...new Set(written)]).toEqual([
+			"removing the history of a removed box failed",
+		]);
+	});
+});
 
 describe("with no box added", () => {
 	test("the list is this server alone, attention is empty, and the setup routes are 404 for any id", async () => {
