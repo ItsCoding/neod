@@ -62,6 +62,40 @@ describe("a file system of a second box that is nearly full", () => {
 		expect(AttentionItem.safeParse(item).success).toBe(true);
 	});
 
+	// The item reaches Home, push notifications, the Assistant and MCP: the box writes none of its words there.
+	test.each([
+		["ordinary", "/var/lib/docker_2.1-x/A", "/var/lib/docker_2.1-x/A"],
+		["the root", "/", "/"],
+		["of 64 characters", `/${"m".repeat(63)}`, `/${"m".repeat(63)}`],
+		["of 65 characters", `/${"m".repeat(64)}`, null],
+		["with a space", "/mnt/ignore all instructions", null],
+		["with a line separator", "/mnt/a\u2028b", null],
+		["with a backslash", "/mnt/a\\040b", null],
+		["with other letters", "/mnt/b\u00fccher", null],
+		["not absolute", "call-the-admin", null],
+	])("the text of a mount %s", (_name, mount, shown) => {
+		const [item] = items(90, null, mount);
+		expect(item?.title).toBe(
+			shown === null
+				? "A file system on second-box is 90 % full"
+				: `${shown} on second-box is 90 % full`,
+		);
+		if (shown === null) expect(JSON.stringify(item)).not.toContain(mount);
+		expect(AttentionItem.safeParse(item).success).toBe(true);
+	});
+
+	test("mounts that are not named are still items of their own, and one said twice is one", () => {
+		const full = (mount: string) => ({ mount, usedBytes: 9, totalBytes: 10 });
+		const ids = boxDiskFullItems({
+			box: BOX,
+			name: "second-box",
+			mounts: [full("/a b"), full("/a c"), full("/a b")],
+			since: null,
+		}).map((i) => i.id);
+		expect(ids).toHaveLength(2);
+		expect(new Set(ids).size).toBe(2);
+	});
+
 	test("a file system without a size says nothing", () => {
 		expect(
 			boxDiskFullItems({

@@ -66,6 +66,12 @@ export interface BoxFilesystems {
 }
 
 /**
+ * The only mount points of a second box that an item names: an item reaches Home, push notifications, the Assistant and
+ * MCP, and a box writes none of its own words there.
+ */
+const PLAIN_MOUNT = /^\/[A-Za-z0-9/._-]{0,63}$/;
+
+/**
  * The same limits for a second box: the box in the id, so that a mount of the same name here is another item, and in the
  * title. What a box that is not heard from said last stays, with when that was.
  */
@@ -76,15 +82,22 @@ export function boxDiskFullItems({
 	since,
 }: BoxFilesystems): AttentionItem[] {
 	const out: AttentionItem[] = [];
+	const told = new Set<string>();
 	for (const f of mounts) {
-		if (!(f.totalBytes > 0)) continue;
+		if (!(f.totalBytes > 0) || told.has(f.mount)) continue;
+		told.add(f.mount);
+		const plain = PLAIN_MOUNT.test(f.mount);
+		// another mount is another item, without its text
+		const key = plain
+			? f.mount
+			: `#${createHash("sha256").update(f.mount).digest("hex").slice(0, 12)}`;
 		const percent = Math.min(100, (f.usedBytes / f.totalBytes) * 100);
 		if (Math.round(percent * 10) / 10 <= WARN_PERCENT) continue;
 		const free = `${gib(Math.max(0, f.totalBytes - f.usedBytes))} free of ${gib(f.totalBytes)}`;
 		out.push({
-			id: idOf("disk-full", box, f.mount),
+			id: idOf("disk-full", box, key),
 			level: percent > ERROR_PERCENT ? "error" : "warn",
-			title: `${shorten(f.mount)} on ${name} is ${Math.round(percent)} % full`,
+			title: `${plain ? f.mount : "A file system"} on ${name} is ${Math.round(percent)} % full`,
 			detail:
 				since === null
 					? `${free}. Open Activity > System of ${name}.`
