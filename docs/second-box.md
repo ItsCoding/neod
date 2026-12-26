@@ -897,7 +897,8 @@ names a box that was removed. The sidebar lists the containers and machines of t
   Hardware its saved temperature, power and graphics charts too, Processes its saved history, Disk use its stored days.
   Charts that need the names of the box's parts (processor threads, disks, NFS) wait until it answers.
 - **A box on an older release** says "Update <name> first" and leads to **Settings > Boxes**; a box on a newer one asks
-  for this server to be updated (**Settings > Updates**). What was saved stays below.
+  for this server to be updated (**Settings > Updates**). What was saved stays below. Where an update of the box failed it
+  says so; why is what the box's installer said, and is shown only to the panel where Settings is not hidden.
 
 **Home** shows one row per computer once there is a second box: processor, memory, temperature and the fullest disk, or why
 there are no numbers. A row opens Activity on that computer. Where Activity is hidden on the network you are on, Home keeps

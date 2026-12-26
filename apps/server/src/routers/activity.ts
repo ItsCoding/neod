@@ -15,10 +15,16 @@ import {
 	LOCAL_DEFAULT_COLOR,
 	NeoError,
 } from "@neo/shared";
+import { levelsOn } from "../access/enforce.js";
 import { glanceValues } from "../activity/glance.js";
 import type { Context } from "../context.js";
 import { diskUseView } from "../diskuse/view.js";
-import { authedProcedure, router, sessionActive } from "../trpc.js";
+import {
+	authedProcedure,
+	isPanelSession,
+	router,
+	sessionActive,
+} from "../trpc.js";
 
 /**
  * The Activity service of this request: this server's, or a second box's. With the feature off the whole router does not
@@ -50,16 +56,27 @@ function computers(ctx: Context): ActivityBoxView[] {
 	};
 	const boxes = ctx.services.boxActivity;
 	if (!boxes) return [here];
+	// Why an update failed is what the box's installer said, so the box's own text: for the panel, where it may see
+	// Settings.
+	const why =
+		isPanelSession(ctx) &&
+		levelsOn(ctx.deps.db, ctx.network).settings !== "hidden";
 	return [
 		here,
 		...all
 			.filter((b) => b.id !== "local")
-			.map((b) => ({
-				box: b.id,
-				name: b.name,
-				color: b.color,
-				...boxes.state(b.id),
-			})),
+			.map((b) => {
+				const { update, ...state } = boxes.state(b.id);
+				return {
+					box: b.id,
+					name: b.name,
+					color: b.color,
+					...state,
+					...(update
+						? { update: why ? update : { ...update, message: null } }
+						: {}),
+				};
+			}),
 	];
 }
 

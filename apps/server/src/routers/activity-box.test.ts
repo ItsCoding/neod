@@ -1,11 +1,12 @@
 import type { AddressInfo } from "node:net";
 import { createHost } from "@neo/host";
-import type { FeatureId } from "@neo/shared";
+import { type FeatureId, PRESET } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import WebSocket from "ws";
 import { knownDevice, sessionCookieOf } from "../../test/signin.js";
 import { appOfProcedure } from "../access/map.js";
+import { writePolicy } from "../access/policy.js";
 import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
@@ -369,6 +370,53 @@ describe("activity with a second box", () => {
 		const [own, box] = await caller.activity.glance();
 		expect(own?.values).not.toBeNull();
 		expect(box).toMatchObject({ box: BOX, state: "away", values: null });
+	});
+
+	// Why a box's update failed is what its installer said: the box's own text, which was read under Settings only.
+	test.each([
+		["the panel at home", "lan", {}, "the installer said this"],
+		["the panel where Settings is hidden", "internet", {}, null],
+		["the Assistant", "lan", { assistant: { chatId: "chat-1" } }, null],
+	])("why an update failed, asked by %s", async (_who, network, over, text) => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		cleanup.push(() => {
+			db.$client.close();
+		});
+		const policy = structuredClone(PRESET);
+		policy.levels.activity.internet = "view";
+		writePolicy(db, policy, "owner-1", 1);
+		const caller = appRouter.createCaller({
+			session: { id: "s1", ownerId: "owner-1" },
+			ip: "10.0.0.5",
+			network,
+			peer: "127.0.0.1",
+			services: {
+				activity: { snapshot: () => null, hardwareSnapshot: () => null },
+				boxActivity: {
+					state: () => ({
+						state: "old",
+						since: 1,
+						lastAt: 1,
+						update: { step: "failed", message: "the installer said this" },
+					}),
+				},
+				boxes: { list: () => [{ id: BOX, name: "box-2", color: "teal" }] },
+			},
+			deps: {
+				db,
+				clock: () => 10,
+				config: { features: ["activity"] },
+				host: {},
+				auth: { isActive: () => true },
+			},
+			...over,
+		} as unknown as Context);
+		for (const list of [
+			await caller.activity.boxes(),
+			await caller.activity.glance(),
+		])
+			expect(list[1]?.update).toEqual({ step: "failed", message: text });
 	});
 
 	test("removing a box ends what was following it", async () => {

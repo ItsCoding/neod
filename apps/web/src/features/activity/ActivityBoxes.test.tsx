@@ -360,6 +360,19 @@ describe("a box whose neod does not fit", () => {
 		update: { step: "failed" as const, message: "It has not enough space" },
 	};
 
+	// the reason is the box's own words, sent only to who may see Settings
+	it("says that the update failed also where it is not told why", async () => {
+		mocks.boxes.mockResolvedValue([
+			HERE,
+			{ ...old, update: { step: "failed" as const, message: null } },
+		]);
+		page(undefined, BOX);
+		expect(await screen.findByText("Update second-box first")).toBeTruthy();
+		expect(panel().textContent).toContain(
+			"It runs an older neod, so its live numbers cannot be read. The update did not work.",
+		);
+	});
+
 	it("says to update it first, why the update failed, and where to go", async () => {
 		mocks.boxes.mockResolvedValue([HERE, old]);
 		page(undefined, BOX);

@@ -15,7 +15,7 @@ import { trpcClient } from "@/lib/trpc";
 import { isUpdating } from "./BoxSwitch";
 import type { ShownBox } from "./box-context";
 
-/** A sentence of the server, ended as one, so that the next can follow it. */
+/** A text from elsewhere (the server, a box's installer), ended as a sentence, so that the next can follow it. */
 const ended = (text: string): string =>
 	/[.!?]$/.test(text) ? text : `${text}.`;
 
@@ -70,14 +70,16 @@ export function AwayNotice({ box }: { box: ShownBox }) {
 			</Banner>
 		);
 	else if (box.state === "old") {
-		const why = box.update?.step === "failed" ? box.update.message : null;
+		// why it failed is the box's own words, which only who may see Settings is told
+		const failed = box.update?.step === "failed";
+		const why = failed ? box.update?.message : null;
 		notice = (
 			<Banner
 				kind="warn"
 				title={`Update ${name} first`}
 				action={open("/settings/boxes", "Open Settings › Boxes")}
 			>
-				{`It runs an older neod, so its live numbers cannot be read.${why ? ` The update did not work: ${ended(why)}` : ""}`}
+				{`It runs an older neod, so its live numbers cannot be read.${why ? ` The update did not work: ${ended(why)}` : failed ? " The update did not work." : ""}`}
 			</Banner>
 		);
 	} else {
