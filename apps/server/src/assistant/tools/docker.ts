@@ -383,6 +383,17 @@ function notWired(error: unknown): undefined {
 	throw error;
 }
 
+/** The compose file takes full access on this network: without it, what the call asked for comes without the file. */
+function takesFull(error: unknown): undefined {
+	if (
+		error instanceof TRPCError &&
+		error.cause instanceof NeoError &&
+		error.cause.code === "FORBIDDEN"
+	)
+		return undefined;
+	throw error;
+}
+
 // ---- the module ----
 
 type Scrub = (text: string) => string;
@@ -787,10 +798,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					const secretKeys = new Set(
 						env.vars.filter((v) => v.kind === "secret").map((v) => v.key),
 					);
-					if (want.has("compose")) {
-						const compose = await ctx.caller.stacks.compose.get({
-							name: input.name,
-						});
+					const compose = want.has("compose")
+						? await ctx.caller.stacks.compose
+								.get({ name: input.name })
+								.catch(takesFull)
+						: undefined;
+					if (want.has("compose") && !compose)
+						out.push("## Compose\nThe file is shown only with full access.");
+					if (compose) {
 						const text = scrub(maskAssignments(compose.text, secretKeys));
 						out.push(
 							`## Compose${compose.readOnly ? " (read only here: edit it in its folder or repository)" : ""}${compose.readKey ? `, read id ${compose.readKey}` : ""}\n${
@@ -806,8 +821,11 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 								env.vars.map((v) => {
 									const hidden =
 										v.kind === "secret" || SECRET_KEY_RE.test(v.key);
+									const value = v.withheld
+										? "(shown only with full access)"
+										: (v.value ?? "");
 									return `${v.key} (${hidden ? "secret" : "plain"}) = ${
-										hidden ? MASK : (v.value ?? "")
+										hidden ? MASK : value
 									}${v.usedBy.length > 0 ? `  used by ${v.usedBy.join(", ")}` : ""}`;
 								}),
 								"No variables.",
