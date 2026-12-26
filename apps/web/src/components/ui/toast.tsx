@@ -93,10 +93,13 @@ function Toast({
 	// Hovering or focusing an error or warning stops its clock, so a reason can be read (and selected) in peace. A success or
 	// info toast does not wait: it can appear under a pointer that rests where the owner just clicked (or a finger), and would stay.
 	const [paused, setPaused] = useState(false);
+	const fading = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const dismiss = useCallback(() => {
 		setOut(true);
-		setTimeout(onDismiss, 200);
+		clearTimeout(fading.current);
+		fading.current = setTimeout(onDismiss, 200);
 	}, [onDismiss]);
+	useEffect(() => () => clearTimeout(fading.current), []);
 	const ms = lifetime(kind, options.duration);
 	const budget = useRef<{ ms: number | null; left: number }>({
 		ms,
