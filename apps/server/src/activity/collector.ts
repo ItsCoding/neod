@@ -27,7 +27,8 @@ type CollectorContainer = Pick<
 type CollectorMachine = Pick<Machine, "id" | "name" | "state" | "memoryMiB">;
 
 export interface CollectorDeps {
-	activity: Pick<ActivityDriver, "scopes">;
+	/** A box serves the scopes only (the rest of the driver is not asked for here). */
+	activity: Pick<ActivityDriver, "scopes"> & Partial<ActivityDriver>;
 	/** Absent when the Docker feature is off. */
 	docker?: {
 		containers(options: { all: boolean }): Promise<CollectorContainer[]>;

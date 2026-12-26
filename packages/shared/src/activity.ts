@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
 
 // The Activity app (docs/superpowers/specs/2026-11-07-activity-monitoring-design.md, lane AC): what uses the host, as
 // one series model. CPU is a percent of the whole host (all cores = 100), so rows of one kind add up.
@@ -239,3 +240,23 @@ export const ActivityEventsInput = z.object({
 	subjectKey: ActivityKey.optional(),
 });
 export type ActivityEventsInput = z.input<typeof ActivityEventsInput>;
+
+// ---- which computer a read is about ----
+
+/**
+ * Every read of the Activity app takes `box`: a second box's id, or `local` (this server) when it is left out. An id there
+ * is no box of answers NOT_FOUND.
+ */
+export const ActivityForBox = { box: BoxId.default("local") };
+export const ActivityBoxInput = z.strictObject(ActivityForBox);
+export type ActivityBoxInput = z.input<typeof ActivityBoxInput>;
+
+export const ActivityHistoryQuery = ActivityHistoryInput.extend(ActivityForBox);
+export type ActivityHistoryQuery = z.input<typeof ActivityHistoryQuery>;
+
+export const ActivitySeriesQuery = ActivitySeriesInput.extend(ActivityForBox);
+export type ActivitySeriesQuery = z.input<typeof ActivitySeriesQuery>;
+
+/** Events are about the panel: with a box the answer is empty. */
+export const ActivityEventsQuery = ActivityEventsInput.extend(ActivityForBox);
+export type ActivityEventsQuery = z.input<typeof ActivityEventsQuery>;

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ActivityRange } from "./activity.js";
+import { ActivityForBox, ActivityRange } from "./activity.js";
 
 // Hardware metrics of the Activity app (docs/superpowers/specs/2026-11-17-hardware-metrics-design.md): per-thread CPU usage and
 // clock, temperature, power, GPU, memory and swap, disks, NFS shares and TCP health, with saved history in the generic metric
@@ -44,6 +44,9 @@ export const HardwareSeriesInput = z.strictObject({
 	range: ActivityRange,
 });
 export type HardwareSeriesInput = z.infer<typeof HardwareSeriesInput>;
+
+export const HardwareSeriesQuery = HardwareSeriesInput.extend(ActivityForBox);
+export type HardwareSeriesQuery = z.input<typeof HardwareSeriesQuery>;
 
 /** The most points one series holds: the longest tier answer is 7 days at 5 minutes (2,016); 1 d at 1 minute is 1,440. */
 export const HARDWARE_SERIES_POINTS = 2100;
