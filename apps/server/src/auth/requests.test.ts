@@ -256,6 +256,43 @@ describe("how often one address may start to wait", () => {
 	});
 });
 
+describe("what counts as one address", () => {
+	/** An address of one IPv6 /64, a different one for each `n`. */
+	const within = (n: number) => `fd00:1:2:3::${n.toString(16)}`;
+
+	test("an IPv6 /64, which one machine has to itself: one waits, and five starts a minute", () => {
+		const t = setup();
+		const first = t.ask(1, { ip: within(1) });
+		expect(() => t.ask(1, { ip: "fd00:1:2:3:aaaa:bbbb:cccc:dddd" })).toThrow(
+			APPROVAL_BUSY,
+		);
+		// the page that waits is still known by its own address alone
+		expect(
+			t.devices.approvalState(first.challenge, within(2), "lan").state,
+		).toBe("expired");
+		t.devices.withdraw(first.challenge, within(1), "lan");
+		for (let n = 2; n <= 5; n += 1) {
+			const asked = t.ask(1, { ip: within(n) });
+			t.devices.withdraw(asked.challenge, within(n), "lan");
+		}
+		expect(() => t.ask(1, { ip: within(6) })).toThrow(APPROVAL_TOO_SOON);
+		expect(() => t.ask(1, { ip: "FD00:0001:0002:0003::7" })).toThrow(
+			APPROVAL_TOO_SOON,
+		);
+		expect(() => t.ask(1, { ip: "fd00:1:2:4::1" })).not.toThrow();
+	});
+
+	test.each(["::ffff:192.168.1.1", "::FFFF:c0a8:0101"])(
+		"an IPv4 address written inside IPv6 (%s) is that IPv4 address",
+		(mapped) => {
+			const t = setup();
+			t.ask(1);
+			expect(() => t.ask(1, { ip: mapped })).toThrow(APPROVAL_BUSY);
+			expect(() => t.ask(2, { ip: "::ffff:192.168.1.2" })).not.toThrow();
+		},
+	);
+});
+
 describe("approving from a device", () => {
 	test("the right code with a fresh confirmation approves and spends it", () => {
 		const t = setup();

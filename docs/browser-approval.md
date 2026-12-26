@@ -37,7 +37,8 @@ from a network where Settings is hidden, you can only refuse. "That was not me" 
 
 ## Limits
 
-- Up to three browsers wait at once, one per address. One address can start to wait five times a minute.
+- Up to three browsers wait at once, one per address. One address can start to wait five times a minute. Of IPv6, a /64
+  counts as one address, so machines that share one, as at home, also share the place and the five.
 - Three tries for the code of one browser, and ten wrong codes in an hour for all of them. After that the command still works.
 - A browser waits five minutes where your devices can approve, two minutes otherwise.
 - At most five push messages an hour. Later browsers still show inside neod.

@@ -34,6 +34,7 @@ import { and, desc, eq, gt, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import { readPolicy } from "../access/policy.js";
 import type { Db } from "../db/open.js";
 import { loginDevice, loginRequest } from "../db/schema.js";
+import { limitKeyOf } from "../drop/internal-protocol.js";
 import { writeAudit } from "./audit.js";
 
 /** How long a browser waits where only the server answers, and where the owner's devices can. */
@@ -168,6 +169,23 @@ const sameHash = (a: string, b: string) =>
 	a.length === b.length &&
 	timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 const normalCode = (code: string) => code.replace(/[\s-]/g, "").toLowerCase();
+
+/**
+ * What an address counts as, for its one place and its starts a minute: an IPv4 address as itself, also written inside
+ * IPv6, and of IPv6 the /64, which one machine has to itself.
+ */
+const placeOf = (address: string): string => {
+	const mapped = /^::ffff:(?:([\d.]+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i.exec(
+		address,
+	);
+	if (!mapped) return limitKeyOf(address);
+	const [, dotted, high = "", low = ""] = mapped;
+	if (dotted) return dotted;
+	return [high, low]
+		.map((group) => Number.parseInt(group, 16))
+		.flatMap((group) => [group >> 8, group & 255])
+		.join(".");
+};
 
 /** The columns anybody may be shown, and what deciding needs. The code and the hashes are not among them. */
 const SHOWN = {
@@ -356,25 +374,27 @@ export function createRequests(db: Db, now: () => number): Requests {
 
 	/** The waiting and the approved that no browser has picked up: what takes a place. */
 	const open = (t: number) =>
-		db
-			.select({ ...SHOWN, ipHash: loginRequest.ipHash })
-			.from(loginRequest)
-			.all()
-			.filter((row) => waits(row, t) || pickedUpLater(row, t));
+		rows().filter((row) => waits(row, t) || pickedUpLater(row, t));
+
+	/** Whether one of the three places is free, and `ip` holds none of them. */
+	const hasRoom = (taken: readonly Row[], ip: string): boolean =>
+		taken.length < MAX_WAITING &&
+		!taken.some((row) => placeOf(row.ip) === placeOf(ip));
 
 	/** Counted from the list itself, which is pruned: nothing else grows with the attempts. */
 	const tooOften = (t: number, ip: string): boolean =>
 		db
-			.select({ id: loginRequest.id })
+			.select({ ip: loginRequest.ip })
 			.from(loginRequest)
 			.where(
 				and(
-					eq(loginRequest.ipHash, sha256(ip)),
 					gt(loginRequest.createdAt, t - MINUTE_MS),
 					lte(loginRequest.createdAt, t),
 				),
 			)
-			.all().length >= STARTS_A_MINUTE;
+			.all()
+			.filter((row) => placeOf(row.ip) === placeOf(ip)).length >=
+		STARTS_A_MINUTE;
 
 	/**
 	 * Says whether `ip` may wait too, and if not, why. A second one that asks marks those that do, whatever the answer; one that
@@ -387,10 +407,7 @@ export function createRequests(db: Db, now: () => number): Requests {
 	): { refusal: string | null; others: boolean } => {
 		sweep(t);
 		const taken = open(t);
-		const ipHash = sha256(ip);
-		const room =
-			taken.length < MAX_WAITING &&
-			!taken.some((row) => sameHash(row.ipHash, ipHash));
+		const room = hasRoom(taken, ip);
 		const soon = tooOften(t, ip);
 		if (taken.length > 0) {
 			for (const row of taken)
@@ -480,12 +497,7 @@ export function createRequests(db: Db, now: () => number): Requests {
 			const t = now();
 			const refusal = locked(() => {
 				sweep(t);
-				const taken = open(t);
-				const ipHash = sha256(input.ip);
-				const free =
-					taken.length < MAX_WAITING &&
-					!taken.some((row) => sameHash(row.ipHash, ipHash)) &&
-					!tooOften(t, input.ip);
+				const free = hasRoom(open(t), input.ip) && !tooOften(t, input.ip);
 				// a browser that may still wait is marked when it starts to
 				return free ? null : admit(t, input.ip, detailOf(input)).refusal;
 			});
