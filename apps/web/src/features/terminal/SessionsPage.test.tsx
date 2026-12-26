@@ -168,14 +168,20 @@ function InFrame({ start, children }: { start: boolean; children: ReactNode }) {
 }
 
 /** `/terminal/new?…` with an address that changes while the page stays, as a second link does it. */
-type Link = { target: string; cwd?: string; command?: string };
+type Link = {
+	target?: string;
+	cwd?: string;
+	command?: string;
+	/** `/terminal/sessions`: the panel is closed. */
+	closed?: boolean;
+};
 let follow: (link: Link) => void = () => {};
 function Linked({ first }: { first: Link }) {
 	const [link, set] = useState(first);
 	follow = (next) => act(() => set(next));
 	return (
 		<SessionsPage
-			newSession
+			newSession={!link.closed}
 			initialTarget={link.target}
 			initialCwd={link.cwd}
 			initialCommand={link.command}
@@ -1037,6 +1043,35 @@ describe("new session dialog", () => {
 		expect(
 			within(panel()).getByRole("button", { name: /^Where: Choose a place/ }),
 		).toBeTruthy();
+	});
+
+	it("changes nothing for the plain address beside an open panel, and starts fresh after a close", async () => {
+		mocks.targets.mockResolvedValue([HOST, VM]);
+		renderPage({ link: { target: "dev-box", command: "rm old.log" } });
+		const panel = () =>
+			screen.getByRole("dialog", { name: "New terminal session" });
+		const place = () =>
+			within(panel()).getByRole("button", { name: /^Where:/ }).textContent;
+		const field = (label: RegExp) =>
+			(within(panel()).getByLabelText(label) as HTMLInputElement).value;
+		await waitFor(() => expect(place()).toContain("dev-box"));
+		await userEvent.type(
+			within(panel()).getByLabelText(/^Session name/),
+			"typed",
+		);
+
+		// the tile or the picker's "New session with options…", pressed while this is open
+		follow({});
+		pushSessions([HERE]);
+		expect(place()).toContain("dev-box");
+		expect(field(/^Session name/)).toBe("typed");
+		expect(field(/^Start command/)).toBe("rm old.log");
+
+		follow({ closed: true });
+		follow({});
+		await waitFor(() => expect(place()).toContain("neo-host"));
+		expect(field(/^Session name/)).toBe("");
+		expect(field(/^Start command/)).toBe("");
 	});
 
 	it("does not preselect or allow a stopped machine, and says why", async () => {

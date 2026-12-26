@@ -101,6 +101,21 @@ export function SessionsPage({
 		(s) => serverState(s, servers, now).condition === "reached",
 	).length;
 	const [renaming, setRenaming] = useState<TerminalSession>();
+	// What the open options were opened with. The plain `/terminal/new` (the tile and the picker's row beside them) names
+	// nothing and changes nothing in them; closed, they forget.
+	const held = useRef<{
+		target?: string | undefined;
+		cwd?: string | undefined;
+		command?: string | undefined;
+	}>({});
+	if (!newSession) held.current = {};
+	else if (initialTarget || initialCwd || initialCommand)
+		held.current = {
+			target: initialTarget,
+			cwd: initialCwd,
+			command: initialCommand,
+		};
+	const link = held.current;
 	const actions = useSessionActions(sessions.data);
 	const titleOf = useSessionTitles(sessions.data);
 	const contextOf = useSessionContext(sessions.data);
@@ -499,13 +514,13 @@ export function SessionsPage({
 			<NewSessionDialog
 				// The options follow their address: a second link into an open panel starts them again with its place, folder
 				// and command. The same address drawn again changes nothing.
-				key={JSON.stringify([initialTarget, initialCwd, initialCommand])}
+				key={JSON.stringify([link.target, link.cwd, link.command])}
 				open={newSession}
 				// beside the screen in a window; the phone's sheet and the classic view's dialog otherwise
 				panel={host?.kind === "window"}
-				initialTarget={initialTarget}
-				initialCwd={initialCwd}
-				initialCommand={initialCommand}
+				initialTarget={link.target}
+				initialCwd={link.cwd}
+				initialCommand={link.command}
 				sessionHref={(id) => win.href(`/terminal/${id}`)}
 				addServerHref={win.href("/terminal/servers?add=true")}
 				onOpenChange={(open) => {
