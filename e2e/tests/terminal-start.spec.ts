@@ -102,6 +102,42 @@ const where = (of: Locator) => of.getByRole("button", { name: /^Where:/ });
 const chosenOption = (page: Page) =>
 	page.locator('[role="option"][aria-selected="true"]');
 
+test("a session where Claude Code asks something stands first, under Waiting for you", async ({
+	page,
+	server,
+	context,
+}) => {
+	// the mock host runs no Claude Code: the look neod takes is answered here
+	await page.route(/\/trpc\/[^?]*terminal\.claude\.probe/, async (route) => {
+		const response = await route.fetch();
+		const url = new URL(route.request().url());
+		const names = decodeURIComponent(url.pathname).split("/trpc/")[1];
+		const answers = (await response.json()) as unknown[];
+		for (const [at, name] of (names ?? "").split(",").entries())
+			if (name === "terminal.claude.probe")
+				answers[at] = {
+					result: { data: { present: true, state: "waiting" } },
+				};
+		await route.fulfill({ response, json: answers });
+	});
+	await pinDomTerminalRenderer(context);
+	await firstRunSetup(page, server);
+	await page.goto("/terminal/new");
+	const options = page.getByRole("dialog", { name: "New terminal session" });
+	await options.getByLabel("Session name").fill("review");
+	await options
+		.getByRole("button", { name: /^(Create|Start) session$/ })
+		.click();
+	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
+	await page.goto("/terminal/sessions");
+	const waiting = page.getByRole("region", { name: "Waiting for you" });
+	await expect(waiting.getByRole("listitem")).toContainText("review");
+	await expect(waiting).toContainText("Claude Code asks you something");
+	await expect(page.getByRole("region", { name: "Open" })).toHaveCount(0);
+	await noSideways(page);
+	await picture(page, "15-start-waiting");
+});
+
 test.describe("desktop", () => {
 	test.beforeEach(({ isMobile }) => {
 		test.skip(Boolean(isMobile), "the desktop's windows");

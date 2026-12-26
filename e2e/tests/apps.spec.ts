@@ -188,8 +188,11 @@ test.describe("a shell in a container", () => {
 		await firstRunSetup(page, server);
 		await gotoApp(page, "/terminal/new");
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
-		await expect(dialog.getByText("jellyfin", { exact: true })).toBeVisible();
-		await dialog.getByText("jellyfin", { exact: true }).click();
+		await dialog.getByRole("button", { name: /^Where:/ }).click();
+		await page.getByRole("option", { name: /^jellyfin/ }).click();
+		await expect(
+			dialog.getByRole("button", { name: /^Where: jellyfin/ }),
+		).toBeVisible();
 		await expect(dialog.getByLabel("Start command")).toHaveCount(0);
 		await dialog
 			.getByRole("button", { name: /^(Create|Start) session$/ })
