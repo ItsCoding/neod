@@ -178,16 +178,14 @@ test("switch on, write, take a paragraph over, the map, and forget the project",
 	await forget.getByRole("button", { name: "Forget project" }).click();
 	// deleting for good asks for the password, unless it was given just before
 	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
-	const gone = page.getByRole("link", { name: /invoice-tool/ });
+	const left = async () =>
+		(await neod<unknown[]>(page, "memory.projects.list")).length;
+	// the window comes a moment after the press: wait for it, or for the project to be gone without it
 	await expect
-		.poll(async () => (await confirm.isVisible()) || (await gone.count()) === 0)
+		.poll(async () => (await confirm.isVisible()) || (await left()) === 0)
 		.toBe(true);
 	if (await confirm.isVisible()) await confirmWithPassword(page);
-	await expect
-		.poll(
-			async () => (await neod<unknown[]>(page, "memory.projects.list")).length,
-		)
-		.toBe(0);
+	await expect.poll(left).toBe(0);
 
 	// what is left is an ordinary note with the owner's text, and nothing of neod's
 	await gotoApp(page, `/notes/${noteId}`);
