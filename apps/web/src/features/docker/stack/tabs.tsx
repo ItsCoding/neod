@@ -67,6 +67,9 @@ export const STACK_TABS: StackTab[] = [
 	{
 		id: "settings",
 		label: "Settings",
-		render: (s) => <SettingsTab key={s.id} stack={s} />,
+		// the form starts again when the hooks arrive or go: it must never save what it was not shown
+		render: (s) => (
+			<SettingsTab key={`${s.id}:${s.withheld ?? false}`} stack={s} />
+		),
 	},
 ];

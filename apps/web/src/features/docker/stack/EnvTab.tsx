@@ -12,6 +12,7 @@ import { Kebab, Menu, type MenuItem } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import { FullAccessOnly } from "@/features/access/FullAccessOnly";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -175,7 +176,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 	};
 
 	const valueCell = (v: EnvVar) =>
-		v.kind === "secret" ? (
+		v.kind === "secret" || v.withheld ? (
 			<span
 				className={`dkr-val mono is-secret${revealed[v.key] !== undefined ? " is-shown" : ""}`}
 			>
@@ -197,10 +198,16 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 					},
 				]
 			: []),
-		{ label: "Copy value", icon: "copy", onSelect: () => void copy(v) },
+		{
+			label: "Copy value",
+			icon: "copy",
+			disabled: v.withheld,
+			onSelect: () => void copy(v),
+		},
 		{
 			label: "Edit…",
 			icon: "edit",
+			disabled: v.withheld,
 			onSelect: () => setEditing({ variable: v }),
 		},
 		{ divider: true },
@@ -339,6 +346,9 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 					</Button>
 				</div>
 			</div>
+			{vars.some((v) => v.withheld) ? (
+				<FullAccessOnly>Values are shown only with full access.</FullAccessOnly>
+			) : null}
 			{vars.length === 0 ? (
 				<Card>
 					<Empty
@@ -411,6 +421,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 										iconOnly
 										icon="copy"
 										aria-label={`Copy ${v.key}`}
+										disabled={v.withheld}
 										onClick={() => void copy(v)}
 									/>
 									<Button
@@ -419,6 +430,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 										iconOnly
 										icon="edit"
 										aria-label={`Edit ${v.key}`}
+										disabled={v.withheld}
 										onClick={() => setEditing({ variable: v })}
 									/>
 									<Button
@@ -445,7 +457,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 										{v.key}
 									</b>
 									<span className="mono">
-										{v.kind === "secret"
+										{v.kind === "secret" || v.withheld
 											? (revealed[v.key] ?? MASK)
 											: v.value || "(empty)"}
 									</span>

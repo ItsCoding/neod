@@ -43,7 +43,8 @@ export {
 	type SignInRules,
 };
 
-export type Kind = "view" | "change";
+/** What a call does: looking, a change, or a read that takes full access (`reads.ts`). */
+export type Kind = "view" | "change" | "full";
 
 /**
  * Whether a call of this kind may run. A level that is none of `hidden | view | full` (it cannot be stored, see `upgradePolicy`)
@@ -56,7 +57,9 @@ export function decide(input: {
 	const { level, kind } = input;
 	if (level === "full") return { ok: true };
 	if (level === "view")
-		return kind === "view" ? { ok: true } : { ok: false, reason: "view" };
+		return kind === "view"
+			? { ok: true }
+			: { ok: false, reason: kind === "full" ? "full" : "view" };
 	return { ok: false, reason: "hidden" };
 }
 

@@ -1,4 +1,5 @@
 import type { AppId, Kind } from "./policy.js";
+import { needsFull } from "./reads.js";
 import { terminalAppOfName } from "./terminal-target.js";
 
 /**
@@ -285,22 +286,6 @@ export function terminalTargetOf(
 	}
 }
 
-// Calls that read what a shell shows: the session list is all "view" lets through for the terminals.
-const SHELL_READS = new Set([
-	"terminal.history",
-	"terminal.clipboard.list",
-	"terminal.claude.probe",
-	"terminal.claude.watch",
-	"terminal.claude.lane",
-	"terminal.claude.history",
-	"terminal.claude.full",
-	"terminal.claude.image",
-	"terminal.claude.commands",
-	"terminal.claude.peek",
-	"terminal.claude.approvals.watch",
-	"terminal.claude.plugin.status",
-]);
-
 // Reads that travel as a mutation because their input is too long for a URL.
 // Memory's search is a POST so that no search text is in an address; it changes nothing, nor does waking its index.
 const READS_SENT_AS_CHANGES = new Set([
@@ -309,14 +294,15 @@ const READS_SENT_AS_CHANGES = new Set([
 	"memory.warm",
 ]);
 
-/** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what reads a shell's output or runs VS Code. */
+/** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what only full access reads (`reads.ts`, kind "full") and what runs VS Code. */
 export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",
 ): Kind {
 	if (type === "mutation")
 		return READS_SENT_AS_CHANGES.has(path) ? "view" : "change";
-	if (SHELL_READS.has(path) || path.startsWith("vscode.")) return "change";
+	if (needsFull(path)) return "full";
+	if (path.startsWith("vscode.")) return "change";
 	return "view";
 }
 
@@ -384,10 +370,12 @@ export function appOfRoute(
 
 /**
  * The kind of an HTTP or WebSocket request. A read is a view, anything else a change. The terminal and console sockets and the
- * console screenshot show or type into a shell, so they are changes however they are asked; the notes socket's upgrade is a view
- * (its edits are checked message by message).
+ * console screenshot show or type into a shell, so they are changes however they are asked. Any other read that only full
+ * access gets (`reads.ts`, by the route's registered pattern) is "full"; the notes socket's upgrade is a view (its edits
+ * are checked message by message).
  */
 export function kindOfRoute(method: string, url?: string): Kind {
+	const reads = method === "GET" || method === "HEAD";
 	if (url !== undefined) {
 		const path = pathOf(url);
 		if (
@@ -395,8 +383,9 @@ export function kindOfRoute(method: string, url?: string): Kind {
 			/^\/api\/machines(\/|$)/.test(path)
 		)
 			return "change";
+		if (reads && needsFull(`GET ${path}`)) return "full";
 	}
-	return method === "GET" || method === "HEAD" ? "view" : "change";
+	return reads ? "view" : "change";
 }
 
 /**

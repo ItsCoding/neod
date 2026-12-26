@@ -476,6 +476,31 @@ describe("reads", () => {
 });
 
 describe("secrets are never read back", () => {
+	test("where Docker is at view, stack_get gives the names and says the file takes full access", async () => {
+		await run("stack_create", {
+			name: "vault",
+			source: inline("services:\n  web:\n    image: busybox:1.36\n"),
+			env: [{ key: "PLAIN_NAME", value: "plain-value-9", secret: false }],
+		});
+		await realCaller().stacks.settings.update({
+			name: "vault",
+			patch: { hooks: { pre: ": hook-text-9", post: "" } },
+		});
+		// The default policy has Docker at view on Tailscale.
+		const caller = appRouter.createCaller({
+			...context(),
+			network: "tailscale",
+		}) as Caller;
+		const got = await run("stack_get", { name: "vault" }, toolCtx({ caller }));
+		expect(got).toContain("The file is shown only with full access.");
+		expect(got).toContain("PLAIN_NAME");
+		expect(got).toContain("(shown only with full access)");
+		expect(got).not.toContain("plain-value-9");
+		expect(got).toContain("hooks: set (shown only with full access)");
+		expect(got).not.toContain("hook-text-9");
+		expect(got).not.toContain("busybox:1.36\n");
+	});
+
 	test("a value set with stack_create and stack_update appears in no result, also not in compose output or errors", async () => {
 		const compose = `services:
   web:

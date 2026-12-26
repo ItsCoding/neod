@@ -7,6 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Select } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { Segmented } from "@/components/ui/segmented";
+import { FullAccessOnly, useViewLevel } from "@/features/access/FullAccessOnly";
 import { messageOf, useFeatureIds } from "@/features/machines/detail/queries";
 import { formatBytes } from "@/features/machines/format";
 import { trpcClient } from "@/lib/trpc";
@@ -112,6 +113,9 @@ export function ExportDialog({
 			setBusy(false);
 		}
 	}
+
+	// downloading takes a whole disk away: full access
+	const withheld = useViewLevel("machines");
 
 	async function remove(name: string) {
 		try {
@@ -245,9 +249,16 @@ export function ExportDialog({
 								Saved to the NAS as <span className="mono">{file}</span>.
 							</>
 						) : file ? (
-							<a href={`/download/export/${encodeURIComponent(file)}`} download>
-								Download {file}
-							</a>
+							withheld ? (
+								<span className="mono">{file}</span>
+							) : (
+								<a
+									href={`/download/export/${encodeURIComponent(file)}`}
+									download
+								>
+									Download {file}
+								</a>
+							)
 						) : null}
 					</Banner>
 				) : null}
@@ -255,17 +266,26 @@ export function ExportDialog({
 				{(exports.data ?? []).length > 0 ? (
 					<div>
 						<h4>Earlier exports on this host</h4>
+						{withheld ? (
+							<FullAccessOnly>
+								Downloads are given only with full access.
+							</FullAccessOnly>
+						) : null}
 						<ul className="list" aria-label="Earlier exports">
 							{(exports.data ?? []).map((e) => (
 								<li key={e.file} className="row between g8">
 									<span className="min0">
-										<a
-											className="mono"
-											href={`/download/export/${encodeURIComponent(e.file)}`}
-											download
-										>
-											{e.file}
-										</a>{" "}
+										{withheld ? (
+											<span className="mono">{e.file}</span>
+										) : (
+											<a
+												className="mono"
+												href={`/download/export/${encodeURIComponent(e.file)}`}
+												download
+											>
+												{e.file}
+											</a>
+										)}{" "}
 										<span className="dim">{formatBytes(e.sizeBytes)}</span>
 									</span>
 									<Button

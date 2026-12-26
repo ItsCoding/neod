@@ -15,6 +15,7 @@ import { Card } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
+import { FullAccessOnly } from "@/features/access/FullAccessOnly";
 import { imageProjectKey, imageProjectsKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
@@ -112,6 +113,11 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 					<div className="field">
 						<span className="label">Build args</span>
 						<p className="help">{BUILD_ARGS_NOTE}</p>
+						{project.withheld ? (
+							<FullAccessOnly>
+								Their values are shown only with full access.
+							</FullAccessOnly>
+						) : null}
 						{rows.map((row, at) => (
 							// biome-ignore lint/suspicious/noArrayIndexKey: rows are edited in place; there is no id
 							<div key={at} className="stack-8">
@@ -126,8 +132,9 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 									<Input
 										mono
 										aria-label={`Build arg value ${at + 1}`}
-										placeholder="value"
-										value={row.value}
+										placeholder={project.withheld ? "not shown" : "value"}
+										disabled={project.withheld}
+										value={project.withheld ? "" : row.value}
 										onChange={(e) => change(at, { value: e.target.value })}
 									/>
 									<Button
@@ -176,7 +183,7 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 					<div>
 						<Button
 							variant="primary"
-							disabled={!valid || !dirty || busy}
+							disabled={!valid || !dirty || busy || project.withheld}
 							loading={busy}
 							onClick={() => void save()}
 						>

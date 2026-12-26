@@ -391,9 +391,10 @@ export function storedUnit<
 		volumes: readonly Volume[];
 		bindMounts: readonly Bind[];
 		changes?: unknown;
+		withheld?: unknown;
 	},
 >(config: T): T {
-	const { changes: _changes, ...rest } = config;
+	const { changes: _changes, withheld: _withheld, ...rest } = config;
 	return {
 		...rest,
 		volumes: config.volumes.map(({ name, enabled }) => ({ name, enabled })),

@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { DONE, useGo } from "@/components/shell/nav";
 import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
+import { useViewLevel } from "@/features/access/FullAccessOnly";
 import { stackHref } from "@/features/docker/format";
 import { DeleteStackDialog } from "@/features/docker/stack/DeleteStackDialog";
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
@@ -50,6 +51,8 @@ export function useStackMenu(): {
 	const toast = useToast();
 	const go = useGo();
 	const boxes = useMachineBoxes();
+	// exporting and duplicating read the compose file, which takes full access
+	const withheld = useViewLevel("docker");
 	const [redeploy, setRedeploy] = useState<string | null>(null);
 	const [removing, setRemoving] = useState<Stack | null>(null);
 	const [copying, setCopying] = useState<Stack | null>(null);
@@ -129,7 +132,7 @@ export function useStackMenu(): {
 							{
 								label: "Duplicate…",
 								icon: "copy" as const,
-								disabled: away,
+								disabled: withheld || away,
 								onSelect: () => setCopying(stack),
 							},
 						]
@@ -137,6 +140,7 @@ export function useStackMenu(): {
 				{
 					label: "Export compose file",
 					icon: "download",
+					disabled: withheld,
 					onSelect: () => void exportCompose(stack.name),
 				},
 				{
@@ -149,7 +153,7 @@ export function useStackMenu(): {
 				},
 			];
 		},
-		[act, exportCompose, boxes],
+		[act, exportCompose, boxes, withheld],
 	);
 
 	const dialogs = (

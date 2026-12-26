@@ -177,7 +177,10 @@ export function useNewSession() {
 
 	/** A quick start whose command was changed somewhere else is shown in full first. */
 	const runQuickStart = (quick: QuickStart): Promise<StartResult> => {
-		const reason = blockedOf(quick.target);
+		// never start it without the command it was not shown
+		const reason = quick.withheld
+			? "Its command takes full access"
+			: blockedOf(quick.target);
 		if (reason) return Promise.resolve({ kind: "blocked", reason });
 		if (!isUnseen(quick)) return startQuick(quick);
 		setAsked(quick);

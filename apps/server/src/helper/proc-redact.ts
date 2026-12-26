@@ -18,6 +18,8 @@ import { redact } from "../jobs/redact.js";
  */
 
 const PLACEHOLDER = "[redacted]";
+/** The name (`$0`) neod gives the shell of a deploy hook: its script is a stored text and is not shown. */
+export const HOOK_ARGV0 = "neod-hook";
 const HIDDEN = "[arguments hidden]";
 
 /** Only so much of a command line is looked at: the patterns run on the helper's one thread. */
@@ -180,6 +182,12 @@ function redactAssignment(word: string): string | null {
 	return null;
 }
 
+/** `NAME=value` with the value hidden; a name alone takes its value from the environment and stays. */
+function hideArgument(word: string): string {
+	const at = word.indexOf("=");
+	return at < 0 ? word : `${word.slice(0, at + 1)}${PLACEHOLDER}`;
+}
+
 /** Headers whose value is a secret, as one word: `Authorization: Bearer x`, `Cookie: sid=x; a=b`, `X-Plex-Token:x`. */
 const SECRET_HEADER =
 	/^\s*((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]{0,60}?(?:token|secret|key|auth)[\w-]{0,40})\s*:/i;
@@ -217,10 +225,15 @@ function redactWords(words: string[], program: string): string[] {
 	// the program whose options these are: one behind `sudo`, `env` and the like brings its own
 	let current = program;
 	// The previous word was a flag whose value is a secret (or `name:password`); `rest`: everything that follows is.
-	let next: "secret" | "userpass" | "rest" | null = null;
+	let next: "secret" | "userpass" | "rest" | "argument" | null = null;
 	for (const [index, word] of words.entries()) {
 		if (next === "rest") {
 			out.push(PLACEHOLDER);
+			continue;
+		}
+		if (next === "argument") {
+			out.push(hideArgument(word));
+			next = null;
 			continue;
 		}
 		if (next && !LOOKS_LIKE_FLAG.test(word)) {
@@ -237,6 +250,18 @@ function redactWords(words: string[], program: string): string[] {
 			continue;
 		}
 		next = null;
+		// a build argument is a stored value of an image project: hidden whatever its name
+		if (word === "--build-arg") {
+			out.push(word);
+			next = "argument";
+			continue;
+		}
+		if (word.startsWith("--build-arg=")) {
+			out.push(
+				`--build-arg=${hideArgument(word.slice("--build-arg=".length))}`,
+			);
+			continue;
+		}
 		if (!word.startsWith("-") && !/\s/.test(word)) {
 			const name = baseName(word);
 			if (
@@ -381,7 +406,11 @@ export function redactCommandLine(
 	args: string[],
 	max = PROC_COMMAND_CHARS,
 ): string {
-	const input = inputOf(args);
+	// a deploy hook (`stacks/hooks.ts`): read on the arguments as they are, before a long script cuts the mark off
+	const hook = args.length === 5 && args[2] === "-c" && args[4] === HOOK_ARGV0;
+	const input = inputOf(
+		hook ? [...args.slice(0, 3), PLACEHOLDER, HOOK_ARGV0] : args,
+	);
 	if (input.args.length === 0) return "";
 	const words = redactWords(input.args, baseName(input.args[0] ?? ""));
 	const text = redactText(words.join(" "));

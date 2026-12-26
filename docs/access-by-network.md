@@ -1,0 +1,38 @@
+# Access by network
+
+**Settings > Access by network** sets one level per app for each of the three networks: your home network, Tailscale and the
+Internet. The levels are **Hidden**, **View only** and **Full**. A network's levels apply once signing in is switched on for it.
+The server checks the level with every call.
+
+## What view gives
+
+View only is for looking. The pages of the app open and nothing of it can be changed. Full access is needed for:
+
+- the texts of a stack: compose files, revisions, what gets deployed, file differences and deploy hooks
+- the values of variables and build arguments (their names are shown)
+- the commands of terminal quick starts and of another server's backup
+- the Tailscale login link
+- what a shell shows: terminal and console screens, histories and clipboards
+- downloads of machine disks, exports, volume files, backups and Memory's export from the pages of those apps
+
+A value that is not shown is never written back: a page that was loaded at view only and is saved later is asked to reload.
+
+A job says of a stack no more than the stack's pages do, and a job of an app that is hidden says only its kind and state.
+
+Signing in, approving a new browser and your desktop layout go by their own rules
+(see [approving a new browser](browser-approval.md)).
+
+### Files goes by its own level
+
+Files opens this server as the login user sees it, and the folders of stacks, disk images and shares. **Whoever may look at
+Files can read what stands in them**, compose files, `.env` files and whole disks among it, whatever the level of Docker or
+Virtual machines. The Files tabs of stacks and image projects go by the level of Files too. Where Terminals and consoles is not
+hidden, Files also opens the files inside machines and saved servers. To keep those files from a network, set Files to Hidden
+there.
+
+### Readable at view only
+
+Logs (of containers, machines, the Cloudflare tunnel and jobs), the running processes with their command lines, notes,
+Assistant chats and Memory are what these apps show, and are readable at view only with whatever they contain. In the process
+list the values of build arguments and the script of a deploy hook are masked; the programs a hook starts are listed like any
+other.

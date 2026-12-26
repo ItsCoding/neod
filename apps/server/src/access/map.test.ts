@@ -454,7 +454,7 @@ describe("kindOfProcedure", () => {
 			expect(appOfProcedure(path, "junk", lookup)).toBe("hostTerminal");
 			expect(
 				kindOfProcedure(path, path.endsWith("status") ? "query" : "mutation"),
-			).toBe("change");
+			).toBe(path.endsWith("status") ? "full" : "change");
 		}
 	});
 	test("the approvals calls are judged by the terminal app of the session's target, at level change", () => {
@@ -476,7 +476,7 @@ describe("kindOfProcedure", () => {
 					path,
 					path.endsWith("watch") ? "subscription" : "mutation",
 				),
-			).toBe("change");
+			).toBe(path.endsWith("watch") ? "full" : "change");
 		}
 	});
 	test("the tmux route's screen calls are judged by the terminal app of the session's target, at level change", () => {
@@ -491,10 +491,10 @@ describe("kindOfProcedure", () => {
 				"hostTerminal",
 			);
 			expect(appOfProcedure(path, { id: "vmsession1" }, lookup)).toBe("shells");
-			// reading a shell's screen is a change, like terminal.history
+			// reading a shell's screen takes full access, like terminal.history
 			expect(
 				kindOfProcedure(path, path.endsWith("peek") ? "query" : "mutation"),
-			).toBe("change");
+			).toBe(path.endsWith("peek") ? "full" : "change");
 		}
 	});
 	test("typing into a session from the chat is judged exactly as the terminal's own writes: same app, same level, whatever the target", () => {
@@ -528,26 +528,26 @@ describe("kindOfProcedure", () => {
 		for (const gone of ["arm", "disarm", "armed"])
 			expect(() => appOfProcedure(`terminal.claude.${gone}`)).toThrow();
 	});
-	test("what reads a shell's output or runs VS Code is a change", () => {
-		expect(kindOfProcedure("terminal.history", "query")).toBe("change");
-		expect(kindOfProcedure("terminal.clipboard.list", "query")).toBe("change");
+	test("what reads a shell's output or runs VS Code takes full access", () => {
+		expect(kindOfProcedure("terminal.history", "query")).toBe("full");
+		expect(kindOfProcedure("terminal.clipboard.list", "query")).toBe("full");
 		for (const path of [
 			"terminal.claude.probe",
 			"terminal.claude.history",
 			"terminal.claude.commands",
 		])
-			expect(kindOfProcedure(path, "query")).toBe("change");
+			expect(kindOfProcedure(path, "query")).toBe("full");
 		for (const path of ["terminal.claude.send", "terminal.claude.cancel"])
 			expect(kindOfProcedure(path, "mutation")).toBe("change");
 		expect(appOfProcedure("claudeBridge.commands.set")).toBe("settings");
 		expect(appOfProcedure("claudeBridge.commands.get")).toBe("settings");
 		expect(kindOfProcedure("terminal.claude.watch", "subscription")).toBe(
-			"change",
+			"full",
 		);
 		expect(kindOfProcedure("terminal.claude.lane", "subscription")).toBe(
-			"change",
+			"full",
 		);
-		expect(kindOfProcedure("vscode.status", "query")).toBe("change");
+		expect(kindOfProcedure("vscode.status", "query")).toBe("full");
 		expect(kindOfProcedure("terminal.sessions.list", "query")).toBe("view");
 	});
 	test("every procedure that is a shell read is a query that exists", () => {
@@ -652,6 +652,9 @@ describe("kindOfRoute", () => {
 		expect(kindOfRoute("DELETE")).toBe("change");
 	});
 	test("the shell sockets and the console screenshot are changes; the notes upgrade is a view", () => {
+		// a registered route that hands a whole copy to take away
+		expect(kindOfRoute("GET", "/download/export/:file")).toBe("full");
+		expect(kindOfRoute("GET", "/ws/console/:name")).toBe("change");
 		expect(kindOfRoute("GET", "/ws/terminal/s1")).toBe("change");
 		expect(kindOfRoute("GET", "/ws/console/vm")).toBe("change");
 		expect(kindOfRoute("GET", "/api/machines/vm/screenshot.png")).toBe(

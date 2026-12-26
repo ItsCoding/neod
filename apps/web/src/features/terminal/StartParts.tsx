@@ -16,6 +16,7 @@ import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
+import { FullAccessOnly } from "@/features/access/FullAccessOnly";
 import { ago } from "@/lib/ago";
 import {
 	NO_NETWORK_REASON,
@@ -269,6 +270,11 @@ export function QuickStarts({
 	return (
 		<section className="trm-sec" aria-label="Quick starts">
 			<h2>Quick starts</h2>
+			{shown.some((quick) => quick.withheld) ? (
+				<FullAccessOnly>
+					Their commands are shown only with full access.
+				</FullAccessOnly>
+			) : null}
 			<ul className="trm-qs">
 				{shown.map((quick) => {
 					const known = starter.targets?.some((t) => t.id === quick.target);
