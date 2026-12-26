@@ -87,15 +87,21 @@ describe("the access presets", () => {
 		},
 	);
 
-	// A network's levels count for a browser once it may sign in there.
-	it.each(PRESET_IDS)("%s never gives full from the Internet", (id) => {
-		const policy = applyPreset(own(), id);
-		for (const app of APP_IDS)
+	// The recommended policy keeps these two at full in its Internet column, where no browser may sign in.
+	const KNOWN_FULL: Partial<Record<PresetId, readonly AppId[]>> = {
+		"home-tailscale": ["files", "drop"],
+	};
+
+	it.each(PRESET_IDS)(
+		"%s has no app at full from the Internet but the known ones, and lets no browser in from there",
+		(id) => {
+			const policy = applyPreset(own(), id);
 			expect(
-				policy.signin.internet.allowed && policy.levels[app].internet,
-				app,
-			).not.toBe("full");
-	});
+				APP_IDS.filter((app) => policy.levels[app].internet === "full"),
+			).toEqual(KNOWN_FULL[id] ?? []);
+			expect(policy.signin.internet.allowed).toBe(false);
+		},
+	);
 
 	it.each(PRESET_IDS)(
 		"%s names a level for every app on every network",
