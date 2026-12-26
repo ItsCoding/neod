@@ -884,11 +884,13 @@ listens on either computer, and the box saves none of it: it answers when it is 
 
 ### In the panel
 
-With one box Activity looks as it did: there is no switch. With two, every tab has a chip per computer above it, with the
-box's name and colour, and the chip of a box that is away, being updated or too old says so. The choice is kept from tab to
-tab while Activity is open, and the address names it (`/activity?box=<id>`, on Disk use `/activity/use/<id>`), so a reload
-or a copied link shows the same computer. An address without a box, opened anew, shows this server, and so does one that
-names a box that was removed. The sidebar lists the containers and machines of the chosen box.
+With one box there is no switch. With two, every tab has a chip per computer above it, with the box's name and colour,
+and the chip of a box that is away, being updated or too old says so. The choice is kept from tab to tab while Activity is
+open, and the address names it (`/activity?box=<id>`, on Disk use `/activity/use/<id>`), so a reload or a copied link
+shows the same computer. A link about this server from Home, the menu bar or an attention item opens this server, also
+while Activity is still open with the other computer chosen. An address without a box, opened anew, shows this server, and
+so does one that names a box that was removed. The sidebar lists the containers and machines of the chosen box. On the
+Overview the tiles stand three by two when all six are there, with one box as with two.
 
 - **A box that answers** is shown like this server, with its history of the last 24 hours under the numbers. It has no
   list of events and no desktop widgets, and Processes has no NAS column or NAS part.
