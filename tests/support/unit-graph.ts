@@ -9,8 +9,8 @@ import { join } from "node:path";
 // What is modelled (systemd.service(5), systemd.socket(5), systemd.target(5), systemd.special(7)):
 //   - After=, Before= (with drop-in text appended, an empty assignment resets the list)
 //   - service, DefaultDependencies=yes: After=sysinit.target basic.target, Before=shutdown.target
-//   - socket and timer, DefaultDependencies=yes: After=sysinit.target, Before=sockets.target (timers.target) shutdown.target; a socket is
-//     also Before= the service of the same name
+//   - socket and timer, DefaultDependencies=yes: After=sysinit.target, Before=sockets.target (timers.target) shutdown.target
+//   - socket: Before= the service its `Service=` names, else the one of the same name
 //   - target: After= every unit it Wants=/Requires= or that is WantedBy=/RequiredBy= it (systemd's implicit target ordering), unless
 //     either has DefaultDependencies=no or the target is already Before= that unit
 // Units that have no file here are leaves (no dependencies of their own).
@@ -137,9 +137,14 @@ export function buildGraph(units: UnitTexts): Graph {
 					type === "socket" ? "sockets.target" : "timers.target",
 					name,
 				);
-				const svc = name.replace(/\.(socket|timer)$/, ".service");
-				if (type === "socket" && parsed.has(svc)) addAfter(g, svc, name);
 			}
+		}
+		// an implicit dependency, with or without the default ones
+		if (type === "socket") {
+			const svc =
+				lastValue(p, "Socket", "Service") ??
+				name.replace(/\.socket$/, ".service");
+			if (parsed.has(svc)) addAfter(g, svc, name);
 		}
 	}
 	// A target is ordered after the units it pulls in; a unit pulls itself into a target with [Install]. As in systemd

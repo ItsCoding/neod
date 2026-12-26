@@ -1,6 +1,6 @@
 # Units that neo's state lock meets on Debian 13 (systemd 257, docker-ce, libvirt 11, nfs-utils, rpcbind, apt), written for this test:
 # every unit holds our own one-line description and only the dependency lines that the graph test and the wiring tests read (Wants,
-# Requires, BindsTo, After, Before, Conflicts, DefaultDependencies, WantedBy, RequiredBy, Also). The ordering and dependency lines
+# Requires, BindsTo, After, Before, Conflicts, DefaultDependencies, WantedBy, RequiredBy, Also, a socket's Service). The ordering and dependency lines
 # are the facts of what Debian 13 ships; no description, comment or other setting is copied from a package. One unit per "=== <name>"
 # line. Read by tests/support/unit-graph.ts (readUnitBundle).
 # The model is a unit test, not the proof: it does not know job timing, mount/swap units that appear at runtime (RequiresMountsFor),
@@ -83,65 +83,90 @@ WantedBy=multi-user.target
 === libvirtd.service
 [Unit]
 Description=Monolithic libvirt daemon
+Wants=libvirtd.socket
+Wants=libvirtd-ro.socket
+Wants=libvirtd-admin.socket
+After=libvirtd.socket
+After=libvirtd-ro.socket
+After=libvirtd-admin.socket
 Requires=virtlogd.socket
-Requires=virtlockd.socket
+Wants=virtlockd.socket
+After=virtlogd.socket
+After=virtlockd.socket
 Wants=systemd-machined.service
-Before=libvirt-guests.service
 After=network.target
 After=dbus.service
 After=iscsid.service
 After=apparmor.service
 After=remote-fs.target
-After=systemd-logind.service
 After=systemd-machined.service
-After=virtproxyd.service
+After=xencommons.service
+Conflicts=xendomains.service
 [Install]
 WantedBy=multi-user.target
+Also=libvirtd.socket
+Also=libvirtd-ro.socket
+Also=libvirtd-admin.socket
 === libvirtd.socket
 [Unit]
 Description=Main socket of the monolithic libvirt daemon
-Before=libvirtd.service
-BindsTo=virtlogd.socket virtlockd.socket
+[Socket]
+Service=libvirtd.service
 [Install]
 WantedBy=sockets.target
+Also=libvirtd-ro.socket
+Also=libvirtd-admin.socket
 === libvirtd-ro.socket
 [Unit]
 Description=Read-only socket of the monolithic libvirt daemon
-Before=libvirtd.service
 BindsTo=libvirtd.socket
 After=libvirtd.socket
+[Socket]
+Service=libvirtd.service
 [Install]
 WantedBy=sockets.target
+Also=libvirtd.socket
+Also=libvirtd-admin.socket
 === libvirtd-admin.socket
 [Unit]
 Description=Admin socket of the monolithic libvirt daemon
-Before=libvirtd.service
 BindsTo=libvirtd.socket
 After=libvirtd.socket
+[Socket]
+Service=libvirtd.service
 [Install]
 WantedBy=sockets.target
+Also=libvirtd.socket
+Also=libvirtd-ro.socket
 === virtlogd.socket
 [Unit]
 Description=Socket of the libvirt log daemon
-Before=libvirtd.service
+[Socket]
+Service=virtlogd.service
 [Install]
 WantedBy=sockets.target
+Also=virtlogd-admin.socket
 === virtlockd.socket
 [Unit]
 Description=Socket of the libvirt lock daemon
-Before=libvirtd.service
+[Socket]
+Service=virtlockd.service
 [Install]
 WantedBy=sockets.target
+Also=virtlockd-admin.socket
 === libvirt-guests.service
 [Unit]
 Description=Suspends and resumes guests around a host shutdown
 Requires=virt-guest-shutdown.target
 After=network.target
 After=time-sync.target
+After=libvirtd.socket
+After=virtqemud.socket
+After=virtlxcd.socket
+After=virtvboxd.socket
+After=virtvzd.socket
+After=virtxend.socket
 After=virt-guest-shutdown.target
-After=libvirtd.service
-After=virtlockd.service
-Wants=libvirtd.service
 [Install]
 WantedBy=multi-user.target
 === logrotate.service
@@ -155,35 +180,45 @@ WantedBy=timers.target
 === virtlogd.service
 [Unit]
 Description=Libvirt log daemon
-Requires=virtlogd.socket
-Before=libvirtd.service
+BindsTo=virtlogd.socket
+Wants=virtlogd-admin.socket
 After=virtlogd.socket
+After=virtlogd-admin.socket
 [Install]
+WantedBy=multi-user.target
 Also=virtlogd.socket
+Also=virtlogd-admin.socket
 === virtlockd.service
 [Unit]
 Description=Libvirt lock daemon
-Requires=virtlockd.socket
-Before=libvirtd.service
+BindsTo=virtlockd.socket
+Wants=virtlockd-admin.socket
 After=virtlockd.socket
+After=virtlockd-admin.socket
 [Install]
+WantedBy=multi-user.target
 Also=virtlockd.socket
+Also=virtlockd-admin.socket
 === virtlogd-admin.socket
 [Unit]
 Description=Admin socket of the libvirt log daemon
-Before=libvirtd.service
 BindsTo=virtlogd.socket
 After=virtlogd.socket
+[Socket]
+Service=virtlogd.service
 [Install]
 WantedBy=sockets.target
+Also=virtlogd.socket
 === virtlockd-admin.socket
 [Unit]
 Description=Admin socket of the libvirt lock daemon
-Before=libvirtd.service
 BindsTo=virtlockd.socket
 After=virtlockd.socket
+[Socket]
+Service=virtlockd.service
 [Install]
 WantedBy=sockets.target
+Also=virtlockd.socket
 === nfs-client.target
 [Unit]
 Description=Gathers the NFS client units
