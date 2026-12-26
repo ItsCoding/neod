@@ -29,7 +29,7 @@ import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
 import { useAppHost, useImmersive } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
-import { neoCode } from "@/lib/errors";
+import { neoCode, shouldRetry } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { TOUCH_QUERY, useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
@@ -1333,9 +1333,10 @@ export function Workspace({
 		close(id);
 		if (id !== sessionId) return;
 		socket.detach();
+		// `place`: where the tab was, also when the stored list has dropped it already
 		const next = neighbour(
 			tabs.filter((t) => t !== id),
-			tabs.indexOf(id),
+			place.current,
 		);
 		// closing the tab was the owner's step, already asked about where it ends something: the tab is gone, so there is
 		// nothing to keep the screen for
@@ -1378,25 +1379,39 @@ export function Workspace({
 	const inList = sessions.data?.some((s) => s.id === sessionId);
 	const wasListed = useRef<string | undefined>(undefined);
 	if (inList) wasListed.current = sessionId;
-	const rowGone = inList === false && wasListed.current === sessionId;
+	// Ended as far as this window knows: its socket was told so, or the list said so (the socket may have let go before).
+	const knownEnded =
+		socket.state === "ended" ||
+		(seen.current?.id === sessionId && seen.current.state === "ended");
+	// No row now for a session this window has had: from a list, from its socket, or only as "it has ended" (it attached
+	// too late for more, and the first list came after the row was gone).
+	const rowGone =
+		inList === false &&
+		(wasListed.current === sessionId ||
+			socket.session !== null ||
+			socket.state === "ended");
 	// The socket of an ended session is closed already: whether the owner took the row or its day was over, neod says.
-	const dropped = rowGone && socket.state === "ended" && socket.gone === null;
+	const dropped = rowGone && knownEnded && socket.gone === null;
 	const asked = useQuery({
 		queryKey: ["terminal", "gone", sessionId],
 		queryFn: () => trpcClient.terminal.sessions.gone.query({ id: sessionId }),
 		enabled: dropped,
+		staleTime: 0,
 		gcTime: 0,
-		retry: false,
+		// asked until neod answers, however bad the line; a refusal is an answer
+		retry: (_, error) => shouldRetry(0, error),
 	});
 	const gone = socket.gone ?? (dropped ? (asked.data?.why ?? null) : null);
 	const takenAway =
 		rowGone &&
-		(socket.state === "ended" || socket.state === "missing") &&
+		(knownEnded || socket.state === "missing") &&
 		gone !== null &&
 		(unlisted === undefined || gone === TERMINAL_GONE.removed);
+	// The stored list of tabs is not asked: another page, or this window's title bar, drops a session no list holds as
+	// soon as it sees that, which can be before neod has said why. This screen shows it all the same.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when it turns out to be gone
 	useEffect(() => {
-		if (!takenAway || !tabs.includes(sessionId)) return;
+		if (!takenAway) return;
 		// Said for an end or a forget from elsewhere: one made here has its own message. A removed row needs none, it had
 		// ended and the owner took it away.
 		if (gone === TERMINAL_GONE.killed) {
