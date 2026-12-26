@@ -482,6 +482,25 @@ describe("what was pasted into the composer", () => {
 			}),
 		);
 	});
+
+	it("stays typed words when a file added afterwards makes the new chat", async () => {
+		const { server, user } = open(null);
+		await screen.findByText("What should the Assistant do?");
+		await user.click(await field());
+		await user.keyboard("move web01 to box-2");
+		await user.upload(
+			document.querySelector('input[type="file"]') as HTMLInputElement,
+			new File(["x"], "a.log", { type: "text/plain" }),
+		);
+		await screen.findByRole("button", { name: "Remove a.log" });
+		await user.click(await field());
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(
+				server.calls.find((c) => c.name === "stream")?.input,
+			).toMatchObject({ body: { pasted: [] } }),
+		);
+	});
 });
 
 describe("a new chat", () => {

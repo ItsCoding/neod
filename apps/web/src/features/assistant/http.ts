@@ -20,11 +20,16 @@ const SHOT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const chatPath = (chatId: string) =>
 	UUID.test(chatId) ? chatId : encodeURIComponent(chatId);
 
-/** The text and the options of the message a send carries, as the stream route takes them (text, parentId, attachments). */
+/** The options of the message a send carries, as the stream route takes them (text, pasted, parentId, attachments). */
 export type SendBody = {
 	parentId?: string | null;
+	/** What of the text came in by paste or drop (`pasted.ts`); without it the server takes all of it as pasted. */
+	pasted?: { at: number; text: string }[];
 	attachments?: string[];
 };
+
+/** The most pasted pieces the stream route takes; with more the note is left out, and all of the text counts as pasted. */
+const MAX_PIECES = 200;
 
 /**
  * The stream transport of a chat: `POST /api/assistant/chats/:id/messages`, answered with the AI SDK's UI message stream.
@@ -44,6 +49,9 @@ export const createHttpTransport: AssistantTransportFactory = (chatId) =>
 			return {
 				body: {
 					...(text ? { text } : {}),
+					...(extra.pasted && extra.pasted.length <= MAX_PIECES
+						? { pasted: extra.pasted }
+						: {}),
 					...(extra.parentId !== undefined ? { parentId: extra.parentId } : {}),
 					...(extra.attachments?.length
 						? { attachments: extra.attachments }

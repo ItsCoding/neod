@@ -59,7 +59,9 @@ let calls = 0;
 /** The card of a call that asks, as the turn composes it before the owner answers. */
 const card = async (name: string, input: unknown, id: string) => {
 	const def = registry.tool(name);
-	return def?.card?.(def.input.parse(input), id);
+	return def?.card?.(def.input.parse(input), id, {
+		caller: toolCtx(undefined).caller,
+	});
 };
 /** A call as the turn makes it: a tool with a card shows it first, and the owner says yes. */
 const call = async (name: string, input: unknown = {}) => {

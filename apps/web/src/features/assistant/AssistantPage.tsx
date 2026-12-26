@@ -397,6 +397,11 @@ function AssistantView(
 			files.restore(fileDrafts.current.get(draftKey) ?? []);
 			fileDrafts.current.delete(draftKey);
 			drafts.current.delete(draftKey);
+		} else {
+			// what was pasted goes with the words
+			const mark = marks.current.get(lastKey.current);
+			if (mark) marks.current.set(draftKey, mark);
+			marks.current.delete(lastKey.current);
 		}
 		lastKey.current = draftKey;
 		clearPane();

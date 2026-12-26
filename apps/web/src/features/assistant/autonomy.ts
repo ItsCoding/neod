@@ -16,7 +16,7 @@ export const LEVELS: Record<AutonomyLevel, { label: string; tip: string }> = {
 	},
 	auto: {
 		label: "Auto",
-		tip: "Auto: everything runs without asking, including the host shell (root-equivalent) and web searches. Deleting machines, disks, snapshots and stacks, and revealing secrets, still ask, but only for neod's own tools.",
+		tip: "Auto: everything runs without asking, including the host shell (root-equivalent), moving a machine you name to another box, and web searches. Deleting machines, disks, snapshots and stacks, and revealing secrets, still ask, but only for neod's own tools.",
 	},
 };
 
@@ -60,7 +60,7 @@ export function levelChange(
 export const AUTO_CONFIRM = {
 	title: "Switch this chat to Auto?",
 	message:
-		"The Assistant will run commands without asking, including the host shell as root. It still asks before it deletes machines, disks, snapshots or stacks and before it reveals secrets, but a host shell command can bypass those rules. In Auto the Assistant can search the web without asking, and pages it reads could try to steer it while it runs commands unattended.",
+		"The Assistant will run commands without asking, including the host shell as root. It also moves a machine you name to another box without asking, which shuts the machine down while it moves. It still asks before it deletes machines, disks, snapshots or stacks and before it reveals secrets, but a host shell command can bypass those rules. In Auto the Assistant can search the web without asking, and pages it reads could try to steer it while it runs commands unattended.",
 
 	confirmLabel: "Use Auto",
 } as const;

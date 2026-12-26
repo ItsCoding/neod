@@ -66,6 +66,8 @@ export interface ToolCtx {
 	};
 	/** True while the owner has the console (take over, spec 4): input tools are refused then. */
 	ownerControls(): boolean;
+	/** For a tool with `fullRights`: whether the chat is still on Auto, to ask again after slow work, before the change. */
+	stillAllowed?(): boolean;
 	/** What the run may do on the web right now (web access spec 4.1); the `web_access` tool tells the model. */
 	web: {
 		status(): WebStatus;
@@ -135,7 +137,23 @@ export interface ToolDef<I> {
 	 * What the card of a call that asks shows beside the tool's name, composed by the server from what it has stored. A
 	 * `ToolFailure` or `NeoError` means there is nothing to ask: the model gets the reason and no card is shown.
 	 */
-	card?(input: I, call: string): ApprovalCardData | Promise<ApprovalCardData>;
+	card?(
+		input: I,
+		call: string,
+		read: { caller: ToolCtx["caller"] },
+	): ApprovalCardData | Promise<ApprovalCardData>;
+	/**
+	 * The word the owner must have typed into the chat for a call to run without asking, where the level would run it (the name
+	 * of the machine a move takes). Read from the stored messages at the call (`standsTyped`); without it the owner is asked
+	 * with the card, every time. It plays no part over MCP, where the token's ceiling counts.
+	 */
+	asksUnlessTyped?(input: I): string;
+	/**
+	 * A tool for a chat with full rights only (Auto): below that a call of it is refused without asking. The model is told of
+	 * it at every level, because the tool list of a conversation may not change (the API refuses the history then).
+	 * Over MCP the token's ceiling is what counts, as for every tool.
+	 */
+	fullRights?: boolean;
 	/**
 	 * True for a tool whose result can carry screenshots (`ToolResult.shotIds`). Only these results are cleared when they get old
 	 * (`screenshotClearing` in `messages.ts`); every other tool's results are kept for good. A tool that returns pictures and

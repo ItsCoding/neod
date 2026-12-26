@@ -92,6 +92,12 @@ export const TOKEN_CONTROL: readonly string[] = [
 export type TokenFloor = "control" | "always";
 
 /**
+ * Tools that a chat on Auto runs without asking but that only a token with the Always ceiling gets. Moving a machine stops it and
+ * copies its disks (owner decision 2026-12-26: full rights move at once; a token needs Always).
+ */
+export const TOKEN_ALWAYS: readonly string[] = ["machine_move"];
+
+/**
  * What a call's class may depend on besides its input: facts about the stored state, looked up before the class is decided (the
  * class function stays synchronous). A fact that is not there is not known, and the rule that needs it fails closed.
  */
@@ -216,6 +222,7 @@ function floorOf(
 	input: unknown,
 	stored: StoredState,
 ): TokenFloor | undefined {
+	if (TOKEN_ALWAYS.includes(name)) return "always";
 	let floor: TokenFloor | undefined = TOKEN_CONTROL.includes(name)
 		? "control"
 		: undefined;
@@ -316,10 +323,15 @@ export function listFor(
 			if (rank(token.ceiling) < rank(lowest)) continue;
 			note = " (risk: depends on input)";
 		} else {
+			const floor = TOKEN_ALWAYS.includes(tool.name)
+				? "always"
+				: TOKEN_CONTROL.includes(tool.name)
+					? "control"
+					: undefined;
 			const risk = SHELL_CLASSED.includes(tool.name)
 				? "shell"
-				: TOKEN_CONTROL.includes(tool.name)
-					? raisedTo(tool.risk, "control")
+				: floor
+					? raisedTo(tool.risk, floor)
 					: tool.risk;
 			if (!allows(token, risk)) continue;
 			note = ` (risk: ${risk})`;
@@ -595,7 +607,10 @@ export async function callTool(
 	const run = async (): Promise<CallResult> => {
 		try {
 			// The terminal's rules (transport, a live session) for the classes that act like a shell, exactly as the turn applies them.
-			if (risk === "control" || risk === "shell") {
+			// The tool's own class counts too: a token needing a higher ceiling for a control call does not take the rules off it.
+			const own =
+				typeof tool.risk === "function" ? tool.risk(parsed.data) : tool.risk;
+			if (risk === "control" || risk === "shell" || own === "control") {
 				try {
 					await deps.assistant.preflightGate({
 						chatId,

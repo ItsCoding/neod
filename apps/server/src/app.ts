@@ -20,6 +20,7 @@ import {
 	linkGuest,
 	type MockRemote,
 	parseDomainXml,
+	vmOn,
 } from "@neo/host";
 import {
 	type BoxCredentials,
@@ -272,6 +273,7 @@ import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
+import { imagesAfterJob } from "./machines/image-copies.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
@@ -3610,6 +3612,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
+	// what is known about half-written library images is settled when a job ends
+	jobs.onSettled((view, params) => {
+		void imagesAfterJob(
+			deps.db,
+			jobs,
+			deps.clock(),
+			async ({ box, name }) =>
+				(
+					await vmOn(deps.host.vm, box).volumes("neo-iso", { refresh: true })
+				).some((v) => v.name === name),
+			view,
+			params,
+		).catch((error: unknown) =>
+			app.log.warn({ error }, "the image records were not settled"),
+		);
+	});
 	attentionSources.push(() => leftovers.attention());
 	// Moving a machine to the other box: the two job kinds, what the router needs, and the recovery of a move whose job is gone (a
 	// restart of the panel, a box that was away). Looked at after the jobs have settled their rows.
@@ -4072,6 +4090,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	attentionSources.push(() => signInEvents(deps.db, deps.clock()));
 	const services: AppServices = {
 		...deps.services,
+		warn: (message) => app.log.warn({}, message),
 		access: accessService,
 		follow,
 		apiTokens,

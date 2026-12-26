@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost } from "@neo/host";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { startTestHost, type TestHost } from "../../agent/test-rig.js";
 import type { Context } from "../../context.js";
@@ -206,8 +207,76 @@ describe("the machine tools with a second box", () => {
 		);
 		const there = await run("iso_list", { box: BOX_NAME });
 		expect(there.text).toContain("box-two-only.iso");
-		const here = await run("iso_list", {});
+		const here = await run("iso_list", { box: "this server" });
 		expect(here.text).not.toContain("box-two-only.iso");
+	});
+
+	test("iso_list without a box lists the library of every box and says which", async () => {
+		await host.box.vm.createVolume("neo-iso", "there.iso", 2 ** 20, "raw");
+		await host.composite
+			.on("local")
+			.createVolume("neo-iso", "here.iso", 2 ** 20, "raw");
+		const lines = (await run("iso_list", {})).text.split("\n");
+		expect(lines.find((l) => l.startsWith("there.iso "))).toContain(
+			`| on ${BOX_NAME} |`,
+		);
+		expect(lines.find((l) => l.startsWith("here.iso "))).toContain(
+			"| on this server |",
+		);
+	});
+
+	test("iso_list says which box's library could not be read, and lists the others", async () => {
+		await host.composite
+			.on("local")
+			.createVolume("neo-iso", "here.iso", 2 ** 20, "raw");
+		vi.spyOn(host.box.vm, "volumes").mockRejectedValue(
+			new NeoError("INTERNAL", "virsh failed"),
+		);
+
+		const lines = (await run("iso_list", {})).text.split("\n");
+
+		expect(lines.find((l) => l.startsWith("here.iso "))).toContain(
+			"| on this server |",
+		);
+		expect(lines).toContain(`The library of ${BOX_NAME} could not be read.`);
+	});
+
+	test("machine_create with imageBox copies the image from that box first", async () => {
+		await host.composite
+			.on("local")
+			.createVolume("neo-iso", "here.iso", 2 ** 20, "raw");
+		await run(
+			"machine_create",
+			createInput({
+				box: BOX_NAME,
+				imageBox: "this server",
+				source: { kind: "iso", image: { pool: "neo-iso", volume: "here.iso" } },
+			}),
+		);
+		expect(started[0]?.params).toMatchObject({
+			box: host.box.id,
+			source: { kind: "iso", from: "local" },
+			copies: [{ from: "local", image: { volume: "here.iso" } }],
+		});
+		expect(started[0]?.params).not.toHaveProperty("imageBox");
+	});
+
+	test("imageBox goes with an image only, and must be a box there is", async () => {
+		await expect(
+			run("machine_create", createInput({ imageBox: BOX_NAME })),
+		).rejects.toMatchObject({ message: expect.stringContaining("imageBox") });
+		await expect(
+			run(
+				"machine_create",
+				createInput({
+					imageBox: "Attic",
+					source: { kind: "iso", image: { pool: "neo-iso", volume: "a.iso" } },
+				}),
+			),
+		).rejects.toMatchObject({
+			message: expect.stringContaining("no box named Attic"),
+		});
+		expect(started).toEqual([]);
 	});
 
 	test("iso_fetch for a box starts the download there and never names the address", async () => {
@@ -220,7 +289,8 @@ describe("the machine tools with a second box", () => {
 		expect(text).not.toContain("203.0.113.9");
 		expect(started[0]).toMatchObject({
 			kind: "iso.download",
-			params: { name: "x.iso", box: host.box.id },
+			// the Assistant has no tick that allows an address of the home network
+			params: { name: "x.iso", box: host.box.id, allowLan: false },
 		});
 	});
 });

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import type { HostShell } from "@neo/host";
 import { NeoError, TOKEN_NEEDS_SESSION, type ToolRisk } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import {
 	type AppHarness,
@@ -35,6 +35,7 @@ import {
 	RISK_ORDER,
 	riskOf,
 	stackAutoDeploysOf,
+	TOKEN_ALWAYS,
 	TOKEN_CONTROL,
 	TOKEN_RAISE_WHEN,
 	type TokenGrant,
@@ -125,6 +126,25 @@ describe("the exclusion list", () => {
 		).toEqual([]);
 		const gone = OFFERED.filter((name) => !offered.includes(name));
 		expect(gone, "a pinned tool is no longer offered").toEqual([]);
+	});
+
+	// The Assistant moves a machine on Auto without asking (owner decision 2026-12-26), so its class there is `control`; a token
+	// still needs the Always ceiling.
+	test("moving a machine is listed for an Always token only; its check for every token", () => {
+		const registry = createRegistry();
+		registerToolModules(registry, { db: {} }, toolModules);
+		const names = (ceiling: "read" | "control" | "always") =>
+			listFor(registry, grant(ceiling, false)).map((entry) => entry.name);
+		for (const ceiling of ["read", "control"] as const) {
+			expect(names(ceiling)).toContain("machine_move_check");
+			expect(names(ceiling)).not.toContain("machine_move");
+		}
+		expect(names("always")).toContain("machine_move");
+		const move = registry.tool("machine_move");
+		if (!move) throw new Error("no machine_move");
+		expect(move.risk).toBe("control");
+		expect(riskOf(move, { name: "a", to: "b", backup: true })).toBe("always");
+		for (const name of TOKEN_ALWAYS) expect(registry.tool(name)).toBeDefined();
 	});
 
 	test("every offered tool of the real registry has an object input schema that converts", () => {
@@ -774,6 +794,25 @@ describe("callTool: the terminal's rules for control and shell calls", () => {
 		expect(rows("terminal.refused transport")).toEqual([
 			expect.objectContaining({ actor: "token:mac" }),
 		]);
+	});
+
+	test("the transport rule holds for a move: a token needs Always for it, and it is still a control call", async () => {
+		await h.login();
+		base = { ...base, peer: "192.168.1.50" } as unknown as Context;
+		const run = vi.fn(async () => ({ text: "moved" }));
+		const registry = registryOf(
+			tool("machine_move", "control", { execute: run }),
+		);
+
+		const result = await callWith(
+			registry,
+			makeToken("always"),
+			"machine_move",
+		);
+
+		expect(result).toMatchObject({ isError: true, outcome: "refused" });
+		expect(result.text).toMatch(/HTTPS, Tailscale or a local connection/);
+		expect(run).not.toHaveBeenCalled();
 	});
 
 	test("a router call with no live session of the owner says the same sentence and never waits", async () => {
@@ -1928,6 +1967,8 @@ const OFFERED: string[] = [
 	"machine_get",
 	"machine_hardware_set",
 	"machine_logs",
+	"machine_move",
+	"machine_move_check",
 	"machine_power",
 	"machines_list",
 	"networks_list",

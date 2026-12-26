@@ -15,6 +15,7 @@ import {
 	type ToModelDeps,
 	toModelMessages,
 } from "./messages.js";
+import { standsTyped } from "./pasted.js";
 import {
 	type ApprovalCardData,
 	errorDetail,
@@ -48,6 +49,8 @@ import {
 
 /** One output call is bounded. The step limit is checked only before a call, so this is how far one call can go past it. */
 const MAX_OUTPUT_TOKENS = 16_000;
+/** What the model reads of a call of a tool that needs full rights while the chat has fewer. */
+export const NEEDS_FULL_RIGHTS = "This needs the chat to be on Auto.";
 
 /** A call that needs the owner (spec 2.3). The caller shows the card and answers. */
 export interface ApprovalRequest {
@@ -371,10 +374,20 @@ export async function startTurn(
 			}
 		};
 
+		// A tool that needs full rights is declared at every level and refused below Auto: the tool list of a conversation may
+		// not change, or its history is no longer a request the API accepts.
+		const lacksRights = (def: ToolDef<unknown>) =>
+			def.fullRights === true && levelNow() !== "auto";
+
 		const tools: Record<string, Tool> = {};
 		for (const def of registry.tools()) {
 			const hooks: ProviderToolHooks = {
 				execute: async (input: unknown, callOptions) => {
+					// The level can have changed since the call was asked for.
+					if (lacksRights(def)) {
+						refused.add(callOptions.toolCallId);
+						throw new ToolFailure(NEEDS_FULL_RIGHTS);
+					}
 					// A provider-defined tool is first checked by the provider's own schema; this is ours.
 					let parsed = input;
 					if (def.providerTool) {
@@ -416,6 +429,9 @@ export async function startTurn(
 								deps.shots.save(png, { chatId, runId: run.id, ...meta }),
 						},
 						ownerControls: () => deps.ownerControls?.(chatId) ?? false,
+						...(def.fullRights
+							? { stillAllowed: () => !lacksRights(def) }
+							: {}),
 						emit: (part) => deps.emit?.(chatId, part),
 						web: {
 							// What is left is what the next request offers: a tool with fewer uses left than a request carries is not offered.
@@ -451,12 +467,26 @@ export async function startTurn(
 					}) as Tool);
 		}
 
+		/** Whether the owner typed the word in a message of this line of the chat: their own messages only, never what was pasted. */
+		const typedByOwner = (word: string) =>
+			store
+				.path(chatId, leaf)
+				.some(
+					(message) =>
+						message.role === "user" &&
+						message.content.some(
+							(part) => part.type === "text" && standsTyped(part, word),
+						),
+				);
+
 		const decide = async (
 			call: { toolName: string; toolCallId: string; input: unknown },
 			signal: AbortSignal,
 		): Promise<"run" | "deny" | { deny: string }> => {
 			const def = registry.tool(call.toolName);
 			if (!def) return "deny";
+			// nothing to ask the owner about: the call cannot run at this level
+			if (lacksRights(def)) return { deny: NEEDS_FULL_RIGHTS };
 			// The machine is asked for at the call, not before the turn: `machine_use` of an earlier call of this run has taken effect.
 			const { risk, machine } = classOf(def, call.toolCallId, call.input);
 			if (machine !== undefined) machineOf.set(call.toolCallId, machine);
@@ -472,7 +502,17 @@ export async function startTurn(
 					(current?.grantedMachines.includes(machine) ?? false),
 				webGranted: current?.webGranted ?? false,
 			});
-			if (decision === "run") return "run";
+			// a tool that wants a typed name runs unasked only when the owner typed it, whatever else would let it run
+			let asks = risk;
+			if (decision === "run") {
+				if (!def.asksUnlessTyped) return "run";
+				const input = def.input.safeParse(call.input);
+				if (!input.success) return "deny";
+				const word = def.asksUnlessTyped(input.data);
+				if (typedByOwner(word)) return "run";
+				// asked every time: an answer to this card grants nothing for later calls
+				asks = "always";
+			}
 			if (!deps.askOwner) {
 				log("a call needs the owner and no one can be asked", {
 					tool: call.toolName,
@@ -484,7 +524,9 @@ export async function startTurn(
 				const checked = def.input.safeParse(call.input);
 				if (!checked.success) return "deny";
 				try {
-					card = await def.card(checked.data, call.toolCallId);
+					card = await def.card(checked.data, call.toolCallId, {
+						caller: deps.caller({ chatId, signal }),
+					});
 				} catch (error) {
 					if (error instanceof NeoError || error instanceof ToolFailure)
 						return { deny: error.message };
@@ -504,7 +546,7 @@ export async function startTurn(
 						toolCallId: call.toolCallId,
 						tool: call.toolName,
 						description: def.description,
-						risk,
+						risk: asks,
 						...(machine !== undefined && { machine }),
 						input: call.input,
 						...(card && { card }),

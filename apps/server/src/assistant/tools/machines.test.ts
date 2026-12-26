@@ -57,6 +57,8 @@ const RISK: Record<string, string> = {
 	machine_delete: "always",
 	snapshot_delete: "always",
 	iso_fetch: "safe",
+	machine_move_check: "read",
+	machine_move: "control",
 };
 
 const features = ["machines.iso-url", "machines.backups", "activity"];
@@ -296,6 +298,8 @@ describe("machine tools: the registry", () => {
 			"snapshot_revert",
 			"machine_delete",
 			"snapshot_delete",
+			"machine_move_check",
+			"machine_move",
 		];
 		for (const name of acting) {
 			expect(
@@ -1090,6 +1094,10 @@ describe("machine tools through a turn (the fake model)", () => {
 			...def,
 			execute: (input: unknown, ctx: ToolCtx) =>
 				def.execute(input, { ...ctx, caller: caller() }),
+			...(def.card && {
+				card: (input: unknown, call: string) =>
+					def.card?.(input, call, { caller: caller() }) as never,
+			}),
 		}));
 	}
 
@@ -1120,6 +1128,7 @@ describe("machine tools through a turn (the fake model)", () => {
 		const body = turn.fake.requests()[0]?.body as
 			| { tools?: { name: string; input_schema?: { type?: string } }[] }
 			| undefined;
+		// machine_move too, which runs on Auto only: the tools of a conversation may not change with the level
 		expect((body?.tools ?? []).map((tool) => tool.name)).toEqual(
 			Object.keys(RISK).sort(),
 		);
@@ -1127,6 +1136,49 @@ describe("machine tools through a turn (the fake model)", () => {
 			body?.tools?.find((tool) => tool.name === "machine_create")?.input_schema
 				?.type,
 		).toBe("object");
+	});
+
+	/** The owner's message as the panel stores it when every letter of it was typed. */
+	async function typed(words: string) {
+		const h = turn;
+		if (!h) throw new Error("no harness");
+		const user = h.store.append(h.chat.id, null, {
+			role: "user",
+			content: [{ type: "text", text: words, pasted: [] }],
+		});
+		const started = await h.begin(user.id);
+		await started.handle.done;
+		await started.drained;
+	}
+	const moveOnAuto = async () => {
+		turn = await createHarness({
+			tools: toolsWithCaller(),
+			level: "auto",
+			askOwner: async () => false,
+		});
+		turn.fake.script([
+			{ content: [use("machine_move", { name: DEV, to: "box-2" })] },
+			{ content: [text("done")] },
+		]);
+		return turn;
+	};
+
+	test("on Auto machine_move runs at once when the owner typed the machine's name", async () => {
+		const h = await moveOnAuto();
+		await typed(`move ${DEV} to box-2`);
+		expect(h.asked).toEqual([]);
+		// this server has no other box here, so the tool itself says why nothing moved
+		const [, second] = h.fake.requests();
+		expect(toolResultTexts(second?.body).join("\n")).toContain("box-2");
+	});
+
+	test("on Auto machine_move of a machine the owner did not name is refused with its reason, or asked", async () => {
+		const h = await moveOnAuto();
+		await typed("move it to box-2");
+		// there is no card for a move that cannot start: the model reads why
+		expect(h.asked).toEqual([]);
+		const [, second] = h.fake.requests();
+		expect(toolResultTexts(second?.body).join("\n")).toContain("box-2");
 	});
 
 	test("a read answers the model: the machine list reaches the next request", async () => {
