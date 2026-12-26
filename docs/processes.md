@@ -243,6 +243,8 @@ The first box follows the processes of a second box as it follows its own, over 
 - **What is recorded.** The same minutes as for this server, with the same short form of the command line, in tables of
   their own on the first box, for 7 days. The box stores none of it. While a box is away nothing is recorded.
 - **No NAS part.** The panel mounts no shares on a box, so there is no answer about them, no shares and no file names.
+- **In the panel.** The box chips of Activity choose whose processes are listed. For a box that is away there is no live
+  list, only what was recorded before.
 - **Audit.** What is written to the audit log for this server (opening the list, and each reading of who used the most)
   is written for a box too, with the box's name.
 - **Removing the box** removes what was recorded about it.

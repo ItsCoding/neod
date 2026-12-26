@@ -877,6 +877,26 @@ listens on either computer, and the box saves none of it: it answers when it is 
 - **The list of events** in Activity is about this server only.
 - **Removing the box** removes everything the first box saved about it.
 
+### In the panel
+
+With one box Activity looks as it did: there is no switch. With two, every tab has a chip per computer above it, with the
+box's name and colour, and the chip of a box that is away, being updated or too old says so. The choice is kept from tab to
+tab while Activity is open; Activity opened anew shows this server. A link can name a box (`/activity?box=<id>`). The
+sidebar lists the containers and machines of the chosen box.
+
+- **A box that answers** is shown like this server, with its history of the last 24 hours under the numbers. It has no
+  list of events and no desktop widgets, and Processes has no NAS column or NAS part.
+- **A box that is away** is said so at the top, with since when, and **Wake** if it can be woken. There are no live numbers.
+  What was saved stays, with a hole from then to now: Overview, Containers, Machines and System show the box's history,
+  Hardware its saved temperature, power and graphics charts too, Processes its saved history, Disk use its stored days.
+  Charts that need the names of the box's parts (processor threads, disks, NFS) wait until it answers.
+- **A box on an older release** says "Update <name> first" and leads to **Settings > Boxes**; a box on a newer one asks
+  for this server to be updated (**Settings > Updates**). What was saved stays below.
+
+**Home** shows one row per computer once there is a second box: processor, memory, temperature and the fullest disk, or why
+there are no numbers. A row opens Activity on that computer. Where Activity is hidden on the network you are on, Home keeps
+its one line about the other box.
+
 ## When a box is off
 
 The card and the line on Home say what is wrong, and the actions that need the box online are off with a reason.
