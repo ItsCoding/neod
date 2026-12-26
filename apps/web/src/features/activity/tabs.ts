@@ -34,6 +34,7 @@ export const PROCESSES_TAB: ActivityTab | null = {
 	subtitle: "Every process on the host, by what it uses",
 	boxSubtitle: (name) => `Every process on ${name}, by what it uses`,
 	render: () => createElement(ProcessesTab),
+	away: () => createElement(ProcessesTab, { away: true }),
 };
 const present = (tab: ActivityTab | null): tab is ActivityTab => tab !== null;
 

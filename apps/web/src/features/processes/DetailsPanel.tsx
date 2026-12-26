@@ -1,11 +1,12 @@
 import type { ProcessUse } from "@neo/shared";
 import { Dialog } from "@/components/ui/dialog";
+import { useShownBox } from "@/features/activity/box-context";
 import { useHostInfo } from "@/lib/host";
 import { InUse } from "./marks";
 import {
 	appLabel,
-	CUT_LIST,
 	cpuText,
+	cutList,
 	DETAILS_FOOT,
 	detailFiles,
 	FIRST_LOOK,
@@ -50,6 +51,7 @@ export function DetailsPanel({
 }) {
 	const timeZone = useHostInfo().data?.timeZone;
 	const known = p.command !== "" || p.user !== "";
+	const box = useShownBox();
 	const files = detailFiles(missing ? [] : p.nas);
 	// an ended process has nothing open; else an empty list means "none" only when everything was looked at
 	const unsure = missing === "unlisted" || (missing !== "ended" && partial);
@@ -61,12 +63,12 @@ export function DetailsPanel({
 				if (!open) onClose();
 			}}
 			title={`${p.name} (process ${p.pid})`}
-			footer={<span className="grow-l">{DETAILS_FOOT}</span>}
+			footer={box ? undefined : <span className="grow-l">{DETAILS_FOOT}</span>}
 		>
 			<div className="prc-details">
 				<div className="prc-note" role="status">
 					{missing === "ended" ? <p>{HAS_ENDED}</p> : null}
-					{missing === "unlisted" ? <p>{CUT_LIST}</p> : null}
+					{missing === "unlisted" ? <p>{cutList(box?.name)}</p> : null}
 					{missing === "unheld" ? <p>{NOT_HELD}</p> : null}
 					{old ? <p>{NOT_CURRENT}</p> : null}
 				</div>
@@ -83,26 +85,32 @@ export function DetailsPanel({
 					</p>
 					<p>{missing ? "Network: –" : networkLine(p)}</p>
 				</div>
-				<h3>Open on the NAS</h3>
-				{files.lines.length > 0 ? (
-					<ul className="prc-files">
-						{files.lines.map((file) => (
-							<li key={file.key}>
-								<div className="prc-fline">
-									<span className="prc-path">{file.head}</span>
-									<InUse title={file.inUse} />
-								</div>
-								{file.sub ? <div className="prc-fsub">{file.sub}</div> : null}
-							</li>
-						))}
-						{files.more > 0 ? (
-							<li className="dim">and {files.more} more</li>
-						) : null}
-					</ul>
-				) : (
-					<p className="dim">
-						{unsure ? NOT_ALL_READ_FILES : unlooked ? FIRST_LOOK : NO_FILES}
-					</p>
+				{box ? null : (
+					<>
+						<h3>Open on the NAS</h3>
+						{files.lines.length > 0 ? (
+							<ul className="prc-files">
+								{files.lines.map((file) => (
+									<li key={file.key}>
+										<div className="prc-fline">
+											<span className="prc-path">{file.head}</span>
+											<InUse title={file.inUse} />
+										</div>
+										{file.sub ? (
+											<div className="prc-fsub">{file.sub}</div>
+										) : null}
+									</li>
+								))}
+								{files.more > 0 ? (
+									<li className="dim">and {files.more} more</li>
+								) : null}
+							</ul>
+						) : (
+							<p className="dim">
+								{unsure ? NOT_ALL_READ_FILES : unlooked ? FIRST_LOOK : NO_FILES}
+							</p>
+						)}
+					</>
 				)}
 			</div>
 		</Dialog>

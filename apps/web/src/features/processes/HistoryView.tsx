@@ -11,6 +11,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Segmented } from "@/components/ui/segmented";
+import { useShownBox } from "@/features/activity/box-context";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/lib/errors";
@@ -20,6 +21,7 @@ import { chartShares, type Unit } from "./history-chart";
 import {
 	amountText,
 	badgeMinutes,
+	boxHeadline,
 	coverageNotes,
 	filesSeen,
 	type HistoryRange,
@@ -51,18 +53,23 @@ const UNIT_OPTIONS = [
 const KEPT =
 	"neod keeps the 10 biggest users of each minute for 7 days, and up to 5 more with files on a moving share. Of a command line it keeps only the program, with a sub-command or script name where that is safe.";
 
-const loadError = (error: unknown): string =>
+/** As `KEPT`, without what is kept for the NAS shares a second box does not have. */
+const KEPT_OF_A_BOX =
+	"neod keeps the 10 biggest users of each minute for 7 days. Of a command line it keeps only the program, with a sub-command or script name where that is safe.";
+
+const loadError = (error: unknown, box: string): string =>
 	error instanceof ConfirmCancelledError
-		? "Confirm your sign-in to see the history of this host."
+		? `Confirm your sign-in to see the history of ${box}.`
 		: errorText(error);
 
 function Failed({ error, retry }: { error: unknown; retry: () => void }) {
+	const box = useShownBox()?.name ?? "this host";
 	return (
 		<Card>
 			<Empty
 				icon="clock"
 				title="The history could not be read"
-				text={loadError(error)}
+				text={loadError(error, box)}
 				actions={<RetryButton onClick={retry} />}
 			/>
 		</Card>
@@ -77,7 +84,10 @@ export function HistoryView({
 	onChange: Change;
 }) {
 	const wide = useWideLayout();
+	const box = useShownBox()?.name;
 	const { timeZone, window, timeline, top } = useHistory(look, !wide);
+	// a box has no NAS requests to choose: its chart is its disk's traffic
+	const unit: Unit = box ? "data" : look.unit;
 	const set = (change: Partial<HistoryLook>) =>
 		onChange((before) => ({ ...before, ...change }));
 	const drawn = timeline.data;
@@ -101,12 +111,14 @@ export function HistoryView({
 						})
 					}
 				/>
-				<Segmented
-					label="Chart shows"
-					options={UNIT_OPTIONS}
-					value={look.unit}
-					onValueChange={(unit) => set({ unit: unit as Unit })}
-				/>
+				{box ? null : (
+					<Segmented
+						label="Chart shows"
+						options={UNIT_OPTIONS}
+						value={look.unit}
+						onValueChange={(unit) => set({ unit: unit as Unit })}
+					/>
+				)}
 			</div>
 			{noChart ? (
 				<Failed
@@ -121,24 +133,36 @@ export function HistoryView({
 				<Card>
 					<div className={clsx(timeline.isPlaceholderData && "prc-stale")}>
 						<p className="card-sub prc-unit">
-							{look.unit === "data"
-								? "NAS traffic of this server, MB/s"
-								: "NAS requests of this server, per minute"}
+							{box
+								? `Disk traffic of ${box}, MB/s`
+								: unit === "data"
+									? "NAS traffic of this server, MB/s"
+									: "NAS requests of this server, per minute"}
 						</p>
 						{drawn ? (
 							<>
 								<HistoryBars
-									bars={drawn.bars}
+									// a box has no share counters: what was recorded of it is what counts
+									bars={
+										box
+											? drawn.bars.map((bar) => ({
+													...bar,
+													shareSeconds: bar.recordedSeconds,
+												}))
+											: drawn.bars
+									}
+									of={box}
 									range={drawn.range}
-									unit={look.unit}
+									unit={unit}
 									narrow={!wide}
 									timeZone={timeZone}
 									chosen={look.chosen}
 									onChoose={(chosen: Span | null) => set({ chosen })}
 								/>
 								<Legend
+									of={box}
 									shares={chartShares(drawn.bars)}
-									unit={look.unit}
+									unit={unit}
 									unknown={drawn.bars.some((bar) =>
 										bar.shares.some(
 											(s) => s.unknownBytes > 0 || s.unknownRequests > 0,
@@ -200,12 +224,12 @@ export function HistoryView({
 			)}
 			{timeline.data?.start && timeline.data.start > window.from ? (
 				<p className="prc-foot">
-					{KEPT} The history starts{" "}
+					{box ? KEPT_OF_A_BOX : KEPT} The history starts{" "}
 					{formatWeekdayDate(timeline.data.start, timeZone)},{" "}
 					{formatTime(timeline.data.start, timeZone)}.
 				</p>
 			) : (
-				<p className="prc-foot">{KEPT}</p>
+				<p className="prc-foot">{box ? KEPT_OF_A_BOX : KEPT}</p>
 			)}
 		</div>
 	);
@@ -215,7 +239,10 @@ function Legend({
 	shares,
 	unit,
 	unknown,
+	of,
 }: {
+	/** A second box's legend: its disk alone. */
+	of?: string | undefined;
 	shares: string[];
 	unit: Unit;
 	/** There is something neod could not look at. */
@@ -229,10 +256,12 @@ function Legend({
 					{share}
 				</span>
 			))}
-			<span className="prc-key">
-				<i className="prc-sq prc-key-unnamed" />
-				Not named
-			</span>
+			{of ? null : (
+				<span className="prc-key">
+					<i className="prc-sq prc-key-unnamed" />
+					Not named
+				</span>
+			)}
 			{unknown ? (
 				<span className="prc-key">
 					<i className="prc-sq prc-key-unknown" />
@@ -246,7 +275,7 @@ function Legend({
 			{unit === "data" ? (
 				<span className="prc-key">
 					<i className="prc-key-disk" />
-					Disk of this server
+					Disk of {of ?? "this server"}
 				</span>
 			) : null}
 		</div>
@@ -303,10 +332,14 @@ function SpanReport({
 	look: HistoryLook;
 	onChange: Change;
 }) {
-	const { line, when } = headline(top, span, timeZone, keptFrom);
+	const box = useShownBox()?.name;
+	const { line, when } = box
+		? boxHeadline(box, top, span, timeZone, keptFrom)
+		: headline(top, span, timeZone, keptFrom);
 	const notes = coverageNotes(top, span, keptFrom);
 	const why = reasons(top, span);
-	const unseen = noUsers(top);
+	// the box's headline says it already
+	const unseen = box ? null : noUsers(top);
 	return (
 		<>
 			<Card>
@@ -391,6 +424,7 @@ function Users({
 			if (!open.delete(key)) open.add(key);
 			return { ...before, open };
 		});
+	const box = useShownBox();
 	const rows = users.map((user) => {
 		const key = userKey(user);
 		return { key, user, open: look.open.has(key) };
@@ -444,7 +478,7 @@ function Users({
 					<col className="prc-c-rw" />
 					<col className="prc-c-rw" />
 					<col className="prc-c-rw" />
-					<col className="prc-c-used" />
+					{box ? null : <col className="prc-c-used" />}
 				</colgroup>
 				<thead>
 					<tr>
@@ -453,7 +487,7 @@ function Users({
 						<th className="r">Read</th>
 						<th className="r">Write</th>
 						<th className="r">Network</th>
-						<th>NAS</th>
+						{box ? null : <th>NAS</th>}
 					</tr>
 				</thead>
 				<tbody>
@@ -488,13 +522,15 @@ function Users({
 								<td className="r num">{amountText(user.readBytes)}</td>
 								<td className="r num">{amountText(user.writeBytes)}</td>
 								<td className="r num">{amountText(user.netBytes)}</td>
-								<td>
-									<UsedShares user={user} shares={shares} />
-								</td>
+								{box ? null : (
+									<td>
+										<UsedShares user={user} shares={shares} />
+									</td>
+								)}
 							</tr>
 							{open ? (
 								<tr className="prc-sub-row">
-									<td colSpan={6}>
+									<td colSpan={box ? 5 : 6}>
 										<UserDetail user={user} />
 									</td>
 								</tr>
@@ -515,6 +551,8 @@ function UsedShares({
 	user: HistoryUser;
 	shares: readonly HistoryShare[];
 }) {
+	// a box has no NAS shares
+	if (useShownBox()) return null;
 	if (user.nas.length === 0) return <span className="dim">–</span>;
 	return (
 		<span className="prc-used">

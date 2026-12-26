@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { mockViewport } from "@/test/media";
+import { proc, sample } from "../processes/fixtures";
 import { ActivityPage } from "./ActivityPage";
 import { activityNav } from "./app-nav";
 import { BreakdownScreen } from "./BreakdownScreen";
@@ -456,6 +457,44 @@ describe("the sidebar and the links of rows", () => {
 		// the machine of that name is this server's, not the box's
 		expect(screen.getAllByText("build-01").length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "build-01" })).toBeNull();
+	});
+});
+
+describe("Processes of a box", () => {
+	const listed = (name: string) =>
+		sample([proc({ pid: 7, name })], { shares: [] });
+
+	it("never shows this server's list under the box's name", async () => {
+		const user = userEvent.setup();
+		page("processes");
+		await switcher();
+		await waitFor(() => expect(server.procs.has("local")).toBe(true));
+		await emitTo(server.procs, "local", listed("local-only-daemon"));
+		expect(screen.getByText("local-only-daemon")).toBeTruthy();
+		await user.click(await chip("second-box"));
+		expect(screen.queryByText("local-only-daemon")).toBeNull();
+		await waitFor(() => expect(server.procs.has(BOX)).toBe(true));
+		await emitTo(server.procs, BOX, listed("box-worker"));
+		expect(screen.getByText("box-worker")).toBeTruthy();
+		await user.click(await chip("neo-host"));
+		expect(screen.queryByText("box-worker")).toBeNull();
+	});
+
+	it("away: the notice and the saved history, no live list", async () => {
+		mocks.boxes.mockResolvedValue([
+			HERE,
+			{ ...SECOND, state: "away", since: T0 },
+		]);
+		page("processes", BOX);
+		await screen.findByText(/second-box has been offline since/);
+		await waitFor(() =>
+			expect(mocks.procTimeline).toHaveBeenLastCalledWith(
+				expect.objectContaining({ box: BOX }),
+				expect.anything(),
+			),
+		);
+		expect(mocks.procs).not.toHaveBeenCalled();
+		expect(screen.queryByRole("group", { name: "Part" })).toBeNull();
 	});
 });
 

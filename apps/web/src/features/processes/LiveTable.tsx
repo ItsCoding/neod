@@ -1,11 +1,12 @@
 import clsx from "clsx";
 import { memo, useId } from "react";
 import { Icon } from "@/components/icons";
+import { useShownBox } from "@/features/activity/box-context";
 import { ShareChips } from "./Chips";
 import { clickable, hasButton, type Line } from "./cells";
 import { Help } from "./Help";
 import type { Order, OrderKey } from "./order";
-import { COLUMN_HELP, HELP_LABEL, type HelpKey, KERNEL_TITLE } from "./texts";
+import { columnHelp, HELP_LABEL, type HelpKey, KERNEL_TITLE } from "./texts";
 
 function Th({
 	sortKey,
@@ -22,6 +23,7 @@ function Th({
 	order: Order;
 	onSort: (key: OrderKey) => void;
 }) {
+	const box = useShownBox()?.name;
 	// "Disk use" is read and write together: both headers carry its arrow
 	const on =
 		sortKey !== undefined &&
@@ -44,20 +46,24 @@ function Th({
 			) : (
 				label
 			)}
-			{help ? <Help label={HELP_LABEL[help]} text={COLUMN_HELP[help]} /> : null}
+			{help ? (
+				<Help label={HELP_LABEL[help]} text={columnHelp(box)[help]} />
+			) : null}
 		</th>
 	);
 }
 
 interface RowProps {
 	line: Line;
+	/** With the NAS column: this server's list. */
+	nas: boolean;
 	selected: boolean;
 	onActivate: (id: string) => void;
 }
 
 /** Drawn again only when what it says changed: a list of hundreds renews every few seconds. */
 const Row = memo(
-	function Row({ line, selected, onActivate }: RowProps) {
+	function Row({ line, selected, onActivate, nas }: RowProps) {
 		const { row, cells, ended, unlisted, child, open } = line;
 		const click = clickable(line);
 		// the row's button is named by the process, with the command line beside it rather than in the name
@@ -129,19 +135,22 @@ const Row = memo(
 						</span>
 					)}
 				</td>
-				<td>
-					{cells.chips.length > 0 ? (
-						<ShareChips chips={cells.chips} />
-					) : (
-						<span className="dim">–</span>
-					)}
-				</td>
+				{nas ? (
+					<td>
+						{cells.chips.length > 0 ? (
+							<ShareChips chips={cells.chips} />
+						) : (
+							<span className="dim">–</span>
+						)}
+					</td>
+				) : null}
 			</tr>
 		);
 	},
 	(a, b) =>
 		a.line.sig === b.line.sig &&
 		a.selected === b.selected &&
+		a.nas === b.nas &&
 		a.onActivate === b.onActivate,
 );
 
@@ -151,12 +160,15 @@ export function LiveTable({
 	onSort,
 	selected,
 	onActivate,
+	nas = true,
 }: {
 	lines: readonly Line[];
 	order: Order;
 	onSort: (key: OrderKey) => void;
 	selected: string | null;
 	onActivate: (id: string) => void;
+	/** False for a second box, which has no NAS shares mounted. */
+	nas?: boolean;
 }) {
 	const head = { order, onSort };
 	return (
@@ -171,7 +183,7 @@ export function LiveTable({
 						<col className="prc-c-rw" />
 						<col className="prc-c-rw" />
 						<col className="prc-c-net" />
-						<col className="prc-c-nas" />
+						{nas ? <col className="prc-c-nas" /> : null}
 					</colgroup>
 					<thead>
 						<tr>
@@ -205,7 +217,7 @@ export function LiveTable({
 								className="r"
 								{...head}
 							/>
-							<Th label="NAS" help="nas" {...head} />
+							{nas ? <Th label="NAS" help="nas" {...head} /> : null}
 						</tr>
 					</thead>
 					<tbody>
@@ -215,6 +227,7 @@ export function LiveTable({
 								line={line}
 								selected={selected === line.row.id}
 								onActivate={onActivate}
+								nas={nas}
 							/>
 						))}
 					</tbody>

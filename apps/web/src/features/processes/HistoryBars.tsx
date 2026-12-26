@@ -54,7 +54,10 @@ export function HistoryBars({
 	timeZone,
 	chosen,
 	onChoose,
+	of,
 }: {
+	/** A second box's chart, by its name: the disk's traffic alone. */
+	of?: string | undefined;
 	bars: readonly HistoryBar[];
 	range: HistoryRange;
 	unit: Unit;
@@ -204,7 +207,7 @@ export function HistoryBars({
 			className="chart prc-chart"
 			style={{ height }}
 			{...chartBoxProps(
-				`NAS ${unit === "data" ? "traffic" : "requests"} of this server over time. Arrow keys move, Enter chooses a time.`,
+				`${of ? `Disk traffic of ${of}` : `NAS ${unit === "data" ? "traffic" : "requests"} of this server`} over time. Arrow keys move, Enter chooses a time.`,
 			)}
 			{...handlers}
 		>

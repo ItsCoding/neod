@@ -1,5 +1,6 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { boxInput, useBoxId } from "@/features/activity/box-context";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -58,6 +59,12 @@ export function useHistory(look: HistoryLook, narrow: boolean) {
 	const ready = !host.isPending;
 	const window = historyWindow(look.range, narrow, look.at, timeZone);
 	const confirmed = useRetryAfterConfirm();
+	const box = useBoxId();
+	// an old answer is shown while the new one is on its way, but never another computer's
+	const before = <T>(
+		data: T | undefined,
+		query: { queryKey: readonly unknown[] } | undefined,
+	): T | undefined => (query?.queryKey.at(-1) === box ? data : undefined);
 
 	const [chosen, setChosen] = useState(look.chosen);
 	useEffect(() => {
@@ -72,21 +79,31 @@ export function useHistory(look: HistoryLook, narrow: boolean) {
 
 	// Each answer keeps what it was asked for: an old one, shown while the new one is on its way, keeps its own times.
 	const timeline = useQuery({
-		queryKey: ["processes", "timeline", window.from, window.to, window.step],
+		queryKey: [
+			"processes",
+			"timeline",
+			window.from,
+			window.to,
+			window.step,
+			box,
+		],
 		queryFn: async ({ signal }) => ({
 			window,
 			range: look.range,
 			...(await confirmed(() =>
-				trpcClient.processes.timeline.query(window, { signal }),
+				trpcClient.processes.timeline.query(
+					{ ...window, ...boxInput(box) },
+					{ signal },
+				),
 			)),
 		}),
 		enabled: ready,
-		placeholderData: keepPreviousData,
+		placeholderData: before,
 		retry,
 		...ONCE,
 	});
 	const top = useQuery({
-		queryKey: ["processes", "top", from, to],
+		queryKey: ["processes", "top", from, to, box],
 		queryFn: async ({ signal }) => ({
 			span: { from, to },
 			// what neod keeps is counted back from the moment of the question
@@ -94,13 +111,13 @@ export function useHistory(look: HistoryLook, narrow: boolean) {
 			top: await confirmed(() =>
 				// alone: seven days take a while, and nothing else is to wait for them
 				trpcClient.processes.top.query(
-					{ from, to },
+					{ from, to, ...boxInput(box) },
 					{ signal, context: { skipBatch: true } },
 				),
 			),
 		}),
 		enabled: ready,
-		placeholderData: keepPreviousData,
+		placeholderData: before,
 		retry,
 		...ONCE,
 	});

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty } from "@/components/ui/empty";
 import { Input, Select, Switch } from "@/components/ui/fields";
+import { useShownBox } from "@/features/activity/box-context";
 import { useWideLayout } from "@/features/native/app-host";
 import { type Line, linesOf } from "./cells";
 import { Help } from "./Help";
@@ -25,9 +26,10 @@ import {
 } from "./order";
 import { shareColor } from "./share-color";
 import {
-	ALL_HELP,
-	CUT_LIST,
+	allHelp,
+	boxFoot,
 	count,
+	cutList,
 	FIRST_LOOK,
 	FOOT,
 	filesNotLookedAt,
@@ -76,6 +78,7 @@ export function LiveList({
 	onSelect: (id: string, process: ProcessUse) => void;
 }) {
 	const wide = useWideLayout();
+	const box = useShownBox();
 	const orderId = useId();
 	const hold = useHold();
 	const held = hold.held || holding !== null;
@@ -142,7 +145,11 @@ export function LiveList({
 				<Empty
 					icon="cpu"
 					title="The process list is not available"
-					text="The host did not answer. neod tries again on its own."
+					text={
+						box
+							? live.unavailable.message
+							: "The host did not answer. neod tries again on its own."
+					}
 				/>
 			</Card>
 		);
@@ -192,6 +199,7 @@ export function LiveList({
 							}
 							selected={selected}
 							onActivate={activate}
+							nas={box === null}
 						/>
 					) : (
 						<LiveCards
@@ -201,7 +209,7 @@ export function LiveList({
 						/>
 					)}
 				</div>
-				<p className="prc-foot">{FOOT}</p>
+				<p className="prc-foot">{box ? boxFoot(box.hostName) : FOOT}</p>
 			</>
 		);
 	}
@@ -215,7 +223,11 @@ export function LiveList({
 							type="search"
 							icon="search"
 							value={query}
-							placeholder="Search process, command, user, app or share…"
+							placeholder={
+								box
+									? "Search process, command, user or app…"
+									: "Search process, command, user, app or share…"
+							}
 							aria-label="Search processes"
 							onChange={(e) => set({ query: e.target.value })}
 						/>
@@ -229,9 +241,13 @@ export function LiveList({
 							onChange={(e) => chooseOrder(e.target.value as OrderKey)}
 						/>
 					</label>
-					{wide ? null : <Help label="the columns" text={ALL_HELP} />}
+					{wide ? null : <Help label="the columns" text={allHelp(box?.name)} />}
 					<Chips
-						options={FILTER_OPTIONS}
+						options={
+							box
+								? FILTER_OPTIONS.filter((o) => o.value !== "nas")
+								: FILTER_OPTIONS
+						}
 						value={filter}
 						onValueChange={(v) => set({ filter: v as Filter })}
 						scroll={!wide}
@@ -254,7 +270,7 @@ export function LiveList({
 			) : null}
 			<OldNotices live={live} />
 			{sample?.truncated && lines.length > 0 ? (
-				<Banner kind="info">{CUT_LIST}</Banner>
+				<Banner kind="info">{cutList(box?.name)}</Banner>
 			) : null}
 			{body}
 		</>

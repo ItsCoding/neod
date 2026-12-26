@@ -167,6 +167,31 @@ export function headline(
 	);
 }
 
+/**
+ * The sentence for a second box's span, as `headline`: it has no NAS shares, so it is about who the biggest users were.
+ */
+export function boxHeadline(
+	box: string,
+	top: ProcessHistoryTop,
+	span: Span,
+	timeZone?: string,
+	keptFrom = 0,
+): { line: string; when: string | null } {
+	if (top.recordedMinutes === 0) return headline(top, span, timeZone, keptFrom);
+	const [x, y] = spanText(span, timeZone);
+	const from =
+		missingMinutes(top, span) <= 0
+			? `From ${x} to ${y}`
+			: `In what was recorded from ${x} to ${y},`;
+	const rest =
+		top.users.length > 0
+			? `these were the biggest users of ${box}.`
+			: top.processSeconds === 0
+				? `neod could not see the programs of ${box}.`
+				: `no program of ${box} moved data.`;
+	return { line: `${from} ${rest}`, when: null };
+}
+
 /** What was not seen of the span; `keptFrom` as for `headline`. */
 export function coverageNotes(
 	top: ProcessHistoryTop,

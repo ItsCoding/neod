@@ -1,6 +1,7 @@
 import type { ProcessUse } from "@neo/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Segmented } from "@/components/ui/segmented";
+import { useShownBox } from "@/features/activity/box-context";
 import { useActivityChrome } from "@/features/activity/chrome";
 import { useSystemFacts } from "@/features/activity/useActivity";
 import { DetailsPanel } from "./DetailsPanel";
@@ -29,11 +30,27 @@ const PARTS: { value: Part; label: string }[] = [
  * of the last 7 days. Read-only: nothing here can stop or change a process. The server sends every process; search,
  * filter, order and grouping happen here.
  */
-export function ProcessesTab() {
-	const [part, setPart] = useState<Part>("processes");
+export function ProcessesTab({
+	away = false,
+}: {
+	/** A second box without a live list: only its saved history. */
+	away?: boolean;
+}) {
+	const box = useShownBox();
+	const [chosenPart, setPart] = useState<Part>("processes");
+	// a second box has no NAS part
+	const part: Part = away
+		? "history"
+		: box && chosenPart === "nas"
+			? "processes"
+			: chosenPart;
+	const parts = box ? PARTS.filter((p) => p.value !== "nas") : PARTS;
 	// one subscription for the part on the screen: the list and the line above it are the same events
 	const live = useOverview(part === "history" ? null : part);
-	const [history, setHistory] = useState<HistoryLook>(FIRST_LOOK_AT_HISTORY);
+	const [history, setHistory] = useState<HistoryLook>(() =>
+		// what is opened on the history ends now
+		away ? { ...FIRST_LOOK_AT_HISTORY, at: Date.now() } : FIRST_LOOK_AT_HISTORY,
+	);
 	const { phone } = useActivityChrome();
 	const [view, setView] = useState<ListView>(FIRST_VIEW);
 	const [selected, setSelected] = useState<{
@@ -130,16 +147,18 @@ export function ProcessesTab() {
 
 	return (
 		<section ref={section} className="prc" aria-label="Processes">
-			<div className="prc-parts">
-				<Segmented
-					size="md"
-					block={phone}
-					label="Part"
-					value={part}
-					options={PARTS}
-					onValueChange={(value) => show(value as Part)}
-				/>
-			</div>
+			{away ? null : (
+				<div className="prc-parts">
+					<Segmented
+						size="md"
+						block={phone}
+						label="Part"
+						value={part}
+						options={parts}
+						onValueChange={(value) => show(value as Part)}
+					/>
+				</div>
+			)}
 			{part === "history" ? (
 				<HistoryView look={history} onChange={setHistory} />
 			) : part === "nas" ? (
@@ -151,7 +170,7 @@ export function ProcessesTab() {
 				/>
 			) : (
 				<>
-					{live.refused ? null : (
+					{live.refused || box ? null : (
 						<NasLine
 							answer={(sample ?? live.unavailable)?.answer ?? null}
 							stale={sample?.stale ?? false}

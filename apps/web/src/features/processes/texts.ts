@@ -18,6 +18,17 @@ export const COLUMN_HELP = {
 } as const;
 export type HelpKey = keyof typeof COLUMN_HELP;
 
+/** The column help of a second box: it has no NAS shares, and it is not "this server". */
+export const columnHelp = (box: string | undefined): Record<HelpKey, string> =>
+	box === undefined
+		? COLUMN_HELP
+		: {
+				...COLUMN_HELP,
+				read: `What the process made ${box} fetch from a disk. Reads answered from memory do not count. It can include programs this one started that have ended.`,
+				write:
+					"What the process wrote, counted when it wrote it. The disk may get it about half a minute later. It can include programs this one started that have ended.",
+			};
+
 export const HELP_LABEL: Record<HelpKey, string> = {
 	read: "Read",
 	write: "Write",
@@ -25,13 +36,19 @@ export const HELP_LABEL: Record<HelpKey, string> = {
 	nas: "NAS",
 };
 
-/** The phone has no column headers: one "i" explains all four. */
-export const ALL_HELP = (Object.keys(COLUMN_HELP) as HelpKey[])
-	.map((k) => `${HELP_LABEL[k]}: ${COLUMN_HELP[k]}`)
-	.join("\n\n");
+/** The phone has no column headers: one "i" explains all of them (a second box has no NAS column). */
+export const allHelp = (box?: string): string =>
+	(Object.keys(COLUMN_HELP) as HelpKey[])
+		.filter((k) => box === undefined || k !== "nas")
+		.map((k) => `${HELP_LABEL[k]}: ${columnHelp(box)[k]}`)
+		.join("\n\n");
+export const ALL_HELP = allHelp();
 
 export const FOOT =
 	"Command lines are shortened, and passwords and tokens in them are hidden when they can be recognised. Choose a row to see the files it has open on the NAS.";
+/** Under a second box's list, in place of the sentence about open files. */
+export const boxFoot = (host: string): string =>
+	`Command lines are shortened, and passwords and tokens in them are hidden when they can be recognised. NAS shares are mounted on ${host} only, so this computer has no NAS part.`;
 export const KERNEL_TITLE =
 	"Kernel threads. Data written to the NAS is counted for the program that wrote it, not here.";
 export const NO_FILES = "No files open on a NAS share.";
@@ -49,7 +66,9 @@ export const NOT_ALL_READ_FILES =
 export const NOT_ALL_READ_NAS =
 	"neod could not see everything just now, so it cannot say that no process has files open on a NAS share.";
 export const FIRST_LOOK = "neod is taking its first look.";
-export const CUT_LIST = "The list does not show every process of this host.";
+export const cutList = (box?: string): string =>
+	`The list does not show every process of ${box ?? "this host"}.`;
+export const CUT_LIST = cutList();
 export const NOT_CURRENT = "These values are not current.";
 export const HAS_ENDED = "This process has ended.";
 export const NOT_HELD =

@@ -4,6 +4,7 @@ import type {
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { boxInput, useShownBox } from "@/features/activity/box-context";
 import { useVisible } from "@/features/activity/useVisible";
 import { useConfirm } from "@/features/auth/ConfirmDialog";
 import { isConfirmRequired, neoCode } from "@/lib/errors";
@@ -57,15 +58,19 @@ export function useOverview(
 	const visible = useVisible();
 	const inFront = useWindowVisible();
 	const shown = visible && inFront;
-	// With the view it is of: between a change of view and the effect, the old view's list must not pass for the new one's.
-	const [kept, setKept] = useState({ view, state: INITIAL });
+	const computer = useShownBox();
+	const box = computer?.box ?? "local";
+	const name = computer?.name ?? "this host";
+	// With the view and the computer it is of: between a change and the effect, the old list must not pass for the new one.
+	const of = `${box} ${view}`;
+	const [kept, setKept] = useState({ of, state: INITIAL });
 	// Bumped by `retry` after a refusal.
 	const [attempt, setAttempt] = useState(0);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the trigger of "Try again", not a value the effect reads
 	useEffect(() => {
 		const setState = (next: (before: OverviewState) => OverviewState) =>
-			setKept((k) => ({ view, state: next(k.state) }));
+			setKept((k) => ({ of, state: next(k.state) }));
 		setState(() => INITIAL);
 		if (!shown || !view) return;
 		let subscription: { unsubscribe: () => void } | undefined;
@@ -75,7 +80,7 @@ export function useOverview(
 		let looked = false;
 		const subscribe = () => {
 			subscription = trpcClient.processes.overview.subscribe(
-				{ view },
+				{ view, ...boxInput(box) },
 				{
 					onData(event: ProcessesOverviewEvent) {
 						if (event.kind === "lease-ended") {
@@ -119,8 +124,7 @@ export function useOverview(
 									setState(() => ({
 										...INITIAL,
 										conn: "live",
-										refused:
-											"Confirm your sign-in to see the processes of this host.",
+										refused: `Confirm your sign-in to see the processes of ${name}.`,
 									}));
 								},
 							);
@@ -150,8 +154,8 @@ export function useOverview(
 			clearTimeout(retry);
 			subscription?.unsubscribe();
 		};
-	}, [shown, view, queryClient, requestConfirm, attempt]);
+	}, [shown, view, box, name, of, queryClient, requestConfirm, attempt]);
 
-	const state = kept.view === view ? kept.state : INITIAL;
+	const state = kept.of === of ? kept.state : INITIAL;
 	return { ...state, retry: () => setAttempt((n) => n + 1) };
 }
