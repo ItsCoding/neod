@@ -25,6 +25,8 @@ export const BUTTON_QUIET =
 	"If a press does nothing, another device asked too: use the command.";
 export const APPROVAL_BUSY =
 	"Another browser is waiting for approval. Try again in a few minutes.";
+/** One address started to wait too often within a minute. */
+export const APPROVAL_TOO_SOON = "Try again in a minute.";
 
 /** Approving, refusing and what goes with them: only a browser the owner approved, in the panel itself. */
 export const NOT_APPROVED_BROWSER =

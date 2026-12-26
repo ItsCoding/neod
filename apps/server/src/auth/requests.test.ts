@@ -1,7 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APPROVAL_BUSY, CONFIRM_MESSAGE, PRESET } from "@neo/shared";
+import {
+	APPROVAL_BUSY,
+	APPROVAL_TOO_SOON,
+	CONFIRM_MESSAGE,
+	PRESET,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { writePolicy } from "../access/policy.js";
@@ -182,6 +187,62 @@ describe("how many browsers wait", () => {
 		t.devices.withdraw(first.challenge, "192.168.1.1", "lan");
 		expect(t.devices.waiting()).toEqual([]);
 		expect(t.row(first.id)).toMatchObject({ state: "expired", code: "" });
+		expect(() => t.ask(1)).not.toThrow();
+	});
+});
+
+describe("how often one address may start to wait", () => {
+	const again = (t: ReturnType<typeof setup>, n: number) => {
+		const asked = t.ask(n);
+		t.devices.withdraw(asked.challenge, `192.168.1.${n}`, "lan");
+	};
+	const busy = (ip: string) => ({
+		deviceName: "Browser",
+		network: "lan" as const,
+		ip,
+		via: "button" as const,
+		method: "password" as const,
+	});
+
+	test("five times a minute, then it is asked to try again", () => {
+		const t = setup();
+		for (let n = 0; n < 5; n += 1) again(t, 1);
+		expect(() => t.ask(1)).toThrow(APPROVAL_TOO_SOON);
+		expect(() => t.devices.refuseWhenBusy(busy("192.168.1.1"))).toThrow(
+			APPROVAL_TOO_SOON,
+		);
+		expect(t.db.select().from(loginRequest).all()).toHaveLength(5);
+		expect(() => t.ask(2)).not.toThrow();
+		clock.now += MINUTE;
+		expect(() => t.ask(1)).not.toThrow();
+	});
+
+	test("refused attempts are not counted, and write no audit rows", () => {
+		const t = setup();
+		for (let n = 0; n < 5; n += 1) again(t, 1);
+		t.ask(2);
+		const before = t.actions().length;
+		for (let n = 0; n < 20; n += 1)
+			expect(() => t.ask(1)).toThrow(APPROVAL_TOO_SOON);
+		expect(t.actions()).toHaveLength(before);
+		clock.now += MINUTE;
+		expect(() => t.ask(1)).not.toThrow();
+	});
+
+	test("it still counts as another browser that asked: the button approves none", () => {
+		const t = setup();
+		for (let n = 0; n < 5; n += 1) again(t, 1);
+		const waiting = t.ask(2);
+		expect(() => t.ask(1)).toThrow(APPROVAL_TOO_SOON);
+		expect(t.devices.approve("button")).toBeNull();
+		// the command names one by its code, and is not held up
+		expect(t.devices.approve("cli", waiting.code)).not.toBeNull();
+	});
+
+	test("a clock that went back does not keep an address waiting", () => {
+		const t = setup();
+		for (let n = 0; n < 5; n += 1) again(t, 1);
+		clock.now -= 60 * MINUTE;
 		expect(() => t.ask(1)).not.toThrow();
 	});
 });
@@ -582,8 +643,9 @@ describe("what a device is shown", () => {
 		t.refuse(asked.id, me);
 		for (let n = 0; n < 260; n += 1) {
 			clock.now += 1;
-			const other = t.ask(2);
-			t.devices.withdraw(other.challenge, "192.168.1.2", "lan");
+			const from = 2 + (n % 100);
+			const other = t.ask(from);
+			t.devices.withdraw(other.challenge, `192.168.1.${from}`, "lan");
 		}
 		const shown = t.devices.history();
 		expect(shown.map((l) => l.id)).toContain(asked.id);
@@ -600,10 +662,12 @@ describe("what a device is shown", () => {
 		t.devices.claimPush(first.id);
 		t.approve(first.id, wrongFor(first.code), me);
 		t.devices.withdraw(first.challenge, "192.168.1.1", "lan");
+		// many addresses: one alone may start only a few a minute
 		for (let n = 0; n < 260; n += 1) {
 			clock.now += 1;
-			const asked = t.ask(2);
-			t.devices.withdraw(asked.challenge, "192.168.1.2", "lan");
+			const from = 2 + (n % 100);
+			const asked = t.ask(from);
+			t.devices.withdraw(asked.challenge, `192.168.1.${from}`, "lan");
 		}
 		const rows = t.db.select().from(loginRequest).all();
 		expect(rows.length).toBeLessThanOrEqual(202);

@@ -14,6 +14,7 @@ import {
 	type AnsweredBy,
 	APPROVAL_BUSY,
 	APPROVAL_PUSHES_PER_HOUR,
+	APPROVAL_TOO_SOON,
 	type ApprovalState,
 	type ApproveBrowserResult,
 	type BrowserAnswer,
@@ -29,7 +30,7 @@ import {
 	stillRuns,
 	TOO_MANY_WRONG_CODES,
 } from "@neo/shared";
-import { and, desc, eq, gt, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import { readPolicy } from "../access/policy.js";
 import type { Db } from "../db/open.js";
 import { loginDevice, loginRequest } from "../db/schema.js";
@@ -40,6 +41,9 @@ export const APPROVAL_MS = 2 * 60 * 1000;
 export const APPROVAL_DEVICES_MS = 5 * 60 * 1000;
 /** How many browsers wait at once, at most one per address. */
 const MAX_WAITING = 3;
+/** How often one address may start to wait within a minute, whether or not it gives the place up again. */
+const STARTS_A_MINUTE = 5;
+const MINUTE_MS = 60_000;
 const MAX_WRONG_CODES = 3;
 /** Wrong codes of all requests together that stop approving from devices for the rest of the hour. */
 const MAX_WRONG_CODES_AN_HOUR = 10;
@@ -107,6 +111,8 @@ export interface Requests {
 		state: ApprovalState;
 		via?: AtServer | "device";
 		approvedBy?: string;
+		/** The name the browser asked under: what was on screen when it was approved. */
+		deviceName?: string;
 		method?: Method;
 		passkeyId?: string;
 		withCode?: boolean;
@@ -356,27 +362,47 @@ export function createRequests(db: Db, now: () => number): Requests {
 			.all()
 			.filter((row) => waits(row, t) || pickedUpLater(row, t));
 
-	/** Says whether `ip` may wait too. A second one that asks marks those that do. Inside a transaction. */
+	/** Counted from the list itself, which is pruned: nothing else grows with the attempts. */
+	const tooOften = (t: number, ip: string): boolean =>
+		db
+			.select({ id: loginRequest.id })
+			.from(loginRequest)
+			.where(
+				and(
+					eq(loginRequest.ipHash, sha256(ip)),
+					gt(loginRequest.createdAt, t - MINUTE_MS),
+					lte(loginRequest.createdAt, t),
+				),
+			)
+			.all().length >= STARTS_A_MINUTE;
+
+	/**
+	 * Says whether `ip` may wait too, and if not, why. A second one that asks marks those that do, whatever the answer; one that
+	 * asks too often leaves no audit row. Inside a transaction.
+	 */
 	const admit = (
 		t: number,
 		ip: string,
 		detail: Record<string, unknown>,
-	): { room: boolean; others: boolean } => {
+	): { refusal: string | null; others: boolean } => {
 		sweep(t);
 		const taken = open(t);
 		const ipHash = sha256(ip);
 		const room =
 			taken.length < MAX_WAITING &&
 			!taken.some((row) => sameHash(row.ipHash, ipHash));
+		const soon = tooOften(t, ip);
 		if (taken.length > 0) {
 			for (const row of taken)
 				db.update(loginRequest)
 					.set({ contested: true })
 					.where(eq(loginRequest.id, row.id))
 					.run();
-			writeAudit(db, t, { action: "device.approval.contested", ip, detail });
+			if (!soon)
+				writeAudit(db, t, { action: "device.approval.contested", ip, detail });
 		}
-		return { room, others: taken.length > 0 };
+		const refusal = !room ? APPROVAL_BUSY : soon ? APPROVAL_TOO_SOON : null;
+		return { refusal, others: taken.length > 0 };
 	};
 
 	/** The list is short. What the hourly limits count stays for its hour, and what somebody answered is counted apart. */
@@ -415,9 +441,9 @@ export function createRequests(db: Db, now: () => number): Requests {
 				() => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)],
 			).join("");
 			const detail = detailOf(input);
-			const started = locked(() => {
-				const { room, others } = admit(t, ip, detail);
-				if (!room) return false;
+			const refusal = locked(() => {
+				const { refusal, others } = admit(t, ip, detail);
+				if (refusal) return refusal;
 				db.insert(loginRequest)
 					.values({
 						id,
@@ -439,10 +465,10 @@ export function createRequests(db: Db, now: () => number): Requests {
 					.run();
 				writeAudit(db, t, { action: "device.approval.started", ip, detail });
 				prune(t);
-				return true;
+				return null;
 			});
 			// thrown outside the transaction: the mark stays
-			if (!started) throw new NeoError("CONFLICT", APPROVAL_BUSY);
+			if (refusal) throw new NeoError("CONFLICT", refusal);
 			changed();
 			const row = byId(id);
 			if (row && offered(row))
@@ -452,18 +478,18 @@ export function createRequests(db: Db, now: () => number): Requests {
 
 		refuseWhenBusy(input) {
 			const t = now();
-			const room = locked(() => {
+			const refusal = locked(() => {
 				sweep(t);
 				const taken = open(t);
 				const ipHash = sha256(input.ip);
 				const free =
 					taken.length < MAX_WAITING &&
-					!taken.some((row) => sameHash(row.ipHash, ipHash));
+					!taken.some((row) => sameHash(row.ipHash, ipHash)) &&
+					!tooOften(t, input.ip);
 				// a browser that may still wait is marked when it starts to
-				if (!free) admit(t, input.ip, detailOf(input));
-				return free;
+				return free ? null : admit(t, input.ip, detailOf(input)).refusal;
 			});
-			if (!room) throw new NeoError("CONFLICT", APPROVAL_BUSY);
+			if (refusal) throw new NeoError("CONFLICT", refusal);
 		},
 
 		approvalState(challenge, ip, network) {
@@ -495,6 +521,7 @@ export function createRequests(db: Db, now: () => number): Requests {
 				return {
 					state: "approved",
 					via: row.answeredVia ?? row.via,
+					deviceName: row.deviceName,
 					...(row.answeredDeviceId !== null && {
 						approvedBy: row.answeredDeviceId,
 					}),
