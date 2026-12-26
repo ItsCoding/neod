@@ -101,9 +101,9 @@ test.describe("a second box that does not answer", () => {
 		await firstRunSetup(page, server);
 		await gotoApp(page, "/activity/use/box-00000b02?range=30");
 		const activity = appFrame(page, "activity");
-		await expect(activity.getByText("box-2 is offline")).toBeVisible(
-			FIRST_ROUND,
-		);
+		await expect(
+			activity.getByText("box-2 has been offline since"),
+		).toBeVisible(FIRST_ROUND);
 		await expect(activity.getByText("media-server").first()).toBeVisible();
 		await expectNoSidewaysScroll(page);
 	});
