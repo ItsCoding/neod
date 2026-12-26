@@ -233,6 +233,32 @@ describe.skipIf(skipRealHost)(
 			).rejects.toMatchObject({ code: "FORBIDDEN" });
 		}, 120_000);
 
+		it("reads its live values with the real drivers, in an answer far below the line limit", async () => {
+			const { connection } = makeConnection();
+			connection.start();
+			await until(connection, (s) => s.link === "online");
+			const reading = await connection.request("activity.read", {
+				facts: true,
+			});
+			expect(reading.host?.memory.total).toBeGreaterThan(0);
+			expect(reading.scopes?.available).toBe(true);
+			expect(reading.scopes?.scopes.length).toBeGreaterThan(0);
+			expect(reading.hardware?.threads.length).toBeGreaterThan(0);
+			expect(reading.facts?.mounts.length).toBeGreaterThan(0);
+			expect(reading.hardwareFacts?.threadCount).toBeGreaterThan(0);
+			// this box runs the agent only: no neo-helper for the power counters or the processes
+			expect(reading.power).toBeNull();
+			expect(reading.powerIssue).toBe("no-helper");
+			const listing = await connection.request("activity.tcp", {});
+			expect(listing.sockets.every((s) => !s.nas)).toBe(true);
+			await expect(
+				connection.request("activity.procs", { describe: [] }),
+			).rejects.toMatchObject({ code: "UNAVAILABLE" });
+			const bytes = Buffer.byteLength(JSON.stringify(reading));
+			console.log(`activity.read: ${bytes} bytes`);
+			expect(bytes).toBeLessThan(200_000);
+		}, 180_000);
+
 		it("the key only ever reaches the agent: a command of its own is not run", () => {
 			const files = join(work, "forced");
 			mkdirSync(files);

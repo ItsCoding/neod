@@ -1,5 +1,6 @@
 import type {
 	ContainerRecord,
+	ContainerSecurity,
 	HelperClient,
 	NfsTables,
 	TcpSockets,
@@ -73,6 +74,12 @@ export interface SamplerTimers {
 	clearTimeout(handle: unknown): void;
 }
 
+/** What the sampler reads of a container: its names, and whose network it uses. */
+export type SamplerContainer = Pick<
+	ContainerRecord,
+	"id" | "name" | "stack" | "project" | "service"
+> & { security?: Pick<ContainerSecurity, "networkMode"> | undefined };
+
 export interface SamplerDeps {
 	helper: Pick<HelperClient, "call">;
 	/** The wall clock: only what is shown and recorded as a time of day. */
@@ -82,11 +89,12 @@ export interface SamplerDeps {
 	timers?: SamplerTimers;
 	/** The shares neod has set up. */
 	shares: () => readonly MountName[];
-	nfsTables: () => Promise<NfsTables>;
+	/** Absent for a computer with no NAS part (a second box): no share counters are read or counted. */
+	nfsTables?: (() => Promise<NfsTables>) | undefined;
 	/** `ss`; absent: programs of the host get no network numbers. */
 	tcpSockets?: (nas: readonly string[]) => Promise<TcpSockets>;
 	/** Absent without the `docker` feature: a container keeps its id. */
-	containers?: () => Promise<readonly ContainerRecord[]>;
+	containers?: () => Promise<readonly SamplerContainer[]>;
 	/** `REMEMBER_MAX`, for a test. */
 	maxRemembered?: number;
 	/** Network rates by `container:<name>` and `vm:<name>`. */
@@ -134,7 +142,7 @@ export class ProcessSampler {
 	readonly #deps: SamplerDeps;
 	readonly #timers: SamplerTimers;
 	readonly #now: () => number;
-	readonly #windows = new RollingWindows();
+	#windows = new RollingWindows();
 	readonly #watchers = new Set<(state: OverviewState) => void>();
 	readonly #recorders = new Set<(tick: SamplerTick) => void>();
 
@@ -157,7 +165,9 @@ export class ProcessSampler {
 	#files: (FilesLook & { raw: ProcFilesResult; recorded: boolean }) | null =
 		null;
 	#probes: Probe[] = [];
-	readonly #sockets = new TcpLedger();
+	#sockets = new TcpLedger();
+	/** Goes up with `reset`. */
+	#epoch = 0;
 	/** `ss` failed the last time it was asked: said once, not at every look. */
 	#ssDown = false;
 
@@ -199,6 +209,32 @@ export class ProcessSampler {
 		this.#stopped = true;
 		this.#timers.clearTimeout(this.#timer);
 		this.#letGo();
+	}
+
+	/**
+	 * Forgets everything that was read, so that the next look counts from nothing (the computer was away). Who watches
+	 * goes on watching.
+	 */
+	reset(): void {
+		this.#windows = new RollingWindows();
+		this.#sockets = new TcpLedger();
+		this.#good = null;
+		this.#pending = [];
+		this.#readAt = null;
+		this.#statsAt = null;
+		this.#stats = new Map();
+		this.#groups = [];
+		this.#files = null;
+		this.#probes = [];
+		this.#known.clear();
+		this.#details.clear();
+		this.#asked.clear();
+		this.#names.clear();
+		this.#namesAt = Number.NEGATIVE_INFINITY;
+		this.#namesFor = new Set();
+		this.#latest = null;
+		// a look that is out when this happens brings nothing
+		this.#epoch += 1;
 	}
 
 	/** While anybody watches, the sampler looks every few seconds and keeps looking at who has files open. */
@@ -260,7 +296,9 @@ export class ProcessSampler {
 		// One time for the whole look, taken before anything is read: a slow answer moves the next look, not this one.
 		const at = this.#now();
 		const wall = this.#deps.clock();
-		const tables = await this.#deps.nfsTables().catch(() => null);
+		const epoch = this.#epoch;
+		const { nfsTables } = this.#deps;
+		const tables = nfsTables ? await nfsTables().catch(() => null) : undefined;
 		// Beside the helper, not before it: a slow `ss` must not move the look at the processes. The sockets have their
 		// own time: their counts are compared from one listing to the next.
 		const listedAt = this.#now();
@@ -275,7 +313,7 @@ export class ProcessSampler {
 			message = messageOf(error);
 		}
 		// stopped while the helper was out: what a listener would write to may be closing
-		if (this.#stopped) return;
+		if (this.#stopped || epoch !== this.#epoch) return;
 		const last = this.#good;
 		// The helper gave the look it gave before: nothing happened that could be counted.
 		if (sample && last && sample.monotonicMs === last.sample.monotonicMs) {
@@ -339,7 +377,7 @@ export class ProcessSampler {
 
 		let tcp: TcpEntry | null = null;
 		const listing = await listed;
-		if (this.#stopped) return;
+		if (this.#stopped || epoch !== this.#epoch) return;
 		if (sample && listing) {
 			tcp = await this.#countSockets(listing, listedAt, sample);
 			if (this.#stopped) return;
@@ -402,7 +440,9 @@ export class ProcessSampler {
 	}
 
 	/** The TCP sockets of the host's network, at every look: the history records what programs send and receive. */
-	async #listSockets(tables: NfsTables | null): Promise<TcpSockets | null> {
+	async #listSockets(
+		tables: NfsTables | null | undefined,
+	): Promise<TcpSockets | null> {
 		if (!this.#deps.tcpSockets) return null;
 		try {
 			const listing = await this.#deps.tcpSockets(

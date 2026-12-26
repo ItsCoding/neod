@@ -12,6 +12,7 @@ import {
 	type ACTIVITY_OPS,
 	BOX_ACTIVITY_LIMITS,
 	BOX_ACTIVITY_TEXT,
+	BOX_TCP_SOCKETS_MAX,
 	type BoxActivityReading,
 	BoxContainer,
 	BoxContainerStats,
@@ -27,6 +28,8 @@ import {
 	NeoError,
 	POWER_UNREADABLE_MESSAGE,
 	PowerReadResult,
+	type ProcSampleResult,
+	type ProcSocketsResult,
 } from "@neo/shared";
 import type { AgentHelper } from "./ops.js";
 import type { AgentHandlers } from "./session.js";
@@ -38,13 +41,15 @@ import type { AgentHandlers } from "./session.js";
 
 /** How long one part of a reading may take (the whole answer has 8 s). */
 const PART_TIMEOUT_MS = 5000;
+/** How long the helper gets for the process list: a little less than the answer may take. */
+const HELPER_TIMEOUT_MS = 11_000;
 /** A power source that will not answer soon is asked again this often, as the panel does on itself. */
 const POWER_RETRY_MS = 5 * 60_000;
 /** An answer is kept below this many bytes (a line is at most 1 MiB). */
 const ANSWER_MAX_BYTES = 900_000;
 
 export interface ActivityOpsDeps {
-	activity: Pick<ActivityDriver, "scopes" | "facts">;
+	activity: Pick<ActivityDriver, "scopes" | "facts" | "tcpSockets">;
 	metrics: MetricsDriver;
 	hardware: HardwareDriver;
 	/** Absent on a box without Docker. */
@@ -196,6 +201,40 @@ function fit(reading: BoxActivityReading): BoxActivityReading {
 	return out;
 }
 
+/**
+ * The process list, cleaned and cut to the line: of too many, the ones that used the most CPU time stay (a choice that
+ * does not change from one look to the next), and the list says that it is cut.
+ */
+function procsOf(sample: ProcSampleResult): ProcSampleResult {
+	const out: ProcSampleResult = {
+		...sample,
+		processes: sample.processes.map((p) => ({
+			...p,
+			name: clean(p.name, 64),
+		})),
+		details: sample.details.map((d) => ({
+			...d,
+			user: clean(d.user, 32),
+			command: clean(d.command, 200),
+			brief: clean(d.brief, 80),
+			scope: { ...d.scope, name: clean(d.scope.name, 100) },
+		})),
+	};
+	while (
+		out.processes.length > 0 &&
+		Buffer.byteLength(JSON.stringify(out)) > ANSWER_MAX_BYTES
+	) {
+		const keep = new Set(
+			[...out.processes]
+				.sort((a, b) => b.ticks - a.ticks || a.pid - b.pid)
+				.slice(0, Math.floor(out.processes.length * 0.8)),
+		);
+		out.processes = out.processes.filter((p) => keep.has(p));
+		out.truncated = true;
+	}
+	return out;
+}
+
 function powerIssueOf(error: unknown): BoxPowerIssue {
 	if (error instanceof NeoError) {
 		if (error.code === "INVALID") return "old";
@@ -220,7 +259,12 @@ export function createActivityHandlers(
 				"The live values are not available here",
 			);
 		};
-		return { "activity.read": none };
+		return {
+			"activity.read": none,
+			"activity.procs": none,
+			"activity.sockets": none,
+			"activity.tcp": none,
+		};
 	}
 	const partTimeoutMs = deps.partTimeoutMs ?? PART_TIMEOUT_MS;
 	const running = new Set<string>();
@@ -249,6 +293,35 @@ export function createActivityHandlers(
 			return await Promise.race([work, late]);
 		} finally {
 			clearTimeout(timer);
+		}
+	}
+
+	/** One question of a sort at a time: a second one while the first is still being read is refused. */
+	async function one<T>(name: string, read: () => Promise<T>): Promise<T> {
+		if (running.has(name))
+			throw new NeoError("UNAVAILABLE", "The box is still reading that");
+		running.add(name);
+		try {
+			return await read();
+		} finally {
+			running.delete(name);
+		}
+	}
+
+	/** An operation of the box's neo-helper; what it throws says nothing but its kind. */
+	async function ofHelper(op: string, args: unknown): Promise<unknown> {
+		const helper = deps?.helper;
+		if (!helper)
+			throw new NeoError("UNAVAILABLE", "This box has no neo-helper");
+		try {
+			return await helper.call(op, args, {
+				signal: AbortSignal.timeout(HELPER_TIMEOUT_MS),
+			});
+		} catch (error) {
+			// an older helper is told apart, so that the panel can say "update first"
+			if (error instanceof NeoError && error.code === "INVALID")
+				throw new NeoError("INVALID", "Unknown operation");
+			throw new NeoError("UNAVAILABLE", "The neo-helper did not answer");
 		}
 	}
 
@@ -298,6 +371,25 @@ export function createActivityHandlers(
 	}
 
 	return {
+		"activity.procs": async (args) =>
+			await one("procs", async () =>
+				procsOf((await ofHelper("proc.sample", args)) as ProcSampleResult),
+			),
+		"activity.sockets": async (args) =>
+			await one(
+				"sockets",
+				async () => (await ofHelper("proc.sockets", args)) as ProcSocketsResult,
+			),
+		"activity.tcp": async () =>
+			await one("tcp", async () => {
+				// no NAS addresses: the panel mounts no shares on a box
+				const listing = await deps.activity.tcpSockets([]);
+				return {
+					sockets: listing.sockets.slice(0, BOX_TCP_SOCKETS_MAX),
+					truncated:
+						listing.truncated || listing.sockets.length > BOX_TCP_SOCKETS_MAX,
+				};
+			}),
 		async "activity.read"({ facts }) {
 			const at = deps.now();
 			const monotonicMs = deps.monotonic();

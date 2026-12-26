@@ -3607,6 +3607,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					db: deps.db,
 					boxes: boxSource,
 					clock: deps.clock,
+					processes: {},
 					onError: failed("reading a box failed"),
 				})
 			: undefined;

@@ -1,8 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
 	BOX_ACTIVITY_LIMITS,
+	BOX_TCP_SOCKETS_MAX,
 	BoxActivityArgs,
 	BoxActivityReading,
+	BoxProcSample,
+	BoxTcpSockets,
 } from "./box-activity.js";
 
 const reading = (): BoxActivityReading => ({
@@ -128,5 +131,47 @@ describe("BoxActivityReading", () => {
 			BoxActivityArgs.safeParse({ facts: true, path: "/etc" }).success,
 		).toBe(false);
 		expect(BoxActivityArgs.safeParse({}).success).toBe(false);
+	});
+});
+
+describe("the processes of a box", () => {
+	const sample = (command: string) => ({
+		sampledAt: 1,
+		monotonicMs: 1,
+		cpuCount: 1,
+		memTotalBytes: 1,
+		totalProcesses: 1,
+		truncated: false,
+		processes: [],
+		details: [
+			{
+				pid: 1,
+				startTime: 1,
+				user: "root",
+				command,
+				brief: "a",
+				scope: { kind: "host" as const, name: "host" },
+			},
+		],
+	});
+
+	test("a command with control characters or one that is too long is refused", () => {
+		expect(BoxProcSample.safeParse(sample("rsync /srv")).success).toBe(true);
+		expect(BoxProcSample.safeParse(sample("a\u001b[2J")).success).toBe(false);
+		expect(BoxProcSample.safeParse(sample("a".repeat(201))).success).toBe(
+			false,
+		);
+	});
+
+	test("more sockets than the limit are refused", () => {
+		const sockets = Array.from({ length: BOX_TCP_SOCKETS_MAX + 1 }, () => ({
+			inode: 1,
+			sent: 1,
+			received: 1,
+			nas: false,
+		}));
+		expect(BoxTcpSockets.safeParse({ sockets, truncated: true }).success).toBe(
+			false,
+		);
 	});
 });

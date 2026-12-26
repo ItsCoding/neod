@@ -2,6 +2,17 @@ import { z } from "zod";
 import { ContainerState } from "./docker.js";
 import { PowerReadResult } from "./hardware.js";
 import { MachineState } from "./machines.js";
+import {
+	PROC_DESCRIBE_MAX,
+	PROC_SAMPLE_MAX,
+	ProcCounters,
+	ProcDetails,
+	ProcessScope,
+	ProcSampleArgs,
+	ProcSampleResult,
+	ProcSocketsArgs,
+	ProcSocketsResult,
+} from "./processes.js";
 
 // The live values of a second box (the Activity app): one request on the open control session, `activity.read`, that the panel
 // sends at the pace of its own rounds. The box reads with the very drivers the panel uses on itself and answers with their raw
@@ -331,6 +342,46 @@ export const BoxActivityReading = z.object({
 });
 export type BoxActivityReading = z.infer<typeof BoxActivityReading>;
 
+// ---- the box's processes (Activity > Processes) ----
+//
+// The box's own helper reads them and takes secrets out of command lines before anything leaves the box, exactly as this
+// server's helper does for this server.
+
+/** The sockets of one listing: more than this and the listing is cut and says so. */
+export const BOX_TCP_SOCKETS_MAX = 4096;
+
+/** `ProcSampleResult` from another computer: no control characters in any of its texts. */
+export const BoxProcSample = ProcSampleResult.extend({
+	processes: z
+		.array(ProcCounters.extend({ name: Text(64) }))
+		.max(PROC_SAMPLE_MAX),
+	details: z
+		.array(
+			ProcDetails.extend({
+				user: Text(32),
+				command: Text(200),
+				brief: Text(80),
+				scope: ProcessScope.extend({ name: Text(100) }),
+			}),
+		)
+		.max(PROC_DESCRIBE_MAX),
+});
+
+export const BoxTcpSockets = z.object({
+	sockets: z
+		.array(
+			z.object({
+				inode: Int.max(0xffff_ffff),
+				sent: Int,
+				received: Int,
+				nas: z.boolean(),
+			}),
+		)
+		.max(BOX_TCP_SOCKETS_MAX),
+	truncated: z.boolean(),
+});
+export type BoxTcpSockets = z.infer<typeof BoxTcpSockets>;
+
 /** How long the panel waits for one reading. */
 export const BOX_ACTIVITY_TIMEOUT_MS = 8000;
 
@@ -339,6 +390,21 @@ export const ACTIVITY_OPS = {
 	"activity.read": {
 		args: BoxActivityArgs,
 		result: BoxActivityReading,
+		timeoutMs: BOX_ACTIVITY_TIMEOUT_MS,
+	},
+	"activity.procs": {
+		args: ProcSampleArgs,
+		result: BoxProcSample,
+		timeoutMs: 12_000,
+	},
+	"activity.sockets": {
+		args: ProcSocketsArgs,
+		result: ProcSocketsResult,
+		timeoutMs: BOX_ACTIVITY_TIMEOUT_MS,
+	},
+	"activity.tcp": {
+		args: z.strictObject({}),
+		result: BoxTcpSockets,
 		timeoutMs: BOX_ACTIVITY_TIMEOUT_MS,
 	},
 } as const;

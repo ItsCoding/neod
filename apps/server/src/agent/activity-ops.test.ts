@@ -320,6 +320,7 @@ describe("activity.read", () => {
 		const box = await boxWith({
 			...deps,
 			activity: {
+				...deps.activity,
 				scopes: async () => ({
 					available: true,
 					reason: null,
@@ -367,5 +368,138 @@ describe("activity.read", () => {
 	test("a box without these sources says the values are not available", async () => {
 		const box = await boxWith(undefined);
 		await expect(read(box)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+});
+
+/** A process as the helper gives it. */
+const counters = (pid: number, name = `p${pid}`) => ({
+	pid,
+	startTime: pid,
+	ppid: 1,
+	name,
+	ticks: pid,
+	rssBytes: 1000,
+	kernel: false,
+	faults: 0,
+	childFaults: 0,
+	ended: false,
+	io: { readBytes: 1, writeBytes: 1 },
+});
+const sample = (processes: ReturnType<typeof counters>[]) => ({
+	sampledAt: 1,
+	monotonicMs: 1,
+	cpuCount: 4,
+	memTotalBytes: 1,
+	totalProcesses: processes.length,
+	truncated: false,
+	processes,
+	details: [],
+});
+
+describe("the processes of a box", () => {
+	test("are what its own helper gives, asked for the ones to describe", async () => {
+		const asked: [string, unknown][] = [];
+		const helper: AgentHelper = {
+			async call(op, args) {
+				asked.push([op, args]);
+				return op === "proc.sample"
+					? sample([counters(10)])
+					: { found: [{ inode: 5, pid: 10, startTime: 10 }], truncated: false };
+			},
+		};
+		const box = await boxWith(mockDeps({ helper }));
+		await expect(
+			box.connection.request("activity.procs", { describe: [10] }),
+		).resolves.toEqual(sample([counters(10)]));
+		await expect(
+			box.connection.request("activity.sockets", { inodes: [5] }),
+		).resolves.toEqual({
+			found: [{ inode: 5, pid: 10, startTime: 10 }],
+			truncated: false,
+		});
+		expect(asked).toEqual([
+			["proc.sample", { describe: [10] }],
+			["proc.sockets", { inodes: [5] }],
+		]);
+	});
+
+	test("are cut to the line, keeping the ones that used the most, and say so", async () => {
+		const many = Array.from({ length: 12_000 }, (_, i) => counters(i + 1));
+		const { helper } = helperSaying(() => sample(many));
+		const box = await boxWith(mockDeps({ helper }));
+		const got = await box.connection.request("activity.procs", {
+			describe: [],
+		});
+		expect(got.truncated).toBe(true);
+		expect(got.totalProcesses).toBe(12_000);
+		expect(got.processes.length).toBeGreaterThan(1000);
+		expect(got.processes.at(-1)?.pid).toBe(12_000);
+		expect(Buffer.byteLength(JSON.stringify(got))).toBeLessThan(900_000);
+	});
+
+	test("odd characters in a name do not cost the whole list", async () => {
+		const { helper } = helperSaying(() => sample([counters(3, "a\u001bb")]));
+		const box = await boxWith(mockDeps({ helper }));
+		const got = await box.connection.request("activity.procs", {
+			describe: [],
+		});
+		expect(got.processes[0]?.name).toBe("a?b");
+	});
+
+	test("an older helper is told apart; what else goes wrong is not repeated", async () => {
+		let error: Error = new NeoError("INVALID", "Unknown operation");
+		const { helper } = helperSaying(() => {
+			throw error;
+		});
+		const box = await boxWith(mockDeps({ helper }));
+		const ask = () =>
+			box.connection.request("activity.procs", { describe: [] });
+		await expect(ask()).rejects.toMatchObject({ code: "INVALID" });
+		error = new Error("/proc/812/cmdline: postgres --password=hunter2");
+		const failed = await ask().catch((e: Error) => e);
+		expect((failed as Error).message).not.toMatch(/hunter2|cmdline/);
+	});
+
+	test("the sockets of the box's network, with no NAS among them, cut when there are too many", async () => {
+		const asked: (readonly string[])[] = [];
+		const deps = mockDeps();
+		const box = await boxWith({
+			...deps,
+			activity: {
+				...deps.activity,
+				tcpSockets: async (nas) => {
+					asked.push(nas);
+					return {
+						sockets: Array.from({ length: 5000 }, (_, inode) => ({
+							inode,
+							sent: 1,
+							received: 2,
+							nas: false,
+						})),
+						truncated: false,
+					};
+				},
+			},
+		});
+		const got = await box.connection.request("activity.tcp", {});
+		expect(got.sockets).toHaveLength(4096);
+		expect(got.truncated).toBe(true);
+		expect(asked).toEqual([[]]);
+	});
+
+	test("a list that is still being read is not started again", async () => {
+		let calls = 0;
+		const helper: AgentHelper = {
+			call() {
+				calls += 1;
+				return new Promise(() => {});
+			},
+		};
+		const box = await boxWith(mockDeps({ helper }));
+		const ask = () =>
+			box.connection.request("activity.procs", { describe: [] });
+		void ask().catch(() => {});
+		await expect(ask()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(calls).toBe(1);
 	});
 });

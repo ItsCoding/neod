@@ -1,7 +1,13 @@
-import { PROCESS_HISTORY_KEEP_MS, PROCESS_HISTORY_ROWS_MAX } from "@neo/shared";
-import { gt, lt, or, sql } from "drizzle-orm";
+import {
+	type BoxId,
+	PROCESS_HISTORY_KEEP_MS,
+	PROCESS_HISTORY_ROWS_MAX,
+} from "@neo/shared";
+import { and, eq, gt, lt, or, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
+	processBoxMinute,
+	processBoxRecorded,
 	processMinute,
 	processRecorded,
 	shareMinute,
@@ -14,6 +20,9 @@ import { chunked, isBusy, writeWithoutWaiting } from "../tiers.js";
  *
  * File names and command lines are in the rows: an error handed out says the SQLite code and nothing else (drizzle's own
  * errors quote the values).
+ *
+ * A second box has tables of its own, with the box in every row and no share counters: a store is made for this server or
+ * for one box.
  */
 
 export type ShareRow = Omit<typeof shareMinute.$inferInsert, "minute">;
@@ -36,6 +45,8 @@ export interface HistoryStoreOptions {
 	onError?: (error: unknown) => void;
 	/** Rows of users kept in all (a test uses a small one). */
 	rowMax?: number;
+	/** The second box whose history this is; without it, this server's. */
+	box?: BoxId | undefined;
 }
 
 type Coded = { code?: unknown; cause?: { code?: unknown } } | null;
@@ -77,16 +88,41 @@ export class PruneClock {
 	}
 }
 
+/** Prunes the history of every box that has one: a box that is away records nothing, so nothing else would. */
+export function pruneBoxHistories(
+	options: Omit<HistoryStoreOptions, "box">,
+	now: number,
+	trust: { ahead: boolean },
+): void {
+	const boxes = options.db
+		.selectDistinct({ box: processBoxRecorded.box })
+		.from(processBoxRecorded)
+		.all();
+	for (const { box } of boxes)
+		new HistoryStore({ ...options, box: box as BoxId }).prune(now, trust);
+}
+
 export class HistoryStore {
 	readonly #db: Db;
 	readonly #onError: (error: unknown) => void;
 	readonly #rowMax: number;
+	readonly #box: BoxId | undefined;
+	/** `process_recorded` and `process_minute`, or the box's tables: the same columns and the box beside them. */
+	readonly #recorded: typeof processRecorded;
+	readonly #users: typeof processMinute;
 	#skipped = 0;
 
 	constructor(options: HistoryStoreOptions) {
 		this.#db = options.db;
 		this.#onError = options.onError ?? ((error) => console.error(error));
 		this.#rowMax = options.rowMax ?? PROCESS_HISTORY_ROWS_MAX;
+		this.#box = options.box;
+		this.#recorded = (
+			options.box ? processBoxRecorded : processRecorded
+		) as typeof processRecorded;
+		this.#users = (
+			options.box ? processBoxMinute : processMinute
+		) as typeof processMinute;
 	}
 
 	/** Minutes that are not in the history: the database was busy or full, or the minute was there already. */
@@ -97,23 +133,33 @@ export class HistoryStore {
 	write(record: MinuteRecord): void {
 		const { shares, users, ...recorded } = record;
 		const { minute } = recorded;
+		const box = this.#box;
+		// a box has no share counters, and its table no column for them
+		const { shareSeconds, ...measured } = recorded;
+		const own = box ? { ...measured, box } : recorded;
 		this.#change(
 			() => {
 				const added = this.#db.transaction(
 					(tx) => {
 						const { changes } = tx
-							.insert(processRecorded)
-							.values(recorded)
+							.insert(this.#recorded)
+							.values(own as typeof processRecorded.$inferInsert)
 							.onConflictDoNothing()
 							.run();
 						if (changes === 0) return false;
-						for (const slice of chunked(shares, 50))
+						for (const slice of chunked(box ? [] : shares, 50))
 							tx.insert(shareMinute)
 								.values(slice.map((row) => ({ ...row, minute })))
 								.run();
 						for (const slice of chunked(users, 50))
-							tx.insert(processMinute)
-								.values(slice.map((row) => ({ ...row, minute })))
+							tx.insert(this.#users)
+								.values(
+									slice.map((row) => ({
+										...row,
+										minute,
+										...(box ? { box } : {}),
+									})),
+								)
 								.run();
 						return true;
 					},
@@ -134,43 +180,54 @@ export class HistoryStore {
 	prune(now: number, { ahead = false } = {}): void {
 		const until = ahead ? now + AHEAD_MS : Number.MAX_SAFE_INTEGER;
 		const since = now - PROCESS_HISTORY_KEEP_MS;
+		const recorded = this.#recorded;
+		const users = this.#users;
+		const box = this.#box;
+		const myRecorded = box ? eq(processBoxRecorded.box, box) : undefined;
+		const myUsers = box ? eq(processBoxMinute.box, box) : undefined;
 		this.#change(
 			() => {
 				this.#db.transaction(
 					(tx) => {
-						tx.delete(processRecorded)
+						tx.delete(recorded)
 							.where(
-								or(
-									lt(processRecorded.minute, since),
-									gt(processRecorded.minute, until),
+								and(
+									myRecorded,
+									or(lt(recorded.minute, since), gt(recorded.minute, until)),
 								),
 							)
 							.run();
-						tx.delete(shareMinute)
+						if (!box)
+							tx.delete(shareMinute)
+								.where(
+									or(
+										lt(shareMinute.minute, since),
+										gt(shareMinute.minute, until),
+									),
+								)
+								.run();
+						tx.delete(users)
 							.where(
-								or(
-									lt(shareMinute.minute, since),
-									gt(shareMinute.minute, until),
-								),
-							)
-							.run();
-						tx.delete(processMinute)
-							.where(
-								or(
-									lt(processMinute.minute, since),
-									gt(processMinute.minute, until),
+								and(
+									myUsers,
+									or(lt(users.minute, since), gt(users.minute, until)),
 								),
 							)
 							.run();
 						const rows =
-							tx.select({ n: sql<number>`count(*)` }).from(processMinute).get()
-								?.n ?? 0;
-						if (rows > this.#rowMax)
-							tx.delete(processMinute)
+							tx
+								.select({ n: sql<number>`count(*)` })
+								.from(users)
+								.where(myUsers)
+								.get()?.n ?? 0;
+						if (rows > this.#rowMax) {
+							const only = myUsers ? sql`where ${myUsers}` : sql``;
+							tx.delete(users)
 								.where(
-									sql`rowid in (select rowid from ${processMinute} order by ${processMinute.minute}, rowid limit ${rows - this.#rowMax})`,
+									sql`rowid in (select rowid from ${users} ${only} order by ${users.minute}, rowid limit ${rows - this.#rowMax})`,
 								)
 								.run();
+						}
 					},
 					{ behavior: "immediate" },
 				);

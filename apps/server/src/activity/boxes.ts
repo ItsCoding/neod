@@ -1,4 +1,8 @@
-import { createRemoteActivity, type RemoteActivity } from "@neo/host";
+import {
+	createRemoteActivity,
+	type RemoteActivity,
+	type TcpSockets,
+} from "@neo/host";
 import {
 	type ActivityBoxState,
 	type ActivityBoxView,
@@ -6,6 +10,8 @@ import {
 	type BoxId,
 	compareRelease,
 	NeoError,
+	type ProcSampleResult,
+	type ProcSocketsResult,
 } from "@neo/shared";
 import type { BoxService } from "../boxes/service.js";
 import type { Db } from "../db/open.js";
@@ -18,6 +24,14 @@ import type { Timers } from "../metrics/service.js";
 import { ActivityCollector } from "./collector.js";
 import { HardwareCollector } from "./hardware.js";
 import { MetricStore } from "./metric-store.js";
+import {
+	HistoryStore,
+	PruneClock,
+	pruneBoxHistories,
+} from "./procs/history-store.js";
+import { ProcessOverview } from "./procs/overview.js";
+import { ProcessRecorder } from "./procs/recorder.js";
+import { ProcessSampler, type SamplerTimers } from "./procs/sampler.js";
 import { ActivityService } from "./service.js";
 import { ActivityStore, forgetBoxActivity } from "./store.js";
 
@@ -28,6 +42,9 @@ import { ActivityStore, forgetBoxActivity } from "./store.js";
 //
 // A box that is away is not asked and nothing is stored for it: the history has a hole. What a box sends is checked by
 // the connection (`BoxActivityReading`); an answer that does not fit is as good as none.
+//
+// Its processes are followed by the very sampler and recorder this server uses on itself, fed with what the box's helper
+// says, and recorded into the box's tables. A box has no NAS part: the panel mounts no shares there.
 
 /** The System tab's facts are asked of a box this often. */
 const FACTS_MS = 30_000;
@@ -36,6 +53,8 @@ const FACTS_MS = 30_000;
  * over the hole would be an average nobody measured.
  */
 export const BOX_SILENCE_MS = 90_000;
+/** Old process history of the boxes is removed this often, whether a box is there or not. */
+const PRUNE_MS = 3_600_000;
 
 export interface BoxActivityDeps {
 	db: Db;
@@ -43,6 +62,13 @@ export interface BoxActivityDeps {
 	/** The panel's clock: what saved rows and "since" carry. */
 	clock: () => number;
 	timers?: Timers | undefined;
+	/** Also follow the processes of the boxes; with it, the sampler's own timers and clock (tests). */
+	processes?:
+		| {
+				timers?: SamplerTimers | undefined;
+				monotonic?: (() => number) | undefined;
+		  }
+		| undefined;
 	onError(error: unknown): void;
 }
 
@@ -65,6 +91,7 @@ interface Entry {
 	/** The box said it does not know the question. */
 	unknown: boolean;
 	removed: boolean;
+	processes: { sampler: ProcessSampler; overview: ProcessOverview } | null;
 }
 
 /**
@@ -96,6 +123,8 @@ export class BoxActivity {
 	readonly #entries = new Map<string, Entry>();
 	#off: (() => void) | undefined;
 	#started = false;
+	#pruner: NodeJS.Timeout | undefined;
+	readonly #pruneClock = new PruneClock();
 
 	constructor(deps: BoxActivityDeps) {
 		this.#deps = deps;
@@ -106,15 +135,19 @@ export class BoxActivity {
 		this.#started = true;
 		forgetRemovedBoxes(this.#deps);
 		this.boxesChanged();
-		for (const entry of this.#entries.values()) entry.service.start();
+		for (const entry of this.#entries.values()) this.#run(entry);
 		this.#off = this.#deps.boxes.onChange(() => this.boxesChanged());
+		this.#prune();
+		this.#pruner = setInterval(() => this.#prune(), PRUNE_MS);
+		this.#pruner.unref();
 	}
 
 	stop(): void {
 		this.#started = false;
 		this.#off?.();
 		this.#off = undefined;
-		for (const entry of this.#entries.values()) entry.service.stop();
+		clearInterval(this.#pruner);
+		for (const entry of this.#entries.values()) this.#halt(entry);
 	}
 
 	/** A box was added, removed, or its connection changed. */
@@ -125,13 +158,13 @@ export class BoxActivity {
 			if (!entry) {
 				const made = this.#make(view.id);
 				this.#entries.set(view.id, made);
-				if (this.#started) made.service.start();
+				if (this.#started) this.#run(made);
 			} else if (view.link !== "online") this.#lose(entry);
 		}
 		for (const [id, entry] of this.#entries) {
 			if (boxes.some((b) => b.id === id)) continue;
 			entry.removed = true;
-			entry.service.stop();
+			this.#halt(entry);
 			this.#entries.delete(id);
 			try {
 				forgetBoxActivity(this.#deps.db, id);
@@ -144,6 +177,13 @@ export class BoxActivity {
 	/** The Activity service of a box; NOT_FOUND for a box there is not. */
 	for(box: BoxId): ActivityService {
 		return this.#entry(box).service;
+	}
+
+	/** The process overview of a box; NOT_FOUND for a box there is not. */
+	processes(box: BoxId): ProcessOverview {
+		const { processes } = this.#entry(box);
+		if (!processes) throw new NeoError("NOT_FOUND", "Not found");
+		return processes.overview;
 	}
 
 	/** Whether a box's numbers are current, and since when they are not. */
@@ -177,6 +217,27 @@ export class BoxActivity {
 		return this.#deps.clock() - heard > BOX_SILENCE_MS
 			? { ...base, state: "away", since: lastAt ?? view.since }
 			: { ...base, state: "live", since: null };
+	}
+
+	#run(entry: Entry): void {
+		entry.service.start();
+		entry.processes?.overview.start();
+	}
+
+	#halt(entry: Entry): void {
+		entry.service.stop();
+		entry.processes?.overview.stop();
+	}
+
+	#prune(): void {
+		const now = this.#deps.clock();
+		const may = this.#pruneClock.check(now, performance.now());
+		if (!may) return;
+		try {
+			pruneBoxHistories({ db: this.#deps.db }, may.now, may);
+		} catch {
+			this.#deps.onError(new Error("the history of a box was not pruned"));
+		}
 	}
 
 	#entry(box: BoxId): Entry {
@@ -218,6 +279,7 @@ export class BoxActivity {
 			lost: true,
 			unknown: false,
 			removed: false,
+			processes: null,
 			service: new ActivityService({
 				collector,
 				store,
@@ -227,15 +289,109 @@ export class BoxActivity {
 				beforeRound: () => this.#read(entry),
 				clock,
 				timers,
-				onError,
+				// a round without the box's facts is a box that did not send them, not a fault of this server
+				onError: (error) => {
+					if (!(error instanceof NeoError)) onError(error);
+				},
 			}),
 		};
+		if (this.#deps.processes) entry.processes = this.#processes(entry);
 		return entry;
+	}
+
+	/** The sampler and recorder of this server, over what the box says about its processes. */
+	#processes(entry: Entry): NonNullable<Entry["processes"]> {
+		const { db, clock, processes, onError } = this.#deps;
+		const { id, service, remote } = entry;
+		const report = (error: unknown) => {
+			if (!(error instanceof NeoError)) onError(error);
+		};
+		const sampler = new ProcessSampler({
+			helper: {
+				call: async (op: string, args: unknown) =>
+					(await this.#askProcesses(id, op, args)) as never,
+			},
+			clock,
+			monotonic: processes?.monotonic,
+			timers: processes?.timers,
+			onError: report,
+			shares: () => [],
+			tcpSockets: async () =>
+				(await this.#askProcesses(id, "tcp", {})) as TcpSockets,
+			containers: () => remote.docker.containers(),
+			appNetwork: () => {
+				const networks = new Map<string, { rxBps: number; txBps: number }>();
+				for (const row of service.snapshot()?.rows ?? []) {
+					const net = { rxBps: row.netRxBps, txBps: row.netTxBps };
+					if (row.kind === "container")
+						networks.set(`container:${row.key}`, net);
+					else if (row.kind === "vm") networks.set(`vm:${row.name}`, net);
+				}
+				return networks;
+			},
+			followNetwork: () => service.subscribe(() => {}),
+		});
+		const recorder = new ProcessRecorder({
+			store: new HistoryStore({ db, box: id, onError }),
+			diskBps: () => {
+				const host = service.snapshot()?.rows.find((r) => r.kind === "host");
+				return host ? host.ioReadBps + host.ioWriteBps : 0;
+			},
+			onError,
+		});
+		sampler.onTick((tick) => recorder.record(tick));
+		return {
+			sampler,
+			overview: new ProcessOverview({ sampler, timers: processes?.timers }),
+		};
+	}
+
+	/**
+	 * One question of the box's sampler. What a box says when it refuses is never passed on: the sentences here are this
+	 * server's.
+	 */
+	async #askProcesses(
+		box: BoxId,
+		op: string,
+		args: unknown,
+	): Promise<ProcSampleResult | ProcSocketsResult | TcpSockets> {
+		const view = this.#deps.boxes.list().find((b) => b.id === box);
+		const name = view?.name ?? "The box";
+		if (view?.link !== "online")
+			throw new NeoError(
+				"UNAVAILABLE",
+				view?.link === "mismatch"
+					? `Update ${name} to see its processes`
+					: `${name} is away`,
+			);
+		try {
+			const connection = this.#deps.boxes.connection(box);
+			if (op === "proc.sample")
+				return await connection.request(
+					"activity.procs",
+					args as { describe: number[] },
+				);
+			if (op === "proc.sockets")
+				return await connection.request(
+					"activity.sockets",
+					args as { inodes: number[] },
+				);
+			return await connection.request("activity.tcp", {});
+		} catch (error) {
+			throw new NeoError(
+				"UNAVAILABLE",
+				error instanceof NeoError && error.code === "INVALID"
+					? `Update ${name} to see its processes`
+					: `The processes of ${name} could not be read`,
+			);
+		}
 	}
 
 	/** The box is not there: what is added up is written as it is, and nothing old is shown as current. */
 	#lose(entry: Entry): void {
 		entry.unknown = false;
+		// the processes are followed also while no reading came: what they were counted from goes with the box
+		entry.processes?.sampler.reset();
 		if (entry.lost) return;
 		entry.lost = true;
 		entry.store.interrupt();

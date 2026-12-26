@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PROCESS_HISTORY_KEEP_MS } from "@neo/shared";
+import { type BoxId, PROCESS_HISTORY_KEEP_MS } from "@neo/shared";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
@@ -10,6 +10,7 @@ import {
 	HistoryStore,
 	type MinuteRecord,
 	PruneClock,
+	pruneBoxHistories,
 } from "./history-store.js";
 
 const MINUTE = 60_000;
@@ -242,5 +243,52 @@ describe("PruneClock", () => {
 			now: T0 - 2 * H,
 			ahead: false,
 		});
+	});
+});
+
+describe("the history of a second box", () => {
+	const A = "box-0000000a" as BoxId;
+	const B = "box-0000000b" as BoxId;
+
+	it("is written into the box's tables, without shares, and a minute once per box", () => {
+		const { db, store, errors, count } = open();
+		const a = new HistoryStore({ db, box: A });
+		store.write(record(T));
+		a.write(record(T));
+		a.write(record(T));
+		new HistoryStore({ db, box: B }).write(record(T));
+		expect(errors).toEqual([]);
+		expect(a.skippedMinutes).toBe(1);
+		expect(count("process_box_recorded")).toBe(2);
+		expect(count("process_box_minute")).toBe(2 * record(T).users.length);
+		expect(count("process_recorded")).toBe(1);
+		expect(count("share_minute")).toBe(1);
+	});
+
+	it("is pruned and capped box by box", () => {
+		const { db, store, rows, count } = open();
+		const a = new HistoryStore({ db, box: A, rowMax: 2 });
+		const b = new HistoryStore({ db, box: B });
+		for (let i = 0; i < 4; i += 1) {
+			store.write(record(T + i * MINUTE, `own${i}`));
+			a.write(record(T + i * MINUTE, `a${i}`));
+			b.write(record(T + i * MINUTE, `b${i}`));
+		}
+		a.prune(T + 5 * MINUTE);
+		expect(
+			rows("select program from process_box_minute where box like '%a'"),
+		).toEqual([{ program: "a2" }, { program: "a3" }]);
+		expect(count("process_box_minute")).toBe(6);
+		// a week later everything of B is old; this server's rows and A's are theirs to prune
+		b.prune(T + PROCESS_HISTORY_KEEP_MS + 10 * MINUTE);
+		expect(count("process_box_minute")).toBe(2);
+		expect(count("process_minute")).toBe(4);
+		expect(count("share_minute")).toBe(4);
+		pruneBoxHistories({ db }, T + PROCESS_HISTORY_KEEP_MS + 10 * MINUTE, {
+			ahead: false,
+		});
+		expect(count("process_box_minute")).toBe(0);
+		expect(count("process_box_recorded")).toBe(0);
+		expect(count("process_minute")).toBe(4);
 	});
 });

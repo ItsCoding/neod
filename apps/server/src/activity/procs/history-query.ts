@@ -53,13 +53,37 @@ function minutesOf({ from, to }: { from: number; to: number }, now: number) {
 	return { start, end, since: Math.max(start, now - PROCESS_HISTORY_KEEP_MS) };
 }
 
-const all = <T>(db: Db, sql: string, ...args: unknown[]): T[] =>
-	db.$client.prepare(sql).all(...args) as T[];
+/** Whose history is read: this server's, or a second box's. */
+interface Source {
+	db: Db;
+	box: string | undefined;
+}
+
+/**
+ * For a box, the tables a statement names stand for the box's rows of its own tables: the statements are the same for
+ * both, and a box, which has no share counters, has no share minutes. The box is bound like every other value.
+ */
+const OF_BOX = `with process_recorded as (select minute, seconds, 0 as share_seconds, process_seconds, processes_partial, disk_bytes from process_box_recorded where box = ?),
+share_minute as (select 0 as minute, '' as share, 0 as read_bytes, 0 as write_bytes, 0 as data_ops, 0 as list_ops, 0 as check_ops, 0 as neod_checks, '' as named, 0 as partial where 0),
+process_minute as (select minute, app_kind, app, service, program, processes, command, read_bytes, write_bytes, net_rx_bytes, net_tx_bytes, cpu_ms, nas from process_box_minute where box = ?)
+`;
+
+const prepared = ({ db, box }: Source, sql: string) => ({
+	statement: db.$client.prepare(box === undefined ? sql : OF_BOX + sql),
+	first: box === undefined ? [] : [box, box],
+});
+
+const all = <T>(source: Source, sql: string, ...args: unknown[]): T[] => {
+	const { statement, first } = prepared(source, sql);
+	return statement.all(...first, ...args) as T[];
+};
 
 /** Lets the event loop run: terminals, live views and health checks are answered between two statements. */
 const giveWay = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 export interface HistoryReadOptions {
+	/** The second box whose history is read; without it, this server's. */
+	box?: string | undefined;
 	/** Ends the reading with CONFLICT at its next pause. */
 	signal?: AbortSignal;
 	/** For a test. */
@@ -82,6 +106,7 @@ export async function historyTimeline(
 	now: number,
 	options: HistoryReadOptions = {},
 ): Promise<ProcessTimeline> {
+	const source: Source = { db, box: options.box };
 	const { start, end, since } = minutesOf(input, now);
 	const stepMs = input.step * MINUTE_MS;
 	const bars: HistoryBar[] = [];
@@ -116,7 +141,7 @@ export async function historyTimeline(
 			partialMinutes: number;
 			disk: number;
 		}>(
-			db,
+			source,
 			`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(share_seconds) as shareSeconds, sum(process_seconds) as processSeconds, sum(processes_partial) as partialMinutes, sum(disk_bytes) as disk from process_recorded ${inSlice} group by bar`,
 			start,
 			stepMs,
@@ -133,7 +158,7 @@ export async function historyTimeline(
 			bar.diskBytes = row.disk;
 		}
 		for (const row of all<{ bar: number } & HistoryBar["shares"][number]>(
-			db,
+			source,
 			`select ${inBar}, share,
 				sum(case when named <> 'nobody' then read_bytes + write_bytes else 0 end) as namedBytes,
 				sum(case when named = 'nobody' and not partial then read_bytes + write_bytes else 0 end) as unnamedBytes,
@@ -156,7 +181,7 @@ export async function historyTimeline(
 	}
 
 	const first = all<{ first: number | null }>(
-		db,
+		source,
 		"select min(minute) as first from process_recorded where minute >= ?",
 		now - PROCESS_HISTORY_KEEP_MS,
 	)[0]?.first;
@@ -229,8 +254,13 @@ interface Sums {
 const byProgram = "group by app_kind, app, service, program";
 
 /** One statement each, over the minutes of one slice; slices come oldest first. */
-const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
-	function addRecorded(db, from, to, sums) {
+const STEPS: ((
+	source: Source,
+	from: number,
+	to: number,
+	sums: Sums,
+) => void)[] = [
+	function addRecorded(source, from, to, sums) {
 		const [row] = all<{
 			minutes: number;
 			seconds: number;
@@ -238,7 +268,7 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 			processSeconds: number;
 			partialMinutes: number;
 		}>(
-			db,
+			source,
 			`select count(*) as minutes, total(seconds) as seconds, total(share_seconds) as shareSeconds, total(process_seconds) as processSeconds, total(processes_partial) as partialMinutes from process_recorded ${inSlice}`,
 			from,
 			to,
@@ -249,9 +279,9 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 		sums.processSeconds += row?.processSeconds ?? 0;
 		sums.partialMinutes += row?.partialMinutes ?? 0;
 	},
-	function addShares(db, from, to, sums) {
+	function addShares(source, from, to, sums) {
 		for (const row of all<ShareSum>(
-			db,
+			source,
 			`select share,
 				sum(read_bytes) as readBytes,
 				sum(write_bytes) as writeBytes,
@@ -278,9 +308,9 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 			sum.unknownRequests += row.unknownRequests;
 		}
 	},
-	function addUsers(db, from, to, sums) {
+	function addUsers(source, from, to, sums) {
 		for (const row of all<Who & Omit<UserSum, "who" | "command" | "most">>(
-			db,
+			source,
 			`select app_kind, app, service, program,
 				max(processes) as processes,
 				sum(read_bytes) as readBytes,
@@ -304,10 +334,10 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 			sum.minutes += row.minutes;
 		}
 	},
-	function addCommands(db, from, to, sums) {
+	function addCommands(source, from, to, sums) {
 		// SQLite takes `command` from the row that has the max()
 		for (const row of all<Who & { command: string; most: number }>(
-			db,
+			source,
 			`select app_kind, app, service, program, command, max(read_bytes + write_bytes) as most
 			from process_minute ${inSlice} and command is not null ${byProgram}`,
 			from,
@@ -319,20 +349,20 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 			sum.most = row.most;
 		}
 	},
-	function addHolders(db, from, to, { programs }) {
+	function addHolders(source, from, to, { programs }) {
 		const bytesOf = new Map(
 			all<{ minute: number; share: string; bytes: number }>(
-				db,
+				source,
 				`select minute, share, read_bytes + write_bytes as bytes from share_minute ${inSlice}`,
 				from,
 				to,
 			).map((r) => [`${r.minute} ${r.share}`, r.bytes]),
 		);
-		const rows = db.$client
-			.prepare(
-				`select minute, app_kind, app, service, program, read_bytes + write_bytes as bytes, nas from process_minute ${inSlice} and nas is not null order by minute`,
-			)
-			.iterate(from, to) as IterableIterator<
+		const { statement, first } = prepared(
+			source,
+			`select minute, app_kind, app, service, program, read_bytes + write_bytes as bytes, nas from process_minute ${inSlice} and nas is not null order by minute`,
+		);
+		const rows = statement.iterate(...first, from, to) as IterableIterator<
 			Who & { minute: number; bytes: number; nas: string }
 		>;
 		for (const row of rows) {
@@ -517,9 +547,10 @@ export async function historyTop(
 	now: number,
 	options: HistoryReadOptions = {},
 ): Promise<ProcessHistoryTop> {
+	const source: Source = { db, box: options.box };
 	const { end, since } = minutesOf(range, now);
 	const newest = all<{ newest: number | null }>(
-		db,
+		source,
 		"select max(minute) as newest from process_recorded where minute < ?",
 		end,
 	)[0]?.newest;
@@ -537,7 +568,7 @@ export async function historyTop(
 	};
 	for (let from = since; from < until; from += SLICE_MS)
 		for (const step of STEPS) {
-			step(db, from, Math.min(until, from + SLICE_MS), sums);
+			step(source, from, Math.min(until, from + SLICE_MS), sums);
 			await breathe(options);
 		}
 	return {
