@@ -9,6 +9,7 @@ import {
 	TIME_ZONE_PATTERN,
 } from "@neo/shared";
 import { APT_UNIT_FILES } from "./apt.js";
+import { didNotFinish } from "./child.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
 
@@ -162,7 +163,7 @@ export function createHostSettingsModule(
 			// Killed at its limit: systemd may have the request already, and "failed" must mean that no restart follows.
 			if (
 				error instanceof NeoError &&
-				error.message === "systemd-run did not finish in time"
+				error.message === didNotFinish("systemd-run")
 			)
 				return { ok: true };
 			throw error;

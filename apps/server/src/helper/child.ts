@@ -25,6 +25,9 @@ export interface ChildCall {
 	/** The program's name in error messages (`<label> did not finish in time`); never its output. */
 	label: string;
 }
+/** What a call that was killed at its limit says; `host.neod.restart` tells it from other failures by these words. */
+export const didNotFinish = (label: string) =>
+	`${label} did not finish in time`;
 export type RunChild = (
 	call: ChildCall,
 ) => Promise<{ code: number | null; stdout: string; stderr?: string }>;
@@ -54,10 +57,7 @@ export const runChild: RunChild = (call) =>
 			child.kill("SIGKILL");
 		};
 		const timer = setTimeout(
-			() =>
-				stop(
-					new NeoError("UNAVAILABLE", `${call.label} did not finish in time`),
-				),
+			() => stop(new NeoError("UNAVAILABLE", didNotFinish(call.label))),
 			call.timeoutMs,
 		);
 		child.stdout?.on("data", (chunk: Buffer) => {

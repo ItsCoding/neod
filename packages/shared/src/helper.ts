@@ -733,10 +733,11 @@ export const HELPER_OPS = {
 		result: HelperOk,
 		timeoutMs: 5_000,
 	},
+	// this one and the two below: above their steps together, as neod says "not changed" once the time is up
 	"host.timezone.set": {
 		args: HostTimezoneSetArgs,
 		result: HelperOk,
-		timeoutMs: 60_000,
+		timeoutMs: 105_000,
 	},
 	"host.ntp.set": {
 		args: HostNtpSetArgs,
@@ -746,7 +747,7 @@ export const HELPER_OPS = {
 	"host.name.set": {
 		args: HostNameSetArgs,
 		result: HelperOk,
-		timeoutMs: 60_000,
+		timeoutMs: 90_000,
 	},
 	"host.neod.restart": {
 		args: HostSettingsCheckArgs,

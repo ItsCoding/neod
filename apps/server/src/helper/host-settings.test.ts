@@ -1,5 +1,6 @@
 import { HELPER_OPS, helperOpTimeoutMs, NeoError } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { didNotFinish } from "./child.js";
 import {
 	createHostSettingsModule,
 	type HostSettingsDeps,
@@ -153,6 +154,23 @@ describe("host.timezone.set", () => {
 	});
 });
 
+describe("the time neod waits for a change", () => {
+	test("is longer than the steps together, for the zone and for the name", async () => {
+		const zone = rig();
+		await zone.module.ops["host.timezone.set"]?.({ zone: "Europe/Berlin" });
+		const name = rig();
+		await name.module.ops["host.name.set"]?.({ name: "attic" });
+		for (const [op, r] of [
+			["host.timezone.set", zone],
+			["host.name.set", name],
+		] as const) {
+			const steps = r.calls.reduce((sum, c) => sum + (c.timeoutMs ?? 0), 0);
+			expect(r.calls.length, op).toBeGreaterThan(1);
+			expect(helperOpTimeoutMs(op), op).toBeGreaterThan(steps);
+		}
+	});
+});
+
 describe("host.neod.restart", () => {
 	const restart = (r: ReturnType<typeof rig>) =>
 		r.module.ops["host.neod.restart"]?.({});
@@ -167,14 +185,11 @@ describe("host.neod.restart", () => {
 
 	test("a systemd-run that is killed at its limit may have been heard: the restart counts as asked for", async () => {
 		const killed = (why: string) =>
-			rig({
-				"systemd-run": {
-					throws: new NeoError("UNAVAILABLE", `systemd-run ${why}`),
-				},
-			});
-		const r = killed("did not finish in time");
+			rig({ "systemd-run": { throws: new NeoError("UNAVAILABLE", why) } });
+		// the words runChild itself says, so that a new wording there does not pass unseen here
+		const r = killed(didNotFinish("systemd-run"));
 		await expect(restart(r)).resolves.toEqual({ ok: true });
-		const gone = killed("could not be started");
+		const gone = killed("systemd-run could not be started");
 		await expect(restart(gone)).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 
