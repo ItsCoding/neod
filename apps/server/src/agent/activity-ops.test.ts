@@ -400,6 +400,45 @@ describe("activity.read", () => {
 		expect(reading.domains?.length).toBeGreaterThan(0);
 	});
 
+	// The panel counts a rate from the times of two readings, so each part keeps the moment its driver read it, as this
+	// server's parts do: libvirt's numbers are from the start of the call, Docker's from its end.
+	test("a part is dated where in its call the driver read it, however long the call took", async () => {
+		const deps = mockDeps();
+		const { docker, vm } = deps as Required<Pick<typeof deps, "docker" | "vm">>;
+		let passed = 0;
+		let dockerRead = 0;
+		const box = await boxWith({
+			...deps,
+			now: () => 1_000_000 + passed,
+			monotonic: () => 10_000 + passed,
+			vm: {
+				...vm,
+				stats: async () => {
+					const started = 1_000_000 + passed;
+					await Promise.resolve();
+					passed += 3000;
+					return (await vm.stats()).map((s) => ({ ...s, at: started }));
+				},
+			},
+			docker: {
+				...docker,
+				stats: async () => {
+					await Promise.resolve();
+					passed += 2000;
+					dockerRead = 1_000_000 + passed;
+					return (await docker.stats()).map((s) => ({ ...s, at: dockerRead }));
+				},
+			},
+		});
+		const reading = await read(box);
+		expect(reading.domains?.length).toBeGreaterThan(0);
+		for (const domain of reading.domains ?? [])
+			expect(domain.at).toBe(1_000_000);
+		expect(reading.stats?.length).toBeGreaterThan(0);
+		for (const stat of reading.stats ?? []) expect(stat.at).toBe(dockerRead);
+		expect(dockerRead).toBeGreaterThan(1_000_000);
+	});
+
 	// The line holds 1 MiB and a longer one drops the connection, so also an honest box's largest answer is cut.
 	test("an answer of long texts in every list is cut to what the line holds", async () => {
 		const deps = mockDeps();

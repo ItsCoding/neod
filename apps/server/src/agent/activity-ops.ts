@@ -400,15 +400,34 @@ export function createActivityHandlers(
 				docker !== undefined &&
 				(deps.dockerThere ? await deps.dockerThere() : true);
 			// A part's own time is by the box's wall clock, which may be set while it is read. The panel moves every time
-			// onto the monotonic clock (`monotonicMs - at`), so each is restated from how long after the start it came.
-			const stamp = () => Math.round(at + (deps.monotonic() - monotonicMs));
-			const timed = <T extends { at: number }>(value: T): T => ({
-				...value,
-				at: stamp(),
-			});
-			const timedAll = <T extends { at: number }>(values: T[]): T[] => {
-				const when = stamp();
-				return values.map((value) => ({ ...value, at: when }));
+			// onto the monotonic clock (`monotonicMs - at`), so each is restated from how long after the start its call
+			// began, plus where in the call its driver read (libvirt at the start, Docker at the end): a rate is counted
+			// over what lies between two readings, not over how long the calls took. A clock set meanwhile leaves that
+			// place between the start and the end of the call.
+			const dated = async <T>(read: () => Promise<T>) => {
+				const began = deps.monotonic();
+				const wall = deps.now();
+				const value = await read();
+				const took = deps.monotonic() - began;
+				const when = (own: number) =>
+					Math.round(
+						at +
+							(began - monotonicMs) +
+							Math.min(took, Math.max(0, own - wall)),
+					);
+				return { value, when };
+			};
+			const one = async <T extends { at: number }>(
+				read: () => Promise<T>,
+			): Promise<T> => {
+				const { value, when } = await dated(read);
+				return { ...value, at: when(value.at) };
+			};
+			const all = async <T extends { at: number }>(
+				read: () => Promise<T[]>,
+			): Promise<T[]> => {
+				const { value, when } = await dated(read);
+				return value.map((v) => ({ ...v, at: when(v.at) }));
 			};
 			const [
 				host,
@@ -423,17 +442,15 @@ export function createActivityHandlers(
 				hardwareFacts,
 			] = await Promise.all([
 				part("host", () => deps.metrics.sample()),
-				part("scopes", async () => timed(await deps.activity.scopes())),
-				part("hardware", async () => timed(await deps.hardware.read())),
+				part("scopes", () => one(() => deps.activity.scopes())),
+				part("hardware", () => one(() => deps.hardware.read())),
 				readPower(),
 				hasDocker
 					? part("containers", () => docker.containers({ all: false }))
 					: null,
-				hasDocker
-					? part("stats", async () => timedAll(await docker.stats()))
-					: null,
+				hasDocker ? part("stats", () => all(() => docker.stats())) : null,
 				vm ? part("machines", () => vm.list()) : null,
-				vm ? part("domains", async () => timedAll(await vm.stats())) : null,
+				vm ? part("domains", () => all(() => vm.stats())) : null,
 				facts ? part("facts", () => deps.activity.facts()) : null,
 				facts ? part("hardwareFacts", () => deps.hardware.facts()) : null,
 			]);
