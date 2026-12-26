@@ -7,8 +7,8 @@ import { headerFits, lettersShown } from "../fixtures/phone-header.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 import { bothHalvesTappable } from "../fixtures/view-switch.ts";
 
-// The phone header of a session on a machine that runs Claude Code (saved servers: `ssh-claude-approvals.spec.ts`; the
-// header is one and the same). The mock host runs no Claude on a machine, so the answer of the look for one is set here.
+// The phone header of a session where Claude Code runs (saved servers: `ssh-claude-approvals.spec.ts`; the header is one and
+// the same). The mock host runs no Claude, so the answer of the look for one is set here.
 
 test.use({
 	serverEnv: {
@@ -35,9 +35,9 @@ test("on the phone both halves of the Chat | Terminal switch can be tapped", asy
 		await route.fulfill({ response, json: answers });
 	});
 	await firstRunSetup(page, server);
-	await page.goto("/terminal/new?target=vm-web");
+	await page.goto("/terminal/new");
 	const sheet = page.getByRole("dialog", { name: "New terminal session" });
-	await sheet.getByLabel("Session name").fill("claude on the web machine");
+	await sheet.getByLabel("Session name").fill("claude on this host");
 	await sheet.getByRole("button", { name: "Start session" }).click();
 	await expect(page.locator(".trm-pstat")).toContainText(
 		/Controller|Connected/,
