@@ -6,8 +6,8 @@ code, with two-factor on) until you let it in. The waiting page shows a code of 
 ## Ways to approve
 
 - **From a device you already use.** neod shows a popup there: on the desktop a card at the top right, on the phone a sheet (a
-  bar while you are typing or in a terminal). Type the code of the new browser and confirm with your password or passkey. A
-  device with push messages on is also told while neod is closed.
+  bar while you are typing or in a terminal). It names the browser, its network and the address it asks from. Type the code of
+  the new browser and confirm with your password or passkey. A device with push messages on is also told while neod is closed.
 - **The power button** on the server. It approves nothing while more than one browser waits.
 - **The command** on the server: `sudo neo device approve <code>`.
 
@@ -37,7 +37,7 @@ from a network where Settings is hidden, you can only refuse. "That was not me" 
 
 ## Limits
 
-- Up to three browsers wait at once, one per address.
+- Up to three browsers wait at once, one per address. One address can start to wait five times a minute.
 - Three tries for the code of one browser, and ten wrong codes in an hour for all of them. After that the command still works.
 - A browser waits five minutes where your devices can approve, two minutes otherwise.
 - At most five push messages an hour. Later browsers still show inside neod.
@@ -68,3 +68,6 @@ panel cannot change it: run `sudo neo reset-password --keep-devices` on the serv
 A device gets the message about a waiting browser when push is on for it (Settings, Notifications). A device that had push on
 before an update starts to get it once it has opened neod again. The message names the browser, the network and the time, never
 the code. neod needs HTTPS for push messages.
+
+Signing out does not stop it, as with neod's other messages: on a computer you share, remove the browser under Devices or turn
+push off for it.
