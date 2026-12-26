@@ -20,6 +20,7 @@ import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import { useWindowVisible } from "@/lib/window";
 import { boxInput, useBoxId } from "./box-context";
+import { readBoxes } from "./useActivityBox";
 import { useVisible } from "./useVisible";
 
 export type Connection = "connecting" | "live" | "reconnecting";
@@ -64,10 +65,11 @@ export function useActivityLive(enabled = true, at?: BoxId): LiveState {
 				subscription = trpcClient.activity.live.subscribe(input, {
 					onData(event) {
 						hadSnapshot = true;
-						set({
-							conn: "live",
-							latest: event.kind === "snapshot" ? event.latest : event.snapshot,
-						});
+						const latest =
+							event.kind === "snapshot" ? event.latest : event.snapshot;
+						set({ conn: "live", latest });
+						// a box without a round went quiet or old: the list of computers says which, at once
+						if (box !== "local" && latest === null) readBoxes(queryClient);
 					},
 					onConnectionStateChange({ state }) {
 						if (state !== "connecting" || !hadSnapshot) return;
@@ -76,6 +78,12 @@ export function useActivityLive(enabled = true, at?: BoxId): LiveState {
 						);
 					},
 					onError(error) {
+						// the box was removed: nothing of it stays, and there is nothing to connect to again
+						if (box !== "local" && neoCode(error) === "NOT_FOUND") {
+							set(CONNECTING);
+							readBoxes(queryClient);
+							return;
+						}
 						set((s) => ({ ...s, conn: "reconnecting" }));
 						if (endIfUnauthenticated(queryClient, error)) return;
 						// The feature is off on this host: asking again would never help.

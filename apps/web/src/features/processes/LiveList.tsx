@@ -270,7 +270,9 @@ export function LiveList({
 			) : null}
 			<OldNotices live={live} />
 			{sample?.truncated && lines.length > 0 ? (
-				<Banner kind="info">{cutList(box?.name)}</Banner>
+				<Banner kind="info">
+					{cutList(box?.name, box ? sample.totalProcesses : undefined)}
+				</Banner>
 			) : null}
 			{body}
 		</>

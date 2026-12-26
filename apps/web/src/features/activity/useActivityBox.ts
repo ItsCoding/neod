@@ -1,5 +1,5 @@
 import { type ActivityBoxView, BoxId } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
@@ -8,6 +8,12 @@ import { chooseBox, useChosenBox } from "./box-choice";
 import type { ShownBox } from "./box-context";
 
 export const activityBoxesKey = ["activity", "boxes"] as const;
+
+/** Reads the computers again: something a box said does not fit what the list says of it. */
+export const readBoxes = (queryClient: QueryClient): void => {
+	void queryClient.invalidateQueries({ queryKey: activityBoxesKey });
+};
+
 /** With a second box: how soon the page learns that it went away or came back. */
 const POLL_MS = 5_000;
 

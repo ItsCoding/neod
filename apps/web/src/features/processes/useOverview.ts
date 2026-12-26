@@ -5,6 +5,7 @@ import type {
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { boxInput, useShownBox } from "@/features/activity/box-context";
+import { readBoxes } from "@/features/activity/useActivityBox";
 import { useVisible } from "@/features/activity/useVisible";
 import { useConfirm } from "@/features/auth/ConfirmDialog";
 import { isConfirmRequired, neoCode } from "@/lib/errors";
@@ -139,6 +140,9 @@ export function useOverview(
 								code === "NOT_FOUND")
 						) {
 							const refused = error.message;
+							// of a box: it was removed, and the page goes back to this server
+							if (box !== "local" && code === "NOT_FOUND")
+								readBoxes(queryClient);
 							setState(() => ({ ...INITIAL, conn: "live", refused }));
 							return;
 						}

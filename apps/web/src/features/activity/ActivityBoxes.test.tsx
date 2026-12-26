@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { proc, sample } from "../processes/fixtures";
 import { ActivityPage } from "./ActivityPage";
@@ -645,5 +646,117 @@ describe("the screen of one stack or machine of a box", () => {
 			}),
 		);
 		expect(mocks.live.mock.calls.some(([i]) => i?.box === BOX)).toBe(false);
+	});
+});
+
+describe("what the server says of a box that went quiet or was removed", () => {
+	const AWAY = [HERE, { ...SECOND, state: "away" as const, since: T0 }];
+	const gone = () => trpcError("There is no such box", "NOT_FOUND");
+	const temps = (celsius: number) => ({
+		temps: [{ name: "Tctl", celsius, highCelsius: null }],
+	});
+	/** A reading of the box taken `ago` milliseconds ago. */
+	const taken = (ago: number) =>
+		reading(0, { at: Date.now() - ago, ...temps(41) });
+	const fail = (handlers: typeof live, box: string, error: unknown) =>
+		act(async () => handlers.get(box)?.onError(error));
+
+	it("says away as soon as the live round ends, without waiting for the next look", async () => {
+		page(undefined, BOX);
+		await waitFor(() => expect(live.has(BOX)).toBe(true));
+		await emitTo(live, BOX, { kind: "snapshot", latest: boxSnapshot() });
+		expect(tile("CPU")).toContain("77 %");
+		mocks.boxes.mockResolvedValue(AWAY);
+		await emitTo(live, BOX, { kind: "snapshot", latest: null });
+		await screen.findByText(/second-box has been offline since/);
+		expect(screen.queryByRole("region", { name: "second-box now" })).toBeNull();
+	});
+
+	it("an open hardware view of a silent box gives way to the away view", async () => {
+		page("hardware", BOX);
+		await waitFor(() => expect(server.hw.has(BOX)).toBe(true));
+		await waitFor(() => expect(live.has(BOX)).toBe(true));
+		await emitTo(server.hw, BOX, taken(2_000));
+		await screen.findByRole("heading", { name: "Core 1" });
+		mocks.boxes.mockResolvedValue(AWAY);
+		await emitTo(live, BOX, { kind: "snapshot", latest: null });
+		await screen.findByText(/second-box has been offline since/);
+		expect(screen.queryByRole("heading", { name: "Core 1" })).toBeNull();
+		expect(panel().textContent).not.toContain("41 °C");
+	});
+
+	it("does not show a box's reading of a while ago as a current one", async () => {
+		const { queryClient } = page("hardware", BOX);
+		await waitFor(() => expect(server.hw.has(BOX)).toBe(true));
+		await emitTo(server.hw, BOX, taken(2 * 60_000));
+		await screen.findByRole("heading", { name: "Core 1" });
+		const look = () =>
+			act(() =>
+				queryClient.refetchQueries({ queryKey: ["activity", "boxes"] }),
+			);
+		mocks.boxes.mockResolvedValue(AWAY);
+		await look();
+		await screen.findByText(/second-box has been offline since/);
+		mocks.boxes.mockResolvedValue([HERE, SECOND]);
+		await look();
+		await waitFor(() =>
+			expect(
+				screen.queryByText(/second-box has been offline since/),
+			).toBeNull(),
+		);
+		expect(screen.queryByRole("heading", { name: "Core 1" })).toBeNull();
+	});
+
+	it.each([
+		["overview", () => live],
+		["hardware", () => server.hw],
+		["processes", () => server.procs],
+	])(
+		"%s: a removed box gives way to this server, without a word of reconnecting",
+		async (tab, of) => {
+			page(tab, BOX);
+			await waitFor(() => expect(of().has(BOX)).toBe(true));
+			mocks.boxes.mockResolvedValue([HERE]);
+			await fail(of(), BOX, gone());
+			expect(screen.queryByText("Reconnecting")).toBeNull();
+			await waitFor(() =>
+				expect(screen.queryByRole("group", { name: "Box" })).toBeNull(),
+			);
+			await waitFor(() => expect(of().has("local")).toBe(true));
+			expect(panel().textContent).not.toContain("second-box");
+		},
+	);
+
+	it("System says it could not be read instead of keeping a box's old facts", async () => {
+		const { queryClient } = page("system", BOX);
+		await screen.findByText("Load");
+		mocks.system.mockRejectedValue(
+			trpcError(
+				"The system numbers could not be read just now.",
+				"UNAVAILABLE",
+			),
+		);
+		act(() => {
+			void queryClient.refetchQueries({ queryKey: ["activity", "system"] });
+		});
+		await screen.findByText("System numbers are not available");
+		expect(screen.queryByText("Load")).toBeNull();
+	});
+
+	it("says how many processes a cut list is cut from", async () => {
+		page("processes", BOX);
+		await waitFor(() => expect(server.procs.has(BOX)).toBe(true));
+		await emitTo(
+			server.procs,
+			BOX,
+			sample([proc({ pid: 7, name: "box-worker" })], {
+				shares: [],
+				truncated: true,
+				totalProcesses: 12345,
+			}),
+		);
+		expect(panel().textContent).toContain(
+			"The list does not show every one of the 12,345 processes of second-box.",
+		);
 	});
 });

@@ -16,6 +16,7 @@ import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import { boxInput, useBoxId } from "../box-context";
+import { readBoxes } from "../useActivityBox";
 import { useVisible } from "../useVisible";
 import { chunkNames, LIVE_KEEP } from "./series";
 
@@ -82,8 +83,10 @@ export function useHardwareLive(enabled = true): HardwareLiveState {
 			let retry: ReturnType<typeof setTimeout> | undefined;
 			let hadData = false;
 			const kept = freshReadings(box);
-			if (kept.length > 0)
-				set((s) => ({ ...s, latest: kept.at(-1) ?? null, recent: kept }));
+			const newest = kept.at(-1);
+			// a box that went quiet meanwhile must not have its last reading stand in for a current one
+			if (newest && (box === "local" || Date.now() - newest.at <= LIVE_GAP_MS))
+				set((s) => ({ ...s, latest: newest, recent: kept }));
 			const subscribe = () => {
 				const input = box === "local" ? undefined : { box };
 				subscription = trpcClient.activity.hardware.live.subscribe(input, {
@@ -104,6 +107,13 @@ export function useHardwareLive(enabled = true): HardwareLiveState {
 						);
 					},
 					onError(error) {
+						// the box was removed: nothing of it stays
+						if (box !== "local" && neoCode(error) === "NOT_FOUND") {
+							buffers.delete(box);
+							set(CONNECTING);
+							readBoxes(queryClient);
+							return;
+						}
 						set((s) => ({ ...s, conn: "reconnecting" }));
 						if (endIfUnauthenticated(queryClient, error)) return;
 						// Hardware metrics are not on this host: asking again would never help.

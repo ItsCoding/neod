@@ -66,8 +66,11 @@ export const NOT_ALL_READ_FILES =
 export const NOT_ALL_READ_NAS =
 	"neod could not see everything just now, so it cannot say that no process has files open on a NAS share.";
 export const FIRST_LOOK = "neod is taking its first look.";
-export const cutList = (box?: string): string =>
-	`The list does not show every process of ${box ?? "this host"}.`;
+/** `total` is how many there are, said where the box cut its list. */
+export const cutList = (box?: string, total?: number): string =>
+	total === undefined
+		? `The list does not show every process of ${box ?? "this host"}.`
+		: `The list does not show every one of the ${count(total)} processes of ${box}.`;
 export const CUT_LIST = cutList();
 export const NOT_CURRENT = "These values are not current.";
 export const HAS_ENDED = "This process has ended.";

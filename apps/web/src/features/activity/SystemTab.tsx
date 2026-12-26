@@ -253,11 +253,14 @@ function Services() {
 export function SystemTab() {
 	const facts = useSystemFacts();
 	const box = useShownBox();
+	const failed = facts.isError || facts.failureCount > 0;
+	// a box's facts of an earlier look are not shown as this one's
+	const current = box && failed ? undefined : facts.data;
 	return (
 		<div className="act-tab act-system">
-			{facts.data ? (
-				<Facts facts={facts.data} />
-			) : facts.isError || facts.failureCount > 0 ? (
+			{current ? (
+				<Facts facts={current} />
+			) : failed ? (
 				<Banner kind="warn" title="System numbers are not available">
 					{box?.name ?? "The host"} did not answer just now. This page tries
 					again every few seconds.
