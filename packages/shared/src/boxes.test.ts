@@ -128,6 +128,11 @@ describe("AGENT_OPS", () => {
 				.filter((op) => !op.startsWith("vm.") && !op.startsWith("docker."))
 				.sort(),
 		).toEqual([
+			// Activity reads a box: nothing here changes anything there
+			"activity.procs",
+			"activity.read",
+			"activity.sockets",
+			"activity.tcp",
 			"box.info",
 			"box.ping",
 			"disk.counters",
@@ -152,8 +157,7 @@ describe("AGENT_OPS", () => {
 			if (op.startsWith("job.")) expect(isCoreOp(op), op).toBe(true);
 			else if (op.startsWith("stack.")) expect(isCoreOp(op), op).toBe(false);
 		for (const op of Object.keys(AGENT_OPS))
-			if (op.startsWith("vm.") || op.startsWith("docker."))
-				expect(isCoreOp(op)).toBe(false);
+			if (/^(vm|docker|activity)\./.test(op)) expect(isCoreOp(op)).toBe(false);
 		// a fixed list: nothing runs a spec, builds an image, or creates a volume or a network on a box
 		expect(
 			Object.keys(AGENT_OPS)
