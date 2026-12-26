@@ -65,6 +65,8 @@ const TYPING = [
 	".xterm",
 	".xterm *",
 	"canvas",
+	// an app in a frame: what is typed in it is not seen from here
+	"iframe",
 ].join(", ");
 
 /** The terminal app and a machine's console: what runs there is not to be covered. */

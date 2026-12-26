@@ -91,6 +91,8 @@ describe("busy: the phone shows a bar instead of a sheet", () => {
 		'<div data-f tabindex="0" contenteditable="true">x</div>',
 		'<div class="xterm"><textarea data-f></textarea></div>',
 		'<canvas data-f tabindex="0"></canvas>',
+		// an app in a frame: what is typed in it is not seen from outside
+		'<iframe data-f title="app"></iframe>',
 	])("is busy while the owner types: %s", (html) => {
 		focus(html);
 		expect(isBusy(document, idle)).toBe(true);
