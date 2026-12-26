@@ -111,18 +111,33 @@ export async function firstRunSetup(
 /**
  * Signs in on the login page with the password only (two-factor off), on the LAN. A browser the NUC does not know yet waits for its
  * approval: the host's power button, stood in for by `neo device approve --button`.
+ *
+ * `askedOn` is an approved browser that stays open and is used afterwards. neod asks there about the new one, with a card on the
+ * desktop and a sheet over the page on the phone: the question is waited for before the approval, so that it comes every time,
+ * and what it says then is closed as the owner closes it.
  */
 export async function signIn(
 	page: Page,
 	server: MockServer,
 	password = PASSWORD,
+	opts: { askedOn?: Page } = {},
 ) {
 	await page.goto("/login");
 	await page.getByLabel("Password", { exact: true }).fill(password);
 	await page.getByRole("button", { name: "Sign in" }).click();
 	await expect(page.getByText(PRESS_OR_RUN)).toBeVisible();
+	const { askedOn } = opts;
+	if (askedOn)
+		await expect(
+			askedOn.getByRole("dialog", { name: "A new browser is waiting" }),
+		).toBeVisible();
 	await approveNewDevice(server, { button: true });
 	await expect(page).toHaveURL(/\/home$/);
+	if (!askedOn) return;
+	const answered = askedOn.getByRole("dialog", { name: "Already approved" });
+	await expect(answered).toContainText("was approved with the power button");
+	await answered.getByRole("button", { name: "Close", exact: true }).click();
+	await expect(answered).toHaveCount(0);
 }
 
 /**
