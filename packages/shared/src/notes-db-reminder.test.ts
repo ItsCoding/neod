@@ -449,6 +449,15 @@ describe("what a cell says of a chosen time", () => {
 			reminderValueText({ remind: { at: at("2027-01-07", "08:30") } }, zone),
 		).toBe("Reminder Thu 7 Jan, 08:30");
 	});
+
+	it("takes the day and the time in the form of whoever shows it", () => {
+		expect(
+			reminderValueText({ remind: { at: at("2027-01-07", "08:30") } }, zone, {
+				day: (d) => `<${d}>`,
+				time: (t) => `[${t}]`,
+			}),
+		).toBe("Reminder <2027-01-07>, [08:30]");
+	});
 });
 
 describe("stored values that are nonsense", () => {

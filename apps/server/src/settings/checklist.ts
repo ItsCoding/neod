@@ -29,10 +29,13 @@ export function changeChecklist(
 	const skipped = new Set(state.skipped);
 	if ("skip" in change) skipped.add(change.skip);
 	if ("unskip" in change) skipped.delete(change.unskip);
-	const value: ChecklistState = {
-		skipped: CHECKLIST_IDS.filter((id) => skipped.has(id)),
-		hidden: state.hidden || "hide" in change,
-	};
+	const value: ChecklistState =
+		"restart" in change
+			? { skipped: [], hidden: false }
+			: {
+					skipped: CHECKLIST_IDS.filter((id) => skipped.has(id)),
+					hidden: state.hidden || "hide" in change,
+				};
 	db.insert(setting)
 		.values({ key: KEY, value, updatedAt: now })
 		.onConflictDoUpdate({

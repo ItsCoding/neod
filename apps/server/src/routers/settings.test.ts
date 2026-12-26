@@ -11,7 +11,7 @@ import { issueSetupToken } from "../auth/setup-token.js";
 import type { AppConfig, Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit } from "../db/schema.js";
+import { audit, owner } from "../db/schema.js";
 import { appRouter } from "./index.js";
 
 const ORIGIN = "https://neo.test";
@@ -262,7 +262,41 @@ describe("settings.checklist", () => {
 		expect(await read(c)).toEqual({ skipped: ["push"], hidden: false });
 	});
 
-	test("is hidden for good: there is no call that shows it again", async () => {
+	test("Run setup again brings back what was skipped and hidden", async () => {
+		const c = await setup();
+		await change(c, { skip: "push" });
+		await change(c, { hide: true });
+		const answer = await change(c, { restart: true });
+		expect(answer.json().result.data).toEqual({ skipped: [], hidden: false });
+		expect(await read(c)).toEqual({ skipped: [], hidden: false });
+		expect(
+			c.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((row) => row.action === "settings.checklist.restart"),
+		).toHaveLength(1);
+		expect((await change(c, { restart: false })).statusCode).toBe(400);
+	});
+
+	test("Run setup again opens nothing of the first setup", async () => {
+		const c = await setup();
+		await change(c, { restart: true });
+		const status = await c.app.inject({
+			method: "GET",
+			url: "/trpc/auth.status",
+		});
+		expect(status.json().result.data.needsSetup).toBe(false);
+		// no second account, also not with a token someone makes now
+		const claim = await mutate(c, "auth.setup", {
+			token: issueSetupToken(c.db, T0),
+			password: "another password of the test",
+		});
+		expect(claim.statusCode).toBe(409);
+		expect(c.db.select().from(owner).all()).toHaveLength(1);
+	});
+
+	test("stays hidden until Run setup again", async () => {
 		const c = await setup();
 		await change(c, { hide: true });
 		expect((await read(c)).hidden).toBe(true);

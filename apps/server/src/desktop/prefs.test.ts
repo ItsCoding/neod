@@ -1,9 +1,14 @@
-import { DEFAULT_DESKTOP_PREFS } from "@neo/shared";
+import { DEFAULT_DESKTOP_PREFS, DesktopPrefs } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { setting } from "../db/schema.js";
-import { lenientDesktopPrefs, readDesktopPrefs } from "./prefs.js";
+import {
+	lenientDesktopPrefs,
+	readDesktopPrefs,
+	writeDesktopPrefs,
+} from "./prefs.js";
 
 // A stored row from before a rule got stricter must lose the entry that breaks the rule, not the owner's whole layout.
 
@@ -107,6 +112,54 @@ describe("lenientDesktopPrefs", () => {
 	test("a valid value is returned as parsed, nothing is dropped", () => {
 		const good = stored({ overrides: { "app:abc": { title: "NAS" } } });
 		expect(lenientDesktopPrefs(good)).toEqual(good);
+	});
+});
+
+describe("the date and time form", () => {
+	const fresh = () => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		return db;
+	};
+	const rowOf = (db: ReturnType<typeof fresh>, key: string) =>
+		db.select().from(setting).where(eq(setting.key, key)).get()?.value;
+	const layout = {
+		...DEFAULT_DESKTOP_PREFS,
+		accent: "violet" as const,
+		placement: {
+			...DEFAULT_DESKTOP_PREFS.placement,
+			desktop: [{ ref: "builtin:files" as const, col: 1, row: 1 }],
+		},
+		regional: { date: "iso" as const, time: "12h" as const },
+	};
+
+	test("is kept in a row of its own, so the preferences row reads with the strict schema without it", () => {
+		const db = fresh();
+		writeDesktopPrefs(db, layout, 1);
+		const without = DesktopPrefs.omit({ regional: true });
+		const { regional, ...rest } = layout;
+		expect(without.parse(rowOf(db, "desktop"))).toEqual(rest);
+		expect(rowOf(db, "desktop.regional")).toEqual(regional);
+		expect(readDesktopPrefs(db)).toEqual(layout);
+		db.$client.close();
+	});
+
+	test("is Automatic where its row is missing or cannot be read, and the layout stays", () => {
+		const db = fresh();
+		writeDesktopPrefs(db, layout, 1);
+		db.update(setting)
+			.set({ value: { date: "roman" } })
+			.where(eq(setting.key, "desktop.regional"))
+			.run();
+		expect(readDesktopPrefs(db)).toEqual({
+			...layout,
+			regional: DEFAULT_DESKTOP_PREFS.regional,
+		});
+		db.delete(setting).where(eq(setting.key, "desktop.regional")).run();
+		expect(readDesktopPrefs(db).regional).toEqual(
+			DEFAULT_DESKTOP_PREFS.regional,
+		);
+		db.$client.close();
 	});
 });
 

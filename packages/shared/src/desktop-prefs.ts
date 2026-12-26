@@ -168,6 +168,20 @@ export const PhoneDockPrefs = z.strictObject({
 });
 export type PhoneDockPrefs = z.infer<typeof PhoneDockPrefs>;
 
+export const DATE_FORMS = ["auto", "dmy", "mdy", "iso"] as const;
+export const TIME_FORMS = ["auto", "24h", "12h"] as const;
+
+/**
+ * How the panel writes a date and a time, on every device the owner signs in on. `auto` is what the browser writes. Only
+ * what the panel shows: files, logs, names and what is sent to other systems keep their own forms.
+ */
+export const Regional = z.strictObject({
+	/** 14 Dec 2026, Dec 14, 2026 or 2026-12-14. */
+	date: z.enum(DATE_FORMS),
+	time: z.enum(TIME_FORMS),
+});
+export type Regional = z.infer<typeof Regional>;
+
 export const DEFAULT_DESKTOP_PREFS = {
 	v: 1 as const,
 	dock: {
@@ -195,6 +209,7 @@ export const DEFAULT_DESKTOP_PREFS = {
 		pins: ["builtin:assistant"] as AppRef[],
 		slots: "auto" as "auto" | number,
 	},
+	regional: { date: "auto", time: "auto" } as Regional,
 };
 
 /** Strict: an unknown key anywhere is an error. A missing field takes its default. */
@@ -230,6 +245,10 @@ export const DesktopPrefs = z.strictObject({
 	/** The phone's dock; a row stored before it existed reads with the default. */
 	phoneDock: PhoneDockPrefs.default(() =>
 		structuredClone(DEFAULT_DESKTOP_PREFS.phoneDock),
+	),
+	/** How dates and times are written (Settings > Date, time & name); a row stored before it existed reads as automatic. */
+	regional: Regional.default(() =>
+		structuredClone(DEFAULT_DESKTOP_PREFS.regional),
 	),
 });
 export type DesktopPrefs = z.infer<typeof DesktopPrefs>;

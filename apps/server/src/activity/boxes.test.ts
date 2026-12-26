@@ -7,6 +7,7 @@ import {
 	type BoxId,
 	type BoxView,
 	NeoError,
+	type Regional,
 } from "@neo/shared";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
@@ -171,7 +172,9 @@ const facts = (mount = "/srv") => ({
 	failedUnits: { known: true, units: [] },
 });
 
-function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
+function harness(
+	o: { db?: ReturnType<typeof openDb>; regional?: () => Regional } = {},
+) {
 	const db = o.db ?? openDb(":memory:");
 	if (!o.db) runMigrations(db);
 	const state = {
@@ -218,6 +221,7 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 		monotonic: () => state.now - T0 - state.set,
 		timers,
 		onError: (error) => errors.push(error),
+		...(o.regional ? { regional: o.regional } : {}),
 	});
 	/** Sets the panel's time of day, as a person or a time server does. */
 	const setClock = (by: number) => {
@@ -845,6 +849,23 @@ describe("a full file system of a second box", () => {
 		expect(h.activity.attention(HOME)[0]?.detail).toContain("last heard from");
 		h.link(null);
 		expect(h.activity.attention(HOME)).toEqual([]);
+		h.activity.stop();
+	});
+
+	test("says when it was last heard from in the form the owner has at that moment", async () => {
+		let regional: Regional = { date: "auto", time: "auto" };
+		const h = harness({ regional: () => regional });
+		full(h, 90);
+		h.activity.start();
+		await h.fire();
+		h.link({ link: "offline", since: h.state.now });
+		expect(h.activity.attention(HOME)[0]?.detail).toContain(
+			"2027-01-15 08:00 UTC",
+		);
+		regional = { date: "mdy", time: "12h" };
+		expect(h.activity.attention(HOME)[0]?.detail).toContain(
+			"Jan 15, 2027 8:00 AM UTC",
+		);
 		h.activity.stop();
 	});
 

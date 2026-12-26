@@ -2631,7 +2631,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				}),
 			});
 			const leaves = assistantAccess;
-			attentionSources.push(() => assistantAttention(leaves.running()));
+			attentionSources.push(() =>
+				assistantAttention(
+					leaves.running(),
+					readDesktopPrefs(deps.db).regional,
+				),
+			);
 			attentionSources.push(() =>
 				appLoginAttention(
 					deps.db,
@@ -3706,6 +3711,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		helper: deps.host.helper,
 		hasRecord: deps.systemMoveRecord,
 		onError: (what, error) => failed(what)(error),
+		regional: () => readDesktopPrefs(deps.db).regional,
 	});
 	attentionSources.push(() => systemMove.attention());
 	app.addHook("onReady", async () => systemMove.start());
@@ -3734,6 +3740,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					db: deps.db,
 					boxes: boxSource,
 					clock: deps.clock,
+					regional: () => readDesktopPrefs(deps.db).regional,
 					processes: { perSession: processLists },
 					onError: failed("reading a box failed"),
 					onForgetError: historyStayed,

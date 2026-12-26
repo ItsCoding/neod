@@ -32,7 +32,7 @@ export const CHECKLIST_ITEMS: readonly {
 
 export const ChecklistState = z.strictObject({
 	skipped: z.array(ChecklistId),
-	/** For good: nothing shows the list again. */
+	/** Until "Run setup again" (Settings > Advanced). */
 	hidden: z.boolean(),
 });
 export type ChecklistState = z.infer<typeof ChecklistState>;
@@ -42,5 +42,7 @@ export const ChecklistChange = z.union([
 	z.strictObject({ skip: ChecklistId }),
 	z.strictObject({ unskip: ChecklistId }),
 	z.strictObject({ hide: z.literal(true) }),
+	/** "Run setup again": the list shows again and nothing of it is skipped. It changes nothing else. */
+	z.strictObject({ restart: z.literal(true) }),
 ]);
 export type ChecklistChange = z.infer<typeof ChecklistChange>;

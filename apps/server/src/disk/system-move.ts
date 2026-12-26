@@ -1,10 +1,13 @@
 import type { HostDrivers } from "@neo/host";
 import {
 	type AttentionItem,
+	DEFAULT_DESKTOP_PREFS,
 	type DriveList,
 	NeoError,
+	type Regional,
 	type SystemMoveEraseInput,
 	SystemMoveErasePlan,
+	utcDay,
 } from "@neo/shared";
 import { checkTypedName } from "./drive-actions.js";
 import { listDrives } from "./drives.js";
@@ -16,10 +19,11 @@ import { listDrives } from "./drives.js";
 
 type Helper = HostDrivers["helper"];
 
-const date = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
-
 /** Home's items for a move: a trial that is not finished, an old disk that may go, a record that cannot be read. */
-export function systemMoveAttention(list: DriveList | null): AttentionItem[] {
+export function systemMoveAttention(
+	list: DriveList | null,
+	regional: Regional = DEFAULT_DESKTOP_PREFS.regional,
+): AttentionItem[] {
 	const move = list?.systemMove;
 	if (!move) return [];
 	if (move.broken)
@@ -50,7 +54,7 @@ export function systemMoveAttention(list: DriveList | null): AttentionItem[] {
 				id: "system-move-erase",
 				level: "warn",
 				title: "The old system disk can be erased",
-				detail: `The way back ended${move.keepUntil === null ? "" : ` on ${date(move.keepUntil)}`}. Erase the old disk in Disk, Drives, then it can be used for something else.`,
+				detail: `The way back ended${move.keepUntil === null ? "" : ` on ${utcDay(move.keepUntil, regional)}`}. Erase the old disk in Disk, Drives, then it can be used for something else.`,
 				href: "/disk",
 			},
 		];
@@ -64,6 +68,8 @@ export interface SystemMoveWatchDeps {
 	hasRecord?: () => boolean;
 	/** How often the drives are read for the items (default 10 minutes). */
 	refreshMs?: number;
+	/** How the owner writes dates. */
+	regional?: () => Regional;
 }
 
 /** Keeps the items of `systemMoveAttention` current: reads the drives now and then, and when something asks for it. */
@@ -84,7 +90,10 @@ export class SystemMoveWatch {
 			return;
 		}
 		try {
-			this.items = systemMoveAttention(await listDrives(this.deps.helper));
+			this.items = systemMoveAttention(
+				await listDrives(this.deps.helper),
+				this.deps.regional?.(),
+			);
 		} catch (error) {
 			this.deps.onError("the system move for Home", error);
 		}

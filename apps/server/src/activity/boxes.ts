@@ -15,6 +15,7 @@ import {
 	NeoError,
 	type ProcSampleResult,
 	type ProcSocketsResult,
+	type Regional,
 } from "@neo/shared";
 import type { AttentionReader } from "../attention.js";
 import type { BoxService } from "../boxes/service.js";
@@ -62,6 +63,8 @@ export interface BoxActivityDeps {
 	boxes: Pick<BoxService, "list" | "connection" | "onChange">;
 	/** The panel's clock: what saved rows and "since" carry. */
 	clock: () => number;
+	/** The form the owner reads a date and a time in, asked for whenever one is written for them. */
+	regional?: (() => Regional) | undefined;
 	/**
 	 * What lengths of time are measured by, in ms: whether a box is live is how long ago it answered, and setting the time
 	 * of day is not a length of time. Default `performance.now()`.
@@ -202,6 +205,7 @@ export class BoxActivity {
 				mounts: entry.mounts,
 				since: state === "live" ? null : lastAt,
 				mountNames: reader.panel,
+				regional: this.#deps.regional?.(),
 			});
 		});
 	}

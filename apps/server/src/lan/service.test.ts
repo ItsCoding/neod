@@ -346,6 +346,18 @@ describe("the sweep", () => {
 		).toThrow();
 	});
 
+	test("sweeps at once also where the caller stored the new value itself and says what was before", async () => {
+		const { lan, db, service } = setup({ sweepMinutes: 0 });
+		service.start();
+		await settle(1000);
+		const before = service.settings();
+		const next = { sweepMinutes: 10, mutePrivate: false };
+		writeLanSettings(db, next, 1);
+		service.setSettings(next, before);
+		await settle(6000);
+		expect(lan.sent().filter((s) => s.port === 9).length).toBe(253);
+	});
+
 	test("a network that refuses every datagram stops the sweep and marks nobody offline", async () => {
 		const real = createMockLan();
 		const host: LanDriver = {

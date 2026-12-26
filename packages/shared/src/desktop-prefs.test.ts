@@ -27,6 +27,25 @@ describe("DesktopPrefs", () => {
 		expect(DesktopPrefs.safeParse({ startApp: "docker" }).success).toBe(false);
 	});
 
+	test("dates and times are Automatic unless chosen, also in a row stored before the choice existed", () => {
+		const automatic = { date: "auto", time: "auto" };
+		expect(DesktopPrefs.parse({}).regional).toEqual(automatic);
+		expect(DEFAULT_DESKTOP_PREFS.regional).toEqual(automatic);
+		expect(DesktopPrefs.parse({ accent: "teal" }).regional).toEqual(automatic);
+		for (const date of ["auto", "dmy", "mdy", "iso"])
+			for (const time of ["auto", "24h", "12h"])
+				expect(
+					DesktopPrefs.parse({ regional: { date, time } }).regional,
+				).toEqual({ date, time });
+		for (const bad of [
+			{ date: "ymd", time: "auto" },
+			{ date: "auto", time: "24" },
+			{ date: "auto", time: "auto", zone: "UTC" },
+			{ date: "auto" },
+		])
+			expect(DesktopPrefs.safeParse({ regional: bad }).success).toBe(false);
+	});
+
 	test("defaultDesktopPrefs returns a fresh copy each time", () => {
 		const a = defaultDesktopPrefs();
 		a.dock.size = 90;

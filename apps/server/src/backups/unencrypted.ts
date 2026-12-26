@@ -1,9 +1,13 @@
 import { join } from "node:path";
 import {
+	DEFAULT_DESKTOP_PREFS,
 	type ExportFileName,
 	NeoError,
+	type Regional,
 	type UnencryptedCopy,
 	type UnencryptedDeleteInput,
+	utcDay,
+	utcTime,
 } from "@neo/shared";
 import type { JobService } from "../jobs/service.js";
 import { listExports } from "../machines/exports.js";
@@ -25,18 +29,21 @@ export interface UnencryptedDeps {
 	/** How the owner calls that folder (`<share>/<folder>`), for the list. */
 	nasLabel: (dir: string) => string;
 	jobs: Pick<JobService, "start">;
+	/** How the owner writes dates and times, for the titles of the list. */
+	regional?: () => Regional;
 }
 
 export async function listUnencrypted(
 	deps: UnencryptedDeps,
 ): Promise<UnencryptedCopy[]> {
 	const out: UnencryptedCopy[] = [];
+	const regional = deps.regional?.() ?? DEFAULT_DESKTOP_PREFS.regional;
 	for (const b of deps.backups?.list(undefined, 500) ?? []) {
 		if (b.format === "restic" || b.state !== "succeeded") continue;
 		out.push({
 			kind: "vm-backup",
 			id: b.id,
-			title: `${b.machineName}, backup of ${new Date(b.startedAt).toISOString().slice(0, 16).replace("T", " ")} UTC`,
+			title: `${b.machineName}, backup of ${utcDay(b.startedAt, regional)} ${utcTime(b.startedAt, regional)} UTC`,
 			where: `${b.mount}/${b.path}`,
 			at: b.finishedAt ?? b.startedAt,
 			bytes: b.bytes,

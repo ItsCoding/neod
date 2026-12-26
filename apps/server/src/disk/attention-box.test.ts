@@ -56,6 +56,18 @@ describe("a file system of a second box that is nearly full", () => {
 		);
 	});
 
+	test("that time is written in the owner's form", () => {
+		const [item] = boxDiskFullItems({
+			box: BOX,
+			name: "second-box",
+			mounts: [{ mount: "/srv", usedBytes: 90, totalBytes: 100 }],
+			since: Date.UTC(2026, 9, 1, 20, 30),
+			mountNames: true,
+			regional: { date: "dmy", time: "12h" },
+		});
+		expect(item?.detail).toContain("1 Oct 2026 8:30 PM UTC");
+	});
+
 	test("a long mount point and a long name still make an item the list takes", () => {
 		const [item] = boxDiskFullItems({
 			box: BOX,

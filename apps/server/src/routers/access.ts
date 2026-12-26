@@ -1,16 +1,15 @@
-import { NETWORKS, NeoError, PASSKEY_ONLY_NEEDS_PASSKEY } from "@neo/shared";
+import { NeoError } from "@neo/shared";
 import { z } from "zod";
 import { levelsOn } from "../access/enforce.js";
-import { networkOf } from "../access/network.js";
 import {
 	assertUnchanged,
 	hadCodeCells,
 	type Policy,
 	readPolicy,
-	saveGuard,
 	validatePolicy,
 	writePolicy,
 } from "../access/policy.js";
+import { policyRefusal } from "../access/save-check.js";
 import { auditActor } from "../auth/audit.js";
 import {
 	authedProcedure,
@@ -93,30 +92,8 @@ export const accessRouter = router({
 				}
 				throw conflict;
 			}
-			const refusal = saveGuard(
-				next,
-				ctx.network,
-				// Where the saver would be once the extra LAN ranges are the new ones.
-				(extraLan) =>
-					networkOf({
-						ip: ctx.ip,
-						ingress: ctx.ingress === "tunnel" ? "tunnel" : "main",
-						lanCidr: ctx.services.access?.lanCidr() ?? null,
-						extraLan,
-					}),
-			);
+			const refusal = policyRefusal(ctx, next, stored);
 			if (refusal) throw new NeoError("FORBIDDEN", refusal);
-			// A save that newly puts Passkey only into force on a network needs a passkey that works (D6). A stored cell that went
-			// inert (the last passkey was removed, the base domain changed) must not block an unrelated save. Checked before the
-			// confirmation is spent, like the guard above.
-			const newlyOn = NETWORKS.filter(
-				(n) =>
-					next.signin[n].passkeyOnly &&
-					(!stored.signin[n].passkeyOnly ||
-						(next.signin[n].allowed && !stored.signin[n].allowed)),
-			);
-			if (newlyOn.length > 0 && ctx.deps.auth.passkeys.countWorking() === 0)
-				throw new NeoError("FORBIDDEN", PASSKEY_ONLY_NEEDS_PASSKEY);
 			// The confirmation is spent here, after the input and the lock-out guard passed: a refused save leaves it for the next try.
 			// Nothing awaits between this and `writePolicy`, so two saves cannot share one confirmation.
 			consumeConfirmation(ctx);

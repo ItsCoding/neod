@@ -317,15 +317,30 @@ export function repeatWords(rule: DbRepeat): string {
 	);
 }
 
-/** What a cell of a reminder column says. */
-export function reminderValueText(value: unknown, timeZone = "UTC"): string {
+/** How a day and a time ("08:30") are written in the text of a cell. */
+export interface DayAndTime {
+	day: (day: string) => string;
+	time: (time: string) => string;
+}
+
+const FIXED_WORDS: DayAndTime = { day: shortDay, time: (time) => time };
+
+/**
+ * What a cell of a reminder column says. The panel passes the owner's date and time form; search, export and everything
+ * else that leaves the screen keep the fixed one.
+ */
+export function reminderValueText(
+	value: unknown,
+	timeZone = "UTC",
+	form: DayAndTime = FIXED_WORDS,
+): string {
 	const known = asReminder(value);
 	const said: string[] = [];
 	const remind = known?.remind;
 	if (remind)
 		said.push(
 			"at" in remind
-				? `Reminder ${shortDay(dayOfInstant(remind.at, timeZone))}, ${timeOfInstant(remind.at, timeZone)}`
+				? `Reminder ${form.day(dayOfInstant(remind.at, timeZone))}, ${form.time(timeOfInstant(remind.at, timeZone))}`
 				: {
 						0: "At the due time",
 						10: "10 minutes before",

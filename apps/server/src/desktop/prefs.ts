@@ -1,9 +1,14 @@
-import { DesktopPrefs, defaultDesktopPrefs } from "@neo/shared";
+import { DesktopPrefs, defaultDesktopPrefs, Regional } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { setting } from "../db/schema.js";
 
 const KEY = "desktop";
+/**
+ * The date and time form has a row of its own, so that the preferences row stays one that reads without knowing of it
+ * (the schema is strict).
+ */
+const REGIONAL_KEY = "desktop.regional";
 
 /**
  * Parses a stored value. Entries the schema got stricter about (an app override, a drawer folder) are dropped one by one
@@ -65,24 +70,36 @@ function droppable(
 	return null;
 }
 
+const stored = (db: Db, key: string): unknown =>
+	db.select().from(setting).where(eq(setting.key, key)).get()?.value;
+
 /** The stored preferences; a missing row reads as the defaults, an entry that no longer validates is dropped. */
 export function readDesktopPrefs(db: Db): DesktopPrefs {
-	const row = db.select().from(setting).where(eq(setting.key, KEY)).get();
-	return lenientDesktopPrefs(row?.value);
+	const regional = Regional.safeParse(stored(db, REGIONAL_KEY));
+	return {
+		...lenientDesktopPrefs(stored(db, KEY)),
+		regional: regional.success ? regional.data : defaultDesktopPrefs().regional,
+	};
 }
 
 export function writeDesktopPrefs(
 	db: Db,
-	prefs: DesktopPrefs,
+	{ regional, ...layout }: DesktopPrefs,
 	now: number,
 ): void {
-	db.insert(setting)
-		.values({ key: KEY, value: prefs, updatedAt: now })
-		.onConflictDoUpdate({
-			target: setting.key,
-			set: { value: prefs, updatedAt: now },
-		})
-		.run();
+	const store = (key: string, value: unknown) =>
+		db
+			.insert(setting)
+			.values({ key, value, updatedAt: now })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value, updatedAt: now },
+			})
+			.run();
+	db.$client.transaction(() => {
+		store(KEY, layout);
+		store(REGIONAL_KEY, regional);
+	})();
 }
 
 /** The hash of the custom wallpaper in use, or null. */

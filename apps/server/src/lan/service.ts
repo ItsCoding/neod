@@ -287,8 +287,8 @@ export class LanService {
 	}
 
 	/** Stores the settings and re-arms the sweep timer; a sweep that was off starts at once. */
-	setSettings(next: LanSettings): void {
-		const before = this.settings();
+	/** `before`: what was stored until now, for a caller that wrote the new value itself (a reset, in its transaction). */
+	setSettings(next: LanSettings, before = this.settings()): void {
 		const value = LanSettings.parse(next);
 		writeLanSettings(this.d.db, value, this.d.clock());
 		if (!this.started) return;

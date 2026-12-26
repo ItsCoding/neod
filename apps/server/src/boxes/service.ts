@@ -20,8 +20,12 @@ import {
 	type BoxUpdateView,
 	type BoxView,
 	type Color,
+	DEFAULT_DESKTOP_PREFS,
 	LOCAL_DEFAULT_COLOR,
 	NeoError,
+	type Regional,
+	utcDay,
+	utcTime,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
@@ -68,6 +72,8 @@ export interface BoxServiceDeps {
 	local: () => { name: string; address: string; color?: Color };
 	/** Stores what the owner calls this server and its colour. Without it this server cannot be renamed. */
 	renameLocal?(input: { name?: string; color: Color | null }): void;
+	/** How the owner writes dates and times, for the sentences the panel shows as they are. */
+	regional?(): Regional;
 	/** Replaces the ssh transport (tests and the mock box run the agent as a child process). */
 	transportFor?(
 		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
@@ -899,6 +905,7 @@ export class BoxService {
 	attention(): AttentionItem[] {
 		const now = this.d.clock();
 		const items: AttentionItem[] = [];
+		const regional = this.d.regional?.() ?? DEFAULT_DESKTOP_PREFS.regional;
 		for (const box of this.d.store.list()) {
 			const state = this.live.get(box.id)?.conn.state;
 			if (!state) {
@@ -929,7 +936,7 @@ export class BoxService {
 				id: `box-offline:${box.id}`,
 				level: "warn",
 				title: `${box.name} is offline`,
-				detail: `It has been away since ${new Date(since).toISOString().slice(0, 16).replace("T", " ")} UTC. Things on it are shown as they were.`,
+				detail: `It has been away since ${utcDay(since, regional)} ${utcTime(since, regional)} UTC. Things on it are shown as they were.`,
 				href: "/settings/boxes",
 			});
 		}

@@ -65,6 +65,12 @@ describe("systemMoveAttention", () => {
 			},
 		]);
 		expect(items[0]?.detail).toMatch(/on 2026-12-28/);
+		expect(
+			systemMoveAttention(list(info({ canErase: true })), {
+				date: "mdy",
+				time: "auto",
+			})[0]?.detail,
+		).toMatch(/on Dec 28, 2026/);
 	});
 
 	test("a record that cannot be read is an error, and nothing else is said", () => {

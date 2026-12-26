@@ -5,6 +5,9 @@ import {
 	EnvFileView,
 	NeoError,
 	PriceSetting,
+	ResetApplyInput,
+	ResetPreview,
+	ResetResult,
 } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import {
@@ -17,6 +20,7 @@ import {
 	writeDockerRetention,
 } from "../settings/docker-retention.js";
 import { readEnvFile } from "../settings/env-file.js";
+import { applyReset, previewReset } from "../settings/reset-run.js";
 import { authedProcedure, requirePanelSession, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
 
@@ -25,7 +29,7 @@ import { featureOn } from "./machines.js";
  * Every change is audited. Refused (UNAVAILABLE, like the other feature-gated routers) when `docker` is off.
  */
 export const settingsRouter = router({
-	/** "Finish setting up": what the owner skipped, and whether the list is hidden. */
+	/** "Finish setting up": what the owner skipped, and whether the list is hidden. "Run setup again" clears both. */
 	checklist: router({
 		get: authedProcedure
 			.output(ChecklistState)
@@ -36,11 +40,11 @@ export const settingsRouter = router({
 			.mutation(({ ctx, input }) => {
 				const next = changeChecklist(ctx.deps.db, input, ctx.deps.clock());
 				const [what, target] =
-					"hide" in input
-						? ["hide", undefined]
-						: "skip" in input
-							? ["skip", input.skip]
-							: ["unskip", input.unskip];
+					"skip" in input
+						? ["skip", input.skip]
+						: "unskip" in input
+							? ["unskip", input.unskip]
+							: ["hide" in input ? "hide" : "restart", undefined];
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: `settings.checklist.${what}`,
@@ -49,6 +53,17 @@ export const settingsRouter = router({
 				});
 				return next;
 			}),
+	}),
+
+	/** Settings > Advanced > Reset settings (`settings/reset.ts`): settings only, never data. */
+	reset: router({
+		preview: authedProcedure
+			.output(ResetPreview)
+			.query(({ ctx }) => previewReset(ctx)),
+		run: authedProcedure
+			.input(ResetApplyInput)
+			.output(ResetResult)
+			.mutation(({ ctx, input }) => applyReset(ctx, input)),
 	}),
 
 	/**

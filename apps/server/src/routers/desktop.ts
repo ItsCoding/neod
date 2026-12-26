@@ -150,10 +150,18 @@ export const desktopRouter = router({
 				return applyPrefs(ctx, input, "desktop.prefs.set");
 			}),
 
-		/** "Reset desktop": the defaults again, and the custom wallpaper file is deleted. */
+		/**
+		 * "Reset desktop": the defaults again, and the custom wallpaper file is deleted. The date and time format is set on
+		 * another page and is not the desktop's: it stays.
+		 */
 		reset: authedProcedure.output(DesktopPrefs).mutation(({ ctx }) => {
 			featureOn(ctx, "desktop");
-			return applyPrefs(ctx, defaultDesktopPrefs(), "desktop.prefs.reset");
+			const { regional } = readDesktopPrefs(ctx.deps.db);
+			return applyPrefs(
+				ctx,
+				{ ...defaultDesktopPrefs(), regional },
+				"desktop.prefs.reset",
+			);
 		}),
 	}),
 

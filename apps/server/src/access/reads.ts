@@ -410,6 +410,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"settings.activity.price.get",
 	"settings.checklist.get",
 	"settings.docker.get",
+	"settings.reset.preview",
 	"signInProvider.cloudflareApplications",
 	"signInProvider.cloudflareMethod",
 	"signInProvider.status",

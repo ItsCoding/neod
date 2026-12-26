@@ -27,6 +27,7 @@ import {
 	type UnencryptedDeps,
 } from "../backups/unencrypted.js";
 import type { Context } from "../context.js";
+import { readDesktopPrefs } from "../desktop/prefs.js";
 import { listHeaderBackups } from "../statelock/header-list.js";
 import { authedProcedure, router } from "../trpc.js";
 import { backupItemsRouter } from "./backup-items.js";
@@ -51,6 +52,7 @@ function unencryptedOf(ctx: Context): UnencryptedDeps {
 		nasFolder: async () => (nas ? await nas.folder() : null),
 		nasLabel: (dir) => dir.replace(/^\/mnt\/neo\//, ""),
 		jobs: ctx.services.jobs,
+		regional: () => readDesktopPrefs(ctx.deps.db).regional,
 	};
 }
 

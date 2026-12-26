@@ -647,6 +647,16 @@ describe("desktop.prefs", () => {
 			DEFAULT_DESKTOP_PREFS,
 		);
 	});
+
+	test("reset leaves the date and time format: it is the owner's, not the desktop's", async () => {
+		const regional = { date: "iso", time: "24h" };
+		await setPrefs({ ...DEFAULT_DESKTOP_PREFS, accent: "pink", regional });
+		const reset = await trpc("desktop.prefs.reset", {});
+		expect(reset.json().result.data).toEqual({
+			...DEFAULT_DESKTOP_PREFS,
+			regional,
+		});
+	});
 });
 
 describe("without the desktop feature", () => {

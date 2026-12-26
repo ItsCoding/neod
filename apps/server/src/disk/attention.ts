@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import {
 	type AttentionItem,
+	DEFAULT_DESKTOP_PREFS,
 	diskGrowthHref,
 	type Filesystem,
+	type Regional,
+	utcDay,
+	utcTime,
 } from "@neo/shared";
 import { compareDeep, type DiskDelta } from "./compare.js";
 import type { DiskStore } from "./store.js";
@@ -68,6 +72,8 @@ export interface BoxFilesystems {
 	 * MCP or an API token, which act on what they read.
 	 */
 	mountNames: boolean;
+	/** The form the owner reads that day and time in. */
+	regional?: Regional | undefined;
 }
 
 /** The only mount points of a second box that an item names at all. */
@@ -83,6 +89,7 @@ export function boxDiskFullItems({
 	mounts,
 	since,
 	mountNames,
+	regional = DEFAULT_DESKTOP_PREFS.regional,
 }: BoxFilesystems): AttentionItem[] {
 	const out: AttentionItem[] = [];
 	const told = new Set<string>();
@@ -104,7 +111,7 @@ export function boxDiskFullItems({
 			detail:
 				since === null
 					? `${free}. Open Activity > System of ${name}.`
-					: `${free} when ${name} was last heard from, ${new Date(since).toISOString().slice(0, 16).replace("T", " ")} UTC.`,
+					: `${free} when ${name} was last heard from, ${utcDay(since, regional)} ${utcTime(since, regional)} UTC.`,
 			href: `/activity/system?box=${box}`,
 		});
 	}

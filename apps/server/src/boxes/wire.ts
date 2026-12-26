@@ -16,6 +16,7 @@ import { NEO_UPDATE_PATHS } from "@neo/shared";
 import { hashMachineId } from "../agent/ops.js";
 import type { BoxesOptions } from "../context.js";
 import type { Db } from "../db/open.js";
+import { readDesktopPrefs } from "../desktop/prefs.js";
 import { BoxDockerStore } from "../docker/offline-lists.js";
 import { redact } from "../jobs/redact.js";
 import type { LanParts } from "../lan/wire.js";
@@ -148,6 +149,7 @@ export function createBoxes(
 			};
 		},
 		renameLocal: (input) => look.renameLocal(input, hostname()),
+		regional: () => readDesktopPrefs(d.db).regional,
 		transportFor:
 			o.transportFor ??
 			(o.mock

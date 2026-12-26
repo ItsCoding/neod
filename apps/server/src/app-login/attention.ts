@@ -1,7 +1,10 @@
 import {
 	AccessPolicy,
 	type AttentionItem,
+	DEFAULT_DESKTOP_PREFS,
 	type GatewayRoute,
+	type Regional,
+	utcTime,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -195,11 +198,12 @@ export function signInAttention(
 /** The running leaves of the Assistant: that it may change something somewhere is in sight while it may. */
 export function assistantAttention(
 	leaves: ReadonlyArray<{ id: string; name: string; expiresAt: number }>,
+	regional: Regional = DEFAULT_DESKTOP_PREFS.regional,
 ): AttentionItem[] {
 	return leaves.map((leave) => ({
 		id: `app-login-assistant:${leave.id}`,
 		level: "warn",
-		title: `The Assistant may change things in ${leave.name} until ${new Date(leave.expiresAt).toISOString().slice(11, 16)} UTC`,
+		title: `The Assistant may change things in ${leave.name} until ${utcTime(leave.expiresAt, regional)} UTC`,
 		detail:
 			"You allowed it. End it early, or see what it asked, under Access to apps.",
 		href: "/assistant/apps",
