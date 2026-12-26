@@ -3,6 +3,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -252,6 +253,19 @@ describe("migration journal", () => {
 			const before = journal.entries[i - 1];
 			if (before) expect(entry.when, entry.tag).toBeGreaterThan(before.when);
 		}
+	});
+
+	test("0145 to 0149 stay unused: the journal went from 0144 to Memory's 0150, and one added between would never run there", () => {
+		const taken = readdirSync(new URL("../../drizzle", import.meta.url)).filter(
+			(name) => /^014[5-9]_/.test(name),
+		);
+		expect(taken).toEqual([]);
+		expect(
+			readFileSync(
+				new URL("../../../../docs/contributing.md", import.meta.url),
+				"utf8",
+			),
+		).toContain("The numbers 0145 to 0149");
 	});
 });
 
