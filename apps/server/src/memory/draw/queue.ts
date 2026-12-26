@@ -293,16 +293,23 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			{ interactive },
 		);
 
-	/**
-	 * `still`: whether what these calls hold may still go (`Still`); `listed`: the facts they name as known; `at`: the time
-	 * of a row; `summaryGone`: whether the summary the run started from was deleted since.
-	 */
+	/** `still`: whether what these calls hold may still go (`Still`); `listed`: the facts they name as known. */
 	async function ask(
 		calls: DrawCall[],
 		still: Still,
 		listed: Listed,
-		at: (row: number | null) => number = () => clock(),
-		summaryGone: () => boolean = () => false,
+		{
+			at = () => clock(),
+			summaryGone = () => false,
+			rowStays = () => true,
+		}: {
+			/** The time of a row. */
+			at?: (row: number | null) => number;
+			/** Whether the summary the run started from was deleted since. */
+			summaryGone?: () => boolean;
+			/** Whether what a row holds is still there, where one row can go without the rest. */
+			rowStays?: (row: number) => boolean;
+		} = {},
 	): Promise<Asked> {
 		/** Also not while what was deleted may not be applied. */
 		const may = () => deps.open?.() !== false && still();
@@ -346,11 +353,16 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				forget();
 				const call = {
 					...built,
+					rows: built.rows.filter((row) => rowStays(row.number)),
 					known: standing(built.known),
 					// each call takes in the summary of the one before
 					...(built.notes && { notes: { summary: soFar } }),
 				};
+				// all it was about was deleted meanwhile
+				if (call.rows.length === 0 && built.rows.length > 0)
+					return { call, result: { ok: false, code: "held" } as const };
 				const stands = () =>
+					call.rows.every((row) => rowStays(row.number)) &&
 					standing(call.known).length === call.known.length &&
 					!(call.notes?.summary && !gone && summaryGone());
 				const result = await model.draw(
@@ -599,10 +611,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			calls,
 			() => open(s.id).length > 0 && (!noting || noted(s)),
 			listed,
-			(number) => rows.find((r) => r.number === number)?.at ?? clock(),
-			() =>
-				summaryId !== undefined &&
-				deps.running?.ofSession(s.id).summary?.id !== summaryId,
+			{
+				at: (number) => rows.find((r) => r.number === number)?.at ?? clock(),
+				summaryGone: () =>
+					summaryId !== undefined &&
+					deps.running?.ofSession(s.id).summary?.id !== summaryId,
+			},
 		);
 		if ("stop" in asked) return false;
 		if ("dear" in asked || "skip" in asked) return true;
@@ -898,7 +912,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			readDrawSettings(db).on && imported.run().upto === upto && mayRead(group);
 		const made =
 			batch.rows.length > 0
-				? await ask([importedCall(batch.rows, known)], still, listed)
+				? await ask([importedCall(batch.rows, known)], still, listed, {
+						// a note the owner deletes meanwhile leaves the call
+						rowStays: (row) => imported.has(batch.of.get(row)?.id ?? ""),
+					})
 				: { found: [] };
 		if ("stop" in made || "dear" in made || "skip" in made) return false;
 		const failed = (code: string) => {

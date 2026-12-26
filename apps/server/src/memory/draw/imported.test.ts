@@ -78,13 +78,19 @@ function setup({ on = true } = {}) {
 		answer: first,
 		/** Run while the model "thinks". */
 		during: async () => {},
+		/** Run once while a call waits for its turn, or for a second try. */
+		waiting: null as null | (() => void),
 	};
 	const calls: DrawCall[] = [];
 	const model: DrawModel = {
 		ready: () => state.ready,
 		keyed: () => true,
 		affords: () => state.affords,
-		async draw(call) {
+		async draw(call, still) {
+			state.waiting?.();
+			state.waiting = null;
+			// as the real one does: asked right before anything goes
+			if (!still()) return { ok: false, code: "held" };
 			calls.push(call);
 			await state.during();
 			return state.fail
@@ -270,6 +276,28 @@ describe("what is read", () => {
 		expect(s.calls.flatMap((c) => c.rows.map((r) => r.text))).toEqual([
 			"kept\na note",
 		]);
+	});
+
+	test("a note deleted while its call waited is not in it; the others keep their numbers", async () => {
+		const s = setup();
+		s.notes("p", ["Pump runs dry", "Valve sticks"]);
+		const [pump] = s.ids("p") as [string, string];
+		s.state.waiting = () => s.drop([pump]);
+		await s.draw();
+		expect(s.calls).toHaveLength(1);
+		expect(s.calls[0]?.rows).toEqual([
+			{ number: 2, who: "agent", text: "Valve sticks\na note" },
+		]);
+		expect(s.texts()).toEqual(["From: Valve sticks"]);
+	});
+
+	test("where all of them were deleted meanwhile, nothing is sent", async () => {
+		const s = setup();
+		s.notes("p", ["Pump runs dry", "Valve sticks"]);
+		s.state.waiting = () => s.drop(s.ids("p"));
+		await s.draw();
+		expect(s.calls).toEqual([]);
+		expect(s.all()).toEqual([]);
 	});
 
 	test("an answer changed while the model reads keeps nothing of the call", async () => {
