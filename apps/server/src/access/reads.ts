@@ -36,6 +36,9 @@ export const BEYOND_LOOKING = {
 	"stacks.deployedView": "full",
 	"stacks.filesDiff": "full",
 
+	// the settings file neod starts with
+	"settings.env.get": "full",
+
 	// a link that lets somebody in
 	"drop.links.freezeStatus": "full",
 
@@ -400,6 +403,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"processes.timeline",
 	"processes.top",
 	"settings.activity.price.get",
+	"settings.checklist.get",
 	"settings.docker.get",
 	"signInProvider.cloudflareApplications",
 	"signInProvider.cloudflareMethod",

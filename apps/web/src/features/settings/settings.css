@@ -45,6 +45,16 @@
 	min-height: 64px;
 }
 
+/* A page that is not built yet: its row, and the line of the page. */
+.set-lg .lrow.is-quiet .tile,
+.set-lg .lrow.is-quiet .name-2 b {
+	opacity: 0.55;
+}
+
+.set-soon {
+	color: var(--fg-2);
+}
+
 /* Two-factor setup: the QR code of the pending secret and the one-time recovery codes. */
 .set-qr-wrap {
 	display: flex;
@@ -211,6 +221,67 @@
 	gap: 6px;
 	font-size: 13px;
 	color: var(--fg-2);
+}
+
+ul.set-steps {
+	list-style: disc;
+}
+
+/* This device: one card per kind of device, the one in use open. */
+.set-sections > .set-install + .set-install {
+	margin-top: 10px;
+}
+
+.set-install details {
+	padding: 0 16px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+}
+
+.set-install details[open] {
+	padding-bottom: 16px;
+}
+
+.set-install summary {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 0;
+	list-style: none;
+	cursor: pointer;
+}
+
+.set-install summary::-webkit-details-marker {
+	display: none;
+}
+
+.set-install summary > svg {
+	color: var(--fg-3);
+}
+
+.set-install details[open] summary > svg {
+	transform: rotate(180deg);
+}
+
+.set-install-h {
+	display: grid;
+	flex: 1;
+	gap: 2px;
+}
+
+.set-install-h small {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+.set-install-note {
+	margin: 0 0 12px;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+
+.set-install .btn {
+	margin-bottom: 14px;
 }
 
 /* A window too narrow for its sidebar: the way back from a page to the list of sections. */

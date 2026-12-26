@@ -50,6 +50,7 @@ import { hasPowerButton } from "./power/button.js";
 import { isEncryptedHost, prebootConfPresent } from "./preboot-host/config.js";
 import { PrebootHost } from "./preboot-host/service.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
+import { mockEnvFilePath, writeMockEnvFile } from "./settings/mock-env-file.js";
 import { wallJobEnv, wallOptions } from "./stacks/wall-options.js";
 import { folderFailureText } from "./startup-error.js";
 import { UNLOCK_CERT_PREPARE_MARKER } from "./statelock/config.js";
@@ -754,6 +755,11 @@ const app = await createApp({
 		webDist,
 		cookieSecure: env.NEO_COOKIE_SECURE,
 		loginUser: env.NEO_LOGIN_USER,
+		// The installer's file, at its one place; the mock host has none and gets a made-up one.
+		envFile:
+			env.NEO_HOST === "mock"
+				? writeMockEnvFile(mockEnvFilePath(env.NEO_DB), process.env)
+				: "/etc/neo/neo.env",
 		mockNetworkHeader:
 			env.NEO_HOST === "mock" && env.NEO_MOCK_NETWORK_HEADER === "1",
 	},

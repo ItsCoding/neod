@@ -33,7 +33,7 @@ import {
 	useServices,
 } from "@/features/services/queries";
 import { useRefreshIcon } from "@/features/services/RefreshIcon";
-import { visibleSections } from "@/features/settings/sections";
+import { searchablePages } from "@/features/settings/sections";
 import { TakeoverToast } from "@/features/terminal/TakeoverToast";
 import { TerminalWindowsKeeper } from "@/features/terminal/TerminalWindowsKeeper";
 import { TOUCH_QUERY, useMediaQuery, usePhoneDevice } from "@/lib/hooks";
@@ -183,16 +183,16 @@ function DesktopEntry({
 	const settingsPages = useMemo(
 		() =>
 			apps.some((app) => app.id === "settings")
-				? visibleSections(features)
-						.filter((section) => !section.opens)
-						.map(({ id, label, href, icon, sub, words }) => ({
+				? searchablePages(features).map(
+						({ id, label, href, icon, sub, words }) => ({
 							id,
 							label,
 							href,
 							icon,
 							sub,
 							words,
-						}))
+						}),
+					)
 				: [],
 		[apps, features],
 	);

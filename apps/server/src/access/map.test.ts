@@ -96,6 +96,13 @@ describe("appOfProcedure", () => {
 		expect(kindOfProcedure("files.machine", "query")).toBe("view");
 	});
 
+	test("the server's settings file is not for a view only network, though it is a query", () => {
+		expect(appOfProcedure("settings.env.get")).toBe("settings");
+		expect(kindOfProcedure("settings.env.get", "query")).toBe("full");
+		// the rest of Settings' reads stay reads
+		expect(kindOfProcedure("settings.checklist.get", "query")).toBe("view");
+	});
+
 	test("managing the sign-in from outside follows Settings", () => {
 		expect(appOfProcedure("signInProvider.status")).toBe("settings");
 		expect(kindOfProcedure("signInProvider.status", "query")).toBe("view");

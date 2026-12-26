@@ -142,6 +142,7 @@ export function ListRow({
 	menu,
 	menuLabel,
 	chevron = true,
+	quiet = false,
 }: {
 	lead?: ReactNode;
 	title: ReactNode;
@@ -154,13 +155,15 @@ export function ListRow({
 	menu?: MenuItem[];
 	/** The name of the menu button (default "More actions"). */
 	menuLabel?: string;
+	/** Drawn faded: what the row names is not there yet. */
+	quiet?: boolean;
 }) {
 	const go = useGo();
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: whole-row tap target; the row's own controls stay keyboard reachable
 		// biome-ignore lint/a11y/useKeyWithClickEvents: see above
 		<div
-			className={clsx("lrow", href && "is-link")}
+			className={clsx("lrow", href && "is-link", quiet && "is-quiet")}
 			data-href={href}
 			onClick={rowClick(href, onNavigate ?? go)}
 		>

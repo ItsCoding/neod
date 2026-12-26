@@ -17,6 +17,8 @@ export function pageLabelOf(app: string, href: string | null): string | null {
 	const path = pathOf(href);
 	const start = findStart(app);
 	if (app === "settings") {
+		// "Finish setting up" has no row among the sections
+		if (path === "/settings/setup") return "Finish setting up";
 		const section = SETTINGS_SECTIONS.find(
 			(s) => !s.opens && (path === s.href || path.startsWith(`${s.href}/`)),
 		);

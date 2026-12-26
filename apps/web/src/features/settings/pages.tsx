@@ -5,10 +5,12 @@ import { settingsStorageRedirects } from "@/features/disk/pages";
 import { type AnyPageDef, definePage } from "@/page-def";
 import { AboutPage } from "./about/AboutPage";
 import { AccessPage } from "./access/AccessPage";
+import { AdvancedPage } from "./advanced/AdvancedPage";
 import { BoxesPage } from "./boxes/BoxesPage";
 import { HardwareCheckPage } from "./boxes/hardware/HardwareCheckPage";
 import { HardwareComparePage } from "./boxes/hardware/HardwareComparePage";
 import { HardwareResultPage } from "./boxes/hardware/HardwareResultPage";
+import { SetupPage } from "./checklist/SetupPage";
 import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
@@ -21,7 +23,8 @@ import { TailscalePage } from "./network/TailscalePage";
 import { NotificationsPage } from "./notifications/NotificationsPage";
 import { SignInPage } from "./SecurityKeysPage";
 import { SettingsPage } from "./SettingsPage";
-import { LEGACY_ADDRESSES } from "./sections";
+import { SoonPage } from "./SoonPage";
+import { LEGACY_ADDRESSES, SETTINGS_SECTIONS } from "./sections";
 import { SignInOutsidePage } from "./sign-in-outside/SignInOutsidePage";
 import { TerminalSettingsPage } from "./terminal/TerminalSettingsPage";
 import { UpdatesPage } from "./updates/UpdatesPage";
@@ -54,6 +57,11 @@ const connectivityRedirect = definePage({
 	render: () => <Navigate to="/network/automation" replace />,
 });
 
+/** The pages that are not built yet, one row each. */
+const soonPages = SETTINGS_SECTIONS.filter((s) => s.soon !== undefined).map(
+	({ id, href }) => settingsPage(href, () => <SoonPage id={id} />),
+);
+
 // Settings: every sub page is the one Settings window.
 export const settingsPages: AnyPageDef[] = [
 	definePage({
@@ -64,9 +72,12 @@ export const settingsPages: AnyPageDef[] = [
 		render: () => <SettingsPage />,
 	}),
 	...legacyRedirects,
+	...soonPages,
+	settingsPage("/settings/setup", () => <SetupPage />),
 	settingsPage("/settings/sign-in", () => <SignInPage />),
 	settingsPage("/settings/keys", () => <KeysPage />),
 	settingsPage("/settings/access", () => <AccessPage />),
+	settingsPage("/settings/advanced", () => <AdvancedPage />),
 	settingsPage("/settings/names", () => <NamesPage />),
 	settingsPage("/settings/tailscale", () => <TailscalePage />),
 	settingsPage("/settings/terminal", () => <TerminalSettingsPage />),

@@ -118,6 +118,10 @@ export interface AppConfig {
 	webDist?: string;
 	/** `NEO_COOKIE_SECURE`; see `useSecureCookie`. */
 	cookieSecure: CookieSecure;
+	/** The server's settings file (`neo.env`), shown by Settings > Advanced; without it there is none to show. */
+	envFile?: string;
+	/** What the server runs with, to tell a saved value from a running one; `process.env` when not given. */
+	runningEnv?: Readonly<Record<string, string | undefined>>;
 	/** `NEO_LOGIN_USER`: the account terminal sessions run as. */
 	loginUser?: string;
 	/** `NEO_PORT`: where this server listens, which the gateway's panel route points at. Default 8080. */

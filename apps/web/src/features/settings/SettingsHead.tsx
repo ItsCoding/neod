@@ -23,7 +23,8 @@ export function SettingsHead({
 	back,
 	badges,
 }: {
-	current: SectionId;
+	/** The row of this page, or "setup": "Finish setting up" has no row in the list of sections. */
+	current: SectionId | "setup";
 	/** A page below a section: the way back to it (a window, and the breadcrumb; the phone's bar already is one). */
 	back?: { label: string; href: string };
 	/** What stands beside the title; the phone draws no title, so the page places it itself there. */

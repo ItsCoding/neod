@@ -5,6 +5,8 @@ import {
 	firstPage,
 	SETTINGS_GROUPS,
 	SETTINGS_SECTIONS,
+	SOON_TEXT,
+	searchablePages,
 	visibleGroups,
 	visibleSections,
 } from "./sections";
@@ -13,6 +15,7 @@ const ALL: FeatureId[] = [
 	"settings",
 	"settings.network",
 	"settings.backups",
+	"machines",
 	"docker",
 	"docker.tunnel",
 	"terminal",
@@ -45,6 +48,7 @@ describe("settings sections", () => {
 		expect(grouped).toEqual([
 			"appearance",
 			"device",
+			"account",
 			"signin",
 			"keys",
 			"guests",
@@ -53,13 +57,19 @@ describe("settings sections", () => {
 			"tailscale",
 			"cloudflare",
 			"access",
+			"firewall",
 			"docker",
+			"vms",
 			"terminal",
 			"backups",
 			"disks",
+			"sharing",
 			"boxes",
 			"updates",
 			"notifications",
+			"power",
+			"logs",
+			"advanced",
 			"about",
 		]);
 	});
@@ -71,14 +81,47 @@ describe("settings sections", () => {
 			["General", ["Appearance & Dock", "This device"]],
 			[
 				"Account & security",
-				["Sign-in security", "Keys & tokens", "Guests", "Sign-in from outside"],
+				[
+					"Account",
+					"Sign-in security",
+					"Keys & tokens",
+					"Guests",
+					"Sign-in from outside",
+				],
 			],
 			[
 				"Network & remote access",
-				["Names & DNS", "Tailscale", "Cloudflare", "Access by network"],
+				[
+					"Names & DNS",
+					"Tailscale",
+					"Cloudflare",
+					"Access by network",
+					"Firewall & ports",
+				],
 			],
-			["Apps & data", ["Docker", "Terminal & Claude Code", "Backups", "Disks"]],
-			["System", ["Boxes", "Updates", "Notifications", "About"]],
+			[
+				"Apps & data",
+				[
+					"Docker",
+					"Virtual machines",
+					"Terminal & Claude Code",
+					"Backups",
+					"Disks",
+					"File sharing",
+				],
+			],
+			[
+				"System",
+				[
+					"Boxes",
+					"Updates",
+					"Notifications",
+					"Power & services",
+					"Logs & audit",
+					"Advanced",
+					"About",
+				],
+			],
 		]);
 	});
 
@@ -87,7 +130,14 @@ describe("settings sections", () => {
 			Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, s.sub])),
 		).toEqual({
 			appearance: "Theme, Dock, wallpaper, windows",
-			device: "Install on iPhone, shortcuts, log out",
+			device: "Install on iPhone, Android, computer",
+			account: SOON_TEXT,
+			firewall: SOON_TEXT,
+			vms: SOON_TEXT,
+			sharing: SOON_TEXT,
+			power: SOON_TEXT,
+			logs: SOON_TEXT,
+			advanced: "The neo.env file, read only",
 			signin: "Two-factor, passkeys, known devices",
 			keys: "SSH keys, known hosts, API tokens",
 			guests: "People who can open your apps",
@@ -155,12 +205,18 @@ describe("settings sections", () => {
 			expect(visibleSections(features).map((s) => s.id)).toEqual([
 				"appearance",
 				"device",
+				"account",
 				"signin",
 				"keys",
 				"access",
+				"firewall",
 				"disks",
+				"sharing",
 				"boxes",
 				"notifications",
+				"power",
+				"logs",
+				"advanced",
 				"about",
 			]);
 			expect(visibleGroups(features).map((g) => g.id)).toEqual([
@@ -171,6 +227,46 @@ describe("settings sections", () => {
 				"system",
 			]);
 		}
+	});
+});
+
+describe("the pages that are not built yet", () => {
+	const soon = SETTINGS_SECTIONS.filter((s) => s.soon !== undefined);
+
+	it("are these six, and say that they are coming", () => {
+		expect(soon.map((s) => s.id)).toEqual([
+			"account",
+			"firewall",
+			"vms",
+			"sharing",
+			"power",
+			"logs",
+		]);
+		expect(SOON_TEXT).toBe("Under construction, coming soon");
+		for (const section of soon) expect(section.sub, section.id).toBe(SOON_TEXT);
+	});
+
+	it("keeps Virtual machines away with the machines feature off", () => {
+		expect(
+			visibleSections(ALL.filter((id) => id !== "machines")).map((s) => s.id),
+		).not.toContain("vms");
+	});
+
+	it("is never where Settings opens", () => {
+		const list = [
+			{ ...soon[0], group: "general" },
+			...SETTINGS_SECTIONS.filter((s) => s.id === "appearance"),
+		] as typeof SETTINGS_SECTIONS;
+		expect(firstPage(ALL, list).id).toBe("appearance");
+	});
+
+	it("is not offered by the search as a page", () => {
+		const ids = searchablePages(ALL).map((s) => s.id);
+		expect(ids).toContain("about");
+		for (const { id } of soon) expect(ids).not.toContain(id);
+		// nor the two rows that open another app: the apps are found by their own name
+		expect(ids).not.toContain("backups");
+		expect(ids).not.toContain("disks");
 	});
 });
 
@@ -188,6 +284,7 @@ describe("the search words of the command palette", () => {
 	it.each([
 		["system", "about"],
 		["features", "about"],
+		["neo.env", "advanced"],
 		["network", "names"],
 		["network", "tailscale"],
 		["network", "cloudflare"],
