@@ -836,6 +836,9 @@ ask for your password.
   a page without a link, a paragraph whose conversations are no longer kept. The same list holds what a night held back.
 - Deleting a project's data, or forgetting it, takes what neod wrote about it off every page, with all older wordings. A
   single fact that is deleted takes its paragraphs' text the same way.
+- A night's request that is already at Anthropic cannot be called back: what it holds has been sent. When the answer comes,
+  neod looks again at what the request held. Where something of it has been deleted since, that answer is thrown away, and
+  nothing of it is written.
 - **A topic page's title goes with what it was drawn from.** Where a deletion (of a project, by computer, by age, of a
   conversation or a fact) leaves a topic page with nothing of neod's and nothing of yours, the page goes. Where your own
   lines keep it, a title neod gave it becomes "Untitled topic", also on a page in the trash. A title you gave stays.
