@@ -86,6 +86,24 @@ describe("MachineService", () => {
 		expect(service.list().every((m) => m.busy === null)).toBe(true);
 	});
 
+	test("no address is asked of a box that is away or being updated", async () => {
+		const { service, driver, errors } = setup();
+		const list = driver.list.bind(driver);
+		// the machines of a box that does not answer stay listed, marked offline, and the box refuses every question
+		vi.spyOn(driver, "list").mockImplementation(async () =>
+			(await list()).map((m) =>
+				m.name === "win11-desktop" ? { ...m, offline: true } : m,
+			),
+		);
+		const addresses = vi.spyOn(driver, "addresses");
+		await service.start();
+		await settle();
+		expect(addresses.mock.calls.map(([name]) => name)).toEqual([
+			"dev-debian-01",
+		]);
+		expect(errors).toEqual([]);
+	});
+
 	test("a domain event re-reads that machine and emits upsert", async () => {
 		const { service, mock, events } = setup();
 		await service.start();

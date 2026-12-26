@@ -613,8 +613,9 @@ export class MachineService {
 	}
 
 	private refreshAddresses(): void {
+		// a box that is away or being updated refuses the question: its machines keep the address they had
 		const running = [...this.cache.values()]
-			.filter((m) => m.state === "running")
+			.filter((m) => m.state === "running" && !m.offline)
 			.map((m) => m.name);
 		this.addresses.refresh(running).catch((error) => this.onError?.(error));
 	}
