@@ -289,7 +289,13 @@ export function ImageProjectPage({
 			<div className={`dkr-body dkr-t-${tab}`} data-tab={tab}>
 				{tab === "files" ? <ImageFilesTab project={data} app={app} /> : null}
 				{tab === "builds" ? <ImageBuildsTab name={data.name} /> : null}
-				{tab === "settings" ? <ImageSettingsTab project={data} /> : null}
+				{tab === "settings" ? (
+					// the form starts again when the values arrive or go: it must never save what it was not shown
+					<ImageSettingsTab
+						key={String(data.withheld ?? false)}
+						project={data}
+					/>
+				) : null}
 			</div>
 			{redeploying ? (
 				<RedeployStacksDialog

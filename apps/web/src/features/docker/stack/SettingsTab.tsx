@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/fields";
 import { Kv } from "@/components/ui/kv";
 import { useToast } from "@/components/ui/toast";
+import { FullAccessOnly } from "@/features/access/FullAccessOnly";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -640,7 +641,11 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					<span>{far ? "resource limits" : "hooks and resource limits"}</span>
 				</summary>
 				<div className="dkr-adv-b">
-					{far ? null : (
+					{far ? null : stack.withheld ? (
+						<FullAccessOnly>
+							The deploy hooks are shown only with full access.
+						</FullAccessOnly>
+					) : (
 						<FieldGroup
 							title="Deploy hooks"
 							desc="Shell commands run on the host as the neo user around each deploy. A non-zero exit of the pre-deploy hook aborts the deploy."

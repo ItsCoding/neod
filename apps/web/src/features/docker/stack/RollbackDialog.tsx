@@ -6,6 +6,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { FullAccessOnly, useViewLevel } from "@/features/access/FullAccessOnly";
 import { formatWhen, stackHref } from "@/features/docker/format";
 import {
 	isJobFailure,
@@ -58,14 +59,18 @@ export function RollbackDialog({
 	const running = jobId !== null && !done && !failed && !waiting;
 	const lost = running && far?.away !== undefined;
 
+	// the compose texts take full access, like the rollback itself
+	const withheld = useViewLevel("docker");
 	const old = useQuery({
 		queryKey: ["docker", "revision-compose", name, revision.rev],
 		queryFn: () =>
 			trpcClient.stacks.revisionCompose.query({ name, rev: revision.rev }),
+		enabled: !withheld,
 	});
 	const current = useQuery({
 		queryKey: composeKey(name),
 		queryFn: () => trpcClient.stacks.compose.get.query({ name }),
+		enabled: !withheld,
 	});
 	const ops =
 		old.data && current.data ? diffLines(current.data.text, old.data.text) : [];
@@ -177,7 +182,11 @@ export function RollbackDialog({
 							) : null}
 							). Volumes and secrets are not rolled back.
 						</p>
-						{old.data && current.data ? (
+						{withheld ? (
+							<FullAccessOnly>
+								The changes to the compose file are shown only with full access.
+							</FullAccessOnly>
+						) : old.data && current.data ? (
 							stat.add + stat.del ? (
 								<>
 									<div className="dkr-diffcap">

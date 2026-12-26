@@ -13,6 +13,7 @@ import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Segmented } from "@/components/ui/segmented";
 import { useToast } from "@/components/ui/toast";
+import { FullAccessOnly, useViewLevel } from "@/features/access/FullAccessOnly";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { formatWhen, terminalHref } from "@/features/docker/format";
 import { waitsForApproval } from "@/features/docker/JobLog";
@@ -245,7 +246,8 @@ function HistoryView({
 }: {
 	stack: StackDetail;
 	revisions: Revision[];
-	current: string;
+	/** The saved compose text to compare a revision with; without it, the history is only listed. */
+	current?: string;
 	timeZone?: string;
 }) {
 	const [comparing, setComparing] = useState<Revision | null>(null);
@@ -294,7 +296,7 @@ function HistoryView({
 									{i === 0 ? "Current" : "Deployed"}
 								</Badge>
 							)}
-							{i > 0 ? (
+							{i > 0 && current !== undefined ? (
 								<div className="row g4">
 									<Button
 										size="sm"
@@ -312,7 +314,7 @@ function HistoryView({
 					))}
 				</div>
 			</div>
-			{comparing ? (
+			{comparing && current !== undefined ? (
 				<Dialog
 					open
 					onOpenChange={(open) => !open && setComparing(null)}
@@ -358,7 +360,36 @@ function HistoryView({
 	);
 }
 
+/** The Compose tab where this network may only look at Docker: the file's texts are not asked for, the history stays. */
+function ComposeWithheld({ stack }: { stack: StackDetail }) {
+	const timeZone = useHostInfo().data?.timeZone;
+	const revisions = useRevisions(stack.name);
+	return (
+		<>
+			<SourceBar stack={stack} />
+			<FullAccessOnly>
+				The compose file, its changes and what gets deployed are shown only with
+				full access.
+			</FullAccessOnly>
+			<HistoryView
+				stack={stack}
+				revisions={revisions.data ?? []}
+				timeZone={timeZone}
+			/>
+		</>
+	);
+}
+
 export function ComposeTab({ stack }: { stack: StackDetail }) {
+	const withheld = useViewLevel("docker");
+	return withheld ? (
+		<ComposeWithheld stack={stack} />
+	) : (
+		<ComposeFile stack={stack} />
+	);
+}
+
+function ComposeFile({ stack }: { stack: StackDetail }) {
 	const queryClient = useQueryClient();
 	const retry = useRetryAfterConfirm();
 	const toast = useToast();

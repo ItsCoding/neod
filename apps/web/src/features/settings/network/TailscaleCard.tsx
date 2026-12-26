@@ -8,6 +8,7 @@ import { Field, Input } from "@/components/ui/fields";
 import { Kv } from "@/components/ui/kv";
 import { SectionHead } from "@/components/ui/page-header";
 import { Status } from "@/components/ui/status-dot";
+import { FullAccessOnly, useViewLevel } from "@/features/access/FullAccessOnly";
 import { useSetAdvertisedRoutes } from "./queries";
 
 const STATE: Record<
@@ -253,6 +254,8 @@ function AdvertisedRoutes({ status }: { status: TailscaleStatus }) {
 
 /** neo never logs in to Tailscale or changes the tailnet, except for the routes this host advertises. */
 export function TailscaleCard({ status }: { status: TailscaleStatus }) {
+	// the login link joins this host to an account: it takes full access
+	const withheld = useViewLevel("publishing");
 	const state = STATE[status.backend];
 	return (
 		<section aria-label="Tailscale">
@@ -311,6 +314,11 @@ export function TailscaleCard({ status }: { status: TailscaleStatus }) {
 										{status.authUrl}
 									</a>
 								</>
+							) : null}
+							{withheld && !status.authUrl ? (
+								<FullAccessOnly>
+									The login link is shown only with full access.
+								</FullAccessOnly>
 							) : null}
 						</Banner>
 					) : null}

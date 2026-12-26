@@ -14,3 +14,11 @@
 	font-size: 12px;
 	color: var(--fg);
 }
+
+/* What a page shows in place of what takes full access. */
+.acc-full-only {
+	margin: 0;
+	padding: 8px 0;
+	font-size: 13px;
+	color: var(--fg-2);
+}
