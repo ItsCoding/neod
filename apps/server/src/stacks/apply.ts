@@ -18,6 +18,7 @@ import {
 } from "@neo/shared";
 import { unpausePaused } from "../jobs/kinds/unpause.js";
 import { ValueRedactor } from "../jobs/redact.js";
+import { messageOf } from "../message-of.js";
 import { type Asking, silentForBuild } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
 import { buildReads, namedPaths, refusedBuildText } from "./build-reads.js";
@@ -48,9 +49,6 @@ export const [PREPARE, VALIDATE, WRITE, PULL, SNAPSHOT, BUILD, START, VERIFY] =
 /** The lines of "Not versioned (symlink)" a deploy's log has before it only counts the rest. */
 const MAX_LINK_LINES = 50;
 const MAX_NOTE = 500;
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** An error of the file system (ENOSPC, EIO, ...): a failure of neod's own files, as opposed to a kill hook of a test. */
 const isFsError = (error: unknown): boolean => {

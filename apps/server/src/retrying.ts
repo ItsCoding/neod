@@ -1,3 +1,5 @@
+import { messageOf } from "./message-of.js";
+
 // A step that needs Docker and is made by neod itself: when it failed because Docker did not answer, it is made again after a
 // pause that grows, until it works once. Nobody else would start it again before the next start of neod or its next timer.
 
@@ -9,9 +11,6 @@ export interface Retrying {
 	schedule(told?: unknown): void;
 	stop(): void;
 }
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 export function retrying(
 	step: () => Promise<unknown>,

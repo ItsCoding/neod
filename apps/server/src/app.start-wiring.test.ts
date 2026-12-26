@@ -2,6 +2,7 @@ import { type ContainerRecord, createHost } from "@neo/host";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/sessions.js";
+import { BackupService } from "./backups/engine.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 
@@ -63,4 +64,38 @@ describe("start", () => {
 			await vi.waitFor(() => expect(stopped).toEqual(["stop"]));
 		},
 	);
+});
+
+describe("stop", () => {
+	// onClose hooks run last-registered first, and some of them wait: no layer merge may begin while they do
+	test("the backups stop merging before anything else is taken down", async () => {
+		vi.stubEnv("NEO_HOST", "mock");
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const app = await createApp({
+			db,
+			auth: createAuth(db, { now: () => Date.now() }),
+			host: createHost({ NEO_HOST: "mock" }),
+			clock: () => Date.now(),
+			dataKey: Buffer.alloc(32, 1),
+			config: {
+				origins: ["https://neo.test"],
+				features: ["machines", "machines.backups", "settings.storage"],
+				version: "1",
+				cookieSecure: "false",
+			},
+		});
+		cleanup.push(() => {
+			db.$client.close();
+		});
+		const merging = vi.spyOn(BackupService.prototype, "stopMerging");
+		let stoppedFirst = false;
+		app.addHook("onClose", async () => {
+			stoppedFirst = merging.mock.calls.length > 0;
+		});
+		await app.ready();
+		await app.close();
+		expect(stoppedFirst).toBe(true);
+		merging.mockRestore();
+	});
 });

@@ -14,6 +14,7 @@ import {
 	parseKernelLines,
 	type RunStep,
 } from "@neo/shared";
+import { messageOf } from "../message-of.js";
 import type { AptService } from "../updates/apt/service.js";
 import {
 	classifyHost,
@@ -100,9 +101,6 @@ export interface HostPipelineDeps {
 
 const cut = (text: string, max = MAX_SUMMARY): string =>
 	text.length > max ? `${text.slice(0, max - 1)}…` : text;
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 const plural = (n: number, one: string, many = `${one}s`): string =>
 	`${n} ${n === 1 ? one : many}`;

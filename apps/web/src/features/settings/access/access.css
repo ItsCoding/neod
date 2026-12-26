@@ -6,6 +6,17 @@
 	font-weight: 500;
 }
 
+/* what View only gives, above the table */
+.acc-view {
+	margin: -4px 0 14px;
+	color: var(--fg-2);
+	font-size: 13px;
+}
+
+.acc-view p {
+	margin: 0 0 8px;
+}
+
 .acc-head,
 .acc-row {
 	display: grid;

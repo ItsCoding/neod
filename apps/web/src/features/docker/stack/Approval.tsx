@@ -180,13 +180,16 @@ export function ApprovalBanner({
 						kind="warn"
 						title="Needs your approval"
 						action={
-							<Button
-								size="sm"
-								variant="primary"
-								onClick={() => setShown(approval)}
-							>
-								Review and deploy
-							</Button>
+							// approving takes full access, like reading what the file asks for
+							stack.withheld ? undefined : (
+								<Button
+									size="sm"
+									variant="primary"
+									onClick={() => setShown(approval)}
+								>
+									Review and deploy
+								</Button>
+							)
 						}
 					>
 						{approval.commit
@@ -195,6 +198,9 @@ export function ApprovalBanner({
 						asks for: {approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}
 						. neod did not deploy it.
 						{approval.note ? ` ${approval.note}` : null}
+						{stack.withheld
+							? " What it names is shown only with full access."
+							: null}
 					</Banner>
 				</div>
 			) : null}

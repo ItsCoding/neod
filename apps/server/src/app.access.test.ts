@@ -303,12 +303,14 @@ describe("the host terminal over Tailscale follows its level", () => {
 		expect(
 			(await t.call("terminal.sessions.list", undefined, true)).statusCode,
 		).toBe(200);
-		// Reading a shell's output is a change.
+		// Reading a shell's output takes full access.
 		expect(
 			messageOf(
 				await t.call("terminal.history", { id: sessionId, lines: 10 }, true),
 			),
-		).toBe(view);
+		).toBe(
+			"Host terminal is view only from Tailscale. This takes full access.",
+		);
 		// A machine's shell is another app: judged by its own row.
 		expect(
 			messageOf(await t.call("terminal.sessions.create", { target: "vm-1" })),
@@ -435,7 +437,15 @@ describe("a terminal call that names a session by id is judged by that session's
 				expect(res.statusCode, `${path} target=${target}: ${res.body}`).toBe(
 					403,
 				);
-				expect(messageOf(res), `${path} target=${target}`).toBe(message);
+				// a refused read says what it takes, a refused change what it needs
+				expect(messageOf(res), `${path} target=${target}`).toBe(
+					query
+						? message.replace(
+								"Changes need your LAN.",
+								"This takes full access.",
+							)
+						: message,
+				);
 			}
 	};
 

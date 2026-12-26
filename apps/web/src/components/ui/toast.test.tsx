@@ -54,6 +54,15 @@ describe("toasts (design rule 3)", () => {
 		expect(screen.queryByText("Heads up")).toBeNull();
 	});
 
+	it("leaves no clock behind when the page goes while a toast fades out", () => {
+		const { unmount } = setup();
+		show(() => toast("Saved", { kind: "success" }));
+		fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		expect(vi.getTimerCount()).toBeGreaterThan(0);
+		unmount();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	it("hovering or focusing a timed warning stops its clock", () => {
 		setup();
 		show(() => toast("Heads up", { kind: "warn", duration: 10_000 }));

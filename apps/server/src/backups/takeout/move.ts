@@ -22,6 +22,7 @@ import {
 	type JobContext,
 	type JobService,
 } from "../../jobs/service.js";
+import { messageOf } from "../../message-of.js";
 import {
 	clearJournal,
 	crossDevice,
@@ -130,9 +131,6 @@ const WROTE_KINDS = [
 
 const MOVING = "busy: the Google Photos copy is being moved";
 
-const text = (error: unknown) =>
-	error instanceof Error ? error.message : String(error);
-
 const STEPS = [
 	"Check the folders",
 	"Copy and check",
@@ -198,7 +196,7 @@ export class TakeoutMover {
 		const place = takeoutPlace(loc);
 		const found = await locationPlace(this.d.paths, loc).catch(
 			(error: unknown) => {
-				throw new NeoError("INVALID", text(error));
+				throw new NeoError("INVALID", messageOf(error));
 			},
 		);
 		const owner = takeoutRunsAsLogin(loc, this.d.who.layout())
@@ -230,7 +228,7 @@ export class TakeoutMover {
 		const next = await this.endOf(to);
 		const source = await locationPlace(this.d.paths, settings.source).catch(
 			(error: unknown) => {
-				throw new NeoError("INVALID", text(error));
+				throw new NeoError("INVALID", messageOf(error));
 			},
 		);
 		const icloudHome = this.d.paths.home
@@ -455,7 +453,7 @@ export class TakeoutMover {
 			},
 		).catch((error: unknown) => {
 			if (ctx.signal.aborted) throw error;
-			ctx.log(text(error));
+			ctx.log(messageOf(error));
 			throw new NeoError(
 				"UNAVAILABLE",
 				"The worker image is missing; install again or run the installer (stage 72).",
@@ -575,7 +573,7 @@ export class TakeoutMover {
 					last.oldName = aside.oldName;
 					this.put({ last, half: null });
 				} catch (error) {
-					asideProblem = `The folder is switched, but the old folder could not be renamed: ${text(error)}`;
+					asideProblem = `The folder is switched, but the old folder could not be renamed: ${messageOf(error)}`;
 				}
 				await clearJournal(this.d.journalRoot, from, to);
 			}
@@ -591,7 +589,7 @@ export class TakeoutMover {
 							"The move was stopped. Start it again to go on where it was.",
 							...this.notes,
 						].join(" ")
-					: text(error).slice(0, 900);
+					: messageOf(error).slice(0, 900);
 			this.phase = null;
 			throw error;
 		} finally {
@@ -626,7 +624,7 @@ export class TakeoutMover {
 			this.notes.push("The folder was put back under its old name.");
 		} catch (error) {
 			this.notes.push(
-				`The folder could not be put back under its old name (${text(error)}). It is at its new place; start the move again to go on from there.`,
+				`The folder could not be put back under its old name (${messageOf(error)}). It is at its new place; start the move again to go on from there.`,
 			);
 		}
 	}

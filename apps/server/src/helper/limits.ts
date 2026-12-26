@@ -52,7 +52,8 @@ export const LIMITS = {
 	/** Bytes read of one `stat`, `statm`, `cgroup` and `cmdline` file, and of /etc/passwd and meminfo (a longer file is cut). */
 	procStatBytes: 4096,
 	procCgroupBytes: 4096,
-	procCmdlineBytes: 4096,
+	/** Long enough for the longest deploy hook and the name behind it, by which its script is masked. */
+	procCmdlineBytes: 16 * 1024,
 	procPasswdBytes: 1024 * 1024,
 	/** Between the two reads of the CPU times (the share of a core is measured over this window). */
 	procSamplePauseMs: 400,

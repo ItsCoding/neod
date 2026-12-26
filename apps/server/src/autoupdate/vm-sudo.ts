@@ -4,6 +4,7 @@ import {
 	VM_AUTO_SUDO_COMMANDS,
 	VM_AUTO_SUDO_HASH,
 } from "@neo/shared";
+import { messageOf } from "../message-of.js";
 
 export const NEEDS_SUDO_CHECK =
 	"Set up passwordless sudo for these commands and press Check first";
@@ -53,9 +54,6 @@ const KEYS = Object.keys(
 	VM_AUTO_SUDO_COMMANDS,
 ) as (keyof typeof VM_AUTO_SUDO_COMMANDS)[];
 
-const message = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
-
 /**
  * Asks the VM, over the enrolled ssh account, whether sudo accepts each exact command line without a password
  * (`sudo -n -l <argv>` exits 0 for a line the sudoers file allows, 1 otherwise). Nothing is run: `-l` only matches.
@@ -89,7 +87,7 @@ export async function checkVmSudo(
 	} catch (error) {
 		return {
 			ok: false,
-			detail: `Could not reach ${machine.name}: ${message(error).slice(0, 200)}`,
+			detail: `Could not reach ${machine.name}: ${messageOf(error).slice(0, 200)}`,
 			missing: [],
 			broad: false,
 		};

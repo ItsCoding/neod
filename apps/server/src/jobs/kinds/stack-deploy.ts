@@ -10,6 +10,7 @@ import {
 	StackName,
 } from "@neo/shared";
 import { z } from "zod";
+import { messageOf } from "../../message-of.js";
 import {
 	applyStack,
 	DEPLOY_STEPS,
@@ -110,9 +111,6 @@ export type StackDeployParams = z.infer<typeof StackDeployParams>;
 const MAX_NOTE = 500;
 /** A full git commit id (SHA-1 or SHA-256). */
 const COMMIT_ID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/;
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /**
  * The deploy of one revision, in the job process: plan (source, validation with policy and risk, secrets, override), then

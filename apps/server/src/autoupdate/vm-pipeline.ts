@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import { vmUpgradeStarted } from "../jobs/kinds/vm-apt-upgrade.js";
 import type { WaitResult } from "../jobs/wait.js";
+import { messageOf } from "../message-of.js";
 import type { Pipeline, PipelineResult } from "./service.js";
 import type { RunRow } from "./store.js";
 import type { VmSafety } from "./vm-safety.js";
@@ -73,9 +74,6 @@ const BY_HAND = (name: string): string =>
 
 const cut = (text: string, max = MAX_SUMMARY): string =>
 	text.length > max ? `${text.slice(0, max - 1)}…` : text;
-
-const messageOf = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 const firstLine = (text: string): string =>
 	text

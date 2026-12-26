@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
+import { useViewLevel } from "@/features/access/FullAccessOnly";
 import { ExposureChips } from "@/features/docker/ExposureChips";
 import {
 	formatCpu,
@@ -74,6 +75,8 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 	>(null);
 	const [iconOpen, setIconOpen] = useState(false);
 	const boxes = useMachineBoxes(stack.box !== undefined);
+	// exporting and duplicating read the compose file, which takes full access
+	const withheld = useViewLevel("docker");
 	const far = stackBox(stack, boxes);
 	const label = far ? `${stack.name} on ${far.name}` : stack.name;
 	const cut = useCutOff(stack, boxes);
@@ -127,7 +130,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 					{
 						label: "Duplicate…",
 						icon: "copy" as const,
-						disabled: far?.away !== undefined,
+						disabled: withheld || far?.away !== undefined,
 						onSelect: () => setDialog("duplicate"),
 					},
 				]
@@ -135,6 +138,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 		{
 			label: "Export compose file",
 			icon: "download",
+			disabled: withheld,
 			onSelect: () => void exportCompose(),
 		},
 		// one entry per internal name: each name is its own app in the desktop

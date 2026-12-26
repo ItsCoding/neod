@@ -145,6 +145,8 @@ export const QuickStart = z.object({
 	target: ResourceName,
 	cwd: AbsolutePath.optional(),
 	command: SessionCommand.optional(),
+	/** It has a command that is shown only with full access on this network. */
+	withheld: z.literal(true).optional(),
 });
 export type QuickStart = z.infer<typeof QuickStart>;
 

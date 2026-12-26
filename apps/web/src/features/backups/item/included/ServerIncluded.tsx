@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
+import { FullAccessOnly } from "@/features/access/FullAccessOnly";
 import { useKeepMounted } from "@/lib/window";
 import { useConfigChange, useItemConfig } from "../../queries";
 import { RemoteFolderPicker } from "../../servers/RemoteFolderPicker";
@@ -381,12 +382,18 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 					/>
 				</div>
 			</Card>
-			<CommandsCard
-				key={`${c.commands.before ?? ""}|${c.commands.after ?? ""}`}
-				commands={c.commands}
-				pending={change.isPending}
-				onSave={(commands) => set({ commands })}
-			/>
+			{c.withheld ? (
+				<FullAccessOnly>
+					The commands on the server are shown only with full access.
+				</FullAccessOnly>
+			) : (
+				<CommandsCard
+					key={`${c.commands.before ?? ""}|${c.commands.after ?? ""}`}
+					commands={c.commands}
+					pending={change.isPending}
+					onSave={(commands) => set({ commands })}
+				/>
+			)}
 			{change.isError ? (
 				<Banner kind="error" title="The change was not saved">
 					{change.error.message}

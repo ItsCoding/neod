@@ -33,6 +33,7 @@ import {
 	type StackFilesChanged,
 } from "@neo/shared";
 import { DirChain, openRoot, TreeWriter } from "../files/tree.js";
+import { messageOf } from "../message-of.js";
 import { type FilesGitExec, FilesRepo } from "./files-repo.js";
 import {
 	type SnapshotFile,
@@ -90,9 +91,6 @@ type TreeEntry = { oid: string; size: number; executable: boolean };
 
 const code = (error: unknown) =>
 	(error as NodeJS.ErrnoException | undefined)?.code;
-const message = (error: unknown) =>
-	error instanceof Error ? error.message : String(error);
-
 const under = (path: string, roots: string[]) =>
 	roots.some((r) => r === "." || path === r || path.startsWith(`${r}/`));
 
@@ -251,7 +249,7 @@ export class StackFiles {
 			return {
 				commit: null,
 				changed: null,
-				note: message(error),
+				note: messageOf(error),
 				notVersioned: [],
 			};
 		}
@@ -289,7 +287,7 @@ export class StackFiles {
 			return {
 				state: "unavailable",
 				...base,
-				note: `The saved files cannot be read: ${message(error)}`,
+				note: `The saved files cannot be read: ${messageOf(error)}`,
 			};
 		}
 		const diff = compare(asMap(set.files), tree);
@@ -471,7 +469,7 @@ export class StackFiles {
 			} catch (error) {
 				throw new NeoError(
 					"INVALID",
-					`The files cannot be restored: the files that are there could not be saved first (${message(error)})`,
+					`The files cannot be restored: the files that are there could not be saved first (${messageOf(error)})`,
 				);
 			}
 			saved?.(before);

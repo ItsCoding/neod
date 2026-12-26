@@ -42,7 +42,7 @@ async function tunnel(page: Page) {
 }
 
 /** The one confirm step of the panel, by keyboard. */
-async function givePassword(page: Page, line: string) {
+async function givePassword(page: Page, line: string | RegExp) {
 	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
 	await expect(confirm.getByText(line)).toBeVisible();
 	await confirm.getByLabel("Password").fill(PASSWORD);

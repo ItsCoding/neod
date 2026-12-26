@@ -272,6 +272,8 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			"jobs/kinds/stack-delete.ts",
 			// a stack on a box is planned, checked and shown with that box's Docker, and no other stack is
 			"jobs/kinds/stack-deploy.ts",
+			// asks only whether there are boxes: which app the target of a quick start belongs to
+			"routers/terminal.ts",
 			"stacks/boxes.ts",
 			"trpc.ts",
 		]);

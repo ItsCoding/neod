@@ -8,8 +8,11 @@ import {
 	ImageProjectUpdateInput,
 	NeoError,
 	UseAsLatestInput,
+	WITHHELD,
 } from "@neo/shared";
 import { z } from "zod";
+import { mayReadSecrets } from "../access/enforce.js";
+import { refuseWithheld } from "../access/withheld.js";
 import type { Context } from "../context.js";
 import type { ImageProjectService } from "../docker/image-projects/service.js";
 import { authedProcedure, router } from "../trpc.js";
@@ -25,10 +28,24 @@ export function imageProjectsOf(ctx: Context): ImageProjectService {
 	return service;
 }
 
+/** A project with the names of its build args and none of their values. */
+function withoutArgValues(project: ImageProject): ImageProject {
+	const names = Object.keys(project.buildArgs);
+	if (names.length === 0) return project;
+	return {
+		...project,
+		withheld: true,
+		buildArgs: Object.fromEntries(names.map((name) => [name, WITHHELD])),
+	};
+}
+
 export const imageProjectsRouter = router({
-	list: authedProcedure
-		.output(z.array(ImageProject))
-		.query(({ ctx }) => imageProjectsOf(ctx).list()),
+	list: authedProcedure.output(z.array(ImageProject)).query(async ({ ctx }) => {
+		const projects = await imageProjectsOf(ctx).list();
+		return mayReadSecrets(ctx, "docker")
+			? projects
+			: projects.map(withoutArgValues);
+	}),
 
 	get: authedProcedure
 		.input(ImageProjectRefInput)
@@ -40,7 +57,9 @@ export const imageProjectsRouter = router({
 					"NOT_FOUND",
 					`The image project ${input.name} does not exist`,
 				);
-			return project;
+			return mayReadSecrets(ctx, "docker")
+				? project
+				: withoutArgValues(project);
 		}),
 
 	/** Whether a project of that name exists: a lookup in the store, with no Docker call (the Assistant's file tools ask it on every call). */
@@ -89,6 +108,7 @@ export const imageProjectsRouter = router({
 		.input(ImageProjectUpdateInput)
 		.output(ImageProject)
 		.mutation(async ({ ctx, input }) => {
+			refuseWithheld(Object.entries(input.buildArgs));
 			const project = await imageProjectsOf(ctx).update(input.name, {
 				dockerfile: input.dockerfile,
 				buildArgs: input.buildArgs,

@@ -330,6 +330,17 @@ describe("layers a backup left behind", () => {
 		);
 	});
 
+	// at a shutdown neod is stopped before libvirt: a merge it starts then would be cut, with libvirt-guests next
+	test("once neod is stopping it merges nothing more; the next start does", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		rig.backups.stopMerging();
+		await rig.backups.recoverOverlays();
+		expect(await layers()).not.toEqual([]);
+		await rig.backups.start();
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+	});
+
 	test("a merge that fails is on Home until a later one succeeds, and backups of the machine wait", async () => {
 		await setup();
 		await leaveLayer(WIN);

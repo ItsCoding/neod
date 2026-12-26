@@ -6,6 +6,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
+import { FullAccessOnly, useViewLevel } from "@/features/access/FullAccessOnly";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { filesDiffKey } from "@/features/docker/queries";
 import { DiffView } from "@/features/docker/stack/DiffView";
@@ -109,6 +110,8 @@ export function FilesChangeList({
 }) {
 	const [open, setOpen] = useState(false);
 	const [path, setPath] = useState<string | null>(null);
+	// the paths are listed; a file's differences take full access
+	const withheld = useViewLevel("docker");
 	const changed = revision.filesChanged;
 
 	if (!revision.filesVersioned || changed === null) {
@@ -135,19 +138,28 @@ export function FilesChangeList({
 			</button>
 			{open ? (
 				<>
+					{withheld ? (
+						<FullAccessOnly>
+							The differences are shown only with full access.
+						</FullAccessOnly>
+					) : null}
 					<ul>
 						{changed.entries.map((entry) => (
 							<li key={entry.path}>
 								<span className={`dkr-fchange is-${entry.change}`}>
 									{CHANGE_TEXT[entry.change]}
 								</span>
-								<button
-									type="button"
-									className="dkr-fchange-path mono"
-									onClick={() => setPath(entry.path)}
-								>
-									{entry.path}
-								</button>
+								{withheld ? (
+									<span className="mono">{entry.path}</span>
+								) : (
+									<button
+										type="button"
+										className="dkr-fchange-path mono"
+										onClick={() => setPath(entry.path)}
+									>
+										{entry.path}
+									</button>
+								)}
 								<span className="dkr-fchange-size">
 									{formatSize(entry.bytes)}
 								</span>

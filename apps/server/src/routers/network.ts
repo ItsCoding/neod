@@ -21,6 +21,7 @@ import {
 	withRouteOverlaps,
 } from "@neo/shared";
 import { z } from "zod";
+import { mayReadSecrets } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { routerGuide } from "../dns/router-guide.js";
@@ -205,7 +206,11 @@ export const networkRouter = router({
 		/** Read-only: logged out and stopped are answers. neo never logs in or changes the tailnet. */
 		status: authedProcedure.output(TailscaleStatus).query(async ({ ctx }) => {
 			tailscaleFeature(ctx);
-			return tailscaleStatusOf(ctx);
+			const status = await tailscaleStatusOf(ctx);
+			// the login link joins this host to the account of whoever follows it
+			return mayReadSecrets(ctx, "publishing")
+				? status
+				: { ...status, authUrl: null };
 		}),
 
 		/**

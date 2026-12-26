@@ -31,8 +31,11 @@ import {
 	RestorePointView,
 	RestoreRequest,
 	StorageView,
+	WITHHELD,
 } from "@neo/shared";
 import { z } from "zod";
+import { mayReadSecrets } from "../access/enforce.js";
+import { notShown, refuseWithheld } from "../access/withheld.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import {
@@ -95,6 +98,43 @@ const audit = (ctx: Context, action: string, target: string) =>
 		ip: ctx.ip,
 	});
 
+/** Another server's item without the commands run around its backup, which can hold a password. */
+function withoutCommands(config: ItemConfig): ItemConfig {
+	if (config.kind !== "server-project" && config.kind !== "server-container")
+		return config;
+	const { before, after } = config.commands;
+	if (before === undefined && after === undefined) return config;
+	return {
+		...config,
+		commands: {
+			...(before === undefined ? {} : { before: WITHHELD }),
+			...(after === undefined ? {} : { after: WITHHELD }),
+		},
+		withheld: true,
+	};
+}
+
+/**
+ * A configuration that would write over commands the page was not shown is turned down: one with the stand-in in it and
+ * no mark, and one with the mark and a command of its own (the mark keeps the stored commands).
+ */
+function refuseUnshownCommands(config: ItemConfig): void {
+	if (config.kind !== "server-project" && config.kind !== "server-container")
+		return;
+	const commands = [
+		["the command before the backup", config.commands.before],
+		["the command after the backup", config.commands.after],
+	] as const;
+	if (!config.withheld) {
+		refuseWithheld(commands);
+		return;
+	}
+	const own = commands.filter(
+		([, command]) => command !== undefined && command !== WITHHELD,
+	);
+	if (own.length > 0) throw notShown(own.map(([name]) => name));
+}
+
 export const backupItemsRouter = router({
 	list: authedProcedure
 		.output(z.array(BackupItemView))
@@ -125,7 +165,10 @@ export const backupItemsRouter = router({
 	config: authedProcedure
 		.input(ItemIdInput)
 		.output(ItemConfig)
-		.query(({ ctx, input }) => itemsOf(ctx).getConfig(input.id)),
+		.query(async ({ ctx, input }) => {
+			const config = await itemsOf(ctx).getConfig(input.id);
+			return mayReadSecrets(ctx, "settings") ? config : withoutCommands(config);
+		}),
 
 	runNow: authedProcedure
 		.input(ItemRunNowInput)
@@ -196,6 +239,7 @@ export const backupItemsRouter = router({
 		.output(ItemConfig)
 		.mutation(async ({ ctx, input }) => {
 			if (isServerKind(input.config.kind)) panelOnlyForServers(ctx);
+			refuseUnshownCommands(input.config);
 			const config = await itemsOf(ctx).setConfig(input.id, input.config);
 			audit(ctx, "backup.item.config", input.id);
 			return config;

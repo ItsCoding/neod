@@ -169,8 +169,8 @@ What the build did **not** verify. The owner (or a later lane) checks these befo
 
 **Needs the dev target (Docker Desktop was not running; not run):**
 
-- the A4 real tests: `packages/host/src/real/vm-input.real.test.ts`, the guest-agent real test, the real run of the `guest` contract group, and the spike `install/dev-target/spike/09-vm-input.sh` with `rfb-send.pl`
-- the A4 spike items: the RFB input sharing the VNC session with a live noVNC viewer, tablet (absolute) pointer, German typing including the dead keys `^`, `` ` `` and `´`, key loss at 5 ms between keys under TCG, and whether `qemu-monitor-command` taints the domain
+- the real tests of the VM input: `packages/host/src/real/vm-input.real.test.ts`, the guest-agent real test, the real run of the `guest` contract group, and the spike `install/dev-target/spike/09-vm-input.sh` with `rfb-send.pl`
+- the spike items of the VM input: the RFB input sharing the VNC session with a live noVNC viewer, tablet (absolute) pointer, German typing including the dead keys `^`, `` ` `` and `´`, key loss at 5 ms between keys under TCG, and whether `qemu-monitor-command` taints the domain
 - the real screendump PNG format (the image pipeline reads 8-bit RGB and RGBA only), the screen size from the RFB handshake against the screendump size, and the guest-agent message shapes (written from QEMU's schema, not captured)
 - keymaps other than `en-us`, `en-gb` and `de`
 - one scripted chat against a small guest (Alpine under TCG), mechanics only

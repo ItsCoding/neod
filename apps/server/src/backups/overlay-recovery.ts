@@ -22,6 +22,8 @@ export interface OverlayRecoveryDeps {
 	/** Takes the machine for the merge; null while something else works on it. */
 	hold: (machine: string) => Promise<(() => void) | null>;
 	log: (message: string, detail: Record<string, unknown>) => void;
+	/** neod is shutting down: asked before each layer, and nothing further is started once it says so. */
+	stopping?: () => boolean;
 }
 
 export interface OverlayRecovery {
@@ -80,6 +82,8 @@ export async function recoverBackupOverlays(
 	/** The layers that are still on their way to being removed after this round. */
 	const waiting = new Set<string>();
 	for (const { id, volume, machine } of found) {
+		// a shutdown: what is not started yet waits for the next start, so that no merge is cut in the middle
+		if (deps.stopping?.()) break;
 		if (!over(id)) continue;
 		if (machine === null) {
 			if (volume === null) continue;

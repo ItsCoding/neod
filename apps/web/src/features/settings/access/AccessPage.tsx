@@ -233,7 +233,7 @@ export function AccessPage() {
 				<section className="set-lg">
 					<SectionHead
 						title="Apps"
-						desc="A level per app and network: hidden, view only or full. The server enforces it on every call. A network's levels apply once sign-in is on for that network."
+						desc="A level per app and network: hidden, view only or full. The server checks it with every call. A network's levels apply once sign-in is on for that network."
 						actions={
 							editable ? (
 								<Button
@@ -252,6 +252,30 @@ export function AccessPage() {
 							) : undefined
 						}
 					/>
+					<div className="acc-view">
+						<p>
+							View only is for looking: nothing of the app can be changed, and a
+							stack's compose texts, hooks and file differences, the values of
+							variables and build arguments, the commands of quick starts and of
+							other servers' backups, login links, terminal screens and
+							downloads of machine disks, exports, volume files, backups and
+							Memory's export take full access. Signing in, approving a new
+							browser and your desktop layout go by their own rules.
+						</p>
+						<p>
+							Files goes by its own level. It opens this server as the login
+							user sees it, and the folders of stacks, disk images and shares,
+							so whoever may look at Files can read what stands in them, compose
+							files and whole disks among it. The Files tabs of stacks and image
+							projects go by it too. Where Terminals and consoles is not hidden,
+							Files also opens the files inside machines and saved servers.
+						</p>
+						<p>
+							Logs, the running processes with their command lines, notes,
+							Assistant chats and Memory are readable at view only, with
+							whatever they contain.
+						</p>
+					</div>
 				</section>
 				<div className="acc-head" aria-hidden="true">
 					<span>App</span>

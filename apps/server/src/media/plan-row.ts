@@ -1,5 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { messageOf } from "../message-of.js";
 import { assertNoLink } from "./binds.js";
 import { inOwnFolder } from "./folders.js";
 import type { MediaRow } from "./store.js";
@@ -23,9 +24,6 @@ export type RowPlan =
 	| { ok: true; plan: MovePlan; dirHost: string; movieName: string }
 	| { ok: false; reason: string };
 
-const message = (e: unknown): string =>
-	e instanceof Error ? e.message : String(e);
-
 /**
  * Plans "Move into own folder" for one stored movie from what is on the host now: refused when the path passes through a link, the
  * movie is gone or already in its own folder, or the planner refuses it. Nothing is changed.
@@ -37,13 +35,13 @@ export async function planRow(row: MediaRow): Promise<RowPlan> {
 	try {
 		await assertNoLink(row.bindHost, row.relPath);
 	} catch (e) {
-		return { ok: false, reason: message(e) };
+		return { ok: false, reason: messageOf(e) };
 	}
 	let entries: DirEntry[];
 	try {
 		entries = await listing(dirHost);
 	} catch (e) {
-		return { ok: false, reason: `the folder cannot be read (${message(e)})` };
+		return { ok: false, reason: `the folder cannot be read (${messageOf(e)})` };
 	}
 	if (!entries.some((e) => e.name === movieName))
 		return { ok: false, reason: "the movie is gone" };
