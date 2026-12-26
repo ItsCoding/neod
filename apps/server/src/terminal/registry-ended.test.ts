@@ -312,10 +312,10 @@ describe("a listing asked before the owner ended a session", () => {
 		await t.registry.kill(id);
 		gate.release();
 		await round;
-		expect(t.state(id)).toBe("ended");
+		expect(t.state(id)).toBeUndefined();
 	});
 
-	test("does not bring back a killed and removed one", async () => {
+	test("does not bring back a killed one that was made while the listing was out", async () => {
 		const t = rig();
 		const gate = held();
 		t.hold.list = gate.promise;
@@ -337,7 +337,6 @@ describe("a listing asked before the owner ended a session", () => {
 			})
 			.run();
 		await t.registry.kill("latecomer0");
-		await t.registry.remove("latecomer0");
 		gate.release();
 		await round;
 		expect(t.registry.list()).toEqual([]);

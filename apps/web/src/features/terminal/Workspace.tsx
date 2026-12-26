@@ -406,7 +406,7 @@ function Overlay({
 				<Card
 					icon="terminal"
 					tone="bad"
-					title="Session not found"
+					title="This session has ended"
 					actions={
 						<>
 							<AllSessions />
@@ -420,7 +420,8 @@ function Overlay({
 						</>
 					}
 				>
-					There is no session {sessionId}. It may have been killed.
+					neod keeps nothing of a session that was ended. There is nothing to
+					remove.
 				</Card>
 			);
 			break;
@@ -1335,6 +1336,23 @@ export function Workspace({
 		if (mounted.current) finishTabClose(id);
 		else close(id);
 	};
+
+	// The owner ended it somewhere else (another window or device): neod keeps no row of it, so there is nothing to show
+	// and nothing to remove, and the tab goes. One that ended by itself keeps its row, and its card stays.
+	const inList = sessions.data?.some((s) => s.id === sessionId);
+	const wasListed = useRef<string | undefined>(undefined);
+	if (inList) wasListed.current = sessionId;
+	const endedByOwner =
+		socket.state === "ended" &&
+		unlisted === undefined &&
+		inList === false &&
+		wasListed.current === sessionId;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when it turns out to be gone
+	useEffect(() => {
+		if (!endedByOwner || !tabs.includes(sessionId)) return;
+		toast(`“${name}” was ended`);
+		finishTabClose(sessionId);
+	}, [endedByOwner]);
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
 		if (!ask) return;

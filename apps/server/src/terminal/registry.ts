@@ -23,7 +23,7 @@ import {
 	type TerminalRole,
 	type TerminalSession,
 } from "@neo/shared";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, lte } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { terminalAttachment, terminalSession } from "../db/schema.js";
 import { ClipboardStore } from "./clipboard.js";
@@ -46,6 +46,8 @@ export const FORGET_WAIT_MAX_MS = 10_000;
 const START_WAIT_MS = 3_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
+/** How long a session that ended without the owner ending it stays in the list. One the owner ends goes at once. */
+export const ENDED_KEEP_MS = 24 * 60 * 60_000;
 
 /** The host is the driver's default target: its calls carry none. */
 const forDriver = (target: string): string | undefined =>
@@ -343,7 +345,23 @@ export class TerminalRegistry {
 			: this.answering(row.target);
 	}
 
+	/** The ended sessions whose day is over leave the table. `lastActivityAt` of an ended one is when it ended. */
+	#expireEnded(): void {
+		const old = this.#db
+			.delete(terminalSession)
+			.where(
+				and(
+					eq(terminalSession.state, "ended"),
+					lte(terminalSession.lastActivityAt, this.#clock() - ENDED_KEEP_MS),
+				),
+			)
+			.run();
+		// no announcement: the pages read the list again on their own, and nothing of these is open
+		if (old.changes > 0) this.#log(`${old.changes} ended sessions removed`);
+	}
+
 	list(): TerminalSession[] {
+		this.#expireEnded();
 		const attachments = this.#db.select().from(terminalAttachment).all();
 		return this.#db
 			.select()
@@ -574,9 +592,18 @@ export class TerminalRegistry {
 		return this.#require(id);
 	}
 
+	/**
+	 * The owner ends a session: it is killed and leaves the list at once, with no row left to remove. One that could not be
+	 * killed stays and the error says why: a session that may still run is never taken off here.
+	 */
 	async kill(id: string): Promise<void> {
+		// asked twice (a second window, a second device): it is gone already
+		if (!this.#row(id) && this.#endedAt.has(id)) return;
 		const session = this.#require(id);
-		if (session.state === "ended") return;
+		if (session.state === "ended") {
+			this.#drop([id]);
+			return;
+		}
 		try {
 			await this.#driver.kill(id, forDriver(session.target));
 		} catch (error) {
@@ -611,7 +638,9 @@ export class TerminalRegistry {
 				`${why ?? `${machine} did not answer`}, so the session could not be killed; it may still be running there`,
 			);
 		}
-		this.#end(id);
+		// who is attached is told that it ended, then the row goes
+		this.#end(id, false);
+		this.#drop([id]);
 	}
 
 	/**
@@ -1421,7 +1450,8 @@ export class TerminalRegistry {
 				.where(eq(terminalAttachment.sessionId, id))
 				.run();
 			tx.update(terminalSession)
-				.set({ state: "ended", ...number })
+				// from here on the time of its end: the day it stays in the list counts from it
+				.set({ state: "ended", lastActivityAt: this.#clock(), ...number })
 				.where(eq(terminalSession.id, id))
 				.run();
 		});

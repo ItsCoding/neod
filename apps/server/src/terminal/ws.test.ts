@@ -450,8 +450,14 @@ describe("terminal websocket: refusals", () => {
 		const t = await setup();
 		expect(await (await t.connect("abcde12345")).closed).toBe(4404);
 		const id = await create(t);
-		await t.registry.kill(id);
+		// its shell ends by itself
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		expect(await (await t.connect(id)).closed).toBe(4410);
+		// the owner ends it: nothing is left of it
+		await t.registry.kill(id);
+		expect(await (await t.connect(id)).closed).toBe(4404);
 		const live = await create(t);
 		for (const query of ["", "device=nope&mode=controller", `mode=boss`]) {
 			expect(await (await t.connect(live, { query })).closed).toBe(1008);

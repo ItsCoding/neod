@@ -147,7 +147,7 @@ describe("sessions on a machine", () => {
 		const session = await t.registry.create({ target: "dev-box" });
 		await t.registry.kill(session.id);
 		expect(t.calls).toContain(`kill dev-box ${session.id}`);
-		expect(t.registry.get(session.id)?.state).toBe("ended");
+		expect(t.registry.get(session.id)).toBeUndefined();
 	});
 
 	test("reconcile lists every available machine and ends only what its own listing no longer has", async () => {
@@ -396,9 +396,14 @@ describe("sessions whose machine or tmux is gone", () => {
 		const b = await t.registry.create({ target: "dev-box" });
 		const c = await t.registry.create({ target: "dev-box" });
 		const alive = await t.registry.create({ target: "host" });
-		await t.registry.kill(a.id);
-		await t.registry.kill(b.id);
-		await t.registry.kill(c.id);
+		// these three end by themselves: their shells exit, and the next look finds them gone
+		t.sessions.set(
+			"host",
+			t.sessions.get("host")?.filter((s) => s.id !== a.id) ?? [],
+		);
+		t.sessions.set("dev-box", []);
+		t.advance(1000);
+		await t.registry.reconcile();
 		expect(t.registry.clearEnded("dev-box")).toBe(2);
 		expect(
 			t.registry
@@ -414,7 +419,9 @@ describe("sessions whose machine or tmux is gone", () => {
 	test("removing and clearing tell the list watchers", async () => {
 		const t = rig();
 		const s = await t.registry.create({ target: "host" });
-		await t.registry.kill(s.id);
+		t.sessions.set("host", []);
+		t.advance(1000);
+		await t.registry.reconcile();
 		let changes = 0;
 		t.registry.events.on("change", () => changes++);
 		await t.registry.remove(s.id);

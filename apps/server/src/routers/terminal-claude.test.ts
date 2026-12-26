@@ -241,6 +241,7 @@ async function setup(
 		ctx,
 		caller,
 		host,
+		registry,
 		fake,
 		claudeView,
 		clock,
@@ -849,7 +850,10 @@ describe("terminal.claude", () => {
 				cursor: "f:1",
 			}),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
-		await t.caller.terminal.sessions.kill({ id });
+		// its shell ends by itself
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		await expect(t.caller.terminal.claude.probe({ id })).rejects.toMatchObject({
 			code: "CONFLICT",
 		});

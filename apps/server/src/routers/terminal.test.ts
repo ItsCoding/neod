@@ -255,8 +255,18 @@ describe("terminal router", () => {
 			t.caller.terminal.sessions.rename({ id: "abcde12345", name: "x" }),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 
-		expect(await t.caller.terminal.sessions.kill({ id })).toEqual({ ok: true });
+		// its shell ends by itself: it stays in the list, with no history
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		expect((await t.caller.terminal.sessions.list())[0]?.state).toBe("ended");
+		await expect(
+			t.caller.terminal.history({ id, lines: 10 }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+
+		// the owner ends one: it is gone at once, and the audit row stays
+		expect(await t.caller.terminal.sessions.kill({ id })).toEqual({ ok: true });
+		expect(await t.caller.terminal.sessions.list()).toEqual([]);
 		expect(t.auditRows().map((row) => row.action)).toEqual([
 			"terminal.create",
 			"terminal.kill",
@@ -266,7 +276,7 @@ describe("terminal router", () => {
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 		await expect(
 			t.caller.terminal.history({ id, lines: 10 }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
 	});
 
 	test("remove and clearEnded take ended rows out of the list, audited, and refuse a live session", async () => {
@@ -280,8 +290,11 @@ describe("terminal router", () => {
 		await expect(
 			t.caller.terminal.sessions.remove({ id: live.id, forget: true }),
 		).rejects.toMatchObject({ code: "CONFLICT" });
-		await t.caller.terminal.sessions.kill({ id: a.id });
-		await t.caller.terminal.sessions.kill({ id: b.id });
+		// two shells end by themselves
+		await t.host.terminal.kill(a.id);
+		await t.host.terminal.kill(b.id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		expect(await t.caller.terminal.sessions.remove({ id: a.id })).toEqual({
 			ok: true,
 		});
@@ -301,8 +314,6 @@ describe("terminal router", () => {
 			["terminal.create", a.id],
 			["terminal.create", b.id],
 			["terminal.create", live.id],
-			["terminal.kill", a.id],
-			["terminal.kill", b.id],
 			["terminal.remove", a.id],
 			["terminal.clear", "host"],
 			["terminal.clear", "*"],
@@ -312,7 +323,9 @@ describe("terminal router", () => {
 	test("remove and clearEnded need a login and the CSRF token, and stay open to an older login", async () => {
 		const t = await setup();
 		const { id } = await t.caller.terminal.sessions.create({ target: "host" });
-		await t.caller.terminal.sessions.kill({ id });
+		await t.host.terminal.kill(id);
+		t.clock.now += 1000;
+		await t.registry.reconcile();
 		const good = t.ctx.csrfHeader;
 		t.ctx.csrfHeader = "wrong";
 		await expect(
@@ -524,10 +537,16 @@ describe("terminal router", () => {
 			await expect(
 				t.caller.terminal.clipboard.list({ id: "../etc" }),
 			).rejects.toMatchObject({ code: "BAD_REQUEST" });
-			await t.registry.kill(id);
+			await t.host.terminal.kill(id);
+			t.clock.now += 1000;
+			await t.registry.reconcile();
 			await expect(
 				t.caller.terminal.clipboard.list({ id }),
 			).rejects.toMatchObject({ code: "CONFLICT" });
+			await t.registry.kill(id);
+			await expect(
+				t.caller.terminal.clipboard.list({ id }),
+			).rejects.toMatchObject({ code: "NOT_FOUND" });
 
 			const off = await setup(["home"]);
 			await expect(

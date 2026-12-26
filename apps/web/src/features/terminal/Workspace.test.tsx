@@ -2070,11 +2070,27 @@ describe("connection loss", () => {
 		).toBe("/terminal/new?target=host&cwd=%2Fsrv%2Fapp");
 	});
 
-	it("4404 says the session does not exist", async () => {
+	it("4404, as a link to an ended session gets, says that it has ended", async () => {
 		renderWorkspace();
 		const socket = await socketOf();
 		act(() => socket.serverClose(4404));
-		expect(await screen.findByText("Session not found")).toBeTruthy();
+		expect(await screen.findByText("This session has ended")).toBeTruthy();
+	});
+
+	it("a session the owner ended somewhere else takes its tab with it, with no card to dismiss", async () => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		// ended on another device: its line closes, and the list neod pushes holds no row of it
+		act(() => socket.serverClose(4410));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		expect(screen.queryByText("Session ended")).toBeNull();
+		expect(await screen.findByText(/was ended/)).toBeTruthy();
 	});
 });
 

@@ -218,21 +218,34 @@ describe("create, rename, kill", () => {
 		expect(() => t.registry.rename("nope", "x")).toThrow(TerminalError);
 	});
 
-	test("kill kills on the host, ends the session, drops its attachments, and is idempotent", async () => {
+	test("kill kills on the host and takes the session out of the list at once", async () => {
 		const t = setup();
 		const { id } = await t.registry.create({ target: "host" });
 		t.registry.attach(id, desktop, "controller");
 		await t.registry.kill(id);
 		expect(t.calls).toContain(`kill ${id}`);
-		const session = t.registry.get(id);
-		expect(session).toMatchObject({
-			state: "ended",
-			controller: null,
-			mirrors: [],
-		});
+		expect(t.registry.get(id)).toBeUndefined();
+		expect(t.registry.list()).toEqual([]);
+		// who was attached is told, and nothing is kept to be removed by hand
 		expect(t.events).toContainEqual(["ended", { sessionId: id }]);
+		// a second window asking the same is answered quietly, and tmux is not asked again
 		await t.registry.kill(id);
 		expect(t.calls.filter((c) => c.startsWith("kill"))).toHaveLength(1);
+		await expect(t.registry.kill("abcde12345")).rejects.toThrow(TerminalError);
+	});
+
+	test("a session that ended by itself stays for a day, then goes", async () => {
+		const t = setup();
+		const { id } = await t.registry.create({ target: "host" });
+		// last typed into long ago: the day counts from the end
+		t.clock.advance(3 * 86_400_000);
+		t.remote.length = 0;
+		await t.registry.reconcile();
+		expect(t.registry.get(id)?.state).toBe("ended");
+		t.clock.advance(86_400_000 - 1);
+		expect(t.registry.get(id)?.state).toBe("ended");
+		t.clock.advance(1);
+		expect(t.registry.get(id)).toBeUndefined();
 	});
 });
 
@@ -412,9 +425,17 @@ describe("roles", () => {
 		expect(() =>
 			t.registry.attach("nosuchsess", desktop, "controller"),
 		).toThrow(expect.objectContaining({ code: "NO_SESSION" }));
-		await t.registry.kill(t.id);
+		// its shell ends by itself
+		t.remote.length = 0;
+		t.clock.advance(1000);
+		await t.registry.reconcile();
 		expect(() => t.registry.attach(t.id, desktop, "controller")).toThrow(
 			expect.objectContaining({ code: "ENDED" }),
+		);
+		// the owner ends it: there is nothing left to attach to
+		await t.registry.kill(t.id);
+		expect(() => t.registry.attach(t.id, desktop, "controller")).toThrow(
+			expect.objectContaining({ code: "NO_SESSION" }),
 		);
 	});
 
@@ -860,7 +881,7 @@ describe("what a session is titled by", () => {
 		expect(t.registry.title(b.id)?.name).toBe("This host 2");
 		expect((await t.registry.create({ target: "host" })).number).toBe(1);
 		await t.registry.reconcile();
-		expect(t.registry.get(a.id)?.number).toBe(1);
+		expect(t.registry.get(a.id)).toBeUndefined();
 		expect(t.registry.get(b.id)?.number).toBe(2);
 	});
 
