@@ -60,6 +60,8 @@ import "./approvals.css";
 
 /** The buttons work only this long after what the popup shows changed, so a click or a tap already on its way misses them. */
 export const ARM_MS = 600;
+/** How often lines that come and go may hold the buttons. */
+const HOLD_EVERY_MS = 3000;
 const CLOSED_KEY = "neod.approvals.closed";
 const CODE_LENGTH = 6;
 
@@ -330,6 +332,29 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 	}, [armKey, stopRefuseTimer]);
 	useEffect(() => stopRefuseTimer, [stopRefuseTimer]);
 
+	// A line that comes or goes moves what is below it, and can bring one button to where the other was: both wait the same
+	// moment, before the next paint. Once in HOLD_EVERY_MS at most, so that coming and going cannot keep them off.
+	const lines = card ? "" : list.map((r) => r.id).join(" ");
+	const [moved, setMoved] = useState(false);
+	const linesBefore = useRef(lines);
+	const heldLately = useRef<ReturnType<typeof setTimeout>>(undefined);
+	useLayoutEffect(() => {
+		const before = linesBefore.current;
+		linesBefore.current = lines;
+		if (!before || !lines || before === lines) return;
+		if (heldLately.current !== undefined) return;
+		heldLately.current = setTimeout(() => {
+			heldLately.current = undefined;
+		}, HOLD_EVERY_MS);
+		setMoved(true);
+	}, [lines]);
+	useEffect(() => {
+		if (!moved) return;
+		const timer = setTimeout(() => setMoved(false), ARM_MS);
+		return () => clearTimeout(timer);
+	}, [moved]);
+	useEffect(() => () => clearTimeout(heldLately.current), []);
+
 	const dismiss = () => {
 		setError(undefined);
 		if (card) return setCard(null);
@@ -450,8 +475,8 @@ export function ApprovalsHost({ phone }: { phone: boolean }) {
 		selected,
 		view,
 		now,
-		armed,
-		canRefuse,
+		armed: armed && !moved,
+		canRefuse: canRefuse && !moved,
 		busy,
 		code,
 		error,

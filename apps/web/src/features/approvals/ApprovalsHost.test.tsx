@@ -387,22 +387,50 @@ describe("the popup of a waiting browser", () => {
 		expect(go).toHaveBeenCalledWith("/settings/sign-in#devices");
 	});
 
-	it("keeps the buttons on while another request than the one shown comes and goes", async () => {
+	/** A second request that is not the one shown, at an address of its own. */
+	const other = async (n: number) => {
+		const address = `192.168.1.${n}`;
+		await feed(
+			view({ requests: [request(), request({ id: address, address })] }),
+		);
+		await waitFor(() => expect(text()).toContain(address));
+	};
+	const both = () => [
+		button("Approve browser").disabled,
+		button("That was not me").disabled,
+	];
+	const pause = (ms: number) =>
+		act(() => new Promise((done) => setTimeout(done, ms)));
+
+	it("holds both buttons a moment when a line comes or goes, which can move one to where the other was", async () => {
 		const { user } = show(view({ requests: [request(), second()] }));
 		await popup();
 		await user.type(codeField(), "k7q4mx");
 		await armed("Approve browser");
-		for (const n of [103, 104]) {
-			const address = `192.168.1.${n}`;
-			await feed(
-				view({ requests: [request(), request({ id: address, address })] }),
-			);
-			await waitFor(() => expect(text()).toContain(address));
-			expect(button("Approve browser").disabled).toBe(false);
-			expect(button("That was not me").disabled).toBe(false);
-		}
+		await feed(view());
+		await waitFor(() => expect(both()).toEqual([true, true]));
+		await armed("Approve browser");
+		expect(both()).toEqual([false, false]);
 		expect(codeField().value).toBe("k7q4mx");
 	});
+
+	it("holds them once in three seconds at most, so that nobody keeps them off by coming and going", async () => {
+		const { user } = show(view({ requests: [request(), second()] }));
+		await popup();
+		await user.type(codeField(), "k7q4mx");
+		await armed("Approve browser");
+		await other(103);
+		expect(both()).toEqual([true, true]);
+		await armed("Approve browser");
+		for (const n of [104, 105, 106]) {
+			await other(n);
+			expect(both()).toEqual([false, false]);
+		}
+		await pause(3000);
+		await other(107);
+		expect(both()).toEqual([true, true]);
+		await armed("Approve browser");
+	}, 15_000);
 
 	it("switches the buttons off for a moment when the shown request changes", async () => {
 		show(view());
