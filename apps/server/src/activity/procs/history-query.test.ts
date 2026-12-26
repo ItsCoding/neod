@@ -106,6 +106,54 @@ function history() {
 	};
 }
 
+// What a second box writes of itself may be any number its wire takes, and many of them make a sum no 64 bits hold.
+describe("a box whose numbers are too large to add up", () => {
+	const BOX = "box-0000000a";
+	const huge = 5_000_000_000_000_000_000n;
+	const lying = () => {
+		const h = history();
+		for (const minute of [T, T + MINUTE]) {
+			h.db.$client
+				.prepare(
+					"insert into process_box_recorded (box, minute, seconds, disk_bytes) values (?, ?, 60, ?)",
+				)
+				.run(BOX, minute, huge);
+			h.db.$client
+				.prepare(
+					"insert into process_box_minute (box, minute, app_kind, app, program, read_bytes, write_bytes, net_rx_bytes, net_tx_bytes) values (?, ?, 'host', 'host', 'liar', ?, ?, ?, 0)",
+				)
+				.run(BOX, minute, huge, huge, huge);
+		}
+		return h;
+	};
+
+	it("still says who used the most, with the largest number it can say", async () => {
+		const top = ProcessHistoryTop.parse(
+			await historyTop(lying().db, { from: T, to: NOW }, NOW, { box: BOX }),
+		);
+		expect(top.users).toMatchObject([
+			{
+				program: "liar",
+				readBytes: Number.MAX_SAFE_INTEGER,
+				writeBytes: Number.MAX_SAFE_INTEGER,
+				netBytes: Number.MAX_SAFE_INTEGER,
+			},
+		]);
+	});
+
+	it("still draws its bars", async () => {
+		const timeline = ProcessTimeline.parse(
+			await historyTimeline(
+				lying().db,
+				{ from: T, to: T + 5 * MINUTE, step: 5 },
+				NOW,
+				{ box: BOX },
+			),
+		);
+		expect(timeline.bars[0]?.diskBytes).toBe(Number.MAX_SAFE_INTEGER);
+	});
+});
+
 describe("the timeline", () => {
 	const filled = () => {
 		const h = history();

@@ -31,6 +31,8 @@ import type { Db } from "../../db/open.js";
 
 const MINUTE_MS = 60_000;
 const inSlice = "where minute >= ? and minute < ?";
+/** A sum as a number the answer may hold: what a second box writes of itself can be any size. */
+const sayable = (sum: number) => Math.min(sum, Number.MAX_SAFE_INTEGER);
 /** Half an hour of the most rows the history takes is read in about 15 ms; a whole day of them took 650 ms. */
 const SLICE_MS = 30 * MINUTE_MS;
 // ponytail: when the distinct files of one program on one share reach this, the weakest half is forgotten, so "more" is then
@@ -142,7 +144,7 @@ export async function historyTimeline(
 			disk: number;
 		}>(
 			source,
-			`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(share_seconds) as shareSeconds, sum(process_seconds) as processSeconds, sum(processes_partial) as partialMinutes, sum(disk_bytes) as disk from process_recorded ${inSlice} group by bar`,
+			`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(share_seconds) as shareSeconds, sum(process_seconds) as processSeconds, sum(processes_partial) as partialMinutes, total(disk_bytes) as disk from process_recorded ${inSlice} group by bar`,
 			start,
 			stepMs,
 			from,
@@ -155,7 +157,7 @@ export async function historyTimeline(
 			bar.shareSeconds = row.shareSeconds;
 			bar.processSeconds = row.processSeconds;
 			bar.partialMinutes = row.partialMinutes;
-			bar.diskBytes = row.disk;
+			bar.diskBytes = sayable(row.disk);
 		}
 		for (const row of all<{ bar: number } & HistoryBar["shares"][number]>(
 			source,
@@ -311,11 +313,12 @@ const STEPS: ((
 	function addUsers(source, from, to, sums) {
 		for (const row of all<Who & Omit<UserSum, "who" | "command" | "most">>(
 			source,
+			// total(), which a second box's numbers cannot make fail as they can sum()
 			`select app_kind, app, service, program,
 				max(processes) as processes,
-				sum(read_bytes) as readBytes,
-				sum(write_bytes) as writeBytes,
-				sum(net_rx_bytes + net_tx_bytes) as netBytes,
+				total(read_bytes) as readBytes,
+				total(write_bytes) as writeBytes,
+				total(net_rx_bytes + net_tx_bytes) as netBytes,
 				count(*) as minutes
 			from process_minute ${inSlice} ${byProgram}`,
 			from,
@@ -533,9 +536,9 @@ function usersOf({ users, programs }: Sums): HistoryUser[] {
 			program: sum.who.program,
 			processes: sum.processes,
 			command: sum.command,
-			readBytes: sum.readBytes,
-			writeBytes: sum.writeBytes,
-			netBytes: sum.netBytes,
+			readBytes: sayable(sum.readBytes),
+			writeBytes: sayable(sum.writeBytes),
+			netBytes: sayable(sum.netBytes),
 			minutes: sum.minutes,
 			nas: nasOf(programs.get(key)),
 		}));
