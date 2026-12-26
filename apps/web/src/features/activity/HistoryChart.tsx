@@ -1,9 +1,9 @@
-import { type ActivityPoint, withGaps } from "@neo/shared";
+import type { ActivityPoint } from "@neo/shared";
 import {
 	type Series,
 	TimeSeriesChart,
 } from "@/components/charts/TimeSeriesChart";
-import type { Gaps } from "./box-context";
+import { type Gaps, laidOut } from "./box-context";
 import type { Metric } from "./format";
 import { clock } from "./format";
 
@@ -25,19 +25,6 @@ export function HistoryCollecting({ name }: { name: string }) {
 			a minute.
 		</p>
 	);
-}
-
-/** The points with their times, and null for every step of a hole: the chart breaks its line there. */
-function laidOut(
-	points: ActivityPoint[],
-	gaps: Gaps | undefined,
-): { at: number; point: ActivityPoint | null }[] {
-	if (!gaps) return points.map((point) => ({ at: point.at, point }));
-	let at = points[0]?.at ?? 0;
-	return withGaps(points, gaps.stepMs, gaps.now).map((point) => {
-		at = point ? point.at : at + gaps.stepMs;
-		return { at, point };
-	});
 }
 
 const present = (data: (number | null)[]): number[] =>

@@ -6,6 +6,7 @@ import { Refreshing } from "@/components/ui/refreshing";
 import { Segmented } from "@/components/ui/segmented";
 import { neoCode } from "@/lib/errors";
 import { useHostInfo } from "@/lib/host";
+import { NOTHING_MEASURED, useShownBox } from "../box-context";
 import { useActivityLive } from "../useActivity";
 import { CpuSection } from "./CpuSection";
 import { DiskSection } from "./DiskSection";
@@ -33,6 +34,7 @@ const RANGES: { value: HwRange; label: string }[] = [
  * is visible, and a source this host does not have shows its one-line explanation instead of numbers.
  */
 export function HardwareTab() {
+	const box = useShownBox();
 	const live = useHardwareLive();
 	const facts = useHardwareFacts();
 	const timeZone = useHostInfo().data?.timeZone;
@@ -82,6 +84,9 @@ export function HardwareTab() {
 						: "Saved history, kept across restarts"}
 				</span>
 			</div>
+			{box && range !== "live" ? (
+				<p className="act-noteline">{NOTHING_MEASURED}</p>
+			) : null}
 			{range === "live" && live.recent.length < 2 ? (
 				<p className="dim act-collecting" role="status">
 					Collecting readings… a new one arrives every few seconds.
@@ -89,14 +94,15 @@ export function HardwareTab() {
 			) : null}
 			{status && !status.ok ? (
 				<Banner kind="warn" title="The hardware readings are not up to date">
-					{status.reason ?? "The host gave no hardware reading just now."} The
-					numbers below are the last ones received.
+					{status.reason ??
+						`${box?.name ?? "The host"} gave no hardware reading just now.`}{" "}
+					The numbers below are the last ones received.
 				</Banner>
 			) : null}
 			{facts.isError ? (
 				<Banner kind="warn" title="Some details are not available">
-					The host did not answer for the power profile and the source notes
-					just now. The numbers below still update.
+					{box?.name ?? "The host"} did not answer for the power profile and the
+					source notes just now. The numbers below still update.
 				</Banner>
 			) : null}
 			<JumpChips />

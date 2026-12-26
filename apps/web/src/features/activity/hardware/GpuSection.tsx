@@ -1,4 +1,5 @@
 import { UsageBar } from "@/components/ui/usage-bar";
+import { useShownBox } from "../box-context";
 import { bytes } from "../format";
 import { celsius, mhz, pct, watts } from "./format";
 import { HwChart } from "./HwChart";
@@ -24,6 +25,7 @@ export function GpuSection({
 	range,
 	timeZone,
 }: SectionProps) {
+	const box = useShownBox()?.name;
 	const data = useHwData(
 		[
 			"gpu.busy",
@@ -41,7 +43,7 @@ export function GpuSection({
 	const reason =
 		sourceReason(facts, "gpu") ??
 		(live !== null && gpu === null
-			? "This host has no GPU that the kernel reports here."
+			? `${box ?? "This host"} has no GPU that the kernel reports here.`
 			: null);
 	const temp = live?.temps.find((t) => t.name.startsWith("amdgpu "))?.celsius;
 	const chart = { range, timeZone } as const;

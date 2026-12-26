@@ -4,7 +4,7 @@ import { ProcessesTab } from "@/features/processes";
 import type { FeatureId } from "@/lib/trpc";
 import { ContainersTab } from "./ContainersTab";
 import { HostHistory } from "./HostHistory";
-import { HardwareTab } from "./hardware";
+import { HardwareAway, HardwareTab } from "./hardware";
 import { OverviewTab } from "./OverviewTab";
 import { SystemTab } from "./SystemTab";
 import { VmsTab } from "./VmsTab";
@@ -64,6 +64,7 @@ const CANDIDATES: (ActivityTab | null)[] = [
 			`CPU, temperature, power, memory, disks and network of ${name}`,
 		feature: "activity",
 		render: () => createElement(HardwareTab),
+		away: () => createElement(HardwareAway),
 	},
 	{
 		id: "containers",

@@ -18,6 +18,8 @@ import {
 	mountWith,
 	SECOND,
 } from "./box-test-support";
+import { hwFacts, reading } from "./hardware/fixtures";
+import { resetHardwareBuffer } from "./hardware/useHardware";
 import { points, T0 } from "./test-fixtures";
 
 const server = await vi.hoisted(async () => {
@@ -62,6 +64,7 @@ const tile = (label: string) =>
 beforeEach(() => {
 	server.reset();
 	resetBoxChoice();
+	resetHardwareBuffer();
 	mockViewport(true);
 });
 
@@ -453,6 +456,105 @@ describe("the sidebar and the links of rows", () => {
 		// the machine of that name is this server's, not the box's
 		expect(screen.getAllByText("build-01").length).toBeGreaterThan(0);
 		expect(screen.queryByRole("link", { name: "build-01" })).toBeNull();
+	});
+});
+
+describe("Hardware of a box", () => {
+	const temps = (celsius: number) => ({
+		temps: [{ name: "Tctl", celsius, highCelsius: null }],
+	});
+
+	it("never shows this server's readings under the box's name", async () => {
+		const user = userEvent.setup();
+		page("hardware");
+		await switcher();
+		await waitFor(() => expect(server.hw.has("local")).toBe(true));
+		for (const i of [0, 1, 2])
+			await emitTo(server.hw, "local", reading(i, temps(62)));
+		await screen.findByRole("heading", { name: "Core 1" });
+		mocks.hwSeries.mockReturnValue(new Promise(() => {}));
+		mocks.hwFacts.mockReturnValue(new Promise(() => {}));
+		await user.click(await chip("second-box"));
+		expect(panel().textContent).not.toContain("62 °C");
+		expect(screen.queryByRole("heading", { name: "Core 1" })).toBeNull();
+		await waitFor(() => expect(server.hw.has(BOX)).toBe(true));
+		for (const i of [0, 1]) await emitTo(server.hw, BOX, reading(i, temps(41)));
+		expect(panel().textContent).toContain("41 °C");
+		expect(panel().textContent).not.toContain("62 °C");
+	});
+
+	it("asks for the box's history, draws its holes and takes the energy from its watts", async () => {
+		const user = userEvent.setup();
+		const now = Date.now();
+		mocks.boxes.mockResolvedValue([HERE, { ...SECOND, lastAt: now }]);
+		mocks.hwSeries.mockImplementation(
+			async (input: { names: string[]; box?: string }) =>
+				input.names.map((name) => ({
+					name,
+					// the box draws 30 W, this server 10 W
+					points: holedPoints(now).map((p) => ({
+						at: p.at,
+						value: input.box ? 30 : 10,
+					})),
+				})),
+		);
+		page("hardware", BOX);
+		await waitFor(() => expect(server.hw.has(BOX)).toBe(true));
+		for (const i of [0, 1]) await emitTo(server.hw, BOX, reading(i, temps(41)));
+		expect(panel().textContent).not.toContain("Empty stretches");
+		await user.click(screen.getByRole("button", { name: "24 h" }));
+		const chart = await screen.findByRole("group", {
+			name: /Package temperature/,
+		});
+		expect(chart.querySelectorAll("path.ch-ln")).toHaveLength(2);
+		expect(screen.getByText(/nothing was measured then/)).toBeTruthy();
+		expect(mocks.hwSeries.mock.calls.every(([i]) => i.box === BOX)).toBe(true);
+		expect(mocks.hwFacts).toHaveBeenLastCalledWith({ box: BOX });
+		// nine minutes at 30 W twice: the hole is not billed
+		expect(panel().textContent).toContain("0.0090 kWh");
+	});
+
+	it("names the box where a sentence would say this host", async () => {
+		mocks.hwFacts.mockResolvedValue(
+			hwFacts({}, { gpu: "No GPU is reported by the kernel on second-box." }),
+		);
+		page("hardware", BOX);
+		await waitFor(() => expect(server.hw.has(BOX)).toBe(true));
+		await emitTo(server.hw, BOX, reading(0, { temps: [] }));
+		expect(
+			await screen.findByText("second-box reports no CPU package temperature."),
+		).toBeTruthy();
+	});
+
+	it("away: the saved charts stay, without a live range and without live numbers", async () => {
+		const now = Date.now();
+		mocks.boxes.mockResolvedValue([
+			HERE,
+			{ ...SECOND, state: "away", since: now - 3_600_000 },
+		]);
+		mocks.hwSeries.mockImplementation(async (input: { names: string[] }) =>
+			input.names
+				.filter((n) => n !== "gpu.busy")
+				.map((name) => ({
+					name,
+					points: holedPoints(now - 3_600_000).map((p) => ({
+						at: p.at,
+						value: 40,
+					})),
+				})),
+		);
+		page("hardware", BOX);
+		await screen.findByText(/second-box has been offline since/);
+		await screen.findByRole("group", { name: /Processor temperature/ });
+		expect(screen.getByRole("group", { name: /Package power/ })).toBeTruthy();
+		// nothing was saved of its graphics: no empty chart for them
+		expect(screen.queryByRole("group", { name: /GPU/ })).toBeNull();
+		expect(screen.getByText("second-box over time")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Live" })).toBeNull();
+		expect(screen.queryByRole("heading", { name: "Core 1" })).toBeNull();
+		expect(mocks.hwLive.mock.calls.some(([i]) => i?.box === BOX)).toBe(false);
+		expect(mocks.hwFacts).not.toHaveBeenCalled();
+		expect(mocks.hwSeries.mock.calls.every(([i]) => i.box === BOX)).toBe(true);
 	});
 });
 

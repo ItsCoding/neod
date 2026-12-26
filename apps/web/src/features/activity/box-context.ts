@@ -1,4 +1,9 @@
-import type { ActivityBoxView, ActivityRange, BoxId } from "@neo/shared";
+import {
+	type ActivityBoxView,
+	type ActivityRange,
+	type BoxId,
+	withGaps,
+} from "@neo/shared";
 import { createContext, useContext } from "react";
 
 /** The second computer a page shows. `hostName` is this server's name, for the sentences that name both. */
@@ -50,6 +55,22 @@ export const gapsOf = (
 					box.state === "live" && box.lastAt !== null ? box.lastAt : Date.now(),
 			}
 		: undefined;
+
+/**
+ * The points with their times, and null for every step of a hole, where a chart is to break its line: a chart places points
+ * by their number, so a hole that is not written into the list is closed up. Without `gaps` the points as they are.
+ */
+export function laidOut<T extends { at: number }>(
+	points: readonly T[],
+	gaps: Gaps | undefined,
+): { at: number; point: T | null }[] {
+	if (!gaps) return points.map((point) => ({ at: point.at, point }));
+	let at = points[0]?.at ?? 0;
+	return withGaps(points, gaps.stepMs, gaps.now).map((point) => {
+		at = point ? point.at : at + gaps.stepMs;
+		return { at, point };
+	});
+}
 
 /** The line under a box's saved charts. */
 export const NOTHING_MEASURED =

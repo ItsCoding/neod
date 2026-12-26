@@ -1,5 +1,6 @@
 import type { HardwarePoint } from "@neo/shared";
 import { TimeSeriesChart } from "@/components/charts/TimeSeriesChart";
+import { gapsOf, laidOut, useShownBox } from "../box-context";
 import { clock } from "../format";
 import { clockSeconds } from "./format";
 import { alignLines } from "./series";
@@ -38,6 +39,7 @@ export function HwChart({
 	timeZone?: string;
 	height?: number;
 }) {
+	const box = useShownBox();
 	const present = lines.filter((l) => l.points.length > 0);
 	const aligned = alignLines(
 		present.map((l) => ({ name: l.label, points: [...l.points] })),
@@ -61,8 +63,15 @@ export function HwChart({
 		);
 	}
 	const days = range === "7d" || range === "30d";
-	const times = aligned.times.map((t) =>
-		range === "live" ? clockSeconds(t, timeZone) : clock(t, timeZone, days),
+	// a box's saved history keeps its holes; the live readings break at a pause of their own
+	const slots = laidOut(
+		aligned.times.map((at, index) => ({ at, index })),
+		range === "live" ? undefined : gapsOf(box, range),
+	);
+	const times = slots.map((s) =>
+		range === "live"
+			? clockSeconds(s.at, timeZone)
+			: clock(s.at, timeZone, days),
 	);
 	const xlabels = [
 		times[0] ?? "",
@@ -70,9 +79,10 @@ export function HwChart({
 		times.at(-1) ?? "",
 	];
 	const series = present.map((l) => ({
-		data: (aligned.data.get(l.label) ?? []).map((v) =>
-			v === null ? null : v / scale,
-		),
+		data: slots.map((s) => {
+			const v = s.point ? aligned.data.get(l.label)?.[s.point.index] : null;
+			return v === null || v === undefined ? null : v / scale;
+		}),
 		label: l.label,
 		unit: unit ? ` ${unit}` : "",
 		dec,
