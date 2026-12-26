@@ -252,15 +252,19 @@ export class ActivityCollector {
 		if (vmData) {
 			const stats = new Map(vmData.stats.map((s) => [s.uuid, s]));
 			const nextVms = new Map<string, DomainStats>();
+			// The scope of each domain, found in one pass: a second box says how many machines and scopes there are.
+			const scopeOfDomain = new Map<string, string>();
+			for (const p of byPath.keys()) {
+				const owner = ownerOfScope(p);
+				if (owner?.kind === "vm" && !scopeOfDomain.has(owner.domain))
+					scopeOfDomain.set(owner.domain, p);
+			}
 			for (const m of vmData.machines) {
 				if (m.state !== "running") continue;
 				const domain = stats.get(m.id);
 				if (domain) nextVms.set(m.id, domain);
 				const prevDomain = this.#prevVms.get(m.id);
-				const path = [...byPath.keys()].find((p) => {
-					const owner = ownerOfScope(p);
-					return owner?.kind === "vm" && owner.domain === m.name;
-				});
+				const path = scopeOfDomain.get(m.name);
 				const cg = path ? cgroupRates(path) : null;
 				const seconds =
 					domain && prevDomain ? (domain.at - prevDomain.at) / 1000 : 0;

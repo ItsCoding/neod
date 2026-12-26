@@ -346,6 +346,23 @@ describe("rows", () => {
 	});
 });
 
+// A second box says how many machines and scopes it has: each machine's scope is not searched for among all of them.
+describe("many machines and many scopes of machines", () => {
+	test("cost one pass over the scopes, not one per machine", async () => {
+		const { state, collector } = world();
+		state.machines = Array.from({ length: 2000 }, (_, i) =>
+			machine(`vm-${i}`, `id-${i}`),
+		);
+		state.scopes = Array.from({ length: 8000 }, (_, i) =>
+			scope(`machine.slice/machine-qemu\\x2d1\\x2dother\\x2d${i}.scope`),
+		);
+		const from = performance.now();
+		await collector.collect(null);
+		// searched one by one this is 16 million names taken apart
+		expect(performance.now() - from).toBeLessThan(2000);
+	});
+});
+
 describe("missing sources", () => {
 	test("without cgroup v2 the sources say why, Docker's and libvirt's own figures stand in, and no unit rows exist", async () => {
 		const { state, collector } = world();
