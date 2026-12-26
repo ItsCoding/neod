@@ -387,18 +387,27 @@ test.describe("desktop", () => {
 		await connected(page);
 		await page.locator(".xterm-helper-textarea").focus();
 		await page.keyboard.type("exit\n");
+		const left = page.url();
 		await arrow(page).click();
 		await page.getByRole("option", { name: "Start screen" }).click();
 		await expect(recent.getByRole("listitem")).toHaveCount(1);
 		await expect(open).toHaveCount(0);
 		await noSideways(page);
 		await picture(page, "14-start-recent");
+		// a second window still shows the ended session
+		const other = await page.context().newPage();
+		await other.goto(left);
+		await expect(other.getByText("Session ended")).toBeVisible();
 		await recent.getByRole("button", { name: /^Start again/ }).click();
 		await connected(page);
 		await arrow(page).click();
 		await page.getByRole("option", { name: "Start screen" }).click();
 		await recent.getByRole("button", { name: /^Remove / }).click();
 		await expect(recent).toHaveCount(0);
+		// removed by the owner: its tab there goes too, at once
+		await expect(other.getByText("Session ended")).toHaveCount(0);
+		await expect(other).not.toHaveURL(left);
+		await other.close();
 	});
 
 	test("a narrow window: the options take its place, nothing sticks out", async ({

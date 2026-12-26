@@ -22,7 +22,7 @@ import { useWindowVisible } from "@/lib/window";
 import { AnswerBadge } from "./AnswerTag";
 import { answerText } from "./answer-words";
 import { type GroupState, groupAnswer, type SessionGroup } from "./groups";
-import { appOfTarget } from "./new-session";
+import { shellAnswers } from "./new-session";
 import {
 	type ClaudeSays,
 	detailOf,
@@ -98,32 +98,21 @@ function placeNote(
 
 /**
  * What Claude Code says of each session it can run in (host, machine, saved server), every 15 seconds while the screen
- * is on show. A network that may not use a shell there asks nothing: the server would refuse and audit each call.
+ * is on show. Where the server would refuse a shell (the network only looks, plain HTTP) nothing is asked.
  */
 function useClaudeStates(
 	sessions: readonly TerminalSession[],
 	targets: readonly TerminalTarget[] | undefined,
 ): Map<string, ClaudeSays> {
-	const levels = useAccess()?.levels;
+	const access = useAccess();
 	const visible = useWindowVisible();
-	const mayShell = (id: string) => {
-		const level =
-			levels?.[
-				appOfTarget(
-					id,
-					targets?.find((t) => t.id === id),
-				)
-			];
-		// undefined where the server could not say: it decides
-		return level === undefined || level === "full";
-	};
 	const asked = sessions.filter(
 		(s) =>
 			!s.kept &&
 			(s.target === "host" ||
 				isServerTarget(s.target) ||
 				targets?.find((t) => t.id === s.target)?.kind === "vm") &&
-			mayShell(s.target),
+			shellAnswers(access, s.target, targets),
 	);
 	const answers = useQueries({
 		queries: asked.map((s) => ({

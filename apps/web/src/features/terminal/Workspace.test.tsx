@@ -67,6 +67,7 @@ const mocks = vi.hoisted(() => ({
 	claudeProbe: vi.fn(),
 	claudeWatch: vi.fn(),
 	approvalsWatch: vi.fn(),
+	gone: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -95,6 +96,7 @@ vi.mock("@/lib/trpc", () => ({
 				kill: { mutate: mocks.kill },
 				remove: { mutate: mocks.remove },
 				create: { mutate: mocks.create },
+				gone: { query: mocks.gone },
 			},
 			settings: {
 				get: { query: mocks.settingsGet },
@@ -333,6 +335,8 @@ beforeEach(() => {
 	mocks.watch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.kill.mockResolvedValue({ ok: true });
 	mocks.claudeProbe.mockResolvedValue({ present: false, state: "none" });
+	// neod's answer for a row that went without the owner taking it
+	mocks.gone.mockResolvedValue({ why: null });
 	mocks.claudeWatch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.approvalsWatch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.targets.mockResolvedValue([HOST_TARGET]);
@@ -2172,6 +2176,66 @@ describe("connection loss", () => {
 		);
 		// nothing runs there: no question
 		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("keeps the last listed name of a tab whose session ended and was dropped", async () => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		renderWorkspace();
+		const socket = await live();
+		const listed = (over: Partial<TerminalSession>) =>
+			act(() => {
+				lastQueryClient?.setQueryData(sessionsKey, [
+					session({ id: ID, name: "deploy", ...over }),
+				]);
+			});
+		// renamed after this tab attached: the socket's own copy still says "build"
+		listed({});
+		await screen.findByRole("tab", { name: /deploy/ });
+		act(() => socket.serverClose(4410, "session ended"));
+		listed({ state: "ended" });
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await act(() => new Promise((done) => setTimeout(done, 20)));
+		expect(screen.getByRole("tab", { name: /deploy/ })).toBeTruthy();
+		expect(screen.getByText(/“deploy” ended/)).toBeTruthy();
+		expect(screen.queryByText(/“build”/)).toBeNull();
+	});
+
+	it("closes the tab of an ended session at once when the owner removes it anywhere", async () => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		act(() => socket.serverClose(4410, "session ended"));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, [
+				session({ id: ID, name: "build", state: "ended" }),
+			]);
+		});
+		await screen.findByText("Session ended");
+		// "Remove" or "Clear all ended" in another window or on the phone
+		mocks.gone.mockResolvedValue({ why: TERMINAL_GONE.removed });
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		expect(mocks.gone).toHaveBeenCalledWith({ id: ID });
+		expect(screen.queryByText("Session ended")).toBeNull();
+		// the owner did it: nothing to tell them, and above all not "was ended"
+		expect(screen.queryByText(/was ended|no longer in the list/)).toBeNull();
+	});
+
+	it("asks nothing about Claude Code over a connection a shell is refused on", async () => {
+		mocks.accessMine.mockResolvedValue({
+			...mineOn({}),
+			shellTransport: false,
+		});
+		renderWorkspace({}, undefined, true);
+		await screen.findByRole("tab", { name: /build/ });
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(mocks.claudeProbe).not.toHaveBeenCalled();
 	});
 });
 

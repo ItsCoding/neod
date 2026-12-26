@@ -75,6 +75,22 @@ export function appOfTarget(
 	return "shells";
 }
 
+/**
+ * Whether a question about a shell on `id` would be answered over this connection. False: the server would refuse it and
+ * audit the refusal (the network only looks, or a shell is not allowed over plain HTTP), so it is not asked. Where the
+ * server has not said, it decides.
+ */
+export function shellAnswers(
+	access: { levels: Levels; shellTransport?: boolean | undefined } | null,
+	id: string,
+	targets: readonly TerminalTarget[] | undefined,
+): boolean {
+	if (access?.shellTransport === false) return false;
+	const target = targets?.find((t) => t.id === id);
+	const level = access?.levels?.[appOfTarget(id, target)];
+	return level === undefined || level === "full";
+}
+
 /** Why nothing is started on the target `id`; undefined: it can be. The server judges every call again. */
 export function blockedReason({
 	id,
@@ -111,7 +127,7 @@ export const oneEnter = (event: {
 	if (event.key === "Enter" && event.repeat) event.preventDefault();
 };
 
-/** What `terminal.sessions.create` is sent.A container's shell is `docker exec -it`: no start folder and no command. */
+/** What `terminal.sessions.create` is sent. A container's shell is `docker exec -it`: no start folder and no command. */
 export function startInput(
 	target: TerminalTarget,
 	sessions: readonly TerminalSession[],

@@ -56,6 +56,7 @@ import { checkGate, type SocketGateControl } from "./gate";
 import { HistoryViewer } from "./HistoryViewer";
 import { targetsKey } from "./NewSessionDialog";
 import { NewTabButton } from "./NewTabButton";
+import { shellAnswers } from "./new-session";
 import { Banner, Card } from "./OverlayCard";
 import {
 	PhoneHeader,
@@ -817,19 +818,17 @@ export function Workspace({
 	}, [interactive]);
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);
-	// The screen stays after neod has dropped the row of a session that ended: it is named by what was last seen of it,
-	// and it is over once the socket has said so (the socket's own copy of it still says running).
+	// The screen stays after neod has dropped the row of a session that ended. What the list said last goes before the
+	// socket's own copy, which is from the attach: it may have been renamed since, and it still says running.
 	const seen = useRef<TerminalSession>(undefined);
 	if (listed) seen.current = listed;
 	const last =
-		socket.session ?? (seen.current?.id === sessionId ? seen.current : null);
+		(seen.current?.id === sessionId ? seen.current : null) ?? socket.session;
 	const over = useMemo(
 		() => last && { ...last, state: "ended" as const },
 		[last],
 	);
 	const session = listed ?? (socket.state === "ended" ? over : socket.session);
-	/** The row this screen's session no longer has: its tab is still named by it. */
-	const past = !listed && socket.state === "ended" ? over : null;
 	// what it is called among this window's tabs; a session the list does not hold yet is titled by what the socket said
 	const titleOf = useSessionTitles(
 		sessions.data && !listed && socket.session
@@ -837,7 +836,18 @@ export function Workspace({
 			: sessions.data,
 		tabs.includes(sessionId) ? tabs : [...tabs, sessionId],
 	);
-	const name = session ? titleOf(session).full : sessionId;
+	// the title the list gave it last: a title of its own would be made up anew once the row is gone
+	const titled = useRef<{ id: string; full: string }>(undefined);
+	if (listed) titled.current = { id: sessionId, full: titleOf(listed).full };
+	const name =
+		!listed && titled.current?.id === sessionId
+			? titled.current.full
+			: session
+				? titleOf(session).full
+				: sessionId;
+	/** The row this screen's session no longer has: its tab is still drawn by it, under that name. */
+	const past =
+		!listed && socket.state === "ended" && over ? { ...over, name } : null;
 	useBackFromEnded(sessionId, listed?.state, socket);
 
 	// The list says `kept` only while the session runs; what was seen then still holds once it has ended. A running one that
@@ -985,7 +995,10 @@ export function Workspace({
 		targets.data?.find((target) => target.id === sessionTarget)?.kind === "vm";
 	const claude = useClaudeProbe(
 		sessionId,
-		session?.state === "running" && chatTarget,
+		// not where the server would refuse it (the network only looks, plain HTTP): every refusal is audited
+		session?.state === "running" &&
+			chatTarget &&
+			shellAnswers(access, sessionTarget, targets.data),
 	);
 	// the words of what Claude does on a server, only where no switch to the chat stands
 	const claudeState =
@@ -1360,31 +1373,38 @@ export function Workspace({
 
 	// The owner ended it somewhere else (another window or device): neod keeps no row of it, so there is nothing to show
 	// and nothing to remove, and the tab goes. So it does for one taken off the list there, which is not called ended: it
-	// may still run. One that ended by itself keeps its screen and its tab until the owner closes the tab, also after neod
-	// has dropped its row.
+	// may still run, and for an ended one the owner removed there. Only one that ended by itself and went after its day
+	// keeps its screen and its tab until the owner closes the tab.
 	const inList = sessions.data?.some((s) => s.id === sessionId);
 	const wasListed = useRef<string | undefined>(undefined);
 	if (inList) wasListed.current = sessionId;
+	const rowGone = inList === false && wasListed.current === sessionId;
+	// The socket of an ended session is closed already: whether the owner took the row or its day was over, neod says.
+	const dropped = rowGone && socket.state === "ended" && socket.gone === null;
+	const asked = useQuery({
+		queryKey: ["terminal", "gone", sessionId],
+		queryFn: () => trpcClient.terminal.sessions.gone.query({ id: sessionId }),
+		enabled: dropped,
+		gcTime: 0,
+		retry: false,
+	});
+	const gone = socket.gone ?? (dropped ? (asked.data?.why ?? null) : null);
 	const takenAway =
+		rowGone &&
 		(socket.state === "ended" || socket.state === "missing") &&
-		socket.gone !== null &&
-		unlisted === undefined &&
-		inList === false &&
-		wasListed.current === sessionId;
+		gone !== null &&
+		(unlisted === undefined || gone === TERMINAL_GONE.removed);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when it turns out to be gone
 	useEffect(() => {
 		if (!takenAway || !tabs.includes(sessionId)) return;
-		const killed = socket.gone === TERMINAL_GONE.killed;
-		// said for a step taken elsewhere: one taken here has its own message
-		const here = killed
-			? takeEndedHere(sessionId)
-			: takeForgottenHere(sessionId);
-		if (!here)
-			toast(
-				killed
-					? `“${name}” was ended`
-					: "This session is no longer in the list.",
-			);
+		// Said for an end or a forget from elsewhere: one made here has its own message. A removed row needs none, it had
+		// ended and the owner took it away.
+		if (gone === TERMINAL_GONE.killed) {
+			if (!takeEndedHere(sessionId)) toast(`“${name}” was ended`);
+		} else if (gone === TERMINAL_GONE.forgotten) {
+			if (!takeForgottenHere(sessionId))
+				toast("This session is no longer in the list.");
+		}
 		finishTabClose(sessionId);
 	}, [takenAway]);
 	const answerClose = async (choice: CloseChoice) => {
