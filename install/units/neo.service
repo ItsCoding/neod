@@ -3,6 +3,11 @@
 Description=neod server
 After=network-online.target
 Wants=network-online.target
+# The stop order: a move of a machine and the merge of a layer a backup left behind run inside this service, and undo or finish
+# through libvirt (which asks polkit) and neod's helper. At a shutdown it is stopped before them, and before libvirt-guests saves or
+# shuts down the machines, as the job units are (apps/server/src/jobs/kinds/on-box.ts). After= only orders: none of them is pulled
+# in, and one that is not installed counts for nothing. At boot the panel therefore starts once libvirt-guests has finished.
+After=polkit.service libvirtd.service libvirt-guests.service neo-helper.service
 
 [Service]
 User=neo
