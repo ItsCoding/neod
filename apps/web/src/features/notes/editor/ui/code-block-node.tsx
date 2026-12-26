@@ -333,7 +333,7 @@ function CodeBlockLanguageLabel({ lang }: { lang?: string | null }) {
 	);
 }
 
-function CopyButton({
+export function CopyButton({
 	value,
 	...props
 }: { value: (() => string) | string } & Omit<
@@ -343,9 +343,10 @@ function CopyButton({
 	const [hasCopied, setHasCopied] = React.useState(false);
 
 	React.useEffect(() => {
-		setTimeout(() => {
-			setHasCopied(false);
-		}, 2000);
+		if (!hasCopied) return;
+		// cleared with the block: a note may be closed within the two seconds
+		const timer = setTimeout(() => setHasCopied(false), 2000);
+		return () => clearTimeout(timer);
 	}, [hasCopied]);
 
 	return (
