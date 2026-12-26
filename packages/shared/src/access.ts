@@ -176,7 +176,14 @@ export const PRESET: Policy = {
 	signin: structuredClone(SIGNIN_DEFAULTS),
 };
 
-export type Reason = "hidden" | "view";
+/**
+ * What stands where a stored value is not given to the network that asks. It is never stored: a save that holds it is
+ * turned down, so that a page cannot write the stand-in over the value it was not shown.
+ */
+export const WITHHELD = "(shown only with full access)";
+
+/** Why a call is refused: the app is hidden, it is view only and this changes, or it is view only and this takes full. */
+export type Reason = "hidden" | "view" | "full";
 
 /** The sentence a refused call carries (FORBIDDEN). */
 export function refusalMessage(
@@ -187,6 +194,8 @@ export function refusalMessage(
 	const label = APP_LABELS[app];
 	const where = NETWORK_TEXT[network];
 	if (reason === "hidden") return `${label} is not available from ${where}.`;
+	if (reason === "full")
+		return `${label} is view only from ${where}. This takes full access.`;
 	return `${label} is view only from ${where}. Changes need your LAN.`;
 }
 
@@ -196,7 +205,7 @@ export function parseRefusal(
 ): { app: AppId; network: Network; reason: Reason } | undefined {
 	for (const app of APP_IDS) {
 		for (const network of NETWORKS) {
-			for (const reason of ["hidden", "view"] as const) {
+			for (const reason of ["hidden", "view", "full"] as const) {
 				if (message === refusalMessage(app, network, reason))
 					return { app, network, reason };
 			}

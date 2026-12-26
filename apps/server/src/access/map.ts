@@ -294,14 +294,15 @@ const READS_SENT_AS_CHANGES = new Set([
 	"memory.warm",
 ]);
 
-/** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what only full access reads (`reads.ts`) and what runs VS Code. */
+/** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what only full access reads (`reads.ts`, kind "full") and what runs VS Code. */
 export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",
 ): Kind {
 	if (type === "mutation")
 		return READS_SENT_AS_CHANGES.has(path) ? "view" : "change";
-	if (needsFull(path) || path.startsWith("vscode.")) return "change";
+	if (needsFull(path)) return "full";
+	if (path.startsWith("vscode.")) return "change";
 	return "view";
 }
 
@@ -369,21 +370,22 @@ export function appOfRoute(
 
 /**
  * The kind of an HTTP or WebSocket request. A read is a view, anything else a change. The terminal and console sockets and the
- * console screenshot show or type into a shell, so they are changes however they are asked, and so is a read only full access
- * gets (`reads.ts`, by the route's registered pattern); the notes socket's upgrade is a view (its edits are checked message
- * by message).
+ * console screenshot show or type into a shell, so they are changes however they are asked. Any other read that only full
+ * access gets (`reads.ts`, by the route's registered pattern) is "full"; the notes socket's upgrade is a view (its edits
+ * are checked message by message).
  */
 export function kindOfRoute(method: string, url?: string): Kind {
+	const reads = method === "GET" || method === "HEAD";
 	if (url !== undefined) {
 		const path = pathOf(url);
 		if (
 			/^\/ws\/(terminal|console)(\/|$)/.test(path) ||
-			/^\/api\/machines(\/|$)/.test(path) ||
-			needsFull(`GET ${path}`)
+			/^\/api\/machines(\/|$)/.test(path)
 		)
 			return "change";
+		if (reads && needsFull(`GET ${path}`)) return "full";
 	}
-	return method === "GET" || method === "HEAD" ? "view" : "change";
+	return reads ? "view" : "change";
 }
 
 /**
