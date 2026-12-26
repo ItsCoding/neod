@@ -1,5 +1,5 @@
 import type { ActivityRow } from "@neo/shared";
-import type { AppNav } from "@/features/native/app-navs";
+import type { AppNav, AppRoot } from "@/features/native/app-navs";
 import type { SidebarSection } from "@/features/native/sidebar-model";
 import { useFeatures } from "@/lib/features";
 import { activityHref } from "./box-context";
@@ -18,6 +18,21 @@ function useChosenRound() {
 	const away = shown.view !== null && shown.view.state !== "live";
 	const { latest } = useActivityLive(on && !shown.pending && !away, shown.box);
 	return { on, away, box: shown.box, latest: away ? null : latest };
+}
+
+/** The tabs' addresses name the box the switch is on, so that a tab link opened or copied shows the same computer. */
+function useRoots(): readonly AppRoot[] {
+	const features = useFeatures();
+	const box = useActivityBox({
+		enabled: features?.includes("activity") === true,
+	}).view?.box;
+	if (!box) return activityNav.roots;
+	return activityNav.roots.map((root) => ({
+		...root,
+		// Disk use has the box in its path
+		href:
+			root.id === "use" ? `/activity/use/${box}` : activityHref(root.id, box),
+	}));
 }
 
 /** The running containers and machines of the last round of numbers; nothing before the first round or with Activity off. */
@@ -131,6 +146,7 @@ export const activityNav: AppNav = {
 			icon: "server",
 		},
 	],
+	useRoots,
 	useSidebar: useActivitySidebar,
 	useCounts,
 };

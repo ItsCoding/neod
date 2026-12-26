@@ -55,7 +55,7 @@ export function RootTabs({
 	const features = useFeatures();
 	const own = (nav.useCounts ?? noCounts)();
 	const counts = given ?? own;
-	const roots = visibleRoots(nav.roots, features);
+	const roots = visibleRoots((nav.useRoots ?? (() => nav.roots))(), features);
 	if (roots.length < 2) return null;
 	const title = findApp(BUILTIN_APPS, nav.app)?.title ?? nav.app;
 	return (

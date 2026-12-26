@@ -31,7 +31,7 @@ function WindowSidebar({ nav }: { nav: AppNav }) {
 	const live = useLive();
 	const counts = (nav.useCounts ?? noCounts)();
 	if (nav.Sidebar) return <nav.Sidebar />;
-	const roots = nav.roots.filter(
+	const roots = (nav.useRoots ?? (() => nav.roots))().filter(
 		(r) => !r.feature || features?.includes(r.feature),
 	);
 	const sections: SidebarSection[] = [

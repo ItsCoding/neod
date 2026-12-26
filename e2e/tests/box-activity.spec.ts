@@ -67,9 +67,15 @@ test.describe("a second box", () => {
 		const sections = activity.getByRole("navigation", {
 			name: "Activity sections",
 		});
-		await sections
-			.getByRole("link", { name: "Processes", exact: true })
-			.click();
+		const processes = sections.getByRole("link", {
+			name: "Processes",
+			exact: true,
+		});
+		await expect(processes).toHaveAttribute(
+			"href",
+			`/activity/processes?box=${BOX}`,
+		);
+		await processes.click();
 		await expect(second).toHaveAttribute("aria-pressed", "true");
 		await expect(activity.getByText(/^Live, every/)).toBeVisible(FIRST_ROUND);
 		// the NAS is this server's: a box's processes have no column for it
@@ -78,9 +84,41 @@ test.describe("a second box", () => {
 		).toHaveCount(0);
 		await expectNoSidewaysScroll(page);
 
+		// the address says which computer: a reload, or the address copied elsewhere, shows it again
+		const onProcesses = new RegExp(`/activity/processes\\?box=${BOX}$`);
+		await expect(page).toHaveURL(onProcesses);
+		await page.reload();
+		await expect(second).toHaveAttribute("aria-pressed", "true", FIRST_ROUND);
+		await expect(activity.getByText(/^Live, every/)).toBeVisible(FIRST_ROUND);
+
 		await sections.getByRole("link", { name: "Hardware", exact: true }).click();
 		await expect(second).toHaveAttribute("aria-pressed", "true");
+		await expect(page).toHaveURL(
+			new RegExp(`/activity/hardware\\?box=${BOX}$`),
+		);
 		await expectNoSidewaysScroll(page);
+		// tabs make no steps of history, as before: the browser's Back leaves Activity, and Forward finds the box again
+		await page.goBack();
+		await expect(page).toHaveURL(/\/home$/);
+		await page.goForward();
+		await expect(page).toHaveURL(
+			new RegExp(`/activity/hardware\\?box=${BOX}$`),
+		);
+		await expect(second).toHaveAttribute("aria-pressed", "true", FIRST_ROUND);
+
+		// the phone's Back goes up from a stack to its tab, on the same computer
+		if (test.info().project.name === "phone") {
+			await sections.getByRole("link", { name: /^Containers/ }).click();
+			await activity.getByText("uptime-web-1").click();
+			await expect(page).toHaveURL(
+				new RegExp(`/activity/containers/uptime\\?box=${BOX}$`),
+			);
+			await page.getByRole("button", { name: "Back to Activity" }).click();
+			await expect(page).toHaveURL(
+				new RegExp(`/activity/containers\\?box=${BOX}$`),
+			);
+			await expect(second).toHaveAttribute("aria-pressed", "true");
+		}
 
 		// Disk use has no switch of its own any more: the one of the page is it
 		await sections.getByRole("link", { name: "Disk use", exact: true }).click();
@@ -95,6 +133,23 @@ test.describe("a second box", () => {
 		await sections.getByRole("link", { name: "Overview", exact: true }).click();
 		await expect(activity.getByLabel("The host now")).toBeVisible(FIRST_ROUND);
 		await expect(activity.getByLabel("box-2 now")).toHaveCount(0);
+		await expect(page).toHaveURL(/\/activity$/);
+	});
+
+	test("an address of a box that is not there shows this server", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/activity/system?box=box-0000dead");
+		const activity = appFrame(page, "activity");
+		await expect(page).toHaveURL(/\/activity\/system$/, FIRST_ROUND);
+		await expect(
+			activity.getByRole("group", { name: "Box" }).getByRole("button").first(),
+		).toHaveAttribute("aria-pressed", "true");
+		await expect(activity.getByText("Load", { exact: true })).toBeVisible(
+			FIRST_ROUND,
+		);
 	});
 
 	test("has a row of its own on Home, which opens its Activity", async ({

@@ -52,6 +52,8 @@ export function useActivityBox({
 	view: ShownBox | null;
 	/** A box is asked for and not known yet: nothing of any computer is to be shown. */
 	pending: boolean;
+	/** The box asked for is not in the list that was just read: it was removed, or never was. */
+	gone: boolean;
 	/** The computers of the switch: none while there is only one. */
 	boxes: ActivityBoxView[];
 } {
@@ -81,6 +83,8 @@ export function useActivityBox({
 		box: view?.box ?? (pending ? asked : "local"),
 		view,
 		pending,
+		// a list that is being read again, or could not be, says nothing yet
+		gone: asked !== "local" && query.isSuccess && !query.isFetching && !found,
 		boxes: (query.data?.length ?? 0) > 1 ? (query.data ?? NONE) : NONE,
 	};
 }

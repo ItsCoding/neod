@@ -45,9 +45,10 @@ export function PhoneChrome({ children }: { children: ReactNode }) {
 	const nav = host ? navOf(host.app) : undefined;
 	const counts = (nav?.useCounts ?? noCounts)();
 	const dots = (nav?.useDots ?? noDots)();
+	const roots = (nav?.useRoots ?? (() => nav?.roots ?? []))();
 	const tabs =
 		nav?.native && root
-			? nav.roots
+			? roots
 					.filter((r) => !r.feature || features?.includes(r.feature))
 					.map((r) => ({
 						...r,

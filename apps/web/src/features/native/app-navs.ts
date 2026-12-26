@@ -48,6 +48,8 @@ export type AppNav = {
 	resolveHref?: (href: string, state: DesktopState) => string;
 	/** Root sections in order: phone pill tabs and the first sidebar section. Empty for single-page apps (Overview). */
 	roots: readonly AppRoot[];
+	/** The roots where their addresses say more than the record's (Activity: the computer the switch is on). */
+	useRoots?: () => readonly AppRoot[];
 	/** Further sidebar sections (live lists). Called inside the app frame. */
 	useSidebar?: () => SidebarSection[];
 	/** Live counts of the roots by root id (Activity: running containers and machines); a root without one shows none. */
