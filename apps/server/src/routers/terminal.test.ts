@@ -608,52 +608,89 @@ describe("terminal router", () => {
 			command: "docker compose logs -f",
 		};
 
+		const deploy = { id: "q2", name: "Deploy", target: "dev-box" };
+
 		test("are stored with the settings and kept by a change that does not name them", async () => {
 			const t = await setup();
 			expect((await t.caller.terminal.settings.get()).templates).toEqual([]);
-			const saved = await t.caller.terminal.settings.set({
-				templates: [logs],
-			});
+			const saved = await t.caller.terminal.settings.quickStarts.add(logs);
 			expect(saved.templates).toEqual([logs]);
 			const after = await t.caller.terminal.settings.set({ bell: true });
 			expect(after.templates).toEqual([logs]);
+		});
+
+		test("are changed one at a time by id: a page with an older list loses none of the others", async () => {
+			const t = await setup();
+			const { quickStarts } = t.caller.terminal.settings;
+			await quickStarts.add(deploy);
+			// added on the phone while the desktop still shows only "Deploy"
+			await quickStarts.add(logs);
 			expect(
-				(await t.caller.terminal.settings.set({ templates: [] })).templates,
-			).toEqual([]);
+				(await quickStarts.rename({ id: "q2", name: "Ship" })).templates,
+			).toEqual([{ ...deploy, name: "Ship" }, logs]);
+			expect((await quickStarts.remove({ id: "q2" })).templates).toEqual([
+				logs,
+			]);
+			// removed twice is removed
+			expect((await quickStarts.remove({ id: "q2" })).templates).toEqual([
+				logs,
+			]);
+			await expect(
+				quickStarts.rename({ id: "q2", name: "Back" }),
+			).rejects.toMatchObject({ code: "NOT_FOUND" });
+			// the whole list is not written through the preferences any more
+			await t.caller.terminal.settings.set({ templates: [] } as never);
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([
+				logs,
+			]);
 		});
 
 		test("refuses more than 12, a long name, a relative folder, a NUL and a double id", async () => {
 			const t = await setup();
-			const many = Array.from({ length: 13 }, (_, i) => ({
-				...logs,
-				id: `q${i}`,
-			}));
-			for (const templates of [
-				many,
-				[{ ...logs, name: "x".repeat(41) }],
-				[{ ...logs, name: "" }],
-				[{ ...logs, cwd: "srv/app" }],
-				[{ ...logs, command: "a\0b" }],
-				[logs, logs],
+			const { quickStarts } = t.caller.terminal.settings;
+			for (const bad of [
+				{ ...logs, name: "x".repeat(41) },
+				{ ...logs, name: "" },
+				{ ...logs, cwd: "srv/app" },
+				{ ...logs, command: "a\0b" },
 			]) {
-				await expect(
-					t.caller.terminal.settings.set({ templates }),
-				).rejects.toMatchObject({ code: "BAD_REQUEST" });
+				await expect(quickStarts.add(bad)).rejects.toMatchObject({
+					code: "BAD_REQUEST",
+				});
 			}
-			expect((await t.caller.terminal.settings.get()).templates).toEqual([]);
+			await quickStarts.add(logs);
+			await expect(quickStarts.add(logs)).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			for (const name of ["", "x".repeat(41), "a\0b"])
+				await expect(
+					quickStarts.rename({ id: logs.id, name }),
+				).rejects.toMatchObject({ code: "BAD_REQUEST" });
+			for (let i = 2; i <= 12; i++)
+				await quickStarts.add({ ...logs, id: `n${i}` });
+			await expect(
+				quickStarts.add({ ...logs, id: "n13" }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			const stored = (await t.caller.terminal.settings.get()).templates;
+			expect(stored).toHaveLength(12);
+			expect(stored[0]).toEqual(logs);
 		});
 
 		test("are written and read by the panel only, never by an API token or an Assistant run", async () => {
 			const t = await setup();
-			await t.caller.terminal.settings.set({ templates: [logs] });
+			await t.caller.terminal.settings.quickStarts.add(logs);
 			for (const extra of [
 				{ apiToken: { id: "t1", name: "script" } },
 				{ assistant: { chatId: "c1" } },
 			]) {
 				const other = appRouter.createCaller({ ...t.ctx, ...extra });
-				await expect(
-					other.terminal.settings.set({ templates: [] }),
-				).rejects.toMatchObject({ code: "FORBIDDEN" });
+				const { quickStarts } = other.terminal.settings;
+				for (const call of [
+					() => quickStarts.add({ ...logs, id: "q9" }),
+					() => quickStarts.rename({ id: logs.id, name: "Mine" }),
+					() => quickStarts.remove({ id: logs.id }),
+				])
+					await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
 				expect((await other.terminal.settings.get()).templates).toEqual([]);
 				const changed = await other.terminal.settings.set({ bell: true });
 				expect(changed).toMatchObject({ bell: true, templates: [] });
@@ -666,9 +703,15 @@ describe("terminal router", () => {
 		test("are not written over a connection terminals are refused on", async () => {
 			const t = await setup();
 			t.ctx.peer = "192.168.1.20";
-			await expect(
-				t.caller.terminal.settings.set({ templates: [logs] }),
-			).rejects.toMatchObject({ message: TRANSPORT_REFUSED_MESSAGE });
+			const { quickStarts } = t.caller.terminal.settings;
+			for (const call of [
+				() => quickStarts.add(logs),
+				() => quickStarts.rename({ id: logs.id, name: "Mine" }),
+				() => quickStarts.remove({ id: logs.id }),
+			])
+				await expect(call()).rejects.toMatchObject({
+					message: TRANSPORT_REFUSED_MESSAGE,
+				});
 			// the other preferences are no command
 			await expect(
 				t.caller.terminal.settings.set({ bell: true }),

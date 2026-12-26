@@ -30,6 +30,13 @@ const CONTRACT: Record<string, unknown> = {
 	"terminal.clipboard.clear": { id: ID },
 	"terminal.settings.get": undefined,
 	"terminal.settings.set": { fontSize: 14 },
+	"terminal.settings.quickStarts.add": {
+		id: "q1",
+		name: "Logs",
+		target: "host",
+	},
+	"terminal.settings.quickStarts.rename": { id: "q1", name: "Logs" },
+	"terminal.settings.quickStarts.remove": { id: "q1" },
 	"sshKeys.list": undefined,
 	"sshKeys.generate": { name: "laptop" },
 	"sshKeys.import": { name: "laptop", privateKey: "k" },
@@ -344,6 +351,9 @@ const REAL = new Set([
 	"terminal.history",
 	"terminal.settings.get",
 	"terminal.settings.set",
+	"terminal.settings.quickStarts.add",
+	"terminal.settings.quickStarts.rename",
+	"terminal.settings.quickStarts.remove",
 	// 2a.5 (tested in jobs.test.ts)
 	"jobs.list",
 	"jobs.get",

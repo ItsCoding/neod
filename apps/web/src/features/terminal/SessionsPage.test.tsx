@@ -73,6 +73,8 @@ const mocks = vi.hoisted(() => ({
 	boxes: vi.fn(),
 	settingsGet: vi.fn(),
 	settingsSet: vi.fn(),
+	quickRename: vi.fn(),
+	quickRemove: vi.fn(),
 	probe: vi.fn(),
 }));
 
@@ -113,6 +115,10 @@ vi.mock("@/lib/trpc", () => ({
 			settings: {
 				get: { query: mocks.settingsGet },
 				set: { mutate: mocks.settingsSet },
+				quickStarts: {
+					rename: { mutate: mocks.quickRename },
+					remove: { mutate: mocks.quickRemove },
+				},
 			},
 		},
 	},
@@ -2055,10 +2061,22 @@ describe("the start screen", () => {
 			...DEFAULT_TERMINAL_SETTINGS,
 			templates: [QUICK, GONE],
 		});
-		mocks.settingsSet.mockImplementation(async (patch) => ({
+		// the server has one more than this page read: it was added on another device meanwhile
+		const stored = [
+			QUICK,
+			GONE,
+			{ id: "q3", name: "Elsewhere", target: "host" },
+		];
+		const answer = (templates: typeof stored) => ({
 			...DEFAULT_TERMINAL_SETTINGS,
-			...patch,
-		}));
+			templates,
+		});
+		mocks.quickRename.mockImplementation(async ({ id, name }) =>
+			answer(stored.map((q) => (q.id === id ? { ...q, name } : q))),
+		);
+		mocks.quickRemove.mockImplementation(async ({ id }) =>
+			answer(stored.filter((q) => q.id !== id)),
+		);
 	});
 
 	/** Picks a place in the field of the start screen. */
@@ -2159,9 +2177,11 @@ describe("the start screen", () => {
 		const field = screen.getByLabelText("Name");
 		await userEvent.clear(field);
 		await userEvent.type(field, "Older{Enter}");
+		// that one by its id: a list this page holds is never written back
 		await waitFor(() =>
-			expect(mocks.settingsSet).toHaveBeenCalledWith({
-				templates: [QUICK, { ...GONE, name: "Older" }],
+			expect(mocks.quickRename).toHaveBeenCalledWith({
+				id: GONE.id,
+				name: "Older",
 			}),
 		);
 		await userEvent.click(
@@ -2174,10 +2194,14 @@ describe("the start screen", () => {
 			screen.getByRole("button", { name: "Remove quick start" }),
 		);
 		await waitFor(() =>
-			expect(mocks.settingsSet).toHaveBeenLastCalledWith({
-				templates: [QUICK],
-			}),
+			expect(mocks.quickRemove).toHaveBeenCalledWith({ id: GONE.id }),
 		);
+		expect(mocks.settingsSet).not.toHaveBeenCalled();
+		// the server's answer is what shows, with what was added elsewhere
+		expect(
+			await within(quick).findByRole("button", { name: /^Elsewhere/ }),
+		).toBeTruthy();
+		expect(within(quick).queryByRole("button", { name: /^Old/ })).toBeNull();
 	});
 
 	it("shows five ended sessions and the rest on request", async () => {

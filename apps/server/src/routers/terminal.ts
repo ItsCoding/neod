@@ -7,7 +7,10 @@ import {
 	HistoryResult,
 	NeoError,
 	PushSessionInput,
+	QuickStart,
+	RemoveQuickStartInput,
 	RemoveSessionInput,
+	RenameQuickStartInput,
 	RenameSessionInput,
 	SessionIdInput,
 	type TerminalEvent,
@@ -22,6 +25,7 @@ import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { TerminalError, type TerminalRegistry } from "../terminal/registry.js";
 import {
+	changeQuickStarts,
 	readTerminalSettings,
 	writeTerminalSettings,
 } from "../terminal/settings.js";
@@ -36,6 +40,17 @@ import { changes } from "./changes.js";
 import { Ok } from "./stub.js";
 import { terminalClaudeRouter } from "./terminal-claude.js";
 import { targetsOf } from "./terminal-targets.js";
+
+/** A quick start is a command that runs: the owner writes it in the panel, over a connection a shell is allowed on. */
+const quickStartProcedure = authedProcedure.use(({ ctx, next }) => {
+	if (!isPanelSession(ctx))
+		throw new NeoError(
+			"FORBIDDEN",
+			"Quick starts are written in the panel only.",
+		);
+	requireTerminalShell(ctx);
+	return next();
+});
 
 /** An API token and the Assistant get the preferences without the quick starts: their commands are the owner's. */
 const forCaller = (
@@ -350,20 +365,35 @@ export const terminalRouter = router({
 		set: authedProcedure
 			.input(TerminalSettingsPatch)
 			.output(TerminalSettings)
-			.mutation(({ ctx, input }) => {
-				// A quick start is a command that runs: the owner writes it in the panel, over a connection a shell is allowed on.
-				if (input.templates) {
-					if (!isPanelSession(ctx))
-						throw new NeoError(
-							"FORBIDDEN",
-							"Quick starts are written in the panel only.",
-						);
-					requireTerminalShell(ctx);
-				}
-				return forCaller(
+			.mutation(({ ctx, input }) =>
+				forCaller(
 					ctx,
 					writeTerminalSettings(ctx.deps.db, input, ctx.deps.clock()),
-				);
-			}),
+				),
+			),
+		quickStarts: router({
+			add: quickStartProcedure
+				.input(QuickStart)
+				.output(TerminalSettings)
+				.mutation(({ ctx, input }) =>
+					changeQuickStarts(ctx.deps.db, { add: input }, ctx.deps.clock()),
+				),
+			rename: quickStartProcedure
+				.input(RenameQuickStartInput)
+				.output(TerminalSettings)
+				.mutation(({ ctx, input }) =>
+					changeQuickStarts(ctx.deps.db, { rename: input }, ctx.deps.clock()),
+				),
+			remove: quickStartProcedure
+				.input(RemoveQuickStartInput)
+				.output(TerminalSettings)
+				.mutation(({ ctx, input }) =>
+					changeQuickStarts(
+						ctx.deps.db,
+						{ remove: input.id },
+						ctx.deps.clock(),
+					),
+				),
+		}),
 	}),
 });

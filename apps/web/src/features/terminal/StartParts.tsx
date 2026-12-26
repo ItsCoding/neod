@@ -25,7 +25,7 @@ import {
 } from "./new-session";
 import { PlaceField } from "./PlaceField";
 import { toPlaces } from "./place-model";
-import { useTerminalSettings } from "./queries";
+import { useQuickStartChanges } from "./queries";
 import { addressOf } from "./servers/words";
 import { startHereHref } from "./session-links";
 import { STATUS_LABEL } from "./status";
@@ -239,7 +239,7 @@ export function QuickStarts({
 	shown: readonly QuickStart[];
 }) {
 	const said = useStartSaid();
-	const { settings, update } = useTerminalSettings();
+	const changes = useQuickStartChanges();
 	const [renaming, setRenaming] = useState<QuickStart>();
 	const [removing, setRemoving] = useState<QuickStart>();
 	if (shown.length === 0 && !renaming && !removing) return null;
@@ -300,13 +300,7 @@ export function QuickStarts({
 				<RenameQuickStart
 					quick={renaming}
 					onClose={() => setRenaming(undefined)}
-					onSave={(name) =>
-						update({
-							templates: settings.templates.map((q) =>
-								q.id === renaming.id ? { ...q, name } : q,
-							),
-						})
-					}
+					onSave={(name) => changes.rename(renaming.id, name)}
 				/>
 			) : null}
 			{removing ? (
@@ -320,9 +314,7 @@ export function QuickStarts({
 					confirmLabel="Remove quick start"
 					danger
 					onConfirm={() => {
-						update({
-							templates: settings.templates.filter((q) => q.id !== removing.id),
-						});
+						changes.remove(removing.id);
 						setRemoving(undefined);
 					}}
 				/>

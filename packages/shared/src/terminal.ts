@@ -182,9 +182,20 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
 	bell: false,
 };
 
-/** Input of `terminal.settings.set`: any subset of the settings. */
-export const TerminalSettingsPatch = TerminalSettings.partial();
+/**
+ * Input of `terminal.settings.set`: any subset of the preferences. The quick starts are not among them: they change one
+ * at a time (`terminal.settings.quickStarts`), so a page's older copy of the list is never written back.
+ */
+export const TerminalSettingsPatch = TerminalSettings.omit({
+	templates: true,
+}).partial();
 export type TerminalSettingsPatch = z.infer<typeof TerminalSettingsPatch>;
+
+/** Inputs of `terminal.settings.quickStarts.rename` and `.remove`; `.add` takes a whole `QuickStart`. */
+export const RenameQuickStartInput = QuickStart.pick({ id: true, name: true });
+export type RenameQuickStartInput = z.infer<typeof RenameQuickStartInput>;
+export const RemoveQuickStartInput = QuickStart.pick({ id: true });
+export type RemoveQuickStartInput = z.infer<typeof RemoveQuickStartInput>;
 
 // WebSocket /ws/terminal/:sessionId
 

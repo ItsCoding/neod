@@ -180,14 +180,9 @@ export function NewSessionDialog({
 	/** The quick start as its box says; said as a toast when it is not saved, the session is open either way. */
 	const saveQuickStart = async (quick: QuickStart) => {
 		try {
-			const current = await queryClient.fetchQuery({
-				queryKey: settingsKey,
-				queryFn: () => trpcClient.terminal.settings.get.query(),
-				staleTime: 0,
-			});
-			const saved = await trpcClient.terminal.settings.set.mutate({
-				templates: [...current.templates, quick],
-			});
+			// the server adds it to the list it holds, so one made elsewhere meanwhile stays
+			const saved =
+				await trpcClient.terminal.settings.quickStarts.add.mutate(quick);
 			queryClient.setQueryData(settingsKey, saved);
 			markSeen(quick);
 		} catch (error) {

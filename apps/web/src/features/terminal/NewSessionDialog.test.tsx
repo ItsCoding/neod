@@ -44,7 +44,7 @@ vi.mock("@/lib/trpc", () => ({
 			sessions: { create: { mutate: mocks.create } },
 			settings: {
 				get: { query: mocks.settings },
-				set: { mutate: mocks.save },
+				quickStarts: { add: { mutate: mocks.save } },
 			},
 		},
 	},
@@ -205,8 +205,7 @@ describe("New terminal session: containers", () => {
 
 	it("preselects the last used target, and keeps the combination as a quick start when asked", async () => {
 		localStorage.setItem("neo-terminal-last-target", "dev-box");
-		mocks.settings.mockResolvedValue({ templates: [] });
-		mocks.save.mockImplementation(async (patch) => patch);
+		mocks.save.mockImplementation(async (quick) => ({ templates: [quick] }));
 		const user = userEvent.setup();
 		renderDialog();
 		await screen.findByRole("button", { name: /^Where: dev-box/ });
@@ -218,15 +217,12 @@ describe("New terminal session: containers", () => {
 		expect(screen.getByText(/readable for neod/)).toBeTruthy();
 		await user.click(screen.getByRole("button", { name: "Create session" }));
 		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+		// the one new quick start alone: the server adds it to what it holds
 		expect(mocks.save.mock.calls[0]?.[0]).toEqual({
-			templates: [
-				{
-					id: expect.stringMatching(/^[a-z0-9]{8}$/),
-					name: "Logs",
-					target: "dev-box",
-					command: "top",
-				},
-			],
+			id: expect.stringMatching(/^[a-z0-9]{8}$/),
+			name: "Logs",
+			target: "dev-box",
+			command: "top",
 		});
 	});
 
