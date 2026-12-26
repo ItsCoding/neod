@@ -349,6 +349,15 @@ export const SessionIdInput = z.object({ id: SessionId });
 export type SessionIdInput = z.infer<typeof SessionIdInput>;
 
 /**
+ * Input of `claude.probe`. `glance`: a look from a list of sessions. What neod holds is read, and a saved server that is
+ * away is left alone; only its session's own screen has it tried again.
+ */
+export const ClaudeProbeInput = SessionIdInput.extend({
+	glance: z.boolean().optional(),
+});
+export type ClaudeProbeInput = z.infer<typeof ClaudeProbeInput>;
+
+/**
  * Input of `sessions.remove`: takes the row of an ended session out of the list. `forget` also lets it drop a running
  * session of a machine that cannot be reached (the remote session is left alone and may still exist).
  */

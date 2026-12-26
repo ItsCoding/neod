@@ -127,8 +127,10 @@ function useClaudeStates(
 	);
 	const answers = useQueries({
 		queries: asked.map((s) => ({
-			queryKey: ["terminal", "claude", "probe", s.id],
-			queryFn: () => trpcClient.terminal.claude.probe.query({ id: s.id }),
+			// its own key: the session's screen asks otherwise (it has an away server tried again)
+			queryKey: ["terminal", "claude", "glance", s.id],
+			queryFn: () =>
+				trpcClient.terminal.claude.probe.query({ id: s.id, glance: true }),
 			retry: false,
 			// rests while the window is minimized or the tab hidden, and looks at once when it is back
 			enabled: visible,

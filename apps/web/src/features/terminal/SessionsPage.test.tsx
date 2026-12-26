@@ -314,9 +314,12 @@ describe("sessions list", () => {
 		renderPage();
 		await screen.findByText("Machine off");
 		await waitFor(() =>
-			expect(mocks.probe).toHaveBeenCalledWith({ id: HERE.id }),
+			// only a glance: an away server is not tried again for a list
+			expect(mocks.probe).toHaveBeenCalledWith({ id: HERE.id, glance: true }),
 		);
-		expect(mocks.probe).not.toHaveBeenCalledWith({ id: "offsess001" });
+		expect(mocks.probe).not.toHaveBeenCalledWith(
+			expect.objectContaining({ id: "offsess001" }),
+		);
 	});
 
 	it("puts a session where Claude Code asks something first, under Waiting for you", async () => {

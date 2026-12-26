@@ -49,17 +49,20 @@ export interface Checked {
  * The session must exist, be running, and live on the host, on a machine or on a switched-on saved server; the feature and the
  * service must be on. A container shell is refused and audited, or (`quiet`, for the probe the page repeats every 15 s)
  * answered with `"container"` and no row. A saved server without the chat view reads as a container shell to the probe.
+ * `glance` (a look from a list of sessions) leaves a server that is away as it is.
  */
 export async function checked(ctx: Context, id: string): Promise<Checked>;
 export async function checked(
 	ctx: Context,
 	id: string,
 	quiet: true,
+	glance?: boolean,
 ): Promise<Checked | "container">;
 export async function checked(
 	ctx: Context,
 	id: string,
 	quiet = false,
+	glance = false,
 ): Promise<Checked | "container"> {
 	if (!ctx.deps.config.features.includes("terminal"))
 		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
@@ -79,7 +82,7 @@ export async function checked(
 		const servers = ctx.services?.claudeServers;
 		if (!session.kept && servers?.chatOn(session.target) === true) {
 			// a chat that is opened tries a server that is away now, not at the end of its pause
-			servers.wake?.(session.target, "look");
+			if (!glance) servers.wake?.(session.target, "look");
 			return { service, target: session.target };
 		}
 		if (quiet) return "container";
