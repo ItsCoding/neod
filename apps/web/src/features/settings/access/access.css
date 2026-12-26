@@ -203,7 +203,7 @@
 	cursor: pointer;
 }
 
-/* The whole card picks it; its own links stay above. */
+/* The whole card picks it. */
 .acc-preset h3 button:not(:disabled)::after {
 	content: "";
 	position: absolute;
@@ -250,7 +250,6 @@
 }
 
 .acc-preset-why {
-	position: relative;
 	color: var(--warn);
 }
 
