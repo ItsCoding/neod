@@ -50,11 +50,13 @@ const FEATURES = ["home", "activity", "settings", "settings.storage"];
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
 /**
- * Guards what an idle host costs the helper over its 30 looks: at most 15 times the CPU of a fixed piece of work (30 plain
- * reads of every process) measured in the same run, so that the speed of the runner is in both. The 15: nine CI runs showed
- * 6.8 (3161 of 462 ms) to 12.0 (2628 of 219 ms); the high ones are the fast runners. Twice the usual work is still over it.
+ * Guards what an idle host costs the helper over its 30 looks: at most 12 times the CPU of a fixed piece of work (30 plain
+ * reads of every process) measured in the same run, so that the speed of the runner is in both. Nine CI runs showed 6.8
+ * (3161 of 462 ms) to 12.0 (2628 of 219 ms). The high ones are fast runners, where the helper took 1.9 to 2.6 s: for them
+ * there is a floor of 3.3 s. Twice the usual work is over the budget on both kinds.
  */
-const HELPER_CPU_BUDGET_REFERENCES = 15;
+const HELPER_CPU_BUDGET_REFERENCES = 12;
+const HELPER_CPU_BUDGET_FLOOR_MS = 3300;
 const REFERENCE_SCRIPT = `const fs=require("fs");const from=process.cpuUsage();for(let n=0;n<30;n++)for(const pid of fs.readdirSync("/proc")){if(!(pid>0))continue;for(const file of ["stat","status","io"])try{fs.readFileSync("/proc/"+pid+"/"+file)}catch{}}const used=process.cpuUsage(from);console.log((used.user+used.system)/1000)`;
 
 /**
@@ -337,7 +339,12 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				`select * from process_recorded where ${between(from, to)} order by minute`,
 			);
 			const used = cpuAfter.usec - cpu.usec;
-			const budget = HELPER_CPU_BUDGET_REFERENCES * referenceCpuMs * 1000;
+			const budget =
+				1000 *
+				Math.max(
+					HELPER_CPU_BUDGET_REFERENCES * referenceCpuMs,
+					HELPER_CPU_BUDGET_FLOOR_MS,
+				);
 			log("idle", {
 				helperCpuMs: used / 1000,
 				budgetMs: budget / 1000,
