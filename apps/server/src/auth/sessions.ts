@@ -1238,7 +1238,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				};
 			}
 			const issued = devices.issue(
-				devices.deviceNameOf(userAgent),
+				seen.deviceName ?? devices.deviceNameOf(userAgent),
 				seen.via ?? "button",
 				secure,
 				seen.approvedBy,

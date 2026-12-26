@@ -1,5 +1,6 @@
 import { createHost } from "@neo/host";
 import {
+	APPROVAL_TOO_SOON,
 	APPROVE_NOT_HERE,
 	CONFIRM_MESSAGE,
 	type Network,
@@ -645,6 +646,71 @@ describe("from the waiting page to the list", () => {
 			outcome: "approved",
 			address: "192.168.1.101",
 			answeredBy: { via: "device", device: "Test browser" },
+		});
+	});
+
+	test("the list of browsers names it as the approving device saw it", async () => {
+		const t = await setup();
+		const from = { ip: "192.168.1.101", network: "lan" as const };
+		const result = await t.auth.login({
+			...from,
+			password: PASSWORD,
+			userAgent: SAFARI,
+			secure: false,
+		});
+		if (result.answer.kind !== "approval") throw new Error("approval");
+		const me = await t.approver();
+		const [request] = (await me.call.approvals.waiting()).requests;
+		await me.call.approvals.approve({
+			id: request?.id ?? "",
+			code: result.answer.code,
+		});
+		const done = t.auth.finishApproval({
+			...from,
+			challenge: result.answer.challenge,
+			userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Firefox/130.0",
+			secure: false,
+		});
+		expect(done.state).toBe("approved");
+		const { devices } = await me.call.devices.list();
+		expect(devices).toContainEqual(
+			expect.objectContaining({
+				name: "Safari on macOS",
+				approvedVia: "device",
+			}),
+		);
+		expect(devices.map((d) => d.name)).not.toContain("Firefox on Linux");
+	});
+
+	test("an address that asked too often is told so, and a known browser there still signs in", async () => {
+		const t = await setup();
+		const from = { ip: "192.168.1.101", network: "lan" as const };
+		const signIn = (cookie?: string) =>
+			t.auth.login({
+				...from,
+				password: PASSWORD,
+				secure: false,
+				...(cookie !== undefined && { cookie }),
+			});
+		const known = await signIn();
+		if (known.answer.kind !== "approval") throw new Error("approval");
+		t.auth.devices.approve("cli", known.answer.code);
+		const done = t.auth.finishApproval({
+			...from,
+			challenge: known.answer.challenge,
+			secure: false,
+		});
+		const cookie = done.setCookies.map((c) => c.split(";")[0]).join("; ");
+		for (let n = 1; n < 5; n += 1) {
+			const asked = await signIn();
+			if (asked.answer.kind !== "approval") throw new Error("approval");
+			t.auth.devices.withdraw(asked.answer.challenge, from.ip, "lan");
+		}
+		await expect(signIn()).rejects.toMatchObject({
+			message: APPROVAL_TOO_SOON,
+		});
+		await expect(signIn(cookie)).resolves.toMatchObject({
+			answer: { kind: "session" },
 		});
 	});
 

@@ -339,6 +339,7 @@ describe("the waiting approval", () => {
 		expect(t.devices.approvalState(challenge, "192.168.1.5", "lan")).toEqual({
 			state: "approved",
 			via: "button",
+			deviceName: "Safari on macOS",
 			method: "password",
 			withCode: false,
 		});
