@@ -143,9 +143,20 @@ export function ok(args: string[], user?: string): string {
 /** Version of the release built once per run by global-setup.ts. */
 export const releaseVersion = (): string => inject("releaseVersion");
 
-/** Path of the arm64 release tarball that global-setup.ts builds. */
+/**
+ * The arch of the release global-setup.ts builds: `NEO_RELEASE_ARCH=amd64` for a dev target on an amd64 machine, else arm64
+ * (what CI runs).
+ */
+export const releaseArch: "amd64" | "arm64" =
+	process.env.NEO_RELEASE_ARCH === "amd64" ? "amd64" : "arm64";
+
+/** Path of the release tarball that global-setup.ts builds. */
 export const releaseTarball = (): string =>
-	join(root, "dist-release", `neo-${releaseVersion()}-linux-arm64.tar.gz`);
+	join(
+		root,
+		"dist-release",
+		`neo-${releaseVersion()}-linux-${releaseArch}.tar.gz`,
+	);
 
 export const sh = (script: string) => ok(["bash", "-c", script]);
 export const sha = (path: string) => sh(`sha256sum ${path}`).split(" ")[0];

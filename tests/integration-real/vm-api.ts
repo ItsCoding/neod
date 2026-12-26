@@ -161,7 +161,7 @@ const MORE_TRIES = 10;
  * (`approveWaitingDevice`), one `auth.approval` call that brings the session cookie (the approval is committed when the CLI
  * returns), and `auth.me` for the CSRF token. A new browser must wait for the approval (the default policy of every network
  * these tests sign in from), so an answer with a session at once fails the test; `expectApproval: false` is for a release from
- * before sign-in per network (upgrade-from-main's earlier release), which has no device approval and answers with a session
+ * before sign-in per network, which has no device approval and answers with a session
  * at once. While neod takes no sign-in from this address (`NOT_YET`), `auth.login` is sent again, for 75 s at most.
  * Plain port inside the target by default; `send` and `cookieName` (`__Host-neo_session` behind Caddy) sign in through another
  * transport, as the panel tests do. Returns the cookie (`neo_session=...`), the CSRF token and the whole `Set-Cookie` value of

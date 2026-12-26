@@ -58,28 +58,32 @@ function checkInnerDockerDisk() {
 }
 
 /**
- * The arm64 tarballs of dist-release/ built from `sha` (a local build: `neo-X.Y.Z-local.<UTC time>.g<sha>[.dirty]-linux-arm64.tar.gz`,
+ * The tarballs of dist-release/ for `arch` built from `sha` (a local build: `neo-X.Y.Z-local.<UTC time>.g<sha>[.dirty]`,
  * install/release/version.sh), newest first. The time is the build's own, so the version cannot be predicted; it is read from the
- * file name. `dirty` selects builds of a tree with changes or without.
+ * file name. `dirty` selects builds of a tree with changes or without. With `NEO_RELEASE_VERSION` the build has that version and
+ * only its tarball counts.
  */
-function builtFor(sha: string, dirty: boolean): string[] {
+function builtFor(arch: string, sha: string, dirty: boolean): string[] {
 	const dir = join(root, "dist-release");
 	if (!existsSync(dir)) return [];
-	const name = new RegExp(
-		`^neo-(\\d+\\.\\d+\\.\\d+-local\\.\\d{14}\\.g${sha}${dirty ? "\\.dirty" : ""})-linux-arm64\\.tar\\.gz$`,
-	);
+	const given = process.env.NEO_RELEASE_VERSION;
+	const version = given
+		? given.replace(/[.+]/g, "\\$&")
+		: `\\d+\\.\\d+\\.\\d+-local\\.\\d{14}\\.g${sha}${dirty ? "\\.dirty" : ""}`;
+	const name = new RegExp(`^neo-${version}-linux-${arch}\\.tar\\.gz$`);
 	return readdirSync(dir)
 		.filter((file) => name.test(file))
 		.sort()
 		.reverse();
 }
 
-const versionOf = (tarball: string): string =>
-	/^neo-(.+)-linux-arm64\.tar\.gz$/.exec(tarball)?.[1] ?? "";
+const versionOf = (arch: string, tarball: string): string =>
+	tarball.slice("neo-".length, -`-linux-${arch}.tar.gz`.length);
 
 // Runs once per vitest run, for every file of the integration-real project.
-// Builds the arm64 release once (install/release/build.sh) when NEO_DEV_TARGET=1. The release's version is the one the build
-// made (a local version with the build's time), read from the tarball's name afterwards.
+// Builds the release once (install/release/build.sh) when NEO_DEV_TARGET=1, arm64 unless NEO_RELEASE_ARCH=amd64 (an amd64
+// machine). The release's version is NEO_RELEASE_VERSION when given, else the one the build made (a local version with the
+// build's time), read from the tarball's name afterwards.
 // NEO_REUSE_RELEASE=1 skips the build when dist-release/ already has a tarball for HEAD (same tree state: with or without changes).
 export default function setup(project: TestProject) {
 	const head = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], {
@@ -99,18 +103,20 @@ export default function setup(project: TestProject) {
 	}
 	checkGuestDisk();
 	checkInnerDockerDisk();
-	let built = builtFor(head, dirty)[0];
+	const arch = process.env.NEO_RELEASE_ARCH === "amd64" ? "amd64" : "arm64";
+	let built = builtFor(arch, head, dirty)[0];
 	if (!(process.env.NEO_REUSE_RELEASE === "1" && built)) {
-		const before = new Set(builtFor(head, dirty));
+		const before = new Set(builtFor(arch, head, dirty));
 		execFileSync("bash", ["install/release/build.sh"], {
 			cwd: root,
-			env: { ...process.env, NEO_RELEASE_ARCH: "arm64" },
+			env: { ...process.env, NEO_RELEASE_ARCH: arch },
 			stdio: "inherit",
 		});
 		// The build prunes old tarballs but the new one is the newest of its sha.
-		built = builtFor(head, dirty).find((file) => !before.has(file));
-		if (!built) built = builtFor(head, dirty)[0];
+		built = builtFor(arch, head, dirty).find((file) => !before.has(file));
+		if (!built) built = builtFor(arch, head, dirty)[0];
 	}
-	if (!built) throw new Error("install/release/build.sh left no arm64 tarball");
-	project.provide("releaseVersion", versionOf(built));
+	if (!built)
+		throw new Error(`install/release/build.sh left no ${arch} tarball`);
+	project.provide("releaseVersion", versionOf(arch, built));
 }

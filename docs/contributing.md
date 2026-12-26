@@ -73,6 +73,22 @@ A new contributor's first pull request may also wait for approval before any wor
 
 Failed real-host and e2e runs upload their logs as artifacts (`real-host-logs-*`, `e2e-results-*`); they are kept for 7 days.
 
+## Updating from a published release
+
+`tests/integration-real/upgrade-from-release.test.ts` installs a published release with its own `install.sh` on the dev target and
+a second box, makes an owner's data, updates through that release's Updates page to a build of your checkout (signed with a test
+key it makes), checks what was kept, and rolls back with the database copy. CI does not run it. Put the release's tarball,
+`.manifest.json` and `.manifest.json.minisig2` for your machine's arch into one folder, start the dev target
+(`bash install/dev-target/up.sh`), then:
+
+```sh
+NEO_DEV_TARGET=1 NEO_UPGRADE_FROM_DIR=<folder> NEO_RELEASE_ARCH=amd64 NEO_RELEASE_VERSION=<version the build gets> \
+  pnpm exec vitest run --project integration-real tests/integration-real/upgrade-from-release.test.ts --bail=1
+```
+
+`NEO_RELEASE_ARCH` is `arm64` when left out; without `NEO_RELEASE_VERSION` the build is a local version. The second box is the
+container `NEO_DEV_TARGET_SECOND_NAME` (default `neo-dev-vm`), which the test creates and removes. It takes about ten minutes.
+
 ## Database migrations
 
 The numbers 0145 to 0149 in `apps/server/drizzle/` stay unused, because Drizzle applies only an entry with a later `when` than the

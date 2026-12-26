@@ -95,7 +95,7 @@
 	"tests/integration-real/terminal.test.ts": 52,
 	"tests/integration-real/uninstall.test.ts": 126,
 	"tests/integration-real/updates-apt.test.ts": 106,
-	"tests/integration-real/upgrade-from-main.test.ts": 0,
+	"tests/integration-real/upgrade-from-release.test.ts": 0,
 	"tests/integration-real/virtualization.test.ts": 78,
 	"tests/integration-real/vm-backup.test.ts": 213,
 	"tests/integration-real/vm-e2e.test.ts": 119,
