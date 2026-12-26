@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { MetricStore } from "./metric-store.js";
-import { ActivityStore, forgetBoxActivity, pruneBoxActivity } from "./store.js";
+import { ActivityStore, forgetBoxSlice, pruneBoxActivity } from "./store.js";
 
 // The same stores over the tables of a second box: nothing of one computer is ever read or removed for another.
 
@@ -308,7 +308,7 @@ describe("the history of a second box", () => {
 				insert into process_box_minute (box, minute, app_kind, app, program, read_bytes, write_bytes)
 					values ('${box}', 60000, 'host', 'host', 'p', 1, 2);
 			`);
-		forgetBoxActivity(db, A);
+		expect(forgetBoxSlice(db, A, 100_000)).toBeLessThan(100_000);
 		for (const table of [
 			"activity_box_sample",
 			"activity_box_metric",

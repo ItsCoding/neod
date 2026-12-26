@@ -878,7 +878,9 @@ listens on either computer, and the box saves none of it: it answers when it is 
   Assistant, MCP and API tokens read the same items and never the mount point: for them it is always "A file system", on
   the box by the name you gave it. No push notification is sent for these items.
 - **The list of events** in Activity is about this server only.
-- **Removing the box** removes everything the first box saved about it.
+- **Removing the box** removes everything the first box saved about it. A long history goes in small pieces over up to a
+  few minutes, so that the panel stays responsive; nothing of the box is shown meanwhile. What a restart or an error
+  leaves is taken up again at the start and every hour, also with the feature `activity` off.
 
 ### In the panel
 

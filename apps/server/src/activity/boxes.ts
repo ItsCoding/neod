@@ -19,13 +19,9 @@ import {
 import type { AttentionReader } from "../attention.js";
 import type { BoxService } from "../boxes/service.js";
 import type { Db } from "../db/open.js";
-import {
-	activityBoxMetric,
-	activityBoxSample,
-	processBoxRecorded,
-} from "../db/schema.js";
 import { boxDiskFullItems } from "../disk/attention.js";
 import type { Timers } from "../metrics/service.js";
+import { BoxForgetter } from "./box-forget.js";
 import { ActivityCollector } from "./collector.js";
 import { HardwareCollector } from "./hardware.js";
 import { MetricStore } from "./metric-store.js";
@@ -38,7 +34,7 @@ import { ProcessOverview } from "./procs/overview.js";
 import { ProcessRecorder } from "./procs/recorder.js";
 import { ProcessSampler, type SamplerTimers } from "./procs/sampler.js";
 import { ActivityService } from "./service.js";
-import { ActivityStore, forgetBoxActivity, pruneBoxActivity } from "./store.js";
+import { ActivityStore, pruneBoxActivity } from "./store.js";
 
 // Activity of the second boxes. Each box has an Activity service of its own, with its own collectors and stores, its own
 // timer and the same cadence as this server's: nothing of one computer can show as another's, and a box that is slow or
@@ -112,30 +108,6 @@ interface Entry {
 	processes: { sampler: ProcessSampler; overview: ProcessOverview } | null;
 }
 
-/**
- * Removes the rows of boxes that are not there any more: removed while this server was not running, or while Activity was
- * switched off.
- */
-export function forgetRemovedBoxes(
-	deps: Pick<BoxActivityDeps, "db" | "boxes" | "onError">,
-): void {
-	const { db, boxes } = deps;
-	try {
-		const kept = new Set<string>(boxes.list().map((b) => b.id));
-		const stored = new Set<string>();
-		for (const table of [
-			activityBoxSample,
-			activityBoxMetric,
-			processBoxRecorded,
-		])
-			for (const row of db.selectDistinct({ box: table.box }).from(table).all())
-				stored.add(row.box);
-		for (const box of stored) if (!kept.has(box)) forgetBoxActivity(db, box);
-	} catch (error) {
-		deps.onError(error);
-	}
-}
-
 export class BoxActivity {
 	readonly #deps: BoxActivityDeps;
 	readonly #entries = new Map<string, Entry>();
@@ -143,15 +115,27 @@ export class BoxActivity {
 	#started = false;
 	#pruner: NodeJS.Timeout | undefined;
 	readonly #pruneClock = new PruneClock();
+	/** Removes what was saved about boxes that are gone, also those gone while this server was not running. */
+	readonly #forgetter: BoxForgetter;
 
 	constructor(deps: BoxActivityDeps) {
 		this.#deps = deps;
+		this.#forgetter = new BoxForgetter({
+			db: deps.db,
+			boxes: deps.boxes,
+			onError: deps.onError,
+			timers: deps.timers,
+			// a box that was listed again while its old rows went is taken up now
+			onGone: (box) => {
+				if (this.#started && !this.#entries.has(box)) this.boxesChanged();
+			},
+		});
 	}
 
 	start(): void {
 		if (this.#started) return;
 		this.#started = true;
-		forgetRemovedBoxes(this.#deps);
+		this.#forgetter.run();
 		this.boxesChanged();
 		for (const entry of this.#entries.values()) this.#run(entry);
 		this.#off = this.#deps.boxes.onChange(() => this.boxesChanged());
@@ -165,6 +149,7 @@ export class BoxActivity {
 		this.#off?.();
 		this.#off = undefined;
 		clearInterval(this.#pruner);
+		this.#forgetter.stop();
 		for (const entry of this.#entries.values()) this.#halt(entry);
 	}
 
@@ -174,6 +159,8 @@ export class BoxActivity {
 		for (const view of boxes) {
 			const entry = this.#entries.get(view.id);
 			if (!entry) {
+				// old rows under this id are still being removed: nothing of it until they are gone
+				if (this.#forgetter.holds(view.id)) continue;
 				const made = this.#make(view.id);
 				if (view.link === "online") made.upAt = this.#now();
 				this.#entries.set(view.id, made);
@@ -181,18 +168,16 @@ export class BoxActivity {
 			} else if (view.link !== "online") this.#lose(entry);
 			else entry.upAt ??= this.#now();
 		}
+		let removed = false;
 		for (const [id, entry] of this.#entries) {
 			if (boxes.some((b) => b.id === id)) continue;
+			removed = true;
 			entry.removed = true;
 			this.#entries.delete(id);
 			entry.service.close();
 			entry.processes?.overview.close();
-			try {
-				forgetBoxActivity(this.#deps.db, id);
-			} catch (error) {
-				this.#deps.onError(error);
-			}
 		}
+		if (removed) this.#forgetter.run();
 	}
 
 	/** The Activity service of a box; NOT_FOUND for a box there is not. */
@@ -270,6 +255,8 @@ export class BoxActivity {
 	}
 
 	#prune(): void {
+		// what a failure or a busy database left of a removed box
+		this.#forgetter.run();
 		const now = this.#deps.clock();
 		const may = this.#pruneClock.check(now, performance.now());
 		if (!may) return;

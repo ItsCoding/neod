@@ -57,7 +57,8 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
-import { BoxActivity, forgetRemovedBoxes } from "./activity/boxes.js";
+import { BoxForgetter } from "./activity/box-forget.js";
+import { BoxActivity } from "./activity/boxes.js";
 import {
 	createHistoryKeeper,
 	createProcessOverview,
@@ -3679,18 +3680,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push((reader) => boxActivity.attention(reader));
 	// Without the feature nothing else would remove what was saved about a box that is removed.
 	if (boxSource && !boxActivity) {
-		const forget = () =>
-			forgetRemovedBoxes({
-				db: deps.db,
-				boxes: boxSource,
-				onError: failed("the history of a removed box stayed"),
-			});
-		let off: (() => void) | undefined;
-		app.addHook("onReady", async () => {
-			forget();
-			off = boxSource.onChange(forget);
+		const forgetter = new BoxForgetter({
+			db: deps.db,
+			boxes: boxSource,
+			onError: failed("the history of a removed box stayed"),
 		});
-		app.addHook("onClose", async () => off?.());
+		app.addHook("onReady", async () => forgetter.follow());
+		app.addHook("onClose", async () => forgetter.stop());
 	}
 	// The health of the drives (Disk > Drives), of this box and of the boxes. Always on, like the Disk app.
 	const driveHealth =

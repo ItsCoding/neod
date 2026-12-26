@@ -452,17 +452,41 @@ export function pruneBoxActivity(
 	);
 }
 
-/** Removes everything saved about a box: it was removed. One transaction, so half a history is never left. */
-export function forgetBoxActivity(db: Db, box: string): void {
-	db.transaction((tx) => {
-		for (const table of [
-			activityBoxSample,
-			activityBoxMetric,
-			processBoxRecorded,
-			processBoxMinute,
-		])
-			tx.delete(table).where(eq(table.box, box)).run();
-	});
+/** The tables that keep what a box did, each with an index that begins with the box. */
+export const BOX_TABLES = [
+	activityBoxSample,
+	activityBoxMetric,
+	processBoxRecorded,
+	processBoxMinute,
+] as const;
+
+/**
+ * Removes at most `rows` of what is saved about a box, in one transaction; gives how many went. Fewer than asked for:
+ * nothing of the box is left. By age: rows saved together lie together in the file, so a slice writes few pages.
+ */
+export function forgetBoxSlice(db: Db, box: string, rows: number): number {
+	const byAge = [
+		sql`${activityBoxSample.tier}, ${activityBoxSample.ts}`,
+		sql`${activityBoxMetric.tier}, ${activityBoxMetric.at}`,
+		sql`${processBoxRecorded.minute}`,
+		sql`${processBoxMinute.minute}`,
+	];
+	return db.transaction(
+		(tx) => {
+			let left = rows;
+			for (const [i, table] of BOX_TABLES.entries()) {
+				if (left === 0) break;
+				left -= tx
+					.delete(table)
+					.where(
+						sql`rowid in (select rowid from ${table} where ${table.box} = ${box} order by ${byAge[i]} limit ${left})`,
+					)
+					.run().changes;
+			}
+			return rows - left;
+		},
+		{ behavior: "immediate" },
+	);
 }
 
 function toPoint(row: typeof activitySample.$inferSelect): ActivityPoint {

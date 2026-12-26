@@ -8,7 +8,7 @@ import {
 	type BoxView,
 	NeoError,
 } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import { startTestBox, type TestBox } from "../agent/test-rig.js";
 import { runMigrations } from "../db/migrate.js";
@@ -550,6 +550,59 @@ describe("reading a second box", () => {
 			expect.objectContaining({ code: "NOT_FOUND" }),
 		);
 		expect(() => h.activity.state(BOX)).toThrow(NeoError);
+		h.activity.stop();
+	});
+
+	/** `n` saved rows of the box, a minute old. */
+	const history = (h: ReturnType<typeof harness>, n: number) =>
+		h.db.$client.exec(
+			`with recursive i(n) as (select 1 union all select n + 1 from i where n < ${n})
+			 insert into activity_box_sample (box, ts, tier, kind, key) select '${BOX}', ${T0 - 60_000} - n, 'm1', 'host', 'host' from i`,
+		);
+
+	test("a long history of a removed box goes in slices, and nothing of the box is shown meanwhile", async () => {
+		const h = harness();
+		h.activity.start();
+		await h.fire();
+		history(h, 20_000);
+		h.link(null);
+		const left = h.count("activity_box_sample");
+		expect(left).toBeGreaterThan(0);
+		expect(left).toBeLessThan(20_000);
+		const notFound = expect.objectContaining({ code: "NOT_FOUND" });
+		expect(() => h.activity.for(BOX)).toThrow(notFound);
+		expect(() => h.activity.state(BOX)).toThrow(notFound);
+		expect(h.activity.attention(HOME)).toEqual([]);
+
+		// added again under the same id before the old rows are gone: not there until they are
+		h.link({});
+		expect(() => h.activity.for(BOX)).toThrow(notFound);
+		const asked = h.state.asked.length;
+		for (let i = 0; i < 200 && h.count("activity_box_sample") > 0; i += 1)
+			await h.fire();
+		expect(h.count("activity_box_sample")).toBe(0);
+		expect(() => h.activity.for(BOX)).not.toThrow();
+		await h.fire();
+		expect(h.state.asked.length).toBeGreaterThan(asked);
+		h.activity.stop();
+	});
+
+	test("what could not be removed goes with the hourly round", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		onTestFinished(() => void vi.useRealTimers());
+		const h = harness();
+		h.activity.start();
+		await h.fire();
+		history(h, 10);
+		h.db.$client.exec(
+			"create trigger boom before delete on activity_box_sample begin select raise(abort, 'boom'); end",
+		);
+		h.link(null);
+		expect(h.errors).toHaveLength(1);
+		expect(h.count("activity_box_sample")).toBeGreaterThan(0);
+		h.db.$client.exec("drop trigger boom");
+		vi.advanceTimersByTime(HOUR);
+		expect(h.count("activity_box_sample")).toBe(0);
 		h.activity.stop();
 	});
 
