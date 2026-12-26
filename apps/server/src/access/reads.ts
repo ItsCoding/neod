@@ -51,6 +51,12 @@ export const BEYOND_LOOKING = {
 	"imageProjects.get": "trimmed",
 	"backups.items.config": "trimmed",
 	"terminal.settings.get": "trimmed",
+	// no digest of a text that is not given
+	"stacks.revisions": "trimmed",
+	// a job says of a stack's texts what the stack's pages say, and of an app that is hidden only its kind and state
+	"jobs.get": "trimmed",
+	"jobs.list": "trimmed",
+	"jobs.watch": "trimmed",
 } as const satisfies Record<string, "full" | "trimmed">;
 
 /** Whether a procedure (by path) or a route (`GET <pattern>`) is only for full access. */
@@ -241,10 +247,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"iso.nas.get",
 	"iso.nas.shares",
 	"iso.upload.status",
-	"jobs.get",
-	"jobs.list",
 	"jobs.logTail",
-	"jobs.watch",
 	"knownHosts.list",
 	"lan.device",
 	"lan.devices",
@@ -419,7 +422,6 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"stacks.list",
 	"stacks.paths.browse",
 	"stacks.publishing.get",
-	"stacks.revisions",
 	"stacks.sleep.get",
 	"stacks.storage.list",
 	"stacks.watch",
@@ -467,4 +469,16 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"GET /memory/connect/*",
 	"GET /memory/plugin/marketplace.json",
 	"GET /memory/plugin/*",
+]);
+
+/**
+ * Of `LOOKING`: what answers with the content of a file. Only the level of Files decides, whatever the level of the app
+ * whose folder the file is in.
+ */
+export const BY_OWN_LEVEL: ReadonlySet<string> = new Set([
+	"files.read",
+	"files.grep",
+	"GET /api/files/download",
+	"GET /api/files/preview",
+	"GET /api/files/archive",
 ]);

@@ -6,6 +6,8 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
+import { checkAccess } from "../access/enforce.js";
+import { hiddenAppOf, jobShown } from "../access/jobs.js";
 import type { Context } from "../context.js";
 import { isFinal } from "../jobs/store.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
@@ -17,7 +19,11 @@ export const jobsRouter = router({
 	list: authedProcedure
 		.input(JobListInput)
 		.output(z.array(JobView))
-		.query(({ ctx, input }) => jobsOf(ctx).list(input)),
+		.query(({ ctx, input }) =>
+			jobsOf(ctx)
+				.list(input)
+				.map((view) => jobShown(ctx, view)),
+		),
 
 	get: authedProcedure
 		.input(JobIdInput)
@@ -25,7 +31,7 @@ export const jobsRouter = router({
 		.query(({ ctx, input }) => {
 			const view = jobsOf(ctx).get(input.id);
 			if (!view) throw new NeoError("NOT_FOUND", "No such job");
-			return view;
+			return jobShown(ctx, view);
 		}),
 
 	/** The current view first, then every change, until the job is final. The session is re-checked before each yield. */
@@ -57,7 +63,7 @@ export const jobsRouter = router({
 				}
 				const view = jobs.get(input.id);
 				if (!view) return;
-				yield view;
+				yield jobShown(ctx, view);
 				if (isFinal(view.state)) return;
 			}
 		} finally {
@@ -81,7 +87,11 @@ export const jobsRouter = router({
 		.input(JobLogTailInput)
 		.subscription(async function* ({ ctx, input, signal }) {
 			const jobs = jobsOf(ctx);
-			if (!jobs.get(input.id)) throw new NeoError("NOT_FOUND", "No such job");
+			const job = jobs.get(input.id);
+			if (!job) throw new NeoError("NOT_FOUND", "No such job");
+			// the log says more than the kind and state: not where the job's app is hidden
+			const hidden = hiddenAppOf(ctx, job.kind);
+			if (hidden) checkAccess(ctx, hidden, "view");
 			let wake = () => {};
 			const unsubscribe = jobs.watch(input.id, () => wake());
 			signal?.addEventListener("abort", () => wake());
