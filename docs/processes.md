@@ -241,8 +241,10 @@ The first box follows the processes of a second box as it follows its own, over 
   line is masked on the box** (see "Command lines") before it leaves it. Of the TCP connections only a number, the bytes
   and no address. Nothing of this is written to a log, on either computer.
 - **At most 4,000 processes** of a box are followed: of more, the ones that used the most CPU time, and the list says
-  that it is cut and how many there are. A minute adds up at most 8,000, the first to come. A box says for itself what
-  its processes are, and this bounds what the first box spends and keeps on it.
+  that it is cut and how many there are; so on a box with more, a process started just now is not listed, however much
+  disk it moves, until it has used more CPU time than the 4,000th, and while the list is cut a new process counts
+  nothing at the first look that lists it. A minute adds up at most 8,000, the first to come. A box says for itself
+  what its processes are, and this bounds what the first box spends and keeps on it.
 - **What is recorded.** The same minutes as for this server, with the same short form of the command line, in tables of
   their own on the first box, for 7 days. The box stores none of it. While a box is away nothing is recorded.
 - **No NAS part.** The panel mounts no shares on a box, so there is no answer about them, no shares and no file names.
