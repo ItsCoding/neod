@@ -1,6 +1,7 @@
 import {
 	type ApprovalState,
 	BUTTON_QUIET,
+	browserNetworkName,
 	NETWORK_LABELS,
 	type Network,
 	PASSKEY_NO_BROWSER_SUPPORT,
@@ -716,7 +717,16 @@ export function ApprovalWait({
 	const several = state === "waiting-several";
 	const end = ENDS[state];
 	const facts: AuthFact[] = [
-		...networkFacts(network),
+		// named as the popup on the owner's other device names it
+		...(network
+			? [
+					{
+						label: "Network",
+						value: browserNetworkName(network),
+						dot: "ok" as const,
+					},
+				]
+			: []),
 		end
 			? {
 					label: "Browser",

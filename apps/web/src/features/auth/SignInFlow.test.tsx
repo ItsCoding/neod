@@ -341,6 +341,9 @@ describe("SignInFlow", () => {
 			).toBeTruthy();
 			expect(screen.getByText("sudo neo device approve k7m2qx")).toBeTruthy();
 			expect(screen.getByTestId("approval-countdown").textContent).toBe("2:00");
+			// the word the popup on the other device uses
+			expect(screen.getByText("Home network")).toBeTruthy();
+			expect(screen.queryByText("LAN")).toBeNull();
 		});
 
 		it("names the command alone where the button does not approve", async () => {
