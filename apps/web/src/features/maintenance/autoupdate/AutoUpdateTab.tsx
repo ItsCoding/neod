@@ -19,7 +19,7 @@ export const TAB_HREF = "/maintenance/auto-update";
 export function AutoUpdateTab({ item }: { busy: boolean; item?: string }) {
 	const data = useAutoUpdate();
 	const go = useGo();
-	if (data.isError)
+	if (data.isError && !data.data)
 		return isUnavailable(data.error) ? (
 			<Empty
 				icon="shield-check"

@@ -2,6 +2,7 @@ import type { DockerRetentionSettings } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
@@ -10,6 +11,7 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
 import { AppsSettings } from "@/features/docker/AppsSettings";
 import { trpcClient } from "@/lib/trpc";
+import { typedSince, useMovedOn } from "@/lib/use-following";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
@@ -102,6 +104,10 @@ export function RetentionCard() {
 	);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
+	const moved = useMovedOn(
+		query.data && KEYS.map((key) => query.data[key]),
+		Object.keys(drafts).length > 0,
+	);
 
 	if (query.isPending)
 		return (
@@ -110,7 +116,7 @@ export function RetentionCard() {
 				<Skeleton kind="rows" lines={3} />
 			</section>
 		);
-	if (query.isError)
+	if (query.isLoadingError)
 		return (
 			<section aria-label="Retention">
 				<SectionHead title="Retention" />
@@ -142,7 +148,8 @@ export function RetentionCard() {
 		try {
 			const saved = await trpcClient.settings.docker.set.mutate(next);
 			queryClient.setQueryData(DOCKER_RETENTION_KEY, saved);
-			setDrafts({});
+			setDrafts((now) => typedSince(now, drafts));
+			moved.saved(KEYS.map((key) => saved[key]));
 			toast("Retention saved", { kind: "success" });
 		} catch (cause) {
 			setError(errorText(cause));
@@ -194,6 +201,10 @@ export function RetentionCard() {
 					</p>
 				) : null}
 			</div>
+			<ChangedMeanwhile
+				show={moved.movedOn && dirtyCount > 0 && !saving}
+				onLoad={() => setDrafts({})}
+			/>
 			<FormFooter
 				dirtyCount={dirtyCount}
 				saving={saving}

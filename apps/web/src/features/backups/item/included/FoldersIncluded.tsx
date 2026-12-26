@@ -19,7 +19,7 @@ export function FoldersIncluded({ item }: { item: BackupItemView }) {
 	const change = useConfigChange(item.id);
 	const [picking, setPicking] = useState(false);
 	const [pattern, setPattern] = useState("");
-	if (config.isError)
+	if (config.isLoadingError)
 		return (
 			<LoadError
 				title="Could not load what is backed up"

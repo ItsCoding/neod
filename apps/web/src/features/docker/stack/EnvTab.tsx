@@ -219,7 +219,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 		},
 	];
 
-	if (env.isError) {
+	if (env.isLoadingError) {
 		return (
 			<Banner
 				kind="error"

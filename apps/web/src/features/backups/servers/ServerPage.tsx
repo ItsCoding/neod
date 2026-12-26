@@ -65,7 +65,8 @@ export function ServerPage({ serverId }: { serverId: string }) {
 	const [error, setError] = useState<string>();
 	const view = server.data;
 
-	if (server.isError) {
+	// a read that fails again later leaves the page, and what is typed on it
+	if (server.isError && (!view || neoCode(server.error) === "NOT_FOUND")) {
 		return (
 			<BackupsFrame title="Server">
 				{neoCode(server.error) === "NOT_FOUND" ? (

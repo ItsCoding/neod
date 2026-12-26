@@ -89,7 +89,11 @@ export function StackDetailPage({
 	// the TV versions tab is there for a Jellyfin stack the server can work with (a media folder and a GPU device)
 	const tvVersions = useMediaSupported(name, isJellyfinStack(detail.data));
 
-	if (detail.isError) {
+	// a read that fails again later leaves the page, and what is typed on it
+	if (
+		detail.isError &&
+		(!detail.data || neoCode(detail.error) === "NOT_FOUND")
+	) {
 		if (neoCode(detail.error) === "NOT_FOUND") {
 			return (
 				<Card>

@@ -69,7 +69,7 @@ export function NasPathPicker({
 				!suggestedParent.data.some(
 					(e) => e.dir && e.name === suggestedSplit.leaf,
 				)));
-	if (shares.isError) {
+	if (shares.isLoadingError) {
 		return (
 			<Banner kind="warn" title="NAS shares are not available">
 				This host does not offer NAS mounts yet.

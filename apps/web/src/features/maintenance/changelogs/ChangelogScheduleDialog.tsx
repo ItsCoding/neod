@@ -1,8 +1,9 @@
 import type { ChangelogSchedule } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Select } from "@/components/ui/fields";
@@ -13,6 +14,7 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { WEEKDAY_OPTIONS } from "./labels";
 import {
 	changelogScheduleKey,
@@ -25,15 +27,15 @@ function ScheduleForm({ schedule }: { schedule: ChangelogSchedule }) {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
-	const [enabled, setEnabled] = useState(schedule.enabled);
-	const [weekday, setWeekday] = useState(schedule.weekday);
-	const [time, setTime] = useState(schedule.time);
+	const form = useFollowing({
+		enabled: schedule.enabled,
+		weekday: schedule.weekday,
+		time: schedule.time,
+	});
+	const { enabled, weekday, time } = form.value;
+	const set = (patch: Partial<typeof form.value>) =>
+		form.set((v) => ({ ...v, ...patch }));
 	const [busy, setBusy] = useState(false);
-	useEffect(() => {
-		setEnabled(schedule.enabled);
-		setWeekday(schedule.weekday);
-		setTime(schedule.time);
-	}, [schedule]);
 	const valid = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
 	const changed =
 		enabled !== schedule.enabled ||
@@ -50,6 +52,7 @@ function ScheduleForm({ schedule }: { schedule: ChangelogSchedule }) {
 					time,
 				}),
 			);
+			form.saved(form.value);
 			await Promise.all([
 				queryClient.invalidateQueries({ queryKey: changelogScheduleKey }),
 				queryClient.invalidateQueries({ queryKey: changelogStatusKey }),
@@ -82,7 +85,7 @@ function ScheduleForm({ schedule }: { schedule: ChangelogSchedule }) {
 						{ value: "off", label: "Off" },
 					]}
 					value={enabled ? "on" : "off"}
-					onValueChange={(v) => setEnabled(v === "on")}
+					onValueChange={(v) => set({ enabled: v === "on" })}
 				/>
 			</Field>
 			{enabled ? (
@@ -92,7 +95,9 @@ function ScheduleForm({ schedule }: { schedule: ChangelogSchedule }) {
 							id="chl-day"
 							value={weekday}
 							onChange={(e) =>
-								setWeekday(e.target.value as ChangelogSchedule["weekday"])
+								set({
+									weekday: e.target.value as ChangelogSchedule["weekday"],
+								})
 							}
 							options={WEEKDAY_OPTIONS}
 						/>
@@ -107,11 +112,12 @@ function ScheduleForm({ schedule }: { schedule: ChangelogSchedule }) {
 							id="chl-time"
 							type="time"
 							value={time}
-							onChange={(e) => setTime(e.target.value)}
+							onChange={(e) => set({ time: e.target.value })}
 						/>
 					</Field>
 				</div>
 			) : null}
+			<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 			<div>
 				<Button
 					variant="primary"
@@ -143,7 +149,7 @@ export function ChangelogScheduleDialog({ onClose }: { onClose(): void }) {
 			subtitle="When neod reads the release notes of waiting updates"
 			footer={null}
 		>
-			{schedule.isError ? (
+			{schedule.isError && !schedule.data ? (
 				<Banner
 					kind="error"
 					title="Could not load the schedule"

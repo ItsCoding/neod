@@ -151,7 +151,8 @@ export function ItemPage({
 	const [removing, setRemoving] = useState(false);
 	const dialogs = useItemDialogs(item.data ? [item.data] : []);
 
-	if (item.isError) {
+	// a read that fails again later leaves the page, and what is typed on it
+	if (item.isError && (!item.data || neoCode(item.error) === "NOT_FOUND")) {
 		if (neoCode(item.error) === "NOT_FOUND") {
 			return (
 				<BackupsFrame title="Backups">

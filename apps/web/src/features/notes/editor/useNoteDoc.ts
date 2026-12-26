@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { onceAllowedMore } from "@/lib/allowed-more";
 import { useKeepMounted } from "@/lib/window";
 import { deviceColor, getDeviceLabel } from "../device";
 import {
@@ -253,6 +254,12 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		setTimedOut(false);
 		setAttempt((n) => n + 1);
 	}, []);
+
+	// Refused by the access policy: connected anew, with what was typed, once this network may do more.
+	useEffect(() => {
+		if (state !== "no-access") return;
+		return onceAllowedMore(retry, { onReturn: true });
+	}, [state, retry]);
 
 	return useMemo(
 		() => ({

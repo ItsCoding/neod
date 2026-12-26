@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { useToast } from "@/components/ui/toast";
 import {
 	ConfirmCancelledError,
@@ -10,6 +11,7 @@ import {
 } from "@/features/auth/ConfirmDialog";
 import { useIdentityProviders } from "@/features/docker/tunnel";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { errorText } from "../format";
 import { EMAIL_CLAIM_HELP, ProviderPicker } from "./ProviderChecklist";
 import { refreshCloudflare } from "./queries";
@@ -30,15 +32,10 @@ export function LoginMethodsSection({
 	const toast = useToast();
 	const idps = status.access.idps;
 	const providers = useIdentityProviders(usable);
-	const [selected, setSelected] = useState<string[]>(idps.defaultIds);
-	// The saved default changed (this save, or somebody else's): the ticks follow it. The section is not remounted, so
-	// the list of names that could not be updated survives the save that produced it.
-	const savedKey = idps.defaultIds.join(",");
-	const [seenKey, setSeenKey] = useState(savedKey);
-	if (seenKey !== savedKey) {
-		setSeenKey(savedKey);
-		setSelected(idps.defaultIds);
-	}
+	// The ticks follow the saved default until one is changed here. The section is not remounted, so the list of names
+	// that could not be updated survives the save that produced it.
+	const form = useFollowing<string[]>(idps.defaultIds);
+	const selected = form.value;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [failed, setFailed] = useState<{ hostname: string; message: string }[]>(
@@ -66,6 +63,7 @@ export function LoginMethodsSection({
 				trpcClient.cloudflare.access.setDefault.mutate({ idpIds: selected }),
 			);
 			setFailed(result.failed);
+			form.saved(selected);
 			await refreshCloudflare(queryClient);
 			toast(
 				result.failed.length > 0
@@ -97,8 +95,9 @@ export function LoginMethodsSection({
 						label="Default login methods"
 						selected={selected}
 						known={idps.known}
-						onChange={setSelected}
+						onChange={form.set}
 					/>
+					<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 					{providers.data && selected.length === 0 ? (
 						<p role="alert" className="err">
 							Choose at least one login method.

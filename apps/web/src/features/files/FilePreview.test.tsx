@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -220,8 +220,11 @@ describe("FilePreview", () => {
 
 describe("FilePreview of a place that hands out links", () => {
 	/** StrictMode, as the app runs it: what is asked for twice there would show here. */
-	function linked(path: string, api: Partial<LinkedFiles>) {
-		const client = new QueryClient();
+	function linked(
+		path: string,
+		api: Partial<LinkedFiles>,
+		client = new QueryClient(),
+	) {
 		return render(
 			<StrictMode>
 				<QueryClientProvider client={client}>
@@ -259,6 +262,27 @@ describe("FilePreview of a place that hands out links", () => {
 		expect(
 			within(dialog()).queryByRole("button", { name: "Previous" }),
 		).toBeNull();
+	});
+
+	it("leaves a playing film alone when the page reads everything again", async () => {
+		let asked = 0;
+		const link = vi.fn(async () => `/link?ticket=${++asked}`);
+		const client = new QueryClient();
+		linked("/d/b.mp4", { link }, client);
+		await vi.waitFor(() => expect(media("video")).toBeTruthy());
+		const video = media("video");
+		const src = video.getAttribute("src");
+		const made = link.mock.calls.length;
+		await act(() => client.invalidateQueries());
+		expect(media("video")).toBe(video);
+		expect(video.getAttribute("src")).toBe(src);
+		expect(link).toHaveBeenCalledTimes(made);
+		// opened again by hand, it takes a new link
+		fireEvent.error(video);
+		await userEvent.setup().click(button("Try again"));
+		await vi.waitFor(() =>
+			expect(media("video")?.getAttribute("src")).not.toBe(src),
+		);
 	});
 
 	it("shows any text read only, and stops its read when it goes away", async () => {

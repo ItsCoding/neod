@@ -5,6 +5,7 @@ import {
 	type ReactNode,
 	useCallback,
 	useEffect,
+	useRef,
 	useState,
 } from "react";
 import { Icon } from "@/components/icons";
@@ -74,10 +75,9 @@ export function FileEditor({
 	const [problem, setProblem] = useState<string>();
 	const [confirmClose, setConfirmClose] = useState(false);
 
-	// A fresh read (the first, or "Reload") replaces what is in the editor.
-	useEffect(() => {
-		const data = read.data;
-		if (data?.kind !== "text") {
+	/** Puts what was read into the editor, in place of what is there. */
+	const load = useCallback((data: NonNullable<typeof read.data>) => {
+		if (data.kind !== "text") {
 			setDoc(null);
 			return;
 		}
@@ -91,7 +91,39 @@ export function FileEditor({
 		});
 		setConflict(null);
 		setProblem(undefined);
-	}, [read.data]);
+	}, []);
+
+	// The file was read, or read again for whatever reason: the editor follows it while nothing is typed. Typed text stays,
+	// and a file that says something else now is told. Only "Reload" gives the typed text up.
+	const held = useRef(doc);
+	held.current = doc;
+	useEffect(() => {
+		const data = read.data;
+		if (!data) return;
+		const now = held.current;
+		if (!now || now.text === now.base) {
+			load(data);
+			return;
+		}
+		if (data.kind !== "text") {
+			setConflict("modified");
+			return;
+		}
+		const text = toEditorText(data.content);
+		if (text === now.text) load(data);
+		// other line endings are a change too: a save would write the old ones back (a text of one line has none)
+		else if (
+			text === now.base &&
+			(eolOf(data.content) === now.eol || !data.content.includes("\n"))
+		)
+			setDoc((typed) => (typed ? { ...typed, token: data.token } : typed));
+		else setConflict("modified");
+	}, [read.data, load]);
+
+	const reload = async () => {
+		const again = await read.refetch();
+		if (again.data && !again.isError) load(again.data);
+	};
 
 	const dirty = doc !== null && doc.text !== doc.base;
 	useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
@@ -194,7 +226,7 @@ export function FileEditor({
 				/>
 			</div>
 		);
-	} else if (read.data && read.data.kind !== "text") {
+	} else if (read.data && read.data.kind !== "text" && !dirty) {
 		const why =
 			read.data.kind === "binary"
 				? "This looks like a binary file, so it opens no editor."
@@ -237,7 +269,7 @@ export function FileEditor({
 									{conflict === "deleted" ? "Save anyway" : "Overwrite"}
 								</Button>
 								{conflict === "modified" ? (
-									<Button size="sm" onClick={() => void read.refetch()}>
+									<Button size="sm" onClick={() => void reload()}>
 										Reload
 									</Button>
 								) : null}

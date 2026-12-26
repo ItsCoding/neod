@@ -128,7 +128,7 @@ export function AccessPage() {
 	const [goneSeen, setGoneSeen] = useState(codeGoneSeen);
 
 	let body: ReactNode;
-	if (policy.isError || mine.isError) {
+	if (policy.isLoadingError || mine.isLoadingError) {
 		body = (
 			<Banner kind="error" title="Could not load the network policy">
 				{errorText(policy.error ?? mine.error)}

@@ -101,7 +101,7 @@ export function TakeoutPage() {
 		"import",
 	);
 
-	if (view.isError)
+	if (view.isLoadingError)
 		return (
 			<BackupsFrame title="Google Photos import">
 				<Banner kind="error" title="Could not read the Google Photos import">

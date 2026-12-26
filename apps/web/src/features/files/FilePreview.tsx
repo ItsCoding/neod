@@ -5,7 +5,7 @@ import {
 	VOLUME_FILES,
 	type VolumeTextResult,
 } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -244,15 +244,20 @@ function LinkedPreview({
 	stepped: boolean;
 	onDownload: (path: string) => void;
 }) {
+	const queryClient = useQueryClient();
+	const key = api.key("preview-link", path);
 	const link = useQuery({
-		queryKey: api.key("preview-link", path),
+		queryKey: key,
+		// A new link restarts the player, so a link once had is the answer for as long as it is shown: whatever reads the
+		// page again gets the same one. Only "Open again" clears it.
 		queryFn: async ({ signal }) => {
+			const had = queryClient.getQueryData<{ url: string; at: number }>(key);
+			if (had) return had;
 			if (stepped) await rest(signal);
-			return api.link(path, signal);
+			return { url: await api.link(path, signal), at: Date.now() };
 		},
 		retry: false,
 		gcTime: 0,
-		// a new link restarts the player: none is fetched behind the person's back
 		staleTime: Number.POSITIVE_INFINITY,
 		refetchOnWindowFocus: false,
 		refetchOnReconnect: false,
@@ -265,10 +270,10 @@ function LinkedPreview({
 	const again = () => {
 		setStartAt(broken?.begun ? broken.at : startAt);
 		setBroken(null);
-		void link.refetch();
+		void queryClient.resetQueries({ queryKey: key, exact: true });
 	};
-	if (link.isFetching || link.isPending) return <Skeleton lines={7} />;
-	if (link.isError)
+	if (link.isPending) return <Skeleton lines={7} />;
+	if (link.isError && !link.data)
 		return (
 			<CannotShow
 				title="This file cannot be shown."
@@ -281,7 +286,7 @@ function LinkedPreview({
 	if (broken) {
 		const ranOut =
 			kind !== "image" &&
-			Date.now() - link.dataUpdatedAt >= VOLUME_FILES.VIEW_TICKET_MS;
+			Date.now() - link.data.at >= VOLUME_FILES.VIEW_TICKET_MS;
 		const stopped = broken.begun || ranOut;
 		return (
 			<CannotShow
@@ -302,7 +307,7 @@ function LinkedPreview({
 	if (kind === "image")
 		return (
 			<Picture
-				src={link.data}
+				src={link.data.url}
 				alt={baseName(path)}
 				onError={() => setBroken({ begun: false, at: 0 })}
 			/>
@@ -310,7 +315,7 @@ function LinkedPreview({
 	return (
 		<Player
 			as={kind}
-			src={link.data}
+			src={link.data.url}
 			startAt={startAt}
 			onError={(begun, at) => setBroken({ begun, at })}
 		/>

@@ -3,6 +3,7 @@ import { NOTES_CLOSE } from "@neo/shared";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { allowedMore, watchReturn } from "@/lib/allowed-more";
 import { keptApp } from "@/test/kept-app";
 import { type Backoff, NotesProvider } from "./collab";
 import { fill, p, readYjs, t, tab, tabs } from "./drawn-fixture";
@@ -101,6 +102,93 @@ const comeBack = () => {
 	server.reachable = true;
 	act(() => server.dropAll());
 };
+
+describe("a page the access policy closed", () => {
+	const closeByPolicy = () => {
+		server.refuseWith = NOTES_CLOSE.FORBIDDEN;
+		act(() => server.dropAll(NOTES_CLOSE.FORBIDDEN));
+	};
+	const allow = async () => {
+		server.refuseWith = null;
+		act(() => allowedMore());
+		await wait();
+	};
+
+	it("is connected anew, with what was typed, once this network may do more", async () => {
+		const tab = await open();
+		tab.type("start ");
+		await wait();
+		closeByPolicy();
+		tab.type("later");
+		await wait(500);
+		expect(tab.state().state).toBe("no-access");
+		const closed = tab.state().doc;
+		server.refuseWith = null;
+		act(() => allowedMore());
+		await wait(20);
+		expect(tab.state().state).toBe("connecting");
+		expect(tab.state().doc).not.toBe(closed);
+		expect(tab.state().doc?.ydoc.get("content", Y.XmlText).toString()).toBe(
+			"start later",
+		);
+	});
+
+	it("is sent after the editor is gone, once this network may do more", async () => {
+		const tab = await open();
+		tab.type("start ");
+		await wait();
+		lose();
+		tab.type("kept");
+		await wait(500);
+		tab.leave();
+		server.refuseWith = NOTES_CLOSE.FORBIDDEN;
+		comeBack();
+		await wait();
+		expect(onServer()).toBe("start ");
+		await allow();
+		expect(onServer()).toBe("start kept");
+		expect(unsentRecords(NOTE)).toEqual([]);
+	});
+
+	const lookAgain = async () => {
+		server.refuseWith = null;
+		act(() => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		await wait();
+	};
+
+	it("is connected anew once the tab is looked at again", async () => {
+		const stop = watchReturn();
+		const tab = await open();
+		tab.type("start ");
+		await wait();
+		closeByPolicy();
+		await wait(500);
+		expect(tab.state().state).toBe("no-access");
+		await lookAgain();
+		expect(tab.state().state).not.toBe("no-access");
+		stop();
+	});
+
+	it("is sent after the editor is gone, once the tab is looked at again", async () => {
+		const stop = watchReturn();
+		const tab = await open();
+		tab.type("start ");
+		await wait();
+		lose();
+		tab.type("kept");
+		await wait(500);
+		tab.leave();
+		server.refuseWith = NOTES_CLOSE.FORBIDDEN;
+		comeBack();
+		await wait();
+		expect(onServer()).toBe("start ");
+		await lookAgain();
+		expect(onServer()).toBe("start kept");
+		stop();
+	});
+});
 
 describe("text typed without a connection", () => {
 	it("is kept on the device and sent when the page is opened again", async () => {

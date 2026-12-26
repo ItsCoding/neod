@@ -18,7 +18,7 @@ export function TailscalePage() {
 		<div className="set">
 			<SettingsHead current="tailscale" />
 			<div className="set-sections">
-				{tailscale.isError ? (
+				{tailscale.isLoadingError ? (
 					<Banner
 						kind="error"
 						title="Could not read the Tailscale state"

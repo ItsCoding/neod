@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Field, Input, Select } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
 import { useToast } from "@/components/ui/toast";
@@ -15,6 +16,7 @@ import {
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { errorText } from "../format";
 import { EmailList } from "./EmailList";
 import { LoginMethodsSection } from "./LoginMethodsSection";
@@ -46,15 +48,18 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
 	const access = status.access;
-	const [team, setTeam] = useState(teamLabel(access.teamDomain ?? ""));
-	const [session, setSession] = useState<AccessSessionDuration>(
-		access.sessionDuration,
-	);
-	const [emails, setEmails] = useState(access.defaultEmails);
+	const savedTeam = teamLabel(access.teamDomain ?? "");
+	const form = useFollowing({
+		team: savedTeam,
+		session: access.sessionDuration,
+		emails: access.defaultEmails,
+	});
+	const { team, session, emails } = form.value;
+	const set = (patch: Partial<typeof form.value>) =>
+		form.set((v) => ({ ...v, ...patch }));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 
-	const savedTeam = teamLabel(access.teamDomain ?? "");
 	const teamChanged = teamLabel(team) !== savedTeam;
 	const emailsChanged =
 		emails.length !== access.defaultEmails.length ||
@@ -78,9 +83,7 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 	const usable = status.configured && Boolean(status.token?.valid);
 
 	const discard = () => {
-		setTeam(savedTeam);
-		setSession(access.sessionDuration);
-		setEmails(access.defaultEmails);
+		form.load();
 		setError(undefined);
 	};
 
@@ -92,6 +95,11 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 			await retryAfterConfirm(() =>
 				trpcClient.cloudflare.accessDefaults.mutate(parsed.data),
 			);
+			form.saved(form.value, {
+				team: teamLabel(parsed.data.teamDomain),
+				session: parsed.data.sessionDuration,
+				emails: parsed.data.defaultEmails,
+			});
 			await refreshCloudflare(queryClient);
 			toast("Access policy saved", { kind: "success" });
 		} catch (cause) {
@@ -127,7 +135,7 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 							disabled={!usable}
 							suffix={TEAM_SUFFIX}
 							invalid={dirtyCount > 0 && Boolean(teamError)}
-							onChange={(event) => setTeam(event.target.value)}
+							onChange={(event) => set({ team: event.target.value })}
 						/>
 					</Field>
 					<div className="field">
@@ -136,7 +144,7 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 							id="cf-emails"
 							label="Add an allowed email"
 							emails={emails}
-							onChange={setEmails}
+							onChange={(next) => set({ emails: next })}
 						/>
 						<div className="help">
 							These people may sign in to protected hostnames.
@@ -153,7 +161,7 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 							disabled={!usable}
 							options={SESSIONS}
 							onChange={(event) =>
-								setSession(event.target.value as AccessSessionDuration)
+								set({ session: event.target.value as AccessSessionDuration })
 							}
 						/>
 					</Field>
@@ -163,6 +171,7 @@ export function AccessCard({ status }: { status: CloudflareStatus }) {
 							{error}
 						</Banner>
 					) : null}
+					<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 					<FormFooter
 						dirtyCount={dirtyCount}
 						saving={busy}

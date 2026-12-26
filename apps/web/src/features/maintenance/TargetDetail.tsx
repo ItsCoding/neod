@@ -127,7 +127,7 @@ function HostDetail({
 	const [installing, setInstalling] = useState(false);
 	const [rebooting, setRebooting] = useState(false);
 	const data = status.data;
-	if (status.isError)
+	if (status.isLoadingError)
 		return frame({
 			verdict,
 			before: (

@@ -13,7 +13,7 @@ export function MachineIncluded({ item }: { item: BackupItemView }) {
 	const config = useItemConfig(item.id);
 	const machine = useMachineDetail(item.name);
 	const change = useConfigChange(item.id);
-	if (config.isError)
+	if (config.isLoadingError)
 		return (
 			<LoadError
 				title="Could not load what is backed up"

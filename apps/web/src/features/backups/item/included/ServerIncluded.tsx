@@ -13,9 +13,11 @@ import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
 import { FullAccessOnly } from "@/features/access/FullAccessOnly";
+import { useFollowing } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 import { useConfigChange, useItemConfig } from "../../queries";
 import { RemoteFolderPicker } from "../../servers/RemoteFolderPicker";
@@ -63,7 +65,7 @@ export function ServerFoldersIncluded({ item }: { item: BackupItemView }) {
 	const change = useConfigChange(item.id);
 	const [picking, setPicking] = useState(false);
 	const [pattern, setPattern] = useState("");
-	if (config.isError)
+	if (config.isError && !config.data)
 		return (
 			<LoadError
 				title="Could not load what is backed up"
@@ -195,7 +197,7 @@ export function ServerFoldersIncluded({ item }: { item: BackupItemView }) {
 export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 	const config = useItemConfig(item.id);
 	const change = useConfigChange(item.id);
-	if (config.isError)
+	if (config.isError && !config.data)
 		return (
 			<LoadError
 				title="Could not load what is backed up"
@@ -382,18 +384,14 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 					/>
 				</div>
 			</Card>
-			{c.withheld ? (
-				<FullAccessOnly>
-					The commands on the server are shown only with full access.
-				</FullAccessOnly>
-			) : (
-				<CommandsCard
-					key={`${c.commands.before ?? ""}|${c.commands.after ?? ""}`}
-					commands={c.commands}
-					pending={change.isPending}
-					onSave={(commands) => set({ commands })}
-				/>
-			)}
+			<CommandsCard
+				commands={c.commands}
+				withheld={c.withheld ?? false}
+				pending={change.isPending}
+				onSave={(commands, done) =>
+					change.mutate({ ...c, commands }, { onSuccess: done })
+				}
+			/>
 			{change.isError ? (
 				<Banner kind="error" title="The change was not saved">
 					{change.error.message}
@@ -405,15 +403,26 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 
 function CommandsCard({
 	commands,
+	withheld,
 	pending,
 	onSave,
 }: {
 	commands: ServerProjectConfig["commands"];
+	/** The stored lines are not shown at this access level. */
+	withheld: boolean;
 	pending: boolean;
-	onSave: (commands: ServerProjectConfig["commands"]) => void;
+	/** `done` runs once neod has them. */
+	onSave: (commands: ServerProjectConfig["commands"], done: () => void) => void;
 }) {
-	const [before, setBefore] = useState(commands.before ?? "");
-	const [after, setAfter] = useState(commands.after ?? "");
+	// What neod is known to keep: a save that runs shows in the cache before neod has it, and is taken back if it fails.
+	const read = { before: commands.before ?? "", after: commands.after ?? "" };
+	const [known, setKnown] = useState(read);
+	if (!pending && (known.before !== read.before || known.after !== read.after))
+		setKnown(read);
+	const form = useFollowing(known);
+	const { before, after } = form.value;
+	const set = (patch: Partial<typeof form.value>) =>
+		form.set((v) => ({ ...v, ...patch }));
 	const check = (line: string): string | undefined => {
 		if (line.trim() === "") return undefined;
 		const parsed = RemoteCommand.safeParse(line);
@@ -422,9 +431,15 @@ function CommandsCard({
 			: `The command ${parsed.error.issues[0]?.message ?? "is not valid"}`;
 	};
 	const problem = check(before) ?? check(after);
-	const dirty =
-		before !== (commands.before ?? "") || after !== (commands.after ?? "");
+	const dirty = before !== known.before || after !== known.after;
 	useKeepMounted(dirty);
+	// what was typed here stays on screen, whatever level is read meanwhile
+	if (withheld && !dirty)
+		return (
+			<FullAccessOnly>
+				The commands on the server are shown only with full access.
+			</FullAccessOnly>
+		);
 	return (
 		<Card
 			title="Commands on the server"
@@ -443,7 +458,7 @@ function CommandsCard({
 						spellCheck={false}
 						placeholder="docker exec app php occ maintenance:mode --on"
 						value={before}
-						onChange={(event) => setBefore(event.target.value)}
+						onChange={(event) => set({ before: event.target.value })}
 					/>
 				</Field>
 				<Field
@@ -458,9 +473,10 @@ function CommandsCard({
 						spellCheck={false}
 						placeholder="docker exec app php occ maintenance:mode --off"
 						value={after}
-						onChange={(event) => setAfter(event.target.value)}
+						onChange={(event) => set({ after: event.target.value })}
 					/>
 				</Field>
+				<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 				<div className="row g8">
 					<Button
 						variant="primary"
@@ -470,12 +486,17 @@ function CommandsCard({
 							: !dirty
 								? { disabledReason: "Nothing changed." }
 								: {})}
-						onClick={() =>
-							onSave({
-								...(before.trim() ? { before: before.trim() } : {}),
-								...(after.trim() ? { after: after.trim() } : {}),
-							})
-						}
+						onClick={() => {
+							const sent = form.value;
+							const kept = { before: before.trim(), after: after.trim() };
+							onSave(
+								{
+									...(kept.before ? { before: kept.before } : {}),
+									...(kept.after ? { after: kept.after } : {}),
+								},
+								() => form.saved(sent, kept),
+							);
+						}}
 					>
 						Save the commands
 					</Button>

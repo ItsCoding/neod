@@ -62,7 +62,7 @@ export function ChangelogsTab({
 		selectReport(id);
 		if (!desktop) setSheet(true);
 	};
-	if (status.isError)
+	if (status.isLoadingError)
 		return (
 			<Banner kind="error" title="Could not load the changelog status">
 				{errorText(status.error)}

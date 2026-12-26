@@ -7,12 +7,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Field, Switch } from "@/components/ui/fields";
 import { Segmented } from "@/components/ui/segmented";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 import { MODE_HELP, MODE_LABEL } from "./labels";
 import { autoUpdateKey } from "./queries";
@@ -27,27 +29,39 @@ import {
 
 const MODES: AutoUpdateMode[] = ["off", "notify", "auto"];
 
+/** The form's own values: the stored defaults as the fields hold them. */
+const fieldsOf = (defaults: AutoUpdateDefaults) => ({
+	mode: defaults.mode,
+	schedule: draftOfSchedule(defaults.schedule),
+	windowText: String(defaults.windowMinutes),
+	allowRestart: defaults.allowRestart,
+	allowReboot: defaults.allowReboot,
+	stackBackup: defaults.stackBackup.enabled,
+	selection: defaults.stackBackup.mounts === "stack-backup-selection",
+	vmBackup: defaults.vmBackup.enabled,
+	hostScope: defaults.hostScope,
+});
+
 /** The defaults of every item: all fields of spec 3.1. Saving sends the whole object. */
 export function DefaultsCard({ defaults }: { defaults: AutoUpdateDefaults }) {
-	// A new stored value (after a save, or from another tab) starts the form again.
-	return <DefaultsForm key={JSON.stringify(defaults)} defaults={defaults} />;
-}
-
-function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
-	const [mode, setMode] = useState(defaults.mode);
-	const [schedule, setSchedule] = useState(draftOfSchedule(defaults.schedule));
-	const [windowText, setWindowText] = useState(String(defaults.windowMinutes));
-	const [allowRestart, setAllowRestart] = useState(defaults.allowRestart);
-	const [allowReboot, setAllowReboot] = useState(defaults.allowReboot);
-	const [stackBackup, setStackBackup] = useState(defaults.stackBackup.enabled);
-	const [selection, setSelection] = useState(
-		defaults.stackBackup.mounts === "stack-backup-selection",
-	);
-	const [vmBackup, setVmBackup] = useState(defaults.vmBackup.enabled);
-	const [hostScope, setHostScope] = useState<HostScope>(defaults.hostScope);
+	// A new stored value (from another tab) shows in every field that was not typed in.
+	const form = useFollowing(fieldsOf(defaults));
+	const {
+		mode,
+		schedule,
+		windowText,
+		allowRestart,
+		allowReboot,
+		stackBackup,
+		selection,
+		vmBackup,
+		hostScope,
+	} = form.value;
+	const set = (patch: Partial<typeof form.value>) =>
+		form.set((v) => ({ ...v, ...patch }));
 	const [busy, setBusy] = useState(false);
 
 	const parsed = parseSchedule(schedule);
@@ -86,6 +100,7 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 			await retryAfterConfirm(() =>
 				trpcClient.autoUpdate.setDefaults.mutate(next),
 			);
+			form.saved(form.value, fieldsOf(next));
 			await queryClient.invalidateQueries({ queryKey: autoUpdateKey });
 			toast("Auto-update defaults saved", { kind: "success" });
 		} catch (cause) {
@@ -119,19 +134,19 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 						label="Default mode"
 						options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))}
 						value={mode}
-						onValueChange={(v) => setMode(v as AutoUpdateMode)}
+						onValueChange={(v) => set({ mode: v as AutoUpdateMode })}
 					/>
 				</Field>
 				<div className="au-grid">
 					<ScheduleFields
 						id="au-d"
 						draft={schedule}
-						onChange={setSchedule}
+						onChange={(draft) => set({ schedule: draft })}
 						afterTime={
 							<WindowField
 								id="au-d-window"
 								text={windowText}
-								onChange={setWindowText}
+								onChange={(text) => set({ windowText: text })}
 							/>
 						}
 					/>
@@ -141,19 +156,19 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 						label="Allow updates that restart services"
 						desc="Packages whose update restarts a service, and the services listed afterwards."
 						checked={allowRestart}
-						onChange={(e) => setAllowRestart(e.target.checked)}
+						onChange={(e) => set({ allowRestart: e.target.checked })}
 					/>
 					<Switch
 						label="Allow reboot if required"
 						desc="The host reboots after the update when it needs one. Running machines stop first."
 						checked={allowReboot}
-						onChange={(e) => setAllowReboot(e.target.checked)}
+						onChange={(e) => set({ allowReboot: e.target.checked })}
 					/>
 					<Switch
 						label="Back up stacks before updating"
 						desc="Stack data is copied to the Docker backup target first."
 						checked={stackBackup}
-						onChange={(e) => setStackBackup(e.target.checked)}
+						onChange={(e) => set({ stackBackup: e.target.checked })}
 					/>
 					<Switch
 						label="Use the stack's backup selection"
@@ -164,13 +179,13 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 						}
 						checked={selection}
 						disabled={!stackBackup}
-						onChange={(e) => setSelection(e.target.checked)}
+						onChange={(e) => set({ selection: e.target.checked })}
 					/>
 					<Switch
 						label="Back up machines before updating"
 						desc="A snapshot (or a backup) of the machine is made first."
 						checked={vmBackup}
-						onChange={(e) => setVmBackup(e.target.checked)}
+						onChange={(e) => set({ vmBackup: e.target.checked })}
 					/>
 				</div>
 				<Field
@@ -184,9 +199,10 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 							{ value: "all", label: "All updates" },
 						]}
 						value={hostScope}
-						onValueChange={(v) => setHostScope(v as HostScope)}
+						onValueChange={(v) => set({ hostScope: v as HostScope })}
 					/>
 				</Field>
+				<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 			</div>
 		</Card>
 	);

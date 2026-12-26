@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -17,15 +17,18 @@ function mount() {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 	});
-	return render(
-		<QueryClientProvider client={queryClient}>
-			<ToastProvider>
-				<ConfirmProvider>
-					<VsCodeCard />
-				</ConfirmProvider>
-			</ToastProvider>
-		</QueryClientProvider>,
-	);
+	return {
+		...render(
+			<QueryClientProvider client={queryClient}>
+				<ToastProvider>
+					<ConfirmProvider>
+						<VsCodeCard />
+					</ConfirmProvider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		),
+		queryClient,
+	};
 }
 
 const field = async () =>
@@ -124,6 +127,45 @@ describe("VsCodeCard", () => {
 		expect(input.value).toBe("30");
 		expect(screen.queryByText("1 unsaved change")).toBeNull();
 		expect(api.vscode.settings.set.mutate).not.toHaveBeenCalled();
+	});
+
+	it("keeps a time typed while the save ran, without a notice about that save", async () => {
+		let finish: () => void = () => {};
+		api.vscode.settings.set.mutate.mockImplementationOnce(
+			(patch: { idleMinutes: number }) =>
+				new Promise((resolve) => {
+					finish = () => resolve(patch);
+				}),
+		);
+		mount();
+		const input = await field();
+		await waitFor(() => expect(input.value).toBe("30"));
+		const user = userEvent.setup();
+		await user.clear(input);
+		await user.type(input, "45");
+		await user.click(save());
+		await user.clear(input);
+		await user.type(input, "60");
+		await act(async () => finish());
+		expect(await screen.findByText("VS Code settings saved")).toBeTruthy();
+		expect(input.value).toBe("60");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect(screen.getByText("1 unsaved change")).toBeTruthy();
+	});
+
+	it("says nothing where the time was changed elsewhere to what is typed", async () => {
+		const client = mount();
+		const input = await field();
+		await waitFor(() => expect(input.value).toBe("30"));
+		const user = userEvent.setup();
+		await user.clear(input);
+		await user.type(input, "45");
+		api.vscode.settings.get.query.mockResolvedValue({ idleMinutes: 45 });
+		await act(() => client.queryClient.invalidateQueries());
+		await waitFor(() =>
+			expect(screen.queryByText("1 unsaved change")).toBeNull(),
+		);
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
 	});
 
 	it("says why a save failed", async () => {

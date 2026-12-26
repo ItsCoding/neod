@@ -67,11 +67,7 @@ export function NamesPage() {
 				) : null}
 				{gateway.data ? (
 					<>
-						<GatewayCard
-							// A saved change to the names resets the form to what the server holds.
-							key={`${gateway.data.names?.base}.${gateway.data.names?.sub}`}
-							status={gateway.data}
-						/>
+						<GatewayCard status={gateway.data} />
 						{zone && dns.data ? (
 							<section aria-label="Private DNS">
 								<SectionHead

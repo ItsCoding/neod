@@ -5,7 +5,7 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -59,6 +59,30 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
+/** What the access policy says Docker allows from here; a test changes it under the open tab. */
+const level = vi.hoisted(() => {
+	let view = false;
+	const listeners = new Set<() => void>();
+	return {
+		get: () => view,
+		set: (next: boolean) => {
+			view = next;
+			for (const listener of listeners) listener();
+		},
+		subscribe: (listener: () => void) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+	};
+});
+vi.mock("@/features/access/FullAccessOnly", async (importOriginal) => {
+	const { useSyncExternalStore } = await import("react");
+	return {
+		...(await importOriginal<object>()),
+		useViewLevel: () => useSyncExternalStore(level.subscribe, level.get),
+	};
+});
+
 const SHA = "b".repeat(64);
 const serverFile = (over: Record<string, unknown> = {}) => ({
 	text: COMPOSE_TEXT,
@@ -93,6 +117,7 @@ function renderTab(stack = JELLYFIN_DETAIL) {
 			</ConfirmProvider>
 		</QueryClientProvider>,
 	);
+	return queryClient;
 }
 
 const editor = () => screen.findByRole("textbox", { name: /compose/i });
@@ -115,9 +140,53 @@ beforeEach(() => {
 		merged: "name: jellyfin-merged\n",
 	});
 	mockViewport(true);
+	level.set(false);
 });
 
 describe("ComposeTab", () => {
+	it("keeps typed text when the file is read again changed, and does not save over it", async () => {
+		const user = userEvent.setup();
+		const client = renderTab();
+		const box = (await editor()) as HTMLTextAreaElement;
+		await user.click(box);
+		await user.type(box, "# mine{enter}");
+		mocks.composeGet.mockResolvedValue(
+			serverFile({ text: "services: {}\n", sha256: "d".repeat(64) }),
+		);
+		await act(() => client.invalidateQueries());
+		expect(
+			await screen.findByText("The file changed on the host"),
+		).toBeTruthy();
+		expect(box.value).toContain("# mine");
+		await user.click(screen.getByRole("button", { name: "Deploy" }));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalled());
+		expect(mocks.save.mock.calls[0]?.[0]).toMatchObject({ baseSha256: SHA });
+	});
+
+	it("keeps typed text when the level drops to view under it", async () => {
+		const user = userEvent.setup();
+		const client = renderTab();
+		const box = (await editor()) as HTMLTextAreaElement;
+		await user.click(box);
+		await user.type(box, "# mine{enter}");
+		mocks.composeGet.mockRejectedValue(
+			trpcError("Only full access shows this", "FORBIDDEN"),
+		);
+		act(() => level.set(true));
+		await act(() => client.invalidateQueries());
+		expect(((await editor()) as HTMLTextAreaElement).value).toContain("# mine");
+	});
+
+	it("shows the withheld tab where nothing was typed and the level drops", async () => {
+		renderTab();
+		await editor();
+		act(() => level.set(true));
+		expect(
+			await screen.findByText(/are shown only with\s+full access/),
+		).toBeTruthy();
+		expect(screen.queryByRole("textbox", { name: /compose/i })).toBeNull();
+	});
+
 	it("shows the services outline and the file for an inline stack", async () => {
 		renderTab();
 		expect(await editor()).toBeTruthy();
@@ -197,6 +266,61 @@ describe("ComposeTab", () => {
 				name: /Deploy changes to jellyfin/,
 			}),
 		).toBeTruthy();
+	});
+
+	/** A save that stays under way until it is finished; the host then holds what was sent. */
+	function heldSave() {
+		let finish: () => void = () => {};
+		mocks.save.mockImplementationOnce(
+			({ text }: { text: string }) =>
+				new Promise((resolve) => {
+					finish = () => {
+						const sha256 = "c".repeat(64);
+						mocks.composeGet.mockResolvedValue(serverFile({ text, sha256 }));
+						resolve({ sha256 });
+					};
+				}),
+		);
+		return () => act(async () => finish());
+	}
+
+	it("takes what was saved as the new start, and keeps what was typed while the save ran", async () => {
+		const finishSave = heldSave();
+		const user = userEvent.setup();
+		renderTab();
+		const box = (await editor()) as HTMLTextAreaElement;
+		await user.click(box);
+		await user.type(box, "# one{enter}");
+		await user.click(screen.getByRole("button", { name: "Deploy" }));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+		await user.type(box, "# two{enter}");
+		await finishSave();
+		await screen.findByRole("heading", { name: /Deploy changes to jellyfin/ });
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(screen.queryByText("The file changed on the host")).toBeNull();
+		expect(box.value).toContain("# two");
+		await user.click(screen.getByRole("button", { name: "Deploy" }));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(2));
+		expect(mocks.save.mock.calls[1]?.[0]).toMatchObject({
+			baseSha256: "c".repeat(64),
+			text: expect.stringContaining("# two"),
+		});
+	});
+
+	it("keeps what was typed while the file of a box that is away was saved", async () => {
+		const finishSave = heldSave();
+		const user = userEvent.setup();
+		renderTab({ ...JELLYFIN_DETAIL, box: "box-2", offlineSince: 1 });
+		const box = (await editor()) as HTMLTextAreaElement;
+		await user.click(box);
+		await user.type(box, "# one{enter}");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+		await user.type(box, "# two{enter}");
+		await finishSave();
+		expect(await screen.findByText(/^Compose file of .* saved$/)).toBeTruthy();
+		expect(((await editor()) as HTMLTextAreaElement).value).toContain("# two");
+		expect(screen.queryByText("The file changed on the host")).toBeNull();
 	});
 
 	it("a stale save shows the conflict and Reload fetches the file again", async () => {

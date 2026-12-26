@@ -9,12 +9,14 @@ import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { loginMethodNames } from "@/features/docker/tunnel";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { EmailList } from "./EmailList";
 import { LoginMethodChoice } from "./ProviderChecklist";
 import { refreshCloudflare, useIdentityProviders } from "./queries";
@@ -28,14 +30,18 @@ export function PanelPublishCard({ status }: { status: CloudflareStatus }) {
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
 	const panel = status.panel;
-	const [label, setLabel] = useState(panel.label ?? "dev-host");
-	const [zone, setZone] = useState(status.zones[0] ?? "");
-	const [emails, setEmails] = useState(
-		panel.emails.length > 0 ? panel.emails : status.access.defaultEmails,
-	);
-	const [idpIds, setIdpIds] = useState<string[] | undefined>(
-		panel.idpIds ?? undefined,
-	);
+	// A change made elsewhere shows in every field that was not typed in.
+	const form = useFollowing({
+		label: panel.label ?? "dev-host",
+		zone: status.zones[0] ?? "",
+		emails:
+			panel.emails.length > 0 ? panel.emails : status.access.defaultEmails,
+		idpIds: panel.idpIds ?? (null as string[] | null),
+	});
+	const { label, zone, emails } = form.value;
+	const idpIds = form.value.idpIds ?? undefined;
+	const set = (patch: Partial<typeof form.value>) =>
+		form.set((v) => ({ ...v, ...patch }));
 	const [confirm, setConfirm] = useState<"publish" | "unpublish">();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -95,6 +101,7 @@ export function PanelPublishCard({ status }: { status: CloudflareStatus }) {
 			await retryAfterConfirm(() =>
 				trpcClient.cloudflare.panel.mutate(checked.data),
 			);
+			form.saved(form.value);
 			await refreshCloudflare(queryClient);
 			toast(enabled ? "The panel is published" : "The panel is unpublished", {
 				kind: "success",
@@ -146,7 +153,7 @@ export function PanelPublishCard({ status }: { status: CloudflareStatus }) {
 								value={label}
 								disabled={panel.enabled}
 								suffix={zone ? `.${zone}` : undefined}
-								onChange={(event) => setLabel(event.target.value)}
+								onChange={(event) => set({ label: event.target.value })}
 							/>
 						</Field>
 						{status.zones.length > 1 ? (
@@ -156,7 +163,7 @@ export function PanelPublishCard({ status }: { status: CloudflareStatus }) {
 									value={zone}
 									disabled={panel.enabled}
 									options={status.zones}
-									onChange={(event) => setZone(event.target.value)}
+									onChange={(event) => set({ zone: event.target.value })}
 								/>
 							</Field>
 						) : null}
@@ -168,7 +175,7 @@ export function PanelPublishCard({ status }: { status: CloudflareStatus }) {
 							label="Add an email allowed to open the panel"
 							emails={emails}
 							max={20}
-							onChange={setEmails}
+							onChange={(next) => set({ emails: next })}
 						/>
 						<div className="help">
 							At least one. These people get the Cloudflare login first, then
@@ -191,9 +198,10 @@ export function PanelPublishCard({ status }: { status: CloudflareStatus }) {
 							status={status}
 							query={providers}
 							value={idpIds}
-							onChange={setIdpIds}
+							onChange={(next) => set({ idpIds: next ?? null })}
 						/>
 					)}
+					<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 					{error ? (
 						<Banner kind="error" title="The panel was not changed">
 							{error}

@@ -55,7 +55,7 @@ function MachinesCard() {
 	const [folder, setFolder] = useState<{ mount: string; folder: string }>();
 	const destination = useVmDestination();
 	const shares = useBackupShares();
-	if (saved.isError)
+	if (saved.isLoadingError)
 		return (
 			<LoadError
 				title="Could not load the backup defaults"
@@ -365,7 +365,7 @@ export function SettingsPage() {
 		summary.data?.repository.state === "missing" ||
 		summary.data?.repository.state === "no-share";
 	let body: React.ReactNode;
-	if (all.isError || items.isError) {
+	if (all.isLoadingError || items.isLoadingError) {
 		body = (
 			<LoadError
 				title="Could not load the backup defaults"

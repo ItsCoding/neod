@@ -147,7 +147,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		}
 	};
 
-	if (storage.isError) {
+	if (storage.isLoadingError) {
 		return (
 			<Banner
 				kind="error"

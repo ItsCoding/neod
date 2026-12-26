@@ -382,14 +382,23 @@ function ComposeWithheld({ stack }: { stack: StackDetail }) {
 
 export function ComposeTab({ stack }: { stack: StackDetail }) {
 	const withheld = useViewLevel("docker");
-	return withheld ? (
+	const [typed, setTyped] = useState(false);
+	// text that was typed stays on screen, whatever level is read meanwhile
+	return withheld && !typed ? (
 		<ComposeWithheld stack={stack} />
 	) : (
-		<ComposeFile stack={stack} />
+		<ComposeFile stack={stack} onTyped={setTyped} />
 	);
 }
 
-function ComposeFile({ stack }: { stack: StackDetail }) {
+function ComposeFile({
+	stack,
+	onTyped,
+}: {
+	stack: StackDetail;
+	/** The editor holds text that was not saved. */
+	onTyped: (typed: boolean) => void;
+}) {
 	const queryClient = useQueryClient();
 	const retry = useRetryAfterConfirm();
 	const toast = useToast();
@@ -422,6 +431,18 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 	useEffect(() => {
 		if (draft !== null && draft === saved) setDraft(null);
 	}, [draft, saved]);
+	useEffect(() => onTyped(dirty), [dirty, onTyped]);
+	useEffect(() => () => onTyped(false), [onTyped]);
+	// The saved file the typing began from: a save says so, and a file that moved on since is told, not written over.
+	const [from, setFrom] = useState<{ sha256: string; text: string } | null>(
+		null,
+	);
+	const edit = (next: string) => {
+		if (draft === null && compose.data)
+			setFrom({ sha256: compose.data.sha256, text: compose.data.text });
+		setDraft(next);
+	};
+	const movedOn = dirty && from !== null && saved !== from.text;
 
 	const deployed = compose.data?.deployedText ?? "";
 	const ops = useMemo(() => diffLines(deployed, text), [deployed, text]);
@@ -462,15 +483,27 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 	});
 
 	const save = useMutation({
-		mutationFn: () =>
+		mutationFn: (sent: string) =>
 			retry(() =>
 				trpcClient.stacks.compose.save.mutate({
 					name: stack.name,
 					id: stack.id,
-					text,
-					baseSha256: compose.data?.sha256 ?? "",
+					text: sent,
+					baseSha256:
+						(draft !== null ? from?.sha256 : undefined) ??
+						compose.data?.sha256 ??
+						"",
 				}),
 			),
+		// What was saved is where typing starts from now: text typed while the save ran stays an edit on top of it.
+		onSuccess: ({ sha256 }, sent) => {
+			setConflict(false);
+			setFrom({ sha256, text: sent });
+			queryClient.setQueryData<typeof compose.data>(
+				composeKey(stack.name),
+				(now) => (now ? { ...now, sha256, text: sent } : now),
+			);
+		},
 		onError: (error) => {
 			if (neoCode(error) === "CONFLICT") setConflict(true);
 			else toast.error(`Could not save the compose file of ${label}`, error);
@@ -498,7 +531,7 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 		}
 		if (dirty && !readOnly) {
 			try {
-				await save.mutateAsync();
+				await save.mutateAsync(text);
 			} catch {
 				return;
 			}
@@ -510,7 +543,7 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 		setDeploying({ changes: dirty });
 	};
 
-	if (compose.isError) {
+	if (compose.isError && !compose.data) {
 		return (
 			<Banner
 				kind="error"
@@ -538,7 +571,7 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 	return (
 		<>
 			<SourceBar stack={stack} />
-			{conflict ? (
+			{conflict || movedOn ? (
 				<div className="mt12 dkr-ban">
 					<Banner
 						kind="warn"
@@ -596,7 +629,7 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 								variant="ghost"
 								icon="wrench"
 								disabled={readOnly}
-								onClick={() => setDraft(formatCompose(text))}
+								onClick={() => edit(formatCompose(text))}
 							>
 								Format
 							</Button>
@@ -626,11 +659,13 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 							loading={save.isPending}
 							onClick={async () => {
 								try {
-									await save.mutateAsync();
+									await save.mutateAsync(text);
 								} catch {
 									return;
 								}
-								await reload();
+								await queryClient.invalidateQueries({
+									queryKey: composeKey(stack.name),
+								});
 								await queryClient.invalidateQueries({
 									queryKey: stackDetailKey(stack.name),
 								});
@@ -705,7 +740,7 @@ function ComposeFile({ stack }: { stack: StackDetail }) {
 							<ComposeEditor
 								handle={editor}
 								value={text}
-								onChange={setDraft}
+								onChange={edit}
 								readOnly={readOnly}
 								issues={issues}
 								base={compose.data.deployedText}

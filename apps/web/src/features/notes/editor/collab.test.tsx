@@ -222,6 +222,7 @@ describe("NotesProvider", () => {
 		[NOTES_CLOSE.UNAUTHENTICATED, "signed-out"],
 		[NOTES_CLOSE.GONE, "gone"],
 		[NOTES_CLOSE.TOO_BIG, "too-big"],
+		[NOTES_CLOSE.FORBIDDEN, "no-access"],
 	] as const)("stops for good on close code %i (%s)", async (code, state) => {
 		const server = new FakeNotesServer();
 		const a = peer(server);

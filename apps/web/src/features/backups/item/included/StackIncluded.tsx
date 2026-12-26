@@ -69,7 +69,7 @@ function volumeRows(volumes: StackItemConfig["volumes"]) {
 export function StackIncluded({ item }: { item: BackupItemView }) {
 	const config = useItemConfig(item.id);
 	const change = useConfigChange(item.id);
-	if (config.isError)
+	if (config.isLoadingError)
 		return (
 			<LoadError
 				title="Could not load what is backed up"

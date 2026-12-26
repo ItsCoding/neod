@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Field, Input } from "@/components/ui/fields";
 import { Kv, type KvItem } from "@/components/ui/kv";
 import { SectionHead } from "@/components/ui/page-header";
@@ -235,6 +236,7 @@ export function GatewayCard({ status }: { status: GatewayStatus }) {
 						/>
 					</Field>
 				</div>
+				<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 				<Field
 					label="Cloudflare API token"
 					htmlFor="gw-token"

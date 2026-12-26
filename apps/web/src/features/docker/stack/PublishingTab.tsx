@@ -731,7 +731,7 @@ export function PublishingTab({ stack }: { stack: StackDetail }) {
 		publishingKey(stack.name),
 		servicesKey,
 	]);
-	if (exposure.isError) {
+	if (exposure.isLoadingError) {
 		return (
 			<Banner
 				kind="error"

@@ -29,9 +29,15 @@ const ASK_GAP_MS = 1_100;
 
 const MESSAGE_QUERY_AWARENESS = 3;
 
-/** What the banner shows. `gone`, `signed-out` and `too-big` are final: the provider stops trying. */
+/** What the banner shows. `gone`, `signed-out`, `too-big` and `no-access` are final: the provider stops trying. */
 export type CollabState =
-	"connecting" | "synced" | "offline" | "gone" | "signed-out" | "too-big";
+	| "connecting"
+	| "synced"
+	| "offline"
+	| "gone"
+	| "signed-out"
+	| "too-big"
+	| "no-access";
 
 /** What the status line says of a page: its connection, or that something typed is not confirmed. */
 export type LiveState = CollabState | "unconfirmed";
@@ -324,7 +330,8 @@ export class NotesProvider implements UnifiedProvider {
 		return (
 			this.#state === "gone" ||
 			this.#state === "signed-out" ||
-			this.#state === "too-big"
+			this.#state === "too-big" ||
+			this.#state === "no-access"
 		);
 	}
 
@@ -445,6 +452,10 @@ export class NotesProvider implements UnifiedProvider {
 		}
 		if (code === NOTES_CLOSE.GONE) {
 			this.#setState("gone");
+			return;
+		}
+		if (code === NOTES_CLOSE.FORBIDDEN) {
+			this.#setState("no-access");
 			return;
 		}
 		if (code === NOTES_CLOSE.TOO_BIG) {

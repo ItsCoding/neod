@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Dialog } from "@/components/ui/dialog";
 import {
 	CopyField,
@@ -50,6 +51,7 @@ import { messageOf, useStackAction } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 import { SleepCard } from "./SleepCard";
 
@@ -217,7 +219,9 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 	const boxes = useMachineBoxes(stack.box !== undefined);
 	const far = stackBox(stack, boxes);
 	const label = far ? `${stack.name} on ${far.name}` : stack.name;
-	const [form, setForm] = useState<Form>(() => toForm(stack));
+	// What is read again shows in what was not typed in (and is never saved back over it); typed fields stay.
+	const followed = useFollowing<Form>(toForm(stack));
+	const form = followed.value;
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
 	const [deleting, setDeleting] = useState(false);
@@ -233,7 +237,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 	const dirty = Object.keys(patch).length > 0;
 	useKeepMounted(dirty);
 	const problem = limitsProblem(form);
-	const set = (p: Partial<Form>) => setForm((prev) => ({ ...prev, ...p }));
+	const set = (p: Partial<Form>) => followed.set((prev) => ({ ...prev, ...p }));
 	const spec = stack.sourceSpec;
 	const git = spec.kind === "git";
 
@@ -252,6 +256,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					patch,
 				}),
 			);
+			followed.saved(form);
 			void queryClient.invalidateQueries({
 				queryKey: stackDetailKey(stack.name),
 			});
@@ -763,6 +768,8 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 				</div>
 			</Card>
 
+			<ChangedMeanwhile show={followed.meanwhile} onLoad={followed.load} />
+
 			<div className="actionbar">
 				<span className="dkr-savehint">
 					{dirty ? (
@@ -783,11 +790,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 						{error}
 					</span>
 				) : null}
-				<Button
-					variant="ghost"
-					disabled={!dirty}
-					onClick={() => setForm(toForm(stack))}
-				>
+				<Button variant="ghost" disabled={!dirty} onClick={followed.load}>
 					Discard
 				</Button>
 				<Button

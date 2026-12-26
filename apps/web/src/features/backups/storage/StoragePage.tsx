@@ -23,7 +23,7 @@ export function StoragePage() {
 	const docker = useDockerSettings(manageable);
 	const host = useHostInfo();
 	let body: React.ReactNode;
-	if (storage.isError) {
+	if (storage.isLoadingError) {
 		body = (
 			<LoadError
 				title="Could not load the repository"

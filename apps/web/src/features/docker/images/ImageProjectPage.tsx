@@ -106,7 +106,7 @@ function ImageFilesTab({
 			</div>
 		);
 	}
-	if (home.isError) {
+	if (home.isError && !home.data) {
 		return (
 			<Empty
 				icon="alert-circle"
@@ -158,7 +158,11 @@ export function ImageProjectPage({
 	const [redeploying, setRedeploying] = useState<string[] | null>(null);
 	const [building, setBuilding] = useState(false);
 
-	if (project.isError) {
+	// A read that fails again later leaves the page as it is: what is typed on it stays.
+	if (
+		project.isError &&
+		(!project.data || neoCode(project.error) === "NOT_FOUND")
+	) {
 		if (neoCode(project.error) === "NOT_FOUND") {
 			return (
 				<Card>
@@ -289,13 +293,7 @@ export function ImageProjectPage({
 			<div className={`dkr-body dkr-t-${tab}`} data-tab={tab}>
 				{tab === "files" ? <ImageFilesTab project={data} app={app} /> : null}
 				{tab === "builds" ? <ImageBuildsTab name={data.name} /> : null}
-				{tab === "settings" ? (
-					// the form starts again when the values arrive or go: it must never save what it was not shown
-					<ImageSettingsTab
-						key={String(data.withheld ?? false)}
-						project={data}
-					/>
-				) : null}
+				{tab === "settings" ? <ImageSettingsTab project={data} /> : null}
 			</div>
 			{redeploying ? (
 				<RedeployStacksDialog

@@ -11,6 +11,7 @@ import { type ReactNode, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Dialog } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/fields";
 import { Segmented } from "@/components/ui/segmented";
@@ -18,6 +19,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import {
 	HOST_DOWNGRADE_NOTE,
 	KERNEL_NOTE,
@@ -170,14 +172,9 @@ export function ItemDrawer({
 	defaults: AutoUpdateDefaults;
 	onClose: () => void;
 }) {
-	// A new stored value (a save, or another tab) starts the form again.
+	// Another item is another form; what is read again for the same one shows in the fields that were not changed.
 	return (
-		<ItemForm
-			key={`${item.id}:${stable(item.overrides)}`}
-			item={item}
-			defaults={defaults}
-			onClose={onClose}
-		/>
+		<ItemForm key={item.id} item={item} defaults={defaults} onClose={onClose} />
 	);
 }
 
@@ -193,12 +190,13 @@ function ItemForm({
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
-	const [draft, setDraft] = useState<Draft>(() => draftOf(item.overrides));
+	const form = useFollowing<Draft>(draftOf(item.overrides));
+	const draft = form.value;
 	const [busy, setBusy] = useState(false);
 	const [releasing, setReleasing] = useState(false);
 	const kind = item.kind;
 	const patch = (change: Partial<Draft>) =>
-		setDraft((d) => ({ ...d, ...change }));
+		form.set((d) => ({ ...d, ...change }));
 
 	const applies = {
 		schedule: kind !== "container",
@@ -242,6 +240,7 @@ function ItemForm({
 			await retryAfterConfirm(() =>
 				trpcClient.autoUpdate.setItem.mutate({ itemId: item.id, overrides }),
 			);
+			form.saved(draft);
 			await queryClient.invalidateQueries({ queryKey: autoUpdateKey });
 			toast(`${item.name} saved`, { kind: "success" });
 		} catch (cause) {
@@ -311,6 +310,7 @@ function ItemForm({
 						{item.hold.reason}
 					</Banner>
 				) : null}
+				<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 				{item.effective.clamp ? (
 					<p className="help">{item.effective.clamp}.</p>
 				) : null}

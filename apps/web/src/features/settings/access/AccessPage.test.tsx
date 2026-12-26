@@ -356,6 +356,10 @@ describe("Settings > Network access", () => {
 			await screen.findByText("This policy was changed elsewhere"),
 		).toBeTruthy();
 		expect(screen.queryByText(/Your own edits are on top of it/)).toBeNull();
+		// one notice says it, and none offers to write over what changed
+		expect(
+			screen.queryByRole("button", { name: "Load the new values" }),
+		).toBeNull();
 		// nothing is left to save, so nothing says to save
 		expect(screen.queryByText("Not saved")).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Dismiss" }));

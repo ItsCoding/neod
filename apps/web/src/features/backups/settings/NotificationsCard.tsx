@@ -30,7 +30,7 @@ export function NotificationsCard() {
 	const [testing, setTesting] = useState(false);
 	const [error, setError] = useState<string>();
 
-	if (view.isError)
+	if (view.isLoadingError)
 		return (
 			<section aria-label="Notifications">
 				<Card title="Notifications">

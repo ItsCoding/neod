@@ -1,5 +1,6 @@
 import type { BoxView } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { neoCode } from "@/lib/errors";
 import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
 
@@ -33,11 +34,12 @@ export function useBoxes({
 	});
 	useSharedSubscription<null>(
 		enabled && watch ? "boxes.watch" : null,
-		() => {
+		(_set, refused) => {
 			const subscription = trpcClient.boxes.watch.subscribe(undefined, {
 				onData: (items: BoxView[]) => queryClient.setQueryData(boxesKey, items),
-				onError: () => {
+				onError: (error: unknown) => {
 					// the list stays as it was; the next read or push brings it up to date
+					if (neoCode(error) === "FORBIDDEN") refused();
 				},
 			});
 			return () => subscription.unsubscribe();

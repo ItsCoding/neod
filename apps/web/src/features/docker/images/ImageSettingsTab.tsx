@@ -4,6 +4,7 @@ import {
 	IMAGE_PROJECTS,
 	type ImageProject,
 	localImageRef,
+	WITHHELD,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -12,6 +13,7 @@ import { DONE } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
@@ -20,6 +22,7 @@ import { imageProjectKey, imageProjectsKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 
 export const BUILD_ARGS_NOTE =
@@ -42,8 +45,26 @@ const rowsOf = (args: Record<string, string>): Row[] =>
 export function ImageSettingsTab({ project }: { project: ImageProject }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const [dockerfile, setDockerfile] = useState(project.dockerfile);
-	const [rows, setRows] = useState<Row[]>(() => rowsOf(project.buildArgs));
+	// What is read again shows in what was not typed in; typed fields stay.
+	const form = useFollowing({
+		dockerfile: project.dockerfile,
+		rows: rowsOf(project.buildArgs),
+	});
+	const { dockerfile } = form.value;
+	const setDockerfile = (next: string) =>
+		form.set((v) => ({ ...v, dockerfile: next }));
+	// A row kept from a time its value was not shown takes the value the server says now: the form never saves the placeholder.
+	const filled = (list: Row[]) =>
+		project.withheld
+			? list
+			: list.map((r) =>
+					r.value === WITHHELD
+						? { ...r, value: project.buildArgs[r.name] ?? "" }
+						: r,
+				);
+	const rows = filled(form.value.rows);
+	const setRows = (update: (previous: Row[]) => Row[]) =>
+		form.set((v) => ({ ...v, rows: update(filled(v.rows)) }));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [deleting, setDeleting] = useState(false);
@@ -74,6 +95,10 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 				name: project.name,
 				dockerfile: dockerfile.trim(),
 				buildArgs: args,
+			});
+			form.saved(form.value, {
+				dockerfile: dockerfile.trim(),
+				rows: rowsOf(args),
 			});
 			await queryClient.invalidateQueries({ queryKey: imageProjectsKey });
 			toast("Settings saved", {
@@ -180,6 +205,7 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 							{error}
 						</Banner>
 					) : null}
+					<ChangedMeanwhile show={form.meanwhile} onLoad={form.load} />
 					<div>
 						<Button
 							variant="primary"

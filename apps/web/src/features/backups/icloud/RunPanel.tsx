@@ -4,6 +4,10 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
+import {
+	FullAccessOnly,
+	useJobRefusal,
+} from "@/features/access/FullAccessOnly";
 import { trpcClient } from "@/lib/trpc";
 import { formatBytes, formatTime, useZone } from "../shell/format";
 import { StepList } from "../shell/job-progress";
@@ -117,6 +121,7 @@ export function ICloudRunPanel({ steps = true }: { steps?: boolean }) {
 	const stop = useICloudCall((id: string) =>
 		trpcClient.jobs.cancel.mutate({ id }),
 	);
+	const refused = useJobRefusal("icloud.sync");
 	if (!active) return null;
 	const named = namedSteps(active, zone);
 	const counts = countWords(active);
@@ -127,15 +132,18 @@ export function ICloudRunPanel({ steps = true }: { steps?: boolean }) {
 				<span role="status" aria-live="polite">
 					{caption(named, active.kind)}
 				</span>
-				<Button
-					size="sm"
-					icon="stop"
-					loading={stop.isPending}
-					onClick={() => stop.mutate(active.jobId)}
-				>
-					Stop
-				</Button>
+				{refused ? null : (
+					<Button
+						size="sm"
+						icon="stop"
+						loading={stop.isPending}
+						onClick={() => stop.mutate(active.jobId)}
+					>
+						Stop
+					</Button>
+				)}
 			</div>
+			{refused ? <FullAccessOnly>{refused}</FullAccessOnly> : null}
 			{steps && named.length > 0 ? (
 				<StepList steps={named} label="Steps" />
 			) : null}

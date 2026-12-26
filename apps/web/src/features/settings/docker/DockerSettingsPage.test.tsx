@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +87,38 @@ describe("Docker retention", () => {
 				revisionsKept: 7,
 			}),
 		);
+	});
+
+	it("keeps what was typed while the save ran, without a notice about that save", async () => {
+		const user = userEvent.setup();
+		let finish: () => void = () => {};
+		api.settings.docker.set.mutate.mockImplementationOnce(
+			(next) =>
+				new Promise((resolve) => {
+					finish = () => resolve(next);
+				}),
+		);
+		renderWith(<RetentionCard />);
+		const revisions = (await screen.findByLabelText(
+			/Stack revisions kept/,
+		)) as HTMLInputElement;
+		await user.clear(revisions);
+		await user.type(revisions, "7");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(api.settings.docker.set.mutate).toHaveBeenCalled(),
+		);
+		const days = screen.getByLabelText(
+			/Deployment history kept/,
+		) as HTMLInputElement;
+		await user.clear(days);
+		await user.type(days, "30");
+		await act(async () => finish());
+		expect(await screen.findByText("Retention saved")).toBeTruthy();
+		expect(days.value).toBe("30");
+		expect(revisions.value).toBe("7");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect(screen.getByText("1 unsaved change")).toBeTruthy();
 	});
 
 	it("says that lowering a value removes older history on the next deploy", async () => {

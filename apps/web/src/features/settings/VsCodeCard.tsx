@@ -2,6 +2,7 @@ import { VSCODE } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Field, Input } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
 import { useToast } from "@/components/ui/toast";
@@ -13,6 +14,7 @@ import {
 	vscodeSettingsKey,
 } from "@/features/terminal/vscode";
 import { trpcClient } from "@/lib/trpc";
+import { useMovedOn } from "@/lib/use-following";
 import { errorText } from "./format";
 
 /** The idle time after which neo stops a machine's VS Code server. Shown only while the `vscode` feature is on. */
@@ -30,6 +32,7 @@ function VsCodeSettingsCard() {
 	const appLogin = useAppLogin();
 	const [draft, setDraft] = useState<string>();
 	const [saving, setSaving] = useState(false);
+	const moved = useMovedOn(settings.data?.idleMinutes, draft !== undefined);
 
 	const current = settings.data?.idleMinutes;
 	const text = draft ?? (current === undefined ? "" : String(current));
@@ -49,7 +52,8 @@ function VsCodeSettingsCard() {
 				trpcClient.vscode.settings.set.mutate({ idleMinutes: minutes }),
 			);
 			queryClient.setQueryData(vscodeSettingsKey, next);
-			setDraft(undefined);
+			setDraft((now) => (now === draft ? undefined : now));
+			moved.saved(next.idleMinutes);
 			toast("VS Code settings saved", { kind: "success", duration: 1500 });
 		} catch (error) {
 			toast("Could not save", { kind: "error", sub: errorText(error) });
@@ -96,6 +100,10 @@ function VsCodeSettingsCard() {
 						can run any command on this server.
 					</p>
 				) : null}
+				<ChangedMeanwhile
+					show={moved.movedOn && dirty && !saving}
+					onLoad={() => setDraft(undefined)}
+				/>
 				<FormFooter
 					dirtyCount={dirty ? 1 : 0}
 					saving={saving}

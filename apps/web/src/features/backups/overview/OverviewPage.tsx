@@ -56,7 +56,7 @@ export function OverviewPage({ filter }: { filter: BackupItemState | null }) {
 	];
 
 	let body: React.ReactNode;
-	if (items.isError || summary.isError) {
+	if (items.isLoadingError || summary.isLoadingError) {
 		body = (
 			<LoadError
 				title="Could not load the backups"

@@ -12,6 +12,7 @@ import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import * as encoding from "lib0/encoding";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { onceAllowedMore } from "@/lib/allowed-more";
 import {
 	type Backoff,
 	KEPT,
@@ -904,6 +905,22 @@ export function sendKept(noteId: string, options: SendOptions = {}): void {
 					if (state === "too-big") keeper.refused();
 					if (state === "gone" || state === "signed-out" || state === "too-big")
 						setTimeout(() => stopSender(noteId), 0);
+					// Refused by the access policy: the connection ends, and the sender waits for a level to go up (an editor
+					// that opens the page meanwhile takes over, as ever).
+					if (state === "no-access") {
+						const stop = senders.get(noteId);
+						const cancel = onceAllowedMore(() => sendKept(noteId, options), {
+							onReturn: true,
+						});
+						senders.set(noteId, () => {
+							cancel();
+							stop?.();
+						});
+						setTimeout(() => {
+							end();
+							end = () => {};
+						}, 0);
+					}
 				},
 			},
 		});

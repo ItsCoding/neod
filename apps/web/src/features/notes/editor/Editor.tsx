@@ -1,3 +1,4 @@
+import { refusalMessage } from "@neo/shared";
 import type { YjsProviderConfig } from "@platejs/yjs";
 import { YjsPlugin } from "@platejs/yjs/react";
 import type { Value } from "platejs";
@@ -5,6 +6,7 @@ import { Plate, type PlateEditor, usePlateEditor } from "platejs/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { RetryButton } from "@/components/ui/retry-button";
+import { useAccess } from "@/features/access/useAccess";
 import { useMemoryNote } from "@/features/memory/pages/context";
 import { MemoryBelow } from "@/features/memory/pages/PageExtras";
 import { PageGuard } from "@/features/notes/editor/ui/guard";
@@ -52,6 +54,8 @@ export function CollabBanner({
 						: "Your changes are kept on this device and are sent when the connection is back, or when you open this page again."}
 				</Banner>
 			);
+		case "no-access":
+			return <NoAccessBanner />;
 		case "gone":
 			return (
 				<Banner kind="error" title="This note is gone">
@@ -117,7 +121,24 @@ function nowhereElse(editable: HTMLElement): boolean {
 	return !active || active === document.body || active.contains(editable);
 }
 
-const FINAL: readonly CollabState[] = ["gone", "signed-out", "too-big"];
+const FINAL: readonly CollabState[] = [
+	"gone",
+	"signed-out",
+	"too-big",
+	"no-access",
+];
+
+/** The page's socket was closed by the access policy: the sentence of a refused call. */
+function NoAccessBanner() {
+	const network = useAccess()?.network;
+	return (
+		<Banner kind="error" title="Not available here">
+			{network
+				? refusalMessage("notes", network, "hidden")
+				: "Notes are not available from this network."}
+		</Banner>
+	);
+}
 
 /** The editor of one note over a local document: no network. Used for previews and tests. */
 export function LocalNoteEditor({

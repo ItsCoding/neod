@@ -12,6 +12,7 @@ import {
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { errorText } from "../format";
 import { gatewayKey } from "./queries";
 import type { TokenCheck } from "./TokenField";
@@ -24,8 +25,14 @@ import type { TokenCheck } from "./TokenField";
 export function useNamesForm(initial?: { base: string; sub: string } | null) {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
-	const [base, setBase] = useState(initial?.base ?? "");
-	const [sub, setSub] = useState(initial?.sub ?? DEFAULT_SUB);
+	// Names changed elsewhere show in the fields that were not typed in.
+	const form = useFollowing({
+		base: initial?.base ?? "",
+		sub: initial?.sub ?? DEFAULT_SUB,
+	});
+	const { base, sub } = form.value;
+	const setBase = (next: string) => form.set((v) => ({ ...v, base: next }));
+	const setSub = (next: string) => form.set((v) => ({ ...v, sub: next }));
 	const [token, setToken] = useState("");
 	const [check, setCheck] = useState<TokenCheck>({ state: "idle" });
 	const [saving, setSaving] = useState(false);
@@ -86,6 +93,7 @@ export function useNamesForm(initial?: { base: string; sub: string } | null) {
 			// Sent: forget it.
 			setToken("");
 			setCheck({ state: "idle" });
+			form.saved(form.value, status.names ?? form.value);
 			queryClient.setQueryData(gatewayKey, status);
 			return status;
 		} catch (cause) {
@@ -111,5 +119,7 @@ export function useNamesForm(initial?: { base: string; sub: string } | null) {
 		save,
 		saving,
 		error,
+		meanwhile: form.meanwhile,
+		load: form.load,
 	};
 }

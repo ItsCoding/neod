@@ -90,7 +90,7 @@ export function CloudflarePage() {
 			<SettingsHead current="cloudflare" />
 			<div className="set-sections">
 				<LeftPublic />
-				{status.isError ? (
+				{status.isError && !data ? (
 					<Banner
 						kind="error"
 						title="Could not read the Cloudflare state"
@@ -119,14 +119,8 @@ export function CloudflarePage() {
 							<MaintenanceCard configured={data.configured} />
 						</Group>
 						<Group id="cloudflare-access" title="Access policy">
-							<AccessCard
-								key={`${data.access.teamDomain}|${data.access.sessionDuration}|${data.access.defaultEmails.join(",")}`}
-								status={data}
-							/>
-							<PanelPublishCard
-								key={`${data.panel.enabled}|${data.panel.label}|${data.panel.emails.join(",")}|${data.panel.idpIds?.join(",") ?? ""}`}
-								status={data}
-							/>
+							<AccessCard status={data} />
+							<PanelPublishCard status={data} />
 						</Group>
 						<Group id="cloudflare-addresses" title="Public addresses">
 							<HostnamesMirror />

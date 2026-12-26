@@ -48,7 +48,7 @@ export function TotpCard() {
 	};
 
 	let body: ReactNode = null;
-	if (status.isError) {
+	if (status.isLoadingError) {
 		body = (
 			<Banner kind="error" title="Could not load two-factor status">
 				{errorText(status.error)}

@@ -80,7 +80,7 @@ export function SleepCard({ name }: { name: string }) {
 	// the fields are on the card only while it is switched on
 	useKeepMounted(text !== null && query.data?.enabled === true);
 
-	if (query.isError)
+	if (query.isLoadingError)
 		return (
 			<Banner kind="error" title="Could not read the sleep settings">
 				{messageOf(query.error, "Try again.")}

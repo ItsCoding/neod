@@ -1,5 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderNative } from "@/test/render-native";
 import { item, summary } from "../../test-fixtures";
@@ -225,6 +225,75 @@ describe("the included tab of a container", () => {
 			"notes_pg",
 			"notes_cache",
 		]);
+	});
+
+	async function typeCommand(user: UserEvent, text: string) {
+		await open();
+		const before = (await screen.findByLabelText(
+			/Before the backup/,
+		)) as HTMLInputElement;
+		await user.type(before, text);
+		await user.click(screen.getByRole("button", { name: "Save the commands" }));
+		await waitFor(() =>
+			expect(api.backups.items.setConfig.mutate).toHaveBeenCalled(),
+		);
+		return before;
+	}
+
+	/** A save that stays under way; neod then keeps what was sent. */
+	function heldSave() {
+		let finish: () => void = () => {};
+		api.backups.items.setConfig.mutate.mockImplementation(
+			(sent: { config: object }) =>
+				new Promise((resolve) => {
+					finish = () => {
+						api.backups.items.config.query.mockResolvedValue(sent.config);
+						resolve(undefined);
+					};
+				}),
+		);
+		return () => act(async () => finish());
+	}
+
+	it("shows a command as neod keeps it after a save, without a notice", async () => {
+		const user = userEvent.setup();
+		const finishSave = heldSave();
+		const before = await typeCommand(user, "sync ");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		await finishSave();
+		await waitFor(() => expect(before.value).toBe("sync"));
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect(
+			screen
+				.getByRole("button", { name: "Save the commands" })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
+	it("keeps a command typed on while its save ran", async () => {
+		const user = userEvent.setup();
+		const finishSave = heldSave();
+		const before = await typeCommand(user, "sync");
+		await user.type(before, " -f");
+		await finishSave();
+		expect(before.value).toBe("sync -f");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+	});
+
+	it("keeps a typed command when the save fails", async () => {
+		const user = userEvent.setup();
+		let fail: () => void = () => {};
+		api.backups.items.setConfig.mutate.mockImplementation(
+			() =>
+				new Promise((_, reject) => {
+					fail = () => reject(new Error("No answer"));
+				}),
+		);
+		const before = await typeCommand(user, "sync");
+		await act(async () => fail());
+		expect(await screen.findByText("The change was not saved")).toBeTruthy();
+		expect(before.value).toBe("sync");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
 	});
 
 	it("a container without a database says so", async () => {

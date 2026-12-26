@@ -126,7 +126,7 @@ export function FilesTab({ stack }: { stack: StackDetail }) {
 			</div>
 		);
 	}
-	if (home.isError) {
+	if (home.isLoadingError) {
 		return (
 			<Empty
 				icon="alert-circle"
