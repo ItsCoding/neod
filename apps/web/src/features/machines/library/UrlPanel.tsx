@@ -38,7 +38,14 @@ const isWebAddress = (address: string): boolean => {
  * "From URL": the server downloads the file (`iso.download`). It refuses addresses that lead into the host or the
  * LAN unless the owner ticks the box; the progress comes from the job.
  */
-export function UrlPanel({ onDone }: { onDone: () => void }) {
+export function UrlPanel({
+	box,
+	onDone,
+}: {
+	/** The box whose library the file goes into; none means this server. */
+	box?: string;
+	onDone: () => void;
+}) {
 	const [url, setUrl] = useState("");
 	const [name, setName] = useState("");
 	const [nameTouched, setNameTouched] = useState(false);
@@ -100,6 +107,7 @@ export function UrlPanel({ onDone }: { onDone: () => void }) {
 				name,
 				allowLan,
 				...(sha256.trim() ? { sha256: sha256.trim().toLowerCase() } : {}),
+				...(box ? { box } : {}),
 			});
 			setJobId(result.jobId);
 		} catch (failure) {

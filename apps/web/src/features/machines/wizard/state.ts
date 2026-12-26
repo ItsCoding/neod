@@ -2,11 +2,14 @@ import {
 	type BoxId,
 	type CreateMachineInput,
 	type DiskBus,
+	type ImageRef,
 	type IsoImage,
+	isNasPool,
 	type Machine,
 	MachineName,
 	type Preset,
 } from "@neo/shared";
+import { boxOfImage, isWhole } from "@/features/machines/library/image-boxes";
 import type { Step } from "@/features/machines/wizard/validate";
 
 export type Source = "iso" | "blank" | "import" | "clone";
@@ -89,12 +92,54 @@ export function suggestName(os: Preset, taken: readonly string[]): string {
 	return prefix;
 }
 
+/** An image a machine can be made from: a whole file that can be read now. */
+export const isUsable = (image: IsoImage): boolean =>
+	isWhole(image) && !image.unavailable;
+
+/**
+ * Where the image of that name is taken from for a machine on `box`: the library of that box; for this server then its NAS,
+ * so that nothing is copied that is here already; else another box that has it (the create job copies it over, or reads it
+ * for an import); else a folder of the NAS, which is this server's.
+ */
+export function imageFor(
+	isos: readonly IsoImage[],
+	name: string,
+	box: BoxId,
+): { image: ImageRef; from?: BoxId } {
+	const named = isos.filter((i) => i.name === name && isUsable(i));
+	const library = named.filter((i) => i.pool === "neo-iso");
+	const found =
+		library.find((i) => boxOfImage(i) === box) ??
+		(box === "local" ? named.find((i) => isNasPool(i.pool)) : undefined) ??
+		library.find((i) => boxOfImage(i) === "local") ??
+		library[0];
+	if (found) {
+		const from = boxOfImage(found);
+		return {
+			image: { pool: found.pool, volume: name },
+			...(from === box ? {} : { from }),
+		};
+	}
+	// an image nobody has goes as it was named: the server says that it is not there
+	const pool = named[0]?.pool ?? "neo-iso";
+	return {
+		image: { pool, volume: name },
+		...(isNasPool(pool) && box !== "local" ? { from: "local" as BoxId } : {}),
+	};
+}
+
 /** Installer image of an OS: a Windows image for Windows 11, else the first Linux or other installer. */
 export function defaultImage(
 	os: Preset,
 	isos: readonly IsoImage[],
 ): string | null {
-	const installers = isos.filter((i) => i.kind === "installer");
+	// those of this server first: they need no copy when the machine is made here
+	const installers = isos
+		.filter((i) => i.kind === "installer" && isUsable(i))
+		.sort(
+			(a, b) =>
+				Number(boxOfImage(a) !== "local") - Number(boxOfImage(b) !== "local"),
+		);
 	const match =
 		os === "windows11"
 			? installers.find((i) => /win/i.test(i.name))
@@ -171,6 +216,8 @@ export function stepsFor(source: Source, twoBoxes = false): Step[] {
 export function toCreateInput(
 	state: WizardState,
 	opId: string,
+	/** The images of every box, to say where the chosen one lies. */
+	isos: readonly IsoImage[] = [],
 ): CreateMachineInput {
 	const base = {
 		opId,
@@ -193,12 +240,11 @@ export function toCreateInput(
 		return { ...base, source: { kind: "clone", from: state.cloneOf ?? "" } };
 	}
 	if (state.source === "blank") return { ...base, source: { kind: "blank" } };
-	const image = { pool: "neo-iso" as const, volume: state.image ?? "" };
 	return {
 		...base,
-		source:
-			state.source === "import"
-				? { kind: "import", image }
-				: { kind: "iso", image },
+		source: {
+			kind: state.source === "import" ? "import" : "iso",
+			...imageFor(isos, state.image ?? "", state.box),
+		},
 	};
 }

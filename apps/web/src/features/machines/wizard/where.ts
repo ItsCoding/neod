@@ -48,6 +48,16 @@ export type WhereVerdict =
 			reason: string;
 	  };
 
+export type ImageBring = {
+	name: string;
+	/** What the owner calls the box that has it. */
+	from: string;
+	bytes: number;
+	how: "copy" | "read";
+};
+
+export type ImageBroken = { name: string; how: "copying" | "incomplete" };
+
 export function whereVerdict(o: {
 	box: BoxView;
 	local: BoxView;
@@ -55,8 +65,12 @@ export function whereVerdict(o: {
 	/** The reading of the capacity failed (not the same as "not there yet"). */
 	capacityError?: string;
 	need: WhereNeed;
-	/** The image the machine installs from, when the box's library lacks it. */
+	/** The image the machine installs from, when no box has it for this one. */
 	missingImage?: string;
+	/** The image lies on another box: an installer is copied here first, a disk image is read from there. */
+	bring?: ImageBring;
+	/** A copy of the image to this box is running, or broke off. */
+	broken?: ImageBroken;
 	/** The library of the box is being read, or the read failed: the image may be there or not, so nothing "fits" yet. */
 	imageRead?: "reading" | "failed";
 }): WhereVerdict {
@@ -103,7 +117,10 @@ export function whereVerdict(o: {
 		};
 	const figures = figuresOf(capacity);
 	const memory = ramFit(need.memoryMiB, capacity);
-	const diskOk = diskFits(need.diskGiB, capacity);
+	// a copy of the installer stays on the box, next to the machine's disk
+	const copyBytes = o.bring?.how === "copy" ? o.bring.bytes : 0;
+	const diskGiB = need.diskGiB + copyBytes / GIB;
+	const diskOk = diskFits(diskGiB, capacity);
 	const missing: string[] = [];
 	if (memory.state === "no")
 		missing.push(
@@ -111,7 +128,7 @@ export function whereVerdict(o: {
 		);
 	if (!diskOk)
 		missing.push(
-			`${formatBytes(need.diskGiB * GIB)} of disk and ${box.name} has ${formatBytes(figures.diskFreeBytes)} free`,
+			`${formatBytes(diskGiB * GIB)} of disk${copyBytes ? " (with the image)" : ""} and ${box.name} has ${formatBytes(figures.diskFreeBytes)} free`,
 		);
 	if (missing.length > 0)
 		return {
@@ -124,9 +141,23 @@ export function whereVerdict(o: {
 		return {
 			state: "image",
 			title: "No image.",
-			text: `The image ${o.missingImage} is not in the library of ${box.name}. Pick another box, or add the image to that library first.`,
-			reason: `${o.missingImage} is not in the library of ${box.name}.`,
+			text: `${o.missingImage} cannot be used from any box right now. See the ISO library.`,
+			reason: `${o.missingImage} cannot be used from any box right now.`,
 		};
+	if (o.broken)
+		return o.broken.how === "copying"
+			? {
+					state: "image",
+					title: "Not there yet.",
+					text: `${o.broken.name} is still on its way to ${box.name}. Wait until it is there, or ${pick}.`,
+					reason: `${o.broken.name} is still on its way to ${box.name}.`,
+				}
+			: {
+					state: "image",
+					title: "Copy not finished.",
+					text: `The copy of ${o.broken.name} on ${box.name} did not finish. Delete it in the ISO library first, or ${pick}.`,
+					reason: `The copy of ${o.broken.name} on ${box.name} did not finish.`,
+				};
 	if (o.imageRead)
 		return {
 			state: "away",
@@ -143,9 +174,16 @@ export function whereVerdict(o: {
 	return {
 		state: "fits",
 		title: memory.state === "tight" ? "Fits, tight." : "Fits.",
-		text: `${formatMemoryMiB(memory.leftMiB)} of memory and ${formatBytes(Math.max(0, figures.diskFreeBytes - need.diskGiB * GIB))} of disk stay free.`,
+		text: `${formatMemoryMiB(memory.leftMiB)} of memory and ${formatBytes(Math.max(0, figures.diskFreeBytes - diskGiB * GIB))} of disk stay free.${bringText(o.bring)}`,
 	};
 }
+
+const bringText = (bring: ImageBring | undefined): string => {
+	if (!bring) return "";
+	return bring.how === "copy"
+		? ` ${bring.name} is copied from ${bring.from} first (${formatBytes(bring.bytes)}).`
+		: ` ${bring.name} is read from ${bring.from}.`;
+};
 
 /**
  * Why Next (or Create) waits because of the box, or undefined. With two boxes the verdict of the box that was picked holds the

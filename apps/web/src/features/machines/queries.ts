@@ -5,7 +5,7 @@ import type {
 	PublicHostname,
 	WebAddressEntry,
 } from "@neo/shared";
-import { type QueryClient, useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQueries, useQuery } from "@tanstack/react-query";
 import {
 	machineHostnamesKey,
 	pendingHostnames,
@@ -94,11 +94,26 @@ export function useWebAddresses(): Map<string, WebAddressEntry> {
 	return byMachine;
 }
 
+/** The library of every box that answers; each image says which box it is on (none: this server). */
 export function useIsoList() {
 	return useQuery({
 		queryKey: isoListKey,
-		queryFn: () => trpcClient.iso.list.query(),
+		queryFn: () => trpcClient.iso.list.query({ boxes: true }),
 	});
+}
+
+/**
+ * The boxes of `boxes` whose library could not be read. The list of every box leaves such a box out, so each is also asked by
+ * itself (the same question the wizard asks): its library is then named as unread and never shown as empty.
+ */
+export function useUnreadLibraries(boxes: readonly string[]): Set<string> {
+	const answers = useQueries({
+		queries: boxes.map((box) => ({
+			queryKey: [...isoListKey, box],
+			queryFn: () => trpcClient.iso.list.query({ box }),
+		})),
+	});
+	return new Set(boxes.filter((_, i) => answers[i]?.isError));
 }
 
 /** Applies one `machines.watch` event to the cached list (kept in the order of `sortMachines`, as the first read is). */

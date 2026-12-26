@@ -1,7 +1,10 @@
-import type { BoxView, HostCapacity } from "@neo/shared";
+import type { BoxView, HostCapacity, IsoImage } from "@neo/shared";
 import { describe, expect, it } from "vitest";
+import { formatBytes } from "@/features/machines/format";
 import { CAPACITY } from "@/features/machines/test-fixtures";
 import {
+	defaultImage,
+	imageFor,
 	initialState,
 	stepsFor,
 	toCreateInput,
@@ -155,7 +158,9 @@ describe("whether a machine fits a box", () => {
 			missingImage: "debian-13.iso",
 		});
 		expect(v.state).toBe("image");
-		expect(v.text).toContain("debian-13.iso is not in the library of box-2");
+		expect(v.text).toBe(
+			"debian-13.iso cannot be used from any box right now. See the ISO library.",
+		);
 		// room is judged first: a box that is too small says so before it talks about the image
 		const tooSmall = whereVerdict({
 			box: box(),
@@ -309,5 +314,135 @@ describe("what holds Next or Create back because of the box (fix round 1)", () =
 		expect(
 			whereGate({ ...o, clone: true, step: "hardware", verdict: tooSmall }),
 		).toBeUndefined();
+	});
+});
+
+const BOX2 = "box-00000b02";
+const GIB = 1024 ** 3;
+const iso = (name: string, over: Partial<IsoImage> = {}): IsoImage => ({
+	name,
+	pool: "neo-iso",
+	folder: null,
+	sizeBytes: GIB,
+	kind: "installer",
+	addedAt: null,
+	usedBy: [],
+	...over,
+});
+
+describe("where the image of a new machine is taken from", () => {
+	const isos = [
+		iso("here.iso"),
+		iso("there.iso", { box: BOX2 }),
+		iso("nas.iso", { pool: "neo-nas-0a1b2c3d" }),
+	];
+
+	it("is the library of the machine's box when the image is there", () => {
+		expect(imageFor(isos, "here.iso", "local")).toEqual({
+			image: { pool: "neo-iso", volume: "here.iso" },
+		});
+		expect(imageFor(isos, "there.iso", BOX2)).toEqual({
+			image: { pool: "neo-iso", volume: "there.iso" },
+		});
+	});
+
+	it("is the box that has it otherwise", () => {
+		expect(imageFor(isos, "here.iso", BOX2).from).toBe("local");
+		expect(imageFor(isos, "there.iso", "local").from).toBe(BOX2);
+	});
+
+	it("keeps the folder of the NAS of an image that lies there, which is this server's", () => {
+		expect(imageFor(isos, "nas.iso", "local")).toEqual({
+			image: { pool: "neo-nas-0a1b2c3d", volume: "nas.iso" },
+		});
+		expect(imageFor(isos, "nas.iso", BOX2)).toEqual({
+			image: { pool: "neo-nas-0a1b2c3d", volume: "nas.iso" },
+			from: "local",
+		});
+	});
+
+	it("goes into the create request", () => {
+		const state = {
+			...initialState({
+				taken: [],
+				isos,
+				machines: [],
+				bridged: true,
+				natAvailable: true,
+			}),
+			image: "here.iso",
+			box: BOX2,
+		};
+		expect(toCreateInput(state, "op-1", isos).source).toEqual({
+			kind: "iso",
+			image: { pool: "neo-iso", volume: "here.iso" },
+			from: "local",
+		});
+	});
+
+	it("never starts on an image that is not whole, and prefers one that is on this server", () => {
+		expect(
+			defaultImage("linux", [
+				iso("a.iso", { incomplete: true }),
+				iso("b.iso", { copying: true }),
+				iso("c.iso", { unavailable: true }),
+				iso("d.iso", { box: BOX2 }),
+				iso("e.iso"),
+			]),
+		).toBe("e.iso");
+		expect(defaultImage("linux", [iso("d.iso", { box: BOX2 })])).toBe("d.iso");
+	});
+});
+
+describe("an image that has to be brought to the box first", () => {
+	const base = { box: box(), local, capacity: CAPACITY, need };
+	const bring = { name: "debian-13.iso", from: "neo-host", bytes: 7 * GIB };
+
+	it("fits, and says what is copied and how large it is", () => {
+		const v = whereVerdict({ ...base, bring: { ...bring, how: "copy" } });
+		expect(v.state).toBe("fits");
+		expect(v.text).toContain(
+			`debian-13.iso is copied from neo-host first (${formatBytes(7 * GIB)}).`,
+		);
+	});
+
+	it("counts the copy in the disk the box needs", () => {
+		// 519 GB are free: 480 GiB of disk fit, 480 GiB and a 7 GiB copy do not
+		const big = { ...need, diskGiB: 473 };
+		expect(whereVerdict({ ...base, need: big }).state).toBe("fits");
+		const v = whereVerdict({
+			...base,
+			need: big,
+			bring: { ...bring, how: "copy" },
+		});
+		expect(v.state).toBe("small");
+	});
+
+	it("only reads a disk image from the other box, which takes no room", () => {
+		const v = whereVerdict({
+			...base,
+			need: { ...need, diskGiB: 473 },
+			bring: { ...bring, name: "win.qcow2", how: "read" },
+		});
+		expect(v.state).toBe("fits");
+		expect(v.text).toContain("win.qcow2 is read from neo-host.");
+	});
+
+	it("is refused while a copy of that name on the box is running or broken off", () => {
+		const running = whereVerdict({
+			...base,
+			broken: { name: "debian-13.iso", how: "copying" },
+		});
+		expect(running).toMatchObject({ state: "image", title: "Not there yet." });
+		expect(running.text).toContain("debian-13.iso is still on its way to ");
+		const broken = whereVerdict({
+			...base,
+			broken: { name: "debian-13.iso", how: "incomplete" },
+		});
+		expect(broken).toMatchObject({
+			state: "image",
+			title: "Copy not finished.",
+		});
+		expect(broken.text).toContain("Delete it in the ISO library");
 	});
 });

@@ -35,6 +35,8 @@ type Remembered = {
 	size: number;
 	lastModified: number;
 	chunkBytes: number;
+	/** The box the upload goes to; none means this server. */
+	box?: string;
 };
 
 /** Open uploads of this browser tab, so a reload can continue them with the same file. */
@@ -199,12 +201,13 @@ export function useChunkedUpload(
 	);
 
 	const start = useCallback(
-		async (file: File, name: string) => {
+		async (file: File, name: string, box?: string) => {
 			if (current.current) return;
 			update({ ...IDLE, state: "uploading", totalBytes: file.size });
 			const saved = remembered().find(
 				(r) =>
 					r.name === name &&
+					r.box === box &&
 					r.size === file.size &&
 					r.lastModified === file.lastModified,
 			);
@@ -221,6 +224,7 @@ export function useChunkedUpload(
 					const begun = await trpcClient.iso.upload.begin.mutate({
 						name,
 						sizeBytes: file.size,
+						...(box ? { box } : {}),
 					});
 					uploadId = begun.uploadId;
 					chunkBytes = begun.chunkBytes;
@@ -232,6 +236,7 @@ export function useChunkedUpload(
 							size: file.size,
 							lastModified: file.lastModified,
 							chunkBytes,
+							...(box ? { box } : {}),
 						},
 					]);
 				}

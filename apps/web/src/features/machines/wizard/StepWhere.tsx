@@ -3,6 +3,8 @@ import { formatBytes, formatMemoryMiB } from "@/features/machines/format";
 import { WhereCard } from "@/features/machines/wizard/WhereCard";
 import {
 	figuresOf,
+	type ImageBring,
+	type ImageBroken,
 	type WhereNeed,
 	type WhereVerdict,
 	whereVerdict,
@@ -14,8 +16,12 @@ const GIB = 1024 ** 3;
 export type BoxRoom = {
 	capacity?: HostCapacity;
 	error?: string;
-	/** The image the machine installs from is not in this box's library. */
+	/** The image the machine installs from cannot be used from any box. */
 	missingImage?: string;
+	/** The image lies on another box and is copied or read from there. */
+	bring?: ImageBring;
+	/** A copy of the image to this box is running, or broke off. */
+	broken?: ImageBroken;
 	/** The library of the box is being read, or could not be read: whether the image is there is not known. */
 	imageRead?: "reading" | "failed";
 };
@@ -39,6 +45,8 @@ export function verdictsFor(
 					capacityError: room?.error,
 					need,
 					missingImage: room?.missingImage,
+					bring: room?.bring,
+					broken: room?.broken,
 					imageRead: room?.imageRead,
 				}),
 			];
@@ -84,7 +92,11 @@ export function StepWhere({
 			<div className="bx-where" role="radiogroup" aria-label="Box">
 				{boxes.map((box) => {
 					const verdict = verdicts.get(box.id) as WhereVerdict;
-					const capacity = rooms.get(box.id)?.capacity;
+					const room = rooms.get(box.id);
+					const capacity = room?.capacity;
+					const diskBytes =
+						need.diskGiB * GIB +
+						(room?.bring?.how === "copy" ? room.bring.bytes : 0);
 					const figures = capacity ? figuresOf(capacity) : undefined;
 					const away = verdict.state === "away";
 					const memoryAfter =
@@ -99,7 +111,7 @@ export function StepWhere({
 						figures && figures.diskTotalBytes > 0
 							? ((figures.diskTotalBytes -
 									figures.diskFreeBytes +
-									(away ? 0 : need.diskGiB * GIB)) /
+									(away ? 0 : diskBytes)) /
 									figures.diskTotalBytes) *
 								100
 							: 0;
@@ -107,7 +119,7 @@ export function StepWhere({
 						? figures.memoryFreeMiB >= need.memoryMiB
 						: true;
 					const diskOk = figures
-						? figures.diskFreeBytes * 0.98 >= need.diskGiB * GIB
+						? figures.diskFreeBytes * 0.98 >= diskBytes
 						: true;
 					return (
 						<WhereCard

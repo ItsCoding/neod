@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Select } from "@/components/ui/fields";
 import { detailKey, messageOf } from "@/features/machines/detail/queries";
-import { useIsoList } from "@/features/machines/queries";
+import { boxOfImage, isWhole } from "@/features/machines/library/image-boxes";
+import { useIsoList, useUnreadLibraries } from "@/features/machines/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
 const EJECT = "";
@@ -26,11 +28,19 @@ export function CdromDialog({
 	const [value, setValue] = useState(cdrom.image?.volume ?? EJECT);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const boxes = useMachineBoxes();
+	const unread = useUnreadLibraries(
+		machine.box === "local" ? [] : [machine.box],
+	);
+	// the drive reads from the library of the machine's own box, and only whole files
+	const images = (isos.data ?? []).filter(
+		(i) => boxOfImage(i) === machine.box && isWhole(i),
+	);
 
 	async function save() {
 		setBusy(true);
 		setError(null);
-		const chosen = (isos.data ?? []).find((i) => i.name === value);
+		const chosen = images.find((i) => i.name === value);
 		try {
 			await trpcClient.machines.cdrom.set.mutate({
 				name: machine.name,
@@ -68,6 +78,13 @@ export function CdromDialog({
 		>
 			<div className="stack-16">
 				{error ? <Banner kind="error">{error}</Banner> : null}
+				{unread.has(machine.box) ? (
+					<Banner kind="info">
+						The library of{" "}
+						{boxes.byId.get(machine.box)?.name ?? "the other box"} could not be
+						read.
+					</Banner>
+				) : null}
 				<Field
 					label="Image"
 					htmlFor="cdrom-image"
@@ -79,7 +96,7 @@ export function CdromDialog({
 						onChange={(event) => setValue(event.target.value)}
 						options={[
 							{ value: EJECT, label: "Eject (empty drive)" },
-							...(isos.data ?? []).map((i) => ({
+							...images.map((i) => ({
 								value: i.name,
 								label: i.name,
 							})),

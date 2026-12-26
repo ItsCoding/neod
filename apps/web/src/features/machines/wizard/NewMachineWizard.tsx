@@ -49,6 +49,7 @@ import { StepWhere, verdictsFor } from "@/features/machines/wizard/StepWhere";
 import {
 	defaultImage,
 	initialState,
+	isUsable,
 	OS_DEFAULTS,
 	type Source,
 	stepsFor,
@@ -272,7 +273,10 @@ function WizardForm({
 		boxes: boxList,
 		capacity: localCapacity,
 		image:
-			state.source === "iso" || state.source === "import" ? state.image : null,
+			(state.source === "iso" || state.source === "import") && state.image
+				? { name: state.image, kind: state.source }
+				: null,
+		isos,
 		enabled: twoBoxes,
 	});
 	const capacity = rooms.get(boxId)?.capacity ?? localCapacity;
@@ -357,7 +361,7 @@ function WizardForm({
 					box: leftClone(s),
 				};
 			if (source === "import") {
-				const first = isos.find((i) => i.kind === "disk-image");
+				const first = isos.find((i) => i.kind === "disk-image" && isUsable(i));
 				return {
 					...s,
 					source,
@@ -437,7 +441,7 @@ function WizardForm({
 		opId.current ??= crypto.randomUUID();
 		try {
 			const { jobId } = await trpcClient.machines.create.mutate(
-				toCreateInput({ ...state, box: boxId }, opId.current),
+				toCreateInput({ ...state, box: boxId }, opId.current, isos),
 			);
 			setJob({ jobId, name: state.name, startAfter: state.startAfter });
 		} catch (error) {
@@ -535,6 +539,7 @@ function WizardForm({
 							onChange={patch}
 							isos={isos}
 							machines={machines}
+							boxes={twoBoxes ? boxList : undefined}
 						/>
 					) : null}
 					{current === "os" ? (

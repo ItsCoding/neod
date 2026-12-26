@@ -1,7 +1,12 @@
-import type { IsoImage, Machine } from "@neo/shared";
+import type { BoxId, BoxView, IsoImage, Machine } from "@neo/shared";
 import { Banner } from "@/components/ui/banner";
 import { Field, RadioCards, Select } from "@/components/ui/fields";
-import type { Source, WizardState } from "@/features/machines/wizard/state";
+import { boxOfImage } from "@/features/machines/library/image-boxes";
+import {
+	isUsable,
+	type Source,
+	type WizardState,
+} from "@/features/machines/wizard/state";
 
 export const SOURCES: {
 	value: Source;
@@ -41,7 +46,35 @@ type Props = {
 	onChange: (patch: Partial<WizardState>) => void;
 	isos: readonly IsoImage[];
 	machines: readonly Machine[];
+	/** Every box, only with a second one: each image then says where it lies. */
+	boxes?: readonly BoxView[];
 };
+
+/** One option per image name, whichever boxes hold it; a half copy is not offered. */
+function imageOptions(
+	images: readonly IsoImage[],
+	boxes: readonly BoxView[] | undefined,
+): { value: string; label: string }[] {
+	const usable = images.filter(isUsable);
+	return [...new Set(usable.map((i) => i.name))].map((name) => {
+		if (!boxes) return { value: name, label: name };
+		const holding = usable
+			.filter((i) => i.name === name && i.pool === "neo-iso")
+			.map((i) => boxOfImage(i));
+		const where = boxes
+			.filter((b) => holding.includes(b.id as BoxId))
+			.map((b) => b.name);
+		// files of one name need not be one file: the machine's own box then decides which one it gets
+		const sizes = new Set(
+			usable.filter((i) => i.name === name).map((i) => i.sizeBytes),
+		);
+		const differ = sizes.size > 1 ? " · different files" : "";
+		return {
+			value: name,
+			label: `${name} · ${where.length ? where.join(", ") : "NAS"}${differ}`,
+		};
+	});
+}
 
 /** Step 1: where the machine comes from. Switching the source picks that source's default image or machine. */
 export function StepSource({
@@ -50,9 +83,16 @@ export function StepSource({
 	onChange,
 	isos,
 	machines,
+	boxes,
 }: Props) {
-	const installers = isos.filter((i) => i.kind === "installer");
-	const disks = isos.filter((i) => i.kind === "disk-image");
+	const installers = imageOptions(
+		isos.filter((i) => i.kind === "installer"),
+		boxes,
+	);
+	const disks = imageOptions(
+		isos.filter((i) => i.kind === "disk-image"),
+		boxes,
+	);
 	return (
 		<div className="stack-16">
 			<div className="mch-src">
@@ -75,10 +115,7 @@ export function StepSource({
 							id="wiz-image"
 							value={state.image ?? ""}
 							onChange={(event) => onChange({ image: event.target.value })}
-							options={installers.map((i) => ({
-								value: i.name,
-								label: i.name,
-							}))}
+							options={installers}
 						/>
 					) : (
 						<Banner kind="warn">
@@ -107,7 +144,7 @@ export function StepSource({
 							id="wiz-import"
 							value={state.image ?? ""}
 							onChange={(event) => onChange({ image: event.target.value })}
-							options={disks.map((i) => ({ value: i.name, label: i.name }))}
+							options={disks}
 						/>
 					) : (
 						<Banner kind="warn">

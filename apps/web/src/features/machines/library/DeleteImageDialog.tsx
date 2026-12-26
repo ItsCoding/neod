@@ -14,9 +14,12 @@ import { trpcClient } from "@/lib/trpc";
  */
 export function DeleteImageDialog({
 	image,
+	boxName,
 	onClose,
 }: {
 	image: IsoImage;
+	/** The box whose library holds the file, said only with a second box. */
+	boxName?: string;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -30,6 +33,7 @@ export function DeleteImageDialog({
 			await trpcClient.iso.delete.mutate({
 				name: image.name,
 				pool: image.pool,
+				...(image.box ? { box: image.box } : {}),
 			});
 			await queryClient.invalidateQueries({ queryKey: isoListKey });
 			onClose();
@@ -46,7 +50,7 @@ export function DeleteImageDialog({
 				if (!open) onClose();
 			}}
 			title={`Delete ${image.name}?`}
-			subtitle="The file is removed from the library. This cannot be undone."
+			subtitle={`The file is removed from the library${boxName ? ` of ${boxName}` : ""}. This cannot be undone.`}
 			icon="trash"
 			tone="bad"
 			footer={

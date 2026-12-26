@@ -1,12 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 import { Dialog } from "@/components/ui/dialog";
+import { Field, Select } from "@/components/ui/fields";
 import { Tabs } from "@/components/ui/tabs";
 import { useFeatureIds } from "@/features/machines/detail/queries";
 import { NasPanel } from "@/features/machines/library/NasPanel";
 import { UploadPanel } from "@/features/machines/library/UploadPanel";
 import { UrlPanel } from "@/features/machines/library/UrlPanel";
 import { isoListKey } from "@/features/machines/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 
 type Source = "upload" | "url" | "nas";
 
@@ -18,6 +20,16 @@ export function AddImageDialog({ onClose }: { onClose: () => void }) {
 	const queryClient = useQueryClient();
 	const features = useFeatureIds().data ?? [];
 	const [source, setSource] = useState<Source>("upload");
+	const boxes = useMachineBoxes();
+	const [picked, setBox] = useState("local");
+	// only a box that answers takes a file
+	const takers = boxes.boxes.filter(
+		(b) => b.id === "local" || b.link === "online",
+	);
+	const box =
+		picked !== "local" && takers.some((b) => b.id === picked)
+			? picked
+			: undefined;
 	const done = useCallback(() => {
 		void queryClient.invalidateQueries({ queryKey: isoListKey });
 		onClose();
@@ -52,8 +64,24 @@ export function AddImageDialog({ onClose }: { onClose: () => void }) {
 						label="Where the image comes from"
 					/>
 				) : null}
-				{shown === "upload" ? <UploadPanel onDone={done} /> : null}
-				{shown === "url" ? <UrlPanel onDone={done} /> : null}
+				{boxes.multi && shown !== "nas" ? (
+					<Field label="Add to" htmlFor="add-image-box">
+						<Select
+							id="add-image-box"
+							value={box ?? "local"}
+							onChange={(event) => setBox(event.target.value)}
+							options={takers.map((b) => ({ value: b.id, label: b.name }))}
+						/>
+					</Field>
+				) : null}
+				{boxes.multi && shown === "nas" ? (
+					<p className="dim t12">
+						An image on the NAS is copied to another box when a machine there
+						needs it.
+					</p>
+				) : null}
+				{shown === "upload" ? <UploadPanel box={box} onDone={done} /> : null}
+				{shown === "url" ? <UrlPanel box={box} onDone={done} /> : null}
 				{shown === "nas" ? <NasPanel onDone={done} /> : null}
 			</div>
 		</Dialog>

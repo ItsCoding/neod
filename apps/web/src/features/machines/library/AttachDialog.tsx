@@ -7,6 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { messageOf } from "@/features/machines/detail/queries";
+import { boxOfImage } from "@/features/machines/library/image-boxes";
 import { isoListKey } from "@/features/machines/queries";
 import { useMachines } from "@/features/machines/useMachines";
 import { trpcClient } from "@/lib/trpc";
@@ -19,10 +20,14 @@ export function AttachDialog({
 	image: IsoImage;
 	onClose: () => void;
 }) {
-	const { machines } = useMachines();
+	const all = useMachines().machines;
+	// a drive reads from the library of its own box
+	const machines = all.filter((m) => m.box === boxOfImage(image));
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const [machine, setMachine] = useState(machines[0]?.name ?? "");
+	const [picked, setMachine] = useState("");
+	// the list can arrive after the dialog opened: without a choice the first one is meant
+	const machine = picked || (machines[0]?.name ?? "");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -71,7 +76,9 @@ export function AttachDialog({
 				{error ? <Banner kind="error">{error}</Banner> : null}
 				{machines.length === 0 ? (
 					<Banner kind="info">
-						There are no machines yet. Create one from this image instead.
+						{all.length === 0
+							? "There are no machines yet. Create one from this image instead."
+							: "No machine is on the box of this image. Create one from this image instead."}
 					</Banner>
 				) : (
 					<Field

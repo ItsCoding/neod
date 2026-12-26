@@ -60,6 +60,8 @@ export function CreateProgress({ jobId, name, onSucceeded, onBack }: Props) {
 	const steps = job?.steps ?? [];
 	const done = steps.filter((step) => step.state === "done").length;
 	const now = steps.find((step) => step.state === "running");
+	// a long step (the copy of an image) says how far it is
+	const within = now && job?.progress != null ? job.progress : null;
 
 	return (
 		<div className="mch-creating">
@@ -76,13 +78,16 @@ export function CreateProgress({ jobId, name, onSucceeded, onBack }: Props) {
 					<Progress
 						thin
 						ariaLabel="Creating the machine"
-						value={done}
+						value={done + (within ?? 0) / 100}
 						max={Math.max(steps.length, 1)}
 						indeterminate={steps.length === 0}
 					/>
 					<p className="mch-step-now" role="status">
 						{now ? `${now.label}…` : steps.length ? "Almost done…" : "Queued…"}
 					</p>
+					{within !== null && job?.message ? (
+						<p className="dim t12">{job.message}</p>
+					) : null}
 				</div>
 			)}
 			{steps.length ? (

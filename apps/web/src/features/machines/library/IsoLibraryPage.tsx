@@ -16,7 +16,15 @@ import { formatBytes, formatDateTime } from "@/features/machines/format";
 import { AddImageDialog } from "@/features/machines/library/AddImageDialog";
 import { AttachDialog } from "@/features/machines/library/AttachDialog";
 import { DeleteImageDialog } from "@/features/machines/library/DeleteImageDialog";
-import { useIsoList } from "@/features/machines/queries";
+import {
+	boxOfImage,
+	copyNote,
+	imageKey,
+	isWhole,
+} from "@/features/machines/library/image-boxes";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import { useIsoList, useUnreadLibraries } from "@/features/machines/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useHostInfo } from "@/lib/host";
 
@@ -64,6 +72,17 @@ function UsedBy({ image }: { image: IsoImage }) {
 /** The ISO library: the images in `neo-iso`, with what uses them, and the actions per image. */
 export function IsoLibraryPage() {
 	const isos = useIsoList();
+	const boxes = useMachineBoxes();
+	const boxName = (i: IsoImage): string | undefined =>
+		boxes.multi ? boxes.byId.get(boxOfImage(i))?.name : undefined;
+	// an added box that cannot be asked, or whose library cannot be read, has no images in the list: the page says so instead
+	// of looking complete
+	const others = boxes.multi ? boxes.boxes.filter((b) => b.id !== "local") : [];
+	const away = others.filter((b) => b.link !== "online");
+	const unread = useUnreadLibraries(
+		others.filter((b) => b.link === "online").map((b) => b.id),
+	);
+	const failed = others.filter((b) => unread.has(b.id));
 	const host = useHostInfo();
 	const timeZone = host.data?.timeZone;
 	const [adding, setAdding] = useState(false);
@@ -89,10 +108,25 @@ export function IsoLibraryPage() {
 				<div className="cell-name">
 					<Tile icon={KIND_ICON[i.kind]} />
 					<div className="name-2">
-						<b className="mono">{i.name}</b>
-						<span>
-							{KIND_NAME[i.kind]}
-							{nasNote(i)}
+						<b className="mono" title={i.name}>
+							{i.name}
+						</b>
+						{/* the box beside the kind, not a column of its own: the table is narrow in a window */}
+						<span className="mch-libsub">
+							<span>
+								{KIND_NAME[i.kind]}
+								{nasNote(i)}
+								{copyNote(i)}
+							</span>
+							{boxes.multi ? (
+								<>
+									<span aria-hidden="true">·</span>
+									<MachineBoxChip
+										machine={{ box: boxOfImage(i) }}
+										boxes={boxes}
+									/>
+								</>
+							) : null}
 						</span>
 					</div>
 				</div>
@@ -181,13 +215,59 @@ export function IsoLibraryPage() {
 				/>
 			) : null}
 
-			<Card title="Library" subtitle={`${images.length} images in neo-iso`}>
+			{away.length > 0 || failed.length > 0 ? (
+				<div className="mb16">
+					<Banner kind="info">
+						{[
+							...away.map((b) =>
+								b.link === "offline"
+									? `${b.name} is offline.`
+									: `${b.name} cannot be asked right now.`,
+							),
+							...failed.map(
+								(b) => `The library of ${b.name} could not be read.`,
+							),
+						].join(" ")}{" "}
+						{away.length + failed.length === 1 ? "Its" : "Their"} images are not
+						shown.
+					</Banner>
+				</div>
+			) : null}
+
+			<Card
+				title="Library"
+				subtitle={
+					boxes.multi
+						? `${images.length} images on your boxes`
+						: `${images.length} images in neo-iso`
+				}
+			>
 				<div className="row between wrap-f g12">
 					<span className="row g8">
 						<Icon name="cd" />
 						<b className="mono">{formatBytes(total)}</b>
 						<span className="dim">used by the library</span>
 					</span>
+					{boxes.multi ? (
+						<span className="row g12 wrap-f">
+							{boxes.boxes
+								.filter(
+									(b) =>
+										b.id === "local" ||
+										(b.link === "online" && !unread.has(b.id)),
+								)
+								.map((b) => (
+									<span key={b.id} className="dim t12">
+										{b.name}{" "}
+										{formatBytes(
+											images
+												.filter((i) => boxOfImage(i) === b.id)
+												.reduce((sum, i) => sum + i.sizeBytes, 0),
+										)}
+									</span>
+								))}
+						</span>
+					) : null}
 				</div>
 				{kinds.length ? (
 					<div className="mt16">
@@ -242,10 +322,10 @@ export function IsoLibraryPage() {
 						<ResponsiveTable
 							columns={columns}
 							rows={images}
-							rowKey={(i) => `${i.pool}/${i.name}`}
-							// Files on the NAS are removed on the NAS.
+							rowKey={imageKey}
+							// Files on the NAS are removed on the NAS; a file that is still being copied is nobody's to remove.
 							menu={(i) =>
-								isNasPool(i.pool)
+								isNasPool(i.pool) || i.copying
 									? []
 									: [
 											{
@@ -257,11 +337,12 @@ export function IsoLibraryPage() {
 										]
 							}
 							quick={(i) =>
-								isNasPool(i.pool) ? (
+								!isWhole(i) ? null : isNasPool(i.pool) ? (
 									i.kind === "disk-image" ? null : (
 										<Button
 											size="sm"
 											icon="cd"
+											title="Attach"
 											disabled={i.unavailable}
 											onClick={() => setAttaching(i)}
 										>
@@ -269,23 +350,33 @@ export function IsoLibraryPage() {
 										</Button>
 									)
 								) : i.kind === "disk-image" ? (
-									<Button size="sm" icon="plus" asChild>
+									<Button size="sm" icon="plus" title="Create machine" asChild>
 										<NavLink
 											href={`/machines/new?source=import&image=${encodeURIComponent(i.name)}`}
 										>
-											Create machine
+											<span>Create machine</span>
 										</NavLink>
 									</Button>
 								) : (
 									<>
-										<Button size="sm" icon="cd" onClick={() => setAttaching(i)}>
+										<Button
+											size="sm"
+											icon="cd"
+											title="Attach"
+											onClick={() => setAttaching(i)}
+										>
 											Attach
 										</Button>
-										<Button size="sm" icon="plus" asChild>
+										<Button
+											size="sm"
+											icon="plus"
+											title="Create machine"
+											asChild
+										>
 											<NavLink
 												href={`/machines/new?source=iso&image=${encodeURIComponent(i.name)}`}
 											>
-												Create machine
+												<span>Create machine</span>
 											</NavLink>
 										</Button>
 									</>
@@ -294,7 +385,7 @@ export function IsoLibraryPage() {
 							lead={(i) => <Tile icon={KIND_ICON[i.kind]} />}
 							title={(i) => <span className="mono">{i.name}</span>}
 							sub={(i) =>
-								`${KIND_NAME[i.kind]} · ${formatBytes(i.sizeBytes)}${nasNote(i)}`
+								`${boxName(i) ? `${boxName(i)} · ` : ""}${KIND_NAME[i.kind]} · ${formatBytes(i.sizeBytes)}${nasNote(i)}${copyNote(i)}`
 							}
 						/>
 					</div>
@@ -306,7 +397,11 @@ export function IsoLibraryPage() {
 				<AttachDialog image={attaching} onClose={() => setAttaching(null)} />
 			) : null}
 			{deleting ? (
-				<DeleteImageDialog image={deleting} onClose={() => setDeleting(null)} />
+				<DeleteImageDialog
+					image={deleting}
+					boxName={boxName(deleting)}
+					onClose={() => setDeleting(null)}
+				/>
 			) : null}
 		</>
 	);

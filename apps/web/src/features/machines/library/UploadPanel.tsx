@@ -20,7 +20,14 @@ export function suggestIsoName(fileName: string): string {
 }
 
 /** The file picker, the name and the progress of one upload. Follows the copy job once the upload is finished. */
-export function UploadPanel({ onDone }: { onDone: () => void }) {
+export function UploadPanel({
+	box,
+	onDone,
+}: {
+	/** The box whose library the file goes into; none means this server. */
+	box?: string;
+	onDone: () => void;
+}) {
 	const upload = useChunkedUpload();
 	const [file, setFile] = useState<File | null>(null);
 	const [name, setName] = useState("");
@@ -144,7 +151,7 @@ export function UploadPanel({ onDone }: { onDone: () => void }) {
 						disabled={
 							!file || Boolean(nameProblem) || !name || state === "done"
 						}
-						onClick={() => file && void upload.start(file, name)}
+						onClick={() => file && void upload.start(file, name, box)}
 					>
 						{state === "failed" ? "Resume upload" : "Start upload"}
 					</Button>

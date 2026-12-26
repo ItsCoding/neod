@@ -2792,15 +2792,29 @@
 		display: none;
 	}
 }
-/* The library table: the date folds away, the used-by column narrows, before the table needs a scroll bar. */
+/* A row of the library has two lines, the name and what and where it is: it gets room above and below, and a long name ends
+   in an ellipsis (its title says it whole) instead of breaking the row. */
+.mch-lib .tbl td {
+	padding-block: 8px;
+}
+.mch-lib .tbl td:first-child {
+	width: 100%;
+	max-width: 0;
+}
+.mch-libsub {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.mch-libsub .bx-chip {
+	flex: none;
+}
+/* The library table: the date folds away, the used-by column narrows and the row's buttons lose their words (still read
+   out; the title shows them) to leave the name its room, before the table needs a scroll bar. */
 @container app (min-width: 640px) and (max-width: 1171.98px) {
 	.mch-lib .tbl th:nth-child(3),
 	.mch-lib .tbl td:nth-child(3) {
 		display: none;
-	}
-	.mch-lib .tbl .name-2 b.mono {
-		white-space: normal;
-		overflow-wrap: anywhere;
 	}
 	.mch-lib .tbl th,
 	.mch-lib .tbl td {
@@ -2811,6 +2825,18 @@
 	}
 	.mch-lib .tbl th:nth-child(4) {
 		width: 150px !important;
+	}
+	.mch-lib .tbl .cell-actions .btn-sm:has(> span) {
+		width: 28px;
+		padding: 0;
+	}
+	.mch-lib .tbl .cell-actions .btn-sm > span {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 }
 .mch-kbd {

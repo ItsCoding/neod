@@ -315,6 +315,32 @@ describe("NewMachineWizard", () => {
 		expect(router.state.location.pathname).toBe("/machines/debian-01/console");
 	});
 
+	it("shows how far a long step is, such as the copy of an image", async () => {
+		renderWizard("/machines/new");
+		const user = await next(5);
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(jobObserver).toBeDefined());
+
+		await act(async () => {
+			jobObserver?.onData({
+				...job("running", [
+					{ label: "Copy the image to box-2", state: "running" },
+					{ label: "Creating the disk", state: "pending" },
+				]),
+				progress: 40,
+				message: "Copying debian.iso: 2.4 GB of 6 GB",
+			});
+		});
+		expect(
+			await screen.findByText("Copying debian.iso: 2.4 GB of 6 GB"),
+		).toBeTruthy();
+		expect(
+			screen
+				.getByRole("progressbar", { name: "Creating the machine" })
+				.getAttribute("aria-valuenow"),
+		).toBe("20");
+	});
+
 	it("a CONFLICT for the name returns to the Hardware step with the message", async () => {
 		mocks.create.mockRejectedValue(
 			trpcError("A machine called debian-01 already exists.", "CONFLICT"),
@@ -576,19 +602,95 @@ describe("NewMachineWizard with a second box: what it cannot know (fix round 1)"
 		expect(within(group).getAllByText(/Fits\./)).toHaveLength(1);
 	});
 
-	it("says 'No image.' when box 2's library lacks the image, and Next waits for another box", async () => {
+	it("says the image is copied first when only this server has it, and sends where it is", async () => {
 		mocks.isoList.mockImplementation(async (input?: { box?: string }) =>
 			input?.box === SECOND.id ? [] : ISO_IMAGES,
 		);
 		renderWizard("/machines/new");
 		const { user, group } = await where();
-		expect(await within(group).findByText("No image.")).toBeTruthy();
+		expect(
+			await within(group).findByText(
+				/debian-13\.1\.0-amd64-netinst\.iso is copied from neo-host first/,
+			),
+		).toBeTruthy();
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			box: SECOND.id,
+			source: {
+				kind: "iso",
+				image: { pool: "neo-iso", volume: "debian-13.1.0-amd64-netinst.iso" },
+				from: "local",
+			},
+		});
+	});
+
+	it("says 'No image.' when no box has the image, and Next waits", async () => {
+		mocks.isoList.mockImplementation(async (input?: { box?: string }) =>
+			input?.box === SECOND.id ? [] : ISO_IMAGES,
+		);
+		renderWizard("/machines/new?image=gone.iso");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText("No image.")).toHaveLength(2),
+		);
 		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
 		expect(
 			screen
 				.getByRole("button", { name: "Next" })
 				.getAttribute("aria-disabled"),
 		).toBe("true");
+	});
+
+	it("offers the images of every box, names where each one is, and leaves out a half copy", async () => {
+		const there = { ...ISO_IMAGES[1], name: "there.iso", box: SECOND.id };
+		const half = {
+			...ISO_IMAGES[1],
+			name: "half.iso",
+			box: SECOND.id,
+			incomplete: true,
+		};
+		mocks.isoList.mockResolvedValue([...ISO_IMAGES, there, half]);
+		renderWizard("/machines/new");
+		const select = await screen.findByRole("combobox", {
+			name: "Installation image",
+		});
+		await waitFor(() =>
+			expect(
+				within(select)
+					.getAllByRole("option")
+					.map((o) => o.textContent),
+			).toEqual([
+				"Win11_24H2_English_x64.iso · neo-host",
+				"debian-13.1.0-amd64-netinst.iso · neo-host",
+				"there.iso · box-2",
+			]),
+		);
+	});
+
+	it("says when two boxes hold different files under one name", async () => {
+		const other = { ...ISO_IMAGES[1], box: SECOND.id, sizeBytes: 12345 };
+		const same = { ...ISO_IMAGES[0], box: SECOND.id };
+		mocks.isoList.mockResolvedValue([...ISO_IMAGES, other, same]);
+		renderWizard("/machines/new");
+		const select = await screen.findByRole("combobox", {
+			name: "Installation image",
+		});
+		await waitFor(() =>
+			expect(
+				within(select)
+					.getAllByRole("option")
+					.map((o) => o.textContent),
+			).toEqual([
+				"Win11_24H2_English_x64.iso · neo-host, box-2",
+				"debian-13.1.0-amd64-netinst.iso · neo-host, box-2 · different files",
+			]),
+		);
 	});
 
 	it("holds Next when the picked box is removed while the wizard is open", async () => {
