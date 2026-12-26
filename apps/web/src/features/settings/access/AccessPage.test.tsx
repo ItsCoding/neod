@@ -187,6 +187,17 @@ describe("Settings > Network access", () => {
 		expect(cell("hostTerminal", "tailscale").value).toBe("full");
 	});
 
+	it("says what view leaves to full access, and that Files goes by its own level", async () => {
+		serve("tailscale", { policy: stored() });
+		renderPage();
+		expect(await screen.findByText(/^View only is for looking/)).toBeTruthy();
+		expect(
+			screen.getByText(
+				/^Files goes by its own level\..*folders of stacks, disk images and shares/,
+			),
+		).toBeTruthy();
+	});
+
 	it("offers three levels in words and names the apps as the server does", async () => {
 		renderPage();
 		await screen.findByText("This browser counts as LAN (192.168.1.5)");
