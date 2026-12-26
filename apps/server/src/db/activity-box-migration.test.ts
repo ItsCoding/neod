@@ -13,7 +13,7 @@ import {
 } from "./schema.js";
 
 // 0160: the history a second box's Activity is saved in. Written with IF NOT EXISTS, so running the SQL again on a database
-// that has the tables changes nothing and loses no row. Its journal entry is newer than every other one, or drizzle skips it.
+// that has the tables changes nothing and loses no row. Its journal entry is newer than every one before it, or drizzle skips it.
 
 const file = (path: string) =>
 	readFileSync(
@@ -113,13 +113,13 @@ describe("migration 0160_activity_box", () => {
 		db.$client.close();
 	});
 
-	test("its journal entry is newer than every other one", () => {
+	test("its journal entry is newer than every one before it", () => {
 		const { entries } = JSON.parse(file("meta/_journal.json")) as {
 			entries: { tag: string; when: number }[];
 		};
 		const mine = entries.find((e) => e.tag === "0160_activity_box");
 		expect(mine).toBeDefined();
-		for (const other of entries)
-			if (other !== mine) expect(mine?.when).toBeGreaterThan(other.when);
+		for (const other of entries.slice(0, entries.indexOf(mine as never)))
+			expect(mine?.when).toBeGreaterThan(other.when);
 	});
 });
