@@ -16,10 +16,13 @@ import { Badge } from "@/components/ui/badge";
 import { RightClickMenu } from "@/components/ui/context-menu";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
+import { useAccess } from "@/features/access/useAccess";
 import { trpcClient } from "@/lib/trpc";
+import { useWindowVisible } from "@/lib/window";
 import { AnswerBadge } from "./AnswerTag";
 import { answerText } from "./answer-words";
 import { type GroupState, groupAnswer, type SessionGroup } from "./groups";
+import { appOfTarget } from "./new-session";
 import {
 	type ClaudeSays,
 	detailOf,
@@ -94,25 +97,43 @@ function placeNote(
 }
 
 /**
- * What Claude Code says of each session it can run in (host, machine, saved server): the same look, shared, that the
- * session's own screen takes every 15 seconds.
+ * What Claude Code says of each session it can run in (host, machine, saved server), every 15 seconds while the screen
+ * is on show. A network that may not use a shell there asks nothing: the server would refuse and audit each call.
  */
 function useClaudeStates(
 	sessions: readonly TerminalSession[],
 	targets: readonly TerminalTarget[] | undefined,
 ): Map<string, ClaudeSays> {
+	const levels = useAccess()?.levels;
+	const visible = useWindowVisible();
+	const mayShell = (id: string) => {
+		const level =
+			levels?.[
+				appOfTarget(
+					id,
+					targets?.find((t) => t.id === id),
+				)
+			];
+		// undefined where the server could not say: it decides
+		return level === undefined || level === "full";
+	};
 	const asked = sessions.filter(
 		(s) =>
 			!s.kept &&
 			(s.target === "host" ||
 				isServerTarget(s.target) ||
-				targets?.find((t) => t.id === s.target)?.kind === "vm"),
+				targets?.find((t) => t.id === s.target)?.kind === "vm") &&
+			mayShell(s.target),
 	);
 	const answers = useQueries({
 		queries: asked.map((s) => ({
 			queryKey: ["terminal", "claude", "probe", s.id],
 			queryFn: () => trpcClient.terminal.claude.probe.query({ id: s.id }),
 			retry: false,
+			// rests while the window is minimized or the tab hidden, and looks at once when it is back
+			enabled: visible,
+			staleTime: 0,
+			refetchOnWindowFocus: "always" as const,
 			refetchInterval: 15_000,
 		})),
 	});

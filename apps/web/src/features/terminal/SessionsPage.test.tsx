@@ -3,7 +3,11 @@ import {
 	DEFAULT_TERMINAL_SETTINGS,
 	refusalMessage,
 } from "@neo/shared";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import {
 	createMemoryHistory,
 	createRootRoute,
@@ -20,7 +24,8 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { type ReactNode, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { AccessProvider } from "@/features/access/useAccess";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
@@ -131,22 +136,59 @@ const HOST = { id: "host", label: "neo-host (host)", kind: "host" as const };
 type Observer<T> = { onData: (value: T) => void };
 let pushObserver: Observer<unknown> | undefined;
 
+/** The desktop window the page is in, for the tests of a minimized one. */
+const FRAME: WindowApi = {
+	id: "w1",
+	key: "terminal",
+	focused: true,
+	close: () => {},
+	setTitle: () => {},
+	setBadge: () => {},
+	setChromeless: () => {},
+	setKeyboardCapture: () => {},
+	setCloseGuard: () => {},
+	registerCloseGuard: () => () => {},
+	toggleFullscreen: () => {},
+};
+let setMinimized: (minimized: boolean) => void = () => {};
+function InFrame({ start, children }: { start: boolean; children: ReactNode }) {
+	const [minimized, set] = useState(start);
+	setMinimized = (next) => act(() => set(next));
+	return (
+		<WindowContext.Provider value={{ window: FRAME, visible: !minimized }}>
+			{children}
+		</WindowContext.Provider>
+	);
+}
+
 function renderPage({
 	newSession = false,
 	initialTarget,
 	access = false,
+	minimized,
+	staleTime,
 }: {
 	newSession?: boolean;
 	initialTarget?: string;
 	/** Inside the network access provider (the policy). */
 	access?: boolean;
+	/** In a desktop window, minimized or not at the start. */
+	minimized?: boolean;
+	/** The app keeps an answer this long; the tests otherwise not at all. */
+	staleTime?: number;
 } = {}) {
-	const page = (
+	const content = (
 		<>
 			<SessionsPage newSession={newSession} initialTarget={initialTarget} />
 			<TakeoverToast />
 		</>
 	);
+	const page =
+		minimized === undefined ? (
+			content
+		) : (
+			<InFrame start={minimized}>{content}</InFrame>
+		);
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
@@ -159,7 +201,9 @@ function renderPage({
 		history: createMemoryHistory({ initialEntries: ["/terminal/sessions"] }),
 	});
 	const queryClient = new QueryClient({
-		defaultOptions: { queries: { retry: false } },
+		defaultOptions: {
+			queries: { retry: false, ...(staleTime ? { staleTime } : {}) },
+		},
 	});
 	render(
 		<QueryClientProvider client={queryClient}>
@@ -912,10 +956,19 @@ describe("new session dialog", () => {
 		const dialog = await screen.findByRole("dialog", {
 			name: "New terminal session",
 		});
+		// the link's place cannot be used: no other one is taken in its stead
+		await within(dialog).findByText(
+			"That place is not available. Pick another one.",
+		);
+		expect(
+			(
+				within(dialog).getByRole("button", {
+					name: "Create session",
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
 		await userEvent.click(
-			await within(dialog).findByRole("button", {
-				name: /^Where: neo-host \(host\)/,
-			}),
+			within(dialog).getByRole("button", { name: /^Where: Choose a place/ }),
 		);
 		// a stopped machine leads to its page instead of being chosen
 		const machine = screen.getByRole("option", { name: /^dev-box/ });
@@ -1115,6 +1168,85 @@ function renderHosted({
 
 const titleBar = () => within(screen.getByTestId("title-bar"));
 const vsCodeTile = () => screen.getByRole("button", { name: /VS Code/ });
+
+describe("the look for Claude Code on the start screen", () => {
+	const VM = {
+		id: "dev-box",
+		label: "dev-box",
+		kind: "vm" as const,
+		state: "available",
+	};
+	const THERE = session({
+		id: "vmsess0001",
+		name: "there",
+		target: "dev-box",
+	});
+	const asked = () => mocks.probe.mock.calls.map((call) => call[0].id);
+	const levels = (hostTerminal: string, shells: string) =>
+		mocks.accessMine.mockResolvedValue({
+			network: "lan",
+			ip: "192.168.1.5",
+			levels: { hostTerminal, shells },
+			totpEnrolled: false,
+		});
+
+	beforeEach(() => {
+		mocks.targets.mockResolvedValue([HOST, VM]);
+		mocks.list.mockResolvedValue([HERE, THERE]);
+	});
+	afterEach(() => {
+		focusManager.setFocused(undefined);
+		vi.useRealTimers();
+	});
+
+	it.each([
+		["may only look", "view"],
+		["are hidden", "hidden"],
+	])("asks nothing where shells %s on this network", async (_, level) => {
+		levels(level, level);
+		renderPage({ access: true });
+		await screen.findByText("there");
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(mocks.probe).not.toHaveBeenCalled();
+	});
+
+	it("asks only about the places this network may use a shell on", async () => {
+		levels("view", "full");
+		renderPage({ access: true });
+		await waitFor(() => expect(asked()).toContain(THERE.id));
+		expect(asked()).not.toContain(HERE.id);
+	});
+
+	it("rests while the Terminal window is minimized, and looks once when it is back", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		renderPage({ minimized: true, staleTime: 30_000 });
+		await screen.findByText("there");
+		await act(() => vi.advanceTimersByTimeAsync(40_000));
+		expect(mocks.probe).not.toHaveBeenCalled();
+
+		setMinimized(false);
+		await waitFor(() => expect(asked()).toEqual([HERE.id, THERE.id]));
+
+		setMinimized(true);
+		await act(() => vi.advanceTimersByTimeAsync(20_000));
+		expect(asked()).toHaveLength(2);
+		// back before the answer is old: still one look at once
+		setMinimized(false);
+		await waitFor(() => expect(asked()).toHaveLength(4));
+	});
+
+	it("rests while the browser tab is hidden, and looks once when it is back", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		renderPage({ staleTime: 30_000 });
+		await waitFor(() => expect(asked()).toHaveLength(2));
+
+		act(() => focusManager.setFocused(false));
+		await act(() => vi.advanceTimersByTimeAsync(20_000));
+		expect(asked()).toHaveLength(2);
+		act(() => focusManager.setFocused(true));
+		await waitFor(() => expect(asked()).toHaveLength(4));
+	});
+});
 
 describe("the welcome screen in the native Terminal app", () => {
 	// The start screen holds the window's tabs too: closing the window from there asks about them.
