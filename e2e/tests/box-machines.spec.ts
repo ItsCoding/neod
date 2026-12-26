@@ -88,6 +88,7 @@ test("a new terminal session leads to setting up access for a machine of the oth
 }) => {
 	await firstRunSetup(page, server);
 	await gotoApp(page, "/terminal/new");
+	await page.getByRole("button", { name: /^Where:/ }).click();
 	await page
 		.getByRole("link", { name: "Set up terminal access for media-server" })
 		.click();

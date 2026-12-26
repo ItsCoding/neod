@@ -28,6 +28,8 @@ import { AssistantNeeds } from "@/features/assistant/DockBadge";
 import { MaintenanceBadge } from "@/features/maintenance/DockBadge";
 import { appKeyOf } from "@/features/native/nav-model";
 import { useRecentApps } from "@/features/native/recents";
+import { hasTerminalCommand } from "@/features/terminal/commands";
+import { windowNameOf } from "@/features/terminal/windows";
 import { isUnencryptedRemote } from "@/lib/connection";
 import { OpenServiceProvider } from "@/lib/open-service";
 import { useShellEvent } from "@/lib/shell-events";
@@ -726,6 +728,20 @@ function Desktop({
 		accepts: (action) => {
 			// Taken, so that the browser does not act on it either.
 			if (heldBack(action)) return true;
+			// The Terminal's tab keys: only its front window, and not over an open dialog or menu there.
+			if (action.type === "terminal") {
+				const current = focusedWindow(store.getState());
+				return (
+					current?.app === "terminal" &&
+					hasTerminalCommand(windowNameOf(current.key), action.command) &&
+					![
+						...document.querySelectorAll("[role='dialog'], [role='menu']"),
+					].some((found) => {
+						const win = found.closest("[data-wm-id]");
+						return !win || win.getAttribute("data-wm-id") === current.id;
+					})
+				);
+			}
 			if (action.type === "desk") return store.getState().desks.length > 1;
 			if (action.type === "overview")
 				return action.open || controller.overview.get();

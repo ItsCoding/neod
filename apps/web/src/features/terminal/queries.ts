@@ -6,7 +6,8 @@ import {
 } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect } from "react";
-import { neoCode } from "@/lib/errors";
+import { useToast } from "@/components/ui/toast";
+import { errorText, neoCode } from "@/lib/errors";
 import { useOptimisticMutation } from "@/lib/mutations";
 import { meQueryKey } from "@/lib/session";
 import { useSharedSubscription } from "@/lib/shared-subscription";
@@ -14,7 +15,7 @@ import { trpcClient } from "@/lib/trpc";
 
 export const sessionsKey = ["terminal", "sessions"] as const;
 export const targetsKey = ["terminal", "targets"] as const;
-const settingsKey = ["terminal", "settings"] as const;
+export const settingsKey = ["terminal", "settings"] as const;
 
 /** `terminal.sessions.list`, kept current by the `watch` subscription (it yields the full list on every change). */
 export function useSessionList() {
@@ -84,4 +85,35 @@ export function useTerminalSettings() {
 		[mutate, queryClient],
 	);
 	return { settings: query.data ?? DEFAULT_TERMINAL_SETTINGS, update };
+}
+
+/**
+ * Renames or removes one quick start by its id. The server changes that one in the list it holds: a page that read the
+ * list before another device added to it must not write its own copy back.
+ */
+export function useQuickStartChanges() {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const change = (call: Promise<TerminalSettings>) =>
+		call.then(
+			(saved) => queryClient.setQueryData(settingsKey, saved),
+			(error: unknown) => {
+				toast(errorText(error, "The request failed."), {
+					kind: "error",
+					sub: "The quick start was not changed.",
+				});
+				// it may be gone: read what there is
+				void queryClient.invalidateQueries({ queryKey: settingsKey });
+			},
+		);
+	return {
+		rename: (id: string, name: string) =>
+			void change(
+				trpcClient.terminal.settings.quickStarts.rename.mutate({ id, name }),
+			),
+		remove: (id: string) =>
+			void change(
+				trpcClient.terminal.settings.quickStarts.remove.mutate({ id }),
+			),
+	};
 }

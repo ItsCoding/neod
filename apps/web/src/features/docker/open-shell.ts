@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { useGo } from "@/components/shell/nav";
 import { useToast } from "@/components/ui/toast";
 import { messageOf } from "@/features/docker/useStacks";
+import { rememberTarget } from "@/features/terminal/new-session";
 import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 
@@ -28,6 +29,8 @@ export function useOpenShell() {
 					target: shellTargetOf(container.id),
 					name: container.name.slice(0, 60),
 				});
+				// "+" in the Terminal falls back to the target used last, from any entry point
+				rememberTarget(shellTargetOf(container.id));
 				go(`/terminal/${session.id}`);
 			} catch (error) {
 				toast(

@@ -414,6 +414,7 @@ describe("appOfProcedure", () => {
 			"terminal.targets.list",
 			"terminal.sessions.list",
 			"terminal.sessions.watch",
+			"terminal.sessions.gone",
 			"terminal.events",
 			"terminal.settings.get",
 		])

@@ -44,15 +44,37 @@ export const whereOf = (
 
 /** How often each session was taken off the list in this page (or is being taken off). */
 const forgets = new Map<string, number>();
+/** The sessions this page has taken off itself: its own message said so already. */
+const forgotten = new Set<string>();
+/** True once for a session taken off the list here. */
+export const takeForgottenHere = (id: string): boolean => forgotten.delete(id);
 
 /** Takes a running session off neod's list without ending it. Nothing is ended later either. */
 export const forgetSession = async (id: string): Promise<void> => {
 	const before = forgets.get(id) ?? 0;
 	forgets.set(id, before + 1);
+	forgotten.add(id);
 	try {
 		await trpcClient.terminal.sessions.remove.mutate({ id, forget: true });
 	} catch (error) {
 		forgets.set(id, before);
+		forgotten.delete(id);
+		throw error;
+	}
+};
+
+/** The sessions this page has ended itself: its own message said so already. */
+const ended = new Set<string>();
+/** True once for a session ended here. */
+export const takeEndedHere = (id: string): boolean => ended.delete(id);
+
+/** Ends a session. Marked before the call: the list may drop it before the answer is here. */
+export const endSession = async (id: string): Promise<void> => {
+	ended.add(id);
+	try {
+		await trpcClient.terminal.sessions.kill.mutate({ id });
+	} catch (error) {
+		ended.delete(id);
 		throw error;
 	}
 };
@@ -112,7 +134,7 @@ export function useCloseCalls() {
 			const still = turn.start();
 			const forgotten = watchForget(id);
 			try {
-				await trpcClient.terminal.sessions.kill.mutate({ id });
+				await endSession(id);
 			} catch (error) {
 				if (still()) failed(error);
 				else if (!forgotten())

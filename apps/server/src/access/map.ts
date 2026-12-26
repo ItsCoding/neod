@@ -186,9 +186,13 @@ function terminalProcedure(
 		case "terminal.targets.list":
 		case "terminal.sessions.list":
 		case "terminal.sessions.watch":
+		case "terminal.sessions.gone":
 		case "terminal.events":
 		case "terminal.settings.get":
 		case "terminal.settings.set":
+		case "terminal.settings.quickStarts.add":
+		case "terminal.settings.quickStarts.rename":
+		case "terminal.settings.quickStarts.remove":
 			return BOTH_TERMINALS;
 		case "terminal.sessions.create":
 		case "terminal.sessions.clearEnded":

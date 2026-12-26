@@ -84,14 +84,23 @@ for (const theme of ["dark", "light"] as const) {
 			.click();
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
 		await dialog.getByLabel("Session name").fill("shots");
-		await dialog.getByRole("button", { name: "Create session" }).click();
+		await dialog
+			.getByRole("button", { name: /^(Create|Start) session$/ })
+			.click();
 		await expect(page.locator(".trm-status, .trm-pstat")).toContainText(
 			/Controller|Connected/,
 		);
-		// the Terminal's Files button: Files beside the Terminal (desktop), full screen (phone)
-		await appFrame(page, "terminal")
-			.getByRole("button", { name: "Files", exact: true })
-			.click();
+		// the Terminal's Files button: Files beside the Terminal (desktop), full screen (phone, from "More")
+		if (device === "phone") {
+			await page.getByRole("button", { name: "More", exact: true }).click();
+			await page
+				.getByRole("dialog", { name: "More" })
+				.getByRole("button", { name: "Files", exact: true })
+				.click();
+		} else
+			await appFrame(page, "terminal")
+				.getByRole("button", { name: "Files", exact: true })
+				.click();
 		await expect(row(page, "README.md")).toBeVisible();
 		await shot(page, device, "session-files", theme);
 		const id = await page.evaluate(async () => {

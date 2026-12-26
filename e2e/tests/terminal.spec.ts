@@ -40,7 +40,8 @@ async function run(page: Page, command: string) {
 async function createSession(page: Page, name: string): Promise<string> {
 	await page.goto("/terminal/new");
 	await page.getByLabel("Session name").fill(name);
-	await page.getByRole("button", { name: "Create session" }).click();
+	// a window says "Create session", the phone's sheet "Start session"
+	await page.getByRole("button", { name: /^(Create|Start) session$/ }).click();
 	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 	await expect(status(page)).toContainText("Controller");
 	return new URL(page.url()).pathname;
@@ -130,13 +131,15 @@ test.describe("two devices, one session", () => {
 		await firstRunSetup(page, server);
 		await createSession(page, "doomed");
 		await page.goto("/terminal/sessions");
-		await page.getByRole("button", { name: "More actions" }).first().click();
+		await page.getByRole("button", { name: "More actions for doomed" }).click();
 		await page.getByRole("menuitem", { name: "Kill session…" }).click();
 		const confirm = page.getByRole("dialog", { name: /Kill “doomed”\?/ });
 		await expect(confirm).toBeVisible();
 		await confirm.getByRole("button", { name: "Kill session" }).click();
 		await expect(page.getByText("Session killed")).toBeVisible();
-		await expect(page.getByText("Ended", { exact: true })).toBeVisible();
+		// gone at once: nothing is left to remove
+		await expect(page.getByText("No sessions yet")).toBeVisible();
+		await expect(page.getByRole("region", { name: "Recent" })).toHaveCount(0);
 	});
 });
 
@@ -224,7 +227,7 @@ test.describe("the Terminal in the native shell", () => {
 	const tiles = (page: Page) =>
 		appFrame(page, "terminal").getByRole("region", { name: "Start" });
 
-	/** Creates a session from the New session tile (or from the title bar's "+" once tabs exist), as the owner does. */
+	/** Creates a session from the "New session with options…" tile of the start screen, as the owner does. */
 	async function newSession(page: Page, name: string) {
 		await page
 			.getByRole("region", { name: "Start" })
@@ -232,8 +235,21 @@ test.describe("the Terminal in the native shell", () => {
 			.click();
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
 		await dialog.getByLabel("Session name").fill(name);
-		await dialog.getByRole("button", { name: "Create session" }).click();
+		await dialog
+			.getByRole("button", { name: /^(Create|Start) session$/ })
+			.click();
 		await connected(page);
+	}
+
+	/** The options of a new session once tabs exist: the arrow beside "+" in the title bar. */
+	async function optionsFromBar(page: Page) {
+		await terminalWindow(page)
+			.locator(".wm-bar")
+			.getByRole("button", { name: "Choose where to start a session" })
+			.click();
+		await page
+			.getByRole("option", { name: "New session with options…" })
+			.click();
 	}
 
 	test("two sessions are two tabs in the title bar of one Terminal window, and closing one leaves the other", async ({
@@ -252,11 +268,8 @@ test.describe("the Terminal in the native shell", () => {
 
 		await newSession(page, "alpha");
 		await expect(barTabs(page)).toHaveCount(1);
-		// "+" in the title bar goes to New session over the welcome screen; the second session is a second tab
-		await terminalWindow(page)
-			.locator(".wm-bar")
-			.getByRole("link", { name: "New session" })
-			.click();
+		// the arrow's "New session with options…" opens them over the start screen; the second session is a second tab
+		await optionsFromBar(page);
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
 		await dialog.getByLabel("Session name").fill("beta");
 		await dialog.getByRole("button", { name: "Create session" }).click();
@@ -292,12 +305,9 @@ test.describe("the Terminal in the native shell", () => {
 	const tabsOf = (page: Page, n: number) =>
 		terminalWindow(page).nth(n).locator(".wm-bar .trm-tab-n");
 
-	/** A further session from the title bar's "+". */
+	/** A further session with a name of its own, from the title bar. */
 	async function plusSession(page: Page, name: string) {
-		await terminalWindow(page)
-			.locator(".wm-bar")
-			.getByRole("link", { name: "New session" })
-			.click();
+		await optionsFromBar(page);
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
 		await dialog.getByLabel("Session name").fill(name);
 		await dialog.getByRole("button", { name: "Create session" }).click();
@@ -457,9 +467,12 @@ test.describe("the Terminal in the native shell", () => {
 		await expect(terminalWindow(page)).toHaveCount(0);
 		await gotoApp(page, "/terminal/sessions");
 		await expect(tabsOf(page, 0)).toHaveText(["alpha", "beta"]);
+		// the sidebar's "Start" counts the sessions that run
 		await expect(
-			terminalWindow(page).locator(".wm-bar .trm-sess-btn .count"),
-		).toHaveText("2");
+			page
+				.getByRole("navigation", { name: "Terminal sections" })
+				.getByRole("link", { name: /^Start/ }),
+		).toContainText("2");
 	});
 
 	test("right click and the keyboard open a session's menu in the sidebar, the list and a machine's heading", async ({
@@ -510,7 +523,7 @@ test.describe("the Terminal in the native shell", () => {
 		await page.keyboard.press("Escape");
 
 		// the row of the sessions list, and its question
-		await sidebar.getByRole("link", { name: /^All sessions/ }).click();
+		await sidebar.getByRole("link", { name: /^Start/ }).click();
 		const row = appFrame(page, "terminal")
 			.getByRole("listitem")
 			.filter({ hasText: "release" });
@@ -529,8 +542,8 @@ test.describe("the Terminal in the native shell", () => {
 		await newSession(page, "pocket");
 		await page.getByRole("button", { name: "Back to Sessions" }).click();
 		const link = appFrame(page, "terminal")
-			.getByRole("region", { name: "This host" })
-			.getByRole("link", { name: "pocket", exact: true });
+			.getByRole("region", { name: "Open" })
+			.getByRole("link", { name: /pocket/ });
 		const box = await link.boundingBox();
 		if (!box) throw new Error("no row");
 		// a finger that rests, then lifts
@@ -612,7 +625,9 @@ test.describe("the Terminal in the native shell", () => {
 			await gotoApp(page, "/terminal/new?target=stuck-vm");
 			const dialog = page.getByRole("dialog", { name: "New terminal session" });
 			await dialog.getByLabel("Session name").fill("naps");
-			await dialog.getByRole("button", { name: "Create session" }).click();
+			await dialog
+				.getByRole("button", { name: /^(Create|Start) session$/ })
+				.click();
 			await connected(page);
 			const address = page.url();
 			// neod asks every 30 s. The terminal is still connected: a line says it, and no card covers what is typed.

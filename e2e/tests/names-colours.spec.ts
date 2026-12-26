@@ -110,11 +110,18 @@ test("renames and colours this server and a box, colours a machine, and draws th
 		["Shed", VIOLET_RGB],
 	] as const) {
 		await page.goto("/terminal/new");
-		await page.getByRole("radio", { name: new RegExp(`^${target}`) }).check({
-			force: true,
-		});
+		await page.getByRole("button", { name: /^Where:/ }).click();
+		await page
+			.getByRole("option", { name: new RegExp(`^${target}`) })
+			.first()
+			.click();
+		await expect(
+			page.getByRole("button", { name: new RegExp(`^Where: ${target}`) }),
+		).toBeVisible();
 		await page.getByLabel("Session name").fill(`on ${target}`);
-		await page.getByRole("button", { name: "Create session" }).click();
+		await page
+			.getByRole("button", { name: /^(Create|Start) session$/ })
+			.click();
 		await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 		await expect(marked).toContainText(`on ${target}`);
 		await expect(marked).toHaveCSS(

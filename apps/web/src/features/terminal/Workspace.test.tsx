@@ -2,6 +2,7 @@ import {
 	APP_IDS,
 	refusalMessage,
 	TERMINAL_CLOSE,
+	TERMINAL_GONE,
 	type TerminalSession,
 } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ import { ThemeProvider } from "@/lib/theme";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { mockViewport } from "@/test/media";
 import { renderApp } from "@/test/render-app";
+import { takeEndedHere, takeForgottenHere } from "./close-ask";
 import { targetsKey } from "./NewSessionDialog";
 import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
@@ -58,12 +60,14 @@ const mocks = vi.hoisted(() => ({
 	clipList: vi.fn(),
 	clipClear: vi.fn(),
 	targets: vi.fn(),
+	create: vi.fn(),
 	kill: vi.fn(),
 	remove: vi.fn(),
 	accessMine: vi.fn(),
 	claudeProbe: vi.fn(),
 	claudeWatch: vi.fn(),
 	approvalsWatch: vi.fn(),
+	gone: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -91,6 +95,8 @@ vi.mock("@/lib/trpc", () => ({
 				watch: { subscribe: mocks.watch },
 				kill: { mutate: mocks.kill },
 				remove: { mutate: mocks.remove },
+				create: { mutate: mocks.create },
+				gone: { query: mocks.gone },
 			},
 			settings: {
 				get: { query: mocks.settingsGet },
@@ -189,6 +195,7 @@ const vmTarget = (state: "available" | "stopped" | "unreachable") =>
 const ID = "abcde12345";
 const OTHER = "fghij67890";
 const SETTINGS = {
+	templates: [],
 	autoDetach: false,
 	autoDetachMin: 30,
 	scrollbackLines: 5000,
@@ -268,6 +275,16 @@ async function socketOf() {
 	return FakeWebSocket.last;
 }
 
+/** An entry of the phone header's "More" sheet, which is opened first. */
+async function fromMore(
+	user: ReturnType<typeof userEvent.setup>,
+	name: string,
+) {
+	await user.click(await screen.findByRole("button", { name: "More" }));
+	const sheet = await screen.findByRole("dialog", { name: "More" });
+	return within(sheet).getByRole<HTMLButtonElement>("button", { name });
+}
+
 async function live(role: "controller" | "mirror" = "controller") {
 	const socket = await socketOf();
 	act(() => {
@@ -318,6 +335,8 @@ beforeEach(() => {
 	mocks.watch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.kill.mockResolvedValue({ ok: true });
 	mocks.claudeProbe.mockResolvedValue({ present: false, state: "none" });
+	// neod's answer for a row that went without the owner taking it
+	mocks.gone.mockResolvedValue({ why: null });
 	mocks.claudeWatch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.approvalsWatch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.targets.mockResolvedValue([HOST_TARGET]);
@@ -423,14 +442,51 @@ describe("in a desktop window", () => {
 		expect(screen.getByRole("button", { name: "Detach" })).toBeTruthy();
 	});
 
-	it("New session and Sessions in the title bar go through the window's own navigation, not a page load", async () => {
+	it("+ in the title bar starts at once on the target in front, and opens it in this window", async () => {
 		const user = userEvent.setup();
+		mocks.create.mockReset().mockResolvedValue(session({ id: "newsess000" }));
 		const router = renderWorkspace({}, fakeWindow());
 		await live();
 		const bar = within(screen.getByTestId("title-bar"));
-		await user.click(await bar.findByRole("link", { name: "New session" }));
-		expect(router.state.location.pathname).toBe("/terminal/new");
-		await user.click(bar.getByRole("link", { name: /^Sessions/ }));
+		await user.dblClick(
+			await bar.findByRole("button", { name: "New session" }),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/newsess000"),
+		);
+		// a double click starts one
+		expect(mocks.create).toHaveBeenCalledTimes(1);
+		expect(mocks.create).toHaveBeenCalledWith({
+			target: "host",
+			name: "This host",
+			named: false,
+		});
+	});
+
+	it("a held Enter on + presses it once", async () => {
+		renderWorkspace({}, fakeWindow());
+		await live();
+		const plus = await within(screen.getByTestId("title-bar")).findByRole(
+			"button",
+			{ name: "New session" },
+		);
+		// false: the browser is told not to click for this key
+		expect(fireEvent.keyDown(plus, { key: "Enter", repeat: true })).toBe(false);
+		expect(fireEvent.keyDown(plus, { key: "Enter" })).toBe(true);
+	});
+
+	it("the arrow's list goes to the start screen and the options through the window's own navigation", async () => {
+		const user = userEvent.setup();
+		const router = renderWorkspace({}, fakeWindow());
+		await live();
+		const arrow = within(screen.getByTestId("title-bar")).getByRole("button", {
+			name: "Choose where to start a session",
+		});
+		await user.click(arrow);
+		expect(
+			await screen.findByRole("option", { name: /Same as this tab/ }),
+		).toBeTruthy();
+		await user.click(screen.getByRole("option", { name: "Start screen" }));
 		expect(router.state.location.pathname).toBe("/terminal/sessions");
 	});
 
@@ -868,7 +924,7 @@ describe("in a desktop window", () => {
 		const question = () =>
 			screen.findByRole("dialog", { name: "Discard unsaved changes?" });
 
-		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(await fromMore(user, "Detach"));
 		await user.click(
 			within(await question()).getByRole("button", { name: "Keep editing" }),
 		);
@@ -876,7 +932,7 @@ describe("in a desktop window", () => {
 		expect(socket.frames.map((f) => f.t)).not.toContain("detach");
 		expect(router.state.location.pathname).toBe("/");
 
-		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(await fromMore(user, "Detach"));
 		await user.click(
 			within(await question()).getByRole("button", {
 				name: "Discard changes",
@@ -2032,16 +2088,159 @@ describe("connection loss", () => {
 		).toBe("/terminal/new?target=host&cwd=%2Fsrv%2Fapp");
 	});
 
-	it("4404 says the session does not exist", async () => {
+	it("4404 for a session neod knows the owner ended says that it has ended", async () => {
 		renderWorkspace();
 		const socket = await socketOf();
-		act(() => socket.serverClose(4404));
-		expect(await screen.findByText("Session not found")).toBeTruthy();
+		act(() => socket.serverClose(4404, TERMINAL_GONE.killed));
+		expect(await screen.findByText("This session has ended")).toBeTruthy();
+	});
+
+	it.each([
+		["does not know why", "no_session"],
+		["took it off the list only", TERMINAL_GONE.forgotten],
+	])(
+		"4404 where neod %s says only that it is not in the list",
+		async (_, reason) => {
+			renderWorkspace();
+			const socket = await socketOf();
+			act(() => socket.serverClose(4404, reason));
+			expect(
+				await screen.findByText("This session is no longer in the list"),
+			).toBeTruthy();
+			expect(screen.queryByText(/has ended|was ended/)).toBeNull();
+		},
+	);
+
+	it("a session the owner ended somewhere else takes its tab with it, with no card to dismiss", async () => {
+		// an earlier test of this file ended the same id from this page
+		takeEndedHere(ID);
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		// ended on another device: its line closes, and the list neod pushes holds no row of it
+		act(() => socket.serverClose(4410, TERMINAL_GONE.killed));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		expect(screen.queryByText("Session ended")).toBeNull();
+		expect(await screen.findByText(/was ended/)).toBeTruthy();
+	});
+
+	it("a session taken off the list elsewhere closes its tab and does not claim it was ended", async () => {
+		// an earlier test of this file took the same id off from this page
+		takeForgottenHere(ID);
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		act(() => socket.serverClose(4410, TERMINAL_GONE.forgotten));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		expect(
+			await screen.findByText("This session is no longer in the list."),
+		).toBeTruthy();
+		expect(screen.queryByText(/was ended/)).toBeNull();
+	});
+
+	it("a session that ended by itself keeps its screen and tab until the owner closes the tab", async () => {
+		const user = userEvent.setup();
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		act(() => socket.serverClose(4410, "session ended"));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, [
+				session({ id: ID, name: "build", state: "ended" }),
+			]);
+		});
+		expect(await screen.findByText("Session ended")).toBeTruthy();
+		// a day later neod drops the row
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await act(() => new Promise((done) => setTimeout(done, 20)));
+		expect(router.state.location.pathname).not.toBe("/terminal/sessions");
+		expect(screen.getByText(/“build” ended/)).toBeTruthy();
+		expect(screen.queryByText(/was ended|no longer in the list/)).toBeNull();
+		expect(screen.getByRole("tab", { name: /build/ })).toBeTruthy();
+
+		await user.click(screen.getByRole("button", { name: "Close build" }));
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		// nothing runs there: no question
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("keeps the last listed name of a tab whose session ended and was dropped", async () => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		renderWorkspace();
+		const socket = await live();
+		const listed = (over: Partial<TerminalSession>) =>
+			act(() => {
+				lastQueryClient?.setQueryData(sessionsKey, [
+					session({ id: ID, name: "deploy", ...over }),
+				]);
+			});
+		// renamed after this tab attached: the socket's own copy still says "build"
+		listed({});
+		await screen.findByRole("tab", { name: /deploy/ });
+		act(() => socket.serverClose(4410, "session ended"));
+		listed({ state: "ended" });
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await act(() => new Promise((done) => setTimeout(done, 20)));
+		expect(screen.getByRole("tab", { name: /deploy/ })).toBeTruthy();
+		expect(screen.getByText(/“deploy” ended/)).toBeTruthy();
+		expect(screen.queryByText(/“build”/)).toBeNull();
+	});
+
+	it("closes the tab of an ended session at once when the owner removes it anywhere", async () => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
+		const router = renderWorkspace();
+		const socket = await live();
+		act(() => socket.serverClose(4410, "session ended"));
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, [
+				session({ id: ID, name: "build", state: "ended" }),
+			]);
+		});
+		await screen.findByText("Session ended");
+		// "Remove" or "Clear all ended" in another window or on the phone
+		mocks.gone.mockResolvedValue({ why: TERMINAL_GONE.removed });
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, []);
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		expect(mocks.gone).toHaveBeenCalledWith({ id: ID });
+		expect(screen.queryByText("Session ended")).toBeNull();
+		// the owner did it: nothing to tell them, and above all not "was ended"
+		expect(screen.queryByText(/was ended|no longer in the list/)).toBeNull();
+	});
+
+	it("asks nothing about Claude Code over a connection a shell is refused on", async () => {
+		mocks.accessMine.mockResolvedValue({
+			...mineOn({}),
+			shellTransport: false,
+		});
+		renderWorkspace({}, undefined, true);
+		await screen.findByRole("tab", { name: /build/ });
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(mocks.claudeProbe).not.toHaveBeenCalled();
 	});
 });
 
 describe("tabs and toolbar", () => {
-	it("lists the open sessions, links to the manager and opens another tab", async () => {
+	it("lists the open sessions, offers + and opens another tab", async () => {
 		const user = userEvent.setup();
 		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
 		const router = renderWorkspace();
@@ -2054,9 +2253,7 @@ describe("tabs and toolbar", () => {
 				.getByRole("img")
 				.getAttribute("aria-label"),
 		).toBe("Running: controlling here");
-		expect(
-			screen.getByRole("link", { name: /Sessions/ }).getAttribute("href"),
-		).toBe("/terminal/sessions");
+		expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
 		await user.click(tabs[0] as HTMLElement);
 		expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`);
 	});
@@ -2345,23 +2542,86 @@ describe("phone layout", () => {
 		renderWorkspace();
 		await live();
 		expect(screen.queryByRole("tablist")).toBeNull();
-		expect(screen.getByRole("button", { name: "Switch session" })).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: /^Switch session/ }),
+		).toBeTruthy();
 		expect(screen.getByRole("group", { name: "Terminal keys" })).toBeTruthy();
 	});
 
-	it("draws an icon on every icon button of the header (a button with only a label has none to show)", async () => {
+	const RARER = ["Files", "Attach file", "Clipboard history", "History"];
+	const header = () => document.querySelector(".trm-ph") as HTMLElement;
+
+	it("gives the name the room: the rarer actions are in one More menu, Detach stays outside it", async () => {
 		mockViewport(false);
+		const user = userEvent.setup();
 		renderWorkspace();
 		await live();
-		for (const name of [
-			"Clipboard history",
-			"History",
-			"Attach file",
-			"Files",
-		]) {
-			const button = screen.getByRole("button", { name });
-			expect(button.querySelector("svg"), name).not.toBeNull();
+		expect(
+			within(header()).getByRole("button", { name: "Detach" }),
+		).toBeTruthy();
+		for (const name of RARER)
+			expect(within(header()).queryByRole("button", { name }), name).toBeNull();
+		const more = within(header()).getByRole("button", { name: "More" });
+		expect(more.querySelector("svg")).not.toBeNull();
+		await user.click(more);
+		const sheet = await screen.findByRole("dialog", { name: "More" });
+		for (const name of RARER) {
+			const entry = within(sheet).getByRole("button", { name });
+			expect(entry.querySelector("svg"), name).not.toBeNull();
 		}
+		expect(within(sheet).queryByRole("button", { name: "Detach" })).toBeNull();
+	});
+
+	it("opens the file picker from the More menu, within the tap", async () => {
+		mockViewport(false);
+		const user = userEvent.setup();
+		renderWorkspace();
+		await live();
+		const picker = within(header()).getByTestId("attach-input");
+		const opened = vi.fn();
+		picker.addEventListener("click", opened);
+		await user.click(await fromMore(user, "Attach file"));
+		expect(opened).toHaveBeenCalledTimes(1);
+	});
+
+	it("says the session's whole name on the button that opens the sheet of open sessions", async () => {
+		mockViewport(false);
+		const name = "nightly backup of the photo library";
+		mocks.list.mockResolvedValue([session({ id: ID, name, named: true })]);
+		renderWorkspace();
+		await live();
+		expect(
+			await screen.findByRole("button", { name: `Switch session: ${name}` }),
+		).toBeTruthy();
+	});
+
+	it("moves Detach into the More menu where the Chat and Terminal switch needs the room", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		mockViewport(false);
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		const user = userEvent.setup();
+		renderWorkspace();
+		await live();
+		const view = await screen.findByRole("group", { name: "View" });
+		// the two halves are pictures here, named all the same
+		for (const name of ["Chat", "Terminal"])
+			expect(
+				within(view).getByRole("button", { name }).querySelector("svg"),
+				name,
+			).not.toBeNull();
+		expect(
+			within(header()).queryByRole("button", { name: "Detach" }),
+		).toBeNull();
+		await user.click(within(header()).getByRole("button", { name: "More" }));
+		const sheet = await screen.findByRole("dialog", { name: "More" });
+		expect(within(sheet).getByRole("button", { name: "Detach" })).toBeTruthy();
 	});
 
 	it("switches to the desktop layout at 720 px and back", async () => {
@@ -2431,7 +2691,7 @@ describe("phone layout", () => {
 		const user = userEvent.setup();
 		const router = renderWorkspace();
 		await live();
-		await user.click(screen.getByRole("button", { name: "Switch session" }));
+		await user.click(screen.getByRole("button", { name: /^Switch session/ }));
 		const sheet = await screen.findByRole("dialog", { name: "Sessions" });
 		await user.click(within(sheet).getByRole("button", { name: /logs/ }));
 		expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`);
@@ -2442,7 +2702,7 @@ describe("phone layout", () => {
 		const user = userEvent.setup();
 		const router = renderWorkspace();
 		await live();
-		await user.click(screen.getByRole("button", { name: "History" }));
+		await user.click(await fromMore(user, "History"));
 		expect(router.state.location.href).toBe(`/terminal/${ID}?history=true`);
 	});
 
@@ -2810,12 +3070,12 @@ describe("the Files button", () => {
 	});
 
 	describe("on the phone", () => {
-		it("is in the header and opens the Files app at the session's folder", async () => {
+		it("is in the header's More menu and opens the Files app at the session's folder", async () => {
 			mockViewport(false);
 			const user = userEvent.setup();
 			const router = renderWorkspace();
 			await live();
-			const button = await filesButton();
+			const button = await fromMore(user, "Files");
 			expect(button.querySelector("svg")).not.toBeNull();
 			await user.click(button);
 			await waitFor(() => expect(router.state.location.href).toBe(FILES_HOST));
@@ -2829,12 +3089,19 @@ describe("the Files button", () => {
 			mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("stopped")]);
 			const router = renderWorkspace();
 			await live();
-			const button = await filesButton();
+			const user = userEvent.setup();
+			const button = await fromMore(user, "Files");
+			// the reason stands under the entry
 			await waitFor(() =>
-				expect(button.getAttribute("aria-disabled")).toBe("true"),
+				expect(
+					screen.getByRole("dialog", { name: "More" }).textContent,
+				).toContain("vm-web is not running"),
 			);
-			expect(button.getAttribute("title")).toContain("vm-web is not running");
-			await userEvent.setup().click(button);
+			const entry = within(
+				screen.getByRole("dialog", { name: "More" }),
+			).getByRole<HTMLButtonElement>("button", { name: "Files" });
+			expect(entry.disabled).toBe(true);
+			await user.click(button);
 			expect(router.state.location.href).toBe("/");
 		});
 	});
@@ -3092,9 +3359,8 @@ describe("clipboard", () => {
 		act(() =>
 			socket.serverSend({ t: "clipboard", entry: entry(1, "phone copy") }),
 		);
-		await userEvent.click(
-			screen.getByRole("button", { name: "Clipboard history" }),
-		);
+		const user = userEvent.setup();
+		await user.click(await fromMore(user, "Clipboard history"));
 		const dialog = await screen.findByRole("dialog");
 		expect(within(dialog).getByText("phone copy")).toBeTruthy();
 		expect((await axe(dialog)).violations).toEqual([]);
@@ -3577,9 +3843,11 @@ describe("pasting files", () => {
 		mockViewport(false);
 		renderWorkspace();
 		await live();
-		const phoneAttach = screen.getByRole("button", { name: "Attach file" });
+		const header = document.querySelector(".trm-ph") as HTMLElement;
+		expect((await axe(header)).violations).toEqual([]);
+		await fromMore(userEvent.setup(), "Attach file");
 		expect(
-			(await axe(phoneAttach.closest(".trm-ph") as HTMLElement)).violations,
+			(await axe(screen.getByRole("dialog", { name: "More" }))).violations,
 		).toEqual([]);
 	});
 });
@@ -3834,7 +4102,7 @@ describe("the colour of the session on screen", () => {
 		renderWorkspace();
 		await live();
 		const switcher = await screen.findByRole("button", {
-			name: "Switch session",
+			name: /^Switch session/,
 		});
 		await waitFor(() => expect(switcher.getAttribute("data-colour")).toBe(""));
 		expect(switcher.style.getPropertyValue("--c-dark")).toBe("#2dd4bf");
@@ -3853,7 +4121,7 @@ describe("the colour of the session on screen", () => {
 		renderWorkspace();
 		await live();
 		const switcher = await screen.findByRole("button", {
-			name: "Switch session",
+			name: /^Switch session/,
 		});
 		expect(switcher.hasAttribute("data-colour")).toBe(false);
 		await waitFor(() =>

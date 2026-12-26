@@ -60,7 +60,7 @@ describe("terminalSidebar", () => {
 		);
 	});
 
-	it("starts with the overview (with the session count) and New session", () => {
+	it("starts with the start screen (with the session count), and no row of its own for a new session", () => {
 		const sections = terminalSidebar(
 			input({
 				sessions: [
@@ -71,8 +71,7 @@ describe("terminalSidebar", () => {
 		);
 		const first = sections[0];
 		expect(first?.items.map((i) => [i.label, i.href, i.count])).toEqual([
-			["All sessions", "/terminal/sessions", 2],
-			["New session", "/terminal/new", undefined],
+			["Start", "/terminal/sessions", 2],
 		]);
 	});
 
@@ -235,12 +234,10 @@ describe("terminalSidebar with several windows", () => {
 		);
 		expect(sections.flatMap((s) => s.items).map((item) => item.href)).toEqual([
 			"/terminal/sessions?instance=w1",
-			"/terminal/new?instance=w1",
 			"/terminal/aaaaaaaaaa?instance=w1",
 			"/terminal/bbbbbbbbbb?instance=w1",
 		]);
 		expect(sections.flatMap((s) => s.items).map((item) => item.tag)).toEqual([
-			undefined,
 			undefined,
 			undefined,
 			"Win 2",
@@ -267,11 +264,7 @@ describe("saved servers in the sidebar", () => {
 
 	it("adds a Servers item and lists every server last, with its sessions under it", () => {
 		const all = sections();
-		expect(all[0]?.items.map((i) => i.label)).toEqual([
-			"All sessions",
-			"New session",
-			"Servers",
-		]);
+		expect(all[0]?.items.map((i) => i.label)).toEqual(["Start", "Servers"]);
 		const last = all.at(-1);
 		expect(last?.title).toBe("Servers");
 		expect(last?.items.map((i) => [i.label, i.dot, i.href])).toEqual([

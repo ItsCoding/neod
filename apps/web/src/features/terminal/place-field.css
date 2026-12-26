@@ -1,0 +1,299 @@
+/* The place field: closed, one row that shows the chosen place; open, a search over all of them. */
+.trm-pf-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+.trm-pf-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.trm-pf-field {
+	display: flex;
+	flex: 1 1 260px;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	min-height: 52px;
+	padding: 8px 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.trm-pf-field:hover {
+	border-color: var(--fg-3);
+}
+.trm-pf-field > .i {
+	flex: none;
+	color: var(--fg-2);
+}
+.trm-pf-row > .btn {
+	height: auto;
+	min-height: 52px;
+	padding-inline: 20px;
+}
+/* a phone: the field takes the width, "Start session" stands under it */
+@media (max-width: 599.98px) {
+	.trm-pf-row > .btn {
+		flex: 1 0 100%;
+		justify-content: center;
+		min-height: 48px;
+	}
+}
+.trm-pf-tile {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 30px;
+	height: 30px;
+	border-radius: 8px;
+	--tile: var(--accent);
+	color: var(--bx, var(--tile));
+	background: color-mix(in srgb, var(--bx, var(--tile)) 14%, transparent);
+}
+.trm-pf-tile.is-container {
+	--tile: var(--ok);
+}
+.trm-pf-tile.is-vm,
+.trm-pf-tile.is-box {
+	--tile: #8b5cf6;
+}
+.trm-pf-tile.is-server {
+	--tile: var(--warn);
+}
+.trm-pf-t {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.trm-pf-t b {
+	font-size: 13px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.trm-pf-t small {
+	font-size: 12px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.trm-pf-note {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.trm-pf-used {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.trm-pf-used .i {
+	color: var(--bx, var(--fg-2));
+}
+
+/* not a `.menu`: that one is narrow, and a sheet in a narrow window */
+.trm-pf-pop {
+	z-index: 120;
+	display: flex;
+	flex-direction: column;
+	width: min(620px, var(--radix-popover-content-available-width));
+	max-height: min(440px, var(--radix-popover-content-available-height));
+	padding: 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+}
+/* the small menu of "+" grows when it shows this panel */
+.menu.trm-pick-menu:has(.trm-pf),
+.layer-root .menu.trm-pick-menu:has(.trm-pf) {
+	width: min(620px, var(--radix-popover-content-available-width));
+	max-width: var(--radix-popover-content-available-width);
+}
+.trm-pf {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	container-type: inline-size;
+}
+.trm-pf-q {
+	flex: none;
+	width: 100%;
+	height: 34px;
+	padding: 0 10px;
+	border: 1px solid var(--line-2);
+	border-radius: 8px;
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+}
+.trm-pf-b {
+	display: flex;
+	flex: 1;
+	gap: 8px;
+	min-height: 0;
+}
+.trm-pf-kinds {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: 2px;
+	width: 128px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.trm-pf-kind {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 30px;
+	padding: 2px 8px;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+	font-size: 12.5px;
+	text-align: left;
+	cursor: pointer;
+}
+.trm-pf-kind:hover {
+	background: var(--hover);
+}
+.trm-pf-kind span {
+	color: var(--fg-2);
+}
+.trm-pf-kind[aria-pressed="true"] {
+	background: var(--accent-soft);
+	font-weight: 600;
+}
+.trm-pf-main {
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	overflow-y: auto;
+}
+.trm-pf-grp {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 2px;
+}
+.trm-pf-h {
+	grid-column: 1 / -1;
+	padding: 8px 8px 2px;
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.trm-pf-o {
+	display: flex;
+	align-items: flex-start;
+	gap: 9px;
+	min-width: 0;
+	padding: 6px 8px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.trm-pf-o[aria-selected="true"] {
+	background: var(--hover);
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+.trm-pf-o[aria-disabled="true"] {
+	cursor: default;
+}
+.trm-pf-o[aria-disabled="true"] .trm-pf-tile {
+	opacity: 0.55;
+}
+.trm-pf-o[aria-disabled="true"] b {
+	color: var(--fg-2);
+}
+.trm-pf-way {
+	text-decoration: underline;
+}
+.trm-pf-c {
+	display: flex;
+	color: var(--accent);
+}
+.trm-pf-none {
+	margin: 0;
+	padding: 8px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+@container (max-width: 500px) {
+	.trm-pf-grp {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+@container (max-width: 400px) {
+	.trm-pf-b {
+		flex-direction: column;
+	}
+	.trm-pf-kinds {
+		flex-direction: row;
+		flex-wrap: wrap;
+		width: auto;
+	}
+	.trm-pf-kind {
+		border: 1px solid var(--line-2);
+		border-radius: 99px;
+	}
+}
+
+/* The sheet: the kinds are chips, everything is one column and large enough for a finger. */
+.trm-pf.is-phone .trm-pf-b {
+	flex-direction: column;
+}
+.trm-pf.is-phone .trm-pf-kinds {
+	flex-direction: row;
+	flex-wrap: wrap;
+	gap: 6px;
+	width: auto;
+}
+.trm-pf.is-phone .trm-pf-kind {
+	min-height: 36px;
+	padding: 2px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 99px;
+}
+.trm-pf.is-phone .trm-pf-main {
+	overflow: visible;
+}
+.trm-pf.is-phone .trm-pf-grp {
+	grid-template-columns: minmax(0, 1fr);
+}
+.trm-pf.is-phone .trm-pf-o {
+	align-items: center;
+	min-height: 48px;
+}
+.trm-pf.is-phone .trm-pf-q {
+	height: 40px;
+	/* a smaller size makes iOS zoom into the field */
+	font-size: 16px;
+}

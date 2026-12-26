@@ -26,6 +26,8 @@ export type AccessValue = {
 	network: Network | undefined;
 	ip: string | undefined;
 	levels: Levels | undefined;
+	/** False: a shell is refused over this connection (plain HTTP). Undefined while the server has not said. */
+	shellTransport?: boolean | undefined;
 };
 
 const AccessContext = createContext<AccessValue | null>(null);
@@ -57,6 +59,7 @@ export function AccessProvider({ children }: { children: ReactNode }) {
 			network: data?.network,
 			ip: data?.ip,
 			levels: data?.levels as Levels | undefined,
+			shellTransport: data?.shellTransport,
 		}),
 		[data],
 	);

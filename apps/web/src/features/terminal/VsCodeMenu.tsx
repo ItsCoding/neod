@@ -1,5 +1,5 @@
 import type { TerminalRole } from "@neo/shared";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Menu, type MenuItem } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
@@ -8,26 +8,22 @@ import { useVsCodeActions, useVsCodeFeature, useVsCodeStatus } from "./vscode";
 import { vscodeMenuState } from "./vscode-model";
 
 /**
- * "Open in VS Code" next to Files: a dropdown with the editor in neo (web) and the owner's own VS Code on this computer
- * (a vscode:// link, Remote-SSH). An entry that cannot be used says why, right under it; the button is disabled only
- * when nothing can be offered, and its tooltip says why.
+ * "Open in VS Code" for one session: the editor in neo (web) and the owner's own VS Code on this computer (a vscode://
+ * link, Remote-SSH), as the entries of a menu. An entry that cannot be used says why, right under it.
  */
-export function VsCodeMenu({
-	sessionId,
-	role,
-	live,
-	iconOnly = false,
-	hideWhenOff = false,
-}: {
-	sessionId: string;
-	role: TerminalRole | null;
+export function useVsCodeMenu(
+	sessionId: string,
+	role: TerminalRole | null,
 	/** The socket is up and has said hello. */
-	live: boolean;
-	/** The phone header's button: the code icon alone. */
-	iconOnly?: boolean;
-	/** No button at all while the feature is off (the phone header is crowded). */
-	hideWhenOff?: boolean;
-}) {
+	live: boolean,
+): {
+	featureOn: boolean;
+	/** Set when nothing can be offered at all. */
+	off: string | undefined;
+	items: MenuItem[];
+	/** The window for this computer's VS Code: drawn outside the menu, which closes before it. */
+	dialog: ReactNode;
+} {
 	const featureOn = useVsCodeFeature();
 	const status = useVsCodeStatus(sessionId, featureOn && live);
 	const { openInNeo, stop } = useVsCodeActions(sessionId);
@@ -39,35 +35,6 @@ export function VsCodeMenu({
 		status: status.data,
 		statusFailed: status.isError,
 	});
-
-	if (hideWhenOff && !featureOn) return null;
-
-	const button = (
-		<Button
-			variant="ghost"
-			size="sm"
-			icon="code"
-			iconRight={iconOnly ? undefined : "chevron-down"}
-			iconOnly={iconOnly}
-			aria-label="Open in VS Code"
-			aria-haspopup="menu"
-			disabled={state.button.disabled}
-			className={iconOnly ? "trm-ph-k" : undefined}
-		>
-			{iconOnly ? undefined : "VS Code"}
-		</Button>
-	);
-	if (state.button.disabled) {
-		return (
-			<Tip text={state.button.reason ?? "VS Code is not available"}>
-				{/* a disabled button takes no hover: the wrapper carries the tooltip */}
-				<span className="trm-vsc-off">
-					{button}
-					<span className="sr-only">{state.button.reason}</span>
-				</span>
-			</Tip>
-		);
-	}
 
 	const items: MenuItem[] = [{ heading: "Open in VS Code" }];
 	items.push({
@@ -101,6 +68,72 @@ export function VsCodeMenu({
 		});
 	}
 
+	return {
+		featureOn,
+		off: state.button.disabled
+			? (state.button.reason ?? "VS Code is not available")
+			: undefined,
+		items,
+		dialog:
+			computerOpen && status.data ? (
+				<VsCodeComputerDialog
+					sessionId={sessionId}
+					status={status.data}
+					onClose={() => setComputerOpen(false)}
+				/>
+			) : null,
+	};
+}
+
+/**
+ * The toolbar's "VS Code" button next to Files, with that menu. It is disabled only when nothing can be offered, and its
+ * tooltip says why. (The phone has the same entries in its header's "More" menu.)
+ */
+export function VsCodeMenu({
+	sessionId,
+	role,
+	live,
+	hideWhenOff = false,
+}: {
+	sessionId: string;
+	role: TerminalRole | null;
+	live: boolean;
+	/** No button at all while the feature is off. */
+	hideWhenOff?: boolean;
+}) {
+	const { featureOn, off, items, dialog } = useVsCodeMenu(
+		sessionId,
+		role,
+		live,
+	);
+
+	if (hideWhenOff && !featureOn) return null;
+
+	const button = (
+		<Button
+			variant="ghost"
+			size="sm"
+			icon="code"
+			iconRight="chevron-down"
+			aria-label="Open in VS Code"
+			aria-haspopup="menu"
+			disabled={off !== undefined}
+		>
+			VS Code
+		</Button>
+	);
+	if (off !== undefined) {
+		return (
+			<Tip text={off}>
+				{/* a disabled button takes no hover: the wrapper carries the tooltip */}
+				<span className="trm-vsc-off">
+					{button}
+					<span className="sr-only">{off}</span>
+				</span>
+			</Tip>
+		);
+	}
+
 	return (
 		<>
 			<Menu
@@ -109,13 +142,7 @@ export function VsCodeMenu({
 				items={items}
 				trigger={button}
 			/>
-			{computerOpen && status.data ? (
-				<VsCodeComputerDialog
-					sessionId={sessionId}
-					status={status.data}
-					onClose={() => setComputerOpen(false)}
-				/>
-			) : null}
+			{dialog}
 		</>
 	);
 }

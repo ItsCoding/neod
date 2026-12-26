@@ -19,11 +19,13 @@ import {
 	sessionTitles,
 	TARGET_SLOW_MS,
 	type TargetAnswer,
+	TERMINAL_GONE,
 	type TerminalEvent,
+	type TerminalGone,
 	type TerminalRole,
 	type TerminalSession,
 } from "@neo/shared";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, lte } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { terminalAttachment, terminalSession } from "../db/schema.js";
 import { ClipboardStore } from "./clipboard.js";
@@ -46,6 +48,8 @@ export const FORGET_WAIT_MAX_MS = 10_000;
 const START_WAIT_MS = 3_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
+/** How long a session that ended without the owner ending it stays in the list. One the owner ends goes at once. */
+export const ENDED_KEEP_MS = 24 * 60 * 60_000;
 
 /** The host is the driver's default target: its calls carry none. */
 const forDriver = (target: string): string | undefined =>
@@ -237,6 +241,11 @@ export class TerminalRegistry {
 	/** Counts the ends, and which one ended a session: a listing asked before it cannot bring the session back. */
 	#ends = 0;
 	readonly #endedAt = new Map<string, number>();
+	/**
+	 * The sessions the owner ended, took off the list or removed since neod started: what an open tab of one is told. One
+	 * that the clean-up took after its day is not among them.
+	 */
+	readonly #gone = new Map<string, TerminalGone>();
 	readonly #log: (line: string) => void;
 	#handles: unknown[] = [];
 	#reconciling: Promise<void> | undefined;
@@ -343,7 +352,23 @@ export class TerminalRegistry {
 			: this.answering(row.target);
 	}
 
+	/** The ended sessions whose day is over leave the table. `lastActivityAt` of an ended one is when it ended. */
+	#expireEnded(): void {
+		const old = this.#db
+			.delete(terminalSession)
+			.where(
+				and(
+					eq(terminalSession.state, "ended"),
+					lte(terminalSession.lastActivityAt, this.#clock() - ENDED_KEEP_MS),
+				),
+			)
+			.run();
+		// no announcement: the pages read the list again on their own, and nothing of these is open
+		if (old.changes > 0) this.#log(`${old.changes} ended sessions removed`);
+	}
+
 	list(): TerminalSession[] {
+		this.#expireEnded();
 		const attachments = this.#db.select().from(terminalAttachment).all();
 		return this.#db
 			.select()
@@ -574,12 +599,29 @@ export class TerminalRegistry {
 		return this.#require(id);
 	}
 
+	/** Why the session `id` is not listed, where the owner saw to it; else undefined. */
+	goneBy(id: string): TerminalGone | undefined {
+		return this.#gone.get(id);
+	}
+
+	/**
+	 * The owner ends a session: it is killed and leaves the list at once, with no row left to remove. One that could not be
+	 * killed stays and the error says why: a session that may still run is never taken off here.
+	 */
 	async kill(id: string): Promise<void> {
+		// asked twice (a second window, a second device): it is gone already
+		if (!this.#row(id) && this.#endedAt.has(id)) return;
 		const session = this.#require(id);
-		if (session.state === "ended") return;
+		if (session.state === "ended") {
+			this.#removedByOwner([id]);
+			return;
+		}
+		// said before the call: the shell can exit, and its sockets close, while the call still runs
+		this.#gone.set(id, TERMINAL_GONE.killed);
 		try {
 			await this.#driver.kill(id, forDriver(session.target));
 		} catch (error) {
+			this.#gone.delete(id);
 			// The real driver already treats "no tmux server / no such session" as killed; what is left is a machine that
 			// is off or does not answer. The session may well be alive there: keep the row, and say what can be done.
 			this.#onError(error);
@@ -611,7 +653,9 @@ export class TerminalRegistry {
 				`${why ?? `${machine} did not answer`}, so the session could not be killed; it may still be running there`,
 			);
 		}
-		this.#end(id);
+		// who is attached is told that it ended, then the row goes
+		this.#end(id, false);
+		this.#drop([id]);
 	}
 
 	/**
@@ -638,12 +682,21 @@ export class TerminalRegistry {
 						: "the session is still running; kill it first",
 				);
 			}
+			this.#gone.set(id, TERMINAL_GONE.forgotten);
 			this.#end(id, false);
 			this.#log(
 				`terminal session ${id} on ${session.target} ended: forgotten by the owner`,
 			);
+			this.#drop([id]);
+			return;
 		}
-		this.#drop([id]);
+		this.#removedByOwner([id]);
+	}
+
+	/** Ended rows the owner takes away: a tab that still shows one closes. */
+	#removedByOwner(ids: string[]): void {
+		for (const id of ids) this.#gone.set(id, TERMINAL_GONE.removed);
+		this.#drop(ids);
 	}
 
 	/** Removes every ended session (of one target, or of all). Returns how many. */
@@ -661,7 +714,7 @@ export class TerminalRegistry {
 			)
 			.all()
 			.map((row) => row.id);
-		this.#drop(ids);
+		this.#removedByOwner(ids);
 		return ids.length;
 	}
 
@@ -1300,6 +1353,8 @@ export class TerminalRegistry {
 				return false;
 			}
 		}
+		// one that was forgotten and is found again is listed: nothing to say of it any more
+		this.#gone.delete(id);
 		this.#db
 			.insert(terminalSession)
 			.values({
@@ -1421,7 +1476,8 @@ export class TerminalRegistry {
 				.where(eq(terminalAttachment.sessionId, id))
 				.run();
 			tx.update(terminalSession)
-				.set({ state: "ended", ...number })
+				// from here on the time of its end: the day it stays in the list counts from it
+				.set({ state: "ended", lastActivityAt: this.#clock(), ...number })
 				.where(eq(terminalSession.id, id))
 				.run();
 		});

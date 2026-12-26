@@ -256,6 +256,7 @@ export function registerTerminalWs(
 			errorCode: string,
 			message: string,
 			audit?: string,
+			reason?: string,
 		) => {
 			if (audit) {
 				try {
@@ -267,7 +268,7 @@ export function registerTerminalWs(
 					);
 				}
 			}
-			finish(code, errorCode.toLowerCase(), {
+			finish(code, reason ?? errorCode.toLowerCase(), {
 				t: "error",
 				code: errorCode,
 				message,
@@ -446,7 +447,7 @@ export function registerTerminalWs(
 			ended() {
 				finish(
 					TERMINAL_CLOSE.ENDED,
-					"session ended",
+					registry.goneBy(id) ?? "session ended",
 					exited && { t: "exit", code: exited.code },
 				);
 			},
@@ -519,6 +520,7 @@ export function registerTerminalWs(
 					code === TERMINAL_CLOSE.TOO_MANY_ATTACHMENTS
 						? "attachments"
 						: undefined,
+					registry.goneBy(id),
 				);
 			}
 			attached = true;

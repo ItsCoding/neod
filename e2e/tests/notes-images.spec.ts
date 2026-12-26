@@ -238,7 +238,9 @@ test.describe("Pictures in a note", () => {
 			.click();
 		const dialog = page.getByRole("dialog", { name: "New terminal session" });
 		await dialog.getByLabel("Session name").fill("paste");
-		await dialog.getByRole("button", { name: "Create session" }).click();
+		await dialog
+			.getByRole("button", { name: /^(Create|Start) session$/ })
+			.click();
 		await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 		await expect(page.locator(".trm-status")).toContainText("Controller");
 		const rows = page.locator(".xterm-rows > div");
