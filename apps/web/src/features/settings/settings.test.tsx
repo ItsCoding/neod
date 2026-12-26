@@ -591,10 +591,10 @@ describe("Keys & tokens: the API tokens", () => {
 });
 
 describe("Settings section list", () => {
-	it("redirects /settings to Appearance & Dock on desktop", async () => {
+	it("redirects /settings to Date, time & name on desktop", async () => {
 		const router = renderAt("/settings");
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/appearance"),
+			expect(router.state.location.pathname).toBe("/settings/datetime"),
 		);
 	});
 

@@ -2,6 +2,7 @@ import type { IconName } from "@/components/icons";
 import type { FeatureId } from "@/lib/trpc";
 
 export type SectionId =
+	| "datetime"
 	| "appearance"
 	| "device"
 	| "account"
@@ -78,6 +79,15 @@ export const SETTINGS_GROUPS: readonly { id: GroupId; title: string }[] = [
  * `desktop` feature off (it then saves on this device only).
  */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+	{
+		id: "datetime",
+		label: "Date, time & name",
+		href: "/settings/datetime",
+		group: "general",
+		icon: "clock",
+		sub: "Host name, time zone, clock",
+		words: "timezone ntp hostname rename",
+	},
 	{
 		id: "appearance",
 		label: "Appearance & Dock",
@@ -363,7 +373,7 @@ export function firstPage(
 	features: readonly FeatureId[] | undefined,
 	sections: readonly SettingsSection[] = SETTINGS_SECTIONS,
 ): SettingsSection {
-	// Appearance & Dock needs no feature, so there is always such a row.
+	// Date, time & name needs no feature, so there is always such a row.
 	return sections.find(
 		(s) => isVisible(s, features) && !s.opens && s.soon === undefined,
 	) as SettingsSection;

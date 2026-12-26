@@ -30,6 +30,17 @@ vi.mock("./network/NamesPage", async () => {
 		),
 	};
 });
+vi.mock("./datetime/DateTimePage", async () => {
+	const { SettingsHead } = await import("./SettingsHead");
+	return {
+		DateTimePage: () => (
+			<div className="set">
+				<SettingsHead current="datetime" />
+				<p>date page</p>
+			</div>
+		),
+	};
+});
 vi.mock("./desktop/DesktopSettingsPage", async () => {
 	const { SettingsHead } = await import("./SettingsHead");
 	return {
@@ -70,14 +81,14 @@ beforeEach(() => {
 });
 
 describe("Settings in a desktop window", () => {
-	it("opens on Appearance & Dock with every section in its sidebar and no tab strip", async () => {
+	it("opens on Date, time & name with every section in its sidebar and no tab strip", async () => {
 		renderNative("/settings", {
 			device: "desktop",
 			width: 1000,
 			features: FEATURES,
 		});
 		const frame = await frameOf();
-		await within(frame).findByText("appearance page");
+		await within(frame).findByText("date page");
 		const nav = within(frame).getByRole("navigation", {
 			name: "Settings sections",
 		});
@@ -86,6 +97,7 @@ describe("Settings in a desktop window", () => {
 				.getAllByRole("link")
 				.map((a) => a.textContent),
 		).toEqual([
+			"Date, time & name",
 			"Appearance & Dock",
 			"This device",
 			"Accountsoon",
@@ -126,7 +138,7 @@ describe("Settings in a desktop window", () => {
 		expect(
 			within(frame).getByRole("heading", {
 				level: 1,
-				name: "Appearance & Dock",
+				name: "Date, time & name",
 			}),
 		).toBeTruthy();
 	});
@@ -185,6 +197,7 @@ describe("Settings in a desktop window", () => {
 			.getAllByRole("link")
 			.map((a) => a.textContent);
 		expect(names).toEqual([
+			"Date, time & name",
 			"Appearance & Dock",
 			"This device",
 			"Accountsoon",
@@ -266,7 +279,8 @@ describe("Settings on a phone", () => {
 		await within(frame).findByText("Account & security");
 		const rows = [...frame.querySelectorAll<HTMLElement>("[data-href]")];
 		const hrefs = rows.map((r) => r.dataset.href);
-		expect(hrefs.slice(0, 2)).toEqual([
+		expect(hrefs.slice(0, 3)).toEqual([
+			"/settings/datetime",
 			"/settings/appearance",
 			"/settings/device",
 		]);

@@ -96,7 +96,7 @@ test("Finish setting up: a new server lists its open steps, a skipped one waits 
 	await expect(
 		isMobile
 			? settings.getByText("Account & security")
-			: settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
+			: settings.getByRole("heading", { name: "Date, time & name", level: 1 }),
 	).toBeVisible();
 	await expect(
 		settings.getByRole("link", { name: /^Finish setting up/ }),

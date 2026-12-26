@@ -52,6 +52,7 @@ test("the sidebar lists the sections of Settings, with no strip of tabs, and Bac
 	const nav = settings.getByRole("navigation", { name: "Settings sections" });
 	await expect(nav.getByRole("link")).toHaveText([
 		/^Finish setting up/,
+		"Date, time & name",
 		"Appearance & Dock",
 		"This device",
 		"Accountsoon",
@@ -105,7 +106,8 @@ test("Settings opens its pages from the list on the phone and the bar goes back 
 	const hrefs = await settings
 		.locator("[data-href]")
 		.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-href")));
-	expect(hrefs.slice(0, 2)).toEqual([
+	expect(hrefs.slice(0, 3)).toEqual([
+		"/settings/datetime",
 		"/settings/appearance",
 		"/settings/device",
 	]);

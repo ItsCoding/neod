@@ -109,7 +109,7 @@ describe("settingsNav", () => {
 	it("has one titled group per kind of setting, in the order of P-51", () => {
 		const groups = sidebarWith(ALL);
 		expect(groups.map((g) => [g.title, g.items.map((i) => i.label)])).toEqual([
-			["General", ["Appearance & Dock", "This device"]],
+			["General", ["Date, time & name", "Appearance & Dock", "This device"]],
 			["Account & security", ["Account", "Sign-in security", "Keys & tokens"]],
 			[
 				"Network & remote access",
@@ -153,6 +153,7 @@ describe("settingsNav", () => {
 				.filter((i) => i.id !== "backups" && i.id !== "disks")
 				.map((i) => [i.id, i.href]),
 		).toEqual([
+			["datetime", "/settings/datetime"],
 			["appearance", "/settings/appearance"],
 			["device", "/settings/device"],
 			["account", "/settings/account"],
@@ -214,7 +215,7 @@ describe("settingsNav", () => {
 				g.items.map((i) => i.label),
 			]),
 		).toEqual([
-			["General", ["Appearance & Dock", "This device"]],
+			["General", ["Date, time & name", "Appearance & Dock", "This device"]],
 			["Account & security", ["Account", "Sign-in security", "Keys & tokens"]],
 			["Network & remote access", ["Access by network", "Firewall & ports"]],
 			["Apps & data", ["Disks", "File sharing"]],
@@ -235,6 +236,7 @@ describe("settingsNav", () => {
 
 	it("shows only the always-on sections while the features load", () => {
 		expect(labels(undefined)).toEqual([
+			"Date, time & name",
 			"Appearance & Dock",
 			"This device",
 			"Account",

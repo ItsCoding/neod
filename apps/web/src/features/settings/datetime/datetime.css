@@ -1,0 +1,228 @@
+/* Settings > Date, time & name. */
+
+.dt-form > * + * {
+	margin-top: 14px;
+}
+
+.dt-zone {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+	max-width: 420px;
+	cursor: pointer;
+	text-align: left;
+}
+
+.dt-zone:disabled {
+	cursor: not-allowed;
+}
+
+.dt-zone small {
+	margin-left: 4px;
+	color: var(--fg-3);
+}
+
+.dt-now {
+	display: flex;
+	gap: 10px;
+	align-items: baseline;
+	flex-wrap: wrap;
+	font-size: 13px;
+}
+
+.dt-now b {
+	font-size: 15px;
+	font-weight: 550;
+}
+
+.dt-dev {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	padding: 10px 12px;
+	border: 1px solid var(--accent-line);
+	background: var(--accent-soft);
+	border-radius: var(--r-md);
+	font-size: 13px;
+}
+
+.dt-dev > .i:first-child {
+	color: var(--accent);
+}
+
+.dt-clocks {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 12px;
+}
+
+.dt-clocks > div {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	font-size: 12px;
+}
+
+.dt-clocks b {
+	font-size: 20px;
+	font-weight: 550;
+}
+
+.dt-ok,
+.dt-warn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.dt-warn {
+	color: var(--warn);
+}
+
+.dt-list {
+	margin: 0;
+	padding-left: 18px;
+	list-style: disc;
+	font-size: 13px;
+}
+
+.dt-list > li + li {
+	margin-top: 8px;
+}
+
+.dt-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+.dt-sub {
+	margin: 14px 0 6px;
+	color: var(--fg-3);
+	font-size: 10.5px;
+	font-weight: 550;
+	letter-spacing: 0.07em;
+	text-transform: uppercase;
+}
+
+.dt-sub:first-child {
+	margin-top: 0;
+}
+
+.dt-addresses {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.dt-addresses > li + li {
+	margin-top: 4px;
+}
+
+.dt-list + p,
+.dt-addresses + p {
+	margin-top: 12px;
+}
+
+.dt-restart {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+}
+
+.dt-restart + .banner {
+	margin-top: 12px;
+}
+
+/* the banners over the sections stand clear of each other and of the first section */
+.set > .banner + .banner,
+.set > .banner + .set-sections {
+	margin-top: 16px;
+}
+
+/* The zone picker: a search box over the host's list. */
+.dt-cmd-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--line);
+}
+
+.dt-cmd-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	color: var(--fg);
+	font: inherit;
+	outline: none;
+}
+
+.dt-cmd-list {
+	height: min(340px, 55dvh);
+	overflow-y: auto;
+	padding: 6px;
+}
+
+.dt-cmd-list [cmdk-group-heading] {
+	padding: 8px 10px 4px;
+	color: var(--fg-3);
+	font-size: 10.5px;
+	letter-spacing: 0.07em;
+	text-transform: uppercase;
+}
+
+.dt-cmd-list [cmdk-item] {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border-radius: var(--r);
+	cursor: pointer;
+	font-size: 13px;
+}
+
+.dt-cmd-list [cmdk-item][data-selected="true"] {
+	background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+
+.dt-cmd-list [cmdk-item] small {
+	margin-left: auto;
+	color: var(--fg-3);
+}
+
+.dt-cmd-empty {
+	padding: 16px 10px;
+	color: var(--fg-3);
+	font-size: 13px;
+}
+
+@media (max-width: 560px) {
+	.dt-clocks {
+		grid-template-columns: 1fr;
+	}
+
+	.dt-zone {
+		max-width: none;
+	}
+
+	.dt-cmd-list [cmdk-item] {
+		padding: 12px 10px;
+		font-size: 15px;
+	}
+
+	.dt-cmd-search input {
+		font-size: 16px;
+	}
+}

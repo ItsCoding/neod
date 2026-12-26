@@ -122,6 +122,55 @@ function fixture(
 	return { root, state, run };
 }
 
+describe("a write of neo.env that stopped half way (install/host/set-name.sh)", () => {
+	const ENV = "srv/neo-state/binds/etc/neo/neo.env";
+	const WHOLE = "NEO_FEATURES=home\nNEO_ORIGINS=http://attic:8080\n";
+
+	test.each([
+		["emptied", ""],
+		["cut off", "NEO_FEAT"],
+		["left with zero bytes", "\0\0\0\0"],
+	])(
+		"%s: binds.sh puts the whole copy in before anything is bound",
+		(_, left) => {
+			const f = fixture();
+			writeFileSync(join(f.root, ENV), left);
+			writeFileSync(join(f.root, `${ENV}.neo-keep`), WHOLE);
+			const r = f.run("up");
+			expect(r.status, r.stderr).toBe(0);
+			expect(readFileSync(join(f.root, ENV), "utf8")).toBe(WHOLE);
+			expect(existsSync(join(f.root, `${ENV}.neo-keep`))).toBe(false);
+		},
+	);
+
+	test("a file that was written since keeps what it holds, and what was left is put aside", () => {
+		const f = fixture();
+		const since = "NEO_FEATURES=home,docker\n";
+		writeFileSync(join(f.root, ENV), since);
+		writeFileSync(join(f.root, `${ENV}.neo-keep`), WHOLE);
+		writeFileSync(join(f.root, `${ENV}.neo-keep.part`), "NEO_");
+		const r = f.run("up");
+		expect(r.status, r.stderr).toBe(0);
+		expect(readFileSync(join(f.root, ENV), "utf8")).toBe(since);
+		expect(existsSync(join(f.root, `${ENV}.neo-keep`))).toBe(false);
+		expect(existsSync(join(f.root, `${ENV}.neo-keep.part`))).toBe(false);
+		// it may be the only whole copy, of a file that was cut and then written to
+		expect(readFileSync(join(f.root, `${ENV}.neo-keep.aside`), "utf8")).toBe(
+			WHOLE,
+		);
+	});
+
+	test("a copy of a write that had ended is taken away", () => {
+		const f = fixture();
+		writeFileSync(join(f.root, ENV), WHOLE);
+		writeFileSync(join(f.root, `${ENV}.neo-keep`), WHOLE);
+		const r = f.run("up");
+		expect(r.status, r.stderr).toBe(0);
+		expect(existsSync(join(f.root, `${ENV}.neo-keep`))).toBe(false);
+		expect(existsSync(join(f.root, `${ENV}.neo-keep.aside`))).toBe(false);
+	});
+});
+
 describe("binds.sh up", () => {
 	test("binds every entry in list order, as a bind of its source in the volume, and makes missing targets", () => {
 		const f = fixture();

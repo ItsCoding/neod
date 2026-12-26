@@ -69,6 +69,7 @@ function renderRoot(options: {
 		createRoute({ getParentRoute: () => root, path, component });
 	const routeTree = root.addChildren([
 		page("/settings", SettingsPage),
+		page("/settings/datetime", () => <p>Date page</p>),
 		page("/settings/appearance", () => <p>Appearance page</p>),
 		page("/settings/setup", () => <p>Setup page</p>),
 	]);
@@ -116,9 +117,9 @@ describe("SettingsPage with a setup list", () => {
 		serveChecklist(api as ReturnType<typeof checklistApi>, { done: true });
 		const router = renderRoot({ host: host() });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/appearance"),
+			expect(router.state.location.pathname).toBe("/settings/datetime"),
 		);
-		expect(await at(router)).toBe("/settings/appearance");
+		expect(await at(router)).toBe("/settings/datetime");
 	});
 
 	it("does not keep a wide window waiting for an answer that does not come", async () => {
@@ -126,7 +127,7 @@ describe("SettingsPage with a setup list", () => {
 		api.network.tailscale.status.query.mockReturnValue(new Promise(() => {}));
 		const router = renderRoot({ host: host() });
 		await waitFor(
-			() => expect(router.state.location.pathname).toBe("/settings/appearance"),
+			() => expect(router.state.location.pathname).toBe("/settings/datetime"),
 			{ timeout: 4000 },
 		);
 	});
@@ -150,7 +151,7 @@ describe("SettingsPage in a native app", () => {
 	it("goes straight to Appearance & Dock in a wide window, where the sidebar lists the pages", async () => {
 		const router = renderRoot({ host: host() });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/appearance"),
+			expect(router.state.location.pathname).toBe("/settings/datetime"),
 		);
 	});
 
@@ -166,7 +167,7 @@ describe("SettingsPage in a native app", () => {
 	it("goes to Appearance & Dock as soon as the measured frame is wide (G2 A2 M-1)", async () => {
 		const router = renderRoot({ host: host({ measured: true }) });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/appearance"),
+			expect(router.state.location.pathname).toBe("/settings/datetime"),
 		);
 	});
 
@@ -192,6 +193,7 @@ describe("SettingsPage in a native app", () => {
 		const rows = [...document.querySelectorAll<HTMLElement>("[data-href]")];
 		const names = rows.map((l) => l.textContent ?? "");
 		const order = [
+			"Date, time & name",
 			"Appearance & Dock",
 			"This device",
 			"Account",
@@ -316,7 +318,7 @@ describe("SettingsPage outside the native shell", () => {
 	it("goes to Appearance & Dock on a wide screen, as before", async () => {
 		const router = renderRoot({ host: null, viewportWide: true });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/appearance"),
+			expect(router.state.location.pathname).toBe("/settings/datetime"),
 		);
 	});
 });

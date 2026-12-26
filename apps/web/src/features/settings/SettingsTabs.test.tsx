@@ -50,6 +50,7 @@ describe("SettingsTabs", () => {
 		renderTabs(ALL, false);
 		const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
 		expect(tabs).toEqual([
+			"Date, time & name",
 			"Appearance & Dock",
 			"This device",
 			"Sign-in security",

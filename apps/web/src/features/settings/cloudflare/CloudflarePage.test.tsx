@@ -162,7 +162,7 @@ function renderAt(path: string, ui = <CloudflarePage />) {
 			}),
 			createRoute({
 				getParentRoute: () => root,
-				path: "/settings/appearance",
+				path: "/settings/datetime",
 				component: () => <p>first page</p>,
 			}),
 			createRoute({

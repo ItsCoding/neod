@@ -41,8 +41,8 @@ function renderAt(path: string) {
 			}),
 			createRoute({
 				getParentRoute: () => root,
-				path: "/settings/appearance",
-				component: () => <div>appearance</div>,
+				path: "/settings/datetime",
+				component: () => <div>first page</div>,
 			}),
 		]),
 		history: createMemoryHistory({ initialEntries: [path] }),

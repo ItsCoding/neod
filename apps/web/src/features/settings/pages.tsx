@@ -12,6 +12,7 @@ import { HardwareComparePage } from "./boxes/hardware/HardwareComparePage";
 import { HardwareResultPage } from "./boxes/hardware/HardwareResultPage";
 import { SetupPage } from "./checklist/SetupPage";
 import { CloudflarePage } from "./cloudflare/CloudflarePage";
+import { DateTimePage } from "./datetime/DateTimePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
 import { DockerSettingsPage } from "./docker/DockerSettingsPage";
@@ -84,6 +85,7 @@ export const settingsPages: AnyPageDef[] = [
 	...settingsStorageRedirects,
 	settingsPage("/settings/cloudflare", () => <CloudflarePage />),
 	settingsBackupsRedirect,
+	settingsPage("/settings/datetime", () => <DateTimePage />),
 	settingsPage("/settings/appearance", () => <DesktopSettingsPage />),
 	settingsPage("/settings/boxes", () => <BoxesPage />),
 	// the hardware check of a box: choose and run, the result of one check, two results side by side

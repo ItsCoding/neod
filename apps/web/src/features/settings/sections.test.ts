@@ -46,6 +46,7 @@ describe("settings sections", () => {
 		);
 		expect(grouped).toEqual(visibleSections(ALL).map((s) => s.id));
 		expect(grouped).toEqual([
+			"datetime",
 			"appearance",
 			"device",
 			"account",
@@ -78,7 +79,7 @@ describe("settings sections", () => {
 		expect(
 			visibleGroups(ALL).map((g) => [g.title, g.sections.map((s) => s.label)]),
 		).toEqual([
-			["General", ["Appearance & Dock", "This device"]],
+			["General", ["Date, time & name", "Appearance & Dock", "This device"]],
 			[
 				"Account & security",
 				[
@@ -129,6 +130,7 @@ describe("settings sections", () => {
 		expect(
 			Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, s.sub])),
 		).toEqual({
+			datetime: "Host name, time zone, clock",
 			appearance: "Theme, Dock, wallpaper, windows",
 			device: "Install on iPhone, Android, computer",
 			account: SOON_TEXT,
@@ -173,9 +175,9 @@ describe("settings sections", () => {
 	});
 
 	it("starts on the first visible page that does not open another app", () => {
-		expect(firstPage(ALL).href).toBe("/settings/appearance");
-		expect(firstPage([]).href).toBe("/settings/appearance");
-		expect(firstPage(undefined).href).toBe("/settings/appearance");
+		expect(firstPage(ALL).href).toBe("/settings/datetime");
+		expect(firstPage([]).href).toBe("/settings/datetime");
+		expect(firstPage(undefined).href).toBe("/settings/datetime");
 	});
 
 	it("has no Connectivity section and no PHONE_ORDER any more", async () => {
@@ -203,6 +205,7 @@ describe("settings sections", () => {
 	it("leaves out the pages whose feature is off, and keeps every group", () => {
 		for (const features of [[], undefined]) {
 			expect(visibleSections(features).map((s) => s.id)).toEqual([
+				"datetime",
 				"appearance",
 				"device",
 				"account",
