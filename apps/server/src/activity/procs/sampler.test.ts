@@ -106,6 +106,8 @@ function world(options: { maxRemembered?: number } = {}) {
 		ssDown: false,
 		/** `proc.sockets` says it did not look at every process, and finds nothing. */
 		socketsCut: false,
+		/** `proc.sockets` answers only when `answer` is called. */
+		socketsHeld: false,
 		network: new Map<string, { rxBps: number; txBps: number }>(),
 	};
 	let lastSample: ProcSampleResult | null = null;
@@ -254,6 +256,10 @@ function world(options: { maxRemembered?: number } = {}) {
 				}
 				if (op === "proc.sockets") {
 					const { inodes } = args as { inodes: number[] };
+					if (state.socketsHeld)
+						await new Promise<void>((resolve) => {
+							state.answer = resolve;
+						});
 					return {
 						found: state.socketsCut
 							? []
@@ -1442,6 +1448,30 @@ describe("TCP of the programs in the host's network", () => {
 		expect(w.listings).toHaveLength(w.count("proc.sample"));
 		expect(w.listings[0]).toEqual([]);
 		expect(w.count("proc.sockets")).toBe(1);
+	});
+
+	// The question of the sockets can take seconds: a computer that was lost meanwhile gets none of its old list back.
+	it("brings nothing when the sampler is reset while the sockets are asked about", async () => {
+		const w = world();
+		served(w);
+		w.state.socketsHeld = true;
+		w.sampler.start();
+		let told = 0;
+		w.sampler.watch(() => {
+			told += 1;
+		});
+		await w.advance(30_000);
+		expect(w.count("proc.sockets")).toBe(1);
+		const before = told;
+		w.sampler.reset();
+		const release = w.state.answer;
+		w.state.socketsHeld = false;
+		// no look after the reset gets an answer: whatever is told now is of the look before it
+		w.state.held = true;
+		release();
+		await w.advance(0);
+		expect(w.sampler.latest).toBeNull();
+		expect(told).toBe(before);
 	});
 
 	it("idle: listed every 10 s for the history, and the helper is not asked about quiet sockets", async () => {

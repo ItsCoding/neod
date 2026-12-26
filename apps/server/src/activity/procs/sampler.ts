@@ -383,7 +383,8 @@ export class ProcessSampler {
 		if (this.#stopped || epoch !== this.#epoch) return;
 		if (sample && listing) {
 			tcp = await this.#countSockets(listing, listedAt, sample);
-			if (this.#stopped) return;
+			// the box is asked about its sockets here, which can take seconds
+			if (this.#stopped || epoch !== this.#epoch) return;
 		}
 
 		const network = this.#deps.appNetwork?.() ?? new Map();
