@@ -1319,6 +1319,31 @@ describe("how many processes are remembered", () => {
 		]);
 	});
 
+	it.each([
+		["for five looks is still known", 5, "early --serve"],
+		["for over two minutes is forgotten", 13, null],
+	])(
+		"goes by the monotonic clock, also after the wall clock was set back: one gone %s",
+		(_name, looks, command) => {
+			const h = harness();
+			h.add({ pid: 1, name: "early" });
+			h.look({ bytes: { 1: { read: MIB } } });
+			h.step(-3_600_000);
+			h.procs.delete(1);
+			for (let i = 0; i < looks; i += 1) h.look();
+			// back, with nothing to describe it: what is said of it now is what was remembered
+			h.add({ pid: 1, name: "early", undescribed: true });
+			h.minute({ bytes: { 1: { read: MIB } } });
+			h.minute();
+			expect(
+				h.rows(
+					"select command from process_minute where program = 'early' and read_bytes > 0 and minute < ?",
+					T - 1_800_000,
+				),
+			).toContainEqual({ command });
+		},
+	);
+
 	it("is limited, and the ones seen longest ago go first", () => {
 		const h = harness({ maxRemembered: 2 });
 		h.add({ pid: 1, name: "early" });
