@@ -19,6 +19,10 @@ export interface IncomingNote {
 	title: string;
 	text: string;
 	files?: string[];
+	/** Of a decision: the sentence the developer typed, as neod found it in their row. */
+	quote?: string;
+	/** Earlier notes of its maker, by their ids, that do not hold any more because of this one. */
+	replaces?: string[];
 }
 
 export interface IncomingSummary {

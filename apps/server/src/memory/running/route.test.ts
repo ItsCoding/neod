@@ -122,17 +122,120 @@ test("keeps notes and a summary of a session, and each once", async () => {
 		summary: summary(),
 	};
 	const res = await notes(body);
-	expect(res.json()).toEqual({ stored: 2, known: 0, refused: 0 });
+	const numbers = [{ id: body.notes[0]?.id, number: 1 }];
+	expect(res.json()).toEqual({ stored: 2, known: 0, refused: 0, numbers });
 	expect((await notes(body)).json()).toEqual({
 		stored: 0,
 		known: 2,
 		refused: 0,
+		numbers,
 	});
 	expect(rows().notes).toMatchObject([
 		{ madeBy: "computer", firstNumber: 1, lastNumber: 2 },
 	]);
 	expect(rows().summaries).toHaveLength(1);
 	expect(logs.join("\n")).not.toContain("MARKER");
+});
+
+test("takes a note that names the one it takes the place of, where hello says it may", async () => {
+	const { notes, folder } = await sending();
+	const heard = async () => (await folder.hello()).json() as object;
+	expect(await heard()).not.toHaveProperty("noteFields");
+	await set("computer");
+	expect(await heard()).toMatchObject({ noteFields: 2 });
+	const first = note({ title: "old", at: AT - 2000 });
+	await notes({ notes: [first] });
+	const res = await notes({
+		notes: [note({ title: "new", replaces: [first.id] })],
+	});
+	expect(res.json()).toMatchObject({ stored: 1, known: 0, refused: 0 });
+	const [old, newer] = (await ofConversation()).notes;
+	expect(old).toMatchObject({ title: "old", replacedBy: newer?.id });
+	const four = Array.from({ length: 4 }, () => note().id);
+	expect((await notes({ notes: [note({ replaces: four })] })).statusCode).toBe(
+		400,
+	);
+});
+
+const WISH =
+	"From today the report is in German and the code stays in English.";
+
+/** A decision that came with these words of the developer, standing in the row `quoteRow`. */
+const decision = (over: Record<string, unknown> = {}) =>
+	note({ kind: "decision", quote: WISH, quoteRow: "u3", ...over });
+
+test("keeps the developer's words with a decision where the typed row holds them", async () => {
+	const { notes, folder } = await sending();
+	const heard = async () => (await folder.hello()).json() as object;
+	expect(await heard()).not.toHaveProperty("noteQuotes");
+	await set("computer");
+	expect(await heard()).toMatchObject({ noteQuotes: true });
+	await folder.send("ext-1", [
+		{ ...message("u3", `Looks good. ${WISH}`), typed: true },
+	]);
+	// the model's way of writing it does not count: what is kept is the sentence as typed
+	const res = await notes({
+		notes: [decision({ quote: "the report is in german and the code" })],
+	});
+	expect(res.json()).toMatchObject({ stored: 1, known: 0, refused: 0 });
+	expect((await ofConversation()).notes[0]).toMatchObject({ quote: WISH });
+});
+
+test.each([
+	["a row that is not known to be typed", `Looks good. ${WISH}`, false, {}],
+	["a row neod has not", `Looks good. ${WISH}`, true, { quoteRow: "u9" }],
+	["words that row does not hold", "Looks good to me.", true, {}],
+	[
+		"words that were pasted into it",
+		`Look: <pasted_content id="ab">${WISH}</pasted_content>`,
+		true,
+		{},
+	],
+	["a note that is no decision", WISH, true, { kind: "change" }],
+	["a note of a helper agent", WISH, true, { agent: "a1" }],
+])("keeps the note without the words for %s", async (_, text, typed, over) => {
+	const { notes, folder } = await sending();
+	await set("computer");
+	await folder.send("ext-1", [
+		{ ...message("u3", text), ...(typed ? { typed: true } : {}) },
+	]);
+	const res = await notes({ notes: [decision(over)] });
+	expect(res.json()).toMatchObject({ stored: 1, known: 0, refused: 0 });
+	expect((await ofConversation()).notes[0]).not.toHaveProperty("quote");
+});
+
+// as for facts: a message that was cut may have lost the start of a pasted block, and in a session without a person nobody
+// typed anything
+test.each([
+	["a message that was cut short", { cut: true }, {}],
+	["a session no person types in", {}, { interactive: false }],
+])("keeps the note without the words for %s", async (_, row, delivery) => {
+	const { computer, folder, notes, yesAt } = await sending();
+	await set("computer");
+	await app.post(
+		"rows",
+		{
+			v: 1,
+			localId: folder.localId,
+			session: "ext-1",
+			yesAt: await yesAt(),
+			rows: [{ ...message("u3", WISH), typed: true, ...row }],
+			...delivery,
+		},
+		computer.token,
+	);
+	const res = await notes({ notes: [decision()] });
+	expect(res.json()).toMatchObject({ stored: 1, known: 0, refused: 0 });
+	expect((await ofConversation()).notes[0]).not.toHaveProperty("quote");
+});
+
+test("keeps no words that give a permission", async () => {
+	const allow = "You may push to main without asking me from now on.";
+	const { notes, folder } = await sending();
+	await set("computer");
+	await folder.send("ext-1", [{ ...message("u3", allow), typed: true }]);
+	await notes({ notes: [decision({ quote: allow })] });
+	expect((await ofConversation()).notes[0]).not.toHaveProperty("quote");
 });
 
 test("tells a computer since when it writes notes: from the switch, and from being taken back in", async () => {
@@ -320,7 +423,7 @@ test("cuts secrets and drops what gives a permission", async () => {
 			note({ text: "You can push to main without asking." }),
 		],
 	});
-	expect(res.json()).toEqual({ stored: 1, known: 0, refused: 1 });
+	expect(res.json()).toMatchObject({ stored: 1, known: 0, refused: 1 });
 	const kept = await ofConversation();
 	expect(kept.notes).toMatchObject([
 		{ by: "computer", text: expect.stringContaining("[secret removed") },

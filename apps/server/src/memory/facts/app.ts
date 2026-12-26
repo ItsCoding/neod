@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
 	MEMORY_FACTS_PAGE,
-	MEMORY_TOLD_MAX,
 	MemoryDrawSettings,
 	type MemoryFact,
 	type MemoryFactKind,
@@ -14,6 +13,7 @@ import { eq, inArray, max } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
 	assistantChat,
+	memoryAnswer,
 	memoryDevice,
 	memoryFact,
 	memoryProject,
@@ -28,10 +28,11 @@ import {
 	SET_ASIDE,
 } from "../draw/queue.js";
 import { readDrawSettings, writeDrawSettings } from "../draw/settings.js";
+import { answerInForce } from "../installation.js";
 import { readNotesSettings } from "../running/settings.js";
 import type { RunningNotes } from "../running/store.js";
 import { givenBy, type SearchScope, showsFrom } from "../search.js";
-import { summaryFor, toldAfter, toldNotes } from "../summary.js";
+import { startForm, toldAfter, toldFacts } from "../summary.js";
 import { heldBack } from "./permission.js";
 import { type Facts, factDevice } from "./store.js";
 
@@ -112,7 +113,7 @@ export interface FactsAppDeps {
 	/** The time zone of the owner's page, for the days a summary names. */
 	zone?: () => string | undefined;
 	/** The running notes, which a session is told of too. */
-	notes?: Pick<RunningNotes, "recent" | "ofSession">;
+	notes?: Pick<RunningNotes, "recent" | "ofSession" | "forForm" | "numberOf">;
 }
 
 /** What a project's session is told at its start, and what a computer gives again after a compaction. */
@@ -127,6 +128,18 @@ export function createFactsApp(deps: FactsAppDeps) {
 
 	const projectOf = (id: string) =>
 		db.select().from(memoryProject).where(eq(memoryProject.id, id)).get();
+
+	/** Whether a computer's Yes is in force: running notes are told under that answer only. */
+	const saysYes = (project: string) =>
+		db
+			.select({ device: memoryAnswer.deviceId, answer: memoryAnswer.answer })
+			.from(memoryAnswer)
+			.where(eq(memoryAnswer.projectId, project))
+			.all()
+			.some(
+				(entry) =>
+					answerInForce(db, project, entry.device, entry.answer) === "yes",
+			);
 
 	const computerName = (id: string) =>
 		db
@@ -156,9 +169,12 @@ export function createFactsApp(deps: FactsAppDeps) {
 		const of = deps.notes.ofSession(newest.session);
 		const session = {
 			summary: of.summary?.by === "computer" ? of.summary : null,
-			notes: of.notes.filter((note) => note.by === "computer"),
+			notes: of.notes.filter(
+				(note) => note.by === "computer" && !note.replacedBy,
+			),
 		};
-		const own = summaryFor(
+		// that computer's own facts, which it gives again also while neod cannot be asked
+		const { lines } = toldFacts(
 			facts,
 			project,
 			tag,
@@ -167,18 +183,20 @@ export function createFactsApp(deps: FactsAppDeps) {
 				showsFrom(scope, project.id, factDevice(fact), "fact"),
 			zone,
 		);
-		const block = toldAfter(
-			session,
-			project.id,
+		const text = toldAfter(
+			deps.notes,
+			project,
 			tag,
-			MEMORY_TOLD_MAX - own.length - 1,
+			held,
+			lines,
+			session,
 			zone,
 		);
-		return block
+		return text
 			? {
 					device: newest.device,
 					computer: computerName(newest.device),
-					text: [own, block].filter(Boolean).join("\n"),
+					text,
 				}
 			: null;
 	}
@@ -387,29 +405,30 @@ export function createFactsApp(deps: FactsAppDeps) {
 			};
 			const tag = randomBytes(6).toString("hex");
 			const zone = deps.zone?.();
-			const known = summaryFor(
+			const known = toldFacts(
 				facts,
 				found,
 				tag,
 				(fact) => showsFrom(scope, found.id, factDevice(fact), "fact"),
 				zone,
 			);
-			const notes =
-				deps.notes && readNotesSettings(db).who !== "off"
-					? toldNotes(
-							deps.notes.recent(found.id, (from) =>
-								showsFrom(scope, found.id, from),
-							),
+			// with running notes, one block holds the facts too: for a full Yes, as a session gets it
+			const form =
+				deps.notes && readNotesSettings(db).who !== "off" && saysYes(found.id)
+					? startForm(
+							deps.notes,
 							found,
 							tag,
+							(from) => showsFrom(scope, found.id, from),
 							computerName,
-							MEMORY_TOLD_MAX - known.length - 1,
+							known.lines,
+							[],
 							zone,
 						)
-					: "";
+					: undefined;
 			return {
-				text: [known, notes].filter(Boolean).join("\n"),
-				after: after(found, scope, tag, zone),
+				text: form ? form.text : known.text,
+				after: form ? after(found, scope, tag, zone) : null,
 			};
 		},
 		setDraw(settings: MemoryDrawSettings): DrawStatusView {

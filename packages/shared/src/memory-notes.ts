@@ -4,6 +4,7 @@ import {
 	MEMORY_NOTE_FILE_MAX,
 	MEMORY_NOTE_FILES_MAX,
 	MEMORY_NOTE_KINDS,
+	MEMORY_NOTE_QUOTE_MAX,
 	MEMORY_NOTE_SUMMARY_MAX,
 	MEMORY_NOTE_TEXT_MAX,
 	MEMORY_NOTE_TITLE_MAX,
@@ -16,6 +17,7 @@ import {
 export {
 	MEMORY_NOTE_FILE_MAX,
 	MEMORY_NOTE_FILES_MAX,
+	MEMORY_NOTE_QUOTE_MAX,
 	MEMORY_NOTE_SUMMARY_MAX,
 	MEMORY_NOTE_TEXT_MAX,
 	MEMORY_NOTE_TITLE_MAX,
@@ -59,6 +61,10 @@ export const MemoryNote = z.strictObject({
 	first: Number_,
 	last: Number_,
 	at: At,
+	/** Of a decision: the sentence the developer typed, in their own words. */
+	quote: z.string().max(MEMORY_NOTE_QUOTE_MAX).optional(),
+	/** The id of a newer note that took this one's place. */
+	replacedBy: z.string().optional(),
 });
 export type MemoryNote = z.infer<typeof MemoryNote>;
 
@@ -86,6 +92,9 @@ export type MemoryRunningSummary = z.infer<typeof MemoryRunningSummary>;
 /** The most notes of one delivery. */
 export const MEMORY_NOTES_PER_REQUEST = 20;
 
+/** The most notes one note takes the place of. */
+export const MEMORY_NOTE_REPLACES_MAX = 3;
+
 /** The id of a row in the transcript, as `MemoryRow.uuid`. */
 const RowId = z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/);
 
@@ -107,6 +116,17 @@ export const MemoryNoteInput = z.strictObject({
 	/** The first and the last row it is about, by the `uuid` they were sent with. */
 	first: RowId.optional(),
 	last: RowId.optional(),
+	/**
+	 * Earlier notes of this computer, by their `id`, that do not hold any more because of this one. Only where `hello` said
+	 * `noteFields: 2`.
+	 */
+	replaces: z.array(z.uuid()).max(MEMORY_NOTE_REPLACES_MAX).optional(),
+	/**
+	 * Of a decision: the whole sentence the developer typed, in their words, and the row it stands in (`uuid`). neod keeps it
+	 * only where that row, as neod has it, is one they typed and holds the sentence. Only where `hello` said `noteQuotes`.
+	 */
+	quote: z.string().max(MEMORY_NOTE_QUOTE_MAX).optional(),
+	quoteRow: RowId.optional(),
 });
 export type MemoryNoteInput = z.infer<typeof MemoryNoteInput>;
 
@@ -138,7 +158,21 @@ const Count = z.number().int().nonnegative();
  * waiting ones go. `off`: this computer writes no notes.
  */
 export const NotesReply = z.union([
-	z.strictObject({ stored: Count, known: Count, refused: Count }),
+	z.strictObject({
+		stored: Count,
+		known: Count,
+		refused: Count,
+		/** Of the notes handed in that neod holds: the short number of each within its project. */
+		numbers: z
+			.array(
+				z.strictObject({
+					id: z.string().max(64),
+					number: z.number().int().positive(),
+				}),
+			)
+			.max(MEMORY_NOTES_PER_REQUEST)
+			.optional(),
+	}),
 	MemoryStop,
 	z.strictObject({ gone: z.literal(true) }),
 	z.strictObject({ off: z.literal(true) }),

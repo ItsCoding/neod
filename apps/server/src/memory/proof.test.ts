@@ -130,7 +130,7 @@ async function sendNotes(
 		},
 		computer.token,
 	);
-	expect(res.json()).toEqual({ stored: 2, known: 0, refused: 0 });
+	expect(res.json()).toMatchObject({ stored: 2, known: 0, refused: 0 });
 }
 
 const notesOn = async () => {

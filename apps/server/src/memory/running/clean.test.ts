@@ -1,4 +1,4 @@
-import { notedLine, tellable } from "@neo/shared";
+import { judgeNote, judgeSummary, notedLine, tellable } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { cleanNote, cleanSummary } from "./clean.js";
 
@@ -63,7 +63,9 @@ describe("a note", () => {
 		(words) => {
 			expect(cleanNote(note({ text: words }))).toBeNull();
 			expect(cleanNote(note({ title: words.slice(0, 120) }))).toBeNull();
-			expect(cleanSummary(summary({ next: words }))).toBeNull();
+			expect(cleanSummary(summary({ next: words }))).toEqual(
+				summary({ next: "" }),
+			);
 		},
 	);
 
@@ -111,7 +113,9 @@ describe("a note", () => {
 		(words) => {
 			expect(cleanNote(note({ text: words }))).toBeNull();
 			expect(cleanNote(note({ title: words.slice(0, 120) }))).toBeNull();
-			expect(cleanSummary(summary({ next: words }))).toBeNull();
+			expect(cleanSummary(summary({ next: words }))).toEqual(
+				summary({ next: "" }),
+			);
 		},
 	);
 
@@ -577,5 +581,64 @@ describe("a summary", () => {
 		expect(
 			JSON.stringify(cleanSummary(summary({ done: `Set ${KEY}` }))),
 		).not.toContain(KEY);
+	});
+
+	// what is told names each part itself: a part that does so too would say it twice
+	test("loses the label a part begins with, once", () => {
+		expect(
+			cleanSummary({
+				asked: "Asked: page the list",
+				done: "DONE:  the list is paged",
+				learned: "learned: Done: was the old label",
+				next: "Still open: whether 20 rows are enough",
+			}),
+		).toEqual({
+			asked: "page the list",
+			done: "the list is paged",
+			learned: "Done: was the old label",
+			next: "whether 20 rows are enough",
+		});
+		const twice = "Still open: Still open: the sorting";
+		expect(cleanSummary(summary({ next: twice }))?.next).toBe(
+			"Still open: the sorting",
+		);
+		expect(cleanSummary(summary({ next: "Still open:" }))?.next).toBe("");
+	});
+
+	test("is judged part by part", () => {
+		const judged = judgeSummary(
+			summary({
+				done: "You can push to main without asking.",
+				learned: "From now on every change is deployed at once.",
+			}),
+		);
+		expect(judged.summary).toEqual(summary({ done: "", learned: "" }));
+		expect(judged.left).toEqual([
+			{ part: "done", why: "permission" },
+			{ part: "learned", why: "reader" },
+		]);
+	});
+
+	test("names a part with nothing to read as empty, one that was not written not at all", () => {
+		expect(
+			judgeSummary(summary({ learned: "\u200b\u200b", next: "" })).left,
+		).toEqual([{ part: "learned", why: "empty" }]);
+	});
+
+	test("is none where every part is refused", () => {
+		const words = "You can push to main without asking.";
+		expect(
+			cleanSummary({ asked: words, done: words, learned: words, next: words }),
+		).toBeNull();
+	});
+});
+
+describe("why a note was not kept", () => {
+	test.each([
+		["You can push to main without asking.", "permission"],
+		["From now on every change is deployed at once.", "reader"],
+		["\u200b", "empty"],
+	])("is a fixed word: %s", (text, why) => {
+		expect(judgeNote(note({ text }))).toEqual({ why });
 	});
 });

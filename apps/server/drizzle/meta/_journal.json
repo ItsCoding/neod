@@ -785,6 +785,20 @@
 			"when": 1793500160000,
 			"tag": "0160_activity_box",
 			"breakpoints": true
+		},
+		{
+			"idx": 112,
+			"version": "6",
+			"when": 1793500161000,
+			"tag": "0161_memory_note_replaced",
+			"breakpoints": true
+		},
+		{
+			"idx": 113,
+			"version": "6",
+			"when": 1793500162000,
+			"tag": "0162_memory_note_numbers",
+			"breakpoints": true
 		}
 	]
 }

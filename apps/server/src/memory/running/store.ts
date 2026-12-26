@@ -1,15 +1,34 @@
 import { randomUUID } from "node:crypto";
 import {
+	MEMORY_NOTE_REPLACES_MAX,
 	type MemoryNote,
 	type MemoryNoteBy,
 	MemoryNoteKind,
 	type MemoryRunningSummary,
 	NeoError,
+	notedLine,
 } from "@neo/shared";
-import { and, asc, count, desc, eq, gte, inArray, type SQL } from "drizzle-orm";
+import {
+	and,
+	asc,
+	count,
+	desc,
+	eq,
+	gte,
+	inArray,
+	lte,
+	ne,
+	notInArray,
+	type SQL,
+	sql,
+} from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
 	memoryImported,
+	memoryNoteCounter,
+	memoryNoteNumber,
+	memoryNoteReplaced,
+	memoryProject,
 	memoryRunningNote,
 	memoryRunningSummary,
 } from "../../db/schema.js";
@@ -36,12 +55,19 @@ import { seal, unseal } from "./seal.js";
 // are read, searched, exported and deleted here with them; what is told of a session (`ofSession`) holds none of them.
 
 /** The most notes one session keeps. */
-export const NOTES_PER_SESSION = 500;
+export const NOTES_PER_SESSION = 2_000;
 /** The most notes one computer adds in 24 hours. */
-export const NOTES_PER_DAY = 1000;
+export const NOTES_PER_DAY = 3_000;
 /** How many of a project's sessions and notes a new session is told of. */
 const TOLD_SESSIONS = 3;
 const TOLD_NOTES = 20;
+/** Of the one block: the newest notes it may hold, and as many decisions in the developer's words as a start names. */
+const FORM_NOTES = 40;
+const FORM_DECIDED = 20;
+/** More than are given to the notes of one project between two backups. */
+const NUMBERS_SKIPPED = 10_000;
+/** The newest notes whose files a session is told of, when it opens one of them. */
+const FORM_FILED = 200;
 const DAY_MS = 86_400_000;
 /** How many decisions are written down in one call. */
 const PIECE = 10_000;
@@ -65,6 +91,8 @@ export interface Added {
 	known: number;
 	/** Dropped: nothing a note may say, deleted by the owner, or over a limit. */
 	refused: number;
+	/** Of the notes handed in that are held: the maker's id and the short number of each. */
+	numbers?: { id: string; number: number }[];
 }
 
 export interface NoteRef {
@@ -90,6 +118,15 @@ export interface RunningNotes {
 	): Added;
 	get(id: string): MemoryNote | null;
 	summary(id: string): MemoryRunningSummary | null;
+	/**
+	 * The number of a note or summary of a project, given now where it has none. A number is never given a second time, also
+	 * not after what it named was deleted.
+	 */
+	numberOf(project: string, item: string): number;
+	/** What a number names, in whatever project: the caller says which of them may be seen. */
+	numbered(
+		number: number,
+	): { project: string; type: "note" | "summary"; id: string }[];
 	/** The summary and the notes of one session, the oldest note first. */
 	ofSession(session: string): {
 		summary: MemoryRunningSummary | null;
@@ -100,6 +137,20 @@ export interface RunningNotes {
 		project: string,
 		may: (device: string) => boolean,
 	): { summaries: MemoryRunningSummary[]; notes: MemoryNote[] };
+	/**
+	 * What the one block of a session's start is built of, of the computers `may` names: the last session's summary, the
+	 * newest notes, and the newest decisions that carry the developer's words.
+	 */
+	forForm(
+		project: string,
+		may: (device: string) => boolean,
+	): {
+		summary: MemoryRunningSummary | null;
+		notes: MemoryNote[];
+		/** `noteId`: the id its computer gave it. */
+		decisions: (MemoryNote & { noteId: string })[];
+		filed: MemoryNote[];
+	};
 	/** Of these ids of a computer's own notes and summaries, those the owner deleted. */
 	deleted(device: string, ids: string[]): string[];
 	/** What there is, without a word of it. */
@@ -124,6 +175,18 @@ export interface RunningNotes {
 	>;
 	/** Something was added or went. */
 	onChange(listener: () => void): void;
+}
+
+/**
+ * After a restore the counters are those of the backup, while sessions that are open or taken up again may hold numbers
+ * given since: every project goes on far above.
+ */
+export function skipNoteNumbers(db: Db): void {
+	db.run(sql`
+		insert into ${memoryNoteCounter} (project_id, last)
+		select ${memoryProject.id}, ${NUMBERS_SKIPPED} from ${memoryProject} where true
+		on conflict (project_id) do update set last = last + excluded.last
+	`);
 }
 
 export function createRunningNotes(deps: {
@@ -167,8 +230,10 @@ export function createRunningNotes(deps: {
 	type Note = typeof memoryRunningNote.$inferSelect;
 	type Summary = typeof memoryRunningSummary.$inferSelect;
 
-	function noteOf(row: Note): MemoryNote | null {
-		const content = open<Pick<MemoryNote, "title" | "text" | "files">>(row);
+	/** `newer`: the note that took its place; a note that stands has none. */
+	function noteOf(row: Note, newer: string | null = null): MemoryNote | null {
+		const content =
+			open<Pick<MemoryNote, "title" | "text" | "files" | "quote">>(row);
 		if (!content) return null;
 		return {
 			id: row.id,
@@ -182,8 +247,27 @@ export function createRunningNotes(deps: {
 			first: row.firstNumber,
 			last: row.lastNumber,
 			at: row.at,
+			...(newer ? { replacedBy: newer } : {}),
 		};
 	}
+	/** Stored notes, each with the note that took its place, in one read. */
+	const notesOf = (where: SQL | undefined, ...order: SQL[]): MemoryNote[] =>
+		db
+			.select({
+				row: memoryRunningNote,
+				newer: sql<string | null>`min(${memoryNoteReplaced.byId})`,
+			})
+			.from(memoryRunningNote)
+			.leftJoin(
+				memoryNoteReplaced,
+				eq(memoryNoteReplaced.noteId, memoryRunningNote.id),
+			)
+			.where(where)
+			.groupBy(memoryRunningNote.id)
+			// equal times stay in the order they were stored in
+			.orderBy(...order, sql`${memoryRunningNote}.rowid`)
+			.all()
+			.flatMap(({ row, newer }) => noteOf(row, newer) ?? []);
 	function summaryOf(row: Summary): MemoryRunningSummary | null {
 		const content =
 			open<Pick<MemoryRunningSummary, "asked" | "done" | "learned" | "next">>(
@@ -225,9 +309,77 @@ export function createRunningNotes(deps: {
 		}
 	}
 
+	/**
+	 * The earlier notes `ids` names, of the same computer in the same project, do not hold any more because of note `by`.
+	 * What is named and not held is passed over, and so is one with the developer's words where `by` has none: what they
+	 * said themselves is taken back only by their words.
+	 */
+	function replace(
+		session: NoteSession,
+		by: { id: string; at: number; quoted: boolean },
+		ids: string[],
+	) {
+		const earlier = db
+			.select()
+			.from(memoryRunningNote)
+			.where(
+				and(
+					eq(memoryRunningNote.deviceId, session.deviceId),
+					inArray(
+						memoryRunningNote.noteId,
+						ids.slice(0, MEMORY_NOTE_REPLACES_MAX),
+					),
+					eq(memoryRunningNote.projectId, session.projectId),
+					lte(memoryRunningNote.at, by.at),
+					ne(memoryRunningNote.id, by.id),
+				),
+			)
+			.all();
+		for (const row of earlier) {
+			if (!by.quoted && open<{ quote?: string }>(row)?.quote !== undefined)
+				continue;
+			db.insert(memoryNoteReplaced)
+				.values({ noteId: row.id, byId: by.id })
+				.onConflictDoNothing()
+				.run();
+		}
+	}
+
 	const countOf = (where: SQL | undefined) =>
 		db.select({ n: count() }).from(memoryRunningNote).where(where).get()?.n ??
 		0;
+
+	// asked for every note a session is told of: the query is built once
+	const heldNumber = db
+		.select({ number: memoryNoteNumber.number })
+		.from(memoryNoteNumber)
+		.where(
+			and(
+				eq(memoryNoteNumber.itemId, sql.placeholder("item")),
+				eq(memoryNoteNumber.projectId, sql.placeholder("project")),
+			),
+		)
+		.prepare();
+
+	function numberOf(project: string, item: string): number {
+		const held = heldNumber.get({ project, item });
+		if (held) return held.number;
+		return db.transaction(() => {
+			const { last } = db
+				.insert(memoryNoteCounter)
+				.values({ projectId: project, last: 1 })
+				.onConflictDoUpdate({
+					target: memoryNoteCounter.projectId,
+					set: { last: sql`${memoryNoteCounter.last} + 1` },
+				})
+				.returning()
+				.get();
+			db.insert(memoryNoteNumber)
+				.values({ projectId: project, itemId: item, number: last })
+				.run();
+			return last;
+		});
+	}
 
 	function addNotes(
 		session: NoteSession,
@@ -235,6 +387,7 @@ export function createRunningNotes(deps: {
 		by: MemoryNoteBy,
 		key: () => Buffer,
 	): Added {
+		const numbers: { id: string; number: number }[] = [];
 		const result = { stored: 0, known: 0, refused: 0 };
 		const now = clock();
 		let inSession = countOf(eq(memoryRunningNote.sessionId, session.id));
@@ -247,7 +400,10 @@ export function createRunningNotes(deps: {
 		);
 		for (const note of notes) {
 			const have = db
-				.select({ id: memoryRunningNote.id })
+				.select({
+					id: memoryRunningNote.id,
+					project: memoryRunningNote.projectId,
+				})
 				.from(memoryRunningNote)
 				.where(
 					and(
@@ -258,6 +414,7 @@ export function createRunningNotes(deps: {
 				.get();
 			if (have) {
 				result.known++;
+				numbers.push({ id: note.id, number: numberOf(have.project, have.id) });
 				continue;
 			}
 			// one note for each run of a subagent
@@ -281,6 +438,7 @@ export function createRunningNotes(deps: {
 				continue;
 			}
 			const id = randomUUID();
+			const at = Math.min(note.at, now);
 			db.insert(memoryRunningNote)
 				.values({
 					id,
@@ -294,15 +452,29 @@ export function createRunningNotes(deps: {
 					sealed: seal(key(), id, content),
 					firstNumber: note.first ?? null,
 					lastNumber: note.last ?? null,
-					at: Math.min(note.at, now),
+					at,
 					createdAt: now,
+					quoted: content.quote !== undefined,
 				})
 				.run();
+			// a helper agent is told of no note, so its note takes the place of none; nor does one
+			// whose title is not told, so that nothing told is hidden behind what is not
+			if (
+				note.agent === undefined &&
+				note.replaces?.length &&
+				notedLine("", note.kind, content.title) !== null
+			)
+				replace(
+					session,
+					{ id, at, quoted: content.quote !== undefined },
+					note.replaces,
+				);
+			numbers.push({ id: note.id, number: numberOf(session.projectId, id) });
 			inSession++;
 			today++;
 			result.stored++;
 		}
-		return result;
+		return { ...result, ...(numbers.length > 0 && { numbers }) };
 	}
 
 	function addSummary(
@@ -361,6 +533,63 @@ export function createRunningNotes(deps: {
 		return one("stored");
 	}
 
+	/** The newest rows of a project, of the computers `may` names. */
+	function newest<T extends Note | Summary>(
+		project: string,
+		may: (device: string) => boolean,
+		table: typeof memoryRunningNote | typeof memoryRunningSummary,
+		most: number,
+		only?: SQL,
+	): T[] {
+		const devices = db
+			.selectDistinct({ id: table.deviceId })
+			.from(table)
+			.where(eq(table.projectId, project))
+			.all()
+			.map((row) => row.id)
+			.filter(may);
+		if (devices.length === 0) return [];
+		return db
+			.select()
+			.from(table)
+			.where(
+				and(
+					eq(table.projectId, project),
+					inArray(table.deviceId, devices),
+					only,
+				),
+			)
+			.orderBy(desc(table.at))
+			.limit(most)
+			.all() as T[];
+	}
+
+	/** The newest notes of a project that none took the place of. */
+	const standingRows = (
+		project: string,
+		may: (device: string) => boolean,
+		most: number,
+		only?: SQL,
+	) =>
+		newest<Note>(
+			project,
+			may,
+			memoryRunningNote,
+			most,
+			and(
+				notInArray(
+					memoryRunningNote.id,
+					db.select({ id: memoryNoteReplaced.noteId }).from(memoryNoteReplaced),
+				),
+				only,
+			),
+		);
+	const standing = (
+		project: string,
+		may: (device: string) => boolean,
+		most: number,
+	) => standingRows(project, may, most).flatMap((row) => noteOf(row) ?? []);
+
 	const noteRows = (ids: string[]) =>
 		pieces(ids).flatMap((piece) =>
 			db
@@ -413,15 +642,33 @@ export function createRunningNotes(deps: {
 					stored: added.stored + (also?.stored ?? 0),
 					known: added.known + (also?.known ?? 0),
 					refused: added.refused + (also?.refused ?? 0),
+					...(added.numbers && { numbers: added.numbers }),
 				};
 			});
 			if (result.stored > 0) changed();
 			return result;
 		},
-		get(id) {
-			const [row] = noteRows([id]);
-			return row ? noteOf(row) : imported.note(id);
+		numberOf,
+		numbered(number) {
+			return db
+				.select({
+					project: memoryNoteNumber.projectId,
+					id: memoryNoteNumber.itemId,
+				})
+				.from(memoryNoteNumber)
+				.where(eq(memoryNoteNumber.number, number))
+				.orderBy(asc(memoryNoteNumber.projectId))
+				.all()
+				.map(({ project, id }) => ({
+					project,
+					type:
+						noteRows([id]).length > 0
+							? ("note" as const)
+							: ("summary" as const),
+					id,
+				}));
 		},
+		get: (id) => notesOf(eq(memoryRunningNote.id, id))[0] ?? imported.note(id),
 		summary(id) {
 			const [row] = summaryRows([id]);
 			return row ? summaryOf(row) : imported.summary(id);
@@ -440,45 +687,60 @@ export function createRunningNotes(deps: {
 				.get();
 			return {
 				summary: summary ? summaryOf(summary) : null,
-				notes: db
-					.select()
-					.from(memoryRunningNote)
-					.where(eq(memoryRunningNote.sessionId, session))
-					.orderBy(asc(memoryRunningNote.at), asc(memoryRunningNote.createdAt))
-					.all()
-					.flatMap((row) => noteOf(row) ?? []),
+				notes: notesOf(
+					eq(memoryRunningNote.sessionId, session),
+					asc(memoryRunningNote.at),
+					asc(memoryRunningNote.createdAt),
+				),
 			};
 		},
 		recent(project, may) {
-			const newest = <T extends Note | Summary>(
-				table: typeof memoryRunningNote | typeof memoryRunningSummary,
-				most: number,
-			): T[] => {
-				const devices = db
-					.selectDistinct({ id: table.deviceId })
-					.from(table)
-					.where(eq(table.projectId, project))
-					.all()
-					.map((row) => row.id)
-					.filter(may);
-				if (devices.length === 0) return [];
-				return db
-					.select()
-					.from(table)
-					.where(
-						and(eq(table.projectId, project), inArray(table.deviceId, devices)),
-					)
-					.orderBy(desc(table.at))
-					.limit(most)
-					.all() as T[];
-			};
 			return {
-				summaries: newest<Summary>(memoryRunningSummary, TOLD_SESSIONS).flatMap(
-					(row) => summaryOf(row) ?? [],
-				),
-				notes: newest<Note>(memoryRunningNote, TOLD_NOTES).flatMap(
-					(row) => noteOf(row) ?? [],
-				),
+				summaries: newest<Summary>(
+					project,
+					may,
+					memoryRunningSummary,
+					TOLD_SESSIONS,
+				).flatMap((row) => summaryOf(row) ?? []),
+				notes: standing(project, may, TOLD_NOTES),
+			};
+		},
+		forForm(project, may) {
+			const [summary] = newest<Summary>(
+				project,
+				may,
+				memoryRunningSummary,
+				1,
+			).flatMap((row) => summaryOf(row) ?? []);
+			// each row is opened once: the newest are the steps and name the files; the decisions are asked for by their
+			// column, however many notes came after them
+			const opened = new Map<string, MemoryNote | null>();
+			const once = (row: Note) => {
+				const have = opened.get(row.id);
+				if (have !== undefined) return have;
+				const note = noteOf(row);
+				opened.set(row.id, note);
+				return note;
+			};
+			const newestNotes = standingRows(project, may, FORM_FILED).flatMap(
+				(row) => once(row) ?? [],
+			);
+			return {
+				summary: summary ?? null,
+				notes: newestNotes.slice(0, FORM_NOTES),
+				filed: newestNotes,
+				decisions: standingRows(
+					project,
+					may,
+					FORM_DECIDED,
+					and(
+						eq(memoryRunningNote.kind, "decision"),
+						eq(memoryRunningNote.quoted, true),
+					),
+				).flatMap((row) => {
+					const note = once(row);
+					return note ? [{ ...note, noteId: row.noteId }] : [];
+				}),
 			};
 		},
 		deleted: (device, ids) =>
@@ -513,13 +775,9 @@ export function createRunningNotes(deps: {
 		all() {
 			const more = imported.all();
 			return {
-				notes: db
-					.select()
-					.from(memoryRunningNote)
-					.orderBy(desc(memoryRunningNote.at))
-					.all()
-					.flatMap((row) => noteOf(row) ?? [])
-					.concat(more.notes),
+				notes: notesOf(undefined, desc(memoryRunningNote.at)).concat(
+					more.notes,
+				),
 				summaries: db
 					.select()
 					.from(memoryRunningSummary)

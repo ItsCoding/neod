@@ -11,7 +11,16 @@ import {
 	MemoryTitle,
 	Passage,
 } from "./memory.js";
-import { MemoryNote, MemoryRunningSummary } from "./memory-notes.js";
+import {
+	MEMORY_NOTE_FILE_MAX,
+	MEMORY_NOTE_QUOTE_MAX,
+	MEMORY_NOTE_TITLE_MAX,
+} from "./memory-note-clean.js";
+import {
+	MemoryNote,
+	MemoryNoteKind,
+	MemoryRunningSummary,
+} from "./memory-notes.js";
 
 /** What the owner writes, and the Assistant's notes. Characters are code points, as for a note. */
 export const MEMORY_FACT_TEXT_MAX = 2000;
@@ -23,6 +32,11 @@ export const MEMORY_FACTS_PAGE = 50;
 export const MEMORY_SUMMARY_MAX = 4000;
 /** The most a session is told at its start, and again after a compaction: the facts and the running notes together. */
 export const MEMORY_TOLD_MAX = 8000;
+/** The most decisions of the developer a session is told, and the most lines of facts in its one block. */
+const TOLD_DECISIONS = 20;
+const TOLD_LINES = 200;
+const TOLD_FILES = 100;
+const TOLD_FILE_NOTES = 3;
 
 export const MemoryFactKind = z.enum([
 	"decision",
@@ -151,6 +165,11 @@ export const SummaryRequest = z.strictObject({
 			ids: z.array(z.uuid()).max(MEMORY_HAD_MAX),
 		})
 		.optional(),
+	/**
+	 * A note call's: only what that needs, which is what was deleted, the decisions and the files' notes. No text is built.
+	 * Sent to a neod that says `noteQuotes`.
+	 */
+	brief: z.literal(true).optional(),
 });
 export type SummaryRequest = z.infer<typeof SummaryRequest>;
 
@@ -173,6 +192,52 @@ export const SummaryReply = z.strictObject({
 	own: z.string().max(MEMORY_SUMMARY_MAX).optional(),
 	/** Of the request's `had`: what the owner deleted. */
 	gone: z.array(z.uuid()).max(MEMORY_HAD_MAX).optional(),
+	/**
+	 * With the running notes of a folder answered Yes: the one block a current plugin gives at a session's start, in place of
+	 * `text` and `notes`, and what it builds the block after a compaction of.
+	 */
+	form: z
+		.strictObject({
+			text: z.string().max(MEMORY_TOLD_MAX),
+			/** How many notes and decisions stand in `text`. */
+			notes: z.number().int().nonnegative(),
+			decisions: z.number().int().nonnegative(),
+			/** What the developer decided, in their words, newest first. */
+			said: z
+				.array(
+					z.strictObject({
+						at: z.number(),
+						quote: z.string().max(MEMORY_NOTE_QUOTE_MAX),
+						number: z.number().int().positive().optional(),
+						/** Of a note the asking computer sent itself: its id there, so that a later note can take its place. */
+						note: z.uuid().optional(),
+					}),
+				)
+				.max(TOLD_DECISIONS),
+			/** The lines of the facts that are told, and of those of this computer alone. */
+			facts: z.array(z.string().max(MEMORY_SUMMARY_MAX)).max(TOLD_LINES),
+			own: z.array(z.string().max(MEMORY_SUMMARY_MAX)).max(TOLD_LINES),
+			/** The files the newest notes name, for the line a session gets when it opens one. */
+			files: z
+				.array(
+					z.strictObject({
+						/** Relative to the project's folder. */
+						file: z.string().max(MEMORY_NOTE_FILE_MAX),
+						notes: z
+							.array(
+								z.strictObject({
+									n: z.number().int().positive(),
+									kind: MemoryNoteKind,
+									title: z.string().max(MEMORY_NOTE_TITLE_MAX),
+								}),
+							)
+							.max(TOLD_FILE_NOTES),
+					}),
+				)
+				.max(TOLD_FILES)
+				.optional(),
+		})
+		.optional(),
 });
 export type SummaryReply = z.infer<typeof SummaryReply>;
 

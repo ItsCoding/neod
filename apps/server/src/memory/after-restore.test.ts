@@ -187,6 +187,25 @@ describe("with the conversations on the NAS", () => {
 		expect(await filesBelow(h.disk)).toEqual([]);
 	});
 
+	test("a note's number given since the backup is not given again", async () => {
+		const { memory, c } = await onNas();
+		h.db
+			.insert(memoryProject)
+			.values({ id: "none-yet", name: "shed", createdAt: 1 })
+			.run();
+		const number = (of: Memory, project = c.project) =>
+			of.running.numberOf(project, randomUUID());
+		expect(number(memory)).toBe(1);
+		const copy = await backup(memory);
+		// given after the backup: a session still open may hold them in its text
+		const later = number(memory);
+		const first = number(memory, "none-yet");
+
+		const again = await restore(copy);
+		expect(number(again.memory)).toBeGreaterThan(later + 1000);
+		expect(number(again.memory, "none-yet")).toBeGreaterThan(first + 1000);
+	});
+
 	test("a file that is longer than the backup's stays, and its newer rows count again", async () => {
 		const { memory, c } = await onNas();
 		const s = await c.session("a1");

@@ -32,9 +32,11 @@ export const docId = (session: string) =>
 
 const seconds = (at: number) => Math.floor(at / 1000) + 1;
 
-/** A note as one text: its title, what it says and the files. */
+/** A note as one text: its title, the developer's words where it has them, what it says and the files. */
 export const noteText = (note: MemoryNote) =>
-	[note.title, note.text, note.files.join(" ")].filter(Boolean).join("\n");
+	[note.title, note.quote, note.text, note.files.join(" ")]
+		.filter(Boolean)
+		.join("\n");
 export const summaryText = (summary: MemoryRunningSummary) =>
 	[summary.asked, summary.done, summary.learned, summary.next]
 		.filter(Boolean)

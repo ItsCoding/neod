@@ -119,7 +119,11 @@ import {
 import { createRunningApp, type RunningApp } from "./running/app.js";
 import { notesBy, notesSince, readNotesSettings } from "./running/settings.js";
 import { createNoteStatus } from "./running/status.js";
-import { createRunningNotes, type RunningNotes } from "./running/store.js";
+import {
+	createRunningNotes,
+	type RunningNotes,
+	skipNoteNumbers,
+} from "./running/store.js";
 import { createSearch, type Search } from "./search.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
 import { createViews, type MemoryViews } from "./views.js";
@@ -762,7 +766,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 	restore.onRestore((at) => {
 		const list = decisions.read().decisions;
 		const named = decisions.state() === "ok" ? namedTogether(list) : null;
-		db.transaction(() => startAnewAfterRestore(db, at, named));
+		db.transaction(() => {
+			startAnewAfterRestore(db, at, named);
+			skipNoteNumbers(db);
+		});
 	});
 	removal.after(deleted);
 	// receiving is closed until this is through

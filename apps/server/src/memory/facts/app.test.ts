@@ -463,10 +463,10 @@ describe("the facts", () => {
 					project,
 				})
 			).after?.text;
+		expect(await after()).toContain("this session before it was compacted.");
 		expect(await after()).toContain(
-			"This session, before the conversation was compacted.",
+			"found: NOTEDshed door [#1] — The door sticks.",
 		);
-		expect(await after()).toContain("found: NOTEDshed door — The door sticks.");
 		expect(await after()).toContain("COMPUTERfact");
 		expect(await after()).not.toContain("The roof is new");
 		await work.answer("no");
@@ -474,6 +474,45 @@ describe("the facts", () => {
 		expect(await told()).not.toContain("NOTEDshed");
 		expect(await after()).toBeUndefined();
 		expect(await told()).toContain("The roof is new");
+	});
+
+	test("told holds no note another one took the place of", async () => {
+		await app.confirm();
+		await app.run("memory.runningNotes.set", { who: "computer" });
+		const { project, computer, work } = await folder("yes");
+		await work.send("s1", [message("u1", "look at the shed")]);
+		const heard = (await work.hello()).json() as {
+			projects: { yesAt?: number }[];
+		};
+		const note = (title: string, over: object = {}) => ({
+			id: randomUUID(),
+			at: app.h.clock.now,
+			kind: "change",
+			title,
+			text: `${title}.`,
+			...over,
+		});
+		const old = note("Shed door opens inwards");
+		const sent = await app.post(
+			"notes",
+			{
+				v: 1,
+				localId: work.localId,
+				session: "s1",
+				yesAt: heard.projects[0]?.yesAt,
+				notes: [old, note("Shed door opens outwards", { replaces: [old.id] })],
+			},
+			computer.token,
+		);
+		expect(sent.json()).toMatchObject({ stored: 2 });
+		const told = await app.get<{
+			text: string;
+			after: { text: string } | null;
+		}>("memory.facts.told", { project });
+		for (const text of [told.text, told.after?.text ?? ""]) {
+			expect(text).toContain("opens outwards");
+			expect(text).not.toContain("opens inwards");
+		}
 	});
 
 	test("the export holds the facts with their history, and no waiting text", async () => {

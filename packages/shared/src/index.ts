@@ -91,6 +91,7 @@ export {
 	removeSecrets,
 } from "./memory-secrets.js";
 export * from "./memory-timeline.js";
+export * from "./memory-told.js";
 export * from "./memory-tools.js";
 export { blankAssignments } from "./memory-values.js";
 export * from "./metrics.js";

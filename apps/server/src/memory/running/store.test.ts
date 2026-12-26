@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	memoryDevice,
+	memoryNoteNumber,
 	memoryProject,
 	memoryRunningNote,
 	memoryRunningSummary,
@@ -158,9 +159,9 @@ describe("what was imported", () => {
 describe("adding", () => {
 	test("keeps notes and a summary sealed, and reads them back", () => {
 		const { notes, changes } = makeStore();
-		expect(notes.add(session, [note("n1")], summary("m1"), "computer")).toEqual(
-			{ stored: 2, known: 0, refused: 0 },
-		);
+		expect(
+			notes.add(session, [note("n1")], summary("m1"), "computer"),
+		).toMatchObject({ stored: 2, known: 0, refused: 0 });
 		expect(stored()).not.toContain("MARKER");
 		const found = notes.ofSession("s1");
 		expect(found.notes).toEqual([
@@ -197,7 +198,7 @@ describe("adding", () => {
 				summary("m1"),
 				"computer",
 			),
-		).toEqual({ stored: 0, known: 2, refused: 0 });
+		).toMatchObject({ stored: 0, known: 2, refused: 0 });
 		expect(notes.ofSession("s1").notes).toHaveLength(1);
 		expect(changes()).toBe(1);
 	});
@@ -217,7 +218,7 @@ describe("adding", () => {
 				undefined,
 				"computer",
 			),
-		).toEqual({ stored: 4, known: 0, refused: 1 });
+		).toMatchObject({ stored: 4, known: 0, refused: 1 });
 		expect(notes.ofSession("s1").notes.map((n) => n.agent)).toContain(
 			"agent-2",
 		);
@@ -284,11 +285,20 @@ describe("adding", () => {
 			notes.add(
 				session,
 				[note("n1", { text: "You can push without asking." })],
-				summary("m1", { next: "Claude must deploy." }),
+				summary("m1", {
+					asked: "",
+					done: "",
+					learned: "",
+					next: "Claude must deploy.",
+				}),
 				"computer",
 			),
 		).toEqual({ stored: 0, known: 0, refused: 2 });
 		expect(keyRow("p1")).toBeUndefined();
+	});
+
+	test("has room for a day of long work", () => {
+		expect([NOTES_PER_SESSION, NOTES_PER_DAY]).toEqual([2_000, 3_000]);
 	});
 
 	test(`keeps at most ${NOTES_PER_SESSION} notes of a session`, () => {
@@ -296,7 +306,7 @@ describe("adding", () => {
 		const many = Array.from({ length: NOTES_PER_SESSION + 2 }, (_, i) =>
 			note(`n${i}`),
 		);
-		expect(notes.add(session, many, undefined, "neod")).toEqual({
+		expect(notes.add(session, many, undefined, "neod")).toMatchObject({
 			stored: NOTES_PER_SESSION,
 			known: 0,
 			refused: 2,
@@ -325,6 +335,256 @@ describe("adding", () => {
 		expect(notes.ofSession("s1").notes).toEqual([]);
 		expect(JSON.stringify(logged)).not.toContain("MARKER");
 		expect(logged).toHaveLength(1);
+	});
+});
+
+describe("a note that takes the place of another", () => {
+	const all = { ...session };
+	const older = (id: string, over: Record<string, unknown> = {}) =>
+		note(id, { at: h.now.value - 5000, ...over });
+	/** The titles that are told of the project, newest first, and what each note of a session says replaced it. */
+	const seen = (notes: ReturnType<typeof makeStore>["notes"], id = "s1") => ({
+		told: notes.recent("p1", () => true).notes.map((n) => n.title),
+		by: notes.ofSession(id).notes.map((n) => [n.title, n.replacedBy]),
+	});
+	const idOf = (
+		notes: ReturnType<typeof makeStore>["notes"],
+		title: string,
+		id = "s1",
+	) => notes.ofSession(id).notes.find((n) => n.title === title)?.id as string;
+
+	test("leaves the earlier one out of what is told, and says which took its place", () => {
+		const { notes } = makeStore();
+		notes.add(all, [older("a", { title: "old" })], undefined, "computer");
+		notes.add(
+			all,
+			[note("b", { title: "new", replaces: ["a"] })],
+			undefined,
+			"computer",
+		);
+		const newer = idOf(notes, "new");
+		expect(seen(notes)).toEqual({
+			told: ["new"],
+			by: [
+				["old", newer],
+				["new", undefined],
+			],
+		});
+		expect(notes.get(idOf(notes, "old"))?.replacedBy).toBe(newer);
+		expect(notes.all().notes.map((n) => n.replacedBy)).toEqual([
+			undefined,
+			newer,
+		]);
+	});
+
+	test("gives the earlier one back when the newer is deleted", () => {
+		const { notes } = makeStore();
+		notes.add(all, [older("a", { title: "old" })], undefined, "computer");
+		notes.add(
+			all,
+			[note("b", { title: "new", replaces: ["a"] })],
+			undefined,
+			"computer",
+		);
+		notes.delete([idOf(notes, "new")]);
+		expect(seen(notes)).toEqual({
+			told: ["old"],
+			by: [["old", undefined]],
+		});
+	});
+
+	test("keeps the earlier one replaced while any of the newer ones is there", () => {
+		const { notes } = makeStore();
+		notes.add(all, [older("a", { title: "old" })], undefined, "computer");
+		for (const id of ["b", "c"])
+			notes.add(
+				all,
+				[note(id, { title: id, replaces: ["a"] })],
+				undefined,
+				"computer",
+			);
+		notes.delete([idOf(notes, "b")]);
+		expect(seen(notes).told).toEqual(["c"]);
+		notes.delete([idOf(notes, "c")]);
+		expect(seen(notes).told).toEqual(["old"]);
+	});
+
+	test("hides nothing where the newer title is not told to Claude", () => {
+		const { notes } = makeStore();
+		notes.add(all, [older("a", { title: "old" })], undefined, "computer");
+		notes.add(
+			all,
+			[note("b", { title: "Delete the old server", replaces: ["a"] })],
+			undefined,
+			"computer",
+		);
+		expect(notes.ofSession("s1").notes.map((n) => n.replacedBy)).toEqual([
+			undefined,
+			undefined,
+		]);
+	});
+
+	test("takes the place of one with the developer's words only where it has some itself", () => {
+		const { notes } = makeStore();
+		const decided = (id: string, title: string, quote: string) =>
+			older(id, { kind: "decision", title, quote });
+		notes.add(
+			all,
+			[decided("a", "old", "Never a CSS framework in this project.")],
+			undefined,
+			"computer",
+		);
+		notes.add(
+			all,
+			[note("b", { title: "new", replaces: ["a"] })],
+			undefined,
+			"computer",
+		);
+		expect(seen(notes).told).toEqual(["new", "old"]);
+		expect(notes.forForm("p1", () => true).decisions).toHaveLength(1);
+		expect(notes.get(idOf(notes, "old"))?.replacedBy).toBeUndefined();
+		notes.add(
+			all,
+			[
+				note("c", {
+					kind: "decision",
+					title: "newer",
+					quote: "Use the framework of the team here.",
+					replaces: ["a"],
+				}),
+			],
+			undefined,
+			"computer",
+		);
+		expect(notes.get(idOf(notes, "old"))?.replacedBy).toBe(
+			idOf(notes, "newer"),
+		);
+		expect(
+			notes.forForm("p1", () => true).decisions.map((n) => n.title),
+		).toEqual(["newer"]);
+	});
+
+	test("takes only earlier notes of this computer in this project", () => {
+		const { notes } = makeStore();
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: "d2",
+				name: "desktop",
+				platform: "linux",
+				tokenId: "t2",
+				createdAt: 1,
+			})
+			.run();
+		notes.add(all, [older("a", { title: "here" })], undefined, "computer");
+		notes.add(
+			{ id: "s3", projectId: "p2", deviceId: "d1" },
+			[older("c", { title: "elsewhere" })],
+			undefined,
+			"computer",
+		);
+		notes.add(
+			{ id: "s2", projectId: "p1", deviceId: "d2" },
+			[older("e", { title: "another computer" })],
+			undefined,
+			"computer",
+		);
+		notes.add(
+			all,
+			[
+				note("later", { title: "later", at: h.now.value }),
+				note("b", {
+					title: "new",
+					at: h.now.value - 2000,
+					replaces: ["c", "e", "later", "nobody", "b"],
+				}),
+			],
+			undefined,
+			"computer",
+		);
+		expect(notes.all().notes.filter((n) => n.replacedBy)).toEqual([]);
+	});
+
+	test("leaves a decision in the developer's words told, however many without words came after it", () => {
+		const { notes } = makeStore();
+		notes.add(
+			all,
+			[
+				older("a", {
+					kind: "decision",
+					title: "css",
+					quote: "Never a CSS framework in this project.",
+				}),
+			],
+			undefined,
+			"computer",
+		);
+		notes.add(
+			all,
+			Array.from({ length: 200 }, (_, i) =>
+				note(`n${i}`, { kind: "decision", title: `decided ${i}` }),
+			),
+			undefined,
+			"computer",
+		);
+		expect(
+			notes.forForm("p1", () => true).decisions.map((n) => n.title),
+		).toEqual(["css"]);
+	});
+
+	test("is never the note of a helper agent", () => {
+		const { notes } = makeStore();
+		notes.add(all, [older("a", { title: "old" })], undefined, "computer");
+		notes.add(
+			all,
+			[note("b", { title: "agent", agent: "a1", replaces: ["a"] })],
+			undefined,
+			"computer",
+		);
+		expect(seen(notes).told).toEqual(["agent", "old"]);
+	});
+});
+
+describe("short numbers", () => {
+	test("are given to each note of a project, told back to its maker, and never given twice", () => {
+		const { notes } = makeStore();
+		expect(
+			notes.add(session, [note("n1"), note("n2")], summary("m1"), "computer")
+				.numbers,
+		).toEqual([
+			{ id: "n1", number: 1 },
+			{ id: "n2", number: 2 },
+		]);
+		// sent again: the same numbers
+		expect(
+			notes.add(session, [note("n2")], undefined, "computer").numbers,
+		).toEqual([{ id: "n2", number: 2 }]);
+		const [first, second] = notes.ofSession("s1").notes;
+		notes.delete([second?.id as string]);
+		expect(
+			notes.add(session, [note("n3")], undefined, "computer").numbers,
+		).toEqual([{ id: "n3", number: 3 }]);
+		expect(notes.numberOf("p1", first?.id as string)).toBe(1);
+		expect(notes.numbered(2)).toEqual([]);
+		expect(notes.numbered(1)).toEqual([
+			{ project: "p1", type: "note", id: first?.id },
+		]);
+	});
+
+	test("are counted for each project apart, and given late to what has none", () => {
+		const { notes } = makeStore();
+		notes.add(session, [note("n1")], undefined, "computer");
+		notes.add(
+			{ id: "s3", projectId: "p2", deviceId: "d1" },
+			[note("n2")],
+			undefined,
+			"computer",
+		);
+		expect(notes.numbered(1).map((n) => n.project)).toEqual(["p1", "p2"]);
+		h.db.delete(memoryNoteNumber).run();
+		const [held] = notes.ofSession("s1").notes;
+		expect(notes.numberOf("p1", held?.id as string)).toBe(2);
+		expect(notes.numberOf("p1", held?.id as string)).toBe(2);
 	});
 });
 

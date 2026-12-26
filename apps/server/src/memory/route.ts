@@ -22,6 +22,7 @@ import {
 	type SummaryReply,
 	SummaryRequest,
 	saidSentence,
+	typedSentence,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -29,7 +30,7 @@ import type { ApiTokenRow, TokenService } from "../api-tokens/service.js";
 import { writeAudit } from "../auth/audit.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
-import { memoryDevice, memorySession } from "../db/schema.js";
+import { memoryDevice, memoryDraw, memorySession } from "../db/schema.js";
 import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
 import type { Counts } from "./activity/counts.js";
@@ -46,7 +47,7 @@ import type { RawSession, RawStore } from "./raw-store.js";
 import type { NoteStatus } from "./running/status.js";
 import type { RunningNotes } from "./running/store.js";
 import { deviceScope, shownName, showsFrom } from "./search.js";
-import { summaryFor, toldNotes } from "./summary.js";
+import { noteForm, startForm, toldFacts, toldNotes } from "./summary.js";
 
 // The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,notes,note-status,summary,remember,mcp,activity,counts}`. Like
 // `/mcp` it is served on the panel's own app only, never on the tunnel ingress app, and only when Caddy on loopback says the
@@ -167,7 +168,10 @@ export interface MemoryRouteDeps {
 	/** Where what a computer says of its notes' pauses and calls goes. */
 	status: Pick<NoteStatus, "add">;
 	/** Where its notes and summaries go, and where a session's start takes them from. */
-	running: Pick<RunningNotes, "add" | "recent" | "deleted">;
+	running: Pick<
+		RunningNotes,
+		"add" | "recent" | "deleted" | "forForm" | "numberOf"
+	>;
 	/** The import of claude-mem; without it there is none. */
 	claudeMem?: Pick<ClaudeMemImport, "wanted" | "namesAsked" | "receive">;
 	/** Rows of this session were stored (the search index listens). */
@@ -288,6 +292,8 @@ export function registerMemoryRoute(
 			...(deps.writesNotes(device.id) && {
 				runningNotes: true,
 				notesFor: Math.max(0, clock() - deps.notesSince(device.id)),
+				noteFields: 2 as const,
+				noteQuotes: true as const,
 			}),
 			...(wanted && { claudeMem: wanted }),
 			...(deps.claudeMem?.namesAsked(device.id) && {
@@ -349,21 +355,7 @@ export function registerMemoryRoute(
 		const found = projects.approved(device.id, request.data.localId);
 		if (!found) return reply.send({ text: "" } satisfies SummaryReply);
 		const scope = deviceScope(db, projects, device.id);
-		const project = { id: found.id, name: shownName(scope, found) };
-		const tag = randomBytes(6).toString("hex");
-		const zone = deps.zone?.();
-		const may = (fact: MemoryFact) =>
-			showsFrom(scope, found.id, factDevice(fact), "fact");
-		const text = summaryFor(deps.facts, project, tag, may, zone);
-		// what the computer may give again by itself after a compaction, should neod not answer then
-		const own = summaryFor(
-			deps.facts,
-			project,
-			tag,
-			(fact) => factDevice(fact) === device.id && may(fact),
-			zone,
-		);
-		const { had } = request.data;
+		const { had, brief } = request.data;
 		// what the owner deleted of the notes the computer still holds: of a deleted conversation, all of them
 		const gone = !had
 			? []
@@ -372,24 +364,62 @@ export function registerMemoryRoute(
 				: deps.running.deleted(device.id, had.ids);
 		// running notes are of the conversations: for a folder answered Yes only
 		const gate = projects.gate(device.id, request.data.localId);
-		const notes =
-			gate.allowed && gate.store === "keep" && deps.notesOn()
-				? toldNotes(
-						deps.running.recent(found.id, (from) =>
-							showsFrom(scope, found.id, from),
-						),
-						project,
-						tag,
-						computerName,
-						MEMORY_TOLD_MAX - text.length - 1,
-						zone,
-					)
-				: "";
+		const noted = gate.allowed && gate.store === "keep" && deps.notesOn();
+		const from = (computer: string) => showsFrom(scope, found.id, computer);
+		// a note call shows nothing: it gets no text, and none is built
+		if (brief)
+			return reply.send({
+				text: "",
+				project: found.id,
+				answer: found.answer,
+				...(noted && {
+					form: noteForm(deps.running, found.id, from, device.id),
+				}),
+				...(gone.length > 0 && { gone }),
+			} satisfies SummaryReply);
+		const project = { id: found.id, name: shownName(scope, found) };
+		const tag = randomBytes(6).toString("hex");
+		const zone = deps.zone?.();
+		const may = (fact: MemoryFact) =>
+			showsFrom(scope, found.id, factDevice(fact), "fact");
+		const { text, lines } = toldFacts(deps.facts, project, tag, may, zone);
+		// what the computer may give again by itself after a compaction, should neod not answer then
+		const { text: own, lines: ownLines } = toldFacts(
+			deps.facts,
+			project,
+			tag,
+			(fact) => factDevice(fact) === device.id && may(fact),
+			zone,
+		);
+		const notes = noted
+			? toldNotes(
+					deps.running.recent(found.id, from),
+					project,
+					tag,
+					computerName,
+					MEMORY_TOLD_MAX - text.length - 1,
+					zone,
+				)
+			: "";
+		const form = noted
+			? startForm(
+					deps.running,
+					project,
+					tag,
+					from,
+					computerName,
+					lines,
+					ownLines,
+					zone,
+					device.id,
+				)
+			: undefined;
 		return reply.send({
 			text,
 			project: found.id,
 			answer: found.answer,
 			...(notes && { notes }),
+			...(form && { form }),
 			...(own && { own }),
 			...(gone.length > 0 && { gone }),
 		} satisfies SummaryReply);
@@ -693,10 +723,30 @@ export function registerMemoryRoute(
 		if (!found.session) return found.end;
 		// the computer names rows by their ids; neod numbers them
 		const numbers = new Map<string, number>();
-		if (list.some((note) => note.first ?? note.last)) {
+		/** The rows of this conversation that neod knows a person typed. */
+		const typed = new Map<string, string>();
+		if (list.some((note) => note.first ?? note.last ?? note.quoteRow)) {
 			const { id, projectId, rows: count } = found.session;
 			const stored = await raw.read({ id, projectId }, 1, count);
-			for (const [at, row] of stored.entries()) numbers.set(row.uuid, at + 1);
+			// as for facts: a session no person types in has no words of theirs, and a message that was cut may have
+			// lost the start of a pasted block
+			const interactive =
+				db
+					.select({ interactive: memoryDraw.interactive })
+					.from(memoryDraw)
+					.where(eq(memoryDraw.sessionId, id))
+					.get()?.interactive !== false;
+			for (const [at, row] of stored.entries()) {
+				numbers.set(row.uuid, at + 1);
+				if (
+					interactive &&
+					row.kind === "message" &&
+					row.typed &&
+					!row.lane &&
+					!row.cut
+				)
+					typed.set(row.uuid, row.text);
+			}
 			// what was decided meanwhile holds
 			found = look();
 			if (!found.session) return found.end;
@@ -707,11 +757,23 @@ export function registerMemoryRoute(
 		return reply.send(
 			deps.running.add(
 				{ id, projectId, deviceId: device.id },
-				list.map((note) => ({
-					...note,
-					first: numberOf(note.first),
-					last: numberOf(note.last),
-				})),
+				list.map(({ quote, quoteRow, ...note }) => {
+					// the developer's words are what neod itself finds in the row they typed, on a decision of the conversation
+					const source =
+						note.kind === "decision" && note.agent === undefined
+							? typed.get(quoteRow ?? "")
+							: undefined;
+					const theirs =
+						quote === undefined || source === undefined
+							? null
+							: typedSentence(quote, source);
+					return {
+						...note,
+						...(theirs === null ? {} : { quote: theirs }),
+						first: numberOf(note.first),
+						last: numberOf(note.last),
+					};
+				}),
 				summary,
 				"computer",
 			) satisfies NotesReply,

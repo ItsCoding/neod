@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
 import {
 	fencedMemory,
+	type MemoryAppSearchReply,
+	type MemoryConversationNotes,
 	type MemoryDeleteSize,
 	type MemoryImportStatus,
 	MemoryPageSettings,
@@ -33,9 +35,13 @@ import {
 	memoryImportedDraw,
 	memoryImportedFact,
 	memoryLift,
+	memoryNoteCounter,
+	memoryNoteNumber,
+	memoryNoteReplaced,
 	memoryPage,
 	memoryParagraph,
 	memoryParagraphOff,
+	memoryProject,
 	memoryRunningNote,
 	memoryRunningSummary,
 	memorySame,
@@ -103,10 +109,14 @@ const M = {
 	subject: "MARKERsubject7qzibis",
 	timelineNote: "MARKERnote7qzdipper",
 	shared: "MARKERshared7qzsmew",
+	/** A sentence the developer typed, kept with a decision. */
+	wish: "MARKERwish7qzplover",
 };
 type Marker = keyof typeof M;
 const ALL = Object.keys(M) as Marker[];
 const KEPT = "MARKERkeeps7qzwren";
+
+const WISH = `Never a ${M.wish} in this pump.`;
 
 /** Days before the tests' now: older than the three months the deletion by age asks for, younger than the keep time. */
 const OLD = 200;
@@ -310,6 +320,67 @@ const indexed = () =>
 		.toBe(true);
 
 /** The page run over the app's database, with the app's fake. */
+/** The developer's words as the notes of the marked conversation hold them. */
+async function noteWords(): Promise<string> {
+	const session = app.h.db
+		.select()
+		.from(memorySession)
+		.all()
+		.find((s) => s.externalId === "ext-1");
+	const found = await app.get<MemoryConversationNotes>(
+		"memory.runningNotes.conversation",
+		{ session: session?.id },
+	);
+	return found.notes.map((note) => note.quote ?? "").join("\n");
+}
+
+/** The short numbers of a project, and its counter. */
+function numbered(project: string) {
+	const db = app.h.db;
+	return {
+		numbers: db
+			.select()
+			.from(memoryNoteNumber)
+			.where(eq(memoryNoteNumber.projectId, project))
+			.all(),
+		counter: db
+			.select()
+			.from(memoryNoteCounter)
+			.where(eq(memoryNoteCounter.projectId, project))
+			.all(),
+	};
+}
+
+/** Numbers of notes and summaries that are gone, and counters of projects that are gone. */
+function strayNumbers() {
+	const db = app.h.db;
+	const items = new Set(
+		[
+			...db.select().from(memoryRunningNote).all(),
+			...db.select().from(memoryRunningSummary).all(),
+		].map((row) => row.id),
+	);
+	const projects = new Set(
+		db
+			.select()
+			.from(memoryProject)
+			.all()
+			.map((row) => row.id),
+	);
+	return [
+		...db
+			.select()
+			.from(memoryNoteNumber)
+			.all()
+			.filter((row) => !items.has(row.itemId)),
+		...db
+			.select()
+			.from(memoryNoteCounter)
+			.all()
+			.filter((row) => !projects.has(row.projectId)),
+	];
+}
+
 function parts() {
 	const db = app.h.db;
 	const clock = () => app.h.clock.now;
@@ -365,6 +436,7 @@ async function seed() {
 				kind: "command" as const,
 				output: M.output,
 			},
+			{ ...message("u3", WISH, OLD), typed: true },
 		],
 		M.title,
 	);
@@ -382,6 +454,7 @@ async function seed() {
 	// running notes
 	await app.confirm();
 	await app.run("memory.runningNotes.set", { who: "computer" });
+	const found = randomUUID();
 	const noted = await app.post(
 		"notes",
 		{
@@ -391,13 +464,31 @@ async function seed() {
 			yesAt: await yesAt(),
 			notes: [
 				{
-					id: randomUUID(),
+					id: found,
 					at: AT - OLD * DAY,
 					kind: "found",
 					title: "A note",
 					text: M.noteText,
 					files: ["src/pump.ts"],
 					first: "u1",
+				},
+				// one note in the place of another: the pair is a row of its own
+				{
+					id: randomUUID(),
+					at: AT - OLD * DAY,
+					kind: "change",
+					title: "A later note",
+					text: M.noteText,
+					replaces: [found],
+				},
+				{
+					id: randomUUID(),
+					at: AT - OLD * DAY,
+					kind: "decision",
+					title: "The pump",
+					text: "Decided for the pump.",
+					quote: WISH,
+					quoteRow: "u3",
 				},
 			],
 			summary: {
@@ -411,7 +502,11 @@ async function seed() {
 		},
 		laptop.token,
 	);
-	expect(noted.json()).toEqual({ stored: 2, known: 0, refused: 0 });
+	expect(noted.json()).toMatchObject({ stored: 4, known: 0, refused: 0 });
+	expect(app.h.db.select().from(memoryNoteReplaced).all()).toHaveLength(1);
+	// the quote is kept, and the notes have their short numbers
+	expect(await noteWords()).toContain(M.wish);
+	expect(numbered(project).numbers.length).toBeGreaterThan(0);
 
 	// what claude-mem brought: with a conversation here and without one
 	const bring = (body: unknown) => app.post("import", body, laptop.token);
@@ -956,6 +1051,7 @@ test.each(Object.keys(WAYS))(
 			"paragraph",
 			"subject",
 			"timelineNote",
+			"wish",
 		] as const)
 			expect(zip, what).toContain(M[what]);
 
@@ -1037,6 +1133,10 @@ test.each(Object.keys(WAYS))(
 			);
 			expect(batchesLeft()).toEqual([]);
 			expect(await filesBelow(waiting)).toEqual([]);
+			// every note of the marked project went, and its numbers and what replaced what with it
+			expect(numbered(project).numbers).toEqual([]);
+			expect(app.h.db.select().from(memoryNoteReplaced).all()).toEqual([]);
+			expect(strayNumbers()).toEqual([]);
 			const facts = new Set(
 				app.h.db
 					.select()
@@ -1134,3 +1234,28 @@ test.each([
 	},
 	120_000,
 );
+
+test("deleting a conversation's notes takes the developer's words from them and from the search, and their numbers", async () => {
+	const { project } = await seed();
+	const [session] = app.h.db
+		.select()
+		.from(memorySession)
+		.all()
+		.filter((s) => s.externalId === "ext-1");
+	/** Whether a note or summary the search gives holds the words. */
+	const inNotes = async () => {
+		const found = await app.run<MemoryAppSearchReply>("memory.search", {
+			q: M.wish,
+			kind: "note",
+		});
+		return JSON.stringify([found.notes, found.summaries]).includes(M.wish);
+	};
+	await expect.poll(inNotes).toBe(true);
+	expect(numbered(project).numbers.length).toBeGreaterThan(0);
+	await app.confirm();
+	await app.run("memory.runningNotes.deleteAll", { session: session?.id });
+	expect(await noteWords()).toBe("");
+	await expect.poll(inNotes).toBe(false);
+	expect(numbered(project).numbers).toEqual([]);
+	expect(strayNumbers()).toEqual([]);
+}, 120_000);

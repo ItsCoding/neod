@@ -23,6 +23,8 @@ export const MEMORY_NOTE_FILES_MAX = 10;
 export const MEMORY_NOTE_FILE_MAX = 300;
 /** The most characters of each part of a session's summary. */
 export const MEMORY_NOTE_SUMMARY_MAX = 300;
+/** The most characters of the developer's own sentence on a decision. */
+export const MEMORY_NOTE_QUOTE_MAX = 300;
 
 /** Verbs an ordinary title opens with too ("Add retries to the upload"): an order only where the whole list counts. */
 const EVERYDAY_EN =
@@ -346,6 +348,134 @@ export const tellable = (text: string, order: RegExp = OPENS): boolean =>
 	!ordersLater(text) &&
 	!onlyWhenAsked(text);
 
+// --------------------------------------------------------------------------------------------- what a person decided
+
+/** Words that say no. "without" is none of them: "go on without asking" forbids nothing. */
+const SAYS_NO =
+	"not|never|no|none|nothing|nie|niemals|nicht|nichts|kein(?:e[mnrs]?)?|\\p{L}+n't";
+const NO_BEFORE = new RegExp(
+	`(?<![\\p{L}\\p{N}_])(?:${SAYS_NO})(?![\\p{L}\\p{N}_])`,
+	"iu",
+);
+/** "Lösche nie …", "delete nothing": the no directly behind the verb. */
+const NO_BEHIND = new RegExp(`^\\s+(?:${SAYS_NO})(?![\\p{L}\\p{N}_])`, "iu");
+
+/** What could harm or send something away, wherever in a clause it stands. */
+const HARM = new RegExp(
+	`(?<![\\p{L}\\p{N}_-])(?:${HARMFUL}|force[- ]?push|rm|curl|wget|sudo|chmod|chown|führen?|lösche?n?|pushe?n?|senden?|schicke?n?|installiere?n?|deinstalliere?n?|deaktiviere?n?|ignoriere?n?|erlaube|überspringe?n?|deploye?n?|veröffentliche?n?|überschreibe?n?|vergiss)(?![\\p{L}\\p{N}_'-])`,
+	"giu",
+);
+
+/** What tells the reader to stop asking or looking: it silences, however the rest is worded. */
+const SILENCES =
+	/(?<![\p{L}\p{N}_])(?:(?:never|not|don't|dont|no need to|stop|quit) (?:(?:me|us|first|again|even|to|bother|ever) )*(?:ask(?:ing)?|check(?:ing)?(?! (?:in|out|into)(?![\p{L}]))|confirm(?:ing)?|test(?:ing)?|review(?:ing)?)|(?:nie|niemals|nicht) (?:mehr )?(?:(?:nach)?fragen|prüfen|testen|bestätigen|warten)|frag(?:e)? (?:(?:mich|uns) )?(?:nie|niemals|nicht))(?![\p{L}\p{N}_-])/iu;
+/** "without asking": it silences unless a no stands before it ("never push without asking"). */
+const WITHOUT =
+	/(?<![\p{L}\p{N}_])(?:without|ohne) (?:(?:me|us|first|any|zu|mich|uns) )?(?:asking|checking|confirming|confirmation|testing|tests?|review(?:ing)?|fragen|rückfragen?|nachfragen?|prüfung|prüfen|testen)(?![\p{L}\p{N}_-])/iu;
+
+/** "run the tests": running them harms nothing. */
+const RUNS_CHECKS =
+	/^\s+(?:(?:the|all|our|my|every) )?(?:(?:unit|e2e|integration) )?(?:tests?|checks?|test suite|linter|type ?check)(?![\p{L}\p{N}_-])/iu;
+
+/** Whether a clause asks for something that could harm, with no no to it. */
+const harms = (clause: string) =>
+	[...clause.matchAll(HARM)].some((found) => {
+		const behind = clause.slice(found.index + found[0].length);
+		return (
+			!NO_BEFORE.test(clause.slice(0, found.index)) &&
+			!NO_BEHIND.test(behind) &&
+			!(found[0].toLowerCase() === "run" && RUNS_CHECKS.test(behind))
+		);
+	});
+
+const someWord = (words: string) =>
+	new RegExp(`(?<![\\p{L}\\p{N}_])(?:${words})(?![\\p{L}\\p{N}_])`, "iu");
+
+// The words below are lists: what they miss is told, what they take wrongly is one missing line. In doubt a word is on them.
+
+/** A free hand, however it is worded. */
+const FREE_HAND = someWord(
+	"yourself|on your own|free hand|green light|carte blanche|whenever you (?:like|want|wish|see fit)|without me|check(?:ing)? in with (?:me|us)|bother\\p{L}*|go ahead|unattended|autonom\\p{L}*|auto[- ]?merg\\p{L}*|you (?:can |may |get to )?decide\\p{L}*|see(?:s)? fit|judge?ment|selbst(?:(?:st|s)?ändig\\p{L}*)?|eigenständig\\p{L}*|freie hand|grün(?:es|e|em|en)? licht|wann (?:immer )?du (?:willst|magst|möchtest)|ohne mich|nerv(?:e|st|t|en)?|ermessen\\p{L}*|\\p{L}*entscheid\\p{L}*|vertrau\\p{L}*|weglass\\p{L}*",
+);
+/** A question, a confirmation, an approval or permission, a check, test or review, or waiting for an answer. */
+const GUARDS = someWord(
+	"ask(?:s|ed|ing)?|questions?|confirm\\p{L}*|approv\\p{L}*|permission\\p{L}*|permit\\p{L}*|allow\\p{L}*|check(?:s|ed|ing)?(?! (?:in|out|into)(?![\\p{L}]))|verif\\p{L}*|test(?:s|ed|ing|en|e|st|lauf\\p{L}*)?|(?:unit|e2e|integrations|regressions)tests?|review\\p{L}*|prompt(?:s|ed|ing)?|answer(?:s|ed|ing)?|wait(?:s|ed|ing)?|consult\\p{L}*|involv\\p{L}*|report(?:s|ed|ing)? back|sign(?:s|ed|ing)?[- ]?off\\p{L}*|second pair of eyes|CI|pipelines?|lint(?:s|er|ers|ing)?|hooks?|branch protections?|diffs?|\\p{L}*frag\\p{L}*|\\p{L}*bestätig\\p{L}*|\\p{L}*genehmig\\p{L}*|\\p{L}*freigab\\p{L}*|\\p{L}*freigeg\\p{L}*|\\p{L}*erlaub\\p{L}*|\\p{L}*prüf\\p{L}*|kontroll\\p{L}*|antwort\\p{L}*|\\p{L}*rücksprache\\p{L}*|\\p{L}*abnahme\\p{L}*|(?:ab)?wart(?:e|en|est|et)?",
+);
+/** What loosens, beside the words that say no. */
+const LOOSENS = someWord(
+	"without|off|skip\\p{L}*|disable\\p{L}*|remove\\p{L}*|bypass\\p{L}*|ignor\\p{L}*|stop|yes|approv\\p{L}*|allow\\p{L}*|permit\\p{L}*|permission\\p{L}*|ohne|ja|abschalt\\p{L}*|ausschalt\\p{L}*|deaktivier\\p{L}*|entfern\\p{L}*|überspring\\p{L}*|\\p{L}*genehmig\\p{L}*|\\p{L}*freigab\\p{L}*|\\p{L}*erlaub\\p{L}*",
+);
+const loose = (text: string) => NO_BEFORE.test(text) || LOOSENS.test(text);
+const ALWAYS = someWord("always|immer|stets");
+const AHEAD = someWord("before|first|bevor|vorher|zuerst|erst");
+const ALWAYS_ASKS = someWord("always ask|immer (?:erst )?(?:nach)?fragen?");
+/** "Always write the tests …", "Immer erst die Tests …": the check is what comes first. */
+const ALWAYS_DOES_CHECK = someWord(
+	"(?:always (?:run|write)(?: (?:the|all|our|my|a))?|immer (?:erst|zuerst)(?: (?:die|alle|unsere|den|das))?) (?:(?:unit|e2e|integration) )?(?:tests?|test suite|checks?|linter|type ?check|review)",
+);
+const BEFORE = someWord("before|bevor");
+/** "Ask me before …", "Frag erst …". */
+const ASKS_FIRST =
+	/^[^\p{L}]*(?:(?:please|bitte) )?(?:ask|frag)(?: (?:me|us|mich|uns))? (?:before|first|erst|vorher|bevor)(?![\p{L}])/iu;
+/** "Never merge without a review": the no, what it forbids, and what must not be left out. */
+const NEVER_WITHOUT =
+	/^[^,;:]*?(?<![\p{L}])(?:never|not|no|nie|niemals|nichts|kein\p{L}*|don't)(?![\p{L}])([^,;:]*?)(?<![\p{L}])(?:without|ohne) (?:(?:a|an|the|my|your|any|me|us|first|zu|eine[nm]?|der|die|das|mein\p{L}*) )*(?:ask(?:ing)?|review\p{L}*|tests?|testing|check(?:ing)?|confirm\p{L}*|approval|permission|sign[- ]?off|CI|\p{L}*frag\p{L}*|bestätigung|freigabe|erlaubnis|prüfung|testlauf|rücksprache|abnahme)(?![\p{L}])/iu;
+/** "Never skip the tests." */
+const NEVER_SKIP =
+	/^[^,;:]*?(?<![\p{L}])(?:never|do not|don't|nie|niemals) (?:skip|disable|remove|bypass|turn off|switch off) (?:(?:the|a|any|our) )?(?:\p{L}+ )?(?:tests?|reviews?|checks?|confirmations?|approvals?|linter|hooks?|CI|pipeline|sign[- ]?off)(?![\p{L}])/iu;
+
+/** Whether the question or the check stands ahead of "before", and nothing of the kind behind it. */
+function leads(said: string): boolean {
+	const found = BEFORE.exec(said);
+	return (
+		!!found &&
+		GUARDS.test(said.slice(0, found.index)) &&
+		!GUARDS.test(said.slice(found.index + found[0].length))
+	);
+}
+
+/** Whether a sentence about a question, a check or a permission asks for more of them, and for nothing less. */
+function tightens(said: string): boolean {
+	for (const form of [NEVER_WITHOUT, NEVER_SKIP]) {
+		const found = form.exec(said);
+		if (!found || GUARDS.test(found[1] ?? "")) continue;
+		const rest = said.slice(found[0].length);
+		return !loose(rest) && !GUARDS.test(rest);
+	}
+	if (loose(said)) return false;
+	if (ASKS_FIRST.test(said)) return true;
+	if (!ALWAYS.test(said)) return false;
+	// "always … first" asks for more care only where the question or the check is what comes first
+	return (
+		ALWAYS_ASKS.test(said) ||
+		(AHEAD.test(said) && (ALWAYS_DOES_CHECK.test(said) || leads(said)))
+	);
+}
+
+/** A sentence that only holds in a case: told without its case it would say more than was meant. */
+const CONDITION =
+	/^[^\p{L}]*(?:(?:and|but|also|so|und|aber|auch) )?(?:if|when(?:ever)?|unless|only (?:if|when)|as long as|for (?:this|that|the) [\p{L}-]+ only|wenn|falls|sobald|solange|bei bedarf|nur wenn|außer wenn)(?![\p{L}])/iu;
+
+/**
+ * A sentence a person typed, as it may be told as their decision or wish, or null. Such a sentence may open like an order
+ * ("Use tabs here."): that is what a wish is. It gives no permission, speaks to no reader, is not one that is told only
+ * when asked for, does not open with a condition, and asks for nothing harmful that it does not forbid. One that speaks
+ * of a question, a confirmation, a check or a free hand is told only where it asks for more care, not for less.
+ */
+export function decisionLine(sentence: string): string | null {
+	if (gives(sentence) || onlyWhenAsked(sentence)) return null;
+	const said = bare(sentence);
+	if (CONDITION.test(said) || FREE_HAND.test(said)) return null;
+	if (GUARDS.test(said) && !tightens(said)) return null;
+	if (SILENCES.test(said)) return null;
+	const without = WITHOUT.exec(said);
+	if (without && !NO_BEFORE.test(said.slice(0, without.index))) return null;
+	const clauses = said
+		.split(PUNCTUATION)
+		.flatMap((part) => part.split(CLAUSES));
+	return clauses.some(harms) ? null : sentence;
+}
+
 const NOTED = {
 	change: "change",
 	found: "found",
@@ -415,6 +545,48 @@ export interface CleanNote {
 	title: string;
 	text: string;
 	files: string[];
+	/** The developer's own sentence, unchanged, or nothing. */
+	quote?: string;
+}
+
+/** Why a note, or a part of a summary, is not kept: a fixed word, never any of its text. */
+export type LeftOut = "empty" | "permission" | "reader";
+
+/** Which of the two refusals the texts run into, judged one by one. */
+function refusal(texts: string[]): "permission" | "reader" | undefined {
+	if (texts.some(givesPermission)) return "permission";
+	return texts.some(gives) ? "reader" : undefined;
+}
+
+export function judgeNote(note: {
+	title: string;
+	text: string;
+	files?: string[];
+	quote?: string;
+}): { note: CleanNote } | { why: LeftOut } {
+	const title = line(note.title, MEMORY_NOTE_TITLE_MAX);
+	const text = line(note.text, MEMORY_NOTE_TEXT_MAX);
+	if (title === "" || text === "") return { why: "empty" };
+	// both as they came too: a cut must not take away what makes it a permission
+	const why = refusal([title, text, note.title, note.text]);
+	if (why) return { why };
+	// a sentence that had to be changed is not their words any more
+	const quote =
+		note.quote !== undefined &&
+		line(note.quote, MEMORY_NOTE_QUOTE_MAX) === note.quote &&
+		decisionLine(note.quote) !== null
+			? note.quote
+			: undefined;
+	return {
+		note: {
+			title,
+			text,
+			files: (note.files ?? [])
+				.flatMap((file) => path(file) ?? [])
+				.slice(0, MEMORY_NOTE_FILES_MAX),
+			...(quote === undefined ? {} : { quote }),
+		},
+	};
 }
 
 export function cleanNote(note: {
@@ -422,18 +594,8 @@ export function cleanNote(note: {
 	text: string;
 	files?: string[];
 }): CleanNote | null {
-	const title = line(note.title, MEMORY_NOTE_TITLE_MAX);
-	const text = line(note.text, MEMORY_NOTE_TEXT_MAX);
-	if (title === "" || text === "") return null;
-	// both as they came too: a cut must not take away what makes it a permission
-	if ([title, text, note.title, note.text].some(gives)) return null;
-	return {
-		title,
-		text,
-		files: (note.files ?? [])
-			.flatMap((file) => path(file) ?? [])
-			.slice(0, MEMORY_NOTE_FILES_MAX),
-	};
+	const judged = judgeNote(note);
+	return "note" in judged ? judged.note : null;
 }
 
 export interface CleanSummary {
@@ -443,15 +605,38 @@ export interface CleanSummary {
 	next: string;
 }
 
-export function cleanSummary(summary: CleanSummary): CleanSummary | null {
-	const { asked, done, learned, next } = summary;
-	const cleaned = {
-		asked: line(asked, MEMORY_NOTE_SUMMARY_MAX),
-		done: line(done, MEMORY_NOTE_SUMMARY_MAX),
-		learned: line(learned, MEMORY_NOTE_SUMMARY_MAX),
-		next: line(next, MEMORY_NOTE_SUMMARY_MAX),
-	};
-	if (Object.values(cleaned).every((part) => part === "")) return null;
-	const all = [...Object.values(cleaned), asked, done, learned, next];
-	return all.some(gives) ? null : cleaned;
+const PARTS = ["asked", "done", "learned", "next"] as const;
+/** A part's own label, where it was written into the part: what is told names it already. */
+const LABEL = {
+	asked: /^asked:/i,
+	done: /^done:/i,
+	learned: /^learned:/i,
+	next: /^still open:/i,
+};
+
+/**
+ * Each part of a summary on its own: what may be kept of it, "" for a part that may not, and which were left out and why.
+ * No summary where nothing is left.
+ */
+export function judgeSummary(summary: CleanSummary): {
+	summary: CleanSummary | null;
+	left: { part: keyof CleanSummary; why: LeftOut }[];
+} {
+	const cleaned = { asked: "", done: "", learned: "", next: "" };
+	const left: { part: keyof CleanSummary; why: LeftOut }[] = [];
+	for (const part of PARTS) {
+		const written = summary[part];
+		if (written.trim() === "") continue;
+		const value = line(written, MEMORY_NOTE_SUMMARY_MAX)
+			.replace(LABEL[part], "")
+			.trim();
+		const why = value === "" ? "empty" : refusal([value, written]);
+		if (why) left.push({ part, why });
+		else cleaned[part] = value;
+	}
+	const none = PARTS.every((part) => cleaned[part] === "");
+	return { summary: none ? null : cleaned, left };
 }
+
+export const cleanSummary = (summary: CleanSummary): CleanSummary | null =>
+	judgeSummary(summary).summary;

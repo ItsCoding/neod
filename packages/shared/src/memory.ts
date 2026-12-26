@@ -391,6 +391,10 @@ export const HelloReply = z.strictObject({
 	 * moment is noted or summarised.
 	 */
 	notesFor: z.number().int().nonnegative().optional(),
+	/** With `runningNotes`: a note may say which earlier ones it takes the place of (`MemoryNoteInput.replaces`). */
+	noteFields: z.literal(2).optional(),
+	/** With `runningNotes`: a decision may carry the developer's own words (`MemoryNoteInput.quote` and `quoteRow`). */
+	noteQuotes: z.literal(true).optional(),
 	/**
 	 * The computer's other folders that neod takes from: a folder answered No is not named again, so this is how it hears of
 	 * an answer changed in neod.

@@ -3645,6 +3645,8 @@ export const memoryRunningNote = sqliteTable(
 		lastNumber: integer("last_number"),
 		at: integer("at").notNull(),
 		createdAt: integer("created_at").notNull(),
+		/** Whether it holds a sentence in the developer's own words; the words themselves stand in `sealed` (0162). */
+		quoted: integer("quoted", { mode: "boolean" }).notNull().default(false),
 	},
 	(table) => [
 		uniqueIndex("memory_running_note_device_note_unique").on(
@@ -3656,6 +3658,50 @@ export const memoryRunningNote = sqliteTable(
 			table.agent,
 		),
 		index("memory_running_note_project_idx").on(table.projectId, table.at),
+	],
+);
+
+/** A running note that took the place of an earlier one (0161). While no newer one is there, the earlier holds again. */
+export const memoryNoteReplaced = sqliteTable(
+	"memory_note_replaced",
+	{
+		noteId: text("note_id")
+			.notNull()
+			.references(() => memoryRunningNote.id, { onDelete: "cascade" }),
+		byId: text("by_id")
+			.notNull()
+			.references(() => memoryRunningNote.id, { onDelete: "cascade" }),
+	},
+	(table) => [
+		primaryKey({ columns: [table.noteId, table.byId] }),
+		index("memory_note_replaced_by_idx").on(table.byId),
+	],
+);
+
+/** The last number given to a note or summary of a project (0162). It only goes up: a number names one thing for good. */
+export const memoryNoteCounter = sqliteTable("memory_note_counter", {
+	projectId: text("project_id")
+		.primaryKey()
+		.references(() => memoryProject.id, { onDelete: "cascade" }),
+	last: integer("last").notNull(),
+});
+
+/** The number of one note or summary of a project (0162). A trigger takes it with what it names. */
+export const memoryNoteNumber = sqliteTable(
+	"memory_note_number",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		itemId: text("item_id").notNull(),
+		number: integer("number").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.projectId, table.number] }),
+		uniqueIndex("memory_note_number_item_idx").on(
+			table.itemId,
+			table.projectId,
+		),
 	],
 );
 

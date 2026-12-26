@@ -81,6 +81,9 @@ export const ON_JOIN = {
 	memory_flag: "goes",
 	memory_grant: "goes",
 	memory_map_place: "goes",
+	// only of a project with notes or summaries, which is not joined
+	memory_note_counter: "goes",
+	memory_note_number: "goes",
 	memory_page_cursor: "goes",
 	memory_run_request: "goes",
 } as const;

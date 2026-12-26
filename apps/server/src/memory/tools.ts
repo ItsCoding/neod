@@ -76,9 +76,10 @@ export const MEMORY_INPUTS = {
 		project: id.optional(),
 	}),
 	memory_read: z.object({
-		address: z.string().min(3).max(80).optional(),
+		address: z.string().min(2).max(80).optional(),
 		fact: id.optional(),
 		rows: z.number().int().min(1).max(50).optional(),
+		project: id.optional(),
 	}),
 	memory_remember: z.object({
 		text: z.string().min(1).max(500),
@@ -132,7 +133,13 @@ export interface MemoryTools {
 		scope: ToolScope,
 	): Promise<string>;
 	read(
-		input: { address?: string; fact?: string; rows?: number },
+		input: {
+			address?: string;
+			fact?: string;
+			rows?: number;
+			/** With a short number: the project it is of. */
+			project?: string;
+		},
 		scope: ToolScope,
 	): Promise<string>;
 	remember(
@@ -164,7 +171,7 @@ export interface MemoryToolsDeps {
 	/** Absent: this server has no search index. */
 	search?: Search;
 	/** The running notes and summaries that `memory_read` opens. */
-	running?: Pick<RunningNotes, "get" | "summary">;
+	running?: Pick<RunningNotes, "get" | "summary" | "numberOf" | "numbered">;
 	/** What the timeline screen shows. Absent: the tool knows of nothing. */
 	timeline?: ActivityViews["timeline"];
 	/** The time zone of the owner's browser, as last told, and when the owner's day ends. */
@@ -432,9 +439,48 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 							`${entry.note.title}: ${entry.note.text}`,
 						]
 					: ["summary of a conversation", summaryLine(entry.summary)];
-			return `- [${what}, ${dayIn(of.at, zone, 0)}] ${cut(text, PASSAGE_CHARS)} (${named(names, of.project)}); memory_read ${entry.type}:${of.id}`;
+			const newer = entry.type === "note" ? entry.note.replacedBy : undefined;
+			// an imported one has no short number
+			const number = of.imported
+				? ""
+				: ` (#${deps.running?.numberOf(of.project, of.id)}, project ${of.project})`;
+			return `- [${what}, ${dayIn(of.at, zone, 0)}] ${cut(text, PASSAGE_CHARS)} (${named(names, of.project)}); memory_read ${entry.type}:${of.id}${number}${newer ? `; replaced by note:${newer}` : ""}`;
 		});
 		return lines.length > 0 ? [`Notes, ${WRITTEN_BY}:`, ...lines] : [];
+	}
+
+	/**
+	 * A note or summary by its short number, `#12`. Numbers count in each project: without one, what of them is seen here,
+	 * and where that is more than one, their long ids.
+	 */
+	function readNumbered(
+		number: number,
+		project: string | undefined,
+		scope: ToolScope,
+	): string {
+		if (project !== undefined && !reaches(scope, project)) throw notFound();
+		const seen = (deps.running?.numbered(number) ?? []).flatMap((named) => {
+			if (project !== undefined && named.project !== project) return [];
+			const found =
+				named.type === "note"
+					? deps.running?.get(named.id)
+					: deps.running?.summary(named.id);
+			return found && showsFrom(scope, found.project, found.device)
+				? [{ ...named, title: "title" in found ? found.title : "a summary" }]
+				: [];
+		});
+		const [only, ...more] = seen;
+		if (!only) throw notFound();
+		if (more.length === 0) return readWritten(`${only.type}:${only.id}`, scope);
+		const projects = seen.map((entry) => entry.project);
+		const names = namesOf(scope, projects);
+		return fence(projects, [
+			`#${number} is the number of more than one note here. Read one by its long id:`,
+			...seen.map(
+				(entry) =>
+					`- ${entry.title} (${named(names, entry.project)}); memory_read ${entry.type}:${entry.id}`,
+			),
+		]);
 	}
 
 	/** A note or summary by `note:<id>` or `summary:<id>`, with where its conversation is read. */
@@ -462,8 +508,14 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 					? [
 							`Note (${note.kind}): ${note.title}`,
 							note.text,
+							...(note.quote ? [`The developer's words: "${note.quote}"`] : []),
 							...(note.files.length > 0
 								? [`Files: ${note.files.join(", ")}`]
+								: []),
+							...(note.replacedBy
+								? [
+										`Replaced by note:${note.replacedBy}: what this one says may not hold any more.`,
+									]
 								: []),
 						]
 					: [`Summary: ${summaryLine(summary as MemoryRunningSummary)}`]),
@@ -700,6 +752,9 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				throw new NeoError("INVALID", "Give one of address and fact");
 			if (input.fact !== undefined) return readFact(input.fact, scope);
 			const address = input.address as string;
+			const short = /^#(\d{1,9})$/.exec(address)?.[1];
+			if (short !== undefined)
+				return readNumbered(Number(short), input.project, scope);
 			return /^(?:note|summary):/.test(address)
 				? readWritten(address, scope)
 				: readConversation(address, Math.min(input.rows ?? ROWS, 50), scope);
