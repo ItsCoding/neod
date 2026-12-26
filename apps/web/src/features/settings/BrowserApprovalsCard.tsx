@@ -29,6 +29,13 @@ const answeredBy = ({ answeredBy, outcome }: BrowserApproval) => {
 	return outcome === "waiting" ? "No one yet" : "No one";
 };
 
+/** The same inside a sentence, without a capital; a device keeps its own name. */
+const byWhom = (by: NonNullable<BrowserApproval["answeredBy"]>) => {
+	if (by.via === "button") return "By the power button";
+	if (by.via === "cli") return "By the command on the server";
+	return `By ${by.device ?? "a device that was removed"}`;
+};
+
 const outcome = (line: BrowserApproval) => (
 	<Badge kind={OUTCOME[line.outcome].kind} sq>
 		{OUTCOME[line.outcome].label}
@@ -88,7 +95,7 @@ export function BrowserApprovalsCard() {
 							</span>
 							<span className="block">{l.address}</span>
 							<span className="block">
-								{l.answeredBy ? `By ${answeredBy(l)}` : "No one answered"}
+								{l.answeredBy ? byWhom(l.answeredBy) : "No one answered"}
 							</span>
 						</>
 					)}

@@ -84,14 +84,21 @@ describe("browser approvals", () => {
 		mocks.history.mockResolvedValue([
 			line("a"),
 			line("c", { outcome: "expired", answeredBy: null }),
+			line("e", { answeredBy: { via: "button", device: null } }),
+			line("f", { answeredBy: { via: "cli", device: null } }),
+			line("g", { answeredBy: { via: "device", device: null } }),
 		]);
 		show();
 		await screen.findByText("Browser a");
 		expect(screen.getByText("By Safari on iOS")).toBeTruthy();
 		expect(screen.getByText("No one answered")).toBeTruthy();
+		// inside the sentence no capital: a device keeps its own name
+		expect(screen.getByText("By the power button")).toBeTruthy();
+		expect(screen.getByText("By the command on the server")).toBeTruthy();
+		expect(screen.getByText("By a device that was removed")).toBeTruthy();
 		// from which address it asked is what the list is looked at for, beside who answered: a line of its own, a long one
 		// would be cut off behind the time and the network
-		expect(screen.getAllByText("192.168.1.42")).toHaveLength(2);
+		expect(screen.getAllByText("192.168.1.42")).toHaveLength(5);
 		vi.unstubAllGlobals();
 	});
 
