@@ -13,11 +13,12 @@ export const AttentionItem = z.object({
 	 * A client route that shows the cause, or null. The queries allowed are the Network app's `?filter=new` and the Backups app's
 	 * `?filter=(never|failed|overdue|incomplete|off)` (on `/backups` paths only). The only fragments are `#api-tokens` of
 	 * `/settings/keys` and `#encryption` of `/settings/sign-in`, the parts of those pages the token and the encryption notices point at.
+	 * On `/activity` paths also `?box=<id>`: the tab of a second box.
 	 */
 	href: z
 		.string()
 		.regex(
-			/^\/(?!\/)[A-Za-z0-9/_.~%-]*(\?filter=(new|never|failed|overdue|incomplete|off)|#api-tokens|#encryption)?$/,
+			/^\/(?!\/)[A-Za-z0-9/_.~%-]*(\?filter=(new|never|failed|overdue|incomplete|off)|\?box=box-[0-9a-f]{8}|#api-tokens|#encryption)?$/,
 		)
 		.refine(
 			(value) =>
@@ -34,6 +35,11 @@ export const AttentionItem = z.object({
 				!/\?filter=(never|failed|overdue|incomplete|off)$/.test(value) ||
 				/^\/backups(\/[^?]*)?\?/.test(value),
 			{ message: "the backup filters belong to /backups" },
+		)
+		.refine(
+			(value) =>
+				!value.includes("?box=") || /^\/activity(\/[^?]*)?\?/.test(value),
+			{ message: "a box belongs to /activity" },
 		)
 		.nullable(),
 	/**

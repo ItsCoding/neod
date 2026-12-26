@@ -589,6 +589,79 @@ describe("reading a second box", () => {
 	});
 });
 
+describe("a full file system of a second box", () => {
+	const full = (h: ReturnType<typeof harness>, used: number) => {
+		h.state.answer = (asked) =>
+			reading(h.state.seconds, h.state.now, {
+				...(asked
+					? {
+							facts: {
+								...facts(),
+								mounts: [
+									{
+										mount: "/srv",
+										fstype: "ext4",
+										totalBytes: 100,
+										usedBytes: used,
+									},
+								],
+							},
+						}
+					: {}),
+			});
+	};
+
+	test("is told while the box is there, kept with its age while it is away, and gone with the box", async () => {
+		const h = harness();
+		full(h, 90);
+		h.activity.start();
+		await h.fire();
+		expect(h.activity.attention()).toMatchObject([
+			{ level: "warn", title: "/srv on second-box is 90 % full" },
+		]);
+		expect(h.activity.attention()[0]?.detail).not.toContain("last heard");
+		h.link({ link: "offline", since: h.state.now });
+		expect(h.activity.attention()[0]?.detail).toContain("last heard from");
+		h.link(null);
+		expect(h.activity.attention()).toEqual([]);
+		h.activity.stop();
+	});
+
+	test("goes when it was made room", async () => {
+		const h = harness();
+		full(h, 97);
+		h.activity.start();
+		await h.fire();
+		expect(h.activity.attention()[0]?.level).toBe("error");
+		full(h, 20);
+		await h.round();
+		expect(h.activity.attention()).toEqual([]);
+		h.activity.stop();
+	});
+
+	test("is still known after a restart of this server while the box is away", async () => {
+		const h = harness();
+		full(h, 90);
+		h.activity.start();
+		await h.fire();
+		for (let i = 0; i < 4; i++) await h.round();
+		h.activity.stop();
+		const later = harness({ db: h.db });
+		later.state.now = h.state.now + HOUR;
+		later.state.box = view({
+			id: BOX,
+			link: "offline",
+			since: later.state.now,
+		});
+		later.activity.start();
+		expect(later.activity.attention()).toMatchObject([
+			{ title: "/srv on second-box is 90 % full" },
+		]);
+		expect(later.activity.attention()[0]?.detail).toContain("last heard from");
+		later.activity.stop();
+	});
+});
+
 describe("a second box that is slow, hung or lying", () => {
 	const boxes: TestBox[] = [];
 	afterEach(async () => {

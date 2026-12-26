@@ -287,6 +287,35 @@ export class ActivityStore {
 		);
 	}
 
+	/** The file systems of the newest saved round: what a box that is away said last. */
+	newestMounts(): { mount: string; usedBytes: number; totalBytes: number }[] {
+		const table = this.#table;
+		const disks = and(this.#mine, eq(table.kind, "disk"));
+		const newest = this.#db
+			.select({ at: sql<number | null>`max(${table.ts})` })
+			.from(table)
+			.where(disks)
+			.get()?.at;
+		if (newest === null || newest === undefined) return [];
+		const rows = this.#db
+			.select()
+			.from(table)
+			.where(and(disks, eq(table.ts, newest)))
+			.all();
+		return [
+			...new Map(
+				rows.map((r) => [
+					r.key,
+					{
+						mount: r.key,
+						usedBytes: r.usedBytes ?? 0,
+						totalBytes: r.totalBytes ?? 0,
+					},
+				]),
+			).values(),
+		];
+	}
+
 	/** Oldest first, at the resolution of the tier that answers the range. */
 	history(
 		kind: ActivityKind,

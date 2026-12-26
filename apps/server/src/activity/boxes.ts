@@ -6,6 +6,7 @@ import {
 import {
 	type ActivityBoxState,
 	type ActivityBoxView,
+	type AttentionItem,
 	type BoxActivityReading,
 	type BoxId,
 	compareRelease,
@@ -20,6 +21,7 @@ import {
 	activityBoxSample,
 	processBoxRecorded,
 } from "../db/schema.js";
+import { boxDiskFullItems } from "../disk/attention.js";
 import type { Timers } from "../metrics/service.js";
 import { ActivityCollector } from "./collector.js";
 import { HardwareCollector } from "./hardware.js";
@@ -93,6 +95,8 @@ interface Entry {
 	/** The box said it does not know the question. */
 	unknown: boolean;
 	removed: boolean;
+	/** Its file systems as it last told them; kept while it is away. */
+	mounts: { mount: string; usedBytes: number; totalBytes: number }[];
 	processes: { sampler: ProcessSampler; overview: ProcessOverview } | null;
 }
 
@@ -179,6 +183,22 @@ export class BoxActivity {
 	/** The Activity service of a box; NOT_FOUND for a box there is not. */
 	for(box: BoxId): ActivityService {
 		return this.#entry(box).service;
+	}
+
+	/** Home's items for file systems of the boxes that are nearly full. */
+	attention(): AttentionItem[] {
+		const views = this.#deps.boxes.list();
+		return [...this.#entries.values()].flatMap((entry) => {
+			const view = views.find((b) => b.id === entry.id);
+			if (!view) return [];
+			const { state, lastAt } = this.state(entry.id);
+			return boxDiskFullItems({
+				box: entry.id,
+				name: view.name,
+				mounts: entry.mounts,
+				since: state === "live" ? null : lastAt,
+			});
+		});
 	}
 
 	/** The process overview of a box; NOT_FOUND for a box there is not. */
@@ -281,6 +301,7 @@ export class BoxActivity {
 			lost: true,
 			unknown: false,
 			removed: false,
+			mounts: store.newestMounts(),
 			processes: null,
 			service: new ActivityService({
 				collector,
@@ -444,6 +465,7 @@ export class BoxActivity {
 		entry.lastAt = now;
 		entry.monotonic = reading.monotonicMs;
 		if (facts) entry.factsAt = now;
+		if (reading.facts) entry.mounts = reading.facts.mounts;
 		entry.remote.take(reading, now);
 		return fresh ? "first" : "ok";
 	}

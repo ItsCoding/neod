@@ -3616,6 +3616,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	app.addHook("onReady", async () => boxActivity?.start());
 	app.addHook("onClose", async () => boxActivity?.stop());
+	if (boxActivity) attentionSources.push(() => boxActivity.attention());
 	// Without the feature nothing else would remove what was saved about a box that is removed.
 	if (boxSource && !boxActivity) {
 		const forget = () =>

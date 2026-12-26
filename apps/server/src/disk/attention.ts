@@ -56,6 +56,45 @@ export function diskFullItems(filesystems: Filesystem[]): AttentionItem[] {
 	return out;
 }
 
+/** The file systems of a second box as it last told them. */
+export interface BoxFilesystems {
+	box: string;
+	name: string;
+	mounts: { mount: string; usedBytes: number; totalBytes: number }[];
+	/** Null while the box is heard from; else when it was last (epoch ms). */
+	since: number | null;
+}
+
+/**
+ * The same limits for a second box: the box in the id, so that a mount of the same name here is another item, and in the
+ * title. What a box that is not heard from said last stays, with when that was.
+ */
+export function boxDiskFullItems({
+	box,
+	name,
+	mounts,
+	since,
+}: BoxFilesystems): AttentionItem[] {
+	const out: AttentionItem[] = [];
+	for (const f of mounts) {
+		if (!(f.totalBytes > 0)) continue;
+		const percent = Math.min(100, (f.usedBytes / f.totalBytes) * 100);
+		if (Math.round(percent * 10) / 10 <= WARN_PERCENT) continue;
+		const free = `${gib(Math.max(0, f.totalBytes - f.usedBytes))} free of ${gib(f.totalBytes)}`;
+		out.push({
+			id: idOf("disk-full", box, f.mount),
+			level: percent > ERROR_PERCENT ? "error" : "warn",
+			title: `${shorten(f.mount)} on ${name} is ${Math.round(percent)} % full`,
+			detail:
+				since === null
+					? `${free}. Open Activity > System of ${name}.`
+					: `${free} when ${name} was last heard from, ${new Date(since).toISOString().slice(0, 16).replace("T", " ")} UTC.`,
+			href: `/activity/system?box=${box}`,
+		});
+	}
+	return out;
+}
+
 /** What grew enough to be told: above 1 GiB now, and up by more than 10 GiB or 50 % (a new folder: by size alone). */
 const qualifies = (d: DiskDelta): boolean =>
 	d.status !== "removed" &&

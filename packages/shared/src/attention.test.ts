@@ -76,4 +76,17 @@ describe("AttentionItem", () => {
 	])("refuses %s", (_what, over) => {
 		expect(AttentionItem.safeParse({ ...ok, ...over }).success).toBe(false);
 	});
+
+	test("takes the box of an Activity tab, and no other query there", () => {
+		const parse = (href: string) =>
+			AttentionItem.safeParse({ ...ok, href }).success;
+		expect(parse("/activity/system?box=box-00000b02")).toBe(true);
+		for (const href of [
+			"/activity/system?box=local",
+			"/activity/system?box=box-00000b02&x=1",
+			"/activity/system?box=../x",
+			"/disk?box=box-00000b02",
+		])
+			expect(parse(href), href).toBe(false);
+	});
 });
