@@ -111,6 +111,8 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 		/** Answers for the process question instead of the sample. */
 		answer: undefined as (() => unknown) | undefined,
 		asked: [] as string[],
+		/** The box no longer answers for its numbers; its processes it would still give. */
+		silent: false,
 	};
 	let changed = () => {};
 	const boxes = {
@@ -122,8 +124,28 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 			({
 				async request(op: string, args: { describe?: number[] }) {
 					state.asked.push(op);
-					if (op === "activity.read")
-						throw new NeoError("UNAVAILABLE", "not in this test");
+					if (op === "activity.read") {
+						if (state.silent)
+							throw new NeoError("UNAVAILABLE", "did not answer");
+						// a box without any of its sources: only that it is there
+						return {
+							at: state.now,
+							monotonicMs: 1000 + state.seconds * 1000,
+							uptimeSeconds: state.seconds,
+							threads: 4,
+							host: null,
+							scopes: null,
+							hardware: null,
+							power: null,
+							powerIssue: null,
+							dockerOff: true,
+							containers: null,
+							stats: null,
+							vmOff: true,
+							machines: null,
+							domains: null,
+						};
+					}
 					if (op === "activity.tcp") return { sockets: [], truncated: false };
 					if (op === "activity.sockets") return { found: [], truncated: false };
 					if (state.answer) return await state.answer();
@@ -153,6 +175,7 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 	const look = async (seconds = 10) => {
 		state.now += seconds * 1000;
 		state.seconds += seconds;
+		await rounds.fire();
 		await looks.fire();
 	};
 	const link = (patch: Partial<BoxView> | null) => {
@@ -271,6 +294,26 @@ describe("the processes of a second box", () => {
 			.pluck()
 			.all() as number[])
 			expect(bytes).toBeLessThanOrEqual(61 * MIB);
+		h.activity.stop();
+	});
+
+	test("a box that stops answering for its numbers has no process list either", async () => {
+		const h = harness();
+		h.activity.start();
+		const stop = h.watch();
+		for (let i = 0; i < 8; i++) await h.look();
+		expect(h.events.at(-1)?.kind).toBe("sample");
+		h.state.silent = true;
+		for (let i = 0; i < 12; i++) await h.look();
+		expect(h.activity.state(BOX).state).toBe("away");
+		expect(h.events.at(-1)).toMatchObject({
+			kind: "unavailable",
+			message: "second-box is away",
+		});
+		const recorded = h.minutes().length;
+		for (let i = 0; i < 12; i++) await h.look();
+		expect(h.minutes()).toHaveLength(recorded);
+		stop();
 		h.activity.stop();
 	});
 

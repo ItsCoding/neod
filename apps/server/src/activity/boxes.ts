@@ -172,8 +172,9 @@ export class BoxActivity {
 		for (const [id, entry] of this.#entries) {
 			if (boxes.some((b) => b.id === id)) continue;
 			entry.removed = true;
-			this.#halt(entry);
 			this.#entries.delete(id);
+			entry.service.close();
+			entry.processes?.overview.close();
 			try {
 				forgetBoxActivity(this.#deps.db, id);
 			} catch (error) {
@@ -184,7 +185,9 @@ export class BoxActivity {
 
 	/** The Activity service of a box; NOT_FOUND for a box there is not. */
 	for(box: BoxId): ActivityService {
-		return this.#entry(box).service;
+		const entry = this.#entry(box);
+		this.#expire(entry);
+		return entry.service;
 	}
 
 	/** Home's items for file systems of the boxes that are nearly full. */
@@ -213,6 +216,7 @@ export class BoxActivity {
 	/** Whether a box's numbers are current, and since when they are not. */
 	state(box: BoxId): Omit<ActivityBoxView, "box" | "name" | "color"> {
 		const entry = this.#entry(box);
+		this.#expire(entry);
 		const views = this.#deps.boxes.list();
 		const view = views.find((b) => b.id === box);
 		if (!view) throw new NeoError("NOT_FOUND", "There is no such box");
@@ -237,8 +241,7 @@ export class BoxActivity {
 		}
 		if (view.link !== "online")
 			return { ...base, state: "away", since: gone() };
-		const heard = Math.max(view.since, entry.lastAt ?? 0);
-		return this.#deps.clock() - heard > BOX_SILENCE_MS
+		return this.#silent(entry, view.since)
 			? { ...base, state: "away", since: lastAt ?? view.since }
 			: { ...base, state: "live", since: null };
 	}
@@ -257,13 +260,13 @@ export class BoxActivity {
 		const now = this.#deps.clock();
 		const may = this.#pruneClock.check(now, performance.now());
 		if (!may) return;
+		const failed = () =>
+			this.#deps.onError(new Error("the history of a box was not pruned"));
 		try {
 			pruneBoxHistories({ db: this.#deps.db }, may.now, may);
 			pruneBoxActivity(this.#deps.db, may.now, failed);
 		} catch {
 			failed();
-		const failed = () =>
-			this.#deps.onError(new Error("the history of a box was not pruned"));
 		}
 	}
 
@@ -392,12 +395,15 @@ export class BoxActivity {
 	): Promise<ProcSampleResult | ProcSocketsResult | TcpSockets> {
 		const view = this.#deps.boxes.list().find((b) => b.id === box);
 		const name = view?.name ?? "The box";
-		if (view?.link !== "online")
+		const entry = this.#entry(box);
+		this.#expire(entry);
+		// a box that stopped answering for its numbers, or is old, has no list either, though its link is up
+		const old =
+			view?.link === "mismatch" || (view?.link === "online" && entry.unknown);
+		if (old || view?.link !== "online" || this.#silent(entry, view.since))
 			throw new NeoError(
 				"UNAVAILABLE",
-				view?.link === "mismatch"
-					? `Update ${name} to see its processes`
-					: `${name} is away`,
+				old ? `Update ${name} to see its processes` : `${name} is away`,
 			);
 		try {
 			const connection = this.#deps.boxes.connection(box);
@@ -425,12 +431,34 @@ export class BoxActivity {
 		}
 	}
 
+	/** Whether it is too long since the box was heard from, or since its link came up. */
+	#silent(entry: Entry, since: number): boolean {
+		return (
+			this.#deps.clock() - Math.max(since, entry.lastAt ?? 0) > BOX_SILENCE_MS
+		);
+	}
+
+	/**
+	 * The last values of a box whose link is up and whose numbers are not current are dropped: it stopped answering, or no
+	 * longer knows the question. Looked at at every use, as time alone makes it so.
+	 */
+	#expire(entry: Entry): void {
+		if (entry.lost) return;
+		const view = this.#deps.boxes.list().find((b) => b.id === entry.id);
+		if (!view || (!entry.unknown && !this.#silent(entry, view.since))) return;
+		entry.processes?.sampler.reset();
+		this.#drop(entry);
+	}
+
 	/** The box is not there: what is added up is written as it is, and nothing old is shown as current. */
 	#lose(entry: Entry): void {
 		entry.unknown = false;
 		// the processes are followed also while no reading came: what they were counted from goes with the box
 		entry.processes?.sampler.reset();
-		if (entry.lost) return;
+		if (!entry.lost) this.#drop(entry);
+	}
+
+	#drop(entry: Entry): void {
 		entry.lost = true;
 		entry.store.interrupt();
 		entry.metrics.interrupt();
@@ -454,6 +482,7 @@ export class BoxActivity {
 		} catch (error) {
 			// a box of the same release that does not know the question; anything else is a round without an answer
 			entry.unknown = error instanceof NeoError && error.code === "INVALID";
+			this.#expire(entry);
 			return "skip";
 		}
 		const now = clock();
@@ -478,6 +507,8 @@ export class BoxActivity {
 		if (facts) entry.factsAt = now;
 		if (reading.facts) entry.mounts = reading.facts.mounts;
 		entry.remote.take(reading, now);
+		// asked for and not there: the last ones are not this round's
+		if (reading.facts === null) entry.service.forgetFacts();
 		return fresh ? "first" : "ok";
 	}
 

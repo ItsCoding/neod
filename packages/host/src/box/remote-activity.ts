@@ -79,7 +79,8 @@ export function createRemoteActivity(): RemoteActivity {
 		take(next, at) {
 			reading = next;
 			shift = next.monotonicMs - next.at;
-			if (next.facts) facts = { ...next.facts, at };
+			// absent: not asked this time, the last ones hold. Null: asked, and the box could not read them.
+			if (next.facts !== undefined) facts = next.facts && { ...next.facts, at };
 			if (next.hardwareFacts) hardwareFacts = next.hardwareFacts;
 		},
 		clear() {

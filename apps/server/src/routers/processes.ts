@@ -223,10 +223,17 @@ export const processesRouter = router({
 				wake();
 			});
 			signal?.addEventListener("abort", () => wake());
+			let gone = false;
+			const off = overview.onClose(() => {
+				gone = true;
+				wake();
+			});
 			try {
 				while (!signal?.aborted) {
 					if (!sessionActive(ctx, ctx.session))
 						throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					// the box was removed: nothing more comes, and the list says so instead of standing still
+					if (gone) throw new NeoError("NOT_FOUND", "There is no such box");
 					const event = queue.shift();
 					if (event) {
 						yield event;
@@ -241,6 +248,7 @@ export const processesRouter = router({
 					});
 				}
 			} finally {
+				off();
 				lease.cancel();
 				stop();
 			}

@@ -10,8 +10,10 @@ import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { MOCK_BOX_ID } from "../boxes/mock.js";
+import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { appRouter } from "./index.js";
 
 // `activity.*` with a second box: the whole app on the mock host with the mock box (the real agent behind it), so that what
 // is asked about one computer comes from that computer and from its tables.
@@ -32,6 +34,8 @@ async function setup(
 	app: FastifyInstance;
 	db: ReturnType<typeof openDb>;
 	cookie: string;
+	csrf: string;
+	auth: ReturnType<typeof createAuth>;
 }> {
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -70,7 +74,8 @@ async function setup(
 	});
 	expect(res.statusCode).toBe(200);
 	const cookie = sessionCookieOf(res.headers["set-cookie"]) as string;
-	return { app, db, cookie };
+	const csrf = res.json().result.data.csrfToken as string;
+	return { app, db, cookie, csrf, auth };
 }
 
 type Harness = Awaited<ReturnType<typeof setup>>;
@@ -253,11 +258,18 @@ describe("activity with a second box", () => {
 			headers: { cookie: h.cookie, origin: ORIGIN },
 		});
 		const got = new Map<number, Record<string, unknown>[]>();
+		const ends = new Map<number, string>();
 		ws.on("message", (raw) => {
 			const message = JSON.parse(String(raw)) as {
 				id: number;
 				result?: { type?: string; data?: Record<string, unknown> };
+				error?: { message: string; data?: { neoCode?: string } };
 			};
+			if (message.error)
+				ends.set(
+					message.id,
+					`${message.error.data?.neoCode}: ${message.error.message}`,
+				);
 			if (message.result?.type !== "data" || !message.result.data) return;
 			got.set(message.id, [
 				...(got.get(message.id) ?? []),
@@ -276,7 +288,12 @@ describe("activity with a second box", () => {
 					params: { path, ...(input ? { input } : {}) },
 				}),
 			);
-		return { subscribe, of: (id: number) => got.get(id) ?? [] };
+		return {
+			subscribe,
+			of: (id: number) => got.get(id) ?? [],
+			/** The error a subscription ended with. */
+			ended: (id: number) => ends.get(id),
+		};
 	}
 
 	interface Snapshot {
@@ -312,6 +329,84 @@ describe("activity with a second box", () => {
 		for (const round of rounds(ws.of(2)))
 			expect(containers(round)).toEqual(ours);
 	}, 30_000);
+
+	// Home shows numbers only of a computer that is live, whatever its service still holds.
+	test("glance gives no numbers of a computer that is not live", async () => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		cleanup.push(() => {
+			db.$client.close();
+		});
+		// both services hold a round: only the state says whether it may be shown
+		const holding = {
+			snapshot: () => ({
+				at: 5,
+				rows: [{ kind: "host", key: "host", cpuPct: 7, memBytes: 3 }],
+			}),
+			hardwareSnapshot: () => null,
+		};
+		const caller = appRouter.createCaller({
+			session: { id: "s1", ownerId: "owner-1" },
+			ip: "10.0.0.5",
+			network: "lan",
+			peer: "127.0.0.1",
+			services: {
+				activity: holding,
+				boxActivity: {
+					for: () => holding,
+					state: () => ({ state: "away", since: 1, lastAt: 1 }),
+				},
+				boxes: { list: () => [{ id: BOX, name: "box-2", color: "teal" }] },
+			},
+			deps: {
+				db,
+				clock: () => 10,
+				config: { features: ["activity"] },
+				host: {},
+				auth: { isActive: () => true },
+			},
+		} as unknown as Context);
+		const [own, box] = await caller.activity.glance();
+		expect(own?.values).not.toBeNull();
+		expect(box).toMatchObject({ box: BOX, state: "away", values: null });
+	});
+
+	test("removing a box ends what was following it", async () => {
+		const h = await setup();
+		await heard(h);
+		const ws = await socket(h);
+		ws.subscribe(1, "activity.live", { box: BOX });
+		ws.subscribe(2, "activity.hardware.live", { box: BOX });
+		ws.subscribe(3, "processes.overview", { view: "processes", box: BOX });
+		await vi.waitFor(
+			() => {
+				for (const id of [1, 2, 3]) expect(ws.of(id).length).toBeGreaterThan(0);
+			},
+			{ timeout: 10_000 },
+		);
+		// removing a box asks for the password again
+		const session = h.auth.validate(h.cookie, "lan");
+		if (!session) throw new Error("no session");
+		await h.auth.confirm(session, PASSWORD, undefined, "10.0.0.5");
+		const res = await h.app.inject({
+			method: "POST",
+			url: "/trpc/boxes.remove",
+			headers: {
+				origin: ORIGIN,
+				"content-type": "application/json",
+				cookie: h.cookie,
+				"x-neo-csrf": h.csrf,
+			},
+			payload: JSON.stringify({ id: BOX, forget: true }),
+		});
+		expect(res.statusCode, res.body).toBe(200);
+		await vi.waitFor(() => {
+			for (const id of [1, 2, 3])
+				expect(ws.ended(id)).toBe("NOT_FOUND: There is no such box");
+		});
+		// the page that was open has no numbers left to show as current
+		expect(ws.of(1).at(-1)).toEqual({ kind: "snapshot", latest: null });
+	}, 20_000);
 
 	test("the hardware of the box is followed like this server's", async () => {
 		const h = await setup();

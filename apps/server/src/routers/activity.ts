@@ -95,6 +95,11 @@ export const activityRouter = router({
 				wake();
 			});
 			signal?.addEventListener("abort", () => wake());
+			let gone = false;
+			const off = activity.onClose(() => {
+				gone = true;
+				wake();
+			});
 			try {
 				while (!signal?.aborted) {
 					const event = queue.shift();
@@ -111,11 +116,14 @@ export const activityRouter = router({
 						yield event;
 						continue;
 					}
+					// the box was removed: what was said last (no round) has gone out
+					if (gone) throw new NeoError("NOT_FOUND", "There is no such box");
 					await new Promise<void>((resolve) => {
 						wake = resolve;
 					});
 				}
 			} finally {
+				off();
 				unsubscribe();
 			}
 		}),
@@ -180,8 +188,14 @@ export const activityRouter = router({
 					wake();
 				});
 				signal?.addEventListener("abort", () => wake());
+				let gone = false;
+				const off = activity.onClose(() => {
+					gone = true;
+					wake();
+				});
 				try {
 					while (!signal?.aborted) {
+						if (gone) throw new NeoError("NOT_FOUND", "There is no such box");
 						const live = queue.shift();
 						if (live) {
 							// The context was built when the socket opened: a revoked or expired session must not keep receiving.
@@ -198,6 +212,7 @@ export const activityRouter = router({
 						});
 					}
 				} finally {
+					off();
 					unsubscribe();
 				}
 			}),

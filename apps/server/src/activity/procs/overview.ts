@@ -526,6 +526,7 @@ export interface ProcessOverviewDeps {
 /** The subscriptions of `processes.overview`. */
 export class ProcessOverview {
 	readonly #perSession: Map<string, number>;
+	readonly #closeListeners = new Set<() => void>();
 
 	constructor(private readonly deps: ProcessOverviewDeps) {
 		this.#perSession = deps.perSession ?? new Map();
@@ -537,6 +538,21 @@ export class ProcessOverview {
 
 	stop(): void {
 		this.deps.sampler.stop();
+	}
+
+	/** Calls `listener` when this overview ends for good (its box was removed); returns the unsubscribe function. */
+	onClose(listener: () => void): () => void {
+		this.#closeListeners.add(listener);
+		return () => {
+			this.#closeListeners.delete(listener);
+		};
+	}
+
+	/** Stops for good, and tells who follows it. */
+	close(): void {
+		this.stop();
+		for (const listener of this.#closeListeners) listener();
+		this.#closeListeners.clear();
 	}
 
 	/** Every look of the sampler, for a recorder; returns what ends it. */

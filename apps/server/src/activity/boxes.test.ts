@@ -544,13 +544,123 @@ describe("reading a second box", () => {
 
 	test("the rows of a box that was removed while this server was off go at the start", async () => {
 		const h = harness();
+		// of a minute ago: rows that are old go at the start anyway, whoever's they are
 		h.db.$client.exec(
-			`insert into activity_box_sample (box, ts, tier, kind, key) values ('box-000000ff', 1, 'm1', 'host', 'host');
-			 insert into process_box_recorded (box, minute, seconds) values ('box-000000fe', 60000, 60);`,
+			`insert into activity_box_sample (box, ts, tier, kind, key) values ('box-000000ff', ${T0 - 60_000}, 'm1', 'host', 'host');
+			 insert into activity_box_sample (box, ts, tier, kind, key) values ('${BOX}', ${T0 - 60_000}, 'm1', 'host', 'host');
+			 insert into process_box_recorded (box, minute, seconds) values ('box-000000fe', ${T0 - 60_000}, 60);`,
 		);
 		h.activity.start();
-		expect(h.count("activity_box_sample")).toBe(0);
+		expect(
+			h.db.$client.prepare("select box from activity_box_sample").pluck().all(),
+		).toEqual([BOX]);
 		expect(h.count("process_box_recorded")).toBe(0);
+		h.activity.stop();
+	});
+
+	// "Away" and "old" are not only words: no call gives the last values as if they were current.
+	test.each([
+		["does not answer", new NeoError("UNAVAILABLE", "did not answer"), "away"],
+		["no longer knows the question", new NeoError("INVALID", "Unknown"), "old"],
+	])(
+		"a box that stays connected and %s has no numbers left to give",
+		async (_name, failure, is) => {
+			const h = harness();
+			h.activity.start();
+			await h.fire();
+			for (let i = 0; i < 3; i++) await h.round();
+			const service = h.activity.for(BOX);
+			expect(service.snapshot()).not.toBeNull();
+			expect(service.hardwareSnapshot()).not.toBeNull();
+			h.state.answer = () => failure;
+			h.state.now += BOX_SILENCE_MS + 1000;
+			// asked before the box's next round came
+			if (is === "away") {
+				const asked = h.activity.for(BOX);
+				expect(asked.snapshot()).toBeNull();
+				expect(asked.hardwareSnapshot()).toBeNull();
+				await expect(asked.system()).rejects.toMatchObject({
+					code: "UNAVAILABLE",
+				});
+			}
+			await h.round();
+			expect(h.activity.state(BOX).state).toBe(is);
+			expect(h.activity.for(BOX).snapshot()).toBeNull();
+			expect(h.activity.for(BOX).hardwareSnapshot()).toBeNull();
+			h.activity.stop();
+		},
+	);
+
+	test("a page that is open on a silent box is told that there are no numbers", async () => {
+		const h = harness();
+		h.activity.start();
+		await h.fire();
+		for (let i = 0; i < 3; i++) await h.round();
+		const events: ActivityLiveEvent[] = [];
+		const stop = h.activity.for(BOX).subscribe((event) => events.push(event));
+		h.state.answer = () => new NeoError("UNAVAILABLE", "did not answer");
+		for (let i = 0; i < 4; i++) await h.round();
+		expect(events.at(-1)).toEqual({ kind: "snapshot", latest: null });
+		// once, not at every round that brings nothing
+		const told = events.length;
+		await h.round();
+		expect(events).toHaveLength(told);
+		// and it gets the numbers again when the box is back, the first ones without rates
+		h.state.answer = undefined;
+		await h.round();
+		expect(h.activity.for(BOX).snapshot()).not.toBeNull();
+		stop();
+		h.activity.stop();
+	});
+
+	test("a box whose clock of rates started again is read like a first time", async () => {
+		const h = harness();
+		h.activity.start();
+		await h.fire();
+		for (let i = 0; i < 3; i++) await h.round();
+		h.state.answer = () => {
+			const restarted = reading(h.state.seconds, h.state.now, {
+				monotonicMs: 500,
+			});
+			return {
+				...restarted,
+				host: restarted.host && { ...restarted.host, cpuPercent: 99 },
+			};
+		};
+		await h.round();
+		// shown, as a first reading is, and nothing of it saved
+		const shown = h.activity.for(BOX).snapshot();
+		expect(shown?.rows.find((r) => r.kind === "host")?.cpuPct).toBe(99);
+		h.state.answer = undefined;
+		for (let i = 0; i < 3; i++) await h.round();
+		// what was added up is written
+		h.link({ link: "offline", since: h.state.now });
+		const saved = h.rows("kind = 'host'").map((r) => r.cpu);
+		expect(saved.length).toBeGreaterThan(0);
+		expect([...new Set(saved)]).toEqual([40]);
+		h.activity.stop();
+	});
+
+	test("facts the box could not read leave a hole, not the old ones again", async () => {
+		const h = harness();
+		h.activity.start();
+		await h.fire();
+		for (let i = 0; i < 3; i++) await h.round();
+		const disks = () =>
+			h.activity
+				.for(BOX)
+				.snapshot()
+				?.rows.filter((r) => r.kind === "disk");
+		expect(disks()).toHaveLength(1);
+		// the box was asked for its facts and could not say them, as with a mount that hangs
+		h.state.answer = (asked) =>
+			reading(h.state.seconds, h.state.now, asked ? { facts: null } : {});
+		await h.round();
+		await h.round();
+		expect(disks()).toEqual([]);
+		await expect(h.activity.for(BOX).system()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
 		h.activity.stop();
 	});
 

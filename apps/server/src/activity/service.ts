@@ -73,6 +73,7 @@ export class ActivityService {
 	readonly #onError: (error: unknown) => void;
 	readonly #listeners = new Set<(event: ActivityLiveEvent) => void>();
 	readonly #hardwareListeners = new Set<(live: HardwareLive) => void>();
+	readonly #closeListeners = new Set<() => void>();
 	#latest: ActivitySnapshot | null = null;
 	#hardwareLatest: HardwareLive | null = null;
 	#facts: RawSystemFacts | null = null;
@@ -99,12 +100,45 @@ export class ActivityService {
 		return this.#o.events;
 	}
 
-	/** Drops the newest readings, so that nobody is shown old numbers as live ones (a box went away). */
+	/**
+	 * Drops the newest readings, so that nobody is shown old numbers as live ones (a box went away). Who follows is told
+	 * that there is no round.
+	 */
 	forget(): void {
+		const shown = this.#latest !== null;
 		this.#latest = null;
 		this.#hardwareLatest = null;
+		this.forgetFacts();
+		if (!shown) return;
+		for (const listener of this.#listeners) {
+			try {
+				listener({ kind: "snapshot", latest: null });
+			} catch (error) {
+				this.#onError(error);
+			}
+		}
+	}
+
+	/** Drops the System tab's facts: they could not be read, and the last ones must not stand in as new ones. */
+	forgetFacts(): void {
 		this.#facts = null;
 		this.#factsAt = 0;
+	}
+
+	/** Calls `listener` when this service ends for good (its box was removed); returns the unsubscribe function. */
+	onClose(listener: () => void): () => void {
+		this.#closeListeners.add(listener);
+		return () => {
+			this.#closeListeners.delete(listener);
+		};
+	}
+
+	/** Ends the service for good: no more rounds, and who follows it is told. */
+	close(): void {
+		this.stop();
+		this.forget();
+		for (const listener of this.#closeListeners) listener();
+		this.#closeListeners.clear();
 	}
 
 	/** Begins sampling (the first round at once, so the second one has rates). */
