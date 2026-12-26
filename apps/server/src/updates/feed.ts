@@ -1,7 +1,9 @@
 // The update feed (spec 3.7 "Feed"): reads GitHub's list of releases, finds the newest signed build this host may take, and downloads
 // it. Everything the feed says is untrusted until `verifyRelease` has checked the manifest with a key the host trusts; the notes
-// shown come only from a verified manifest. No token and no data about this host is sent. Every request: https only, one of the
-// GitHub hosts, at most 3 redirects (each checked again), a timeout, and a byte cap enforced while reading.
+// shown (of the offer, and of the releases it skips) come only from a verified manifest. No token is sent and no header or body
+// says anything about this host; which files are asked for does not follow from the version that runs while the newest build can
+// be installed over it. Every request: https only, one of the GitHub hosts, at most 3 redirects (each checked again), a timeout
+// for the answer, and a byte cap enforced while reading. The list, manifests and signatures also have a time limit for the body.
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import {
@@ -22,6 +24,12 @@ import {
 } from "@neo/shared";
 import { releaseCheckMessage, verifyRelease } from "./release-check.js";
 import { type ReleaseKey, SignatureError } from "./signature.js";
+import {
+	loadNotes,
+	pickSkipped,
+	type SkippedRef,
+	skippedRows,
+} from "./skipped.js";
 
 const REQUEST_MS = 15_000;
 const MAX_REDIRECTS = 3;
@@ -62,8 +70,12 @@ export interface FeedCandidate {
 }
 
 export interface ReleaseFeed {
-	/** Looks at the feed once. Never throws: a failure is `{ ok: false, error }` with what was known before kept. */
-	check(): Promise<NeoUpdateCheck>;
+	/**
+	 * Looks at the feed once, one look at a time. Never throws: a failure is `{ ok: false, error }` with what was known before
+	 * kept. `onOffer` gets what was found as soon as the offer is proven, before the notes of the skipped releases are loaded
+	 * (their rows say `loading`); the answer is the same with them filled in.
+	 */
+	check(onOffer?: (offer: NeoUpdateCheck) => void): Promise<NeoUpdateCheck>;
 	/** Downloads the tarball of a candidate to `into`; the bytes are capped at the manifest's size. Returns its size and SHA-256. */
 	download(
 		candidate: Pick<FeedCandidate, "version" | "size">,
@@ -89,13 +101,31 @@ interface Listed {
 	urls: { tarball: string; manifest: string; signature: string };
 }
 
+interface Listing {
+	/** The builds that could be installed here: all three files are there. Newest first. */
+	items: Listed[];
+	/** Every release the channel takes, with or without its files (the ones an update may skip). */
+	releases: SkippedRef[];
+	/** Every version of the page, of any channel. */
+	versions: string[];
+	/** The page was full: GitHub may have more releases than it holds. */
+	full: boolean;
+	/** The list's tag, to ask next time whether it changed. */
+	tag: string | null;
+}
+
 const TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
 
 export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 	const repo = deps.repo ?? PROJECT.repo;
 	const downloads = `https://github.com/${repo}/releases/download/`;
-	let etag: { value: string; channel: UpdateChannel } | null = null;
+	/** A list's tag with what came of it: kept only when everything of that list was proven to the end. */
+	let proven: { tag: string; result: NeoUpdateCheck } | null = null;
+	/** What the last look that worked found. */
 	let last: NeoUpdateCheck | null = null;
+	/** The looks, one behind the other; `newest` ends what the one asked for before it still loads for notes. */
+	let queue: Promise<unknown> = Promise.resolve();
+	let newest: AbortController | null = null;
 	let backoffUntil = 0;
 	let urls = new Map<string, string>();
 
@@ -103,6 +133,7 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 	async function get(
 		start: string,
 		headers: Record<string, string>,
+		stop?: AbortSignal,
 	): Promise<Response> {
 		let url = new URL(start);
 		for (let hop = 0; ; hop += 1) {
@@ -121,7 +152,9 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 				res = await deps.fetch(url.toString(), {
 					headers,
 					redirect: "manual",
-					signal: controller.signal,
+					signal: stop
+						? AbortSignal.any([controller.signal, stop])
+						: controller.signal,
 				});
 			} catch {
 				throw new FeedError("GitHub could not be reached");
@@ -146,8 +179,12 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		}
 	}
 
-	/** The body, read with a cap: more bytes than `max` end the read. */
-	async function body(res: Response, max: number): Promise<Buffer> {
+	/** The body, read with a cap and a time limit: more bytes than `max`, too long, or `stop` end the read. */
+	async function body(
+		res: Response,
+		max: number,
+		stop?: AbortSignal,
+	): Promise<Buffer> {
 		const declared = Number(res.headers.get("content-length") ?? "0");
 		if (declared > max) {
 			await res.body?.cancel().catch(() => undefined);
@@ -157,16 +194,31 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		let seen = 0;
 		const reader = res.body?.getReader();
 		if (!reader) return Buffer.alloc(0);
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			seen += value.length;
-			if (seen > max) {
-				await reader.cancel().catch(() => undefined);
-				throw new FeedError("An answer of GitHub was larger than allowed");
+		let ended = false;
+		const end = () => {
+			ended = true;
+			void reader.cancel().catch(() => undefined);
+		};
+		const timer = setTimeout(end, REQUEST_MS);
+		stop?.addEventListener("abort", end, { once: true });
+		if (stop?.aborted) end();
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				seen += value.length;
+				if (seen > max) {
+					await reader.cancel().catch(() => undefined);
+					throw new FeedError("An answer of GitHub was larger than allowed");
+				}
+				chunks.push(Buffer.from(value));
 			}
-			chunks.push(Buffer.from(value));
+		} finally {
+			clearTimeout(timer);
+			stop?.removeEventListener("abort", end);
 		}
+		// a read that was ended ends like a whole one
+		if (ended) throw new FeedError("GitHub did not finish its answer in time");
 		return Buffer.concat(chunks);
 	}
 
@@ -184,25 +236,27 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		}
 	}
 
-	async function list(channel: UpdateChannel): Promise<Listed[] | "same"> {
+	async function list(
+		channel: UpdateChannel,
+		knownTag: string | null,
+	): Promise<Listing | "same"> {
 		const headers: Record<string, string> = {
 			accept: "application/vnd.github+json",
 			"x-github-api-version": "2022-11-28",
 			"user-agent": USER_AGENT,
 		};
-		if (etag && etag.channel === channel && last)
-			headers["if-none-match"] = etag.value;
+		if (knownTag !== null) headers["if-none-match"] = knownTag;
 		const res = await get(
 			`https://${API_HOST}/repos/${repo}/releases?per_page=${PER_PAGE}`,
 			headers,
 		);
 		if (res.status === 304) return "same";
+		if (res.status !== 200) await res.body?.cancel().catch(() => undefined);
 		limited(res);
 		if (res.status !== 200)
 			throw new FeedError(`GitHub answered ${res.status}`);
 		const raw = await body(res, NEO_RELEASE.FEED_LIST_MAX_BYTES);
 		const tag = res.headers.get("etag");
-		etag = tag ? { value: tag, channel } : null;
 		let json: unknown;
 		try {
 			json = JSON.parse(raw.toString("utf8"));
@@ -212,6 +266,8 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		if (!Array.isArray(json))
 			throw new FeedError("GitHub answered with something that is not a list");
 		const out: Listed[] = [];
+		const releases: SkippedRef[] = [];
+		const versions: string[] = [];
 		urls = new Map();
 		for (const entry of json) {
 			const e = entry as {
@@ -227,6 +283,8 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 			const version = e.tag_name.slice(1);
 			const built = channelOf(version);
 			if (built === null || built === "local") continue;
+			if (versions.includes(version)) continue;
+			versions.push(version);
 			// GitHub's own flag must agree with the version: a release is not a pre-release and every other channel is.
 			if ((built === "release") === (e.prerelease === true)) continue;
 			if (!channelTakes(channel, built)) continue;
@@ -249,6 +307,14 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 						found[kind] = a.browser_download_url;
 				}
 			}
+			releases.push({
+				version,
+				channel: built,
+				urls:
+					found.manifest && found.signature
+						? { manifest: found.manifest, signature: found.signature }
+						: null,
+			});
 			if (!found.tarball || !found.manifest || !found.signature) continue;
 			const published =
 				typeof e.published_at === "string" && TIME.test(e.published_at)
@@ -262,7 +328,97 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 			});
 			urls.set(version, found.tarball);
 		}
-		return out.sort((a, b) => compareRelease(b.version, a.version));
+		return {
+			items: out.sort((a, b) => compareRelease(b.version, a.version)),
+			releases,
+			versions,
+			full: json.length >= PER_PAGE,
+			tag,
+		};
+	}
+
+	/** A release's manifest and signature, fetched and checked: the only way anything of a manifest is ever used. */
+	type Proof =
+		| {
+				ok: true;
+				verified: ReturnType<typeof verifyRelease>;
+				manifestBytes: Buffer;
+				signatureBytes: Buffer;
+		  }
+		| { ok: false; reason: "skip" | "unknown-key" | "signature-invalid" };
+
+	async function prove(
+		version: string,
+		from: { manifest: string; signature: string },
+		keys: ReleaseKey[],
+		channel: UpdateChannel,
+		stop?: AbortSignal,
+	): Promise<Proof> {
+		const answers = await Promise.allSettled([
+			get(from.manifest, { "user-agent": USER_AGENT }, stop),
+			get(from.signature, { "user-agent": USER_AGENT }, stop),
+		]);
+		let manifestBytes: Buffer;
+		let signatureBytes: Buffer;
+		try {
+			const [manifest, signature] = answers;
+			if (manifest.status === "rejected") throw manifest.reason;
+			if (signature.status === "rejected") throw signature.reason;
+			if (manifest.value.status !== 200 || signature.value.status !== 200)
+				return { ok: false, reason: "skip" };
+			manifestBytes = await body(
+				manifest.value,
+				NEO_RELEASE.MANIFEST_MAX_BYTES,
+				stop,
+			);
+			signatureBytes = await body(
+				signature.value,
+				NEO_RELEASE.SIGNATURE_MAX_BYTES,
+				stop,
+			);
+		} finally {
+			// whatever was not read is closed; a body that was read is locked and stays as it is
+			for (const answer of answers)
+				if (answer.status === "fulfilled")
+					void answer.value.body?.cancel().catch(() => undefined);
+		}
+		let verified: ReturnType<typeof verifyRelease>;
+		try {
+			verified = verifyRelease(manifestBytes, signatureBytes, keys);
+		} catch (error) {
+			if (error instanceof SignatureError && error.reason === "unknown-key")
+				return { ok: false, reason: "unknown-key" };
+			if (releaseCheckMessage(error) !== null)
+				return { ok: false, reason: "signature-invalid" };
+			throw error;
+		}
+		const { manifest } = verified;
+		// What the signature vouches for must be the build the tag named, for this host, in a channel this host takes.
+		if (
+			manifest.version !== version ||
+			manifest.arch !== deps.hostArch ||
+			!channelTakes(channel, manifest.channel)
+		)
+			return { ok: false, reason: "signature-invalid" };
+		return { ok: true, verified, manifestBytes, signatureBytes };
+	}
+
+	/**
+	 * The releases whose manifests a look loads: the builds that could be offered and everything a list of skipped releases can
+	 * hold, for a host of any version. So the files asked for do not tell which version runs.
+	 */
+	function toLoad(listing: Listing): SkippedRef[] {
+		const [first] = listing.items;
+		if (!first) return [];
+		const builds = new Set(
+			listing.items.slice(0, VERIFY_AT_MOST).map((item) => item.version),
+		);
+		const listable = new Set(
+			pickSkipped(listing.releases, null, first.version).picked,
+		);
+		return listing.releases.filter(
+			(r) => builds.has(r.version) || listable.has(r),
+		);
 	}
 
 	type Status =
@@ -276,44 +432,13 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		| { kind: "blocked"; reason: NeoUpdateBlocked | "lower" | "skip" };
 
 	async function evaluate(
-		item: Listed,
-		keys: ReleaseKey[],
-		channel: UpdateChannel,
+		proof: Proof,
 		highest: string | null,
 	): Promise<Status> {
 		const running = deps.running();
-		const [manifestRes, signatureRes] = await Promise.all([
-			get(item.urls.manifest, { "user-agent": USER_AGENT }),
-			get(item.urls.signature, { "user-agent": USER_AGENT }),
-		]);
-		if (manifestRes.status !== 200 || signatureRes.status !== 200)
-			return { kind: "blocked", reason: "skip" };
-		const manifestBytes = await body(
-			manifestRes,
-			NEO_RELEASE.MANIFEST_MAX_BYTES,
-		);
-		const signatureBytes = await body(
-			signatureRes,
-			NEO_RELEASE.SIGNATURE_MAX_BYTES,
-		);
-		let verified: ReturnType<typeof verifyRelease>;
-		try {
-			verified = verifyRelease(manifestBytes, signatureBytes, keys);
-		} catch (error) {
-			if (error instanceof SignatureError && error.reason === "unknown-key")
-				return { kind: "blocked", reason: "unknown-key" };
-			if (releaseCheckMessage(error) !== null)
-				return { kind: "blocked", reason: "signature-invalid" };
-			throw error;
-		}
-		const { manifest, key } = verified;
-		// What the signature vouches for must be the build the tag named, for this host, in a channel this host takes.
-		if (
-			manifest.version !== item.version ||
-			manifest.arch !== deps.hostArch ||
-			!channelTakes(channel, manifest.channel)
-		)
-			return { kind: "blocked", reason: "signature-invalid" };
+		if (!proof.ok) return { kind: "blocked", reason: proof.reason };
+		const { manifestBytes, signatureBytes } = proof;
+		const { manifest, key } = proof.verified;
 		const verdict = candidateVerdict({
 			running: running.version,
 			runningMigrations: running.migrations,
@@ -343,17 +468,34 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		};
 	}
 
-	async function look(): Promise<NeoUpdateCheck> {
+	/** What a look found, and the list's tag when all of it was proven to the end (null: ask for the list again in full). */
+	interface Look {
+		result: NeoUpdateCheck;
+		tag: string | null;
+	}
+
+	async function look(
+		stop: AbortSignal,
+		onOffer?: (offer: NeoUpdateCheck) => void,
+	): Promise<Look> {
 		const channel = deps.channel();
 		const now = deps.clock();
 		const base: NeoUpdateCheck = { checkedAt: now, ok: true, channel };
-		const listed = await list(channel);
-		if (listed === "same" && last && last.channel === channel)
-			return { ...last, checkedAt: now, ok: true };
-		const items = listed === "same" ? [] : listed;
+		const known = proven?.result.channel === channel ? proven : null;
+		const listing = await list(channel, known?.tag ?? null);
+		if (listing === "same") {
+			if (!known) throw new FeedError("GitHub answered 304");
+			return {
+				result: { ...known.result, checkedAt: now, ok: true },
+				tag: known.tag,
+			};
+		}
+		// the list is a new one: what was kept of the one before goes
+		proven = null;
+		const { items, tag } = listing;
 		const running = deps.running();
 		const newest = items[0];
-		if (!newest) return base;
+		if (!newest) return { result: base, tag };
 		const latest = {
 			version: newest.version,
 			channel: newest.channel,
@@ -361,16 +503,33 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		};
 		const keys = await deps.keys();
 		if (keys.length === 0)
-			return { ...base, latestSeen: latest, blocked: "no-key" };
-		const highest = await deps.highest();
-		const statuses: (Status & { item: Listed })[] = [];
-		for (const item of items.slice(0, VERIFY_AT_MOST)) {
-			const status = {
-				...(await evaluate(item, keys, channel, highest)),
-				item,
+			return {
+				result: { ...base, latestSeen: latest, blocked: "no-key" },
+				tag: null,
 			};
+		const highest = await deps.highest();
+		// each release's files are asked for once in a look
+		const proofs = new Map<string, Promise<Proof>>();
+		const proofOf = (
+			version: string,
+			from: { manifest: string; signature: string },
+			signal?: AbortSignal,
+		) => {
+			let proof = proofs.get(version);
+			if (!proof) {
+				proof = prove(version, from, keys, channel, signal);
+				proofs.set(version, proof);
+			}
+			return proof;
+		};
+		const statuses: Status[] = [];
+		for (const item of items.slice(0, VERIFY_AT_MOST)) {
+			const proof = await proofOf(item.version, item.urls);
+			const status = await evaluate(proof, highest);
 			statuses.push(status);
-			if (status.kind === "ok") break;
+			// below a build that is not newer than what runs there is none that is: the rest is loaded with the notes, at the same
+			// pace as on a host that takes the newest one
+			if (status.kind === "ok" || status.reason === "lower") break;
 		}
 		const passed = statuses.find((s) => s.kind === "ok");
 		const result: NeoUpdateCheck = { ...base, latestSeen: latest };
@@ -398,7 +557,56 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 				result.blocked = passed ? "two-steps" : "min-from";
 			else if (first.reason !== "skip") result.blocked = first.reason;
 		}
-		return result;
+		// a build that did not answer may answer next time
+		const answered = !statuses.some(
+			(s) => s.kind === "blocked" && s.reason === "skip",
+		);
+
+		// the offer is there; what the update skips is only there to read and is loaded after it
+		const offer = result.candidate;
+		const skipped = offer
+			? pickSkipped(listing.releases, running.version, offer.version)
+			: null;
+		const load = toLoad(listing);
+		for (const ref of skipped?.picked ?? [])
+			if (!load.includes(ref)) load.push(ref);
+		const withRows = (
+			loaded: Parameters<typeof skippedRows>[1],
+		): NeoUpdateCheck => {
+			if (!offer || !skipped || skipped.picked.length === 0) return result;
+			return {
+				...result,
+				candidate: {
+					...offer,
+					skipped: {
+						releases: skippedRows(skipped.picked, loaded),
+						more: skipped.more,
+						moreNightly: skipped.moreNightly,
+						older:
+							listing.full &&
+							!listing.versions.some(
+								(v) => compareRelease(v, running.version) <= 0,
+							),
+					},
+				},
+			};
+		};
+		if (channel === deps.channel()) onOffer?.(withRows(null));
+		const notes = await loadNotes(
+			load,
+			async (ref, signal) => {
+				if (!ref.urls) return null;
+				const proof = await proofOf(ref.version, ref.urls, signal);
+				if (proof.ok) return proof.verified.manifest;
+				if (proof.reason === "skip") throw new FeedError("A file is not there");
+				return null;
+			},
+			stop,
+		);
+		return {
+			result: withRows(notes.proven),
+			tag: answered && !notes.failed ? tag : null,
+		};
 	}
 
 	/**
@@ -413,24 +621,44 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		return { ...last, checkedAt: now, channel };
 	}
 
+	/** One look and what is kept of it. Never throws. */
+	async function once(
+		stop: AbortSignal,
+		onOffer?: (offer: NeoUpdateCheck) => void,
+	): Promise<NeoUpdateCheck> {
+		const now = deps.clock();
+		if (backoffUntil > now) {
+			return {
+				...fromLast(now),
+				ok: false,
+				error: "GitHub asked neod to wait before it looks again",
+			};
+		}
+		try {
+			const { result, tag } = await look(stop, onOffer);
+			// a channel that was left while its list was looked at keeps nothing
+			if (result.channel === deps.channel()) {
+				last = result;
+				proven = tag === null ? null : { tag, result };
+			}
+			return result;
+		} catch (error) {
+			const message =
+				error instanceof FeedError ? error.message : "The check failed";
+			return { ...fromLast(now), ok: false, error: message };
+		}
+	}
+
 	return {
-		async check() {
-			const now = deps.clock();
-			if (backoffUntil > now) {
-				return {
-					...fromLast(now),
-					ok: false,
-					error: "GitHub asked neod to wait before it looks again",
-				};
-			}
-			try {
-				last = await look();
-				return last;
-			} catch (error) {
-				const message =
-					error instanceof FeedError ? error.message : "The check failed";
-				return { ...fromLast(now), ok: false, error: message };
-			}
+		check(onOffer) {
+			// what the look before still loads for its notes is given up: this one reads anew
+			newest?.abort();
+			const stop = new AbortController();
+			newest = stop;
+			const run = queue.then(() => once(stop.signal, onOffer));
+			// the next look takes its turn however this one ends
+			queue = run.catch(() => undefined);
+			return run;
 		},
 
 		async download(candidate, into, onProgress) {
@@ -464,8 +692,10 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		onProgress: (bytes: number) => void,
 	): Promise<{ bytes: number; sha256: string }> {
 		const res = await get(url, { "user-agent": USER_AGENT });
-		if (res.status !== 200)
+		if (res.status !== 200) {
+			await res.body?.cancel().catch(() => undefined);
 			throw new FeedError(`GitHub answered ${res.status}`);
+		}
 		const declared = Number(res.headers.get("content-length") ?? "0");
 		if (declared > max) {
 			await res.body?.cancel().catch(() => undefined);

@@ -135,6 +135,10 @@ export class NeoUpdateService {
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private checkTimer: ReturnType<typeof setTimeout> | undefined;
 	private lastManual = Number.NEGATIVE_INFINITY;
+	/** Looks at the feed that still run, how many were asked for, and which one stored last. */
+	private readonly looking = new Set<Promise<void>>();
+	private looks = 0;
+	private stored = 0;
 
 	constructor(deps: NeoUpdateServiceDeps) {
 		this.d = deps;
@@ -282,15 +286,43 @@ export class NeoUpdateService {
 
 	private lastCheck(): NeoUpdateCheck | null {
 		const parsed = NeoUpdateCheck.safeParse(this.setting(KEY_CHECK));
-		return parsed.success ? parsed.data : null;
+		if (!parsed.success) return null;
+		// no look of this process is loading: what a stored row still waits for will not come
+		if (this.looking.size === 0)
+			for (const row of parsed.data.candidate?.skipped?.releases ?? [])
+				if (row.state === "loading") row.state = "unchecked";
+		return parsed.data;
 	}
 
-	/** One look at the feed, stored. */
-	private async runCheck(): Promise<NeoUpdateCheck | null> {
-		if (!this.d.feed) return this.lastCheck();
-		const result = await this.d.feed.check();
-		this.store(KEY_CHECK, result);
-		return result;
+	/**
+	 * One look at the feed, stored. It answers as soon as the offer is there; the notes of the releases the update skips are
+	 * stored when they are loaded. A look never writes over what a later one stored, nor what it found on a channel that was
+	 * left since.
+	 */
+	private runCheck(): Promise<NeoUpdateCheck | null> {
+		const feed = this.d.feed;
+		if (!feed) return Promise.resolve(this.lastCheck());
+		const asked = ++this.looks;
+		return new Promise((resolve, reject) => {
+			let answered = false;
+			const answer = (result: NeoUpdateCheck) => {
+				if (asked >= this.stored && result.channel === this.channel()) {
+					this.stored = asked;
+					this.store(KEY_CHECK, result);
+				}
+				answered = true;
+				resolve(result);
+			};
+			const done: Promise<void> = feed
+				.check(answer)
+				.then(answer)
+				.catch((error) => {
+					if (answered) this.d.onError?.("update check failed", error);
+					else reject(error);
+				})
+				.finally(() => this.looking.delete(done));
+			this.looking.add(done);
+		});
 	}
 
 	/** "Check now": at most once a minute. */
@@ -778,9 +810,9 @@ export class NeoUpdateService {
 		this.inflight.set(id, done);
 	}
 
-	/** Resolves when the background steps of every run are over (tests, and a clean shutdown). */
+	/** Resolves when the background steps of every run and look are over (tests, and a clean shutdown). */
 	async settled(): Promise<void> {
-		await Promise.all([...this.inflight.values()]);
+		await Promise.all([...this.inflight.values(), ...this.looking]);
 	}
 
 	private async runApply(

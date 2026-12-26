@@ -1,7 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { manifestName, PROJECT, signatureName, tarballName } from "@neo/shared";
+import {
+	manifestName,
+	NEO_RELEASE,
+	NeoUpdateCheck,
+	PROJECT,
+	signatureName,
+	tarballName,
+} from "@neo/shared";
 import {
 	afterEach,
 	beforeAll,
@@ -362,17 +369,17 @@ describe("what the check offers", () => {
 		expect(result.behind).toEqual({ channel: "release", newest: "1.4.0" });
 	});
 
-	test("at most the newest five are looked at", async () => {
-		serve(
-			["1.9.0", "1.8.0", "1.7.0", "1.6.0", "1.5.0", "1.4.0"].map((v) =>
+	test("at most the newest five are looked at for an offer", async () => {
+		serve([
+			...["1.9.0", "1.8.0", "1.7.0", "1.6.0", "1.5.0"].map((v) =>
 				rel(v, {}, { minFrom: "1.8.0" }),
 			),
-		);
+			// could be offered, but is the sixth
+			rel("1.4.0"),
+		]);
 		const result = await feed().check();
 		expect(result.candidate).toBeUndefined();
-		expect(calls.filter((c) => c.url.endsWith(".manifest.json")).length).toBe(
-			5,
-		);
+		expect(result.blocked).toBe("min-from");
 	});
 });
 
@@ -716,5 +723,562 @@ describe("download", () => {
 		await vi.runAllTimersAsync();
 		await settled;
 		expect(calls.some((c) => c.url.includes("evil.example.com"))).toBe(false);
+	});
+});
+
+describe("the releases an update skips", () => {
+	/** A release with its own note; `signer` as in `build`. */
+	const noted = (
+		version: string,
+		notes = `notes of ${version}`,
+		signer: "key" | "other" | "nightlyOnly" = "key",
+	): Entry => ({
+		tag: `v${version}`,
+		build: build({ version, notes }, signer),
+	});
+	/** A release of the list whose files are never asked for (nothing has to be signed for it). */
+	const unsigned = (version: string): Entry => ({
+		tag: `v${version}`,
+		build: {
+			version,
+			manifest: "",
+			signature: "",
+			tarball: Buffer.alloc(0),
+		} as SignedBuild,
+	});
+	const skippedOf = async (f = feed()) => (await f.check()).candidate?.skipped;
+	// a tag listed twice counts once
+	test("count a tag that is listed twice once", async () => {
+		serve([noted("1.3.0"), noted("1.2.0"), noted("1.2.0")]);
+		expect((await skippedOf())?.releases).toHaveLength(1);
+	});
+	const manifestUrl = (version: string) =>
+		`${DOWNLOADS}/v${version}/${manifestName(version, "amd64")}`;
+
+	test("are those between the running version and the offered one, newest first, with day and notes", async () => {
+		serve([
+			noted("1.1.0"),
+			noted("1.3.0"),
+			rel("1.2.0", {}, { notes: "second", published: "2027-01-05T08:00:00Z" }),
+			noted("1.0.0"),
+			noted("0.9.0"),
+		]);
+		const result = await feed().check();
+		expect(result.candidate?.version).toBe("1.3.0");
+		expect(result.candidate?.notes).toBe("notes of 1.3.0");
+		expect(result.candidate?.skipped).toEqual({
+			releases: [
+				{
+					version: "1.2.0",
+					channel: "release",
+					published: "2027-01-05T08:00:00Z",
+					security: false,
+					state: "checked",
+					notes: "second",
+				},
+				{
+					version: "1.1.0",
+					channel: "release",
+					published: "2027-01-12T10:04:11Z",
+					security: false,
+					state: "checked",
+					notes: "notes of 1.1.0",
+				},
+			],
+			more: 0,
+			moreNightly: 0,
+			older: false,
+		});
+		expect(NeoUpdateCheck.parse(result)).toEqual(result);
+	});
+
+	test("are absent when nothing was skipped", async () => {
+		serve([noted("1.1.0"), noted("1.0.0")]);
+		const result = await feed().check();
+		expect(result.candidate?.version).toBe("1.1.0");
+		expect(result.candidate).not.toHaveProperty("skipped");
+	});
+
+	test("go by the version rules, not the order or the day of the list", async () => {
+		serve([noted("1.9.0"), noted("1.10.0"), noted("1.2.0")]);
+		const skipped = await skippedOf();
+		expect(skipped?.releases.map((r) => r.version)).toEqual(["1.9.0", "1.2.0"]);
+	});
+
+	test("are only those of the channel the host follows", async () => {
+		const entries = [noted("1.2.0"), noted("1.2.0-beta.1"), noted("1.1.0")];
+		serve(entries);
+		expect((await skippedOf())?.releases.map((r) => r.version)).toEqual([
+			"1.1.0",
+		]);
+		channel = "beta";
+		expect((await skippedOf())?.releases.map((r) => r.version)).toEqual([
+			"1.2.0-beta.1",
+			"1.1.0",
+		]);
+	});
+
+	test("show no notes that cannot be proven, and never hide the update", async () => {
+		const otherVersion = build({ version: "1.6.1", notes: "another" });
+		serve(
+			[
+				noted("2.0.0"),
+				noted("1.9.0", "signed with a key the host does not know", "other"),
+				noted("1.8.0", "a nightly key on a release", "nightlyOnly"),
+				noted("1.7.0"),
+				noted("1.6.0"),
+				noted("1.5.0"),
+				noted("1.4.0"),
+				{ ...noted("1.3.0"), omit: [signatureName("1.3.0", "amd64")] },
+				noted("1.2.0"),
+				noted("1.1.0"),
+			],
+			{
+				// not there
+				[manifestUrl("1.7.0")]: () => new Response("gone", { status: 404 }),
+				// the manifest of another version, with its signature
+				[manifestUrl("1.6.0")]: () => new Response(otherVersion.manifest),
+				[`${DOWNLOADS}/v1.6.0/${signatureName("1.6.0", "amd64")}`]: () =>
+					new Response(otherVersion.signature),
+				// larger than a manifest may be
+				[manifestUrl("1.5.0")]: () => new Response("x".repeat(70_000)),
+				// the network fails
+				[manifestUrl("1.4.0")]: () => {
+					throw new Error("boom");
+				},
+				// changed after it was signed
+				[manifestUrl("1.2.0")]: () =>
+					new Response(
+						noted("1.2.0").build.manifest.replace("notes of", "NOTES OF"),
+					),
+			},
+		);
+		keys = [asReleaseKey(key), asReleaseKey(nightlyOnly, "nightly")];
+		const result = await feed().check();
+		expect(result).toMatchObject({ ok: true });
+		expect(result.candidate?.version).toBe("2.0.0");
+		expect(
+			result.candidate?.skipped?.releases.map((r) => [
+				r.version,
+				r.state,
+				r.notes,
+			]),
+		).toEqual([
+			["1.9.0", "unchecked", ""],
+			["1.8.0", "unchecked", ""],
+			["1.7.0", "unchecked", ""],
+			["1.6.0", "unchecked", ""],
+			["1.5.0", "unchecked", ""],
+			["1.4.0", "unchecked", ""],
+			["1.3.0", "unchecked", ""],
+			["1.2.0", "unchecked", ""],
+			["1.1.0", "checked", "notes of 1.1.0"],
+		]);
+		// one that was not checked has no day: only a signed one is shown
+		expect(result.candidate?.skipped?.releases[0]).not.toHaveProperty(
+			"published",
+		);
+	});
+
+	test("do not hold the check up when GitHub does not answer for one", async () => {
+		vi.useFakeTimers();
+		serve([noted("1.3.0"), noted("1.2.0"), noted("1.1.0")], {
+			[manifestUrl("1.2.0")]: () => new Promise<Response>(() => undefined),
+		});
+		const attempt = feed().check();
+		await vi.advanceTimersByTimeAsync(25_000);
+		const result = await attempt;
+		expect(result.candidate?.version).toBe("1.3.0");
+		expect(result.candidate?.skipped?.releases.map((r) => r.state)).toEqual([
+			"unchecked",
+			"checked",
+		]);
+	});
+
+	test("are looked at again in full when one could not be loaded", async () => {
+		serve([noted("1.3.0"), noted("1.2.0")], {
+			[manifestUrl("1.2.0")]: () => new Response("busy", { status: 503 }),
+		});
+		const f = feed();
+		await f.check();
+		await f.check();
+		const lists = calls.filter((c) => c.url === LIST);
+		expect(lists[1]?.headers["if-none-match"]).toBeUndefined();
+	});
+
+	test("list every release and beta, but only the newest few nightly builds", async () => {
+		channel = "nightly";
+		const nightly = (n: number) =>
+			`1.3.0-nightly.20270114100${n}.g1234567` as const;
+		serve([
+			...[6, 5, 4, 3, 2, 1].map((n) => noted(nightly(n))),
+			noted("1.2.0"),
+			noted("1.2.0-beta.1"),
+		]);
+		const skipped = await skippedOf();
+		expect(skipped?.releases.map((r) => r.version)).toEqual([
+			nightly(5),
+			nightly(4),
+			nightly(3),
+			"1.2.0",
+			"1.2.0-beta.1",
+		]);
+		expect(skipped?.moreNightly).toBe(2);
+		expect(skipped?.more).toBe(0);
+		expect(calls.some((c) => c.url === manifestUrl(nightly(1)))).toBe(false);
+	});
+
+	test("are at most 20; the rest is counted", async () => {
+		serve([
+			noted("1.30.0"),
+			...Array.from({ length: 24 }, (_, i) => unsigned(`1.${24 - i}.0`)),
+		]);
+		const skipped = await skippedOf();
+		expect(skipped?.releases).toHaveLength(20);
+		expect(skipped?.releases[0]?.version).toBe("1.24.0");
+		expect(skipped?.more).toBe(4);
+		expect(calls.some((c) => c.url === manifestUrl("1.4.0"))).toBe(false);
+	});
+
+	test("cut a long note at a line and leave out what is over the size for all", async () => {
+		const line = `- ${"ä".repeat(99)}\n`;
+		const long = line.repeat(70);
+		serve([
+			noted("1.9.0"),
+			...[8, 7, 6, 5, 4, 3, 2].map((n) => noted(`1.${n}.0`, long)),
+			noted("1.1.0", "short"),
+		]);
+		const releases = (await skippedOf())?.releases ?? [];
+		const size = (text: string) => Buffer.byteLength(text, "utf8");
+		expect(releases[0]?.state).toBe("cut");
+		expect(size(releases[0]?.notes ?? "")).toBeLessThanOrEqual(
+			NEO_RELEASE.SKIPPED_NOTE_MAX_BYTES,
+		);
+		expect(releases[0]?.notes.endsWith("ä")).toBe(true);
+		expect(long.startsWith(`${releases[0]?.notes}\n`)).toBe(true);
+		expect(
+			releases.reduce((sum, r) => sum + size(r.notes), 0),
+		).toBeLessThanOrEqual(NEO_RELEASE.SKIPPED_NOTES_MAX_BYTES);
+		expect(releases.at(-2)).toMatchObject({ state: "left-out", notes: "" });
+		// a small one still fits
+		expect(releases.at(-1)).toMatchObject({ state: "checked", notes: "short" });
+	});
+
+	test("say when GitHub's list does not reach back to the running version", async () => {
+		running = { version: "0.1.0", migrations: 28 };
+		serve([
+			noted("1.30.0"),
+			...Array.from({ length: 29 }, (_, i) => unsigned(`1.${29 - i}.0`)),
+		]);
+		expect((await skippedOf())?.older).toBe(true);
+		serve([noted("1.30.0"), noted("1.29.0"), noted("0.1.0")]);
+		expect((await skippedOf())?.older).toBe(false);
+	});
+
+	/** An answer that waits until `open()`. */
+	function held(answer: () => Response) {
+		let open: () => void = () => undefined;
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		return {
+			open: () => open(),
+			handler: async () => {
+				await gate;
+				return answer();
+			},
+		};
+	}
+	/** A body that begins and never ends. */
+	const trickle = (cancelled: () => void = () => undefined) =>
+		new Response(
+			new ReadableStream({
+				start: (c) => c.enqueue(new Uint8Array([123])),
+				cancel: cancelled,
+			}),
+		);
+	const manifestOf = (version: string) => () =>
+		new Response(noted(version).build.manifest);
+	/** A check, with what it hands out before it loads the notes. */
+	function offerThenNotes(f = feed()) {
+		let done: Promise<NeoUpdateCheck> | undefined;
+		const offer = new Promise<NeoUpdateCheck>((resolve) => {
+			done = f.check(resolve);
+		});
+		return { offer, done: done as Promise<NeoUpdateCheck> };
+	}
+
+	test("come after the offer, which is handed out first", async () => {
+		const slow = held(manifestOf("1.2.0"));
+		serve([noted("1.3.0"), noted("1.2.0")], {
+			[manifestUrl("1.2.0")]: slow.handler,
+		});
+		const { offer, done } = offerThenNotes();
+		const first = await offer;
+		expect(first.candidate?.version).toBe("1.3.0");
+		expect(first.candidate?.skipped?.releases).toEqual([
+			{
+				version: "1.2.0",
+				channel: "release",
+				security: false,
+				state: "loading",
+				notes: "",
+			},
+		]);
+		expect(NeoUpdateCheck.parse(first)).toEqual(first);
+		slow.open();
+		expect((await done).candidate?.skipped?.releases[0]?.state).toBe("checked");
+		// what was handed out is not changed afterwards
+		expect(first.candidate?.skipped?.releases[0]?.state).toBe("loading");
+	});
+
+	test("say which of them fixes security problems", async () => {
+		serve([
+			noted("1.3.0"),
+			rel("1.2.0", {}, { security: true }),
+			noted("1.1.0"),
+		]);
+		expect((await skippedOf())?.releases.map((r) => r.security)).toEqual([
+			true,
+			false,
+		]);
+	});
+
+	test("are asked for with the same files whatever version runs", async () => {
+		const entries = [
+			noted("1.3.0"),
+			noted("1.2.0"),
+			noted("1.1.0"),
+			noted("1.0.0"),
+			noted("0.9.0"),
+		];
+		const asked: string[][] = [];
+		for (const version of ["0.5.0", "1.0.0", "1.2.0", "1.3.0", "2.0.0"]) {
+			serve(entries);
+			calls = [];
+			running = { version, migrations: 28 };
+			await feed().check();
+			const files = calls.map((c) => c.url).filter((url) => url !== LIST);
+			expect(new Set(files).size).toBe(files.length);
+			asked.push(files.sort());
+		}
+		expect(asked[0]).toContain(manifestUrl("0.9.0"));
+		for (const other of asked) expect(other).toEqual(asked[0]);
+	});
+
+	test("are asked for at the same pace whether or not the newest build runs", async () => {
+		vi.useFakeTimers();
+		for (const version of ["1.0.0", "1.4.0"]) {
+			// one that does not answer holds up none of the others
+			serve([noted("1.4.0"), noted("1.3.0"), noted("1.2.0"), noted("1.1.0")], {
+				[manifestUrl("1.3.0")]: () => new Promise<Response>(() => undefined),
+			});
+			calls = [];
+			running = { version, migrations: 28 };
+			const done = feed().check();
+			await vi.advanceTimersByTimeAsync(100);
+			expect(calls.map((c) => c.url)).toContain(manifestUrl("1.1.0"));
+			await vi.advanceTimersByTimeAsync(25_000);
+			await done;
+		}
+	});
+
+	test("leave no half tag at the end of a cut line", async () => {
+		const long = `${"a".repeat(NEO_RELEASE.SKIPPED_NOTE_MAX_BYTES - 6)} <span title="x">b</span>`;
+		serve([noted("1.3.0"), noted("1.2.0", long)]);
+		const row = (await skippedOf())?.releases[0];
+		expect(row?.state).toBe("cut");
+		expect(row?.notes.endsWith("a")).toBe(true);
+	});
+
+	test("end the loads that are too late", async () => {
+		vi.useFakeTimers();
+		let signal: AbortSignal | null | undefined;
+		serve([noted("1.3.0"), noted("1.2.0")], {
+			[manifestUrl("1.2.0")]: (_url, init) => {
+				signal = init.signal;
+				return new Promise<Response>(() => undefined);
+			},
+		});
+		const attempt = feed().check();
+		await vi.advanceTimersByTimeAsync(25_000);
+		await attempt;
+		expect(signal?.aborted).toBe(true);
+	});
+
+	test("give a body that stops coming a time limit", async () => {
+		vi.useFakeTimers();
+		let cancelled = 0;
+		const stuck = () =>
+			trickle(() => {
+				cancelled += 1;
+			});
+		serve([noted("1.3.0"), noted("1.2.0")], {
+			[manifestUrl("1.2.0")]: stuck,
+		});
+		const notes = feed().check();
+		await vi.advanceTimersByTimeAsync(25_000);
+		expect((await notes).candidate?.skipped?.releases[0]?.state).toBe(
+			"unchecked",
+		);
+		serve([noted("1.3.0")], { [manifestUrl("1.3.0")]: stuck });
+		const offer = feed().check();
+		await vi.advanceTimersByTimeAsync(25_000);
+		expect(await offer).toMatchObject({ ok: false });
+		listHandler = stuck;
+		const list = feed().check();
+		await vi.advanceTimersByTimeAsync(25_000);
+		expect(await list).toMatchObject({ ok: false });
+		expect(cancelled).toBe(3);
+	});
+
+	test("leave no answer open when one of the two files is not there", async () => {
+		let cancelled = 0;
+		serve([noted("1.3.0"), noted("1.2.0")], {
+			[manifestUrl("1.2.0")]: () =>
+				trickle(() => {
+					cancelled += 1;
+				}),
+			[`${DOWNLOADS}/v1.2.0/${signatureName("1.2.0", "amd64")}`]: () =>
+				new Response("gone", { status: 404 }),
+		});
+		await feed().check();
+		expect(cancelled).toBe(1);
+	});
+
+	test("stay when GitHub says the list did not change", async () => {
+		serve([noted("1.3.0"), noted("1.2.0")]);
+		const f = feed();
+		const first = await f.check();
+		listHandler = () => new Response(null, { status: 304 });
+		const again = await f.check();
+		expect(calls.filter((c) => c.url === LIST)[1]?.headers).toMatchObject({
+			"if-none-match": 'W/"one"',
+		});
+		expect(again.candidate?.skipped).toEqual(first.candidate?.skipped);
+		expect(again.candidate?.skipped?.releases[0]?.state).toBe("checked");
+	});
+
+	test("of an earlier check are given up when the next one is asked for", async () => {
+		serve([noted("1.3.0"), noted("1.2.0")], {
+			[manifestUrl("1.2.0")]: () => new Promise<Response>(() => undefined),
+		});
+		const f = feed();
+		const earlier = offerThenNotes(f);
+		await earlier.offer;
+		files.set(manifestUrl("1.2.0"), manifestOf("1.2.0"));
+		// no timer has to run out for the earlier one to end
+		const next = f.check();
+		expect((await earlier.done).candidate?.skipped?.releases[0]?.state).toBe(
+			"unchecked",
+		);
+		expect((await next).candidate?.skipped?.releases[0]?.state).toBe("checked");
+	});
+});
+
+describe("one look at a time, and what is kept of it", () => {
+	/** The list as GitHub serves it: 304 for the tag it has now. */
+	function serveTagged(entries: Entry[], tag: string, extra = {}) {
+		serve(entries, extra);
+		listHandler = (_url, init) =>
+			(init.headers as Record<string, string>)["if-none-match"] === tag
+				? new Response(null, { status: 304 })
+				: new Response(listBody(entries), {
+						status: 200,
+						headers: { etag: tag },
+					});
+	}
+	const manifestUrl = (version: string) =>
+		`${DOWNLOADS}/v${version}/${manifestName(version, "amd64")}`;
+	const lists = () => calls.filter((c) => c.url === LIST);
+
+	test("a check that could not even say what was known does not stop the next one", async () => {
+		serve([rel("1.2.0")]);
+		let broken = true;
+		const f = feed({
+			channel: () => {
+				if (broken) throw new Error("the database is busy");
+				return "release";
+			},
+		});
+		await f.check().catch(() => undefined);
+		broken = false;
+		expect(await f.check()).toMatchObject({ ok: true });
+	});
+
+	test("a second check waits for the first before it reads the list", async () => {
+		let open: () => void = () => undefined;
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		const entry = rel("1.2.0");
+		serve([entry], {
+			[manifestUrl("1.2.0")]: async () => {
+				await gate;
+				return new Response(entry.build.manifest);
+			},
+		});
+		const f = feed();
+		const first = f.check();
+		const second = f.check();
+		await vi.waitFor(() => expect(calls.length).toBeGreaterThan(1));
+		expect(lists()).toHaveLength(1);
+		open();
+		await first;
+		await second;
+		expect(lists()).toHaveLength(2);
+	});
+
+	test("a check of a channel that was left keeps nothing", async () => {
+		let open: () => void = () => undefined;
+		const gate = new Promise<void>((r) => {
+			open = r;
+		});
+		const entry = rel("1.2.0");
+		serveTagged([entry], 'W/"one"', {
+			[manifestUrl("1.2.0")]: async () => {
+				await gate;
+				return new Response(entry.build.manifest);
+			},
+		});
+		const f = feed();
+		const first = f.check();
+		await vi.waitFor(() => expect(calls.length).toBeGreaterThan(1));
+		channel = "beta";
+		open();
+		await first;
+		channel = "release";
+		await f.check();
+		expect(lists()[1]?.headers["if-none-match"]).toBeUndefined();
+	});
+
+	test("a list whose newest build could not be loaded is read again in full", async () => {
+		serveTagged([rel("1.1.0")], 'W/"one"');
+		const f = feed();
+		expect((await f.check()).candidate?.version).toBe("1.1.0");
+		serveTagged([rel("1.2.0"), rel("1.1.0")], 'W/"two"', {
+			[manifestUrl("1.2.0")]: () => {
+				throw new Error("boom");
+			},
+		});
+		expect(await f.check()).toMatchObject({
+			ok: false,
+			candidate: { version: "1.1.0" },
+		});
+		serveTagged([rel("1.2.0"), rel("1.1.0")], 'W/"two"');
+		expect(await f.check()).toMatchObject({
+			ok: true,
+			candidate: { version: "1.2.0" },
+		});
+	});
+
+	test("an older build offered because the newest one did not answer is not kept", async () => {
+		serveTagged([rel("1.2.0"), rel("1.1.0")], 'W/"two"', {
+			[manifestUrl("1.2.0")]: () => new Response("busy", { status: 503 }),
+		});
+		const f = feed();
+		expect((await f.check()).candidate?.version).toBe("1.1.0");
+		serveTagged([rel("1.2.0"), rel("1.1.0")], 'W/"two"');
+		expect((await f.check()).candidate?.version).toBe("1.2.0");
 	});
 });

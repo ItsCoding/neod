@@ -143,6 +143,21 @@ describe("the mock update path", () => {
 		expect(readdirSync(join(dir, "updates"))).toEqual([]);
 	});
 
+	test("the release offer skips two older releases, each with its notes", async () => {
+		const { service } = boot();
+		await service.check();
+		// the notes follow the offer
+		await service.settled();
+		const candidate = (await service.state()).feed.check?.candidate;
+		expect(
+			candidate?.skipped?.releases.map((r) => [r.version, r.state]),
+		).toEqual([
+			["0.9.0", "checked"],
+			["0.8.0", "checked"],
+		]);
+		expect(candidate?.skipped?.releases[0]?.notes).toContain("0.9.0");
+	});
+
 	test("the pretend GitHub is signed with a key made in memory, and the host trusts nothing else", async () => {
 		const { service, mock } = boot();
 		await service.check();

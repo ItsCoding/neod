@@ -261,6 +261,12 @@ export const NEO_RELEASE = {
 	COMMENT_MAX_BYTES: 192,
 	/** The GitHub releases list. */
 	FEED_LIST_MAX_BYTES: 1_048_576,
+	/** The releases an update skips whose notes are shown (`candidate.skipped`): how many, and how many of them nightlies. */
+	SKIPPED_MAX_VERSIONS: 20,
+	SKIPPED_MAX_NIGHTLIES: 3,
+	/** The notes of one skipped release, and of all of them together. */
+	SKIPPED_NOTE_MAX_BYTES: 8_192,
+	SKIPPED_NOTES_MAX_BYTES: 49_152,
 } as const;
 
 export {
@@ -354,6 +360,32 @@ export const NeoUpdateBlocked = z.enum([
 ]);
 export type NeoUpdateBlocked = z.infer<typeof NeoUpdateBlocked>;
 
+/**
+ * One release between the running version and the offered one. `published`, `security` and `notes` come only from a manifest
+ * that passed the same checks as the offer's: `checked` (all of the notes), `cut` (too long, the start of them), `left-out`
+ * (no room left in the whole list), `unchecked` (no manifest that could be proven) or `loading` (not looked at yet).
+ */
+export const NeoSkippedRelease = z.object({
+	version: z.string().max(MAX_VERSION_CHARS),
+	channel: ReleaseChannel,
+	published: ReleaseTime.optional(),
+	security: z.boolean(),
+	state: z.enum(["checked", "cut", "left-out", "unchecked", "loading"]),
+	notes: z.string().max(NEO_RELEASE.SKIPPED_NOTE_MAX_BYTES),
+});
+export type NeoSkippedRelease = z.infer<typeof NeoSkippedRelease>;
+
+export const NeoSkippedReleases = z.object({
+	/** Newest first. */
+	releases: z.array(NeoSkippedRelease).max(NEO_RELEASE.SKIPPED_MAX_VERSIONS),
+	/** Skipped releases that are not listed: over the limit, and nightly builds beyond the newest few. */
+	more: z.number().int().nonnegative(),
+	moreNightly: z.number().int().nonnegative(),
+	/** GitHub's list did not reach back to the running version: there may be older ones. */
+	older: z.boolean(),
+});
+export type NeoSkippedReleases = z.infer<typeof NeoSkippedReleases>;
+
 /** The result of the last look at the feed (setting `neoUpdate.check`). */
 export const NeoUpdateCheck = z.object({
 	checkedAt: EpochMs,
@@ -380,6 +412,8 @@ export const NeoUpdateCheck = z.object({
 			keyId: KeyId,
 			manifest: z.string().max(NEO_RELEASE.MANIFEST_MAX_BYTES),
 			signature: z.string().max(NEO_RELEASE.SIGNATURE_MAX_BYTES),
+			/** Absent when the update skips no release. */
+			skipped: NeoSkippedReleases.optional(),
 		})
 		.optional(),
 	blocked: NeoUpdateBlocked.optional(),

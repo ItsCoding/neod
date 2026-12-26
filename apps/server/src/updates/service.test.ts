@@ -785,6 +785,105 @@ describe("the feed", () => {
 		expect(feed.checks).toBe(2);
 	});
 
+	/** A look that offers at once and finishes when the test says so. */
+	function heldFeed() {
+		const looks: {
+			finish: (result: NeoUpdateCheck) => void;
+			offer: (result: NeoUpdateCheck) => void;
+		}[] = [];
+		const feed = fakeFeed(null);
+		feed.check = (offer) =>
+			new Promise((finish) => {
+				looks.push({ finish, offer: offer ?? (() => undefined) });
+			});
+		return { feed, looks };
+	}
+	/** An offer of `version` whose one skipped release is in `state`. */
+	function offering(
+		version: string,
+		state: "loading" | "checked",
+		channel: "release" | "beta" = "release",
+	): NeoUpdateCheck {
+		const base = fakeFeed(signedBuild(key, { version })).result;
+		return {
+			...base,
+			channel,
+			candidate: base.candidate && {
+				...base.candidate,
+				skipped: {
+					releases: [
+						{
+							version: "1.0.1",
+							channel: "release",
+							security: false,
+							state,
+							notes: state === "checked" ? "older" : "",
+						},
+					],
+					more: 0,
+					moreNightly: 0,
+					older: false,
+				},
+			},
+		};
+	}
+	const storedState = async (service: NeoUpdateService) => {
+		const check = (await service.state()).feed.check;
+		return [
+			check?.candidate?.version,
+			check?.candidate?.skipped?.releases[0]?.state,
+		];
+	};
+
+	test("check answers with the offer and keeps it while the skipped notes still load", async () => {
+		const { feed, looks } = heldFeed();
+		const { service } = withFeed(feed);
+		const asked = service.check();
+		looks[0]?.offer(offering(NEW, "loading"));
+		expect((await asked)?.candidate?.version).toBe(NEW);
+		expect(await storedState(service)).toEqual([NEW, "loading"]);
+		looks[0]?.finish(offering(NEW, "checked"));
+		await service.settled();
+		expect(await storedState(service)).toEqual([NEW, "checked"]);
+	});
+
+	test("rows that no look is loading any more read as unchecked", async () => {
+		const { feed, looks } = heldFeed();
+		const { service } = withFeed(feed);
+		const asked = service.check();
+		looks[0]?.finish(offering(NEW, "loading"));
+		await asked;
+		await service.settled();
+		expect(await storedState(service)).toEqual([NEW, "unchecked"]);
+	});
+
+	test("an earlier look never writes over a later one", async () => {
+		const { feed, looks } = heldFeed();
+		const { service } = withFeed(feed);
+		const first = service.check();
+		const second = service.setChannel("release", WHO);
+		looks[1]?.finish(offering("1.3.0", "checked"));
+		await second;
+		looks[0]?.finish(offering("1.2.0", "checked"));
+		await first;
+		await service.settled();
+		expect(await storedState(service)).toEqual(["1.3.0", "checked"]);
+	});
+
+	test("a look of a channel that was left writes nothing", async () => {
+		const { feed, looks } = heldFeed();
+		const { service } = withFeed(feed);
+		const first = service.check();
+		const switched = service.setChannel("beta", WHO);
+		looks[0]?.offer(offering("1.2.0", "loading"));
+		looks[0]?.finish(offering("1.2.0", "checked"));
+		await first;
+		expect((await service.state()).feed.check).toBeNull();
+		looks[1]?.finish(offering("1.3.0-beta.1", "checked", "beta"));
+		await switched;
+		expect(await storedState(service)).toEqual(["1.3.0-beta.1", "checked"]);
+	});
+
 	test("the scheduled look runs only while 'check automatically' is on", async () => {
 		const feed = fakeFeed(null);
 		const { service, db } = withFeed(feed);

@@ -25,10 +25,10 @@ import { type SignedBuild, signedBuild } from "./signed-fixtures.js";
 import { PENDING_FILE, PENDING_MANIFEST, PENDING_SIGNATURE } from "./upload.js";
 
 // The mock host's update path (NEO_HOST=mock with NEO_MOCK_RELEASE_FEED=1): the real feed code reads an in-process "GitHub" that
-// offers one build per channel, signed with a key made in memory at the start and trusted by nothing else; a mock helper does what
-// the root helper does without unpacking or installing anything (it checks the signature and the version rules for real, and a
-// pretend install moves the reported running version). Only main.ts loads this file, and only on the mock host: nothing on a real
-// host can reach it.
+// offers one build per channel and two older releases (what an update skips), signed with a key made in memory at the start and
+// trusted by nothing else; a mock helper does what the root helper does without unpacking or installing anything (it checks the
+// signature and the version rules for real, and a pretend install moves the reported running version). Only main.ts loads this
+// file, and only on the mock host: nothing on a real host can reach it.
 
 export type MockUpdateFail = "install" | "health" | "signature";
 
@@ -96,20 +96,46 @@ export function createMockUpdate(o: MockUpdateOptions): MockUpdate {
 		local: "1.0.1-local.20270112100411.gabcdef1",
 	};
 	const migrations = o.running.migrations + 1;
-	const builds: SignedBuild[] = [
-		versions.release,
-		versions.beta,
-		versions.nightly,
-	].map((version) => {
+	const offered = [versions.release, versions.beta, versions.nightly].map(
+		(version) => ({
+			version,
+			security: false,
+			published: "2027-01-12T10:04:11Z",
+			notes: `## What changed\n- A pretend note for ${version}\n- A link shows as text: [the log](https://example.com/log)`,
+		}),
+	);
+	// two releases between the running version and the newest one: what an update skips and still brings along
+	const older = [
+		{
+			version: "0.9.0",
+			security: false,
+			published: "2027-01-05T09:30:00Z",
+			notes:
+				"## What changed\n- A pretend note for 0.9.0. The file list remembers how it is sorted. Folders open where you left them.\n- Backups say how long they took\n- A link shows as text: [the log](https://example.com/log)",
+		},
+		{
+			version: "0.8.0",
+			security: true,
+			published: "2026-12-18T16:00:00Z",
+			notes:
+				"## What changed\n- A pretend note for 0.8.0. Terminals keep their title after a reload.\n- The machines page loads faster",
+		},
+	];
+	const builds: (SignedBuild & { published: string })[] = [
+		...offered,
+		...older,
+	].map(({ version, security, published, notes }) => {
 		const built = signedBuild(signer, {
 			version,
 			arch,
 			migrations,
-			notes: `## What changed\n- A pretend note for ${version}\n- A link shows as text: [the log](https://example.com/log)`,
+			security,
+			published,
+			notes,
 		});
 		return o.fail === "signature"
-			? { ...built, signature: flipSignature(built.signature) }
-			: built;
+			? { ...built, published, signature: flipSignature(built.signature) }
+			: { ...built, published };
 	});
 	if (o.fixturesDir !== undefined) {
 		const local = signedBuild(signer, {
@@ -157,7 +183,7 @@ export function createMockUpdate(o: MockUpdateOptions): MockUpdate {
 			tag_name: tag,
 			draft: false,
 			prerelease: b.version.includes("-"),
-			published_at: "2027-01-12T10:04:11Z",
+			published_at: b.published,
 			assets: names.map((name) => ({
 				name,
 				browser_download_url: `${REPO_DOWNLOADS}/${tag}/${name}`,
