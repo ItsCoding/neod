@@ -83,11 +83,12 @@ export function ProjectPage({ id }: { id: string }) {
 	).data;
 	const factsGoing = wholeSize?.facts;
 	const project = query.data;
-	/** A computer says No, or all of them do. */
-	const refused =
+	/** A computer says No or Only facts, or all of them say No. */
+	const narrowed =
 		!!project &&
-		(project.blocked || project.computers.some((c) => c.answer === "no"));
-	const agentFiles = useAgentFilesFrom(id, refused || open?.type === "keep");
+		(project.blocked ||
+			project.computers.some((c) => c.answer === "no" || c.answer === "facts"));
+	const agentFiles = useAgentFilesFrom(id, narrowed || open?.type === "keep");
 	const back = { label: "Projects", href: "/memory/projects" };
 
 	if (!project) {
@@ -410,7 +411,7 @@ export function ProjectPage({ id }: { id: string }) {
 							})}
 						</div>
 					</div>
-					{refused && agentFiles > 0 ? (
+					{narrowed && agentFiles > 0 ? (
 						<div className="card-b">
 							<AgentFilesStay count={agentFiles} />
 						</div>

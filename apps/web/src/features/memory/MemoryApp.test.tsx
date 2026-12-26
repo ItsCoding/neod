@@ -686,14 +686,20 @@ describe("projects", () => {
 		).toBe("/memory/files");
 	});
 
-	test("the project's page says it too where no window asks, and only with a No", async () => {
+	test.each(["no", "facts"] as const)(
+		"the project's page says it too where no window asks: %s",
+		async (answer) => {
+			api.memory.agentFiles.list.query.mockResolvedValue(filesOfTheProject());
+			api.memory.projects.get.query.mockResolvedValue(
+				project({ computers: [part({ answer })] }),
+			);
+			renderMemory("/memory/projects/p-invoice");
+			expect(await text(/2 Agent files came from this project/)).toBeDefined();
+		},
+	);
+
+	test("and not while every computer says Yes", async () => {
 		api.memory.agentFiles.list.query.mockResolvedValue(filesOfTheProject());
-		api.memory.projects.get.query.mockResolvedValue(
-			project({ computers: [part({ answer: "no" })] }),
-		);
-		renderMemory("/memory/projects/p-invoice");
-		expect(await text(/2 Agent files came from this project/)).toBeDefined();
-		cleanup();
 		api.memory.projects.get.query.mockResolvedValue(invoice);
 		const { container } = renderMemory("/memory/projects/p-invoice");
 		await screen.findByRole("combobox", { name: "Answer for laptop" });
