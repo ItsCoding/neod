@@ -75,7 +75,16 @@ function Row({ item, editable }: { item: Item; editable: boolean }) {
 			</div>
 			<div className="set-step-acts">
 				{done ? (
-					<Badge kind="success">Done</Badge>
+					<>
+						<Link
+							href={href}
+							className="btn btn-sm btn-ghost"
+							label={`Open: ${title}`}
+						>
+							Open
+						</Link>
+						<Badge kind="success">Done</Badge>
+					</>
 				) : (
 					<Link
 						href={href}
@@ -199,8 +208,8 @@ export function ChecklistCard() {
 				open={asking}
 				onOpenChange={setAsking}
 				title="Hide Finish setting up?"
-				message="The list goes away for good. It does not come back, also when a step is open again later. The pages of Settings stay as they are."
-				confirmLabel="Hide for good"
+				message="The list goes away, also when a step is open again later. Run setup again, under Advanced, brings it back. The pages of Settings stay as they are."
+				confirmLabel="Hide"
 				onConfirm={() => change.mutateAsync({ hide: true })}
 			/>
 		</section>

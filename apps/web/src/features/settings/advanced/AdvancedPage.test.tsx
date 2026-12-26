@@ -9,9 +9,15 @@ import { AdvancedPage } from "./AdvancedPage";
 
 const api = vi.hoisted(() => ({
 	features: { list: { query: vi.fn() } },
-	settings: { env: { get: { query: vi.fn() } } },
+	settings: {
+		env: { get: { query: vi.fn() } },
+		reset: { preview: { query: vi.fn() } },
+	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+// Reset settings and Run setup again have their own tests; here they only have to stand on the page
+vi.mock("./ResetCard", () => ({ ResetCard: () => null }));
+vi.mock("./RunSetupCard", () => ({ RunSetupCard: () => null }));
 const copy = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 vi.mock("@/lib/hooks", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/hooks")>()),

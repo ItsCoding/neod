@@ -53,6 +53,36 @@
 	color: var(--accent);
 }
 
+.dt-preview {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+	align-items: baseline;
+	font-size: 13px;
+}
+
+.dt-preview b {
+	font-size: 15px;
+	font-weight: 550;
+}
+
+.dt-reload {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+
+/* four forms do not fit beside each other on a narrow window */
+.dt-form .seg {
+	flex-wrap: wrap;
+	max-width: 100%;
+	height: auto;
+}
+
 .dt-clocks {
 	display: grid;
 	grid-template-columns: 1fr 1fr;

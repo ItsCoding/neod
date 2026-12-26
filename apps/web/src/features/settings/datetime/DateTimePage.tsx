@@ -17,6 +17,7 @@ import { useMovedOn } from "@/lib/use-following";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
+import { DateFormatCard } from "./DateFormatCard";
 import { HostNameCard } from "./HostNameCard";
 import { Restarting } from "./restart";
 import { useSavedWithoutRestart } from "./saved";
@@ -415,18 +416,26 @@ export function DateTimePage() {
 				</Banner>
 			) : !data ? (
 				<Skeleton kind="rows" lines={6} />
-			) : (
-				<div className="set-sections">
-					<HostNameCard time={data} blocked={blocked} onRestart={setRestart} />
-					<TimeZoneCard
-						time={data}
-						now={now}
-						blocked={blocked}
-						onRestart={setRestart}
-					/>
-					<ClockCard time={data} now={now} blocked={blocked} />
-				</div>
-			)}
+			) : null}
+			<div className="set-sections">
+				{data ? (
+					<>
+						<HostNameCard
+							time={data}
+							blocked={blocked}
+							onRestart={setRestart}
+						/>
+						<TimeZoneCard
+							time={data}
+							now={now}
+							blocked={blocked}
+							onRestart={setRestart}
+						/>
+						<ClockCard time={data} now={now} blocked={blocked} />
+					</>
+				) : null}
+				<DateFormatCard now={now + (data?.offset ?? 0)} zone={data?.zone} />
+			</div>
 			{restart ? (
 				<Restarting
 					replaces={restart.replaces}

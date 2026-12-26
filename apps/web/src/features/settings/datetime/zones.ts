@@ -37,7 +37,7 @@ export function offsetLabel(zone: string, at: number): string {
 	return offset === "" || offset === "+0" ? "UTC" : `UTC${offset}`;
 }
 
-/** "Fri 18 Dec 2026, 14:05". */
+/** "Fri 18 Dec 2026, 14:05" while dates and times are "Automatic". */
 export const zoneDate = (zone: string, at: number): string =>
 	formatZoneDateTime(at, usable(zone));
 

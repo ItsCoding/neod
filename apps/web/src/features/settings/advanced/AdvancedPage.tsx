@@ -9,6 +9,8 @@ import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
+import { ResetCard } from "./ResetCard";
+import { RunSetupCard } from "./RunSetupCard";
 import "../settings.css";
 import "./advanced.css";
 
@@ -76,8 +78,9 @@ function Rows({ view }: { view: EnvFileView }) {
 }
 
 /**
- * Settings > Advanced. Today one thing to read: the settings file of the server, `neo.env`. Nothing here changes it. The
- * server decides which values it gives (`settings.env.get`); a value it does not give never reaches the browser.
+ * Settings > Advanced: the settings file of the server, `neo.env`, to read (nothing here changes it: the server decides
+ * which values it gives, `settings.env.get`, and a value it does not give never reaches the browser), Reset settings and
+ * Run setup again.
  */
 export function AdvancedPage() {
 	const toast = useToast();
@@ -133,6 +136,8 @@ export function AdvancedPage() {
 						</>
 					)}
 				</section>
+				<ResetCard />
+				<RunSetupCard />
 			</div>
 		</div>
 	);

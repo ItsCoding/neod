@@ -59,7 +59,7 @@ test("This device draws the card of this kind of device first and open", async (
 	await expect(cards.nth(1).getByRole("listitem").first()).toBeHidden();
 });
 
-test("Finish setting up: a new server lists its open steps, a skipped one waits in the fold, and hidden is for good", async ({
+test("Finish setting up: a new server lists its open steps, a skipped one waits in the fold, and hidden stays away", async ({
 	page,
 	server,
 	isMobile,
@@ -89,7 +89,7 @@ test("Finish setting up: a new server lists its open steps, a skipped one waits 
 	await list.getByRole("button", { name: "Hide" }).click();
 	await page
 		.getByRole("dialog", { name: "Hide Finish setting up?" })
-		.getByRole("button", { name: "Hide for good" })
+		.getByRole("button", { name: "Hide", exact: true })
 		.click();
 	await expect(list).toHaveCount(0);
 	await gotoApp(page, "/settings/setup");

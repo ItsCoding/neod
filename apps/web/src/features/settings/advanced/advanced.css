@@ -1,4 +1,52 @@
-/* Settings > Advanced: the entries of neo.env. */
+/* Settings > Advanced: the entries of neo.env, Reset settings and Run setup again. */
+
+.adv-areas,
+.adv-changes {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.adv-areas > li {
+	padding: 9px 0;
+	border-bottom: 1px solid var(--line);
+}
+
+/* what stands under an area starts where its label does, past the checkbox */
+.adv-sub,
+.adv-changes {
+	margin: 4px 0 0 26px;
+	font-size: 12.5px;
+}
+
+.adv-refused {
+	color: var(--warn);
+}
+
+/* the mark runs on after the words, so it cannot be read as the next line's */
+.adv-changes li {
+	padding: 3px 0;
+	overflow-wrap: anywhere;
+}
+
+.adv-changes .badge {
+	margin-left: 6px;
+	vertical-align: baseline;
+}
+
+.adv-done {
+	display: block;
+}
+
+.adv-reset .banner,
+.adv-actions {
+	margin-top: 10px;
+}
+
+.adv-actions {
+	display: flex;
+	justify-content: flex-end;
+}
 
 .adv-env {
 	width: 100%;

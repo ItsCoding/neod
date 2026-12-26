@@ -85,8 +85,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		href: "/settings/datetime",
 		group: "general",
 		icon: "clock",
-		sub: "Host name, time zone, clock",
-		words: "timezone ntp hostname rename",
+		sub: "Host name, time zone, clock, date format",
+		words: "timezone ntp hostname rename 12-hour 24-hour",
 	},
 	{
 		id: "appearance",
@@ -313,8 +313,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		href: "/settings/advanced",
 		group: "system",
 		icon: "wrench",
-		sub: "The neo.env file, read only",
-		words: "environment variables neo.env",
+		sub: "neo.env, reset and run setup again",
+		words: "environment variables neo.env defaults first-run wizard",
 	},
 	{
 		id: "about",

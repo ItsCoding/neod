@@ -87,10 +87,15 @@ describe("Finish setting up", () => {
 			region.getByText("neo.example.com, with a valid certificate"),
 		).toBeTruthy();
 		expect(region.getByText("The authenticator app is on")).toBeTruthy();
-		// a step that is done has nothing to press
+		// a step that is done is not skipped, and can be opened again
 		expect(
 			region.queryByRole("button", { name: "Skip: HTTPS names" }),
 		).toBeNull();
+		expect(
+			region
+				.getByRole("link", { name: "Open: HTTPS names" })
+				.getAttribute("href"),
+		).toBe("/settings/names");
 		expect(
 			region
 				.getByRole("link", { name: "Set up: Tailscale" })
@@ -185,15 +190,17 @@ describe("Finish setting up", () => {
 		expect(region.queryByText("Skipped (1)")).toBeNull();
 	});
 
-	it("asks before it hides the list for good, and is gone then", async () => {
+	it("asks before it hides the list, says how it comes back, and is gone then", async () => {
 		const user = userEvent.setup();
 		const { router } = renderWith(ChecklistCard);
 		const region = await card();
 		await user.click(region.getByRole("button", { name: "Hide" }));
 		const dialog = within(await screen.findByRole("dialog"));
-		expect(dialog.getByText(/It does not come back/)).toBeTruthy();
+		expect(
+			dialog.getByText(/Run setup again, under Advanced, brings it back/),
+		).toBeTruthy();
 		expect(api.settings.checklist.set.mutate).not.toHaveBeenCalled();
-		await user.click(dialog.getByRole("button", { name: "Hide for good" }));
+		await user.click(dialog.getByRole("button", { name: "Hide" }));
 		await waitFor(() =>
 			expect(router.state.location.pathname).not.toBe("/settings/nowhere"),
 		);

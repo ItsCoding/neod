@@ -130,7 +130,7 @@ describe("settings sections", () => {
 		expect(
 			Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, s.sub])),
 		).toEqual({
-			datetime: "Host name, time zone, clock",
+			datetime: "Host name, time zone, clock, date format",
 			appearance: "Theme, Dock, wallpaper, windows",
 			device: "Install on iPhone, Android, computer",
 			account: SOON_TEXT,
@@ -139,7 +139,7 @@ describe("settings sections", () => {
 			sharing: SOON_TEXT,
 			power: SOON_TEXT,
 			logs: SOON_TEXT,
-			advanced: "The neo.env file, read only",
+			advanced: "neo.env, reset and run setup again",
 			signin: "Two-factor, passkeys, known devices",
 			keys: "SSH keys, known hosts, API tokens",
 			guests: "People who can open your apps",

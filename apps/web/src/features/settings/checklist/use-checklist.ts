@@ -167,7 +167,7 @@ export function useChecklist({ optional = false } = {}) {
 	return {
 		/** False until it is known that the list is not hidden: nothing of it is drawn before that. */
 		shown: wanted,
-		/** Hidden for good. */
+		/** Hidden by the owner; running setup again brings it back. */
 		hidden: state.data?.hidden === true,
 		/** What the owner said about the list could not be read: nothing of it is drawn. */
 		failed: state.isError && !state.data,

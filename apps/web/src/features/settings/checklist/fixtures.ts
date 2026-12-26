@@ -72,6 +72,7 @@ export function serveChecklist(
 					skipped: state.skipped.filter((id) => id !== change.unskip),
 				};
 			if ("hide" in change) state = { ...state, hidden: true };
+			if ("restart" in change) state = { skipped: [], hidden: false };
 			return state;
 		});
 	answer(api.updates.apt.status.query, {
