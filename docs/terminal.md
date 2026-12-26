@@ -53,8 +53,10 @@ that ended by itself keeps its last screen until you close it, also after the da
 stays in front.
 
 **New session with options** chooses its place once, when it opens, and does not change it by itself. A link that names a
-place which cannot be used chooses none: pick one. The start screen asks about Claude Code only while it is on show, and
-not on a network that may only look.
+place which cannot be used chooses none: pick one. The start screen's place field does the same: it takes the place used
+last when the screen opens, and then only you change it, by picking or by starting something from that screen. When the
+place it shows is gone, it is empty until you pick one. The start screen asks about Claude Code only while it is on show,
+and not on a network that may only look.
 
 ### Quick starts
 

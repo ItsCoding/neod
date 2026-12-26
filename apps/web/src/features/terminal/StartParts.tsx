@@ -51,7 +51,10 @@ const once =
 		if (event.detail <= 1) run();
 	};
 
-/** Where to start a session: the place field, "Start session" beside it. The last used place is chosen at first. */
+/**
+ * Where to start a session: the place field, "Start session" beside it. The last used place is taken once, when the
+ * screen opens; after that only the owner moves it, by picking or by starting something from this screen.
+ */
 export function StartPlace({
 	starter,
 	servers,
@@ -65,6 +68,12 @@ export function StartPlace({
 	const win = useTerminalWindow();
 	const said = useStartSaid();
 	const [picked, setPicked] = useState<string>();
+	const [first, setFirst] = useState<string>();
+	const [followed, setFollowed] = useState(starter.started);
+	if (starter.started !== followed) {
+		setFollowed(starter.started);
+		setPicked(starter.started?.target);
+	}
 	const places = toPlaces(starter.targets ?? [], {
 		reasonOf: (target) => starter.blockedOf(target.id),
 		addressOf: (id) => {
@@ -72,16 +81,22 @@ export function StartPlace({
 			return server ? addressOf(server) : undefined;
 		},
 	});
-	const listed = (id: string | undefined) =>
-		places.find((p) => p.id === id)?.id;
 	const usable = (id: string) =>
 		places.find((p) => p.id === id && !p.reason)?.id;
-	const chosen =
-		listed(picked) ??
-		usable(readLastTarget()) ??
-		usable("host") ??
-		places.find((p) => !p.reason)?.id ??
-		places[0]?.id;
+	if (first === undefined && places.length > 0) {
+		// The last used one as soon as it is there. Else another only once the list is read afresh: an older list may
+		// lack the place that was used last.
+		const take =
+			usable(readLastTarget()) ??
+			(starter.targetsRead
+				? (usable("host") ?? places.find((p) => !p.reason)?.id ?? places[0]?.id)
+				: undefined);
+		if (take !== undefined) setFirst(take);
+	}
+	const wanted = picked ?? first;
+	const chosen = places.find((p) => p.id === wanted)?.id;
+	/** The place shown before is not listed any more: nothing is taken in its stead. */
+	const gone = wanted !== undefined && chosen === undefined;
 	const reason = places.find((p) => p.id === chosen)?.reason;
 
 	if (places.length === 0) return null;
@@ -105,7 +120,7 @@ export function StartPlace({
 					<Button
 						variant="primary"
 						icon="play"
-						aria-disabled={reason ? true : undefined}
+						aria-disabled={!chosen || reason ? true : undefined}
 						onKeyDown={oneEnter}
 						onClick={once(() => {
 							if (chosen && !reason) said(starter.start(chosen));
@@ -115,6 +130,11 @@ export function StartPlace({
 					</Button>
 				}
 			/>
+			{gone ? (
+				<p className="trm-nd-off" role="status">
+					That place is not available. Pick another one.
+				</p>
+			) : null}
 		</section>
 	);
 }

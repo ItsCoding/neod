@@ -173,7 +173,10 @@ function renderPage({
 	access = false,
 	minimized,
 	staleTime,
+	cachedTargets,
 }: {
+	/** What the app read of the targets on an earlier visit. */
+	cachedTargets?: readonly unknown[];
 	newSession?: boolean;
 	initialTarget?: string;
 	/** Inside the network access provider (the policy). */
@@ -211,6 +214,8 @@ function renderPage({
 			queries: { retry: false, ...(staleTime ? { staleTime } : {}) },
 		},
 	});
+	if (cachedTargets)
+		queryClient.setQueryData(["terminal", "targets"], cachedTargets);
 	render(
 		<QueryClientProvider client={queryClient}>
 			<ConfirmProvider>
@@ -1102,7 +1107,10 @@ function renderHosted({
 	kind = "window",
 	shellOpen = null,
 	guards,
+	newSession = false,
 }: {
+	/** With the options open (`/terminal/new`): on the phone the new-session sheet. */
+	newSession?: boolean;
 	kind?: "window" | "phone";
 	shellOpen?: ((routeId: string, path?: string) => void) | null;
 	/** Given: the page is in a desktop window that keeps the close guards it registers. */
@@ -1126,7 +1134,7 @@ function renderHosted({
 		},
 		toggleFullscreen: vi.fn(),
 	};
-	const page = <SessionsPage />;
+	const page = <SessionsPage newSession={newSession} />;
 	const host: AppHost = {
 		kind,
 		app: "terminal",
@@ -2087,6 +2095,85 @@ describe("the start screen", () => {
 		await userEvent.click(await screen.findByRole("option", { name }));
 	};
 	const start = () => screen.getByRole("button", { name: "Start session" });
+	const placeField = async () =>
+		within(await where()).findByRole("button", { name: /^Where:/ });
+	const LINE = "That place is not available. Pick another one.";
+	/** The list of targets is read again, as when the window comes back to the front. */
+	const readAgain = () => {
+		act(() => focusManager.setFocused(false));
+		act(() => focusManager.setFocused(true));
+	};
+	afterEach(() => focusManager.setFocused(undefined));
+
+	it("keeps its place when a start elsewhere changes the last used one, until it is opened again", async () => {
+		renderPage();
+		await waitFor(async () =>
+			expect((await placeField()).textContent).toContain("neo-host"),
+		);
+		// another window, another tab, Docker's "Open shell"
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		pushSessions([HERE]);
+		await userEvent.type(await search(), "x");
+		await userEvent.clear(await search());
+		expect((await placeField()).textContent).toContain("neo-host");
+		await userEvent.click(start());
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ target: "host" });
+
+		cleanup();
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		renderPage();
+		await waitFor(async () =>
+			expect((await placeField()).textContent).toContain("dev-box"),
+		);
+	});
+
+	it("takes the last used place from what neod lists now, not from a list kept from before", async () => {
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		// the app still holds the list from before the machine was made
+		renderPage({ cachedTargets: [HOST] });
+		await waitFor(async () =>
+			expect((await placeField()).textContent).toContain("dev-box"),
+		);
+		expect(screen.queryByText(LINE)).toBeNull();
+	});
+
+	it("turns empty when the place it shows goes away, and takes no other", async () => {
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		renderPage();
+		await waitFor(async () =>
+			expect((await placeField()).textContent).toContain("dev-box"),
+		);
+		// the machine is deleted
+		mocks.targets.mockResolvedValue([HOST, STOPPED]);
+		readAgain();
+		expect(await within(await where()).findByText(LINE)).toBeTruthy();
+		expect((await placeField()).textContent).toContain("Choose a place");
+		expect(start().getAttribute("aria-disabled")).toBe("true");
+		expect((await placeField()).textContent).not.toContain("neo-host");
+		await userEvent.click(start());
+		expect(mocks.create).not.toHaveBeenCalled();
+
+		await pick(/neo-host/);
+		expect(screen.queryByText(LINE)).toBeNull();
+		await userEvent.click(start());
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ target: "host" });
+	});
+
+	it("follows a start made from this screen", async () => {
+		renderPage();
+		await pick(/neo-host/);
+		const quick = await screen.findByRole("region", { name: "Quick starts" });
+		await userEvent.click(within(quick).getByRole("button", { name: /^Logs/ }));
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Start and run" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		await waitFor(async () =>
+			expect((await placeField()).textContent).toContain("dev-box"),
+		);
+	});
 
 	it("starts on the chosen place, once for a double click, with the automatic name, and offers it again next time", async () => {
 		renderPage();
@@ -2124,6 +2211,32 @@ describe("the start screen", () => {
 		await screen.findByText("Enter starts a session on dev-box");
 		fireEvent.keyDown(field, { key: "Enter", repeat: true });
 		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("a held Enter on Start again starts nothing more", async () => {
+		mocks.list.mockResolvedValue([
+			session({ name: "job", state: "ended", controller: null }),
+		]);
+		renderPage();
+		const again = await screen.findByRole("button", {
+			name: "Start again: job",
+		});
+		expect(fireEvent.keyDown(again, { key: "Enter", repeat: true })).toBe(
+			false,
+		);
+		expect(fireEvent.keyDown(again, { key: "Enter" })).toBe(true);
+	});
+
+	it("a held Enter on a quick start of the phone's sheet starts nothing more", async () => {
+		renderHosted({ kind: "phone", newSession: true });
+		const sheet = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		const quick = await within(sheet).findByRole("button", { name: /^Logs/ });
+		expect(fireEvent.keyDown(quick, { key: "Enter", repeat: true })).toBe(
+			false,
+		);
+		expect(fireEvent.keyDown(quick, { key: "Enter" })).toBe(true);
 	});
 
 	it("a stopped machine says why in the panel and leads to Machines, nothing is started", async () => {

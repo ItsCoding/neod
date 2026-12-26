@@ -52,10 +52,13 @@ export function useNewSession() {
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const levels = useAccess()?.levels;
-	const targets = useQuery({
+	const targetList = useQuery({
 		queryKey: targetsKey,
 		queryFn: () => trpcClient.terminal.targets.list.query(),
-	}).data;
+	});
+	const targets = targetList.data;
+	/** The last start made through this page. */
+	const [started, setStarted] = useState<{ target: string }>();
 	const sessions = useSessionList().data;
 	const servers = useServers(!!targets?.some((t) => isServerTarget(t.id))).data;
 	const [asked, setAsked] = useState<QuickStart>();
@@ -128,6 +131,7 @@ export function useNewSession() {
 				input(list, running),
 			);
 			rememberTarget(target);
+			setStarted({ target });
 			go(win.href(`/terminal/${session.id}`));
 			return { kind: "started", id: session.id };
 		} catch (error) {
@@ -219,6 +223,9 @@ export function useNewSession() {
 
 	return {
 		targets,
+		/** The targets are read, and not being read again. */
+		targetsRead: !!targets && !targetList.isFetching,
+		started,
 		sessions,
 		servers,
 		open,
