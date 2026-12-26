@@ -110,11 +110,14 @@ test("renames and colours this server and a box, colours a machine, and draws th
 		["Shed", VIOLET_RGB],
 	] as const) {
 		await page.goto("/terminal/new");
-		// the row, as a finger or a pointer does: the options' buttons stay over the end of the list, and a row under
-		// them is scrolled up first
-		const radio = page.getByRole("radio", { name: new RegExp(`^${target}`) });
-		await page.locator("label.trm-tg").filter({ has: radio }).click();
-		await expect(radio).toBeChecked();
+		await page.getByRole("button", { name: /^Where:/ }).click();
+		await page
+			.getByRole("option", { name: new RegExp(`^${target}`) })
+			.first()
+			.click();
+		await expect(
+			page.getByRole("button", { name: new RegExp(`^Where: ${target}`) }),
+		).toBeVisible();
 		await page.getByLabel("Session name").fill(`on ${target}`);
 		await page
 			.getByRole("button", { name: /^(Create|Start) session$/ })

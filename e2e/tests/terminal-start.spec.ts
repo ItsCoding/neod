@@ -1,6 +1,6 @@
 // The Terminal's start screen, "+", its picker, the quick starts and the phone's sheets (card 14, 3.5 to 3.9).
 // With E2E_PICTURES=<folder> every new screen is also saved there, light and dark.
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import {
 	expect,
 	pinDomTerminalRenderer,
@@ -22,6 +22,11 @@ const PICTURES = process.env.E2E_PICTURES;
 async function picture(page: Page, name: string) {
 	if (!PICTURES) return;
 	const width = page.viewportSize()?.width ?? 0;
+	// The app's reduced-motion rule gives every element a transition of 0.01 ms, so an inherited colour follows a theme
+	// switch one level a frame: a picture can be taken halfway. No transitions while the pictures are taken.
+	const still = await page.addStyleTag({
+		content: "*, *::before, *::after { transition-property: none !important; }",
+	});
 	for (const scheme of ["light", "dark"] as const) {
 		await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
 		await page.waitForTimeout(350);
@@ -30,6 +35,38 @@ async function picture(page: Page, name: string) {
 		});
 	}
 	await page.emulateMedia({ colorScheme: "dark", reducedMotion: null });
+	await still.evaluate((el) => (el as Element).remove());
+}
+
+/** The text's contrast against the background behind it (WCAG). */
+const contrast = (text: Locator) =>
+	text.evaluate((el) => {
+		const rgb = (value: string) =>
+			(value.match(/[\d.]+/g) ?? []).map(Number) as number[];
+		const light = (value: number[]) => {
+			const [r, g, b] = value.slice(0, 3).map((c) => {
+				const v = c / 255;
+				return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+			});
+			return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+		};
+		let behind: Element | null = el;
+		let back = [0, 0, 0, 0];
+		while (behind && (back[3] ?? 1) === 0) {
+			back = rgb(getComputedStyle(behind).backgroundColor);
+			behind = behind.parentElement;
+		}
+		const [a, b] = [light(rgb(getComputedStyle(el).color)), light(back)];
+		return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+	});
+
+/** Readable in both themes, also right after the theme was switched with the page open. */
+async function readable(page: Page, texts: Locator[]) {
+	for (const colorScheme of ["light", "dark"] as const) {
+		await page.emulateMedia({ colorScheme });
+		for (const text of texts)
+			await expect.poll(() => contrast(text)).toBeGreaterThanOrEqual(4.5);
+	}
 }
 
 /** Nothing sticks out to the side: what is wider than its box is cut or scrolls sideways. */
@@ -37,7 +74,7 @@ async function noSideways(page: Page) {
 	const wide = await page.evaluate(() => {
 		const found: string[] = [];
 		for (const el of document.querySelectorAll<HTMLElement>(
-			".trm-start, .trm-start *, .trm-pick, .trm-pick *, .trm-panel *, .trm-switch, .trm-switch *",
+			".trm-start, .trm-start *, .trm-pick, .trm-pick *, .trm-pf, .trm-pf *, .trm-panel *, .trm-switch, .trm-switch *",
 		)) {
 			const style = getComputedStyle(el);
 			if (style.overflowX !== "visible") continue;
@@ -60,6 +97,10 @@ const arrow = (page: Page) =>
 		.getByRole("button", { name: "Choose where to start a session" });
 const connected = (page: Page) =>
 	expect(page.locator(".trm-status")).toContainText("Controller");
+/** The place field of the start screen or of the options. */
+const where = (of: Locator) => of.getByRole("button", { name: /^Where:/ });
+const chosenOption = (page: Page) =>
+	page.locator('[role="option"][aria-selected="true"]');
 
 test.describe("desktop", () => {
 	test.beforeEach(({ isMobile }) => {
@@ -86,10 +127,9 @@ test.describe("desktop", () => {
 		await noSideways(page);
 		await picture(page, "01-start-empty");
 
-		// Where: one click starts a session and opens it as a tab
-		await terminal(page)
-			.getByRole("button", { name: "New session on This host" })
-			.click();
+		// Where: this host is chosen, "Start session" starts it and opens it as a tab
+		await expect(where(terminal(page))).toContainText("This host");
+		await terminal(page).getByRole("button", { name: "Start session" }).click();
 		await connected(page);
 		await expect.poll(() => tabNames(page)).toHaveLength(1);
 
@@ -111,10 +151,13 @@ test.describe("desktop", () => {
 		await noSideways(page);
 		await picture(page, "02-picker");
 		await list.getByRole("option", { name: /Containers…/ }).click();
-		await expect(list.getByRole("option", { name: "Back" })).toBeVisible();
+		const places = page.getByRole("listbox", { name: "Places" });
+		await expect(
+			page.getByRole("combobox", { name: "Search places" }),
+		).toBeFocused();
 		await noSideways(page);
 		await picture(page, "03-picker-containers");
-		const container = list.getByRole("option").nth(1);
+		const container = places.getByRole("option").first();
 		const containerName = (await container.locator("b").textContent()) ?? "";
 		await container.click();
 		await expect.poll(() => tabNames(page)).toHaveLength(3);
@@ -154,9 +197,9 @@ test.describe("desktop", () => {
 			.click();
 		const options = page.getByRole("dialog", { name: "New terminal session" });
 		await expect(options.getByLabel("Session name")).toBeFocused();
-		await options.getByRole("radio", { name: /This host/ }).check({
-			force: true,
-		});
+		await where(options).click();
+		await page.getByRole("option", { name: /^This host/ }).click();
+		await expect(where(options)).toContainText("This host");
 		await options.getByLabel("Session name").fill("Logs");
 		await options.getByLabel("Start directory").fill("/srv");
 		// a command that stays, so the session does
@@ -167,6 +210,10 @@ test.describe("desktop", () => {
 			.getByRole("checkbox", { name: /Keep as a quick start/ })
 			.check();
 		await noSideways(page);
+		await readable(page, [
+			options.getByRole("heading", { name: "New terminal session" }),
+			options.locator(".trm-keep b"),
+		]);
 		await picture(page, "04-options");
 		await options.getByRole("button", { name: "Create session" }).click();
 		await connected(page);
@@ -179,23 +226,18 @@ test.describe("desktop", () => {
 		await page.getByRole("option", { name: "Start screen" }).click();
 		const quick = terminal(page).getByRole("region", { name: "Quick starts" });
 		await expect(quick.getByRole("button", { name: /^Logs/ })).toBeVisible();
+		const open = terminal(page).getByRole("region", { name: "Open" });
+		await expect(open).toBeVisible();
+		// ended by the owner above: it is nowhere
 		await expect(
-			terminal(page).getByRole("region", { name: "Running" }),
-		).toBeVisible();
-		const recent = terminal(page).getByRole("region", { name: "Recent" });
-		await expect(recent).toBeVisible();
+			terminal(page).getByRole("region", { name: "Recent" }),
+		).toHaveCount(0);
 		await noSideways(page);
 		await picture(page, "05-start");
-		await recent.scrollIntoViewIfNeeded();
-		await picture(page, "06-start-recent");
+		await open.getByRole("listitem").first().hover();
+		await picture(page, "06-start-row");
 		await quick.scrollIntoViewIfNeeded();
 		await picture(page, "07-start-quick");
-
-		// Start again says what it does and starts one
-		const before = (await tabNames(page)).length;
-		await recent.getByRole("button", { name: /^Start again/ }).click();
-		await expect.poll(() => tabNames(page)).toHaveLength(before + 1);
-		await connected(page);
 
 		// the search says what Enter does
 		await arrow(page).click();
@@ -220,15 +262,92 @@ test.describe("desktop", () => {
 		// "?" is typing while the terminal or a field has the keyboard: give it to a tile of the start screen
 		await arrow(page).click();
 		await page.getByRole("option", { name: "Start screen" }).click();
-		await terminal(page)
-			.getByRole("button", { name: "New session on This host" })
-			.focus();
+		await terminal(page).getByRole("button", { name: "Start session" }).focus();
 		await page.keyboard.press("Shift+?");
 		const shortcuts = page.getByRole("dialog", { name: /Keyboard shortcuts/ });
 		const group = shortcuts.getByRole("region", { name: "Terminal" });
 		await group.scrollIntoViewIfNeeded();
 		await expect(group.getByText("Close the tab")).toBeVisible();
 		await picture(page, "10-shortcuts");
+	});
+
+	test("a container picked by keyboard; an ended session is nowhere, one that ended by itself waits under Recent", async ({
+		page,
+		server,
+		context,
+	}) => {
+		await pinDomTerminalRenderer(context);
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		const screen = terminal(page);
+		const field = where(screen);
+		const start = screen.getByRole("button", { name: "Start session" });
+		const open = screen.getByRole("region", { name: "Open" });
+		const recent = screen.getByRole("region", { name: "Recent" });
+
+		await field.focus();
+		await page.keyboard.press("Enter");
+		const search = page.getByRole("combobox", { name: "Search places" });
+		await expect(search).toBeFocused();
+		await noSideways(page);
+		await picture(page, "13-place-panel");
+		// Escape gives the focus back and takes nothing
+		await page.keyboard.press("Escape");
+		await expect(field).toBeFocused();
+		await expect(field).toContainText("This host");
+
+		await page.keyboard.press("Enter");
+		await page
+			.getByRole("group", { name: "Kind of place" })
+			.getByRole("button", { name: /^Containers/ })
+			.click();
+		await expect(search).toBeFocused();
+		await page.keyboard.press("ArrowDown");
+		const picked = (await chosenOption(page).locator("b").textContent()) ?? "?";
+		await page.keyboard.press("Enter");
+		await expect(field).toBeFocused();
+		await expect(field).toContainText(picked);
+		await page.keyboard.press("Tab");
+		await expect(start).toBeFocused();
+		await page.keyboard.press("Enter");
+		await connected(page);
+		expect((await tabNames(page))[0]).toContain(picked);
+
+		// ended by the owner: gone at once, with its tab, and nothing to remove
+		await arrow(page).click();
+		await page.getByRole("option", { name: "Start screen" }).click();
+		await open.getByRole("button", { name: /^More actions for/ }).click();
+		await page.getByRole("menuitem", { name: "Kill session…" }).click();
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: "Kill session" })
+			.click();
+		await expect(open).toHaveCount(0);
+		await expect(recent).toHaveCount(0);
+		await expect.poll(() => tabNames(page)).toHaveLength(0);
+		await page.reload();
+		await expect(screen.getByText("No sessions yet")).toBeVisible();
+		await expect(recent).toHaveCount(0);
+
+		// ended by itself: the shell was left, neod keeps it for a day
+		await where(screen).click();
+		await page.getByRole("option", { name: /^This host/ }).click();
+		await start.click();
+		await connected(page);
+		await page.locator(".xterm-helper-textarea").focus();
+		await page.keyboard.type("exit\n");
+		await arrow(page).click();
+		await page.getByRole("option", { name: "Start screen" }).click();
+		await expect(recent.getByRole("listitem")).toHaveCount(1);
+		await expect(open).toHaveCount(0);
+		await noSideways(page);
+		await picture(page, "14-start-recent");
+		await recent.getByRole("button", { name: /^Start again/ }).click();
+		await connected(page);
+		await arrow(page).click();
+		await page.getByRole("option", { name: "Start screen" }).click();
+		await recent.getByRole("button", { name: /^Remove / }).click();
+		await expect(recent).toHaveCount(0);
 	});
 
 	test("a narrow window: the options take its place, nothing sticks out", async ({
@@ -291,14 +410,49 @@ test.describe("phone", () => {
 		await pinDomTerminalRenderer(context);
 		await firstRunSetup(page, server);
 		await gotoApp(page, "/terminal/sessions");
-		const big = page.getByRole("button", { name: "New session on this host" });
-		await expect(big).toBeVisible();
+		const start = page.getByRole("button", { name: "Start session" });
+		const field = page.getByRole("button", { name: /^Where:/ });
+		await expect(start).toBeVisible();
+		await expect(field).toContainText("This host");
 		await noSideways(page);
 		await picture(page, "20-phone-root-empty");
 
-		await page.getByRole("link", { name: "Choose where…" }).click();
+		// the sheet "Where?": the kinds as chips, stacks fold open, and the keyboard reaches all of it
+		await field.click();
+		const places = page.getByRole("dialog", { name: "Where?" });
+		await expect(places).toBeVisible();
+		await noSideways(page);
+		await picture(page, "28-phone-where");
+		await places
+			.getByRole("group", { name: "Kind of place" })
+			.getByRole("button", { name: /^Containers/ })
+			.click();
+		const listbox = places.getByRole("listbox", { name: "Places" });
+		await listbox.focus();
+		await page.keyboard.press("Home");
+		if (await chosenOption(page).evaluate((el) => el.matches(".is-fold"))) {
+			await page.keyboard.press("Enter");
+			await page.keyboard.press("ArrowDown");
+		}
+		await picture(page, "29-phone-where-stack");
+		const picked = (await chosenOption(page).locator("b").textContent()) ?? "?";
+		await page.keyboard.press("Enter");
+		await expect(places).toHaveCount(0);
+		await expect(field).toContainText(picked);
+		await field.click();
+		await places
+			.getByRole("option", { name: /^This host/ })
+			.first()
+			.click();
+		await expect(field).toContainText("This host");
+
+		await page
+			.getByRole("link", { name: "New session" })
+			.or(page.getByRole("button", { name: "New session" }))
+			.first()
+			.click();
 		const sheet = page.getByRole("dialog", { name: "New terminal session" });
-		await expect(sheet.getByRole("radio", { name: /This host/ })).toBeChecked();
+		await expect(where(sheet)).toContainText("This host");
 		await noSideways(page);
 		await picture(page, "21-phone-new-sheet");
 		await sheet.getByLabel("Session name").fill("alpha");
@@ -312,9 +466,9 @@ test.describe("phone", () => {
 		const switcher = page.getByRole("button", { name: "Switch session" });
 		await expect(switcher).toContainText("alpha");
 
-		// a second one from the root's big button
+		// a second one from the root, where the last used place is chosen
 		await page.getByRole("button", { name: "Back to Sessions" }).click();
-		await big.click();
+		await start.click();
 		await expect(switcher).toContainText("This host");
 		const second = page.url();
 
@@ -339,8 +493,25 @@ test.describe("phone", () => {
 		await ask.getByRole("button", { name: /^Kill/ }).click();
 		await expect(ask).toBeHidden();
 
+		// ended by the owner: nowhere. Ended by itself (the shell is left): under Recent
 		await page.getByRole("button", { name: "Back to Sessions" }).click();
-		await expect(page.getByRole("region", { name: "Recent" })).toBeVisible();
+		const openList = page.getByRole("region", { name: "Open" });
+		const recent = page.getByRole("region", { name: "Recent" });
+		await expect(openList.getByRole("listitem")).toHaveCount(1);
+		await expect(openList).not.toContainText("alpha");
+		await expect(recent).toHaveCount(0);
+		await openList.getByRole("link").click();
+		await expect(page.locator(".trm-pstat")).toContainText(
+			/Controller|Connected/,
+		);
+		await page.locator(".xterm-helper-textarea").focus();
+		await page.keyboard.type("exit\n");
+		await page.getByRole("button", { name: "Back to Sessions" }).click();
+		await expect(recent.getByRole("listitem")).toHaveCount(1);
+		await expect(openList).toHaveCount(0);
+		await start.click();
+		await page.getByRole("button", { name: "Back to Sessions" }).click();
+		await expect(openList.getByRole("listitem")).toHaveCount(1);
 		await noSideways(page);
 		await picture(page, "24-phone-root");
 		await page

@@ -43,6 +43,7 @@ import {
 	isSilent,
 	killFailure,
 	notReached,
+	takeEndedHere,
 	useCloseCalls,
 	whereOf,
 } from "./close-ask";
@@ -1350,7 +1351,8 @@ export function Workspace({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when it turns out to be gone
 	useEffect(() => {
 		if (!endedByOwner || !tabs.includes(sessionId)) return;
-		toast(`“${name}” was ended`);
+		// said for an end from elsewhere: one made here has its own message
+		if (!takeEndedHere(sessionId)) toast(`“${name}” was ended`);
 		finishTabClose(sessionId);
 	}, [endedByOwner]);
 	const answerClose = async (choice: CloseChoice) => {

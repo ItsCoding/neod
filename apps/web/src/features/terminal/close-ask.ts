@@ -57,6 +57,22 @@ export const forgetSession = async (id: string): Promise<void> => {
 	}
 };
 
+/** The sessions this page has ended itself: its own message said so already. */
+const ended = new Set<string>();
+/** True once for a session ended here. */
+export const takeEndedHere = (id: string): boolean => ended.delete(id);
+
+/** Ends a session. Marked before the call: the list may drop it before the answer is here. */
+export const endSession = async (id: string): Promise<void> => {
+	ended.add(id);
+	try {
+		await trpcClient.terminal.sessions.kill.mutate({ id });
+	} catch (error) {
+		ended.delete(id);
+		throw error;
+	}
+};
+
 /**
  * Asked before a kill: whether the session was taken off the list since. Such a kill, when it fails, has nothing left to
  * say: the owner closed the session knowing that it may run on.
@@ -112,7 +128,7 @@ export function useCloseCalls() {
 			const still = turn.start();
 			const forgotten = watchForget(id);
 			try {
-				await trpcClient.terminal.sessions.kill.mutate({ id });
+				await endSession(id);
 			} catch (error) {
 				if (still()) failed(error);
 				else if (!forgotten())

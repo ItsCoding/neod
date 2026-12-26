@@ -130,14 +130,17 @@ test("a server with a key: added, a session left and reopened, a file pasted, re
 	});
 	await expect(page.getByText(/^Pasted as /)).toBeVisible();
 
-	// leaving keeps it running: it is in the server's group of the sessions list
+	// leaving keeps it running: it is in the open sessions, with the server as its place
 	await page.goto("/terminal/sessions");
-	const group = page.getByRole("region", { name: "web-02" });
-	await expect(group.getByText("user@192.168.1.50")).toBeVisible();
+	const openRow = page
+		.getByRole("region", { name: "Open" })
+		.getByRole("listitem")
+		.filter({ hasText: "web-02" });
+	await expect(openRow).toBeVisible();
 	// a fresh load of this screen has the tabs' styles without having been on a session
 	if (test.info().project.name === "desktop")
 		await expect(page.locator(".trm-tabs")).toHaveCSS("display", "flex");
-	await group.getByRole("link", { name: "web-02", exact: true }).click();
+	await openRow.getByRole("link").click();
 	await expect(page).toHaveURL(new RegExp(`${session}$`));
 	await expect(output(page)).toContainText("hello-from-web");
 

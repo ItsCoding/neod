@@ -177,10 +177,14 @@
 	font-weight: 600;
 }
 
-/* a narrow screen: the state's words go under the name, the dot stays */
+/* a narrow screen: the state may take two lines, and the place, the command and the folder are said whole */
 @container (max-width: 520px) {
 	.trm-s-open {
 		display: none;
+	}
+	.trm-s-l {
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 	.trm-s-st {
 		max-width: 110px;

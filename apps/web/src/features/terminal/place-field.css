@@ -108,16 +108,24 @@
 	color: var(--bx, var(--fg-2));
 }
 
-.menu.trm-pf-pop {
+/* not a `.menu`: that one is narrow, and a sheet in a narrow window */
+.trm-pf-pop {
+	z-index: 120;
 	display: flex;
 	flex-direction: column;
 	width: min(620px, var(--radix-popover-content-available-width));
 	max-height: min(440px, var(--radix-popover-content-available-height));
 	padding: 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
 }
 /* the small menu of "+" grows when it shows this panel */
-.menu.trm-pick-menu:has(.trm-pf) {
+.menu.trm-pick-menu:has(.trm-pf),
+.layer-root .menu.trm-pick-menu:has(.trm-pf) {
 	width: min(620px, var(--radix-popover-content-available-width));
+	max-width: var(--radix-popover-content-available-width);
 }
 .trm-pf {
 	display: flex;

@@ -38,6 +38,7 @@ import { ThemeProvider } from "@/lib/theme";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { mockViewport } from "@/test/media";
 import { renderApp } from "@/test/render-app";
+import { takeEndedHere } from "./close-ask";
 import { targetsKey } from "./NewSessionDialog";
 import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
@@ -2078,6 +2079,8 @@ describe("connection loss", () => {
 	});
 
 	it("a session the owner ended somewhere else takes its tab with it, with no card to dismiss", async () => {
+		// an earlier test of this file ended the same id from this page
+		takeEndedHere(ID);
 		localStorage.setItem("neo-terminal-tabs", JSON.stringify([ID]));
 		const router = renderWorkspace();
 		const socket = await live();

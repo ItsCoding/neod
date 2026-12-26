@@ -432,7 +432,7 @@ export function PlaceField({
 						<Popover.Trigger asChild>{closed}</Popover.Trigger>
 						<Popover.Portal container={layer.container}>
 							<Popover.Content
-								className="menu rx trm-pf-pop"
+								className="trm-pf-pop"
 								align="start"
 								sideOffset={6}
 								collisionPadding={8}

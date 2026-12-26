@@ -131,13 +131,15 @@ test.describe("two devices, one session", () => {
 		await firstRunSetup(page, server);
 		await createSession(page, "doomed");
 		await page.goto("/terminal/sessions");
-		await page.getByRole("button", { name: "More actions" }).first().click();
+		await page.getByRole("button", { name: "More actions for doomed" }).click();
 		await page.getByRole("menuitem", { name: "Kill session…" }).click();
 		const confirm = page.getByRole("dialog", { name: /Kill “doomed”\?/ });
 		await expect(confirm).toBeVisible();
 		await confirm.getByRole("button", { name: "Kill session" }).click();
 		await expect(page.getByText("Session killed")).toBeVisible();
-		await expect(page.getByText("Ended", { exact: true })).toBeVisible();
+		// gone at once: nothing is left to remove
+		await expect(page.getByText("No sessions yet")).toBeVisible();
+		await expect(page.getByRole("region", { name: "Recent" })).toHaveCount(0);
 	});
 });
 
@@ -540,8 +542,8 @@ test.describe("the Terminal in the native shell", () => {
 		await newSession(page, "pocket");
 		await page.getByRole("button", { name: "Back to Sessions" }).click();
 		const link = appFrame(page, "terminal")
-			.getByRole("region", { name: "This host" })
-			.getByRole("link", { name: "pocket", exact: true });
+			.getByRole("region", { name: "Open" })
+			.getByRole("link", { name: /pocket/ });
 		const box = await link.boundingBox();
 		if (!box) throw new Error("no row");
 		// a finger that rests, then lifts

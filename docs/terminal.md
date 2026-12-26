@@ -11,17 +11,41 @@ computer, saved server or container. It copies the place only, never the folder 
 (stopped, away, not listed any more, not allowed from this network), nothing is started and the list behind the arrow opens
 and says why. A double click or a slow answer starts one session.
 
-The arrow beside it lists the places: the one **+** would take, the others, **Containers…**, your quick starts, the start
-screen and **New session with options…** (name, start directory, start command).
+The arrow beside it lists the places: the one **+** would take, the others, **Containers…** (which opens the panel of the
+place field), your quick starts, the start screen and **New session with options…** (name, start directory, start
+command).
+
+### Picking a place
+
+On the start screen, in the options and on a phone, a place is picked in one field. It shows the chosen place; up to three
+places used before stand under it, and choosing one of them starts nothing yet. **Start session** beside it does.
+
+Open, the field has a search over every place (name, stack, kind, a server's address), the kinds with how many places each
+has (All, Hosts, Machines, Containers, Servers) and the places: containers under their stack, what is not running last,
+each with the reason and, where neod knows one, the way to put it right (a stopped machine's page, the Servers page). With
+the keyboard: arrows, Home and End move, typing searches, Enter takes the place, Escape closes and gives the field the
+focus back. On a phone it is a sheet, the kinds are chips and a stack folds open.
 
 ### The start screen
 
-It shows when a window has nothing open, from **Start** in the sidebar and from the arrow. From top to bottom: a search
-(Enter does what the line under it says), a tile for every place, the sessions another device holds, what runs, what has
-ended and your quick starts. A running session that is open in a window says which; opening it brings that window forward.
+It shows when a window has nothing open, from **Start** in the sidebar and from the arrow. From top to bottom: the place
+field, a search (Enter does what the line under it says), **Waiting for you**, **Open**, **Recent**, your quick starts and,
+closed at first, "How sessions work".
 
-**Start again** on an ended session opens a plain shell on the same target, in the folder neod last saw it in. neod keeps
-no start command, so none is run again.
+- **Waiting for you** holds the sessions where Claude Code asks you something, and no others.
+- **Open** lists what runs, one row each: the place, what runs there and in which folder, and how it stands (**Working**,
+  **Quiet for …**, **Open on your phone**, **Read-only by …**, or why it cannot be reached). neod does not watch the
+  output: "quiet" counts from the last time the session was attached or typed into. From two places on, chips show one
+  place at a time. The row opens the session; taking over, mirroring, the history and the rest are in its menu. A session
+  that is open in a window says which; opening it brings that window forward.
+- **Recent** holds only sessions that ended without you: the shell was left, or its machine restarted. **Start again**
+  opens a plain shell on the same target, in the folder neod last saw it in; neod keeps no start command, so none is run
+  again. **Remove** takes one away, and after 24 hours they go by themselves.
+
+A session **you** end (a tab, the close question, a menu, the side bar, a phone, on any device) is gone from every list at
+once, and its tab with it: there is nothing to remove afterwards. Where the end did not happen, the session stays and says
+so. The audit log keeps the entry; a link to the session says that it has ended. Sessions that were already ended before
+this version go after 24 hours like the others.
 
 ### Quick starts
 
@@ -51,8 +75,8 @@ They work while the terminal has the keyboard. An open dialog in the window hold
 
 ## On a phone
 
-The Terminal opens on the sessions: **New session on this host** (or on the place used last), **Choose where…**, what runs
-and what has ended. In a session, tap its name for the open sessions: hold the handle and drag to reorder, swipe a row to the
+The Terminal opens on the sessions: the place field with **Start session** under it, what waits for you, what is open and
+what ended without you. The options (name, folder, command) are behind **+** at the top. In a session, tap its name for the open sessions: hold the handle and drag to reorder, swipe a row to the
 left to close it. A swipe across the header goes to the neighbouring open session; a swipe down on the terminal opens its
 history.
 
@@ -147,7 +171,8 @@ the row's ⋮ has the same entries. Which ones show depends on the session:
 - **Detach**: every device lets go; the session keeps running.
 - **Kill session…**: asks first. A tab does not offer it while another device controls the session.
 - **Forget…**: only for a session neod cannot reach; takes it off the list, nothing is stopped.
-- **Remove**: an ended session.
+- **Remove**: a session that ended without you.
+- **Take over**, **Mirror** (only while another device holds it) and **History**: a row of the sessions list.
 
 A machine's heading in the sidebar, and a saved server's entry, offer **New session here** and **Files** (the machine's or
 the server's files in the Files app, no session needed: `docs/files-browser.md`, "Files in a machine"); a server also

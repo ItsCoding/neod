@@ -150,7 +150,10 @@ export function SessionsPage({
 	});
 	// a shell that neod keeps is no tmux session
 	const tmux = list.some((s) => s.kept) ? "" : "tmux ";
-	const counts = `${list.length} ${tmux}session${list.length === 1 ? "" : "s"}${groups.length > 1 ? ` on ${groups.length} machines` : ""} · start on the PC, continue on the phone`;
+	// what is open: one that ended is under Recent, not counted
+	const places = groups.filter((group) => group.sessions.length > group.ended);
+	const count = list.filter((s) => s.state === "running").length;
+	const counts = `${count} ${tmux}session${count === 1 ? "" : "s"}${places.length > 1 ? ` on ${places.length} machines` : ""} · start on the PC, continue on the phone`;
 	const line = tmux
 		? "Sessions run in tmux on the host. Close the window and they keep going."
 		: "Close the window and your sessions keep going.";
