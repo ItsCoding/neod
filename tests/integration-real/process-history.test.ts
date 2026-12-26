@@ -50,11 +50,11 @@ const FEATURES = ["home", "activity", "settings", "settings.storage"];
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
 /**
- * Guards what an idle host costs the helper over its 30 looks: at most 12 times the CPU of a fixed piece of work (30 plain
- * reads of every process) measured in the same run, so that the speed of the runner is in both. The 12: two CI runs showed
- * 8.7 (1939 of 222 ms) and 7.4 (2798 of 380 ms), and it is half as much again as their middle.
+ * Guards what an idle host costs the helper over its 30 looks: at most 15 times the CPU of a fixed piece of work (30 plain
+ * reads of every process) measured in the same run, so that the speed of the runner is in both. The 15: nine CI runs showed
+ * 6.8 (3161 of 462 ms) to 12.0 (2628 of 219 ms); the high ones are the fast runners. Twice the usual work is still over it.
  */
-const HELPER_CPU_BUDGET_REFERENCES = 12;
+const HELPER_CPU_BUDGET_REFERENCES = 15;
 const REFERENCE_SCRIPT = `const fs=require("fs");const from=process.cpuUsage();for(let n=0;n<30;n++)for(const pid of fs.readdirSync("/proc")){if(!(pid>0))continue;for(const file of ["stat","status","io"])try{fs.readFileSync("/proc/"+pid+"/"+file)}catch{}}const used=process.cpuUsage(from);console.log((used.user+used.system)/1000)`;
 
 /**
