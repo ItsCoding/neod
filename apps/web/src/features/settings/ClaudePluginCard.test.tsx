@@ -5,10 +5,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
+import { AccessProvider } from "@/features/access/useAccess";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { ClaudePluginCard } from "./ClaudePluginCard";
 
 const api = vi.hoisted(() => ({
+	access: { mine: { query: vi.fn() } },
 	features: { list: { query: vi.fn() } },
 	claudeBridge: {
 		commands: { get: { query: vi.fn() }, set: { mutate: vi.fn() } },
@@ -29,15 +31,18 @@ vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
 const plugin = api.terminal.claude.plugin;
 
-function mount() {
+/** `access`: what `access.mine` says; without it the card is mounted outside a provider, where nothing is restricted. */
+function mount(access?: object) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 	});
+	if (access) api.access.mine.query.mockResolvedValue(access);
+	const card = <ClaudePluginCard />;
 	return render(
 		<QueryClientProvider client={queryClient}>
 			<ToastProvider>
 				<ConfirmProvider>
-					<ClaudePluginCard />
+					{access ? <AccessProvider>{card}</AccessProvider> : card}
 				</ConfirmProvider>
 			</ToastProvider>
 		</QueryClientProvider>,
@@ -95,6 +100,42 @@ const button = (name: RegExp | string) =>
 	screen.queryByRole("button", { name }) as HTMLButtonElement | null;
 
 describe("ClaudePluginCard", () => {
+	const HTTPS = "Open neod over HTTPS to see this.";
+	const LAN = "Open neod from your LAN to see this.";
+
+	it.each([
+		["plain HTTP", { shellTransport: false }, [HTTPS, HTTPS], []],
+		[
+			"a network that only looks at the host terminal",
+			{ levels: { hostTerminal: "view", shells: "full" } },
+			[LAN],
+			["dev-box"],
+		],
+		[
+			"a network where the other shells are hidden",
+			{ levels: { hostTerminal: "full", shells: "hidden" } },
+			[LAN],
+			["host"],
+		],
+	])("no refused question: %s", async (_, access, lines, asked) => {
+		mount({ network: "lan", levels: {}, shellTransport: true, ...access });
+		expect(await screen.findByText("dev-box")).toBeTruthy();
+		await waitFor(() => {
+			for (const line of new Set(lines))
+				expect(screen.getAllByText(line)).toHaveLength(
+					lines.filter((l) => l === line).length,
+				);
+			expect(plugin.status.query.mock.calls.map((c) => c[0].target)).toEqual(
+				asked,
+			);
+		});
+		// nothing to press where nothing is known
+		expect(screen.queryAllByRole("button", { name: "Install" })).toHaveLength(
+			asked.length,
+		);
+		expect(screen.queryByText("Checking…")).toBeNull();
+	});
+
 	it("lists the host and the VMs, never a container", async () => {
 		mount();
 		expect(await screen.findByText("This host")).toBeTruthy();

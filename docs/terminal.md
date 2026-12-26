@@ -56,7 +56,8 @@ stays in front. **Remove** and **Clear all ended**, in any window or on any devi
 place which cannot be used chooses none: pick one. The start screen's place field does the same: it takes the place used
 last when the screen opens, and then only you change it, by picking or by starting something from that screen. When the
 place it shows is gone, it is empty until you pick one. The start screen asks about Claude Code only while it is on show,
-and not where a shell would be refused: on a network that may only look, or over plain HTTP.
+and not where a shell would be refused: on a network that may only look, or over plain HTTP. The Claude Code card in
+Settings asks nothing there either, and says what to open instead.
 
 ### Quick starts
 

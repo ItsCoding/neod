@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { useAccess } from "@/features/access/useAccess";
 import { OwnerCommands } from "@/features/claude-view/OwnerCommands";
+import { shellAnswers } from "@/features/terminal/new-session";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 
@@ -151,14 +153,18 @@ function TargetRow({ target }: { target: TerminalTarget }) {
 	const [busy, setBusy] = useState<Action>();
 	const [removing, setRemoving] = useState(false);
 	const stopped = target.kind === "vm" && target.state === "stopped";
+	// not where the server would refuse a shell (plain HTTP, the network only looks or hides it): every refusal is audited
+	const access = useAccess();
+	const refused = !shellAnswers(access, target.id, [target]);
 	const status = useQuery({
 		queryKey: statusKey(target.id),
 		queryFn: () =>
 			trpcClient.terminal.claude.plugin.status.query({ target: target.id }),
-		enabled: !stopped,
+		enabled: !stopped && !refused,
 		staleTime: 30_000,
 	});
-	const data = status.data;
+	// an answer from before the connection changed offers buttons that would be refused
+	const data = refused ? undefined : status.data;
 
 	const run = async (action: Action) => {
 		setBusy(action);
@@ -216,6 +222,14 @@ function TargetRow({ target }: { target: TerminalTarget }) {
 	let chip: React.ReactNode = null;
 	let buttons: React.ReactNode = null;
 	if (stopped) chip = <span className="t12 muted">Machine is stopped</span>;
+	else if (refused)
+		chip = (
+			<span className="t12 muted">
+				{access?.shellTransport === false
+					? "Open neod over HTTPS to see this."
+					: "Open neod from your LAN to see this."}
+			</span>
+		);
 	else if (!data)
 		chip = (
 			<span className="t12 muted">
