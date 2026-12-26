@@ -227,7 +227,7 @@ function Services() {
 	return (
 		<ul className="act-units">
 			<li className="act-units-h">
-				<span>Service</span>
+				<span className="act-unit-name">Service</span>
 				<span>CPU</span>
 				<span>Memory</span>
 				<span>Disk I/O</span>

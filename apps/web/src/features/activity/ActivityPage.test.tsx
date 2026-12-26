@@ -702,6 +702,12 @@ describe("System", () => {
 		expect(units?.querySelector(".act-units-h")?.textContent).toBe(
 			"ServiceCPUMemoryDisk I/O",
 		);
+		// the heading over the names is aligned as they are, not as the numbers beside it
+		expect(
+			units
+				?.querySelector(".act-units-h span")
+				?.classList.contains("act-unit-name"),
+		).toBe(true);
 		expect(
 			screen.getByText("docker.service").closest("a")?.getAttribute("href"),
 		).toBe("/activity/processes");
