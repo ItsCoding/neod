@@ -157,28 +157,95 @@ describe("the history of a removed box", () => {
 		expect(rows(h.db, GONE)).toBe(0);
 	});
 
-	test("waits for no busy database: what is left goes with the next run", () => {
+	/** A database of which another connection holds the write lock. */
+	function busy() {
 		const dir = mkdtempSync(join(tmpdir(), "neo-forget-"));
 		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
 		const h = setup(openDb(join(dir, "neo.db")));
 		cleanup.push(() => h.db.$client.close());
 		fill(h.db, GONE, 10);
 		const other = new Database(join(dir, "neo.db"));
+		cleanup.push(() => other.close());
 		other.exec("begin immediate");
+		return { ...h, free: () => other.exec("rollback") };
+	}
+
+	/** The waits that pass until nothing is waited for but the hour. */
+	const waits = (h: { step(): number | null }) => {
+		const all: number[] = [];
+		for (let wait = h.step(); wait !== null && all.length < 50; wait = h.step())
+			all.push(wait);
+		return all;
+	};
+
+	test("waits for no busy database, and takes what is left with the next run", () => {
+		const h = busy();
 		const began = performance.now();
 		h.forgetter.run();
 		// the connection's own patience is 5 s
 		expect(performance.now() - began).toBeLessThan(2000);
 		expect(rows(h.db, GONE)).toBe(100);
 		expect(h.forgetter.holds(GONE)).toBe(true);
-		expect(h.step()).toBeNull();
-		other.exec("rollback");
-		other.close();
+		h.free();
 		h.forgetter.run();
-		h.drain();
 		expect(rows(h.db, GONE)).toBe(0);
 		expect(h.db.$client.pragma("busy_timeout", { simple: true })).toBe(5000);
 		expect(h.errors).toEqual([]);
+	});
+
+	test("tries a busy database again after seconds, later each time, and then no more", () => {
+		const h = busy();
+		h.forgetter.run();
+		const pauses = waits(h);
+		expect(pauses[0]).toBeGreaterThanOrEqual(1000);
+		expect(pauses[0]).toBeLessThanOrEqual(10_000);
+		expect(pauses.length).toBeGreaterThan(2);
+		expect(pauses.length).toBeLessThanOrEqual(10);
+		for (const [i, pause] of pauses.slice(1).entries())
+			expect(pause).toBeGreaterThan(pauses[i] as number);
+		expect(rows(h.db, GONE)).toBe(100);
+		// the next run starts over
+		h.forgetter.run();
+		expect(waits(h)).toEqual(pauses);
+		expect(h.errors).toEqual([]);
+	});
+
+	test("removes by itself once the database is free again", () => {
+		const h = busy();
+		h.forgetter.run();
+		h.step();
+		h.free();
+		h.drain();
+		expect(rows(h.db, GONE)).toBe(0);
+		expect(h.forgetter.holds(GONE)).toBe(false);
+		expect(h.gone).toEqual([GONE]);
+	});
+
+	test("starts the pauses over after a slice that worked", () => {
+		const h = setup();
+		fill(h.db, GONE, 5000);
+		const fail = () =>
+			h.db.$client.exec(
+				"create trigger boom before delete on activity_box_sample begin select raise(abort, 'boom'); end",
+			);
+		const works = () => h.db.$client.exec("drop trigger boom");
+		fail();
+		h.forgetter.run();
+		const first = h.step();
+		expect(h.step()).toBeGreaterThan(first as number);
+		works();
+		h.step();
+		fail();
+		// the short pause of a slice that worked, then the failure
+		expect(h.step()).toBeLessThan(1000);
+		expect(h.step()).toBe(first);
+	});
+
+	test("stops trying again when it is stopped", () => {
+		const h = busy();
+		h.forgetter.run();
+		h.forgetter.stop();
+		expect(h.pending).toEqual([]);
 	});
 
 	test("stays where removing fails, is told, and goes with a later run", () => {
@@ -188,8 +255,10 @@ describe("the history of a removed box", () => {
 			"create trigger boom before delete on activity_box_metric begin select raise(abort, 'boom'); end",
 		);
 		h.forgetter.run();
-		h.drain();
 		expect(h.errors).toHaveLength(1);
+		h.drain();
+		// every try that failed is told, and there is an end to the tries
+		expect(h.errors.length).toBeLessThanOrEqual(11);
 		expect(h.forgetter.holds(GONE)).toBe(true);
 		expect(rows(h.db, GONE)).toBeGreaterThan(0);
 		h.db.$client.exec("drop trigger boom");

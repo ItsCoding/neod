@@ -6,7 +6,8 @@ import { writeWithoutWaiting } from "./tiers.js";
 
 // Removes what is saved about boxes that are not there any more. A history can be large (the box decides how large), and
 // this runs on the panel's one thread: it goes in small slices with a pause between them and does not wait for a busy
-// database. What a failure, a busy database or a restart leaves is taken up by the next `run`.
+// database. A slice that failed, or found the database busy, is tried again after a pause that doubles, a few times; what
+// is left then, or by a restart, is taken up by the next `run`.
 
 /** The most rows one slice removes. */
 export const FORGET_SLICE_MAX = 2000;
@@ -15,6 +16,10 @@ const SLICE_START = 200;
 /** How long a slice is meant to take: how many rows the next one removes goes by how long this one took. */
 const SLICE_MS = 8;
 const PAUSE_MS = 20;
+/** The pause before a slice that did not work is tried again, the first time. */
+const RETRY_MS = 2_000;
+/** How often in a row it is tried again: the last pause is a little over a minute. */
+const RETRIES = 6;
 const LOOK_MS = 3_600_000;
 
 export interface BoxForgetterDeps {
@@ -43,8 +48,10 @@ export class BoxForgetter {
 	/** The boxes being removed, of which rows may be left. */
 	readonly #left = new Set<string>();
 	#size = SLICE_START;
-	/** The pause between two slices; null when none is waited for. */
+	/** The pause before the next slice; null when none is waited for. */
 	#pause: unknown = null;
+	/** Slices that did not work, one after another. */
+	#failed = 0;
 	#hourly: unknown = null;
 	#off: (() => void) | undefined;
 
@@ -64,6 +71,12 @@ export class BoxForgetter {
 		} catch (error) {
 			this.#deps.onError(error);
 		}
+		// what waits to be tried again is tried now, and the tries count anew
+		if (this.#failed > 0 && this.#pause !== null) {
+			this.#timers.clearTimeout(this.#pause);
+			this.#pause = null;
+		}
+		this.#failed = 0;
 		if (this.#pause === null) this.#slice();
 	}
 
@@ -147,7 +160,7 @@ export class BoxForgetter {
 				},
 				{ onBusy: () => {}, onError: this.#deps.onError },
 			);
-			// busy or failed: what is left stays for the next `run`
+			// busy or failed: what is left waits
 			if (removed === undefined) {
 				stopped = true;
 				break;
@@ -167,8 +180,12 @@ export class BoxForgetter {
 				Math.max(SLICE_MIN, Math.round((size * SLICE_MS) / took)),
 			);
 		}
-		if (!stopped && this.#left.size > 0)
-			this.#pause = this.#timers.setTimeout(() => this.#slice(), PAUSE_MS);
+		this.#failed = stopped ? this.#failed + 1 : 0;
+		if (this.#left.size > 0 && this.#failed <= RETRIES)
+			this.#pause = this.#timers.setTimeout(
+				() => this.#slice(),
+				stopped ? RETRY_MS * 2 ** (this.#failed - 1) : PAUSE_MS,
+			);
 		// last: who hears it may call `run`
 		for (const box of gone) this.#deps.onGone?.(box);
 	}
