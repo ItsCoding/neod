@@ -595,7 +595,8 @@ function PhoneSheet({ body, ...head }: Content & { onClose: () => void }) {
 	);
 }
 
-function FactList({ facts, now }: { facts: Facts; now: number }) {
+/** `now` for a browser that still waits: what is over counts no time down. */
+function FactList({ facts, now }: { facts: Facts; now?: number }) {
 	return (
 		<dl className="kv ap-facts">
 			<dt>Browser</dt>
@@ -607,7 +608,7 @@ function FactList({ facts, now }: { facts: Facts; now: number }) {
 					<dt>Time</dt>
 					<dd>
 						{formatTime(facts.createdAt)}
-						{facts.expiresAt === undefined
+						{facts.expiresAt === undefined || now === undefined
 							? ""
 							: `, ${leftText(facts.expiresAt, now)} left`}
 					</dd>
@@ -713,7 +714,7 @@ function contentOf(p: {
 			closable: false,
 			body: (
 				<div className="ap-body">
-					{card.facts ? <FactList facts={card.facts} now={now} /> : null}
+					{card.facts ? <FactList facts={card.facts} /> : null}
 					{p.canChange ? (
 						<>
 							<p>
@@ -767,7 +768,7 @@ function contentOf(p: {
 			closable: false,
 			body: (
 				<div className="ap-body">
-					{card.facts ? <FactList facts={card.facts} now={now} /> : null}
+					{card.facts ? <FactList facts={card.facts} /> : null}
 					<p>{words.text}</p>
 					{problem}
 					{card.letIn ? (

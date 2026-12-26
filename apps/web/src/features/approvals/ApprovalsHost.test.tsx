@@ -290,6 +290,9 @@ describe("the popup of a waiting browser", () => {
 		expect(text()).toContain(
 			"Somebody knows your password. Change it now. That also stops them asking again.",
 		);
+		// when it asked stays; a request that is over counts no time down
+		expect(text()).toContain("Time");
+		expect(text()).not.toMatch(/\d:\d\d left/);
 		await user.click(button("Change password"));
 		expect(go).toHaveBeenCalledWith("/settings/sign-in#change-password");
 		expect(screen.queryByRole("dialog")).toBeNull();
