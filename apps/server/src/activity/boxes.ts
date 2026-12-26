@@ -35,7 +35,7 @@ import { ProcessOverview } from "./procs/overview.js";
 import { ProcessRecorder } from "./procs/recorder.js";
 import { ProcessSampler, type SamplerTimers } from "./procs/sampler.js";
 import { ActivityService } from "./service.js";
-import { ActivityStore, forgetBoxActivity } from "./store.js";
+import { ActivityStore, forgetBoxActivity, pruneBoxActivity } from "./store.js";
 
 // Activity of the second boxes. Each box has an Activity service of its own, with its own collectors and stores, its own
 // timer and the same cadence as this server's: nothing of one computer can show as another's, and a box that is slow or
@@ -257,6 +257,7 @@ export class BoxActivity {
 		if (!may) return;
 		try {
 			pruneBoxHistories({ db: this.#deps.db }, may.now, may);
+			pruneBoxActivity(this.#deps.db, may.now);
 		} catch {
 			this.#deps.onError(new Error("the history of a box was not pruned"));
 		}

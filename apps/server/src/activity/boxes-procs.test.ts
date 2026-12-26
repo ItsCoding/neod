@@ -329,6 +329,39 @@ describe("the processes of a second box", () => {
 		h.activity.stop();
 	});
 
+	// The store drops old rows when it saves new ones, and a box that is away saves none.
+	test("its Activity history ages out too, each step by its own age", async () => {
+		const h = harness();
+		const day = 24 * 3_600_000;
+		const kept = [
+			["m1", day - 120_000],
+			["m5", 7 * day - 120_000],
+			["m30", 30 * day - 120_000],
+		] as const;
+		const gone = [
+			["m1", day + 120_000],
+			["m5", 7 * day + 120_000],
+			["m30", 30 * day + 120_000],
+		] as const;
+		for (const [tier, age] of [...kept, ...gone]) {
+			const at = h.state.now - age;
+			h.db.$client.exec(
+				`insert into activity_box_sample (box, ts, tier, kind, key) values ('${BOX}', ${at}, '${tier}', 'host', 'host');
+				 insert into activity_box_metric (box, series, tier, at, value) values ('${BOX}', 'cpu', '${tier}', ${at}, 1);`,
+			);
+		}
+		h.state.box = view({ id: BOX, link: "offline" });
+		h.activity.start();
+		const left = (table: string, column: string) =>
+			h.db.$client
+				.prepare(`select tier from ${table} order by ${column} desc`)
+				.pluck()
+				.all();
+		expect(left("activity_box_sample", "ts")).toEqual(["m1", "m5", "m30"]);
+		expect(left("activity_box_metric", "at")).toEqual(["m1", "m5", "m30"]);
+		h.activity.stop();
+	});
+
 	test("a removed box is not asked again", async () => {
 		const h = harness();
 		h.activity.start();

@@ -402,6 +402,33 @@ export class ActivityStore {
 
 export const SERIES_LIMIT = 200;
 
+/**
+ * Old Activity history of every box. The stores drop it when they save, and a box that stays away saves nothing.
+ */
+export function pruneBoxActivity(db: Db, now: number): void {
+	db.transaction((tx) => {
+		for (const tier of TIER_NAMES) {
+			const since = keepSince(tier, now);
+			tx.delete(activityBoxSample)
+				.where(
+					and(
+						eq(activityBoxSample.tier, tier),
+						lt(activityBoxSample.ts, since),
+					),
+				)
+				.run();
+			tx.delete(activityBoxMetric)
+				.where(
+					and(
+						eq(activityBoxMetric.tier, tier),
+						lt(activityBoxMetric.at, since),
+					),
+				)
+				.run();
+		}
+	});
+}
+
 /** Removes everything saved about a box: it was removed. One transaction, so half a history is never left. */
 export function forgetBoxActivity(db: Db, box: string): void {
 	db.transaction((tx) => {
