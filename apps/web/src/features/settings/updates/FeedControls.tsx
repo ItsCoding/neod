@@ -81,7 +81,7 @@ export function FeedControls({ feed }: { feed: NeoUpdateState["feed"] }) {
 			</fieldset>
 			<Switch
 				label="Check for new builds automatically"
-				desc="neod asks GitHub for new builds twice a day. Nothing about this host is sent."
+				desc="neod asks GitHub for new builds twice a day. GitHub sees your internet address and which build files are asked for."
 				checked={feed.autoCheck}
 				onChange={(event) => void setAuto(event.target.checked)}
 			/>

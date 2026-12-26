@@ -1,4 +1,6 @@
 import type {
+	NeoSkippedRelease,
+	NeoSkippedReleases,
 	NeoUpdateCheck,
 	NeoUpdateRun,
 	NeoUpdateState,
@@ -23,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { formatDate } from "@/lib/format";
 import { mockViewport } from "@/test/media";
 import { NeoUpdateCard } from "./NeoUpdateCard";
 
@@ -193,7 +196,7 @@ describe("the header", () => {
 		);
 		expect(
 			screen.getByText(
-				"neod asks GitHub for new builds twice a day. Nothing about this host is sent.",
+				"neod asks GitHub for new builds twice a day. GitHub sees your internet address and which build files are asked for.",
 			),
 		).toBeTruthy();
 		expect((await axe(container)).violations).toEqual([]);
@@ -441,6 +444,179 @@ describe("an update is available", () => {
 		mount();
 		expect(await screen.findByText("2.0.0 needs two steps")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
+	});
+});
+
+describe("the releases an update skips", () => {
+	const RUN = "1.0.0";
+	const day = "2027-01-05T12:00:00Z";
+	const release = (
+		version: string,
+		over: Partial<NeoSkippedRelease> = {},
+	): NeoSkippedRelease => ({
+		version,
+		channel: "release",
+		published: day,
+		security: false,
+		state: "checked",
+		notes: `## What changed\n- First thing of ${version}. A second one. A third one.`,
+		...over,
+	});
+	const listOf = (releases: NeoSkippedRelease[]) =>
+		state(
+			checkOf({
+				candidate: candidate({
+					skipped: { releases, more: 0, moreNightly: 0, older: false },
+				}),
+			}),
+		);
+
+	it("marks a release that fixes security problems", async () => {
+		offer([
+			release("1.1.1"),
+			release("1.1.0", { security: true }),
+			release("1.0.1", { security: true, state: "left-out", notes: "" }),
+		]);
+		mount();
+		await screen.findByText("Also new since your version");
+		const marked = screen
+			.getAllByText("Security fixes")
+			.map((badge) => badge.parentElement?.querySelector(".mono")?.textContent);
+		expect(marked).toEqual(["1.1.0", "1.0.1"]);
+	});
+
+	it("says that notes are being loaded and reads the state again until they are there", async () => {
+		offer([release("1.1.0")]);
+		api.neoUpdate.get.query.mockResolvedValueOnce(
+			listOf([release("1.1.0", { state: "loading", notes: "" })]),
+		);
+		mount();
+		expect(await screen.findByText("Its notes are being loaded")).toBeTruthy();
+		// in the folded row and in what it opens to
+		expect(
+			await screen.findAllByText(
+				/First thing of 1\.1\.0/,
+				{},
+				{ timeout: 8_000 },
+			),
+		).toHaveLength(2);
+		expect(screen.queryByText("Its notes are being loaded")).toBeNull();
+		// the page asks again after 2 s
+	}, 15_000);
+
+	it("says so when the part of a cut note that is kept has no text to show", async () => {
+		offer([release("1.1.0", { state: "cut", notes: "<!-- long" })]);
+		const { container } = mount();
+		await screen.findByText("Also new since your version");
+		expect(container.textContent).toContain(
+			"Its notes are too long to show here",
+		);
+		expect(container.textContent).not.toContain("It has no notes");
+	});
+	const offer = (
+		releases: NeoSkippedRelease[],
+		over: Partial<NeoSkippedReleases> = {},
+	) =>
+		serve(
+			state(
+				checkOf({
+					candidate: candidate({
+						skipped: {
+							releases,
+							more: 0,
+							moreNightly: 0,
+							older: false,
+							...over,
+						},
+					}),
+				}),
+			),
+		);
+	const fold = (version: string) =>
+		screen.getByText(version).closest("details") as HTMLDetailsElement;
+
+	it("lists each one folded with its version, day and first two sentences, and opens on a click", async () => {
+		offer([release("1.1.1"), release("1.1.0")]);
+		const { container } = mount();
+		expect(
+			await screen.findByRole("heading", {
+				name: "Also new since your version",
+			}),
+		).toBeTruthy();
+		const newest = fold("1.1.1");
+		expect(newest.open).toBe(false);
+		const summary = newest.querySelector("summary") as HTMLElement;
+		expect(summary.textContent).toContain(formatDate(Date.parse(day)));
+		expect(summary.textContent).toContain(
+			"First thing of 1.1.1. A second one.",
+		);
+		expect(summary.textContent).not.toContain("A third one.");
+		expect(
+			[...container.querySelectorAll("details .mono")].map(
+				(e) => e.textContent,
+			),
+		).toEqual(["1.1.1", "1.1.0"]);
+		await userEvent.setup().click(summary);
+		expect(newest.open).toBe(true);
+		expect(
+			within(newest).getByRole("region", { name: "Release notes of 1.1.1" })
+				.textContent,
+		).toContain("A third one.");
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("renders their notes with the same safe renderer", async () => {
+		offer([
+			release("1.1.0", {
+				notes:
+					"See [the log](https://example.com/log). <script>window.hacked = 1</script>",
+			}),
+		]);
+		const { container } = mount();
+		await screen.findByText("Also new since your version");
+		expect(container.querySelector("script")).toBeNull();
+		expect(container.textContent).not.toContain("hacked");
+		expect(container.textContent).toContain("(https://example.com/log)");
+		expect(screen.queryByRole("link", { name: /the log/ })).toBeNull();
+	});
+
+	it("says why notes are missing or short, and what is not listed", async () => {
+		offer(
+			[
+				release("1.1.3", { state: "unchecked", notes: "" }),
+				release("1.1.2", { state: "left-out", notes: "" }),
+				release("1.1.1", { state: "cut" }),
+				release("1.1.0", { notes: "" }),
+			],
+			{ more: 4, moreNightly: 2, older: true },
+		);
+		const { container } = mount();
+		await screen.findByText("Also new since your version");
+		const text = container.textContent ?? "";
+		expect(text).toContain("Its notes could not be checked");
+		expect(text).toContain("Its notes are not shown here");
+		expect(text).toContain("The rest of these notes is not shown.");
+		expect(text).toContain("It has no notes");
+		expect(text).toContain("4 more versions are not listed.");
+		expect(text).toContain("2 more nightly builds are not listed.");
+		expect(text).toContain("There may be older versions that are not listed.");
+		// nothing to open where there is nothing to read
+		expect(screen.getByText("1.1.3").closest("details")).toBeNull();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("shows nothing of it when no version was skipped", async () => {
+		serve(state(checkOf({ candidate: candidate() })));
+		mount();
+		await screen.findByText("neod 1.2.0 is available");
+		expect(screen.queryByText("Also new since your version")).toBeNull();
+	});
+
+	it("leaves out what runs by now, when the stored look is older than the running version", async () => {
+		offer([release(RUN), release("0.9.0")]);
+		mount();
+		await screen.findByText("neod 1.2.0 is available");
+		expect(screen.queryByText("Also new since your version")).toBeNull();
 	});
 });
 

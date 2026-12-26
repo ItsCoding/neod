@@ -190,6 +190,22 @@ export function parseNotes(notes: string): NoteBlock[] {
 	return blocks;
 }
 
+/**
+ * The first one or two sentences of the notes as plain text, for a folded release: of the first line that is not a heading
+ * (of the first heading when there is nothing else).
+ */
+export function noteLead(notes: string): string {
+	const blocks = parseNotes(notes);
+	const block = blocks.find((b) => b.kind !== "heading") ?? blocks[0];
+	const text = (block?.parts ?? [])
+		.filter((part) => part.kind !== "url")
+		.map((part) => part.text)
+		.join("")
+		.replace(/\s+/g, " ")
+		.trim();
+	return text.split(/(?<=[.!?]) /, 2).join(" ");
+}
+
 const PART_KEY = (index: number) => `p${index}`;
 
 function Parts({ parts }: { parts: NotePart[] }) {
@@ -219,7 +235,14 @@ function Parts({ parts }: { parts: NotePart[] }) {
 /** Lines shown before the rest is folded: 12 on a desktop, 8 on a phone. */
 export const NOTES_LINES = { desktop: 12, phone: 8 } as const;
 
-export function ReleaseNotes({ notes }: { notes: string }) {
+export function ReleaseNotes({
+	notes,
+	label = "Release notes",
+}: {
+	notes: string;
+	/** The name of the region; each on a page needs its own. */
+	label?: string;
+}) {
 	const phone = useMediaQuery("(max-width: 719.98px)", false);
 	const [open, setOpen] = useState(false);
 	const blocks = useMemo(() => parseNotes(notes), [notes]);
@@ -228,7 +251,7 @@ export function ReleaseNotes({ notes }: { notes: string }) {
 	const folded = blocks.length > limit && !open;
 	const shown = folded ? blocks.slice(0, limit) : blocks;
 	return (
-		<section className="upd-notes" aria-label="Release notes">
+		<section className="upd-notes" aria-label={label}>
 			{shown.map((block, index) => {
 				const key = `b${index}`;
 				if (block.kind === "heading")

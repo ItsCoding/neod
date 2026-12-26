@@ -5,12 +5,21 @@ import { trpcClient } from "@/lib/trpc";
 export const neoUpdateKey = ["neoUpdate", "get"] as const;
 export const neoUpdateHistoryKey = ["neoUpdate", "history"] as const;
 
-/** Every 2 s while a run is going (the server restarts during it: the last answer stays shown), else every 30 s. */
+/**
+ * Every 2 s while a run is going (the server restarts during it: the last answer stays shown) or the notes of skipped releases
+ * are being loaded, else every 30 s.
+ */
 export function useNeoUpdateState() {
 	return useQuery<NeoUpdateState>({
 		queryKey: neoUpdateKey,
 		queryFn: () => trpcClient.neoUpdate.get.query(),
-		refetchInterval: (query) => (query.state.data?.active ? 2_000 : 30_000),
+		refetchInterval: (query) =>
+			query.state.data?.active ||
+			query.state.data?.feed.check?.candidate?.skipped?.releases.some(
+				(r) => r.state === "loading",
+			)
+				? 2_000
+				: 30_000,
 		retry: false,
 	});
 }

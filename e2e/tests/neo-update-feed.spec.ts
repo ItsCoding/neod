@@ -55,6 +55,37 @@ test.describe("the signed feed", () => {
 		await expect(settings.getByText("1.0.0").first()).toBeVisible();
 	});
 
+	test("the releases the update skips are listed folded and open on a tap", async ({
+		page,
+		server,
+	}) => {
+		const settings = await openUpdates(page, server);
+		await settings.getByRole("button", { name: "Check now" }).click();
+		await expect(
+			settings.getByRole("heading", { name: "Also new since your version" }),
+		).toBeVisible();
+		const row = settings.locator("details", { hasText: "0.9.0" });
+		const whole = row.getByRole("region", { name: "Release notes of 0.9.0" });
+		await expect(row.locator("summary")).toContainText(
+			"A pretend note for 0.9.0. The file list remembers how it is sorted.",
+		);
+		await expect(whole).toBeHidden();
+		await row.locator("summary").click();
+		await expect(whole).toBeVisible();
+		await expect(
+			whole.getByText("Backups say how long they took"),
+		).toBeVisible();
+		// the address of a link is text, as in the notes above
+		await expect(whole.getByRole("link")).toHaveCount(0);
+		await expect(
+			settings.locator("details", { hasText: "0.8.0" }),
+		).toContainText("Security fixes");
+		// nothing runs out of the page's width
+		expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+			true,
+		);
+	});
+
 	test("Nightly offers the nightly build; back on Release neod stays on this version", async ({
 		page,
 		server,

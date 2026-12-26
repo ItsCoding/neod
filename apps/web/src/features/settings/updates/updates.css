@@ -81,6 +81,74 @@
 	align-self: flex-start;
 }
 
+/* the releases an update skips: one row each, folded */
+.upd-skipped {
+	margin-top: 16px;
+}
+
+.upd-skipped-h {
+	margin: 0 0 4px;
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.upd-skip {
+	display: block;
+	border-top: 1px solid var(--line);
+	padding: 8px 0;
+	font-size: 13px;
+}
+
+.upd-skip summary {
+	cursor: pointer;
+}
+
+.upd-skip-head {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 2px 10px;
+	overflow-wrap: anywhere;
+}
+
+/* two lines of the start of the notes, until the whole of them is open */
+.upd-skip-lead,
+.upd-skip-why {
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+	/* under the version, not under the fold's arrow */
+	padding-left: 1.1em;
+}
+
+.upd-skip-why {
+	display: block;
+}
+
+div.upd-skip .upd-skip-head {
+	padding-left: 1.1em;
+}
+
+.upd-skip-lead {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+
+.upd-skip[open] .upd-skip-lead {
+	display: none;
+}
+
+.upd-skip .upd-notes {
+	margin-top: 8px;
+}
+
+.upd-skipped-more {
+	margin: 6px 0 0;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
 /* the steps of an update that runs */
 .upd-steps {
 	list-style: none;

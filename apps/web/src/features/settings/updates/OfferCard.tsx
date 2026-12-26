@@ -18,6 +18,7 @@ import {
 	CHANNEL_NAME,
 	signedByLine,
 } from "./releaseText";
+import { SkippedNotes } from "./SkippedNotes";
 
 /** The user page that explains what the keys are and that only root on the host can trust another one (`docs/updates.md`). */
 const KEYS_DOCS = docsUrl("updates#how-keys-work");
@@ -157,6 +158,9 @@ function Offer({
 				<div className="mt12">
 					<ReleaseNotes notes={candidate.notes} />
 				</div>
+			) : null}
+			{candidate.skipped ? (
+				<SkippedNotes skipped={candidate.skipped} running={running} />
 			) : null}
 			<ConfirmDialog
 				open={confirming}
