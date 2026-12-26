@@ -233,7 +233,7 @@ export function AccessPage() {
 				<section className="set-lg">
 					<SectionHead
 						title="Apps"
-						desc="A level per app and network: hidden, view only or full. The server enforces it on every call. A network's levels apply once sign-in is on for that network."
+						desc="A level per app and network: hidden, view only or full. The server enforces it on every call. A network's levels apply once sign-in is on for that network. View only means looking, without secrets or changes: a stack's compose texts, variable values, login links and downloads of disks and backups take full access. Container logs, files, notes, Assistant chats and Memory stay readable."
 						actions={
 							editable ? (
 								<Button
