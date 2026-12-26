@@ -482,6 +482,10 @@ describe("secrets are never read back", () => {
 			source: inline("services:\n  web:\n    image: busybox:1.36\n"),
 			env: [{ key: "PLAIN_NAME", value: "plain-value-9", secret: false }],
 		});
+		await realCaller().stacks.settings.update({
+			name: "vault",
+			patch: { hooks: { pre: ": hook-text-9", post: "" } },
+		});
 		// The default policy has Docker at view on Tailscale.
 		const caller = appRouter.createCaller({
 			...context(),
@@ -492,6 +496,8 @@ describe("secrets are never read back", () => {
 		expect(got).toContain("PLAIN_NAME");
 		expect(got).toContain("(shown only with full access)");
 		expect(got).not.toContain("plain-value-9");
+		expect(got).toContain("hooks: set (shown only with full access)");
+		expect(got).not.toContain("hook-text-9");
 		expect(got).not.toContain("busybox:1.36\n");
 	});
 

@@ -1792,10 +1792,15 @@ function deployKeyLine(key: NonNullable<StackDetail["deployKey"]>): string {
 }
 
 function describeStack(d: StackDetail): string {
+	const hooks = !(d.hooks.pre.trim() || d.hooks.post.trim())
+		? "none"
+		: d.withheld
+			? "set (shown only with full access)"
+			: "set";
 	const lines = [
 		`Stack ${d.name}: ${d.state}${d.busy ? ` (busy: ${d.busy.op})` : ""}, source ${d.source}${d.gitBranch ? ` ${d.gitBranch}` : ""}, ${d.containers.up}/${d.containers.total} containers up. Link: ${stackLink(d.name)}`,
 		`Deployed revision: ${d.deployedRev === null ? "none" : `r${d.deployedRev}`}${d.composeDirty ? "; the compose draft differs from it" : ""}${d.envDirty ? "; the variables changed since" : ""}`,
-		`Auto deploy: ${d.autoDeploy.mode}; restart policy: ${d.restartPolicy}; hooks: ${d.hooks.pre.trim() || d.hooks.post.trim() ? "set" : "none"}; LAN access: ${d.lanAccess ? "yes" : "no"}`,
+		`Auto deploy: ${d.autoDeploy.mode}; restart policy: ${d.restartPolicy}; hooks: ${hooks}; LAN access: ${d.lanAccess ? "yes" : "no"}`,
 	];
 	if (d.deployKey) lines.push(deployKeyLine(d.deployKey));
 	if (d.description) lines.push(`Description: ${d.description}`);
