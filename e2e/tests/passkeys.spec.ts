@@ -124,7 +124,7 @@ async function setInternet(
 ) {
 	await gotoApp(page, "/settings/access");
 	await page.getByLabel("Sign-in on Internet").check({ force: true });
-	await page.getByLabel("New devices on Internet").selectOption("cli");
+	await page.getByLabel("New browsers on Internet").selectOption("cli");
 	await page
 		.getByLabel("Sign in with on Internet")
 		.selectOption(rules.passkeyOnly ? "passkey" : "either");

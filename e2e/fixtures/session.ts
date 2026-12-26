@@ -72,6 +72,10 @@ export function neoCli(server: MockServer, ...args: string[]): string {
 /** The sentence a device that waits for the NUC's approval shows first (the button is the LAN's way). */
 export const PRESS_BUTTON = "Press the host's power button briefly.";
 
+/** The same wait where the owner's other devices can approve too (the home network, unless it was changed). */
+export const PRESS_OR_RUN =
+	"Or press the power button on the server, or run this there:";
+
 /**
  * Opens the app at `/` as a fresh install is opened, follows the redirect to setup, runs it with the startup
  * token, and lands on home: setup signs the owner in with the password it was given, and the first browser is a new device, so the NUC
@@ -116,7 +120,7 @@ export async function signIn(
 	await page.goto("/login");
 	await page.getByLabel("Password", { exact: true }).fill(password);
 	await page.getByRole("button", { name: "Sign in" }).click();
-	await expect(page.getByText(PRESS_BUTTON)).toBeVisible();
+	await expect(page.getByText(PRESS_OR_RUN)).toBeVisible();
 	await approveNewDevice(server, { button: true });
 	await expect(page).toHaveURL(/\/home$/);
 }

@@ -7,6 +7,7 @@ import {
 	neoCli,
 	PASSWORD,
 	PRESS_BUTTON,
+	PRESS_OR_RUN,
 	signIn,
 } from "../fixtures/session.ts";
 import { totpCode } from "../fixtures/totp.ts";
@@ -66,8 +67,7 @@ test.describe("on the LAN", () => {
 		await second.getByLabel("Password", { exact: true }).fill(PASSWORD);
 		await second.getByRole("button", { name: "Sign in" }).click();
 		// The wait says which button, and how long it takes.
-		await expect(second.getByText(PRESS_BUTTON)).toBeVisible();
-		await expect(second.getByText(RUN_CLI)).toBeVisible();
+		await expect(second.getByText(PRESS_OR_RUN)).toBeVisible();
 		// five minutes where the owner's devices can approve too
 		await expect(second.getByTestId("approval-countdown")).toHaveText(
 			/^[0-4]:\d\d$/,
@@ -128,7 +128,7 @@ test.describe("on the LAN", () => {
 		// The device is revoked: signing in is a new device, which waits for the button.
 		await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
 		await page.getByRole("button", { name: "Sign in" }).click();
-		await expect(page.getByText(PRESS_BUTTON)).toBeVisible();
+		await expect(page.getByText(PRESS_OR_RUN)).toBeVisible();
 	});
 });
 
@@ -190,7 +190,7 @@ test.describe("from Tailscale", () => {
 		const secret = await enrollTwoFactor(page);
 		// Tailscale takes no new devices any more.
 		await gotoApp(page, "/settings/access");
-		await page.getByLabel("New devices on Tailscale").selectOption("none");
+		await page.getByLabel("New browsers on Tailscale").selectOption("none");
 		await page.getByRole("button", { name: "Save" }).click();
 		const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
 		await confirm.getByLabel("Password").fill(PASSWORD);

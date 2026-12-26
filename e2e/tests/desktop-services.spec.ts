@@ -14,7 +14,7 @@ import {
 	approveNewDevice,
 	firstRunSetupWithNames,
 	PASSWORD,
-	PRESS_BUTTON,
+	PRESS_OR_RUN,
 } from "../fixtures/session.ts";
 
 // Service windows and the Browser app on the mock host (spec 5.6, 5.7, 9.6). There is no real Caddy here: the route is a
@@ -248,7 +248,7 @@ test("opened under another address than neod's own name, the window says why and
 	await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
 	await page.getByRole("button", { name: "Sign in" }).click();
 	// 127.0.0.1 is another site, so another browser for the NUC: it waits for its approval.
-	await expect(page.getByText(PRESS_BUTTON)).toBeVisible();
+	await expect(page.getByText(PRESS_OR_RUN)).toBeVisible();
 	await approveNewDevice(server, { button: true });
 	await expect(page).toHaveURL(/\/home$/);
 	await page.goto(`${server.baseURL}/desktop`);
