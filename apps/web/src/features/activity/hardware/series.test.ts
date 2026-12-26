@@ -157,3 +157,28 @@ describe("integrateKwh", () => {
 		expect(integrateKwh([{ at: 1, value: 5 }])).toBeNull();
 	});
 });
+
+describe("liveSeries and the processor's temperature", () => {
+	const names = (temps: { name: string; celsius: number }[]) =>
+		liveSeries([
+			reading(0, {
+				temps: temps.map((t) => ({ ...t, highCelsius: null })),
+			}),
+		]).find((l) => l.name === "cpu.temp.tctl")?.points[0]?.value;
+
+	it("is Tctl on AMD and the package sensor on Intel", () => {
+		expect(
+			names([
+				{ name: "coretemp Package id 0", celsius: 61 },
+				{ name: "Tctl", celsius: 55 },
+			]),
+		).toBe(55);
+		expect(
+			names([
+				{ name: "coretemp Core 0", celsius: 70 },
+				{ name: "coretemp Package id 0", celsius: 61 },
+			]),
+		).toBe(61);
+		expect(names([{ name: "coretemp Core 0", celsius: 70 }])).toBeUndefined();
+	});
+});

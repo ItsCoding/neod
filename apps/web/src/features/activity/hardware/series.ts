@@ -1,4 +1,9 @@
-import type { HardwareLive, HardwarePoint, HardwareSeries } from "@neo/shared";
+import {
+	type HardwareLive,
+	type HardwarePoint,
+	type HardwareSeries,
+	processorTemp,
+} from "@neo/shared";
 
 /** The server answers at most this many series per call (`HardwareSeriesInput`). */
 export const SERIES_PER_CALL = 32;
@@ -29,8 +34,7 @@ export function liveSeries(readings: readonly HardwareLive[]): HardwareSeries {
 			line.push({ at: r.at, value });
 			lines.set(name, line);
 		};
-		const tctl = r.temps.find((t) => t.name === "Tctl");
-		put("cpu.temp.tctl", tctl?.celsius);
+		put("cpu.temp.tctl", processorTemp(r.temps)?.celsius);
 		put("power.package.w", r.power.packageW);
 		put("power.core.w", r.power.coreW);
 		if (r.gpu) {

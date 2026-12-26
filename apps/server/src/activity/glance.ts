@@ -1,13 +1,11 @@
-import type {
-	ActivityGlanceValues,
-	ActivitySnapshot,
-	HardwareLive,
+import {
+	type ActivityGlanceValues,
+	type ActivitySnapshot,
+	type HardwareLive,
+	processorTemp,
 } from "@neo/shared";
 
 // The few numbers Home shows of a computer, out of the newest round there already is: nothing is read for them.
-
-/** The processor's sensor by the names of `HardwareLive.temps`: AMD's `Tctl`, else Intel's package sensor. */
-const PROCESSOR_TEMPS = ["Tctl", "coretemp Package id 0"];
 
 /** Null before there is a round with the computer's own row. */
 export function glanceValues(
@@ -30,9 +28,7 @@ export function glanceValues(
 			totalBytes: row.totalBytes,
 		};
 	}
-	const temp = PROCESSOR_TEMPS.map((name) =>
-		hardware?.temps.find((t) => t.name === name),
-	).find((t) => t !== undefined);
+	const temp = processorTemp(hardware?.temps ?? []);
 	return {
 		at: snapshot.at,
 		cpuPct: host.cpuPct,

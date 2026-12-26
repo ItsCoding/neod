@@ -1,3 +1,4 @@
+import { processorTemp } from "@neo/shared";
 import { celsius, watts } from "./format";
 import { useHardwareLive } from "./useHardware";
 
@@ -5,15 +6,15 @@ import { useHardwareLive } from "./useHardware";
 export function HardwareTiles() {
 	const { latest } = useHardwareLive();
 	if (!latest) return null;
-	const tctl = latest.temps.find((t) => t.name === "Tctl");
+	const temp = processorTemp(latest.temps);
 	const power = latest.power.packageW;
 	return (
 		<>
-			{tctl ? (
+			{temp ? (
 				<div className="act-tile card">
 					<span>CPU temperature</span>
-					<b>{celsius(tctl.celsius)}</b>
-					<em>package (Tctl)</em>
+					<b>{celsius(temp.celsius)}</b>
+					<em>{temp.name === "Tctl" ? "package (Tctl)" : "package"}</em>
 				</div>
 			) : null}
 			{power !== null ? (

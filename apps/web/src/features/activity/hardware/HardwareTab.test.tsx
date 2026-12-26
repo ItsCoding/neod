@@ -840,3 +840,24 @@ describe("accessibility and themes", () => {
 		expect(hardwareCss).toMatch(/\.hw-stats[\s\S]*repeat\(2,/);
 	});
 });
+
+describe("an Intel processor", () => {
+	const intel = {
+		temps: [
+			{ name: "coretemp Core 0", celsius: 71, highCelsius: 100 },
+			{ name: "coretemp Package id 0", celsius: 64, highCelsius: 100 },
+		],
+	};
+
+	it("shows its package temperature, without the sentence about AMD's one sensor", async () => {
+		mount();
+		await feed(intel);
+		const box = (
+			await screen.findByRole("heading", { name: "Package temperature" })
+		).closest(".act-chart") as HTMLElement;
+		expect(within(box).getByText("64 °C")).toBeTruthy();
+		expect(box.textContent).toContain("Warning level 100 °C");
+		expect(box.textContent).not.toContain("Tctl");
+		expect(screen.queryByText("Package temperature (Tctl)")).toBeNull();
+	});
+});

@@ -1123,3 +1123,45 @@ describe("failures", () => {
 		).toMatchObject({ pstateMode: null, threadCount: 0, sources: {} });
 	});
 });
+
+describe("the processor's temperature series", () => {
+	const saved = async (temps: RawHardware["temps"]) => {
+		const c = new HardwareCollector({
+			hardware: driver([reading(0, { temps })]),
+		});
+		return (await c.round()).values.get("cpu.temp.tctl");
+	};
+
+	test("is Tctl on AMD, whatever else there is", async () => {
+		expect(
+			await saved([
+				{
+					chip: "coretemp",
+					label: "Package id 0",
+					celsius: 61,
+					highCelsius: null,
+				},
+				{ chip: "k10temp", label: "Tctl", celsius: 55, highCelsius: null },
+			]),
+		).toBe(55);
+	});
+
+	test("is the package sensor on Intel, and nothing where there is neither", async () => {
+		expect(
+			await saved([
+				{ chip: "coretemp", label: "Core 0", celsius: 70, highCelsius: 100 },
+				{
+					chip: "coretemp",
+					label: "Package id 0",
+					celsius: 61,
+					highCelsius: 100,
+				},
+			]),
+		).toBe(61);
+		expect(
+			await saved([
+				{ chip: "coretemp", label: "Core 0", celsius: 70, highCelsius: 100 },
+			]),
+		).toBeUndefined();
+	});
+});

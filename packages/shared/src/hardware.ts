@@ -85,6 +85,16 @@ export const HardwareTemp = z.object({
 });
 export type HardwareTemp = z.infer<typeof HardwareTemp>;
 
+/** The processor's sensor by the names of `HardwareLive.temps`: AMD's `Tctl`, else Intel's package sensor. */
+const PROCESSOR_TEMPS = ["Tctl", "coretemp Package id 0"];
+
+export const processorTemp = <T extends { name: string }>(
+	temps: readonly T[],
+): T | undefined =>
+	PROCESSOR_TEMPS.map((name) => temps.find((t) => t.name === name)).find(
+		(t) => t !== undefined,
+	);
+
 export const HardwareGpu = z.object({
 	busyPct: Num,
 	mhz: Num,

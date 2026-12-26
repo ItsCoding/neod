@@ -11,6 +11,7 @@ import {
 	NeoError,
 	POWER_UNREADABLE_MESSAGE,
 	type PowerReadResult,
+	processorTemp,
 } from "@neo/shared";
 
 // The Hardware tab's collector: turns the driver's cumulative counters and the helper's RAPL energy into rates, one reading
@@ -164,10 +165,8 @@ export class HardwareCollector {
 			celsius: t.celsius,
 			highCelsius: t.highCelsius,
 		}));
-		const tctl = raw.temps.find(
-			(t) => t.chip === "k10temp" && t.label === "Tctl",
-		);
-		put("cpu.temp.tctl", tctl?.celsius);
+		// the series keeps the name of AMD's sensor; on Intel it holds the package sensor
+		put("cpu.temp.tctl", processorTemp(temps)?.celsius);
 
 		// ---- power ----
 		const watts = power.watts;

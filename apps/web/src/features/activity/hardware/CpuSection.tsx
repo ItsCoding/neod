@@ -1,7 +1,8 @@
-import type { HardwareLive, HardwareThread } from "@neo/shared";
+import { type HardwareThread, processorTemp } from "@neo/shared";
 import { useState } from "react";
 import { Kv } from "@/components/ui/kv";
 import { UsageBar } from "@/components/ui/usage-bar";
+import { useShownBox } from "../box-context";
 import { celsius, mhz, pct } from "./format";
 import { HwChart, type HwLine } from "./HwChart";
 import {
@@ -69,10 +70,6 @@ function ThreadTile({
 	);
 }
 
-function tctlOf(live: HardwareLive | null) {
-	return live?.temps.find((t) => t.name === "Tctl") ?? null;
-}
-
 /**
  * CPU: the threads grouped by core with usage and clock, charts for the average and the threads you tick, how deep the CPU
  * sleeps, the one package temperature with its warning level, and the power profile. Why there is no per-core temperature
@@ -85,6 +82,7 @@ export function CpuSection({
 	range,
 	timeZone,
 }: SectionProps) {
+	const box = useShownBox()?.name;
 	const [picked, setPicked] = useState<number[]>([]);
 	const threads = live?.threads ?? [];
 	const ids = threads.map((t) => t.id);
@@ -120,8 +118,10 @@ export function CpuSection({
 		];
 	};
 
-	const tctl = tctlOf(live);
-	const warning = tctl?.highCelsius ?? ASSUMED_WARNING_C;
+	const temp = processorTemp(live?.temps ?? []) ?? null;
+	// AMD's one sensor is named; an Intel package sensor is just that
+	const amd = temp?.name === "Tctl";
+	const warning = temp?.highCelsius ?? ASSUMED_WARNING_C;
 	const chart = { range, timeZone } as const;
 	const toggle = (id: number, on: boolean) =>
 		setPicked((p) =>
@@ -207,17 +207,19 @@ export function CpuSection({
 								</>
 							)}
 						</ChartBox>
-						<ChartBox title="Package temperature (Tctl)">
+						<ChartBox
+							title={amd ? "Package temperature (Tctl)" : "Package temperature"}
+						>
 							{tempReason ? (
 								<p className="dim hw-reason">{tempReason}</p>
-							) : tctl ? (
+							) : temp ? (
 								<>
 									<HwChart
 										{...chart}
 										title="Package temperature"
 										lines={[
 											{
-												label: "Tctl",
+												label: amd ? "Tctl" : "Package",
 												points: data.points("cpu.temp.tctl"),
 											},
 										]}
@@ -231,27 +233,30 @@ export function CpuSection({
 											Now{" "}
 											<b
 												className={
-													tctl.celsius >= warning ? "is-hot" : undefined
+													temp.celsius >= warning ? "is-hot" : undefined
 												}
 											>
-												{celsius(tctl.celsius)}
+												{celsius(temp.celsius)}
 											</b>
 										</span>
 										<span className="dim">
 											Warning level {celsius(warning)}
-											{tctl.highCelsius === null
+											{temp.highCelsius === null
 												? " (assumed: this sensor reports no limit)"
 												: " (the sensor's own limit)"}
 										</span>
 									</p>
-									<p className="dim hw-hint">
-										This CPU reports one package temperature (Tctl) and no
-										per-core value, so there is no temperature per core to show.
-									</p>
+									{amd ? (
+										<p className="dim hw-hint">
+											This CPU reports one package temperature (Tctl) and no
+											per-core value, so there is no temperature per core to
+											show.
+										</p>
+									) : null}
 								</>
 							) : (
 								<p className="dim hw-reason">
-									This host reports no CPU package temperature.
+									{box ?? "This host"} reports no CPU package temperature.
 								</p>
 							)}
 						</ChartBox>
