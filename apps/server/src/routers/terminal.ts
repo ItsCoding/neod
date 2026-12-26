@@ -406,7 +406,8 @@ export const terminalRouter = router({
 			),
 		quickStarts: router({
 			add: quickStartProcedure
-				.input(QuickStart)
+				// the mark is the server's to set
+				.input(QuickStart.omit({ withheld: true }))
 				.output(TerminalSettings)
 				.mutation(({ ctx, input }) =>
 					forCaller(

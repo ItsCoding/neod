@@ -8,9 +8,11 @@ import {
 	ImageProjectUpdateInput,
 	NeoError,
 	UseAsLatestInput,
+	WITHHELD,
 } from "@neo/shared";
 import { z } from "zod";
 import { mayReadSecrets } from "../access/enforce.js";
+import { refuseWithheld } from "../access/withheld.js";
 import type { Context } from "../context.js";
 import type { ImageProjectService } from "../docker/image-projects/service.js";
 import { authedProcedure, router } from "../trpc.js";
@@ -33,7 +35,7 @@ function withoutArgValues(project: ImageProject): ImageProject {
 	return {
 		...project,
 		withheld: true,
-		buildArgs: Object.fromEntries(names.map((name) => [name, ""])),
+		buildArgs: Object.fromEntries(names.map((name) => [name, WITHHELD])),
 	};
 }
 
@@ -106,6 +108,7 @@ export const imageProjectsRouter = router({
 		.input(ImageProjectUpdateInput)
 		.output(ImageProject)
 		.mutation(async ({ ctx, input }) => {
+			refuseWithheld(Object.entries(input.buildArgs));
 			const project = await imageProjectsOf(ctx).update(input.name, {
 				dockerfile: input.dockerfile,
 				buildArgs: input.buildArgs,

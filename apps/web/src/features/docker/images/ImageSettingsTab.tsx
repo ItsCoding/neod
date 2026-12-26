@@ -134,7 +134,7 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 										aria-label={`Build arg value ${at + 1}`}
 										placeholder={project.withheld ? "not shown" : "value"}
 										disabled={project.withheld}
-										value={row.value}
+										value={project.withheld ? "" : row.value}
 										onChange={(e) => change(at, { value: e.target.value })}
 									/>
 									<Button

@@ -66,9 +66,11 @@ import {
 	type StacksEvent,
 	UpdateMountInput,
 	WebhookSecretResult,
+	WITHHELD,
 } from "@neo/shared";
 import { z } from "zod";
 import { mayReadSecrets } from "../access/enforce.js";
+import { refuseWithheld } from "../access/withheld.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { onNotLive } from "../gateway/service.js";
@@ -157,7 +159,11 @@ function withoutTexts(detail: StackDetail): StackDetail {
 	return {
 		...detail,
 		withheld: true,
-		hooks: { pre: "", post: "" },
+		// that there is a hook is said, not what it runs
+		hooks: {
+			pre: detail.hooks.pre.trim() ? WITHHELD : "",
+			post: detail.hooks.post.trim() ? WITHHELD : "",
+		},
 		approval: approval && {
 			...approval,
 			details: [],
@@ -172,7 +178,7 @@ function withoutValues(summary: EnvSummary): EnvSummary {
 	return {
 		...summary,
 		vars: summary.vars.map((v) =>
-			v.value === null ? v : { ...v, value: null, withheld: true },
+			v.value === null ? v : { ...v, value: WITHHELD, withheld: true },
 		),
 	};
 }
@@ -289,6 +295,7 @@ export const stacksRouter = router({
 		.input(CreateStackInput)
 		.output(CreateStackResult)
 		.mutation(async ({ ctx, input }) => {
+			refuseWithheld(input.env.map((v) => [v.key, v.value]));
 			const result = await stacksOf(ctx).create(input);
 			// the ticks of the wizard's Review step let the first deploy of a pasted file run with root-equivalent power
 			const ticked =
@@ -449,9 +456,13 @@ export const stacksRouter = router({
 	revisions: authedProcedure
 		.input(RevisionsInput)
 		.output(z.array(Revision))
-		.query(({ ctx, input }) =>
-			stacksOf(ctx).revisions(input.name, input.limit),
-		),
+		.query(async ({ ctx, input }) => {
+			const revisions = await stacksOf(ctx).revisions(input.name, input.limit);
+			// a digest of the compose text would let what stands in it be guessed
+			return mayReadSecrets(ctx, "docker")
+				? revisions
+				: revisions.map((r) => ({ ...r, composeSha256: "" }));
+		}),
 
 	/** The deploy history of a stack, newest first; the log of an entry is `jobs.logTail` of its `jobId`. */
 	deployments: router({
@@ -496,6 +507,10 @@ export const stacksRouter = router({
 			.input(StackSettingsInput)
 			.output(StackDetail)
 			.mutation(async ({ ctx, input }) => {
+				refuseWithheld([
+					["the pre-deploy hook", input.patch.hooks?.pre],
+					["the post-deploy hook", input.patch.hooks?.post],
+				]);
 				const detail = await stacksOf(ctx).updateSettings(input);
 				auditStack(
 					ctx,
@@ -521,6 +536,7 @@ export const stacksRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
 				stacks.assertShown(input.name, input.id);
+				refuseWithheld([[input.key, input.value]]);
 				stacks.env.set(input.name, input.key, input.kind, input.value);
 				auditStack(ctx, "stack.env.set", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -541,6 +557,7 @@ export const stacksRouter = router({
 			.mutation(({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
 				stacks.assertShown(input.name, input.id);
+				refuseWithheld([["the imported text", input.text]]);
 				const result = stacks.env.import(
 					input.name,
 					input.text,

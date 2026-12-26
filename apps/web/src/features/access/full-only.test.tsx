@@ -1,5 +1,5 @@
 // What a page shows where this network may only look: one line in place of what takes full access, and no call for it.
-import { APP_IDS, type Level, type StackDetail } from "@neo/shared";
+import { APP_IDS, type Level, type StackDetail, WITHHELD } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -83,7 +83,7 @@ beforeEach(() => {
 			{
 				key: "GREETING",
 				kind: "plain",
-				value: null,
+				value: WITHHELD,
 				withheld: true,
 				origin: "neo",
 				usedBy: ["web"],
@@ -118,6 +118,8 @@ describe("an app at view", () => {
 		).toBeTruthy();
 		expect(screen.getAllByText("GREETING").length).toBeGreaterThan(0);
 		expect(screen.queryByText("(empty)")).toBeNull();
+		// the stand-in the server sends is not shown as a value
+		expect(screen.queryByText(WITHHELD)).toBeNull();
 	});
 
 	it("names the build args and keeps their values closed", () => {
@@ -127,7 +129,7 @@ describe("an app at view", () => {
 					id: "p1",
 					name: "built",
 					dockerfile: "Dockerfile",
-					buildArgs: { API_KEY: "" },
+					buildArgs: { API_KEY: WITHHELD },
 					withheld: true,
 					createdAt: 1,
 					updatedAt: 1,
@@ -143,6 +145,10 @@ describe("an app at view", () => {
 		expect(screen.getByLabelText("Build arg value 1")).toHaveProperty(
 			"disabled",
 			true,
+		);
+		expect(screen.getByLabelText("Build arg value 1")).toHaveProperty(
+			"value",
+			"",
 		);
 	});
 

@@ -58,7 +58,11 @@ export function DuplicateDialog({
 				description: `Copy of ${stack.name}`,
 				env: env.vars
 					.filter(
-						(v) => v.kind === "plain" && v.value !== null && v.origin === "neo",
+						(v) =>
+							v.kind === "plain" &&
+							!v.withheld &&
+							v.value !== null &&
+							v.origin === "neo",
 					)
 					.map((v) => ({
 						key: v.key,
