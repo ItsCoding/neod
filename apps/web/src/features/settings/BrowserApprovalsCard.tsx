@@ -10,7 +10,7 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { SectionHead } from "@/components/ui/page-header";
 import { type Column, ResponsiveTable } from "@/components/ui/table";
 import { historyKey } from "@/features/approvals/useApprovals";
-import { formatDateTime } from "@/lib/format";
+import { formatShortDateTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { errorText } from "./format";
 
@@ -43,7 +43,11 @@ const outcome = (line: BrowserApproval) => (
 );
 
 const columns: Column<BrowserApproval>[] = [
-	{ key: "when", label: "When", render: (l) => formatDateTime(l.createdAt) },
+	{
+		key: "when",
+		label: "When",
+		render: (l) => formatShortDateTime(l.createdAt),
+	},
 	{ key: "browser", label: "New browser", render: (l) => l.browser },
 	{
 		key: "network",
@@ -83,9 +87,17 @@ export function BrowserApprovalsCard() {
 					rows={history.data}
 					rowKey={(l) => l.id}
 					title={(l) => l.browser}
-					sub={(l) =>
-						`${formatDateTime(l.createdAt)}, ${network(l.network)} · ${l.answeredBy ? `By ${answeredBy(l)}` : "No one answered"}`
-					}
+					// two lines: one line is cut on a phone, and who answered is what the list is for
+					sub={(l) => (
+						<>
+							<span className="block">
+								{`${formatShortDateTime(l.createdAt)}, ${network(l.network)}`}
+							</span>
+							<span className="block">
+								{l.answeredBy ? `By ${answeredBy(l)}` : "No one answered"}
+							</span>
+						</>
+					)}
 					trail={outcome}
 					empty={
 						<Empty

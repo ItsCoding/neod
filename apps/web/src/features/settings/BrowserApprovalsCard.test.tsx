@@ -75,6 +75,23 @@ describe("browser approvals", () => {
 			for (const word of words) expect(rowOf(id), id).toContain(word);
 	});
 
+	it("gives who answered a line of its own on a phone, where a long line is cut", async () => {
+		vi.stubGlobal("matchMedia", () => ({
+			matches: false,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		}));
+		mocks.history.mockResolvedValue([
+			line("a"),
+			line("c", { outcome: "expired", answeredBy: null }),
+		]);
+		show();
+		await screen.findByText("Browser a");
+		expect(screen.getByText("By Safari on iOS")).toBeTruthy();
+		expect(screen.getByText("No one answered")).toBeTruthy();
+		vi.unstubAllGlobals();
+	});
+
 	it("says so while nothing was ever asked", async () => {
 		mocks.history.mockResolvedValue([]);
 		show();
