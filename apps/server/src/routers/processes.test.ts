@@ -1010,6 +1010,29 @@ describe("the processes of a second box", () => {
 		expect(written()).toEqual([]);
 	});
 
+	test("a read the box is removed under answers as one asked afterwards", async () => {
+		for (const ask of [
+			(context: Context) =>
+				caller(context).processes.top({ ...range, box: BOX }),
+			(context: Context) =>
+				caller(context).processes.timeline({ ...range, step: 20, box: BOX }),
+		]) {
+			const context = ctx();
+			const activity = context.services.boxActivity as unknown as {
+				processes(box: string): unknown;
+			};
+			const there = activity.processes;
+			let asked = 0;
+			// there when the read begins, removed by the time it ends
+			activity.processes = (box) => {
+				asked += 1;
+				if (asked > 1) throw new NeoError("NOT_FOUND", "There is no such box");
+				return there(box);
+			};
+			await expect(ask(context)).rejects.toMatchObject({ code: "NOT_FOUND" });
+		}
+	});
+
 	test("only the panel may ask about a box", async () => {
 		const token = {
 			session: { id: "t", ownerId: "owner-1", tokenId: "tok" },

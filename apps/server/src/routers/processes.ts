@@ -149,12 +149,17 @@ export const processesRouter = router({
 	/** Bars of the recorded history: what moved on each share and on the server's drives. No file names in it. */
 	timeline: authedProcedure
 		.input(ProcessTimelineQuery)
-		.query(({ ctx, input: { box, ...input }, signal }) => {
+		.query(async ({ ctx, input: { box, ...input }, signal }) => {
 			forPanel(ctx);
-			return historyTimeline(ctx.deps.db, input, ctx.deps.clock(), {
-				signal,
-				box: boxOf(ctx, box)?.id,
-			});
+			const found = await historyTimeline(
+				ctx.deps.db,
+				input,
+				ctx.deps.clock(),
+				{ signal, box: boxOf(ctx, box)?.id },
+			);
+			// a box removed while it was read answers as to whoever asks now: its rows were going meanwhile
+			boxOf(ctx, box);
+			return found;
 		}),
 
 	/**
@@ -166,7 +171,7 @@ export const processesRouter = router({
 	 */
 	top: authedProcedure
 		.input(ProcessHistoryQuery)
-		.query(({ ctx, input: { box, ...input }, signal }) => {
+		.query(async ({ ctx, input: { box, ...input }, signal }) => {
 			forPanel(ctx);
 			const computer = boxOf(ctx, box);
 			const span = `${new Date(input.from).toISOString()} ${new Date(input.to).toISOString()}`;
@@ -178,12 +183,18 @@ export const processesRouter = router({
 			});
 			// One per app, like the other services.
 			ctx.services.historyRuns ??= new LatestOnly();
-			return ctx.services.historyRuns.run(ctx.session.id, signal, (abort) =>
-				historyTop(ctx.deps.db, input, ctx.deps.clock(), {
-					signal: abort,
-					box: computer?.id,
-				}),
+			const found = await ctx.services.historyRuns.run(
+				ctx.session.id,
+				signal,
+				(abort) =>
+					historyTop(ctx.deps.db, input, ctx.deps.clock(), {
+						signal: abort,
+						box: computer?.id,
+					}),
 			);
+			// as above
+			boxOf(ctx, box);
+			return found;
 		}),
 
 	/**
