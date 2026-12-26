@@ -5,6 +5,8 @@ import {
 	timingSafeEqual,
 } from "node:crypto";
 import {
+	APPROVAL_BUSY,
+	APPROVAL_TOO_SOON,
 	type ApprovalState,
 	type ApproveBrowserResult,
 	atServer,
@@ -356,6 +358,14 @@ interface Challenge {
 	passkeyId?: string;
 	/** A code was tried against it: the next one is an attempt of its own. */
 	codeTried?: boolean;
+	/** What the step that made it counted, until that is taken back. */
+	counted?: Counted | undefined;
+}
+
+/** One attempt as it was counted: for the address, and for the account where the step counts there. */
+interface Counted {
+	address: string;
+	account?: SigninKey | undefined;
 }
 
 /** How a sign-in was proven, for the audit row and the approval. */
@@ -492,6 +502,35 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		limiter.reset(addressKey("password", ip, deviceId));
 		limiter.reset(addressKey("passkey", ip, deviceId));
 	};
+	/** A refusal that says nothing against the proof: neod takes no new waiting browser just now. */
+	const notYet = (error: unknown): boolean =>
+		error instanceof NeoError &&
+		(error.message === APPROVAL_BUSY || error.message === APPROVAL_TOO_SOON);
+	const takeBack = ({ address, account }: Counted): void => {
+		limiter.refund(address);
+		if (account) accountLimit.refund(account);
+	};
+	/**
+	 * What follows a right proof. Once through, the counts start again (`reset`). Refused only because nothing new may wait,
+	 * the sign-in is taken back and nothing more (`undo`): it counts against nobody, and what was counted before it stays.
+	 * Any other refusal here comes after a right proof as well, and starts the counts again.
+	 */
+	const afterProof = <T>(
+		work: () => T,
+		reset: () => void,
+		undo: () => void,
+	): T => {
+		let result: T;
+		try {
+			result = work();
+		} catch (error) {
+			if (notYet(error)) undo();
+			else reset();
+			throw error;
+		}
+		reset();
+		return result;
+	};
 	const devices = createDevices(db, now);
 
 	// `maxAgeSeconds` null: a cookie without `Max-Age` ends with the browser's window.
@@ -579,6 +618,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		network: Network,
 		t: number,
 		method: "password" | "passkey",
+		counted: Counted,
 		passkeyId?: string,
 	): string => {
 		const token = randomBytes(32).toString("base64url");
@@ -592,6 +632,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			network,
 			expiresAt: t + CHALLENGE_MS,
 			method,
+			counted,
 			...(passkeyId !== undefined && { passkeyId }),
 		});
 		return token;
@@ -1059,17 +1100,26 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				return {
 					answer: {
 						kind: "code",
-						challenge: issueChallenge(ip, network, t, "password"),
+						challenge: issueChallenge(ip, network, t, "password", {
+							address,
+							account: key,
+						}),
 					},
 					setCookies: [],
 				};
 			}
-			resetAddress(ip, device?.id);
-			accountLimit.clear(key);
-			return proven(input, rule, device, t, {
-				method: "password",
-				withCode: false,
-			});
+			return afterProof(
+				() =>
+					proven(input, rule, device, t, {
+						method: "password",
+						withCode: false,
+					}),
+				() => {
+					resetAddress(ip, device?.id);
+					accountLimit.clear(key);
+				},
+				() => takeBack({ address, account: key }),
+			);
 		},
 
 		async passkeyLoginOptions(input) {
@@ -1136,19 +1186,26 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 							network,
 							t,
 							"passkey",
+							{ address },
 							result.passkeyId,
 						),
 					},
 					setCookies: [],
 				};
 			}
-			resetAddress(ip, device?.id);
-			accountLimit.clear(signinKeyOf(network, device?.id));
-			return proven(input, rule, device, t, {
-				method: "passkey",
-				passkeyId: result.passkeyId,
-				withCode: false,
-			});
+			return afterProof(
+				() =>
+					proven(input, rule, device, t, {
+						method: "passkey",
+						passkeyId: result.passkeyId,
+						withCode: false,
+					}),
+				() => {
+					resetAddress(ip, device?.id);
+					accountLimit.clear(signinKeyOf(network, device?.id));
+				},
+				() => takeBack({ address }),
+			);
 		},
 
 		loginTotp(input) {
@@ -1172,9 +1229,12 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				entry?.method === "passkey" && !device ? PASSKEY_CODE_KEY : own;
 			// Behind a password, that step counted an attempt and the first code belongs to it. Behind a passkey nothing was
 			// counted for the account, so every code is.
+			let ownAttempt: SigninKey | undefined;
 			if (entry) {
-				if (entry.method === "passkey" || entry.codeTried)
+				if (entry.method === "passkey" || entry.codeTried) {
 					countAttempt(key, network, t);
+					ownAttempt = key;
+				}
 				entry.codeTried = true;
 			}
 			limiter.fail(address, t);
@@ -1198,19 +1258,46 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 								method: entry.method,
 								deviceName: devices.deviceNameOf(input.userAgent),
 							});
-			if (!totp.verify(code, wait)) {
+			// A right code, refused because nothing new may wait: takes back this code's attempt and, once per challenge, the
+			// one of the step before. For the account that step's attempt is the first code's, so it stays where the first was wrong.
+			const undo = () => {
+				takeBack({ address, account: ownAttempt });
+				const before = entry.counted;
+				if (!before) return;
+				entry.counted = undefined;
+				takeBack({
+					address: before.address,
+					account: ownAttempt === undefined ? before.account : undefined,
+				});
+			};
+			let right: boolean;
+			try {
+				right = totp.verify(code, wait);
+			} catch (error) {
+				if (notYet(error)) undo();
+				throw error;
+			}
+			if (!right) {
 				writeAudit(db, t, { action: "login.totp-failure", ip });
 				throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 			}
 			dropChallenge(entry);
-			resetAddress(ip, device?.id);
-			accountLimit.clear(own);
-			accountLimit.clear(key);
-			return proven(input, rule, device, t, {
-				method: entry.method,
-				...(entry.passkeyId !== undefined && { passkeyId: entry.passkeyId }),
-				withCode: entry.method === "passkey",
-			});
+			return afterProof(
+				() =>
+					proven(input, rule, device, t, {
+						method: entry.method,
+						...(entry.passkeyId !== undefined && {
+							passkeyId: entry.passkeyId,
+						}),
+						withCode: entry.method === "passkey",
+					}),
+				() => {
+					resetAddress(ip, device?.id);
+					accountLimit.clear(own);
+					accountLimit.clear(key);
+				},
+				undo,
+			);
 		},
 
 		finishApproval(input) {

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	APPROVAL_BUSY,
 	CONFIRM_CODE_NEEDED,
 	CONFIRM_MESSAGE,
 	DEVICE_UNKNOWN,
@@ -30,7 +31,14 @@ import {
 import { type Policy, readPolicy, writePolicy } from "../access/policy.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, loginRequest, owner, passkey, session } from "../db/schema.js";
+import {
+	audit,
+	loginRequest,
+	owner,
+	passkey,
+	session,
+	signinFailure,
+} from "../db/schema.js";
 import { decrypt } from "../secrets/cipher.js";
 import { createAuth, type Session } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
@@ -1172,6 +1180,53 @@ describe("Passkey only is inert while no passkey works", () => {
 				)
 			).message,
 		).toBe(NO_PASSKEY_HERE);
+	});
+});
+
+describe("a passkey sign-in refused because another browser waits", () => {
+	/** Another browser at the same address waits, so a browser neod does not know is refused after its proof. */
+	const hold = (t: T) =>
+		t.auth.devices.startApproval({
+			deviceName: "Other",
+			network: "lan",
+			ip: IP,
+			via: "button",
+			devices: true,
+			method: "password",
+		});
+
+	test("leaves what was counted before it", async () => {
+		const t = await setup();
+		const bad = () => fail(t.pkLogin({ assert: { badSignature: true } }));
+		for (let i = 0; i < 4; i++)
+			expect((await bad()).message).toBe(PASSKEY_FAILED);
+		hold(t);
+		expect((await fail(t.pkLogin())).message).toBe(APPROVAL_BUSY);
+		expect((await bad()).message).toBe(PASSKEY_FAILED);
+		expect((await bad()).message).toBe("Too many attempts, try again later");
+	});
+
+	test("counts nothing, also where a recovery code follows the passkey", async () => {
+		const t = await setup({ totp: true });
+		t.auth.passkeys.setAccount({ passwordless: false, codeWithPasskey: true });
+		const recovery = t.recovery()[0] as string;
+		hold(t);
+		for (let i = 0; i < 8; i++) {
+			const first = await t.pkLogin();
+			if (first.answer.kind !== "code") throw new Error(first.answer.kind);
+			const challenge = first.answer.challenge;
+			const refused = await fail(() =>
+				t.auth.loginTotp({
+					challenge,
+					code: recovery,
+					ip: IP,
+					network: "lan",
+					secure: false,
+				}),
+			);
+			expect(refused.message).toBe(APPROVAL_BUSY);
+		}
+		expect(t.db.select().from(signinFailure).all()).toEqual([]);
 	});
 });
 

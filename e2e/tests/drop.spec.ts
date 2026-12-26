@@ -7,6 +7,7 @@ import { appFrame, gotoApp } from "../fixtures/native.ts";
 import {
 	confirmWithPassword,
 	firstRunSetup,
+	PASSWORD,
 	signIn,
 } from "../fixtures/session.ts";
 
@@ -159,7 +160,8 @@ test("Send to puts a toast on the other device", async ({
 	});
 	try {
 		const second = await other.newPage();
-		await signIn(second, server);
+		// the first device stays in use: it is asked about the second, and closes the answer
+		await signIn(second, server, PASSWORD, { askedOn: page });
 		await openDrop(second);
 
 		const drop = appFrame(page, "drop");

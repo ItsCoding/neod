@@ -326,10 +326,11 @@ await c.frame("hello");
 auth.revoke(second.session.id);
 result.revokedClose = await c.closed;
 
-// Killing the session closes the sockets with 4410.
+// Killing the session closes the sockets with 4410, and the session leaves the list: the owner ended it.
 await registry.kill(id);
 result.killedClose = await a.closed;
-result.endedState = registry.get(id)?.state;
+result.listedAfterKill = registry.get(id) !== undefined;
+result.goneBy = registry.goneBy(id);
 await checkpoint("killed", id);
 
 await fastify.close();

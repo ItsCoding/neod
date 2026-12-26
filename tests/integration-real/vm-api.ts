@@ -1,3 +1,7 @@
+import {
+	APPROVAL_BUSY,
+	APPROVAL_TOO_SOON,
+} from "../../packages/shared/src/signin.js";
 import { type Result, run, runAsync, sh } from "./helpers.js";
 
 // A signed-in caller of the RUNNING neo.service on the dev target, for the real-host tests that go through the HTTP API
@@ -29,9 +33,22 @@ export async function waitFor<T>(
 }
 
 const NODE = "/opt/neo/node/bin/node";
-/** The code the waiting page shows, read from neod's database in place of reading the page. */
-const READ_CODE =
-	"const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/var/lib/neo/neo.db',{readOnly:true});console.log(db.prepare('select code from login_approval_mark').get()?.code??'none')";
+/**
+ * The code the waiting page shows, read from neod's database at `path` in place of reading the page: of the browsers that
+ * wait and have not run out (`login_request`), the newest one's. An earlier release keeps its one waiting browser in
+ * `login_approval_mark`; after a rollback to it the newer table is still there with nothing waiting in it. `none` when
+ * nothing waits.
+ */
+export const readCodeScript = (path: string): string =>
+	[
+		"const {DatabaseSync}=require('node:sqlite')",
+		`const db=new DatabaseSync('${path}',{readOnly:true})`,
+		"const has=(name)=>db.prepare(\"select 1 from sqlite_master where type='table' and name=?\").get(name)",
+		"const now=has('login_request')?db.prepare(\"select code from login_request where state='waiting' and code!='' and expires_at>? order by created_at desc, rowid desc limit 1\").get(Date.now()):undefined",
+		"const before=!now&&has('login_approval_mark')?db.prepare('select code from login_approval_mark').get():undefined",
+		"console.log((now??before)?.code??'none')",
+	].join(";");
+const READ_CODE = readCodeScript("/var/lib/neo/neo.db");
 const approval = (code: string) => ["neo", "device", "approve", code];
 
 /** `neo device approve` exits with this when no sign-in waits for an approval (apps/server/src/cli/exit.ts, EXIT.nothing). */
@@ -49,13 +66,17 @@ const approveError = (r: Result) =>
 		`neo device approve ${r.status === NOTHING_WAITING ? "found nothing waiting" : `failed (exit ${r.status})`}: ${r.out}${r.err}`.trim(),
 	);
 
+const pauseSync = (ms: number): void => {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+
 /**
- * What the owner does on the NUC for a device that waits for its approval: `neo device approve <code>` (root's way to run the CLI, installed
- * by the release) inside the dev target. A device the server does not know yet waits for it after the password (docs/superpowers/specs/
- * sign-in-per-network-as-built.md), and every curl login of these tests is such a device. The approval row exists as soon as
- * `auth.login` answered, but the CLI is asked for up to `timeoutSeconds` anyway: it is tried again only while it says that nothing waits
- * (exit 3) or that the database is locked, any other failure throws at once. Synchronous: it freezes the event loop of the test process, so it is not for a test that
- * hosts a proxy for a browser (use `approveWaitingDeviceAsync`).
+ * What the owner does at the server for a browser that waits for its approval: `neo device approve <code>` (root's way to run
+ * the CLI, installed by the release) inside the dev target. A browser the server does not know yet waits for it after the
+ * password (docs/browser-approval.md), and every curl login of these tests is such a browser. The waiting row exists as soon
+ * as `auth.login` answered, but the CLI is asked for up to `timeoutSeconds` anyway: it is tried again only while it says that
+ * nothing waits (exit 3) or that the database is locked, any other failure throws at once. Synchronous: it freezes the event
+ * loop of the test process, so it is not for a test that hosts a proxy for a browser (use `approveWaitingDeviceAsync`).
  */
 export function approveWaitingDevice(timeoutSeconds = 20): string {
 	const deadline = Date.now() + timeoutSeconds * 1000;
@@ -67,7 +88,7 @@ export function approveWaitingDevice(timeoutSeconds = 20): string {
 				: read;
 		if (r.status === 0) return r.out.trim();
 		if (!approveIsTransient(r) || Date.now() > deadline) throw approveError(r);
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+		pauseSync(250);
 	}
 }
 
@@ -126,15 +147,26 @@ const sendWithCurl: LoginSend = (path, body, cookie) => {
 };
 
 /**
- * Signs in from a device the server does not know, as the web app does: password, the NUC's approval (`approveWaitingDevice`), one
- * `auth.approval` call that brings the session cookie (the approval is committed when the CLI returns), and `auth.me` for the CSRF
- * token. A new device must wait for the approval (the default policy of every network these tests sign in from), so an answer with a
- * session at once fails the test; `expectApproval: false` is for a release from before sign-in per network (upgrade-from-main's
- * earlier release), which has no device approval and answers with a session at once. Plain port inside the
- * target by default; `send` and `cookieName` (`__Host-neo_session` behind Caddy) sign in through another transport, as the panel tests
- * do. Returns the cookie (`neo_session=...`), the CSRF token and the whole `Set-Cookie` value of the session cookie.
- * This is the login of the real-host tests on the plain port and behind Caddy; the Chromium test types the password into the page itself
- * and cloudflared.test.ts signs in through the tunnel (the Internet network), where the approval is not the NUC's button.
+ * What `auth.login` says while it takes no further sign-in from an address for the moment: the address has started to wait
+ * five times within a minute, or its one waiting place is still held by a sign-in before (approved and never picked up:
+ * 30 s). A browser that waits and is never answered keeps the place for minutes; that one is given up.
+ */
+const NOT_YET = [APPROVAL_TOO_SOON, APPROVAL_BUSY];
+const AGAIN_MS = 7_500;
+/** 75 s in all: longer than the minute the limit looks back. */
+const MORE_TRIES = 10;
+
+/**
+ * Signs in from a browser the server does not know, as the web app does: password, the approval with the command
+ * (`approveWaitingDevice`), one `auth.approval` call that brings the session cookie (the approval is committed when the CLI
+ * returns), and `auth.me` for the CSRF token. A new browser must wait for the approval (the default policy of every network
+ * these tests sign in from), so an answer with a session at once fails the test; `expectApproval: false` is for a release from
+ * before sign-in per network (upgrade-from-main's earlier release), which has no device approval and answers with a session
+ * at once. While neod takes no sign-in from this address (`NOT_YET`), `auth.login` is sent again, for 75 s at most.
+ * Plain port inside the target by default; `send` and `cookieName` (`__Host-neo_session` behind Caddy) sign in through another
+ * transport, as the panel tests do. Returns the cookie (`neo_session=...`), the CSRF token and the whole `Set-Cookie` value of
+ * the session cookie. This is the login of the real-host tests on the plain port and behind Caddy; the Chromium test types the
+ * password into the page itself and cloudflared.test.ts signs in through the tunnel (the Internet network).
  */
 export function loginOnTarget(
 	password: string,
@@ -142,9 +174,12 @@ export function loginOnTarget(
 		send?: LoginSend;
 		cookieName?: string;
 		expectApproval?: boolean;
+		/** How the pause before another try is made (the helper's own test counts it instead). */
+		pause?: (ms: number) => void;
 	} = {},
 ): { cookie: string; csrf: string; setCookie: string } {
 	const send = opts.send ?? sendWithCurl;
+	const pause = opts.pause ?? pauseSync;
 	const cookieName = opts.cookieName ?? "neo_session";
 	const sessionOf = (answer: { headers: string }) =>
 		new RegExp(`set-cookie: (${cookieName}=[^\\r\\n]*)`, "i").exec(
@@ -152,7 +187,15 @@ export function loginOnTarget(
 		)?.[1] ?? "";
 	const csrfOf = (text: string) =>
 		/"csrfToken":"([^"]+)"/.exec(text)?.[1] ?? "";
-	const login = send("auth.login", { password });
+	let login = send("auth.login", { password });
+	for (
+		let more = 0;
+		more < MORE_TRIES && NOT_YET.some((words) => login.text.includes(words));
+		more++
+	) {
+		pause(AGAIN_MS);
+		login = send("auth.login", { password });
+	}
 	const direct = sessionOf(login);
 	if (direct) {
 		if (opts.expectApproval !== false)

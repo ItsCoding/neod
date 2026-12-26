@@ -44,7 +44,13 @@ import { targetsKey } from "./NewSessionDialog";
 import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
 import { Workspace } from "./Workspace";
-import { moveTab, readTerminalWindows, updateTerminalWindows } from "./windows";
+import {
+	MAIN_WINDOW,
+	moveTab,
+	readTerminalWindows,
+	removeTab,
+	updateTerminalWindows,
+} from "./windows";
 import type { Scheme, XtermOptions } from "./xterm";
 
 const mocks = vi.hoisted(() => ({
@@ -2225,6 +2231,136 @@ describe("connection loss", () => {
 		expect(screen.queryByText("Session ended")).toBeNull();
 		// the owner did it: nothing to tell them, and above all not "was ended"
 		expect(screen.queryByText(/was ended|no longer in the list/)).toBeNull();
+	});
+
+	// Whatever arrives first and however late: a window that shows an ended session the owner removed closes it.
+	describe("an ended session the owner removed, in any order", () => {
+		const logs = session({ id: OTHER, name: "logs", controller: null });
+		const ended = session({ id: ID, name: "build", state: "ended" });
+		const push = (list: TerminalSession[]) =>
+			act(() => {
+				lastQueryClient?.setQueryData(sessionsKey, list);
+			});
+		/** Another page of this browser, or this window's title bar, takes the tab out of the stored list. */
+		const dropTab = () =>
+			act(() => {
+				updateTerminalWindows((lists) => removeTab(lists, MAIN_WINDOW, ID));
+			});
+		const settle = () => act(() => new Promise((done) => setTimeout(done, 30)));
+		const removed = { why: TERMINAL_GONE.removed };
+		function later<T>() {
+			let resolve: (value: T) => void = () => {};
+			const promise = new Promise<T>((done) => {
+				resolve = done;
+			});
+			return { promise, resolve };
+		}
+		const at = (router: ReturnType<typeof renderWorkspace>, path: string) =>
+			waitFor(() => expect(router.state.location.pathname).toBe(path), {
+				timeout: 4000,
+			});
+		async function shown() {
+			localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER, ID]));
+			const router = renderWorkspace();
+			const socket = await live();
+			act(() => socket.serverClose(4410, "session ended"));
+			push([logs, ended]);
+			await screen.findByText("Session ended");
+			return router;
+		}
+
+		it("the tab leaves the stored list before neod has answered", async () => {
+			const router = await shown();
+			const answer = later<{ why: string }>();
+			mocks.gone.mockReturnValue(answer.promise);
+			push([logs]);
+			// the page has seen that the row is gone and has asked; only then does the other page drop the tab
+			await waitFor(() => expect(mocks.gone).toHaveBeenCalled());
+			dropTab();
+			await act(async () => answer.resolve(removed));
+			await at(router, `/terminal/${OTHER}`);
+		});
+
+		it("the tab leaves the stored list before this page has the new list", async () => {
+			const router = await shown();
+			mocks.gone.mockResolvedValue(removed);
+			dropTab();
+			push([logs]);
+			await at(router, `/terminal/${OTHER}`);
+		});
+
+		it("the question fails once, as over a bad line", async () => {
+			const router = await shown();
+			mocks.gone
+				.mockRejectedValueOnce(new Error("fetch failed"))
+				.mockResolvedValue(removed);
+			push([logs]);
+			await at(router, `/terminal/${OTHER}`);
+		});
+
+		/** A list that could not be read: the socket does not wait for it, and the first one comes later. */
+		const listFails = () =>
+			mocks.list.mockRejectedValue(new Error("fetch failed"));
+
+		it("the list arrives for the first time after the row is gone", async () => {
+			listFails();
+			mocks.gone.mockResolvedValue(removed);
+			const router = renderWorkspace();
+			const socket = await socketOf();
+			act(() => socket.serverClose(4410, "session ended"));
+			push([logs]);
+			await at(router, "/terminal/sessions");
+		});
+
+		it("the socket had let go before the session ended", async () => {
+			localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER, ID]));
+			const router = renderWorkspace();
+			const socket = await live();
+			act(() => socket.serverClose(4408, "detached"));
+			push([logs, ended]);
+			await settle();
+			mocks.gone.mockResolvedValue(removed);
+			push([logs]);
+			await at(router, `/terminal/${OTHER}`);
+		});
+
+		it("the page's own reconnect finds the row gone before any list had it", async () => {
+			listFails();
+			const router = renderWorkspace();
+			const socket = await live();
+			act(() => socket.serverClose(1006));
+			await waitFor(() => expect(FakeWebSocket.last).not.toBe(socket), {
+				timeout: 4000,
+			});
+			act(() => {
+				FakeWebSocket.last.open();
+				FakeWebSocket.last.serverClose(4404, TERMINAL_GONE.removed);
+			});
+			push([logs]);
+			await at(router, "/terminal/sessions");
+		});
+
+		it("never one that went after its day, also when no list ever had it", async () => {
+			listFails();
+			const router = renderWorkspace();
+			const socket = await socketOf();
+			act(() => socket.serverClose(4410, "session ended"));
+			push([logs]);
+			await waitFor(() => expect(mocks.gone).toHaveBeenCalled());
+			await settle();
+			expect(router.state.location.pathname).toBe("/");
+			expect(screen.getByText("Session ended")).toBeTruthy();
+		});
+
+		it("never a running one, also when the list does not hold it", async () => {
+			mocks.list.mockResolvedValue([logs]);
+			mocks.gone.mockResolvedValue(removed);
+			const router = renderWorkspace();
+			await live();
+			await settle();
+			expect(router.state.location.pathname).toBe("/");
+			expect(mocks.gone).not.toHaveBeenCalled();
+		});
 	});
 
 	it("asks nothing about Claude Code over a connection a shell is refused on", async () => {
