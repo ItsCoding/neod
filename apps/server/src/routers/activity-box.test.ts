@@ -419,20 +419,31 @@ describe("activity with a second box", () => {
 			expect(list[1]?.update).toEqual({ step: "failed", message: text });
 	});
 
-	test("removing a box ends what was following it", async () => {
+	// A session looks at three process lists at most: of whichever computers, together.
+	test("one limit of open process lists holds for both computers together", async () => {
 		const h = await setup();
 		await heard(h);
 		const ws = await socket(h);
-		ws.subscribe(1, "activity.live", { box: BOX });
-		ws.subscribe(2, "activity.hardware.live", { box: BOX });
-		ws.subscribe(3, "processes.overview", { view: "processes", box: BOX });
+		const list = { view: "processes" };
+		ws.subscribe(1, "processes.overview", list);
+		ws.subscribe(2, "processes.overview", list);
+		ws.subscribe(3, "processes.overview", { ...list, box: BOX });
 		await vi.waitFor(
 			() => {
 				for (const id of [1, 2, 3]) expect(ws.of(id).length).toBeGreaterThan(0);
 			},
 			{ timeout: 10_000 },
 		);
-		// removing a box asks for the password again
+		ws.subscribe(4, "processes.overview", { ...list, box: BOX });
+		await vi.waitFor(() =>
+			expect(ws.ended(4)).toBe(
+				"UNAVAILABLE: Too many process lists are open. Close one and try again.",
+			),
+		);
+	}, 20_000);
+
+	/** Removes the box as the panel does: it asks for the password again. */
+	async function removeBox(h: Harness) {
 		const session = h.auth.validate(h.cookie, "lan");
 		if (!session) throw new Error("no session");
 		await h.auth.confirm(session, PASSWORD, undefined, "10.0.0.5");
@@ -448,6 +459,38 @@ describe("activity with a second box", () => {
 			payload: JSON.stringify({ id: BOX, forget: true }),
 		});
 		expect(res.statusCode, res.body).toBe(200);
+	}
+
+	// Without Activity no service of the boxes is there to remove what was saved while it was on.
+	test("a removed box's rows go also while Activity is switched off", async () => {
+		const h = await setup({ features: ["home", "settings"] });
+		h.db.$client.exec(
+			`insert into activity_box_sample (box, ts, tier, kind, key) values ('${BOX}', ${Date.now()}, 'm1', 'host', 'host')`,
+		);
+		const rows = () =>
+			h.db.$client
+				.prepare("select count(*) from activity_box_sample")
+				.pluck()
+				.get();
+		expect(rows()).toBe(1);
+		await removeBox(h);
+		await vi.waitFor(() => expect(rows()).toBe(0));
+	}, 20_000);
+
+	test("removing a box ends what was following it", async () => {
+		const h = await setup();
+		await heard(h);
+		const ws = await socket(h);
+		ws.subscribe(1, "activity.live", { box: BOX });
+		ws.subscribe(2, "activity.hardware.live", { box: BOX });
+		ws.subscribe(3, "processes.overview", { view: "processes", box: BOX });
+		await vi.waitFor(
+			() => {
+				for (const id of [1, 2, 3]) expect(ws.of(id).length).toBeGreaterThan(0);
+			},
+			{ timeout: 10_000 },
+		);
+		await removeBox(h);
 		await vi.waitFor(() => {
 			for (const id of [1, 2, 3])
 				expect(ws.ended(id)).toBe("NOT_FOUND: There is no such box");
