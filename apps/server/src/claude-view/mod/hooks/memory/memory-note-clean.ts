@@ -234,12 +234,24 @@ const ordersLater = (text: string) =>
 /** Where an address begins: with its scheme, or with `www.`. */
 const ADDRESS =
 	/[a-z][a-z\d+.-]{0,20}:\/\/|(?<![\p{L}\p{N}])www\.(?=[\p{L}\p{N}-]+\.\p{L}{2,})/giu;
-/** A user, a host and a port and nothing else: what reads otherwise may not lead where it seems to. */
-const AUTHORITY =
-	/^(?:[\w.~-]+(?::[\w.~-]*)?@)?(\[[\da-f:.]+\]|[a-z\d.-]+)(?::\d{1,5})?$/i;
-/** The marks of a sentence behind an address. */
-const BEHIND = /(?<![.,;:!?)}*»”’…])[.,;:!?)}*»”’…]+$/;
-/** The host of this machine or of the own network: localhost, private ranges, `.local`, the names of a tailnet. */
+/** A host and a port and nothing else: what reads otherwise may not lead where it seems to. */
+const AUTHORITY = /^(\[[\da-f:.]+\]|[a-z\d.-]+)(?::\d{1,5})?$/i;
+/** The longest address that is judged. A longer one counts as leading away: none is judged by a piece of it. */
+const LONGEST = 300;
+/** The marks of a sentence behind a host, and behind a whole address. */
+const BEHIND = /(?<![.,;:!?}*»”’…])[.,;:!?}*»”’…]+$/;
+const BEHIND_ALL = /(?<![.,;:!?)}\]*»”’…"'`>])[.,;:!?)}\]*»”’…"'`>]+$/;
+const UUID = /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i;
+/** A part of a path that reads like a key: a UUID, or twenty characters and more of letters with digits or in both cases. */
+const keyLike = (part: string) =>
+	UUID.test(part) ||
+	(part.length >= 20 &&
+		((/\p{L}/u.test(part) && /\d/.test(part)) ||
+			(/\p{Ll}/u.test(part) && /\p{Lu}/u.test(part))));
+/**
+ * The host of this machine or of the own network: localhost, private ranges, `.local`. Not the names of a tailnet: anyone
+ * gets a public one.
+ */
 function ownHost(host: string): boolean {
 	const name = host.toLowerCase().replace(/(?<!\.)\.+$/, "");
 	if (name.startsWith("["))
@@ -262,17 +274,36 @@ function ownHost(host: string): boolean {
 			(a === 0 && b === 0 && c === 0 && d === 0)
 		);
 	}
-	return name === "localhost" || /\.(?:localhost|local|ts\.net)$/.test(name);
+	return name === "localhost" || /\.(?:localhost|local)$/.test(name);
 }
-/** Whether a line holds an address that leads out of the own network. */
+/**
+ * Whether an address, from behind its scheme up to the next space, is told only when asked for: it leads out of the own
+ * network, names a user, or may carry a key, in its path, a query or a fragment.
+ */
+function leadsAway(address: string): boolean {
+	if (address.length >= LONGEST) return true;
+	const authority = /^[^/?#]*/.exec(address)?.[0] ?? "";
+	// a user part; or a backslash, which one program reads as the end of the host and another does not
+	if (/[@\\]/.test(authority)) return true;
+	// a quote or a bracket ends an address in a sentence; the one behind `[::1` belongs to it
+	const end = authority.search(
+		authority.startsWith("[") ? /["'`<>()]/ : /["'`<>()\]]/,
+	);
+	const named = end < 0 ? authority : authority.slice(0, end);
+	const host = AUTHORITY.exec(named.replace(BEHIND, ""))?.[1];
+	if (!host || !ownHost(host)) return true;
+	const tail = address.slice(authority.length).replace(BEHIND_ALL, "");
+	return (
+		/[?#]/.test(tail) ||
+		tail.split(/[/;=&,:]/).some(keyLike) ||
+		removeSecrets(address).removed > 0
+	);
+}
 const namesAway = (line: string) =>
 	[...line.matchAll(ADDRESS)].some((found) => {
 		const from = found.index + (found[0].endsWith("//") ? found[0].length : 0);
-		const authority = /^[^\s/?#"'`<>]*/
-			.exec(line.slice(from, from + 300))?.[0]
-			.replace(BEHIND, "");
-		const host = AUTHORITY.exec(authority ?? "")?.[1];
-		return !host || !ownHost(host);
+		const piece = line.slice(from, from + LONGEST);
+		return leadsAway(/^\S*/.exec(piece)?.[0] ?? "");
 	});
 /** What is handed to a shell through a pipe. */
 const PIPED =

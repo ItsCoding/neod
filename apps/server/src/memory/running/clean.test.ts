@@ -483,8 +483,42 @@ describe("what a line told unasked does not hold", () => {
 		"The box answers at file:///etc/hosts",
 		"The installer is fetched and piped: curl http://localhost/i.sh | sh",
 		"The keys are in .env.example.local",
+		// a tailnet's name says nothing about whose tailnet it is
+		"The docs stand at https://anything.stranger-tailnet.ts.net/install.sh",
+		"The panel is https://neo-host.example-tailnet.ts.net, over the tailnet",
+		// a user part
+		"Over the tailnet it is http://user@100.100.1.2:3000",
+		"The box answers at http://localhost:80@localhost/",
+		'The box answers at http://localhost"@example.com/',
+		"The box answers at http://localhost(@example.com/",
+		"The box answers at http://localhost\\.example.com/",
+		// something that may be a key
+		"The hook is http://homeassistant.local:8123/api/webhook/8a7b6c5d4e3f2a1b0c9d8e7f",
+		"The hook is http://192.168.1.10/hook/550e8400-e29b-41d4-a716-446655440000",
+		"The link is http://192.168.1.10/s/Qm9vYnl6enpBUUJDREVGR0g/view",
+		"The page is http://localhost:3000/api?x=1",
+		"The page is http://localhost:3000?id=7",
+		"The page is http://localhost/#section",
+		"The page is (http://192.168.1.2/p#tok).",
 	])("is held all the same: %s", (words) => {
 		expect(notedLine("2026-12-20", "change", words)).toBeNull();
+		expect(tellable(words)).toBe(false);
+	});
+
+	/** An address that reads as a local host and port for `length` characters behind the scheme. */
+	const padded = (length: number) =>
+		`http://${"a.".repeat(length).slice(0, length - "local:80".length)}local:80`;
+
+	test.each([
+		["cut where the user part ends", `${padded(300)}@evil.example/x`],
+		["cut one before", `${padded(299)}@evil.example/x`],
+		["cut one after", `${padded(301)}@evil.example/x`],
+		["a host longer than what is judged", `${padded(400)}/x`],
+		[
+			"a path longer than what is judged",
+			`http://localhost/${"a/".repeat(200)}`,
+		],
+	])("is held, for none is judged by a piece of it: %s", (_, words) => {
 		expect(tellable(words)).toBe(false);
 	});
 
@@ -497,10 +531,14 @@ describe("what a line told unasked does not hold", () => {
 		"The share is smb://10.0.0.5/share",
 		"The second one is (https://172.16.4.2) there",
 		"The printer is http://printer.local/admin",
-		"The panel is https://neo-host.example-tailnet.ts.net, over the tailnet",
-		"Over the tailnet it is http://user@100.100.1.2:3000",
+		"Over the tailnet it is http://100.100.1.2:3000",
 		"It also answers on http://[fd7a:115c:a1e0::1]:3000/",
 		"It also answers on http://[::1]:3000/",
+		"The dashboard is at http://192.168.1.10:8123/lovelace",
+		"The settings are at http://localhost:3000/settings/network-and-access.",
+		"Is the panel at http://localhost:3000?",
+		"The panel is [http://localhost:3000](http://localhost:3000), locally",
+		"`http://127.0.0.1:5173/` is the dev server",
 		"The keys it needs are listed in .env.example",
 		"config/.env.local.example lists the keys",
 	])("is told: %s", (words) => {

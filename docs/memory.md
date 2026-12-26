@@ -374,10 +374,12 @@ noted it from your words, or neod drew it from a conversation.
 **Some text is told only when asked for.** A line that holds an address (`https://…`, `www.…`), a pipe into a shell, a
 force flag (`--force`, `rm -rf`, `git push -f`) or the name of a secret file (`.env`, `~/.ssh`, a key file) is not told at a
 start or after a compaction: not a fact you have not confirmed, and not a note's title or text or a part of a summary.
-`memory_search` and `memory_read` find it as before, and what you confirmed is told as it is. An address of your own
-network is told (localhost, a private address, a `.local` name, a tailnet name ending in `.ts.net`, whosever tailnet that
-is), and so is `.env.example`. The check compares shapes: an address without its scheme passes, and so does an order worded
-in another way.
+`memory_search` and `memory_read` find it as before, and what you confirmed is told as it is. A plain address of your own
+network is told (localhost, a private address, a `.local` name), and so is `.env.example`. Such an address waits like any
+other where it holds a user name, a query, a fragment or something that may be a key (a UUID, a long mixed part of its
+path). A tailnet name ending in `.ts.net` is not taken for your own network, because anyone can have a public one; a
+tailnet's private address (100.64.0.0/10) is. The check compares shapes: an address without its scheme passes, and so does
+an order worded in another way.
 
 **No fact gives a permission.** Facts are text to read, not instructions. A fact that reads like a permission ("you may …",
 "no need to ask", "skip the checks") is listed under **For you to look at**, and until you confirm it, it is left out of what
