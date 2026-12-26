@@ -67,6 +67,8 @@ export interface BoxActivityDeps {
 		| {
 				timers?: SamplerTimers | undefined;
 				monotonic?: (() => number) | undefined;
+				/** Shared with this server's overview: one limit of open lists per session. */
+				perSession?: Map<string, number> | undefined;
 		  }
 		| undefined;
 	onError(error: unknown): void;
@@ -342,7 +344,11 @@ export class BoxActivity {
 		sampler.onTick((tick) => recorder.record(tick));
 		return {
 			sampler,
-			overview: new ProcessOverview({ sampler, timers: processes?.timers }),
+			overview: new ProcessOverview({
+				sampler,
+				timers: processes?.timers,
+				perSession: processes?.perSession,
+			}),
 		};
 	}
 

@@ -516,13 +516,20 @@ export interface ProcessOverviewDeps {
 		"latest" | "start" | "stop" | "watch" | "onTick"
 	>;
 	timers?: SamplerTimers;
+	/**
+	 * The open subscriptions of each session, when several computers share the limit (this server and its boxes). Default:
+	 * a count of its own.
+	 */
+	perSession?: Map<string, number> | undefined;
 }
 
 /** The subscriptions of `processes.overview`. */
 export class ProcessOverview {
-	readonly #perSession = new Map<string, number>();
+	readonly #perSession: Map<string, number>;
 
-	constructor(private readonly deps: ProcessOverviewDeps) {}
+	constructor(private readonly deps: ProcessOverviewDeps) {
+		this.#perSession = deps.perSession ?? new Map();
+	}
 
 	start(): void {
 		this.deps.sampler.start();

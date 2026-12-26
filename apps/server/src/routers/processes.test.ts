@@ -826,3 +826,205 @@ describe("through the app with the mock host", () => {
 		expect(calls).toEqual(["start", "stop"]);
 	});
 });
+
+describe("the processes of a second box", () => {
+	const BOX = "box-00000b02";
+	const HOUR = 3_600_000;
+	const NOW = 5_000_000;
+	const range = { from: NOW - HOUR, to: NOW };
+
+	const stateOf = (pid: number): OverviewState => ({
+		at: 1,
+		windowMs: 6000,
+		list: {
+			processes: [
+				{
+					pid,
+					startTime: 1,
+					name: "p",
+					program: "k",
+					command: "p",
+					user: "user",
+					app: { kind: "host", name: "Host", service: null },
+					kernel: false,
+					cpuPct: 0,
+					rssBytes: 1,
+					readBps: 0,
+					writeBps: 0,
+					net: null,
+					netSharedWith: 0,
+					nas: [],
+				},
+			],
+			totalProcesses: 1,
+			truncated: false,
+		},
+		stale: false,
+		message: "",
+		answer: {
+			state: "first-look",
+			share: null,
+			direction: null,
+			rateBps: 0,
+			requestsPerSec: 0,
+			who: null,
+			why: null,
+			file: null,
+			openNames: [],
+			moreShares: 0,
+		},
+		shares: [],
+	});
+	const overviewWith = (pid: number, perSession: Map<string, number>) =>
+		new ProcessOverview({
+			sampler: {
+				latest: stateOf(pid),
+				start: () => {},
+				stop: () => {},
+				onTick: () => () => {},
+				watch: () => () => {},
+			},
+			timers: { setTimeout: (callback) => callback, clearTimeout: () => {} },
+			perSession,
+		});
+
+	const ctx = (over: Partial<Record<string, unknown>> = {}): Context => {
+		const perSession = new Map<string, number>();
+		const theirs = overviewWith(2, perSession);
+		return {
+			...signedIn(),
+			services: {
+				processOverview: overviewWith(1, perSession),
+				boxActivity: {
+					processes: (box: string) => {
+						if (box !== BOX)
+							throw new NeoError("NOT_FOUND", "There is no such box");
+						return theirs;
+					},
+				},
+				boxes: { list: () => [{ id: BOX, name: "second-box" }] },
+			},
+			...over,
+		} as unknown as Context;
+	};
+	const caller = (context = ctx()) => appRouter.createCaller(context);
+	const written = () => db.select().from(audit).all();
+
+	async function first(context: Context, box?: string) {
+		const stream = await appRouter
+			.createCaller(context)
+			.processes.overview({ view: "processes", ...(box ? { box } : {}) });
+		const iterator = stream[Symbol.asyncIterator]();
+		const event = (await iterator.next()).value as {
+			processes: ProcessUse[];
+		};
+		return {
+			pids: event.processes.map((p) => p.pid),
+			close: () => iterator.return?.(),
+		};
+	}
+
+	beforeEach(() => {
+		const write = (program: string, box?: `box-${string}`) =>
+			new HistoryStore({ db, box }).write({
+				minute: NOW - 1_220_000,
+				seconds: 60,
+				shareSeconds: 0,
+				processSeconds: 60,
+				processesPartial: false,
+				diskBytes: program.length,
+				shares: [],
+				users: [
+					{
+						appKind: "host",
+						app: "Host",
+						program,
+						command: program,
+						readBytes: 9,
+						writeBytes: 0,
+					},
+				],
+			});
+		write("restic");
+		write("jellyfin", BOX);
+	});
+
+	test("the overview of the box is the box's, and the audit names it", async () => {
+		const context = ctx();
+		const theirs = await first(context, BOX);
+		const ours = await first(context);
+		expect(theirs.pids).toEqual([2]);
+		expect(ours.pids).toEqual([1]);
+		expect(written().map((row) => row.target)).toEqual([
+			"processes second-box",
+			"processes",
+		]);
+		theirs.close();
+		ours.close();
+	});
+
+	test("a session holds three subscriptions in all, whichever computer they are about", async () => {
+		const context = ctx();
+		const open = [
+			await first(context),
+			await first(context, BOX),
+			await first(context, BOX),
+		];
+		await expect(first(context)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		await expect(first(context, BOX)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(written()).toHaveLength(3);
+		for (const sub of open) sub.close();
+	});
+
+	test("the history of the box is its own, without a NAS part", async () => {
+		const timeline = await caller().processes.timeline({
+			...range,
+			step: 20,
+			box: BOX,
+		});
+		expect(timeline.bars.reduce((n, b) => n + b.diskBytes, 0)).toBe(8);
+		expect(timeline.bars.flatMap((b) => b.shares)).toEqual([]);
+		const top = await caller().processes.top({ ...range, box: BOX });
+		expect(top.users.map((u) => u.program)).toEqual(["jellyfin"]);
+		expect(top.shares).toEqual([]);
+		const ours = await caller().processes.top(range);
+		expect(ours.users.map((u) => u.program)).toEqual(["restic"]);
+		expect(written().map((row) => row.target)).toEqual([
+			expect.stringMatching(/ second-box$/),
+			expect.not.stringContaining("second-box"),
+		]);
+	});
+
+	test("a box there is not answers NOT_FOUND and writes nothing", async () => {
+		const box = "box-0000dead";
+		for (const ask of [
+			() => caller().processes.top({ ...range, box }),
+			() => caller().processes.timeline({ ...range, step: 20, box }),
+			() => first(ctx(), box),
+		])
+			await expect(ask()).rejects.toMatchObject({ code: "NOT_FOUND" });
+		expect(written()).toEqual([]);
+	});
+
+	test("only the panel may ask about a box", async () => {
+		const token = {
+			session: { id: "t", ownerId: "owner-1", tokenId: "tok" },
+			services: { ...ctx().services, apiTokens: { isActive: () => true } },
+		};
+		const context = ctx(token);
+		(context.deps.auth as unknown as { anyLive: () => boolean }).anyLive = () =>
+			true;
+		for (const ask of [
+			() => caller(context).processes.top({ ...range, box: BOX }),
+			() =>
+				caller(context).processes.timeline({ ...range, step: 20, box: BOX }),
+			() => first(context, BOX),
+		])
+			await expect(ask()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(written()).toEqual([]);
+	});
+});

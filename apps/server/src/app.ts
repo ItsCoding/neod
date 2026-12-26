@@ -3146,6 +3146,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onReady", async () => activityWiring?.start());
 	app.addHook("onClose", async () => activityWiring?.stop());
 	const activityService = deps.services?.activity ?? activityWiring?.service;
+	// The process lists that are open, per session: one limit for this server's and the boxes'.
+	const processLists = new Map<string, number>();
 	// The process overview (Activity > Processes): looks at the processes for as long as the app runs.
 	const processOverview =
 		deps.services?.processOverview ??
@@ -3156,6 +3158,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					storage,
 					activity: activityService,
 					db: deps.db,
+					perSession: processLists,
 					clock: deps.clock,
 					onError: failed("the process overview failed"),
 				})
@@ -3607,7 +3610,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					db: deps.db,
 					boxes: boxSource,
 					clock: deps.clock,
-					processes: {},
+					processes: { perSession: processLists },
 					onError: failed("reading a box failed"),
 				})
 			: undefined;

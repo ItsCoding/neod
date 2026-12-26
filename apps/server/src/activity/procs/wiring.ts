@@ -28,6 +28,8 @@ export interface ProcessOverviewOptions {
 	/** For a test on its own clock. */
 	monotonic?: () => number;
 	timers?: SamplerTimers;
+	/** Shared with the overviews of the boxes: one limit of open lists per session. */
+	perSession?: Map<string, number> | undefined;
 	onError: (error: unknown) => void;
 }
 
@@ -70,7 +72,11 @@ export function createProcessOverview(
 		});
 		sampler.onTick((tick) => recorder.record(tick));
 	}
-	return new ProcessOverview({ sampler, timers: options.timers });
+	return new ProcessOverview({
+		sampler,
+		timers: options.timers,
+		perSession: options.perSession,
+	});
 }
 
 const HOUR_MS = 3_600_000;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
 import { MountName } from "./storage.js";
 
 /**
@@ -434,6 +435,14 @@ export const ProcessesOverviewInput = z.strictObject({
 });
 export type ProcessesOverviewInput = z.infer<typeof ProcessesOverviewInput>;
 
+// ---- which computer: this server, or a second box ----
+
+/** `processes.overview`, `timeline` and `top` take `box`; this server when it is left out. */
+export const ProcessesOverviewQuery = ProcessesOverviewInput.extend({
+	box: BoxId.default("local"),
+});
+export type ProcessesOverviewQuery = z.input<typeof ProcessesOverviewQuery>;
+
 /** One message of `processes.overview`. The last one of a subscription that ran out is `lease-ended`. */
 export const ProcessesOverviewEvent = z.discriminatedUnion("kind", [
 	z.object({
@@ -523,6 +532,16 @@ export const ProcessTimelineInput = z
 		"Too many bars: take a shorter range or a wider step",
 	);
 export type ProcessTimelineInput = z.infer<typeof ProcessTimelineInput>;
+
+export const ProcessHistoryQuery = ProcessHistoryRange.safeExtend({
+	box: BoxId.default("local"),
+});
+export type ProcessHistoryQuery = z.input<typeof ProcessHistoryQuery>;
+
+export const ProcessTimelineQuery = ProcessTimelineInput.safeExtend({
+	box: BoxId.default("local"),
+});
+export type ProcessTimelineQuery = z.input<typeof ProcessTimelineQuery>;
 
 /**
  * Three kinds that add up to all. `named`: somebody was likely or possible, or it is neod's own check. `unnamed`: neod

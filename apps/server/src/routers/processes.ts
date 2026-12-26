@@ -1,11 +1,12 @@
 import {
+	type BoxId,
 	NeoError,
 	type ProcessesEvent,
 	ProcessesInput,
 	type ProcessesOverviewEvent,
-	ProcessesOverviewInput,
-	ProcessHistoryRange,
-	ProcessTimelineInput,
+	ProcessesOverviewQuery,
+	ProcessHistoryQuery,
+	ProcessTimelineQuery,
 } from "@neo/shared";
 import { ProcessesService } from "../activity/processes.js";
 import {
@@ -34,12 +35,29 @@ function forPanel(ctx: Context): void {
 		throw new NeoError("FORBIDDEN", "Only the panel can ask for this");
 }
 
-/** The process overview of this app. */
-function overviewOf(ctx: Context): ProcessOverview {
+/** The process overview of this server, or of a second box. NOT_FOUND for a box there is not. */
+function overviewOf(ctx: Context, box: BoxId): ProcessOverview {
 	forPanel(ctx);
-	if (!ctx.services.processOverview)
-		throw new NeoError("NOT_FOUND", "Not found");
-	return ctx.services.processOverview;
+	const overview =
+		box === "local"
+			? ctx.services.processOverview
+			: ctx.services.boxActivity?.processes(box);
+	if (!overview) throw new NeoError("NOT_FOUND", "Not found");
+	return overview;
+}
+
+/**
+ * The box a read of the history is about, for the query and the audit: undefined for this server. NOT_FOUND for a box
+ * there is not, before anything is read or written down.
+ */
+function boxOf(
+	ctx: Context,
+	box: BoxId,
+): { id: string; name: string } | undefined {
+	if (box === "local") return undefined;
+	overviewOf(ctx, box);
+	const name = ctx.services.boxes?.list().find((b) => b.id === box)?.name;
+	return { id: box, name: name ?? box };
 }
 
 /** The Processes service of this app; the feature `activity` off makes the whole router not exist as far as the caller can tell. */
@@ -130,10 +148,13 @@ export const processesRouter = router({
 
 	/** Bars of the recorded history: what moved on each share and on the server's drives. No file names in it. */
 	timeline: authedProcedure
-		.input(ProcessTimelineInput)
-		.query(({ ctx, input, signal }) => {
+		.input(ProcessTimelineQuery)
+		.query(({ ctx, input: { box, ...input }, signal }) => {
 			forPanel(ctx);
-			return historyTimeline(ctx.deps.db, input, ctx.deps.clock(), { signal });
+			return historyTimeline(ctx.deps.db, input, ctx.deps.clock(), {
+				signal,
+				box: boxOf(ctx, box)?.id,
+			});
 		}),
 
 	/**
@@ -144,19 +165,24 @@ export const processesRouter = router({
 	 * one, which fails with CONFLICT.
 	 */
 	top: authedProcedure
-		.input(ProcessHistoryRange)
-		.query(({ ctx, input, signal }) => {
+		.input(ProcessHistoryQuery)
+		.query(({ ctx, input: { box, ...input }, signal }) => {
 			forPanel(ctx);
+			const computer = boxOf(ctx, box);
+			const span = `${new Date(input.from).toISOString()} ${new Date(input.to).toISOString()}`;
 			writeAudit(ctx.deps.db, ctx.deps.clock(), {
 				...auditActor(ctx),
 				action: "processes.history",
-				target: `${new Date(input.from).toISOString()} ${new Date(input.to).toISOString()}`,
+				target: computer ? `${span} ${computer.name}` : span,
 				ip: ctx.ip,
 			});
 			// One per app, like the other services.
 			ctx.services.historyRuns ??= new LatestOnly();
 			return ctx.services.historyRuns.run(ctx.session.id, signal, (abort) =>
-				historyTop(ctx.deps.db, input, ctx.deps.clock(), { signal: abort }),
+				historyTop(ctx.deps.db, input, ctx.deps.clock(), {
+					signal: abort,
+					box: computer?.id,
+				}),
 			);
 		}),
 
@@ -166,9 +192,10 @@ export const processesRouter = router({
 	 * session check as `live`. It carries file names, so only the panel may ask: no API token, no Assistant run.
 	 */
 	overview: authedProcedure
-		.input(ProcessesOverviewInput)
+		.input(ProcessesOverviewQuery)
 		.subscription(async function* ({ ctx, input, signal }) {
-			const overview = overviewOf(ctx);
+			const overview = overviewOf(ctx, input.box);
+			const computer = boxOf(ctx, input.box);
 			const queue: ProcessesOverviewEvent[] = [];
 			let wake = () => {};
 			// The cap first (it throws before anything starts), so a refused subscription writes no row.
@@ -182,7 +209,7 @@ export const processesRouter = router({
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: "processes.overview",
-					target: input.view,
+					target: computer ? `${input.view} ${computer.name}` : input.view,
 					ip: ctx.ip,
 				});
 			} catch (error) {
