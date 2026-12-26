@@ -32,6 +32,21 @@ function host() {
 
 const needed = undoNeeds({}).filter((service) => service !== NO_START_LIMIT);
 
+/** Every unit `from` is ordered after, directly or through others: at a shutdown `from` is stopped before each of them. */
+function orderedAfter(units: ReturnType<typeof host>, from: string) {
+	const graph = buildGraph(units);
+	const found = new Set<string>();
+	const open = [from];
+	while (open.length > 0) {
+		for (const unit of graph.after.get(open.pop() as string) ?? []) {
+			if (found.has(unit)) continue;
+			found.add(unit);
+			open.push(unit);
+		}
+	}
+	return found;
+}
+
 describe("the stop order of neo.service", () => {
 	test("has everything a job unit of this server is ordered after that starts within a limit", () => {
 		const unit = parseUnit(
@@ -46,20 +61,31 @@ describe("the stop order of neo.service", () => {
 		for (const service of needed) expect(after).toContain(service);
 	});
 
+	test("is stopped before polkit, the helper, libvirt and libvirt's sockets", () => {
+		const after = orderedAfter(host(), "neo.service");
+		for (const unit of [...needed, "libvirtd.socket", "virtlogd.socket"])
+			expect(after).toContain(unit);
+	});
+
 	// the panel is what the owner needs when a machine hangs while it is resumed
 	test("is never ordered after libvirt-guests, not even through another unit: it would keep the panel away", () => {
-		const graph = buildGraph(host());
-		const before = new Set<string>();
-		const open = ["neo.service"];
-		while (open.length > 0) {
-			for (const unit of graph.after.get(open.pop() as string) ?? []) {
-				if (before.has(unit)) continue;
-				before.add(unit);
-				open.push(unit);
-			}
-		}
-		expect(before).toContain("libvirtd.service");
-		expect(before).not.toContain(NO_START_LIMIT);
+		expect(orderedAfter(host(), "neo.service")).not.toContain(NO_START_LIMIT);
+	});
+
+	// Debian orders libvirt-guests after libvirt's socket only, not after its service: a job unit has to name both
+	test("a job unit of this server is stopped before libvirt-guests and libvirt, and closes no cycle", () => {
+		const units = host();
+		units.set(
+			"neo-job-x.service",
+			`[Unit]\nAfter=${undoNeeds({}).join(" ")}\n`,
+		);
+		const after = orderedAfter(units, "neo-job-x.service");
+		for (const unit of [...needed, NO_START_LIMIT])
+			expect(after).toContain(unit);
+		expect(findCycle(buildGraph(units))).toBeNull();
+		expect(orderedAfter(units, NO_START_LIMIT)).not.toContain(
+			"libvirtd.service",
+		);
 	});
 
 	test("closes no ordering cycle", () => {

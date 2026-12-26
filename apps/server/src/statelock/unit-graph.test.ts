@@ -94,6 +94,20 @@ describe("the unit graph tool", () => {
 		expect(g.after.get("d.target")?.has("e.service")).toBe(true);
 	});
 
+	// Debian's libvirt sockets name their service and carry no Before= line of their own
+	test("a socket is before the service it names with Service=, also without default dependencies", () => {
+		const units: UnitTexts = new Map([
+			[
+				"x-ro.socket",
+				"[Unit]\nDefaultDependencies=no\n[Socket]\nService=x.service\n",
+			],
+			["x.service", "[Unit]\n"],
+		]);
+		expect(buildGraph(units).after.get("x.service")?.has("x-ro.socket")).toBe(
+			true,
+		);
+	});
+
 	test("default dependencies are modelled: a socket is before sockets.target, which basic.target waits for", () => {
 		const units: UnitTexts = readUnitBundle(BUNDLE);
 		units.set("x.socket", "[Unit]\nAfter=y.service\n");
@@ -253,12 +267,15 @@ describe("the locked-mode DNS units in the graph (review I5)", () => {
 		const conflicting: string[] = [];
 		// Conflicts=umount.target / shutdown.target only stops a unit at shutdown (rpc-statd.service has it upstream)
 		const SHUTDOWN = new Set(["umount.target", "shutdown.target"]);
+		// Debian's libvirtd.service says it of Xen's unit, which this host does not have: it never stops anything
+		const ABSENT = "libvirtd.service -> xendomains.service";
 		for (const [name, text] of units) {
 			for (const c of values(parseUnit(text), "Unit", "Conflicts"))
 				if (!SHUTDOWN.has(c) && (listed.has(c) || listed.has(name)))
 					conflicting.push(`${name} -> ${c}`);
 		}
-		expect(conflicting).toEqual([]);
+		expect(units.has("xendomains.service")).toBe(false);
+		expect(conflicting.filter((pair) => pair !== ABSENT)).toEqual([]);
 		for (const [locked, real] of [
 			["neo-dns-locked-lan.service", "neo-dns-lan.service"],
 			["neo-dns-locked-ts.service", "neo-dns-ts.service"],
