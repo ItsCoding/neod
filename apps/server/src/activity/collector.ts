@@ -3,11 +3,9 @@ import type {
 	ActivityDriver,
 	ContainerRecord,
 	ContainerStats,
-	DockerDriver,
 	DomainStats,
 	ScopeCounters,
 	ScopeSnapshot,
-	VmDriver,
 } from "@neo/host";
 import type {
 	ActivityRow,
@@ -21,12 +19,29 @@ import { cleanName, ownerOfScope, sameContainerId } from "./scopes.js";
 
 const MAX_ROWS = 600;
 
+/** What the collector reads of a container: a box sends no more than this. */
+type CollectorContainer = Pick<
+	ContainerRecord,
+	"id" | "name" | "stack" | "project" | "service" | "state"
+>;
+type CollectorMachine = Pick<Machine, "id" | "name" | "state" | "memoryMiB">;
+
 export interface CollectorDeps {
-	activity: ActivityDriver;
+	activity: Pick<ActivityDriver, "scopes">;
 	/** Absent when the Docker feature is off. */
-	docker?: Pick<DockerDriver, "containers" | "stats">;
+	docker?: {
+		containers(options: { all: boolean }): Promise<CollectorContainer[]>;
+		stats(): Promise<ContainerStats[]>;
+	};
 	/** Absent when the machines feature is off. */
-	vm?: Pick<VmDriver, "list" | "stats">;
+	vm?: {
+		list(): Promise<CollectorMachine[]>;
+		stats(): Promise<DomainStats[]>;
+	};
+	/** A second box only: why Docker or libvirt are not asked there at all. */
+	off?: () => { docker?: string; libvirt?: string };
+	/** A second box only: its processor threads, for a round without cgroup numbers. */
+	cpuCount?: () => number;
 	/** Epoch ms of the round; the readings carry their own times, this is the snapshot's. */
 	clock?: () => number;
 }
@@ -95,6 +110,14 @@ export class ActivityCollector {
 		this.#clock = deps.clock ?? Date.now;
 	}
 
+	/** Forgets the counters of the round before: the next round has no rates (a box that was away). */
+	reset(): void {
+		this.#prevScopes.clear();
+		this.#prevContainers.clear();
+		this.#prevVms.clear();
+		this.#last.clear();
+	}
+
 	async collect(host: HostSample | null): Promise<ActivitySnapshot> {
 		const at = this.#clock();
 		const sources: ActivitySources = {
@@ -114,7 +137,8 @@ export class ActivityCollector {
 			};
 		}
 		// The cgroup reader failing must not blind the rest: the machine's own count stands in.
-		const cpuCount = scopes?.cpuCount ?? availableParallelism();
+		const cpuCount =
+			scopes?.cpuCount ?? this.#deps.cpuCount?.() ?? availableParallelism();
 
 		const [dockerData, vmData] = await Promise.all([
 			this.#readDocker(sources),
@@ -155,7 +179,7 @@ export class ActivityCollector {
 		const nextContainers = new Map<string, PrevNet>();
 		if (dockerData) {
 			const statsById = new Map(dockerData.stats.map((s) => [s.id, s]));
-			const statFor = (rec: ContainerRecord): ContainerStats | undefined =>
+			const statFor = (rec: CollectorContainer): ContainerStats | undefined =>
 				statsById.get(rec.id) ??
 				dockerData.stats.find((s) => sameContainerId(rec.id, s.id));
 			const seen = new Set<string>();
@@ -407,14 +431,15 @@ export class ActivityCollector {
 	}
 
 	async #readDocker(sources: ActivitySources): Promise<{
-		containers: ContainerRecord[];
+		containers: CollectorContainer[];
 		stats: ContainerStats[];
 	} | null> {
 		const docker = this.#deps.docker;
-		if (!docker) {
+		const off = this.#deps.off?.().docker;
+		if (!docker || off) {
 			sources.docker = {
 				ok: false,
-				reason: "Docker is switched off in this neod.",
+				reason: off ?? "Docker is switched off in this neod.",
 			};
 			return null;
 		}
@@ -436,14 +461,15 @@ export class ActivityCollector {
 	}
 
 	async #readVm(sources: ActivitySources): Promise<{
-		machines: Machine[];
+		machines: CollectorMachine[];
 		stats: DomainStats[];
 	} | null> {
 		const vm = this.#deps.vm;
-		if (!vm) {
+		const off = this.#deps.off?.().libvirt;
+		if (!vm || off) {
 			sources.libvirt = {
 				ok: false,
-				reason: "Machines are switched off in this neod.",
+				reason: off ?? "Machines are switched off in this neod.",
 			};
 			return null;
 		}

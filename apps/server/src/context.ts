@@ -4,6 +4,7 @@ import { type AttentionItem, type FeatureId, NeoError } from "@neo/shared";
 import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify";
 import type { Network } from "./access/network.js";
 import type { AccessService } from "./access/service.js";
+import type { BoxActivity } from "./activity/boxes.js";
 import type { ProcessesService } from "./activity/processes.js";
 import type { LatestOnly } from "./activity/procs/history-query.js";
 import type { ProcessOverview } from "./activity/procs/overview.js";
@@ -289,6 +290,8 @@ export interface AppServices {
 	assistant?: AssistantService;
 	/** The Activity app: saved history of what uses the host, the live view and the events timeline; present with the feature `activity`. */
 	activity?: ActivityService;
+	/** Activity of the second boxes; present with the feature `activity` where neod can run boxes. */
+	boxActivity?: BoxActivity;
 	/** The Network tab of the Activity app: who talks to what, from conntrack; present with the feature `activity`. */
 	netflows?: NetflowsService;
 	/** The connectivity monitor: targets, probes, outages; present with the feature `activity`. */

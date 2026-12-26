@@ -43,7 +43,9 @@ export interface HardwareRound {
 export interface HardwareCollectorDeps {
 	hardware: HardwareDriver;
 	/** Absent when the host has no helper: power is then not read. */
-	helper?: Pick<HelperClient, "available" | "call">;
+	helper?: Pick<HelperClient, "call">;
+	/** A second box only: the time shown with a live reading (its own samples carry the box's monotonic clock). */
+	liveAt?: () => number;
 	/** Epoch ms; the readings carry their own times, this is the time of a power reading and of a round that read nothing. */
 	clock?: () => number;
 }
@@ -111,6 +113,15 @@ export class HardwareCollector {
 	constructor(deps: HardwareCollectorDeps) {
 		this.#deps = deps;
 		this.#clock = deps.clock ?? Date.now;
+	}
+
+	/** Forgets the counters of the round before: the next round has no rates (a box that was away). */
+	reset(): void {
+		this.#prev = null;
+		this.#prevPower = null;
+		this.#powerRetryAt = 0;
+		this.#powerStatus = { ok: true, reason: null };
+		this.#sources = {};
 	}
 
 	/** The sources of the last round, for the facts. */
@@ -284,7 +295,7 @@ export class HardwareCollector {
 		this.#prev = raw;
 		this.#sources = sources;
 		const live: HardwareLive = {
-			at: raw.at,
+			at: this.#deps.liveAt?.() ?? raw.at,
 			threads,
 			temps,
 			power: {

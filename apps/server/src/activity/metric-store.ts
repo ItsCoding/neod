@@ -107,6 +107,9 @@ export class MetricStore {
 			at,
 			(acc) => {
 				for (const [name, value] of chosen) {
+					// a box that sends new names every round cannot make a tier's sums grow without end
+					if (this.#box && acc.size >= 2 * SERIES_CAP && !acc.has(name))
+						continue;
 					const a = acc.get(name) ?? { n: 0, sum: 0 };
 					a.n += 1;
 					a.sum += value;
@@ -119,6 +122,18 @@ export class MetricStore {
 			},
 		);
 		if (out.length > 0) this.#persist(out, at);
+	}
+
+	/** Writes what is added up so far: the rounds stop here (a box went away). */
+	interrupt(): void {
+		const out: (typeof activityMetric.$inferInsert)[] = [];
+		let newest = 0;
+		this.#tiers.interrupt((tier, acc, at) => {
+			newest = Math.max(newest, at);
+			for (const [name, a] of acc)
+				out.push({ series: name, tier, at, value: a.sum / a.n });
+		});
+		if (out.length > 0) this.#persist(out, newest);
 	}
 
 	/** One transaction: the new rows, the rows older than their tier, and now and then the row cap. */

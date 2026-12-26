@@ -40,7 +40,13 @@ const HARDWARE_SLOW =
 export interface ActivityServiceOptions {
 	collector: ActivityCollector;
 	store: ActivityStore;
-	events: ActivityEvents;
+	/** Absent for a second box: events are about the panel. */
+	events?: ActivityEvents;
+	/**
+	 * A second box only: fetches what the round reads. "skip": nothing came, the round does not happen; "first": the first
+	 * reading after a pause, which has no rates and is shown but not saved.
+	 */
+	beforeRound?: () => Promise<"ok" | "first" | "skip">;
 	/** The newest host sample (`MetricsService.snapshot().latest`). */
 	host: () => HostSample | null;
 	facts: () => Promise<RawSystemFacts>;
@@ -89,7 +95,16 @@ export class ActivityService {
 
 	/** The events registry other modules push into. */
 	get events(): ActivityEvents {
+		if (!this.#o.events) throw new NeoError("NOT_FOUND", "Not found");
 		return this.#o.events;
+	}
+
+	/** Drops the newest readings, so that nobody is shown old numbers as live ones (a box went away). */
+	forget(): void {
+		this.#latest = null;
+		this.#hardwareLatest = null;
+		this.#facts = null;
+		this.#factsAt = 0;
 	}
 
 	/** Begins sampling (the first round at once, so the second one has rates). */
@@ -170,7 +185,7 @@ export class ActivityService {
 	}
 
 	listEvents(input: ActivityEventsInput): ActivityEvent[] {
-		return this.#o.events.list(input);
+		return this.#o.events?.list(input) ?? [];
 	}
 
 	/** The System tab's facts, at most 10 s old. */
@@ -271,6 +286,8 @@ export class ActivityService {
 	}
 
 	async #round(): Promise<void> {
+		const reading = this.#o.beforeRound ? await this.#o.beforeRound() : "ok";
+		if (reading === "skip" || (this.#o.beforeRound && this.#stopped)) return;
 		// the two rounds read different files and run side by side; the hardware one never throws
 		const [snapshot, hardware] = await Promise.all([
 			this.#o.collector.collect(this.#o.host()),
@@ -312,12 +329,14 @@ export class ActivityService {
 			}
 		}
 		// Live subscribers are told first, so a database problem cannot stall them.
+		// A first reading has no rates: saved, it would draw a dip to zero.
+		const save = reading === "ok";
 		try {
-			this.#o.store.record(rows, snapshot.at);
+			if (save) this.#o.store.record(rows, snapshot.at);
 		} catch (error) {
 			this.#onError(error);
 		}
-		if (hardware && hardware !== "slow" && this.#o.hardware) {
+		if (save && hardware && hardware !== "slow" && this.#o.hardware) {
 			try {
 				this.#o.hardware.store.record(hardware.values, snapshot.at);
 			} catch (error) {

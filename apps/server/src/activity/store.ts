@@ -141,29 +141,50 @@ export class ActivityStore {
 			(acc) => {
 				for (const row of chosen) this.#add(acc, row);
 			},
-			(name, acc) => {
-				for (const a of acc.values())
-					out.push({
-						ts: at,
-						tier: name,
-						kind: a.kind,
-						key: a.key,
-						cpuPct: a.cpu / a.n,
-						memBytes: Math.round(a.mem / a.n),
-						ioReadBps: a.rd / a.n,
-						ioWriteBps: a.wr / a.n,
-						netRxBps: a.rx / a.n,
-						netTxBps: a.tx / a.n,
-						usedBytes: a.usedN > 0 ? Math.round(a.used / a.usedN) : null,
-						totalBytes: a.usedN > 0 ? Math.round(a.total / a.usedN) : null,
-					});
-			},
+			(tier, acc) => this.#mean(out, tier, acc, at),
 		);
 		if (out.length > 0) this.#persist(out, at);
 	}
 
+	/** Writes what is added up so far: the rounds stop here (a box went away). */
+	interrupt(): void {
+		const out: (typeof activitySample.$inferInsert)[] = [];
+		let newest = 0;
+		this.#tiers.interrupt((tier, acc, at) => {
+			newest = Math.max(newest, at);
+			this.#mean(out, tier, acc, at);
+		});
+		if (out.length > 0) this.#persist(out, newest);
+	}
+
+	/** One row per series of a tier: the mean of what was added. */
+	#mean(
+		out: (typeof activitySample.$inferInsert)[],
+		tier: Tier,
+		acc: ReadonlyMap<string, Acc>,
+		at: number,
+	): void {
+		for (const a of acc.values())
+			out.push({
+				ts: at,
+				tier,
+				kind: a.kind,
+				key: a.key,
+				cpuPct: a.cpu / a.n,
+				memBytes: Math.round(a.mem / a.n),
+				ioReadBps: a.rd / a.n,
+				ioWriteBps: a.wr / a.n,
+				netRxBps: a.rx / a.n,
+				netTxBps: a.tx / a.n,
+				usedBytes: a.usedN > 0 ? Math.round(a.used / a.usedN) : null,
+				totalBytes: a.usedN > 0 ? Math.round(a.total / a.usedN) : null,
+			});
+	}
+
 	#add(acc: Map<string, Acc>, row: ActivityRow): void {
 		const id = seriesId(row.kind, row.key);
+		// a box that sends new names every round cannot make a tier's sums grow without end
+		if (this.#box && acc.size >= 2 * SERIES_CAP && !acc.has(id)) return;
 		const a = acc.get(id) ?? {
 			kind: row.kind,
 			key: row.key,

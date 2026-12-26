@@ -57,6 +57,7 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
+import { BoxActivity, forgetRemovedBoxes } from "./activity/boxes.js";
 import {
 	createHistoryKeeper,
 	createProcessOverview,
@@ -3598,6 +3599,34 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 	app.addHook("onReady", async () => diskUse.start());
 	app.addHook("onClose", async () => diskUse.stop());
+	// Activity of the second boxes: one service per box, fed over the connection that is open anyway.
+	const boxSource = boxesParts?.service;
+	const boxActivity =
+		boxSource && config.features.includes("activity")
+			? new BoxActivity({
+					db: deps.db,
+					boxes: boxSource,
+					clock: deps.clock,
+					onError: failed("reading a box failed"),
+				})
+			: undefined;
+	app.addHook("onReady", async () => boxActivity?.start());
+	app.addHook("onClose", async () => boxActivity?.stop());
+	// Without the feature nothing else would remove what was saved about a box that is removed.
+	if (boxSource && !boxActivity) {
+		const forget = () =>
+			forgetRemovedBoxes({
+				db: deps.db,
+				boxes: boxSource,
+				onError: failed("the history of a removed box stayed"),
+			});
+		let off: (() => void) | undefined;
+		app.addHook("onReady", async () => {
+			forget();
+			off = boxSource.onChange(forget);
+		});
+		app.addHook("onClose", async () => off?.());
+	}
 	// The health of the drives (Disk > Drives), of this box and of the boxes. Always on, like the Disk app.
 	const driveHealth =
 		deps.services?.driveHealth ??
@@ -3875,6 +3904,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		maintenance,
 		autoUpdate,
 		activity: activityService,
+		boxActivity: deps.services?.boxActivity ?? boxActivity,
 		processOverview,
 		disk: disk.parts,
 		driveHealth,

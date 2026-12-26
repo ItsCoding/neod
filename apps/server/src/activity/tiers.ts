@@ -63,6 +63,8 @@ export function* chunked<T>(
 
 interface TierState<A> {
 	lastAt: number | undefined;
+	/** The time of the last round that went into `acc`. */
+	sampledAt: number;
 	acc: Map<string, A>;
 }
 
@@ -77,9 +79,9 @@ interface TierState<A> {
  */
 export class TierRoller<A> {
 	readonly #tiers: Record<Tier, TierState<A>> = {
-		m1: { lastAt: undefined, acc: new Map() },
-		m5: { lastAt: undefined, acc: new Map() },
-		m30: { lastAt: undefined, acc: new Map() },
+		m1: { lastAt: undefined, sampledAt: 0, acc: new Map() },
+		m5: { lastAt: undefined, sampledAt: 0, acc: new Map() },
+		m30: { lastAt: undefined, sampledAt: 0, acc: new Map() },
 	};
 
 	/** The time of the newest row of each tier, from the table; rows of an unknown tier name are ignored. */
@@ -87,6 +89,22 @@ export class TierRoller<A> {
 		for (const row of rows)
 			if (row.tier in TIERS && row.last !== null)
 				this.#tiers[row.tier as Tier].lastAt = row.last;
+	}
+
+	/**
+	 * The rounds stop here (a box went away): what each tier has added up is written at the time of its last round, so
+	 * that none of it is mixed with what comes after the hole.
+	 */
+	interrupt(
+		flush: (tier: Tier, acc: ReadonlyMap<string, A>, at: number) => void,
+	): void {
+		for (const name of TIER_NAMES) {
+			const tier = this.#tiers[name];
+			if (tier.acc.size === 0) continue;
+			flush(name, tier.acc, tier.sampledAt);
+			tier.acc.clear();
+			tier.lastAt = tier.sampledAt;
+		}
 	}
 
 	roll(
@@ -99,6 +117,7 @@ export class TierRoller<A> {
 			if (tier.lastAt !== undefined && at < tier.lastAt) continue;
 			tier.lastAt ??= at;
 			add(tier.acc);
+			tier.sampledAt = at;
 			if (at - tier.lastAt < TIERS[name].stepMs) continue;
 			flush(name, tier.acc);
 			tier.acc.clear();

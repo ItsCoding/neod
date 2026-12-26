@@ -8,6 +8,7 @@ import { ActivityStore, forgetBoxActivity } from "./store.js";
 // The same stores over the tables of a second box: nothing of one computer is ever read or removed for another.
 
 const MIN = 60_000;
+const HOUR = 3_600_000;
 const DAY = 86_400_000;
 const T0 = 1_800_000_000_000;
 const A = "box-0000000a" as BoxId;
@@ -189,5 +190,61 @@ describe("the history of a second box", () => {
 			expect(count(db, table, `box = '${B}'`)).toBe(1);
 		}
 		expect(count(db, "activity_sample")).toBe(1);
+	});
+
+	test("an interrupted store writes what it added up at the time of the last round, once", () => {
+		const { db, state, samples, metrics } = setup();
+		const store = samples(A);
+		const series = metrics(A);
+		store.record([row(10)], state.now);
+		store.record([row(30)], state.now + 20_000);
+		series.record(new Map([["gpu.busy", 4]]), state.now);
+		series.record(new Map([["gpu.busy", 6]]), state.now + 20_000);
+		store.interrupt();
+		store.interrupt();
+		series.interrupt();
+		// all three tiers had added up the same two rounds
+		expect(
+			db.$client
+				.prepare(
+					"select ts, tier, cpu_pct as cpu from activity_box_sample order by tier",
+				)
+				.all(),
+		).toEqual([
+			{ ts: T0 + 20_000, tier: "m1", cpu: 20 },
+			{ ts: T0 + 20_000, tier: "m30", cpu: 20 },
+			{ ts: T0 + 20_000, tier: "m5", cpu: 20 },
+		]);
+		expect(series.series(["gpu.busy"], "1h")[0]?.points).toEqual([
+			{ at: T0 + 20_000, value: 5 },
+		]);
+		// nothing of it is in the next point
+		store.record([row(90)], state.now + HOUR);
+		expect(
+			db.$client
+				.prepare(
+					"select cpu_pct from activity_box_sample where ts = ? and tier = 'm1'",
+				)
+				.pluck()
+				.get(T0 + HOUR),
+		).toBe(90);
+	});
+
+	test("a box that sends new names every round cannot make the sums grow without end", () => {
+		const { db, state, samples, metrics } = setup();
+		const store = samples(A);
+		const series = metrics(A);
+		for (let round = 0; round < 5; round++) {
+			const names = Array.from({ length: 300 }, (_, i) => `r${round}-${i}`);
+			store.record(
+				names.map((key) => ({ ...row(1), kind: "unit", key, name: key })),
+				state.now + round,
+			);
+			series.record(new Map(names.map((n) => [n, 1])), state.now + round);
+		}
+		store.interrupt();
+		series.interrupt();
+		expect(count(db, "activity_box_sample", "tier = 'm1'")).toBe(600);
+		expect(count(db, "activity_box_metric", "tier = 'm1'")).toBe(600);
 	});
 });

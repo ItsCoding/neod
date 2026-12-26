@@ -344,6 +344,32 @@ export const BoxView = z.strictObject({
 });
 export type BoxView = z.infer<typeof BoxView>;
 
+// ---- the Activity app's switch between this server and a box ----
+
+/**
+ * How current a computer's numbers are: `live` it answers; `away` it does not (offline, refused or silent); `old` it runs
+ * another release than this server, so it is not asked until both run one.
+ */
+export const ActivityBoxState = z.enum(["live", "away", "old"]);
+export type ActivityBoxState = z.infer<typeof ActivityBoxState>;
+
+/** One computer of `activity.boxes`; `local` is this server and comes first. */
+export const ActivityBoxView = z.strictObject({
+	box: BoxId,
+	name: z.string(),
+	color: BoxColor,
+	state: ActivityBoxState,
+	/** Since when it is away or old (epoch ms); null while it is live. */
+	since: z.number().nullable(),
+	/** Its newest reading, saved ones included; null when there never was one. */
+	lastAt: z.number().nullable(),
+	/** `old`: where the update of the box stands. */
+	update: BoxUpdateView.optional(),
+	/** `old`: the box runs the newer release, so it is this server that needs the update. */
+	newer: z.literal(true).optional(),
+});
+export type ActivityBoxView = z.infer<typeof ActivityBoxView>;
+
 export const BoxAddStartInput = z.strictObject({
 	name: BoxName,
 	color: BoxColor,

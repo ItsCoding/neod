@@ -76,6 +76,8 @@ export async function startTestBox(
 		redact?: (text: string) => string;
 		/** How long box 1 waits for the box to answer a log stream. */
 		answerMs?: number;
+		/** Box 1's timing of this connection, over the quick one of the tests (pings for a test that watches them). */
+		timing?: Partial<BoxConnectionTiming>;
 		/** The drivers behind `activity.read`; without them the box says the values are not available. */
 		activity?: ActivityOpsDeps;
 		/** Changes what the agent answers with (a box that was taken over). */
@@ -138,7 +140,7 @@ export async function startTestBox(
 				return session;
 			},
 		},
-		timing: FAST,
+		timing: { ...FAST, ...o.timing },
 	});
 	const online = new Promise<void>((resolve) => {
 		const off = connection.onState((state: BoxState) => {
