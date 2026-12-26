@@ -352,6 +352,25 @@ describe("in neod", () => {
 		expect(summaries()).toMatchObject([{ done: "Sorted", by: "neod" }]);
 	});
 
+	test("a summary deleted between two calls is in no later one, nor what the model made of it", async () => {
+		memory.runningApp.set("neod");
+		const laptop = await session("laptop");
+		await draw();
+		await laptop.send(
+			["u2", "u3", "u4"].map((uuid) =>
+				row(uuid, `${uuid} ${"sort the list again ".repeat(2_500)}`),
+			),
+		);
+		const [kept] = summaries();
+		meanwhile = async () => {
+			if (sent.length === 2) memory.running.delete([kept?.id as string]);
+		};
+		await draw();
+		expect(sent).toHaveLength(3);
+		expect(sent[1]?.notes?.summary).toMatchObject({ done: "Paged" });
+		expect(sent[2]?.notes?.summary).toBeNull();
+	});
+
 	test("asks for none where no person typed", async () => {
 		memory.runningApp.set("neod");
 		await session("laptop", { interactive: false });

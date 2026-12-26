@@ -70,6 +70,8 @@ function setup() {
 		open: true,
 		/** Run while the model "thinks". */
 		during: async () => {},
+		/** Run once before a second try of a request, which the real model asks about again. */
+		retry: null as null | (() => void),
 	};
 	const calls: DrawCall[] = [];
 	const model: DrawModel = {
@@ -83,6 +85,11 @@ function setup() {
 			if (!still()) return { ok: false, code: "held" };
 			calls.push(call);
 			await state.during();
+			if (state.retry) {
+				state.retry();
+				state.retry = null;
+				if (!still()) return { ok: false, code: "held" };
+			}
 			return state.fail
 				? { ok: false, code: state.fail }
 				: { ok: true, facts: state.answer(call) };
@@ -900,6 +907,86 @@ describe("what a call is told is already known", () => {
 		]);
 		// numbered as sent: what a call says it replaces is looked up by this number
 		expect(s.calls[0]?.known.map((fact) => fact.n)).toEqual([1, 2, 3]);
+	});
+
+	/** Long enough for two calls. */
+	const pieces = () =>
+		Array.from({ length: 3 }, (_, i) =>
+			said(`u${i}`, `${i} ${"the shed door sticks ".repeat(2_400)}`),
+		);
+	/** Three facts neod only noticed, numbered 1 to 3 as they are sent. */
+	const noticed = (s: ReturnType<typeof setup>) =>
+		["the gate opens inward", "the key hangs in the hall", "no water in frost"]
+			.map((text, i) =>
+				s.facts.add({
+					project: "p1",
+					kind: "decision",
+					text,
+					level: "guess",
+					origin: "session",
+					source: { type: "none" },
+					happenedAt: NOW - (i + 1) * HOUR,
+				}),
+			)
+			.map((added) => added.fact?.id as string);
+	const sentAs = (call: DrawCall | undefined) =>
+		call?.known.map((fact) => [fact.n, fact.text]);
+
+	test("what is deleted between two calls is in no later one, and a number still names the same fact", async () => {
+		const s = setup();
+		await s.session("p1", pieces());
+		const [gate, key, water] = noticed(s) as [string, string, string];
+		s.state.during = async () => {
+			if (s.calls.length === 1) s.facts.delete([gate]);
+		};
+		s.state.answer = (call) =>
+			s.calls.length === 1
+				? []
+				: [
+						{
+							kind: "decision",
+							text: "frost does not matter for the water",
+							quote: null,
+							row: call.rows[0]?.number as number,
+							replaces: 3,
+						},
+					];
+
+		await s.quiet();
+
+		expect(s.calls).toHaveLength(2);
+		expect(sentAs(s.calls[0])).toHaveLength(3);
+		expect(JSON.stringify(s.calls[1])).not.toContain("the gate opens inward");
+		expect(sentAs(s.calls[1])).toEqual([
+			[2, "the key hangs in the hall"],
+			[3, "no water in frost"],
+		]);
+		expect(s.facts.get(water)?.fact.state).toBe("replaced");
+		expect(s.facts.get(key)?.fact.state).toBe("current");
+	});
+
+	test("what is deleted before a second try is not in it", async () => {
+		const s = setup();
+		await s.session("p1", [row("u1", "the gate is green")]);
+		const [gate] = noticed(s) as [string, string, string];
+		s.state.retry = () => s.facts.delete([gate]);
+
+		await s.quiet();
+
+		expect(s.calls).toHaveLength(2);
+		expect(JSON.stringify(s.calls[1])).not.toContain("the gate opens inward");
+		expect(sentAs(s.calls[1])).toHaveLength(2);
+	});
+
+	test("what is marked wrong between two calls goes out of the later one too", async () => {
+		const s = setup();
+		await s.session("p1", pieces());
+		const [gate] = noticed(s) as [string, string, string];
+		s.state.during = async () => {
+			if (s.calls.length === 1) s.facts.markWrong([gate]);
+		};
+		await s.quiet();
+		expect(sentAs(s.calls[1])?.map(([n]) => n)).toEqual([2, 3]);
 	});
 
 	test("facts that stay home take none of the places of the others", async () => {

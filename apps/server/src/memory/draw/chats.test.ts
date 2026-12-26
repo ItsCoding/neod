@@ -202,6 +202,33 @@ describe("drawing from a chat", () => {
 		expect(s.all()).toEqual([]);
 	});
 
+	test("what is deleted is in no later call", async () => {
+		const s = setup();
+		const known = (text: string) =>
+			s.facts.add({
+				project: null,
+				kind: "decision",
+				text,
+				level: "owner",
+				origin: "app",
+				source: { type: "none" },
+				happenedAt: NOW,
+			}).fact?.id as string;
+		const gate = known("the gate opens inward");
+		known("no water in frost");
+		s.chat(...long());
+		s.state.during = async () => {
+			if (s.calls.length === 1) s.facts.delete([gate]);
+		};
+		await s.quiet();
+		expect(s.calls).toHaveLength(4);
+		expect(s.calls[0]?.known).toHaveLength(2);
+		for (const call of s.calls.slice(1))
+			expect(call.known.map((fact) => fact.text)).toEqual([
+				"no water in frost",
+			]);
+	});
+
 	test("is due 20 quiet minutes after its last message, once", async () => {
 		const s = setup();
 		const id = s.chat(say("The shed key hangs behind the door"));

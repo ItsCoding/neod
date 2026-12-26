@@ -22,9 +22,10 @@ export type DrawFail =
 /**
  * Whether what a call holds may still go: the project's answer, its block, and that it is all still there. Every call takes
  * one, so that no caller can send without it. It is asked right before every request, a retry too, and while one is out,
- * which is then stopped. No, or no answer: `held`, and nothing is sent.
+ * which is then stopped. No, or no answer: `held`, and nothing is sent. `away` is true while one is out: what it holds
+ * has been sent, and only what is worth taking the request back counts then.
  */
-export type Still = () => boolean;
+export type Still = (away?: boolean) => boolean;
 
 export interface DrawModel {
 	ready(): "ready" | "no-key" | "limit" | "off";
@@ -135,10 +136,10 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		if (code) return { ok: false, code };
 		const withdrawn = new AbortController();
 		/** Asks, and stops what is out when the answer is no. */
-		const may = () => {
+		const may = (away?: boolean) => {
 			let yes = false;
 			try {
-				yes = still();
+				yes = still(away);
 			} catch {
 				// what cannot be told is not sent
 			}
@@ -204,7 +205,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		});
 		let output: unknown;
 		let failed: string | null = null;
-		const watch = setInterval(may, deps.watchMs ?? WATCH_MS);
+		const watch = setInterval(() => may(true), deps.watchMs ?? WATCH_MS);
 		try {
 			const timeout = AbortSignal.timeout(TIMEOUT_MS);
 			const result = await generateText({

@@ -141,6 +141,23 @@ describe("what no longer holds is not sent", () => {
 		expect(fake.requests()).toHaveLength(1);
 	});
 
+	test("it is told whether the request is away, where only taking it back is left", async () => {
+		const s = setup({}, { watchMs: 10 });
+		const hold = fake.holdNext();
+		fake.script([answer()]);
+		const asked: boolean[] = [];
+		const out = s.real.draw(call, (away) => {
+			asked.push(away === true);
+			return true;
+		});
+		await arrived(1);
+		await expect.poll(() => asked.includes(true)).toBe(true);
+		// at its turn and before the request went it was not away
+		expect(asked.slice(0, 2)).toEqual([false, false]);
+		hold.release();
+		await expect(out).resolves.toMatchObject({ ok: true });
+	});
+
 	test("a call that is out is stopped", async () => {
 		const s = setup({}, { watchMs: 10 });
 		const hold = fake.holdNext();

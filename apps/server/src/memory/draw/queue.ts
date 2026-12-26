@@ -194,6 +194,8 @@ const columns = {
 };
 
 type Known = (KnownFact & { id: string })[];
+/** `known`: the list a run's calls are put together from; `now`: the same list as it reads at this moment. */
+type Listed = { known: Known; now: () => Known };
 /**
  * What the model made of a session's calls; `stop`: no call can be made now; `dear`: not this session's; `skip`: what was
  * decided meanwhile says this one is not sent.
@@ -278,6 +280,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		}));
 	};
 
+	/** The facts that go along as already known: as listed for this run, and as they read now. */
+	const listedFor = (project: string | null, device?: string): Listed => {
+		const now = () => knownOf(project, device);
+		return { known: now(), now };
+	};
+
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
 		drawCalls(
 			rows,
@@ -285,11 +293,16 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			{ interactive },
 		);
 
-	/** `still`: whether what these calls hold may still go (`Still`); `at`: the time of a row. */
+	/**
+	 * `still`: whether what these calls hold may still go (`Still`); `listed`: the facts they name as known; `at`: the time
+	 * of a row; `summaryGone`: whether the summary the run started from was deleted since.
+	 */
 	async function ask(
 		calls: DrawCall[],
 		still: Still,
+		listed: Listed,
 		at: (row: number | null) => number = () => clock(),
+		summaryGone: () => boolean = () => false,
 	): Promise<Asked> {
 		/** Also not while what was deleted may not be applied. */
 		const may = () => deps.open?.() !== false && still();
@@ -308,15 +321,58 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const notes: AddedNote[] = [];
 		let summary: Summary | null = null;
 		let soFar = calls[0]?.notes?.summary ?? null;
+		let gone = false;
+		/** A deleted summary goes no further, and neither does what the model has made of it. */
+		const forget = () => {
+			if (gone || !summaryGone()) return;
+			gone = true;
+			soFar = null;
+			summary = null;
+		};
+		/** Those of a call's facts that still read as listed, under their numbers: a number names the same fact as before. */
+		const standing = (known: KnownFact[]) => {
+			if (known.length === 0) return known;
+			const now = new Map(listed.now().map((fact) => [fact.id, fact.text]));
+			return known.filter(
+				(fact) => now.get(listed.known[fact.n - 1]?.id ?? "") === fact.text,
+			);
+		};
+		/**
+		 * One call, put together right before it goes: what was deleted, marked wrong or may no longer be read is in no later
+		 * request, not in a second try either, and not in one that waited for its turn.
+		 */
+		const draw = async (built: DrawCall) => {
+			for (;;) {
+				forget();
+				const call = {
+					...built,
+					known: standing(built.known),
+					// each call takes in the summary of the one before
+					...(built.notes && { notes: { summary: soFar } }),
+				};
+				const stands = () =>
+					standing(call.known).length === call.known.length &&
+					!(call.notes?.summary && !gone && summaryGone());
+				const result = await model.draw(
+					call,
+					(away) => may() && (away || stands()),
+					stop.signal,
+				);
+				const again =
+					!result.ok &&
+					result.code === "held" &&
+					!stop.signal.aborted &&
+					may() &&
+					!stands();
+				if (!again) return { call, result };
+			}
+		};
 		for (const each of calls) {
-			// each call takes in the summary of the one before
-			let call = each.notes ? { ...each, notes: { summary: soFar } } : each;
-			let result = await model.draw(call, may, stop.signal);
+			let { call, result } = await draw(each);
 			if (stop.signal.aborted) return { stop: true };
 			// the notes took the room of the answer: notes never cost a session its facts
 			if (!result.ok && result.code === "cut" && call.notes) {
-				call = { ...call, notes: undefined };
-				result = await model.draw(call, may, stop.signal);
+				({ call, result } = await draw({ ...each, notes: undefined }));
 				if (stop.signal.aborted) return { stop: true };
 			}
 			if (!result.ok) {
@@ -334,6 +390,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				soFar = written.summary;
 			}
 		}
+		forget();
 		return { found, notes, summary };
 	}
 
@@ -524,8 +581,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const known = knownOf(s.projectId, s.deviceId);
+		const listed = listedFor(s.projectId, s.deviceId);
+		const { known } = listed;
 		const noting = noted(s);
+		const summaryId = deps.running?.ofSession(s.id).summary?.id;
 		// older conversations get no notes: only the rows written since they were switched on are asked about for one
 		const from = noting ? notesSince(db, s.deviceId) : 0;
 		const older = rows.filter((r) => r.at < from);
@@ -539,7 +598,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const asked = await ask(
 			calls,
 			() => open(s.id).length > 0 && (!noting || noted(s)),
+			listed,
 			(number) => rows.find((r) => r.number === number)?.at ?? clock(),
+			() =>
+				summaryId !== undefined &&
+				deps.running?.ofSession(s.id).summary?.id !== summaryId,
 		);
 		if ("stop" in asked) return false;
 		if ("dear" in asked || "skip" in asked) return true;
@@ -659,10 +722,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const known = knownOf(p.projectId, p.deviceId);
+		const listed = listedFor(p.projectId, p.deviceId);
+		const { known } = listed;
 		const asked = await ask(
 			callsOf(rows, known, p.interactive),
 			() => wanted(p) && waitingStill(p.id),
+			listed,
 		);
 		if ("stop" in asked) return false;
 		if ("dear" in asked || "skip" in asked) return true;
@@ -735,11 +800,13 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const last = rows.at(-1);
 		// quiet from its last message: a chat that was only renamed is not new
 		if (last && last.at > clock() - quietMs) return true;
-		const known = knownOf(null);
+		const listed = listedFor(null);
+		const { known } = listed;
 		// gone, or chats are no longer read
 		const asked = await ask(
 			callsOf(rows, known, true),
 			() => chats(c.id).length > 0,
+			listed,
 		);
 		if ("stop" in asked) return false;
 		if ("dear" in asked || "skip" in asked) return true;
@@ -822,7 +889,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			imported.end();
 			return false;
 		}
-		const known = knownOf(group.projectId, group.deviceId);
+		const listed = listedFor(group.projectId, group.deviceId);
+		const { known } = listed;
 		const batch = imported.batches(group, upto, budgetFor(known)).next().value;
 		if (!batch) return false;
 		// stopped, switched off or answered otherwise: nothing is sent
@@ -830,7 +898,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			readDrawSettings(db).on && imported.run().upto === upto && mayRead(group);
 		const made =
 			batch.rows.length > 0
-				? await ask([importedCall(batch.rows, known)], still)
+				? await ask([importedCall(batch.rows, known)], still, listed)
 				: { found: [] };
 		if ("stop" in made || "dear" in made || "skip" in made) return false;
 		const failed = (code: string) => {
