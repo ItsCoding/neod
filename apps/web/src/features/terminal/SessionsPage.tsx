@@ -30,6 +30,7 @@ import { currentDevice } from "./device";
 import { groupSessions, isOffline, type SessionGroup } from "./groups";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { nameError } from "./names";
+import { oneEnter } from "./new-session";
 import { OpenSessions } from "./OpenSessions";
 import { PLACES } from "./places";
 import { targetsKey, useSessionList, useTerminalSettings } from "./queries";
@@ -520,6 +521,7 @@ export function SessionsPage({
 											type="button"
 											className="trm-tg trm-qs-row"
 											disabled={!!off}
+											onKeyDown={oneEnter}
 											onClick={(event) => {
 												if (event.detail <= 1)
 													said(starter.runQuickStart(quick));

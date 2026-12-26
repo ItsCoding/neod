@@ -102,7 +102,16 @@ export function blockedReason({
 	return undefined;
 }
 
-/** What `terminal.sessions.create` is sent. A container's shell is `docker exec -it`: no start folder and no command. */
+/** For a button that starts something: a held Enter would click it again and again, so its repeats are no clicks. */
+export const oneEnter = (event: {
+	key: string;
+	repeat: boolean;
+	preventDefault: () => void;
+}): void => {
+	if (event.key === "Enter" && event.repeat) event.preventDefault();
+};
+
+/** What `terminal.sessions.create` is sent.A container's shell is `docker exec -it`: no start folder and no command. */
 export function startInput(
 	target: TerminalTarget,
 	sessions: readonly TerminalSession[],

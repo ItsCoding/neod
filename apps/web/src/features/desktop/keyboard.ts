@@ -305,6 +305,13 @@ export function useDesktopKeyboard(options: {
 			if (!action || o.accepts?.(action) === false) return;
 			event.preventDefault();
 			event.stopPropagation();
+			// A held "new session" or "choose where" key acts once. Its repeats are taken all the same: no shell gets them.
+			if (
+				event.repeat &&
+				action.type === "terminal" &&
+				(action.command === "new" || action.command === "picker")
+			)
+				return;
 			o.onAction(action);
 		};
 		const onKeyUp = (event: KeyboardEvent) => {

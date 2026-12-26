@@ -458,6 +458,18 @@ describe("in a desktop window", () => {
 		});
 	});
 
+	it("a held Enter on + presses it once", async () => {
+		renderWorkspace({}, fakeWindow());
+		await live();
+		const plus = await within(screen.getByTestId("title-bar")).findByRole(
+			"button",
+			{ name: "New session" },
+		);
+		// false: the browser is told not to click for this key
+		expect(fireEvent.keyDown(plus, { key: "Enter", repeat: true })).toBe(false);
+		expect(fireEvent.keyDown(plus, { key: "Enter" })).toBe(true);
+	});
+
 	it("the arrow's list goes to the start screen and the options through the window's own navigation", async () => {
 		const user = userEvent.setup();
 		const router = renderWorkspace({}, fakeWindow());

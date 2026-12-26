@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createGoChord,
 	createReleaseTracker,
@@ -8,7 +9,61 @@ import {
 	type KeyLike,
 	keepsArrows,
 	matchShortcut,
+	useDesktopKeyboard,
 } from "./keyboard";
+
+describe("a held key", () => {
+	const press = (code: string, repeat: boolean) => {
+		const event = new KeyboardEvent("keydown", {
+			key: "x",
+			code,
+			altKey: true,
+			shiftKey: true,
+			repeat,
+			bubbles: true,
+			cancelable: true,
+		});
+		document.body.dispatchEvent(event);
+		return event;
+	};
+
+	it.each(["KeyT", "KeyP"])(
+		"acts once for Alt+Shift+%s, and its repeats reach no shell",
+		(code) => {
+			const onAction = vi.fn();
+			const hook = renderHook(() =>
+				useDesktopKeyboard({
+					platform: "other",
+					capture: () => false,
+					onAction,
+					onRelease: () => {},
+				}),
+			);
+			press(code, false);
+			const held = press(code, true);
+			press(code, true);
+			expect(onAction).toHaveBeenCalledTimes(1);
+			expect(held.defaultPrevented).toBe(true);
+			hook.unmount();
+		},
+	);
+
+	it("still moves a tab on and on", () => {
+		const onAction = vi.fn();
+		const hook = renderHook(() =>
+			useDesktopKeyboard({
+				platform: "other",
+				capture: () => false,
+				onAction,
+				onRelease: () => {},
+			}),
+		);
+		press("PageDown", false);
+		press("PageDown", true);
+		expect(onAction).toHaveBeenCalledTimes(2);
+		hook.unmount();
+	});
+});
 
 describe("isTyping and inTerminal", () => {
 	it("a VM screen's canvas counts as typing, a plain canvas does not", () => {

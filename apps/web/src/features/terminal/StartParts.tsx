@@ -19,6 +19,7 @@ import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/ago";
 import {
 	NO_NETWORK_REASON,
+	oneEnter,
 	readLastTarget,
 	readRecentTargets,
 	visibleCommand,
@@ -105,6 +106,7 @@ export function StartPlace({
 						variant="primary"
 						icon="play"
 						aria-disabled={reason ? true : undefined}
+						onKeyDown={oneEnter}
 						onClick={once(() => {
 							if (chosen && !reason) said(starter.start(chosen));
 						})}
@@ -199,6 +201,7 @@ export function RecentList({
 											icon="play"
 											aria-label={`Start again: ${name}`}
 											title={says}
+											onKeyDown={oneEnter}
 											onClick={once(() => said(starter.startAgain(session)))}
 										>
 											Start again
@@ -273,6 +276,7 @@ export function QuickStarts({
 									title={
 										quick.command ? visibleCommand(quick.command) : undefined
 									}
+									onKeyDown={oneEnter}
 									onClick={once(() => {
 										if (!reason) said(starter.runQuickStart(quick));
 									})}

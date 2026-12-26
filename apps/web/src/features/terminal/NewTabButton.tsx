@@ -5,6 +5,7 @@ import { Icon } from "@/components/icons";
 import { Tip } from "@/components/ui/tooltip";
 import { chordKeys } from "@/features/desktop/shortcut-labels";
 import { useTerminalCommands } from "./commands";
+import { oneEnter } from "./new-session";
 import { TargetPicker } from "./TargetPicker";
 import type { Starter } from "./useNewSession";
 import "./start.css";
@@ -55,6 +56,7 @@ export function NewTabButton({
 					className="btn btn-ghost btn-sm btn-icon trm-plus"
 					aria-label="New session"
 					aria-disabled={off || undefined}
+					onKeyDown={oneEnter}
 					// a double click starts one session
 					onClick={(event) => {
 						if (event.detail <= 1) press();

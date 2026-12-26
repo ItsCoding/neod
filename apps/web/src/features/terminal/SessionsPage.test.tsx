@@ -2104,6 +2104,28 @@ describe("the start screen", () => {
 		expect(localStorage.getItem("neo-terminal-last-target")).toBe("dev-box");
 	});
 
+	it("a held Enter starts no session after session", async () => {
+		renderPage();
+		await screen.findByRole("region", { name: "Open" });
+		const quick = await screen.findByRole("region", { name: "Quick starts" });
+		await where();
+		for (const button of [
+			start(),
+			within(quick).getByRole("button", { name: /^Logs/ }),
+		]) {
+			// false: the browser is told not to click for this key
+			expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(
+				false,
+			);
+			expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+		}
+		const field = await search();
+		await userEvent.type(field, "dev-b");
+		await screen.findByText("Enter starts a session on dev-box");
+		fireEvent.keyDown(field, { key: "Enter", repeat: true });
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
 	it("a stopped machine says why in the panel and leads to Machines, nothing is started", async () => {
 		const router = renderPage();
 		await pick(/^db-01.*Stopped\. Start it to open a terminal\./);
