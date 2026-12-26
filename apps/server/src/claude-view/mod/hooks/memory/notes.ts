@@ -6,7 +6,7 @@
 // conversation.
 
 import type { MemoryNoteInput, MemoryRow } from "./memory.js";
-import { fencedMemory, memoryLine } from "./memory-fence.js";
+import { fencedMemory, memoryLine, quotedName } from "./memory-fence.js";
 import {
 	cleanNote,
 	cleanSummary,
@@ -1036,7 +1036,7 @@ export async function compacted(
 			kept,
 			localId === open
 				? "This session, before the conversation was compacted."
-				: `This session, before the conversation was compacted, in the project "${project.name}".`,
+				: `This session, before the conversation was compacted, in the project ${quotedName(project.name)}.`,
 			rt.project?.localId === localId ? [rt.project.id] : [],
 			randomId().slice(0, 8),
 			TOLD_MAX - used,

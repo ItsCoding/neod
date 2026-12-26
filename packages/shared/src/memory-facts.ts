@@ -130,6 +130,7 @@ export {
 	fencedMemory,
 	memoryLine,
 	memoryProjectsOf,
+	quotedName,
 } from "./memory-fence.js";
 
 //------------------------------------------------------------------------------------------------- what a computer asks

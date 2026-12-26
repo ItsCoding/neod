@@ -63,8 +63,10 @@ export interface FactInput {
 	happenedAt: number;
 	/** The current fact this one takes the place of, if it may. */
 	replaces?: string | null;
-	/** The row in `assistant_memory` a moved note keeps. */
-	/** The note it was taken from: a fact of its own, never merged with one that says the same. */
+	/**
+	 * The row in `assistant_memory` it was taken from, which a moved note keeps: a fact of its own, never merged with one
+	 * that says the same.
+	 */
 	noteId?: string;
 	/** Never merged into another fact; only the one it replaces, when the text is the same, stays as it is. */
 	apart?: boolean;

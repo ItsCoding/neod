@@ -9,6 +9,7 @@ import {
 	notedLine,
 	OPEN_LEFT_OUT,
 	onlyWhenAsked,
+	quotedName,
 	tellable,
 } from "@neo/shared";
 import { heldBack } from "./facts/permission.js";
@@ -118,7 +119,7 @@ export function toldNotes(
 			tag,
 			[project.id],
 			[
-				`Notes of project "${project.name}".`,
+				`Notes of project ${quotedName(project.name)}.`,
 				WRITTEN_BY_A_MODEL,
 				BACKGROUND,
 				...lines,
@@ -193,7 +194,7 @@ export function summaryFor(
 	const parts = [
 		{
 			head: [
-				`Notes of project "${project.name}" from earlier work.`,
+				`Notes of project ${quotedName(project.name)} from earlier work.`,
 				CONFIRMED,
 			],
 			entries: confirmed(
@@ -202,7 +203,7 @@ export function summaryFor(
 			),
 		},
 		{
-			head: [`Notes of project "${project.name}".`, ...UNCONFIRMED],
+			head: [`Notes of project ${quotedName(project.name)}.`, ...UNCONFIRMED],
 			entries: unconfirmed(
 				all.filter((fact) => fact.level !== "owner"),
 				zone,
