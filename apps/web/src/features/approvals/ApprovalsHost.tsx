@@ -727,7 +727,7 @@ function contentOf(p: {
 								block
 								onClick={() =>
 									p.leaveTo(
-										`/settings/sign-in#${passkey ? "passkeys" : "password"}`,
+										`/settings/sign-in#${passkey ? "passkeys" : "change-password"}`,
 									)
 								}
 							>
@@ -782,7 +782,7 @@ function contentOf(p: {
 							{p.canChange ? (
 								<Button
 									block
-									onClick={() => p.leaveTo("/settings/sign-in#password")}
+									onClick={() => p.leaveTo("/settings/sign-in#change-password")}
 								>
 									Change password
 								</Button>

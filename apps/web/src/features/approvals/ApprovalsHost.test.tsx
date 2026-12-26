@@ -291,7 +291,7 @@ describe("the popup of a waiting browser", () => {
 			"Somebody knows your password. Change it now. That also stops them asking again.",
 		);
 		await user.click(button("Change password"));
-		expect(go).toHaveBeenCalledWith("/settings/sign-in#password");
+		expect(go).toHaveBeenCalledWith("/settings/sign-in#change-password");
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 

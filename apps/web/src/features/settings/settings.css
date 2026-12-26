@@ -15,7 +15,7 @@
 /* Focused on arrival by its address, and nothing to operate: no ring around the whole part. */
 #api-tokens:focus,
 #encryption:focus,
-#password:focus,
+#change-password:focus,
 #passkeys:focus,
 #devices:focus {
 	outline: none;

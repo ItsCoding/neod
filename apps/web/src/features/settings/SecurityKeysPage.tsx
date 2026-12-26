@@ -43,7 +43,8 @@ export function SignInPage() {
 		<div className="set" ref={page}>
 			<SettingsHead current="signin" />
 			<div className="set-sections">
-				<div id="password" tabIndex={-1}>
+				{/* not "password": the lock screen's field over this page has that id */}
+				<div id="change-password" tabIndex={-1}>
 					<PasswordCard />
 				</div>
 				<TotpCard />
