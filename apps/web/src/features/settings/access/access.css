@@ -169,8 +169,9 @@
 		grid-row: auto;
 	}
 
+	/* room for "Home network" on one line */
 	.acc-row.is-wide .acc-cell {
 		grid-column: auto;
-		grid-template-columns: 84px minmax(0, 1fr);
+		grid-template-columns: 96px minmax(0, 1fr);
 	}
 }

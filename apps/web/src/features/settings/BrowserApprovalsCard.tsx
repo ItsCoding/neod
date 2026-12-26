@@ -80,12 +80,13 @@ export function BrowserApprovalsCard() {
 					rows={history.data}
 					rowKey={(l) => l.id}
 					title={(l) => l.browser}
-					// two lines: one line is cut on a phone, and who answered is what the list is for
+					// a line each: a long line is cut on a phone, and the address and who answered are what the list is for
 					sub={(l) => (
 						<>
 							<span className="block">
-								{`${formatShortDateTime(l.createdAt)}, ${browserNetworkName(l.network)}, ${l.address}`}
+								{`${formatShortDateTime(l.createdAt)}, ${browserNetworkName(l.network)}`}
 							</span>
+							<span className="block">{l.address}</span>
 							<span className="block">
 								{l.answeredBy ? `By ${answeredBy(l)}` : "No one answered"}
 							</span>
