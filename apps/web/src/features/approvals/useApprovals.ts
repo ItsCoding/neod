@@ -1,7 +1,6 @@
 import type { ApprovalsView } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { meQueryKey } from "@/lib/session";
 import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
 import { currentPushSubscription } from "@/pwa-register";
@@ -33,11 +32,6 @@ export function useApprovals(): ApprovalsView | undefined {
 					// what became of a browser is a new line of the list, and maybe a new device
 					void queryClient.invalidateQueries({ queryKey: historyKey });
 					void queryClient.invalidateQueries({ queryKey: ["devices"] });
-				},
-				onError: (error: unknown) => {
-					const code = (error as { data?: { neoCode?: string } }).data?.neoCode;
-					if (code === "UNAUTHENTICATED")
-						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 				},
 			});
 			return () => subscription.unsubscribe();

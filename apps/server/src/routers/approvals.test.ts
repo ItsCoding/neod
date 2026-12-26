@@ -535,6 +535,22 @@ describe("live updates", () => {
 		t.ask();
 		await expect(next).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
 	});
+
+	test("ends without a word when only the session ends: the page's own calls draw the lock", async () => {
+		const t = await setup();
+		const controller = new AbortController();
+		cleanup.push(() => controller.abort());
+		const ctx = t.context();
+		const stream = await appRouter
+			.createCaller(ctx, { signal: controller.signal })
+			.approvals.watch();
+		const feed = stream[Symbol.asyncIterator]();
+		await feed.next();
+		const next = feed.next();
+		t.auth.revoke(ctx.session.id);
+		t.ask();
+		await expect(next).resolves.toMatchObject({ done: true });
+	});
 });
 
 describe("a network on which Settings is hidden", () => {

@@ -59,12 +59,11 @@ export const approvalsRouter = router({
 		let last = "";
 		try {
 			while (!signal?.aborted) {
-				if (
-					!ctx.session ||
-					!sessionActive(ctx, ctx.session) ||
-					!approvedBrowserSession(ctx)
-				)
+				if (!ctx.session || !approvedBrowserSession(ctx))
 					throw new NeoError("UNAUTHENTICATED", "Sign in first");
+				// A session that only ended is not announced: this looks every second and would draw the lock under the hand of
+				// whoever is just pressing a button. The page's own calls find it out.
+				if (!sessionActive(ctx, ctx.session)) return;
 				dirty = false;
 				const view = viewOf(ctx);
 				const text = JSON.stringify(view);
