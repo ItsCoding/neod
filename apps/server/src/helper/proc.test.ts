@@ -29,6 +29,7 @@ import {
 	parseStat,
 	scopeOf,
 } from "./proc.js";
+import { HOOK_ARGV0 } from "./proc-redact.js";
 
 let root: string;
 beforeEach(() => {
@@ -376,12 +377,33 @@ describe("proc.top rows", () => {
 		);
 	});
 
-	test("a command line of 4 MiB is read to 4096 bytes only", async () => {
+	test("a command line of 4 MiB is read to 16 KiB only", async () => {
+		expect(LIMITS.procCmdlineBytes).toBe(16 * 1024);
 		const { top } = make([
 			{ pid: 1, cmdline: Buffer.alloc(4 * 1024 * 1024, 0x41) },
 		]);
 		const out = await top({ sort: "cpu", limit: 1 });
 		expect(out.processes[0]?.command.length).toBe(200);
+	});
+
+	test.each([
+		// the most a hook may hold, in characters that take three bytes each
+		["the longest deploy hook", 4000],
+		["a script that is longer than what is read", 8000],
+	])("%s is not shown", async (_name, chars) => {
+		const script = `curl https://example.com/hook/abc123 ${"€".repeat(chars)}`;
+		const { top, sample } = make([
+			{
+				pid: 1,
+				cmdline: Buffer.from(`/bin/sh\0-e\0-c\0${script}\0${HOOK_ARGV0}\0`),
+			},
+		]);
+		const row = (await top({ sort: "cpu", limit: 1 })).processes[0];
+		expect(row?.command).toMatch(/^\/bin\/sh -e -c \[redacted\]/);
+		expect(row?.command).not.toContain("abc123");
+		const described = (await sample({ describe: [1] })).details[0];
+		expect(described?.command).toBe(row?.command);
+		expect(described?.brief).toBe("sh");
 	});
 
 	test("a name with parentheses and spaces cannot shift the fields", async () => {

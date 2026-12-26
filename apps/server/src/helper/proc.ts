@@ -215,10 +215,10 @@ function argumentsOf(cmdline: Buffer | null): string[] {
 }
 
 /** The command line of the answer: redacted, or the kernel's name in brackets, like `ps`. */
-function commandOf(words: string[], comm: string): string {
+function commandOf(words: string[], comm: string, cut: boolean): string {
 	return words.length === 0
 		? cleanText(`[${comm}]`, PROC_COMMAND_CHARS)
-		: redactCommandLine(words);
+		: redactCommandLine(words, PROC_COMMAND_CHARS, cut);
 }
 
 /** What the history keeps of it: see `briefCommandLine`. */
@@ -506,6 +506,10 @@ export function createProcModule(
 	 * process goes without (the server asks again). One whose command line did not come back has user and scope, which do
 	 * not wait, and `commandPending`.
 	 */
+	/** The read filled its whole size, so the command line may go on behind it. */
+	const filled = (cmdline: Buffer | null): boolean =>
+		cmdline !== null && cmdline.length >= deps.limits.procCmdlineBytes;
+
 	async function detailsOf(
 		pids: number[],
 		processes: ProcCounters[],
@@ -542,7 +546,10 @@ export function createProcModule(
 					pid: p.pid,
 					startTime: p.startTime,
 					user: cleanText(users.get(uid) ?? String(uid), 32),
-					command: line === null ? "" : commandOf(words, stat.comm),
+					command:
+						line === null
+							? ""
+							: commandOf(words, stat.comm, filled(line.value)),
 					brief: line === null ? "" : briefOf(words, stat.comm),
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),
 					...(line === null ? { commandPending: true } : {}),
@@ -634,7 +641,11 @@ export function createProcModule(
 					user: cleanText(users.get(uid) ?? String(uid), 32),
 					name: name === "" ? "?" : name,
 					// a command line that did not come back: the name in brackets, as for one that cannot be read
-					command: commandOf(argumentsOf(line?.value ?? null), c.stat.comm),
+					command: commandOf(
+						argumentsOf(line?.value ?? null),
+						c.stat.comm,
+						filled(line?.value ?? null),
+					),
 					cpuPct: c.cpuPct,
 					rssBytes: c.rssBytes,
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),

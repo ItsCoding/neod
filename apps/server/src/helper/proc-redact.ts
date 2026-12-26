@@ -405,11 +405,19 @@ function inputOf(args: readonly string[]): { args: string[]; cut: boolean } {
 export function redactCommandLine(
 	args: string[],
 	max = PROC_COMMAND_CHARS,
+	/** The line was longer than what was read of it. */
+	cut = false,
 ): string {
 	// a deploy hook (`stacks/hooks.ts`): read on the arguments as they are, before a long script cuts the mark off
-	const hook = args.length === 5 && args[2] === "-c" && args[4] === HOOK_ARGV0;
+	const marked =
+		args.length === 5 && args[2] === "-c" && args[4] === HOOK_ARGV0;
+	// the mark stands behind the script: when the read ended before it, a shell started that way may be a hook
+	const unread =
+		cut && args[0] === "/bin/sh" && args[1] === "-e" && args[2] === "-c";
 	const input = inputOf(
-		hook ? [...args.slice(0, 3), PLACEHOLDER, HOOK_ARGV0] : args,
+		marked || unread
+			? [...args.slice(0, 3), PLACEHOLDER, ...(marked ? [HOOK_ARGV0] : [])]
+			: args,
 	);
 	if (input.args.length === 0) return "";
 	const words = redactWords(input.args, baseName(input.args[0] ?? ""));
