@@ -62,7 +62,7 @@ export const ImageProject = z.object({
 	name: ImageProjectName,
 	dockerfile: z.string(),
 	buildArgs: z.record(z.string(), z.string()),
-	/** The build args' values are shown only with full access on this network; they are empty here. */
+	/** The build args' values are shown only with full access on this network; each one is `WITHHELD` here. */
 	withheld: z.literal(true).optional(),
 	createdAt: EpochMs,
 	updatedAt: EpochMs,

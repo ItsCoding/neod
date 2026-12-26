@@ -41,6 +41,17 @@ describe("what neod itself runs with a stored text", () => {
 			"/bin/sh -e -c echo plain",
 		);
 	});
+
+	test("a line that was cut before the mark could be read is masked", () => {
+		const cut = (...args: string[]) => redactCommandLine(args, undefined, true);
+		const script = "curl https://example.com/hook/abc123";
+		expect(cut("/bin/sh", "-e", "-c", script)).toBe(`/bin/sh -e -c ${R}`);
+		expect(cut("/bin/sh", "-e", "-c", script, "neod-ho")).toBe(
+			`/bin/sh -e -c ${R}`,
+		);
+		// no shell of that shape: cut or not, it is judged word by word
+		expect(cut("app", "-e", "-c", "plain")).toBe("app -e -c plain");
+	});
 });
 
 describe("flags that name a secret", () => {

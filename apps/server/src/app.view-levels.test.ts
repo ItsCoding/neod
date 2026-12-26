@@ -562,6 +562,29 @@ describe("what was not given is never stored", () => {
 		);
 	});
 
+	test("a new stack takes no mark as the value of a variable", async () => {
+		const seen = await dataOf("tailscale", "stacks.env.list", stack());
+		const plain = seen.vars.find((v: { key: string }) => v.key === "GREETING");
+		expect(
+			await refusal("stacks.create", {
+				opId: randomUUID(),
+				name: "copied",
+				source: { kind: "inline" },
+				compose: "services:\n  web:\n    image: nginx:alpine\n",
+				tags: [],
+				description: "",
+				env: [{ key: "GREETING", kind: "plain", value: plain.value }],
+				internal: null,
+				publicHostname: null,
+				deploy: false,
+			}),
+		).toBe(
+			"Not saved: GREETING was not shown to this page. Reload it and save again.",
+		);
+		const listed = await t.call("lan", "stacks.get", { name: "copied" });
+		expect(listed.statusCode, listed.body).toBe(404);
+	});
+
 	test("hooks saved back as they were read", async () => {
 		const seen = await dataOf("tailscale", "stacks.get", stack());
 		expect(
@@ -670,6 +693,31 @@ describe("a job says what the pages of its app say", () => {
 			expect(
 				frames?.map((frame) => JSON.parse(frame).error?.message),
 			).toContain("Docker is not available from Tailscale.");
+		} finally {
+			t.policy(VIEW);
+		}
+	}, 30_000);
+
+	test("the runs that maintenance lists are said the same way", async () => {
+		const ref = "busybox:1.36";
+		await t.change("docker.images.pull", { ref, opId: randomUUID() });
+		const runs = { kind: "image", ref };
+		const [home] = await dataOf("lan", "maintenance.runs", runs);
+		expect(home.target).toBe(ref);
+		const hidden = structuredClone(VIEW);
+		hidden.levels.docker.tailscale = "hidden";
+		t.policy(hidden);
+		try {
+			const [viewed] = await dataOf("tailscale", "maintenance.runs", runs);
+			expect(viewed).toMatchObject({
+				id: home.id,
+				kind: "image.pull",
+				progress: null,
+				message: "",
+				steps: [],
+				target: null,
+				result: null,
+			});
 		} finally {
 			t.policy(VIEW);
 		}

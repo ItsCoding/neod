@@ -8,6 +8,7 @@ import {
 	VmUpgradeInput,
 } from "@neo/shared";
 import { z } from "zod";
+import { jobShown } from "../access/jobs.js";
 import { actorName } from "../auth/audit.js";
 import { authedProcedure, router } from "../trpc.js";
 import { changelogsRouter } from "./changelogs.js";
@@ -137,16 +138,19 @@ export const maintenanceRouter = router({
 		.output(z.array(JobView))
 		.query(({ ctx, input }) => {
 			const m = maintenanceOf(ctx);
-			if (input.kind === "vm") return m.vmUpgrades(input.ref);
+			const shown = (jobs: JobView[]) => jobs.map((j) => jobShown(ctx, j));
+			if (input.kind === "vm") return shown(m.vmUpgrades(input.ref));
 			if (input.kind === "image")
-				return ctx.services.jobs
-					.list()
-					.filter(
-						(j) =>
-							(j.kind === "image.update" || j.kind === "image.pull") &&
-							j.target === input.ref,
-					)
-					.slice(0, 10);
+				return shown(
+					ctx.services.jobs
+						.list()
+						.filter(
+							(j) =>
+								(j.kind === "image.update" || j.kind === "image.pull") &&
+								j.target === input.ref,
+						)
+						.slice(0, 10),
+				);
 			// The host's runs are the apt runs, neo's are its update runs: those have their own history.
 			return [];
 		}),

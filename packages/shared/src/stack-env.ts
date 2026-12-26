@@ -32,7 +32,7 @@ export const EnvVar = z.object({
 	kind: EnvKind,
 	/** null for secrets */
 	value: z.string().nullable(),
-	/** The value is shown only with full access on this network; `value` is null. */
+	/** The value is shown only with full access on this network; `value` is `WITHHELD`, never to be saved. */
 	withheld: z.literal(true).optional(),
 	origin: z.enum(["neo", "dotenv", "compose"]),
 	usedBy: z.array(ServiceName),
