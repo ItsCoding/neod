@@ -15,7 +15,8 @@ export function openAfterRename(
 		const rest = url.hostname.replace(/^[^.]*/, "");
 		return `${url.protocol}//${to}${rest}${url.port ? `:${url.port}` : ""}`;
 	});
-	const meanwhile = open.byName.includes(here) ? here : null;
+	const meanwhile =
+		open.byName.includes(here) && !renamed.includes(here) ? here : null;
 	const addresses = new Set([
 		...renamed,
 		...open.kept,

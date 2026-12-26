@@ -27,6 +27,17 @@ describe("where neod opens after a rename", () => {
 		).toBe("http://neo-host:8080");
 	});
 
+	test("says nothing of a while where the address in use already holds the new name", () => {
+		// a rename that stopped after the server took the name, then was finished from the new address
+		expect(
+			openAfterRename(
+				{ ...open, byName: ["http://attic:8080"] },
+				"attic",
+				"http://attic:8080",
+			).meanwhile,
+		).toBeNull();
+	});
+
 	test("always lists the address that is in use", () => {
 		expect(
 			openAfterRename(
