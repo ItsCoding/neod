@@ -412,8 +412,8 @@ export function createRequests(db: Db, now: () => number): Requests {
 			where state != 'waiting'
 				and coalesce(pushed_at, 0) <= ${t - HOUR_MS}
 				and coalesce(wrong_at, 0) <= ${t - HOUR_MS}
-				and id not in (select id from login_request where answered_via is null order by created_at desc, rowid desc limit ${HISTORY_KEPT})
-				and id not in (select id from login_request where answered_via is not null order by created_at desc, rowid desc limit ${HISTORY_KEPT})
+				and id not in (select id from login_request where answered_via is null order by rowid desc limit ${HISTORY_KEPT})
+				and id not in (select id from login_request where answered_via is not null order by rowid desc limit ${HISTORY_KEPT})
 		`);
 	};
 

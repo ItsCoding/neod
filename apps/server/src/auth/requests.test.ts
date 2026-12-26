@@ -245,6 +245,15 @@ describe("how often one address may start to wait", () => {
 		clock.now -= 60 * MINUTE;
 		expect(() => t.ask(1)).not.toThrow();
 	});
+
+	test("counts right after the clock went back behind a long list: the newest written rows stay", () => {
+		const t = setup();
+		clock.now = T0 + 60 * MINUTE;
+		for (let n = 0; n < 210; n += 1) again(t, 2 + (n % 100));
+		clock.now = T0;
+		for (let n = 0; n < 5; n += 1) again(t, 1);
+		expect(() => t.ask(1)).toThrow(APPROVAL_TOO_SOON);
+	});
 });
 
 describe("approving from a device", () => {
