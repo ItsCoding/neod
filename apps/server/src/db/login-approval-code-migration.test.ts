@@ -11,10 +11,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, describe, expect, test } from "vitest";
-import { runMigrations } from "./migrate.js";
+import { migrateUpTo } from "../../test/notes-today.js";
 import { openDb } from "./open.js";
 
 // The code of a waiting approval, in its own table. Found by tag, so a renumber changes the file name and the journal only.
+const BEFORE_REQUESTS = "0158_memory_imported_draw";
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = JSON.parse(
 	readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf8"),
@@ -63,8 +64,9 @@ describe("migration login_approval_code", () => {
 				 values (1, 'c', 'i', 'Browser', 'lan', 'cli', 1, 2)`,
 			)
 			.run();
-		runMigrations(db);
-		runMigrations(db);
+		// 0159 empties the table, so only up to there
+		migrateUpTo(db, BEFORE_REQUESTS);
+		migrateUpTo(db, BEFORE_REQUESTS);
 		expect(db.$client.prepare("select id from login_approval").all()).toEqual([
 			{ id: 1 },
 		]);

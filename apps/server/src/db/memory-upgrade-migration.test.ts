@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test } from "vitest";
 import { migrateUpTo } from "../../test/notes-today.js";
-import { runMigrations } from "./migrate.js";
 import { type Db, openDb } from "./open.js";
 
 // An installation of neod before Memory (its last migration is 0144) is upgraded to the one with it: what it holds stays
@@ -27,6 +26,7 @@ const shape = (db: Db) =>
 const rows = (db: Db, table: string) =>
 	db.$client.prepare(`select * from "${table}"`).all();
 
+const LAST = "0158_memory_imported_draw";
 const BEFORE = [
 	"insert into setting (key, value, updated_at) values ('k', '\"kept\"', 1)",
 	"insert into note (id, parent_id, kind, title, sort, plain_text, created_at, updated_at) values ('f', null, 'folder', 'House', 0, '', 1, 1)",
@@ -63,7 +63,9 @@ describe("the migrations of Memory, after those of the new Notes", () => {
 		expect(entries.map((e) => e.when)).toEqual(
 			entries.map((e) => e.when).toSorted((a, b) => a - b),
 		);
-		expect(entries.map((e) => e.tag).slice(-11)).toEqual([
+		const tags = entries.map((e) => e.tag);
+		const last = tags.indexOf(LAST);
+		expect(tags.slice(last - 10, last + 1)).toEqual([
 			"0143_schedule",
 			"0144_note_mentions",
 			"0150_memory",
@@ -85,8 +87,8 @@ describe("the migrations of Memory, after those of the new Notes", () => {
 		const kept = TOUCHED.map((table) => [table, rows(db, table)]);
 		const had = new Set(shape(db).map((o) => o.name));
 
-		runMigrations(db);
-		runMigrations(db);
+		migrateUpTo(db, LAST);
+		migrateUpTo(db, LAST);
 
 		expect(TOUCHED.map((table) => [table, rows(db, table)])).toEqual(kept);
 		expect(db.$client.pragma("foreign_key_check")).toEqual([]);
@@ -99,7 +101,7 @@ describe("the migrations of Memory, after those of the new Notes", () => {
 			expect(rows(db, name), name).toEqual([]);
 		}
 		const fresh = open();
-		runMigrations(fresh);
+		migrateUpTo(fresh, LAST);
 		expect(shape(db)).toEqual(shape(fresh));
 	});
 });
