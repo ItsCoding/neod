@@ -46,24 +46,42 @@ async function get(path, input) {
 	return r.json();
 }
 
+// What `auth.login` says while it takes no further sign-in from an address for the moment: five starts to wait within a
+// minute, or the one waiting place is still held by a sign-in before.
+const NOT_YET = [
+	"Try again in a minute.",
+	"Another browser is waiting for approval.",
+];
+
+/** `auth.login`, sent again every 7.5 s while neod takes none yet: 75 s at most. */
+async function askToSignIn(password) {
+	for (let more = 0; ; more++) {
+		const r = await post("auth.login", { password }, false);
+		const body = await r.json();
+		const said = body?.error?.message ?? "";
+		if (more >= 10 || !NOT_YET.some((words) => said.startsWith(words)))
+			return { r, body };
+		await sleep(7500);
+	}
+}
+
 async function login(password) {
-	const r = await post("auth.login", { password }, false);
+	const { r, body } = await askToSignIn(password);
 	const cookies = (r.headers.getSetCookie?.() ?? []).map(
 		(c) => c.split(";")[0],
 	);
-	const body = await r.json();
 	let data = body?.result?.data;
 	if (data?.kind === "approval") {
-		// A device the panel does not know waits for the owner's approval (the owner at the machine: `neo device approve --button`). The harness is that owner.
+		// A browser the panel does not know waits for the owner's approval (the owner at the machine: `neo device approve <code>`,
+		// with the code the waiting page shows). The harness is that owner. The code names this sign-in; the button would
+		// approve nothing while two wait, or once a second one has asked.
 		const { spawnSync } = await import("node:child_process");
 		let state = "waiting";
 		for (let i = 0; i < 60 && state !== "approved"; i++) {
 			if (i % 5 === 0)
-				spawnSync(
-					"neo",
-					["device", "approve", data.via === "button" ? "--button" : "--cli"],
-					{ encoding: "utf8" },
-				);
+				spawnSync("neo", ["device", "approve", data.code ?? "--button"], {
+					encoding: "utf8",
+				});
 			const a = await post(
 				"auth.approval",
 				{ challenge: data.challenge },
