@@ -145,6 +145,8 @@ NEO_POLKIT_RULE=/etc/polkit-1/rules.d/50-neo-jobs.rules
 NEO_JOBS_DIR=$NEO_STATE/jobs
 NEO_NET_STATE=/var/lib/neo-net
 NEO_NET_LIB=/usr/local/lib/neo/net
+# What neo-helper runs for Settings > Date, time & name (stage 67).
+NEO_HOST_LIB=/usr/local/lib/neo/host
 # Trivy (stage 71): the pinned binary (root-owned), its database cache and the scratch folder of a scan (both neo's).
 NEO_TRIVY_BIN=/usr/local/lib/neo/trivy
 NEO_TRIVY_CACHE=$NEO_STATE/trivy

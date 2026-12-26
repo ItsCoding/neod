@@ -1883,6 +1883,33 @@ export interface RealUnitsOptions {
 	systemctl?: string;
 }
 
+/** What `timedatectl show` says. */
+export interface HostTimeStatus {
+	zone: string;
+	ntp: { supported: boolean; enabled: boolean; synchronized: boolean };
+}
+
+/** The clock, the time zone and the name of this host, read without root (Settings > Date, time & name). */
+export interface HostTime {
+	status(): Promise<HostTimeStatus>;
+	/** `timedatectl list-timezones`. */
+	zones(): Promise<string[]>;
+	/** The static host name (`/etc/hostname`). */
+	hostName(): Promise<string>;
+	/**
+	 * A rename that stopped before its end, or null: the name it was on its way to, and the one before it where that is a
+	 * host name (a rename to it takes the change back).
+	 */
+	unfinishedRename(): Promise<{ to: string; was: string | null } | null>;
+	/** Whether cloud-init writes `/etc/hosts` at every start, which would undo a new name. */
+	cloudInit(): Promise<boolean>;
+	/**
+	 * What this neod process started with, and which process it is. A new zone or name takes effect in neod only after a
+	 * restart, which a new `id` shows.
+	 */
+	running(): { id: string; zone: string; hostName: string };
+}
+
 /** The addresses the gateway and the private DNS listen on. */
 export interface HostAddresses {
 	/** IPv4 of `br0`, else of the default route's interface. */
@@ -1959,6 +1986,8 @@ export interface HostDrivers {
 	caddy: CaddyAdmin;
 	units: UnitControl;
 	addresses: HostAddresses;
+	/** The clock, the zone and the name. Both hosts have it. */
+	time?: HostTime;
 	/** The Network tab's capture source. */
 	netflows: NetflowsDriver;
 	/** The Network app's LAN devices: ARP and route tables, interfaces, UDP (sweep, Wake-on-LAN, name queries). */

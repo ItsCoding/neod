@@ -49,6 +49,7 @@ export * from "./hardware.js";
 export * from "./helper.js";
 export * from "./home-layout.js";
 export * from "./home-tiles.js";
+export * from "./host-settings.js";
 export * from "./hwcheck.js";
 export * from "./icloud.js";
 export * from "./ids.js";

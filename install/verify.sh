@@ -792,6 +792,8 @@ fi
 # neo-helper (stage 67): the socket is listening with the right owner and mode, and the neo user can ask it.
 check "neo-helper.socket is active" "neo-helper.socket is not listening" systemctl is-active --quiet neo-helper.socket
 check "neo-helper.socket starts at boot" "neo-helper.socket is not enabled" unit_enabled neo-helper.socket
+check "the rename script of neo-helper is 0755 root:root" "/usr/local/lib/neo/host/set-name.sh is missing or has the wrong mode or owner: run install.sh again (stage 67)" \
+	mode_is /usr/local/lib/neo/host/set-name.sh 755 root:root
 check "the helper socket is 0660 root:neo in a 0750 root:neo directory" "$NEO_HELPER_RUN/helper.sock or $NEO_HELPER_RUN has the wrong mode or owner" \
 	bash -c "[ \"\$(stat -c '%a %U:%G' $NEO_HELPER_RUN/helper.sock)\" = '660 root:$NEO_USER' ] && [ \"\$(stat -c '%a %U:%G' $NEO_HELPER_RUN)\" = '750 root:$NEO_USER' ]"
 helper_answers_neo() {

@@ -105,6 +105,10 @@ export const FIXED = {
 	systemctl: "/usr/bin/systemctl",
 	/** neo's self-update starts its installer with it (helper/neo-update.ts), always the same fixed argv. */
 	systemdRun: "/usr/bin/systemd-run",
+	/** `host.timezone.set` and `host.ntp.set` (helper/host-settings.ts): `list-timezones`, `set-timezone`, `set-ntp`. */
+	timedatectl: "/usr/bin/timedatectl",
+	/** `host.name.set` runs this in a transient unit with one argument, the checked name (installed by stage 67). */
+	setName: "/usr/local/lib/neo/host/set-name.sh",
 	/** `tailscale.routes.set` runs this with one fixed argv: `set --advertise-routes=<list>`. */
 	tailscale: "/usr/bin/tailscale",
 	/** The only directory the helper writes units to, and the only directory it makes mount points in (4.2a). */

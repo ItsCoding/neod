@@ -4,6 +4,14 @@
 # for what it may do. Socket activation: the socket is enabled and listening, the service starts on the first request and
 # ends after 60 s without one, so it holds no state. Nothing here needs polkit.
 
+# What the helper runs to rename the server (Settings > Date, time & name). Root's, so that nobody else can change what runs.
+install -d -m 0755 -o root -g root "${NEO_HOST_LIB%/*}" "$NEO_HOST_LIB"
+if ! cmp -s "$HERE/host/set-name.sh" "$NEO_HOST_LIB/set-name.sh" ||
+	[ "$(stat -c '%a %U:%G' "$NEO_HOST_LIB/set-name.sh")" != "755 root:root" ]; then
+	install -m 0755 -o root -g root "$HERE/host/set-name.sh" "$NEO_HOST_LIB/set-name.sh"
+	log "installed $NEO_HOST_LIB/set-name.sh"
+fi
+
 helper_changed=0
 for unit in neo-helper.socket neo-helper.service; do
 	if ! cmp -s "$HERE/units/$unit" "$NEO_SYSTEMD_DIR/$unit"; then

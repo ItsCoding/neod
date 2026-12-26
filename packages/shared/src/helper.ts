@@ -25,6 +25,7 @@ import {
 } from "./drives.js";
 import { NeoErrorCode } from "./errors.js";
 import { PowerReadArgs, PowerReadResult } from "./hardware.js";
+import { HostName, TimeZoneName } from "./host-settings.js";
 import {
 	HWCHECK_OP_TIMEOUT_MS,
 	HwcheckEmptyArgs,
@@ -163,6 +164,11 @@ export type QemuImgInfo = z.infer<typeof QemuImgInfo>;
 // ---- NFS mounts (4.2a): the only write operations of the helper, and they write nothing but the two unit files of a share ----
 
 export const HelperOk = z.object({ ok: z.literal(true) });
+
+export const HostSettingsCheckArgs = z.strictObject({});
+export const HostTimezoneSetArgs = z.strictObject({ zone: TimeZoneName });
+export const HostNtpSetArgs = z.strictObject({ enabled: z.boolean() });
+export const HostNameSetArgs = z.strictObject({ name: HostName });
 
 /**
  * `box.terminal.set`: puts box 1's terminal key line back into `terminal.keys` (on) or keeps it aside in a file sshd does not
@@ -718,6 +724,35 @@ export const HELPER_OPS = {
 		result: SystemMoveEraseResult,
 		timeoutMs: SYSTEM_MOVE_ERASE_TIMEOUT_MS,
 		progress: SystemMoveEraseProgress,
+	},
+	// Settings > Date, time & name. `check` changes nothing: it is how neod learns that the running helper knows these. A new
+	// zone or name takes effect in neod with `neod.restart`, a moment after its answer. The zone must be a line of the host's
+	// own list, the name one label.
+	"host.settings.check": {
+		args: HostSettingsCheckArgs,
+		result: HelperOk,
+		timeoutMs: 5_000,
+	},
+	"host.timezone.set": {
+		args: HostTimezoneSetArgs,
+		result: HelperOk,
+		timeoutMs: 60_000,
+	},
+	"host.ntp.set": {
+		args: HostNtpSetArgs,
+		result: HelperOk,
+		timeoutMs: 60_000,
+	},
+	"host.name.set": {
+		args: HostNameSetArgs,
+		result: HelperOk,
+		timeoutMs: 60_000,
+	},
+	"host.neod.restart": {
+		args: HostSettingsCheckArgs,
+		result: HelperOk,
+		// above its two steps together (30 s each): an answer of "failed" must mean that no restart follows
+		timeoutMs: 75_000,
 	},
 } as const;
 

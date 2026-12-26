@@ -26,6 +26,7 @@ import {
 	createMockTailscale,
 } from "./mock/tailscale.js";
 import { createMockTerminal } from "./mock/terminal.js";
+import { createMockHostSettings, createMockTime } from "./mock/time.js";
 import { createMockVm, type MockVmOptions } from "./mock/vm.js";
 import type {
 	HostDrivers,
@@ -49,6 +50,7 @@ import { createRealVm } from "./real/libvirt.js";
 import { createRealMetrics } from "./real/metrics.js";
 import { createRealTailscale } from "./real/tailscale.js";
 import { createRealTerminal } from "./real/terminal.js";
+import { createRealTime } from "./real/time.js";
 import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
 import { createRealSshServers } from "./remote/server-ssh-driver.js";
@@ -267,6 +269,12 @@ export {
 	type MockAdvertisedRoutes,
 } from "./mock/tailscale.js";
 export { createMockTerminal } from "./mock/terminal.js";
+export {
+	createMockHostSettings,
+	createMockTime,
+	type MockHostSettings,
+	type MockHostSettingsOptions,
+} from "./mock/time.js";
 export { createMockVm, type MockVm, type MockVmOptions } from "./mock/vm.js";
 export {
 	createMockVmApt,
@@ -309,6 +317,8 @@ export type {
 	HostShellResult,
 	HostShellRun,
 	HostSshIdentity,
+	HostTime,
+	HostTimeStatus,
 	ImageRecord,
 	JobRunner,
 	JobSnapshot,
@@ -586,6 +596,7 @@ export function createHost(
 			caddy: createRealCaddy(options.caddy ?? {}),
 			units: createRealUnits(options.units ?? {}),
 			addresses: createRealAddresses({ tailscale }),
+			time: createRealTime({ root: options.root }),
 			netflows: { scripted: null },
 			lan: createRealLan({ root: options.root }),
 			remote: createRealRemote(),
@@ -598,6 +609,9 @@ export function createHost(
 	// One store for the mock helper (writes) and the mock Tailscale (reads), also when the caller passes its own.
 	const advertisedRoutes =
 		options.mockHelper?.tailscaleRoutes ?? createMockAdvertisedRoutes();
+	// ... and one for the clock, the zone and the name.
+	const hostSettings =
+		options.mockHelper?.hostSettings ?? createMockHostSettings();
 	const tailscale = createMockTailscale({ routes: advertisedRoutes });
 	const vm = createMockVm(options.mockVm);
 	const docker = createMockDocker(options.mockDocker);
@@ -629,10 +643,12 @@ export function createHost(
 			processes,
 			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
 			tailscaleRoutes: advertisedRoutes,
+			hostSettings,
 		}),
 		caddy: createMockCaddy(),
 		units: createMockUnits(),
 		addresses: createMockAddresses({ tailscale }),
+		time: createMockTime(hostSettings),
 		netflows: createMockNetflows(options.mockNetflows),
 		lan: createMockLan(options.mockLan),
 		remote: createMockRemote(),

@@ -506,6 +506,9 @@ fi
 remove_opt_dir
 # The fixed commands of the update unit (stage 78); nothing runs them once neo-helper is gone.
 rm -rf /usr/local/lib/neo/update
+# The rename script of neo-helper (stage 67). The name the server has stays.
+rm -rf /usr/local/lib/neo/host
+rm -f /etc/neo/host-rename
 # Trivy (stage 71): the pinned binary goes with neo; its database cache and scratch folder are in /var/lib/neo (--purge-data).
 rm -f /usr/local/lib/neo/trivy /usr/local/lib/neo/trivy.new
 rmdir /usr/local/lib/neo 2>/dev/null || true

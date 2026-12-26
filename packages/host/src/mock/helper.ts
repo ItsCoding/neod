@@ -48,6 +48,7 @@ import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
 } from "./tailscale.js";
+import { createMockHostSettings, type MockHostSettings } from "./time.js";
 
 export interface MockHelperOptions {
 	/** Machines whose QEMU log exists. Default: the three of the click dummy. */
@@ -96,6 +97,8 @@ export interface MockHelperOptions {
 	encryption?: MockEncryptionMode;
 	/** Where `tailscale.routes.set` keeps the routes the NUC advertises (the mock Tailscale reports them). Default: a store of its own. */
 	tailscaleRoutes?: MockAdvertisedRoutes;
+	/** The clock, zone and name the `host.*` operations change (the mock time driver reads them). Default: a state of its own. */
+	hostSettings?: MockHostSettings;
 }
 
 /** `<root>/<name>`, and with `seed` a few folders and small image files (once). */
@@ -379,6 +382,7 @@ export function createMockHelperHandle(
 	let bound: string | null = null;
 	let bindFailure: NeoError | null = null;
 	const tailscaleRoutes = opts.tailscaleRoutes ?? createMockAdvertisedRoutes();
+	const hostSettings = opts.hostSettings ?? createMockHostSettings();
 	const driveScenario =
 		opts.driveHealth ?? mockDriveScenario(process.env.NEO_MOCK_DRIVE_HEALTH);
 	const driveHealthMs = opts.driveHealthMs ?? 500;
@@ -614,6 +618,23 @@ export function createMockHelperHandle(
 				)
 					throw new NeoError("INVALID", "Invalid helper arguments");
 				tailscaleRoutes.set(routes);
+				return { ok: true } as never;
+			}
+			if (op === "host.settings.check") return { ok: true } as never;
+			if (op === "host.neod.restart") {
+				hostSettings.restart();
+				return { ok: true } as never;
+			}
+			if (op === "host.timezone.set") {
+				hostSettings.setZone((checked.data as { zone: string }).zone);
+				return { ok: true } as never;
+			}
+			if (op === "host.ntp.set") {
+				hostSettings.setNtp((checked.data as { enabled: boolean }).enabled);
+				return { ok: true } as never;
+			}
+			if (op === "host.name.set") {
+				hostSettings.setName((checked.data as { name: string }).name);
 				return { ok: true } as never;
 			}
 			// The mock host has no encrypted state and no Caddy storage: there is never a certificate to copy.

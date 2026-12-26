@@ -44,6 +44,10 @@ const FIXED_KINDS: Record<keyof typeof FIXED, Kind> = {
 	stat: "tool",
 	systemctl: "tool",
 	systemdRun: "tool",
+	timedatectl: "tool", // host.*: timedated writes /etc/localtime and the time service's switch, no names
+	// host.name.set: our script writes the host's own name into /etc/hostname and /etc/hosts, which stay on the plain root (the
+	// host answers to that name before the volume opens), and into neo.env and a note beside it
+	setName: "tool",
 	tailscale: "tool", // tailscale.routes.set: `set --advertise-routes=<list>`, writes nothing of its own to the root
 	unitDir: "readable-root", // fixed unit names only; share units go to runUnitDir/stateUnitDir with the lock
 	mountRoot: "bind",

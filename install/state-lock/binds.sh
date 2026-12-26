@@ -88,6 +88,30 @@ cmd_unmount() {
 	return 0
 }
 
+# A write into a bound file that stopped half way (install/host/set-name.sh writes neo.env in place) left the whole copy beside
+# the source. It goes in before the file is bound and read; a copy beside a file that holds something else (written since, say)
+# is put aside, as it may be the only whole one. Half written: empty, cut off, or with the zero bytes a power cut can leave.
+# A write that fails leaves the copy and does not stop the boot.
+finish_write() {
+	local source="$1" copy="$1.neo-keep" size
+	rm -f -- "$copy.part"
+	[ -f "$copy" ] && [ -f "$source" ] || return 0
+	if ! cmp -s -- "$source" "$copy"; then
+		size="$(stat -c %s -- "$source")"
+		if ! { [ "$size" -lt "$(stat -c %s -- "$copy")" ] && cmp -s -n "$size" "$source" "$copy"; } &&
+			[ "$(tr -d '\0' <"$source" | wc -c)" -eq "$size" ]; then
+			mv -f -- "$copy" "$copy.aside" && say "$source was not finished from its copy, which is now $copy.aside"
+			return 0
+		fi
+		if ! { cat -- "$copy" >"$source" && sync "$source"; }; then
+			say "could not finish the write of $source; $copy stays"
+			return 0
+		fi
+		say "finished a write of $source that had stopped"
+	fi
+	rm -f -- "$copy"
+}
+
 # Makes sure every entry has a source in the volume. A release that adds a line to binds.list must not stop the next boot, so a source
 # that is missing is created, inside the volume (never on the root), and said so: a folder is seeded with what the root holds for
 # that path (a path that is new in this release has its content there), with the mode and owner of that folder; a file the same.
@@ -103,6 +127,9 @@ prepare_sources() {
 		file) [ ! -e "$source" ] || [ -f "$source" ] || die "source $source exists but is not a file: nothing was bound" ;;
 		*) die "bad kind '$kind' in $LIST" ;;
 		esac
+	done <<<"$list"
+	while read -r kind target; do
+		if [ "$kind" = file ]; then finish_write "$BINDS/${target#/}"; fi
 	done <<<"$list"
 	# A source that the volume's record lists and that is gone was lost: starting neo on an empty /var/lib/neo, docker or libvirt would
 	# be a fresh database next to the real data. Nothing is created or bound, and the units that need the state do not start. A volume

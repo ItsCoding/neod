@@ -37,6 +37,10 @@ import {
 	type FirmwareDeps,
 } from "./firmware.js";
 import {
+	createHostSettingsModule,
+	type HostSettingsDeps,
+} from "./host-settings.js";
+import {
 	createHwcheckModule,
 	defaultHwcheckDeps,
 	type HwcheckDeps,
@@ -175,6 +179,8 @@ export interface OpsDeps {
 	box?: BoxOpsDeps;
 	/** `tailscale.routes.set` (the routes the NUC advertises); tests use a stand-in for the CLI. */
 	tailscale?: TailscaleDeps;
+	/** `host.*` (time zone and automatic time); tests use a stand-in for the programs. */
+	hostSettings?: HostSettingsDeps;
 	/** `statelock.tls.sync` (the lock page's certificate); tests use temporary folders. */
 	unlockTls?: UnlockTlsDeps;
 	/** `statelock.lockout.check` (what would lock the owner out after a reboot); tests use temporary folders and a stand-in sshd. */
@@ -470,6 +476,7 @@ export function createOps(deps: OpsDeps): Handlers {
 		handlers,
 		createTailscaleModule(deps.tailscale ?? defaultTailscaleDeps()),
 	);
+	registerOps(handlers, createHostSettingsModule(deps.hostSettings));
 	registerOps(
 		handlers,
 		createUnlockTlsModule(deps.unlockTls ?? defaultUnlockTlsDeps()),
