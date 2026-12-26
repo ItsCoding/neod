@@ -26,7 +26,10 @@ import type {
 export type RemoteContainer = Pick<
 	ContainerRecord,
 	"id" | "name" | "stack" | "project" | "service" | "state"
->;
+> & {
+	/** Says which containers have a network of their own, and so a network number. */
+	security?: { networkMode: string } | undefined;
+};
 
 export type RemoteMachine = Pick<
 	Machine,
@@ -119,7 +122,13 @@ export function createRemoteActivity(): RemoteActivity {
 		docker: {
 			async containers() {
 				const containers = now().containers ?? missing("Docker");
-				return containers.map(({ networkMode: _mode, ...c }) => c);
+				return containers.map(({ networkMode, ...c }) => ({
+					...c,
+					security:
+						networkMode === undefined || networkMode === null
+							? undefined
+							: { networkMode },
+				}));
 			},
 			async stats() {
 				const stats = now().stats ?? missing("Docker");
