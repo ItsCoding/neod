@@ -293,6 +293,31 @@ describe("what counts as one address", () => {
 	);
 });
 
+describe("what a refused try leaves in the audit log", () => {
+	const contested = (t: ReturnType<typeof setup>) =>
+		t.actions().filter((a) => a.startsWith("device.approval.contested")).length;
+	const refused = (t: ReturnType<typeof setup>, n: number, times = 10) => {
+		for (let i = 0; i < times; i += 1)
+			expect(() => t.ask(n)).toThrow(APPROVAL_BUSY);
+	};
+
+	test("while another waits: one row a minute for each address, however often it asks", () => {
+		const t = setup();
+		t.ask(1);
+		refused(t, 1);
+		expect(contested(t)).toBe(1);
+		t.ask(2);
+		t.ask(3);
+		const before = contested(t);
+		refused(t, 4);
+		refused(t, 5);
+		expect(contested(t)).toBe(before + 2);
+		clock.now += MINUTE;
+		refused(t, 4);
+		expect(contested(t)).toBe(before + 3);
+	});
+});
+
 describe("approving from a device", () => {
 	test("the right code with a fresh confirmation approves and spends it", () => {
 		const t = setup();

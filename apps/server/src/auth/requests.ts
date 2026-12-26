@@ -396,6 +396,17 @@ export function createRequests(db: Db, now: () => number): Requests {
 			.filter((row) => placeOf(row.ip) === placeOf(ip)).length >=
 		STARTS_A_MINUTE;
 
+	/** The addresses whose refused try was written down within the last minute. */
+	const noted = new Map<string, number>();
+	/** The audit log keeps every row: of the refused tries of one address, one a minute is written down. */
+	const toNote = (t: number, ip: string): boolean => {
+		for (const [place, at] of noted)
+			if (!stillRuns(at + MINUTE_MS, t, MINUTE_MS)) noted.delete(place);
+		if (noted.has(placeOf(ip))) return false;
+		noted.set(placeOf(ip), t);
+		return true;
+	};
+
 	/**
 	 * Says whether `ip` may wait too, and if not, why. A second one that asks marks those that do, whatever the answer; one that
 	 * asks too often leaves no audit row. Inside a transaction.
@@ -415,7 +426,7 @@ export function createRequests(db: Db, now: () => number): Requests {
 					.set({ contested: true })
 					.where(eq(loginRequest.id, row.id))
 					.run();
-			if (!soon)
+			if (!soon && (room || toNote(t, ip)))
 				writeAudit(db, t, { action: "device.approval.contested", ip, detail });
 		}
 		const refusal = !room ? APPROVAL_BUSY : soon ? APPROVAL_TOO_SOON : null;
