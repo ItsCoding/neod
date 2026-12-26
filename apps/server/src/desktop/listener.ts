@@ -157,6 +157,7 @@ export async function createServiceAuthApp(
 			forwarded !== undefined && HOST.test(forwarded.toLowerCase())
 				? forwarded.toLowerCase()
 				: "",
+			reason,
 		);
 		// the 401 is always a page (its script asks the panel for a new ticket); the others only for a browser
 		if (status === 401)
@@ -215,6 +216,7 @@ export async function createServiceAuthApp(
 			secFetchMode: header(request.headers["sec-fetch-mode"]),
 			upgrade: upgrade.trim() !== "",
 			network: deps.network?.(request.headers, ip),
+			ip,
 		});
 		if (result.ok) return reply.code(204).send();
 		return send(reply, result.status, result.reason, result.clearCookie);
@@ -256,7 +258,11 @@ export async function createServiceAuthApp(
 		// `next` is checked before the ticket is used up: a mangled link does not cost the ticket.
 		if (typeof next !== "string" || !isSafeNextPath(next))
 			return refuse("bad-next");
-		const result = deps.grants.enter(ticket, host);
+		const ip = clientIp(request);
+		const result = deps.grants.enter(ticket, host, {
+			network: deps.network?.(request.headers, ip),
+			ip,
+		});
 		if (!result.ok) return refuse(result.reason);
 		return reply
 			.code(302)

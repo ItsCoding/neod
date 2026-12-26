@@ -160,6 +160,35 @@ describe("who may talk to the listener", () => {
 	});
 });
 
+describe("an app opened over another network than neod", () => {
+	const WORDS = "was opened over another network than neod";
+
+	test("is told so where the ticket is refused, as a page and as text", async () => {
+		grants.enter = () => ({ ok: false, reason: "other-network" });
+		const plain = await enter(`t=${ticket()}`);
+		expect(plain.statusCode).toBe(403);
+		expect(plain.body).toContain(WORDS);
+		const html = await enter(
+			`t=${ticket()}`,
+			caddy({ accept: "text/html,*/*;q=0.8" }),
+		);
+		expect(html.body).toContain(WORDS);
+		expectClientSafe(html);
+	});
+
+	test("is told so where a grant does not count from there", async () => {
+		grants.check = () => ({
+			ok: false,
+			reason: "other-network",
+			status: 401,
+			clearCookie: false,
+		});
+		const res = await check();
+		expect(res.statusCode).toBe(401);
+		expect(res.body).toContain(WORDS);
+	});
+});
+
 describe("when something inside breaks", () => {
 	test("an exception in a handler is a closed 403 that still carries the verbatim-safe headers, never a body that says why", async () => {
 		const original = grants.check.bind(grants);

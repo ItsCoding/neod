@@ -448,6 +448,24 @@ export class VsCodeService {
 	}
 
 	/**
+	 * Ends what is open through the forward to an owner's server (the windows of a browser) by closing the forward and opening
+	 * it again; the server on the machine runs on. A window that may stay connects again by itself.
+	 */
+	cut(ownerId: string): void {
+		const inst = this.#insts.get(ownerId);
+		if (inst?.state !== "running" || !inst.tunnel) return;
+		this.#disconnect(inst);
+		// a forward that does not come up is tried again after the usual pause
+		this.#retry(inst).catch(() => {});
+	}
+
+	/** `cut` for every server this process has a forward to whose owner `concerns` says yes to. */
+	cutWhere(concerns: (ownerId: string) => boolean): void {
+		for (const ownerId of this.#insts.keys())
+			if (concerns(ownerId)) this.cut(ownerId);
+	}
+
+	/**
 	 * Lets an owner's server go without asking its machine (a saved server that was switched off while it is away, or whose
 	 * settings changed): the start is ended, the tunnel closed and the route removed.
 	 */

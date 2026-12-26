@@ -318,6 +318,24 @@ function changedCells(before: Policy, after: Policy): string[] {
 		}
 	return changes;
 }
+/** The stored policy as text, to tell whether it is another one; empty without one. */
+export function storedPolicy(db: Db): string {
+	const stored = db.select().from(setting).where(eq(setting.key, KEY)).get();
+	return stored ? JSON.stringify(stored.value) : "";
+}
+
+const written = new WeakMap<Db, Set<() => void>>();
+
+/** `listener` is told after each policy this process wrote to `db`, once the write and what surrounds it are done. */
+export function onPolicyWritten(db: Db, listener: () => void): () => void {
+	const listeners = written.get(db) ?? new Set();
+	written.set(db, listeners);
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+
 /** A save names the policy it started from; if another one is stored, the page shows it first (CONFLICT). */
 export function assertUnchanged(before: Policy, base: Policy): void {
 	if (changedCells(before, base).length > 0)
@@ -364,4 +382,8 @@ export function writePolicy(
 			detail: { changes: changedCells(before, value), ...opts.detail },
 		});
 	})();
+	// Later in this turn: a caller may have a transaction around this one.
+	queueMicrotask(() => {
+		for (const listener of written.get(db) ?? []) listener();
+	});
 }

@@ -434,11 +434,18 @@ describe("a desktop grant", () => {
 		expect(reason(check(grants, grant, { host: OTHER_HOST }))).toBe("ok");
 	});
 
-	test("on a desktop-only address does not ask where the request comes from, as before", () => {
+	test("on a desktop-only address answers on the network of the session it came from only", () => {
 		const grants = start();
 		const grant = desktop(grants);
 		expect(
+			reason(check(grants, grant, { host: OTHER_HOST, network: "lan" })),
+		).toBe("ok");
+		expect(
 			reason(check(grants, grant, { host: OTHER_HOST, network: "tailscale" })),
+		).toBe("other-network");
+		// not dead for good: back on that network it counts again
+		expect(
+			reason(check(grants, grant, { host: OTHER_HOST, network: "lan" })),
 		).toBe("ok");
 	});
 });

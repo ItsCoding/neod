@@ -7,9 +7,10 @@ import {
 	rmSync,
 } from "node:fs";
 import { access, readdir, rm } from "node:fs/promises";
-import type { IncomingHttpHeaders } from "node:http";
+import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { finished } from "node:stream";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import {
@@ -34,6 +35,7 @@ import {
 	type MountName,
 	NEO_UPDATE_PATHS,
 	NeoError,
+	OTHER_NETWORK,
 	panelHost,
 	panelOrigin,
 	type StackName,
@@ -47,7 +49,8 @@ import fastify, {
 	type FastifyRequest,
 } from "fastify";
 import { devProofOf, terminalAppOf } from "./access/container-risk.js";
-import { type AccessCtx, checkAccess } from "./access/enforce.js";
+import { type AccessCtx, checkAccess, levelsOn } from "./access/enforce.js";
+import { createFollow } from "./access/follow.js";
 import {
 	appOfRoute,
 	isTerminalSessionRoute,
@@ -55,7 +58,8 @@ import {
 } from "./access/map.js";
 import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
-import type { AppId } from "./access/policy.js";
+import { type AppId, readPolicy } from "./access/policy.js";
+import { mayOpenRoute, vscodeToCut } from "./access/route-access.js";
 import { createAccessService } from "./access/service.js";
 import { BoxForgetter } from "./activity/box-forget.js";
 import { BoxActivity } from "./activity/boxes.js";
@@ -464,6 +468,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			addresses: deps.host.addresses,
 		});
+	// What stays open follows the policy: sockets, subscriptions, answers on their way and what was handed out for an app.
+	const follow = createFollow({
+		db: deps.db,
+		reload: () => accessService.reloadPolicy(),
+		onError: (error) =>
+			app.log.error(
+				{ name: error instanceof Error ? error.name : "unknown" },
+				"following the access policy failed",
+			),
+	});
 	// forceCloseConnections: closing the server also closes open WebSockets.
 	const app = fastify({
 		logger: deps.logger
@@ -508,6 +522,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		stopAccessTimer = accessService.start();
 	});
 	app.addHook("onClose", async () => stopAccessTimer?.());
+	app.addHook("onClose", async () => follow.stop());
 
 	// Sampling runs while the app is ready and stops on close. The timer is 5 s with a subscriber, 30 s without.
 	const metrics =
@@ -2702,6 +2717,40 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				app.addHook("onClose", async () => signIn.close());
 			}
 		}
+		// Desktop apps: what was handed out is judged as a session is, and what is open through it goes with it.
+		const handedOut = serviceGrants;
+		handedOut.guard(
+			(from, route) =>
+				from.network !== null &&
+				(from.ip === undefined ||
+					accessService.classify(from.ip, "main") === from.network) &&
+				mayOpenRoute(levelsOn(deps.db, from.network), route),
+		);
+		handedOut.onDropped((routes) => {
+			for (const route of routes)
+				if (route.owner.kind === "vscode") vscode?.cut(route.owner.id);
+		});
+		let judgedPolicy = readPolicy(deps.db);
+		const judgeGrants = () => {
+			const now = readPolicy(deps.db);
+			const concerned = vscodeToCut(judgedPolicy, now);
+			judgedPolicy = now;
+			handedOut.judge();
+			if (concerned) vscode?.cutWhere(concerned);
+		};
+		follow.watch(judgeGrants);
+		// the policy may have changed while neod was not running
+		app.addHook("onReady", async () => judgeGrants());
+		// a session also ends by time, with no change of the policy
+		const judgeAgain = setInterval(() => {
+			try {
+				judgeGrants();
+			} catch (error) {
+				logBackgroundFailure(app.log, "judging app grants failed", error);
+			}
+		}, 30_000);
+		judgeAgain.unref();
+		app.addHook("onClose", async () => clearInterval(judgeAgain));
 		if (desktopOn)
 			desktop = new DesktopServices({
 				gateway,
@@ -4004,6 +4053,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const services: AppServices = {
 		...deps.services,
 		access: accessService,
+		follow,
 		apiTokens,
 		memory,
 		updates,
@@ -4283,6 +4333,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps: { db: deps.db },
 		services: { access: accessService },
 	});
+	/** What judged a request's level here, for whatever goes on after the hook. */
+	const judged = new WeakMap<IncomingMessage, () => void>();
+	/** A socket is held by its handler; without a judge for its request it does not stay. */
+	const followSocket = (
+		request: IncomingMessage,
+		end: (refusal: NeoError) => void,
+	) =>
+		follow.hold(
+			judged.get(request) ??
+				(() => {
+					throw new NeoError("FORBIDDEN", "Not available.");
+				}),
+			end,
+		);
 	app.addHook("onRequest", async (request, reply) => {
 		// No route answers this (the not-found handler does): there is nothing to protect, and it stays a 404.
 		if (request.is404) return;
@@ -4339,6 +4403,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			);
 		}
 		const kind = kindOfRoute(request.method, routeUrl);
+		const at = networkOfRequest(request.raw);
 		try {
 			checkAccess(accessCtxOf(request, session), target, kind);
 		} catch (error) {
@@ -4346,6 +4411,30 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				return refuse(error.message, `${target} ${kind}`);
 			throw error;
 		}
+		// without a session the route's own gate refuses
+		if (session === null) return;
+		const live = session;
+		const judge = () => {
+			if (!deps.auth.isActive(live.id))
+				throw new NeoError("UNAUTHENTICATED", "Sign in first");
+			const network = networkOfRequest(request.raw);
+			if (network !== at)
+				throw new NeoError("UNAUTHENTICATED", OTHER_NETWORK(network));
+			try {
+				checkAccess(accessCtxOf(request, live), target, kind);
+			} catch (error) {
+				if (follow.first(`${live.id} ${target}`))
+					accessService.refused(`${target} ${kind}`, ip, live.ownerId);
+				throw error;
+			}
+		};
+		judged.set(request.raw, judge);
+		// An answer can take long (a download): it is held until it is out. A change that is being made is not cut.
+		if (!upgrade && (request.method === "GET" || request.method === "HEAD"))
+			finished(
+				reply.raw,
+				follow.hold(judge, () => request.raw.socket.destroy()),
+			);
 	});
 
 	// tRPC packs several calls into one request (`/trpc/a,b,c?batch=1`). Login guesses must not ride that way: one call per request.
@@ -4646,6 +4735,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	registerTerminalWs(app, {
 		db: deps.db,
 		auth: deps.auth,
+		follow: followSocket,
 		networkOf: networkOfRequest,
 		registry: terminal,
 		driver: deps.host.terminal,
@@ -4677,6 +4767,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 
 	const notesLive = registerNotesSync(app, {
+		follow: followSocket,
 		auth: deps.auth,
 		networkOf: networkOfRequest,
 		store: notes.store,
@@ -4708,6 +4799,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		registerConsoleWs(app, {
 			db: deps.db,
 			auth: deps.auth,
+			follow: followSocket,
 			networkOf: networkOfRequest,
 			tickets: consoleTickets,
 			machines,
@@ -4730,7 +4822,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 	}
 
-	assistant?.registerRoutes(app);
+	assistant?.registerRoutes(app, followSocket);
 	// `/mcp` (API tokens, spec 4.5): on this app only, never on the tunnel ingress app. It needs the Assistant's tools, so it is there with the feature.
 	if (assistant) {
 		registerMcpRoute(app, {

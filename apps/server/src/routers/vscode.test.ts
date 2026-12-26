@@ -1,10 +1,11 @@
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createHost } from "@neo/host";
-import { DEFAULT_GATEWAY_SETTINGS, NeoError } from "@neo/shared";
+import { DEFAULT_GATEWAY_SETTINGS, type Level, NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import WebSocket from "ws";
-import { knownDevice, sessionCookieOf } from "../../test/signin.js";
+import { knownDevice, sessionCookieOf, sessionOn } from "../../test/signin.js";
+import { readPolicy, writePolicy } from "../access/policy.js";
 import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
@@ -20,6 +21,11 @@ import type { VsCodeMachine, VsCodeService } from "../vscode/service.js";
 const ORIGIN = "https://neo.lab.example.test";
 const PASSWORD = "correct horse battery";
 const T0 = 1_800_000_000_000;
+const FROM_TAILNET = {
+	"x-forwarded-for": "100.101.102.103",
+	"x-forwarded-proto": "https",
+	"x-neo-listener": "internal",
+};
 const DEVICE = "11111111-1111-4111-8111-111111111111";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 
@@ -232,7 +238,36 @@ async function setup(
 				: { origin: ORIGIN, cookie, "content-type": "application/json" },
 			payload: JSON.stringify(input),
 		});
-	return { db, id, attach, query, mutate, fake, app, time };
+	/** A browser of its own on the tailnet: a session made there, and its calls. */
+	const onTailnet = () => {
+		const session = sessionOn(db, "tailscale", T0);
+		return (path: string, input: unknown) =>
+			app.inject({
+				method: "POST",
+				url: `/trpc/${path}`,
+				headers: {
+					origin: ORIGIN,
+					cookie: session.cookie,
+					"x-neo-csrf": session.csrf,
+					"content-type": "application/json",
+					// as the panel's reverse proxy hands a request on: the peer is loopback, the client is named
+					...FROM_TAILNET,
+				},
+				payload: JSON.stringify(input),
+			});
+	};
+	return { db, id, attach, query, mutate, onTailnet, fake, app, time };
+}
+
+/** The levels of the two terminals and of service apps on the tailnet; the rest stays as the preset has it. */
+function tailnetLevels(
+	db: ReturnType<typeof openDb>,
+	levels: Partial<Record<"hostTerminal" | "shells" | "serviceApps", Level>>,
+) {
+	const policy = structuredClone(readPolicy(db));
+	for (const [app, level] of Object.entries(levels))
+		policy.levels[app as keyof typeof levels].tailscale = level;
+	writePolicy(db, policy, "owner", T0);
 }
 
 const data = (res: { json(): any }) => res.json().result.data;
@@ -550,6 +585,60 @@ describe("desktop.services.open for the VS Code route", () => {
 			expect(res.json().result).toBeUndefined();
 		}
 		expect(vscodeOpens(t)).toEqual([]);
+	});
+
+	test("a ticket takes the terminal at full on the network that asks", async () => {
+		const t = await setup();
+		seed(t);
+		await t.attach(DEVICE, "controller");
+		for (const levels of [
+			{ hostTerminal: "view", shells: "view" },
+			// VS Code on this host is the host's terminal, whatever the shells of other computers allow
+			{ hostTerminal: "view", shells: "full" },
+		] as const) {
+			tailnetLevels(t.db, { ...levels, serviceApps: "full" });
+			const away = t.onTailnet();
+			const res = await away("desktop.services.open", {
+				routeId: ROUTE,
+				device: DEVICE,
+			});
+			expect(errorOf(res), levels.shells).toBe("FORBIDDEN");
+			expect(res.json().error.message).toBe(
+				"Host terminal is view only from Tailscale. Changes need your LAN.",
+			);
+		}
+		expect(vscodeOpens(t)).toEqual([]);
+	});
+
+	test("the device named must be one this sign-in is attached as", async () => {
+		const t = await setup();
+		seed(t);
+		await t.attach(DEVICE, "controller");
+		tailnetLevels(t.db, {
+			hostTerminal: "full",
+			shells: "full",
+			serviceApps: "full",
+		});
+		const away = t.onTailnet();
+		const res = await away("desktop.services.open", {
+			routeId: ROUTE,
+			device: DEVICE,
+		});
+		expect(errorOf(res)).toBe("FORBIDDEN");
+		expect(vscodeOpens(t)).toEqual([]);
+	});
+
+	test("starting, stopping and reading the folder of the host's VS Code take the host terminal too", async () => {
+		const t = await setup();
+		await t.attach(DEVICE, "controller");
+		tailnetLevels(t.db, { hostTerminal: "view", shells: "full" });
+		const away = t.onTailnet();
+		for (const path of ["vscode.start", "vscode.stop", "vscode.open"]) {
+			const res = await away(path, { sessionId: t.id, device: DEVICE });
+			expect(errorOf(res), path).toBe("FORBIDDEN");
+			expect(res.json().error.message, path).toContain("Host terminal");
+		}
+		expect(t.fake.calls).toEqual([]);
 	});
 
 	test("with no session at all on the machine nobody gets one", async () => {

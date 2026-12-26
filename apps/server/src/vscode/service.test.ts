@@ -895,6 +895,33 @@ describe("a machine (VM)", () => {
 		expect(scheduled.map((s) => s.ms)).toEqual([1000, 2000, 4000]);
 	});
 
+	test("cut ends what is open through the forward and opens a new one; the server runs on", async () => {
+		const { service } = make();
+		await service.start("dev box");
+		await settled(service, "dev box", "running");
+		const scripts = scriptsRun().length;
+		service.cut(VM.ownerId);
+		expect(tunnels[0]?.closed).toBe(true);
+		await vi.waitFor(() => expect(tunnelOpens).toHaveLength(2));
+		expect(tunnelOpens[1]).toEqual(tunnelOpens[0]);
+		expect(scriptsRun()).toHaveLength(scripts);
+		expect(removed).toEqual([]);
+		expect((await service.status("dev box")).state).toBe("running");
+		// nothing to end for an owner without a server
+		service.cut("nobody");
+		expect(tunnelOpens).toHaveLength(2);
+	});
+
+	test("cutWhere cuts the servers of the owners it is told of, and no others", async () => {
+		const { service } = make();
+		await service.start("dev box");
+		await settled(service, "dev box", "running");
+		service.cutWhere((ownerId) => ownerId !== VM.ownerId);
+		expect(tunnelOpens).toHaveLength(1);
+		service.cutWhere((ownerId) => ownerId === VM.ownerId);
+		await vi.waitFor(() => expect(tunnelOpens).toHaveLength(2));
+	});
+
 	test("stopping closes the tunnel, takes the route away and stops the server", async () => {
 		const { service } = make();
 		await service.start("dev box");

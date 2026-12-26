@@ -308,6 +308,7 @@ export const desktopRouter = router({
 					ctx.session.expiresAt,
 					input.routeId,
 					input.next ?? "/",
+					// A VS Code ticket goes by the levels of the network that asks and by the sign-in that attached the device.
 					(route) =>
 						route.owner.kind === "vscode"
 							? gateVsCodeTicket(ctx, route.owner.id, input.device)

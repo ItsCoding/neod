@@ -2,6 +2,7 @@ import type { AssistantDataPart } from "@neo/shared";
 import { pipeUIMessageStreamToResponse, type UIMessageChunk } from "ai";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
+import type { FollowSocket } from "../access/follow.js";
 import type { FilesGateDeps } from "../files/gate.js";
 import { notesGate } from "../notes/gate.js";
 import { ATTACH } from "./attachments/kinds.js";
@@ -142,6 +143,8 @@ export interface StreamRouteDeps extends FilesGateDeps {
 	ownerOf(request: import("fastify").FastifyRequest): RunOwner;
 	enabled(): boolean;
 	keepAliveMs?: number;
+	/** Holds the answer against the access policy, as long as it is being sent. Absent in tests of the route alone. */
+	follow?: FollowSocket | undefined;
 }
 
 export function registerChatStream(
@@ -194,7 +197,12 @@ export function registerChatStream(
 		// The response ends when the turn is stored. A closed connection does not stop the run: the channel reads the runner's stream
 		// to its end, the turn is stored, and the page finds it by asking again.
 		reply.hijack();
-		reply.raw.once("close", () => started.detach());
+		// what may no longer watch is cut off like a browser that went away: the run goes on
+		const release = deps.follow?.(request.raw, () => reply.raw.destroy());
+		reply.raw.once("close", () => {
+			release?.();
+			started.detach();
+		});
 		await pipeUIMessageStreamToResponse({
 			response: reply.raw,
 			stream: started.stream,

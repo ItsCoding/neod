@@ -13,6 +13,8 @@ import {
 	VsCodeWindowLease,
 	vscodeOpenPath,
 } from "@neo/shared";
+import { checkAccess } from "../access/enforce.js";
+import { vscodeShellApp } from "../access/route-access.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import {
@@ -73,6 +75,38 @@ function assertTarget(ctx: Context, target: string, vm: boolean): void {
 		);
 }
 
+/**
+ * VS Code is a shell: of this host, or of another computer. The network that asks needs full access to that terminal (a
+ * refusal is audited like one of the policy).
+ */
+function assertShellLevel(ctx: Context, ownerId: string): void {
+	const app = vscodeShellApp(ownerId);
+	try {
+		checkAccess(ctx, app, "change");
+	} catch (error) {
+		ctx.services.access?.refused(
+			`${app} change`,
+			ctx.ip,
+			auditActor(ctx).actor,
+		);
+		throw error;
+	}
+}
+
+/**
+ * Whether `device`, as the call names it, controls this session for this caller: it is the controller, and no other neod
+ * session attached it.
+ */
+const controls = (
+	ctx: Context,
+	session: { id: string; controller: { device: { id: string } } | null },
+	device: string | undefined,
+): boolean =>
+	device !== undefined &&
+	session.controller?.device.id === device &&
+	(ctx.terminal.signInOf(session.id, device) ?? ctx.session?.id) ===
+		ctx.session?.id;
+
 /** The session and its machine; with `control`, only the device that controls the session passes. */
 function sessionOf(
 	ctx: Context,
@@ -84,7 +118,8 @@ function sessionOf(
 	if (session.state === "ended")
 		throw new NeoError("CONFLICT", "That session has ended");
 	assertTarget(ctx, session.target, session.target !== "host");
-	if (control && session.controller?.device.id !== input.device)
+	if (control) assertShellLevel(ctx, session.target);
+	if (control && !controls(ctx, session, input.device))
 		throw new NeoError(
 			"FORBIDDEN",
 			"This device only watches the session (or another device took it over); take it over to use VS Code",
@@ -131,20 +166,19 @@ export function gateVsCodeTicket(
 	if (!machine)
 		throw new NeoError("NOT_FOUND", "That app is not a desktop-only app");
 	assertTarget(ctx, machine.target, machine.vm);
+	assertShellLevel(ctx, machine.ownerId);
 	if (machine.server?.off)
 		throw new NeoError("CONFLICT", "VS Code is not running on this machine");
 	service.running(machine.target);
-	const controls =
-		device !== undefined &&
-		ctx.terminal
-			.list()
-			.some(
-				(s) =>
-					s.state !== "ended" &&
-					s.target === machine.target &&
-					s.controller?.device.id === device,
-			);
-	if (!controls)
+	const controlled = ctx.terminal
+		.list()
+		.some(
+			(s) =>
+				s.state !== "ended" &&
+				s.target === machine.target &&
+				controls(ctx, s, device),
+		);
+	if (!controlled)
 		throw new NeoError(
 			"FORBIDDEN",
 			"Only the device that controls a terminal session on this machine can open VS Code; take a session over first",
@@ -212,6 +246,7 @@ export const vscodeRouter = router({
 		.query(async ({ ctx, input }) => {
 			const service = vscodeOf(ctx);
 			const { target } = sessionOf(ctx, input, false);
+			assertShellLevel(ctx, target);
 			return { folder: await service.folder(input.sessionId, target) };
 		}),
 

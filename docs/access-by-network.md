@@ -49,3 +49,10 @@ Logs (of containers, machines, the Cloudflare tunnel and jobs), the running proc
 Assistant chats and Memory are what these apps show, and are readable at view only with whatever they contain. In the process
 list the values of build arguments and the script of a deploy hook are masked; the programs a hook starts are listed like any
 other. The commands of terminal quick starts and of another server's backup are listed too while they run.
+
+## What is open when a level changes
+
+A saved change reaches open pages within a second or two: what a network may still do goes on without a break, and what it may
+no longer do ends, while a shell or an Assistant run that was started goes on and only the watching of it stops. Live views come
+back by themselves once the level is raised again, but an app that is set to Hidden closes, with anything typed there and not
+saved. Cancelling a job takes full access to the app the job belongs to (to Settings for a job of no app).

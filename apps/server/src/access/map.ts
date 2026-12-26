@@ -44,6 +44,7 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// The text of a note on the Overview's Notes tile is a read of Notes: the same access as the Notes app.
 	["home.noteText", "notes"],
 	["access.mine", "open"],
+	["access.watch", "open"],
 	["access.policy", "settings"],
 	["access.save", "settings"],
 
@@ -103,6 +104,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Erasing the old system disk after a move is a change of a drive too.
 	["disk.systemMove", "settings"],
 	["jobs", "activity"],
+	// Cancelling goes by the level of the job's own app, which only the procedure knows (`access/jobs.ts`).
+	["jobs.cancel", "open"],
 	["metrics", "activity"],
 	["lan", "network"],
 	["netflows", "network"],

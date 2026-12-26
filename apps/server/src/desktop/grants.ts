@@ -93,7 +93,21 @@ export type TicketRefusal =
 	| "wrong-host"
 	| "route-gone"
 	| "route-not-neo"
-	| "session-ended";
+	| "session-ended"
+	| "other-network"
+	| "not-allowed";
+
+/** Where the browser of a ticket or a grant was last seen: its network and address, as far as they are known. */
+export interface SeenFrom {
+	network?: Network | null | undefined;
+	ip?: string | undefined;
+}
+
+/** Whether the access policy opens a window of this route from there. */
+export type MayOpen = (
+	from: { network: Network | null; ip: string | undefined },
+	route: GatewayRoute,
+) => boolean;
 
 export type EnterResult =
 	| { ok: true; grant: string; maxAgeS: number }
@@ -125,8 +139,10 @@ export interface CheckInput {
 	secFetchMode?: string | undefined;
 	/** The request is a protocol upgrade (a websocket). */
 	upgrade: boolean;
-	/** The network the request comes from; a `login` address needs it. */
+	/** The network the request comes from: a grant answers on the network it was made on. */
 	network?: Network | undefined;
+	/** The address the request comes from, kept to judge the grant again after a change of the LAN's ranges. */
+	ip?: string | undefined;
 }
 
 export type CheckResult =
@@ -167,6 +183,10 @@ export function grantCookieOf(
 
 export class ServiceGrants {
 	private readonly tickets = new Map<string, TicketEntry>();
+	/** The last address of each desktop grant's browser, by the grant's key. */
+	private readonly addresses = new Map<string, string>();
+	private readonly dropListeners = new Set<(routes: GatewayRoute[]) => void>();
+	private may: MayOpen | undefined;
 	private readonly grants: GrantStore;
 	private readonly ttl: number;
 	private readonly maxMs: number;
@@ -176,6 +196,40 @@ export class ServiceGrants {
 		this.maxMs = d.grantMaxMs ?? GRANT_MAX_MS;
 		this.grants = d.db ? new TableGrants(d.db) : new MemoryGrants();
 		this.grants.removeExpired(d.clock());
+	}
+
+	/** The rule of the access policy for windows: asked when a ticket is exchanged and by `judge`. */
+	guard(may: MayOpen): void {
+		this.may = may;
+	}
+
+	/** Told of the routes whose desktop grants went, whatever the reason: what is open through them ends with them. */
+	onDropped(listener: (routes: GatewayRoute[]) => void): void {
+		this.dropListeners.add(listener);
+	}
+
+	/** The policy's rule; without a database there is no session's network to ask it about. */
+	private allowed(
+		network: Network | null,
+		ip: string | undefined,
+		route: GatewayRoute,
+	): boolean {
+		if (!this.may || !this.d.db) return true;
+		return this.may({ network, ip }, route);
+	}
+
+	/** Every way a grant goes: by one door, so that the listeners hear of it. */
+	private drop(keys: readonly string[]): void {
+		const routeIds = new Set<string>();
+		for (const key of keys) {
+			const grant = this.grants.get(key);
+			if (grant?.kind === "desktop") routeIds.add(grant.routeId);
+			this.grants.delete(key);
+			this.addresses.delete(key);
+		}
+		if (routeIds.size === 0) return;
+		const routes = this.d.routes().filter((r) => routeIds.has(r.id));
+		for (const listener of this.dropListeners) listener(routes);
 	}
 
 	/** Whether a grant of this kind opens an address with this sign-in. */
@@ -223,7 +277,7 @@ export class ServiceGrants {
 	 * Exchanges a ticket for a grant. Any attempt on a ticket uses it up (a ticket tried on the wrong host is dead), the
 	 * session must be live and the route must still be a desktop-only route on this very host.
 	 */
-	enter(ticket: string, host: string): EnterResult {
+	enter(ticket: string, host: string, from: SeenFrom = {}): EnterResult {
 		const entry = this.tickets.get(ticket);
 		if (!entry) return { ok: false, reason: "unknown-ticket" };
 		this.tickets.delete(ticket);
@@ -236,6 +290,12 @@ export class ServiceGrants {
 			return { ok: false, reason: "route-not-neo" };
 		if (!this.d.isLive(entry.sessionId))
 			return { ok: false, reason: "session-ended" };
+		const signedInOn = this.sessionNetwork(entry.sessionId);
+		if (signedInOn && from.network && from.network !== signedInOn)
+			return { ok: false, reason: "other-network" };
+		const network = signedInOn ?? from.network ?? null;
+		if (!this.allowed(network, from.ip, route))
+			return { ok: false, reason: "not-allowed" };
 		const made = this.make({
 			kind: "desktop",
 			// the desktop is the owner's: a guest never has a grant of this kind
@@ -246,11 +306,11 @@ export class ServiceGrants {
 			routeId: entry.routeId,
 			clientId: null,
 			host,
-			network: this.sessionNetwork(entry.sessionId),
+			network,
 		});
-		return made
-			? { ok: true, ...made }
-			: { ok: false, reason: "session-ended" };
+		if (!made) return { ok: false, reason: "session-ended" };
+		if (from.ip !== undefined) this.addresses.set(hashOf(made.grant), from.ip);
+		return { ok: true, ...made };
 	}
 
 	/**
@@ -315,7 +375,7 @@ export class ServiceGrants {
 		this.sweep(now);
 		const mine = this.grants.ofSession(input.holder, input.sessionId);
 		const excess = Math.max(0, mine.length - MAX_GRANTS_PER_SESSION + 1);
-		for (const key of mine.slice(0, excess)) this.grants.delete(key);
+		this.drop(mine.slice(0, excess));
 		const { sessionEndsAt, ...kept } = input;
 		const expiresAt = Math.min(sessionEndsAt, now + this.maxMs);
 		const grant = randomBytes(32).toString("base64url");
@@ -355,13 +415,13 @@ export class ServiceGrants {
 		if (!grant) return deny("unknown-grant", 401, true);
 		const now = this.d.clock();
 		if (now >= grant.expiresAt) {
-			this.grants.delete(key);
+			this.drop([key]);
 			return deny("expired", 401, true);
 		}
 		if (grant.host !== input.host) return deny("wrong-host");
 		const route = this.d.routes().find((r) => r.id === grant.routeId);
 		if (!route) {
-			this.grants.delete(key);
+			this.drop([key]);
 			return deny("route-gone", 401, true);
 		}
 		if (
@@ -369,16 +429,22 @@ export class ServiceGrants {
 			this.hostOf(route) !== input.host
 		) {
 			// Switched to `none` (a `login` grant: also to desktop-only), or renamed: the grant is dead for good.
-			this.grants.delete(key);
+			this.drop([key]);
 			return deny("route-not-neo", 401, true);
 		}
 		if (!this.live(grant.holder, grant.sessionId)) {
 			this.revokeSession(grant.sessionId, grant.holder);
 			return deny("session-ended", 401, true);
 		}
-		// Not dead for good: back on that network it counts again.
-		if (route.auth === "login" && input.network !== grant.network)
+		// Not dead for good: back on that network it counts again. A desktop grant without a known network (no database) is
+		// not compared.
+		const compared =
+			route.auth === "login" ||
+			(input.network !== undefined && grant.network !== null);
+		if (compared && input.network !== grant.network)
 			return deny("other-network");
+		if (grant.kind === "desktop" && input.ip !== undefined)
+			this.addresses.set(key, input.ip);
 		// The fetch-metadata gate.
 		const site = input.secFetchSite ?? "";
 		const mode = input.secFetchMode ?? "";
@@ -409,21 +475,20 @@ export class ServiceGrants {
 		const key = hashOf(cookie);
 		const grant = this.grants.get(key);
 		if (!grant || grant.host !== host) return null;
-		this.grants.delete(key);
+		this.drop([key]);
 		return grant.holder;
 	}
 
 	/** Logout and `neo sessions revoke` call this; `check` would deny anyway (it asks `isLive` on every request). */
 	revokeSession(sessionId: string, holder: GrantHolder = "owner"): void {
-		for (const key of this.grants.ofSession(holder, sessionId))
-			this.grants.delete(key);
+		this.drop(this.grants.ofSession(holder, sessionId));
 		for (const [id, t] of this.tickets)
 			if (t.sessionId === sessionId) this.tickets.delete(id);
 	}
 
 	/** Drops the grants and tickets of a route (switched to `none`, deleted). `check` would deny anyway. */
 	revokeRoute(routeId: string): void {
-		for (const key of this.grants.ofRoute(routeId)) this.grants.delete(key);
+		this.drop(this.grants.ofRoute(routeId));
 		for (const [id, t] of this.tickets)
 			if (t.routeId === routeId) this.tickets.delete(id);
 	}
@@ -438,10 +503,52 @@ export class ServiceGrants {
 		};
 	}
 
+	/**
+	 * Judges every desktop ticket and grant again as a session is judged: it is still live (the sign-in rules), its browser is
+	 * still on the network it signed in on (the LAN's ranges), and the levels still open the window. Grants of signing in to
+	 * an app go by that app's own rules and stay.
+	 */
+	judge(): void {
+		const stays = (
+			sessionId: string,
+			route: GatewayRoute,
+			ip: string | undefined,
+		) =>
+			this.d.isLive(sessionId) &&
+			this.allowed(this.sessionNetwork(sessionId), ip, route);
+		const routes = this.d.routes();
+		for (const [id, t] of this.tickets) {
+			const route = routes.find((r) => r.id === t.routeId);
+			if (!route || !stays(t.sessionId, route, undefined))
+				this.tickets.delete(id);
+		}
+		this.drop(
+			routes.flatMap((route) =>
+				this.grants.ofRoute(route.id).filter((key) => {
+					const grant = this.grants.get(key);
+					return (
+						grant?.kind === "desktop" &&
+						!stays(grant.sessionId, route, this.addresses.get(key))
+					);
+				}),
+			),
+		);
+	}
+
 	/** Removes what has expired. Also run every ten minutes, so that the table does not collect dead rows. */
 	sweep(now: number = this.d.clock()): void {
 		for (const [id, t] of this.tickets)
 			if (now > t.expiresAt) this.tickets.delete(id);
+		// the desktop's own first, one by one, so that what is open through them is told
+		this.drop(
+			this.d
+				.routes()
+				.flatMap((route) => this.grants.ofRoute(route.id))
+				.filter((key) => {
+					const grant = this.grants.get(key);
+					return grant?.kind === "desktop" && now >= grant.expiresAt;
+				}),
+		);
 		this.grants.removeExpired(now);
 	}
 }

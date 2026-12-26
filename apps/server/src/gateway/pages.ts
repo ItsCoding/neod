@@ -313,7 +313,24 @@ export function refusal(host: string, client: ClientKind): PageDef {
  * desktop; 403: refused; 404). The listener writes them itself, with the host it was told (`host`, escaped here; empty
  * when it was not a valid one).
  */
-export function desktopRefusal(status: 401 | 403 | 404, host: string): PageDef {
+export function desktopRefusal(
+	status: 401 | 403 | 404,
+	host: string,
+	reason?: string,
+): PageDef {
+	const page = refusalOf(status, host);
+	// the one refusal the owner can do something about, so it says what it is
+	if (reason !== "other-network") return page;
+	return {
+		...page,
+		line: "This app was opened over another network than neod.",
+		next: "Reach neod and its apps over the same network, then open the app from the neod desktop.",
+		plain:
+			"Refused by neod: this app was opened over another network than neod.",
+	};
+}
+
+function refusalOf(status: 401 | 403 | 404, host: string): PageDef {
 	if (status === 401)
 		return {
 			status,

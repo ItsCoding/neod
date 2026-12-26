@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+	type AppId,
+	type Level,
+	type Network,
+	refusalMessage,
+} from "./access.js";
 import { EpochMs } from "./terminal.js";
 
 /** A background job (machine create, ISO upload and download, disk export). */
@@ -70,6 +76,93 @@ export const JobKind = z.enum([
 	"catalog.folder",
 ]);
 export type JobKind = z.infer<typeof JobKind>;
+
+/**
+ * The apps a job is about. It says no more than kind and state where one of them is hidden, and cancelling it takes full
+ * access to every one of them. Every kind is here, or the build fails.
+ */
+export const APPS_OF_JOB: Record<JobKind, readonly [AppId, ...AppId[]]> = {
+	"machine.create": ["machines"],
+	"iso.upload": ["machines"],
+	"iso.download": ["machines"],
+	"disk.export": ["machines"],
+	"machine.move": ["machines"],
+	"machine.moveback": ["machines"],
+	"vm.export.remove": ["machines"],
+	"vm.backup": ["machines", "settings"],
+	"vm.backup.verify": ["machines", "settings"],
+	"vm.restore": ["machines", "settings"],
+	"vm.backup.prune": ["machines", "settings"],
+	"vm.backup.folder": ["machines", "settings"],
+	"maintenance.vm.upgrade": ["machines", "settings"],
+	"catalog.refresh": ["docker"],
+	"catalog.folder": ["docker"],
+	"stack.deploy": ["docker"],
+	"stack.action": ["docker"],
+	"stack.delete": ["docker"],
+	"stack.apply": ["docker"],
+	"image.pull": ["docker"],
+	"image.update": ["docker"],
+	"image.build": ["docker"],
+	"app.archive": ["docker"],
+	"volume.backup": ["docker", "settings"],
+	"volume.restore": ["docker", "settings"],
+	"dump.restore": ["docker", "settings"],
+	"folder.backup": ["settings"],
+	"folder.restore": ["settings"],
+	"files.restore": ["settings"],
+	"server.backup": ["settings"],
+	"server.restore": ["settings"],
+	"neo.backup": ["settings"],
+	"neo.restore": ["settings"],
+	"backup.maintain": ["settings"],
+	"vuln.scan": ["settings"],
+	"vuln.db.update": ["settings"],
+	"vuln.image.check": ["settings"],
+	"changelog.run": ["settings"],
+	"autoupdate.run": ["settings"],
+	"preboot.refresh": ["settings"],
+	"system-move.erase": ["settings"],
+	"icloud.sync": ["settings"],
+	"icloud.test": ["settings"],
+	"icloud.folder": ["settings"],
+	"icloud.move": ["settings"],
+	"takeout.folder": ["settings"],
+	"takeout.survey": ["settings"],
+	"takeout.import": ["settings"],
+	"takeout.audit": ["settings"],
+	"takeout.plan": ["settings"],
+	"takeout.apply": ["settings"],
+	"takeout.undo": ["settings"],
+	"takeout.close": ["settings"],
+	"takeout.duplicates": ["settings"],
+	"takeout.move": ["settings"],
+	"geoip.update": ["network"],
+	"disk.scan": ["activity"],
+	"media.scan": ["media"],
+	"media.tv-version": ["media"],
+	"media.tidy": ["media"],
+	"memory.move": ["memory"],
+};
+
+/** A job of a kind that belongs to no app goes by Settings. */
+export const appsOfJob = (
+	kind: JobKind | undefined,
+): readonly [AppId, ...AppId[]] => (kind && APPS_OF_JOB[kind]) || ["settings"];
+
+/** The sentence that refuses to act on a job from this network (cancel it), or null when it may. */
+export function jobActRefusal(
+	kind: JobKind | undefined,
+	network: Network,
+	levels: Partial<Record<AppId, Level>>,
+): string | null {
+	for (const app of appsOfJob(kind)) {
+		const level = levels[app];
+		if (level !== "full")
+			return refusalMessage(app, network, level === "view" ? "view" : "hidden");
+	}
+	return null;
+}
 
 export const JobState = z.enum([
 	"queued",

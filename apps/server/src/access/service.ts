@@ -15,7 +15,7 @@ export interface AccessService {
 	lanCidr(): string | null;
 	/** Reads the LAN's network and the extra LAN ranges again (at start, on a gateway change, on a timer). */
 	refresh(): Promise<void>;
-	/** Reads the extra LAN ranges again at once (after a save; the CLI's reset is picked up by the next `refresh`). */
+	/** Reads the extra LAN ranges again at once: after a save, and when `follow.ts` sees another stored policy. */
 	reloadPolicy(): void;
 	/** Audits a refused call as `access.refused <reason>`, at most once a minute per address and reason. */
 	refused(reason: string, ip: string, actor?: string): void;

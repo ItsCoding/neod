@@ -18,6 +18,7 @@ import {
 	router,
 	shellTransport,
 } from "../trpc.js";
+import { changes } from "./changes.js";
 
 export const accessRouter = router({
 	/** Always open: the network this session is on and what each app allows there. The desktop is built from it. */
@@ -30,6 +31,16 @@ export const accessRouter = router({
 		shellTransport: shellTransport(ctx),
 	})),
 
+	/** Always open: a mark of the stored policy now, and again after each change; the page then reads `mine` again. */
+	watch: authedProcedure.subscription(({ ctx, signal }) => {
+		const follow = ctx.services.follow;
+		return changes(
+			ctx,
+			signal,
+			(notify) => follow?.watch(notify) ?? (() => {}),
+			() => [{ revision: follow?.revision() ?? "" }],
+		);
+	}),
 	/** The stored policy (or the preset) and the network of this request. */
 	policy: authedProcedure.query(({ ctx }) => ({
 		policy: readPolicy(ctx.deps.db),

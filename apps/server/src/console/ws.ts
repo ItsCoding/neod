@@ -9,6 +9,7 @@ import {
 } from "@neo/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { RawData, WebSocket } from "ws";
+import type { FollowSocket } from "../access/follow.js";
 import type { NetworkOfRequest } from "../access/network.js";
 import { writeAudit } from "../auth/audit.js";
 import type { Auth, Session } from "../auth/sessions.js";
@@ -39,6 +40,8 @@ const TICKET_SHAPE = /^[A-Za-z0-9_-]{43}$/;
 
 export interface ConsoleWsDeps {
 	networkOf: NetworkOfRequest;
+	/** Holds a socket against the access policy. Absent in tests of the socket alone. */
+	follow?: FollowSocket;
 	db: Db;
 	auth: Auth;
 	tickets: ConsoleTickets;
@@ -137,7 +140,9 @@ export function registerConsoleWs(
 			},
 		};
 
+		let unfollow: (() => void) | undefined;
 		const teardown = () => {
+			unfollow?.();
 			clearInterval(revalidate);
 			clearInterval(heartbeat);
 			pump?.stop();
@@ -276,6 +281,14 @@ export function registerConsoleWs(
 					"transport",
 				);
 			if (!stillValid(true)) return;
+			unfollow = deps.follow?.(request.raw, (refusal) =>
+				refuse(
+					refusal.code === "UNAUTHENTICATED"
+						? CONSOLE_CLOSE.UNAUTHENTICATED
+						: CONSOLE_CLOSE.FORBIDDEN,
+					refusal.message,
+				),
+			);
 			if (!name.success) return refuse(1008, "Bad machine name");
 			const machines = deps.machines;
 			if (!deps.enabled || !machines)

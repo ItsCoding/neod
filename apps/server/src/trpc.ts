@@ -102,8 +102,98 @@ export function requireTokenSession(
  */
 export const authedProcedure = procedure.use(async (opts) => {
 	const session = await authedSession(opts);
-	return opts.next({ ctx: { ...opts.ctx, session } });
+	const result = await opts.next({ ctx: { ...opts.ctx, session } });
+	const follow = opts.ctx.services?.follow;
+	if (opts.type !== "subscription" || !result.ok || !follow) return result;
+	// A subscription stays open: it is judged again, with what judged it here, whenever the policy changes.
+	const judge = () => stillAllowed(opts, session);
+	return {
+		...result,
+		data: followed(result.data as AsyncIterable<unknown>, (end) =>
+			follow.hold(judge, end),
+		),
+	};
 });
+/** The checks of `authedSession` for something that is already open, and that its network is still the same one. */
+async function stillAllowed(
+	opts: Parameters<typeof authedSession>[0],
+	session: Session,
+): Promise<void> {
+	const { ctx, type, path, getRawInput } = opts;
+	if (!sessionActive(ctx, session))
+		throw new NeoError("UNAUTHENTICATED", "Sign in first");
+	const network = ctx.networkNow?.() ?? ctx.network;
+	if (network !== ctx.network)
+		throw new NeoError("UNAUTHENTICATED", OTHER_NETWORK(network));
+	requireTokenSession(ctx);
+	// what one change ends is audited once for each app of a browser, not once for each thing it had open
+	const access = ctx.services.access;
+	const judged: Context = access
+		? {
+				...ctx,
+				services: {
+					...ctx.services,
+					access: {
+						...access,
+						refused: (reason, ip, actor) => {
+							const app = reason.split(/[+ ]/)[0];
+							if (ctx.services.follow?.first(`${session.id} ${app}`) ?? true)
+								access.refused(reason, ip, actor);
+						},
+					},
+				},
+			}
+		: ctx;
+	await enforceProcedureAccess(judged, type, path, getRawInput);
+}
+
+/** The values of `source` until `hold` ends it: the wait for the next one then fails with the refusal. */
+function followed(
+	source: AsyncIterable<unknown>,
+	hold: (end: (refusal: NeoError) => void) => () => void,
+): AsyncIterable<unknown> {
+	return {
+		[Symbol.asyncIterator]() {
+			const inner = source[Symbol.asyncIterator]();
+			let refused: TRPCError | undefined;
+			let waiting: ((error: TRPCError) => void) | undefined;
+			const release = hold((cause) => {
+				refused = new TRPCError({
+					code: TRPC_CODE[cause.code],
+					message: cause.message,
+					cause,
+				});
+				waiting?.(refused);
+			});
+			const done = { done: true as const, value: undefined };
+			return {
+				next: () =>
+					new Promise<IteratorResult<unknown>>((resolve, reject) => {
+						if (refused) return reject(refused);
+						waiting = reject;
+						inner.next().then(
+							(step) => {
+								if (step.done) release();
+								resolve(step);
+							},
+							(error: unknown) => {
+								release();
+								reject(error);
+							},
+						);
+					}),
+				async return() {
+					release();
+					const closed = inner.return?.();
+					// A refused one is not waited for: the answer must not stand behind a source that is waiting itself.
+					if (!refused) return (await closed) ?? done;
+					closed?.catch(() => {});
+					return done;
+				},
+			};
+		},
+	};
+}
 
 /** The checks of `authedProcedure`; returns the session that passed them. */
 async function authedSession({

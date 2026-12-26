@@ -238,6 +238,8 @@ export class TerminalRegistry {
 	/** How often the shells of a target were ended: one opened across that is not kept. */
 	readonly #changesOf = new Map<string, number>();
 	readonly #lastDetached = new Map<string, number>();
+	/** Which sign-in attached a device to a session, by `session:device`. */
+	readonly #signIns = new Map<string, string>();
 	/** Counts the ends, and which one ended a session: a listing asked before it cannot bring the session back. */
 	#ends = 0;
 	readonly #endedAt = new Map<string, number>();
@@ -766,7 +768,17 @@ export class TerminalRegistry {
 
 	// Attachments
 
-	attach(id: string, device: DeviceInfo, mode: TerminalRole): AttachResult {
+	/** The neod session that attached this device to the session; undefined when none is recorded. */
+	signInOf(id: string, deviceId: string): string | undefined {
+		return this.#signIns.get(`${id}:${deviceId}`);
+	}
+
+	attach(
+		id: string,
+		device: DeviceInfo,
+		mode: TerminalRole,
+		signIn?: string,
+	): AttachResult {
 		this.#expireController(id);
 		const session = this.#running(id);
 		const others = [session.controller, ...session.mirrors].filter(
@@ -786,6 +798,7 @@ export class TerminalRegistry {
 				: "mirror";
 		const now = this.#clock();
 		const detachedAt = this.#lastDetached.get(`${id}:${device.id}`);
+		if (signIn !== undefined) this.#signIns.set(`${id}:${device.id}`, signIn);
 		this.#db.transaction((tx) => {
 			tx.delete(terminalAttachment)
 				.where(
@@ -831,6 +844,7 @@ export class TerminalRegistry {
 			.run();
 		if (result.changes === 0) return;
 		this.#lastDetached.set(`${id}:${deviceId}`, this.#clock());
+		this.#signIns.delete(`${id}:${deviceId}`);
 		this.events.emit("detached", { sessionId: id, deviceId });
 		this.#changed();
 	}

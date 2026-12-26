@@ -2,6 +2,7 @@ import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import type { HostDrivers, JobRunner, SpawnTextPty } from "@neo/host";
 import { type FeatureId, NeoError } from "@neo/shared";
 import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify";
+import type { Follow } from "./access/follow.js";
 import type { Network } from "./access/network.js";
 import type { AccessService } from "./access/service.js";
 import type { BoxActivity } from "./activity/boxes.js";
@@ -160,6 +161,8 @@ export function useSecureCookie(
  */
 export interface AppServices {
 	jobs: JobService;
+	/** What is open and follows the access policy (`access/follow.ts`). Always present in the app; tests may leave it out. */
+	follow?: Follow;
 	/** The network access policy at run time: the network classifier. Always present in the app; tests may leave it out. */
 	access?: AccessService;
 	/** API tokens (MCP access): the table, the call log and the check of a token session. Always present in the app; tests may leave it out. */
@@ -613,6 +616,8 @@ export interface Context {
 	 * to `ip` on every context, including the ones the Assistant and API tokens call the routers with; the access policy reads it.
 	 */
 	network: Network;
+	/** The same question asked again, for something that stays open. Absent on in-process contexts. */
+	networkNow?: () => Network;
 	/** The address of the TCP peer, never read from a header: what the transport rule judges. */
 	peer: string | undefined;
 	/** The request's `X-Forwarded-Proto`; `transportAllowed` honours it from a loopback peer only. */
@@ -706,6 +711,8 @@ export function contextFor(
 			// Behind the gateway the client is Caddy's `X-Forwarded-For`, not the loopback peer (see `clientIpOf`).
 			ip,
 			network,
+			networkNow: () =>
+				forceNetwork?.(req.headers) ?? access.classify(ip, ingress),
 			peer,
 			forwardedProto: req.headers["x-forwarded-proto"],
 			origin,

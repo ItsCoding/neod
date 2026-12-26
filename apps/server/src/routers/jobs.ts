@@ -1,4 +1,5 @@
 import {
+	appsOfJob,
 	JobIdInput,
 	JobListInput,
 	JobLogTailInput,
@@ -7,7 +8,8 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { checkAccess } from "../access/enforce.js";
-import { hiddenAppOf, jobShown } from "../access/jobs.js";
+import { assertJobActs, hiddenAppOf, jobShown } from "../access/jobs.js";
+import { auditActor } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { isFinal } from "../jobs/store.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
@@ -75,7 +77,20 @@ export const jobsRouter = router({
 		.input(JobIdInput)
 		.output(Ok)
 		.mutation(async ({ ctx, input }) => {
-			await jobsOf(ctx).cancel(input.id);
+			const jobs = jobsOf(ctx);
+			// judged here, by the job's own app (`access.map` lets the call through to this)
+			const kind = jobs.get(input.id)?.kind;
+			try {
+				assertJobActs(ctx, kind);
+			} catch (error) {
+				ctx.services.access?.refused(
+					`${appsOfJob(kind).join("+")} change`,
+					ctx.ip,
+					auditActor(ctx).actor,
+				);
+				throw error;
+			}
+			await jobs.cancel(input.id);
 			return { ok: true as const };
 		}),
 
@@ -89,9 +104,12 @@ export const jobsRouter = router({
 			const jobs = jobsOf(ctx);
 			const job = jobs.get(input.id);
 			if (!job) throw new NeoError("NOT_FOUND", "No such job");
-			// the log says more than the kind and state: not where the job's app is hidden
-			const hidden = hiddenAppOf(ctx, job.kind);
-			if (hidden) checkAccess(ctx, hidden, "view");
+			// the log says more than the kind and state: not where the job's app is hidden, also from a later moment on
+			const assertShown = () => {
+				const hidden = hiddenAppOf(ctx, job.kind);
+				if (hidden) checkAccess(ctx, hidden, "view");
+			};
+			assertShown();
 			let wake = () => {};
 			const unsubscribe = jobs.watch(input.id, () => wake());
 			signal?.addEventListener("abort", () => wake());
@@ -101,6 +119,7 @@ export const jobsRouter = router({
 					if (!ctx.session || !sessionActive(ctx, ctx.session)) {
 						throw new NeoError("UNAUTHENTICATED", "Sign in first");
 					}
+					assertShown();
 					const view = jobs.get(input.id);
 					const over = !view || isFinal(view.state);
 					const piece = jobs.logLines(input.id, from, LOG_PIECE_LINES, over);

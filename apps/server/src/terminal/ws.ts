@@ -14,6 +14,7 @@ import {
 } from "@neo/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { RawData, WebSocket } from "ws";
+import type { FollowSocket } from "../access/follow.js";
 import type { NetworkOfRequest } from "../access/network.js";
 import { writeAudit } from "../auth/audit.js";
 import type { Auth, Session } from "../auth/sessions.js";
@@ -74,6 +75,8 @@ export type RefusalAudit = ReturnType<typeof createRefusalAudit>;
 
 export interface TerminalWsDeps {
 	networkOf: NetworkOfRequest;
+	/** Holds a socket against the access policy. Absent in tests of the socket alone. */
+	follow?: FollowSocket;
 	db: Db;
 	auth: Auth;
 	registry: TerminalRegistry;
@@ -213,6 +216,7 @@ export function registerTerminalWs(
 		let redrawTimer: ReturnType<typeof setTimeout> | undefined;
 		/** How this socket's own program ended, once it did: sent as the `exit` frame if the session ended with it. */
 		let exited: { code: number | null } | undefined;
+		let unfollow: (() => void) | undefined;
 
 		const send = (frame: ServerFrame) => {
 			if (socket.readyState === OPEN) socket.send(JSON.stringify(frame));
@@ -221,6 +225,7 @@ export function registerTerminalWs(
 		const teardown = () => {
 			if (tornDown) return;
 			tornDown = true;
+			unfollow?.();
 			gone.abort();
 			clearInterval(timer);
 			clearTimeout(redrawTimer);
@@ -476,6 +481,16 @@ export function registerTerminalWs(
 				);
 			}
 			if (!stillValid(true)) return;
+			// The view of the session ends with the level; the session itself goes on.
+			unfollow = deps.follow?.(request.raw, (refusal) =>
+				refuse(
+					refusal.code === "UNAUTHENTICATED"
+						? TERMINAL_CLOSE.UNAUTHENTICATED
+						: TERMINAL_CLOSE.FORBIDDEN,
+					refusal.code,
+					refusal.message,
+				),
+			);
 			if (!deps.enabled) {
 				return refuse(
 					TERMINAL_CLOSE.FORBIDDEN,
@@ -504,7 +519,7 @@ export function registerTerminalWs(
 			live.get(key)?.supersede();
 			let result: ReturnType<TerminalRegistry["attach"]>;
 			try {
-				result = registry.attach(id, device, query.data.mode);
+				result = registry.attach(id, device, query.data.mode, session?.id);
 			} catch (error) {
 				if (!(error instanceof TerminalError)) throw error;
 				const code =

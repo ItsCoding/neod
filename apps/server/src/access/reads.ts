@@ -78,6 +78,7 @@ export function needsFull(name: string): boolean {
 export const LOOKING: ReadonlySet<string> = new Set([
 	"access.mine",
 	"access.policy",
+	"access.watch",
 	"activity.boxes",
 	"activity.glance",
 	"activity.diskUse",

@@ -1,3 +1,4 @@
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
 import {
 	type AppHarness,
@@ -6,6 +7,7 @@ import {
 	type Session,
 	until,
 } from "../../test/assistant-app.js";
+import { readPolicy, writePolicy } from "../access/policy.js";
 
 // The chat stream route and the run it starts: who may call it, what it answers, and that a run goes on without the browser.
 
@@ -19,6 +21,48 @@ async function start(options: Parameters<typeof createAppHarness>[0] = {}) {
 	h = await createAppHarness(options);
 	owner = await h.login();
 }
+
+describe("the answer and the access policy", () => {
+	test("is sent no further once the network may not have the Assistant; the run goes on and is stored", async () => {
+		await start();
+		await h.app.listen({ port: 0, host: "127.0.0.1" });
+		const { port } = h.app.server.address() as AddressInfo;
+		const held = h.fake.holdNext();
+		h.fake.script([{ content: [{ type: "text", text: "the late answer" }] }]);
+		const chat = await owner.createChat();
+		const res = await fetch(
+			`http://127.0.0.1:${port}/api/assistant/chats/${chat}/messages`,
+			{
+				method: "POST",
+				headers: owner.headers({ "content-type": "application/json" }),
+				body: JSON.stringify({ text: "hi" }),
+			},
+		);
+		expect(res.status).toBe(200);
+		const read = res.text().then(
+			(text) => text,
+			() => "cut off",
+		);
+		const policy = structuredClone(readPolicy(h.db));
+		policy.levels.assistant.lan = "hidden";
+		writePolicy(h.db, policy, "owner", h.clock.now);
+		const sent = await Promise.race([
+			read,
+			new Promise<string>((resolve) =>
+				setTimeout(() => resolve("still open"), 3000),
+			),
+		]);
+		held.release();
+		expect(sent).toBe("cut off");
+		// the watching ended, not the run
+		await until(() =>
+			h.db.$client
+				.prepare("select content from assistant_message")
+				.all()
+				.some((row) => JSON.stringify(row).includes("the late answer")),
+		);
+	}, 20_000);
+});
 
 describe("the stream route", () => {
 	test("a signed-in message gets the UI message stream, with the run state and the stored answer", async () => {

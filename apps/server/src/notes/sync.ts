@@ -15,6 +15,7 @@ import type { RawData, WebSocket } from "ws";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import type { FollowSocket } from "../access/follow.js";
 import type { NetworkOfRequest } from "../access/network.js";
 import type { Auth, Session } from "../auth/sessions.js";
 import { isAllowedOrigin } from "../csrf.js";
@@ -53,6 +54,8 @@ const MAX_TEXT_DEPTH = 64;
 export interface NotesSyncDeps {
 	/** The network of the request: a session only counts on the network it was made on. */
 	networkOf: NetworkOfRequest;
+	/** Holds a socket against the access policy. Absent in tests of the sync alone. */
+	follow?: FollowSocket;
 	auth: Auth;
 	store: NotesStore;
 	events: NotesEvents;
@@ -700,9 +703,11 @@ export function registerNotesSync(
 			if (doc.conns.size === 0) release(doc, true);
 		};
 
+		let unfollow: (() => void) | undefined;
 		const finish = (code: number, reason: string) => {
 			if (closed) return;
 			closed = true;
+			unfollow?.();
 			for (const timer of timers) clearInterval(timer);
 			leave();
 			if (socket.readyState === OPEN) socket.close(code, reason);
@@ -710,6 +715,7 @@ export function registerNotesSync(
 
 		socket.on("close", () => {
 			closed = true;
+			unfollow?.();
 			for (const timer of timers) clearInterval(timer);
 			leave();
 		});
@@ -742,6 +748,15 @@ export function registerNotesSync(
 			return finish(1013, "too many devices");
 		}
 		doc.conns.add(conn);
+		// Reading goes by the level of the upgrade (view); what may be edited is asked per message below.
+		unfollow = deps.follow?.(request.raw, (refusal) =>
+			finish(
+				refusal.code === "UNAUTHENTICATED"
+					? NOTES_CLOSE.UNAUTHENTICATED
+					: NOTES_CLOSE.FORBIDDEN,
+				"no access",
+			),
+		);
 
 		const stillValid = () => {
 			// Not `validate`: the periodic check of an open socket must not count as activity, or an open socket would keep a session

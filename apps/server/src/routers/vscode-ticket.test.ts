@@ -42,7 +42,8 @@ function ctxOf(session: { expiresAt: number; lastLoginAt: number }) {
 			clock: () => T,
 			config: { features: ["terminal", "vscode"] },
 		},
-		session: { ownerId: "owner", ...session },
+		session: { id: "sign-in", ownerId: "owner", ...session },
+		network: "lan",
 		services: {
 			vscode: {
 				machineOfOwner: () => machine,
@@ -57,6 +58,7 @@ function ctxOf(session: { expiresAt: number; lastLoginAt: number }) {
 					controller: { device: { id: DEVICE } },
 				},
 			],
+			signInOf: () => "sign-in",
 		},
 		ip: "10.0.0.5",
 	} as never;

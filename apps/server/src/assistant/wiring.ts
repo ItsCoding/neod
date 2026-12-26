@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { HostShell } from "@neo/host";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FollowSocket } from "../access/follow.js";
 import type { AppService } from "../apps/service.js";
 import { writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
@@ -119,8 +120,8 @@ export interface Assistant {
 	start(): void;
 	/** Stops the run, if any, and waits (bounded) until it is stored. */
 	stop(): Promise<void>;
-	/** The routes that are not tRPC: the chat stream, the files and the shots. */
-	registerRoutes(app: FastifyInstance): void;
+	/** The routes that are not tRPC: the chat stream, the files and the shots. `follow` holds what is sent for long. */
+	registerRoutes(app: FastifyInstance, follow?: FollowSocket): void;
 }
 
 export function createAssistant(deps: AssistantWiringDeps): Assistant {
@@ -229,8 +230,9 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 			}
 		},
 		stop: () => service.stopAll(),
-		registerRoutes(app) {
+		registerRoutes(app, follow) {
 			registerChatStream(app, {
+				follow,
 				auth: deps.auth,
 				networkOf: deps.networkOf,
 				csrf: deps.csrf,

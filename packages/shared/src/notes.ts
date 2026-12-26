@@ -144,6 +144,8 @@ export const NOTES_CLOSE = {
 	BAD_FRAME: 1007,
 	/** The session ended: sign in again. */
 	UNAUTHENTICATED: 4401,
+	/** The access policy no longer lets this network read the page: do not connect again. */
+	FORBIDDEN: 4403,
 	/** The page was moved to the trash or deleted. */
 	GONE: 4404,
 } as const;
