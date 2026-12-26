@@ -195,7 +195,9 @@ describe.skipIf(skipRealHost)("terminal websocket on the dev target", () => {
 	it("killing the session closes the sockets with 4410 and ends the tmux session", () => {
 		const r = first.result;
 		expect(r.killedClose).toBe(4410);
-		expect(r.endedState).toBe("ended");
+		// the owner ended it: no row stays, and neod knows why
+		expect(r.listedAfterKill).toBe(false);
+		expect(r.goneBy).toBe("ended by the owner");
 		expect(seen.killed).toMatchObject({ exists: false });
 		expect(first.checkpoints).toEqual([
 			"both-attached",

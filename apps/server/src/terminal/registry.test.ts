@@ -226,6 +226,7 @@ describe("create, rename, kill", () => {
 		expect(t.calls).toContain(`kill ${id}`);
 		expect(t.registry.get(id)).toBeUndefined();
 		expect(t.registry.list()).toEqual([]);
+		expect(t.registry.goneBy(id)).toBe(TERMINAL_GONE.killed);
 		// who was attached is told, and nothing is kept to be removed by hand
 		expect(t.events).toContainEqual(["ended", { sessionId: id }]);
 		// a second window asking the same is answered quietly, and tmux is not asked again
