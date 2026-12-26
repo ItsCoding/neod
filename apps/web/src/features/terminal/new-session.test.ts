@@ -9,6 +9,7 @@ import {
 	NO_NETWORK_REASON,
 	plusTarget,
 	readLastTarget,
+	readRecentTargets,
 	rememberTarget,
 	startAgainInput,
 	startInput,
@@ -76,6 +77,21 @@ describe("the target of +", () => {
 		expect(readLastTarget()).toBe("web-01");
 		localStorage.setItem(LAST_TARGET_KEY, "../nonsense");
 		expect(readLastTarget()).toBe("host");
+	});
+
+	test("the places used before are kept newest first, each once, at most four", () => {
+		expect(readRecentTargets()).toEqual([]);
+		for (const id of ["host", "a", "b", "c", "a", "d"]) rememberTarget(id);
+		expect(readRecentTargets()).toEqual(["d", "a", "c", "b"]);
+		localStorage.setItem("neo-terminal-recent-targets", '["../x",3,"web-01"]');
+		expect(readRecentTargets()).toEqual(["web-01"]);
+		localStorage.setItem("neo-terminal-recent-targets", "{");
+		expect(readRecentTargets()).toEqual([]);
+	});
+
+	test("a browser from before offers the last used place", () => {
+		localStorage.setItem(LAST_TARGET_KEY, "web-01");
+		expect(readRecentTargets()).toEqual(["web-01"]);
 	});
 });
 

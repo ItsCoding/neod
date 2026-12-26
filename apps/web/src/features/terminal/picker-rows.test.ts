@@ -24,7 +24,6 @@ const quick: QuickStart = {
 };
 const rows = (over: Partial<PickerInput> = {}) =>
 	pickerRows({
-		view: "main",
 		query: "",
 		targets,
 		quickStarts: [quick],
@@ -74,10 +73,8 @@ describe("the picker's rows", () => {
 		});
 	});
 
-	test("the containers are a list of their own, with the warning", () => {
-		const list = rows({ view: "containers" });
-		expect(labels(list)).toEqual(["Back", "immich_server"]);
-		expect(list[1]).toMatchObject({
+	test("a container found by a search keeps its warning and its stack", () => {
+		expect(rows({ query: "immich" })[0]).toMatchObject({
 			warning: "This container can reach the host",
 			sub: "Stack immich",
 		});

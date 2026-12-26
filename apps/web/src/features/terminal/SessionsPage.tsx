@@ -36,8 +36,8 @@ import { targetsKey, useSessionList, useTerminalSettings } from "./queries";
 import {
 	QuickStarts,
 	RecentList,
+	StartPlace,
 	useStartSaid,
-	WhereTiles,
 } from "./StartParts";
 import { useServers, useServersFeature } from "./servers/queries";
 import { serverState } from "./servers/server-state";
@@ -308,8 +308,6 @@ export function SessionsPage({
 		</>
 	);
 
-	const lastPlace = starter.plus(undefined);
-	const lastReason = starter.blockedOf(lastPlace.target);
 	const nothing =
 		!!query &&
 		!hit &&
@@ -395,29 +393,8 @@ export function SessionsPage({
 						{starter.noNetworkReason}
 					</Banner>
 				) : null}
-				{phone ? (
-					<div className="trm-root-new">
-						<Button
-							variant="primary"
-							icon="plus"
-							aria-disabled={lastReason ? true : undefined}
-							onClick={(event) => {
-								if (event.detail <= 1) said(starter.start(lastPlace.target));
-							}}
-						>
-							{lastPlace.target === "host"
-								? "New session on this host"
-								: `New session on ${lastPlace.label}`}
-						</Button>
-						{/* "Look only" above says this one already */}
-						{lastReason && !starter.viewOnly ? (
-							<p className="dim">{lastReason}</p>
-						) : null}
-						<NavLink href={win.href("/terminal/new")} className="btn btn-ghost">
-							Choose where…
-						</NavLink>
-					</div>
-				) : (
+				<StartPlace starter={starter} servers={servers} phone={phone} />
+				{phone ? null : (
 					<div className="trm-search">
 						<Input
 							ref={searchRef}
@@ -442,15 +419,6 @@ export function SessionsPage({
 						Reload the page to try again.
 					</Banner>
 				) : null}
-				{phone ? null : (
-					<WhereTiles
-						starter={starter}
-						targets={whereTargets}
-						showContainers={
-							!!query && whereTargets.some((t) => t.kind === "container")
-						}
-					/>
-				)}
 
 				{sessions.isPending ? <Skeleton lines={4} /> : null}
 				{sessions.isError ? (

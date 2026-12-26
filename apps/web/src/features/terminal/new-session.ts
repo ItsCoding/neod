@@ -26,7 +26,30 @@ export function readLastTarget(): string {
 	return ResourceName.safeParse(stored).success ? (stored as string) : "host";
 }
 
+const RECENT_KEY = "neo-terminal-recent-targets";
+
+/** The places sessions were started on, newest first: the chips under the place field. */
+export function readRecentTargets(): string[] {
+	const stored = localStorage.getItem(RECENT_KEY);
+	// a browser from before knows only the last one
+	if (stored === null)
+		return localStorage.getItem(LAST_TARGET_KEY) ? [readLastTarget()] : [];
+	try {
+		const value: unknown = JSON.parse(stored);
+		return Array.isArray(value)
+			? value.filter((id): id is string => ResourceName.safeParse(id).success)
+			: [];
+	} catch {
+		return [];
+	}
+}
+
 export function rememberTarget(target: string): void {
+	const before = readRecentTargets().filter((id) => id !== target);
+	localStorage.setItem(
+		RECENT_KEY,
+		JSON.stringify([target, ...before].slice(0, 4)),
+	);
 	localStorage.setItem(LAST_TARGET_KEY, target);
 }
 

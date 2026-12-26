@@ -895,15 +895,17 @@ describe("new session dialog", () => {
 		const dialog = await screen.findByRole("dialog", {
 			name: "New terminal session",
 		});
-		expect(
-			await within(dialog).findByText("Stopped. Start it to open a terminal."),
-		).toBeTruthy();
-		const radios = within(dialog).getAllByRole("radio");
-		expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual([
-			true,
-			false,
-		]);
-		expect((radios[1] as HTMLInputElement).disabled).toBe(true);
+		await userEvent.click(
+			await within(dialog).findByRole("button", {
+				name: /^Where: neo-host \(host\)/,
+			}),
+		);
+		// a stopped machine leads to its page instead of being chosen
+		const machine = screen.getByRole("option", { name: /^dev-box/ });
+		expect(machine.textContent).toContain(
+			"Stopped. Start it to open a terminal.",
+		);
+		expect(machine.textContent).toContain("Open the machine");
 	});
 
 	it("tells that an unreachable machine keeps its sessions", async () => {
@@ -912,9 +914,10 @@ describe("new session dialog", () => {
 		const dialog = await screen.findByRole("dialog", {
 			name: "New terminal session",
 		});
-		expect(
-			await within(dialog).findByText(/Not reachable over ssh/),
-		).toBeTruthy();
+		await userEvent.click(
+			await within(dialog).findByRole("button", { name: /^Where:/ }),
+		);
+		expect(await screen.findByText(/Not reachable over ssh/)).toBeTruthy();
 	});
 
 	it("rejects a name with control characters without calling the server", async () => {
@@ -1560,7 +1563,9 @@ describe("sessions on saved servers", () => {
 			);
 			cleanup();
 			renderPage({ access: true, newSession: true });
-			await screen.findByRole("radio", { name: /neo-host/ });
+			await userEvent.click(
+				await screen.findByRole("button", { name: /^Where: neo-host/ }),
+			);
 			await waitFor(() =>
 				expect(screen.queryByText("Add a server…") !== null).toBe(offered),
 			);
@@ -1845,12 +1850,15 @@ describe("machines of the other box", () => {
 		const dialog = await screen.findByRole("dialog", {
 			name: "New terminal session",
 		});
-		const link = await within(dialog).findByRole("link", {
+		await userEvent.click(
+			await within(dialog).findByRole("button", { name: /^Where:/ }),
+		);
+		const link = await screen.findByRole("link", {
 			name: "Set up terminal access for media-server",
 		});
 		expect(link.getAttribute("href")).toBe("/machines/media-server");
 		expect(
-			within(dialog).queryByRole("link", {
+			screen.queryByRole("link", {
 				name: "Set up terminal access for dev-box",
 			}),
 		).toBeNull();
@@ -1901,13 +1909,20 @@ describe("the start screen", () => {
 		}));
 	});
 
-	it("one click on a place starts there, with the automatic name", async () => {
-		renderPage();
-		await userEvent.dblClick(
-			await within(await where()).findByRole("button", {
-				name: "New session on dev-box",
-			}),
+	/** Picks a place in the field of the start screen. */
+	const pick = async (name: RegExp) => {
+		await userEvent.click(
+			await within(await where()).findByRole("button", { name: /^Where:/ }),
 		);
+		await userEvent.click(await screen.findByRole("option", { name }));
+	};
+	const start = () => screen.getByRole("button", { name: "Start session" });
+
+	it("starts on the chosen place, once for a double click, with the automatic name, and offers it again next time", async () => {
+		renderPage();
+		await pick(/^dev-box/);
+		expect(mocks.create).not.toHaveBeenCalled();
+		await userEvent.dblClick(start());
 		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
 		// a double click is one session
 		expect(mocks.create).toHaveBeenCalledTimes(1);
@@ -1919,13 +1934,9 @@ describe("the start screen", () => {
 		expect(localStorage.getItem("neo-terminal-last-target")).toBe("dev-box");
 	});
 
-	it("a stopped machine says why on its tile and leads to Machines, nothing is started", async () => {
+	it("a stopped machine says why in the panel and leads to Machines, nothing is started", async () => {
 		const router = renderPage();
-		await userEvent.click(
-			await within(await where()).findByRole("button", {
-				name: "db-01: Stopped. Start it to open a terminal.",
-			}),
-		);
+		await pick(/^db-01.*Stopped\. Start it to open a terminal\./);
 		await waitFor(() =>
 			expect(router.state.location.pathname).toBe("/machines/db-01"),
 		);
@@ -2056,12 +2067,12 @@ describe("the start screen", () => {
 				"Not available from here: this network can only look at the session list.",
 			),
 		).toBeTruthy();
-		const where = await screen.findByRole("region", { name: "Where" });
-		const host = within(where).getByRole("button", { name: /^neo-host/ });
-		expect(host.getAttribute("aria-disabled")).toBe("true");
-		// the line is on the screen once, not under every tile
+		await screen.findByRole("region", { name: "Where" });
+		const go = screen.getByRole("button", { name: "Start session" });
+		await waitFor(() => expect(go.getAttribute("aria-disabled")).toBe("true"));
+		// the line is on the screen once, not under the field again
 		expect(screen.getAllByText(/this network can only look/)).toHaveLength(1);
-		fireEvent.click(host);
+		fireEvent.click(go);
 		expect(mocks.create).not.toHaveBeenCalled();
 	});
 });

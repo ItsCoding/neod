@@ -8,7 +8,9 @@ import {
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/ui/toast";
+import { PlacePanel } from "./PlaceField";
 import { PICKER_SEARCH_FROM, type PickerRow, pickerRows } from "./picker-rows";
+import { toPlaces } from "./place-model";
 import { useTerminalSettings } from "./queries";
 import type { Starter } from "./useNewSession";
 import "./start.css";
@@ -35,6 +37,7 @@ export function TargetPicker({
 	const id = useId();
 	const toast = useToast();
 	const { settings } = useTerminalSettings();
+	// the containers are many: they open the panel of the place field
 	const [view, setView] = useState<"main" | "containers">("main");
 	const [query, setQuery] = useState("");
 	const [picked, setPicked] = useState<string>();
@@ -45,9 +48,9 @@ export function TargetPicker({
 		plus,
 		blockedOf: starter.blockedOf,
 	};
-	const rows = pickerRows({ ...input, view, query });
+	const rows = pickerRows({ ...input, query });
 	const search =
-		pickerRows({ ...input, view, query: "" }).length > PICKER_SEARCH_FROM;
+		pickerRows({ ...input, query: "" }).length > PICKER_SEARCH_FROM;
 	const choices = rows.filter(usable);
 	const active =
 		choices.find((row) => row.key === picked) ??
@@ -73,25 +76,22 @@ export function TargetPicker({
 		setPicked(undefined);
 	};
 
+	const said = (started: ReturnType<Starter["start"]>) =>
+		void started.then((result) => {
+			if (result.kind === "blocked")
+				toast(result.reason, { kind: "warn", sub: "No session was started." });
+		});
+
 	const choose = (row: PickerRow) => {
 		if (!usable(row)) return;
 		if (row.kind === "containers") return show("containers");
-		if (row.kind === "back") return show("main");
 		onDone();
 		if (row.kind === "start") return starter.open("/terminal/sessions");
 		if (row.kind === "options") return starter.open("/terminal/new");
 		if (row.kind === "target" && row.reason)
 			return starter.open(`/machines/${encodeURIComponent(row.target)}`);
-		const started =
-			row.kind === "quick"
-				? starter.runQuickStart(row.quick)
-				: row.kind === "target"
-					? starter.start(row.target)
-					: undefined;
-		void started?.then((result) => {
-			if (result.kind === "blocked")
-				toast(result.reason, { kind: "warn", sub: "No session was started." });
-		});
+		if (row.kind === "quick") said(starter.runQuickStart(row.quick));
+		else if (row.kind === "target") said(starter.start(row.target));
 	};
 
 	const onKeyDown = (event: KeyboardEvent) => {
@@ -112,19 +112,47 @@ export function TargetPicker({
 		if (event.key === "ArrowRight" && active?.kind === "containers") {
 			event.preventDefault();
 			show("containers");
-			return;
-		}
-		if (
-			view === "containers" &&
-			!query &&
-			(event.key === "ArrowLeft" || event.key === "Backspace")
-		) {
-			event.preventDefault();
-			show("main");
 		}
 	};
 
 	const list = `${id}-list`;
+	if (view === "containers")
+		return (
+			<div className="trm-pick">
+				<button
+					type="button"
+					className="trm-pick-i"
+					onClick={() => show("main")}
+				>
+					<Icon name="chevron-left" size="sm" />
+					<span className="trm-pick-t">
+						<b>Back</b>
+					</span>
+				</button>
+				<PlacePanel
+					places={toPlaces(starter.targets ?? [], {
+						reasonOf: (target) => starter.blockedOf(target.id),
+					})}
+					value={undefined}
+					recent={[]}
+					phone={false}
+					initialTab="container"
+					onBack={() => show("main")}
+					onPick={(place) => {
+						onDone();
+						said(starter.start(place.id));
+					}}
+					onWay={(place) => {
+						if (!place.way) return;
+						onDone();
+						starter.open(place.way.href);
+					}}
+				/>
+				<p className="trm-pick-note">
+					A session keeps running when you close its tab.
+				</p>
+			</div>
+		);
 	return (
 		<div className="trm-pick">
 			{notice ? (

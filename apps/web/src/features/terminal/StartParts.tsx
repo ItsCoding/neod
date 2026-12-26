@@ -2,12 +2,11 @@
 import {
 	QUICK_START_NAME_MAX,
 	type QuickStart,
+	type SshServerView,
 	type TerminalSession,
-	type TerminalTarget,
 } from "@neo/shared";
 import clsx from "clsx";
 import { type FormEvent, type ReactNode, useState } from "react";
-import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
@@ -18,9 +17,16 @@ import { Field, Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
 import { ago } from "@/lib/ago";
-import { STOPPED_REASON, visibleCommand } from "./new-session";
-import { PLACES, placeOf } from "./places";
+import {
+	NO_NETWORK_REASON,
+	readLastTarget,
+	readRecentTargets,
+	visibleCommand,
+} from "./new-session";
+import { PlaceField } from "./PlaceField";
+import { toPlaces } from "./place-model";
 import { useTerminalSettings } from "./queries";
+import { addressOf } from "./servers/words";
 import { startHereHref } from "./session-links";
 import { STATUS_LABEL } from "./status";
 import type { Starter, StartResult } from "./useNewSession";
@@ -44,94 +50,69 @@ const once =
 		if (event.detail <= 1) run();
 	};
 
-/** A tile for every place a session can be started on; one click starts one. */
-export function WhereTiles({
+/** Where to start a session: the place field, "Start session" beside it. The last used place is chosen at first. */
+export function StartPlace({
 	starter,
-	targets,
-	showContainers,
+	servers,
+	phone,
 }: {
 	starter: Starter;
-	/** The targets the search lets through. */
-	targets: readonly TerminalTarget[];
-	/** A search shows the containers that match. */
-	showContainers: boolean;
+	servers?: readonly SshServerView[] | undefined;
+	phone: boolean;
 }) {
 	const go = useGo();
+	const win = useTerminalWindow();
 	const said = useStartSaid();
-	const [containersOpen, setContainersOpen] = useState(false);
-	const places = PLACES.flatMap((place) =>
-		place.kind === "container"
-			? []
-			: targets.filter((t) => t.kind === place.kind),
-	);
-	const containers = targets.filter((t) => t.kind === "container");
-	const open = containersOpen || showContainers;
+	const [picked, setPicked] = useState<string>();
+	const places = toPlaces(starter.targets ?? [], {
+		reasonOf: (target) => starter.blockedOf(target.id),
+		addressOf: (id) => {
+			const server = servers?.find((s) => s.id === id);
+			return server ? addressOf(server) : undefined;
+		},
+	});
+	const listed = (id: string | undefined) =>
+		places.find((p) => p.id === id)?.id;
+	const usable = (id: string) =>
+		places.find((p) => p.id === id && !p.reason)?.id;
+	const chosen =
+		listed(picked) ??
+		usable(readLastTarget()) ??
+		usable("host") ??
+		places.find((p) => !p.reason)?.id ??
+		places[0]?.id;
+	const reason = places.find((p) => p.id === chosen)?.reason;
 
-	const tile = (target: TerminalTarget) => {
-		const reason = starter.blockedOf(target.id);
-		// a stopped machine is started on its own page
-		const toMachine = reason === STOPPED_REASON && target.kind === "vm";
-		return (
-			<button
-				key={target.id}
-				type="button"
-				className={clsx(
-					"trm-where-t",
-					target.kind === "host" && "is-primary",
-					reason && "is-off",
-				)}
-				aria-disabled={reason && !toMachine ? true : undefined}
-				aria-label={
-					reason
-						? `${target.label}: ${reason}`
-						: `New session on ${target.label}`
-				}
-				onClick={once(() => {
-					if (toMachine) go(`/machines/${encodeURIComponent(target.id)}`);
-					else if (!reason) said(starter.start(target.id));
-				})}
-				{...colourMark(target.colour)}
-			>
-				<span className="trm-where-i">
-					<Icon name={placeOf(target).icon} />
-				</span>
-				<span className="trm-where-n">
-					<b>{target.label}</b>
-					{reason && !starter.viewOnly ? <small>{reason}</small> : null}
-					{!reason && target.warning ? <small>{target.warning}</small> : null}
-				</span>
-			</button>
-		);
-	};
-
-	if (places.length === 0 && containers.length === 0) return null;
+	if (places.length === 0) return null;
 	return (
 		<section className="trm-sec" aria-label="Where">
-			<h2>Where</h2>
-			<div className="trm-where">
-				{places.map(tile)}
-				{containers.length > 0 ? (
-					<button
-						type="button"
-						className="trm-where-t"
-						aria-expanded={open}
-						onClick={() => setContainersOpen((was) => !was)}
+			<PlaceField
+				places={places}
+				value={chosen}
+				recent={readRecentTargets()}
+				phone={phone}
+				onChange={setPicked}
+				onWay={(place) => {
+					if (!place.way) return;
+					// a machine's page is another app; the Servers page is this one's
+					go(
+						place.kind === "server" ? win.href(place.way.href) : place.way.href,
+					);
+				}}
+				quiet={starter.viewOnly ? NO_NETWORK_REASON : undefined}
+				action={
+					<Button
+						variant="primary"
+						icon="play"
+						aria-disabled={reason ? true : undefined}
+						onClick={once(() => {
+							if (chosen && !reason) said(starter.start(chosen));
+						})}
 					>
-						<span className="trm-where-i">
-							<Icon name="container" />
-						</span>
-						<span className="trm-where-n">
-							<b>Containers</b>
-							<small>{containers.length} running</small>
-						</span>
-					</button>
-				) : null}
-			</div>
-			{open && containers.length > 0 ? (
-				<section className="trm-where is-containers" aria-label="Containers">
-					{containers.map(tile)}
-				</section>
-			) : null}
+						Start session
+					</Button>
+				}
+			/>
 		</section>
 	);
 }

@@ -270,15 +270,7 @@ describe("the Terminal in a desktop window", () => {
 			(within(dialog).getByLabelText(/^Start command/) as HTMLInputElement)
 				.value,
 		).toBe("docker compose logs");
-		await waitFor(() =>
-			expect(
-				(
-					within(dialog).getByRole("radio", {
-						name: /web01/,
-					}) as HTMLInputElement
-				).checked,
-			).toBe(true),
-		);
+		await within(dialog).findByRole("button", { name: /^Where: web01/ });
 		await user.click(
 			within(dialog).getByRole("button", { name: "Create session" }),
 		);
@@ -355,10 +347,8 @@ describe("the Terminal on the phone", () => {
 		expect(
 			screen.getByRole("heading", { level: 1, name: "Terminal" }),
 		).toBeTruthy();
-		expect(
-			screen.getByRole("button", { name: "New session on this host" }),
-		).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Choose where…" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: /^Where:/ })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Start session" })).toBeTruthy();
 		expect(dockAway()).toBeNull();
 	});
 

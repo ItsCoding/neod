@@ -12,8 +12,6 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { colourMark } from "@/components/colour";
-import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -31,11 +29,13 @@ import {
 	markSeen,
 	NO_NETWORK_REASON,
 	readLastTarget,
+	readRecentTargets,
 	rememberTarget,
 	STOPPED_REASON,
 	startInput,
 } from "./new-session";
-import { PLACES } from "./places";
+import { PlaceField } from "./PlaceField";
+import { toPlaces } from "./place-model";
 import { sessionsKey, settingsKey, targetsKey } from "./queries";
 import { SetUpAccessList } from "./SetUpAccessList";
 import { useServers, useServersFeature } from "./servers/queries";
@@ -44,9 +44,6 @@ import { addressOf } from "./servers/words";
 import "./start.css";
 
 export { targetsKey };
-
-/** The target list is grouped by the kind of place; a search field shows from this many targets on. */
-const SEARCH_FROM = 6;
 
 type FieldName = "target" | "name" | "cwd" | "command";
 
@@ -109,7 +106,6 @@ export function NewSessionDialog({
 		enabled: open,
 	});
 	const [picked, setPicked] = useState<string>();
-	const [filter, setFilter] = useState("");
 	const [name, setName] = useState("");
 	const [cwd, setCwd] = useState(initialCwd ?? "");
 	const [command, setCommand] = useState(initialCommand ?? "");
@@ -149,16 +145,6 @@ export function NewSessionDialog({
 		usable(readLastTarget())?.id ??
 		all.find((option) => !unusable(option))?.id ??
 		all[0]?.id;
-	const query = filter.trim().toLowerCase();
-	// the picked target stays in the list while a search hides the others
-	const shown = all.filter(
-		(option) =>
-			option.id === target ||
-			query === "" ||
-			`${option.label} ${"stack" in option ? (option.stack ?? "") : ""}`
-				.toLowerCase()
-				.includes(query),
-	);
 	// A shell in a container is `docker exec -it`: no tmux, so no start directory and no start command.
 	const picking = all.find((option) => option.id === target);
 	const inContainer = picking?.kind === "container";
@@ -362,101 +348,62 @@ export function NewSessionDialog({
 		</Field>
 	);
 
-	const targetList = (
+	const places = toPlaces(all, {
+		// an unreachable machine can still be chosen: the server says when it cannot start there
+		reasonOf: (option) =>
+			option.state === "stopped"
+				? STOPPED_REASON
+				: stateOf(option.id)?.blocked
+					? stateOf(option.id)?.line
+					: forbidden(option.id)
+						? NO_NETWORK_REASON
+						: undefined,
+		addressOf: (id) => {
+			const server = serverOf(id);
+			return server ? addressOf(server) : undefined;
+		},
+	});
+	const where = (
 		<fieldset className="trm-nd-l">
-			<legend>Target</legend>
-			{all.length > SEARCH_FROM ? (
-				<Input
-					type="search"
-					icon="search"
-					aria-label="Search targets"
-					placeholder="Search targets…"
-					value={filter}
-					onChange={(event) => setFilter(event.target.value)}
-				/>
-			) : null}
-			{PLACES.map((group) => {
-				const options = shown.filter((o) => o.kind === group.kind);
-				const addHere = group.kind === "server" && serversOn && !filter;
-				if (options.length === 0 && !addHere) return null;
-				return (
-					<fieldset key={group.kind} className="trm-tg-grp">
-						<legend className="trm-tg-h">{group.title}</legend>
-						<div className="trm-tgs">
-							{options.map((option) => (
-								<label
-									{...colourMark(option.colour)}
-									key={option.id}
-									className={`trm-tg${option.id === target ? " is-on" : ""}`}
-								>
-									<input
-										type="radio"
-										name="target"
-										value={option.id}
-										checked={option.id === target}
-										disabled={unusable(option)}
-										onChange={() => setPicked(option.id)}
-									/>
-									<Tile icon={group.icon} />
-									<span className="trm-tg-t">
-										<b>
-											{option.colour ? <i className="bx-dot" /> : null}
-											{option.label}
-										</b>
-										{option.kind === "server" ? (
-											<small>
-												{stateOf(option.id)?.blocked
-													? stateOf(option.id)?.line
-													: (() => {
-															const server = serverOf(option.id);
-															return server ? addressOf(server) : null;
-														})()}
-											</small>
-										) : null}
-										{option.kind === "container" && option.stack ? (
-											<small>Stack {option.stack}</small>
-										) : null}
-										{option.warning ? <small>{option.warning}</small> : null}
-										{option.state === "stopped" ? (
-											<small>{STOPPED_REASON}</small>
-										) : option.away ? (
-											<small>
-												{option.away} is away. Sessions in it are kept.
-											</small>
-										) : option.kind !== "server" &&
-											option.state === "unreachable" ? (
-											<small>
-												Not reachable over ssh right now. Sessions in it are
-												kept.
-											</small>
-										) : null}
-									</span>
-									<span className="trm-tg-c">
-										<Icon name="check" size="sm" />
-									</span>
-								</label>
-							))}
-							{addHere ? (
-								<NavLink href={addServerHref} className="trm-tg is-add">
-									<Tile icon="plus" />
-									<span className="trm-tg-t">
-										<b>Add a server…</b>
-										<small>Save another computer you reach over ssh</small>
-									</span>
-								</NavLink>
-							) : null}
-						</div>
-					</fieldset>
-				);
-			})}
-			<SetUpAccessList
-				targets={targets.data}
-				query={query}
-				onLeave={() => onOpenChange(false)}
+			<legend>Where</legend>
+			<PlaceField
+				places={places}
+				value={target}
+				recent={readRecentTargets()}
+				phone={phone}
+				autoFocus={phone}
+				quiet={viewOnly ? NO_NETWORK_REASON : undefined}
+				onChange={setPicked}
+				onWay={(place) => {
+					if (!place.way) return;
+					onOpenChange(false);
+					go(
+						place.kind === "server"
+							? (addServerHref.split("?")[0] as string)
+							: place.way.href,
+					);
+				}}
+				extra={(tab, query) => (
+					<>
+						{serversOn && !query && (tab === "all" || tab === "server") ? (
+							<NavLink href={addServerHref} className="trm-tg is-add">
+								<Tile icon="plus" />
+								<span className="trm-tg-t">
+									<b>Add a server…</b>
+									<small>Save another computer you reach over ssh</small>
+								</span>
+							</NavLink>
+						) : null}
+						{tab === "all" || tab === "vm" ? (
+							<SetUpAccessList
+								targets={targets.data}
+								query={query}
+								onLeave={() => onOpenChange(false)}
+							/>
+						) : null}
+					</>
+				)}
 			/>
-			{filter && shown.length === 0 ? (
-				<p className="dim">Nothing matches “{filter.trim()}”.</p>
-			) : null}
 			{errors.target ? <p className="err">{errors.target}</p> : null}
 		</fieldset>
 	);
@@ -472,7 +419,7 @@ export function NewSessionDialog({
 			{phone ? (
 				// The sheet: where first, then the quick starts and the name; the rest on request.
 				<>
-					{targetList}
+					{where}
 					{quickStarts}
 					<div className="trm-nd-g">{nameField}</div>
 					{inContainer ? null : (
@@ -488,14 +435,13 @@ export function NewSessionDialog({
 					{keepBox}
 				</>
 			) : (
-				// The options come first: with many targets the list is long and would push them below the fold.
 				<>
+					{where}
 					<div className="trm-nd-g">
 						{nameField}
 						{startFields}
 					</div>
 					{keepBox}
-					{targetList}
 				</>
 			)}
 		</form>

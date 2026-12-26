@@ -24,11 +24,10 @@ export type PickerRow = {
 } & (
 	| { kind: "target"; target: string; openMachine?: boolean | undefined }
 	| { kind: "quick"; quick: QuickStart }
-	| { kind: "containers" | "back" | "start" | "options" }
+	| { kind: "containers" | "start" | "options" }
 );
 
 export type PickerInput = {
-	view: "main" | "containers";
 	query: string;
 	targets: readonly TerminalTarget[];
 	quickStarts: readonly QuickStart[];
@@ -65,13 +64,6 @@ export function pickerRows(input: PickerInput): PickerRow[] {
 	const query = input.query.trim().toLowerCase();
 	const found = (t: TerminalTarget) => matches(query, t.label, t.stack);
 	const containers = input.targets.filter((t) => t.kind === "container");
-
-	if (input.view === "containers") {
-		return [
-			{ kind: "back", key: "back", icon: "chevron-left", label: "Back" },
-			...containers.filter(found).map((t) => targetRow(t, input)),
-		];
-	}
 
 	const rows: PickerRow[] = [];
 	const first = input.targets.find((t) => t.id === input.plus.target);
