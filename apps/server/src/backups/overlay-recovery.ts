@@ -120,6 +120,11 @@ export async function recoverBackupOverlays(
 			out.skipped.push(machine);
 			continue;
 		}
+		// the stop may have come while the machine was being taken
+		if (deps.stopping?.()) {
+			release();
+			break;
+		}
 		try {
 			if ((await deps.driver.endBackupSnapshot(machine, id)) === "merged") {
 				out.merged.push(machine);

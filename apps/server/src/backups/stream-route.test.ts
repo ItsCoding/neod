@@ -364,6 +364,23 @@ describe("layers a backup left behind", () => {
 		await vi.waitFor(async () => expect(await layers()).toEqual([]));
 	});
 
+	test("a stop that arrives while the machine is being taken starts no merge and lets the machine go", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		const end = vi.spyOn(rig.vm, "endBackupSnapshot");
+		const hold = rig.machines.hold.bind(rig.machines);
+		vi.spyOn(rig.machines, "hold").mockImplementationOnce(async (name, op) => {
+			const release = await hold(name, op);
+			rig.backups.stopMerging();
+			return release;
+		});
+		await rig.backups.recoverOverlays();
+		expect(end).not.toHaveBeenCalled();
+		(await rig.machines.hold(WIN, "backup"))();
+		await rig.backups.start();
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+	});
+
 	// the backup's job is a unit of its own: it outlives neod, and its layer stays its own
 	test("a stop while a backup holds its layer merges nothing, and the next start leaves it to the job", async () => {
 		await setup();
