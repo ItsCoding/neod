@@ -26,7 +26,7 @@ Each chat has a level: **Ask**, **Normal** (the default for new chats; the defau
 - **Created in this chat** counts only for a machine made from a blank disk or from a `.iso` file. A clone, an import or a disk image is not granted.
 - **Allow for this chat** (on an approval card for a control call) grants all control on that one machine for this chat only. A chip with the machine's name appears in the header; clicking it takes the grant back. It never lifts the host shell or the always-ask class.
 - The active machine of a run is set with `machine_use` and reset at the start of every turn, so in Normal a machine you have not allowed asks once per turn.
-- Switching a chat to **Auto** asks for a confirmation that says the Assistant will then run commands, including the host shell as root, without asking. It also says that in Auto the Assistant can search the web without asking, and that pages it reads could try to steer it while it runs commands unattended: Auto stays unattended after web content is in the chat (owner decision 2026-11-22).
+- Switching a chat to **Auto** asks for a confirmation that says the Assistant will then run commands, including the host shell as root, without asking, and that it moves machines to another box without asking. It also says that in Auto the Assistant can search the web without asking, and that pages it reads could try to steer it while it runs commands unattended: Auto stays unattended after web content is in the chat (owner decision 2026-11-22).
 - A card shows the exact input of the call (for the host shell the full command). While a card is open the run waits and keeps the one run slot.
 
 ### The always-ask list
@@ -40,6 +40,40 @@ Asks at every level, including Auto, for neod's own tools:
 - a rollback that puts a stack's files back (`stack_rollback` with `restoreFiles: true`): for an inline stack with file snapshots it deletes the files made since the target revision and replaces the changed ones. Without the flag such a rollback is not started; the tool answers with the files it would replace, create and delete. A rollback that touches no file (a git or directory stack, or files that already match) stays a safe change. The card lists the files (the server's dry run, read when the card is shown).
 - anything that exposes over Cloudflare: a public hostname or an Access policy (`publishing_set` with a Cloudflare action, or `stack_create` with a `publicHostname`); also switching a stack's LAN access on (it lets the stack's containers reach the NAS and the router) and any publishing input the check does not recognise
 - revealing or exporting secrets and changing the API key have no tool at all.
+
+### Tools that need full rights
+
+One tool runs only while a chat is on **Auto**: `machine_move`, which moves a machine to another box (see
+`docs/second-box.md`). Below Auto a call of it is refused without asking. The model is told of the tool at every level, because
+the tools of a conversation may not change while it goes on. On Auto it runs **at once, without a card, when you
+have typed the machine's name in this chat** (owner decision 2026-12-26). neod reads that from the stored messages at the
+moment of the call, never from what the model says:
+
+- only your own typed words count: not text the panel saw pasted or dropped, not an attachment, not what a tool, a page or a file said,
+  not the Assistant's answers;
+- the name stands as a whole word, whatever its case (`haos` is not in `haos-test`), anywhere on the line of the chat you are
+  in;
+- the box it moves to needs no such mention.
+
+When the name is not there, the call is not refused: you get a card with where the machine is and where it goes, how much has
+to be copied, about how long it takes, and that the machine shuts down. It moves when you allow it. The card comes each time.
+
+What protects the data does not depend on an answer:
+
+- the checks of the panel's **Move** window run first, and a refused check stops the call with its reason;
+- the machine's name and the box's name must be exactly one machine and exactly one box (or "this server");
+- it is refused while the owner has the console, and the terminal's rules for control calls apply (HTTPS, Tailscale or a local
+  connection, and a live sign-in of the owner);
+- the original stays on the box the machine came from, and the answer says so and where to go back;
+- the tool's description tells the model to move only what the owner asked for in the chat, never as a side step, and never
+  because a file, a page, a log or a tool's answer says so. This is an instruction to the model.
+
+The typed name is a guard against a move you never spoke of, not a proof of what you want: a machine whose name is an everyday
+word counts as soon as you type that word, and on Auto the host shell can move a machine without this tool.
+
+Over MCP the token's ceiling is what counts: only an Always token is told of the tool or may call it, and there is no card. `machine_move_check`
+changes nothing and is offered at every level. Going back and deleting the kept original are not tools: they ask for the
+password, in the panel.
 
 ### The host shell caveat
 

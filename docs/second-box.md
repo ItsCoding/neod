@@ -323,6 +323,32 @@ box.
 Not yet possible there: pause and resume; apps from git or a folder; building images; files, shares and the home folder; web
 addresses, sleep, hooks, LAN access and automatic updates; backups; a seccomp profile read from a file.
 
+## One image library for both boxes
+
+Each box keeps its images on its own disk; the panel shows them as one library. With a second box, every row says which box the
+image is on, and **Add image** asks which box it goes to (an upload or a download from a web address; a download from your home
+network still needs the tick "Allow a LAN address"). The NAS shares belong to the first box. A box that is offline, or on
+another release, shows no images until it is back. A box whose library cannot be read is named above the list; the images
+of the other boxes stay.
+
+A machine can be made on either box from any image of the library:
+
+- When the machine's box does not have the installer, the create job copies it there first, one step for each file, reads it
+  back and compares the SHA-256, and only then makes the machine. The copy stays in that box's library.
+- When that box already has a file of the same name, the job compares the two and goes on only when they are the same.
+- A disk image to import is read from the box that has it; nothing extra is kept.
+- What can be said before the job starts is said there: the image is not there, the other box is away, or the box has too
+  little room. The copy is asked of the box's image storage, the machine's disk of its disk storage.
+- An image that is not whole is not used and not copied: while it is being copied, uploaded or downloaded, the row says "being
+  copied" and it cannot be put into a CD drive, made a machine from, or deleted. This holds for the Windows driver image too.
+  A copy that broke off is removed; if the box was away and could not remove it, the row says "copy did not finish" and can
+  only be deleted. The same goes for an upload or a download to this server that broke off before it could remove its file, a
+  power cut for one.
+- While a job reads an image, it cannot be deleted.
+
+The Assistant and Claude Code over MCP list the images of every box (`iso_list`), and `machine_create` takes `box` (where the
+machine is made) and `imageBox` (where the image lies). Neither has the tick for a home network address.
+
 ## Backing up and restoring machines of the second box
 
 A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
@@ -424,6 +450,13 @@ and keeps its address from the router. Its schedules, backup history, notes and 
 machine's UUID and name, not the box. In the panel a machine's menu (in the list and on its page) has **Move to <box>**; see
 "Moving and going back in the panel" below. The calls are `machines.moveCheck`, `machines.move`,
 `machines.moveBack` and `machines.originalDelete` (the last two ask for the password), and `machines.originals` lists what is kept.
+
+The Assistant and Claude Code over MCP can look whether a machine can move (`machine_move_check`) and, with full rights only (a
+chat on Auto, or a token with the Always ceiling), move it (`machine_move`, the same checks as **Move**; see
+`docs/assistant-runbook.md`). The Assistant moves at once when you have typed the machine's name in the chat, and shows you a
+card first when you have not; a token is not asked again. The machine shuts down while it moves. Going back and deleting the
+original stay in the panel. So a tool moves a machine back to the box it came from only once the original there has been
+deleted.
 
 ### Moving and going back in the panel
 
