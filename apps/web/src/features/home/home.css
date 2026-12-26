@@ -1174,6 +1174,112 @@
 	font-weight: 500;
 	color: var(--fg);
 }
+
+/* With a second box and Activity: one row per computer in place of that line. */
+.hm-pcs {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	border-top: 1px solid var(--line);
+}
+.hm-pcs li + li {
+	border-top: 1px solid var(--line);
+}
+.hm-pc {
+	display: grid;
+	grid-template-columns:
+		minmax(170px, 1.3fr) repeat(3, minmax(0, 1fr)) minmax(0, 1.5fr)
+		16px;
+	gap: 4px 16px;
+	align-items: center;
+	padding: 9px 14px 9px 16px;
+	color: var(--fg);
+	text-decoration: none;
+}
+.hm-pc:hover {
+	background: var(--hover);
+}
+.hm-pc:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.hm-pc-n {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.hm-pc-n b {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	font-weight: 600;
+}
+.hm-pc-name,
+.hm-pc-s,
+.hm-pc-v small {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.hm-pc-s {
+	padding-left: 16px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.hm-pc-v {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.hm-pc-v > span {
+	display: block;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.hm-pc-v b {
+	font-family: var(--font-mono);
+	font-weight: 500;
+	font-size: 14px;
+}
+.hm-pc-v small {
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.hm-pc-v.is-warn b {
+	color: var(--warn);
+}
+.hm-pc-v.is-bad b {
+	color: var(--bad);
+}
+.hm-pc > .i {
+	grid-column: -2;
+	color: var(--fg-3);
+}
+.hm-pc-none {
+	grid-column: 2 / -2;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+@container app (max-width: 639.98px) {
+	.hm-pc {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px 12px;
+		padding: 11px 14px;
+	}
+	.hm-pc-n {
+		grid-column: 1 / -1;
+	}
+	.hm-pc > .i {
+		display: none;
+	}
+	.hm-pc-none {
+		grid-column: 1 / -1;
+		padding-left: 16px;
+	}
+}
 /* the other box a stack is on, after its name */
 .hm-rbox {
 	color: var(--fg-3);
