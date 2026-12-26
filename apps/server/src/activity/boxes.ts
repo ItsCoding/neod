@@ -65,6 +65,11 @@ export interface BoxActivityDeps {
 	boxes: Pick<BoxService, "list" | "connection" | "onChange">;
 	/** The panel's clock: what saved rows and "since" carry. */
 	clock: () => number;
+	/**
+	 * What lengths of time are measured by, in ms: whether a box is live is how long ago it answered, and setting the time
+	 * of day is not a length of time. Default `performance.now()`.
+	 */
+	monotonic?: (() => number) | undefined;
 	timers?: Timers | undefined;
 	/** Also follow the processes of the boxes; with it, the sampler's own timers and clock (tests). */
 	processes?:
@@ -86,11 +91,15 @@ interface Entry {
 	collector: ActivityCollector;
 	hardware: HardwareCollector;
 	remote: RemoteActivity;
-	/** The panel's time of the last good reading of this run. */
+	/** The panel's time of the last good reading of this run, for what is shown. */
 	lastAt: number | null;
-	/** The box's monotonic clock at it. */
+	/** The panel's monotonic clock at it, for how long ago it was. */
+	heard: number | null;
+	/** The panel's monotonic clock since when the link has been up; null while it is not. */
+	upAt: number | null;
+	/** The box's monotonic clock at the last reading. */
 	monotonic: number;
-	/** When the facts were last asked for; null: with the next round. */
+	/** When the facts were last asked for, by the panel's monotonic clock; null: with the next round. */
 	factsAt: number | null;
 	/** The connection was gone, or nothing came for too long: the next reading is a first one. */
 	lost: boolean;
@@ -165,9 +174,11 @@ export class BoxActivity {
 			const entry = this.#entries.get(view.id);
 			if (!entry) {
 				const made = this.#make(view.id);
+				if (view.link === "online") made.upAt = this.#now();
 				this.#entries.set(view.id, made);
 				if (this.#started) this.#run(made);
 			} else if (view.link !== "online") this.#lose(entry);
+			else entry.upAt ??= this.#now();
 		}
 		for (const [id, entry] of this.#entries) {
 			if (boxes.some((b) => b.id === id)) continue;
@@ -241,7 +252,7 @@ export class BoxActivity {
 		}
 		if (view.link !== "online")
 			return { ...base, state: "away", since: gone() };
-		return this.#silent(entry, view.since)
+		return this.#silent(entry)
 			? { ...base, state: "away", since: lastAt ?? view.since }
 			: { ...base, state: "live", since: null };
 	}
@@ -304,6 +315,8 @@ export class BoxActivity {
 			hardware,
 			remote,
 			lastAt: null,
+			heard: null,
+			upAt: null,
 			monotonic: 0,
 			factsAt: null,
 			lost: true,
@@ -400,7 +413,7 @@ export class BoxActivity {
 		// a box that stopped answering for its numbers, or is old, has no list either, though its link is up
 		const old =
 			view?.link === "mismatch" || (view?.link === "online" && entry.unknown);
-		if (old || view?.link !== "online" || this.#silent(entry, view.since))
+		if (old || view?.link !== "online" || this.#silent(entry))
 			throw new NeoError(
 				"UNAVAILABLE",
 				old ? `Update ${name} to see its processes` : `${name} is away`,
@@ -431,11 +444,16 @@ export class BoxActivity {
 		}
 	}
 
-	/** Whether it is too long since the box was heard from, or since its link came up. */
-	#silent(entry: Entry, since: number): boolean {
-		return (
-			this.#deps.clock() - Math.max(since, entry.lastAt ?? 0) > BOX_SILENCE_MS
-		);
+	#now(): number {
+		return this.#deps.monotonic?.() ?? performance.now();
+	}
+
+	/** Whether it is too long since a box whose link is up was heard from, or since the link came up. */
+	#silent(entry: Entry): boolean {
+		const now = this.#now();
+		entry.upAt ??= now;
+		const last = Math.max(entry.upAt, entry.heard ?? entry.upAt);
+		return now - last > BOX_SILENCE_MS;
 	}
 
 	/**
@@ -445,7 +463,9 @@ export class BoxActivity {
 	#expire(entry: Entry): void {
 		if (entry.lost) return;
 		const view = this.#deps.boxes.list().find((b) => b.id === entry.id);
-		if (!view || (!entry.unknown && !this.#silent(entry, view.since))) return;
+		if (!view) return;
+		if (view.link === "online" && !entry.unknown && !this.#silent(entry))
+			return;
 		entry.processes?.sampler.reset();
 		this.#drop(entry);
 	}
@@ -453,6 +473,7 @@ export class BoxActivity {
 	/** The box is not there: what is added up is written as it is, and nothing old is shown as current. */
 	#lose(entry: Entry): void {
 		entry.unknown = false;
+		entry.upAt = null;
 		// the processes are followed also while no reading came: what they were counted from goes with the box
 		entry.processes?.sampler.reset();
 		if (!entry.lost) this.#drop(entry);
@@ -474,8 +495,8 @@ export class BoxActivity {
 			this.#lose(entry);
 			return "skip";
 		}
-		const clock = this.#deps.clock;
-		const facts = entry.factsAt === null || clock() - entry.factsAt >= FACTS_MS;
+		const facts =
+			entry.factsAt === null || this.#now() - entry.factsAt >= FACTS_MS;
 		let reading: BoxActivityReading;
 		try {
 			reading = await this.#ask(entry.id, facts);
@@ -485,13 +506,14 @@ export class BoxActivity {
 			this.#expire(entry);
 			return "skip";
 		}
-		const now = clock();
+		const now = this.#deps.clock();
+		const heard = this.#now();
 		const there = this.#deps.boxes.list().find((b) => b.id === entry.id);
 		if (entry.removed || there?.link !== "online") return "skip";
 		const fresh =
 			entry.lost ||
-			entry.lastAt === null ||
-			now - entry.lastAt > BOX_SILENCE_MS ||
+			entry.heard === null ||
+			heard - entry.heard > BOX_SILENCE_MS ||
 			// the box's clock of rates started again
 			reading.monotonicMs < entry.monotonic;
 		if (fresh) {
@@ -503,8 +525,9 @@ export class BoxActivity {
 		entry.lost = false;
 		entry.unknown = false;
 		entry.lastAt = now;
+		entry.heard = heard;
 		entry.monotonic = reading.monotonicMs;
-		if (facts) entry.factsAt = now;
+		if (facts) entry.factsAt = heard;
 		if (reading.facts) entry.mounts = reading.facts.mounts;
 		entry.remote.take(reading, now);
 		// asked for and not there: the last ones are not this round's

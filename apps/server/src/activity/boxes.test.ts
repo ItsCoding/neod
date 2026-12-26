@@ -181,6 +181,8 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 			| undefined,
 		asked: [] as boolean[],
 		seconds: 0,
+		/** How far the time of day was set, so far: no time passed by that. */
+		set: 0,
 	};
 	const local = view({ id: "local" as BoxId, release: "1.0.0-aaaaaaa" });
 	let changed = () => {};
@@ -211,9 +213,15 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 		db,
 		boxes,
 		clock: () => state.now,
+		monotonic: () => state.now - T0 - state.set,
 		timers,
 		onError: (error) => errors.push(error),
 	});
+	/** Sets the panel's time of day, as a person or a time server does. */
+	const setClock = (by: number) => {
+		state.now += by;
+		state.set += by;
+	};
 	/** Lets `seconds` pass on both computers and runs the box's next round. */
 	const round = async (seconds = 30) => {
 		state.now += seconds * 1000;
@@ -248,6 +256,7 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 		activity,
 		errors,
 		round,
+		setClock,
 		fire,
 		pending,
 		link,
@@ -590,6 +599,53 @@ describe("reading a second box", () => {
 			h.activity.stop();
 		},
 	);
+
+	// Whether a box is live is how long ago it answered, and setting the time of day is not a length of time.
+	test.each([
+		["back", -HOUR],
+		["forward", HOUR],
+	])(
+		"the clock set %s by an hour: a talking box stays live, a quiet one is away as soon",
+		async (_way, by) => {
+			const h = harness();
+			h.activity.start();
+			await h.fire();
+			for (let i = 0; i < 3; i++) await h.round();
+			const unit = () =>
+				h.activity
+					.for(BOX)
+					.snapshot()
+					?.rows.find((r) => r.kind === "unit");
+			h.setClock(by);
+			expect(h.activity.state(BOX).state).toBe("live");
+			expect(unit()).toBeDefined();
+			const asked = h.state.asked.length;
+			await h.round();
+			await h.round();
+			expect(h.activity.state(BOX).state).toBe("live");
+			// read on from where it was, not like a first time, and its facts are asked for as before
+			expect(unit()?.cpuPct).toBeGreaterThan(0);
+			expect(h.state.asked.slice(asked)).toContain(true);
+			h.state.answer = () => new NeoError("UNAVAILABLE", "did not answer");
+			for (let i = 0; i < 4; i++) await h.round();
+			expect(h.activity.state(BOX).state).toBe("away");
+			expect(h.activity.for(BOX).snapshot()).toBeNull();
+			h.activity.stop();
+		},
+	);
+
+	test("a clock set back while a box is quiet does not keep it live", async () => {
+		const h = harness();
+		h.activity.start();
+		await h.fire();
+		for (let i = 0; i < 3; i++) await h.round();
+		h.state.answer = () => new NeoError("UNAVAILABLE", "did not answer");
+		h.setClock(-HOUR);
+		for (let i = 0; i < 20; i++) await h.round();
+		expect(h.activity.state(BOX).state).toBe("away");
+		expect(h.activity.for(BOX).snapshot()).toBeNull();
+		h.activity.stop();
+	});
 
 	test("a page that is open on a silent box is told that there are no numbers", async () => {
 		const h = harness();

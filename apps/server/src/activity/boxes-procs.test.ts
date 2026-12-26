@@ -164,6 +164,7 @@ function harness(o: { db?: ReturnType<typeof openDb> } = {}) {
 		db,
 		boxes,
 		clock: () => state.now,
+		monotonic: () => state.seconds * 1000,
 		timers: rounds.timers,
 		processes: {
 			timers: looks.timers,

@@ -264,6 +264,7 @@ function run(shape: Shape) {
 		db,
 		boxes,
 		clock: now,
+		monotonic: () => round * step,
 		timers: rounds.timers,
 		processes: {
 			timers: looks.timers,
