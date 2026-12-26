@@ -12,11 +12,49 @@
 	gap: 12px;
 }
 
+/* The switch between the computers: the chips of the box filters, a long name cut at the end. */
+.act .chips.act-boxes {
+	flex: none;
+}
+.act-boxes .chip {
+	min-width: 0;
+	max-width: 100%;
+}
+.act-box-name {
+	max-width: 24ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.act-noteline {
+	margin: 0;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.act-charts + .act-noteline {
+	margin-top: 12px;
+}
+/* why a box has no live numbers: its button goes under the words where there is no room beside them */
+.act-away .banner {
+	flex-wrap: wrap;
+	overflow-wrap: anywhere;
+}
+.act-away .banner .bt {
+	flex: 1 1 240px;
+}
+.act-away .banner > .btn {
+	flex: none;
+}
+
 /* the host now */
 .act-tiles {
 	display: grid;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: 12px;
+}
+/* all six there: three by two, so that no place stays empty */
+.act-tiles:has(> :nth-child(6)) {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .act-tile {
 	display: flex;
@@ -309,8 +347,12 @@
 	}
 }
 @container app (max-width: 639.98px) {
-	.act-tiles {
+	.act-tiles,
+	.act-tiles:has(> :nth-child(6)) {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.act-away .banner > .btn {
+		margin-left: 36px;
 	}
 	.act-charts {
 		grid-template-columns: 1fr;

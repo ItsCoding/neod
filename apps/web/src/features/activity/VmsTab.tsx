@@ -1,4 +1,5 @@
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { activityHref, useBoxId } from "./box-context";
 import { bytes } from "./format";
 import { OwnersTable } from "./OwnersTable";
 import { SourceNotes } from "./SourceNotes";
@@ -6,6 +7,7 @@ import { useActivityLive, useActivitySeries } from "./useActivity";
 
 /** Machines: every running machine with its share of the host, its disk and network, and the memory it was given. */
 export function VmsTab() {
+	const box = useBoxId();
 	const live = useActivityLive();
 	const series = useActivitySeries("vm", "1h");
 	const snapshot = live.latest;
@@ -19,7 +21,9 @@ export function VmsTab() {
 				series={series.data}
 				icon="monitor"
 				noun="machine"
-				breakdownHref={(r) => `/activity/vms/${encodeURIComponent(r.name)}`}
+				breakdownHref={(r) =>
+					activityHref(`vms/${encodeURIComponent(r.name)}`, box)
+				}
 				subOf={(r) =>
 					r.totalBytes ? `${bytes(r.totalBytes)} given` : undefined
 				}

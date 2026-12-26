@@ -52,6 +52,10 @@ const diskUsePage = (path: "/activity/use" | "/activity/use/$box") =>
 		),
 	});
 
+/** `?box=` of a tab or a breakdown screen: the second box it is about (a link from Home names it). */
+const boxSearch = (raw: Record<string, unknown>): { box?: string } =>
+	raw.box === undefined ? {} : { box: String(raw.box) };
+
 // Activity: one window; the tab is the second segment (`/activity/system`), the Overview is the plain `/activity`.
 export const activityPages: AnyPageDef[] = [
 	definePage({
@@ -59,14 +63,18 @@ export const activityPages: AnyPageDef[] = [
 		app: "activity",
 		windowKey: () => "activity",
 		title: () => "Activity",
-		render: () => <ActivityPage />,
+		validateSearch: boxSearch,
+		render: ({ search }) => <ActivityPage box={search.box} />,
 	}),
 	definePage({
 		path: "/activity/$tab",
 		app: "activity",
 		windowKey: () => "activity",
 		title: () => "Activity",
-		render: ({ params }) => <ActivityPage tab={params.tab} />,
+		validateSearch: boxSearch,
+		render: ({ params, search }) => (
+			<ActivityPage tab={params.tab} box={search.box} />
+		),
 	}),
 	diskUsePage("/activity/use"),
 	diskUsePage("/activity/use/$box"),
@@ -77,7 +85,10 @@ export const activityPages: AnyPageDef[] = [
 		windowKey: () => "activity",
 		title: ({ name }) => name,
 		parent: () => "/activity/containers",
-		render: ({ params }) => <BreakdownScreen kind="stack" name={params.name} />,
+		validateSearch: boxSearch,
+		render: ({ params, search }) => (
+			<BreakdownScreen kind="stack" name={params.name} box={search.box} />
+		),
 	}),
 	definePage({
 		path: "/activity/vms/$name",
@@ -85,7 +96,10 @@ export const activityPages: AnyPageDef[] = [
 		windowKey: () => "activity",
 		title: ({ name }) => name,
 		parent: () => "/activity/vms",
-		render: ({ params }) => <BreakdownScreen kind="vm" name={params.name} />,
+		validateSearch: boxSearch,
+		render: ({ params, search }) => (
+			<BreakdownScreen kind="vm" name={params.name} box={search.box} />
+		),
 	}),
 	...networkRedirects,
 ];

@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { trpcError } from "@/test/errors";
+import { BoxContext, type ShownBox } from "../box-context";
 import { reading } from "./fixtures";
 import {
 	resetHardwareBuffer,
@@ -244,5 +245,90 @@ describe("useHardwareFacts", () => {
 		await waitFor(() =>
 			expect(result.current.data).toEqual({ threadCount: 12 }),
 		);
+	});
+});
+
+describe("the readings of a second box", () => {
+	const BOX = "box-00000b02";
+	const view: ShownBox = {
+		box: BOX,
+		name: "second-box",
+		color: "violet",
+		state: "live",
+		since: null,
+		lastAt: null,
+		hostName: "neo-host",
+	};
+	/** Which computer's page the hook is on; changed between renders. */
+	function boxed() {
+		const Plain = wrapper();
+		const shown: { box: ShownBox | null } = { box: null };
+		return {
+			shown,
+			wrapper: ({ children }: { children: ReactNode }) => (
+				<Plain>
+					{createElement(BoxContext.Provider, { value: shown.box }, children)}
+				</Plain>
+			),
+		};
+	}
+
+	it("asks for the box by name, and never shows this server's readings as its", () => {
+		const at = boxed();
+		const { result, rerender } = renderHook(() => useHardwareLive(), {
+			wrapper: at.wrapper,
+		});
+		expect(mocks.live).toHaveBeenLastCalledWith(undefined, expect.anything());
+		act(() => handlers.onData(reading(0, { at: Date.now() })));
+		expect(result.current.recent).toHaveLength(1);
+
+		at.shown.box = view;
+		rerender();
+		expect(mocks.live).toHaveBeenLastCalledWith(
+			{ box: BOX },
+			expect.anything(),
+		);
+		expect(result.current.latest).toBeNull();
+		expect(result.current.recent).toEqual([]);
+
+		act(() => handlers.onData(reading(1, { at: Date.now() })));
+		expect(result.current.recent).toHaveLength(1);
+		at.shown.box = null;
+		rerender();
+		// this server's own kept readings are back, without the box's
+		expect(result.current.recent.map((r) => r.temps[0]?.celsius)).toEqual([62]);
+	});
+
+	it("asks for the box's facts and history by name, under keys of their own", async () => {
+		mocks.facts.mockResolvedValue({});
+		mocks.series.mockImplementation((input: { box?: string }) =>
+			input.box
+				? new Promise(() => {})
+				: Promise.resolve([{ name: "a", points: [] }]),
+		);
+		const at = boxed();
+		const { result, rerender } = renderHook(
+			() => ({
+				facts: useHardwareFacts(),
+				series: useHardwareSeries(["a"], "1h"),
+			}),
+			{ wrapper: at.wrapper },
+		);
+		await waitFor(() => expect(result.current.series.data).toBeDefined());
+		expect(mocks.series).toHaveBeenLastCalledWith({
+			names: ["a"],
+			range: "1h",
+		});
+		at.shown.box = view;
+		rerender();
+		expect(result.current.series.data).toBeUndefined();
+		await waitFor(() =>
+			expect(mocks.series).toHaveBeenLastCalledWith({
+				names: ["a"],
+				range: "1h",
+				box: BOX,
+			}),
+		);
+		expect(mocks.facts).toHaveBeenLastCalledWith({ box: BOX });
 	});
 });

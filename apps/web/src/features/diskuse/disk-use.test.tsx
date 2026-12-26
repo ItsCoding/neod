@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
 	boxes: { list: { query: vi.fn() } },
 	activity: {
 		live: { subscribe: vi.fn() },
+		boxes: { query: vi.fn() },
 		diskUse: { query: vi.fn() },
 	},
 }));
@@ -95,6 +96,12 @@ function view(over: Partial<DiskUseView> = {}): DiskUseView {
 	};
 }
 
+/** The computers of the page's switch, as `activity.boxes` says them. */
+const computers = (boxes: DiskUseView["boxes"]) =>
+	api.activity.boxes.query.mockResolvedValue(
+		boxes.map((b) => ({ ...b, state: "live", since: null, lastAt: null })),
+	);
+
 /** What the server says, for whatever box and range is asked. */
 function answer(over: Partial<DiskUseView> = {}) {
 	api.activity.diskUse.query.mockImplementation(
@@ -133,6 +140,7 @@ beforeEach(() => {
 		{ name: "build-vm", box: "local" },
 	]);
 	api.boxes.list.query.mockResolvedValue([]);
+	computers([{ box: "local", name: "neo-host", color: "#4f95ff" }]);
 	answer();
 });
 
@@ -383,11 +391,12 @@ describe("Activity > Disk use", () => {
 	});
 
 	it("switches the box, and marks the one that is shown", async () => {
+		computers(TWO_BOXES);
 		answer({ boxes: TWO_BOXES });
 		const user = userEvent.setup();
 		const { frame } = await open();
 		await table(frame);
-		const boxes = within(frame).getByRole("group", { name: "Box" });
+		const boxes = await within(frame).findByRole("group", { name: "Box" });
 		expect(
 			within(boxes)
 				.getByRole("button", { name: "neo-host" })
@@ -411,10 +420,11 @@ describe("Activity > Disk use", () => {
 				? Promise.resolve(view({ boxes: TWO_BOXES }))
 				: new Promise(() => {}),
 		);
+		computers(TWO_BOXES);
 		const user = userEvent.setup();
 		const { frame } = await open();
 		await table(frame);
-		const chip = within(frame).getByRole("button", { name: "box-2" });
+		const chip = await within(frame).findByRole("button", { name: "box-2" });
 		await user.click(chip);
 		await waitFor(() => expect(chip.getAttribute("aria-pressed")).toBe("true"));
 		expect(chip.isConnected).toBe(true);
@@ -424,18 +434,22 @@ describe("Activity > Disk use", () => {
 	});
 
 	it("drops the numbers and the chip of a box that was removed meanwhile", async () => {
+		computers(TWO_BOXES);
 		answer({ boxes: TWO_BOXES });
 		const { frame, queryClient } = await open(`/activity/use/${BOX}`);
 		await table(frame);
 		api.activity.diskUse.query.mockRejectedValue(
 			trpcError("That box is not there any more", "NOT_FOUND"),
 		);
+		computers([{ box: "local", name: "neo-host", color: "#4f95ff" }]);
 		await queryClient.refetchQueries({ queryKey: ["activity", "disk-use"] });
 		expect(
 			await within(frame).findByText("That box is not there any more"),
 		).toBeTruthy();
 		expect(within(frame).queryByRole("table")).toBeNull();
-		expect(within(frame).queryByRole("group", { name: "Box" })).toBeNull();
+		await waitFor(() =>
+			expect(within(frame).queryByRole("group", { name: "Box" })).toBeNull(),
+		);
 		expect(
 			within(frame).getByRole("link", { name: "This server" }),
 		).toBeTruthy();
@@ -458,6 +472,7 @@ describe("Activity > Disk use", () => {
 	});
 
 	it("opens a box and a range from its address", async () => {
+		computers(TWO_BOXES);
 		answer({ boxes: TWO_BOXES });
 		const { frame } = await open(`/activity/use/${BOX}?range=30`);
 		await table(frame);

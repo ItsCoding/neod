@@ -7,16 +7,17 @@ import {
 	LIFE_SHORT_DAYS,
 	lifeText,
 } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
-import { Chip } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Segmented } from "@/components/ui/segmented";
+import { chooseBox } from "@/features/activity/box-choice";
+import { activityBoxesKey } from "@/features/activity/useActivityBox";
 import { useWideLayout } from "@/features/native/app-host";
 import { errorText, neoCode } from "@/lib/errors";
 import { useHostInfo } from "@/lib/host";
@@ -167,10 +168,12 @@ function Page({
 	view,
 	order,
 	onOrder,
+	noticed,
 }: {
 	view: DiskUseView;
 	order: Order;
 	onOrder(key: OrderKey): void;
+	noticed: boolean;
 }) {
 	const timeZone = useHostInfo().data?.timeZone;
 	const name = view.boxes.find((b) => b.box === view.box)?.name ?? view.box;
@@ -180,7 +183,7 @@ function Page({
 		since === null ? null : (away ? (away.lastAt ?? since) : view.at) - since;
 	return (
 		<>
-			{away ? (
+			{away && !noticed ? (
 				<Banner
 					kind="warn"
 					title={`${name} is ${away.why === "updating" ? "being updated" : "offline"}`}
@@ -251,14 +254,17 @@ function Page({
 
 /**
  * Activity > Disk use: which app reads and writes how much on the drives, per computer. The box and the range are in the
- * address (`/activity/use/<box>?range=30`), so a drive can link here.
+ * address (`/activity/use/<box>?range=30`), so a drive can link here. The switch between the computers is the page's;
+ * with `noticed` the page also says already that the box is away.
  */
 export function DiskUseTab({
 	box = "local",
 	range: asked,
+	noticed = false,
 }: {
 	box?: string;
 	range?: string;
+	noticed?: boolean;
 }) {
 	const range = DiskUseRange.catch("today").parse(asked);
 	const router = useRouter({ warn: false });
@@ -266,14 +272,13 @@ export function DiskUseTab({
 	const use = useDiskUse(box, range);
 	const [order, setOrder] = useState(FIRST_ORDER);
 	const view = use.data;
-	// the computers of the last answer: a box that is asked for the first time has no data yet, and its chips stay
-	const known = useRef<DiskUseView["boxes"]>([]);
-	if (view) known.current = view.boxes;
-	// removed while the tab was open: what is still held of it is of nothing
+	// removed while the tab was open: what is still held of it is of nothing, and the switch is read again
 	const gone = use.isError && neoCode(use.error) === "NOT_FOUND";
-	const boxes = gone
-		? known.current.filter((b) => b.box !== box)
-		: known.current;
+	const queryClient = useQueryClient();
+	useEffect(() => {
+		if (gone)
+			void queryClient.invalidateQueries({ queryKey: activityBoxesKey });
+	}, [gone, queryClient]);
 	const to = (next: string, of: DiskUseRange) =>
 		router?.history.replace(diskUseHref(next, of));
 	return (
@@ -287,27 +292,16 @@ export function DiskUseTab({
 					value={range}
 					onValueChange={(v) => to(box, v as DiskUseRange)}
 				/>
-				{boxes.length > 1 ? (
-					// biome-ignore lint/a11y/useSemanticElements: a div group avoids fieldset's default styling
-					<div className="chips" role="group" aria-label="Box">
-						{boxes.map((b) => (
-							<Chip
-								key={b.box}
-								pressed={b.box === box}
-								color={b.color ?? undefined}
-								onClick={() => to(b.box, range)}
-							>
-								{b.name}
-							</Chip>
-						))}
-					</div>
-				) : null}
 			</div>
 			{gone ? (
 				<Banner
 					kind="info"
 					action={
-						<NavLink className="btn btn-secondary btn-sm" href="/activity/use">
+						<NavLink
+							className="btn btn-secondary btn-sm"
+							href="/activity/use"
+							onClick={() => chooseBox("local")}
+						>
 							This server
 						</NavLink>
 					}
@@ -323,6 +317,7 @@ export function DiskUseTab({
 					) : null}
 					<Page
 						view={view}
+						noticed={noticed}
 						order={order}
 						onOrder={(key) => setOrder((before) => nextOrder(before, key))}
 					/>

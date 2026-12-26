@@ -7,16 +7,15 @@ import { Empty } from "@/components/ui/empty";
 import { Segmented } from "@/components/ui/segmented";
 import { MiniBar } from "@/components/ui/table";
 import { UsageBar } from "@/components/ui/usage-bar";
-import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import {
 	CONTAINER_IO_NOTE,
-	hrefOf,
 	KIND_LABEL,
 	METRIC_LABEL,
 	type Metric,
 	metricText,
 	metricValue,
 } from "./format";
+import { useOwnerPage, useRowColour } from "./useOwners";
 
 const TOP_SEGMENTS = 6;
 const LIST_LIMIT = 12;
@@ -50,7 +49,8 @@ export function unattributed(
  */
 export function WhoUsesWhat({ rows }: { rows: readonly ActivityRow[] }) {
 	const [metric, setMetric] = useState<Metric>("cpu");
-	const colourOf = useMachineColourByName(rows.some((r) => r.kind === "vm"));
+	const colourOf = useRowColour(rows.some((r) => r.kind === "vm"));
+	const pageOf = useOwnerPage();
 	const ranked = owners(rows)
 		.map((row) => ({ row, value: metricValue(row, metric) }))
 		.sort((a, b) => b.value - a.value);
@@ -98,7 +98,7 @@ export function WhoUsesWhat({ rows }: { rows: readonly ActivityRow[] }) {
 						aria-label={`Largest users of ${METRIC_LABEL[metric]}`}
 					>
 						{ranked.slice(0, LIST_LIMIT).map(({ row, value }) => {
-							const href = hrefOf(row);
+							const href = pageOf(row);
 							return (
 								<li key={`${row.kind}:${row.key}`}>
 									<span className="act-rank-name">

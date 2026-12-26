@@ -1,10 +1,12 @@
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { activityHref, useBoxId } from "./box-context";
 import { OwnersTable } from "./OwnersTable";
 import { SourceNotes } from "./SourceNotes";
 import { useActivityLive, useActivitySeries } from "./useActivity";
 
 /** Containers: every running container with its share of the host, I/O and network, and where it belongs. */
 export function ContainersTab() {
+	const box = useBoxId();
 	const live = useActivityLive();
 	const series = useActivitySeries("container", "1h");
 	const snapshot = live.latest;
@@ -20,7 +22,7 @@ export function ContainersTab() {
 				noun="container"
 				breakdownHref={(r) =>
 					r.stack
-						? `/activity/containers/${encodeURIComponent(r.stack)}`
+						? activityHref(`containers/${encodeURIComponent(r.stack)}`, box)
 						: undefined
 				}
 				subOf={(r) =>

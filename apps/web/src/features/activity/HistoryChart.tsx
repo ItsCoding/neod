@@ -1,8 +1,9 @@
-import type { ActivityPoint } from "@neo/shared";
+import { type ActivityPoint, withGaps } from "@neo/shared";
 import {
 	type Series,
 	TimeSeriesChart,
 } from "@/components/charts/TimeSeriesChart";
+import type { Gaps } from "./box-context";
 import type { Metric } from "./format";
 import { clock } from "./format";
 
@@ -26,6 +27,22 @@ export function HistoryCollecting({ name }: { name: string }) {
 	);
 }
 
+/** The points with their times, and null for every step of a hole: the chart breaks its line there. */
+function laidOut(
+	points: ActivityPoint[],
+	gaps: Gaps | undefined,
+): { at: number; point: ActivityPoint | null }[] {
+	if (!gaps) return points.map((point) => ({ at: point.at, point }));
+	let at = points[0]?.at ?? 0;
+	return withGaps(points, gaps.stepMs, gaps.now).map((point) => {
+		at = point ? point.at : at + gaps.stepMs;
+		return { at, point };
+	});
+}
+
+const present = (data: (number | null)[]): number[] =>
+	data.filter((v): v is number => v !== null);
+
 /**
  * One saved series as a chart: CPU as a share of the host, memory in MB or GB, disk and network as read and write (or
  * received and sent) in MB/s. Fewer than two points say the history is still being collected instead of drawing nothing.
@@ -37,6 +54,7 @@ export function HistoryChart({
 	height = 96,
 	name,
 	withDay = false,
+	gaps,
 }: {
 	points: ActivityPoint[];
 	metric: Metric;
@@ -46,38 +64,43 @@ export function HistoryChart({
 	name: string;
 	/** The range spans days: the time labels carry the date. */
 	withDay?: boolean;
+	/** Draw the holes of the history as holes (a second box's). */
+	gaps?: Gaps | undefined;
 }) {
 	if (isCollecting(points)) return <HistoryCollecting name={name} />;
-	const times = points.map((p) => clock(p.at, timeZone, withDay));
+	const slots = laidOut(points, gaps);
+	const times = slots.map((s) => clock(s.at, timeZone, withDay));
 	const xlabels = [
 		times[0] ?? "",
 		times[Math.floor(times.length / 2)] ?? "",
 		times.at(-1) ?? "",
 	];
+	const values = (of: (p: ActivityPoint) => number) =>
+		slots.map((s) => (s.point ? of(s.point) : null));
 	let series: Series[];
 	let max: number;
 	if (metric === "cpu") {
-		const data = points.map((p) => p.cpuPct);
+		const data = values((p) => p.cpuPct);
 		series = [{ data, label: "CPU", unit: " %", dec: 1 }];
-		max = Math.min(100, ceil(data, 5));
+		max = Math.min(100, ceil(present(data), 5));
 	} else if (metric === "memory") {
 		const top = Math.max(...points.map((p) => p.memBytes));
 		const [div, unit] = top >= GIB ? [GIB, " GB"] : [MIB, " MB"];
-		const data = points.map((p) => p.memBytes / div);
+		const data = values((p) => p.memBytes / div);
 		series = [{ data, label: "Memory", unit, dec: div === GIB ? 1 : 0 }];
-		max = ceil(data, 1);
+		max = ceil(present(data), 1);
 	} else {
 		const [a, b, la, lb] =
 			metric === "disk"
 				? (["ioReadBps", "ioWriteBps", "Read", "Write"] as const)
 				: (["netRxBps", "netTxBps", "Received", "Sent"] as const);
-		const first = points.map((p) => p[a] / 1e6);
-		const second = points.map((p) => p[b] / 1e6);
+		const first = values((p) => p[a] / 1e6);
+		const second = values((p) => p[b] / 1e6);
 		series = [
 			{ data: first, label: la, unit: " MB/s", dec: 2 },
 			{ data: second, label: lb, unit: " MB/s", dec: 2 },
 		];
-		max = ceil([...first, ...second], 0.1);
+		max = ceil([...present(first), ...present(second)], 0.1);
 	}
 	return (
 		<TimeSeriesChart

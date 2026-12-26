@@ -6,6 +6,7 @@ import { Refreshing } from "@/components/ui/refreshing";
 import { Segmented } from "@/components/ui/segmented";
 import { useFeatures } from "@/lib/features";
 import { useHostInfo } from "@/lib/host";
+import { gapsOf, useShownBox } from "./box-context";
 import { EventsTimeline } from "./EventsTimeline";
 import { bytes, CONTAINER_IO_NOTE, percent } from "./format";
 import { HistoryChart, HistoryCollecting, isCollecting } from "./HistoryChart";
@@ -34,9 +35,10 @@ export function ActivityBreakdown({
 }) {
 	const features = useFeatures();
 	const on = features?.includes("activity") === true;
+	const box = useShownBox();
 	const [range, setRange] = useState<Range>("24h");
 	const history = useActivityHistory(subject.kind, subject.key, range, on);
-	const live = useActivityLive(on);
+	const live = useActivityLive(on && (box === null || box.state === "live"));
 	const timeZone = useHostInfo().data?.timeZone;
 	if (!on) return null;
 	const containers =
@@ -49,7 +51,7 @@ export function ActivityBreakdown({
 	return (
 		<>
 			<Card
-				title="Share of the host"
+				title={`Share of ${box?.name ?? "the host"}`}
 				subtitle="Saved history, kept across restarts"
 				actions={
 					<Segmented
@@ -63,7 +65,13 @@ export function ActivityBreakdown({
 				<div className="act-break">
 					<Refreshing active={history.isPlaceholderData}>
 						{!history.isPending && isCollecting(history.data ?? []) ? (
-							<HistoryCollecting name={label} />
+							box && box.state !== "live" ? (
+								<p className="dim act-collecting">
+									Nothing was saved of {label} in this time.
+								</p>
+							) : (
+								<HistoryCollecting name={label} />
+							)
 						) : (
 							<div className="act-charts">
 								{(["cpu", "memory", "disk", "network"] as const).map((m) => (
@@ -87,6 +95,7 @@ export function ActivityBreakdown({
 												timeZone={timeZone}
 												name={label}
 												withDay={days}
+												gaps={gapsOf(box, range)}
 											/>
 										)}
 									</div>
@@ -119,13 +128,16 @@ export function ActivityBreakdown({
 					) : null}
 				</div>
 			</Card>
-			<Card title="Events" subtitle={`What happened to ${label}`}>
-				<EventsTimeline
-					subject={subject}
-					limit={8}
-					empty="Deploys, restarts, state changes and backups of this one show up here."
-				/>
-			</Card>
+			{/* the events are this server's: a box has none */}
+			{box ? null : (
+				<Card title="Events" subtitle={`What happened to ${label}`}>
+					<EventsTimeline
+						subject={subject}
+						limit={8}
+						empty="Deploys, restarts, state changes and backups of this one show up here."
+					/>
+				</Card>
+			)}
 		</>
 	);
 }

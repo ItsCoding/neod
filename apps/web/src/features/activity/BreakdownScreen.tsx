@@ -8,13 +8,17 @@ import type { StatusKind } from "@/components/ui/status-dot";
 import { Tile } from "@/components/ui/table";
 import { MachineTile } from "@/features/machines/MachineBox";
 import { fetchMachines, machinesKey } from "@/features/machines/queries";
-import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import { HeroCard } from "@/features/native/HeroCard";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
 import { ActivityBreakdown } from "./ActivityBreakdown";
+import { AwayNotice } from "./AwayNotice";
+import { useHoldBoxChoice } from "./box-choice";
+import { BoxContext } from "./box-context";
 import { bytes, percent, rate } from "./format";
 import { useActivityLive } from "./useActivity";
+import { useActivityBox } from "./useActivityBox";
+import { useOwnerPage, useRowColour } from "./useOwners";
 
 type Kind = "stack" | "vm";
 
@@ -62,18 +66,33 @@ function vmState(
  * numbers right now and a way to its own page, then the saved share of the host and its events (`ActivityBreakdown`).
  * A machine is told by its name in the address; the history is kept under its id, which the running rows or the machine list know.
  */
-export function BreakdownScreen({ kind, name }: { kind: Kind; name: string }) {
+export function BreakdownScreen({
+	kind,
+	name,
+	box: address,
+}: {
+	kind: Kind;
+	name: string;
+	/** The second box the address names. */
+	box?: string;
+}) {
 	const features = useFeatures();
 	const on = features?.includes("activity") === true;
-	const live = useActivityLive(on);
+	const shown = useActivityBox({ address, enabled: on });
+	useHoldBoxChoice();
+	const { view, box } = shown;
+	const away = view !== null && view.state !== "live";
+	const live = useActivityLive(on && !shown.pending && !away, box);
+	const pageOf = useOwnerPage(box);
 	const spec = KIND[kind];
 	const machines = useQuery({
 		queryKey: machinesKey,
 		queryFn: fetchMachines,
 		enabled: kind === "vm" && features?.includes("machines") === true,
 	});
-	const colourOf = useMachineColourByName(kind === "vm" && on);
-	useScreen({ title: name, subtitle: spec.noun });
+	const colourOf = useRowColour(kind === "vm" && on, box);
+	const what = view ? `${spec.noun} on ${view.name}` : spec.noun;
+	useScreen({ title: name, subtitle: what });
 
 	if (!features) return <Skeleton lines={4} />;
 	if (!on)
@@ -85,7 +104,9 @@ export function BreakdownScreen({ kind, name }: { kind: Kind; name: string }) {
 			/>
 		);
 
-	const rows = live.latest?.rows ?? [];
+	if (shown.pending) return <Skeleton lines={4} />;
+
+	const rows = (away ? null : live.latest)?.rows ?? [];
 	const containers =
 		kind === "stack"
 			? rows.filter((r) => r.kind === "container" && r.stack === name)
@@ -97,13 +118,16 @@ export function BreakdownScreen({ kind, name }: { kind: Kind; name: string }) {
 	const key =
 		kind === "stack"
 			? name
-			: (own?.key ?? machines.data?.find((m) => m.name === name)?.id);
+			: (own?.key ??
+				machines.data?.find(
+					(m) => m.name === name && (box === "local" || m.box === box),
+				)?.id);
 	const state =
 		kind === "stack" ? stackState(containers) : vmState(own?.state ?? null);
 
 	if (key === undefined) {
 		// A machine id is known from the first round or the list: until then, wait; after, it is not here.
-		return live.latest &&
+		return (away || live.latest) &&
 			(machines.isFetched || machines.fetchStatus === "idle") ? (
 			<Empty
 				icon="monitor"
@@ -115,51 +139,62 @@ export function BreakdownScreen({ kind, name }: { kind: Kind; name: string }) {
 		);
 	}
 
+	// the stack or machine has a page of its own to open: for a box's, only when the panel has it on that box
+	const hasPage =
+		pageOf({
+			kind,
+			key: name,
+			name,
+			stack: null,
+		} as ActivityRow) !== null;
 	return (
-		<div className="act act-breakdown">
-			<HeroCard
-				back={spec.tab}
-				tile={
-					kind === "vm" ? (
-						<MachineTile icon={spec.icon} colour={colourOf(name)} lg />
-					) : (
-						<Tile icon={spec.icon} lg />
-					)
-				}
-				title={name}
-				badges={
-					state ? (
-						<Badge kind={state.kind} dot>
-							{state.label}
-						</Badge>
-					) : undefined
-				}
-				sub={spec.noun}
-				facts={
-					own
-						? [
-								{ label: "CPU", value: percent(own.cpuPct) },
-								{ label: "Memory", value: bytes(own.memBytes) },
-								{
-									label: "Disk I/O",
-									value: rate(own.ioReadBps + own.ioWriteBps),
-								},
-								{
-									label: "Network",
-									value: rate(own.netRxBps + own.netTxBps),
-								},
-							]
-						: undefined
-				}
-				actions={
-					features.includes(spec.owner.feature) ? (
-						<Button variant="secondary" icon="arrow-right" asChild>
-							<a href={spec.ownerHref(name)}>Open in {spec.owner.app}</a>
-						</Button>
-					) : undefined
-				}
-			/>
-			<ActivityBreakdown subject={{ kind, key }} label={name} />
-		</div>
+		<BoxContext.Provider value={view}>
+			<div className="act act-breakdown">
+				<HeroCard
+					back={spec.tab}
+					tile={
+						kind === "vm" ? (
+							<MachineTile icon={spec.icon} colour={colourOf(name)} lg />
+						) : (
+							<Tile icon={spec.icon} lg />
+						)
+					}
+					title={name}
+					badges={
+						state ? (
+							<Badge kind={state.kind} dot>
+								{state.label}
+							</Badge>
+						) : undefined
+					}
+					sub={what}
+					facts={
+						own
+							? [
+									{ label: "CPU", value: percent(own.cpuPct) },
+									{ label: "Memory", value: bytes(own.memBytes) },
+									{
+										label: "Disk I/O",
+										value: rate(own.ioReadBps + own.ioWriteBps),
+									},
+									{
+										label: "Network",
+										value: rate(own.netRxBps + own.netTxBps),
+									},
+								]
+							: undefined
+					}
+					actions={
+						features.includes(spec.owner.feature) && hasPage ? (
+							<Button variant="secondary" icon="arrow-right" asChild>
+								<a href={spec.ownerHref(name)}>Open in {spec.owner.app}</a>
+							</Button>
+						) : undefined
+					}
+				/>
+				{view && away ? <AwayNotice box={view} /> : null}
+				<ActivityBreakdown subject={{ kind, key }} label={name} />
+			</div>
+		</BoxContext.Provider>
 	);
 }

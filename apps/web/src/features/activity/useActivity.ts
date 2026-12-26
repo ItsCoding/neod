@@ -5,10 +5,10 @@ import type {
 	ActivityRange,
 	ActivitySeries,
 	ActivitySnapshot,
+	BoxId,
 	SystemFacts,
 } from "@neo/shared";
 import {
-	keepPreviousData,
 	type QueryClient,
 	useQuery,
 	useQueryClient,
@@ -19,6 +19,7 @@ import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import { useWindowVisible } from "@/lib/window";
+import { boxInput, useBoxId } from "./box-context";
 import { useVisible } from "./useVisible";
 
 export type Connection = "connecting" | "live" | "reconnecting";
@@ -39,19 +40,28 @@ function endIfUnauthenticated(queryClient: QueryClient, error: unknown) {
  * The newest round of the Activity service (`activity.live`: a snapshot first, then one delta per round). One subscription
  * is shared by every page and widget that shows it; `enabled` false (the feature is off, no widget wants it) starts none, and a hidden tab holds none (the server then samples at its slow cadence).
  * So does an app that is not in front (a minimized window, a phone app behind another): it stays mounted, but asks for nothing.
+ * `at` names the computer where the page's own (`BoxContext`) is not the one meant; each computer has its own subscription,
+ * so that one computer's numbers can never stand for another's.
  */
-export function useActivityLive(enabled = true): LiveState {
+export function useActivityLive(enabled = true, at?: BoxId): LiveState {
+	const shown = useBoxId();
+	const box = at ?? shown;
 	const queryClient = useQueryClient();
 	const visible = useVisible();
 	const inFront = useWindowVisible();
 	return useSharedSubscription<LiveState>(
-		enabled && visible && inFront ? "activity.live" : null,
+		enabled && visible && inFront
+			? box === "local"
+				? "activity.live"
+				: `activity.live:${box}`
+			: null,
 		(set) => {
 			let subscription: { unsubscribe: () => void } | undefined;
 			let retry: ReturnType<typeof setTimeout> | undefined;
 			let hadSnapshot = false;
 			const subscribe = () => {
-				subscription = trpcClient.activity.live.subscribe(undefined, {
+				const input = box === "local" ? undefined : { box };
+				subscription = trpcClient.activity.live.subscribe(input, {
 					onData(event) {
 						hadSnapshot = true;
 						set({
@@ -96,20 +106,22 @@ export function useActivityHistory(
 	range: ActivityRange,
 	enabled = true,
 ) {
+	const box = useBoxId();
+	const queryKey = ["activity", "history", kind, key, range, box];
 	return useQuery({
-		queryKey: ["activity", "history", kind, key, range],
+		queryKey,
 		queryFn: (): Promise<ActivityPoint[]> =>
-			trpcClient.activity.history.query({ kind, key, range }),
+			trpcClient.activity.history.query({
+				kind,
+				key,
+				range,
+				...boxInput(box),
+			}),
 		enabled,
-		// a range switch keeps the old chart (dimmed) until the new one is there
-		placeholderData: keepPreviousData,
-		refetchInterval: useInFrontInterval(60_000, [
-			"activity",
-			"history",
-			kind,
-			key,
-			range,
-		]),
+		// a range switch keeps the old chart (dimmed) until the new one is there; another computer's is never kept
+		placeholderData: (before, query) =>
+			query?.queryKey.at(-1) === box ? before : undefined,
+		refetchInterval: useInFrontInterval(60_000, queryKey),
 		retry: retryOther,
 	});
 }
@@ -120,27 +132,29 @@ export function useActivitySeries(
 	range: "15m" | "1h" | "6h" = "1h",
 	enabled = true,
 ) {
+	const box = useBoxId();
+	const queryKey = ["activity", "series", kind, range, box];
 	return useQuery({
-		queryKey: ["activity", "series", kind, range],
+		queryKey,
 		queryFn: (): Promise<ActivitySeries[]> =>
-			trpcClient.activity.series.query({ kind, range }),
+			trpcClient.activity.series.query({ kind, range, ...boxInput(box) }),
 		enabled,
-		refetchInterval: useInFrontInterval(60_000, [
-			"activity",
-			"series",
-			kind,
-			range,
-		]),
+		refetchInterval: useInFrontInterval(60_000, queryKey),
 		retry: retryOther,
 	});
 }
 
 export function useSystemFacts(enabled = true) {
+	const box = useBoxId();
+	const queryKey = ["activity", "system", box];
 	return useQuery({
-		queryKey: ["activity", "system"],
-		queryFn: (): Promise<SystemFacts> => trpcClient.activity.system.query(),
+		queryKey,
+		queryFn: (): Promise<SystemFacts> =>
+			box === "local"
+				? trpcClient.activity.system.query()
+				: trpcClient.activity.system.query({ box }),
 		enabled,
-		refetchInterval: useInFrontInterval(15_000, ["activity", "system"]),
+		refetchInterval: useInFrontInterval(15_000, queryKey),
 		retry: retryOther,
 	});
 }
@@ -153,12 +167,14 @@ export function useActivityEvents(
 	} = {},
 	enabled = true,
 ) {
+	const box = useBoxId();
+	const queryKey = ["activity", "events", input, box];
 	return useQuery({
-		queryKey: ["activity", "events", input],
+		queryKey,
 		queryFn: (): Promise<ActivityEvent[]> =>
-			trpcClient.activity.events.query(input),
+			trpcClient.activity.events.query({ ...input, ...boxInput(box) }),
 		enabled,
-		refetchInterval: useInFrontInterval(30_000, ["activity", "events", input]),
+		refetchInterval: useInFrontInterval(30_000, queryKey),
 		retry: retryOther,
 	});
 }

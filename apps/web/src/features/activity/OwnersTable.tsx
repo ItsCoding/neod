@@ -11,8 +11,8 @@ import {
 	type SortState,
 	Tile,
 } from "@/components/ui/table";
-import { useMachineColourByName } from "@/features/machines/useMachineColours";
-import { bytes, CONTAINER_IO_NOTE, hrefOf, percent, rate } from "./format";
+import { bytes, CONTAINER_IO_NOTE, percent, rate } from "./format";
+import { useOwnerPage, useRowColour } from "./useOwners";
 
 type SortKey = "name" | "cpu" | "memory" | "disk" | "network";
 
@@ -90,11 +90,10 @@ export function OwnersTable({
 		return sortRows(filtered, sort);
 	}, [rows, query, sort]);
 
-	const colourOf = useMachineColourByName(
-		noun === "machine" && rows.length > 0,
-	);
+	const pageOf = useOwnerPage();
+	const colourOf = useRowColour(noun === "machine" && rows.length > 0);
 	const nameOf = (r: ActivityRow) => {
-		const href = hrefOf(r);
+		const href = pageOf(r);
 		const name = href ? <NavLink href={href}>{r.name}</NavLink> : r.name;
 		if (r.kind !== "vm") return name;
 		return (

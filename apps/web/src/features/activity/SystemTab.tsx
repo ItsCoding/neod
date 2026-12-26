@@ -7,6 +7,7 @@ import { Kv } from "@/components/ui/kv";
 import { Status } from "@/components/ui/status-dot";
 import { UsageBar } from "@/components/ui/usage-bar";
 import { useHostInfo } from "@/lib/host";
+import { activityHref, useShownBox } from "./box-context";
 import { bytes, clock, inTime, percent, rate, uptime } from "./format";
 import { SourceNotes } from "./SourceNotes";
 import { useActivityLive, useSystemFacts } from "./useActivity";
@@ -66,6 +67,7 @@ function DiskRow({
 function Facts({ facts }: { facts: SystemFacts }) {
 	const timeZone = useHostInfo().data?.timeZone;
 	const now = facts.at;
+	const box = useShownBox();
 	const busy = facts.cpuCount > 0 && facts.load.one / facts.cpuCount > 1;
 	return (
 		<>
@@ -85,7 +87,7 @@ function Facts({ facts }: { facts: SystemFacts }) {
 					/>
 					{busy ? (
 						<p className="dim">
-							More tasks want to run than the host has cores.
+							More tasks want to run than {box?.name ?? "the host"} has cores.
 						</p>
 					) : null}
 				</Card>
@@ -209,6 +211,7 @@ const pressureText = (v: number | null) =>
 	v === null ? "not available" : percent(v);
 
 function Services() {
+	const box = useShownBox()?.box ?? "local";
 	const live = useActivityLive();
 	const units = (live.latest?.rows ?? [])
 		.filter((r) => r.kind === "unit")
@@ -231,7 +234,10 @@ function Services() {
 			</li>
 			{units.slice(0, 15).map((u) => (
 				<li key={u.key}>
-					<NavLink href="/activity/processes" className="act-unit-name">
+					<NavLink
+						href={activityHref("processes", box)}
+						className="act-unit-name"
+					>
 						<b>{u.name}</b>
 					</NavLink>
 					<span>{percent(u.cpuPct)}</span>
@@ -246,19 +252,23 @@ function Services() {
 /** System: load, memory, pressure, disks with a fill forecast, sensors, failed units and what the services use. */
 export function SystemTab() {
 	const facts = useSystemFacts();
+	const box = useShownBox();
 	return (
 		<div className="act-tab act-system">
 			{facts.data ? (
 				<Facts facts={facts.data} />
 			) : facts.isError || facts.failureCount > 0 ? (
 				<Banner kind="warn" title="System numbers are not available">
-					The host did not answer just now. This page tries again every few
-					seconds.
+					{box?.name ?? "The host"} did not answer just now. This page tries
+					again every few seconds.
 				</Banner>
 			) : (
 				<Skeleton lines={5} />
 			)}
-			<Card title="Services" subtitle="What the host's own services use">
+			<Card
+				title="Services"
+				subtitle={`What ${box ? `${box.name}'s` : "the host's"} own services use`}
+			>
 				<Services />
 			</Card>
 		</div>
