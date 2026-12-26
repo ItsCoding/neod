@@ -850,6 +850,33 @@ there).
 
 The calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
 
+## Activity of a second box
+
+The first box reads the Activity numbers of a second box over the connection it already holds, saves their history in its
+own database and follows the box's processes as it follows its own (`docs/processes.md`, "A second box"). Nothing new
+listens on either computer, and the box saves none of it: it answers when it is asked.
+
+- **What is read.** Use of processor, memory, disks, network and NFS; units, containers and virtual machines with their
+  use; temperatures, fans and power; file systems, sensors and failed units; processes. Of a container: its id, name,
+  stack, project, service, state and network mode, never its environment, labels or mounts. Power figures need the box's
+  own `neo-helper`.
+- **How often.** Every 30 seconds, and every 5 seconds while somebody is looking at that box. With the feature
+  `activity` off on the first box, nothing is read.
+- **What is kept.** As for this server: 1-minute values for 24 hours, 5-minute values for 7 days, 30-minute values for
+  30 days, and the process history for 7 days. It is neod's own data (`/var/lib/neo/neo.db`), so it is part of neod's own
+  backup. The box's history is in tables of its own and is never mixed with this server's.
+- **While a box is away** it is not asked and nothing is saved. The history has a hole there, not zeros and not the last
+  values drawn on. A box that has not answered for 90 seconds counts as away too. The first answer after that is shown but
+  not saved, because a rate needs two answers.
+- **What a box says is not trusted.** Every answer is checked for its form and the length of each name and list before it
+  is used, one that does not fit is dropped, and nothing in it becomes a path or a command. A box that is slow or hangs
+  delays only its own Activity.
+- **A box on an older release** that does not know the questions yet is reported as needing the update.
+- **A file system that is nearly full** (more than 85 %) is raised as an item on Home, as this server's are. While the
+  box is away the item stays and says when the box was last heard from.
+- **The list of events** in Activity is about this server only.
+- **Removing the box** removes everything the first box saved about it.
+
 ## When a box is off
 
 The card and the line on Home say what is wrong, and the actions that need the box online are off with a reason.

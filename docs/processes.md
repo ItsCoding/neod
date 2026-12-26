@@ -231,6 +231,25 @@ tokens or the Assistant), are written to no log, and names of deleted files and 
 - **Size:** about 40 MB in an ordinary week with 40 containers; about 250 MB if every row of a week were as full as it
   can be.
 
+## A second box
+
+The first box follows the processes of a second box as it follows its own, over the connection it already holds
+(`docs/second-box.md`, "Activity of a second box").
+
+- **What leaves the box.** What its own `neo-helper` reads from the kernel: per process its ids, name, CPU time, memory
+  and disk bytes, and for those that are described the user, the unit or container and the command line. **The command
+  line is masked on the box** (see "Command lines") before it leaves it. Of the TCP connections only a number, the bytes
+  and no address. Nothing of this is written to a log, on either computer.
+- **What is recorded.** The same minutes as for this server, with the same short form of the command line, in tables of
+  their own on the first box, for 7 days. The box stores none of it. While a box is away nothing is recorded.
+- **No NAS part.** The panel mounts no shares on a box, so there is no answer about them, no shares and no file names.
+- **Audit.** What is written to the audit log for this server (opening the list, and each reading of who used the most)
+  is written for a box too, with the box's name.
+- **Removing the box** removes what was recorded about it.
+- **After going back to an older neod** that does not know second boxes here, nothing removes these rows. To remove them
+  yourself, stop neod and run on its database: `DELETE FROM process_box_recorded; DELETE FROM process_box_minute;
+  DELETE FROM activity_box_sample; DELETE FROM activity_box_metric;`
+
 ## Disk use
 
 **Activity › Disk use** says which app read and wrote how much on the drives: today, in the last 7 days and in the last 30, for
