@@ -258,6 +258,23 @@ describe("sessions list", () => {
 		expect(screen.queryByText("Waiting for you")).toBeNull();
 	});
 
+	it("asks about Claude Code only where the place can be reached", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{ id: "off-box", label: "off-box", kind: "vm", state: "stopped" },
+		]);
+		mocks.list.mockResolvedValue([
+			HERE,
+			session({ id: "offsess001", name: "left there", target: "off-box" }),
+		]);
+		renderPage();
+		await screen.findByText("Machine off");
+		await waitFor(() =>
+			expect(mocks.probe).toHaveBeenCalledWith({ id: HERE.id }),
+		);
+		expect(mocks.probe).not.toHaveBeenCalledWith({ id: "offsess001" });
+	});
+
 	it("puts a session where Claude Code asks something first, under Waiting for you", async () => {
 		mocks.probe.mockImplementation(async ({ id }: { id: string }) =>
 			id === ELSEWHERE.id

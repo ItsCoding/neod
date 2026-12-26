@@ -295,12 +295,10 @@ export function OpenSessions({
 	servers?: readonly SshServerView[] | undefined;
 	targets: readonly TerminalTarget[] | undefined;
 }) {
-	const sessions = groups.flatMap((group) => group.sessions);
-	const titleOf = useSessionTitles(sessions);
-	const claude = useClaudeStates(sessions, targets);
+	const titleOf = useSessionTitles(groups.flatMap((group) => group.sessions));
 	const [filter, setFilter] = useState<string>();
 
-	const entries: Entry[] = groups.flatMap((group) => {
+	const placed = groups.flatMap((group) => {
 		const view = servers?.find((s) => s.id === group.id);
 		const server = view ? serverState(view, servers ?? [], now) : undefined;
 		const lost = view !== undefined && lostTmux(view);
@@ -328,7 +326,6 @@ export function OpenSessions({
 				colour: view?.colour ?? group.colour,
 				server,
 				lost,
-				claude: claude.get(session.id),
 				unreachable,
 				answering:
 					unreachable || (server && ownState(server))
@@ -338,6 +335,17 @@ export function OpenSessions({
 			};
 		});
 	});
+	// a place that is off, silent or waits for a sign-in is not asked about Claude Code
+	const claude = useClaudeStates(
+		placed
+			.filter((e) => !e.unreachable && e.answering?.state !== "silent")
+			.map((e) => e.session),
+		targets,
+	);
+	const entries: Entry[] = placed.map((entry) => ({
+		...entry,
+		claude: claude.get(entry.session.id),
+	}));
 	const waits = (entry: Entry) =>
 		entry.claude === "waiting" && !entry.unreachable;
 	const waiting = entries.filter(waits);
