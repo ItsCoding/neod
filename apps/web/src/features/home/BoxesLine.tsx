@@ -124,7 +124,7 @@ function Value({
 	return (
 		<span className={mark ? `hm-pc-v is-${mark}` : "hm-pc-v"}>
 			<span>{label}</span>
-			<b>{value}</b>
+			<b className="hm-pc-num">{value}</b>
 			{sub ? <small title={sub}> {sub}</small> : null}
 		</span>
 	);
@@ -220,7 +220,7 @@ export function Computers() {
 							}}
 						>
 							<span className="hm-pc-n">
-								<b {...colourMark(computer.color)}>
+								<b className="hm-pc-title" {...colourMark(computer.color)}>
 									<span className="bx-dot" aria-hidden="true" />
 									<span className="hm-pc-name" title={computer.name}>
 										{computer.name}

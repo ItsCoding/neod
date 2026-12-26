@@ -1208,7 +1208,7 @@
 	flex-direction: column;
 	min-width: 0;
 }
-.hm-pc-n b {
+.hm-pc-title {
 	display: flex;
 	align-items: center;
 	gap: 8px;
@@ -1238,7 +1238,7 @@
 	font-size: 11.5px;
 	color: var(--fg-3);
 }
-.hm-pc-v b {
+.hm-pc-num {
 	font-family: var(--font-mono);
 	font-weight: 500;
 	font-size: 14px;
@@ -1248,10 +1248,10 @@
 	font-size: 11.5px;
 	color: var(--fg-3);
 }
-.hm-pc-v.is-warn b {
+.hm-pc-v.is-warn .hm-pc-num {
 	color: var(--warn);
 }
-.hm-pc-v.is-bad b {
+.hm-pc-v.is-bad .hm-pc-num {
 	color: var(--bad);
 }
 .hm-pc > .i {
