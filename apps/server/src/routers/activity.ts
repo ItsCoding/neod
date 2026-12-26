@@ -3,6 +3,7 @@ import {
 	ActivityBoxInput,
 	type ActivityBoxView,
 	ActivityEventsQuery,
+	type ActivityGlanceView,
 	ActivityHistoryQuery,
 	type ActivityLiveEvent,
 	ActivitySeriesQuery,
@@ -14,6 +15,7 @@ import {
 	LOCAL_DEFAULT_COLOR,
 	NeoError,
 } from "@neo/shared";
+import { glanceValues } from "../activity/glance.js";
 import type { Context } from "../context.js";
 import { diskUseView } from "../diskuse/view.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
@@ -33,40 +35,53 @@ function activityOf(ctx: Context, box: BoxId = "local") {
 	return boxes.for(box);
 }
 
+/** This server first, then each box, with how current its numbers are. */
+function computers(ctx: Context): ActivityBoxView[] {
+	const own = activityOf(ctx);
+	const all = ctx.services.boxes?.list() ?? [];
+	const local = all.find((b) => b.id === "local");
+	const here: ActivityBoxView = {
+		box: "local",
+		name: local?.name ?? hostname(),
+		color: local?.color ?? LOCAL_DEFAULT_COLOR,
+		state: "live",
+		since: null,
+		lastAt: own.snapshot()?.at ?? null,
+	};
+	const boxes = ctx.services.boxActivity;
+	if (!boxes) return [here];
+	return [
+		here,
+		...all
+			.filter((b) => b.id !== "local")
+			.map((b) => ({
+				box: b.id,
+				name: b.name,
+				color: b.color,
+				...boxes.state(b.id),
+			})),
+	];
+}
+
 /**
  * Everything here is a read: no audit rows and nothing but a session. Numbers about the host's own workloads are what the owner already
  * sees on the Docker and Machines pages.
  */
 export const activityRouter = router({
 	/** The computers there are numbers of: this server first, then each box, with how current its numbers are. */
-	boxes: authedProcedure.query(({ ctx }): ActivityBoxView[] => {
-		const own = activityOf(ctx);
-		const here = {
-			box: "local" as const,
-			state: "live" as const,
-			since: null,
-			lastAt: own.snapshot()?.at ?? null,
-		};
-		const boxes = ctx.services.boxes?.list() ?? [];
-		const local = boxes.find((b) => b.id === "local");
-		const others = ctx.services.boxActivity
-			? boxes.filter((b) => b.id !== "local")
-			: [];
-		return [
-			{
-				...here,
-				name: local?.name ?? hostname(),
-				color: local?.color ?? LOCAL_DEFAULT_COLOR,
-			},
-			...others.map((b) => ({
-				box: b.id,
-				name: b.name,
-				color: b.color,
-				// biome-ignore lint/style/noNonNullAssertion: `others` is empty without it
-				...ctx.services.boxActivity!.state(b.id),
-			})),
-		];
-	}),
+	boxes: authedProcedure.query(({ ctx }) => computers(ctx)),
+
+	/** Home: each computer's newest numbers. Nothing is read for it; a computer that is away or old has none. */
+	glance: authedProcedure.query(({ ctx }): ActivityGlanceView[] =>
+		computers(ctx).map((computer) => {
+			if (computer.state !== "live") return { ...computer, values: null };
+			const activity = activityOf(ctx, computer.box);
+			return {
+				...computer,
+				values: glanceValues(activity.snapshot(), activity.hardwareSnapshot()),
+			};
+		}),
+	),
 
 	/** The first message is a snapshot (the newest round, or null before the first), then one delta per round. */
 	live: authedProcedure

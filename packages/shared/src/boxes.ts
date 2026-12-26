@@ -370,6 +370,31 @@ export const ActivityBoxView = z.strictObject({
 });
 export type ActivityBoxView = z.infer<typeof ActivityBoxView>;
 
+/** The few numbers Home shows of a computer, from its newest round. */
+export const ActivityGlanceValues = z.strictObject({
+	at: z.number(),
+	cpuPct: z.number(),
+	memUsedBytes: z.number(),
+	memTotalBytes: z.number(),
+	/** The processor's temperature, where the hardware gives it. */
+	tempC: z.number().nullable(),
+	/** The fullest local file system. */
+	disk: z
+		.strictObject({
+			mount: z.string(),
+			usedBytes: z.number(),
+			totalBytes: z.number(),
+		})
+		.nullable(),
+});
+export type ActivityGlanceValues = z.infer<typeof ActivityGlanceValues>;
+
+/** One row of `activity.glance`: a computer and, while it is live and has been read, its numbers. */
+export const ActivityGlanceView = ActivityBoxView.extend({
+	values: ActivityGlanceValues.nullable(),
+});
+export type ActivityGlanceView = z.infer<typeof ActivityGlanceView>;
+
 export const BoxAddStartInput = z.strictObject({
 	name: BoxName,
 	color: BoxColor,

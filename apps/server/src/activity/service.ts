@@ -132,6 +132,11 @@ export class ActivityService {
 		return this.#latest;
 	}
 
+	/** The newest hardware reading, without following it. */
+	hardwareSnapshot(): HardwareLive | null {
+		return this.#hardwareLatest;
+	}
+
 	/** Calls `listener` with the newest snapshot now, then with each new round. Returns the unsubscribe function. */
 	subscribe(listener: (event: ActivityLiveEvent) => void): () => void {
 		this.#listeners.add(listener);

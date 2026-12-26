@@ -217,6 +217,34 @@ describe("activity with a second box", () => {
 			expect(appOfProcedure(path), path).toBe("activity");
 	});
 
+	test("glance gives each computer's newest numbers, and reads nothing for it", async () => {
+		const h = await setup();
+		await heard(h);
+		const glance = await data(h, "activity.glance");
+		expect(glance.map((g: { box: string }) => g.box)).toEqual(["local", BOX]);
+		for (const computer of glance) {
+			expect(computer.state).toBe("live");
+			expect(computer.values.cpuPct).toBeGreaterThanOrEqual(0);
+			expect(computer.values.memTotalBytes).toBeGreaterThan(0);
+			expect(computer.values.memUsedBytes).toBeGreaterThan(0);
+			expect(computer.values.tempC).toBeGreaterThan(0);
+			expect(computer.values.disk.totalBytes).toBeGreaterThan(
+				computer.values.disk.usedBytes,
+			);
+		}
+		// the answer is the same round again: asking did not read a computer
+		expect(await data(h, "activity.glance")).toEqual(glance);
+	});
+
+	test("glance with one computer is that computer", async () => {
+		const h = await setup({ second: false });
+		await vi.waitFor(async () => {
+			const glance = await data(h, "activity.glance");
+			expect(glance).toHaveLength(1);
+			expect(glance[0].values).not.toBeNull();
+		});
+	});
+
 	/** A WebSocket of the signed-in panel, with what each subscription id has sent. */
 	async function socket(h: Harness) {
 		await h.app.listen({ port: 0, host: "127.0.0.1" });
