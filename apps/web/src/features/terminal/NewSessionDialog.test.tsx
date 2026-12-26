@@ -259,6 +259,57 @@ describe("New terminal session: containers", () => {
 	});
 });
 
+describe("New terminal session: the preselected place", () => {
+	const OFF = { id: "off-box", label: "off-box", kind: "vm", state: "stopped" };
+	const create = () =>
+		screen.getByRole("button", { name: "Create session" }) as HTMLButtonElement;
+
+	it("stays where it was when another window starts somewhere else", async () => {
+		const user = userEvent.setup();
+		renderDialog();
+		await screen.findByRole("button", { name: /^Where: This host/ });
+		// a start in another window or tab is now the last used place
+		localStorage.setItem("neo-terminal-last-target", "dev-box");
+		await user.type(screen.getByLabelText(/Start command/), "apt upgrade");
+		expect(field().textContent).toContain("This host");
+		await user.click(create());
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ target: "host" });
+	});
+
+	it.each([
+		["neod does not list", "gone-box"],
+		["is off", "off-box"],
+	])(
+		"picks no other one when the link names a place that %s",
+		async (_, id) => {
+			mocks.targets.mockResolvedValue([...TARGETS, OFF]);
+			localStorage.setItem("neo-terminal-last-target", "dev-box");
+			const user = userEvent.setup();
+			renderDialog({ initialTarget: id });
+			await screen.findByText("That place is not available. Pick another one.");
+			expect(field().textContent).toContain("Choose a place");
+			expect(create().disabled).toBe(true);
+			act(() => {
+				fireEvent.submit(
+					document.getElementById("new-session-form") as HTMLFormElement,
+				);
+			});
+			expect(mocks.create).not.toHaveBeenCalled();
+
+			await user.click(field());
+			await user.click(option(/dev-box/));
+			expect(screen.queryByText(/That place is not available/)).toBeNull();
+			expect(create().disabled).toBe(false);
+			await user.click(create());
+			await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+			expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+				target: "dev-box",
+			});
+		},
+	);
+});
+
 describe("New terminal session: where", () => {
 	it("asks where first, as one field, and groups the places in its panel", async () => {
 		renderDialog();

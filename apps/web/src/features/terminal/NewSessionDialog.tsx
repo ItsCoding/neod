@@ -123,7 +123,8 @@ export function NewSessionDialog({
 			document.getElementById("trm-new-name")?.focus();
 	}, [panel, open, phone]);
 	const serversOn = useServersFeature();
-	const servers = useServers(open && serversOn).data ?? [];
+	const serverList = useServers(open && serversOn);
+	const servers = serverList.data ?? [];
 	const serverOf = (id: string) => servers.find((s) => s.id === id);
 	/** A server that neod starts nothing for is greyed like a stopped machine; the reason is under its name. */
 	const stateOf = (id: string) => {
@@ -139,18 +140,38 @@ export function NewSessionDialog({
 		forbidden(option.id);
 	const usable = (id: string | undefined) =>
 		all.find((option) => option.id === id && !unusable(option));
-	const target =
-		picked ??
-		usable(initialTarget)?.id ??
-		usable(readLastTarget())?.id ??
-		all.find((option) => !unusable(option))?.id ??
-		all[0]?.id;
+	// The preselected place is taken once, when the panel opens, and never moves by itself: a start somewhere else must not
+	// send the command typed here to another place.
+	const [first, setFirst] = useState<{ id: string | undefined }>();
+	const awaitsServer =
+		serversOn &&
+		!serverList.data &&
+		!serverList.isError &&
+		all.some(
+			(option) =>
+				option.kind === "server" &&
+				(option.id === initialTarget || option.id === readLastTarget()),
+		);
+	if (open && !first && targets.data && !targets.isFetching && !awaitsServer)
+		setFirst({
+			// a link names its place: that one or none
+			id:
+				initialTarget !== undefined
+					? usable(initialTarget)?.id
+					: (usable(readLastTarget())?.id ??
+						all.find((option) => !unusable(option))?.id ??
+						all[0]?.id),
+		});
+	const target = picked ?? first?.id;
+	/** The link's place cannot be used and nothing is picked in its stead. */
+	const linkGone = !!first && !first.id && !picked && !!initialTarget;
 	// A shell in a container is `docker exec -it`: no tmux, so no start directory and no start command.
 	const picking = all.find((option) => option.id === target);
 	const inContainer = picking?.kind === "container";
 	const onServer = target ? serverOf(target) : undefined;
 	const kept = onServer?.keep === "neod" || onServer?.tmux === false;
-	const viewOnly = !!picking && forbidden(picking.id);
+	const asked = picking?.id ?? (linkGone ? initialTarget : undefined);
+	const viewOnly = !!asked && forbidden(asked);
 	/** What the session is called when nothing is typed; the list in hand may be behind, the server numbers them anyway. */
 	const madeUp = picking
 		? startInput(picking, queryClient.getQueryData(sessionsKey) ?? [], {}).name
@@ -179,7 +200,7 @@ export function NewSessionDialog({
 
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
-		if (sent.current || (picking && unusable(picking))) return;
+		if (sent.current || !picking || unusable(picking)) return;
 		const typed = blankToUndefined(name);
 		let nameProblem = typed === undefined ? undefined : nameError(typed);
 		if (!nameProblem && keep && typed && typed.length > QUICK_START_NAME_MAX)
@@ -253,7 +274,7 @@ export function NewSessionDialog({
 				form="new-session-form"
 				icon={pending ? undefined : "terminal"}
 				loading={pending}
-				disabled={pending || (!!picking && unusable(picking))}
+				disabled={pending || !picking || unusable(picking)}
 			>
 				{pending ? "Connecting…" : phone ? "Start session" : "Create session"}
 			</Button>
@@ -404,6 +425,11 @@ export function NewSessionDialog({
 					</>
 				)}
 			/>
+			{linkGone ? (
+				<p className="trm-nd-off" role="status">
+					That place is not available. Pick another one.
+				</p>
+			) : null}
 			{errors.target ? <p className="err">{errors.target}</p> : null}
 		</fieldset>
 	);
