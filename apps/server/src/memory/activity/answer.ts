@@ -85,15 +85,18 @@ function sourceOf(entry: Dated): MemoryWeekSource | null {
 /** An entry of the timeline; `since`: a session's first day, where it stands on several. */
 type Dated = MemoryTimelineEntry & { since?: number };
 
-/** Which entry it is, whatever else has changed about it meanwhile. */
+/**
+ * Which entry it is, whatever else has changed about it meanwhile. With the computer it came from, which decides what of it
+ * may go: one pull request or commit stands once for each computer that had to do with it.
+ */
 function idOf(entry: Dated): string {
 	const own =
 		entry.kind === "session"
 			? `${entry.device} ${entry.key}`
 			: entry.kind === "commit"
-				? entry.sha
+				? `${entry.device} ${entry.sha}`
 				: entry.kind === "pr"
-					? entry.number
+					? `${entry.device} ${entry.key} ${entry.number}`
 					: entry.id;
 	return `${entry.kind} ${entry.project} ${own}`;
 }
@@ -287,6 +290,18 @@ export function createWeekAnswer(deps: {
 		return !entry.held && deps.mayGo(entry.id, entry.project) ? entry : null;
 	};
 
+	/**
+	 * What of these entries goes into the question, and whether all of each does. What is put in and what is asked about
+	 * right before the call both come from here, so that what may be put in passes while nothing changed.
+	 */
+	const putIn = (entries: readonly Dated[]) =>
+		entries.flatMap((entry) => {
+			const allowed = allowedOf(entry);
+			return allowed && sourceOf(allowed)
+				? [{ entry: allowed, id: idOf(entry), whole: allowed === entry }]
+				: [];
+		});
+
 	return {
 		async answer(request) {
 			const entries = entriesOf(request);
@@ -309,28 +324,23 @@ export function createWeekAnswer(deps: {
 			if (ready !== "ready") return list(ready);
 			// a held fact, and one that stays home, is listed for the owner and given to no model
 			const unconfirmed = new Set<MemoryWeekSource>();
-			let leftOut = false;
-			const sent: { id: string; whole: boolean }[] = [];
-			const told = entries.flatMap<Dated>((entry) => {
-				if (entry.kind === "fact" && entry.held) return [];
-				const allowed = allowedOf(entry);
-				if (allowed !== entry) leftOut = true;
-				if (allowed && sourceOf(allowed))
-					sent.push({ id: idOf(entry), whole: allowed === entry });
-				return allowed ?? [];
-			});
-			const given = sourcesOf(told, unconfirmed);
+			const sent = putIn(entries);
+			const leftOut = entries.some(
+				(entry) =>
+					!(entry.kind === "fact" && entry.held) && allowedOf(entry) !== entry,
+			);
+			const given = sourcesOf(
+				sent.map(({ entry }) => entry),
+				unconfirmed,
+			);
 			if (given.length === 0)
 				return list(leftOut ? "withheld" : "failed", leftOut);
 			// the call may wait its turn: what was deleted, blocked or may say less by then stops it
 			const still = () => {
-				const now = new Map(entriesOf(request).map((e) => [idOf(e), e]));
-				return sent.every(({ id, whole }) => {
-					const found = now.get(id);
-					const allowed = found && allowedOf(found);
-					if (!allowed || !sourceOf(allowed)) return false;
-					return !whole || allowed === found;
-				});
+				const now = putIn(entriesOf(request));
+				const some = new Set(now.map(({ id }) => id));
+				const all = new Set(now.flatMap(({ id, whole }) => (whole ? id : [])));
+				return sent.every(({ id, whole }) => (whole ? all : some).has(id));
 			};
 			const found = await model.write(
 				{
