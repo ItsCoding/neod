@@ -487,7 +487,8 @@ describe.skipIf(skipRealHost)(
 							session: false,
 							cookie,
 						});
-						expect(r.code, r.text).toBe(200);
+						// 409 is neod taking no sign-in for the moment: the shared login reads why and waits
+						expect([200, 409], r.text).toContain(r.code);
 						return {
 							text: r.text,
 							headers: r.setCookie.map((c) => `set-cookie: ${c}`).join("\r\n"),

@@ -266,7 +266,8 @@ describe.skipIf(skipRealHost)("the panel behind the gateway", () => {
 					session: false,
 					cookie: withCookie,
 				});
-				expect(r.code, r.text).toBe(200);
+				// 409 is neod taking no sign-in for the moment: the shared login reads why and waits
+				expect([200, 409], r.text).toContain(r.code);
 				// The approval answer sets the known-device cookie next to the session (the passkey test below sends it).
 				const device = /set-cookie: (__Host-neo_device=[^;]+)/i.exec(
 					r.headers,
