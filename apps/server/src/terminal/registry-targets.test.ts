@@ -282,6 +282,9 @@ describe("sessions whose machine or tmux is gone", () => {
 		expect(error).toMatchObject({ code: "KILL_FAILED" });
 		expect((error as Error).message).not.toMatch(/reach|answer/);
 		expect(t.registry.get(onHost.id)?.state).toBe("running");
+		// neither was ended: a tab that loses one later must not be told the owner ended it
+		expect(t.registry.goneBy(vm.id)).toBeUndefined();
+		expect(t.registry.goneBy(onHost.id)).toBeUndefined();
 	});
 
 	test("forgetting a session of a machine that answers says to kill it instead", async () => {

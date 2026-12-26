@@ -19,7 +19,9 @@ import {
 	sessionTitles,
 	TARGET_SLOW_MS,
 	type TargetAnswer,
+	TERMINAL_GONE,
 	type TerminalEvent,
+	type TerminalGone,
 	type TerminalRole,
 	type TerminalSession,
 } from "@neo/shared";
@@ -239,6 +241,8 @@ export class TerminalRegistry {
 	/** Counts the ends, and which one ended a session: a listing asked before it cannot bring the session back. */
 	#ends = 0;
 	readonly #endedAt = new Map<string, number>();
+	/** The sessions the owner ended or took off the list since neod started: what an open tab of one is told. */
+	readonly #gone = new Map<string, TerminalGone>();
 	readonly #log: (line: string) => void;
 	#handles: unknown[] = [];
 	#reconciling: Promise<void> | undefined;
@@ -592,6 +596,11 @@ export class TerminalRegistry {
 		return this.#require(id);
 	}
 
+	/** Why the session `id` is not listed, where the owner saw to it; else undefined. */
+	goneBy(id: string): TerminalGone | undefined {
+		return this.#gone.get(id);
+	}
+
 	/**
 	 * The owner ends a session: it is killed and leaves the list at once, with no row left to remove. One that could not be
 	 * killed stays and the error says why: a session that may still run is never taken off here.
@@ -604,9 +613,12 @@ export class TerminalRegistry {
 			this.#drop([id]);
 			return;
 		}
+		// said before the call: the shell can exit, and its sockets close, while the call still runs
+		this.#gone.set(id, TERMINAL_GONE.killed);
 		try {
 			await this.#driver.kill(id, forDriver(session.target));
 		} catch (error) {
+			this.#gone.delete(id);
 			// The real driver already treats "no tmux server / no such session" as killed; what is left is a machine that
 			// is off or does not answer. The session may well be alive there: keep the row, and say what can be done.
 			this.#onError(error);
@@ -667,6 +679,7 @@ export class TerminalRegistry {
 						: "the session is still running; kill it first",
 				);
 			}
+			this.#gone.set(id, TERMINAL_GONE.forgotten);
 			this.#end(id, false);
 			this.#log(
 				`terminal session ${id} on ${session.target} ended: forgotten by the owner`,
@@ -1329,6 +1342,8 @@ export class TerminalRegistry {
 				return false;
 			}
 		}
+		// one that was forgotten and is found again is listed: nothing to say of it any more
+		this.#gone.delete(id);
 		this.#db
 			.insert(terminalSession)
 			.values({

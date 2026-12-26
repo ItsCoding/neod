@@ -299,6 +299,16 @@ export const TERMINAL_CLOSE = {
 	ENDED: 4410,
 	TOO_MANY_ATTACHMENTS: 4429,
 } as const;
+
+/**
+ * The close reason with `ENDED` and `NO_SESSION` where neod knows why the session is not listed: the owner ended it, or
+ * took it off the list (it may run on). Any other reason says neither: it ended by itself, or neod does not know.
+ */
+export const TERMINAL_GONE = {
+	killed: "ended by the owner",
+	forgotten: "taken off the list",
+} as const;
+export type TerminalGone = (typeof TERMINAL_GONE)[keyof typeof TERMINAL_GONE];
 export type TerminalCloseCode =
 	(typeof TERMINAL_CLOSE)[keyof typeof TERMINAL_CLOSE];
 
