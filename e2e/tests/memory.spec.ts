@@ -413,7 +413,10 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 	await expect(who.getByText(/250 k/).first()).toBeVisible();
 
 	await gotoApp(page, "/memory/timeline");
-	await expect(app.getByRole("link", { name: "Invoice total" })).toBeVisible();
+	// its rows are two hours old: just after midnight it stands on two days
+	await expect(
+		app.getByRole("link", { name: "Invoice total" }).first(),
+	).toBeVisible();
 	await app
 		.getByRole("button", { name: /fix\(total\): round the sum/ })
 		.click();
