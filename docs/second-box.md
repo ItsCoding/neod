@@ -883,8 +883,9 @@ listens on either computer, and the box saves none of it: it answers when it is 
 
 With one box Activity looks as it did: there is no switch. With two, every tab has a chip per computer above it, with the
 box's name and colour, and the chip of a box that is away, being updated or too old says so. The choice is kept from tab to
-tab while Activity is open; Activity opened anew shows this server. A link can name a box (`/activity?box=<id>`). The
-sidebar lists the containers and machines of the chosen box.
+tab while Activity is open, and the address names it (`/activity?box=<id>`, on Disk use `/activity/use/<id>`), so a reload
+or a copied link shows the same computer. An address without a box, opened anew, shows this server, and so does one that
+names a box that was removed. The sidebar lists the containers and machines of the chosen box.
 
 - **A box that answers** is shown like this server, with its history of the last 24 hours under the numbers. It has no
   list of events and no desktop widgets, and Processes has no NAS column or NAS part.
