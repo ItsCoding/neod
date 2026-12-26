@@ -90,19 +90,27 @@ const work = (pc: Computer, mark: string, extra: object = {}) => [
 const write = (pc: Computer, rows: object[]) =>
 	append(pc, CURRENT, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
 
-/** A model whose note names the marks of what it was given. */
-const echo = (call: ModelCall) =>
+const SEEN = { asked: "Asked.", done: "Seen.", learned: "", next: "" };
+const echoes = (state: typeof SEEN) => (call: ModelCall) =>
 	answered(
-		"worth" in call.schema.properties
+		"notes" in call.schema.properties
 			? {
-					worth: true,
-					kind: "found",
-					title: "Seen",
-					text: [...new Set(call.prompt.match(/[A-Z]+_MARK\d/g))].join(" "),
-					files: [],
+					notes: [
+						{
+							kind: "found",
+							title: "Seen",
+							text: [...new Set(call.prompt.match(/[A-Z]+_MARK\d/g))].join(" "),
+							files: [],
+						},
+					],
+					session: state,
 				}
-			: { asked: "Asked.", done: "Seen.", learned: "", next: "" },
+			: SEEN,
 	);
+/** A model whose note names the marks of what it was given. */
+const echo = echoes(SEEN);
+/** The same with no state: the session is summed up later, by a call of its own. */
+const stateless = echoes({ asked: "", done: "", learned: "", next: "" });
 const noteTexts = (neod: Neod) =>
 	neod.noted.flatMap((r) => r.notes ?? []).map((n) => n.text);
 /** In how many notes each mark is. */
@@ -324,21 +332,21 @@ describe("what is kept in the store per session", () => {
 describe("a summary whose call another session has", () => {
 	it("is asked about in neod only once it can be written, not at every retry", async () => {
 		const s = await open();
+		s.pc.model = stateless;
 		await s.turn(work(s.pc, "L_MARK1"));
 		await pass(s.pc, 150_000);
 		const [localId] = [...s.neod.answers.keys()];
 		const taken = () =>
-			s.pc.store.set(`note-claim:${localId}`, {
-				value: JSON.stringify({ until: s.pc.now + MINUTE }),
+			s.pc.store.set(`note-calls:${localId}`, {
+				value: JSON.stringify({ busy: s.pc.now + 45_000 }),
 				version: 1_000,
 			});
 		const asked = () => s.neod.paths().filter((p) => p === "summary").length;
 		const before = asked();
-		// another session takes the call of each minute, five times over
-		for (let minute = 0; minute < 5; minute++) {
+		// another session makes call after call, five minutes long
+		for (let at = 0; at < 8; at++) {
 			taken();
-			await pass(s.pc, MINUTE - 1_000);
-			s.pc.now += 1_000;
+			await pass(s.pc, 40_000);
 		}
 		taken();
 		expect(asked()).toBe(before);
@@ -397,6 +405,7 @@ async function twoProjects() {
 describe("what cannot be written now", () => {
 	it("keeps nobody waiting: the other project is summarised", async () => {
 		const s = await twoProjects();
+		s.pc.model = stateless;
 		await s.turn();
 		await pass(s.pc, 2 * MINUTE);
 		expect(noteTexts(s.neod).join()).toContain("THERE_MARK1");

@@ -67,17 +67,22 @@ const work = (pc: Computer, mark: string) => {
 	];
 };
 
+const SEEN = { asked: "Asked.", done: "Seen.", learned: "", next: "" };
 const echo = (call: ModelCall) =>
 	answered(
-		"worth" in call.schema.properties
+		"notes" in call.schema.properties
 			? {
-					worth: true,
-					kind: "found",
-					title: "Seen",
-					text: [...new Set(call.prompt.match(/[A-Z]+_MARK\d/g))].join(" "),
-					files: [],
+					notes: [
+						{
+							kind: "found",
+							title: "Seen",
+							text: [...new Set(call.prompt.match(/[A-Z]+_MARK\d/g))].join(" "),
+							files: [],
+						},
+					],
+					session: SEEN,
 				}
-			: { asked: "Asked.", done: "Seen.", learned: "", next: "" },
+			: SEEN,
 	);
 
 const holdOf = (answer: "no" | "facts" | "blocked") =>

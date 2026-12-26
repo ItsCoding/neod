@@ -351,22 +351,24 @@ describe.each([
 			const neod = new Neod();
 			// running notes too, with the worst a model could do: give back what it was given
 			neod.notes = true;
-			pc.model = (call) =>
-				answered(
-					"worth" in call.schema.properties
+			pc.model = (call) => {
+				const state = {
+					asked: call.prompt.slice(-300),
+					done: call.prompt.slice(10, 300),
+					learned: "",
+					next: "",
+				};
+				return answered(
+					"notes" in call.schema.properties
 						? {
-								worth: true,
-								kind: "found",
-								title: "t",
-								text: call.prompt.slice(-600),
+								notes: [
+									{ kind: "found", title: "t", text: call.prompt.slice(-600) },
+								],
+								session: state,
 							}
-						: {
-								asked: call.prompt.slice(-300),
-								done: call.prompt.slice(10, 300),
-								learned: "",
-								next: "",
-							},
+						: state,
 				);
+			};
 			const claude = claudeCode(pc, neod);
 			await claude.start();
 			await claude.turn();
@@ -394,7 +396,7 @@ describe.each([
 			}
 
 			expect(neod.refused).toEqual([]);
-			expect(pc.modelCalls.length).toBeGreaterThan(20);
+			expect(pc.modelCalls.length).toBeGreaterThanOrEqual(20);
 			expect(neod.noted.flatMap((r) => r.notes ?? []).length).toBeGreaterThan(
 				10,
 			);

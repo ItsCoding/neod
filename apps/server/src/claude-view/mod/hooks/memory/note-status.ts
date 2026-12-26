@@ -7,6 +7,30 @@ import { type Api, loadProjects, randomId, updateStored } from "./state.js";
 const KEY = "note-status";
 const CALLS_KEPT = 200;
 const PAUSES_KEPT = 50;
+const LEFT_KEPT = 50;
+
+/**
+ * Why a note, a part of a summary or a call's answer was not kept: fixed words only. It stays on this computer, to be read
+ * when a note is missing.
+ */
+export type Left = {
+	at: number;
+	localId: string;
+	what: "note" | "summary" | "call";
+	part?: "asked" | "done" | "learned" | "next";
+	why:
+		| "empty"
+		| "permission"
+		| "reader"
+		/** Nothing of the project may go. */
+		| "gate"
+		/** neod would not take it. */
+		| "neod"
+		/** The call had no answer. */
+		| "failed"
+		/** The answer was not the shape asked for. */
+		| "shape";
+};
 
 type Call = {
 	id: string;
@@ -31,6 +55,8 @@ interface Status {
 	pauses: Pause[];
 	/** The pause or stop in force, one for the computer. */
 	open?: Pause;
+	/** What was not kept, never sent. */
+	left?: Left[];
 }
 
 const statusOf = (value: unknown): Status => {
@@ -39,6 +65,7 @@ const statusOf = (value: unknown): Status => {
 		calls: Array.isArray(held.calls) ? held.calls : [],
 		pauses: Array.isArray(held.pauses) ? held.pauses : [],
 		...(held.open ? { open: held.open } : {}),
+		...(Array.isArray(held.left) ? { left: held.left } : {}),
 	};
 };
 
@@ -50,7 +77,22 @@ async function change($: Api, fn: (status: Status) => void): Promise<void> {
 		Object.assign(value, status, {
 			calls: status.calls.slice(-CALLS_KEPT),
 			pauses: status.pauses.slice(-PAUSES_KEPT),
+			...(status.left ? { left: status.left.slice(-LEFT_KEPT) } : {}),
 		});
+	});
+}
+
+export async function noteLeft(
+	$: Api,
+	entries: readonly Omit<Left, "at">[],
+): Promise<void> {
+	if (entries.length === 0) return;
+	const at = await $.clock.now();
+	await change($, (status) => {
+		status.left = [
+			...(status.left ?? []),
+			...entries.map((entry) => ({ at, ...entry })),
+		];
 	});
 }
 

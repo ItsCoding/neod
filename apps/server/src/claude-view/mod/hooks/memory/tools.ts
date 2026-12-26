@@ -9,12 +9,14 @@ import { type Said, saidSentence } from "./memory-quote.js";
 import { tildePath } from "./memory-rows.js";
 import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
 import {
-	approvedFolder,
 	approvedProject,
+	attended,
 	passTexts,
 	post,
 	type Runtime,
+	seeApp,
 	sync,
+	tellableFolder,
 	workedIn,
 } from "./send.js";
 import { type Api, homesOf, stopped } from "./state.js";
@@ -26,43 +28,17 @@ const NOT_REMEMBERED = "neod does not remember this project.";
 const AWAY = "neod cannot be reached right now, so memory is not available.";
 const SECRET = "Not stored: it looks like a key or password.";
 
-/** Puts the tools on the session's list, or takes them off, as the folder's answer says now. */
-export async function offerTools($: Api, rt: Runtime): Promise<void> {
-	const wanted = (await approvedFolder($, rt)) !== undefined;
-	if (wanted === (rt.tools !== undefined)) return;
-	if (!wanted) {
-		const offered = rt.tools ?? [];
-		rt.tools = undefined;
-		for (const tool of await Promise.all(offered)) await tool.dispose();
-		return;
-	}
-	// kept as promises, so that a second look while they are being made does not make them again
-	rt.tools = [
-		$.tool.register({
-			name: "memory_search",
-			description: MEMORY_TOOLS.memory_search.description,
-			inputSchema: MEMORY_TOOLS.memory_search.inputSchema,
-		}),
-		$.tool.register({
-			name: "memory_read",
-			description: MEMORY_TOOLS.memory_read.description,
-			inputSchema: MEMORY_TOOLS.memory_read.inputSchema,
-		}),
-		$.tool.register({
-			name: "memory_remember",
-			description: MEMORY_TOOLS.memory_remember.description,
-			inputSchema: MEMORY_TOOLS.memory_remember.inputSchema,
-		}),
-		$.tool.register({
-			name: "memory_project",
-			description: MEMORY_TOOLS.memory_project.description,
-			inputSchema: MEMORY_TOOLS.memory_project.inputSchema,
-		}),
-		$.tool.register({
-			name: "memory_timeline",
-			description: MEMORY_TOOLS.memory_timeline.description,
-			inputSchema: MEMORY_TOOLS.memory_timeline.inputSchema,
-		}),
+// these and the agent files are not for a session that neither a person nor an app is at
+function rememberTool($: Api) {
+	return $.tool.register({
+		name: "memory_remember",
+		description: MEMORY_TOOLS.memory_remember.description,
+		inputSchema: MEMORY_TOOLS.memory_remember.inputSchema,
+	});
+}
+
+function agentFileTools($: Api) {
+	return [
 		$.tool.register({
 			name: "agent_files_list",
 			description: MEMORY_TOOLS.agent_files_list.description,
@@ -83,6 +59,57 @@ export async function offerTools($: Api, rt: Runtime): Promise<void> {
 			description: MEMORY_TOOLS.agent_files_delete.description,
 			inputSchema: MEMORY_TOOLS.agent_files_delete.inputSchema,
 		}),
+	];
+}
+
+/**
+ * Puts the tools on the session's list, or takes them off, as the folder's answer says now. Where nobody is at the prompt
+ * and no app draws the session, only those that read a project's memory are there.
+ */
+export async function offerTools($: Api, rt: Runtime): Promise<void> {
+	await seeApp($, rt);
+	const wanted = (await tellableFolder($, rt)) !== undefined;
+	if (!wanted) {
+		const offered = rt.tools ?? [];
+		rt.tools = undefined;
+		rt.allTools = false;
+		for (const tool of await Promise.all(offered)) await tool.dispose();
+		return;
+	}
+	const all = attended(rt);
+	if (rt.tools) {
+		// an app that joined since: the rest of them
+		if (all && !rt.allTools) {
+			rt.allTools = true;
+			rt.tools.push(rememberTool($), ...agentFileTools($));
+		}
+		return;
+	}
+	// kept as promises, so that a second look while they are being made does not make them again
+	rt.allTools = all;
+	rt.tools = [
+		$.tool.register({
+			name: "memory_search",
+			description: MEMORY_TOOLS.memory_search.description,
+			inputSchema: MEMORY_TOOLS.memory_search.inputSchema,
+		}),
+		$.tool.register({
+			name: "memory_read",
+			description: MEMORY_TOOLS.memory_read.description,
+			inputSchema: MEMORY_TOOLS.memory_read.inputSchema,
+		}),
+		...(all ? [rememberTool($)] : []),
+		$.tool.register({
+			name: "memory_project",
+			description: MEMORY_TOOLS.memory_project.description,
+			inputSchema: MEMORY_TOOLS.memory_project.inputSchema,
+		}),
+		$.tool.register({
+			name: "memory_timeline",
+			description: MEMORY_TOOLS.memory_timeline.description,
+			inputSchema: MEMORY_TOOLS.memory_timeline.inputSchema,
+		}),
+		...(all ? agentFileTools($) : []),
 	];
 	await Promise.all(rt.tools);
 }
@@ -108,7 +135,8 @@ async function actsFor($: Api, rt: Runtime): Promise<Acts | string> {
 			if (!rt.server.has(localId) && (await sync($, rt)) !== "ok") return AWAY;
 		}
 		const project = await approvedProject($, rt, localId);
-		if (project)
+		// where nobody is at the prompt and no app draws the session, only a Yes gives Claude anything to read
+		if (project && (attended(rt) || project.answer === "yes"))
 			return {
 				localId,
 				name: visibleText(project.name),
@@ -228,6 +256,15 @@ export async function callTool(
 		// the days a person here means are those of this computer's clock
 		if (name === "memory_timeline")
 			args.zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+		// a short number counts within a project: this folder's, unless another is named
+		if (
+			name === "memory_read" &&
+			args.project === undefined &&
+			String(args.address).startsWith("#")
+		) {
+			const own = await projectOf($, rt, localId);
+			if (own) args.project = own;
+		}
 		if (name === "memory_remember") {
 			if (secret) return SECRET;
 			const { text, quote, replaces, kind } = args as Record<

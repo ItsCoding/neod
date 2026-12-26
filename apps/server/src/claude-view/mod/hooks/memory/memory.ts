@@ -28,6 +28,10 @@ export interface MemoryNoteInput {
 	agent?: string;
 	first?: string;
 	last?: string;
+	replaces?: string[];
+	/** Of a decision: the developer's own sentence, and the row it stands in. */
+	quote?: string;
+	quoteRow?: string;
 }
 
 export interface MemorySummaryInput {

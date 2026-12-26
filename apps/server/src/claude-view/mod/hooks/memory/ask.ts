@@ -3,6 +3,7 @@
 
 import { ran, spent, stepped } from "./activity.js";
 import { counted, counting, SAYS, SWITCH, saidCounts } from "./counts.js";
+import { hintFor } from "./file-hint.js";
 import {
 	floorOf,
 	loadPlaces,
@@ -18,9 +19,10 @@ import {
 	agentEnded,
 	cancelPause,
 	compacted,
+	noteBeforeCompaction,
 	noteDue,
+	retryLater,
 	sessionEnded,
-	summaryLater,
 	turnEnded,
 	turnStarted,
 } from "./notes.js";
@@ -32,6 +34,7 @@ import {
 	newRuntime,
 	REFUSED,
 	type Runtime,
+	seeApp,
 	send,
 	sync,
 	workedIn,
@@ -55,7 +58,7 @@ import {
 	stopped,
 	updateProjects,
 } from "./state.js";
-import { startContext } from "./summary.js";
+import { askAhead, startContext, tellRow } from "./summary.js";
 import { callTool, offerTools, rememberCommand } from "./tools.js";
 
 const SEND_AFTER_TURN_MS = 2_000;
@@ -620,11 +623,19 @@ function noteAfterSending($: Api, rt: Runtime): void {
 	};
 }
 
+function pause($: Api, ms: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		$.clock.after(ms, resolve);
+	});
+}
+
+/** `heard`: called once the session has what neod says for its folder, or will not have it. */
 async function boot(
 	$: Api,
 	rt: Runtime,
 	interactive: boolean,
 	tries = 0,
+	heard: () => void = () => {},
 ): Promise<void> {
 	try {
 		rt.interactive = interactive;
@@ -635,11 +646,17 @@ async function boot(
 			$.clock.after(tries < 12 ? 5_000 : 60_000, () => {
 				void boot($, rt, interactive, tries + 1);
 			});
-			return;
+			return heard();
 		}
 		// where nobody can answer no folder is newly recorded, and nothing is asked
 		const localId = await record($, rt, interactive);
 		rt.booted = true;
+		if (localId && !interactive) {
+			// what neod says for the folder, and the tools, before anything else is sent
+			await sync($, rt);
+			await offerTools($, rt);
+		}
+		heard();
 		if (!localId || !interactive) return await send($, rt);
 		// the summary of a session that was not written when it ended is written now
 		rt.noting.atStart = true;
@@ -654,7 +671,61 @@ async function boot(
 		await offerTools($, rt);
 	} catch {
 		// never anything Claude Code would notice
+		heard();
 	}
+}
+
+/** The whole wait for neod where nobody is at the prompt: at the session's start and at its first prompt together. */
+const UNATTENDED_MS = 2_000;
+/** How often it is looked whether Claude Code has said which data rules apply. */
+const LOOK_MS = 100;
+
+/** Whether this computer holds a Yes for the folder the session starts in, by what it has written down. */
+async function holdsYes($: Api): Promise<boolean> {
+	const identity = await identify($);
+	const here = new Set(identity.roots.map(normalPath));
+	return Object.values(await loadProjects($)).some(
+		(project) =>
+			project.answer === "yes" &&
+			(project.key === identity.key ||
+				project.roots.some((root) => here.has(normalPath(root)))),
+	);
+}
+
+/** Until Claude Code has said which data rules apply nothing is sent, so that is waited for first. */
+async function bootUnattended(
+	$: Api,
+	rt: Runtime,
+	inTime: () => boolean,
+): Promise<void> {
+	// only for what is still to be said: every other reason to send nothing stands
+	while (inTime() && (await $.session.info()).dataRules === undefined)
+		await pause($, LOOK_MS);
+	await new Promise<void>((resolve) => {
+		void boot($, rt, false, 0, resolve);
+	});
+}
+
+/**
+ * A session nobody sits at has its prompt at once: neod is heard while the session starts, or the session goes on without
+ * memory.
+ */
+async function startUnattended($: Api, rt: Runtime): Promise<void> {
+	// nothing is given without a Yes: where this computer holds none for the folder, there is nothing to wait for
+	if (!(await holdsYes($).catch(() => true))) {
+		rt.waitLeft = 0;
+		void boot($, rt, false);
+		return;
+	}
+	const from = await $.clock.now();
+	let waiting = true;
+	const booted = bootUnattended($, rt, () => waiting);
+	await atMost($, booted, UNATTENDED_MS);
+	waiting = false;
+	rt.waitLeft = Math.max(0, UNATTENDED_MS - ((await $.clock.now()) - from));
+	// no wait left: what neod answers from now on is asked for then, and given at the first prompt if it is there
+	if (rt.waitLeft === 0)
+		void booted.then(() => askAhead($, rt)).catch(() => {});
 }
 
 async function askAgain($: Api, rt: Runtime): Promise<string> {
@@ -713,7 +784,11 @@ export function registerMemory(on: On, options: unknown): void {
 						argumentHint: "<what to remember>",
 						immediate: true,
 					});
-					void boot($, rt, e.isInteractive === true && e.surface !== null);
+					const person = e.isInteractive === true && e.surface !== null;
+					// an app may draw a session no person is at a terminal of
+					if (!person) await seeApp($, rt);
+					if (person || rt.app) void boot($, rt, person);
+					else await startUnattended($, rt);
 				}
 			} catch {
 				// an engine without one of these: no memory, no error
@@ -776,28 +851,30 @@ export function registerMemory(on: On, options: unknown): void {
 		{ trigger: /(?:)/ },
 		async ($, e: { trigger?: string; agentId?: string }, next) => {
 			cancelPause(rt);
-			const result = (await next(e)) as { skip?: unknown } | undefined;
+			const wanted =
+				rt.booted && e.agentId === undefined && e.trigger !== "precompute";
+			// what is not noted yet is noted beside the compaction, never before it
+			const before = wanted ? noteBeforeCompaction($, rt) : undefined;
 			try {
-				if (
-					rt.booted &&
-					e.agentId === undefined &&
-					e.trigger !== "precompute" &&
-					result?.skip === undefined
-				) {
-					let waiting = true;
-					await atMost(
-						$,
-						compacted($, rt, () => waiting),
-						COMPACT_MS,
-					);
-					waiting = false;
+				const result = (await next(e)) as { skip?: unknown } | undefined;
+				try {
+					if (before && result?.skip === undefined) {
+						let waiting = true;
+						await atMost(
+							$,
+							compacted($, rt, () => waiting, before),
+							COMPACT_MS,
+						);
+						waiting = false;
+					}
+				} catch {
+					// the compaction is Claude Code's: it is never refused or changed here
 				}
-				// never before a compaction; a pause after it is a pause again
-				if (rt.booted && rt.turn === undefined) summaryLater($, rt);
-			} catch {
-				// the compaction is Claude Code's: it is never refused or changed here
+				return result;
+			} finally {
+				// a pause after it is a pause again, after one that was broken off too
+				if (rt.booted && rt.turn === undefined) retryLater($, rt);
 			}
-			return result;
 		},
 	);
 
@@ -827,9 +904,10 @@ export function registerMemory(on: On, options: unknown): void {
 					rt.typedAt = await $.clock.now();
 				}
 				await offerTools($, rt);
-				const context = e.command ? "" : await startContext($, rt);
-				if (context)
-					prompt = { ...e, context: [...(e.context ?? []), context] };
+				const told = e.command ? undefined : await startContext($, rt);
+				// a row a person can open; where this Claude Code takes none, beside the prompt
+				if (told && !(await tellRow($, told.line, told.text)))
+					prompt = { ...e, context: [...(e.context ?? []), told.text] };
 			} catch {
 				// the prompt goes through as it is
 			}
@@ -850,6 +928,33 @@ export function registerMemory(on: On, options: unknown): void {
 		}
 		return result;
 	});
+	// beside a file Claude opens that has notes, their numbers and titles
+	on(
+		"tool.call",
+		{ tool: "Read" },
+		async ($, e: { file_path?: unknown; agentId?: string }, next) => {
+			const result = (await next(e)) as
+				| { deny?: unknown; isError?: unknown; context?: readonly string[] }
+				| undefined;
+			try {
+				if (
+					rt.booted &&
+					result &&
+					result.deny === undefined &&
+					!result.isError &&
+					typeof e.file_path === "string"
+				) {
+					const hint = await hintFor($, rt, e.file_path, e.agentId);
+					if (hint)
+						return { ...result, context: [...(result.context ?? []), hint] };
+				}
+			} catch {
+				// the file is read as it is
+			}
+			return result;
+		},
+	);
+
 	on("tool.call", { tool: "Bash" }, async ($, e, next) => {
 		const result = await next(e);
 		try {

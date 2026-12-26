@@ -360,6 +360,35 @@ function around(all: Sentence[], at: number): string {
 	return text(from, to);
 }
 
+/** A whole sentence somebody typed that may be kept as their own words. */
+const SENTENCE_MAX = 300;
+/** A sentence that takes back the one before it. A "no" counts only where it stands for itself. */
+const TAKEN_BACK =
+	/^[^\p{L}]*(?:(?:oh|ah|wait|actually|eh|ach|äh|hm+)[,.!]? )*(?:(?:no|nope|nein|not)(?= ?(?:[,.!;—–-]|$))|scratch (?:that|this)|forget (?:that|this|it|about it)|never ?mind|disregard (?:that|this)|ignore (?:that|this)|strike (?:that|this)|i take (?:that|it|this) back|(?:just )?kidding|on second thoughts?|(?:lieber )?doch nicht|vergiss (?:das|es)|streich das|(?:das )?war (?:nur )?(?:ein )?(?:scherz|spaß|witz)|kommando zurück)(?![\p{L}])/iu;
+
+/**
+ * The sentence of what a person typed of `source` in which `quote` stands, as typed, or null: then nothing is kept as
+ * theirs. The quote has 12 to 300 characters; its sentence has at most 300, asks nothing and means what it says where it
+ * stands. Whether `source` is a person's message at all is the caller's to know.
+ */
+export function typedSentence(quote: string, source: string): string | null {
+	const wanted = plain(quote);
+	const length = [...wanted].length;
+	if (length < QUOTE_MIN || length > SENTENCE_MAX) return null;
+	const all = sentencesIn(typedPart(source));
+	for (const [at, { text }] of all.entries()) {
+		const sentence = text.replace(MARKER, "");
+		const line = plain(sentence);
+		if (placesOf(wanted, line).length === 0) continue;
+		if ([...sentence].length > SENTENCE_MAX || asks(line)) continue;
+		if (turnedAround(all, at)) continue;
+		if (TAKEN_BACK.test(plain(all[at + 1]?.text.replace(MARKER, "") ?? "")))
+			continue;
+		return sentence;
+	}
+	return null;
+}
+
 export interface Said {
 	/** The sentence the fact rests on, as typed. */
 	sentence: string;

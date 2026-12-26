@@ -84,6 +84,10 @@ describe("the embedded bundle", () => {
 				"e5f8e2f742e0d3cf581bbd7d955a2192cd2d1a14f64f42918ff2d7218b1d2dfe",
 			"1.14.1":
 				"50480ca701303663bfe1e01d01bf8ecc84b77bbdf8d8a38f7960933dee207399",
+			"1.15.0":
+				"3aee059f5800bf6eab4bc60163396c6b0eea7abb19e51055d35aa8be80daeb0a",
+			"1.16.0":
+				"b5fd25bba411ba87805729215bee60b66a99720699f748f6e94d7b4efa9718da",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -105,6 +109,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/ask.ts", 0o644],
 			["neo/hooks/memory/claude-mem.ts", 0o644],
 			["neo/hooks/memory/counts.ts", 0o644],
+			["neo/hooks/memory/file-hint.ts", 0o644],
 			["neo/hooks/memory/folders.ts", 0o644],
 			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
@@ -123,6 +128,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/memory-rows.ts", 0o644],
 			["neo/hooks/memory/memory-secrets.ts", 0o644],
 			["neo/hooks/memory/memory-shell.ts", 0o644],
+			["neo/hooks/memory/memory-told.ts", 0o644],
 			["neo/hooks/memory/memory-tools.ts", 0o644],
 			["neo/hooks/memory/memory-values.ts", 0o644],
 			["neo/hooks/memory/question.ts", 0o644],
@@ -193,8 +199,8 @@ describe("the embedded bundle", () => {
 		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
-	it("is version 1.14.1 and carries the mod from its one source, the hooks beside the module", () => {
-		expect(BUNDLE.version).toBe("1.14.1");
+	it("is version 1.16.0 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.16.0");
 		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
 		expect(mod?.content).toBe(
 			readFileSync(

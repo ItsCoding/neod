@@ -10,6 +10,7 @@ import {
 	newImporting,
 } from "./claude-mem.js";
 import { batchCounts, countBatches, counting, heardCounts } from "./counts.js";
+import type { Hints } from "./file-hint.js";
 import { floorOf, loadPlaces, lookAtPlaces, type Places } from "./folders.js";
 import { createGate, cutSecrets, type Scope } from "./gate.js";
 import type {
@@ -29,8 +30,14 @@ import type {
 	RowsRequest,
 } from "./memory.js";
 import { prepareRow, splitRow, tildePath, titleOf } from "./memory-rows.js";
+import type { ToldDecision } from "./memory-told.js";
 import { valueCutter } from "./memory-values.js";
-import { pauseBegins, pauseEnds, waitingStatus } from "./note-status.js";
+import {
+	noteLeft,
+	pauseBegins,
+	pauseEnds,
+	waitingStatus,
+} from "./note-status.js";
 import {
 	changeNotes,
 	claimNoter,
@@ -47,6 +54,7 @@ import {
 	partsOf,
 	readMark,
 	readNotes,
+	type StoredNote,
 	type StoredNotes,
 	switchedOn,
 	uncovered,
@@ -92,6 +100,7 @@ import {
 	updateProjects,
 	type Went,
 } from "./state.js";
+import type { Told } from "./summary.js";
 
 const ROWS_MAX = 500;
 /** Below neod's 2 MiB, with room for the rest of the request. */
@@ -115,9 +124,21 @@ export interface Runtime {
 	started: number;
 	running: boolean;
 	again: boolean;
+	/** Settles when the sending that runs now is over. */
+	flushed?: Promise<void>;
 	failures: number;
-	/** Whether somebody reads what Claude Code says in this session. */
+	/** Whether a person is at the prompt: only then is anything asked, recorded or noted. */
 	interactive: boolean;
+	/** An app draws the session (the desktop app, say), whoever is or is not at a prompt of a terminal. */
+	app: boolean;
+	/** Without either: what the session's start left of the wait for neod, in ms. */
+	waitLeft: number;
+	/** What neod said after the start had given up waiting, for the first prompt. */
+	ahead?: { localId: string; told: Told; at: number };
+	/** How many file lines each loop has had, by the subagent's id ("" for the main one). */
+	fileLines: Map<string, number>;
+	/** By folder, what neod last said the developer decided. */
+	decided: Map<string, ToldDecision[]>;
 	/** This neod has no timeline yet: nothing more of it is sent by this process. */
 	activityMissing?: boolean;
 	/** The session's estimated cost as last read (`spent`). */
@@ -150,6 +171,8 @@ export interface Runtime {
 	project?: { localId: string; id: string };
 	/** The memory tools while they are on the session's list. */
 	tools?: Promise<{ dispose: () => Promise<void> }>[];
+	/** Whether they are all of them, or those that read alone. */
+	allTools?: boolean;
 	/** Where the files of secrets of other places are (their paths, never what they hold), and when that was looked up. */
 	near: Map<string, { at: number; tree: Promise<Tree> }>;
 	/** Where things are in large projects. */
@@ -163,6 +186,8 @@ export interface Runtime {
 	/** neod was asked once more for a folder of the import. */
 	asked?: boolean;
 	timer?: { cancel: () => void };
+	/** The notes of files, for what goes beside one that Claude reads. */
+	hints?: Hints;
 }
 
 export const newRuntime = (config: Config): Runtime => ({
@@ -174,6 +199,10 @@ export const newRuntime = (config: Config): Runtime => ({
 	failures: 0,
 	refused: false,
 	interactive: false,
+	app: false,
+	waitLeft: 0,
+	fileLines: new Map(),
+	decided: new Map(),
 	holdUntil: 0,
 	asking: false,
 	booted: false,
@@ -785,8 +814,11 @@ async function heardNotes(
 	$: Api,
 	rt: Runtime,
 	forMs: number | null,
+	takes: { replaces?: boolean; quotes?: boolean } = {},
 ): Promise<void> {
 	rt.noting.on = forMs !== null;
+	rt.noting.replaces = forMs !== null && takes.replaces === true;
+	rt.noting.quotes = forMs !== null && takes.quotes === true;
 	if (forMs !== null)
 		return switchedOn(rt.noting, (await $.clock.now()) - forMs);
 	forgetRows(rt.noting);
@@ -841,6 +873,10 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 		$,
 		rt,
 		runningNotes === true && typeof notesFor === "number" ? notesFor : null,
+		{
+			replaces: reply.data.noteFields === 2,
+			quotes: reply.data.noteQuotes === true,
+		},
 	);
 	const answersIn = (value: unknown): HelloProject[] =>
 		(Array.isArray(value) ? value : [])
@@ -1308,6 +1344,34 @@ export async function approvedFolder(
 	return localId;
 }
 
+/** Somebody may read along: a person at the prompt, or an app that draws the session. */
+export const attended = (rt: Runtime): boolean => rt.interactive || rt.app;
+
+/** Looks whether an app draws the session by now: one may join after the start. */
+export async function seeApp($: Api, rt: Runtime): Promise<void> {
+	if (attended(rt)) return;
+	try {
+		rt.app = (await $.session.surfaces()).some((each) => each !== "terminal");
+	} catch {
+		// a Claude Code that cannot say: none
+	}
+}
+
+/**
+ * `approvedFolder` for what Claude is given: text of the project and tools that read it. Where nobody is at the prompt and
+ * no app draws the session, only a Yes gives any.
+ */
+export async function tellableFolder(
+	$: Api,
+	rt: Runtime,
+): Promise<string | undefined> {
+	const localId = await approvedFolder($, rt);
+	if (!localId || attended(rt)) return localId;
+	return (await loadProjects($))[localId]?.answer === "yes"
+		? localId
+		: undefined;
+}
+
 /** Where the session works now, and the project that is. */
 export interface Worked {
 	/** Undefined: nobody was asked about that folder. */
@@ -1765,6 +1829,32 @@ async function readOwn($: Api, rt: Runtime): Promise<void> {
 					() => {},
 				);
 	}
+}
+
+/** Where this session's transcripts in the folder it works in end now, by the key of each file's cursor. */
+export async function ownEnds(
+	$: Api,
+	rt: Runtime,
+): Promise<[string, number][]> {
+	const open = await approvedFolder($, rt);
+	const project = open ? (await loadProjects($))[open] : undefined;
+	if (!project) return [];
+	const session = await $.session.id();
+	return (await filesOf($, project, session))
+		.filter((file) => file.current)
+		.map((file) => [cursorKey(project.localId, file.path), file.size]);
+}
+
+/** Whether neod has them up to there: a sending may have left them, to another session or to later. */
+export async function sentTo(
+	$: Api,
+	ends: readonly [string, number][],
+): Promise<boolean> {
+	for (const [key, end] of ends) {
+		const cursor = (await $.store.get(key)) as Cursor | undefined;
+		if ((cursor?.at ?? 0) < end) return false;
+	}
+	return true;
 }
 
 /** Whether neod has rows of this session in a project that no note was looked for in yet. */
@@ -2293,7 +2383,13 @@ const NOTES_PER_REQUEST = 20;
 /** A session that wrote nothing for this long is taken to be over. */
 const NOTES_OVER_MS = 600_000;
 
-const noteInput = (note: MemoryNoteInput): MemoryNoteInput => ({
+/** Which of the later fields of a note neod takes; a request with a field it does not know is refused. */
+interface Takes {
+	replaces: boolean;
+	quotes: boolean;
+}
+
+const noteInput = (note: MemoryNoteInput, takes: Takes): MemoryNoteInput => ({
 	id: note.id,
 	at: note.at,
 	kind: note.kind,
@@ -2303,6 +2399,10 @@ const noteInput = (note: MemoryNoteInput): MemoryNoteInput => ({
 	...(note.agent ? { agent: note.agent } : {}),
 	...(note.first ? { first: note.first } : {}),
 	...(note.last ? { last: note.last } : {}),
+	...(takes.replaces && note.replaces ? { replaces: note.replaces } : {}),
+	...(takes.quotes && note.quote && note.quoteRow
+		? { quote: note.quote, quoteRow: note.quoteRow }
+		: {}),
 });
 
 const notesRequest = (
@@ -2310,12 +2410,15 @@ const notesRequest = (
 	yesAt: number | undefined,
 	notes: MemoryNoteInput[],
 	summary: MemorySummaryInput | undefined,
+	takes: Takes,
 ): NotesRequest => ({
 	v: 1,
 	localId: entry.localId,
 	session: entry.session,
 	...(yesAt === undefined ? {} : { yesAt }),
-	...(notes.length > 0 ? { notes: notes.map(noteInput) } : {}),
+	...(notes.length > 0
+		? { notes: notes.map((note) => noteInput(note, takes)) }
+		: {}),
 	...(summary
 		? {
 				summary: {
@@ -2329,6 +2432,20 @@ const notesRequest = (
 			}
 		: {}),
 });
+
+/** The short numbers neod gave the notes of a delivery, by their ids. */
+const shortNumbers = (given: unknown) =>
+	new Map(
+		(Array.isArray(given) ? given : []).flatMap((entry): [string, number][] => {
+			const { id, number } = (entry ?? {}) as Record<string, unknown>;
+			return typeof id === "string" &&
+				typeof number === "number" &&
+				Number.isSafeInteger(number) &&
+				number > 0
+				? [[id, number]]
+				: [];
+		}),
+	);
 
 /**
  * One session's waiting notes and summary, in order, after its rows. What neod confirmed is marked; the entry goes once
@@ -2356,7 +2473,11 @@ async function sendNotesOf(
 	}
 	const grant = grantOf(project, rt.server.get(entry.localId), now);
 	if (grant?.store !== "keep") return "ok";
-	const waiting = entry.notes.filter((note) => !note.sent);
+	// what neod has not had is kept whole
+	const waiting = entry.notes.filter(
+		(note): note is StoredNote & MemoryNoteInput =>
+			!note.sent && note.title !== undefined,
+	);
 	let summary = entry.summary?.sent ? undefined : entry.summary;
 	for (let from = 0; from < waiting.length || summary; ) {
 		const notes = waiting.slice(from, from + NOTES_PER_REQUEST);
@@ -2367,6 +2488,7 @@ async function sendNotesOf(
 			grant.yesAt,
 			notes,
 			last ? summary : undefined,
+			rt.noting,
 		);
 		const reply = await post($, rt, "notes", request);
 		// neod has no rows of this session yet: they go first, the notes next time
@@ -2384,6 +2506,14 @@ async function sendNotesOf(
 			else await $.store.delete(key);
 			return "ok";
 		}
+		if (typeof data.refused === "number" && data.refused > 0)
+			await noteLeft($, [
+				{
+					localId: entry.localId,
+					what: notes.length > 0 ? "note" : "summary",
+					why: "neod",
+				},
+			]);
 		const sent = new Set(notes.map((note) => note.id));
 		const summaryId = request.summary?.id;
 		await changeNotes($, entry.localId, entry.session, (stored) => {
@@ -2395,8 +2525,19 @@ async function sendNotesOf(
 				delete stored.asks;
 				return;
 			}
-			for (const note of stored.notes) if (sent.has(note.id)) note.sent = true;
-			if (stored.summary && stored.summary.id === summaryId)
+			const numbers = shortNumbers(data.numbers);
+			for (const note of stored.notes)
+				if (sent.has(note.id)) {
+					note.sent = true;
+					const number = numbers.get(note.id);
+					if (number) note.number = number;
+				}
+			// one that changed while this was on its way goes again, under the same id
+			if (
+				stored.summary &&
+				stored.summary.id === summaryId &&
+				stored.summary.at === request.summary?.at
+			)
 				stored.summary.sent = true;
 		});
 		if (data.gone === true) return "ok";
@@ -2526,6 +2667,10 @@ export async function send($: Api, rt: Runtime): Promise<void> {
 		return;
 	}
 	rt.running = true;
+	let over = () => {};
+	rt.flushed = new Promise<void>((resolve) => {
+		over = resolve;
+	});
 	try {
 		do {
 			rt.again = false;
@@ -2537,8 +2682,15 @@ export async function send($: Api, rt: Runtime): Promise<void> {
 		// never anything Claude Code would notice
 	} finally {
 		rt.running = false;
+		over();
 	}
 	rt.noting.sent?.();
+}
+
+/** Sends, and waits until what there is to send now has gone or could not. */
+export async function sendAll($: Api, rt: Runtime): Promise<void> {
+	await send($, rt);
+	await rt.flushed;
 }
 
 /** Sends after a pause, not before neod wants to be asked again; a new call replaces the one that waits. */

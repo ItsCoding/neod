@@ -70,6 +70,8 @@ export interface Api {
 			transcriptPath: string;
 			dataRules?: readonly string[];
 		}>;
+		/** Where the session draws: `terminal` and the apps that joined; empty in a plain `-p` run. */
+		surfaces: () => Promise<readonly string[]>;
 		id: () => Promise<string>;
 		root: () => Promise<string>;
 		/** Where the session works now: a `cd` moves it. */
@@ -83,7 +85,12 @@ export interface Api {
 		}>;
 		identity: () => Promise<{ accountId?: string }>;
 		append: (row: {
-			message: { type: "user"; content: { type: "text"; text: string }[] };
+			message: {
+				type: "user";
+				/** A row a person can open. Claude Code takes a name only as a literal written in the call. */
+				name?: `neo.${string}`;
+				content: { type: "text"; text: string }[];
+			};
 		}) => Promise<unknown>;
 	};
 	model: {

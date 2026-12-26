@@ -39,6 +39,7 @@ export const SHARED_COPIES = [
 	"memory-rows.ts",
 	"memory-secrets.ts",
 	"memory-shell.ts",
+	"memory-told.ts",
 	"memory-tools.ts",
 	"memory-values.ts",
 ] as const;
@@ -49,6 +50,7 @@ const MEMORY_FILES = [
 	"ask.ts",
 	"claude-mem.ts",
 	"counts.ts",
+	"file-hint.ts",
 	"folders.ts",
 	"gate.ts",
 	"memory.ts",

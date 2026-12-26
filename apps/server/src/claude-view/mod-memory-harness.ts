@@ -94,6 +94,8 @@ export class Neod {
 	/** What `summary` tells an approved folder, and the running notes of it. */
 	summary = "";
 	recent = "";
+	/** The one block of a start and its parts, as a neod with running notes says them; undefined: a neod without it. */
+	form: Record<string, unknown> | undefined;
 	/** The facts `summary` says are this computer's own. */
 	own = "";
 	/** neod's project of a folder, where it is not "p-garden". */
@@ -102,6 +104,10 @@ export class Neod {
 	deleted = new Set<string>();
 	/** This computer is to write running notes: `hello` says so and `notes` takes them. */
 	notes = false;
+	/** `hello` says that a note may name the notes it takes the place of; undefined: a neod that does not take that. */
+	noteFields: 2 | undefined = 2;
+	/** `hello` says that a note may carry the developer's own words; undefined: a neod that does not take them. */
+	noteQuotes: true | undefined = true;
 	/** What arrived at `note-status`. */
 	noteStatus: NoteStatusRequest[] = [];
 	/** How long ago they were switched on: long ago, unless a test says otherwise. */
@@ -111,10 +117,14 @@ export class Neod {
 	keptNotes = new Map<string, unknown>();
 	/** What `notes` answers instead of keeping: a reply, or a status. */
 	notesReply: Record<string, unknown> | number | undefined;
+	/** Runs while a note delivery is on its way. */
+	onNotes: (() => void) | undefined;
 	/** What `remember` answers. */
 	outcome: "added" | "known" | "contradiction" | "secret" | "deleted" = "added";
 	/** A `summary` is not answered until the test says so. */
 	slow: Promise<void> | undefined;
+	/** A `hello` is not answered until the test says so. */
+	helloHeld: Promise<void> | undefined;
 	/** The next reply is lost after the request was taken; a path: the next one of that path. */
 	lose: boolean | "counts" = false;
 	/** The switch "count folders answered No"; off, as on a neod that does not know it. */
@@ -272,6 +282,7 @@ export class Neod {
 				this.refused.push(`${path}: ${parsed.error?.message}`);
 				return { status: 400, ok: false, text: "" };
 			}
+			if (path === "hello") await this.helloHeld;
 			if (path === "notes" && typeof this.notesReply === "number")
 				return { status: this.notesReply, ok: false, text: "" };
 			const taken = await this.take(path as string, parsed.data);
@@ -307,6 +318,12 @@ export class Neod {
 			return {
 				...(this.countNo ? { countNo: true } : {}),
 				...(this.notes ? { runningNotes: true, notesFor: this.notesFor } : {}),
+				...(this.notes && this.noteFields
+					? { noteFields: this.noteFields }
+					: {}),
+				...(this.notes && this.noteQuotes
+					? { noteQuotes: this.noteQuotes }
+					: {}),
 				...(this.claudeMem ? { claudeMem: this.claudeMem } : {}),
 				...(this.showNames ? { claudeMemNames: true } : {}),
 				projects: named.map((localId) => this.view(localId)),
@@ -316,6 +333,7 @@ export class Neod {
 		if (path === "notes") {
 			const sent = data as NotesRequest;
 			this.noted.push(sent);
+			this.onNotes?.();
 			if (typeof this.notesReply === "object") return this.notesReply;
 			const held = this.holding(sent.localId);
 			if (held) return held;
@@ -334,7 +352,16 @@ export class Neod {
 					this.keptNotes.set(item.id, item);
 					stored++;
 				}
-			return { stored, known, refused: 0 };
+			const numbers = (sent.notes ?? []).map((note) => ({
+				id: note.id,
+				number: [...this.keptNotes.keys()].indexOf(note.id) + 1,
+			}));
+			return {
+				stored,
+				known,
+				refused: 0,
+				...(numbers.length > 0 ? { numbers } : {}),
+			};
 		}
 		if (path === "import") {
 			const sent = data as ClaudeMemImportRequest;
@@ -405,6 +432,7 @@ export class Neod {
 							answer,
 							...(this.recent ? { notes: this.recent } : {}),
 							...(this.own ? { own: this.own } : {}),
+							...(this.form ? { form: this.form } : {}),
 							...(gone.length > 0 ? { gone } : {}),
 						}
 					: { text: "" };
@@ -482,6 +510,8 @@ export interface Computer {
 	/** Where Claude Code keeps the transcripts of the folder it was started in. */
 	dir: string;
 	interactive: boolean;
+	/** The apps that draw the session, besides the terminal. */
+	surfaces: string[];
 	draft: string;
 	/** What the owner picks, one per dialog; none left: the dialog stays open. */
 	replies: Reply[];
@@ -517,8 +547,25 @@ export interface Computer {
 	modelCalls: ModelCall[];
 	model: (call: ModelCall) => unknown;
 	/** The rows `$.session.append` added. */
-	appended: { message: { type: string; content: { text: string }[] } }[];
+	appended: {
+		message: { type: string; name?: string; content: { text: string }[] };
+	}[];
+	/** An older Claude Code: `append` takes no name. */
+	refusesNames: boolean;
+	/** A hook of another plugin or of a policy that refuses every row added. */
+	deniesRows: boolean;
 }
+
+/** The blocks neod had Claude given, without the line a person sees above each. */
+export const given = (pc: Computer) =>
+	pc.appended.map(
+		(a) => a.message.content.at(a.message.name ? 1 : 0)?.text ?? "",
+	);
+/** The lines the terminal shows of them. */
+export const rowLines = (pc: Computer) =>
+	pc.appended.flatMap((a) =>
+		a.message.name ? [a.message.content[0]?.text ?? ""] : [],
+	);
 
 export interface ModelCall {
 	model: string;
@@ -551,18 +598,28 @@ export const failedWith = (status: number | null) => ({
 	usage: USAGE,
 });
 
-/** A note or a summary, by what the call asks for. */
+const SESSION_SO_FAR = {
+	asked: "Page the list",
+	done: "Paged it",
+	learned: "",
+	next: "",
+};
+/** A turn's notes and state, or a summary, by what the call asks for. */
 const usual = (call: ModelCall) =>
 	answered(
-		"worth" in call.schema.properties
+		"notes" in call.schema.properties
 			? {
-					worth: true,
-					kind: "change",
-					title: "Paged the list",
-					text: "The list is paged now.",
-					files: [],
+					notes: [
+						{
+							kind: "change",
+							title: "Paged the list",
+							text: "The list is paged now.",
+							files: [],
+						},
+					],
+					session: SESSION_SO_FAR,
 				}
-			: { asked: "Page the list", done: "Paged it", learned: "", next: "" },
+			: SESSION_SO_FAR,
 	);
 
 export function computer(): Computer {
@@ -578,6 +635,7 @@ export function computer(): Computer {
 		root: ROOT,
 		dir: DIR,
 		interactive: true,
+		surfaces: [],
 		draft: "",
 		replies: [],
 		asked: [],
@@ -598,6 +656,8 @@ export function computer(): Computer {
 		modelCalls: [],
 		model: usual,
 		appended: [],
+		refusesNames: false,
+		deniesRows: false,
 	};
 }
 
@@ -785,6 +845,8 @@ export function claudeCode(
 				transcriptPath: `${pc.dir}/${session}.jsonl`,
 				dataRules: pc.dataRules,
 			}),
+			surfaces: async () =>
+				pc.interactive ? ["terminal", ...pc.surfaces] : [...pc.surfaces],
 			id: async () => session,
 			root: async () => pc.root,
 			cwd: async () => pc.cwd ?? pc.root,
@@ -798,6 +860,10 @@ export function claudeCode(
 				return text.replaceAll("ENGINE-ONLY-SECRET", "[REDACTED]");
 			},
 			append: async (args: Computer["appended"][number]) => {
+				if (pc.refusesNames && args.message.name !== undefined)
+					throw new Error("append: unknown field name");
+				// another plugin, or a policy, refuses the row: the call answers, it does not throw
+				if (pc.deniesRows) return { deny: "not here" };
 				pc.appended.push(args);
 				return { isAppended: true };
 			},
@@ -930,7 +996,7 @@ export function claudeCode(
 			if (!pc.bare && !holdsFile) write(pc, `${pc.root}/notes.txt`, "n");
 			await emit("session.start", {
 				cwd: pc.root,
-				surface: pc.interactive ? "terminal" : null,
+				surface: pc.interactive ? "terminal" : (pc.surfaces[0] ?? null),
 				isInteractive: pc.interactive,
 			});
 			await settle();

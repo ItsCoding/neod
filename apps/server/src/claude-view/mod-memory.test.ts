@@ -7,6 +7,7 @@ import {
 	claudeCode,
 	computer,
 	DIR,
+	given,
 	HOME,
 	Neod,
 	OLDER,
@@ -2562,26 +2563,20 @@ describe("memory inside a session", () => {
 		expect(pc.commands).toContain("neo-remember");
 	});
 
-	it("the summary is attached once, as context", async () => {
-		const { neod, claude } = await answered();
+	it("the summary is given once, as a row a person can open", async () => {
+		const { pc, neod, claude } = await answered();
 		const first = await claude.prompt("what is in the shed?");
-		expect(first).toMatchObject({
-			text: "what is in the shed?",
-			context: [SUMMARY],
-		});
+		expect(first.text).toBe("what is in the shed?");
+		expect(first.context).toBeUndefined();
 		expect((await claude.prompt("and then?")).context).toBeUndefined();
+		expect(given(pc)).toEqual([SUMMARY]);
 		expect(after(neod, "summary")).toHaveLength(1);
-		// it is never a row: the transcript keeps it as a hook's context
-		expect(
-			prepareRow(
-				row("attachment", {
-					attachment: {
-						type: "hook_additional_context",
-						content: [SUMMARY],
-					},
-				}),
-			),
-		).toBeNull();
+		// it is never a row neod takes: not as the transcript keeps the row, nor as a hook's context
+		for (const attachment of [
+			{ type: "plugin_note", content: [SUMMARY] },
+			{ type: "hook_additional_context", content: [SUMMARY] },
+		])
+			expect(prepareRow(row("attachment", { attachment }))).toBeNull();
 	});
 
 	it("neod away: the prompt goes through unchanged", async () => {

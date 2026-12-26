@@ -7,6 +7,7 @@ import type {
 	MemoryRow,
 	MemorySummaryInput,
 } from "./memory.js";
+import { notedLine } from "./memory-note-clean.js";
 import { type Api, updateStored, type Went } from "./state.js";
 
 type Timer = { cancel: () => void };
@@ -20,10 +21,25 @@ export interface ReadTo {
 	session: string;
 }
 
+/** How a call for one buffer or entry has gone so far. */
+export interface Failing {
+	/** What was asked of: the first row, or how many notes. Tries are counted for the same one. */
+	head: string;
+	tries: number;
+	/** How often in a row a call gave nothing, whatever it was asked of. */
+	inRow: number;
+	/** Not before this. */
+	until: number;
+}
+
 /** What one Claude Code process knows of its running notes. */
 export interface Noting {
 	/** neod's last hello said that this computer writes notes. */
 	on: boolean;
+	/** It said too that a note may name the earlier ones it takes the place of. */
+	replaces: boolean;
+	/** neod takes the developer's own words with a decision. */
+	quotes: boolean;
 	/** Since when, by this computer's clock: nothing written before is noted or summarised. */
 	since: number;
 	/** Rows that neod has and no note yet, by project, session and subagent (`bufferKey`). */
@@ -50,7 +66,20 @@ export interface Noting {
 	turnAt?: number;
 	/** When the turn before ended. */
 	endAt?: number;
+	/** Up to when the running turn may be noted: set now and then during a long one. */
+	midAt?: number;
+	mid?: Timer;
+	/** How many rows of a buffer were given up, for newer ones or after too many tries, by its key. */
+	lost: Map<string, number>;
+	/** Buffers and entries whose call gave nothing, by their keys. */
+	failing: Map<string, Failing>;
+	/** Buffers a call took a part of a turn from: what follows of it is worth a call, however little it is. */
+	split: Set<string>;
+	/** Somebody asked for a note while one was being written. */
+	wanted: boolean;
 	calling: boolean;
+	/** Settles when the call of a note that is being made is over. */
+	call?: Promise<void>;
 	/** The model is not to be had in this session: no more calls. */
 	stopped: boolean;
 	pausedUntil: number;
@@ -59,7 +88,7 @@ export interface Noting {
 	 * What neod said at the start are this computer's own facts: given again after a compaction of the session that was
 	 * told them, while neod cannot be asked.
 	 */
-	facts?: { session: string; localId: string; own: string };
+	facts?: { session: string; localId: string; own: string; lines: string[] };
 	retry?: Timer;
 	pause?: Timer;
 	/** Whether the summary of an earlier session is still to be looked for. */
@@ -70,6 +99,8 @@ export interface Noting {
 
 export const newNoting = (): Noting => ({
 	on: false,
+	replaces: false,
+	quotes: false,
 	since: 0,
 	rows: new Map(),
 	due: new Set(),
@@ -80,6 +111,10 @@ export const newNoting = (): Noting => ({
 	read: new Map(),
 	from: new Map(),
 	skipped: [],
+	lost: new Map(),
+	failing: new Map(),
+	split: new Set(),
+	wanted: false,
 	running: false,
 	calling: false,
 	stopped: false,
@@ -100,8 +135,8 @@ export function partsOf(key: string) {
 	return { localId, session, lane };
 }
 
-/** The most rows of one buffer: older ones are passed over. */
-const ROWS_KEPT = 200;
+/** The most rows of one buffer: older ones are given up, and the next call is told how many. */
+const ROWS_KEPT = 1_000;
 
 const isSkipped = (noting: Noting, row: MemoryRow) =>
 	!row.lane &&
@@ -121,6 +156,8 @@ export function collect(
 	const have = noting.rows.get(key) ?? [];
 	for (const row of rows)
 		if (row.at >= since && !isSkipped(noting, row)) have.push(row);
+	const over = have.length - ROWS_KEPT;
+	if (over > 0) noting.lost.set(key, (noting.lost.get(key) ?? 0) + over);
 	if (have.length > 0) noting.rows.set(key, have.slice(-ROWS_KEPT));
 }
 
@@ -159,13 +196,20 @@ export const older = (noting: Noting, entry: StoredNotes): boolean =>
 /** Nothing of what is held in memory is written of any more. */
 export function forgetRows(noting: Noting): void {
 	noting.rows.clear();
+	noting.lost.clear();
+	noting.failing.clear();
+	noting.split.clear();
 	noting.due.clear();
 }
 
 /** Forgets what was read of a session, so that it is read again from where the store says. */
 function forgetRead(noting: Noting, session: string): void {
 	for (const key of noting.rows.keys())
-		if (partsOf(key).session === session) noting.rows.delete(key);
+		if (partsOf(key).session === session) {
+			noting.rows.delete(key);
+			noting.lost.delete(key);
+			noting.split.delete(key);
+		}
 	for (const [key, to] of noting.read)
 		if (to.session === session) noting.read.delete(key);
 }
@@ -418,7 +462,7 @@ export interface StoredNotes {
 	yesAt?: number;
 	/** When the newest note was written. */
 	at: number;
-	notes: (MemoryNoteInput & { sent?: true })[];
+	notes: StoredNote[];
 	/** `covers`: how many notes there were when it was written. */
 	summary?: MemorySummaryInput & { sent?: true; covers: number };
 	/** How many notes there were when a summary was last asked for and none could be kept. */
@@ -428,6 +472,65 @@ export interface StoredNotes {
 	ended?: true;
 	/** The owner deleted this conversation in neod: nothing more of it. */
 	gone?: true;
+}
+
+/** A note as the computer keeps it: of an older one that neod has, only what it is known by (`shortened`). */
+export type StoredNote = Omit<MemoryNoteInput, "title" | "text"> & {
+	title?: string;
+	text?: string;
+	sent?: true;
+	/** The short number neod gave it within the project. */
+	number?: number;
+};
+
+/** Whether a note's title is told after a compaction. One that was shortened kept `replaces` only where it was. */
+const told = (note: StoredNote) =>
+	note.title === undefined || notedLine("", note.kind, note.title) !== null;
+
+/**
+ * The ids of the notes of an entry another note of it took the place of. One that is not told takes the place of none, and
+ * what the person said themselves is taken back only by their words: a note without them leaves such a one standing.
+ */
+export function replacedIds(entry: StoredNotes): Set<string> {
+	const quoted = new Set(
+		entry.notes.flatMap((note) => (note.quote ? [note.id] : [])),
+	);
+	return new Set(
+		entry.notes.flatMap((note) =>
+			told(note)
+				? (note.replaces ?? []).filter((id) => note.quote || !quoted.has(id))
+				: [],
+		),
+	);
+}
+
+/** The notes of an entry no other note of it took the place of. */
+export function standing(entry: StoredNotes): StoredNote[] {
+	const replaced = replacedIds(entry);
+	return entry.notes.filter((note) => !replaced.has(note.id));
+}
+
+/** So many of an entry's newest notes are kept whole: the plugin's store holds 4 MiB, of all its sessions. */
+const WHOLE = 100;
+
+/** An older note that neod has is not read here again: it keeps what deletions, replacements and helpers go by. */
+function shortened(notes: StoredNote[]): StoredNote[] {
+	return notes.map((note, at) => {
+		if (!note.sent || note.title === undefined || at >= notes.length - WHOLE)
+			return note;
+		const { id, at: written, kind, replaces, agent, number, quote } = note;
+		return {
+			id,
+			at: written,
+			kind,
+			...(replaces && told(note) ? { replaces } : {}),
+			...(agent ? { agent } : {}),
+			...(number ? { number } : {}),
+			// what the developer decided holds however old it is
+			...(quote ? { quote } : {}),
+			sent: true,
+		};
+	});
 }
 
 const NOTES = "n:";
@@ -464,14 +567,9 @@ export async function changeNotes(
 		entry.at ??= 0;
 		entry.notes ??= [];
 		change(entry);
+		entry.notes = shortened(entry.notes);
 	});
 }
-
-/** The ids neod knows what an entry holds by. */
-export const idsOf = (entry: StoredNotes): string[] => [
-	...(entry.summary ? [entry.summary.id] : []),
-	...entry.notes.map((note) => note.id),
-];
 
 /**
  * What the owner deleted in neod goes from this computer too. A summary that may hold a deleted note goes with it; a
