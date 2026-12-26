@@ -11,6 +11,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useVisible } from "@/features/activity/useVisible";
+import { onceAllowedMore } from "@/lib/allowed-more";
 import { meQueryKey } from "@/lib/session";
 import { useWindowVisible } from "@/lib/window";
 import { clipboardStore, retainClipboard } from "./clipboard";
@@ -543,6 +544,13 @@ export function useTerminalSocket(
 	const gateKey = gate?.key;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the key is what says the gate's answer may differ
 	useEffect(() => controls.current?.recheck(), [gateKey]);
+	// The access policy closed it: attached again once this network may do more (the session itself kept running).
+	const refusedByPolicy =
+		snapshot.state === "forbidden" && !snapshot.heldForServer;
+	useEffect(() => {
+		if (!refusedByPolicy) return;
+		return onceAllowedMore(() => controls.current?.retry(), { onReturn: true });
+	}, [refusedByPolicy]);
 	useEffect(() => {
 		if (active) {
 			controls.current?.setActive(true);

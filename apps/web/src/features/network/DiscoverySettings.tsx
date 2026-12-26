@@ -6,6 +6,7 @@ import {
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
@@ -14,6 +15,7 @@ import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { useToggleMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
+import { useMovedOn } from "@/lib/use-following";
 import {
 	settingsKey,
 	topologyKey,
@@ -42,6 +44,7 @@ export function DiscoverySettings() {
 	const toast = useToast();
 	const [typed, setTyped] = useState<string | null>(null);
 	const current = settings.data;
+	const moved = useMovedOn(current?.sweepMinutes, typed !== null);
 	const keep = { invalidate: [settingsKey, topologyKey] };
 
 	const sweep = useToggleMutation({
@@ -70,7 +73,7 @@ export function DiscoverySettings() {
 		...keep,
 	});
 
-	if (settings.isError)
+	if (settings.isLoadingError)
 		return (
 			<Card title="Discovery">
 				<Banner
@@ -108,7 +111,8 @@ export function DiscoverySettings() {
 			{ sweepMinutes: minutes, mutePrivate: current.mutePrivate },
 			{
 				onSuccess: () => {
-					setTyped(null);
+					setTyped((now) => (now === typed ? null : now));
+					moved.saved(minutes);
 					toast("Discovery settings saved", { kind: "success" });
 				},
 			},
@@ -172,6 +176,10 @@ export function DiscoverySettings() {
 					Each look sends one small packet to every address of the network, 50 a
 					second. Nothing leaves the network.
 				</p>
+				<ChangedMeanwhile
+					show={moved.movedOn && dirty && !save.isPending}
+					onLoad={() => setTyped(null)}
+				/>
 				{canChange ? (
 					<FormFooter
 						dirtyCount={dirty && on ? 1 : 0}

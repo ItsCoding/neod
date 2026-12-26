@@ -1,4 +1,4 @@
-import type { Network } from "@neo/shared";
+import { APP_IDS, type Level, type Network } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	createContext,
@@ -6,6 +6,7 @@ import {
 	useContext,
 	useEffect,
 	useMemo,
+	useRef,
 } from "react";
 import { useToast } from "@/components/ui/toast";
 import { Splash } from "@/features/auth/AuthScreen";
@@ -14,9 +15,14 @@ import {
 	shownInline,
 	watchApiRefusals,
 } from "@/lib/access-refusals";
+import { allowedMore, watchReturn } from "@/lib/allowed-more";
+import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
-import { accessMineKey } from "./keys";
+import { accessMineKey, accessPolicyKey } from "./keys";
 import type { Levels } from "./model";
+import { refreshFor } from "./refresh";
+
+const RANK: Record<Level, number> = { hidden: 0, view: 1, full: 2 };
 
 /** How long a refusal waits for the call site's own display before it toasts. */
 const SHOWN_INLINE_WAIT_MS = 150;
@@ -63,6 +69,44 @@ export function AccessProvider({ children }: { children: ReactNode }) {
 		}),
 		[data],
 	);
+
+	// A terminal, a console or a note that was refused asks again once the page is looked at again.
+	useEffect(() => watchReturn(), []);
+
+	// The stored policy changed: ask what this network may do now, and read the policy where a page shows it. A hidden tab
+	// closes the feed and reads again when shown.
+	useSharedSubscription<string | undefined>(
+		"access.watch",
+		(set) => {
+			// (absent where a test stands in for the client with a part of it)
+			const subscription = trpcClient.access?.watch?.subscribe(undefined, {
+				onData: ({ revision }) =>
+					set((seen) => {
+						if (seen !== undefined && seen !== revision) {
+							void queryClient.invalidateQueries({ queryKey: accessMineKey });
+							void queryClient.invalidateQueries({ queryKey: accessPolicyKey });
+						}
+						return revision;
+					}),
+			});
+			return () => subscription?.unsubscribe();
+		},
+		undefined,
+	);
+
+	// What this network may do changed: the apps concerned are read again, and what was refused may ask again.
+	const levels = data?.levels as Levels | undefined;
+	const before = useRef<Levels | undefined>(undefined);
+	useEffect(() => {
+		const earlier = before.current;
+		if (!levels) return;
+		before.current = levels;
+		if (!earlier) return;
+		const changed = APP_IDS.filter((app) => earlier[app] !== levels[app]);
+		refreshFor(queryClient, changed);
+		if (changed.some((app) => RANK[levels[app]] > RANK[earlier[app]]))
+			allowedMore();
+	}, [levels, queryClient]);
 
 	// A refused change that nobody handles: say why, and look again at what this network allows.
 	useEffect(() => {

@@ -121,4 +121,33 @@ describe("Drop keeps its phone app mounted", () => {
 		await user.click(screen.getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(held()).toBe(false));
 	});
+
+	it("keeps typed storage settings when they are changed elsewhere meanwhile", async () => {
+		const user = userEvent.setup();
+		const client = new QueryClient();
+		const ui = (settings: typeof DEFAULT_DROP_SETTINGS) => (
+			<QueryClientProvider client={client}>
+				<ToastProvider>
+					<ConfirmProvider>
+						<StorageForm settings={settings} />
+					</ConfirmProvider>
+				</ToastProvider>
+			</QueryClientProvider>
+		);
+		const { rerender } = render(ui(DEFAULT_DROP_SETTINGS));
+		const quota = screen.getByLabelText(/Quota/) as HTMLInputElement;
+		await user.clear(quota);
+		await user.type(quota, "77");
+		rerender(ui({ ...DEFAULT_DROP_SETTINGS, defaultExpiryDays: 3 }));
+		expect(quota.value).toBe("77");
+		expect(
+			(screen.getByLabelText(/Default expiry/) as HTMLInputElement).value,
+		).toBe("3");
+		expect(screen.getByText("Changed meanwhile")).toBeTruthy();
+		await user.click(
+			screen.getByRole("button", { name: "Load the new values" }),
+		);
+		expect(quota.value).not.toBe("77");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+	});
 });

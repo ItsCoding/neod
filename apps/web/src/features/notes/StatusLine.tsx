@@ -12,6 +12,7 @@ const LIVE_LABEL: Record<LiveState, string> = {
 	gone: "Note gone",
 	"signed-out": "Signed out",
 	"too-big": "Too large to sync",
+	"no-access": "No access from here",
 	unconfirmed: "Not confirmed yet",
 };
 
@@ -24,6 +25,7 @@ const LIVE_KIND: Record<LiveState, Kind> = {
 	gone: "bad",
 	"signed-out": "bad",
 	"too-big": "bad",
+	"no-access": "bad",
 	unconfirmed: "warn",
 };
 

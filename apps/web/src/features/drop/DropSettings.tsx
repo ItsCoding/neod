@@ -5,10 +5,11 @@ import {
 	type TokenLifetime,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
 import { CopyField, Field, Input, Select } from "@/components/ui/fields";
@@ -24,6 +25,7 @@ import { errorText, timeAgo } from "@/features/settings/format";
 import { useGatewayStatus } from "@/features/settings/network/queries";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
+import { useFollowing } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 import { DropPage } from "./DropPage";
 import { PublicHostname } from "./PublicHostname";
@@ -107,7 +109,9 @@ export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const features = useFeatures();
-	const [form, setForm] = useState(() => formOf(settings));
+	// A change made elsewhere (another device) shows in every field that was not typed in.
+	const followed = useFollowing(formOf(settings));
+	const form = followed.value;
 	const [attempted, setAttempted] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -115,11 +119,9 @@ export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 	const shares = useNasShares(
 		form.target === "nas" && (features?.includes("settings.storage") ?? true),
 	);
-	// A change made elsewhere (another device) replaces what is shown.
-	useEffect(() => setForm(formOf(settings)), [settings]);
 
 	const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
-		setForm((f) => ({ ...f, [key]: value }));
+		followed.set((f) => ({ ...f, [key]: value }));
 	const { value, errors } = parseForm(form);
 	const shown = attempted ? errors : {};
 
@@ -132,7 +134,7 @@ export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 		try {
 			await retryAfterConfirm(() => trpcClient.drop.settings.set.mutate(value));
 			// as neod keeps it: a number or a folder written another way is not an unsaved change
-			setForm(formOf(value));
+			followed.saved(form, formOf(value));
 			await queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
 			await queryClient.invalidateQueries({ queryKey: USAGE_KEY });
 			toast("Drop settings saved", { kind: "success" });
@@ -241,6 +243,7 @@ export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 					{error}
 				</Banner>
 			) : null}
+			<ChangedMeanwhile show={followed.meanwhile} onLoad={followed.load} />
 			<div>
 				<Button type="submit" variant="primary" loading={busy} disabled={busy}>
 					Save
@@ -533,7 +536,7 @@ function Settings() {
 				/>
 				{settings.isPending ? (
 					<Skeleton kind="rows" lines={2} />
-				) : settings.isError ? (
+				) : settings.isError && !settings.data ? (
 					<Banner
 						kind="error"
 						title="Could not load the settings"

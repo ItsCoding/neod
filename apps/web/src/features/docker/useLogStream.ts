@@ -1,5 +1,7 @@
 import type { ContainerId, LogEvent, LogLine, StackName } from "@neo/shared";
 import { useEffect, useMemo, useState } from "react";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 
 /** The most lines kept in the browser; older ones fall off the top. */
@@ -51,7 +53,8 @@ export function useLogStream({
 	const [problems, setProblems] = useState<string[]>([]);
 	const [link, setLink] = useState<LogLink>("connecting");
 	const containerKey = containers?.join(",") ?? "";
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `containerKey` stands for `containers`
+	const [attempt, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `containerKey` stands for `containers`, `attempt` runs it again
 	useEffect(() => {
 		if (!enabled) return;
 		setLines([]);
@@ -80,11 +83,14 @@ export function useLogStream({
 						);
 					}
 				},
-				onError: () => setLink("reconnecting"),
+				onError: (error: unknown) => {
+					setLink("reconnecting");
+					if (neoCode(error) === "FORBIDDEN") refused();
+				},
 			},
 		);
 		return () => subscription.unsubscribe();
-	}, [stack, tail, containerKey, enabled]);
+	}, [stack, tail, containerKey, enabled, attempt, refused]);
 	return useMemo(
 		() => ({ lines, skipped, ended, link, problems }),
 		[lines, skipped, ended, link, problems],

@@ -17,6 +17,7 @@ import {
 import { Icon } from "@/components/icons";
 import { GoOverrideContext } from "@/components/shell/nav";
 import { Skeleton } from "@/components/ui/empty";
+import { GoneApp } from "@/features/access/GoneApp";
 import { lazyApp } from "@/features/desktop/lazy";
 import { linkClickTarget } from "@/features/desktop/link-catcher";
 import type { AppDef } from "@/features/desktop/registry";
@@ -170,7 +171,7 @@ function PageApp({
 /** An app that is a component, not a router (the Browser). */
 function ComponentApp({ app, def }: { app: AppId; def: AppDef | undefined }) {
 	const host = usePhoneHost(noop);
-	if (!def) return <p className="muted nx-gone">This app is not available.</p>;
+	if (!def) return <GoneApp app={app} className="nx-gone" />;
 	const Content = lazyApp(def);
 	return (
 		<ScreenChromeProvider>

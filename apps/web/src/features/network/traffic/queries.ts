@@ -129,7 +129,7 @@ export function useFlowLive(enabled: boolean): LiveState {
 	const visible = useVisible();
 	return useSharedSubscription<LiveState>(
 		enabled && visible ? "netflows.live" : null,
-		(set) => {
+		(set, refused) => {
 			const subscription = trpcClient.netflows.live.subscribe(undefined, {
 				onData(live: FlowLive) {
 					set((s) => ({
@@ -146,6 +146,7 @@ export function useFlowLive(enabled: boolean): LiveState {
 						set((s) => (s.latest ? { ...s, conn: "reconnecting" } : s));
 				},
 				onError(error: unknown) {
+					if (neoCode(error) === "FORBIDDEN") refused();
 					if (neoCode(error) === "UNAUTHENTICATED")
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 				},

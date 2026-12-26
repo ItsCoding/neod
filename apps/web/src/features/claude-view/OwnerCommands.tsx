@@ -1,12 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useMovedOn } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 import { COMMAND_NAME } from "./composer-input";
 
@@ -66,10 +68,11 @@ export function OwnerCommands({
 	const [error, setError] = useState<string | null>(null);
 	const [result, setResult] = useState<Record<string, string> | null>(null);
 	useKeepMounted(draft !== null);
+	const moved = useMovedOn(query.data?.commands, draft !== null);
 
 	if (query.isPending)
 		return <p className="t12 muted">Loading the command list…</p>;
-	if (query.isError || !query.data)
+	if (!query.data)
 		return <p className="t12 muted">The command list could not be loaded.</p>;
 
 	const { safe, blocked } = query.data;
@@ -95,7 +98,8 @@ export function OwnerCommands({
 				...query.data,
 				commands: saved.commands,
 			});
-			setDraft(null);
+			setDraft((now) => (now === draft ? null : now));
+			moved.saved(saved.commands);
 			setResult(saved.machines);
 		} catch (cause) {
 			if (!(cause instanceof ConfirmCancelledError))
@@ -135,6 +139,14 @@ export function OwnerCommands({
 					))
 				)}
 			</div>
+			<ChangedMeanwhile
+				show={
+					moved.movedOn &&
+					JSON.stringify(list) !== JSON.stringify(query.data.commands) &&
+					!saving
+				}
+				onLoad={() => setDraft(null)}
+			/>
 			<form
 				className="row g8 wrap-f"
 				onSubmit={(event) => {

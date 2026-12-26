@@ -161,7 +161,7 @@ function PublicCard({ m }: { m: MachineDetail }) {
 				then publish {m.name} under a name of your own domain.
 			</NoCloudflareCard>
 		);
-	if (names.isError) {
+	if (names.isLoadingError) {
 		return neoCode(names.error) === "UNAVAILABLE" ? (
 			<Banner kind="info" title="Public addresses are not available">
 				Publishing through Cloudflare is turned off on this neod, so this

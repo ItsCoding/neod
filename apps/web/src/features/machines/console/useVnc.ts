@@ -9,6 +9,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { onceAllowedMore } from "@/lib/allowed-more";
 import { errorText } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
@@ -395,6 +396,12 @@ export function useVnc(
 	// The connection is over for good (or paused): the slot is free for another console.
 	useEffect(() => {
 		if (SETTLED.has(snapshot.state)) releaseConsole(slot.current);
+	}, [snapshot.state]);
+
+	// Refused: connected again once this network may do more.
+	useEffect(() => {
+		if (snapshot.state !== "forbidden") return;
+		return onceAllowedMore(() => retryRef.current(), { onReturn: true });
 	}, [snapshot.state]);
 
 	// A window that stays minimized or hidden disconnects its console after a while and connects again when it is

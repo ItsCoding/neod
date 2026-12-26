@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
@@ -12,6 +13,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { typedSince, useMovedOn } from "@/lib/use-following";
 import { PRICE_KEY, usePrice } from "./usePrice";
 
 type Parsed =
@@ -54,6 +56,7 @@ export function PriceCard() {
 	const parsed = parsePrice(priceText, currencyText);
 	// untouched fields show no complaint; Save just waits
 	const touched = draft.price !== undefined || draft.currency !== undefined;
+	const moved = useMovedOn(query.data, touched);
 	const dirtyCount =
 		(draft.price !== undefined && draft.price !== String(stored?.perKwh ?? "")
 			? 1
@@ -70,7 +73,8 @@ export function PriceCard() {
 				trpcClient.settings.activity.price.set.mutate(next),
 			);
 			queryClient.setQueryData(PRICE_KEY, saved);
-			setDraft({});
+			setDraft((now) => typedSince(now, draft));
+			moved.saved(saved);
 			toast(done, { kind: "success" });
 		} catch (cause) {
 			setError(errorText(cause));
@@ -88,7 +92,7 @@ export function PriceCard() {
 			<div className="card card-b">
 				{query.isPending ? (
 					<Skeleton kind="rows" lines={2} />
-				) : query.isError ? (
+				) : query.isLoadingError ? (
 					<Banner
 						kind="error"
 						title="Could not read the price"
@@ -152,6 +156,10 @@ export function PriceCard() {
 								</Button>
 							</div>
 						) : null}
+						<ChangedMeanwhile
+							show={moved.movedOn && dirtyCount > 0 && !saving}
+							onLoad={() => setDraft({})}
+						/>
 						<FormFooter
 							dirtyCount={dirtyCount}
 							saving={saving}

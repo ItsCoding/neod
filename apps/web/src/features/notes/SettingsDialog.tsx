@@ -110,7 +110,7 @@ function StorageChoice() {
 	const [error, setError] = useState<string>();
 
 	if (shares.isPending) return <Skeleton lines={2} />;
-	if (shares.isError) {
+	if (shares.isLoadingError) {
 		return (
 			<Banner kind="error" title="Could not read the storage">
 				{errorText(shares.error)}

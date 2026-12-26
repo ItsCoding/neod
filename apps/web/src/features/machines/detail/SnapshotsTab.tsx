@@ -62,7 +62,7 @@ export function SnapshotsTab({ m }: { m: MachineDetail }) {
 			void queryClient.invalidateQueries({ queryKey: snapshotsKey(m.name) });
 	}, [busy, m.name, queryClient]);
 
-	if (list.isError)
+	if (list.isLoadingError)
 		return (
 			<Banner kind="error" title="Could not load the snapshots">
 				{list.error instanceof Error ? list.error.message : "Try again."}

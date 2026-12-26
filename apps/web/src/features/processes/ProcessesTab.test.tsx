@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import { allowedMore } from "@/lib/allowed-more";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import {
@@ -798,6 +799,22 @@ describe("asking the server", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it("asks a refused list once more when this network may do more", () => {
+		renderTab();
+		act(() => {
+			last().observer.onError?.(
+				trpcError("Not from this network.", "FORBIDDEN"),
+			);
+		});
+		expect(screen.getByText(/Not from this network/)).toBeTruthy();
+		act(() => allowedMore());
+		expect(subs).toHaveLength(2);
+		show();
+		expect(screen.queryByText(/Not from this network/)).toBeNull();
+		act(() => allowedMore());
+		expect(subs).toHaveLength(2);
 	});
 });
 

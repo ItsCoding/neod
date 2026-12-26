@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -24,11 +24,19 @@ const clockText = (ms: number) => {
  * computers is watched for one that was not there before.
  */
 export function AddComputerDialog({ onClose }: { onClose: () => void }) {
-	// each command is its own question, so that it is asked once and never again by itself
+	// each command is its own question: whatever reads the page again is given the command already made
 	const [attempt, setAttempt] = useState(() => Date.now());
+	const queryClient = useQueryClient();
 	const invite = useQuery({
 		queryKey: ["memory-invite", attempt],
-		queryFn: async () => {
+		meta: { once: true },
+		queryFn: async ({ queryKey }) => {
+			const had = queryClient.getQueryData<{
+				command: string;
+				known: string[];
+				deadline: number;
+			}>(queryKey);
+			if (had) return had;
 			const before = await trpcClient.memory.computers.list.query();
 			const made = await trpcClient.memory.invite.mutate();
 			const left = made.expiresAt - Date.now();

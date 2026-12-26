@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
+import { useMovedOn } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
 import { useAssistantSettings } from "../queries";
 import { useSettingsSave } from "./data";
@@ -18,6 +20,7 @@ export function RulesPane() {
 
 	const shown = draft ?? settings.houseRules;
 	const dirty = draft !== null && draft !== settings.houseRules;
+	const moved = useMovedOn(settings.houseRules, draft !== null);
 	useKeepMounted(dirty);
 	const problem = rulesProblem(shown);
 	const counter = `${shown.length.toLocaleString("en-US")} / ${SETTINGS_LIMITS.houseRulesChars.toLocaleString("en-US")} characters`;
@@ -27,7 +30,8 @@ export function RulesPane() {
 		setFailure(null);
 		try {
 			await save.mutateAsync({ houseRules: shown });
-			setDraft(null);
+			setDraft((now) => (now === shown ? null : now));
+			moved.saved(shown);
 		} catch (cause) {
 			setFailure(
 				cause instanceof Error ? cause.message : "The rules were not saved.",
@@ -63,6 +67,10 @@ export function RulesPane() {
 									void doSave();
 								}
 							}}
+						/>
+						<ChangedMeanwhile
+							show={moved.movedOn && dirty && !save.isPending}
+							onLoad={() => setDraft(null)}
 						/>
 						<div className="asst-pane-foot">
 							<span className={`asst-pane-counter${problem ? " is-over" : ""}`}>

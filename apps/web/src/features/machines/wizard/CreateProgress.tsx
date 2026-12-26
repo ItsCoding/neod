@@ -4,6 +4,8 @@ import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 
 const TERMINAL_FAILURES = ["failed", "cancelled", "interrupted"] as const;
@@ -27,8 +29,11 @@ export function CreateProgress({ jobId, name, onSucceeded, onBack }: Props) {
 	// The latest callback is read through a ref, so a new parent render does not resubscribe to the job.
 	const succeeded = useRef(onSucceeded);
 	succeeded.current = onSucceeded;
+	const [allowed, refused] = useRetryWhenAllowed();
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
+		setLinkError(null);
 		const subscription = trpcClient.jobs.watch.subscribe(
 			{ id: jobId },
 			{
@@ -36,16 +41,18 @@ export function CreateProgress({ jobId, name, onSucceeded, onBack }: Props) {
 					setJob(view);
 					if (view.state === "succeeded") succeeded.current(view);
 				},
-				onError: (error: unknown) =>
+				onError: (error: unknown) => {
+					if (neoCode(error) === "FORBIDDEN") refused();
 					setLinkError(
 						error instanceof Error && error.message
 							? error.message
 							: "Lost the connection to the job. It may still finish.",
-					),
+					);
+				},
 			},
 		);
 		return () => subscription.unsubscribe();
-	}, [jobId]);
+	}, [jobId, allowed, refused]);
 
 	const failed =
 		job !== null &&

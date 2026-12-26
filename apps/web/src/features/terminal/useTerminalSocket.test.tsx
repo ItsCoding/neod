@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowedMore, watchReturn } from "@/lib/allowed-more";
 import { meQueryKey } from "@/lib/session";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { mockViewport } from "@/test/media";
@@ -385,6 +386,30 @@ describe("close codes", () => {
 		);
 		act(() => vi.advanceTimersByTime(60_000));
 		expect(FakeWebSocket.instances).toHaveLength(1);
+	});
+
+	it("4403 by the access policy: attaches again once this network may do more", () => {
+		const { socket, result } = setup();
+		connect(socket());
+		act(() => socket().serverClose(4403));
+		expect(result.current.state).toBe("forbidden");
+		act(() => allowedMore());
+		expect(FakeWebSocket.instances).toHaveLength(2);
+		connect(socket());
+		expect(result.current.state).toBe("live");
+	});
+
+	it("a terminal the access policy refused asks again when the tab is looked at again", () => {
+		const stop = watchReturn();
+		const { socket, result } = setup();
+		connect(socket());
+		act(() => socket().serverClose(4403));
+		expect(result.current.state).toBe("forbidden");
+		act(() => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		expect(FakeWebSocket.instances).toHaveLength(2);
+		stop();
 	});
 
 	it("4410 ends the session and 4404 says it does not exist", () => {

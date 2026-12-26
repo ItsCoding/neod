@@ -29,7 +29,7 @@ export function useWatchMachines(wanted = true): Link {
 	const queryClient = useQueryClient();
 	return useSharedSubscription<Link>(
 		wanted ? "machines.watch" : null,
-		(set) => {
+		(set, refused) => {
 			const subscription = trpcClient.machines.watch.subscribe(undefined, {
 				onData: (event: MachinesEvent) => {
 					// Read before the event is applied: a machine that appears, goes or gets other hardware moves the host's capacity.
@@ -46,6 +46,7 @@ export function useWatchMachines(wanted = true): Link {
 				},
 				onError: (error: unknown) => {
 					set("reconnecting");
+					if (neoCode(error) === "FORBIDDEN") refused();
 					if (neoCode(error) === "UNAUTHENTICATED") {
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 					}

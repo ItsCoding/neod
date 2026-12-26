@@ -30,6 +30,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { newDbId } from "@/features/notes/db/ids";
 import { ReminderSigns } from "@/features/notes/db/ReminderSigns";
 import { repeatedWords } from "@/features/notes/db/repeated";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { errorText, trpcCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { TileHead, TileLoading } from "./parts";
@@ -277,6 +278,8 @@ const WORD_MS = 3_000;
 function useWord() {
 	const client = useQueryClient();
 	const [heard, setHeard] = useState(false);
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		let first = true;
 		const start = () => {
@@ -287,13 +290,16 @@ function useWord() {
 		const late = setTimeout(start, WORD_MS);
 		const subscription = trpcClient.notes.db.todosChanged.subscribe(undefined, {
 			onData: () => (first ? start() : void reread(client)),
-			onError: start,
+			onError: (error) => {
+				if (trpcCode(error) === "FORBIDDEN") refused();
+				start();
+			},
 		});
 		return () => {
 			clearTimeout(late);
 			subscription.unsubscribe();
 		};
-	}, [client]);
+	}, [client, allowed, refused]);
 	return heard;
 }
 

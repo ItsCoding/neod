@@ -35,7 +35,6 @@ import {
 	useAssistantApi,
 } from "./api";
 import { filedOf, type Waiting } from "./attach";
-import { DEFAULT_MODEL } from "./autonomy";
 import { Banners } from "./Banners";
 import { ChatHeader } from "./ChatHeader";
 import { ChatRail, type PaneName } from "./ChatRail";
@@ -220,12 +219,11 @@ function AssistantView(
 	);
 
 	// A new chat's model and level, until its first send creates it.
-	const [draftModel, setDraftModel] = useState<AssistantModel>(DEFAULT_MODEL);
-	const [draftLevel, setDraftLevel] = useState<AutonomyLevel>("normal");
-	useEffect(() => {
-		setDraftModel(settings.defaultModel);
-		setDraftLevel(settings.defaultLevel);
-	}, [settings.defaultModel, settings.defaultLevel]);
+	// Until one is picked, the settings' defaults; a pick stays, whatever is read again.
+	const [pickedModel, setDraftModel] = useState<AssistantModel>();
+	const [pickedLevel, setDraftLevel] = useState<AutonomyLevel>();
+	const draftModel = pickedModel ?? settings.defaultModel;
+	const draftLevel = pickedLevel ?? settings.defaultLevel;
 
 	// The chat the first send (or the first upload) makes: once, however many ask.
 	const making = useRef<Promise<AssistantChat> | null>(null);

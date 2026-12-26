@@ -156,8 +156,9 @@ export function AuthGate({
 	const toLogin = signedOut && (!shown.current || isLoggedOut());
 
 	if (toLogin) return <Navigate to="/login" />;
-	if (!signedOut && (me.isError || features.isError)) {
-		// Server down or a 500: say so instead of hanging. Try again refetches both reads.
+	if (!signedOut && (me.isLoadingError || features.isLoadingError)) {
+		// Server down or a 500 before there is anything to show: say so instead of hanging. Try again refetches both reads.
+		// A later read that fails leaves the desktop, and what is typed on it.
 		return (
 			<div className="app">
 				<main className="view wrap">

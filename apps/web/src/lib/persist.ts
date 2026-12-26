@@ -26,7 +26,8 @@ export const PERSIST_THROTTLE_MS = 1_000;
 
 declare module "@tanstack/react-query" {
 	interface Register {
-		queryMeta: { persist?: boolean };
+		/** `once`: the query makes something when it runs, so nothing reads it again on its own (`access/refresh.ts`). */
+		queryMeta: { persist?: boolean; once?: boolean };
 	}
 }
 

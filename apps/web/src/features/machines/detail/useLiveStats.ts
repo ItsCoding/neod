@@ -1,5 +1,7 @@
 import type { VmStatsLiveEvent, VmStatsPoint } from "@neo/shared";
 import { useEffect, useState } from "react";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowVisible } from "@/lib/window";
 
@@ -18,6 +20,8 @@ export function useLiveStats(
 	// A minimized window shows nothing: the stream ends and starts again (with a fresh snapshot) when it is back.
 	const visible = useWindowVisible();
 	const on = enabled && visible;
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		setPoints(null);
 		if (!on) return;
@@ -31,10 +35,13 @@ export function useLiveStats(
 							: [...(prev ?? []), event.point].slice(-MAX_POINTS),
 					);
 				},
-				onError: () => setPoints(null),
+				onError: (error) => {
+					if (neoCode(error) === "FORBIDDEN") refused();
+					setPoints(null);
+				},
 			},
 		);
 		return () => subscription.unsubscribe();
-	}, [name, on]);
+	}, [name, on, allowed, refused]);
 	return points;
 }

@@ -1,5 +1,6 @@
 import type { RoomDirect, RoomEvent, RoomItem, RoomMember } from "@neo/shared";
 import { useEffect, useReducer, useRef } from "react";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { trpcClient } from "@/lib/trpc";
 
 /** What the owner's room view shows: the feed (items and "sent directly" entries), who is here, and where the connection is. */
@@ -82,7 +83,9 @@ export function useRoomFeed(
 	const [state, dispatch] = useReducer(reduce, INITIAL_ROOM);
 	const signal = useRef(onSignal);
 	signal.current = onSignal;
+	const [allowed, refused] = useRetryWhenAllowed();
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		let stopped = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -112,6 +115,11 @@ export function useRoomFeed(
 							type: "lost",
 							error: error instanceof Error ? error.message : "Lost the room",
 						});
+						// Refused by the access policy: asked again only once this network may do more.
+						if (code === "FORBIDDEN") {
+							refused();
+							return;
+						}
 						timer = setTimeout(connect, RETRY_MS);
 					},
 					onComplete: () => {
@@ -126,7 +134,7 @@ export function useRoomFeed(
 			if (timer) clearTimeout(timer);
 			subscription?.unsubscribe();
 		};
-	}, [roomId]);
+	}, [roomId, allowed, refused]);
 
 	return state;
 }

@@ -169,7 +169,7 @@ export function DevicesPage() {
 	};
 
 	let body: React.ReactNode;
-	if (topology.isError) {
+	if (topology.isLoadingError) {
 		body = (
 			<Banner
 				kind="error"

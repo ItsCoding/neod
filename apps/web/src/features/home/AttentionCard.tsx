@@ -45,12 +45,13 @@ export function useAttentionState(options?: { enabled?: boolean }): {
 	// Only while a feature that produces items is on; one subscription for every page and window that shows attention.
 	useSharedSubscription<null>(
 		enabled ? "attention.watch" : null,
-		() => {
+		(_set, refused) => {
 			const subscription = trpcClient.attention.watch.subscribe(undefined, {
 				onData: (items: AttentionItem[]) =>
 					queryClient.setQueryData(attentionKey, items),
 				onError: (error: unknown) => {
 					const code = (error as { data?: { neoCode?: string } }).data?.neoCode;
+					if (code === "FORBIDDEN") refused();
 					if (code === "UNAUTHENTICATED")
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 				},

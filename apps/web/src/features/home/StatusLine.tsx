@@ -23,6 +23,7 @@ export const RANGES: Range[] = ["1h", "6h", "24h", "7d"];
  */
 export function StatusLine({
 	conn,
+	refused,
 	address,
 	attention,
 	checking,
@@ -33,6 +34,8 @@ export function StatusLine({
 	onEdit,
 }: {
 	conn: Connection;
+	/** `refused` only: the sentence of the refused call. */
+	refused?: string | undefined;
 	address: string;
 	attention: AttentionItem[];
 	/** The attention list has not been read yet: the host is neither healthy nor ailing as far as the page knows. */
@@ -63,7 +66,9 @@ export function StatusLine({
 						: "All systems operational"
 				: conn === "connecting"
 					? "Connecting to the host"
-					: "Connection lost";
+					: conn === "refused"
+						? refused
+						: "Connection lost";
 	const bad = needs && attention.some((i) => i.level === "error");
 	const uptime =
 		host?.uptimeSeconds === undefined
@@ -77,7 +82,8 @@ export function StatusLine({
 						"hm-sdot",
 						(conn === "reconnecting" || (needs && !bad)) && "is-warn",
 						bad && "is-bad",
-						conn === "live" && unknown && !needs && "is-neutral",
+						((conn === "live" && unknown && !needs) || conn === "refused") &&
+							"is-neutral",
 					)}
 				/>
 				<div className="hm-b1">

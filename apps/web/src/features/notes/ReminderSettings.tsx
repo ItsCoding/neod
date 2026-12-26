@@ -2,10 +2,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
+import {
+	ChangedMeanwhile,
+	goesToLoad,
+} from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/features/settings/format";
+import { useMovedOn } from "@/lib/use-following";
 import { useNotesApi } from "./queries";
 
 const KEY = ["notes", "reminders"] as const;
@@ -22,12 +27,14 @@ export function ReminderSettings({ readOnly }: { readOnly: boolean }) {
 	/** Typed and not saved, also for the moment the dialog closes. */
 	const waiting = useRef<string>(undefined);
 	const sending = useRef<string>(undefined);
+	const moved = useMovedOn(state.data?.dayTime, typed !== undefined);
 
 	const send = async (time: string) => {
 		sending.current = time;
 		try {
 			const now = await api.db.setReminderTime({ time });
 			client.setQueryData(KEY, now);
+			moved.saved(now.dayTime);
 		} finally {
 			sending.current = undefined;
 		}
@@ -66,7 +73,7 @@ export function ReminderSettings({ readOnly }: { readOnly: boolean }) {
 	useEffect(() => () => leaving.current(), []);
 
 	if (state.isPending) return <Skeleton lines={2} />;
-	if (state.isError)
+	if (state.isLoadingError)
 		return (
 			<Banner kind="error" title="Could not read the reminder settings">
 				{errorText(state.error)}
@@ -87,7 +94,9 @@ export function ReminderSettings({ readOnly }: { readOnly: boolean }) {
 				<Input
 					disabled={readOnly}
 					id="nt-reminder-time"
-					onBlur={() => void commit()}
+					onBlur={(event) => {
+						if (!goesToLoad(event)) void commit();
+					}}
 					onChange={(event) => {
 						waiting.current = event.target.value;
 						setTyped(event.target.value);
@@ -102,6 +111,13 @@ export function ReminderSettings({ readOnly }: { readOnly: boolean }) {
 					{problem}
 				</div>
 			) : null}
+			<ChangedMeanwhile
+				show={moved.movedOn && typed !== state.data.dayTime}
+				onLoad={() => {
+					waiting.current = undefined;
+					setTyped(undefined);
+				}}
+			/>
 		</form>
 	);
 }

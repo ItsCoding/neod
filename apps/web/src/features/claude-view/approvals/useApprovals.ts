@@ -3,6 +3,7 @@ import type { ClaudeApprovalAnswerInput } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { currentDevice } from "@/features/terminal/device";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
@@ -84,6 +85,8 @@ export function useApprovals(
 		setConfirming(null);
 	}, [terminalId]);
 
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		if (!enabled || !shown) return;
 		const subscription = trpcClient.terminal.claude.approvals.watch.subscribe(
@@ -96,12 +99,13 @@ export function useApprovals(
 				onError: (cause: unknown) => {
 					if (neoCode(cause) === "UNAUTHENTICATED")
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
+					if (neoCode(cause) === "FORBIDDEN") refused();
 					setError(messageOf(cause, "Answering from neod stopped"));
 				},
 			},
 		);
 		return () => subscription.unsubscribe();
-	}, [terminalId, enabled, shown, queryClient]);
+	}, [terminalId, enabled, shown, queryClient, allowed, refused]);
 
 	// Switching it on needs what typing into the session needs, no confirmation of its own.
 	const arm = useCallback(

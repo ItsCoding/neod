@@ -122,7 +122,11 @@ function DetailView({
 	const wide = useWideLayout();
 	const [dialog, setDialog] = useState<DialogKind | null>(null);
 
-	if (detail.isError) {
+	// a read that fails again later leaves the page, and what is typed on it
+	if (
+		detail.isError &&
+		(!detail.data || neoCode(detail.error) === "NOT_FOUND")
+	) {
 		if (neoCode(detail.error) === "NOT_FOUND") {
 			return (
 				<>

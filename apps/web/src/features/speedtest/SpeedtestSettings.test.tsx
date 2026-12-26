@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -65,6 +65,30 @@ describe("estimateText", () => {
 });
 
 describe("SpeedtestSettings", () => {
+	it("keeps an interval typed while the save ran, without a notice about that save", async () => {
+		let finish: () => void = () => {};
+		api.speedtest.settings.set.mutate.mockImplementationOnce(
+			(next) =>
+				new Promise((resolve) => {
+					finish = () => {
+						api.speedtest.settings.get.query.mockResolvedValue(next);
+						resolve(next);
+					};
+				}),
+		);
+		renderSpeed(<SpeedtestSettings />);
+		const value = (await screen.findByDisplayValue("6")) as HTMLInputElement;
+		await userEvent.clear(value);
+		await userEvent.type(value, "2");
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+		await userEvent.clear(value);
+		await userEvent.type(value, "3");
+		await act(async () => finish());
+		expect(await screen.findByText("Speed test schedule saved")).toBeTruthy();
+		expect(value.value).toBe("3");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+	});
+
 	it("on with 360 minutes shows 6 hours", async () => {
 		renderSpeed(<SpeedtestSettings />);
 		expect(await screen.findByDisplayValue("6")).toBeTruthy();

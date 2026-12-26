@@ -8,6 +8,7 @@ import { boxInput, useShownBox } from "@/features/activity/box-context";
 import { readBoxes } from "@/features/activity/useActivityBox";
 import { useVisible } from "@/features/activity/useVisible";
 import { useConfirm } from "@/features/auth/ConfirmDialog";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { isConfirmRequired, neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
@@ -68,7 +69,10 @@ export function useOverview(
 	// Bumped by `retry` after a refusal.
 	const [attempt, setAttempt] = useState(0);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the trigger of "Try again", not a value the effect reads
+	// The same once a level is raised again.
+	const [allowed, allowedAgain] = useRetryWhenAllowed();
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` and `allowed` are triggers of a new subscription, not values the effect reads
 	useEffect(() => {
 		const setState = (next: (before: OverviewState) => OverviewState) =>
 			setKept((k) => ({ of, state: next(k.state) }));
@@ -140,6 +144,7 @@ export function useOverview(
 								code === "NOT_FOUND")
 						) {
 							const refused = error.message;
+							if (code === "FORBIDDEN") allowedAgain();
 							// of a box: it was removed, and the page goes back to this server
 							if (box !== "local" && code === "NOT_FOUND")
 								readBoxes(queryClient);
@@ -158,7 +163,18 @@ export function useOverview(
 			clearTimeout(retry);
 			subscription?.unsubscribe();
 		};
-	}, [shown, view, box, name, of, queryClient, requestConfirm, attempt]);
+	}, [
+		shown,
+		view,
+		box,
+		name,
+		of,
+		queryClient,
+		requestConfirm,
+		attempt,
+		allowed,
+		allowedAgain,
+	]);
 
 	const state = kept.of === of ? kept.state : INITIAL;
 	return { ...state, retry: () => setAttempt((n) => n + 1) };

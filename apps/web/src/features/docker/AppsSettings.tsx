@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Select } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
@@ -10,6 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { useMounts } from "@/features/disk/storage/queries";
 import { errorText as libErrorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useMovedOn } from "@/lib/use-following";
 
 export const APPS_SETTINGS_KEY = ["apps", "settings"] as const;
 
@@ -49,6 +51,20 @@ export function AppsSettings() {
 	const [days, setDays] = useState<string>();
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
+	const moved = useMovedOn(
+		query.data && [
+			query.data.root,
+			query.data.offload.share,
+			query.data.offload.days,
+		],
+		folder !== undefined || share !== undefined || days !== undefined,
+	);
+	const letGo = () => {
+		setFolder(undefined);
+		setShare(undefined);
+		setDays(undefined);
+		setError(undefined);
+	};
 
 	if (query.isPending)
 		return (
@@ -57,7 +73,7 @@ export function AppsSettings() {
 				<Skeleton kind="rows" lines={3} />
 			</section>
 		);
-	if (query.isError)
+	if (query.isLoadingError)
 		return (
 			<section aria-label="Apps">
 				<SectionHead title="Apps" />
@@ -102,9 +118,10 @@ export function AppsSettings() {
 				offload: { share: nextShare, days: parsedDays.value },
 			});
 			queryClient.setQueryData(APPS_SETTINGS_KEY, saved);
-			setFolder(undefined);
-			setShare(undefined);
-			setDays(undefined);
+			setFolder((now) => (now === folder ? undefined : now));
+			setShare((now) => (now === share ? undefined : now));
+			setDays((now) => (now === days ? undefined : now));
+			moved.saved([saved.root, saved.offload.share, saved.offload.days]);
 			toast("Apps settings saved", { kind: "success" });
 		} catch (cause) {
 			setError(errorText(cause));
@@ -174,16 +191,15 @@ export function AppsSettings() {
 					</p>
 				) : null}
 			</div>
+			<ChangedMeanwhile
+				show={moved.movedOn && dirtyCount > 0 && !saving}
+				onLoad={letGo}
+			/>
 			<FormFooter
 				dirtyCount={dirtyCount}
 				saving={saving}
 				onSave={() => void save()}
-				onDiscard={() => {
-					setFolder(undefined);
-					setShare(undefined);
-					setDays(undefined);
-					setError(undefined);
-				}}
+				onDiscard={letGo}
 				disabledReason={
 					parsedDays.ok ? undefined : "Fix the number of days first."
 				}

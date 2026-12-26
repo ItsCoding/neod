@@ -1,6 +1,31 @@
-import { describe, expect, it } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { allowedMore } from "@/lib/allowed-more";
+import { trpcError } from "@/test/errors";
 import { logLine } from "./test-fixtures";
-import { MAX_LINES, mergeLines } from "./useLogStream";
+import { MAX_LINES, mergeLines, useLogStream } from "./useLogStream";
+
+const stream = vi.hoisted(() => ({ subscribe: vi.fn() }));
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: { docker: { logs: { stream } } },
+}));
+
+describe("a log stream the access policy refused", () => {
+	it("is opened again once this network may do more, and not for another failure", () => {
+		let fail: (error: unknown) => void = () => {};
+		stream.subscribe.mockImplementation((_input, handlers) => {
+			fail = handlers.onError;
+			return { unsubscribe: () => {} };
+		});
+		renderHook(() => useLogStream({ stack: "web" as never }));
+		act(() => fail(new Error("lost")));
+		act(() => allowedMore());
+		expect(stream.subscribe).toHaveBeenCalledTimes(1);
+		act(() => fail(trpcError("Docker is closed here", "FORBIDDEN")));
+		act(() => allowedMore());
+		expect(stream.subscribe).toHaveBeenCalledTimes(2);
+	});
+});
 
 describe("mergeLines", () => {
 	it("appends new lines and drops the ones seen before", () => {

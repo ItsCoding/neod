@@ -1,6 +1,7 @@
 import type { HistoryPage, LiveState, ViewMessage } from "@neo/server";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
@@ -77,7 +78,8 @@ export function useClaudeView(terminalId: string, enabled: boolean) {
 		return () => clearTimeout(timer);
 	}, [pageError]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the trigger of a new subscription after a failure
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` and `allowed` are the triggers of a new subscription
 	useEffect(() => {
 		if (!enabled || !shown) {
 			failures.current = 0;
@@ -122,6 +124,7 @@ export function useClaudeView(terminalId: string, enabled: boolean) {
 							: "The chat view stopped",
 					);
 					const code = neoCode(cause);
+					if (code === "FORBIDDEN") refused();
 					if (code !== undefined && NO_RETRY.includes(code)) {
 						setReconnecting(false);
 						return;
@@ -139,7 +142,7 @@ export function useClaudeView(terminalId: string, enabled: boolean) {
 			if (timer !== undefined) clearTimeout(timer);
 			subscription.unsubscribe();
 		};
-	}, [terminalId, enabled, shown, queryClient, attempt]);
+	}, [terminalId, enabled, shown, queryClient, attempt, allowed, refused]);
 
 	const loadOlder = useCallback(async () => {
 		const first = stateRef.current;

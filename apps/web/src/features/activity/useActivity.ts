@@ -56,7 +56,7 @@ export function useActivityLive(enabled = true, at?: BoxId): LiveState {
 				? "activity.live"
 				: `activity.live:${box}`
 			: null,
-		(set) => {
+		(set, refused) => {
 			let subscription: { unsubscribe: () => void } | undefined;
 			let retry: ReturnType<typeof setTimeout> | undefined;
 			let hadSnapshot = false;
@@ -88,6 +88,8 @@ export function useActivityLive(enabled = true, at?: BoxId): LiveState {
 						if (endIfUnauthenticated(queryClient, error)) return;
 						// The feature is off on this host: asking again would never help.
 						if (neoCode(error) === "NOT_FOUND") return;
+						// Refused by the access policy: asked again only once this network may do more.
+						if (neoCode(error) === "FORBIDDEN") return refused();
 						retry = setTimeout(subscribe, RETRY_MS);
 					},
 				});

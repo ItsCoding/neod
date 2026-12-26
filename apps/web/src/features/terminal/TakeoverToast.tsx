@@ -2,6 +2,8 @@ import type { TerminalEvent } from "@neo/shared";
 import { useEffect, useMemo } from "react";
 import { useGo } from "@/components/shell/nav";
 import { useToast } from "@/components/ui/toast";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { currentDevice } from "./device";
 
@@ -13,6 +15,8 @@ export function TakeoverToast() {
 	const toast = useToast();
 	const go = useGo();
 	const deviceId = useMemo(() => currentDevice().id, []);
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		const subscription = trpcClient.terminal.events.subscribe(undefined, {
 			onData: (event: TerminalEvent) => {
@@ -27,8 +31,11 @@ export function TakeoverToast() {
 					},
 				});
 			},
+			onError: (error) => {
+				if (neoCode(error) === "FORBIDDEN") refused();
+			},
 		});
 		return () => subscription.unsubscribe();
-	}, [deviceId, go, toast]);
+	}, [deviceId, go, toast, allowed, refused]);
 	return null;
 }

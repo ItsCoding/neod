@@ -27,13 +27,14 @@ export function useSessionList() {
 	// The list lives in the query cache; the shared subscription only keeps it current (once, for every window).
 	useSharedSubscription<null>(
 		"terminal.sessions.watch",
-		() => {
+		(_set, refused) => {
 			const subscription = trpcClient.terminal.sessions.watch.subscribe(
 				undefined,
 				{
 					onData: (list: TerminalSession[]) =>
 						queryClient.setQueryData(sessionsKey, list),
 					onError: (error: unknown) => {
+						if (neoCode(error) === "FORBIDDEN") refused();
 						if (neoCode(error) === "UNAUTHENTICATED") {
 							void queryClient.invalidateQueries({ queryKey: meQueryKey });
 						}

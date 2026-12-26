@@ -100,7 +100,7 @@ export function useWatchStacks(): Link {
 	const queryClient = useQueryClient();
 	return useSharedSubscription<Link>(
 		"stacks.watch",
-		(set) => {
+		(set, refused) => {
 			const subscription = trpcClient.stacks.watch.subscribe(undefined, {
 				onData: (event: StacksEvent) => {
 					queryClient.setQueryData<Stack[]>(stacksKey, (list) =>
@@ -120,6 +120,7 @@ export function useWatchStacks(): Link {
 				},
 				onError: (error: unknown) => {
 					set("reconnecting");
+					if (neoCode(error) === "FORBIDDEN") refused();
 					if (neoCode(error) === "UNAUTHENTICATED") {
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 					}

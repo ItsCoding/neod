@@ -7,6 +7,10 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/fields";
+import {
+	FullAccessOnly,
+	useJobRefusal,
+} from "@/features/access/FullAccessOnly";
 import { formatBytes, formatMemoryMiB } from "@/features/machines/format";
 import { useMachines, usePower } from "@/features/machines/useMachines";
 import { errorText } from "@/lib/errors";
@@ -115,6 +119,7 @@ export function MoveDialog({
 	const power = usePower();
 	const { machines } = useMachines();
 	const [jobId, setJobId] = useState(running ?? null);
+	const refused = useJobRefusal("machine.move");
 	const [backup, setBackup] = useState(true);
 	const [ran, setRan] = useState(subject.running);
 	const [busy, setBusy] = useState(false);
@@ -322,7 +327,7 @@ export function MoveDialog({
 				{route}
 				<JobSteps job={job} names={names} />
 				{linkError ? <Banner kind="warn">{linkError}</Banner> : null}
-				{canCancel(job) ? (
+				{canCancel(job) && !refused ? (
 					<p className="mch-mv-note">
 						<Icon name="info" size="sm" />
 						<span>
@@ -337,11 +342,13 @@ export function MoveDialog({
 		footer = (
 			<>
 				<span className="mch-mv-foot">The move goes on if you close this.</span>
-				{canCancel(job) ? (
+				{!canCancel(job) ? null : refused ? (
+					<FullAccessOnly>{refused}</FullAccessOnly>
+				) : (
 					<Button variant="danger" icon="x" onClick={() => void cancel()}>
 						Cancel move
 					</Button>
-				) : null}
+				)}
 			</>
 		);
 	} else if (job?.state === "succeeded") {

@@ -23,6 +23,7 @@ import { GoOverrideContext } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
+import { GoneApp } from "@/features/access/GoneApp";
 import { DesktopWidgets } from "@/features/activity/DesktopWidgets";
 import { AssistantNeeds } from "@/features/assistant/DockBadge";
 import { MaintenanceBadge } from "@/features/maintenance/DockBadge";
@@ -157,7 +158,7 @@ const WindowContent = memo(function WindowContent({
 }: WindowContentProps & { apps: readonly AppDef[] }) {
 	const def = findApp(apps, app);
 	if (!def) {
-		return <p className="muted wm-gone">This app is not available.</p>;
+		return <GoneApp app={app} className="wm-gone" />;
 	}
 	const Content = lazyApp(def);
 	return <Content app={app} {...props} />;

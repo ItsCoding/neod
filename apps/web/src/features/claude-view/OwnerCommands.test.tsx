@@ -1,6 +1,6 @@
 import { CONFIRM_MESSAGE } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -151,6 +151,31 @@ describe("OwnerCommands", () => {
 		await user.clear(input);
 		await user.type(input, "usage");
 		expect(screen.getByText("That command is always allowed.")).toBeTruthy();
+	});
+
+	it("keeps a command added while the save ran, without a notice about that save", async () => {
+		const user = userEvent.setup();
+		let finish: () => void = () => {};
+		api.set.mockImplementationOnce(
+			({ commands }: { commands: string[] }) =>
+				new Promise((resolve) => {
+					finish = () => resolve({ commands, machines: {} });
+				}),
+		);
+		mount();
+		const input = await screen.findByLabelText("Command name");
+		await user.type(input, "forecast");
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await user.type(input, "later");
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		await act(async () => finish());
+		expect(screen.getByText("/later")).toBeTruthy();
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect(
+			(screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
 	});
 
 	it("shows the server's refusal when saving fails", async () => {

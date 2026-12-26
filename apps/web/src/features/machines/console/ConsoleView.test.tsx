@@ -5,6 +5,7 @@ import { createRef, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { allowedMore, watchReturn } from "@/lib/allowed-more";
 import { WindowContext } from "@/lib/window";
 import { ConsoleView } from "./ConsoleView";
 import { resetConsoleSlots } from "./console-slots";
@@ -172,6 +173,22 @@ describe("ConsoleView", () => {
 		// final: no new ticket, no new socket
 		await new Promise((done) => setTimeout(done, 50));
 		expect(mocks.ticket).toHaveBeenCalledTimes(1);
+		// until this network may do more
+		act(() => allowedMore());
+		await waitFor(() => expect(mocks.ticket).toHaveBeenCalledTimes(2));
+	});
+
+	test("a refused console asks again when the tab is looked at again", async () => {
+		const stop = watchReturn();
+		const { states } = mount();
+		await connected();
+		act(() => FakeVncSocket.last.serverClose(4403, "Not from here"));
+		await waitFor(() => expect(states.at(-1)).toBe("forbidden"));
+		act(() => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		await waitFor(() => expect(mocks.ticket).toHaveBeenCalledTimes(2));
+		stop();
 	});
 
 	test.each([

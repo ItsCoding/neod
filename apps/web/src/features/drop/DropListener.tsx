@@ -2,6 +2,8 @@ import type { DropEvent } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { useToast } from "@/components/ui/toast";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
 import { refreshDevices, refreshHistory, useMyDevice } from "./queries";
@@ -20,7 +22,9 @@ export function DropListener() {
 	const intake = useShareIntake();
 	const latest = useRef({ toast, queryClient });
 	latest.current = { toast, queryClient };
+	const [allowed, refused] = useRetryWhenAllowed();
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		const onEvent = (event: DropEvent) => {
 			const { toast, queryClient } = latest.current;
@@ -54,9 +58,12 @@ export function DropListener() {
 		};
 		const subscription = trpcClient.drop.watch.subscribe(undefined, {
 			onData: onEvent,
+			onError: (error) => {
+				if (neoCode(error) === "FORBIDDEN") refused();
+			},
 		});
 		return () => subscription.unsubscribe();
-	}, []);
+	}, [allowed, refused]);
 	return intake.pending ? (
 		<ShareConfirm
 			share={intake.pending}

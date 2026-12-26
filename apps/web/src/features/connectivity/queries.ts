@@ -39,12 +39,13 @@ export function useConnectivity(): {
 	});
 	useSharedSubscription<null>(
 		enabled ? "connectivity.watch" : null,
-		() => {
+		(_set, refused) => {
 			const subscription = trpcClient.connectivity.watch.subscribe(undefined, {
 				onData: (status: ConnectivityStatus) =>
 					queryClient.setQueryData(connectivityKey, status),
 				onError: (error: unknown) => {
 					const code = (error as { data?: { neoCode?: string } }).data?.neoCode;
+					if (code === "FORBIDDEN") refused();
 					if (code === "UNAUTHENTICATED")
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 				},

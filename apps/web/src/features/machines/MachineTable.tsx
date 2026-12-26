@@ -26,6 +26,8 @@ import {
 import { powerMenuItems, QuickPower } from "@/features/machines/PowerButtons";
 import { useWebAddresses } from "@/features/machines/queries";
 import { PendingOp } from "@/features/machines/ShutdownWait";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowVisible } from "@/lib/window";
 import { MachineBoxChip, MachineTile, offlineReason } from "./MachineBox";
@@ -68,6 +70,8 @@ export function useCpuSamples(name: string, enabled: boolean) {
 	const visible = useWindowVisible();
 	const on = enabled && visible;
 	const [samples, setSamples] = useState<(number | null)[]>([]);
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		if (!on) return;
 		setSamples([]);
@@ -85,11 +89,14 @@ export function useCpuSamples(name: string, enabled: boolean) {
 						);
 					}
 				},
-				onError: () => setSamples([]),
+				onError: (error) => {
+					if (neoCode(error) === "FORBIDDEN") refused();
+					setSamples([]);
+				},
 			},
 		);
 		return () => subscription.unsubscribe();
-	}, [name, on]);
+	}, [name, on, allowed, refused]);
 	return samples;
 }
 

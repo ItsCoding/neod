@@ -35,6 +35,8 @@ import type {
 	NotesDbVersionInput,
 	NotesDbWatchInput,
 } from "@neo/shared";
+import { onceAllowedMore } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { uploadNoteFile } from "../editor/upload";
 
@@ -122,20 +124,38 @@ export const trpcNotesDbApi: NotesDbApi = {
 		return { fileId: info.fileId, name: info.name };
 	},
 	watch: (input, watcher) => {
-		const subscription = trpcClient.notes.db.watch.subscribe(input, {
-			onData: (event: NotesDbEvent) => {
-				watcher.onOnline(true);
-				watcher.onEvent(event);
-			},
-			onStarted: () => watcher.onOnline(true),
-			// An answer of the server, not a lost connection: that is what the state below says.
-			onError: () => {},
-			onConnectionStateChange: (change) => {
-				if (change.state === "connecting" && change.error)
-					watcher.onOnline(false);
-				if (change.state === "pending") watcher.onOnline(true);
-			},
-		});
-		return () => subscription.unsubscribe();
+		let cancel = () => {};
+		let subscription: { unsubscribe(): void };
+		const open = () => {
+			subscription = trpcClient.notes.db.watch.subscribe(input, {
+				onData: (event: NotesDbEvent) => {
+					watcher.onOnline(true);
+					watcher.onEvent(event);
+				},
+				onStarted: () => watcher.onOnline(true),
+				// An answer of the server, not a lost connection: that is what the state below says.
+				onError: (error) => {
+					// Refused by the access policy: watched again once this network may do more.
+					if (neoCode(error) !== "FORBIDDEN") return;
+					cancel = onceAllowedMore(
+						() => {
+							subscription.unsubscribe();
+							open();
+						},
+						{ onReturn: true },
+					);
+				},
+				onConnectionStateChange: (change) => {
+					if (change.state === "connecting" && change.error)
+						watcher.onOnline(false);
+					if (change.state === "pending") watcher.onOnline(true);
+				},
+			});
+		};
+		open();
+		return () => {
+			cancel();
+			subscription.unsubscribe();
+		};
 	},
 };

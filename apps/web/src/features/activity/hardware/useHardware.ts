@@ -78,7 +78,7 @@ export function useHardwareLive(enabled = true): HardwareLiveState {
 				? "activity.hardware.live"
 				: `activity.hardware.live:${box}`
 			: null,
-		(set) => {
+		(set, refused) => {
 			let subscription: { unsubscribe: () => void } | undefined;
 			let retry: ReturnType<typeof setTimeout> | undefined;
 			let hadData = false;
@@ -118,6 +118,8 @@ export function useHardwareLive(enabled = true): HardwareLiveState {
 						if (endIfUnauthenticated(queryClient, error)) return;
 						// Hardware metrics are not on this host: asking again would never help.
 						if (neoCode(error) === "NOT_FOUND") return;
+						// Refused by the access policy: asked again only once this network may do more.
+						if (neoCode(error) === "FORBIDDEN") return refused();
 						retry = setTimeout(subscribe, RETRY_MS);
 					},
 				});

@@ -1,5 +1,6 @@
 import { AssistantSettings } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { useSharedSubscription } from "@/lib/shared-subscription";
 import {
@@ -90,7 +91,7 @@ export function useAssistantWatch(): WatchState {
 	const queryClient = useQueryClient();
 	return useSharedSubscription<WatchState>(
 		keyOf(api),
-		(set) => {
+		(set, refused) => {
 			let alive = true;
 			let started = false;
 			const read = () => {
@@ -117,6 +118,7 @@ export function useAssistantWatch(): WatchState {
 					if (isUnauthenticated(error)) {
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
 					}
+					if (neoCode(error) === "FORBIDDEN") refused();
 				},
 				// After a reconnect the server replays the slot, the machine and the open cards, but not the chats and
 				// not what closed meanwhile: read the list again, and forget the cards and the machine so the replay

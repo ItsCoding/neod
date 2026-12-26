@@ -10,7 +10,8 @@ import { type RouterOutputs, trpcClient } from "@/lib/trpc";
 import { chartSamples, type Range, STEP_MS } from "./series";
 
 type Sample = RouterOutputs["metrics"]["history"][number];
-export type Connection = "connecting" | "live" | "reconnecting";
+/** `refused`: the access policy keeps the figures from this network, so nothing is asked again. */
+export type Connection = "connecting" | "live" | "reconnecting" | "refused";
 
 const HISTORY_KEY = ["metrics", "history"] as const;
 /** Live samples kept per page view; the history query covers everything older. */
@@ -19,7 +20,13 @@ const HISTORY_REFRESH_MS = 60_000;
 const RETRY_MS = 5_000;
 const HISTORY_RETRIES = 3;
 
-type LiveState = { conn: Connection; latest: Sample | null; live: Sample[] };
+type LiveState = {
+	conn: Connection;
+	latest: Sample | null;
+	live: Sample[];
+	/** `refused` only: the sentence of the refused call. */
+	refused?: string;
+};
 const CONNECTING: LiveState = { conn: "connecting", latest: null, live: [] };
 
 /** The server ended the session: re-check `auth.me`, and the auth gate sends the page to /login. */
@@ -41,7 +48,7 @@ export function useHostMetrics(range: Range, enabled = true) {
 	// One `metrics.live` subscription for every page and window that shows host metrics; the live samples are shared.
 	const state = useSharedSubscription<LiveState>(
 		enabled ? "metrics.live" : null,
-		(set) => {
+		(set, refused) => {
 			let subscription: { unsubscribe: () => void } | undefined;
 			let retry: ReturnType<typeof setTimeout> | undefined;
 			let hadSnapshot = false;
@@ -78,6 +85,12 @@ export function useHostMetrics(range: Range, enabled = true) {
 					onError(error) {
 						// Not a socket drop (tRPC reconnects those itself): the server ended the subscription.
 						lost = true;
+						// Refused by the access policy: asked again only once this network may do more.
+						if (neoCode(error) === "FORBIDDEN") {
+							set({ ...CONNECTING, conn: "refused", refused: error.message });
+							refused();
+							return;
+						}
 						set((s) => ({ ...s, conn: "reconnecting" }));
 						if (endIfUnauthenticated(queryClient, error)) return;
 						retry = setTimeout(subscribe, RETRY_MS);
@@ -109,7 +122,11 @@ export function useHostMetrics(range: Range, enabled = true) {
 
 	return {
 		conn: state.conn,
+		refused: state.refused,
 		latest: state.latest,
-		series: chartSamples(history.data ?? [], state.live, STEP_MS[range]),
+		series:
+			state.conn === "refused"
+				? []
+				: chartSamples(history.data ?? [], state.live, STEP_MS[range]),
 	};
 }

@@ -4,6 +4,10 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
+import {
+	FullAccessOnly,
+	useJobRefusal,
+} from "@/features/access/FullAccessOnly";
 import { messageOf } from "@/features/machines/detail/queries";
 import { suggestIsoName } from "@/features/machines/library/UploadPanel";
 import { isoListKey } from "@/features/machines/queries";
@@ -43,6 +47,7 @@ export function UrlPanel({ onDone }: { onDone: () => void }) {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [jobId, setJobId] = useState<string | null>(null);
+	const refused = useJobRefusal("iso.download");
 	// The download job: its state until it ends, then the library is read again. The watch ends with this panel: closing the dialog
 	// before the job ends leaves the list to its own next read (listed in the report as an open item).
 	const { job } = useWatchJob(jobId, {
@@ -206,7 +211,7 @@ export function UrlPanel({ onDone }: { onDone: () => void }) {
 				>
 					{failed ? "Try again" : "Download"}
 				</Button>
-				{running && jobId ? (
+				{running && jobId && !refused ? (
 					<Button
 						variant="ghost"
 						onClick={() => void trpcClient.jobs.cancel.mutate({ id: jobId })}
@@ -215,6 +220,7 @@ export function UrlPanel({ onDone }: { onDone: () => void }) {
 					</Button>
 				) : null}
 			</div>
+			{running && refused ? <FullAccessOnly>{refused}</FullAccessOnly> : null}
 		</div>
 	);
 }

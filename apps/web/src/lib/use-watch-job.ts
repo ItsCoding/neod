@@ -1,6 +1,7 @@
 import type { JobView } from "@neo/shared";
 import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { neoCode } from "@/lib/errors";
 import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
 
@@ -45,20 +46,22 @@ export function useWatchJob(
 	const queryClient = useQueryClient();
 	const watched = useSharedSubscription<WatchedJob>(
 		jobId ? `job:${jobId}` : null,
-		(set) => {
+		(set, refused) => {
 			if (!jobId) return () => {};
 			const subscription = trpcClient.jobs.watch.subscribe(
 				{ id: jobId },
 				{
 					onData: (view: JobView) => set({ job: view, linkError: null }),
-					onError: (error: unknown) =>
+					onError: (error: unknown) => {
+						if (neoCode(error) === "FORBIDDEN") refused();
 						set((previous) => ({
 							job: previous.job,
 							linkError:
 								error instanceof Error && error.message
 									? error.message
 									: "Lost the connection to the job. It may still finish.",
-						})),
+						}));
+					},
 				},
 			);
 			return () => subscription.unsubscribe();

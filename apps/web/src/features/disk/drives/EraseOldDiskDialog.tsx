@@ -152,7 +152,7 @@ export function EraseOldDiskDialog({
 						</Banner>
 						{plan.isPending ? (
 							<p className="dim t12">Asking the drive what it can do…</p>
-						) : plan.isError ? (
+						) : plan.isLoadingError ? (
 							<Banner kind="error" title="This disk cannot be erased now">
 								{errorText(plan.error)}
 							</Banner>

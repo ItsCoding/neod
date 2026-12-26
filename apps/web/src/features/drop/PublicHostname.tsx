@@ -51,7 +51,7 @@ export function PublicHostname() {
 	};
 
 	if (status.isPending) return <Skeleton kind="rows" lines={2} />;
-	if (status.isError) {
+	if (status.isLoadingError) {
 		return (
 			<Banner
 				kind="error"

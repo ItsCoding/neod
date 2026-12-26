@@ -460,7 +460,7 @@ function NotesShell({
 			</div>
 			<TagFilter active={tag} onChange={setTag} tags={tags} />
 			<div className="nt-side-body scroll-thin">
-				{tree.isError ? (
+				{tree.isLoadingError ? (
 					<Banner
 						action={
 							<RetryButton

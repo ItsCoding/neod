@@ -42,6 +42,17 @@ function unauthenticated() {
 	});
 }
 
+/** The error of a call the access policy refuses. */
+function refused() {
+	return TRPCClientError.from({
+		error: {
+			message: "Activity is not available from Tailscale.",
+			code: -32003,
+			data: { code: "FORBIDDEN", neoCode: "FORBIDDEN" },
+		},
+	});
+}
+
 beforeEach(() => {
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	for (const mock of Object.values(mocks)) mock.mockReset();
@@ -90,6 +101,21 @@ describe("session ended while Home is open", () => {
 			await screen.findByRole("dialog", { name: "Signed out" }),
 		).toBeTruthy();
 		expect(router.state.location.pathname).toBe("/home");
+	});
+
+	it("a stream the access policy refuses says so on the Overview and is not asked for again", async () => {
+		renderApp("/home");
+		await screen.findByRole("region", { name: "Overview" });
+		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
+		act(() => live.onError(refused()));
+		expect(
+			await screen.findByRole("heading", {
+				name: "Activity is not available from Tailscale.",
+			}),
+		).toBeTruthy();
+		expect(screen.queryByText("Reconnecting")).toBeNull();
+		act(() => vi.advanceTimersByTime(60_000));
+		expect(mocks.subscribe).toHaveBeenCalledOnce();
 	});
 
 	it("any other stream error still resubscribes after 5 s and stays on Home", async () => {

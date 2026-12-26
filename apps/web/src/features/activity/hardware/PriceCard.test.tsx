@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
@@ -178,6 +178,30 @@ describe("Electricity price", () => {
 		await user.click(save());
 		expect(await screen.findByRole("alert")).toBeTruthy();
 		expect((await price()).value).toBe("0.3");
+	});
+
+	it("keeps a price typed while the save ran, without a notice about that save", async () => {
+		const user = userEvent.setup();
+		let finish: () => void = () => {};
+		api.set.mockImplementationOnce(
+			(next) =>
+				new Promise((resolve) => {
+					finish = () => resolve(next);
+				}),
+		);
+		renderCard();
+		const field = await price();
+		await user.type(field, "0.3");
+		await user.type(currency(), "EUR");
+		await user.click(save());
+		await user.clear(field);
+		await user.type(field, "0.35");
+		await act(async () => finish());
+		expect(await screen.findByText("Price saved")).toBeTruthy();
+		expect(field.value).toBe("0.35");
+		expect(currency().value).toBe("EUR");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect(screen.getByText("1 unsaved change")).toBeTruthy();
 	});
 
 	it("Discard puts the stored price back", async () => {

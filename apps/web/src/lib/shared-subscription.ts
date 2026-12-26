@@ -1,4 +1,5 @@
 import { useRef, useSyncExternalStore } from "react";
+import { onceAllowedMore } from "./allowed-more";
 
 type Update<S> = S | ((previous: S) => S);
 
@@ -11,6 +12,8 @@ type Entry<S> = {
 	stop: () => void;
 	/** Opens the underlying subscription again (the page is visible again); it sends a fresh snapshot. */
 	begin: () => void;
+	/** Stops waiting for a higher level, when the feed said it was refused. */
+	forget: () => void;
 	/** The page is hidden: the underlying subscription is closed, the state is kept. */
 	suspended: boolean;
 	/** Set while the last consumer has left and the subscription is only waiting out the grace period. */
@@ -80,7 +83,8 @@ function watchVisibility() {
  * state it produces is shared, so a consumer that joins late sees the current state at once instead of waiting for
  * the next event.
  *
- * `start(set)` opens the subscription and returns its teardown. It calls `set` with the next state (or an updater)
+ * `start(set, refused)` opens the subscription and returns its teardown. It calls `refused` when the access policy refuses
+ * the feed: it is opened again once this network may do more. It calls `set` with the next state (or an updater)
  * whenever the subscription produces something; side effects that must happen once per event (writing the query
  * cache) belong inside `start`, not in the consumers. `initial` must be a stable value (a module constant): it is the
  * state before the first event and again after the last consumer has left.
@@ -95,9 +99,14 @@ function watchVisibility() {
  * uses the same subscription (list to detail), keeps it open instead of closing and reopening it (which would cost a
  * fresh snapshot).
  */
+type Start<S> = (
+	set: (update: Update<S>) => void,
+	refused: () => void,
+) => () => void;
+
 export function useSharedSubscription<S>(
 	key: string | null,
-	start: (set: (update: Update<S>) => void) => () => void,
+	start: Start<S>,
 	initial: S,
 ): S {
 	const startRef = useRef(start);
@@ -136,7 +145,7 @@ export function useSharedSubscription<S>(
 function acquire<S>(
 	key: string,
 	notify: () => void,
-	start: (set: (update: Update<S>) => void) => () => void,
+	start: Start<S>,
 	initial: S,
 ): () => void {
 	watchVisibility();
@@ -151,6 +160,7 @@ function acquire<S>(
 			refs: 0,
 			stop: () => {},
 			begin: () => {},
+			forget: () => {},
 			suspended: false,
 			closing: false,
 			stopped: false,
@@ -165,8 +175,21 @@ function acquire<S>(
 			created.state = next;
 			for (const listener of [...created.listeners]) listener();
 		};
+		const again = () => {
+			// a hidden page opens it when it is shown
+			if (created.stopped || created.suspended) return;
+			const stop = created.stop;
+			created.stop = () => {};
+			stop();
+			created.begin();
+		};
+		const refused = () => {
+			created.forget();
+			created.forget = onceAllowedMore(again);
+		};
 		created.begin = () => {
-			created.stop = start(set);
+			created.forget();
+			created.stop = start(set, refused);
 		};
 		registry.set(key, created as Entry<unknown>);
 		// Registered before `start` runs, so an event delivered synchronously inside it finds the entry.
@@ -185,6 +208,7 @@ function acquire<S>(
 			if (!live.closing || live.refs > 0 || live.stopped) return;
 			live.stopped = true;
 			if (registry.get(key) === (live as Entry<unknown>)) registry.delete(key);
+			live.forget();
 			live.stop();
 		});
 	};

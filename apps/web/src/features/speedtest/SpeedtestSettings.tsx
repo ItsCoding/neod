@@ -6,6 +6,7 @@ import {
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Card } from "@/components/ui/card";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Select, Switch } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
@@ -15,6 +16,7 @@ import { errorText } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { useToggleMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
+import { useMovedOn } from "@/lib/use-following";
 import { formatBytes, formatInterval } from "./format";
 import {
 	settingsKey,
@@ -85,6 +87,7 @@ export function SpeedtestSettings() {
 	const save = useSaveSettings();
 	const toast = useToast();
 	const [typed, setTyped] = useState<Typed | null>(null);
+	const moved = useMovedOn(settings.data?.intervalMinutes, typed !== null);
 	const schedule = useToggleMutation({
 		mutationFn: (next) =>
 			trpcClient.speedtest.settings.set.mutate({
@@ -98,7 +101,7 @@ export function SpeedtestSettings() {
 		errorTitle: "Could not change the speed test schedule",
 	});
 	if (!enabled) return null;
-	if (settings.isError)
+	if (settings.isLoadingError)
 		return (
 			<Card title="Speed test">
 				<Banner
@@ -146,7 +149,8 @@ export function SpeedtestSettings() {
 			{ intervalMinutes: minutes },
 			{
 				onSuccess: () => {
-					setTyped(null);
+					setTyped((now) => (now === typed ? null : now));
+					moved.saved(minutes);
 					toast("Speed test schedule saved", { kind: "success" });
 				},
 			},
@@ -213,6 +217,10 @@ export function SpeedtestSettings() {
 					The test talks to Cloudflare (speed.cloudflare.com), which sees this
 					host's public address.
 				</p>
+				<ChangedMeanwhile
+					show={moved.movedOn && dirty && !save.isPending}
+					onLoad={() => setTyped(null)}
+				/>
 				<FormFooter
 					dirtyCount={dirty ? 1 : 0}
 					saving={save.isPending}

@@ -39,7 +39,7 @@ export function useTopProcesses(
 	const visible = useVisible();
 	return useSharedSubscription<TopProcessesState>(
 		enabled && visible ? `home.processes.live:${epoch}` : null,
-		(set) => {
+		(set, refused) => {
 			let subscription: { unsubscribe: () => void } | undefined;
 			let retry: ReturnType<typeof setTimeout> | undefined;
 			let closed = false;
@@ -83,8 +83,9 @@ export function useTopProcesses(
 									code === "NOT_FOUND")
 							) {
 								set({ ...INITIAL, conn: "live", unavailable: error.message });
+								if (code === "FORBIDDEN") refused();
 								// UNAVAILABLE is the server's limit of open lists (or a feature that came back): it passes, so ask again
-								// later; a refusal (FORBIDDEN, NOT_FOUND) stays
+								// later; NOT_FOUND stays, and FORBIDDEN until this network may do more
 								if (code === "UNAVAILABLE" && !closed)
 									retry = setTimeout(subscribe, RETRY_UNAVAILABLE_MS);
 								return;

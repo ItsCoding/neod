@@ -22,7 +22,10 @@ const LOAD_KINDS = new Set(["cpu", "memory", "disk-io", "network"]);
  */
 export function HomePage() {
 	const [range, setRange] = useState<Range>("1h");
-	const { conn, latest, series } = useHostMetrics(range, useWindowVisible());
+	const { conn, refused, latest, series } = useHostMetrics(
+		range,
+		useWindowVisible(),
+	);
 	const timeZone = useHostInfo().data?.timeZone;
 	const address = window.location.host;
 	const { items: attention, pending, failed } = useAttentionState();
@@ -64,13 +67,15 @@ export function HomePage() {
 		[conn, latest, series, range, timeZone, address],
 	);
 	const showRange =
-		conn !== "connecting" && editor.layout.some((p) => LOAD_KINDS.has(p.kind));
+		(conn === "live" || conn === "reconnecting") &&
+		editor.layout.some((p) => LOAD_KINDS.has(p.kind));
 
 	return (
 		<HomeDataContext.Provider value={data}>
 			<div className="hm">
 				<StatusLine
 					conn={conn}
+					refused={refused}
 					address={address}
 					attention={attention}
 					checking={pending}

@@ -10,6 +10,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { FullAccessOnly, useViewLevel } from "@/features/access/FullAccessOnly";
 import { messageOf, useFeatureIds } from "@/features/machines/detail/queries";
 import { formatBytes } from "@/features/machines/format";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 
 const FORMATS: { value: ExportFormat; label: string; help: string }[] = [
@@ -73,14 +75,22 @@ export function ExportDialog({
 	const [jobId, setJobId] = useState<string | null>(null);
 	const [job, setJob] = useState<JobView | null>(null);
 
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		if (!jobId) return;
 		const subscription = trpcClient.jobs.watch.subscribe(
 			{ id: jobId },
-			{ onData: (view: JobView) => setJob(view), onError: () => setJob(null) },
+			{
+				onData: (view: JobView) => setJob(view),
+				onError: (error) => {
+					if (neoCode(error) === "FORBIDDEN") refused();
+					setJob(null);
+				},
+			},
 		);
 		return () => subscription.unsubscribe();
-	}, [jobId]);
+	}, [jobId, allowed, refused]);
 
 	const finished = job?.state === "succeeded";
 	useEffect(() => {

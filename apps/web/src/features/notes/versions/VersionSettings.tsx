@@ -4,11 +4,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/features/settings/format";
 import { formatBytes } from "@/lib/format";
+import { typedSince, useMovedOn } from "@/lib/use-following";
 import { useNotesApi } from "../queries";
 import { versionKeys } from "./api";
 import { lowersRetention } from "./model";
@@ -41,9 +43,10 @@ export function VersionSettings({ readOnly }: { readOnly: boolean }) {
 	const [typed, setTyped] = useState<Partial<Record<Name, string>>>({});
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
+	const moved = useMovedOn(state.data?.settings, Object.keys(typed).length > 0);
 
 	if (state.isPending) return <Skeleton lines={4} />;
-	if (state.isError)
+	if (state.isLoadingError)
 		return (
 			<Banner kind="error" title="Could not read the version settings">
 				{errorText(state.error)}
@@ -74,7 +77,8 @@ export function VersionSettings({ readOnly }: { readOnly: boolean }) {
 		try {
 			await api.versions.setSettings(next);
 			await queryClient.invalidateQueries({ queryKey: versionKeys.all });
-			setTyped({});
+			setTyped((now) => typedSince(now, typed));
+			moved.saved({ ...saved, ...next });
 			toast("Version settings saved", { kind: "success" });
 		} catch (cause) {
 			setError(errorText(cause));
@@ -146,6 +150,10 @@ export function VersionSettings({ readOnly }: { readOnly: boolean }) {
 						{error}
 					</div>
 				) : null}
+				<ChangedMeanwhile
+					show={moved.movedOn && changed && !busy}
+					onLoad={() => setTyped({})}
+				/>
 				{/* Only once there is something to save: the dialog has other forms with their own button. */}
 				{readOnly || !changed ? null : (
 					<div>

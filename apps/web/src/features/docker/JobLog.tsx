@@ -9,6 +9,7 @@ import {
 	layerCaption,
 	parseLayerProgress,
 } from "@/features/docker/job-text";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal, useWatchJob } from "@/lib/use-watch-job";
@@ -44,11 +45,16 @@ export function useJobLog(jobId: string | null) {
 	const [final, setFinal] = useState(false);
 	/** The server has no such job (its log was pruned): nothing to retry. */
 	const [missing, setMissing] = useState(false);
+	/** The sentence of the access policy, once it no longer lets this network read the log. */
+	const [refused, setRefused] = useState<string | null>(null);
 	const next = useRef(0);
+	const [allowed, allowedAgain] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `allowed` is the trigger of a new subscription
 	useEffect(() => {
 		setLines([]);
 		setFinal(false);
 		setMissing(false);
+		setRefused(null);
 		next.current = 0;
 		if (!jobId) return;
 		let stopped = false;
@@ -71,6 +77,12 @@ export function useJobLog(jobId: string | null) {
 							setMissing(true);
 							return;
 						}
+						// refused by the access policy: asking again gets the same answer
+						if (neoCode(error) === "FORBIDDEN") {
+							setRefused(error instanceof Error ? error.message : null);
+							allowedAgain();
+							return;
+						}
 						retry = setTimeout(open, 1500);
 					},
 				},
@@ -82,8 +94,8 @@ export function useJobLog(jobId: string | null) {
 			if (retry) clearTimeout(retry);
 			current?.unsubscribe();
 		};
-	}, [jobId]);
-	return { lines, final, missing };
+	}, [jobId, allowed, allowedAgain]);
+	return { lines, final, missing, refused };
 }
 
 /** A failed job's error as a sentence, the raw text behind "Details" (P-29). For a banner that sits next to a `JobLog` with `showError={false}`. */
@@ -137,7 +149,7 @@ export function JobLog({
 }) {
 	const own = useJob(job === undefined ? jobId : null);
 	const view = job === undefined ? own.job : job;
-	const { lines, final, missing } = useJobLog(jobId);
+	const { lines, final, missing, refused } = useJobLog(jobId);
 	const body = useRef<HTMLDivElement>(null);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll when lines arrive
 	useEffect(() => {
@@ -146,7 +158,7 @@ export function JobLog({
 	}, [lines]);
 	const state = view?.state ?? "running";
 	// A job that ended (the view says so, or its log is final, or its log is gone) has nothing more to wait for.
-	const ended = isJobFinal(view) || final || missing;
+	const ended = isJobFinal(view) || final || missing || refused !== null;
 	const layers = useMemo(
 		() =>
 			view?.kind === "image.pull" || view?.kind === "image.update"
@@ -215,8 +227,9 @@ export function JobLog({
 				tabIndex={0}
 				aria-label={title}
 			>
+				{refused ? <div className="dkr-dl-l is-dim">{refused}</div> : null}
 				{lines.length === 0 ? (
-					gone ? (
+					refused ? null : gone ? (
 						<div className="dkr-dl-l is-dim">{goneText}</div>
 					) : ended ? (
 						<div className="dkr-dl-l is-dim">(no output)</div>

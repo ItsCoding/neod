@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
@@ -27,8 +34,16 @@ function show(shown = true) {
 		</QueryClientProvider>
 	);
 	const view = render(tree(shown));
-	return { close: () => view.rerender(tree(false)) };
+	return { close: () => view.rerender(tree(false)), client };
 }
+
+/** Another device saves a time, and the page reads it. */
+async function savedElsewhere(client: QueryClient, time: string) {
+	await api.db.setReminderTime({ time });
+	await act(() => client.invalidateQueries());
+}
+
+const load = () => screen.findByRole("button", { name: "Load the new values" });
 const field = () =>
 	screen.findByLabelText<HTMLInputElement>("A date without a time reminds at");
 const sent = () => api.db.called("setReminderTime");
@@ -59,6 +74,49 @@ describe("the time for dates without a time", () => {
 		await screen.findByText(
 			/^Not saved: the time for dates without a time\. .*No answer/,
 		);
+	});
+
+	it.each([
+		["clicked", async (user: UserEvent) => user.click(await load())],
+		[
+			"reached and pressed with the keyboard",
+			async (user: UserEvent) => {
+				const button = await load();
+				await user.tab();
+				expect(document.activeElement).toBe(button);
+				await user.keyboard("{Enter}");
+			},
+		],
+	])(
+		"sends nothing typed when the new time is loaded: %s",
+		async (_, press) => {
+			const user = userEvent.setup();
+			const { client } = show();
+			const input = await field();
+			act(() => input.focus());
+			fireEvent.change(input, { target: { value: "07:30" } });
+			await savedElsewhere(client, "10:00");
+			await press(user);
+			await waitFor(() => expect(input.value).toBe("10:00"));
+			expect(sent()).toEqual([{ time: "10:00" }]);
+		},
+	);
+
+	it("says nothing about its own save while more is typed", async () => {
+		const real = api.db.setReminderTime.bind(api.db);
+		let finish: () => void = () => {};
+		api.db.setReminderTime = (input) =>
+			new Promise((resolve) => {
+				finish = () => resolve(real(input));
+			});
+		show();
+		const input = await field();
+		fireEvent.change(input, { target: { value: "07:30" } });
+		fireEvent.blur(input);
+		fireEvent.change(input, { target: { value: "07:45" } });
+		await act(async () => finish());
+		expect(input.value).toBe("07:45");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
 	});
 
 	it("keeps what is not a time, with why", async () => {

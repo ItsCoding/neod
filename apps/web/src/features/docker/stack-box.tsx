@@ -6,6 +6,10 @@ import { Button } from "@/components/ui/button";
 import type { StatusKind } from "@/components/ui/status-dot";
 import { useToast } from "@/components/ui/toast";
 import {
+	FullAccessOnly,
+	useJobRefusal,
+} from "@/features/access/FullAccessOnly";
+import {
 	BUSY_TEXT,
 	isAway,
 	isCutOff,
@@ -220,6 +224,9 @@ export function BoxLost({
 	what?: "deploy" | "delete";
 }) {
 	const toast = useToast();
+	const refused = useJobRefusal(
+		what === "delete" ? "stack.delete" : "stack.deploy",
+	);
 	const cancel = useMutation({
 		mutationFn: () => trpcClient.jobs.cancel.mutate({ id: jobId }),
 		onSuccess: () =>
@@ -233,19 +240,22 @@ export function BoxLost({
 				kind="warn"
 				title={`The connection to ${box} was lost`}
 				action={
-					<Button
-						size="sm"
-						disabled={cancel.isSuccess}
-						loading={cancel.isPending}
-						onClick={() => cancel.mutate()}
-					>
-						Cancel the {what}
-					</Button>
+					refused ? undefined : (
+						<Button
+							size="sm"
+							disabled={cancel.isSuccess}
+							loading={cancel.isPending}
+							onClick={() => cancel.mutate()}
+						>
+							Cancel the {what}
+						</Button>
+					)
 				}
 			>
 				The {what} keeps running on {box}. neod looks at it again as soon as{" "}
 				{box} answers, and carries on from where it is. You do not need to do
 				anything.
+				{refused ? <FullAccessOnly>{refused}</FullAccessOnly> : null}
 			</Banner>
 		</div>
 	);

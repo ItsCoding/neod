@@ -1,5 +1,5 @@
 import { APP_IDS } from "@neo/shared";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessProvider } from "@/features/access/useAccess";
@@ -48,6 +48,33 @@ describe("the discovery settings", () => {
 			}),
 		);
 		expect(await screen.findByText("Discovery settings saved")).toBeTruthy();
+	});
+
+	it("keeps minutes typed while the save ran, without a notice about that save", async () => {
+		let finish: () => void = () => {};
+		api.lan.setSettings.mutate.mockImplementationOnce(
+			(s) =>
+				new Promise((resolve) => {
+					finish = () => {
+						api.lan.settings.query.mockResolvedValue({ ...settings(), ...s });
+						resolve(s);
+					};
+				}),
+		);
+		renderNet(<DiscoverySettings />);
+		const minutes = (await screen.findByLabelText(
+			"Look every",
+		)) as HTMLInputElement;
+		await userEvent.clear(minutes);
+		await userEvent.type(minutes, "10");
+		await userEvent.click(save());
+		await userEvent.clear(minutes);
+		await userEvent.type(minutes, "20");
+		await act(async () => finish());
+		expect(await screen.findByText("Discovery settings saved")).toBeTruthy();
+		expect(minutes.value).toBe("20");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect((save() as HTMLButtonElement).disabled).toBe(false);
 	});
 
 	it("turns the sweep off with 0 minutes", async () => {

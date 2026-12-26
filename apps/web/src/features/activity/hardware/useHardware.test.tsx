@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { allowedMore } from "@/lib/allowed-more";
 import { trpcError } from "@/test/errors";
 import { BoxContext, type ShownBox } from "../box-context";
 import { reading } from "./fixtures";
@@ -135,6 +136,22 @@ describe("useHardwareLive", () => {
 		setVisibility("hidden");
 		await waitFor(() => expect(unsubscribe).toHaveBeenCalled());
 		expect(result.current.latest).toBeNull();
+	});
+
+	it("asks a refused feed once more when this network may do more", async () => {
+		const view = renderHook(() => useHardwareLive(), { wrapper: wrapper() });
+		act(() =>
+			handlers.onError(trpcError("Not from this network.", "FORBIDDEN")),
+		);
+		expect(mocks.live).toHaveBeenCalledTimes(1);
+		act(() => allowedMore());
+		expect(mocks.live).toHaveBeenCalledTimes(2);
+		act(() => handlers.onData(reading(0)));
+		expect(view.result.current.conn).toBe("live");
+		act(() => allowedMore());
+		expect(mocks.live).toHaveBeenCalledTimes(2);
+		view.unmount();
+		await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(2));
 	});
 
 	it("is not started when it is not wanted", () => {

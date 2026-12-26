@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -132,6 +132,29 @@ describe("Apps settings", () => {
 				.getByRole("button", { name: "Save" })
 				.getAttribute("aria-disabled"),
 		).toBe("true");
+	});
+
+	it("keeps a folder typed while the save ran, without a notice about that save", async () => {
+		const user = userEvent.setup();
+		let finish: () => void = () => {};
+		api.apps.settings.set.mutate.mockImplementationOnce(
+			(next) =>
+				new Promise((resolve) => {
+					finish = () => resolve(next);
+				}),
+		);
+		renderWith(<AppsSettings />);
+		const folder = (await screen.findByLabelText(
+			"App folder",
+		)) as HTMLInputElement;
+		await user.type(folder, "/srv/stacks/work");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await user.type(folder, "-two");
+		await act(async () => finish());
+		expect(await screen.findByText("Apps settings saved")).toBeTruthy();
+		expect(folder.value).toBe("/srv/stacks/work-two");
+		expect(screen.queryByText("Changed meanwhile")).toBeNull();
+		expect(screen.getByText("1 unsaved change")).toBeTruthy();
 	});
 
 	it("says what the server refused, and keeps what was typed", async () => {

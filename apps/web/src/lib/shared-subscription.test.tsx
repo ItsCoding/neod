@@ -1,6 +1,7 @@
 import { act, render, renderHook, screen } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { allowedMore } from "./allowed-more";
 import {
 	openSharedSubscriptions,
 	SUSPEND_AFTER_MS,
@@ -57,6 +58,30 @@ describe("useSharedSubscription", () => {
 		await flush();
 		expect(source.stopped).toHaveBeenCalledTimes(1);
 		expect(openSharedSubscriptions()).not.toContain("k1");
+	});
+
+	it("starts a refused feed again, once, when this network may do more", async () => {
+		const stopped = vi.fn();
+		let refuse: () => void = () => {};
+		const start = vi.fn((_set: unknown, refused: () => void) => {
+			refuse = refused;
+			return stopped;
+		});
+		const view = renderHook(() => useSharedSubscription("k-refused", start, 0));
+		act(() => allowedMore());
+		expect(start).toHaveBeenCalledTimes(1);
+		refuse();
+		act(() => allowedMore());
+		expect(stopped).toHaveBeenCalledTimes(1);
+		expect(start).toHaveBeenCalledTimes(2);
+		act(() => allowedMore());
+		expect(start).toHaveBeenCalledTimes(2);
+		// nothing is left waiting once nobody listens
+		refuse();
+		view.unmount();
+		await flush();
+		act(() => allowedMore());
+		expect(start).toHaveBeenCalledTimes(2);
 	});
 
 	it("fans the state out to every consumer, and a late consumer sees the current state at once", () => {

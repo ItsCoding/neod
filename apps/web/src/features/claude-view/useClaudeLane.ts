@@ -1,6 +1,7 @@
 import type { LaneMessage } from "@neo/server";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
@@ -110,7 +111,8 @@ export function useClaudeLane(
 		earlier ||
 		(ownSession !== null && sessionId !== null && ownSession !== sessionId);
 	const over = state.closed !== null;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is how a retry runs the effect again
+	const [allowed, refused] = useRetryWhenAllowed();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` and `allowed` are how a retry runs the effect again
 	useEffect(() => {
 		if (!enabled || !shown || sessionId === null || frozen || over) return;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -144,6 +146,12 @@ export function useClaudeLane(
 				onError: (cause: unknown) => {
 					if (neoCode(cause) === "UNAUTHENTICATED")
 						void queryClient.invalidateQueries({ queryKey: meQueryKey });
+					// refused by the access policy: said at once, and asked again only once this network may do more
+					if (neoCode(cause) === "FORBIDDEN") {
+						setError((cause as Error).message);
+						refused();
+						return;
+					}
 					if (fails.current + 1 >= SHOW_ERROR_AFTER)
 						setError(
 							cause instanceof Error && cause.message !== ""
@@ -168,6 +176,8 @@ export function useClaudeLane(
 		frozen,
 		over,
 		attempt,
+		allowed,
+		refused,
 		queryClient,
 	]);
 
