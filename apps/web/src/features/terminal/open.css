@@ -1,0 +1,191 @@
+/* The open sessions, calm (the owner's approved look): what waits first, then one row per session. */
+
+.trm-sec-n {
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.trm-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	border: 0;
+	margin: 0;
+	padding: 0;
+	min-width: 0;
+}
+.trm-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 28px;
+	padding: 2px 11px;
+	border: 1px solid var(--line-2);
+	border-radius: 99px;
+	background: transparent;
+	color: var(--fg);
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+.trm-chip span {
+	color: var(--fg-2);
+}
+.trm-chip[aria-pressed="true"] {
+	background: var(--fg);
+	border-color: var(--fg);
+	color: var(--bg);
+}
+.trm-chip[aria-pressed="true"] span {
+	color: var(--bg);
+}
+
+.trm-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-lg);
+	overflow: hidden;
+}
+.trm-s {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.trm-s + .trm-s {
+	border-top: 1px solid var(--line);
+}
+.trm-s:hover,
+.trm-s:focus-within {
+	background: var(--surface-2);
+}
+.trm-list.is-waiting {
+	border-color: var(--warn);
+}
+.trm-list.is-waiting .trm-s {
+	background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
+/* the whole row is the one link; the menu stands beside it */
+.trm-s-a {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	min-height: 54px;
+	padding: 8px 4px 8px 12px;
+	color: var(--fg);
+	text-decoration: none;
+}
+.trm-s-a:hover {
+	text-decoration: none;
+}
+.trm-s > .kebab {
+	flex: none;
+	margin-right: 6px;
+}
+.trm-s-tile {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 32px;
+	height: 32px;
+	border-radius: 8px;
+	--tile: var(--accent);
+	color: var(--bx, var(--tile));
+	background: color-mix(in srgb, var(--bx, var(--tile)) 14%, transparent);
+}
+.trm-s-tile.is-container {
+	--tile: var(--ok);
+}
+.trm-s-tile.is-vm,
+.trm-s-tile.is-box {
+	--tile: #8b5cf6;
+}
+.trm-s-tile.is-server {
+	--tile: var(--warn);
+}
+.trm-s-m {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.trm-s-n {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.trm-s-n b {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.trm-s-n .badge {
+	flex: none;
+}
+.trm-s-l {
+	font-size: 12.5px;
+	color: var(--fg-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.trm-s-note {
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.trm-s-open {
+	flex: none;
+	padding: 3px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 7px;
+	background: var(--surface);
+	font-size: 12.5px;
+	font-weight: 500;
+	visibility: hidden;
+}
+.trm-s:hover .trm-s-open,
+.trm-s:focus-within .trm-s-open {
+	visibility: visible;
+}
+.trm-s-st {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 7px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+	white-space: nowrap;
+}
+.trm-s-st i {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--fg-3);
+}
+.trm-s-st.is-ok i {
+	background: var(--ok);
+}
+.trm-s-st.is-warn i {
+	background: var(--warn);
+}
+.trm-list.is-waiting .trm-s-st {
+	color: var(--fg);
+	font-weight: 600;
+}
+
+/* a narrow screen: the state's words go under the name, the dot stays */
+@container (max-width: 520px) {
+	.trm-s-open {
+		display: none;
+	}
+	.trm-s-st {
+		max-width: 110px;
+		white-space: normal;
+		text-align: right;
+		line-height: 1.3;
+	}
+}

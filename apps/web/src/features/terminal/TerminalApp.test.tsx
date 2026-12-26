@@ -348,11 +348,9 @@ describe("the Terminal on the phone", () => {
 		return socket;
 	}
 
-	it("starts at the grouped sessions, with the dock", async () => {
+	it("starts at the open sessions, with the dock", async () => {
 		renderNative("/terminal/sessions", { device: "phone", features: FEATURES });
-		expect(
-			await screen.findByRole("region", { name: "This host" }),
-		).toBeTruthy();
+		expect(await screen.findByRole("region", { name: "Open" })).toBeTruthy();
 		// The root shows the large title and the navigation bar's New session; the dock is in place.
 		expect(
 			screen.getByRole("heading", { level: 1, name: "Terminal" }),

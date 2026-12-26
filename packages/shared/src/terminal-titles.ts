@@ -39,6 +39,10 @@ const shown = (text: string, max: number): string =>
 		.replace(/[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu, "")
 		.slice(0, max);
 
+/** True where something else than a waiting shell runs in the pane. */
+export const hasProgram = (paneCommand: string | null): boolean =>
+	!!paneCommand && !SHELLS.has(paneCommand.replace(/^-/, ""));
+
 /** "program · repo" (without a repo, the folder); undefined: a shell waits, or neod cannot see into the session. */
 function running(session: TitledSession): string | undefined {
 	// no folder: a shell neod keeps itself (a container, a server without tmux), whose program it cannot see

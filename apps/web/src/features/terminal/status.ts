@@ -2,14 +2,14 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 
 /**
  * The one vocabulary for how a session stands (tab dot, sessions overview, sidebar, status bar):
- * Running (a device is attached), Waiting for you (it runs and nobody is attached), Detached (this device let go of it),
- * Ended (the tmux session is over).
+ * Running (a device is attached), Not attached (it runs and nobody is attached), Detached (this device let go of it),
+ * Ended (the tmux session is over). "Waiting for you" is not among them: it is said only where Claude Code asks something.
  */
 export type SessionStatus = "running" | "waiting" | "detached" | "ended";
 
 export const STATUS_LABEL: Record<SessionStatus, string> = {
 	running: "Running",
-	waiting: "Waiting for you",
+	waiting: "Not attached",
 	detached: "Detached",
 	ended: "Ended",
 };

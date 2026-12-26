@@ -21,7 +21,7 @@ import { ago } from "@/lib/ago";
 import { STOPPED_REASON, visibleCommand } from "./new-session";
 import { PLACES, placeOf } from "./places";
 import { useTerminalSettings } from "./queries";
-import { startHereHref } from "./SessionGroups";
+import { startHereHref } from "./session-links";
 import { STATUS_LABEL } from "./status";
 import type { Starter, StartResult } from "./useNewSession";
 import { useTerminalWindow } from "./useTerminalWindow";

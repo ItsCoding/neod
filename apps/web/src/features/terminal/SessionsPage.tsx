@@ -26,14 +26,13 @@ import { useAppHost } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { ContinueCard, continueCandidate } from "./ContinueCard";
 import { currentDevice } from "./device";
 import { groupSessions, isOffline, type SessionGroup } from "./groups";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { nameError } from "./names";
+import { OpenSessions } from "./OpenSessions";
 import { PLACES } from "./places";
 import { targetsKey, useSessionList, useTerminalSettings } from "./queries";
-import { attachedTo, SessionGroups } from "./SessionGroups";
 import {
 	QuickStarts,
 	RecentList,
@@ -41,9 +40,10 @@ import {
 	WhereTiles,
 } from "./StartParts";
 import { useServers, useServersFeature } from "./servers/queries";
-import { lostTmux, noConnection, serverState } from "./servers/server-state";
+import { serverState } from "./servers/server-state";
 import { useSessionActions } from "./session-actions";
 import { useSessionContext, useSessionTitles } from "./session-info";
+import { attachedTo } from "./session-links";
 import { sessionEntries, toMenuItems } from "./session-menu";
 import {
 	quickStartMatches,
@@ -119,21 +119,6 @@ export function SessionsPage({
 	const ended = list
 		.filter((s) => s.state === "ended")
 		.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-	// not one that a tab could not connect to: its row offers no Attach either
-	const candidate = continueCandidate(
-		list.filter((session) => {
-			const server = servers?.find((s) => s.id === session.target);
-			return (
-				!server ||
-				!noConnection(
-					serverState(server, servers ?? [], now),
-					lostTmux(server),
-					session.kept,
-				)
-			);
-		}),
-		device,
-	);
 	const labelOf = (target: string) =>
 		targets.data?.find((t) => t.id === target)?.label ??
 		(target === "host" ? "This host" : target);
@@ -334,7 +319,7 @@ export function SessionsPage({
 		whereTargets.length === 0;
 
 	const how = (
-		<details className="trm-how-link" open={sessions.data?.length === 0}>
+		<details className="trm-how-link">
 			<summary>How sessions work</summary>
 			<ul>
 				<li>
@@ -354,8 +339,8 @@ export function SessionsPage({
 					read-only or <b>take over</b>.
 				</li>
 				<li>
-					Killing is the only way to end a session. An ended one stays in the
-					list until you remove it.
+					A session you end is gone at once. One that ends by itself stays under
+					Recent for a day.
 				</li>
 			</ul>
 		</details>
@@ -452,7 +437,6 @@ export function SessionsPage({
 						) : null}
 					</div>
 				)}
-				{how}
 				{targets.isError ? (
 					<Banner kind="error" title="Targets could not be loaded">
 						Reload the page to try again.
@@ -468,16 +452,6 @@ export function SessionsPage({
 					/>
 				)}
 
-				{serversOn && hosted && servers ? (
-					<NavLink href={win.href("/terminal/servers")} className="trm-srv-row">
-						<Icon name="server" size="sm" />
-						<b>Servers</b>
-						<span className="dim">
-							{servers.length} saved · {reached} reached
-						</span>
-						<Icon name="chevron-right" size="sm" />
-					</NavLink>
-				) : null}
 				{sessions.isPending ? <Skeleton lines={4} /> : null}
 				{sessions.isError ? (
 					<Banner kind="error" title="Sessions could not be loaded">
@@ -486,42 +460,28 @@ export function SessionsPage({
 				) : null}
 				{sessions.data ? (
 					<>
-						{candidate && found(candidate) ? (
-							<ContinueCard
-								session={candidate}
-								title={titleOf(candidate).full}
-								now={now}
-								targetLabel={labelOf(candidate.target)}
-							/>
-						) : null}
-						{!phone && list.length > 0 && !query ? (
-							<p className="trm-counts">{counts}</p>
-						) : null}
 						{running.length ? (
-							<section className="trm-sec" aria-label="Running">
-								<h2>Running</h2>
-								<SessionGroups
-									groups={running}
-									device={device}
-									now={now}
-									servers={servers}
-									handlers={{
-										onRename: setRenaming,
-										onOpen: (s) => go(win.href(`/terminal/${s.id}`)),
-										...(moves
-											? {
-													onOpenWindow: (s: TerminalSession) =>
-														moves.openNew(s.id),
-												}
-											: {}),
-										onDetach: (s) => actions.detach([s]),
-										onKill: actions.kill,
-										onForget: actions.forget,
-										onRemove: actions.remove,
-										onClearEnded: clearEnded,
-									}}
-								/>
-							</section>
+							<OpenSessions
+								groups={running}
+								device={device}
+								now={now}
+								servers={servers}
+								targets={targets.data}
+								handlers={{
+									onRename: setRenaming,
+									onOpen: (s) => go(win.href(`/terminal/${s.id}`)),
+									...(moves
+										? {
+												onOpenWindow: (s: TerminalSession) =>
+													moves.openNew(s.id),
+											}
+										: {}),
+									onDetach: (s) => actions.detach([s]),
+									onKill: actions.kill,
+									onForget: actions.forget,
+									onRemove: actions.remove,
+								}}
+							/>
 						) : query ? null : list.length === 0 ? (
 							<Empty
 								icon="terminal"
@@ -550,7 +510,18 @@ export function SessionsPage({
 					</>
 				) : null}
 				<QuickStarts starter={starter} shown={quickShown} />
+				{serversOn && hosted && servers ? (
+					<NavLink href={win.href("/terminal/servers")} className="trm-srv-row">
+						<Icon name="server" size="sm" />
+						<b>Servers</b>
+						<span className="dim">
+							{servers.length} saved · {reached} reached
+						</span>
+						<Icon name="chevron-right" size="sm" />
+					</NavLink>
+				) : null}
 				{hosted ? <WelcomeTiles groups={groups} device={device} /> : null}
+				{how}
 			</section>
 
 			<NewSessionDialog

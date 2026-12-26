@@ -68,6 +68,7 @@ const mocks = vi.hoisted(() => ({
 	boxes: vi.fn(),
 	settingsGet: vi.fn(),
 	settingsSet: vi.fn(),
+	probe: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -91,6 +92,7 @@ vi.mock("@/lib/trpc", () => ({
 			mine: { query: mocks.accessMine },
 		},
 		terminal: {
+			claude: { probe: { query: mocks.probe } },
 			sessions: {
 				list: { query: mocks.list },
 				watch: { subscribe: mocks.watch },
@@ -199,9 +201,22 @@ beforeEach(() => {
 	mocks.features.mockResolvedValue(["terminal", "vscode"]);
 	mocks.vsStatus.mockResolvedValue(vsStatus());
 	mocks.settingsGet.mockResolvedValue({ ...DEFAULT_TERMINAL_SETTINGS });
+	mocks.probe.mockResolvedValue({ present: false });
 });
 
-/** The row of a session, found by its name (the continue card repeats one name, so only rows count). */
+/** The list of the open sessions, once it is there. */
+const openList = async () =>
+	within(await screen.findByRole("region", { name: "Open" }));
+
+/** The second line of a row: the place, what runs there and in which folder. */
+const secondLine = (name: string) =>
+	rowOf(name).querySelector(".trm-s-l")?.textContent;
+
+/** The one link of a row. */
+const linkOf = (name: string) =>
+	within(rowOf(name)).getByRole("link").getAttribute("href");
+
+/** The row of a session, found by its name. */
 function rowOf(name: string): HTMLElement {
 	const row = screen
 		.getAllByText(name)
@@ -222,42 +237,46 @@ async function pickFromRow(name: string, item: string | RegExp) {
 }
 
 describe("sessions list", () => {
-	it("lists every session with its target and a count", async () => {
+	it("lists every open session with its place, what runs there, and how many there are", async () => {
 		renderPage();
-		expect(await screen.findByText("build")).toBeTruthy();
-		expect(rowOf("logs")).toBeTruthy();
-		expect(rowOf("ops")).toBeTruthy();
-		expect(
-			screen.getByText(
-				"3 tmux sessions · start on the PC, continue on the phone",
-			),
-		).toBeTruthy();
-		// One group for the host, its rows indented below the header.
-		const group = screen.getByRole("region", { name: "neo-host (host)" });
-		expect(within(group).getByText("3 sessions")).toBeTruthy();
-		expect(within(group).getByText("Online")).toBeTruthy();
-		expect(within(group).getAllByRole("listitem")).toHaveLength(3);
+		const list = await openList();
+		expect(list.getAllByRole("listitem")).toHaveLength(3);
+		expect(list.getByRole("heading").textContent).toBe("Open");
+		expect(list.getByText("3")).toBeTruthy();
+		expect(secondLine("build")).toBe("neo-host (host) · vim in ~");
+		// no heading per place, no "Online" or "Host" tags, and one place needs no filter
+		expect(screen.queryByText("Online")).toBeNull();
+		expect(screen.queryByRole("group", { name: "Show one place" })).toBeNull();
 	});
 
-	it("shows who controls each session and where this device stands", async () => {
+	it("says at the right of each row how the session stands, and says Waiting for you of none that only idles", async () => {
 		renderPage();
-		await screen.findByText("build");
-		expect(
-			within(rowOf("build") as HTMLElement).getByText(
-				"Controller: this device",
-			),
-		).toBeTruthy();
-		expect(
-			within(rowOf("logs") as HTMLElement).getByText(
-				"Controller: Phone · Safari",
-			),
-		).toBeTruthy();
-		expect(
-			within(rowOf("ops") as HTMLElement).getByText("Mirror: this device"),
-		).toBeTruthy();
-		expect(
-			within(rowOf("ops") as HTMLElement).getByText("Waiting for you"),
-		).toBeTruthy();
+		await openList();
+		expect(within(rowOf("build")).getByText("Working")).toBeTruthy();
+		expect(within(rowOf("logs")).getByText("Open on your phone")).toBeTruthy();
+		expect(within(rowOf("ops")).getByText("Read-only here")).toBeTruthy();
+		expect(screen.queryByText("Waiting for you")).toBeNull();
+	});
+
+	it("puts a session where Claude Code asks something first, under Waiting for you", async () => {
+		mocks.probe.mockImplementation(async ({ id }: { id: string }) =>
+			id === ELSEWHERE.id
+				? { present: true, state: "waiting" }
+				: { present: false },
+		);
+		renderPage();
+		const waiting = within(
+			await screen.findByRole("region", { name: "Waiting for you" }),
+		);
+		expect(waiting.getByText("logs")).toBeTruthy();
+		expect(secondLine("logs")).toBe(
+			"neo-host (host) · Claude Code asks you something",
+		);
+		const open = await openList();
+		expect(open.getAllByRole("listitem")).toHaveLength(2);
+		expect(open.queryByText("logs")).toBeNull();
+		const [first] = screen.getAllByRole("listitem");
+		expect(first?.textContent).toContain("logs");
 	});
 
 	it("re-renders when the watch subscription pushes a new list", async () => {
@@ -269,53 +288,35 @@ describe("sessions list", () => {
 });
 
 describe("take over and mirror", () => {
-	it("offers take over and mirror for a session another device controls", async () => {
-		renderPage();
-		await waitFor(() => rowOf("logs"));
-		const row = within(rowOf("logs") as HTMLElement);
-		expect(
-			row.getByRole("link", { name: "Take over" }).getAttribute("href"),
-		).toBe("/terminal/fghij67890?takeover=true");
-		expect(row.getByRole("link", { name: "Mirror" }).getAttribute("href")).toBe(
-			"/terminal/fghij67890?mode=mirror",
+	it("opens by the row without taking over, and offers take over and mirror in its menu", async () => {
+		const router = renderPage();
+		await openList();
+		expect(linkOf("logs")).toBe("/terminal/fghij67890");
+		await pickFromRow("logs", "Mirror");
+		await waitFor(() =>
+			expect(router.state.location.search).toEqual({ mode: "mirror" }),
 		);
+		expect(router.state.location.pathname).toBe("/terminal/fghij67890");
 	});
 
-	it("takes over from a mirror", async () => {
+	it("takes over from the menu, also from a mirror, whose row stays a mirror", async () => {
 		const router = renderPage();
-		await screen.findByText("ops");
-		await userEvent.click(
-			within(rowOf("ops") as HTMLElement).getByRole("link", {
-				name: "Take over",
-			}),
+		await openList();
+		expect(linkOf("ops")).toBe("/terminal/klmno13579?mode=mirror");
+		await pickFromRow("ops", "Take over");
+		await waitFor(() =>
+			expect(router.state.location.search).toEqual({ takeover: true }),
 		);
 		expect(router.state.location.pathname).toBe("/terminal/klmno13579");
-		expect(router.state.location.search).toEqual({ takeover: true });
 	});
 
-	it("shows the continue card for the session another device is in, and offers to take it over", async () => {
-		renderPage();
-		const card = await screen.findByRole("region", {
-			name: "Continue where you left off",
-		});
-		expect(within(card).getByText("logs")).toBeTruthy();
-		expect(
-			within(card).getByText("Phone · Safari", { exact: false }),
-		).toBeTruthy();
-		expect(
-			within(card)
-				.getByRole("link", { name: "Take over here" })
-				.getAttribute("href"),
-		).toBe("/terminal/fghij67890?takeover=true");
-	});
-
-	it("shows no continue card when this device controls every session", async () => {
-		mocks.list.mockResolvedValue([HERE, MIRRORED]);
-		renderPage();
-		await screen.findByText("build");
-		expect(
-			screen.queryByRole("region", { name: "Continue where you left off" }),
-		).toBeNull();
+	it("opens the history of a session from its menu", async () => {
+		const router = renderPage();
+		await openList();
+		await pickFromRow("build", "History");
+		await waitFor(() =>
+			expect(router.state.location.search).toEqual({ history: true }),
+		);
 	});
 });
 
@@ -363,10 +364,16 @@ describe("the menu of a row", () => {
 		await userEvent.keyboard("{Escape}");
 		expect(fireEvent.contextMenu(rowOf("build"))).toBe(false);
 		expect(items()).toEqual(kebab);
-		expect(kebab).toEqual(["Open", "Rename…", "Detach", "Kill session…"]);
+		expect(kebab).toEqual([
+			"Open",
+			"History",
+			"Rename…",
+			"Detach",
+			"Kill session…",
+		]);
 		await userEvent.keyboard("{Escape}");
 		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-		within(rowOf("build")).getByRole("link", { name: "build" }).focus();
+		within(rowOf("build")).getByRole("link").focus();
 		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
 		await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
 		expect(
@@ -389,12 +396,11 @@ describe("the menu of a row", () => {
 			}),
 		]);
 		renderPage();
-		await screen.findByRole("link", { name: "npm · site" });
-		expect(
-			within(rowOf("npm · site")).getByText(
-				"neo-host (host) · /home/user/site/web",
-			),
-		).toBeTruthy();
+		await openList();
+		expect(screen.getByText("npm · site")).toBeTruthy();
+		expect(secondLine("npm · site")).toBe(
+			"neo-host (host) · npm in ~/site/web",
+		);
 	});
 
 	it("leaves the stored name alone when the rename dialog is closed unchanged", async () => {
@@ -410,7 +416,7 @@ describe("the menu of a row", () => {
 	});
 });
 
-describe("grouped by machine", () => {
+describe("in the order of the places", () => {
 	const VM = (id: string, state: "available" | "stopped" | "unreachable") => ({
 		id,
 		label: id,
@@ -418,7 +424,7 @@ describe("grouped by machine", () => {
 		state,
 	});
 
-	it("lists this host first, then the machines by name, newest session first, with state and count", async () => {
+	it("lists this host first, then the machines by name, newest session first, with a chip per place", async () => {
 		mocks.targets.mockResolvedValue([
 			HOST,
 			VM("zeta", "stopped"),
@@ -441,36 +447,40 @@ describe("grouped by machine", () => {
 			HERE,
 		]);
 		renderPage();
-		await screen.findByText("build");
-		const groups = screen
-			.getAllByRole("region")
-			.filter(
-				(el) => el.tagName === "SECTION" && el.className.includes("trm-grp"),
-			);
-		expect(
-			groups.map((g) => within(g).getByRole("heading").textContent),
-		).toEqual(["neo-host (host)", "alpha", "zeta"]);
-		const alpha = within(groups[1] as HTMLElement);
-		expect(alpha.getByText("2 sessions")).toBeTruthy();
-		expect(alpha.getByText("Virtual machine")).toBeTruthy();
-		expect(alpha.getByText("Online")).toBeTruthy();
-		expect(
-			alpha
+		const list = await openList();
+		const names = () =>
+			list
 				.getAllByRole("listitem")
-				.map((li) => within(li).getAllByRole("link")[0]?.textContent),
-		).toEqual(["new", "old"]);
-		const zeta = within(groups[2] as HTMLElement);
-		expect(zeta.getByText("Stopped")).toBeTruthy();
-		expect(zeta.getByText("1 session")).toBeTruthy();
+				.map((li) => li.querySelector("b")?.textContent);
+		expect(names()).toEqual(["build", "new", "old", "on-zeta"]);
+		expect(within(rowOf("on-zeta")).getByText("Machine off")).toBeTruthy();
+		const chips = within(
+			list.getByRole("group", { name: "Show one place" }),
+		).getAllByRole("button");
+		expect(chips.map((chip) => chip.textContent)).toEqual([
+			"All",
+			"neo-host (host) 1",
+			"alpha 2",
+			"zeta 1",
+		]);
+		await userEvent.click(chips[2] as HTMLElement);
+		expect(chips[2]?.getAttribute("aria-pressed")).toBe("true");
+		expect(names()).toEqual(["new", "old"]);
+		await userEvent.click(chips[0] as HTMLElement);
+		expect(names()).toHaveLength(4);
 	});
 
-	it("reaches every row by keyboard: the name is a link to the session", async () => {
+	it("reaches every row by keyboard: the row is one link to the session, its menu beside it", async () => {
 		renderPage();
-		await screen.findByText("build");
-		const link = within(rowOf("build")).getAllByRole("link")[0];
-		expect(link?.getAttribute("href")).toBe("/terminal/abcde12345");
-		link?.focus();
-		expect(document.activeElement).toBe(link);
+		await openList();
+		const link = within(rowOf("build")).getByRole("link");
+		expect(link.getAttribute("href")).toBe("/terminal/abcde12345");
+		expect(link.querySelector("button, a")).toBeNull();
+		link.focus();
+		await userEvent.tab();
+		expect(document.activeElement?.getAttribute("aria-label")).toBe(
+			"More actions for build",
+		);
 	});
 
 	it("shows the empty state when there is no session at all", async () => {
@@ -590,8 +600,7 @@ describe("a target that is slow or does not answer", () => {
 		kind: "vm" as const,
 		state: "available" as const,
 	};
-	const group = () =>
-		within(screen.getByRole("region", { name: "claude-code" }));
+	const group = () => within(screen.getByRole("region", { name: "Open" }));
 
 	beforeEach(() => mocks.targets.mockResolvedValue([HOST, VM]));
 
@@ -607,21 +616,21 @@ describe("a target that is slow or does not answer", () => {
 			"claude-code is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
 		],
 	])(
-		"%o: tagged once, on the group, until it answers again",
+		"%o: tagged on its rows, the sentence once, until it answers again",
 		async (answering, label, detail) => {
-			mocks.list.mockResolvedValue([{ ...ON_VM, answering }]);
+			mocks.list.mockResolvedValue([
+				{ ...ON_VM, answering },
+				{ ...ON_VM, id: "slowsess02", name: "second", answering },
+			]);
 			renderPage();
 			await screen.findByText("remote work");
-			// on the header only: a row does not say it again
-			expect(group().getAllByText(label)).toHaveLength(1);
-			expect(group().getByText(detail)).toBeTruthy();
-			expect(group().queryByText("Online")).toBeNull();
+			expect(group().getAllByText(label)).toHaveLength(2);
+			expect(group().getAllByText(detail)).toHaveLength(1);
 			expect(group().queryByText(/ended/i)).toBeNull();
 
 			pushSessions([ON_VM]);
 			await waitFor(() => expect(screen.queryAllByText(label)).toEqual([]));
 			expect(screen.queryByText(detail)).toBeNull();
-			expect(group().getByText("Online")).toBeTruthy();
 		},
 	);
 
@@ -667,11 +676,7 @@ describe("a target that is slow or does not answer", () => {
 			]);
 			renderPage();
 			await screen.findByText("remote work");
-			const row = within(rowOf("remote work"));
-			expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
-			expect(
-				row.queryByRole("button", { name: "Forget remote work" }),
-			).toBeNull();
+			expect(linkOf("remote work")).toBe("/terminal/slowsess01");
 			await pickFromRow("remote work", "Forget…");
 			const dialog = await screen.findByRole("dialog");
 			await userEvent.click(
@@ -730,7 +735,7 @@ describe("sessions on a machine that cannot be reached", () => {
 	});
 
 	it.each(["unreachable", "stopped"] as const)(
-		"%s: no open or kill, forget after a confirmation that says the session may still exist",
+		"%s: no kill from a stopped one, forget after a confirmation that says the session may still exist",
 		async (state) => {
 			mocks.targets.mockResolvedValue([
 				HOST,
@@ -740,11 +745,11 @@ describe("sessions on a machine that cannot be reached", () => {
 			renderPage();
 			await screen.findByText("remote work");
 			const row = within(rowOf("remote work"));
-			expect(row.getByText("Machine off")).toBeTruthy();
-			expect(row.queryByRole("link", { name: "Open" })).toBeNull();
-			await userEvent.click(
-				row.getByRole("button", { name: "Forget remote work" }),
-			);
+			expect(
+				row.getByText(state === "stopped" ? "Machine off" : "Not reachable"),
+			).toBeTruthy();
+			expect(row.queryByText("Open")).toBeNull();
+			await pickFromRow("remote work", "Forget…");
 			const dialog = await screen.findByRole("dialog");
 			expect(
 				within(dialog).getByText(/may still be running there/),
@@ -786,14 +791,18 @@ describe("sessions on a machine that cannot be reached", () => {
 		}
 	});
 
-	it("a machine neod no longer lists is a group of its own that can be forgotten", async () => {
+	it("a machine neod no longer lists says so on its row, which can be forgotten", async () => {
 		mocks.list.mockResolvedValue([HERE, DOWN]);
 		renderPage();
 		await screen.findByText("remote work");
-		const group = screen.getByRole("region", { name: "dev-box" });
-		expect(within(group).getByText("Not available")).toBeTruthy();
+		const row = within(rowOf("remote work"));
+		expect(row.getByText("Not available")).toBeTruthy();
+		expect(row.getByText(/neod no longer lists this machine/)).toBeTruthy();
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for remote work" }),
+		);
 		expect(
-			within(group).getByRole("button", { name: "Forget remote work" }),
+			await screen.findByRole("menuitem", { name: "Forget…" }),
 		).toBeTruthy();
 	});
 
@@ -808,11 +817,7 @@ describe("sessions on a machine that cannot be reached", () => {
 		);
 		renderPage();
 		await screen.findByText("remote work");
-		await userEvent.click(
-			within(rowOf("remote work")).getByRole("button", {
-				name: "Forget remote work",
-			}),
-		);
+		await pickFromRow("remote work", "Forget…");
 		await userEvent.click(
 			within(await screen.findByRole("dialog")).getByRole("button", {
 				name: "Forget session",
@@ -1138,10 +1143,8 @@ describe("the welcome screen in the native Terminal app", () => {
 		expect(
 			await within(region).findByRole("button", { name: /VS Code/ }),
 		).toBeTruthy();
-		// The grouped sessions follow the tiles.
-		expect(
-			await screen.findByRole("region", { name: "neo-host (host)" }),
-		).toBeTruthy();
+		// The open sessions are on the same screen.
+		expect(await screen.findByRole("region", { name: "Open" })).toBeTruthy();
 	});
 
 	it("has no page header of its own to repeat the title bar: no breadcrumbs, no New session button beside the title", async () => {
@@ -1377,13 +1380,16 @@ describe("sessions on saved servers", () => {
 		]);
 	});
 
-	it("heads the group with the server's address and state, and keeps the session's actions", async () => {
+	it("says on the row that the server is not reached, and keeps the session's actions", async () => {
 		renderPage();
-		const group = await screen.findByRole("region", { name: "web-02" });
-		expect(await within(group).findByText("user@192.168.1.50")).toBeTruthy();
-		expect(within(group).getByText(/^Not reachable since /)).toBeTruthy();
-		expect(within(group).getByText("in neod")).toBeTruthy();
-		expect(within(group).queryByText("Machine off")).toBeNull();
+		await openList();
+		await waitFor(() =>
+			expect(rowOf("remote").querySelector(".trm-s-note")?.textContent).toMatch(
+				/cannot be reached: connection refused/,
+			),
+		);
+		expect(within(rowOf("remote")).getByText("in neod")).toBeTruthy();
+		expect(within(rowOf("remote")).queryByText("Machine off")).toBeNull();
 		// neod holds the shell, so it can be opened or killed; neod refuses to forget a shell it holds, so that is not offered
 		await userEvent.click(
 			within(rowOf("remote")).getByRole("button", {
@@ -1397,7 +1403,7 @@ describe("sessions on saved servers", () => {
 	it("lets a tmux session of a server that is not reached be dropped from the list", async () => {
 		mocks.list.mockResolvedValue([HERE, remote({ answering: undefined })]);
 		renderPage();
-		await screen.findByRole("region", { name: "web-02" });
+		await openList();
 		await pickFromRow("remote", "Forget…");
 		expect(screen.getByRole("dialog")).toBeTruthy();
 	});
@@ -1424,11 +1430,10 @@ describe("sessions on saved servers", () => {
 			mocks.servers.mockResolvedValue([withoutTmux()]);
 			mocks.list.mockResolvedValue([remote({ answering })]);
 			renderPage();
-			const group = await screen.findByRole("region", { name: "web-02" });
-			expect(await within(group).findByText(NO_TMUX)).toBeTruthy();
-			expect(within(group).queryByRole("link", { name: "Attach" })).toBeNull();
+			const group = await openList();
+			expect(await group.findByText(NO_TMUX)).toBeTruthy();
 			await userEvent.click(
-				within(group).getByRole("button", { name: "More actions for remote" }),
+				group.getByRole("button", { name: "More actions for remote" }),
 			);
 			await screen.findByRole("menuitem", { name: "Kill session…" });
 			expect(screen.getByRole("menuitem", { name: "Forget…" })).toBeTruthy();
@@ -1448,11 +1453,10 @@ describe("sessions on saved servers", () => {
 			}),
 		]);
 		renderPage();
-		await screen.findByRole("region", { name: "web-02" });
+		await openList();
 		const row = within(rowOf("plain shell"));
-		expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+		expect(linkOf("plain shell")).toBe("/terminal/plainsess1");
 		expect(row.queryByText("Machine off")).toBeNull();
-		expect(row.queryByRole("button", { name: /^Forget/ })).toBeNull();
 		await userEvent.click(
 			row.getByRole("button", { name: "More actions for plain shell" }),
 		);
@@ -1473,7 +1477,7 @@ describe("sessions on saved servers", () => {
 		["a tmux that is gone", withoutTmux, false],
 		["nothing wrong", () => server(), true],
 	])(
-		"offers to continue a session on a server with %s only where a tab can attach",
+		"offers to take over a session on a server with %s only where a tab can attach",
 		async (_what, view, offered) => {
 			mocks.servers.mockResolvedValue([view()]);
 			mocks.list.mockResolvedValue([
@@ -1483,13 +1487,17 @@ describe("sessions on saved servers", () => {
 				}),
 			]);
 			renderPage();
-			const group = await screen.findByRole("region", { name: "web-02" });
-			await within(group).findByText("user@192.168.1.50");
-			await waitFor(() =>
-				expect(screen.queryByText("Continue where you left off") !== null).toBe(
-					offered,
-				),
+			await openList();
+			// the saved servers are read after the list
+			await waitFor(() => expect(mocks.servers).toHaveBeenCalled());
+			await act(async () => {});
+			await userEvent.click(
+				screen.getByRole("button", { name: "More actions for remote" }),
 			);
+			await screen.findByRole("menuitem", { name: "Rename…" });
+			expect(
+				screen.queryByRole("menuitem", { name: "Take over" }) !== null,
+			).toBe(offered);
 		},
 	);
 
@@ -1515,7 +1523,7 @@ describe("sessions on saved servers", () => {
 		async (_which, others, comesBack, after) => {
 			mocks.list.mockResolvedValue([HERE, remote(), ...others]);
 			renderPage();
-			await screen.findByRole("region", { name: "web-02" });
+			await openList();
 			await pickFromRow("remote", "Forget…");
 			const dialog = await screen.findByRole("dialog");
 			expect(
@@ -1544,7 +1552,7 @@ describe("sessions on saved servers", () => {
 				totpEnrolled: true,
 			});
 			renderPage({ access: true });
-			await screen.findByRole("region", { name: "web-02" });
+			await openList();
 			await waitFor(() =>
 				expect(
 					screen.queryAllByRole("button", { name: "Servers" }).length > 0,
@@ -1560,19 +1568,13 @@ describe("sessions on saved servers", () => {
 	);
 
 	// what neod knows of the server comes first, then how it answers, then online or off
-	it("tags a server that does not answer in place of its state, with Forget… once, in the menu", async () => {
+	it("tags a server that does not answer, with Forget… once, in the menu", async () => {
 		mocks.list.mockResolvedValue([HERE, remote()]);
 		renderPage();
-		const group = await screen.findByRole("region", { name: "web-02" });
-		expect(await within(group).findByText("user@192.168.1.50")).toBeTruthy();
-		expect(within(group).getByText("Not responding · retrying")).toBeTruthy();
-		expect(within(group).queryByText(/^Not reachable since /)).toBeNull();
-		expect(
-			within(group).getByText(/web-02 is not responding right now/),
-		).toBeTruthy();
+		const group = await openList();
+		expect(await group.findByText("Not responding · retrying")).toBeTruthy();
 		const row = within(rowOf("remote"));
-		expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
-		expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
+		expect(linkOf("remote")).toBe("/terminal/srvsession");
 		await userEvent.click(
 			row.getByRole("button", { name: "More actions for remote" }),
 		);
@@ -1586,7 +1588,7 @@ describe("sessions on saved servers", () => {
 		["a tmux session", {}],
 		["a shell that neod keeps", { kept: true }],
 	])(
-		"says a refused password instead of the tag and offers no Attach to %s",
+		"says a refused password instead of the tag and offers no take over or history to %s",
 		async (_what, over) => {
 			mocks.servers.mockResolvedValue([
 				server({
@@ -1595,16 +1597,12 @@ describe("sessions on saved servers", () => {
 			]);
 			mocks.list.mockResolvedValue([HERE, remote(over)]);
 			renderPage();
-			const group = await screen.findByRole("region", { name: "web-02" });
+			const group = await openList();
 			expect(
-				await within(group).findByText("Saved password refused: not signed in"),
+				await group.findByText("Saved password refused: not signed in"),
 			).toBeTruthy();
-			expect(within(group).queryByText("Not responding · retrying")).toBeNull();
+			expect(group.queryByText("Not responding · retrying")).toBeNull();
 			const row = within(rowOf("remote"));
-			await waitFor(() =>
-				expect(row.queryByRole("link", { name: "Attach" })).toBeNull(),
-			);
-			expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
 			await userEvent.click(
 				row.getByRole("button", { name: "More actions for remote" }),
 			);
@@ -1622,11 +1620,9 @@ describe("sessions on saved servers", () => {
 	// a shell that neod keeps is not in tmux, and is not called that
 	it("does not call a shell that neod keeps a tmux session", async () => {
 		renderPage();
-		await screen.findByRole("region", { name: "web-02" });
+		await openList();
 		expect(
-			screen.getByText(
-				"2 sessions on 2 machines · start on the PC, continue on the phone",
-			),
+			screen.getByText("Close the window and your sessions keep going."),
 		).toBeTruthy();
 		await pickFromRow("remote", /^Kill/);
 		expect(
@@ -1680,21 +1676,23 @@ describe("machines of the other box", () => {
 		]);
 		renderPage();
 		await screen.findByText("remote work");
-		const group = within(screen.getByRole("region", { name: "dev-box" }));
-		expect(group.getByText("box-2 is away")).toBeTruthy();
+		const row = within(rowOf("remote work"));
 		// what is known for certain comes before "not responding"
-		expect(group.queryByText(/not responding/i)).toBeNull();
+		expect(row.queryByText(/not responding/i)).toBeNull();
 		expect(
-			group.getByText(/sessions and its terminal access are kept/),
+			row.getByText(
+				/^box-2 is away, .*sessions and its terminal access are kept.*Forget removes the sessions/,
+			),
 		).toBeTruthy();
-		expect(group.queryByText("Machine off")).toBeNull();
-		expect(group.getByText("Box away")).toBeTruthy();
-		// nothing to try without an address: Forget… is the button, and the sentence says what it does
+		expect(row.queryByText("Machine off")).toBeNull();
+		expect(row.getByText("Box away")).toBeTruthy();
+		// nothing to try without an address: Forget… is in the menu, and the sentence says what it does
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for remote work" }),
+		);
 		expect(
-			group.getByRole("button", { name: "Forget remote work" }),
+			await screen.findByRole("menuitem", { name: "Forget…" }),
 		).toBeTruthy();
-		expect(group.getByText(/Forget removes the sessions/)).toBeTruthy();
-		expect(group.queryByRole("link", { name: "Attach" })).toBeNull();
 	});
 
 	it.each([
@@ -1724,23 +1722,17 @@ describe("machines of the other box", () => {
 			]);
 			renderPage();
 			await screen.findByText("remote work");
-			const group = within(screen.getByRole("region", { name: "dev-box" }));
-			expect(group.getByText("box-2 is away")).toBeTruthy();
-			expect(group.queryByText(/cannot reach|Forget removes/)).toBeNull();
-			expect(group.queryByText("Online")).toBeNull();
+			const row = within(rowOf("remote work"));
+			expect(secondLine("remote work")).toContain("dev-box · box-2 is away");
+			expect(row.queryByText(/cannot reach|Forget removes/)).toBeNull();
 			expect(
-				group.queryByText(
+				row.queryByText(
 					"dev-box is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
 				) !== null,
 			).toBe(answering !== undefined);
-			expect(group.getByRole("link", { name: "Attach" }).className).toContain(
-				"btn-primary",
-			);
-			expect(
-				group.queryByRole("button", { name: "Forget remote work" }),
-			).toBeNull();
+			expect(linkOf("remote work")).toBe("/terminal/downsess01");
 			await userEvent.click(
-				group.getByRole("button", { name: "More actions for remote work" }),
+				row.getByRole("button", { name: "More actions for remote work" }),
 			);
 			await screen.findByRole("menuitem", { name: "Try to kill session…" });
 			expect(screen.queryByRole("menuitem", { name: "Forget…" }) !== null).toBe(
@@ -1777,8 +1769,7 @@ describe("machines of the other box", () => {
 		]);
 		renderPage();
 		await screen.findByText("plain shell");
-		const group = within(screen.getByRole("region", { name: "web-02" }));
-		expect(group.getByText("Online")).toBeTruthy();
+		const group = await openList();
 		expect(group.queryByText(/is not responding right now/)).toBeNull();
 		expect(group.getAllByText("Not responding · retrying")).toHaveLength(1);
 		expect(
@@ -1827,8 +1818,7 @@ describe("machines of the other box", () => {
 			]);
 			renderPage();
 			await screen.findByText("plain shell");
-			const group = within(screen.getByRole("region", { name: "web-02" }));
-			expect(group.getByText("Online")).toBeTruthy();
+			const group = await openList();
 			expect(
 				group.queryByText(/is (not responding|responding very slowly)/),
 			).toBeNull();
@@ -1945,7 +1935,7 @@ describe("the start screen", () => {
 	it("searches everything, says what Enter does, and does it", async () => {
 		renderPage();
 		const field = await search();
-		await screen.findByRole("region", { name: "Running" });
+		await screen.findByRole("region", { name: "Open" });
 		await userEvent.type(field, "vim");
 		expect(await screen.findByText("Enter opens build")).toBeTruthy();
 		expect(screen.queryByText("logs")).toBeNull();
@@ -2082,12 +2072,15 @@ describe("Sessions page colours", () => {
 		mocks.list.mockResolvedValue([HERE]);
 	});
 
-	it("heads a coloured machine's group with its dot and marks the group", async () => {
+	it("gives a coloured machine's rows its colour on their picture", async () => {
 		renderPage();
-		const group = await screen.findByRole("region", { name: HOST.label });
+		await openList();
 		await waitFor(() =>
-			expect(group.style.getPropertyValue("--c-dark")).toBe("#a1b2c3"),
+			expect(
+				(
+					rowOf("build").querySelector(".trm-s-tile") as HTMLElement
+				).style.getPropertyValue("--c-dark"),
+			).toBe("#a1b2c3"),
 		);
-		expect(group.querySelector(".trm-grp-h .bx-dot")).not.toBeNull();
 	});
 });

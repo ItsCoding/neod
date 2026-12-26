@@ -33,10 +33,6 @@
 	flex: 1;
 }
 
-.trm-counts {
-	font-size: 12px;
-	color: var(--fg-2);
-}
 .trm-search {
 	display: flex;
 	flex-direction: column;

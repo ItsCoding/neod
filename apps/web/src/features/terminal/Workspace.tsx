@@ -71,7 +71,6 @@ import {
 import { withPaths } from "./paste-note";
 import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
-import { startHereHref } from "./SessionGroups";
 import { StatusBar } from "./StatusBar";
 import { serversKey, useServers, useTargetColours } from "./servers/queries";
 import {
@@ -85,6 +84,7 @@ import {
 import { lostTmux, ownState, serverState } from "./servers/server-state";
 import { useSessionActions } from "./session-actions";
 import { useSessionContext, useSessionTitles } from "./session-info";
+import { startHereHref } from "./session-links";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
