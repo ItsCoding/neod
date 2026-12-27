@@ -1,0 +1,376 @@
+import {
+	DATA_SLOTS,
+	type DataDiskAttachArgs,
+	type DataDiskAttachResult,
+	type DataDiskEjectArgs,
+	type DataDiskEraseArgs,
+	type DataDiskEraseResult,
+	type DataDiskFs,
+	type DataDiskPeekArgs,
+	type DataDiskPeekResult,
+	type DataDiskRestoreArgs,
+	type DataDiskSlotStatus,
+	type DataSlot,
+	type Drive,
+	type DrivePartition,
+	dataDiskPath,
+	driveLayoutDigest,
+	NeoError,
+} from "@neo/shared";
+
+// The data disks of the mock host: the helper's `datadisk.*` on the mock drive list. The rules are the real helper's,
+// simplified, with the same refusals in the same words. Nothing here touches a device or a folder.
+
+const GIB = 1000 ** 3;
+const MIB = 2 ** 20;
+
+/** What the files of a mock disk are, by the file system's id: what `peek` shows before the owner decides. */
+const CONTENTS: Readonly<Record<string, { names: string[]; used: number }>> = {
+	"e4b6c1a0-5d2e-4a52-8f0b-2c9d3a7e1003": {
+		names: [
+			"documents",
+			"movies",
+			"music",
+			"old-mail",
+			"photos",
+			"scans",
+			"vm-2025",
+		],
+		used: 1200 * GIB,
+	},
+};
+
+/** What the mock keeps of a slot: what a mount unit would hold, and what is on the disk's marker. */
+interface Slot {
+	uuid: string;
+	fsType: DataDiskFs;
+	removable: boolean;
+	diskId: string | null;
+	mounted: boolean;
+}
+
+export interface MockDriveTable {
+	drives: () => Drive[];
+	find: (driveId: string, expect: string) => Drive;
+	/** Recomputes what the page shows for a drive (mounted, lock). */
+	refresh: (drive: Drive) => void;
+	/** A lock that stays whatever is mounted; null takes it away. */
+	lock: (driveId: string, reason: string | null) => void;
+}
+
+export interface MockDataDisks {
+	peek(args: DataDiskPeekArgs): DataDiskPeekResult;
+	erase(
+		args: DataDiskEraseArgs,
+		progress?: (p: { step: "erase" | "format" }) => void,
+	): Promise<DataDiskEraseResult>;
+	attach(
+		args: DataDiskAttachArgs,
+		progress?: (p: {
+			step: "check-files" | "connect" | "protect" | "folder";
+		}) => void,
+	): Promise<DataDiskAttachResult>;
+	start(args: { slot: DataSlot }): { ok: true };
+	stop(args: { slot: DataSlot }): { ok: true };
+	eject(args: DataDiskEjectArgs): { poweredOff: boolean };
+	detach(args: { slot: DataSlot }): { ok: true };
+	restore(args: DataDiskRestoreArgs): { ok: true };
+	folder(args: { slot: DataSlot; folder: "apps" | "drop" }): { ok: true };
+	status(): { slots: DataDiskSlotStatus[] };
+}
+
+export function createMockDataDisks(
+	table: MockDriveTable,
+	opts: { stepMs: number },
+): MockDataDisks {
+	const slots = new Map<DataSlot, Slot>();
+	const erasedHere = new Set<string>();
+	let made = 0;
+	const wait = () =>
+		new Promise<void>((resolve) => setTimeout(resolve, opts.stepMs));
+
+	const requireChangeable = (drive: Drive): void => {
+		if (!drive.changeable)
+			throw new NeoError(
+				"CONFLICT",
+				drive.lockedReason ?? "This drive cannot be changed",
+			);
+	};
+	const partitionOf = (drive: Drive, path: string): DrivePartition => {
+		const found = drive.partitions.find((p) => p.path === path);
+		if (!found)
+			throw new NeoError("INVALID", "That partition is not on that drive");
+		return found;
+	};
+	const slotAt = (slot: DataSlot): Slot => {
+		const found = slots.get(slot);
+		if (!found) throw new NeoError("NOT_FOUND", "There is no data disk there");
+		return found;
+	};
+	const whereIs = (uuid: string) => {
+		for (const drive of table.drives()) {
+			const part = drive.partitions.find((p) => p.uuid === uuid);
+			if (part) return { drive, part };
+		}
+		return null;
+	};
+
+	/** The mounts and the lock of the drive a slot is on, as they are now. */
+	const apply = (slot: DataSlot, state: Slot): void => {
+		const at = whereIs(state.uuid);
+		if (!at) return;
+		const path = dataDiskPath(slot);
+		at.part.mountpoints = state.mounted ? [path] : [];
+		at.part.usedBytes = state.mounted
+			? (CONTENTS[state.uuid]?.used ?? 2 * GIB)
+			: null;
+		at.drive.use = [
+			...at.drive.use.filter((u) => u !== "data-disk"),
+			"data-disk",
+		];
+		table.lock(at.drive.id, "A data disk of neod");
+		table.refresh(at.drive);
+	};
+
+	const release = (slot: DataSlot, state: Slot): void => {
+		const at = whereIs(state.uuid);
+		slots.delete(slot);
+		if (!at) return;
+		at.part.mountpoints = [];
+		at.part.usedBytes = null;
+		at.drive.use = at.drive.use.filter((u) => u !== "data-disk");
+		table.lock(at.drive.id, null);
+		table.refresh(at.drive);
+	};
+
+	return {
+		peek({ driveId, expect, partition }) {
+			const drive = table.find(driveId, expect);
+			requireChangeable(drive);
+			if (partition !== null) partitionOf(drive, partition);
+			const withFs = drive.partitions.filter((p) => p.fsType !== null);
+			const blank = drive.partitions.length === 0 && drive.table === null;
+			const part =
+				partition !== null
+					? partitionOf(drive, partition)
+					: withFs.length === 1
+						? withFs[0]
+						: undefined;
+			const nothingRead: DataDiskPeekResult = {
+				blank,
+				partitions: withFs.map((p) => p.path),
+				partition: part?.path ?? null,
+				fsType: null,
+				label: null,
+				uuid: null,
+				sizeBytes: null,
+				usedBytes: null,
+				entries: [],
+				more: 0,
+				empty: false,
+				marker: null,
+				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
+			};
+			if (!part) return nothingRead;
+			const found = {
+				...nothingRead,
+				fsType: part.fsType,
+				label: part.label,
+				uuid: part.uuid,
+				sizeBytes: part.sizeBytes,
+			};
+			if (part.fsType !== "ext4" && part.fsType !== "xfs")
+				return { ...found, cannotKeep: "type" };
+			const contents = part.uuid ? CONTENTS[part.uuid] : undefined;
+			return {
+				...found,
+				usedBytes: contents?.used ?? 0,
+				entries: contents?.names ?? [],
+				empty: (contents?.names.length ?? 0) === 0,
+			};
+		},
+
+		async erase({ driveId, expect, holdsFiles, label }, progress) {
+			const drive = table.find(driveId, expect);
+			requireChangeable(drive);
+			if (!holdsFiles && drive.partitions.some((p) => p.fsType !== null))
+				throw new NeoError(
+					"CONFLICT",
+					"There are files on this drive. Look at it again.",
+				);
+			progress?.({ step: "erase" });
+			await wait();
+			progress?.({ step: "format" });
+			await wait();
+			made += 1;
+			const uuid = `00000000-0000-4000-8000-${made.toString(16).padStart(12, "0")}`;
+			const path = `${drive.path}${/\d$/.test(drive.path) ? "p" : ""}1`;
+			drive.table = "gpt";
+			drive.tableId = uuid;
+			drive.partitions = [
+				{
+					path,
+					number: 1,
+					start: MIB,
+					sizeBytes: drive.sizeBytes - 2 * MIB,
+					fsType: "ext4",
+					label: label === "" ? "neod-data" : label,
+					uuid,
+					mountpoints: [],
+					usedBytes: null,
+					use: [],
+				},
+			];
+			drive.use = [];
+			erasedHere.add(uuid);
+			table.refresh(drive);
+			return {
+				partition: path,
+				uuid,
+				driveId,
+				expect: driveLayoutDigest(drive),
+			};
+		},
+
+		async attach(args, progress) {
+			if (slots.has(args.slot))
+				throw new NeoError(
+					"CONFLICT",
+					"That place is taken by another data disk",
+				);
+			const drive = table.find(args.driveId, args.expect);
+			requireChangeable(drive);
+			const part = partitionOf(drive, args.partition);
+			if (part.fsType !== "ext4" && part.fsType !== "xfs")
+				throw new NeoError(
+					"INVALID",
+					"neod can keep disks that were made for Linux",
+				);
+			if (part.uuid !== args.uuid)
+				throw new NeoError(
+					"CONFLICT",
+					"The disk changed since you looked at it. Look at it again.",
+				);
+			if (args.erased && !erasedHere.has(args.uuid))
+				throw new NeoError(
+					"CONFLICT",
+					"neod has not erased this disk. Look at it again.",
+				);
+			const fsType = part.fsType;
+			for (const step of [
+				...(args.erased ? [] : (["check-files"] as const)),
+				"protect",
+				"connect",
+				"folder",
+			] as const) {
+				progress?.({ step });
+				await wait();
+			}
+			const state: Slot = {
+				uuid: args.uuid,
+				fsType,
+				removable: drive.removable,
+				diskId: args.diskId,
+				mounted: true,
+			};
+			slots.set(args.slot, state);
+			apply(args.slot, state);
+			return { fsType, removable: drive.removable };
+		},
+
+		start({ slot }) {
+			const state = slotAt(slot);
+			if (!whereIs(state.uuid))
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The disk did not mount. Check that it is connected.",
+				);
+			state.mounted = true;
+			apply(slot, state);
+			return { ok: true };
+		},
+
+		stop({ slot }) {
+			const state = slotAt(slot);
+			state.mounted = false;
+			apply(slot, state);
+			return { ok: true };
+		},
+
+		eject({ slot, driveId, expect }) {
+			const state = slotAt(slot);
+			const drive = table.find(driveId, expect);
+			if (!drive.removable)
+				throw new NeoError("CONFLICT", "Only a removable drive can be ejected");
+			if (!drive.partitions.some((p) => p.uuid === state.uuid))
+				throw new NeoError("CONFLICT", "That disk is not on this drive");
+			state.mounted = false;
+			apply(slot, state);
+			return { poweredOff: true };
+		},
+
+		detach({ slot }) {
+			release(slot, slotAt(slot));
+			return { ok: true };
+		},
+
+		restore({ slot, uuid, fsType, removable }) {
+			const existing = slots.get(slot);
+			if (existing && existing.uuid !== uuid)
+				throw new NeoError(
+					"CONFLICT",
+					"That place is taken by another data disk",
+				);
+			const state: Slot = existing ?? {
+				uuid,
+				fsType,
+				removable,
+				diskId: null,
+				mounted: false,
+			};
+			state.mounted = whereIs(uuid) !== null;
+			slots.set(slot, state);
+			apply(slot, state);
+			return { ok: true };
+		},
+
+		folder({ slot }) {
+			if (!slotAt(slot).mounted)
+				throw new NeoError("UNAVAILABLE", "The disk is not there");
+			return { ok: true };
+		},
+
+		status() {
+			return {
+				slots: DATA_SLOTS.flatMap((slot) => {
+					const state = slots.get(slot);
+					if (!state) return [];
+					const at = whereIs(state.uuid);
+					const total = at?.part.sizeBytes ?? null;
+					const mounted = state.mounted && at !== null;
+					return [
+						{
+							slot,
+							uuid: state.uuid,
+							fsType: state.fsType,
+							removable: state.removable,
+							unit: mounted ? "active" : "inactive",
+							result: "success",
+							present: at !== null,
+							driveId: at?.drive.id ?? null,
+							mounted,
+							ours: mounted,
+							readOnly: false,
+							markerDiskId: mounted ? state.diskId : null,
+							totalBytes: mounted ? total : null,
+							freeBytes:
+								mounted && total !== null
+									? Math.max(0, total - (at?.part.usedBytes ?? 0))
+									: null,
+						},
+					];
+				}),
+			};
+		},
+	};
+}

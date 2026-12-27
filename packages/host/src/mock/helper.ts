@@ -29,6 +29,7 @@ import {
 import {
 	createMockDriveHost,
 	type MockSystemMoveMode,
+	mockBlankDiskFlag,
 	mockDriveFormats,
 	mockDrivesFlag,
 	mockSystemMoveMode,
@@ -83,6 +84,8 @@ export interface MockHelperOptions {
 	secondBox?: boolean;
 	/** What the drives say (`drive.health`). Default: the `NEO_MOCK_DRIVE_HEALTH` of the environment, else `healthy`. */
 	driveHealth?: MockDriveScenario;
+	/** How long each step of a data disk job takes, in ms (default 300). */
+	dataStepMs?: number;
 	/** How long a `drive.health` takes, in ms (default 500). */
 	driveHealthMs?: number;
 	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
@@ -389,6 +392,8 @@ export function createMockHelperHandle(
 	const driveHost = createMockDriveHost({
 		secondBox: opts.secondBox,
 		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
+		blankDisk: mockBlankDiskFlag(process.env.NEO_MOCK_DRIVES),
+		...(opts.dataStepMs !== undefined ? { dataStepMs: opts.dataStepMs } : {}),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
 		systemMove:
 			opts.systemMove ?? mockSystemMoveMode(process.env.NEO_MOCK_SYSTEM_MOVE),
@@ -667,6 +672,30 @@ export function createMockHelperHandle(
 				return driveHost.format(checked.data as never) as never;
 			if (op === "drive.partition")
 				return driveHost.partition(checked.data as never) as never;
+			if (op.startsWith("datadisk.")) {
+				const data = driveHost.data;
+				const args = checked.data as never;
+				const progress = callOpts?.onProgress as
+					| ((p: unknown) => void)
+					| undefined;
+				const answers: Record<string, () => unknown> = {
+					"datadisk.peek": () => data.peek(args),
+					"datadisk.erase": () => data.erase(args, progress),
+					"datadisk.attach": () => data.attach(args, progress),
+					"datadisk.start": () => data.start(args),
+					"datadisk.stop": () => data.stop(args),
+					"datadisk.eject": () => data.eject(args),
+					"datadisk.detach": () => data.detach(args),
+					"datadisk.restore": () => data.restore(args),
+					"datadisk.folder": () => data.folder(args),
+					"datadisk.status": () => data.status(),
+				};
+				const answer = answers[op];
+				if (answer)
+					return HELPER_OPS[op as "datadisk.status"].result.parse(
+						await answer(),
+					) as never;
+			}
 			if (op === "system-move.erase-plan")
 				return driveHost.erasePlan(checked.data as never) as never;
 			if (op === "system-move.erase-old")
