@@ -1,3 +1,4 @@
+import type { DropItemView } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { refreshHistory } from "./queries";
@@ -21,6 +22,15 @@ export interface Transfer {
 	error?: string;
 	/** The upload is still on the server with its bytes: Retry finishes it. */
 	retryable?: boolean;
+	/**
+	 * Put in on Drop's own page, where the card that asks who it is for shows it: not listed with the other uploads, and
+	 * it stays until the card is closed. Try again starts it anew when nothing of it is left on the server.
+	 */
+	card?: boolean;
+	/** The server's id of the upload, once it has one. */
+	uploadId?: string;
+	/** What the upload made. */
+	item?: DropItemView;
 }
 
 let transfers: readonly Transfer[] = [];
@@ -32,6 +42,8 @@ const resumes = new Map<
 	{ uploadId: string; source: UploadSource; resume: typeof resumeDropUpload }
 >();
 const listeners = new Set<() => void>();
+/** What a card's upload sends, to start it anew. */
+const cardSources = new Map<number, UploadSource>();
 
 const emit = () => {
 	for (const listener of listeners) listener();
@@ -44,23 +56,28 @@ const drop = (id: number) => {
 	transfers = transfers.filter((t) => t.id !== id);
 	aborts.delete(id);
 	resumes.delete(id);
+	cardSources.delete(id);
 	emit();
 };
 
 /** A finished upload stays on the list for a moment, then goes. */
 const DONE_SHOWN_MS = 4000;
 
-const subscribe = (listener: () => void) => {
+export const subscribeTransfers = (listener: () => void) => {
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
 	};
 };
-const snapshot = () => transfers;
+export const transfersNow = () => transfers;
 
 export function useTransfers() {
 	const queryClient = useQueryClient();
-	const list = useSyncExternalStore(subscribe, snapshot, snapshot);
+	const list = useSyncExternalStore(
+		subscribeTransfers,
+		transfersNow,
+		transfersNow,
+	);
 
 	/** Runs one attempt of transfer `id` and records how it ended. */
 	const follow = useCallback(
@@ -71,6 +88,7 @@ export function useTransfers() {
 			attempt: (options: {
 				signal: AbortSignal;
 				onProgress: (sent: number) => void;
+				onBegun: (uploadId: string) => void;
 			}) => Promise<unknown>,
 			resume: typeof resumeDropUpload,
 		): Promise<boolean> => {
@@ -80,11 +98,16 @@ export function useTransfers() {
 			return attempt({
 				signal: controller.signal,
 				onProgress: (sent) => update(id, { sent }),
+				onBegun: (uploadId) => update(id, { uploadId }),
 			}).then(
-				() => {
-					update(id, { state: "done", sent: total });
+				(made) => {
+					update(id, {
+						state: "done",
+						sent: total,
+						item: made as DropItemView,
+					});
 					refreshHistory(queryClient);
-					setTimeout(() => drop(id), DONE_SHOWN_MS);
+					if (!cardSources.has(id)) setTimeout(() => drop(id), DONE_SHOWN_MS);
 					return true;
 				},
 				(error: unknown) => {
@@ -98,7 +121,7 @@ export function useTransfers() {
 					update(id, {
 						state: "error",
 						error: error instanceof Error ? error.message : "The upload failed",
-						retryable: uploadId !== undefined,
+						retryable: uploadId !== undefined || cardSources.has(id),
 					});
 					return false;
 				},
@@ -112,6 +135,8 @@ export function useTransfers() {
 			source: UploadSource,
 			run: typeof uploadToDrop = uploadToDrop,
 			resume: typeof resumeDropUpload = resumeDropUpload,
+			/** For the card: told the id of the transfer at once. */
+			card?: (id: number) => void,
 		): Promise<boolean> => {
 			const id = ++nextId;
 			const total =
@@ -120,8 +145,17 @@ export function useTransfers() {
 					: source.blob.size;
 			transfers = [
 				...transfers,
-				{ id, name: source.name, sent: 0, total, state: "uploading" },
+				{
+					id,
+					name: source.name,
+					sent: 0,
+					total,
+					state: "uploading",
+					...(card ? { card: true } : {}),
+				},
 			];
+			if (card) cardSources.set(id, source);
+			card?.(id);
 			emit();
 			return follow(
 				id,
@@ -139,8 +173,23 @@ export function useTransfers() {
 		(id: number): Promise<boolean> => {
 			const pending = resumes.get(id);
 			const transfer = transfers.find((t) => t.id === id);
-			if (!pending || !transfer) return Promise.resolve(false);
-			update(id, { state: "uploading", error: undefined, retryable: false });
+			const anew = cardSources.get(id);
+			if (!transfer || (!pending && !anew)) return Promise.resolve(false);
+			update(id, {
+				state: "uploading",
+				error: undefined,
+				retryable: false,
+				...(pending ? {} : { sent: 0, uploadId: undefined }),
+			});
+			if (!pending) {
+				return follow(
+					id,
+					anew as UploadSource,
+					transfer.total,
+					(options) => uploadToDrop(anew as UploadSource, options),
+					resumeDropUpload,
+				);
+			}
 			return follow(
 				id,
 				pending.source,
@@ -165,11 +214,32 @@ export function useTransfers() {
 	return { transfers: list, start, retry, cancel, dismiss };
 }
 
+/** The card has moved on but still waits for this upload: it is listed with the others from now on. */
+export function showInList(id: number): void {
+	update(id, { card: false });
+}
+
+/** The card is done with this upload: a finished one goes, any other carries on in the list like every upload. */
+export function letGo(id: number): void {
+	const transfer = transfers.find((t) => t.id === id);
+	if (!transfer) return;
+	cardSources.delete(id);
+	if (transfer.state === "done") {
+		drop(id);
+		return;
+	}
+	update(id, {
+		card: false,
+		retryable: transfer.state === "error" ? resumes.has(id) : undefined,
+	});
+}
+
 /** Forgets every transfer (tests). */
 export function resetTransfers() {
 	for (const controller of aborts.values()) controller.abort();
 	aborts.clear();
 	resumes.clear();
+	cardSources.clear();
 	transfers = [];
 	emit();
 }

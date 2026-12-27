@@ -207,12 +207,15 @@ export function DropZone({
 	onError,
 	onText,
 	busy,
+	start,
 }: {
 	onDropped: (dropped: Dropped) => void;
 	/** Something was refused before it was sent (a folder with too many files). */
 	onError?: (message: string) => void;
 	onText: (text: string) => Promise<unknown> | undefined;
 	busy?: boolean;
+	/** The box of Drop's own page: its text field takes the box's place and goes on to "Who is it for?". */
+	start?: boolean;
 }) {
 	const [over, setOver] = useState(false);
 	const [writing, setWriting] = useState(false);
@@ -262,14 +265,24 @@ export function DropZone({
 			onDragLeave={() => setOver(false)}
 			onDrop={drop}
 		>
-			<Icon name="upload" size="lg" />
-			<p className="drp-zone-text">
-				{touch
-					? "Tap Add files, Add folder or Add text. Pasting works too."
-					: "Drop files or folders here, or paste text and pictures."}
-			</p>
-			<div className="drp-zone-actions">
-				<Button icon="file-text" onClick={() => filesInput.current?.click()}>
+			{start && writing ? null : (
+				<>
+					<Icon name="upload" size="lg" />
+					<p className="drp-zone-text">
+						{start && touch
+							? "What do you want to send?"
+							: touch
+								? "Tap Add files, Add folder or Add text. Pasting works too."
+								: "Drop files or folders here, or paste text and pictures."}
+					</p>
+				</>
+			)}
+			<div className="drp-zone-actions" hidden={start && writing}>
+				<Button
+					variant={start ? "primary" : undefined}
+					icon="file-text"
+					onClick={() => filesInput.current?.click()}
+				>
 					Add files
 				</Button>
 				<Button icon="folder" onClick={() => folderInput.current?.click()}>
@@ -324,9 +337,15 @@ export function DropZone({
 						void addText();
 					}}
 				>
+					{start ? (
+						<label className="drp-text-label" htmlFor="drop-text">
+							Text or a link
+						</label>
+					) : null}
 					<Textarea
 						ref={textArea}
-						aria-label="Text to add"
+						id="drop-text"
+						aria-label={start ? undefined : "Text to add"}
 						placeholder={`Type or paste text. Up to ${formatBytes(TEXT_MAX_BYTES)}.`}
 						value={text}
 						rows={3}
@@ -340,16 +359,31 @@ export function DropZone({
 							}
 						}}
 					/>
-					<Button
-						type="submit"
-						variant="primary"
-						loading={busy}
-						disabledReason={
-							text.trim() === "" ? "Type or paste some text first." : undefined
-						}
-					>
-						Add
-					</Button>
+					<div className="drp-text-end">
+						{start ? (
+							<Button
+								variant="ghost"
+								onClick={() => {
+									setText("");
+									setWriting(false);
+								}}
+							>
+								Cancel
+							</Button>
+						) : null}
+						<Button
+							type="submit"
+							variant="primary"
+							loading={busy}
+							disabledReason={
+								text.trim() === ""
+									? "Type or paste some text first."
+									: undefined
+							}
+						>
+							{start ? "Continue" : "Add"}
+						</Button>
+					</div>
 				</form>
 			) : null}
 		</section>

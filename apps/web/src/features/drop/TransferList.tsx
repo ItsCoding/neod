@@ -5,7 +5,9 @@ import { useTransfers } from "./transfers";
 
 /** The uploads that are running, with cancel and try again. */
 export function Transfers() {
-	const { transfers, cancel, dismiss, retry } = useTransfers();
+	const { transfers: all, cancel, dismiss, retry } = useTransfers();
+	// (the card on Drop's page shows its own)
+	const transfers = all.filter((t) => !t.card);
 	if (transfers.length === 0) return null;
 	return (
 		<ul className="drp-transfers" aria-label="Uploads">

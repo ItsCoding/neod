@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderNative } from "@/test/render-native";
 import { checkRoom } from "./CreateRoomDialog";
+import { resetDraft } from "./draft";
 import { initialChoices } from "./link-options";
 import { QrCode } from "./QrCode";
 import { qrModel } from "./qr";
@@ -103,6 +104,7 @@ let historyItems: DropItemView[] = [];
 beforeEach(() => {
 	vi.resetAllMocks();
 	resetTransfers();
+	resetDraft();
 	localStorage.clear();
 	watch = [];
 	rooms = [];
@@ -464,7 +466,7 @@ describe("rooms in the list", () => {
 		expect(
 			within(dialog).getByRole("img", { name: "QR code of the room link" }),
 		).toBeTruthy();
-		expect(dialog.textContent).toMatch(/not shown again/);
+		expect(dialog.textContent).toMatch(/copy the link again/);
 		expect(dialog.textContent).toMatch(/straight to each other/);
 	});
 

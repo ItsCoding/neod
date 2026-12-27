@@ -44,9 +44,12 @@ const WORDS: Record<
 export function TakeBack({
 	entry,
 	onClose,
+	onDone,
 }: {
 	entry: Entry;
 	onClose: () => void;
+	/** It was taken back (or closed, or deleted). */
+	onDone?: () => void;
 }) {
 	const toast = useToast();
 	const queryClient = useQueryClient();
@@ -57,6 +60,7 @@ export function TakeBack({
 	const takeBack = async () => {
 		if (entry.kind === "device" || entry.kind === "received") {
 			remove.mutate(entry.id);
+			onDone?.();
 			return;
 		}
 		await retryAfterConfirm(
@@ -69,6 +73,7 @@ export function TakeBack({
 		toast(entry.kind === "room" ? "Room closed" : "Taken back", {
 			kind: "success",
 		});
+		onDone?.();
 	};
 
 	return (

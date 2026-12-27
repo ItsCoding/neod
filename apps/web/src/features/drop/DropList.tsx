@@ -1,3 +1,4 @@
+import type { DropItemView } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { type ReactNode, useState } from "react";
@@ -19,10 +20,11 @@ import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
 import { errorText } from "../settings/format";
 import { ChangeDialog } from "./ChangeDialog";
+import { Compose } from "./Compose";
 import { CreateRoomDialog } from "./CreateRoomDialog";
 import { useCopyLink } from "./copy-link";
 import { DropPage } from "./DropPage";
-import { type Dropped, DropZone, sourcesOf, usePasteToDrop } from "./DropZone";
+import { useDraft } from "./draft";
 import {
 	type Ended,
 	type Entry,
@@ -50,11 +52,10 @@ import {
 	useUsage,
 } from "./queries";
 import { RoomView } from "./RoomView";
-import { SendToMenu } from "./SendToMenu";
+import { ShareDialog } from "./ShareDialog";
 import { TakeBack } from "./TakeBack";
 import { Transfers } from "./TransferList";
 import { useTransfers } from "./transfers";
-import { UploadLinkDialog } from "./UploadLinkDialog";
 import { SEARCH_DEBOUNCE_MS, useDebounced } from "./use-debounced";
 
 function Footer() {
@@ -112,6 +113,7 @@ function RowActions({
 	onOpenRoom,
 	onChange,
 	onTakeBack,
+	onShare,
 }: {
 	entry: Entry;
 	viewOnly: boolean;
@@ -123,13 +125,21 @@ function RowActions({
 	onOpenRoom: () => void;
 	onChange: () => void;
 	onTakeBack: () => void;
+	onShare: (item: DropItemView) => void;
 }) {
 	const toast = useToast();
 	const { keep } = useItemActions();
 	const name = nameOf(entry);
 	const button = (
 		label: string,
-		icon: "copy" | "edit" | "undo" | "trash" | "check" | "arrow-right",
+		icon:
+			| "copy"
+			| "edit"
+			| "undo"
+			| "trash"
+			| "check"
+			| "arrow-right"
+			| "share-2",
 		onClick: () => void,
 		extra: { ghost?: boolean; loading?: boolean } = {},
 	) => (
@@ -165,7 +175,7 @@ function RowActions({
 				)}
 				{viewOnly ? null : entry.kind === "device" ? (
 					<>
-						<SendToMenu item={item} label="Share" />
+						{button("Share", "share-2", () => onShare(item))}
 						{unsure
 							? null
 							: button("Take back", "undo", onTakeBack, { ghost: true })}
@@ -176,7 +186,7 @@ function RowActions({
 							? button("Keep", "check", () => keep.mutate(item.id), {
 									loading: keep.isPending,
 								})
-							: null}
+							: button("Share", "share-2", () => onShare(item))}
 						{button("Delete", "trash", onTakeBack, { ghost: true })}
 					</>
 				)}
@@ -378,12 +388,14 @@ function List({
 	setFilter: (next: Filter) => void;
 	onOpenRoom: (id: string) => void;
 }) {
-	const toast = useToast();
 	const viewOnly = useViewLevel("drop");
+	const draft = useDraft();
+	const { transfers } = useTransfers();
+	const [sharing, setSharing] = useState<DropItemView>();
 	const [query, setQuery] = useState("");
 	const [changing, setChanging] = useState<Entry>();
 	const [takingBack, setTakingBack] = useState<Entry>();
-	const [making, setMaking] = useState<"receive" | "room">();
+	const [making, setMaking] = useState(false);
 	// The server is asked when typing pauses, and the list stays while the next answer is on its way (P-24).
 	const searched = useDebounced(query, SEARCH_DEBOUNCE_MS).trim();
 	const history = useHistory(searched);
@@ -393,25 +405,7 @@ function List({
 	// Asking registers this device, so "Share" on another device lists it.
 	useMyDevice();
 	const settings = useDropSettings();
-	const { addText } = useItemActions();
-	const { start } = useTransfers();
 	const copyLink = useCopyLink();
-
-	const keepText = (text: string) =>
-		addText.mutateAsync(text).then(
-			() => toast("Text added", { kind: "success" }),
-			(error: unknown) => {
-				toast.error("Could not add the text", error);
-				return false;
-			},
-		);
-	const upload = (dropped: Dropped, pasted = false) => {
-		for (const source of sourcesOf(dropped, pasted)) void start(source);
-	};
-	usePasteToDrop({
-		onText: (text) => void keepText(text),
-		onFiles: (files) => upload({ files, folders: [] }, true),
-	});
 
 	const now = Date.now();
 	const items = history.data?.pages.flatMap((page) => page.items) ?? [];
@@ -420,8 +414,19 @@ function List({
 		now,
 		{ searching: searched !== "" },
 	);
+	// what the card above is asking about is shown there, not twice
+	const asking = draft && !draft.result && !draft.shared ? draft : undefined;
+	const inCard = new Set([
+		...(asking?.items.map((item) => item.id) ?? []),
+		...transfers.flatMap((t) =>
+			asking?.uploads.includes(t.id) && t.item ? [t.item.id] : [],
+		),
+	]);
 	const shown = entries.filter(
-		(entry) => inFilter(entry, filter) && matches(entry, searched),
+		(entry) =>
+			inFilter(entry, filter) &&
+			matches(entry, searched) &&
+			!(entry.kind === "device" && inCard.has(entry.id)),
 	);
 	const endedShown = ended.filter((one) =>
 		one.name.toLowerCase().includes(searched.toLowerCase()),
@@ -462,6 +467,7 @@ function List({
 							onOpenRoom={() => onOpenRoom(entry.id)}
 							onChange={() => setChanging(entry)}
 							onTakeBack={() => setTakingBack(entry)}
+							onShare={setSharing}
 						/>
 					</Row>
 				))}
@@ -482,36 +488,7 @@ function List({
 
 	return (
 		<>
-			<DropZone
-				onDropped={(dropped) => upload(dropped)}
-				onError={(message) =>
-					toast(message, { kind: "error", duration: 10_000 })
-				}
-				onText={keepText}
-				busy={addText.isPending}
-			/>
-			{viewOnly ? null : (
-				<p className="dr-under">
-					<Button
-						size="sm"
-						variant="ghost"
-						icon="inbox"
-						disabledReason={noHostname ? noAddressReason("links") : undefined}
-						onClick={() => setMaking("receive")}
-					>
-						Let someone send me files
-					</Button>
-					<Button
-						size="sm"
-						variant="ghost"
-						icon="users"
-						disabledReason={noHostname ? noAddressReason("rooms") : undefined}
-						onClick={() => setMaking("room")}
-					>
-						New room
-					</Button>
-				</p>
-			)}
+			<Compose items={items} entries={entries} onOpenRoom={onOpenRoom} />
 			{noHostname && (filter === "links" || filter === "rooms") ? (
 				<NoHostnameNote what={filter} link />
 			) : null}
@@ -519,6 +496,16 @@ function List({
 			<section className="dr-listbox" aria-label="Sent and shared">
 				<div className="dr-lh">
 					<h2>Sent and shared</h2>
+					{filter === "rooms" && !viewOnly ? (
+						<Button
+							size="sm"
+							icon="users"
+							disabledReason={noHostname ? noAddressReason("rooms") : undefined}
+							onClick={() => setMaking(true)}
+						>
+							New room
+						</Button>
+					) : null}
 					<div className="dr-search">
 						<Input
 							icon="search"
@@ -586,11 +573,9 @@ function List({
 			{takingBack ? (
 				<TakeBack entry={takingBack} onClose={() => setTakingBack(undefined)} />
 			) : null}
-			{making === "receive" ? (
-				<UploadLinkDialog onClose={() => setMaking(undefined)} />
-			) : null}
-			{making === "room" ? (
-				<CreateRoomDialog onClose={() => setMaking(undefined)} />
+			{making ? <CreateRoomDialog onClose={() => setMaking(false)} /> : null}
+			{sharing ? (
+				<ShareDialog item={sharing} onClose={() => setSharing(undefined)} />
 			) : null}
 			{copyLink.dialog}
 		</>

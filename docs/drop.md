@@ -5,6 +5,24 @@ and rooms.
 
 Drop is one page: the place to put things in, and one list of what you sent and shared. Its settings are behind the gear.
 
+## Who is it for
+
+Drop files or a folder on the page, paste, or add a text, and neod asks who it is for. The upload starts at once and you can
+answer while it runs. Choose nothing and it stays in your list, for your own devices. **Share** on a row asks the same.
+
+- **One of my devices.** "All my devices", or one of them: it appears there at once if neod is open there, else the next time
+  you open neod on it.
+- **Someone else.** Makes a download link with the defaults (7 days, no password; **Change** sets both) and shows it with a QR
+  code. For one file that is still uploading you get the link at once: whoever opens it early is told the file is still being
+  uploaded. Several files become one link: neod copies them into one folder first, which needs the room for that copy and goes
+  away with the link. A text cannot go by link.
+- **Several people.** Makes a room that starts with what you put in. A file a guest sent cannot go into a room.
+
+**Remove and start again** on the card takes away what you just put in. **Let someone send me files**, under the box, makes a
+link that only takes files. An empty room is made with **New room**, under **Rooms** in the list.
+
+Without a public address the two choices for other people are off; **Set it up** leads to the setting.
+
 ## The list
 
 Every row says who it is for and how far it got: waiting for one of your devices or arrived there, a link that was not opened,

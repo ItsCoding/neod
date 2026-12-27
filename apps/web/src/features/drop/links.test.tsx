@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { renderNative } from "@/test/render-native";
+import { resetDraft } from "./draft";
 import { ShareLinkDialog } from "./ShareLinkDialog";
 
 const api = vi.hoisted(() => ({
@@ -65,6 +66,7 @@ const created = (over: Partial<DropLinkView> = {}): DropLinkCreated => ({
 const FEATURES = ["home", "settings", "settings.storage"] as const;
 
 beforeEach(() => {
+	resetDraft();
 	vi.resetAllMocks();
 	api.auth.confirm.mutate.mockResolvedValue({ csrfToken: "t" });
 	api.storage.mounts.list.query.mockResolvedValue([]);
@@ -147,16 +149,21 @@ describe("links in the list", () => {
 
 	it("says what to do when there is nothing yet, and that a public address is needed first", async () => {
 		api.drop.settings.get.query.mockResolvedValue(DEFAULT_DROP_SETTINGS);
-		const { win } = await open();
+		const { user, win } = await open();
 		expect(await within(win).findByText("Nothing sent yet")).toBeTruthy();
 		expect(
 			await within(win).findByText("Set up a public address first"),
 		).toBeTruthy();
+		await user.click(
+			within(win).getByRole("button", { name: "Let someone send me files" }),
+		);
+		const dialog = await screen.findByRole("dialog");
 		expect(
-			within(win)
-				.getByRole("button", { name: "Let someone send me files" })
-				.getAttribute("aria-disabled"),
-		).toBe("true");
+			within(dialog).getByText("This needs a public address"),
+		).toBeTruthy();
+		expect(
+			within(dialog).getByRole("link", { name: "Set it up" }),
+		).toBeTruthy();
 	});
 
 	it("takes a link back after the owner confirms", async () => {
@@ -405,18 +412,21 @@ describe("links in the list", () => {
 		expect(api.drop.links.create.mutate).not.toHaveBeenCalled();
 
 		await user.type(within(dialog).getByLabelText(/Name/), "Trip photos");
-		await user.type(within(dialog).getByLabelText(/Password/), "short");
+		await user.click(within(dialog).getByRole("switch", { name: "Password" }));
+		const password = () =>
+			within(dialog).getByLabelText("Password", {
+				selector: "input[type=password]",
+			});
+		await user.type(password(), "short");
 		await user.click(within(dialog).getByRole("button", { name: "Make link" }));
 		expect(
 			await within(dialog).findByText("A password has 12 to 512 characters."),
 		).toBeTruthy();
 		expect(api.drop.links.create.mutate).not.toHaveBeenCalled();
 
-		await user.clear(within(dialog).getByLabelText(/Password/));
-		await user.type(
-			within(dialog).getByLabelText(/Password/),
-			"a long enough password",
-		);
+		await user.clear(password());
+		await user.type(password(), "a long enough password");
+		await user.clear(within(dialog).getByLabelText(/Size limit/));
 		await user.type(within(dialog).getByLabelText(/Size limit/), "2");
 		await user.click(within(dialog).getByRole("button", { name: "Make link" }));
 		await waitFor(() =>
@@ -428,11 +438,12 @@ describe("links in the list", () => {
 				capBytes: 2_000_000_000,
 			}),
 		);
+		// the dialog closes, and the page shows the address
 		expect(
-			await within(dialog).findByDisplayValue(
-				/drop.example.org\/d\/SECRET-TOKEN/,
-			),
+			await within(win).findByDisplayValue(/drop.example.org\/d\/SECRET-TOKEN/),
 		).toBeTruthy();
+		expect(within(win).getByText("Ready to receive files")).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });
 

@@ -256,6 +256,21 @@ describe("how far it got", () => {
 		});
 	});
 
+	test("a link whose file is still uploading says so", () => {
+		const uploading = link({
+			uploading: true,
+			itemId: null,
+			itemName: null,
+			itemKind: undefined,
+			itemSize: undefined,
+		});
+		expect(say({ links: [uploading] })).toMatchObject({
+			dot: "warn",
+			text: "Still uploading",
+			sub: "The link works when it is done",
+		});
+	});
+
 	test("a link to receive files counts them", () => {
 		const receive = (files: number) =>
 			say({ links: [link({ kind: "upload", itemId: null, files })] }).text;
@@ -401,6 +416,13 @@ describe("who it is for, how big and when", () => {
 		);
 		expect(meta({ rooms: [room({ files: 0, usedBytes: 0 })] })).toBe(
 			"Room · 3 days ago",
+		);
+		// the owner's own files are in the room too, and take nothing of the guests' limit
+		expect(
+			meta({ rooms: [room({ files: 0, ownFiles: 3, usedBytes: 0 })] }),
+		).toBe("Room · 3 files · 3 days ago");
+		expect(meta({ rooms: [room({ ownFiles: 1 })] })).toBe(
+			"Room · 9 files, 120 MB of 2 GB · 3 days ago",
 		);
 		expect(
 			meta(

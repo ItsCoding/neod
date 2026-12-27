@@ -317,6 +317,14 @@ export function stateOf(
 					...ends,
 				};
 	}
+	if (link.uploading) {
+		return {
+			dot: "warn",
+			text: "Still uploading",
+			sub: "The link works when it is done",
+			soon: false,
+		};
+	}
 	const taken = link.downloads ?? 0;
 	if (taken > 0)
 		return {
@@ -388,12 +396,17 @@ export function metaOf(
 		const through = link ? `, link ${link}` : room ? `, room ${room}` : "";
 		parts.push(`From ${who}${through}`, sizeOf(kind, size, fileCount));
 	} else if (entry.kind === "room") {
-		const { files = 0, usedBytes, capBytes } = entry.room;
+		const { files = 0, ownFiles = 0, usedBytes, capBytes } = entry.room;
+		const count = files + ownFiles;
+		const said = `${count} ${count === 1 ? "file" : "files"}`;
 		parts.push(
 			"Room",
-			files > 0
-				? `${files} ${files === 1 ? "file" : "files"}, ${usedOf(usedBytes, capBytes)}`
-				: "",
+			// the limit is for what guests send: it is said when they sent something
+			count === 0
+				? ""
+				: files === 0
+					? said
+					: `${said}, ${usedOf(usedBytes, capBytes)}`,
 		);
 	} else if (entry.kind === "receive") {
 		const { usedBytes, capBytes } = entry.link;

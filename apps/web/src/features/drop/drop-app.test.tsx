@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appsFor, BUILTIN_APPS } from "@/features/desktop/builtin-apps";
 import { renderNative } from "@/test/render-native";
+import { resetDraft } from "./draft";
 import { resetTransfers } from "./transfers";
 
 const api = vi.hoisted(() => ({
@@ -79,6 +80,7 @@ let settings: DropSettings = DEFAULT_DROP_SETTINGS;
 beforeEach(() => {
 	vi.resetAllMocks();
 	resetTransfers();
+	resetDraft();
 	localStorage.clear();
 	items = [];
 	settings = DEFAULT_DROP_SETTINGS;
@@ -234,14 +236,14 @@ describe("the list", () => {
 		);
 	});
 
-	it("Add text puts the cursor in the field, Ctrl+Enter adds it, and the toast says what happened", async () => {
+	it("Add text puts the cursor in the field, Ctrl+Enter adds it, and asks who it is for", async () => {
 		const user = userEvent.setup();
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
 		await user.click(
 			await within(win).findByRole("button", { name: "Add text" }),
 		);
-		const field = within(win).getByLabelText("Text to add");
+		const field = within(win).getByLabelText("Text or a link");
 		expect(document.activeElement).toBe(field);
 		await user.keyboard("typed with the keyboard");
 		await user.keyboard("{Control>}{Enter}{/Control}");
@@ -250,11 +252,11 @@ describe("the list", () => {
 				text: "typed with the keyboard",
 			}),
 		);
-		expect(await screen.findByText("Text added")).toBeTruthy();
-		// the form closes again
-		await waitFor(() =>
-			expect(within(win).queryByLabelText("Text to add")).toBeNull(),
-		);
+		// the form gives way to the question
+		expect(
+			await within(win).findByRole("heading", { name: "Who is it for?" }),
+		).toBeTruthy();
+		expect(within(win).queryByLabelText("Text or a link")).toBeNull();
 	});
 
 	it("a text that could not be added stays in its field", async () => {
@@ -269,7 +271,8 @@ describe("the list", () => {
 		await user.keyboard("{Control>}{Enter}{/Control}");
 		expect(await screen.findByText("Could not add the text")).toBeTruthy();
 		expect(
-			(within(win).getByLabelText("Text to add") as HTMLTextAreaElement).value,
+			(within(win).getByLabelText("Text or a link") as HTMLTextAreaElement)
+				.value,
 		).toBe("typed with the keyboard");
 	});
 
@@ -363,6 +366,9 @@ describe("the list", () => {
 		await user.click(
 			await within(win).findByRole("button", { name: "Share: report.pdf" }),
 		);
+		await user.click(
+			await screen.findByRole("button", { name: /^One of my devices/ }),
+		);
 		expect(
 			await screen.findByText(/Sign in to neod on your other device/),
 		).toBeTruthy();
@@ -428,13 +434,20 @@ describe("the list", () => {
 			document.body.dispatchEvent(paste);
 		});
 		const retry = await within(win).findByRole("button", {
-			name: /^Try again /,
+			name: "Try again",
 		});
-		expect(within(win).getByText("Sign in first")).toBeTruthy();
+		expect(within(win).getByRole("alert").textContent).toMatch(
+			/The upload stopped at .* %\. Sign in first/,
+		);
 		// not cancelled: the server still has the bytes
 		expect(calls.some((c) => c.startsWith("DELETE"))).toBe(false);
 		await user.click(retry);
-		await within(win).findByText("Done");
+		await waitFor(() =>
+			expect(
+				within(win).queryByRole("button", { name: "Try again" }),
+			).toBeNull(),
+		);
+		await waitFor(() => expect(calls.at(-1)).toContain("/status"));
 		expect(calls.filter((c) => c.startsWith("PUT"))).toHaveLength(1);
 		expect(calls.at(-1)).toBe("GET /api/drop/upload/u1/status");
 		resetTransfers();
@@ -468,7 +481,10 @@ describe("the list", () => {
 		await user.click(
 			await within(win).findByRole("button", { name: "Share: report.pdf" }),
 		);
-		await user.click(await screen.findByRole("menuitem", { name: /iPhone/ }));
+		await user.click(
+			await screen.findByRole("button", { name: /^One of my devices/ }),
+		);
+		await user.click(await screen.findByRole("button", { name: /^iPhone/ }));
 		await waitFor(() =>
 			expect(api.drop.sendTo.mutate).toHaveBeenCalledWith({
 				deviceId: "d2",
