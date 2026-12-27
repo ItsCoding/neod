@@ -634,24 +634,25 @@ export function createDataDiskOpsModule(
 		const sigs = await kit.signatures(driveId, drive);
 		if (sigs.get(device)?.type !== fsType)
 			throw new NeoError("CONFLICT", CHANGED);
+		kit.requireChangeable(besideItsMount(drive, path), facts, sigs);
+	}
+
+	/** The drive without its being a data disk and without its mount at that slot; everything else still counts. */
+	function besideItsMount(drive: Drive, path: string): Drive {
 		const elsewhere = drive.partitions.some((p) =>
 			p.mountpoints.some((m) => m !== path),
 		);
 		const counts = (use: Drive["use"]): Drive["use"] =>
 			use.filter((u) => u !== "data-disk" && (u !== "mounted" || elsewhere));
-		kit.requireChangeable(
-			{
-				...drive,
-				use: counts(drive.use),
-				partitions: drive.partitions.map((p) => ({
-					...p,
-					use: counts(p.use),
-					mountpoints: p.mountpoints.filter((m) => m !== path),
-				})),
-			},
-			facts,
-			sigs,
-		);
+		return {
+			...drive,
+			use: counts(drive.use),
+			partitions: drive.partitions.map((p) => ({
+				...p,
+				use: counts(p.use),
+				mountpoints: p.mountpoints.filter((m) => m !== path),
+			})),
+		};
 	}
 
 	// ---- the operations -----------------------------------------------------------------------------------------------------
@@ -1096,7 +1097,10 @@ export function createDataDiskOpsModule(
 		return kit.exclusive(slotKey(args.slot), () =>
 			kit.exclusive(args.driveId, async () => {
 				const unit = await requireUnit(args.slot);
-				const { drive } = await kit.findPinned(args.driveId, args.expect);
+				const { drive, facts } = await kit.findPinned(
+					args.driveId,
+					args.expect,
+				);
 				if (!drive.removable || drive.use.includes("system"))
 					throw new NeoError(
 						"CONFLICT",
@@ -1110,6 +1114,14 @@ export function createDataDiskOpsModule(
 						"CONFLICT",
 						"Another part of this drive is in use. Unmount it first.",
 					);
+				// Powering it off takes the whole drive: whatever keeps a drive from being touched keeps it, only its own
+				// mount aside. Taking it out stays possible while the disks of the machines cannot be told, or when it is
+				// write protected.
+				kit.requireChangeable(
+					{ ...besideItsMount(drive, path), readOnly: false },
+					{ ...facts, machineDisksUnknown: false },
+					await kit.signatures(args.driveId, drive),
+				);
 				await freeSlot(args.slot, unit.uuid);
 				await program(args.driveId, deps.bins.blockdev, [
 					"--flushbufs",

@@ -2123,6 +2123,46 @@ describe("datadisk.start, stop and eject", () => {
 		expect(usb.world.wrote).toEqual([]);
 	});
 
+	const second = (over: object): N =>
+		dev({
+			kname: "sdb2",
+			"maj:min": "8:18",
+			type: "part",
+			size: GIB,
+			partn: 2,
+			start: 4096,
+			...over,
+		});
+
+	it.each([
+		["active swap", { fstype: "swap", mountpoints: ["[SWAP]"] }, /in use|swap/],
+		["an LVM member", { fstype: "LVM2_member" }, /LVM volume group/],
+		["a machine's disk", {}, /virtual machine uses this disk/],
+	])(
+		"does not eject a drive whose other part is %s",
+		async (name, part, message) => {
+			const usb = await attached(system(), photos({ tran: "usb", rm: true }));
+			((usb.world.lsblk[1] as N).children as N[]).push(second(part));
+			if (name === "a machine's disk") usb.world.machineDisks = ["/dev/sdb2"];
+			await refused(
+				usb.drive("datadisk.eject", SDB, { slot: "disk1" }),
+				"CONFLICT",
+				message,
+			);
+			expect(usb.world.systemctl.map((a) => a[0])).not.toContain("stop");
+			expect(usb.world.wrote).toEqual([]);
+		},
+	);
+
+	it("ejects while neod cannot tell which disks the machines use, and when the drive is write protected", async () => {
+		const usb = await attached(system(), photos({ tran: "usb", rm: true }));
+		usb.world.machineDisks = null;
+		(usb.world.lsblk[1] as N).ro = true;
+		expect(await usb.drive("datadisk.eject", SDB, { slot: "disk1" })).toEqual({
+			poweredOff: true,
+		});
+	});
+
 	it("does not power off a drive in use", async () => {
 		const usb = await attached(system(), photos({ tran: "usb", rm: true }));
 		usb.world.systemctlExit.set("stop", 1);
