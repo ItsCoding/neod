@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import {
 	DROP_ENDED_KEEP_DAYS,
 	type DropFreezeStatus,
+	type DropItemKind,
 	type DropLinkCreated,
 	type DropLinkCreateInput,
 	DropLinkUpdateInput,
@@ -775,11 +776,29 @@ export class DropLinks {
 		const now = this.deps.clock();
 		const item = row.itemId
 			? this.deps.db
-					.select({ name: dropItem.name })
+					.select({
+						name: dropItem.name,
+						kind: dropItem.kind,
+						size: dropItem.size,
+						fileCount: dropItem.fileCount,
+					})
 					.from(dropItem)
 					.where(eq(dropItem.id, row.itemId))
 					.get()
 			: undefined;
+		const received =
+			row.kind === "upload"
+				? this.deps.db
+						.select({ n: sql<number>`count(*)` })
+						.from(dropItem)
+						.where(
+							and(
+								eq(dropItem.originLinkId, row.id),
+								isNull(dropItem.deletedAt),
+							),
+						)
+						.get()
+				: undefined;
 		const stat = this.deps.db
 			.select()
 			.from(dropLinkStat)
@@ -791,6 +810,11 @@ export class DropLinks {
 			title: row.title,
 			itemId: row.itemId,
 			itemName: item?.name ?? null,
+			...(item
+				? { itemKind: item.kind as DropItemKind, itemSize: item.size }
+				: {}),
+			...(item?.fileCount != null ? { itemFiles: item.fileCount } : {}),
+			...(received ? { files: received.n } : {}),
 			createdAt: row.createdAt,
 			expiresAt: row.expiresAt,
 			hasPassword: row.passwordHash !== null,

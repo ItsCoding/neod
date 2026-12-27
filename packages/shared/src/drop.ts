@@ -241,6 +241,12 @@ export const DropLinkView = z.object({
 	/** The item a download link hands out, and its name. */
 	itemId: z.string().nullable(),
 	itemName: z.string().nullable(),
+	/** What a download link hands out: its kind, its size and, for a folder, how many files. */
+	itemKind: DropItemKind.optional(),
+	itemSize: z.number().int().nonnegative().optional(),
+	itemFiles: z.number().int().nonnegative().optional(),
+	/** An upload-only link: how many things guests sent through it that are still there. */
+	files: z.number().int().nonnegative().optional(),
 	createdAt: z.number(),
 	expiresAt: z.number(),
 	hasPassword: z.boolean(),
@@ -356,6 +362,8 @@ export const DropRoomView = z.object({
 	capBytes: z.number(),
 	/** What guests have sent and what their open uploads hold. */
 	usedBytes: z.number(),
+	/** How many things guests sent into the room that are still there. */
+	files: z.number().int().nonnegative().optional(),
 	directAllowed: z.boolean(),
 	closedAt: z.number().nullable(),
 	state: z.enum(["open", "expired", "closed"]),

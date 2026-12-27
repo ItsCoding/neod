@@ -1013,6 +1013,18 @@ export class DropRooms {
 			hasPassword: row.passwordHash !== null,
 			capBytes: row.capBytes,
 			usedBytes: this.takenBytes(row),
+			files:
+				this.deps.db
+					.select({ n: sql<number>`count(*)` })
+					.from(dropItem)
+					.where(
+						and(
+							eq(dropItem.originRoomId, row.id),
+							eq(dropItem.originBy, "guest"),
+							isNull(dropItem.deletedAt),
+						),
+					)
+					.get()?.n ?? 0,
 			directAllowed: row.directAllowed,
 			closedAt: row.closedAt,
 			state:
