@@ -56,7 +56,7 @@ export function ResultCard({
 	const links = useLinks();
 	const rooms = useRooms();
 	const devices = useDevices();
-	const { transfers, cancel, dismiss } = useTransfers();
+	const { transfers, cancel, dismiss, retry } = useTransfers();
 	const phoneApp = useAppHost()?.kind === "phone";
 	const phoneDevice = usePhoneDevice();
 	const phone = phoneApp || phoneDevice;
@@ -194,6 +194,22 @@ export function ResultCard({
 								kind={failed ? "bad" : undefined}
 								ariaLabel="Upload"
 							/>
+							{failed?.resumable ? (
+								<div>
+									<Button
+										size="sm"
+										icon="refresh"
+										onClick={() => void retry(failed.id)}
+									>
+										Try again
+									</Button>
+								</div>
+							) : failed ? (
+								<p>
+									This link will not work. Take it back and put the file in
+									again.
+								</p>
+							) : null}
 						</>
 					) : null}
 					{open && terms ? (

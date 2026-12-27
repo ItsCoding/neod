@@ -22,6 +22,8 @@ export interface Transfer {
 	error?: string;
 	/** The upload is still on the server with its bytes: Retry finishes it. */
 	retryable?: boolean;
+	/** The same upload can be finished (a card may also start one anew, which `retryable` covers). */
+	resumable?: boolean;
 	/**
 	 * Put in on Drop's own page, where the card that asks who it is for shows it: not listed with the other uploads, and
 	 * it stays until the card is closed. Try again starts it anew when nothing of it is left on the server.
@@ -122,6 +124,7 @@ export function useTransfers() {
 						state: "error",
 						error: error instanceof Error ? error.message : "The upload failed",
 						retryable: uploadId !== undefined || cardSources.has(id),
+						resumable: uploadId !== undefined,
 					});
 					return false;
 				},

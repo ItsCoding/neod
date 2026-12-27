@@ -317,6 +317,33 @@ describe("who is it for", () => {
 		).toContain("photo.jpg");
 	});
 
+	it("says it on the link's card when the upload stops, and offers to go on where it can", async () => {
+		api.drop.links.ahead.mutate.mockResolvedValue({
+			link: linkView({ itemId: null, itemName: null, uploading: true }),
+			url: URL_1,
+		});
+		const { user, win } = await open();
+		await put(user, win, "photo.jpg");
+		await user.click(choice(win, "Someone else"));
+		await within(win).findByText(/The file is still being uploaded\./);
+		// nothing of it is left on the server: a new upload would not be this link's
+		await act(async () =>
+			up.list[0]?.reject(new Error("There is not enough room left in Drop")),
+		);
+		const made = within(win).getByRole("region", { name: "Link ready" });
+		expect(within(made).getByRole("alert").textContent).toContain(
+			"There is not enough room left in Drop",
+		);
+		expect(
+			within(made).getByText(
+				"This link will not work. Take it back and put the file in again.",
+			),
+		).toBeTruthy();
+		expect(
+			within(made).queryByRole("button", { name: "Try again" }),
+		).toBeNull();
+	});
+
 	it("makes one link for several files, and shows how far the copy is", async () => {
 		api.drop.links.bundle.mutate.mockResolvedValue({
 			state: "running",
