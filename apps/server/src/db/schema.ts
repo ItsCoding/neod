@@ -4318,3 +4318,26 @@ export const oidcKey = sqliteTable("oidc_key", {
 	/** Null while nothing replaces it. */
 	retiredAt: integer("retired_at"),
 });
+
+// Data disks (0163): one row for each place a second disk has under /srv/disks (`disk/data-disks/store.ts`).
+export const dataDisk = sqliteTable(
+	"data_disk",
+	{
+		slot: text("slot").primaryKey(),
+		/** neod's own id of the disk, also in its marker. */
+		diskId: text("disk_id").notNull(),
+		name: text("name").notNull(),
+		fsType: text("fs_type").notNull(),
+		fsUuid: text("fs_uuid").notNull(),
+		/** The drive it was last seen on. */
+		driveId: text("drive_id").notNull(),
+		removable: integer("removable", { mode: "boolean" }).notNull(),
+		/** `erased` (neod made the file system) or `kept` (the files that were there). */
+		origin: text("origin").notNull(),
+		/** The owner took it out of use: neod does not connect it by itself and does not miss it. */
+		ejected: integer("ejected", { mode: "boolean" }).notNull().default(false),
+		createdAt: integer("created_at").notNull(),
+		lastMountedAt: integer("last_mounted_at"),
+	},
+	(table) => [uniqueIndex("data_disk_fs_uuid_idx").on(table.fsUuid)],
+);
