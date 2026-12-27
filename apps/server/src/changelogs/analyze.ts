@@ -11,11 +11,18 @@ import {
 	jsonSchema,
 	type ModelMessage,
 	streamText,
+	type Tool,
 	tool,
 } from "ai";
-import { anthropicBaseURL, describeError } from "../assistant/runner.js";
+import {
+	anthropicBaseURL,
+	describeError,
+	meteredFetch,
+} from "../assistant/runner.js";
+import { thinkingOptions } from "../assistant/thinking.js";
 import {
 	type CountedTokens,
+	type TokenUsage,
 	type Usage,
 	usageFromMessage,
 } from "../assistant/usage.js";
@@ -34,7 +41,8 @@ import { clean } from "./text.js";
 // pauses (`pause_turn`) is sent back and continued, at most 4 times. A refusal, a hit on max_tokens, or an end without a report
 // makes the result `incomplete` with the reason; an API error that gives no report at all is `failed`.
 
-const MAX_OUTPUT_TOKENS = 8_000;
+/** The report and the thinking before it: thinking counts towards this, and neod never turns it off. */
+const MAX_OUTPUT_TOKENS = 16_000;
 const CACHE = { anthropic: { cacheControl: { type: "ephemeral" as const } } };
 
 export interface AnalyzerDeps {
@@ -189,18 +197,28 @@ export function createAnalyzer(deps: AnalyzerDeps): Analyzer {
 				throw new NeoError("UNAVAILABLE", "Set up the Assistant's API key");
 			const model = deps.model();
 			const log = options.log ?? (() => undefined);
+			// What the stream of an answer reported, also of one that ends early.
+			let seen: TokenUsage | undefined;
+			const draining = new Set<Promise<void>>();
 			const provider = createAnthropic({
 				apiKey,
 				baseURL: anthropicBaseURL(deps.baseURL),
-				...(deps.fetch ? { fetch: deps.fetch } : {}),
+				fetch: meteredFetch(
+					deps.fetch ?? fetch,
+					(used) => {
+						seen = used;
+					},
+					draining,
+				),
 			});
 			const tools = {
+				// `as Tool`: the provider package brings its own copy of the tool types (as in `assistant/web.ts`).
 				web_search: provider.tools.webSearch_20260209({
 					maxUses: CHANGELOG_LIMITS.maxWebSearches,
-				}),
+				}) as Tool,
 				web_fetch: provider.tools.webFetch_20260209({
 					maxUses: CHANGELOG_LIMITS.maxWebFetches,
-				}),
+				}) as Tool,
 				// A client tool that is never executed: its input is the report, and nothing on neo reacts to it.
 				[SUBMIT_REPORT]: tool({
 					description: SUBMIT_REPORT_DESCRIPTION,
@@ -229,11 +247,53 @@ export function createAnalyzer(deps: AnalyzerDeps): Analyzer {
 				reason: string | null,
 				report: ChangelogReportBody | null = null,
 			): AnalyzeResult => ({ ...total, status, reason, report });
+			/** Books one answer and adds it to the run's totals. */
+			const book = (used: RoundUsage) => {
+				const cost = deps.usage.recordMaintenance(
+					model,
+					used.tokens,
+					used.webSearches,
+					options.runId ?? null,
+				);
+				total.inputTokens +=
+					used.tokens.inputTokens +
+					used.tokens.cacheWriteTokens +
+					used.tokens.cacheWrite1hTokens +
+					used.tokens.cacheReadTokens;
+				total.outputTokens += used.tokens.outputTokens;
+				total.webSearches += used.webSearches;
+				total.webFetches += used.webFetches;
+				total.costMicros += cost.costMicros;
+			};
+			/** An answer that ended early: what its stream reported is booked, and the run's status is as before it. */
+			const broken = async (reason: string): Promise<AnalyzeResult> => {
+				const status =
+					total.inputTokens + total.outputTokens > 0 ? "incomplete" : "failed";
+				await Promise.race([
+					Promise.allSettled([...draining]),
+					new Promise((resolve) => setTimeout(resolve, 2_000).unref()),
+				]);
+				if (seen)
+					book({
+						tokens: {
+							inputTokens: seen.inputTokens,
+							outputTokens: seen.outputTokens,
+							cacheWriteTokens: seen.cacheWriteTokens,
+							cacheWrite1hTokens: seen.cacheWrite1hTokens ?? 0,
+							cacheReadTokens: seen.cacheReadTokens,
+						},
+						webSearches: seen.webSearches ?? 0,
+						webFetches: seen.webFetches ?? 0,
+					});
+				seen = undefined;
+				return finish(status, reason);
+			};
 
 			for (let round = 0; round <= CHANGELOG_LIMITS.maxContinuations; round++) {
 				if (options.signal?.aborted)
 					throw new NeoError("CONFLICT", "cancelled");
 				let streamError: unknown;
+				seen = undefined;
 				const result = streamText({
 					model: provider(model),
 					instructions: {
@@ -244,6 +304,8 @@ export function createAnalyzer(deps: AnalyzerDeps): Analyzer {
 					messages,
 					tools,
 					toolChoice: "auto",
+					// a continuation sends the answer back, thinking and all
+					providerOptions: { anthropic: thinkingOptions("medium") },
 					stopWhen: isStepCount(1),
 					maxRetries: deps.maxRetries ?? 2,
 					maxOutputTokens: deps.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
@@ -266,24 +328,14 @@ export function createAnalyzer(deps: AnalyzerDeps): Analyzer {
 					sources = await result.sources;
 					responseMessages = (await result.response).messages;
 				} catch (error) {
-					if (options.signal?.aborted)
+					if (options.signal?.aborted) {
+						await broken("cancelled");
 						throw new NeoError("CONFLICT", "cancelled");
-					const why = describeError(streamError ?? error);
-					return finish(
-						total.inputTokens + total.outputTokens > 0
-							? "incomplete"
-							: "failed",
-						why,
-					);
+					}
+					return broken(describeError(streamError ?? error, model));
 				}
-				if (streamError !== undefined) {
-					return finish(
-						total.inputTokens + total.outputTokens > 0
-							? "incomplete"
-							: "failed",
-						describeError(streamError),
-					);
-				}
+				if (streamError !== undefined)
+					return broken(describeError(streamError, model));
 				const counted = (name: string) =>
 					content.filter(
 						(p) =>
@@ -296,29 +348,26 @@ export function createAnalyzer(deps: AnalyzerDeps): Analyzer {
 					counted("web_search"),
 					counted("web_fetch"),
 				);
-				const cost = deps.usage.recordMaintenance(
-					model,
-					used.tokens,
-					used.webSearches,
-					options.runId ?? null,
-				);
-				total.inputTokens +=
-					used.tokens.inputTokens +
-					used.tokens.cacheWriteTokens +
-					used.tokens.cacheWrite1hTokens +
-					used.tokens.cacheReadTokens;
-				total.outputTokens += used.tokens.outputTokens;
-				total.webSearches += used.webSearches;
-				total.webFetches += used.webFetches;
-				total.costMicros += cost.costMicros;
+				book(used);
 				if (used.webSearches + used.webFetches > 0)
 					log(
 						`Web: ${used.webSearches} search${used.webSearches === 1 ? "" : "es"}, ${used.webFetches} fetch${used.webFetches === 1 ? "" : "es"}`,
 					);
+
+				// The API says the report does not fit its schema: nothing of this answer is used, its sources neither, and the
+				// same request goes again, within the calls a run may make.
+				if (rawFinish === "schema_enforcement_failed") {
+					if (round === CHANGELOG_LIMITS.maxContinuations)
+						return finish(
+							"incomplete",
+							"The model's report did not match its format",
+						);
+					log("The report did not fit its format; asking again");
+					continue;
+				}
 				for (const s of sources)
 					if (s.sourceType === "url")
 						citations.push({ url: s.url, title: s.title ?? null });
-
 				const submitted = toolCalls.find((c) => c.toolName === SUBMIT_REPORT);
 				if (submitted) {
 					const report = parseReport(submitted.input, citations);

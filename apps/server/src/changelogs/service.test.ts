@@ -124,12 +124,12 @@ async function setup(opts: { key?: string | undefined } = {}): Promise<Rig> {
 		store,
 		analyzer: createAnalyzer({
 			apiKey: () => key,
-			model: () => "claude-sonnet-5-5",
+			model: () => "claude-sonnet-5-6",
 			usage,
 			baseURL: `${fake.url}/v1`,
 			maxRetries: 0,
 		}),
-		model: () => "claude-sonnet-5-5",
+		model: () => "claude-sonnet-5-6",
 		usage,
 		jobs,
 		overviewRows: async () => rows.current,
@@ -225,7 +225,7 @@ describe("the changelog run", () => {
 		).toBe(true);
 		expect(first.log).toMatch(/== neo-host: 1 Debian package ==/);
 		expect(first.log).toMatch(/Read 1 text, \d+ KB/);
-		expect(first.log).toMatch(/claude-sonnet-5-5: \d+ in, \d+ out/);
+		expect(first.log).toMatch(/claude-sonnet-5-6: \d+ in, \d+ out/);
 
 		// Nothing changed: no model call.
 		const second = await r.run("pending");
@@ -363,7 +363,7 @@ describe("the changelog run", () => {
 		expect(r.svc.status().monthMicros).toBe(7000);
 		expect(r.svc.status()).toMatchObject({
 			keyAvailable: true,
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			running: null,
 		});
 	});
@@ -375,7 +375,7 @@ describe("the changelog run", () => {
 		expect(estimate).toMatchObject({
 			groups: 1,
 			withoutModel: 0,
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			searches: 3,
 		});
 		expect(estimate.textBytes).toBeGreaterThan(500);

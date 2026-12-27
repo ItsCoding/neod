@@ -66,7 +66,7 @@ async function setup(opts: { key?: string | undefined } = {}) {
 	const key = "key" in opts ? opts.key : "sk-ant-test";
 	const analyzer = createAnalyzer({
 		apiKey: () => key,
-		model: () => "claude-sonnet-5-5",
+		model: () => "claude-sonnet-5-6",
 		usage,
 		baseURL: `${fake.url}/v1`,
 		maxRetries: 0,
@@ -92,7 +92,7 @@ describe("createAnalyzer", () => {
 				actions: ["Install in the window.", "Reboot."],
 				sources: [{ url: "https://example.org/notes", note: "release notes" }],
 			},
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			continuations: 0,
 			webSearches: 0,
 		});
@@ -119,6 +119,11 @@ describe("createAnalyzer", () => {
 		).toBe(true);
 		expect(JSON.stringify(body.system)).toContain("untrusted data");
 		expect(JSON.stringify(body.messages)).toContain("<changelog source=");
+		// said, not left to the model's default; and room for thinking beside the report
+		expect(lastBody(fake)).toMatchObject({
+			output_config: { effort: "medium" },
+			max_tokens: 16_000,
+		});
 	});
 
 	test("citations of the web tools are kept as sources, after the model's own, without repeats; non-https links are dropped", async () => {
@@ -233,6 +238,90 @@ describe("createAnalyzer", () => {
 			status: "incomplete",
 			reason: "The model's report did not match its format",
 		});
+	});
+
+	test("a report that does not fit the schema is thrown away and asked for again, and both calls are paid", async () => {
+		const { fake, analyzer } = await setup();
+		fake.script([
+			{ content: [submit()], stopReason: "schema_enforcement_failed" },
+			{ content: [submit({ ...REPORT, summary: "Second answer." })] },
+		]);
+		const result = await analyzer.analyze(input());
+		expect(result).toMatchObject({
+			status: "ok",
+			report: { summary: "Second answer." },
+		});
+		expect(fake.requests()).toHaveLength(2);
+		const [first, second] = fake.requests().map((r) => r.body);
+		expect(second?.messages).toEqual(first?.messages);
+		expect(result.outputTokens).toBeGreaterThan(0);
+		expect(fake.violations()).toEqual([]);
+	});
+
+	test("the sources of a thrown away answer are not in the next report", async () => {
+		const { fake, analyzer } = await setup();
+		fake.script([
+			{
+				content: [
+					...search("first", [
+						{ url: "https://thrown.example.org/a", title: "thrown" },
+					]),
+					submit(),
+				],
+				stopReason: "schema_enforcement_failed",
+			},
+			{ content: [submit()] },
+		]);
+		const result = await analyzer.analyze(input());
+		expect(result.report?.sources).toEqual([
+			{ url: "https://example.org/notes", note: "release notes" },
+		]);
+		// what it cost stays counted
+		expect(result.webSearches).toBe(1);
+	});
+
+	test("an answer that ends early is counted like any other", async () => {
+		const { fake, analyzer, db } = await setup();
+		fake.script([
+			{
+				content: [...search()],
+				usage: {
+					input_tokens: 1000,
+					output_tokens: 500,
+					cache_creation_input_tokens: 0,
+					cache_read_input_tokens: 0,
+				},
+				errorAfterContent: { type: "overloaded_error", message: "Overloaded" },
+			},
+		]);
+		const result = await analyzer.analyze(input(), { runId: "job-1" });
+		expect(result.status).toBe("failed");
+		expect(result.inputTokens).toBe(1000);
+		expect(result.outputTokens).toBeGreaterThan(0);
+		expect(result.webSearches).toBe(1);
+		const rows = db.$client
+			.prepare("select * from assistant_usage")
+			.all() as Array<Record<string, number | string | null>>;
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toMatchObject({ source: "maintenance", run_id: "job-1" });
+		expect(result.costMicros).toBe(rows[0]?.cost_micros);
+		expect(result.costMicros).toBeGreaterThan(1000 * 2 + 10_000);
+	});
+
+	test("a report that never fits the schema is no report, after the calls a run may make", async () => {
+		const { fake, analyzer } = await setup();
+		fake.script(
+			Array.from({ length: 5 }, () => ({
+				content: [submit()],
+				stopReason: "schema_enforcement_failed" as const,
+			})),
+		);
+		expect(await analyzer.analyze(input())).toMatchObject({
+			status: "incomplete",
+			report: null,
+			reason: "The model's report did not match its format",
+		});
+		expect(fake.requests()).toHaveLength(5);
 	});
 
 	test("compose secrets are masked in the request the model receives", async () => {
