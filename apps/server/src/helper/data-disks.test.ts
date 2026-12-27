@@ -1239,6 +1239,20 @@ describe("datadisk.attach", () => {
 		nothingMade();
 	});
 
+	it("says only that it could not check when xfs_repair prints more than neod reads", async () => {
+		const r = rig(system(), photos({}, { fstype: "xfs" }));
+		r.world.onRun = (file) => {
+			if (file === DATA_DISK_BINS.xfsRepair)
+				throw new NeoError("INVALID", "xfs_repair printed too much");
+		};
+		await refused(
+			r.attach(),
+			"UNAVAILABLE",
+			/could not check this disk\. Nothing was changed/,
+		);
+		nothingMade();
+	});
+
 	it("refuses another file system than the one that was shown, and one neod cannot keep", async () => {
 		const r = rig();
 		await refused(r.attach({ uuid: U_NEW }), "CONFLICT", /changed/);

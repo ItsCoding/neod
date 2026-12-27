@@ -911,16 +911,29 @@ export function createDataDiskOpsModule(
 				}),
 			// Its warnings go to stderr, and one of them says that there is a log to replay.
 			xfsRepair: async (args) => {
-				const out = await program(scope, deps.bins.xfsRepair, args, {
-					...long,
-					capture: true,
-					maxOutputBytes: 4 * 1024 * 1024,
-					// That warning comes early: what is cut off behind this is not needed.
-					stderrBytes: 1024 * 1024,
-					properties: readerSandbox(device),
-				});
-				// What it prints names files of the disk: it is searched and goes nowhere.
-				return { code: out.code, warnings: `${out.stdout}${out.stderr ?? ""}` };
+				try {
+					const out = await program(scope, deps.bins.xfsRepair, args, {
+						...long,
+						capture: true,
+						maxOutputBytes: 4 * 1024 * 1024,
+						// That warning comes early: what is cut off behind this is not needed.
+						stderrBytes: 1024 * 1024,
+						properties: readerSandbox(device),
+					});
+					// What it prints names files of the disk: it is searched and goes nowhere.
+					return {
+						code: out.code,
+						warnings: `${out.stdout}${out.stderr ?? ""}`,
+					};
+				} catch (error) {
+					// more than neod reads, so it was stopped: no answer about the files
+					if (
+						!(error instanceof NeoError) ||
+						!error.message.endsWith("printed too much")
+					)
+						throw error;
+					return { code: null, warnings: "" };
+				}
 			},
 			replay: async () =>
 				(
