@@ -157,7 +157,8 @@ export function useItemActions() {
 					),
 			},
 		],
-		invalidate: [ITEMS_KEY, USAGE_KEY],
+		// (links and rooms count what came through them)
+		invalidate: [ITEMS_KEY, USAGE_KEY, LINKS_KEY, ROOMS_KEY],
 		errorTitle: "Could not delete it",
 	});
 	const sendTo = useMutation({

@@ -17,7 +17,7 @@ const api = vi.hoisted(() => ({
 		me: { mutate: vi.fn() },
 		usage: { query: vi.fn() },
 		devices: { list: { query: vi.fn() } },
-		items: { list: { query: vi.fn() } },
+		items: { list: { query: vi.fn() }, remove: { mutate: vi.fn() } },
 		settings: { get: { query: vi.fn() } },
 		rooms: { list: { query: vi.fn() } },
 		links: {
@@ -222,6 +222,38 @@ describe("links in the list", () => {
 				id: "l1",
 				password: null,
 			}),
+		);
+	});
+
+	it("counts again after the owner deletes a file that came through a link", async () => {
+		api.drop.items.list.query.mockResolvedValue({
+			items: [
+				{
+					id: "g1",
+					kind: "file",
+					name: "cake.jpg",
+					size: 10,
+					origin: { by: "guest", linkId: "l2", label: "Trip photos" },
+					createdAt: NOW,
+					kept: false,
+					expiresAt: NOW + 86_400_000,
+				},
+			],
+			nextCursor: null,
+		});
+		api.drop.items.remove.mutate.mockResolvedValue({ ok: true });
+		const { user, win } = await open("/drop");
+		await user.click(
+			await within(win).findByRole("button", { name: "Delete: cake.jpg" }),
+		);
+		const asked = api.drop.links.list.query.mock.calls.length;
+		await user.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Delete",
+			}),
+		);
+		await waitFor(() =>
+			expect(api.drop.links.list.query.mock.calls.length).toBeGreaterThan(asked),
 		);
 	});
 

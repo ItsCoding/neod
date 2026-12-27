@@ -115,6 +115,20 @@ describe("DropListener", () => {
 		expect(api.drop.arrived.mutate).not.toHaveBeenCalled();
 	});
 
+	it("reads the links and rooms again when an item came or went: they count what came through them", () => {
+		const { invalidate } = mount();
+		for (const event of [
+			{ type: "item.added", item: sent().item },
+			{ type: "item.removed", id: "i1" },
+		]) {
+			invalidate.mockClear();
+			act(() => emit(event));
+			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drop", "links"] });
+			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drop", "rooms"] });
+			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drop", "items"] });
+		}
+	});
+
 	it("stops listening when it goes away", () => {
 		const { unmount } = mount();
 		unmount();

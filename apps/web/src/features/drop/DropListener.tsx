@@ -37,6 +37,9 @@ export function DropListener() {
 			if (event.type === "devices") refreshDevices(queryClient);
 			else if (event.type === "links") refreshLinks(queryClient);
 			else refreshHistory(queryClient);
+			// Links and rooms count what came through them.
+			if (event.type === "item.added" || event.type === "item.removed")
+				refreshLinks(queryClient);
 			if (event.type !== "sendTo") return;
 			const { item, from } = event;
 			// This device's receipt. Without it (offline by now) the send is handed over again the next time.
