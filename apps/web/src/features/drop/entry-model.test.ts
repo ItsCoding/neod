@@ -315,6 +315,16 @@ describe("who it is for, how big and when", () => {
 		expect(meta({ items: [item({ kind: "text" })] })).toBe(
 			"For my devices · Text · 1 hour ago",
 		);
+		// what came in with an upload key says which
+		expect(
+			meta({
+				items: [
+					item({
+						origin: { by: "owner", deviceId: "token:t1", label: "Shortcut" },
+					}),
+				],
+			}),
+		).toBe("From Shortcut · 52 kB · 1 hour ago");
 		expect(
 			meta({ links: [link({ itemKind: "folder", itemFiles: 3 })] }),
 		).toMatch(/^Link for someone else · 3 files, .* · 2 hours ago$/);

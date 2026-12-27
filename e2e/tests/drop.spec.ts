@@ -18,7 +18,7 @@ test.use({
 });
 
 const row = (page: Page, name: string | RegExp) =>
-	appFrame(page, "drop").locator(".drp-item", { hasText: name });
+	appFrame(page, "drop").locator(".dr-row", { hasText: name });
 
 async function openDrop(page: Page) {
 	await gotoApp(page, "/drop");
@@ -27,14 +27,14 @@ async function openDrop(page: Page) {
 	).toBeVisible();
 }
 
-test("upload a file, see it in the history, delete it", async ({
+test("upload a file, see it in the list, take it back", async ({
 	page,
 	server,
 }) => {
 	await firstRunSetup(page, server);
 	await openDrop(page);
 	const drop = appFrame(page, "drop");
-	await expect(drop.getByText("Nothing here yet")).toBeVisible();
+	await expect(drop.getByText("Nothing sent yet")).toBeVisible();
 
 	await drop.getByLabel("Choose files").setInputFiles({
 		name: "hello.txt",
@@ -43,12 +43,12 @@ test("upload a file, see it in the history, delete it", async ({
 	});
 	await expect(row(page, "hello.txt")).toBeVisible();
 	await expect(
-		row(page, "hello.txt").getByRole("link", { name: "Download hello.txt" }),
+		row(page, "hello.txt").getByRole("link", { name: "Download: hello.txt" }),
 	).toHaveAttribute("href", /\/api\/drop\/item\/.+\/content$/);
 
 	// the bytes come back as they went in
 	const href = await row(page, "hello.txt")
-		.getByRole("link", { name: "Download hello.txt" })
+		.getByRole("link", { name: "Download: hello.txt" })
 		.getAttribute("href");
 	const res = await page.request.get(href ?? "", {
 		headers: { origin: new URL(page.url()).origin },
@@ -56,16 +56,16 @@ test("upload a file, see it in the history, delete it", async ({
 	expect(res.ok()).toBe(true);
 	expect(await res.text()).toBe("hello from the e2e");
 
-	// delete asks first
+	// taking it back asks first
 	await row(page, "hello.txt")
-		.getByRole("button", { name: "Delete hello.txt" })
+		.getByRole("button", { name: "Take back: hello.txt" })
 		.click();
 	await page
-		.getByRole("dialog", { name: "Delete hello.txt?" })
-		.getByRole("button", { name: "Delete file", exact: true })
+		.getByRole("dialog", { name: "Take it back?" })
+		.getByRole("button", { name: "Take back", exact: true })
 		.click();
 	await expect(row(page, "hello.txt")).toHaveCount(0);
-	await expect(drop.getByText("Nothing here yet")).toBeVisible();
+	await expect(drop.getByText("Nothing sent yet")).toBeVisible();
 });
 
 test("paste a text, then copy it from the history", async ({
@@ -102,7 +102,7 @@ test("paste a text, then copy it from the history", async ({
 
 	await row(page, "typed in the form")
 		.first()
-		.getByRole("button", { name: "Copy" })
+		.getByRole("button", { name: "Copy: typed in the form" })
 		.click();
 	await expect(page.getByText("Copied", { exact: true })).toBeVisible();
 	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
@@ -130,7 +130,7 @@ test("a folder goes up as one item and comes down as a zip", async ({
 
 		const download = page.waitForEvent("download");
 		await row(page, "pics")
-			.getByRole("link", { name: "Download pics" })
+			.getByRole("link", { name: "Download: pics" })
 			.click();
 		const file = join(dir, "pics.zip");
 		await (await download).saveAs(file);
@@ -171,7 +171,7 @@ test("Send to puts a toast on the other device", async ({
 		const item = row(page, "for the other device").first();
 		await expect(item).toBeVisible();
 
-		await item.getByRole("button", { name: /^Send .* to$/ }).click();
+		await item.getByRole("button", { name: /^Share: / }).click();
 		// the only other device
 		await page.locator(".menu [role=menuitem], .menu button").first().click();
 
@@ -181,8 +181,9 @@ test("Send to puts a toast on the other device", async ({
 		await expect(
 			second.getByRole("button", { name: "Copy" }).last(),
 		).toBeVisible();
-		// and it is in the history of the other one
+		// and it is in the list of the other one, and the first device sees that it arrived
 		await expect(row(second, "for the other device").first()).toBeVisible();
+		await expect(item.getByText(/^Arrived on /)).toBeVisible();
 	} finally {
 		await other.close();
 	}
@@ -266,7 +267,7 @@ test("an upload-only token puts things in the history from the inbox, and nothin
 	await expect(
 		row(page, "photo.jpg")
 			.first()
-			.getByText(/iPhone shortcut/),
+			.getByText(/From iPhone shortcut/),
 	).toBeVisible();
 
 	// the token opens nothing else: not the history (its refusal for MCP is pinned in mcp/route.contract.test.ts)

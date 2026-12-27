@@ -114,10 +114,7 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 
 	// the owner opens the room: it is live there
 	const drop = appFrame(page, "drop");
-	await drop
-		.locator(".drp-list li, li", { hasText: "Holiday photos" })
-		.getByRole("button", { name: "Open" })
-		.click();
+	await drop.getByRole("button", { name: "Open: Holiday photos" }).click();
 	await expect(drop.getByLabel("Who is here")).toContainText("no guests");
 
 	const anna = await guest(browser, testInfo);
@@ -188,25 +185,24 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	await row.getByRole("button", { name: "Keep" }).click();
 	await expect(row.getByText(/Goes in/)).toHaveCount(0);
 	await expect(row.getByRole("button", { name: "Keep" })).toHaveCount(0);
-	// in History it is named after the room
+	// in the list it is named after the guest and the room
 	await gotoApp(page, "/drop");
 	await expect(
 		appFrame(page, "drop")
-			.locator(".drp-item", { hasText: "beach.bin" })
-			.getByText(/Room Holiday photos, Anna/),
+			.locator(".dr-row", { hasText: "beach.bin" })
+			.getByText(/From Anna, room Holiday photos/),
 	).toBeVisible();
 
 	// closing: the owner is asked first, then the guests are out and the link is the neutral page
 	await gotoApp(page, "/drop/rooms");
 	await appFrame(page, "drop")
-		.locator("li", { hasText: "Holiday photos" })
-		.getByRole("button", { name: "Open" })
+		.getByRole("button", { name: "Open: Holiday photos" })
 		.click();
 	await appFrame(page, "drop")
 		.getByRole("button", { name: /Close room/ })
 		.click();
 	await page
-		.getByRole("dialog", { name: /Close Holiday photos/ })
+		.getByRole("dialog", { name: "Close the room?" })
 		.getByRole("button", { name: "Close room" })
 		.click();
 	await expect(anna.locator("#room-closed")).toContainText("closed");

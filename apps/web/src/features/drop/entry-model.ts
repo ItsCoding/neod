@@ -325,9 +325,15 @@ export function metaOf(
 	const parts: string[] = [];
 	if (entry.kind === "device") {
 		const send = sendOf(entry.item);
-		const { kind, size, fileCount } = entry.item;
+		const { kind, size, fileCount, origin } = entry.item;
+		// What came in with an upload key (the iPhone Shortcut) says which, so it can be told from the rest.
+		const from = origin.by === "owner" ? origin.label : undefined;
 		parts.push(
-			send ? `For ${send.deviceName}` : "For my devices",
+			send
+				? `For ${send.deviceName}`
+				: from
+					? `From ${from}`
+					: "For my devices",
 			sizeOf(kind, size, fileCount),
 		);
 	} else if (entry.kind === "received") {
