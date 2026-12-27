@@ -799,6 +799,13 @@
 			"when": 1793500162000,
 			"tag": "0162_memory_note_numbers",
 			"breakpoints": true
+		},
+		{
+			"idx": 114,
+			"version": "6",
+			"when": 1793500163000,
+			"tag": "0163_drop_record",
+			"breakpoints": true
 		}
 	]
 }

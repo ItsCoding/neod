@@ -2244,6 +2244,28 @@ export const dropLink = sqliteTable(
 	(table) => [uniqueIndex("drop_link_token_hash_unique").on(table.tokenHash)],
 );
 
+/** An item the owner sent to one device, and when that device said it got it (migration 0163). */
+export const dropSend = sqliteTable(
+	"drop_send",
+	{
+		itemId: text("item_id").notNull(),
+		deviceId: text("device_id").notNull(),
+		deviceName: text("device_name").notNull(),
+		fromId: text("from_id").notNull(),
+		fromName: text("from_name").notNull(),
+		sentAt: integer("sent_at").notNull(),
+		arrivedAt: integer("arrived_at"),
+	},
+	(table) => [primaryKey({ columns: [table.itemId, table.deviceId] })],
+);
+
+/** How often the file of a link was taken whole, and when last (migration 0163). A number and a time, nothing about who. */
+export const dropLinkStat = sqliteTable("drop_link_stat", {
+	linkId: text("link_id").primaryKey(),
+	downloads: integer("downloads").notNull().default(0),
+	lastDownloadAt: integer("last_download_at"),
+});
+
 /** A live shared room (D3). */
 export const dropRoom = sqliteTable(
 	"drop_room",
