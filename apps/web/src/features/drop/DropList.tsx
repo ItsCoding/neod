@@ -24,7 +24,6 @@ import { Compose } from "./Compose";
 import { CreateRoomDialog } from "./CreateRoomDialog";
 import { useCopyLink } from "./copy-link";
 import { DropPage } from "./DropPage";
-import { useDraft } from "./draft";
 import {
 	type Ended,
 	type Entry,
@@ -55,7 +54,6 @@ import { RoomView } from "./RoomView";
 import { ShareDialog } from "./ShareDialog";
 import { TakeBack } from "./TakeBack";
 import { Transfers } from "./TransferList";
-import { useTransfers } from "./transfers";
 import { SEARCH_DEBOUNCE_MS, useDebounced } from "./use-debounced";
 
 function Footer() {
@@ -389,8 +387,6 @@ function List({
 	onOpenRoom: (id: string) => void;
 }) {
 	const viewOnly = useViewLevel("drop");
-	const draft = useDraft();
-	const { transfers } = useTransfers();
 	const [sharing, setSharing] = useState<DropItemView>();
 	const [query, setQuery] = useState("");
 	const [changing, setChanging] = useState<Entry>();
@@ -414,19 +410,8 @@ function List({
 		now,
 		{ searching: searched !== "" },
 	);
-	// what the card above is asking about is shown there, not twice
-	const asking = draft && !draft.result && !draft.shared ? draft : undefined;
-	const inCard = new Set([
-		...(asking?.items.map((item) => item.id) ?? []),
-		...transfers.flatMap((t) =>
-			asking?.uploads.includes(t.id) && t.item ? [t.item.id] : [],
-		),
-	]);
 	const shown = entries.filter(
-		(entry) =>
-			inFilter(entry, filter) &&
-			matches(entry, searched) &&
-			!(entry.kind === "device" && inCard.has(entry.id)),
+		(entry) => inFilter(entry, filter) && matches(entry, searched),
 	);
 	const endedShown = ended.filter((one) =>
 		one.name.toLowerCase().includes(searched.toLowerCase()),

@@ -164,6 +164,36 @@ export function received(linkId: string, url: string): void {
 	set({ ...fresh(false), result: { type: "receive", linkId, url } });
 }
 
+/** An item was taken back or deleted: the card does not ask about it any more. */
+export function forgetItem(itemId: string): void {
+	if (!draft || draft.result) return;
+	const gone = uploadsOf(draft, transfersNow()).filter(
+		(t) => t.item?.id === itemId,
+	);
+	const uploads = draft.uploads.filter((id) => !gone.some((t) => t.id === id));
+	const items = draft.items.filter((item) => item.id !== itemId);
+	if (
+		uploads.length === draft.uploads.length &&
+		items.length === draft.items.length
+	) {
+		return;
+	}
+	for (const t of gone) letGo(t.id);
+	if (uploads.length === 0 && items.length === 0) set(undefined);
+	else set({ ...draft, uploads, items });
+}
+
+/**
+ * The page is left. A question nobody answered is over when everything is there: it stays in the list, for the owner's own
+ * devices.
+ */
+export function leave(): void {
+	if (!draft || draft.choice || draft.result) return;
+	if (uploadsOf(draft, transfersNow()).every((t) => t.state === "done")) {
+		set(undefined);
+	}
+}
+
 export function pick(who: Who | undefined): void {
 	if (draft) set({ ...draft, picked: who, error: undefined });
 }

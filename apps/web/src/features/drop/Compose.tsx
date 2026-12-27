@@ -1,5 +1,5 @@
 import type { DropItemView } from "@neo/shared";
-import { type DragEvent, useRef, useState } from "react";
+import { type DragEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { useViewLevel } from "@/features/access/FullAccessOnly";
@@ -10,7 +10,7 @@ import {
 	sourcesOf,
 	usePasteToDrop,
 } from "./DropZone";
-import { addItem, addUpload, received, useDraft } from "./draft";
+import { addItem, addUpload, leave, received, useDraft } from "./draft";
 import type { Entry } from "./entry-model";
 import { useItemActions } from "./queries";
 import { ResultCard } from "./ResultCard";
@@ -36,6 +36,7 @@ export function Compose({
 	const { start } = useTransfers();
 	const [receiving, setReceiving] = useState(false);
 	const more = useRef<HTMLInputElement>(null);
+	useEffect(() => leave, []);
 
 	const refused = (message: string) =>
 		toast(message, { kind: "error", duration: 10_000 });

@@ -171,12 +171,42 @@ describe("who is it for", () => {
 		}
 		expect(within(card(win)).queryByRole("radio")).toBeNull();
 		await finish(1);
-		// what the card asks about is not listed below as well
-		expect(within(win).queryByRole("list", { name: "Sent and shared" })).toBe(
-			null,
-		);
+		// choose nothing and it stays: it is in the list already
+		expect(
+			await within(win).findByRole("button", { name: "Share: photo.jpg" }),
+		).toBeTruthy();
 		expect(api.drop.links.create.mutate).not.toHaveBeenCalled();
 		expect(api.drop.sendTo.mutate).not.toHaveBeenCalled();
+	});
+
+	it("stops asking when the page is left, and when the file is taken back", async () => {
+		const { user, win } = await open();
+		await put(user, win, "photo.jpg");
+		await finish(1);
+		await user.click(
+			await within(win).findByRole("button", { name: "Take back: photo.jpg" }),
+		);
+		items = [];
+		await user.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Take back",
+			}),
+		);
+		expect(
+			await within(win).findByRole("button", { name: "Add files" }),
+		).toBeTruthy();
+
+		await put(user, win, "other.jpg");
+		await finish(2);
+		await user.click(within(win).getByRole("link", { name: "Drop settings" }));
+		await user.click(await screen.findByRole("link", { name: "Drop" }));
+		const again = await screen.findByRole("region", { name: "Drop" });
+		expect(
+			await within(again).findByRole("button", { name: "Add files" }),
+		).toBeTruthy();
+		expect(
+			await within(again).findByRole("button", { name: "Share: other.jpg" }),
+		).toBeTruthy();
 	});
 
 	it("sends to a device in three steps, all my devices first", async () => {

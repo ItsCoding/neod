@@ -4,6 +4,7 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
+import { forgetItem } from "./draft";
 import { type Entry, nameOf } from "./entry-model";
 import { refreshLinks, useItemActions } from "./queries";
 
@@ -60,6 +61,7 @@ export function TakeBack({
 	const takeBack = async () => {
 		if (entry.kind === "device" || entry.kind === "received") {
 			remove.mutate(entry.id);
+			forgetItem(entry.id);
 			onDone?.();
 			return;
 		}
