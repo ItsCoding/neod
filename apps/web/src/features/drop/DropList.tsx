@@ -68,6 +68,7 @@ function Footer() {
 		<footer className="drp-foot">
 			<UsageBar
 				size="thin"
+				legend={false}
 				total={quotaBytes}
 				segments={[
 					{ label: "Used", value: usedBytes },
@@ -496,15 +497,16 @@ function List({
 			<section className="dr-listbox" aria-label="Sent and shared">
 				<div className="dr-lh">
 					<h2>Sent and shared</h2>
-					<Input
-						className="dr-search"
-						icon="search"
-						type="search"
-						aria-label="Search names and text"
-						placeholder="Search names and text"
-						value={query}
-						onChange={(event) => setQuery(event.target.value)}
-					/>
+					<div className="dr-search">
+						<Input
+							icon="search"
+							type="search"
+							aria-label="Search names and text"
+							placeholder="Search names and text"
+							value={query}
+							onChange={(event) => setQuery(event.target.value)}
+						/>
+					</div>
 				</div>
 				<fieldset className="chips dr-filters" aria-label="Show">
 					{FILTERS.map((one) => (
