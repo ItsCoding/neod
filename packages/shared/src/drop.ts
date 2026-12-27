@@ -182,6 +182,8 @@ export const DropEvent = z.discriminatedUnion("type", [
 		from: z.object({ deviceId: z.string(), name: z.string() }),
 	}),
 	z.object({ type: z.literal("devices") }),
+	/** A link or a room was made, changed, ended or used: read them again. */
+	z.object({ type: z.literal("links") }),
 ]);
 export type DropEvent = z.infer<typeof DropEvent>;
 
@@ -230,6 +232,9 @@ export const DropLinkView = z.object({
 	usedBytes: z.number(),
 	uses: z.number().int().nonnegative(),
 	lastUsedAt: z.number().nullable(),
+	/** How often the whole file (or zip) was taken, and when last. Nothing about who took it. */
+	downloads: z.number().int().nonnegative().optional(),
+	lastDownloadAt: z.number().nullable().optional(),
 	revokedAt: z.number().nullable(),
 	state: z.enum(["active", "expired", "revoked"]),
 });

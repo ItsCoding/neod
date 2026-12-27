@@ -115,6 +115,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			limiter,
 			linkLimiter: targetLimiter,
 			log: deps.log,
+			events,
 		});
 	const rooms =
 		deps.override?.rooms ??

@@ -1,5 +1,6 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, truncateSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHUNK_MAX_BYTES } from "@neo/shared";
@@ -16,6 +17,7 @@ import {
 	GRANT_HEADER,
 	IP_HEADER,
 	NEUTRAL_BODY,
+	PROBE_HEADER,
 	ResolveReply,
 	SHA_HEADER,
 } from "./internal-protocol.js";
@@ -434,6 +436,73 @@ describe("downloads", () => {
 			headers: withGrant(reply.grant),
 		});
 		expect(content.statusCode).toBe(404);
+	});
+
+	test("a file that left whole is counted, with its time; a look, a probe and a refusal are not", async () => {
+		const { item, link, grant } = await downloadLink("a.txt", "aaa");
+		const count = () => h.links.get(link.id);
+		const get = (headers: Record<string, string> = {}, path = "content") =>
+			app.inject({
+				method: "GET",
+				url: `/item/${item.id}/${path}`,
+				headers: withGrant(grant, headers),
+			});
+		expect(count()).toMatchObject({ downloads: 0, lastDownloadAt: null });
+		await get({ [PROBE_HEADER]: "1" });
+		await get({}, "zip");
+		expect(count()?.downloads).toBe(0);
+		h.now.value += 1000;
+		await get();
+		await get();
+		await vi.waitFor(() => expect(count()?.downloads).toBe(2));
+		expect(count()?.lastDownloadAt).toBe(h.now.value);
+	});
+
+	test("a download the guest breaks off is not counted", async () => {
+		const { item, link, grant } = await downloadLink(
+			"big.bin",
+			"x".repeat(1024 * 1024),
+		);
+		// far more than the sockets hold, so that breaking off leaves most of it unsent
+		truncateSync(join(h.root, "items", item.id, "big.bin"), 64 * 1024 * 1024);
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const { port } = app.server.address() as AddressInfo;
+		const closed = new Promise<void>((resolve) => {
+			app.server.once("connection", (socket) => socket.once("close", resolve));
+		});
+		await new Promise<void>((resolve, reject) => {
+			const req = httpRequest(
+				{
+					host: "127.0.0.1",
+					port,
+					path: `/item/${item.id}/content`,
+					headers: withGrant(grant),
+				},
+				(res) => {
+					res.once("data", () => {
+						req.destroy();
+						resolve();
+					});
+				},
+			);
+			req.on("error", reject);
+			req.end();
+		});
+		await closed;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(h.links.get(link.id)?.downloads).toBe(0);
+	});
+
+	test("the guest is never told how often the file was taken", async () => {
+		const { item, grant, url } = await downloadLink("a.txt", "aaa");
+		await app.inject({
+			method: "GET",
+			url: `/item/${item.id}/content`,
+			headers: withGrant(grant),
+		});
+		const again = await resolve(tokenOf(url));
+		expect(again.statusCode).toBe(200);
+		expect(again.body).not.toMatch(/downloads|lastDownload/);
 	});
 
 	test("a file is not a zip", async () => {

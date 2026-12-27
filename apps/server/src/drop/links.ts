@@ -15,9 +15,10 @@ import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
-import { dropItem, dropLink, dropUpload } from "../db/schema.js";
+import { dropItem, dropLink, dropLinkStat, dropUpload } from "../db/schema.js";
 import type { ArchiveDownload, Download } from "../files/service.js";
 import { DropError } from "./errors.js";
+import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
 import type { DropItems } from "./items.js";
 import { normaliseName, sanitiseName } from "./names.js";
@@ -84,6 +85,8 @@ export interface DropLinksDeps {
 	linkLimiter?: RateLimiter;
 	/** A copy of up to this many bytes is made inside the call (default 100 MB). */
 	inlineBytes?: number;
+	/** Told after a link was made, changed, ended or used. */
+	events?: DropEvents;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -204,6 +207,7 @@ export class DropLinks {
 			createdAt: now,
 		};
 		this.deps.db.insert(dropLink).values(row).run();
+		this.changed();
 		return { link: this.view(row), url: this.urlOf(token) };
 	}
 
@@ -234,8 +238,30 @@ export class DropLinks {
 				.run();
 			row.revokedAt = now;
 			if (row.itemId) await this.removeFrozenIfUnused(row.itemId);
+			this.changed();
 		}
 		return this.view(row);
+	}
+
+	/** The whole file (or zip) of a link has left neo. */
+	downloaded(id: string): void {
+		const now = this.deps.clock();
+		this.deps.db
+			.insert(dropLinkStat)
+			.values({ linkId: id, downloads: 1, lastDownloadAt: now })
+			.onConflictDoUpdate({
+				target: dropLinkStat.linkId,
+				set: {
+					downloads: sql`${dropLinkStat.downloads} + 1`,
+					lastDownloadAt: now,
+				},
+			})
+			.run();
+		this.changed();
+	}
+
+	private changed(): void {
+		this.deps.events?.emit("links");
 	}
 
 	/**
@@ -286,6 +312,7 @@ export class DropLinks {
 			.set({ uses: row.uses + 1, lastUsedAt: now })
 			.where(eq(dropLink.id, row.id))
 			.run();
+		this.changed();
 		return {
 			ok: true,
 			link: this.view({ ...row, uses: row.uses + 1, lastUsedAt: now }),
@@ -569,6 +596,11 @@ export class DropLinks {
 					.where(eq(dropItem.id, row.itemId))
 					.get()
 			: undefined;
+		const stat = this.deps.db
+			.select()
+			.from(dropLinkStat)
+			.where(eq(dropLinkStat.linkId, row.id))
+			.get();
 		return {
 			id: row.id,
 			kind: row.kind as DropLinkView["kind"],
@@ -582,6 +614,8 @@ export class DropLinks {
 			usedBytes: this.takenBytes(row),
 			uses: row.uses,
 			lastUsedAt: row.lastUsedAt,
+			downloads: stat?.downloads ?? 0,
+			lastDownloadAt: stat?.lastDownloadAt ?? null,
 			revokedAt: row.revokedAt,
 			state:
 				row.revokedAt !== null

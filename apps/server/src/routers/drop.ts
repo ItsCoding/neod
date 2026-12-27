@@ -675,6 +675,7 @@ export const dropRouter = router({
 				push({ type: "item.removed", id }),
 			),
 			parts.events.on("devices", () => push({ type: "devices" })),
+			parts.events.on("links", () => push({ type: "links" })),
 			parts.events.on("device.sendTo", (event) => {
 				const mine = parts.devices.bySession(ctx.session.id);
 				if (!mine || mine.id !== event.deviceId) return;

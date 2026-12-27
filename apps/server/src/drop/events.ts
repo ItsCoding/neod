@@ -33,6 +33,8 @@ export interface DropEventMap {
 	];
 	/** The set of devices or a device's name changed. */
 	devices: [];
+	/** A link or a room was made, changed, ended or used. */
+	links: [];
 }
 
 /** A small typed event bus (the history, the devices and the rooms of Drop). A listener that throws does not stop the others. */

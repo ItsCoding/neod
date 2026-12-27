@@ -14,6 +14,7 @@ import {
 	type LinkView,
 	LinkViewSchema,
 	limitKeyOf,
+	PROBE_HEADER,
 	SHA_HEADER,
 	WS_MESSAGE_MAX_BYTES,
 } from "../internal-protocol.js";
@@ -543,6 +544,9 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 					path: `/item/${start.params.id}/${zip ? "zip" : "content"}`,
 					grant: start.grant,
 					ip: start.ip,
+					...(request.method === "HEAD"
+						? { headers: { [PROBE_HEADER]: "1" } }
+						: {}),
 				});
 				if (up.statusCode !== 200) {
 					up.resume();

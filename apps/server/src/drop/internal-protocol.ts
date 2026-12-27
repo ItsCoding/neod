@@ -9,6 +9,8 @@ export const IP_HEADER = "x-drop-client-ip";
 export const GRANT_HEADER = "x-drop-grant";
 /** The SHA-256 of a chunk (hex). */
 export const SHA_HEADER = "x-drop-sha256";
+/** A request for a file whose bytes the guest will not get (HEAD): it is not a download. */
+export const PROBE_HEADER = "x-drop-probe";
 
 /** One answer for everything that is not available: unknown, expired, revoked, a bad grant, an unknown route. */
 export const NEUTRAL_BODY = { error: "Not available" } as const;

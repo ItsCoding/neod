@@ -94,6 +94,7 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		uploads,
 		settings: () => settings,
 		clock,
+		events,
 	});
 	const rooms = new DropRooms({
 		limiter,

@@ -3,7 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { GRANT_HEADER, IP_HEADER, SHA_HEADER } from "../internal-protocol.js";
+import {
+	GRANT_HEADER,
+	IP_HEADER,
+	PROBE_HEADER,
+	SHA_HEADER,
+} from "../internal-protocol.js";
 import { NEUTRAL_PAGE } from "./pages.js";
 import { GRANT_COOKIE } from "./server.js";
 import { type FakeLink, type PublicRig, startPublic } from "./test-support.js";
@@ -100,6 +105,19 @@ describe("a download link", () => {
 		expect(content?.headers[IP_HEADER]).toBe("203.0.113.7");
 		expect(content?.headers.cookie).toBeUndefined();
 		expect(content?.headers["user-agent"]).not.toBe("Secret Agent");
+	});
+
+	test("a HEAD request for the file tells neod that nothing is being taken", async () => {
+		rig.fake.links.push(fileLink());
+		const page = await rig.get(`/l/${TOKEN}`);
+		const headers = { cookie: cookieOf(page) };
+		await rig.get(`/l/${TOKEN}/item/I1/content`, { method: "HEAD", headers });
+		await rig.get(`/l/${TOKEN}/item/I1/content`, { headers });
+		expect(
+			rig.fake.calls
+				.filter((c) => c.url === "/item/I1/content")
+				.map((c) => c.headers[PROBE_HEADER]),
+		).toEqual(["1", undefined]);
 	});
 
 	test("a folder lists its files and downloads as a zip", async () => {

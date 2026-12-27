@@ -35,6 +35,7 @@ import {
 	type LinkView,
 	limitKeyOf,
 	NEUTRAL_BODY,
+	PROBE_HEADER,
 	ResolveBody,
 	type ResolveReply,
 	SHA_HEADER,
@@ -565,10 +566,16 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 						.header("content-security-policy", "default-src 'none'")
 						.header("cache-control", "no-store")
 						.header("referrer-policy", "no-referrer");
+				// A link's download counts once all of it has left neo: not when the guest breaks off, not for a probe.
+				const countWhenSent = () => {
+					if (who.kind !== "link" || request.headers[PROBE_HEADER]) return;
+					reply.raw.once("finish", () => deps.links.downloaded(who.link.id));
+				};
 				try {
 					if (zip) {
 						const made = await deps.storage.zipStream(row.relPath, row.name);
 						reply.raw.once("close", () => made.stream.destroy());
+						countWhenSent();
 						return secure(reply)
 							.header("content-type", "application/zip")
 							.header("content-length", String(made.size))
@@ -580,6 +587,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					}
 					const file = await deps.storage.openRead(row.relPath);
 					reply.raw.once("close", () => file.stream.destroy());
+					countWhenSent();
 					return secure(reply)
 						.header("content-type", "application/octet-stream")
 						.header("content-length", String(file.size))
