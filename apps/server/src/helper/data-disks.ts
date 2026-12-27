@@ -788,7 +788,7 @@ export function createDataDiskOpsModule(
 							: "The old contents could only be cleared in part. What was cleared is gone.",
 					);
 			}
-			// An id of its own: what is read afterwards must be the disk this table was written to.
+			// The new table's id.
 			const tableId = randomUUID();
 			await sameMedium();
 			const written = await program(

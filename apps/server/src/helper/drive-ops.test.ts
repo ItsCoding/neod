@@ -1508,7 +1508,7 @@ describe("drive.format", () => {
 		}
 	});
 
-	it("writes nothing to a drive it cannot open for itself", async () => {
+	it("refuses a drive that is in use", async () => {
 		const w = new World(nvme(), stick());
 		w.held = true;
 		const { ops } = rig(w);
@@ -1538,7 +1538,7 @@ describe("drive.format", () => {
 		]);
 	});
 
-	it("formats nothing once another medium is in the drive", async () => {
+	it("refuses a drive that changed", async () => {
 		const w = new World(nvme(), stick());
 		w.onRun = (file) => {
 			if (file === DRIVE_BINS.wipefs) w.diskseq = "8";
@@ -1552,7 +1552,7 @@ describe("drive.format", () => {
 		expect(w.acts.map((c) => c.file)).toEqual([DRIVE_BINS.wipefs]);
 	});
 
-	it("writes nothing when the drive's count of media cannot be read", async () => {
+	it("refuses a drive whose count of media cannot be read", async () => {
 		const w = new World(nvme(), stick());
 		w.diskseq = "";
 		const { ops } = rig(w);
@@ -1894,12 +1894,11 @@ describe("drive.partition", () => {
 
 	const one = [{ sizeBytes: "rest", fs: "ext4", label: "" }];
 
-	it("formats nothing on a card whose table is not the one just written", async () => {
+	it("refuses a drive that shows another table", async () => {
 		const w = new World(nvme(), stick());
 		afterSfdisk(w, [{ size: 10 * GIB }]);
 		const written = w.onSfdisk;
 		w.onSfdisk = (script) => {
-			// Another card with one partition of its own, in the same reader.
 			written?.(script.replace(/^label-id: .*$/m, "label-id: 3333-cccc"));
 		};
 		const { ops } = rig(w);
@@ -1923,7 +1922,7 @@ describe("drive.partition", () => {
 			["sfdisk", "udevadm", "wipefs"],
 		],
 	])(
-		"writes nothing more once another medium is in the drive, %s",
+		"refuses a drive that changed, %s",
 		async (_, at, ran) => {
 			const w = new World(nvme(), stick());
 			afterSfdisk(w, [{ size: 10 * GIB }]);

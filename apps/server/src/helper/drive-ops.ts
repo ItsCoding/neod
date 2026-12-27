@@ -695,7 +695,7 @@ export function createDriveOpsModule(
 			await requireSfdisk();
 			for (const p of args.parts) await requireTool(p.fs);
 			const owner = await neoOwner();
-			// An id of its own: what is read afterwards must be the disk this table was written to.
+			// The new table's id.
 			const tableId = randomUUID();
 			const script = buildSfdiskScript(
 				fit.sizes,

@@ -322,11 +322,7 @@ export function createDriveKit(
 		return out.code === 0 && out.stdout.trim() === "1";
 	}
 
-	/**
-	 * `wipefs` and `mkfs` open a device for themselves alone, which fails when anything holds any part of it (a pool that
-	 * runs, a mount). Asked of the whole drive before the first write, so that no partition is cleared before the one that is
-	 * held is found; `--no-act` writes nothing.
-	 */
+	/** Refuses a drive that cannot be opened for one program alone; `--no-act` writes nothing. */
 	async function requireUnheld(scope: string, drive: Drive): Promise<void> {
 		const out = await unit(scope, {
 			kind: "write",
@@ -372,10 +368,7 @@ export function createDriveKit(
 		requireChangeable(again.drive, again.facts, sigs);
 	}
 
-	/**
-	 * A check that the drive still holds the medium it holds now: the kernel counts them, and gives a card or disk that is put
-	 * in a new number also when everything else about it looks the same. Call it right before every write.
-	 */
+	/** The kernel's count of media of the drive; the returned check compares it. */
 	async function sameMedium(drive: Drive): Promise<() => Promise<void>> {
 		const kname = drive.path.slice("/dev/".length);
 		const read = async (): Promise<string> => {
