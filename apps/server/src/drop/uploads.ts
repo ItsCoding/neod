@@ -65,8 +65,9 @@ export interface DropUploadsDeps {
 const FILES = "files";
 /** The owners of guests' uploads (`link:<id>`, `room:<id>`). */
 const GUEST_OWNER = /^(link|room):/;
-/** A guest's unfinished upload that has not moved for this long is given up. */
+/** A guest's unfinished upload that has not gained `GUEST_GAIN_BYTES` (or the rest of it) for this long is given up. */
 const GUEST_IDLE_MS = 15 * 60 * 1000;
+const GUEST_GAIN_BYTES = 1024 * 1024;
 /** A guest's own earlier upload that has not moved for this long is given up when they begin another. */
 const OWN_QUIET_MS = 60 * 1000;
 
@@ -114,8 +115,10 @@ export class DropUploads {
 	private readonly busy = new Set<string>();
 	/** Moves to a NAS that run (or ran) in the background, by upload id. In memory: a restart leaves an open upload to ask again. */
 	private readonly jobs = new Map<string, CommitJob>();
-	/** When each open upload last moved (begun, a chunk in or through). In memory: after a restart it counts from the start. */
+	/** When each open upload last moved (begun, or bytes of it kept). In memory: after a restart it counts from the start. */
 	private readonly moved = new Map<string, number>();
+	/** When each open upload last gained enough to count, and how much it had then. In memory, like `moved`. */
+	private readonly gained = new Map<string, { at: number; received: number }>();
 	/** Which guest began an open upload. In memory: a restart ends every guest's way in anyway. */
 	private readonly holders = new Map<string, string>();
 	private readonly startedAt: number;
@@ -125,9 +128,9 @@ export class DropUploads {
 	}
 
 	/**
-	 * Gives up guests' unfinished uploads that have not moved for 15 minutes, so that the room they hold is free: those of one
-	 * link or room (`owner`), or all. With `holder`, that guest's own are given up after a minute without moving, for the one
-	 * they are about to begin. The owner's uploads are not touched.
+	 * Gives up guests' unfinished uploads that have gained less than 1 MiB (or less than the rest of them) for 15 minutes, so
+	 * that the room they hold is free: those of one link or room (`owner`), or all. With `holder`, that guest's own are given
+	 * up after a minute without bytes, for the one they are about to begin. The owner's uploads are not touched.
 	 */
 	async releaseIdle(owner?: string, holder?: string): Promise<void> {
 		const now = this.deps.clock();
@@ -144,10 +147,12 @@ export class DropUploads {
 				owner === undefined ? GUEST_OWNER.test(row.owner) : row.owner === owner,
 			);
 		for (const row of open) {
-			const last =
-				this.moved.get(row.id) ?? Math.max(row.createdAt, this.startedAt);
+			const since = Math.max(row.createdAt, this.startedAt);
 			const own = holder !== undefined && this.holders.get(row.id) === holder;
-			if (now - last < (own ? OWN_QUIET_MS : GUEST_IDLE_MS)) continue;
+			const idle = own
+				? now - (this.moved.get(row.id) ?? since) >= OWN_QUIET_MS
+				: now - (this.gained.get(row.id)?.at ?? since) >= GUEST_IDLE_MS;
+			if (!idle) continue;
 			// one that is being written right now is moving: `abort` refuses it
 			await this.abort(row.id, row.owner).catch(() => {});
 		}
@@ -163,10 +168,16 @@ export class DropUploads {
 				.where(eq(dropUpload.id, id))
 				.get();
 			if (row && row.committedAt === null) return true;
-			this.holders.delete(id);
-			this.moved.delete(id);
+			this.untrack(id);
 		}
 		return false;
+	}
+
+	/** Forgets what is kept in memory about an upload that is no longer open. */
+	private untrack(id: string): void {
+		this.moved.delete(id);
+		this.gained.delete(id);
+		this.holders.delete(id);
 	}
 
 	/**
@@ -216,6 +227,7 @@ export class DropUploads {
 				},
 			);
 			this.moved.set(id, this.deps.clock());
+			this.gained.set(id, { at: this.deps.clock(), received: 0 });
 			if (holder !== undefined) this.holders.set(id, holder);
 		} catch (error) {
 			await this.deps.storage.removeStaging(stagingDir).catch(() => {});
@@ -304,12 +316,31 @@ export class DropUploads {
 				.set({ received })
 				.where(eq(dropUpload.id, id))
 				.run();
-			// only a chunk that counted: a refused one, sent again and again, holds nothing
-			this.moved.set(id, this.deps.clock());
+			// only bytes that were kept: a refused or empty chunk, sent again and again, holds nothing
+			if (got > 0) this.progress(id, row, received);
 			return { received };
 		} finally {
 			this.busy.delete(id);
 		}
+	}
+
+	/** Bytes of an upload were kept: it moved, and it counts as progress once they are enough. */
+	private progress(
+		id: string,
+		row: { received: number; declaredSize: number; createdAt: number },
+		received: number,
+	): void {
+		const now = this.deps.clock();
+		this.moved.set(id, now);
+		const mark = this.gained.get(id) ?? {
+			at: Math.max(row.createdAt, this.startedAt),
+			received: row.received,
+		};
+		const enough = Math.min(GUEST_GAIN_BYTES, row.declaredSize - mark.received);
+		this.gained.set(
+			id,
+			received - mark.received >= enough ? { at: now, received } : mark,
+		);
 	}
 
 	/**
@@ -789,6 +820,7 @@ export class DropUploads {
 			await this.deps.storage.remove(base).catch(() => {});
 			throw error;
 		}
+		this.untrack(id);
 		// The item exists: only now do the staged bytes go (a copy leaves them, so a failed commit can be asked again).
 		await this.deps.storage.removeStaging(row.stagingDir).catch(() => {});
 		const view = toItemView(inserted);
@@ -828,8 +860,7 @@ export class DropUploads {
 			// sweep tries again, so the folder is never left behind as one the panel no longer knows.
 			await this.dropLeftover(row);
 			this.jobs.delete(id);
-			this.moved.delete(id);
-			this.holders.delete(id);
+			this.untrack(id);
 			this.deps.db.delete(dropUpload).where(eq(dropUpload.id, id)).run();
 		} finally {
 			this.busy.delete(id);

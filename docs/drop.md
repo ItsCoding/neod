@@ -92,7 +92,7 @@ phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.
 | Size cap of a room or an upload link | 2 GB by default, you set it for each |
 | Life of a link or a room | 1 to 30 days, 7 by default |
 | Guest items | 7 days, unless kept (in a room: 7 days after the room ends) |
-| An unfinished upload | yours: removed after 24 hours. A guest's: after 15 minutes without progress, and one guest sends one file at a time |
+| An unfinished upload | yours: removed after 24 hours. A guest's: when it gained less than 1 MiB (or less than what is left of it) in 15 minutes; one guest sends one file at a time |
 | One upload chunk | up to 50 MiB, each with a SHA-256 (under Cloudflare's 100 MB request limit). Folders keep their relative paths |
 | Password of a link or room | 12 to 512 characters |
 | Wrong passwords | 5 per address in 15 minutes over all links and rooms, and 5 per address for one link or room. After a right one the guest has a 12-hour cookie for that link |

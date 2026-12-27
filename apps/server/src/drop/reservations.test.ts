@@ -98,16 +98,47 @@ describe("a guest's unfinished upload", () => {
 		);
 	});
 
+	const MIB = 1024 * 1024;
+	const wide = () =>
+		h.links.create({ kind: "upload", title: "Trip", capBytes: 10 * MIB });
+	/** A guest who holds the whole size and sends `piece` every 10 minutes, `pieces` times. */
+	async function trickle(piece: number, pieces: number) {
+		const made = await wide();
+		const first = await guest(made.url);
+		const held = (await begin(first, 10 * MIB)).json() as { id: string };
+		const data = Buffer.alloc(piece, 1);
+		for (let i = 0; i < pieces; i++) {
+			h.now.value += 10 * MINUTE;
+			await chunk(first, held.id, data, i * piece);
+		}
+		return made;
+	}
+	const another = async (url: string) =>
+		(await begin(await guest(url), 10 * MIB)).statusCode;
+
 	test("that keeps moving keeps its room", async () => {
+		const made = await trickle(MIB, 4);
+		expect(await another(made.url)).toBe(413);
+	});
+
+	test("that only sends empty pieces gives its room back", async () => {
+		const made = await trickle(0, 2);
+		expect(await another(made.url)).toBe(200);
+	});
+
+	test("that only sends a byte now and then gives its room back", async () => {
+		const made = await trickle(1, 2);
+		expect(await another(made.url)).toBe(200);
+	});
+
+	test("that is nearly there keeps its room with the small rest", async () => {
 		const made = await uploadLink();
 		const first = await guest(made.url);
 		const held = (await begin(first, 1000)).json() as { id: string };
-		for (let offset = 0; offset < 4; offset++) {
-			h.now.value += 10 * MINUTE;
-			const sent = await chunk(first, held.id, Buffer.from("x"), offset);
-			expect(sent.statusCode).toBe(200);
-		}
-		expect((await begin(await guest(made.url), 100)).statusCode).toBe(413);
+		h.now.value += 14 * MINUTE;
+		await chunk(first, held.id, Buffer.alloc(1000, 1), 0);
+		h.now.value += 14 * MINUTE;
+		expect((await begin(await guest(made.url), 1000)).statusCode).toBe(413);
 	});
 
 	test("is removed by the hourly clean-up too, and the owner's own never that soon", async () => {
