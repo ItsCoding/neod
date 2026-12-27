@@ -96,6 +96,8 @@ export interface DiskLook {
 export interface DiskSlotLook {
 	slot: DataSlot;
 	mounted: boolean;
+	/** Mounted, and the device it was mounted from is gone. */
+	stale: boolean;
 	readOnly: boolean;
 	markerDiskId: string | null;
 	totalBytes: number | null;
@@ -122,10 +124,10 @@ export interface DiskChildDeps {
 	mount: (args: string[]) => Promise<void>;
 	umount: (path: string) => Promise<void>;
 	space: (path: string) => Promise<{ total: number; free: number }>;
-	/** Whether a file system is mounted at exactly this path, and whether it is read only. */
+	/** What is mounted at exactly this path: whether anything is, read only, and whether its device is gone. */
 	mountState: (
 		path: string,
-	) => Promise<{ mounted: boolean; readOnly: boolean }>;
+	) => Promise<{ mounted: boolean; readOnly: boolean; stale: boolean }>;
 	/** Where the folder to look through is made (the unit's own /tmp). */
 	tmp: string;
 }
@@ -221,7 +223,10 @@ async function peek(
 		"nosuid",
 		"nodev",
 		"noexec",
-		...(fsType === "xfs" ? ["norecovery", "nouuid"] : ["noload"]),
+		// An ext4 superblock can ask for a kernel panic on an error: the option on the command line wins.
+		...(fsType === "xfs"
+			? ["norecovery", "nouuid"]
+			: ["noload", "errors=remount-ro"]),
 	].join(",");
 	await deps.mount(["-t", fsType, "-o", options, "--", device, at]);
 	try {
@@ -363,6 +368,7 @@ async function status(
 		slots.push({
 			slot,
 			mounted: state.mounted,
+			stale: state.stale,
 			readOnly: state.readOnly,
 			markerDiskId,
 			totalBytes: space?.total ?? null,
@@ -404,8 +410,12 @@ const program = (file: string, args: string[]): Promise<void> =>
 export function mountStateAt(
 	table: string,
 	path: string,
-): { mounted: boolean; readOnly: boolean } {
-	let found = { mounted: false, readOnly: false };
+): { mounted: boolean; readOnly: boolean; device: string | null } {
+	let found: ReturnType<typeof mountStateAt> = {
+		mounted: false,
+		readOnly: false,
+		device: null,
+	};
 	for (const line of table.split("\n")) {
 		const fields = line.split(" ");
 		if (fields[4] !== path) continue;
@@ -413,6 +423,7 @@ export function mountStateAt(
 		const options = [fields[5], after > 0 ? fields[after + 3] : undefined];
 		found = {
 			mounted: true,
+			device: fields[2] ?? null,
 			readOnly: options.some((o) => o?.split(",").includes("ro")),
 		};
 	}
@@ -435,8 +446,18 @@ const realDeps = (): DiskChildDeps => ({
 			free: info.bavail * info.bsize,
 		};
 	},
-	mountState: async (path) =>
-		mountStateAt(await readFile("/proc/self/mountinfo", "utf8"), path),
+	mountState: async (path) => {
+		const { device, ...state } = mountStateAt(
+			await readFile("/proc/self/mountinfo", "utf8"),
+			path,
+		);
+		// Only a block device can be gone: a network or memory file system has major 0 and no entry here either.
+		const stale =
+			device !== null &&
+			!device.startsWith("0:") &&
+			(await lstatOrNull(`/sys/dev/block/${device}`)) === null;
+		return { ...state, stale };
+	},
 	tmp: tmpdir(),
 });
 

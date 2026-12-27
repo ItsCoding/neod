@@ -46,7 +46,9 @@ let mounts: string[][];
 const deps = (): DiskChildDeps => ({
 	rootUid: UID,
 	setOwner: async (handle, path, uid, gid, mode) => {
-		owners.push(`${path.slice(disk.length) || "/"} ${uid}:${gid} ${mode.toString(8)}`);
+		owners.push(
+			`${path.slice(disk.length) || "/"} ${uid}:${gid} ${mode.toString(8)}`,
+		);
 		await handle.chmod(mode);
 	},
 	mount: async (args) => {
@@ -62,7 +64,7 @@ const deps = (): DiskChildDeps => ({
 		mkdirSync(target);
 	},
 	space: async () => ({ total: 1000, free: 400 }),
-	mountState: async () => ({ mounted, readOnly: false }),
+	mountState: async () => ({ mounted, readOnly: false, stale: false }),
 	tmp: base,
 });
 
@@ -87,7 +89,9 @@ const marker = (value: unknown) =>
 		mode: 0o644,
 	});
 
-const prepare = (over: Partial<Extract<DiskChildRequest, { action: "prepare" }>> = {}) =>
+const prepare = (
+	over: Partial<Extract<DiskChildRequest, { action: "prepare" }>> = {},
+) =>
 	run({
 		action: "prepare",
 		root: disk,
@@ -121,7 +125,7 @@ describe("looking at a disk", () => {
 			"-t",
 			"ext4",
 			"-o",
-			"ro,nosuid,nodev,noexec,noload",
+			"ro,nosuid,nodev,noexec,noload,errors=remount-ro",
 			"--",
 			"/dev/sdb1",
 		]);
@@ -330,10 +334,15 @@ describe("the mount table", () => {
 		expect(at(line("rw,noatime", "rw"))).toEqual({
 			mounted: true,
 			readOnly: false,
+			device: "8:17",
 		});
 		expect(at(line("rw,noatime", "ro,errors=remount-ro")).readOnly).toBe(true);
 		expect(at(line("ro", "rw")).readOnly).toBe(true);
-		expect(at("")).toEqual({ mounted: false, readOnly: false });
+		expect(at("")).toEqual({
+			mounted: false,
+			readOnly: false,
+			device: null,
+		});
 		expect(mountStateAt(line("rw", "rw"), "/srv/disks/disk2").mounted).toBe(
 			false,
 		);
@@ -351,6 +360,7 @@ describe("status", () => {
 				{
 					slot: "disk1",
 					mounted: true,
+					stale: false,
 					readOnly: false,
 					markerDiskId: MARKER.diskId,
 					totalBytes: 1000,

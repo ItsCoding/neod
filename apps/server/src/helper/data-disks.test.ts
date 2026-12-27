@@ -158,6 +158,8 @@ class World {
 	byUuid: string[] | null = null;
 	/** What is mounted at a slot according to the child (a stale mount lsblk does not show). */
 	staleAt = new Set<string>();
+	/** Something else mounted at a slot (no drive of it): a memory file system, a bind. */
+	foreignAt = new Set<string>();
 	lsblkRuns = 0;
 	onLsblk: ((runs: number) => void) | undefined;
 	progress: string[] = [];
@@ -292,9 +294,11 @@ class World {
 					slot: s.slot,
 					mounted:
 						this.staleAt.has(s.path) ||
+						this.foreignAt.has(s.path) ||
 						this.all().some((d) =>
 							(d.mountpoints as (string | null)[]).includes(s.path),
 						),
+					stale: this.staleAt.has(s.path),
 					readOnly: false,
 					markerDiskId: DISK_ID,
 					totalBytes: 3000,
@@ -721,7 +725,7 @@ describe("datadisk.attach", () => {
 	it("keeps the files: check, look, guard the folder, unit, mount, neod's own things", async () => {
 		const r = rig();
 		expect(await r.attach()).toEqual({ fsType: "ext4", removable: false });
-		expect(r.world.order).toEqual([
+		expect(r.world.order.filter((s) => s !== "child status")).toEqual([
 			"e2fsck /dev/sdb1",
 			"child peek",
 			"chattr +i",
@@ -750,7 +754,8 @@ describe("datadisk.attach", () => {
 		expect(readFileSync(join(unitDir, dropInName(U_PHOTOS)), "utf8")).toBe(
 			"# written by neo-helper\n[Unit]\nJobRunningTimeoutSec=10s\n",
 		);
-		expect(r.world.childCalls[1]).toEqual({
+		const written = r.world.childCalls.filter((c) => c.action !== "status");
+		expect(written[1]).toEqual({
 			action: "prepare",
 			root: join(root, "disk1"),
 			marker: {
@@ -765,7 +770,9 @@ describe("datadisk.attach", () => {
 			ownerGid: null,
 		});
 		const child = r.world.cmds.filter((c) => c.file === DATA_DISK_BINS.node);
-		expect(child[1]?.props).toContain(`ReadWritePaths=${join(root, "disk1")}`);
+		expect(child.at(-1)?.props).toContain(
+			`ReadWritePaths=${join(root, "disk1")}`,
+		);
 		expect(r.world.progress).toEqual([
 			"check-files",
 			"protect",
@@ -910,6 +917,15 @@ describe("datadisk.attach", () => {
 		expect(existsSync(join(root, "disk1", "x"))).toBe(true);
 	});
 
+	it("reads the drive once more after the checks and writes nothing when it changed", async () => {
+		const r = rig();
+		r.world.onLsblk = (runs) => {
+			if (runs === 2) (r.world.lsblk[1] as N).ptuuid = "9999-cccc";
+		};
+		await refused(r.attach(), "CONFLICT", /changed/);
+		nothingMade();
+	});
+
 	it("takes everything back when the disk does not mount", async () => {
 		const r = rig();
 		r.world.systemctlExit.set("enable", 1);
@@ -963,6 +979,23 @@ describe("datadisk.start, stop and eject", () => {
 		expect(
 			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.umount)?.args,
 		).toEqual(["-l", "--", join(root, "disk1")]);
+	});
+
+	it("never sets or clears the flag on something else that is mounted at the slot", async () => {
+		const r = await attached();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		r.world.order = [];
+		r.world.foreignAt.add(join(root, "disk1"));
+		await refused(
+			r.call("datadisk.start", { slot: "disk1" }),
+			"CONFLICT",
+			/Something else is mounted/,
+		);
+		await refused(r.call("datadisk.detach", { slot: "disk1" }), "CONFLICT");
+		expect(r.world.order.filter((s) => s.startsWith("chattr"))).toEqual([]);
+		// Nothing of it was unmounted by force either.
+		expect(r.world.order.some((s) => s.startsWith("umount"))).toBe(false);
+		expect(existsSync(unitFile())).toBe(true);
 	});
 
 	it("says there is no such data disk for a slot without a unit", async () => {
@@ -1075,8 +1108,20 @@ describe("datadisk.restore", () => {
 		await restore(r);
 		expect(readFileSync(unitFile(), "utf8")).toContain(U_PHOTOS);
 		expect(existsSync(join(root, "disk1"))).toBe(true);
-		expect(r.world.childCalls).toEqual([]);
+		expect(r.world.childCalls.filter((c) => c.action !== "status")).toEqual([]);
 		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("never writes a unit for a file system of the system disk or one that is mounted elsewhere", async () => {
+		const r = rig();
+		await refused(
+			restore(r, { uuid: "11111111-1111-2222-3333-444455556666" }),
+			"CONFLICT",
+			/in use/,
+		);
+		const busy = rig(system(), photos({}, { mountpoints: ["/mnt/x"] }));
+		await refused(restore(busy), "CONFLICT", /in use/);
+		nothingMade();
 	});
 
 	it("refuses another unit at the slot, an id another slot has, and another file system", async () => {

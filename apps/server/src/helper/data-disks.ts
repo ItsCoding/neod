@@ -160,6 +160,7 @@ const SlotLooks = z.strictObject({
 		z.strictObject({
 			slot: DataSlot,
 			mounted: z.boolean(),
+			stale: z.boolean(),
 			readOnly: z.boolean(),
 			markerDiskId: DataDiskId.nullable(),
 			totalBytes: z.number().nonnegative().nullable(),
@@ -345,7 +346,31 @@ export function createDataDiskOpsModule(
 		return path;
 	}
 
-	/** Makes the empty folder immutable. Only call with nothing mounted there: a mounted one would give the flag to the disk. */
+	/** What is mounted at a slot, asked in the host's own view. */
+	async function stateAt(
+		slot: DataSlot,
+	): Promise<{ mounted: boolean; stale: boolean }> {
+		const looks = await child(
+			slot,
+			{ action: "status", slots: [{ slot, path: pathOf(slot) }] },
+			SlotLooks,
+		);
+		const look = looks?.slots[0];
+		if (!look)
+			throw new NeoError("UNAVAILABLE", "neod could not look at the disks");
+		return { mounted: look.mounted, stale: look.stale };
+	}
+
+	/** Refused unless nothing at all is mounted at the slot: the folder's flag would else be set on what is mounted. */
+	async function requireBare(slot: DataSlot): Promise<void> {
+		if ((await stateAt(slot)).mounted)
+			throw new NeoError(
+				"CONFLICT",
+				`Something else is mounted at ${pathOf(slot)}. Unmount it first.`,
+			);
+	}
+
+	/** Makes the empty folder immutable. Only call after `requireBare`. */
 	async function guard(slot: DataSlot, path: string): Promise<void> {
 		const out = await program(slot, deps.bins.chattr, ["+i", "--", path]);
 		if (out.code !== 0)
@@ -369,15 +394,8 @@ export function createDataDiskOpsModule(
 
 	/** A mount whose device is gone stays in the mount table and answers only errors: it is let go of. */
 	async function dropStale(slot: DataSlot): Promise<void> {
-		const path = pathOf(slot);
-		if ((await mountedFrom(slot, path)) !== null) return;
-		const looks = await child(
-			slot,
-			{ action: "status", slots: [{ slot, path }] },
-			SlotLooks,
-		);
-		if (looks?.slots[0]?.mounted !== true) return;
-		await program(slot, deps.bins.umount, ["-l", "--", path], {
+		if (!(await stateAt(slot)).stale) return;
+		await program(slot, deps.bins.umount, ["-l", "--", pathOf(slot)], {
 			kind: "mount",
 		});
 	}
@@ -396,7 +414,7 @@ export function createDataDiskOpsModule(
 		await dropStale(slot);
 		await stopUnit(slot);
 		await deps.units.disableNow(dataDiskUnit(slot));
-		if ((await mountedFrom(slot, path)) !== null)
+		if ((await stateAt(slot)).mounted)
 			throw new NeoError("CONFLICT", BUSY_DISK);
 		await program(slot, deps.bins.chattr, ["-i", "--", path]);
 		await deps.units.removeOwnedUnit(dataDiskUnit(slot));
@@ -420,6 +438,29 @@ export function createDataDiskOpsModule(
 			if (unit?.uuid === uuid) return true;
 		}
 		return false;
+	}
+
+	/** A device a unit may be written for without the owner looking: on a listed drive, and nothing of the host's is on it. */
+	async function requireDataPlace(
+		scope: string,
+		device: string,
+		path: string,
+	): Promise<void> {
+		const { list } = await kit.readFresh(scope);
+		const drive = list.drives.find((d) =>
+			d.partitions.some((p) => p.path === device),
+		);
+		const part = drive?.partitions.find((p) => p.path === device);
+		if (
+			!drive ||
+			!part ||
+			drive.use.some((u) => u !== "data-disk" && u !== "mounted") ||
+			part.mountpoints.some((m) => m !== path)
+		)
+			throw new NeoError(
+				"CONFLICT",
+				"That disk is in use and cannot be a data disk",
+			);
 	}
 
 	// ---- the operations -----------------------------------------------------------------------------------------------------
@@ -683,7 +724,10 @@ export function createDataDiskOpsModule(
 				}
 				const ownerGid = args.erased ? await loginGid() : null;
 
+				// The checks can take long on a large disk: the drive once more before anything is written.
+				await kit.recheck(args.driveId, drive, sigs);
 				ctx?.progress?.({ step: "protect" });
+				await requireBare(slot);
 				const path = await emptyFolder(slot);
 				await guard(slot, path);
 				const unit: DataUnit = {
@@ -737,11 +781,14 @@ export function createDataDiskOpsModule(
 			const unit = await requireUnit(slot);
 			const path = pathOf(slot);
 			await dropStale(slot);
-			const there = await mountedFrom(slot, path);
-			// Something else is mounted there: it goes first.
-			if (there !== null && there.uuid !== unit.uuid) await stopUnit(slot);
-			if (there === null || there.uuid !== unit.uuid)
-				await guard(slot, await emptyFolder(slot));
+			let bare = !(await stateAt(slot)).mounted;
+			// Something other than this disk is mounted there: the unit lets it go first.
+			if (!bare && (await mountedFrom(slot, path))?.uuid !== unit.uuid) {
+				await stopUnit(slot);
+				await requireBare(slot);
+				bare = true;
+			}
+			if (bare) await guard(slot, await emptyFolder(slot));
 			try {
 				await deps.units.start(dataDiskUnit(slot));
 			} catch {
@@ -834,14 +881,15 @@ export function createDataDiskOpsModule(
 				throw new NeoError("CONFLICT", ALREADY);
 			const devices = await devicesWith(slot, uuid);
 			if (devices.length > 1) throw new NeoError("CONFLICT", TWINS);
-			// The disk need not be there; when it is, it must be what neod stored.
-			if (
-				devices[0] !== undefined &&
-				(await kit.probe(slot, devices[0])).type !== fsType
-			)
-				throw new NeoError("CONFLICT", CHANGED);
+			// The disk need not be there; when it is, it must be what neod stored, on a drive that holds nothing else of the host's.
 			const path = pathOf(slot);
-			if ((await mountedFrom(slot, path)) === null)
+			const device = devices[0];
+			if (device !== undefined) {
+				if ((await kit.probe(slot, device)).type !== fsType)
+					throw new NeoError("CONFLICT", CHANGED);
+				await requireDataPlace(slot, device, path);
+			}
+			if (!(await stateAt(slot)).mounted)
 				await guard(slot, await emptyFolder(slot));
 			await writeUnits(slot, { uuid, fsType, removable });
 			// A disk that is not there makes this fail; the unit is written and the status says the rest.
