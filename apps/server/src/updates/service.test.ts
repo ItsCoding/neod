@@ -538,6 +538,25 @@ describe("rollback", () => {
 		expect(calls).toEqual([]);
 	});
 
+	test("a rollback waits for work that a restart would cut off", async () => {
+		twoReleases(28);
+		const why = "A disk is being set up or formatted. Wait until that is done.";
+		const { db, service } = make(
+			{ restartBlocked: () => why },
+			{ version: NEW, migrations: 28 },
+		);
+		db.$client
+			.prepare(
+				"insert into neo_update (id, kind, from_version, to_version, state, from_migrations, to_migrations, actor, started_at, finished_at) values ('cccccccccccccccc', 'update', ?, ?, 'succeeded', 28, 28, 'o', ?, ?)",
+			)
+			.run(OLD, NEW, now - 5000, now - 4000);
+		await expect(service.rollback(OLD, false, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: why,
+		});
+		expect(calls).toEqual([]);
+	});
+
 	test("with the same number of migrations, rollback needs no copy; the helper is asked with exactly the release", async () => {
 		twoReleases(28);
 		const { db, service } = make({}, { version: NEW, migrations: 28 });
@@ -1055,6 +1074,32 @@ describe("the feed", () => {
 			code: "CONFLICT",
 		});
 		expect(feed.downloads).toEqual([]);
+	});
+
+	test("work that a restart would cut off holds an update and a rollback back, up to the moment the run is written down", async () => {
+		const why = "A disk is being set up or formatted. Wait until that is done.";
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		let reason: string | null = why;
+		const { service } = withFeed(feed, { restartBlocked: () => reason });
+		await service.check();
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: why,
+		});
+		expect(feed.downloads).toEqual([]);
+		// it starts between the first question and the row of the run
+		let asked = 0;
+		const late = withFeed(feed, {
+			restartBlocked: () => (++asked > 1 ? why : null),
+		});
+		await late.service.check();
+		await expect(late.service.update(NEW, WHO)).rejects.toMatchObject({
+			message: why,
+		});
+		expect(late.service.underWay()).toBe(false);
+		reason = null;
+		await service.update(NEW, WHO);
+		expect(service.underWay()).toBe(true);
 	});
 
 	test("a hardware check on the box holds neod's own update back, with the reason, and lets it go when the check is over", async () => {

@@ -75,6 +75,8 @@ export interface NeoUpdateServiceDeps {
 	autoUpdateBusy?: () => Promise<boolean> | boolean;
 	/** A reason no update of neod may start now (a hardware check runs on this box), or null. Rolling back is always allowed. */
 	startBlocked?: () => string | null;
+	/** Why neod must not be restarted now (work a restart would cut off), or null: no update and no rollback starts. */
+	restartBlocked?: () => string | null;
 	onError?: (what: string, error: unknown) => void;
 }
 
@@ -585,6 +587,18 @@ export class NeoUpdateService {
 	private refuseWhileBlocked(): void {
 		const blocked = this.d.startBlocked?.();
 		if (blocked) throw new NeoError("CONFLICT", blocked);
+		this.refuseWhileRestartCuts();
+	}
+
+	/** An update and a rollback both end in a restart of neod. */
+	private refuseWhileRestartCuts(): void {
+		const blocked = this.d.restartBlocked?.();
+		if (blocked) throw new NeoError("CONFLICT", blocked);
+	}
+
+	/** Whether an update or a rollback of neod is under way. */
+	underWay(): boolean {
+		return this.activeRow() !== undefined;
 	}
 
 	/** The owner's go for the pending release. Returns at once; the work goes on in the background. */
@@ -718,6 +732,8 @@ export class NeoUpdateService {
 			downloadId = begun.uploadId;
 		}
 		const id = randomBytes(8).toString("hex");
+		// asked again with nothing awaited before the row, which is what work of the other side looks for
+		this.refuseWhileRestartCuts();
 		this.d.db
 			.insert(neoUpdate)
 			.values({
@@ -853,6 +869,7 @@ export class NeoUpdateService {
 		this.requireEnabled();
 		if (this.activeRow())
 			throw new NeoError("CONFLICT", "An update is already running");
+		this.refuseWhileRestartCuts();
 		const releases = await listReleases(this.d.folders);
 		const target = await this.rollbackTarget(releases);
 		if (!target)
@@ -876,6 +893,7 @@ export class NeoUpdateService {
 				"There is no database copy for that release",
 			);
 		const id = randomBytes(8).toString("hex");
+		this.refuseWhileRestartCuts();
 		this.d.db
 			.insert(neoUpdate)
 			.values({

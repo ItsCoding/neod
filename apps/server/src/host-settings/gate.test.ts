@@ -76,6 +76,11 @@ describe("what a restart of neod would cut off", () => {
 			{ hwcheck: () => "A hardware check is running" },
 			/hardware check/,
 		],
+		[
+			"a drive being formatted",
+			{ disks: { busy: () => "A disk is being set up or formatted." } },
+			/being set up or formatted/,
+		],
 	])("%s", (_, deps, said) => {
 		expect(reason(deps)).toMatch(said);
 	});

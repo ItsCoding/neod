@@ -1,0 +1,160 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHost } from "@neo/host";
+import {
+	driveLayoutDigest,
+	type FeatureId,
+	type ListedDriveList,
+} from "@neo/shared";
+import { afterEach, describe, expect, test } from "vitest";
+import { knownDevice, sessionCookieOf } from "../test/signin.js";
+import { createApp } from "./app.js";
+import { createAuth } from "./auth/sessions.js";
+import { issueSetupToken } from "./auth/setup-token.js";
+import { runMigrations } from "./db/migrate.js";
+import { openDb } from "./db/open.js";
+import { neoUpdate } from "./db/schema.js";
+
+// Data disks inside the real app on the mock host: setting one up and an update of neod wait for each other, and so does a
+// restart of the server.
+
+const ORIGIN = "https://neo.test";
+const PASSWORD = "correct horse battery";
+const SPARE = "ST4000VN006-3CW104-ZW60A1B2-4000787030016";
+const BUSY = "A disk is being set up or formatted. Wait until that is done.";
+
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+	for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+async function setup() {
+	const root = mkdtempSync(join(tmpdir(), "neo-app-disks-"));
+	cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+	const db = openDb(":memory:");
+	runMigrations(db);
+	const auth = createAuth(db, { now: () => Date.now() });
+	const features: FeatureId[] = ["settings", "updates"];
+	const app = await createApp({
+		db,
+		auth,
+		host: createHost(
+			{ NEO_HOST: "mock" },
+			{ mockHelper: { usbStick: true, dataStepMs: 400 } },
+		),
+		clock: () => Date.now(),
+		// neod's own updates switched on, over folders of the test: nothing is ever installed
+		neoUpdate: {
+			enabled: true,
+			dir: join(root, "updates"),
+			folders: {
+				releasesDir: join(root, "releases"),
+				currentLink: join(root, "current"),
+			},
+			feed: () => undefined,
+			keys: async () => [],
+			keyInfo: async () => [],
+			highest: async () => null,
+		},
+		dataKey: Buffer.alloc(32, 1),
+		config: {
+			origins: [ORIGIN],
+			features,
+			version: "1",
+			cookieSecure: "false",
+		},
+	});
+	cleanup.push(async () => {
+		await app.close();
+	});
+	await auth.setupWithToken(issueSetupToken(db, Date.now()), PASSWORD);
+	const login = await app.inject({
+		method: "POST",
+		url: "/trpc/auth.login",
+		headers: {
+			origin: ORIGIN,
+			"content-type": "application/json",
+			cookie: knownDevice(auth),
+		},
+		payload: JSON.stringify({ password: PASSWORD }),
+	});
+	const cookie = sessionCookieOf(login.headers["set-cookie"]) as string;
+	const csrf = login.json().result.data.csrfToken as string;
+	const query = (path: string) =>
+		app.inject({ method: "GET", url: `/trpc/${path}`, headers: { cookie } });
+	const mutate = async (path: string, input: unknown) => {
+		const session = auth.validate(cookie, "lan");
+		if (!session) throw new Error("no session");
+		await auth.confirm(session, PASSWORD, undefined, "10.0.0.5");
+		return app.inject({
+			method: "POST",
+			url: `/trpc/${path}`,
+			headers: {
+				origin: ORIGIN,
+				cookie,
+				"x-neo-csrf": csrf,
+				"content-type": "application/json",
+			},
+			payload: JSON.stringify(input),
+		});
+	};
+	await app.ready();
+	const erase = async () => {
+		const drives = (await query("disk.drives")).json().result
+			.data as ListedDriveList;
+		const drive = drives.drives.find((d) => d.id === SPARE);
+		if (!drive) throw new Error("no spare drive in the mock");
+		const { key: _key, ...facts } = drive;
+		return mutate("disk.data.attach", {
+			mode: "erase",
+			driveId: SPARE,
+			expect: driveLayoutDigest(facts),
+			name: "Archive",
+			confirm: `erase ${drive.path.slice(5)}`,
+		});
+	};
+	return { app, db, query, mutate, erase };
+}
+
+const messageOf = (answer: { json(): { error?: { message?: string } } }) =>
+	answer.json().error?.message;
+
+describe("data disks in the app", () => {
+	test("while a disk is set up neod is neither rolled back nor restarted, and the server is not rebooted", async () => {
+		const t = await setup();
+		expect((await t.erase()).statusCode).toBe(200);
+		const rollback = await t.mutate("neoUpdate.rollback", {
+			confirm: "1.0.0",
+			restoreDatabase: false,
+		});
+		expect(messageOf(rollback)).toBe(BUSY);
+		expect(
+			messageOf(await t.mutate("updates.apt.reboot", { confirm: "reboot" })),
+		).toBe(BUSY);
+		expect(
+			messageOf(await t.mutate("host.name.set", { name: "neo-host-2" })),
+		).toMatch(/neod has to restart for this/);
+	}, 30_000);
+
+	test("while neod is updated no disk is set up", async () => {
+		const t = await setup();
+		t.db
+			.insert(neoUpdate)
+			.values({
+				id: "0123456789abcdef",
+				kind: "update",
+				fromVersion: "1",
+				toVersion: "2",
+				state: "preparing",
+				fromMigrations: 1,
+				toMigrations: 1,
+				actor: "owner",
+				startedAt: Date.now(),
+			})
+			.run();
+		expect(messageOf(await t.erase())).toBe(
+			"neod is being updated. Wait until that is done.",
+		);
+	}, 30_000);
+});

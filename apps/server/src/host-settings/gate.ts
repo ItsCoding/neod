@@ -89,6 +89,8 @@ export interface CutDeps {
 	workers?: (Worker | undefined)[];
 	assistant?: { answering(): boolean };
 	drop?: { underWay(): boolean };
+	/** A drive being set up, formatted or partitioned. */
+	disks?: { busy(): string | null };
 	/** The reason of a running hardware check, as jobs and updates of neod get it. */
 	hwcheck?: () => string | null;
 }
@@ -132,6 +134,7 @@ export function cutSources(deps: CutDeps): RestartSource[] {
 			deps.drop?.underWay()
 				? "Drop is receiving or moving an upload. Wait until that is done."
 				: null,
+		() => deps.disks?.busy() ?? null,
 		() => deps.hwcheck?.()?.replace(/^busy: a/, "A") ?? null,
 	];
 }

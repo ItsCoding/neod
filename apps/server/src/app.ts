@@ -201,6 +201,7 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import type { DataDisks } from "./disk/data-disks/service.js";
 import { createDriveHealth } from "./disk/health/wire.js";
 import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
@@ -657,6 +658,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
 	// What a restart of neod would cut off, and the hold on new work while a change that ends in one is under way. The
 	// sources are added below, where the services exist.
+	// A drive being set up, formatted or partitioned and an update of neod wait for each other, and so does a restart of
+	// neod or of the server. The data disks are built later (`dataDisks` is set then).
+	let dataDisks: DataDisks | undefined;
+	const diskWork = (): string | null => dataDisks?.busy() ?? null;
 	const restartGate = deps.services?.restart ?? new RestartGate();
 	const restartHolds = (): string | null =>
 		restartGate.holding() ? HOLDING_TEXT : null;
@@ -772,6 +777,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					autoUpdateBusy: () =>
 						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
 					startBlocked: hwcheckBlocks,
+					restartBlocked: diskWork,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -3009,21 +3015,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
 					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself), and no
 					// host reboots while the split of /boot is half done. Wired on every host that has the status service: the answer of a plain
-					// host is "no block" (and a status that cannot be read does not block it).
+					// host is "no block" (and a status that cannot be read does not block it). No host reboots while a drive is being
+					// set up or formatted.
+					rebootGuard: async () => {
+						const disks = diskWork();
+						if (disks) return disks;
+						if (deps.services?.preboot)
+							// with the status service (mock host, and the real one too) the helper's facts decide; else the files
+							return rebootBlockerFromStatus(deps.services.preboot);
+						return deps.services?.statelock?.configured
+							? rebootBlocker()
+							: null;
+					},
 					...(deps.services?.preboot || deps.services?.statelock?.configured
 						? {
-								// with the status service (mock host, and the real one too) the helper's facts decide; else the files
-								rebootGuard: () =>
-									deps.services?.preboot
-										? rebootBlockerFromStatus(deps.services.preboot)
-										: rebootBlocker(),
 								rebootNotes: async () =>
 									deps.services?.preboot
 										? rebootNotesFromStatus(deps.services.preboot)
 										: rebootNotes(),
 							}
 						: {}),
-					startBlocked: hwcheckBlocks,
+					startBlocked: () => hwcheckBlocks() ?? diskWork(),
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -3722,7 +3734,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		log: (line) => app.log.info(line),
 		onError: (what, error) => failed(what)(error),
 		override: deps.services?.disk,
+		blocked: () =>
+			neoUpdate?.underWay()
+				? "neod is being updated. Wait until that is done."
+				: null,
 	});
+	dataDisks = disk.parts.data;
 	attentionSources.push(() => disk.parts.attention.attention());
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({
@@ -4279,6 +4296,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			answering: () => (services.assistant?.activeChat() ?? null) !== null,
 		},
 		drop: drop.uploads,
+		disks: disk.parts.data,
 		hwcheck: hwcheckBlocks,
 	}))
 		restartGate.add(source);

@@ -104,6 +104,8 @@ export function createNeoUpdateService(opts: {
 	autoUpdateBusy?: () => boolean;
 	/** A reason no update may start now (a hardware check runs), or null. */
 	startBlocked?: () => string | null;
+	/** A reason neod must not be restarted now (a disk is being set up), or null: no update and no rollback starts. */
+	restartBlocked?: () => string | null;
 }): NeoUpdateService {
 	const o = opts.options ?? {};
 	const enabled = o.enabled ?? false;
@@ -159,6 +161,7 @@ export function createNeoUpdateService(opts: {
 		highest,
 		autoUpdateBusy: opts.autoUpdateBusy,
 		startBlocked: opts.startBlocked,
+		restartBlocked: opts.restartBlocked,
 		db: opts.db,
 		clock: opts.clock,
 		helper: opts.helper,
