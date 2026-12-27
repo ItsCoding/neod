@@ -156,6 +156,8 @@ export class DropRooms {
 	private readonly offs: (() => void)[] = [];
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private readonly addresses: DropAddresses;
+	/** Ended rooms whose removal failed and was said: said once, not every hour. */
+	private readonly stuck = new Set<string>();
 
 	constructor(private readonly deps: DropRoomsDeps) {
 		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
@@ -402,9 +404,24 @@ export class DropRooms {
 				sql`min(coalesce(${dropRoom.closedAt}, ${dropRoom.expiresAt}), ${dropRoom.expiresAt}) <= ${before}`,
 			)
 			.all();
-		for (const { id } of old) await this.remove(id);
-		if (old.length > 0) this.changed();
-		return old.length;
+		let gone = 0;
+		for (const { id } of old) {
+			// one room whose files cannot be removed must not keep the others
+			try {
+				await this.remove(id);
+				this.stuck.delete(id);
+				gone++;
+			} catch {
+				if (!this.stuck.has(id)) {
+					this.deps.log?.("drop: an ended room could not be removed", {
+						roomId: id,
+					});
+					this.stuck.add(id);
+				}
+			}
+		}
+		if (gone > 0) this.changed();
+		return gone;
 	}
 
 	private async remove(id: string): Promise<void> {

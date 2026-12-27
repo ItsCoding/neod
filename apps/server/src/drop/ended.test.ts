@@ -136,6 +136,36 @@ describe("by itself", () => {
 		expect(linkIds()).toEqual([]);
 	});
 
+	test("a room that cannot be emptied is skipped, said once, and tried again", async () => {
+		const stuck = await room();
+		const empty = await room();
+		const guest = h.rooms.join(stuck);
+		const sent = await h.rooms.post(stuck, guest.id, "from a guest");
+		await h.rooms.close(stuck);
+		await h.rooms.close(empty);
+		const log = vi.fn();
+		(h.rooms as unknown as { deps: { log: typeof log } }).deps.log = log;
+		const remove = h.items.remove.bind(h.items);
+		const broken = vi
+			.spyOn(h.items, "remove")
+			.mockRejectedValue(new Error("the share does not answer"));
+		h.now.value += 31 * DAY;
+		expect(await h.rooms.forgetEnded(h.now.value)).toBe(1);
+		expect(await h.rooms.forgetEnded(h.now.value)).toBe(0);
+		expect(roomIds()).toEqual([stuck]);
+		expect(
+			log.mock.calls.filter(
+				([message]) => message === "drop: an ended room could not be removed",
+			),
+		).toEqual([
+			["drop: an ended room could not be removed", { roomId: stuck }],
+		]);
+		broken.mockImplementation(remove);
+		expect(await h.rooms.forgetEnded(h.now.value)).toBe(1);
+		expect(roomIds()).toEqual([]);
+		expect(h.items.get(sent.id)).toBeUndefined();
+	});
+
 	test("nothing of an item the owner has is touched when its link or room goes", async () => {
 		const id = await room();
 		await h.rooms.post(id, "owner", "mine", "dev1");
