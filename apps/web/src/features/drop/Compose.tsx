@@ -1,6 +1,6 @@
 import type { DropItemView } from "@neo/shared";
 import { type DragEvent, useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/icons";
 import { useToast } from "@/components/ui/toast";
 import { useViewLevel } from "@/features/access/FullAccessOnly";
 import {
@@ -111,14 +111,14 @@ export function Compose({
 					/>
 					{viewOnly ? null : (
 						<p className="dr-under">
-							<Button
-								size="sm"
-								variant="ghost"
-								icon="inbox"
+							<button
+								type="button"
+								className="btn btn-link"
 								onClick={() => setReceiving(true)}
 							>
+								<Icon name="inbox" size="sm" />
 								Let someone send me files
-							</Button>
+							</button>
 						</p>
 					)}
 				</>

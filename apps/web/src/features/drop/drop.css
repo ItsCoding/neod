@@ -231,6 +231,13 @@
 }
 
 /* The one list: what it is, how far it got, and what can be done, in columns that line up */
+.dr-under .btn-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 26px;
+	font-size: 12.5px;
+}
 .dr-under {
 	display: flex;
 	flex-wrap: wrap;
@@ -384,7 +391,7 @@
 }
 .dr-head-t {
 	flex: 1;
-	min-width: 140px;
+	min-width: 96px;
 	display: flex;
 	flex-direction: column;
 }
@@ -404,7 +411,10 @@
 	padding: 12px 14px 14px;
 }
 .dr-ask h2 {
+	margin: 0;
 	font-size: 15px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
 }
 .dr-ask .dr-help {
 	margin: 0;
@@ -506,7 +516,10 @@
 	padding: 14px 14px 0;
 }
 .dr-result-h h2 {
+	margin: 0;
 	font-size: 16px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
 }
 .dr-badge {
 	flex: none;
