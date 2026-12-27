@@ -117,7 +117,10 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		clock,
 	});
 	const dropCleanup = new DropCleanup({
-		before: (now) => rooms.holdEnded(now),
+		before: (now) => {
+			rooms.holdEnded(now);
+			links.holdEnded(now);
+		},
 		keeps,
 		hooks: [
 			{

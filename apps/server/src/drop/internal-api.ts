@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import type { Readable } from "node:stream";
 import {
 	CHUNK_MAX_BYTES,
+	DROP_GUEST_KEEP_DAYS,
 	type DropLinkView,
 	type DropOrigin,
 	type DropRoomView,
@@ -46,8 +47,6 @@ import type { DropStorage } from "./storage.js";
 import type { DropUploads } from "./uploads.js";
 import { liveItem } from "./view.js";
 
-/** A guest's uploads stay this long unless the owner keeps them. */
-const GUEST_ITEM_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A folder's file list in the answer of `/resolve`. */
 const LIST_LIMIT = 500;
@@ -529,7 +528,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					id,
 					up.owner,
 					up.origin,
-					deps.clock() + GUEST_ITEM_DAYS * DAY_MS,
+					deps.clock() + DROP_GUEST_KEEP_DAYS * DAY_MS,
 				);
 				if (result.state === "committing") {
 					return reply.code(202).send({ state: "committing" });

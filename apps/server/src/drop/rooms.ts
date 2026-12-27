@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
 	DROP_ENDED_KEEP_DAYS,
+	DROP_GUEST_KEEP_DAYS,
 	type DropItemView,
 	type DropRoomCreated,
 	DropRoomCreateInput,
@@ -32,7 +33,7 @@ import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
-import type { DropItems } from "./items.js";
+import { type DropItems, heldAfter } from "./items.js";
 import { changeError, hashToken, newToken } from "./links.js";
 import type { DropUploads } from "./uploads.js";
 import { toItemView } from "./view.js";
@@ -42,8 +43,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const PRESENT_MS = 60_000;
 /** The most members who can be in one room at once. */
 export const MAX_PRESENT = 50;
-/** A guest's items stay this long unless the owner keeps them. */
-export const GUEST_ITEM_DAYS = 7;
 /** The most items one feed shows (the newest). */
 const FEED_LIMIT = 500;
 /**
@@ -628,7 +627,7 @@ export class DropRooms {
 			const view = await this.deps.items.addText(
 				text,
 				{ by: "guest", roomId, label: member.label },
-				this.deps.clock() + GUEST_ITEM_DAYS * DAY_MS,
+				this.deps.clock() + DROP_GUEST_KEEP_DAYS * DAY_MS,
 			);
 			return roomItemOf(view);
 		} catch (error) {
@@ -941,24 +940,13 @@ export class DropRooms {
 			.innerJoin(dropRoom, eq(dropRoom.id, dropItem.originRoomId))
 			.where(
 				and(
-					isNull(dropItem.deletedAt),
-					eq(dropItem.originBy, "guest"),
-					eq(dropItem.kept, false),
+					heldAfter(end),
 					roomId === undefined ? undefined : eq(dropRoom.id, roomId),
 					sql`(${dropRoom.closedAt} is not null or ${dropRoom.expiresAt} <= ${now})`,
-					sql`${dropItem.expiresAt} > ${end}`,
-					sql`${dropItem.expiresAt} < ${end} + ${GUEST_ITEM_DAYS * DAY_MS}`,
 				),
 			)
 			.all();
-		for (const item of short) {
-			this.deps.db
-				.update(dropItem)
-				.set({ expiresAt: item.end + GUEST_ITEM_DAYS * DAY_MS })
-				.where(eq(dropItem.id, item.id))
-				.run();
-			this.deps.items.announce(item.id);
-		}
+		this.deps.items.hold(short);
 	}
 
 	/** Forgets the rows of members nobody has heard from for a day. Returns how many went. */

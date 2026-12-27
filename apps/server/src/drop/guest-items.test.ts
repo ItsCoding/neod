@@ -1,3 +1,4 @@
+import { DROP_GUEST_KEEP_DAYS } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type DropHarness, makeDrop, pieces } from "./test-support.js";
 
@@ -82,6 +83,78 @@ describe("what guests sent into a room", () => {
 		await h.rooms.close(id);
 		await h.rooms.forget(id);
 		expect(there(sent.id)).toBe(false);
+	});
+});
+
+describe("what came through a link to receive files", () => {
+	const link = async (expiresDays = 30) =>
+		(
+			await h.links.create({ kind: "upload", title: "Photos", expiresDays })
+		).link;
+	const through = (linkId: string) =>
+		h.uploads.ingest(
+			`link:${linkId}`,
+			"guest",
+			{ by: "guest", linkId },
+			{
+				name: "a.txt",
+				body: pieces(Buffer.from("aaa")),
+				maxBytes: 1024,
+				expiresAt: h.now.value + 7 * DAY,
+			},
+		);
+	const dateOf = (id: string) => h.items.get(id)?.expiresAt;
+
+	// The question before a link or a room is ended says how long what was received stays. Both do the same.
+	test(`stays ${DROP_GUEST_KEEP_DAYS} days after the link is taken back or the room is closed`, async () => {
+		const made = await link();
+		const byLink = await through(made.id);
+		const id = await room();
+		const byRoom = await say(id);
+		h.now.value += 6 * DAY;
+		await h.links.revoke(made.id);
+		await h.rooms.close(id);
+		for (const sent of [byLink, byRoom])
+			expect(dateOf(sent.id)).toBe(
+				h.now.value + DROP_GUEST_KEEP_DAYS * DAY,
+			);
+		h.now.value += DROP_GUEST_KEEP_DAYS * DAY - 1;
+		await run();
+		expect([there(byLink.id), there(byRoom.id)]).toEqual([true, true]);
+		h.now.value += 1;
+		await run();
+		expect([there(byLink.id), there(byRoom.id)]).toEqual([false, false]);
+	});
+
+	test("stays 7 days after the link has run out", async () => {
+		const made = await link(3);
+		h.now.value += 2 * DAY;
+		const sent = await through(made.id);
+		h.now.value += DAY;
+		await run();
+		expect(dateOf(sent.id)).toBe(h.now.value + 7 * DAY);
+	});
+
+	test("is held too when the run-out link is removed before the clean-up came by", async () => {
+		const made = await link(3);
+		h.now.value += 2 * DAY;
+		const sent = await through(made.id);
+		h.now.value += DAY + 1000;
+		h.links.forget(made.id);
+		expect(dateOf(sent.id)).toBe(made.expiresAt + 7 * DAY);
+	});
+
+	test("keeps an earlier date it already had, is not brought back, and a kept item has no date", async () => {
+		const made = await link();
+		const gone = await through(made.id);
+		const kept = await through(made.id);
+		h.items.keep(kept.id);
+		h.now.value += 8 * DAY;
+		await h.links.revoke(made.id);
+		expect(dateOf(kept.id)).toBeNull();
+		await run();
+		expect(there(gone.id)).toBe(false);
+		expect(there(kept.id)).toBe(true);
 	});
 });
 

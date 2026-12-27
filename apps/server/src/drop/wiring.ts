@@ -143,7 +143,10 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 	const cleanup =
 		deps.override?.cleanup ??
 		new DropCleanup({
-			before: (now) => rooms.holdEnded(now),
+			before: (now) => {
+				rooms.holdEnded(now);
+				links.holdEnded(now);
+			},
 			keeps,
 			hooks: [
 				{

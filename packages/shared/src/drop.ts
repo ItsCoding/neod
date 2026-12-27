@@ -195,6 +195,11 @@ export const LinkPassword = z.string().min(12).max(512);
 export const LinkExpiryDays = z.number().int().min(1).max(30);
 /** How long an ended link or room stays in the owner's list. */
 export const DROP_ENDED_KEEP_DAYS = 30;
+/**
+ * How long what a guest sent stays when nobody keeps it: from its arrival, and at least as long again from the day its
+ * link or room ended.
+ */
+export const DROP_GUEST_KEEP_DAYS = 7;
 
 /** What a link may be given besides what it shows. */
 export const DropLinkOptions = z.strictObject({

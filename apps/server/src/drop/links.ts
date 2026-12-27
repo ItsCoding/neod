@@ -24,7 +24,7 @@ import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
-import type { DropItems } from "./items.js";
+import { type DropItems, heldAfter } from "./items.js";
 import { normaliseName, sanitiseName } from "./names.js";
 import type { DropUploads } from "./uploads.js";
 import { liveItem } from "./view.js";
@@ -259,6 +259,7 @@ export class DropLinks {
 			row.revokedAt = now;
 			this.addresses.forget("link", id);
 			this.forgetJobsOf(id);
+			this.holdEnded(now, id);
 			if (row.itemId) await this.removeFrozenIfUnused(row.itemId);
 			this.changed();
 		}
@@ -328,8 +329,31 @@ export class DropLinks {
 		if (this.isOpen(row)) {
 			throw new DropError("bad-input", "That link is still open");
 		}
+		// The clean-up may not have come by since the link ran out: what came through it is given its date first.
+		this.holdEnded(this.deps.clock(), id);
 		this.remove(id);
 		this.changed();
+	}
+
+	/**
+	 * What guests sent through a link stays for 7 days after the link ended (taken back or run out), then goes like any
+	 * guest item. Gives the items that were still there when their link ended that date; of one link, or of all.
+	 */
+	holdEnded(now: number, linkId?: string): void {
+		const end = sql<number>`min(coalesce(${dropLink.revokedAt}, ${dropLink.expiresAt}), ${dropLink.expiresAt})`;
+		const short = this.deps.db
+			.select({ id: dropItem.id, end })
+			.from(dropItem)
+			.innerJoin(dropLink, eq(dropLink.id, dropItem.originLinkId))
+			.where(
+				and(
+					heldAfter(end),
+					linkId === undefined ? undefined : eq(dropLink.id, linkId),
+					sql`(${dropLink.revokedAt} is not null or ${dropLink.expiresAt} <= ${now})`,
+				),
+			)
+			.all();
+		this.deps.items.hold(short);
 	}
 
 	/** Forgets the links that ended 30 days ago or longer. Returns how many went. */

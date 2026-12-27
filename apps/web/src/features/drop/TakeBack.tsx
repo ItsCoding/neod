@@ -1,3 +1,4 @@
+import { DROP_GUEST_KEEP_DAYS } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
@@ -24,14 +25,12 @@ const WORDS: Record<
 	},
 	room: {
 		title: "Close the room?",
-		message:
-			"Nobody can open it any more. What guests sent stays in your list for 7 days unless you keep it.",
+		message: `Nobody can open it any more. What guests sent stays in your list for ${DROP_GUEST_KEEP_DAYS} days unless you keep it.`,
 		confirm: "Close room",
 	},
 	receive: {
 		title: "Take back the link?",
-		message:
-			"Nobody can send you files through it any more. What you received stays in your list for 7 days unless you keep it.",
+		message: `Nobody can send you files through it any more. What you received stays in your list for ${DROP_GUEST_KEEP_DAYS} days unless you keep it.`,
 		confirm: "Take back",
 	},
 	received: {

@@ -1,4 +1,5 @@
 import {
+	DROP_GUEST_KEEP_DAYS,
 	type DropItemView,
 	type DropListInput,
 	type DropListOutput,
@@ -6,7 +7,7 @@ import {
 	type DropSendView,
 	TEXT_MAX_BYTES,
 } from "@neo/shared";
-import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, or, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { dropItem, dropSend } from "../db/schema.js";
 import { DropError } from "./errors.js";
@@ -19,6 +20,21 @@ import {
 	originColumns,
 	toItemView,
 } from "./view.js";
+
+const KEEP_MS = DROP_GUEST_KEEP_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * The guest items that are owed a later date when their link or room ended at `end`: still there, not kept, not yet due
+ * at that moment, and due before the days after it are over. An item that was already due is not brought back.
+ */
+export const heldAfter = (end: SQL<number>) =>
+	and(
+		isNull(dropItem.deletedAt),
+		eq(dropItem.originBy, "guest"),
+		eq(dropItem.kept, false),
+		sql`${dropItem.expiresAt} > ${end}`,
+		sql`${dropItem.expiresAt} < ${end} + ${KEEP_MS}`,
+	);
 
 export interface DropItemsDeps {
 	db: Db;
@@ -94,6 +110,18 @@ export class DropItems {
 	get(id: string): DropItemView | undefined {
 		const row = liveItem(this.deps.db, id);
 		return row ? this.withSends([toItemView(row)])[0] : undefined;
+	}
+
+	/** Gives guest items `DROP_GUEST_KEEP_DAYS` from the day their link or room ended (`end`; see `heldAfter`). */
+	hold(ended: readonly { id: string; end: number }[]): void {
+		for (const item of ended) {
+			this.deps.db
+				.update(dropItem)
+				.set({ expiresAt: item.end + KEEP_MS })
+				.where(eq(dropItem.id, item.id))
+				.run();
+			this.announce(item.id);
+		}
 	}
 
 	/** Tells the panel's pages that what it shows of an item changed (a send, or that it arrived). */
