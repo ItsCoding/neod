@@ -84,6 +84,8 @@ export function createMockDataDisks(
 	opts: { stepMs: number },
 ): MockDataDisks {
 	const slots = new Map<DataSlot, Slot>();
+	/** The marker on each file system neod connected once, by its id: it stays on the disk when the unit goes. */
+	const markers = new Map<string, { diskId: string; slot: DataSlot }>();
 	let made = 0;
 	const wait = () =>
 		new Promise<void>((resolve) => setTimeout(resolve, opts.stepMs));
@@ -177,6 +179,7 @@ export function createMockDataDisks(
 				label: part.label,
 				uuid: part.uuid,
 				sizeBytes: part.sizeBytes,
+				marker: (part.uuid && markers.get(part.uuid)) || null,
 			};
 			if (part.fsType !== "ext4" && part.fsType !== "xfs")
 				return { ...found, cannotKeep: "type" };
@@ -255,6 +258,12 @@ export function createMockDataDisks(
 					"The disk changed since you looked at it. Look at it again.",
 				);
 			const fsType = part.fsType;
+			const marker = markers.get(args.uuid);
+			if (marker && marker.diskId !== args.diskId && !args.takeOver)
+				throw new NeoError(
+					"CONFLICT",
+					"This disk was a data disk of another neod. Look at it again.",
+				);
 			for (const step of [
 				"check-files",
 				"protect",
@@ -272,6 +281,7 @@ export function createMockDataDisks(
 				mounted: true,
 			};
 			slots.set(args.slot, state);
+			markers.set(args.uuid, { diskId: args.diskId, slot: args.slot });
 			apply(args.slot, state);
 			return { fsType, removable: drive.removable };
 		},
@@ -323,7 +333,7 @@ export function createMockDataDisks(
 				uuid,
 				fsType,
 				removable,
-				diskId: null,
+				diskId: markers.get(uuid)?.diskId ?? null,
 				mounted: false,
 			};
 			state.mounted = whereIs(uuid) !== null;

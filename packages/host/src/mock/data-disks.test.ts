@@ -70,6 +70,32 @@ describe("data disks of the mock host", () => {
 		expect((await helper.call("datadisk.status", {})).slots).toEqual([]);
 	});
 
+	it("finds the marker on the disk again when its unit is written again", async () => {
+		const { helper, drive, attach } = rig();
+		const uuid = (await drive("/dev/sdb")).partitions[0]?.uuid ?? "";
+		await attach("/dev/sdb");
+		await helper.call("datadisk.detach", { slot: "disk1" });
+		const forgotten = await drive("/dev/sdb");
+		expect(
+			await helper.call("datadisk.peek", {
+				...forgotten.pin,
+				partition: null,
+			}),
+		).toMatchObject({ marker: { diskId: DISK_ID, slot: "disk1" } });
+		await expect(
+			attach("/dev/sdb", { diskId: "d".repeat(32) }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		await helper.call("datadisk.restore", {
+			slot: "disk1",
+			uuid,
+			fsType: "ext4",
+			removable: false,
+		});
+		expect((await helper.call("datadisk.status", {})).slots).toMatchObject([
+			{ slot: "disk1", mounted: true, markerDiskId: DISK_ID },
+		]);
+	});
+
 	it("cannot keep a disk made for other computers, and erases it only when told it holds files", async () => {
 		const { helper, drive, attach } = rig();
 		const usb = await drive("/dev/sdc");
