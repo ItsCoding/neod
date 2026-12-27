@@ -34,6 +34,9 @@ const Storage = lazyRouteComponent(
 	"StoragePage",
 );
 const Facts = lazyRouteComponent(() => import("./FactsPage"), "FactsPage");
+const Topics = lazyRouteComponent(() => import("./TopicsPage"), "TopicsPage");
+const Topic = lazyRouteComponent(() => import("./TopicPage"), "TopicPage");
+const Sort = lazyRouteComponent(() => import("./SortPage"), "SortPage");
 const Fact = lazyRouteComponent(() => import("./FactPage"), "FactPage");
 const Writing = lazyRouteComponent(
 	() => import("./WritingPage"),
@@ -66,6 +69,16 @@ const page = (
 // Memory: one window. The address holds ids and row numbers only, never what was typed or what a conversation says.
 export const memoryPages: AnyPageDef[] = [
 	page("/memory", "Search", () => <Search />),
+	page("/memory/topics", "Topics", () => <Topics />),
+	page("/memory/sort", "Sort in", () => <Sort />, "/memory/facts"),
+	definePage({
+		path: "/memory/topics/$id",
+		app: "memory",
+		windowKey: () => "memory",
+		title: () => "Topic",
+		parent: () => "/memory/topics",
+		render: ({ params }) => <Topic id={params.id} />,
+	}),
 	page("/memory/timeline", "Timeline", () => <Timeline />),
 	page("/memory/usage", "Usage", () => <Usage />),
 	definePage({

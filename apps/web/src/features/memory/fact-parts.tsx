@@ -28,6 +28,8 @@ export function FactTags({ fact }: { fact: FactRow }) {
 			) : fact.state === "wrong" ? (
 				<Badge kind="error">Wrong</Badge>
 			) : null}
+			{fact.said ? <Badge kind="outline">Said {fact.said} times</Badge> : null}
+			{fact.faded ? <Badge kind="neutral">Faded</Badge> : null}
 			{fact.pinned ? (
 				<Badge kind="outline" icon="pin">
 					Pinned

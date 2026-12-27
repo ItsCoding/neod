@@ -7,6 +7,7 @@ import { errorText, neoCode } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { CorrectDialog, DeleteFactDialog, ReplaceDialog } from "./FactDialogs";
+import { ConfirmSameDialog, FactTopics, SameFacts } from "./FactLinks";
 import { useFactChange } from "./fact-actions";
 import { FactTags } from "./fact-parts";
 import type { FactRow } from "./facts-api";
@@ -216,7 +217,7 @@ function History({ fact, chain }: { fact: FactRow; chain: FactRow[] }) {
 	);
 }
 
-type Open = "correct" | "replace" | "delete";
+type Open = "correct" | "replace" | "delete" | "confirm" | "wrong";
 
 const back = { label: "Facts", href: "/memory/facts" };
 
@@ -261,25 +262,42 @@ export function FactPage({ id }: { id: string }) {
 		fact.project === null
 			? "No project"
 			: (projects?.find((p) => p.id === fact.project)?.name ?? "A project");
-	const ids = { ids: [fact.id] };
-	const markWrong = () =>
-		void run(() => trpcClient.memory.facts.wrong.mutate(ids), {
-			title: "Marked wrong",
-			sub: fact.replaces
-				? "The older fact is current again, but not confirmed. neod won’t learn this one again."
-				: "neod won’t learn it again.",
-		});
+	const markShown = (shown?: string[]) =>
+		void run(
+			() =>
+				trpcClient.memory.facts.wrong.mutate({
+					ids: [fact.id],
+					...(shown ? { shown } : {}),
+				}),
+			{
+				title: "Marked wrong",
+				sub: fact.replaces
+					? "The older fact is current again, but not confirmed. neod won’t learn this one again."
+					: "neod won’t learn it again.",
+			},
+		);
 	const restore = () =>
 		void run(() => trpcClient.memory.facts.restore.mutate({ id: fact.id }), {
 			title: "Current again",
 		});
-	const confirm = () =>
-		void run(() => trpcClient.memory.facts.confirm.mutate({ id: fact.id }), {
-			title: "Saved as yours",
-			sub: fact.contradicts
-				? "The one it spoke against is in the history."
-				: "Claude is told it at the start as yours.",
-		});
+	const same = query.data?.same ?? [];
+	const confirmShown = (shown?: string[]) =>
+		void run(
+			() =>
+				trpcClient.memory.facts.confirm.mutate({
+					id: fact.id,
+					...(shown ? { shown } : {}),
+				}),
+			{
+				title: "Saved as yours",
+				sub: fact.contradicts
+					? "The one it spoke against is in the history."
+					: "Claude is told it at the start as yours.",
+			},
+		);
+	// said in other words too: every wording is shown first
+	const confirm = () => (same.length > 0 ? setOpen("confirm") : confirmShown());
+	const markWrong = () => (same.length > 0 ? setOpen("wrong") : markShown());
 	// what nobody confirmed: the sentence above the buttons asks for this; a doubted one has it in its banner
 	const unconfirmed =
 		fact.state === "current" &&
@@ -347,6 +365,18 @@ export function FactPage({ id }: { id: string }) {
 					{fact.title ? null : <p className="mm-p">{levelWhy(fact)}</p>}
 					<p className="mm-p">{tellLine(fact)}</p>
 					<div className="row g8 wrap-f mt16">
+						{fact.faded
+							? action(
+									"Bring back",
+									() =>
+										void run(
+											() =>
+												trpcClient.memory.facts.keep.mutate({ id: fact.id }),
+											{ title: "Back", sub: "It does not fade again." },
+										),
+									{ variant: "primary" },
+								)
+							: null}
 						{fact.state === "wrong" ? (
 							action("It is not wrong", restore, { variant: "primary" })
 						) : fact.state === "replaced" ? (
@@ -404,7 +434,9 @@ export function FactPage({ id }: { id: string }) {
 				</div>
 			</section>
 			<div className="stack-16">
-				<Card title="Where it comes from">
+				<FactTopics fact={fact} />
+				<SameFacts fact={fact} same={same} />
+				<Card title={same.length > 0 ? "This one" : "Where it comes from"}>
 					<Source fact={fact} names={names} />
 				</Card>
 				<Card title="History">
@@ -432,9 +464,23 @@ export function FactPage({ id }: { id: string }) {
 					}}
 				/>
 			) : null}
+			{open === "confirm" || open === "wrong" ? (
+				<ConfirmSameDialog
+					fact={fact}
+					same={same}
+					wrong={open === "wrong"}
+					onClose={() => setOpen(undefined)}
+					onConfirm={(shown) => {
+						setOpen(undefined);
+						if (open === "wrong") markShown(shown);
+						else confirmShown(shown);
+					}}
+				/>
+			) : null}
 			{open === "delete" ? (
 				<DeleteFactDialog
 					fact={fact}
+					same={same}
 					onClose={() => setOpen(undefined)}
 					onDone={() => {
 						setOpen(undefined);

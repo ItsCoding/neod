@@ -9,8 +9,8 @@ export type FactsView = {
 	project: string;
 	kind: MemoryFactKind | "";
 	how: HowSure | "";
-	/** "": every state. */
-	state: MemoryFactState | "";
+	/** "": every state; "faded": the current ones that faded. */
+	state: MemoryFactState | "faded" | "";
 	fresh: boolean;
 };
 

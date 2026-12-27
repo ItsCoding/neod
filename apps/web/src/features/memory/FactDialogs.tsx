@@ -7,6 +7,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { SaidWords } from "./FactLinks";
 import type { FactRow } from "./facts-api";
 import { KINDS, looksSecret, SECRET_REFUSED } from "./facts-model";
 import { shownAnswer } from "./model";
@@ -342,10 +343,13 @@ export function ReplaceDialog({
 
 export function DeleteFactDialog({
 	fact,
+	same = [],
 	onClose,
 	onDone,
 }: {
 	fact: FactRow;
+	/** The others that say the same: they go with it, so their words are shown. */
+	same?: FactRow[];
 	onClose: () => void;
 	onDone: () => void;
 }) {
@@ -359,7 +363,11 @@ export function DeleteFactDialog({
 		<Dialog
 			open
 			onOpenChange={(open) => !open && !busy && onClose()}
-			title="Delete this fact?"
+			title={
+				same.length === 0
+					? "Delete this fact?"
+					: `Delete all ${same.length + 1} of these?`
+			}
 			icon="trash"
 			tone="bad"
 			size="sm"
@@ -386,6 +394,14 @@ export function DeleteFactDialog({
 			<p className="mm-p" dir="auto">
 				“{visible(fact.text)}”
 			</p>
+			{same.length > 0 ? (
+				<>
+					<p className="mm-p">
+						It was said {same.length + 1} times. These go with it:
+					</p>
+					<SaidWords facts={same} />
+				</>
+			) : null}
 			<p className="mm-p">
 				It is gone for good: from the list, from search, from what Claude is
 				told and from what the memory tools showed in the Assistant’s chats.
