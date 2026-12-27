@@ -88,9 +88,8 @@ describe("what guests sent into a room", () => {
 
 describe("what came through a link to receive files", () => {
 	const link = async (expiresDays = 30) =>
-		(
-			await h.links.create({ kind: "upload", title: "Photos", expiresDays })
-		).link;
+		(await h.links.create({ kind: "upload", title: "Photos", expiresDays }))
+			.link;
 	const through = (linkId: string) =>
 		h.uploads.ingest(
 			`link:${linkId}`,
@@ -115,9 +114,7 @@ describe("what came through a link to receive files", () => {
 		await h.links.revoke(made.id);
 		await h.rooms.close(id);
 		for (const sent of [byLink, byRoom])
-			expect(dateOf(sent.id)).toBe(
-				h.now.value + DROP_GUEST_KEEP_DAYS * DAY,
-			);
+			expect(dateOf(sent.id)).toBe(h.now.value + DROP_GUEST_KEEP_DAYS * DAY);
 		h.now.value += DROP_GUEST_KEEP_DAYS * DAY - 1;
 		await run();
 		expect([there(byLink.id), there(byRoom.id)]).toEqual([true, true]);
