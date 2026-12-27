@@ -3,25 +3,36 @@
 Drop is a place to hand files, folders, text and pictures between your own devices, and to share them with other people through links
 and rooms.
 
-Drop has four tabs: **History**, **Links**, **Rooms** and **Settings**.
+Drop is one page: the place to put things in, and one list of what you sent and shared. Its settings are behind the gear.
+
+## The list
+
+Every row says who it is for and how far it got: waiting for one of your devices or arrived there, a link that was not opened,
+opened or downloaded, a room and who is in it, a link to send you files and how many came in, and what guests sent. **All**,
+**My devices**, **Links**, **Rooms** and **Received** filter it, and the search looks through names and texts. A link or room that
+no longer works is folded away under **Ended**, where **Remove now** takes it off the list. "Opened, not downloaded" can also be
+a chat app that fetched the link to draw its preview.
+
+What a row offers depends on what it is: **Download** or **Copy**, **Share** (send it to another of your devices), **Keep**,
+**Copy link**, **Open**, **Change**, and **Take back**. Where this network may only look at Drop, only what reads is offered.
 
 ## What Drop does
 
-- **History between your devices.** Files, folders, text and pasted pictures go to neod and stay there until you delete them. Any
-  signed-in device can fetch them later. **Send to** a device puts a prompt on that device right away if it has neod open; a device
-  that is closed sees the item the next time it opens. Text is at most 64 KiB.
+- **Between your devices.** Files, folders, text and pasted pictures go to neod and stay there until you take them back. Any
+  signed-in device can fetch them later. **Share** with a device puts a prompt on that device right away if it has neod open; a
+  device that is closed sees the item the next time it opens. Text is at most 64 KiB.
 - **Share links.** A link anyone can open, without a login. It leads to one file or folder. "Share link" in the Files app first
   makes a frozen copy in Drop, so a link never points at a live path. It needs what downloading the same file needs (Files at
   "view" or "full" on the network you are on) and Drop at "full". A link ends on its own after 1 to 30 days (7 by default). It
   can have a password. A folder is zipped on the fly.
-- **Upload links.** A link for guests to send files to you. The guest sees nothing else, not even what others sent. Each upload link
-  has a size cap. What guests send lands in your History, marked as a guest item.
+- **Upload links** ("Let someone send me files"). A link for guests to send files to you. The guest sees nothing else, not even
+  what others sent. Each upload link has a size cap. What guests send lands in your list, marked as a guest item.
 - **Rooms.** A live room behind a link. You and everyone who opens the link see everything that anybody posts, in real time. A room
   has a title, an expiry (1 to 30 days), an optional password and a size cap. You can close it at any time.
 - **Direct mode** (per room, off by default). When you turn it on, members may send a file straight from one browser to another,
   without neod in between. See "Direct mode" below.
 
-Your own items stay until you delete them. Guest items go away after 7 days unless you press **Keep**. What guests sent into a
+Your own items stay until you take them back. Guest items go away after 7 days unless you press **Keep**. What guests sent into a
 room stays for 7 days after the room is closed or runs out; removing the ended room from your list takes it at once. A guest item
 that an open link hands out, or that is still waiting for one of your devices, stays until then.
 
@@ -43,7 +54,7 @@ neod counts how often it sent the whole file of a link, and when last. It keeps 
 ## The public hostname
 
 **Nothing is public until you publish a hostname.** Until then the public service answers nothing, Caddy sends no request to it,
-and the Links tab says "Publish a Drop hostname first".
+and no link or room can be made ("Set up a public address first").
 
 To publish: open Drop > Settings > Public hostname and choose a name. The default is `drop`, which makes `drop.<your base domain>`
 through the Cloudflare tunnel. You need the base domain (Settings > Names & DNS) and the Cloudflare tunnel set up first. neod asks for
