@@ -44,6 +44,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"memory.move": "Move Memory conversations",
 	"preboot.refresh": "Rebuild the unlock environment",
 	"system-move.erase": "Erase the old system disk",
+	"disk.attach": "Set up a disk",
 	"media.scan": "Media scan",
 	"media.tv-version": "Make TV version",
 	"media.tidy": "Tidy media",

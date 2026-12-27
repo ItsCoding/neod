@@ -1,0 +1,169 @@
+import type { HelperClient } from "@neo/host";
+import {
+	DataDiskAttachResult,
+	DataDiskEraseResult,
+	DataDiskId,
+	DataDiskName,
+	DataFsUuid,
+	DataSlot,
+	DriveDevicePath,
+	DriveDigest,
+	DriveId,
+	NeoError,
+} from "@neo/shared";
+import { z } from "zod";
+import { defineJob, type JobImpl } from "../../jobs/service.js";
+import type { DataDiskStore } from "./store.js";
+
+// The job `disk.attach`: erases a drive when that is asked, then has the helper connect its file system at a place under
+// /srv/disks, and only then writes the disk down. It runs inside neo-server: a restart of neod would cut it off, so neod is
+// not restarted while it runs.
+
+export const DiskAttachParams = z.strictObject({
+	mode: z.enum(["erase", "keep"]),
+	driveId: DriveId,
+	expect: DriveDigest,
+	/** The partition to keep, and its file system id; null for an erase, which makes both. */
+	partition: DriveDevicePath.nullable(),
+	uuid: DataFsUuid.nullable(),
+	/** What the owner was told when they confirmed an erase. */
+	holdsFiles: z.boolean(),
+	slot: DataSlot,
+	diskId: DataDiskId,
+	name: DataDiskName,
+	takeOver: z.boolean(),
+});
+export type DiskAttachParams = z.infer<typeof DiskAttachParams>;
+
+const CHECK = "Checking the disk again";
+const FILES = "Checking your files, nothing is changed";
+const ERASE = "Erasing the disk";
+const FORMAT = "Making it ready for files";
+const PROTECT = "Protecting its place";
+const CONNECT = "Connecting the disk";
+const FOLDER = "Adding neod's folder";
+
+const stepsOf = (mode: DiskAttachParams["mode"]): string[] =>
+	mode === "erase"
+		? [CHECK, ERASE, FORMAT, PROTECT, CONNECT, FOLDER]
+		: [CHECK, FILES, PROTECT, CONNECT, FOLDER];
+
+/** The step of the job for a step the helper says it is at. */
+const HELPER_STEPS: Readonly<Record<string, string>> = {
+	erase: ERASE,
+	format: FORMAT,
+	"check-files": FILES,
+	protect: PROTECT,
+	connect: CONNECT,
+	folder: FOLDER,
+};
+
+export interface DiskAttachJobDeps {
+	helper: HelperClient;
+	store: DataDiskStore;
+	clock: () => number;
+}
+
+export function createDiskAttachJob(
+	deps: DiskAttachJobDeps,
+): JobImpl<DiskAttachParams> {
+	return defineJob({
+		kind: "disk.attach",
+		params: DiskAttachParams,
+		inProcess: true,
+		steps: (p) => stepsOf(p.mode),
+		target: (p) => p.name,
+		async run(ctx) {
+			const p = ctx.params;
+			ctx.uncancellable?.("The disk is being set up. This cannot be stopped.");
+			const steps = stepsOf(p.mode);
+			let at = 0;
+			const move = (label: string) => {
+				const next = steps.indexOf(label);
+				if (next <= at) return;
+				for (; at < next; at += 1) ctx.step(at, "done");
+				ctx.step(at, "running");
+				ctx.progress(null, label);
+			};
+			const onProgress = (progress: unknown) => {
+				const step = (progress as { step?: unknown } | null)?.step;
+				const label = typeof step === "string" ? HELPER_STEPS[step] : undefined;
+				if (label) move(label);
+			};
+			const call = async <T>(
+				op: "datadisk.erase" | "datadisk.attach",
+				args: unknown,
+				schema: z.ZodType<T>,
+			): Promise<T> =>
+				schema.parse(
+					await deps.helper.call(op, args as never, {
+						signal: ctx.signal,
+						onProgress,
+					}),
+				);
+			ctx.step(0, "running");
+			ctx.progress(null, CHECK);
+			let erased = false;
+			try {
+				let target = {
+					driveId: p.driveId,
+					expect: p.expect,
+					partition: p.partition,
+					uuid: p.uuid,
+				};
+				if (p.mode === "erase") {
+					target = await call(
+						"datadisk.erase",
+						{
+							driveId: p.driveId,
+							expect: p.expect,
+							slot: p.slot,
+							holdsFiles: p.holdsFiles,
+							label: "",
+						},
+						DataDiskEraseResult,
+					);
+					erased = true;
+				}
+				const partition = DriveDevicePath.parse(target.partition);
+				const uuid = DataFsUuid.parse(target.uuid);
+				const result = await call(
+					"datadisk.attach",
+					{
+						driveId: target.driveId,
+						expect: target.expect,
+						partition,
+						uuid,
+						slot: p.slot,
+						diskId: p.diskId,
+						takeOver: p.takeOver,
+					},
+					DataDiskAttachResult,
+				);
+				const now = deps.clock();
+				deps.store.add({
+					slot: p.slot,
+					diskId: p.diskId,
+					name: p.name,
+					fsType: result.fsType,
+					fsUuid: uuid,
+					driveId: target.driveId,
+					removable: result.removable,
+					origin: p.mode === "erase" ? "erased" : "kept",
+					createdAt: now,
+					lastMountedAt: now,
+				});
+			} catch (error) {
+				ctx.step(at, "failed");
+				if (erased)
+					ctx.log("The disk is erased. It is not set up yet: try again.");
+				throw error instanceof NeoError
+					? error
+					: new Error("The disk could not be set up");
+			}
+			for (; at < steps.length; at += 1) ctx.step(at, "done");
+			ctx.progress(100, "The disk is ready");
+			return { slot: p.slot };
+		},
+	});
+}

@@ -54,6 +54,8 @@ export const JobKind = z.enum([
 	"disk.scan",
 	"preboot.refresh",
 	"system-move.erase",
+	// setting up a data disk (Disk > Drives): erase or check, then connect
+	"disk.attach",
 	"media.scan",
 	"media.tv-version",
 	"media.tidy",
@@ -123,6 +125,7 @@ export const APPS_OF_JOB: Record<JobKind, readonly [AppId, ...AppId[]]> = {
 	"autoupdate.run": ["settings"],
 	"preboot.refresh": ["settings"],
 	"system-move.erase": ["settings"],
+	"disk.attach": ["settings"],
 	"icloud.sync": ["settings"],
 	"icloud.test": ["settings"],
 	"icloud.folder": ["settings"],
