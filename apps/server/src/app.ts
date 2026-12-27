@@ -201,9 +201,11 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import { dataDiskAttention } from "./disk/data-disks/attention.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
 import type { DataDisks, DiskUse } from "./disk/data-disks/service.js";
 import { createDriveHealth } from "./disk/health/wire.js";
+import { attachDiskNotify } from "./disk/notify.js";
 import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
 import { createDiskUse } from "./diskuse/wiring.js";
@@ -1277,6 +1279,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// A message when storage a stack needs is not ready (the same gate deploys and starts use); the backups ask it too.
 	let stackStorageGate: ((row: StackRow) => Promise<string | null>) | undefined;
 	let stackDiskUse: DiskUse | undefined;
+	let storageWatch: NasWatch | undefined;
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
 		const mounts = new StackMounts({
@@ -1382,6 +1385,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			wanted.clear(row.id);
 			mounts.forget(row.id);
 		});
+		storageWatch = watch;
 		attentionSources.push(() => watch.attention());
 		app.addHook("onReady", async () => watch.start());
 		app.addHook("onClose", async () => watch.stop());
@@ -3841,6 +3845,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	attentionSources.push(() => driveHealth.attention());
 	app.addHook("onReady", async () => driveHealth.start());
 	app.addHook("onClose", async () => driveHealth.stop());
+	// The data disks: one item each, and messages for what Home says of them and of the drives' health.
+	const dataDiskItems = () =>
+		dataDiskAttention(
+			dataDisks?.seenNow() ?? [],
+			storageWatch?.waitingByDisk() ?? new Map(),
+		);
+	attentionSources.push(dataDiskItems);
+	const diskNotify = attachDiskNotify({
+		items: () => [...driveHealth.attention(), ...dataDiskItems()],
+		notify,
+		clock: deps.clock,
+		onError: (what, error) => failed(what)(error),
+	});
+	app.addHook("onClose", async () => diskNotify.detach());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
 	const drop = createDrop({
 		db: deps.db,

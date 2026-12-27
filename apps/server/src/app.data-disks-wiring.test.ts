@@ -291,6 +291,20 @@ describe("data disks in the app", () => {
 
 		t.disk.away = true;
 		await reaches("waiting-disk");
+		// Home has one item for the disk, saying what waits, and none for the stack
+		await vi.waitFor(
+			async () => {
+				const items = (await t.query("attention.list")).json().result.data;
+				const ids = items.map((i: { id: string }) => i.id);
+				expect(ids).toContain("data-disk-missing:disk1");
+				expect(ids.filter((id: string) => id.includes("films"))).toEqual([]);
+				expect(
+					items.find((i: { id: string }) => i.id === "data-disk-missing:disk1")
+						.detail,
+				).toBe("1 app waits for it. Nothing is written elsewhere.");
+			},
+			{ timeout: 40_000, interval: 500 },
+		);
 		expect(
 			messageOf(await deploy("0f0f0f0f-0000-4000-8000-000000000003")),
 		).toBe("The disk Archive is not connected");
