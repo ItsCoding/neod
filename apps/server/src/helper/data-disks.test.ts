@@ -369,6 +369,11 @@ class World {
 	};
 
 	text = (path: string): string | null => {
+		const number = /^\/sys\/class\/block\/([^/]+)\/dev$/.exec(path)?.[1];
+		if (number !== undefined) {
+			const d = this.all().find((x) => x.kname === number);
+			return d ? `${d["maj:min"]}\n` : null;
+		}
 		if (path === DRIVES_FIXED.mountinfo)
 			return "31 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw";
 		if (path === DRIVES_FIXED.swaps) return "Filename\n";
@@ -827,6 +832,7 @@ describe("datadisk.attach", () => {
 		expect(written[1]).toEqual({
 			action: "prepare",
 			root: join(root, "disk1"),
+			device: "8:17",
 			marker: {
 				format: "neod-disk",
 				v: 1,
@@ -915,6 +921,28 @@ describe("datadisk.attach", () => {
 			"-o",
 			"device",
 		]);
+	});
+
+	it("looks for a copy of the disk again right before the unit is written", async () => {
+		const r = rig();
+		r.world.onLsblk = (runs) => {
+			if (runs === 2) r.world.byUuid = ["/dev/sdb1", "/dev/sdd1"];
+		};
+		await refused(r.attach(), "CONFLICT", /same file system id/);
+		nothingMade();
+	});
+
+	it("writes nothing when another drive with that file system id is what got mounted", async () => {
+		const r = rig(
+			system(),
+			photos({ kname: "sdd", serial: "Q" }, { kname: "sdd1" }),
+			photos(),
+		);
+		// The copy shows up too late to be seen as a second one.
+		r.world.byUuid = ["/dev/sdb1"];
+		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
+		nothingMade();
 	});
 
 	it("refuses when something called neod is there, and makes nothing", async () => {
@@ -1139,6 +1167,19 @@ describe("datadisk.start, stop and eject", () => {
 		return r;
 	};
 
+	it("mounts nothing while two disks carry the file system id", async () => {
+		const r = await attached();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		r.world.order = [];
+		r.world.byUuid = ["/dev/sdb1", "/dev/sdd1"];
+		await refused(
+			r.call("datadisk.start", { slot: "disk1" }),
+			"CONFLICT",
+			/same file system id/,
+		);
+		expect(r.world.order).not.toContain("systemctl start");
+	});
+
 	it("guards the empty folder again before it mounts", async () => {
 		const r = await attached();
 		await r.call("datadisk.stop", { slot: "disk1" });
@@ -1331,6 +1372,7 @@ describe("datadisk.folder", () => {
 		expect(r.world.childCalls.at(-1)).toEqual({
 			action: "folder",
 			root: join(root, "disk1"),
+			device: "8:17",
 			folder: "apps",
 			uid: UID,
 			gid: 990,

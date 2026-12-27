@@ -9,6 +9,7 @@ import {
 	opendir,
 	readFile,
 	rmdir,
+	stat,
 	statfs,
 	unlink,
 } from "node:fs/promises";
@@ -46,6 +47,10 @@ const NOT_THE_OWNERS = new Set([
 const Root = z.string().min(1).max(512);
 const Device = z.string().regex(/^\/dev\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const Id = z.number().int().nonnegative();
+/** `major:minor` of a block device. */
+const DeviceNumber = z.string().regex(/^\d{1,5}:\d{1,7}$/);
+/** The host's own mount table. A unit's own shows its writable paths as mounts and the rest of the host as read only. */
+const HOST_MOUNTS = "/proc/1/mountinfo";
 
 export const DiskChildRequest = z.discriminatedUnion("action", [
 	z.strictObject({
@@ -61,6 +66,8 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 	z.strictObject({
 		action: z.literal("prepare"),
 		root: Root,
+		/** The device the helper saw mounted at `root`: nothing is written when what is there now is another. */
+		device: DeviceNumber,
 		marker: DataDiskMarker,
 		takeOver: z.boolean(),
 		/** The group the top folder of an erased disk goes to; null for a disk whose files are kept (nothing is changed there). */
@@ -69,6 +76,7 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 	z.strictObject({
 		action: z.literal("folder"),
 		root: Root,
+		device: DeviceNumber,
 		folder: z.enum(["apps", "drop"]),
 		uid: Id,
 		gid: Id,
@@ -130,10 +138,15 @@ export interface DiskChildDeps {
 	mount: (args: string[]) => Promise<void>;
 	umount: (path: string) => Promise<void>;
 	space: (path: string) => Promise<{ total: number; free: number }>;
-	/** What is mounted at exactly this path: whether anything is, read only, and whether its device is gone. */
-	mountState: (
-		path: string,
-	) => Promise<{ mounted: boolean; readOnly: boolean; stale: boolean }>;
+	/** What the host has mounted at exactly this path: whether anything, which device, read only, and whether that is gone. */
+	mountState: (path: string) => Promise<{
+		mounted: boolean;
+		readOnly: boolean;
+		stale: boolean;
+		device: string | null;
+	}>;
+	/** The device of what this process itself reaches at the path: what it would write to. */
+	statDevice: (path: string) => Promise<string>;
 	/** Where the folder to look through is made (the unit's own /tmp). */
 	tmp: string;
 }
@@ -223,9 +236,11 @@ async function peek(
 	deps: DiskChildDeps,
 ): Promise<DiskLook> {
 	const at = await mkdtemp(join(deps.tmp, "peek-"));
-	// Read only and without replaying the journal: looking must not change a byte of the disk.
+	// Looking must not change a byte of the disk. The loop device mount makes for `ro,loop` is read only itself: on the disk's
+	// own device the kernel would still finish deleting files that were open, also on a read only mount.
 	const options = [
 		"ro",
+		"loop",
 		"nosuid",
 		"nodev",
 		"noexec",
@@ -287,6 +302,20 @@ async function ownFolder(
 	}
 }
 
+/** Whether the disk the helper means is what is at the folder, in the host's table and under the child's own feet. */
+async function isThere(
+	path: string,
+	device: string,
+	deps: DiskChildDeps,
+): Promise<boolean> {
+	const state = await deps.mountState(path);
+	return (
+		state.mounted &&
+		state.device === device &&
+		(await deps.statDevice(path)) === device
+	);
+}
+
 async function prepare(
 	request: Extract<DiskChildRequest, { action: "prepare" }>,
 	deps: DiskChildDeps,
@@ -297,7 +326,8 @@ async function prepare(
 		ok: false,
 		refusal,
 	});
-	if (!(await deps.mountState(root)).mounted) return refuse("not-mounted");
+	if (!(await isThere(root, request.device, deps)))
+		return refuse("not-mounted");
 	// Everything is checked before the first write.
 	const marker = await readMarker(root, rootUid);
 	if (marker.kind === "not-a-file") return refuse("marker-link");
@@ -349,7 +379,7 @@ async function subfolder(
 	request: Extract<DiskChildRequest, { action: "folder" }>,
 	deps: DiskChildDeps,
 ): Promise<DiskChildAnswer> {
-	if (!(await deps.mountState(request.root)).mounted)
+	if (!(await isThere(request.root, request.device, deps)))
 		return { ok: false, refusal: "not-mounted" };
 	const neod = join(request.root, DATA_DISK_FOLDER);
 	const info = await lstatOrNull(neod);
@@ -431,8 +461,15 @@ const program = (file: string, args: string[]): Promise<void> =>
 		);
 	});
 
+/** `st_dev` as `major:minor`, as the kernel packs the two numbers. */
+export function deviceNumber(dev: bigint): string {
+	const major = ((dev >> 8n) & 0xfffn) | ((dev >> 32n) & ~0xfffn);
+	const minor = (dev & 0xffn) | ((dev >> 12n) & ~0xffn);
+	return `${major}:${minor}`;
+}
+
 /**
- * What is mounted at a path, from the text of `/proc/self/mountinfo`: the last line wins. Read only is either the mount's option
+ * What is mounted at a path, from the text of a mount table: the last line wins. Read only is either the mount's option
  * or the file system's own (`errors=remount-ro` sets the second). The paths asked here are the slots', with nothing to unescape.
  */
 export function mountStateAt(
@@ -458,7 +495,9 @@ export function mountStateAt(
 	return found;
 }
 
-const realDeps = (): DiskChildDeps => ({
+export const realDiskChildDeps = (
+	read: (path: string) => Promise<string> = (path) => readFile(path, "utf8"),
+): DiskChildDeps => ({
 	rootUid: 0,
 	setOwner: async (handle, _path, uid, gid, mode) => {
 		await handle.chown(uid, gid);
@@ -475,23 +514,24 @@ const realDeps = (): DiskChildDeps => ({
 		};
 	},
 	mountState: async (path) => {
-		const { device, ...state } = mountStateAt(
-			await readFile("/proc/self/mountinfo", "utf8"),
-			path,
-		);
+		const state = mountStateAt(await read(HOST_MOUNTS), path);
 		// Only a block device can be gone: a network or memory file system has major 0 and no entry here either.
 		const stale =
-			device !== null &&
-			!device.startsWith("0:") &&
-			(await lstatOrNull(`/sys/dev/block/${device}`)) === null;
+			state.device !== null &&
+			!state.device.startsWith("0:") &&
+			(await lstatOrNull(`/sys/dev/block/${state.device}`)) === null;
 		return { ...state, stale };
 	},
+	statDevice: async (path) =>
+		deviceNumber((await stat(path, { bigint: true })).dev),
 	tmp: tmpdir(),
 });
 
 async function main(): Promise<void> {
 	const request = DiskChildRequest.parse(JSON.parse(process.argv[2] ?? ""));
-	process.stdout.write(JSON.stringify(await runDiskChild(request, realDeps())));
+	process.stdout.write(
+		JSON.stringify(await runDiskChild(request, realDiskChildDeps())),
+	);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url))

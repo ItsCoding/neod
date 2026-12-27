@@ -17,7 +17,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	type DiskChildDeps,
 	type DiskChildRequest,
+	deviceNumber,
 	mountStateAt,
+	realDiskChildDeps,
 	runDiskChild,
 } from "./disk-child.js";
 
@@ -41,6 +43,9 @@ let disk = "";
 let outside = "";
 let owners: string[];
 let mounted: boolean;
+/** The device the host's table shows at the folder, and the one the child's own path leads to. */
+let hostDevice: string;
+let ownDevice: string;
 let mounts: string[][];
 
 const deps = (): DiskChildDeps => ({
@@ -64,7 +69,13 @@ const deps = (): DiskChildDeps => ({
 		mkdirSync(target);
 	},
 	space: async () => ({ total: 1000, free: 400 }),
-	mountState: async () => ({ mounted, readOnly: false, stale: false }),
+	mountState: async () => ({
+		mounted,
+		readOnly: false,
+		stale: false,
+		device: hostDevice,
+	}),
+	statDevice: async () => ownDevice,
 	tmp: base,
 });
 
@@ -79,6 +90,8 @@ beforeEach(() => {
 	owners = [];
 	mounts = [];
 	mounted = true;
+	hostDevice = "8:17";
+	ownDevice = "8:17";
 });
 afterEach(() => {
 	rmSync(base, { recursive: true, force: true });
@@ -95,6 +108,7 @@ const prepare = (
 	run({
 		action: "prepare",
 		root: disk,
+		device: "8:17",
 		marker: MARKER,
 		takeOver: false,
 		ownerGid: null,
@@ -125,7 +139,8 @@ describe("looking at a disk", () => {
 			"-t",
 			"ext4",
 			"-o",
-			"ro,nosuid,nodev,noexec,noload,errors=remount-ro",
+			// Through a read only loop device: the kernel finishes deleting open files even on a read only mount.
+			"ro,loop,nosuid,nodev,noexec,noload,errors=remount-ro",
 			"--",
 			"/dev/sdb1",
 		]);
@@ -135,7 +150,9 @@ describe("looking at a disk", () => {
 
 	it("uses norecovery for xfs", async () => {
 		await run({ action: "peek", device: "/dev/sdb1", fsType: "xfs" });
-		expect(mounts[0]?.[3]).toBe("ro,nosuid,nodev,noexec,norecovery,nouuid");
+		expect(mounts[0]?.[3]).toBe(
+			"ro,loop,nosuid,nodev,noexec,norecovery,nouuid",
+		);
 	});
 
 	it("replays an xfs log with a mount nobody else sees, and reads and changes no file itself", async () => {
@@ -247,6 +264,7 @@ describe("preparing a disk", () => {
 			{
 				action: "prepare",
 				root: disk,
+				device: "8:17",
 				marker: MARKER,
 				takeOver: false,
 				ownerGid: null,
@@ -284,6 +302,17 @@ describe("preparing a disk", () => {
 		expect(existsSync(join(outside, "victim"))).toBe(false);
 	});
 
+	it.each([
+		["the host shows another device there", "8:33", "8:17"],
+		["the child's own path leads elsewhere", "8:17", "259:1"],
+	])("writes nothing when %s", async (_, host, own) => {
+		hostDevice = host;
+		ownDevice = own;
+		expect(await prepare()).toEqual({ ok: false, refusal: "not-mounted" });
+		expect(existsSync(join(disk, ".neod-disk"))).toBe(false);
+		expect(owners).toEqual([]);
+	});
+
 	it("writes nothing when nothing is mounted there", async () => {
 		mounted = false;
 		expect(await prepare()).toEqual({ ok: false, refusal: "not-mounted" });
@@ -296,6 +325,7 @@ describe("folders for apps and Drop", () => {
 		run({
 			action: "folder",
 			root: disk,
+			device: "8:17",
 			folder: which,
 			uid: UID,
 			gid: GID,
@@ -342,6 +372,12 @@ describe("folders for apps and Drop", () => {
 });
 
 describe("the mount table", () => {
+	it("packs a device number as the host writes it", () => {
+		expect(deviceNumber(0x811n)).toBe("8:17");
+		// minor 256 and more lives in the higher bits
+		expect(deviceNumber((259n << 8n) | (1n << 20n) | 1n)).toBe("259:257");
+	});
+
 	const line = (options: string, superOptions: string) =>
 		`36 1 8:17 / /srv/disks/disk1 ${options} shared:1 - ext4 /dev/sdb1 ${superOptions}`;
 
@@ -362,6 +398,22 @@ describe("the mount table", () => {
 		expect(mountStateAt(line("rw", "rw"), "/srv/disks/disk2").mounted).toBe(
 			false,
 		);
+	});
+});
+
+describe("the host's mount table", () => {
+	it("is the one read, not the unit's own, where writable paths are mounts and the rest is read only", async () => {
+		const read: string[] = [];
+		const real = realDiskChildDeps(async (path) => {
+			read.push(path);
+			return "36 1 8:17 / /srv/disks/disk1 rw - ext4 /dev/sdb1 rw";
+		});
+		expect(await real.mountState("/srv/disks/disk1")).toMatchObject({
+			mounted: true,
+			readOnly: false,
+			device: "8:17",
+		});
+		expect(read).toEqual(["/proc/1/mountinfo"]);
 	});
 });
 

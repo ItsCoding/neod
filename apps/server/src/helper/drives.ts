@@ -44,6 +44,7 @@ export const DRIVES_FIXED = {
 	mountinfo: "/proc/self/mountinfo",
 	mdstat: "/proc/mdstat",
 	sysBlock: "/sys/block",
+	sysClassBlock: "/sys/class/block",
 } as const;
 
 /** The columns of lsblk, fixed: the parser below reads exactly these. */

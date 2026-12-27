@@ -412,16 +412,41 @@ export function createDataDiskOpsModule(
 			);
 	}
 
-	/** Whether the slot's own path is a mount point of a drive the host still has, and of which file system. */
+	/** Whether the slot's own path is a mount point of a drive the host still has, and of which partition. */
 	async function mountedFrom(
 		scope: string,
 		path: string,
-	): Promise<{ uuid: string | null; drive: Drive } | null> {
+	): Promise<{ uuid: string | null; drive: Drive; partition: string } | null> {
 		const { list } = await kit.readFresh(scope);
 		for (const drive of list.drives)
 			for (const part of drive.partitions)
-				if (part.mountpoints.includes(path)) return { uuid: part.uuid, drive };
+				if (part.mountpoints.includes(path))
+					return { uuid: part.uuid, drive, partition: part.path };
 		return null;
+	}
+
+	/** The device number the kernel gives a partition: what the child must find at the folder before it writes. */
+	async function deviceNumberOf(partition: string): Promise<string> {
+		const kname = partition.slice("/dev/".length);
+		const number = (
+			await text(`${DRIVES_FIXED.sysClassBlock}/${kname}/dev`)
+		).trim();
+		if (!/^\d{1,5}:\d{1,7}$/.test(number))
+			throw new NeoError("UNAVAILABLE", "neod could not look at that drive");
+		return number;
+	}
+
+	/** Refused when a second device carries the file system id: a unit names the id, not the device. */
+	async function requireOneDevice(
+		scope: string,
+		uuid: string,
+		partition?: string,
+	): Promise<void> {
+		const found = await devicesWith(scope, uuid);
+		if (partition === undefined ? found.length > 1 : found.length !== 1)
+			throw new NeoError("CONFLICT", TWINS);
+		if (partition !== undefined && found[0] !== partition)
+			throw new NeoError("CONFLICT", TWINS);
 	}
 
 	/** A mount whose device is gone stays in the mount table and answers only errors: it is let go of. */
@@ -755,9 +780,7 @@ export function createDataDiskOpsModule(
 						"neod can keep disks that were made for Linux",
 					);
 				if (sig?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
-				const twins = await devicesWith(args.driveId, uuid);
-				if (twins.length !== 1 || twins[0] !== partition)
-					throw new NeoError("CONFLICT", TWINS);
+				await requireOneDevice(args.driveId, uuid, partition);
 				if (args.erased && !erasedHere.has(uuid))
 					throw new NeoError(
 						"CONFLICT",
@@ -792,6 +815,8 @@ export function createDataDiskOpsModule(
 
 				// The checks can take long on a large disk: the drive once more.
 				await stillFree();
+				// A copy of the disk may have been plugged in meanwhile.
+				await requireOneDevice(args.driveId, uuid, partition);
 				ctx?.progress?.({ step: "protect" });
 				await requireBare(slot);
 				const path = await emptyFolder(slot);
@@ -810,7 +835,12 @@ export function createDataDiskOpsModule(
 					} catch {
 						throw new NeoError("UNAVAILABLE", notMounted);
 					}
-					if ((await mountedFrom(args.driveId, path))?.uuid !== uuid)
+					const mounted = await mountedFrom(args.driveId, path);
+					if (
+						mounted?.uuid !== uuid ||
+						mounted.drive.id !== args.driveId ||
+						mounted.partition !== partition
+					)
 						throw new NeoError("UNAVAILABLE", notMounted);
 					ctx?.progress?.({ step: "folder" });
 					await writes(
@@ -818,6 +848,7 @@ export function createDataDiskOpsModule(
 						{
 							action: "prepare",
 							root: path,
+							device: await deviceNumberOf(partition),
 							marker: {
 								format: "neod-disk",
 								v: 1,
@@ -854,6 +885,7 @@ export function createDataDiskOpsModule(
 				await requireBare(slot);
 				bare = true;
 			}
+			await requireOneDevice(slot, unit.uuid);
 			if (bare) await guard(slot, await emptyFolder(slot));
 			try {
 				await deps.units.start(dataDiskUnit(slot));
@@ -968,7 +1000,8 @@ export function createDataDiskOpsModule(
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const unit = await requireUnit(args.slot);
 			const path = pathOf(args.slot);
-			if ((await mountedFrom(args.slot, path))?.uuid !== unit.uuid)
+			const mounted = await mountedFrom(args.slot, path);
+			if (mounted?.uuid !== unit.uuid)
 				throw new NeoError("UNAVAILABLE", "The disk is not there");
 			const owner =
 				args.folder === "apps"
@@ -976,7 +1009,13 @@ export function createDataDiskOpsModule(
 					: await neoOwner();
 			await writes(
 				args.slot,
-				{ action: "folder", root: path, folder: args.folder, ...owner },
+				{
+					action: "folder",
+					root: path,
+					device: await deviceNumberOf(mounted.partition),
+					folder: args.folder,
+					...owner,
+				},
 				path,
 			);
 			return { ok: true as const };
