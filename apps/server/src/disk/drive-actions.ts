@@ -12,13 +12,14 @@ import {
 	type DriveUnmountInput,
 	DriveUnmountResult,
 	driveLayoutDigest,
+	erasePhrase,
 	NeoError,
 } from "@neo/shared";
 import { listDrives } from "./drives.js";
 
 // The drive operations of Disk > Drives (milestone D2) as the server runs them. The server decides little: the helper re-reads the
 // drives as root, compares the drive's id and judges the drive again before it touches anything (apps/server/src/helper/drive-ops.ts).
-// What the server adds is the owner's side of a destructive call: the device name typed by hand must be the one of the drive named
+// What the server adds is the owner's side of a destructive call: the phrase typed by hand must be the one of the drive named
 // (checked against a fresh list), and the answer of the helper is checked once more before the page sees it.
 
 type Helper = HostDrivers["helper"];
@@ -28,8 +29,9 @@ export const deviceNameOf = (path: string): string =>
 	path.replace(/^\/dev\//, "");
 
 /**
- * Checks the device name the owner typed against the drive of the id in a fresh list. A name that is not the drive's (a typo, or a
- * drive that took another name since the page looked) is refused before anything is asked of the helper.
+ * Checks the phrase the owner typed (`erasePhrase`: the device name, with `erase ` before it when the drive holds files)
+ * against the drive of the id in a fresh list. Anything else (a typo, or a drive that took another name since the page
+ * looked) is refused before anything is asked of the helper.
  */
 export async function checkTypedName(
 	helper: Helper,
@@ -47,11 +49,12 @@ export async function checkTypedName(
 	// A medium that is not the one the owner looked at is refused here, before a confirmation is spent (the helper checks again).
 	if (driveLayoutDigest(drive) !== expect)
 		throw new NeoError("CONFLICT", DRIVE_CHANGED_MESSAGE);
-	if (typed !== deviceNameOf(drive.path))
-		throw new NeoError(
-			"INVALID",
-			`Type ${deviceNameOf(drive.path)} to confirm.`,
-		);
+	const phrase = erasePhrase(
+		deviceNameOf(drive.path),
+		drive.partitions.some((p) => p.fsType !== null),
+	);
+	if (typed !== phrase)
+		throw new NeoError("INVALID", `Type ${phrase} to confirm.`);
 }
 
 const readable = <T>(

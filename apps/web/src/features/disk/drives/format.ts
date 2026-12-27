@@ -1,4 +1,9 @@
-import type { Drive, DriveBus, DrivePartition } from "@neo/shared";
+import {
+	type Drive,
+	type DriveBus,
+	type DrivePartition,
+	erasePhrase,
+} from "@neo/shared";
 import { formatSize } from "../format";
 
 const BUS: Record<DriveBus, string> = {
@@ -15,6 +20,20 @@ export const busLabel = (bus: DriveBus): string => BUS[bus];
 /** `/dev/sda1` as `sda1`: the table says the device without the folder. */
 export const deviceName = (path: string): string =>
 	path.replace(/^\/dev\//, "");
+
+/** What the owner types before a drive is changed for good, and what the field says about it (`erasePhrase`). */
+export function confirmPhrase(drive: {
+	path: string;
+	partitions: readonly { fsType: string | null }[];
+}): { phrase: string; help: string } {
+	const holdsFiles = drive.partitions.some((p) => p.fsType !== null);
+	return {
+		phrase: erasePhrase(drive.path, holdsFiles),
+		help: holdsFiles
+			? "This drive holds files, so write erase before its name."
+			: "The name of the drive, as it is listed on the card.",
+	};
+}
 
 /** What the card calls a drive: vendor and model when it tells them, else its device. */
 export function driveTitle(drive: Drive): string {
