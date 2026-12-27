@@ -105,7 +105,7 @@ function remove(
 		`umount() {
 			printf '%s\\n' "$*" >> ${base}/umount
 			slot="\${@: -1}"; slot="\${slot##*/}"
-			if [ -f ${base}/mounted-$slot ]; then rm ${base}/mounted-$slot; fi
+			if [ -f ${base}/mounted-$slot ]; then rm ${base}/mounted-$slot; else sed -i '$d' ${base}/under-mounted; fi
 			${write}
 		}`,
 		// A stop unmounts unless the disk is busy: the files leave the folder, as with a real unmount, but are kept aside.
@@ -301,6 +301,19 @@ describe("uninstall and data disks", () => {
 		expect(r.umount).toEqual([`-l -- ${disks}/disk1`]);
 		expect(readdirSync(units)).toEqual([]);
 		expect(r.log).toMatch(/files on the disks stay/);
+	});
+
+	test("lets go of one gone disk after the other", () => {
+		unit("disk1");
+		dropIn();
+		mounted("disk1");
+		writeFileSync(join(base, "disk-gone"), "");
+		const r = remove({
+			devices: [],
+			under: [over(`${disks}/disk1`, "8:98")],
+		});
+		expect(r.umount).toEqual([`-l -- ${disks}/disk1`, `-l -- ${disks}/disk1`]);
+		expect(readdirSync(units)).toEqual([]);
 	});
 
 	test("leaves a mount whose disk it cannot see", () => {

@@ -1730,6 +1730,47 @@ describe("refusals of attach", () => {
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
 	});
 
+	it("looks for something on the slot again right before the unit is written", async () => {
+		const r = rig();
+		r.world.onLsblk = (runs) => {
+			if (runs === 3) r.world.foreignAt.add(join(root, "disk1"));
+		};
+		await refused(r.attach(), "CONFLICT", /Something else is mounted/);
+		expect(r.world.systemctl).toEqual([]);
+		expect(readdirSync(unitDir)).toEqual([]);
+	});
+
+	it("writes nothing when the same partition belongs to another drive once it is mounted", async () => {
+		const r = rig();
+		r.world.onSystemctl = (verb) => {
+			if (verb === "enable") (r.world.lsblk[1] as N).serial = "OTHER";
+		};
+		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
+		nothingMade();
+	});
+
+	it("writes nothing when another partition of the drive is what got mounted", async () => {
+		const second = dev({
+			kname: "sdb2",
+			"maj:min": "8:18",
+			type: "part",
+			size: GIB,
+			partn: 2,
+			start: 4096,
+			fstype: "ext4",
+			uuid: U_PHOTOS,
+		});
+		const disk = photos();
+		// Listed first, so it is the one a mount by the file system id takes.
+		(disk.children as N[]).unshift(second);
+		const r = rig(system(), disk);
+		r.world.byUuid = ["/dev/sdb1"];
+		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
+		nothingMade();
+	});
+
 	it("gives a mount and a stop more time than the unit takes", async () => {
 		const r = rig();
 		await r.attach();
@@ -1800,6 +1841,23 @@ describe("refusals of erase after the table was written", () => {
 			holdsFiles: true,
 			label: "",
 		});
+
+	it("asks for the count of media once more right before the new table", async () => {
+		const r = rig();
+		// Another medium once the last old content is cleared.
+		r.world.onRun = (file) => {
+			if (
+				file === DATA_DISK_BINS.wipefs &&
+				r.world.cmds.at(-1)?.args.at(-1) === "/dev/sdb"
+			)
+				r.world.diskseq = "8";
+		};
+		await refused(erase(r), "CONFLICT", /drive changed/);
+		expect(r.world.wrote).toEqual([
+			DATA_DISK_BINS.wipefs,
+			DATA_DISK_BINS.wipefs,
+		]);
+	});
 
 	it("needs exactly one partition", async () => {
 		const r = rig();
