@@ -10,6 +10,7 @@ import {
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
+import type { HelperClient } from "@neo/host";
 import {
 	escapeUnsafeNameChars,
 	type GatewayRoute,
@@ -121,7 +122,7 @@ import {
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
-const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | signin sign-out-database <file> | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none [--yes] | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
+const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | signin sign-out-database <file> | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none [--yes] | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check | disks list | disks repair | disks forget <disk1..disk8>   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -1104,7 +1105,12 @@ export async function runNeo(
 	env: NodeJS.ProcessEnv,
 	io: CliIo,
 	now: () => number = Date.now,
-	extras: { restoreSelf?: RestoreSelfDeps; wallCheck?: WallCheckCliDeps } = {},
+	extras: {
+		restoreSelf?: RestoreSelfDeps;
+		wallCheck?: WallCheckCliDeps;
+		/** The root helper (`disks`); a test brings its own. */
+		helper?: HelperClient;
+	} = {},
 ): Promise<number> {
 	const [command, sub, ...rest] = argv;
 	if (command === "docker" && sub === "wall-check" && rest.length === 0) {
@@ -1126,6 +1132,39 @@ export async function runNeo(
 			},
 			extras.restoreSelf,
 		);
+	}
+	if (command === "disks") {
+		// loaded here only: the other commands (the power button's among them) start without the helper and the job code
+		const { disksCommand, parseDisks } = await import("./disks.js");
+		const parsed = parseDisks(sub, rest);
+		if (!parsed) {
+			io.err(USAGE);
+			return EXIT.usage;
+		}
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			let helper = extras.helper;
+			if (!helper) {
+				const { createRealHelper } = await import("@neo/host");
+				helper = createRealHelper(
+					env.NEO_HELPER_SOCKET ? { socket: env.NEO_HELPER_SOCKET } : {},
+				);
+			}
+			return await disksCommand(parsed, {
+				db,
+				helper,
+				out: io.out,
+				err: io.err,
+				now,
+				actor: ACTOR,
+			});
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
 	}
 	if (command === "secrets" && sub === "init" && rest.length === 0) {
 		try {

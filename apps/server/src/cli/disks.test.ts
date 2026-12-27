@@ -1,0 +1,146 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMockHelper, type HelperClient } from "@neo/host";
+import { driveLayoutDigest } from "@neo/shared";
+import { afterEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { audit, dataDisk } from "../db/schema.js";
+import { listDrives } from "../disk/drives.js";
+import { type CliIo, runNeo } from "./neo.js";
+
+// `neo disks list|repair|forget`: the data disks from the server's own shell.
+
+const SPARE = "ST4000VN006-3CW104-ZW60A1B2-4000787030016";
+
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+	for (const fn of cleanup.splice(0)) fn();
+});
+
+async function fixture() {
+	const dir = mkdtempSync(join(tmpdir(), "neo-cli-disks-"));
+	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "neo.db");
+	const db = openDb(path);
+	runMigrations(db);
+	cleanup.push(() => db.$client.close());
+	const mock = createMockHelper({ dataStepMs: 0 });
+	const calls: string[] = [];
+	const helper: HelperClient = {
+		...mock,
+		call: ((op: never, args: never, opts: never) => {
+			calls.push(op);
+			return mock.call(op, args, opts);
+		}) as HelperClient["call"],
+	};
+	const out: string[] = [];
+	const err: string[] = [];
+	const io: CliIo = {
+		out: (l) => out.push(l),
+		err: (l) => err.push(l),
+		readPassword: async () => "",
+		readRecoveryCode: async () => "",
+	};
+	const run = async (...argv: string[]) => {
+		out.length = 0;
+		err.length = 0;
+		calls.length = 0;
+		return runNeo(argv, { NEO_DB: path }, io, () => 5, { helper });
+	};
+	/** A disk as the server leaves it: the unit of the helper and the row. */
+	const setUp = async (slot: "disk1" | "disk2", name: string) => {
+		const drive = (await listDrives(mock)).drives.find((d) => d.id === SPARE);
+		if (!drive) throw new Error("no spare drive");
+		const part = drive.partitions[0];
+		await mock.call("datadisk.attach", {
+			driveId: SPARE,
+			expect: driveLayoutDigest(drive),
+			partition: part?.path ?? "",
+			uuid: part?.uuid ?? "",
+			slot,
+			diskId: "a".repeat(32),
+			takeOver: false,
+		});
+		db.insert(dataDisk)
+			.values({
+				slot,
+				name,
+				diskId: "a".repeat(32),
+				fsType: "ext4",
+				fsUuid: part?.uuid ?? "",
+				driveId: SPARE,
+				removable: false,
+				origin: "kept",
+				createdAt: 1,
+			})
+			.run();
+	};
+	const actions = () =>
+		db
+			.select()
+			.from(audit)
+			.all()
+			.map((a) => [a.action, a.target]);
+	return { db, mock, run, setUp, out, err, calls, actions };
+}
+
+describe("neo disks", () => {
+	test("list: nothing, then each disk with how it is, and no name can draw on the terminal", async () => {
+		const f = await fixture();
+		expect(await f.run("disks", "list")).toBe(0);
+		expect(f.out).toEqual(["No data disks."]);
+		await f.setUp("disk1", "Arch\u001b[2Jive");
+		expect(await f.run("disks", "list")).toBe(0);
+		expect(f.out).toEqual([
+			"disk1\t/srv/disks/disk1\tready\tArch\\u{1b}[2Jive",
+		]);
+	});
+
+	test("repair writes the units that are gone and says which", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		expect(await f.run("disks", "repair")).toBe(0);
+		expect(f.out).toEqual(["Every disk is set up in this system."]);
+		await f.mock.call("datadisk.detach", { slot: "disk1" });
+		expect(await f.run("disks", "repair")).toBe(0);
+		expect(f.out).toEqual(["disk1\tArchive\tset up again"]);
+		expect(f.calls).toContain("datadisk.restore");
+		expect(f.actions()).toEqual([["disk.data.repair", "disk1"]]);
+	});
+
+	test("forget takes the unit and the row away and touches no disk", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		expect(await f.run("disks", "forget", "disk1")).toBe(0);
+		expect(f.out).toEqual([
+			"neod forgot Archive (disk1). The files on it are as they were.",
+		]);
+		expect(f.calls).toEqual(["datadisk.status", "datadisk.detach"]);
+		expect(f.db.select().from(dataDisk).all()).toEqual([]);
+		expect(f.actions()).toEqual([["disk.data.forget", "disk1"]]);
+		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
+	});
+
+	test("a set up that was cut off is listed and can be forgotten", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		f.db.delete(dataDisk).run();
+		await f.run("disks", "list");
+		expect(f.out).toEqual([
+			"disk1\tleft over from a set up that was cut off (sudo neo disks forget disk1)",
+		]);
+		expect(await f.run("disks", "forget", "disk1")).toBe(0);
+		expect(f.out).toEqual(["neod took away what was left at disk1."]);
+	});
+
+	test("a place with nothing in it, and words that are no command", async () => {
+		const f = await fixture();
+		expect(await f.run("disks", "forget", "disk3")).toBe(1);
+		expect(f.err).toEqual(["There is no disk there"]);
+		expect(await f.run("disks", "forget", "../x")).toBe(2);
+		expect(await f.run("disks")).toBe(2);
+		expect(f.calls).toEqual([]);
+	});
+});
