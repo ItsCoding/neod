@@ -94,10 +94,14 @@ test("paste a text, then copy it from the history", async ({
 	await expect(row(page, "pasted from the clipboard").first()).toBeVisible();
 
 	// and the Add text form, the way a phone does it
+	await openDrop(page);
 	const drop = appFrame(page, "drop");
 	await drop.getByRole("button", { name: "Add text" }).click();
-	await drop.getByLabel("Text to add").fill("typed in the form");
-	await drop.getByRole("button", { name: "Add", exact: true }).click();
+	await drop.getByLabel("Text or a link").fill("typed in the form");
+	await drop.getByRole("button", { name: "Continue" }).click();
+	await expect(
+		drop.getByRole("heading", { name: "Who is it for?" }),
+	).toBeVisible();
 	await expect(row(page, "typed in the form").first()).toBeVisible();
 
 	await row(page, "typed in the form")
@@ -144,7 +148,7 @@ test("a folder goes up as one item and comes down as a zip", async ({
 	}
 });
 
-test("Send to puts a toast on the other device", async ({
+test("one of my devices: it shows there, and the card says it arrived", async ({
 	page,
 	browser,
 	baseURL,
@@ -166,14 +170,16 @@ test("Send to puts a toast on the other device", async ({
 
 		const drop = appFrame(page, "drop");
 		await drop.getByRole("button", { name: "Add text" }).click();
-		await drop.getByLabel("Text to add").fill("for the other device");
-		await drop.getByRole("button", { name: "Add", exact: true }).click();
+		await drop.getByLabel("Text or a link").fill("for the other device");
+		await drop.getByRole("button", { name: "Continue" }).click();
+		await drop.getByRole("button", { name: /^One of my devices/ }).click();
+		// "All my devices" first, then the only other one
+		const devices = drop.getByRole("group", { name: "Which device?" });
+		await expect(devices.getByRole("button").first()).toContainText(
+			"All my devices",
+		);
+		await devices.getByRole("button").nth(1).click();
 		const item = row(page, "for the other device").first();
-		await expect(item).toBeVisible();
-
-		await item.getByRole("button", { name: /^Share: / }).click();
-		// the only other device
-		await page.locator(".menu [role=menuitem], .menu button").first().click();
 
 		await expect(
 			second.getByText(/sent you for the other device/),
@@ -184,6 +190,9 @@ test("Send to puts a toast on the other device", async ({
 		// and it is in the list of the other one, and the first device sees that it arrived
 		await expect(row(second, "for the other device").first()).toBeVisible();
 		await expect(item.getByText(/^Arrived on /)).toBeVisible();
+		await expect(
+			drop.getByRole("heading", { name: /^Arrived on / }),
+		).toBeVisible();
 	} finally {
 		await other.close();
 	}

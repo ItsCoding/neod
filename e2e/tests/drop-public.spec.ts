@@ -223,11 +223,9 @@ test("an upload-only link: a guest sends two files, one of several chunks, the o
 	const made = page.getByRole("dialog", { name: "Let someone send me files" });
 	await made.getByLabel("Name").fill("Trip photos");
 	await made.getByRole("button", { name: "Make link" }).click();
-	const created = page.getByRole("dialog", { name: "Link made" });
-	const link = await created
-		.getByRole("textbox", { name: "Link" })
-		.inputValue();
-	await created.getByRole("button", { name: "Done" }).click();
+	// the dialog closes, and the page shows the address
+	await expect(drop.getByText("Ready to receive files")).toBeVisible();
+	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
 	await expect(
 		drop.locator('.dr-row[data-kind="receive"]', { hasText: "Trip photos" }),
 	).toContainText("Nothing received yet");
@@ -340,4 +338,52 @@ test("the public service answers only for its hostname, and for nothing before a
 		req.end();
 	});
 	expect(other).toBe(404);
+});
+
+test("two files put in become one link for someone else, and Take back ends it", async ({
+	page,
+	browser,
+	server,
+}, testInfo) => {
+	await firstRunSetup(page, server);
+	publish(server);
+	await gotoApp(page, "/drop");
+	const drop = appFrame(page, "drop");
+	await drop.getByLabel("Choose files").setInputFiles([
+		{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("first") },
+		{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("second") },
+	]);
+	await expect(
+		drop.getByRole("heading", { name: "Who is it for?" }),
+	).toBeVisible();
+	await drop.getByRole("button", { name: /^Someone else/ }).click();
+	await expect(drop.getByText("Link ready")).toBeVisible();
+	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
+	await expect(drop.getByText("Valid for 7 days, no password.")).toBeVisible();
+	await waitForPublic(server);
+
+	const visitor = await guest(browser, testInfo);
+	await visitor.goto(guestUrl(server, link));
+	await expect(
+		visitor.getByRole("heading", { name: "one.txt and 1 more" }),
+	).toBeVisible();
+	const download = visitor.waitForEvent("download");
+	await visitor.getByRole("link", { name: "Download all (zip)" }).click();
+	const { readFile } = await import("node:fs/promises");
+	const zip = await readFile(await (await download).path());
+	for (const part of ["one.txt", "two.txt", "first", "second"]) {
+		expect(zip.includes(Buffer.from(part)), part).toBe(true);
+	}
+
+	await drop
+		.getByRole("region", { name: "Link ready" })
+		.getByRole("button", { name: "Take back" })
+		.click();
+	await page
+		.getByRole("dialog", { name: "Take back the link?" })
+		.getByRole("button", { name: "Take back", exact: true })
+		.click();
+	await expect(drop.getByRole("button", { name: "Add files" })).toBeVisible();
+	const gone = await visitor.goto(guestUrl(server, link));
+	expect(gone?.status()).toBe(404);
 });
