@@ -35,6 +35,7 @@ import {
 	memoryRun,
 	memoryRunRequest,
 	memoryRunSource,
+	memorySortRun,
 	setting,
 } from "../../db/schema.js";
 import type { NotesStore } from "../../notes/store.js";
@@ -44,7 +45,12 @@ import { acceptCheck, acceptWrite, type WriteSent } from "./accept.js";
 import { BatchError, type Batches, type BatchResult } from "./batches.js";
 import { createFlags, ownParagraphs } from "./check-mine.js";
 import { fit, pagesBudget, worstCaseMicros } from "./cost.js";
-import { type CollectDeps, collectWrite, type WriteInput } from "./input.js";
+import {
+	type CollectDeps,
+	collectWrite,
+	isApart,
+	type WriteInput,
+} from "./input.js";
 import { readBlocks } from "./notes-doc.js";
 import {
 	checkRequest,
@@ -296,10 +302,12 @@ export function createCurator(deps: CuratorDeps): Curator {
 	 * A block the owner took over is words of the project it came from: it goes only while that one may be sent, and every
 	 * computer behind what it was made from may still give that. Where this cannot be told, it stays home.
 	 */
-	const mayBeSent = (from: ReadonlySet<string>) =>
+	const mayBeSent = (from: ReadonlySet<string>, to: string) =>
 		[...from].every((id) => {
 			const project = pages.origin(id);
 			if (project === null || !deps.allowed(project)) return false;
+			// words of a project kept to itself go into its own request only
+			if (project !== to && isApart(db, project)) return false;
 			const rests = pages.restsOn(id);
 			return (
 				rests.length > 0 &&
@@ -321,6 +329,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 
 	const collectDeps = (): CollectDeps => ({
 		allowed: deps.allowed,
+		apart: (project) => isApart(db, project),
 		allowedFrom: deps.allowedFrom,
 		facts,
 		pages,
@@ -418,10 +427,10 @@ export function createCurator(deps: CuratorDeps): Curator {
 	}
 
 	/** The owner's words of a page, up to the limit, numbered from 1. */
-	function mineOf(noteId: string) {
+	function mineOf(noteId: string, to: string) {
 		let left = MINE_CHARS;
 		return ownParagraphs(readBlocks(deps.store, noteId))
-			.filter((own) => mayBeSent(own.from))
+			.filter((own) => mayBeSent(own.from, to))
 			.slice(0, MINE_PARAGRAPHS)
 			.filter((own) => {
 				left -= own.text.length;
@@ -442,9 +451,13 @@ export function createCurator(deps: CuratorDeps): Curator {
 				if (!page || page.goneAt !== null || !section.note(page.noteId))
 					return [];
 				const maker = page.kind === "topic" ? page.madeBy : null;
-				if (maker !== null && maker !== write.project && !deps.allowed(maker))
+				if (
+					maker !== null &&
+					maker !== write.project &&
+					(!deps.allowed(maker) || isApart(db, maker))
+				)
 					return [];
-				const mine = mineOf(page.noteId);
+				const mine = mineOf(page.noteId, write.project);
 				const request = checkRequest(mine, write.input.facts, model);
 				if (mine.length === 0 || request.sent.facts.length === 0) return [];
 				return [
@@ -645,13 +658,19 @@ export function createCurator(deps: CuratorDeps): Curator {
 				.all()
 				.map((row) => row.id),
 		);
-		const known = new Set(
-			db
+		// batches of other runs, and those of sorting in, are none of this one
+		const known = new Set([
+			...db
 				.select({ id: memoryRun.batchId })
 				.from(memoryRun)
 				.all()
 				.map((row) => row.id),
-		);
+			...db
+				.select({ batch: memorySortRun.batch })
+				.from(memorySortRun)
+				.all()
+				.map((row) => row.batch?.id ?? null),
+		]);
 		const late = clock() - run.startedAt > LOOK_MS;
 		const found = (
 			await batches.since(Math.min(run.startedAt, clock()))
@@ -706,6 +725,14 @@ export function createCurator(deps: CuratorDeps): Curator {
 		const numbers = new Map<string, number>();
 		for (const { n, ref, mark } of of("page")) {
 			const page = ref ? pages.page(ref) : null;
+			// kept to itself since the request was made: its words go onto no page another made, and none go onto its own
+			if (
+				page?.kind === "topic" &&
+				page.madeBy !== project &&
+				(isApart(db, project) ||
+					(page.madeBy !== null && isApart(db, page.madeBy)))
+			)
+				return null;
 			const note = page ? section.note(page.noteId) : null;
 			if (ref) numbers.set(ref, n);
 			sent.pages.push({

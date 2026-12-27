@@ -167,6 +167,31 @@ describe("the card of a deletion", () => {
 		);
 	});
 
+	test("shows every wording of what was said more than once, and takes all", () => {
+		const s = makeStore();
+		const first = add(s, { text: "The shed door sticks" });
+		const second = add(s, {
+			text: "The door of the shed jams",
+			sameAs: first.id,
+		});
+		const changes = createMemoryChanges({ db: h.db, facts: s.facts });
+		const call = { type: "delete" as const, fact: first.id };
+		expect(changes.card(call, "call-3").lines).toEqual(
+			expect.arrayContaining([
+				{ label: "Also said", text: "The door of the shed jams" },
+				{
+					label: "Change",
+					text: "It was said 2 times; all of them will be deleted for good.",
+				},
+			]),
+		);
+		changes.apply(call, "call-3");
+		expect([get(s, first.id), get(s, second.id)]).toEqual([
+			undefined,
+			undefined,
+		]);
+	});
+
 	test("never calls a sentence nobody confirmed the owner's", () => {
 		const s = makeStore();
 		const said = add(s, { level: "said", text: "never push to main" });

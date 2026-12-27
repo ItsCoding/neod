@@ -713,3 +713,60 @@ describe("stopping", () => {
 		expect(JSON.stringify(batches()[1]?.requests)).not.toContain("garden");
 	});
 });
+
+describe("a project kept to itself while its request is out", () => {
+	const shared = (madeBy: string) => {
+		const page = section.page({ kind: "topic", title: "Releases", madeBy });
+		if (!page) throw new Error("no page");
+		return page;
+	};
+	const keep = (id: string) =>
+		h.db
+			.update(memoryProject)
+			.set({ apart: true })
+			.where(eq(memoryProject.id, id))
+			.run();
+
+	test.each([
+		["the writing one", "p1"],
+		["the one whose page it sent", "p2"],
+	])("the answer is left unused: %s is kept", async (_who, kept) => {
+		h.project("p2", "recipe-box");
+		shared("p2");
+		project("p1", "garden-planner", answer([paragraph("Seen.", { page: 1 })]));
+		await curator().runNow();
+		keep(kept);
+		await curator().tick();
+		expect(h.pages.paragraphs({})).toEqual([]);
+		expect(cursor("p1")).toBeUndefined();
+		expect(lastRun().state).toBe("done");
+	});
+
+	test("a page a kept project made is listed for nobody else, also one that wrote on it", async () => {
+		h.project("p2", "recipe-box");
+		const releases = shared("p2");
+		project("p1", "garden-planner", answer([paragraph("Seen.")]));
+		h.paragraph(releases.id, "p1", "A release went out on Monday.", [
+			h.fact("p1", "The release goes out on Monday."),
+		]);
+		keep("p2");
+		await curator().runNow();
+		await curator().tick();
+		expect(JSON.stringify(batches()[0]?.requests)).not.toContain("Releases");
+		expect(cursor("p1")).toBeDefined();
+		expect(texts("p1")).toContain("Seen.");
+		// and the next night there is nothing of it left to pay for again
+		later(DAY);
+		await curator().runNow();
+		await curator().tick();
+		expect(batches()).toHaveLength(1);
+	});
+
+	test("an answer that sent no page of another is written", async () => {
+		project("p1", "garden-planner");
+		await curator().runNow();
+		keep("p1");
+		await curator().tick();
+		expect(texts("p1")).toEqual(["What garden-planner does."]);
+	});
+});

@@ -491,6 +491,8 @@ async function seedThings() {
 			text: "a fact",
 		})
 	).id;
+	await t.change("memory.topics.add", { fact: ids.fact, name: "Gardening" });
+	ids.topic = (await t.read("memory.topics.list")).topics[0].id;
 	await t.change("maintenance.checkAll");
 	await t.change("neoUpdate.check");
 	ids.volume = (await t.read("docker.volumes.list"))[0].name;
@@ -1023,6 +1025,10 @@ const INPUT: Record<string, () => unknown> = {
 	"memory.pages.get": () => ({ page: "any" }),
 	"memory.pages.history": () => ({ page: "any" }),
 	"memory.map": () => ({ kinds: [], old: false }),
+	"memory.topics.get": () => ({ id: ids.topic }),
+	"memory.topics.map": () => ({}),
+	"memory.topics.ofFact": () => ({ id: ids.fact }),
+	"memory.topics.ofProject": project,
 	"memory.conversations.get": () => ({ session: "any" }),
 	"memory.search": () => ({ q: "password" }),
 	"metrics.history": () => ({ range: "1h" }),
@@ -1377,6 +1383,7 @@ const NOT_CHECKED_BECAUSE: Record<string, readonly string[]> = {
 		"memory.conversations.get",
 		"memory.projects.get",
 		"memory.projects.sessions",
+		"memory.topics.ofProject",
 	],
 	"needs a run of an update": [
 		"autoUpdate.run",

@@ -91,9 +91,11 @@ export {
 	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
+export * from "./memory-sort.js";
 export * from "./memory-timeline.js";
 export * from "./memory-told.js";
 export * from "./memory-tools.js";
+export * from "./memory-topics.js";
 export { blankAssignments } from "./memory-values.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";

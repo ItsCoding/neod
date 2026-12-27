@@ -8,7 +8,7 @@ import {
 	NeoError,
 	type Passage,
 } from "@neo/shared";
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray, ne, or } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
@@ -17,13 +17,14 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
+import { apartUnknown } from "./apart-list.js";
 import { CHAT_DOCS, docId, FACT_DOCS, notesDocs, PAGE_DOCS } from "./docs.js";
 import { factDevice } from "./facts/store.js";
 import { type IndexClient, IndexDown } from "./index/client.js";
 import { passageOf } from "./index/join.js";
 import type { Hit } from "./index/store.js";
 import { wordsForSearch } from "./index/words.js";
-import { saidByComputer } from "./installation.js";
+import { answerInForce, saidByComputer } from "./installation.js";
 import type { Projects } from "./projects.js";
 
 // A search of the stored conversations. The index ranks pieces; who may see them, what still exists and what a result says
@@ -134,22 +135,64 @@ export function shownName(
 		: project.name;
 }
 
+/** Whether this computer works in the project: an answer of Yes or "Only facts" of its own that is in force. */
+function worksIn(db: Db, project: string, device: string): boolean {
+	return db
+		.select({ answer: memoryAnswer.answer })
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.projectId, project),
+				eq(memoryAnswer.deviceId, device),
+			),
+		)
+		.all()
+		.some(({ answer }) => {
+			const now = answerInForce(db, project, device, answer);
+			return now === "yes" || now === "facts";
+		});
+}
+
+/**
+ * Whose topic names a scope may be told: of a project it sees as a whole. A name can come from any fact of its project,
+ * so one of which only the computer's own facts show does not count.
+ */
+export const topicSight = (scope: SearchScope): string[] | null =>
+	scope.projects === null
+		? null
+		: scope.projects.filter((id) => !scope.own?.projects.includes(id));
+
 /**
  * What a computer may search: what it sends and what it was given, and nothing that is closed to all computers. Of a
  * project that others are in and it was not given, it sees only what it sent: that it sends to it says nothing, since
- * anyone with a connected computer can claim a repository's address.
+ * anyone with a connected computer can claim a repository's address. A project kept to itself is seen only by a session
+ * that runs in it: `from`, the project the asking session is in, where the computer says one.
  */
 export function deviceScope(
 	db: Db,
 	projects: Pick<Projects, "visible">,
 	deviceId: string,
+	from?: string,
 ): SearchScope {
+	// the switches cannot be read: every project counts as kept to itself
+	const unknown = apartUnknown(db);
 	const closed = new Set(
 		db
-			.select({ id: memoryProject.id })
+			.select({
+				id: memoryProject.id,
+				blocked: memoryProject.blocked,
+				apart: memoryProject.apart,
+			})
 			.from(memoryProject)
-			.where(eq(memoryProject.blocked, true))
+			.where(
+				unknown
+					? undefined
+					: or(eq(memoryProject.blocked, true), eq(memoryProject.apart, true)),
+			)
 			.all()
+			.filter(
+				(p) => p.blocked || !(p.id === from && worksIn(db, p.id, deviceId)),
+			)
 			.map((p) => p.id),
 	);
 	const visible = projects.visible(deviceId).filter((id) => !closed.has(id));

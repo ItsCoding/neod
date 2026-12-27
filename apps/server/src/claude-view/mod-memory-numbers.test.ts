@@ -21,6 +21,8 @@ describe("a note read by its short number", () => {
 		expect(sentArguments(s.neod)).toEqual({
 			address: "#12",
 			project: expect.any(String),
+			// the project the session is in, from which one that is kept to itself is seen
+			from_project: expect.any(String),
 		});
 	});
 
@@ -30,8 +32,12 @@ describe("a note read by its short number", () => {
 		expect(sentArguments(s.neod)).toEqual({
 			address: "#12",
 			project: "p-shed",
+			from_project: expect.any(String),
 		});
 		await s.claude.tool("memory_read", { address: "note:abc" });
-		expect(sentArguments(s.neod)).toEqual({ address: "note:abc" });
+		expect(sentArguments(s.neod)).toEqual({
+			address: "note:abc",
+			from_project: expect.any(String),
+		});
 	});
 });

@@ -90,6 +90,8 @@ describe("the embedded bundle", () => {
 				"b5fd25bba411ba87805729215bee60b66a99720699f748f6e94d7b4efa9718da",
 			"1.17.0":
 				"9cbb3a9e4ceeb0a3b33503b0dc156305d9f13e792a134adada0f7b983409d93c",
+			"1.18.0":
+				"5514c38cd4f2263c2ea31a9a1b039a9cfa57e63f234a7c4784f325748da29a73",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -204,8 +206,8 @@ describe("the embedded bundle", () => {
 		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
-	it("is version 1.17.0 and carries the mod from its one source, the hooks beside the module", () => {
-		expect(BUNDLE.version).toBe("1.17.0");
+	it("is version 1.18.0 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.18.0");
 		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
 		expect(mod?.content).toBe(
 			readFileSync(

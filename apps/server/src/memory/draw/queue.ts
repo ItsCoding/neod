@@ -22,6 +22,7 @@ import {
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
+import type { Topics } from "../facts/topics.js";
 import type { ImportedDraw, ImportedGroup } from "../import/drawn.js";
 import { answersFor, saidByComputer } from "../installation.js";
 import { mayWriteFrom } from "../pages/input.js";
@@ -59,6 +60,8 @@ const PAUSE_MS = 60 * 60_000;
 /** How often a model that the account's data retention refuses is asked again: it cannot change by itself. */
 const REFUSED_MS = 24 * 60 * 60_000;
 const KNOWN_MAX = 60;
+/** Of what is new, what the closest known facts are looked for with: its end. */
+const NEAR_CHARS = 1000;
 /** What an answer is guessed to be for an estimate, in tokens. */
 const GUESSED_OUTPUT = 1000;
 /** Kept free in a call of imported notes, for what stands around the rows. */
@@ -170,6 +173,14 @@ export interface DrawQueueDeps {
 	running?: Pick<RunningNotes, "add" | "ofSession">;
 	/** The notes imported from claude-mem; without it none are drawn from. */
 	imported?: ImportedDraw;
+	/** Topics drawn facts are put on; without it none are named. */
+	topics?: Pick<Topics, "names" | "assign">;
+	/** The projects the computer that wrote rows of a project may see: whose topic names its call may hold. */
+	sight?: (device: string, project: string | null) => string[];
+	/** The projects that may be sent at all: whose topic names a chat's call may hold. */
+	sendable?: () => string[];
+	/** The facts of a project closest to some words; without it the newest alone are known. */
+	closest?: (project: string, words: string) => Promise<string[]>;
 	/** False while what was deleted may not be applied: nothing is sent then. */
 	open?: () => boolean;
 	/** What was noted as deleted, whether or not its rows are gone yet. */
@@ -202,7 +213,7 @@ const columns = {
 
 type Known = (KnownFact & { id: string })[];
 /** `known`: the list a run's calls are put together from; `now`: the same list as it reads at this moment. */
-type Listed = { known: Known; now: () => Known };
+type Listed = { known: Known; now: () => Known; topics: () => string[] };
 /**
  * What the model made of a session's calls; `stop`: no call can be made now; `dear`: not this session's; `skip`: what was
  * decided meanwhile says this one is not sent.
@@ -278,7 +289,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
 	// session could have the model repeat what others sent.
-	const knownOf = (project: string | null, device?: string): Known => {
+	const knownOf = (
+		project: string | null,
+		device?: string,
+		near: readonly string[] = [],
+	): Known => {
 		const given =
 			device === undefined ||
 			project === null ||
@@ -293,7 +308,24 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					),
 				)
 				.get() !== undefined;
-		return sendable(project, given ? undefined : device).map((fact, i) => ({
+		const own = given ? undefined : device;
+		// half the places are for the facts closest to what is new, the rest for the newest
+		const close = near
+			.flatMap((id) => {
+				const fact = facts.get(id)?.fact;
+				return fact &&
+					fact.state === "current" &&
+					fact.project === project &&
+					(own === undefined || factDevice(fact) === own) &&
+					goes(project, fact)
+					? [fact]
+					: [];
+			})
+			.slice(0, KNOWN_MAX / 2);
+		const newest = sendable(project, own)
+			.filter((fact) => !close.some((other) => other.id === fact.id))
+			.slice(0, KNOWN_MAX - close.length);
+		return [...newest, ...close].map((fact, i) => ({
 			id: fact.id,
 			n: i + 1,
 			kind: fact.kind,
@@ -302,10 +334,40 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	};
 
 	/** The facts that go along as already known: as listed for this run, and as they read now. */
-	const listedFor = (project: string | null, device?: string): Listed => {
-		const now = () => knownOf(project, device);
-		return { known: now(), now };
+	const listedFor = (
+		project: string | null,
+		device?: string,
+		near?: readonly string[],
+	): Listed => {
+		const now = () => knownOf(project, device, near);
+		// what the computer that wrote the rows may be told, and nothing where that cannot be said
+		const topics = () => {
+			// a chat of the Assistant has no computer: it goes by what may be sent
+			const sight =
+				device === undefined
+					? deps.sendable?.()
+					: deps.sight?.(device, project);
+			return sight === undefined
+				? []
+				: (deps.topics?.names(project, sight) ?? []);
+		};
+		return { known: now(), now, topics };
 	};
+
+	/** The facts of the project that are closest to what somebody typed or did in these rows. */
+	async function nearest(project: string, rows: MemoryViewRow[]) {
+		const typed = rows.filter((row) => row.kind === "message");
+		const words = (typed.length > 0 ? typed : rows)
+			.map((row) => row.text)
+			.join("\n")
+			.slice(-NEAR_CHARS);
+		try {
+			return (await deps.closest?.(project, words)) ?? [];
+		} catch {
+			// no search, no help: the newest alone
+			return [];
+		}
+	}
 
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
 		drawCalls(
@@ -372,10 +434,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const draw = async (built: DrawCall) => {
 			for (;;) {
 				forget();
+				const topics = listed.topics();
 				const call = {
 					...built,
 					rows: built.rows.filter((row) => rowStays(row.number)),
 					known: standing(built.known),
+					...(topics.length > 0 && { topics }),
 					// each call takes in the summary of the one before
 					...(built.notes && { notes: { summary: soFar } }),
 				};
@@ -495,18 +559,30 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		source: (number: number) => MemoryFactSource,
 	) {
 		for (const fact of found)
-			facts.add({
-				project,
-				kind: fact.kind,
-				text: fact.text,
-				quote: fact.quote,
-				title: fact.title,
-				level: fact.level,
-				origin: "session",
-				source: source(fact.row),
-				happenedAt: rows.find((r) => r.number === fact.row)?.at ?? clock(),
-				replaces: fact.replaces === null ? null : known[fact.replaces - 1]?.id,
-			});
+			onTopics(
+				facts.add({
+					project,
+					kind: fact.kind,
+					text: fact.text,
+					quote: fact.quote,
+					title: fact.title,
+					level: fact.level,
+					origin: "session",
+					source: source(fact.row),
+					happenedAt: rows.find((r) => r.number === fact.row)?.at ?? clock(),
+					replaces:
+						fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+					sameAs: fact.same ? known[fact.same - 1]?.id : null,
+					lasting: fact.lasting,
+				}),
+				fact,
+			);
+	}
+
+	/** Puts what was taken in on the topics the model named for it. */
+	function onTopics(added: ReturnType<Facts["add"]>, drawn: Accepted) {
+		if (added.fact && drawn.topics)
+			deps.topics?.assign(added.fact.id, drawn.topics, "neod");
 	}
 
 	/** Counts a failure; returns when to try again, null when the session is set aside. */
@@ -625,7 +701,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const listed = listedFor(s.projectId, s.deviceId);
+		const listed = listedFor(
+			s.projectId,
+			s.deviceId,
+			await nearest(s.projectId, rows),
+		);
 		const { known } = listed;
 		const noting = noted(s);
 		const summaryId = deps.running?.ofSession(s.id).summary?.id;
@@ -768,7 +848,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const listed = listedFor(p.projectId, p.deviceId);
+		const listed = listedFor(
+			p.projectId,
+			p.deviceId,
+			await nearest(p.projectId, rows),
+		);
 		const { known } = listed;
 		const asked = await ask(
 			callsOf(rows, known, p.interactive),
@@ -867,19 +951,23 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				for (const fact of asked.found) {
 					const row = rows.find((r) => r.number === fact.row);
 					if (!row) continue;
-					facts.add({
-						project: null,
-						kind: fact.kind,
-						text: fact.text,
-						quote: fact.quote,
-						title: fact.title,
-						level: fact.level,
-						origin: "chat",
-						source: { type: "chat", chat: c.id, message: row.uuid },
-						happenedAt: row.at,
-						replaces:
-							fact.replaces === null ? null : known[fact.replaces - 1]?.id,
-					});
+					onTopics(
+						facts.add({
+							project: null,
+							kind: fact.kind,
+							text: fact.text,
+							quote: fact.quote,
+							title: fact.title,
+							level: fact.level,
+							origin: "chat",
+							source: { type: "chat", chat: c.id, message: row.uuid },
+							happenedAt: row.at,
+							replaces:
+								fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+							lasting: fact.lasting,
+						}),
+						fact,
+					);
 				}
 				markChat(c.id, { uptoAt: c.updatedAt, attempts: 0, nextAt: null });
 			});
@@ -974,7 +1062,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 						origin: "import",
 						source: { type: "none", device: group.deviceId },
 						happenedAt: from.at,
+						sameAs: fact.same ? known[fact.same - 1]?.id : null,
+						lasting: fact.lasting,
 					});
+					onTopics(added, fact);
 					// old notes take no fact's place; one that was there already does not go with the note
 					if (added.outcome !== "known" && added.fact)
 						imported.link(added.fact.id, from.id);

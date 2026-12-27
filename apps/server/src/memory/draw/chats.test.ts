@@ -46,7 +46,10 @@ const quoting = (call: DrawCall): DrawnFact[] =>
 		replaces: null,
 	}));
 
-function setup(settings: { chats?: boolean } = {}) {
+function setup(
+	settings: { chats?: boolean } = {},
+	extra: Partial<Parameters<typeof createDrawQueue>[0]> = {},
+) {
 	const chats = createStore(h.db, h.clock);
 	const facts = createFacts({
 		db: h.db,
@@ -78,6 +81,7 @@ function setup(settings: { chats?: boolean } = {}) {
 		facts,
 		model,
 		clock: h.clock,
+		...extra,
 	});
 	writeDrawSettings(
 		h.db,
@@ -147,6 +151,26 @@ describe("what of a chat goes into a call", () => {
 		const sent = JSON.stringify(s.calls);
 		for (const mark of Object.values(MARKS)) expect(sent).not.toContain(mark);
 		expect(s.calls[0]?.rows.map((r) => r.who)).toEqual(["owner", "agent"]);
+	});
+
+	test("is given only the topic names of projects that may be sent", async () => {
+		const asked: (readonly string[] | null)[] = [];
+		const s = setup(
+			{},
+			{
+				sendable: () => ["p1"],
+				topics: {
+					names: (_project, sight) => {
+						asked.push(sight);
+						return [];
+					},
+					assign: () => {},
+				},
+			},
+		);
+		s.chat(say("The shed door sticks"));
+		await s.quiet();
+		expect(asked).toEqual([["p1"]]);
 	});
 
 	test("secrets are taken out", () => {

@@ -10,7 +10,6 @@ import {
 	ListRequest,
 	MEMORY_BODY_MAX,
 	MEMORY_TOLD_MAX,
-	type MemoryFact,
 	type MemoryTimelineSettings,
 	type NoteStatusReply,
 	NoteStatusRequest,
@@ -397,7 +396,8 @@ export function registerMemoryRoute(
 		if (!request.success) return refuse(reply, 400, "invalid");
 		const found = projects.approved(device.id, request.data.localId);
 		if (!found) return reply.send({ text: "" } satisfies SummaryReply);
-		const scope = deviceScope(db, projects, device.id);
+		// the session is in this project: what is kept to itself is told to it
+		const scope = deviceScope(db, projects, device.id, found.id);
 		const { had, brief } = request.data;
 		// what the owner deleted of the notes the computer still holds: of a deleted conversation, all of them
 		const gone = !had
@@ -423,15 +423,15 @@ export function registerMemoryRoute(
 		const project = { id: found.id, name: shownName(scope, found) };
 		const tag = randomBytes(6).toString("hex");
 		const zone = deps.zone?.();
-		const may = (fact: MemoryFact) =>
-			showsFrom(scope, found.id, factDevice(fact), "fact");
+		const may = (from: string | undefined) =>
+			showsFrom(scope, found.id, from, "fact");
 		const { text, lines } = toldFacts(deps.facts, project, tag, may, zone);
 		// what the computer may give again by itself after a compaction, should neod not answer then
 		const { text: own, lines: ownLines } = toldFacts(
 			deps.facts,
 			project,
 			tag,
-			(fact) => factDevice(fact) === device.id && may(fact),
+			(maker) => maker === device.id && may(maker),
 			zone,
 		);
 		const notes = noted
@@ -556,7 +556,7 @@ export function registerMemoryRoute(
 		const hidden =
 			made.fact !== null &&
 			!showsFrom(
-				deviceScope(db, projects, device.id),
+				deviceScope(db, projects, device.id, found.id),
 				found.id,
 				factDevice(made.fact),
 				"fact",

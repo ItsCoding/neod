@@ -48,6 +48,7 @@ import {
 	MemoryReceiving,
 	MemorySearchRequest,
 	MemorySessionPage,
+	MemorySortModel,
 	MemorySpend,
 	MemorySpendRequest,
 	MemoryStorage,
@@ -174,6 +175,17 @@ const projects = router({
 			);
 			audit(ctx, "memory.project.answer", input.project);
 			return { project };
+		}),
+	/** "Keep to itself". Letting it go again shares more, so that asks for the password. */
+	keepApart: panelOnly
+		.input(z.strictObject({ project: MemoryId, apart: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			const memory = memoryOf(ctx);
+			if (!input.apart) consumeConfirmation(ctx);
+			memory.projects.keepApart(input.project, input.apart);
+			audit(ctx, "memory.project.apart", input.project, {
+				apart: input.apart ? "on" : "off",
+			});
 		}),
 	/** "No on all computers", and taking it back. */
 	block: panelOnly
@@ -583,6 +595,7 @@ const FactFilter = z.strictObject({
 	how: z.enum(["said", "seen", "guess"]).optional(),
 	state: MemoryFactState.optional(),
 	doubt: z.boolean().optional(),
+	faded: z.boolean().optional(),
 	since: z.number().int().nonnegative().optional(),
 	session: MemoryId.optional(),
 	cursor: z.string().max(200).optional(),
@@ -590,6 +603,99 @@ const FactFilter = z.strictObject({
 });
 /** Longer than a fact may be, so that the store says what is wrong. */
 const FactText = z.string().max(20_000);
+
+const Topic = z.strictObject({ id: MemoryId });
+/** Longer than a topic's name may be, so that the store says what is wrong. */
+const TopicName = z.string().max(200);
+
+// A topic's name came out of collected text: no audit entry and no logged address holds one.
+const topics = router({
+	list: panelOnly.query(({ ctx }) => memoryOf(ctx).links.list()),
+	get: panelOnly
+		.input(Topic)
+		.query(({ ctx, input }) => memoryOf(ctx).links.get(input.id)),
+	map: panelOnly
+		.input(z.strictObject({ project: MemoryId.optional() }))
+		.query(({ ctx, input }) => memoryOf(ctx).links.map(input.project)),
+	ofProject: panelOnly
+		.input(Project)
+		.query(({ ctx, input }) => memoryOf(ctx).links.ofProject(input.project)),
+	ofFact: panelOnly
+		.input(Fact)
+		.query(({ ctx, input }) => memoryOf(ctx).links.ofFact(input.id)),
+	add: panelOnly
+		.input(z.strictObject({ fact: MemoryId, name: TopicName }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).links.add(input.fact, input.name);
+		}),
+	remove: panelOnly
+		.input(z.strictObject({ fact: MemoryId, topic: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).topics.remove(input.fact, input.topic);
+		}),
+	rename: panelOnly
+		.input(Topic.extend({ name: TopicName }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).topics.rename(input.id, input.name);
+			audit(ctx, "memory.topic.rename", input.id);
+		}),
+	merge: panelOnly
+		.input(Topic.extend({ into: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).topics.merge(input.id, input.into);
+			audit(ctx, "memory.topic.merge", input.id);
+		}),
+	unmerge: panelOnly.input(Topic).mutation(({ ctx, input }) => {
+		memoryOf(ctx).topics.unmerge(input.id);
+		audit(ctx, "memory.topic.unmerge", input.id);
+	}),
+	hide: panelOnly
+		.input(Topic.extend({ hidden: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).topics.hide(input.id, input.hidden);
+			audit(ctx, "memory.topic.hide", input.id);
+		}),
+});
+
+function sortingOf(ctx: Context) {
+	const { sorting } = memoryOf(ctx);
+	if (!sorting)
+		throw new NeoError("UNAVAILABLE", "Sorting in cannot be done here");
+	return sorting;
+}
+
+/** The most the owner was shown it may cost, in micro-dollars. */
+const Cap = z.number().int().positive().max(1_000_000_000);
+
+// What sends to Anthropic asks for the password: starting, and going on.
+const sort = router({
+	view: panelOnly.query(({ ctx }) => memoryOf(ctx).sorting?.view() ?? null),
+	estimate: panelOnly.query(({ ctx }) => sortingOf(ctx).estimate()),
+	start: panelOnly
+		.input(z.strictObject({ model: MemorySortModel, capMicros: Cap }))
+		.mutation(async ({ ctx, input }) => {
+			const sorting = sortingOf(ctx);
+			consumeConfirmation(ctx);
+			await sorting.start(input.model, input.capMicros);
+			audit(ctx, "memory.sort.start", input.model);
+		}),
+	goOn: panelOnly
+		.input(z.strictObject({ capMicros: Cap }))
+		.mutation(async ({ ctx, input }) => {
+			const sorting = sortingOf(ctx);
+			consumeConfirmation(ctx);
+			await sorting.goOn(input.capMicros);
+			audit(ctx, "memory.sort.goon");
+		}),
+	stop: panelOnly.mutation(async ({ ctx }) => {
+		await sortingOf(ctx).stop();
+		audit(ctx, "memory.sort.stop");
+	}),
+	undo: panelOnly.mutation(async ({ ctx }) => {
+		await sortingOf(ctx).undo();
+		audit(ctx, "memory.sort.undo");
+	}),
+});
 
 // A fact's text is in no audit entry and in no address that is logged: the entries name ids.
 const facts = router({
@@ -623,9 +729,14 @@ const facts = router({
 			return fact;
 		}),
 	/** "Not true": what it had replaced is current again. */
-	wrong: panelOnly.input(FactIds).mutation(({ ctx, input }) => {
-		memoryOf(ctx).facts.markWrong(input.ids);
-	}),
+	wrong: panelOnly
+		.input(
+			// `shown`: the other wordings the page showed; unseen ones stay
+			FactIds.extend({ shown: z.array(MemoryId).max(500).optional() }),
+		)
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).facts.markWrong(input.ids, input.shown);
+		}),
 	restore: panelOnly.input(Fact).mutation(({ ctx, input }) => {
 		memoryOf(ctx).facts.restore(input.id);
 	}),
@@ -641,14 +752,32 @@ const facts = router({
 			memoryOf(ctx).facts.pin(input.id, input.on);
 		}),
 	delete: panelOnly.input(FactIds).mutation(({ ctx, input }) => {
-		memoryOf(ctx).facts.delete(input.ids);
-		for (const id of input.ids) audit(ctx, "memory.fact.delete", id);
+		// a fact is shown once however often it was said, so deleting it takes all that say it
+		const ids = memoryOf(ctx).facts.together(input.ids);
+		memoryOf(ctx).facts.delete(ids);
+		for (const id of ids) audit(ctx, "memory.fact.delete", id);
+	}),
+	/** A faded fact is back, and stays. */
+	keep: panelOnly.input(Fact).mutation(({ ctx, input }) => {
+		memoryOf(ctx).facts.keep(input.id);
+	}),
+	/** "Not the same": this one leaves its group, for good. */
+	split: panelOnly.input(Fact).mutation(({ ctx, input }) => {
+		memoryOf(ctx).facts.split(input.id);
 	}),
 	/** "It is true": the owner takes it as theirs. */
-	confirm: panelOnly.input(Fact).mutation(({ ctx, input }) => {
-		memoryOf(ctx).facts.confirm(input.id);
-		audit(ctx, "memory.fact.confirm", input.id);
-	}),
+	confirm: panelOnly
+		.input(
+			z.strictObject({
+				id: MemoryId,
+				/** The other facts that say the same whose words the page showed. */
+				shown: z.array(MemoryId).max(500).optional(),
+			}),
+		)
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).facts.confirm(input.id, input.shown);
+			audit(ctx, "memory.fact.confirm", input.id);
+		}),
 	told: panelOnly
 		.input(Project)
 		.query(({ ctx, input }) => memoryOf(ctx).factsApp.told(input.project)),
@@ -870,6 +999,8 @@ export const memoryRouter = router({
 	github,
 	storage,
 	facts,
+	topics,
+	sort,
 	draw,
 	imports,
 	// pages, their writing and the map

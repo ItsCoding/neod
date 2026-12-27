@@ -34,7 +34,7 @@ import type { RunningNotes } from "../running/store.js";
 import { givenBy, type SearchScope, showsFrom } from "../search.js";
 import { startForm, toldAfter, toldFacts } from "../summary.js";
 import { heldBack } from "./permission.js";
-import { type Facts, factDevice } from "./store.js";
+import type { FactFilter, Facts } from "./store.js";
 
 // What the screens of the panel ask about facts and drawing. It adds what only the screens need (why the owner should look
 // at a fact, what conversation it comes from) and keeps the rest to the store and the queue.
@@ -59,6 +59,8 @@ export interface AppFactFilter {
 	state?: MemoryFactState;
 	/** Only current facts the owner should look at. */
 	doubt?: boolean;
+	/** True: only the faded ones. */
+	faded?: boolean;
 	since?: number;
 	session?: string;
 	cursor?: string;
@@ -75,6 +77,8 @@ export interface FactDetail {
 	fact: FactRow;
 	/** What it replaced or was replaced by, and what it speaks against. */
 	history: FactRow[];
+	/** The others that say the same, each in its own words. */
+	same: FactRow[];
 }
 
 export interface DrawStatusView {
@@ -178,9 +182,8 @@ export function createFactsApp(deps: FactsAppDeps) {
 			facts,
 			project,
 			tag,
-			(fact) =>
-				factDevice(fact) === newest.device &&
-				showsFrom(scope, project.id, factDevice(fact), "fact"),
+			(maker) =>
+				maker === newest.device && showsFrom(scope, project.id, maker, "fact"),
 			zone,
 		);
 		const text = toldAfter(
@@ -246,37 +249,32 @@ export function createFactsApp(deps: FactsAppDeps) {
 		};
 	}
 
-	/** Every fact of the filter, newest first. */
-	function all(filter: AppFactFilter): MemoryFact[] {
-		if (filter.doubt && filter.state && filter.state !== "current") return [];
+	/** The store's filter for a screen's, what says the same once. Null: there can be nothing. */
+	function filterOf(filter: AppFactFilter): FactFilter | null {
+		if (filter.doubt && filter.state && filter.state !== "current") return null;
 		const scope =
 			filter.project === undefined
 				? { projects: null, everywhere: true }
 				: filter.project === null
 					? { projects: [], everywhere: true }
 					: { projects: [filter.project], everywhere: false };
-		const matches = (fact: MemoryFact) =>
-			(filter.how === undefined ||
-				(filter.how === "said"
-					? memoryFactTold(fact.level)
-					: fact.level === filter.how)) &&
-			(!filter.doubt || doubtOf(fact) !== null);
-		const found: MemoryFact[] = [];
-		let cursor: string | undefined;
-		do {
-			const page = facts.list({
-				...scope,
-				kind: filter.kind,
-				state: filter.doubt ? "current" : filter.state,
-				since: filter.since,
-				session: filter.session,
-				cursor,
-				limit: 200,
-			});
-			found.push(...page.facts.filter(matches));
-			cursor = page.cursor;
-		} while (cursor);
-		return found;
+		return {
+			...scope,
+			kind: filter.kind,
+			state: filter.doubt ? "current" : filter.state,
+			since: filter.since,
+			session: filter.session,
+			// what the owner wrote counts as said
+			levels:
+				filter.how === undefined
+					? undefined
+					: filter.how === "said"
+						? ["said", "owner"]
+						: [filter.how],
+			doubted: filter.doubt || undefined,
+			faded: filter.faded,
+			leading: true,
+		};
 	}
 
 	const lastFactAt = (project: string) =>
@@ -339,23 +337,17 @@ export function createFactsApp(deps: FactsAppDeps) {
 			};
 		},
 		list(filter: AppFactFilter): FactList {
-			const found = all(filter);
-			const limit = filter.limit ?? MEMORY_FACTS_PAGE;
-			const [at = "", after = ""] = (filter.cursor ?? "").split(" ");
-			const rest = after
-				? found.filter(
-						(f) =>
-							f.happenedAt < Number(at) ||
-							(f.happenedAt === Number(at) && f.id < after),
-					)
-				: found;
-			const page = rest.slice(0, limit);
-			const last = page.at(-1);
+			const of = filterOf(filter);
+			if (!of) return { facts: [], total: 0 };
+			const page = facts.list({
+				...of,
+				cursor: filter.cursor,
+				limit: filter.limit ?? MEMORY_FACTS_PAGE,
+			});
 			return {
-				facts: page.map(row),
-				total: found.length,
-				...(rest.length > limit &&
-					last && { cursor: `${last.happenedAt} ${last.id}` }),
+				facts: page.facts.map(row),
+				total: facts.total(of),
+				...(page.cursor && { cursor: page.cursor }),
 			};
 		},
 		get(id: string): FactDetail {
@@ -369,6 +361,14 @@ export function createFactsApp(deps: FactsAppDeps) {
 			return {
 				fact: row(fact),
 				history: [...history, ...(against ? [against] : [])].map(row),
+				same: facts
+					.list({
+						projects: null,
+						everywhere: true,
+						ids: facts.together([id]).filter((other) => other !== id),
+						limit: 200,
+					})
+					.facts.map(row),
 			};
 		},
 		add(input: {
@@ -411,7 +411,7 @@ export function createFactsApp(deps: FactsAppDeps) {
 				facts,
 				found,
 				tag,
-				(fact) => showsFrom(scope, found.id, factDevice(fact), "fact"),
+				(maker) => showsFrom(scope, found.id, maker, "fact"),
 				zone,
 			);
 			// with running notes, one block holds the facts too: for a full Yes, as a session gets it

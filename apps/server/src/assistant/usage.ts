@@ -293,7 +293,7 @@ export interface UsageWarning {
 	limitMicros: number;
 }
 
-export type UsageSource = "chat" | "maintenance" | "memory" | "pages";
+export type UsageSource = "chat" | "maintenance" | "memory" | "pages" | "sort";
 
 /** A call written down before it went: counted at its worst until its answer says what it took. */
 export interface Reserved {
@@ -348,6 +348,15 @@ export interface Usage {
 		usage: TokenUsage,
 		runId: string,
 		unpriced?: number,
+	): { costMicros: number };
+	/**
+	 * Stores the usage row of one request of a batch that sorted in Memory's facts (`source` `sort`) and returns its cost,
+	 * at the batch price. It counts against the run's own cap, not against drawing's limit.
+	 */
+	recordSort(
+		model: string,
+		usage: TokenUsage,
+		runId: string,
 	): { costMicros: number };
 	/** What the month so far (UTC) has cost, over every chat and every source. */
 	monthMicros(): number;
@@ -481,6 +490,9 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 					? batchCostMicros(model, usage)
 					: unpriced;
 			return alone("pages", model, usage, cost, runId);
+		},
+		recordSort(model, usage, runId) {
+			return alone("sort", model, usage, batchCostMicros(model, usage), runId);
 		},
 		sourceMonthMicros,
 		record(chatId, model, usage, runId = null) {

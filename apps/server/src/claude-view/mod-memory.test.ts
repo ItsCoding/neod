@@ -2562,6 +2562,7 @@ describe("memory inside a session", () => {
 			from: "2026-12-01",
 			to: "2026-12-07",
 			zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+			from_project: expect.any(String),
 		});
 	});
 
@@ -2586,6 +2587,27 @@ describe("memory inside a session", () => {
 			{ type: "hook_additional_context", content: [SUMMARY] },
 		])
 			expect(prepareRow(row("attachment", { attachment }))).toBeNull();
+	});
+
+	it("a model cannot say which project the session runs in", async () => {
+		const pc = setup([...YES_NEW]);
+		const neod = new Neod();
+		const real = neod.fetch.bind(neod);
+		// neod names no project for this folder, so the mod has none to say
+		neod.fetch = async (url, init) => {
+			const answer = await real(url, init);
+			return url.endsWith("/summary")
+				? { status: 200, ok: true, text: '{"text":""}' }
+				: answer;
+		};
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		await claude.tool("memory_search", {
+			query: "hose",
+			from_project: "p-other",
+		});
+		expect(after(neod, "mcp")[0]?.params.arguments).toEqual({ query: "hose" });
 	});
 
 	it("neod away: the prompt goes through unchanged", async () => {
@@ -2733,7 +2755,11 @@ describe("memory inside a session", () => {
 		// the tool call carries the folder's project and no quote
 		expect(after(neod, "mcp")[0].params).toEqual({
 			name: "memory_remember",
-			arguments: { text: "The hose is green", project: "p-garden" },
+			arguments: {
+				text: "The hose is green",
+				project: "p-garden",
+				from_project: "p-garden",
+			},
 		});
 	});
 

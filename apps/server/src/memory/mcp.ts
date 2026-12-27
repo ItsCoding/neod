@@ -9,6 +9,7 @@ import {
 	MEMORY_BODY_MAX,
 	MEMORY_TOOL_NAMES,
 	MEMORY_TOOLS,
+	MemoryId,
 	type MemoryToolName,
 	MemoryZone,
 	NeoError,
@@ -165,8 +166,12 @@ export async function callMemoryTool(
 	try {
 		const parsed = MEMORY_INPUTS[tool].safeParse(args ?? {});
 		if (!parsed.success) return refused("The input does not fit this tool.");
+		// the plugin's, never the model's: the project the session is in, from which a project kept to itself is seen
+		const from = MemoryId.safeParse(
+			(args as { from_project?: unknown } | null)?.from_project,
+		).data;
 		const read: ToolScope = {
-			...deviceScope(db, deps.projects, device),
+			...deviceScope(db, deps.projects, device, from),
 			everywhere: false,
 			device,
 		};

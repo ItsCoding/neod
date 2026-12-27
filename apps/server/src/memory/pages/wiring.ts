@@ -1,6 +1,8 @@
 import type { AttentionItem } from "@neo/shared";
+import { eq, inArray } from "drizzle-orm";
 import type { Usage } from "../../assistant/usage.js";
 import type { Db } from "../../db/open.js";
+import { memoryFact, memoryProject } from "../../db/schema.js";
 import type { NotesEvents, NotesLive } from "../../notes/events.js";
 import type { NotesFilesService } from "../../notes/status.js";
 import type { NotesStore } from "../../notes/store.js";
@@ -75,6 +77,8 @@ export interface MemoryPages {
 	sync(page: string): void;
 	/** Notes what the owner did to neod's paragraphs on a page (`ownerTook`). */
 	observe(page: string): void;
+	/** Takes a project that is kept to itself from the pages it shares. */
+	keptApart(project: string): void;
 	/** Whether there is a key to send with. */
 	keyed(): boolean;
 	attention(): AttentionItem[];
@@ -161,7 +165,42 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 	};
 	const sync = (page: string) =>
 		syncPage({ pages, store: deps.notes.store, editor }, page);
+	/**
+	 * A project was kept to itself: what it wrote on pages that are not its own goes from them, and what others wrote on
+	 * pages it made goes too. The facts behind it all count as changed, so that the next night writes them elsewhere.
+	 */
+	const keptApart = (project: string) => {
+		const elsewhere = pages.paragraphs({}).filter((paragraph) => {
+			const page = pages.page(paragraph.page);
+			return (
+				page?.kind === "topic" &&
+				(page.madeBy === project) !== (paragraph.project === project)
+			);
+		});
+		if (elsewhere.length === 0) return;
+		const facts = elsewhere.flatMap((p) => pages.restsOn(p.id));
+		const changed = pages.apply(
+			elsewhere.map(
+				(p) => ({ type: "drop", paragraph: p.id, version: p.version }) as const,
+			),
+			null,
+		);
+		if (facts.length > 0)
+			db.update(memoryFact)
+				.set({ updatedAt: clock() })
+				.where(inArray(memoryFact.id, facts))
+				.run();
+		for (const page of changed)
+			try {
+				sync(page);
+			} catch (error) {
+				log?.("memory: a page could not be brought in step", {
+					code: (error as Error).name,
+				});
+			}
+	};
 	return {
+		keptApart,
 		pages,
 		section,
 		assist: createPageAssist({
@@ -194,6 +233,13 @@ export function createMemoryPages(deps: MemoryPagesDeps): MemoryPages {
 				.replay()
 				.then(() => {
 					removal.reconcile();
+					// an older neod, run in between, does not know the switch and may have written onto shared pages
+					for (const { id } of db
+						.select({ id: memoryProject.id })
+						.from(memoryProject)
+						.where(eq(memoryProject.apart, true))
+						.all())
+						keptApart(id);
 					curator?.sync();
 				})
 				.catch(failed);

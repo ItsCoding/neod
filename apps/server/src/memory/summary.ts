@@ -15,8 +15,9 @@ import {
 	tellable,
 	toldForm,
 } from "@neo/shared";
+import { onceEach } from "./facts/once.js";
 import { heldBack } from "./facts/permission.js";
-import type { Facts } from "./facts/store.js";
+import type { FactFilter, Facts } from "./facts/store.js";
 import type { RunningNotes } from "./running/store.js";
 
 // What a session of a project is told at its start. Built by code, with no model, in two parts, each in its own fence that
@@ -43,7 +44,7 @@ const SECTIONS: [title: string, kinds: MemoryFactKind[]][] = [
 ];
 
 const line = (fact: MemoryFact, zone: string) =>
-	`- ${dayIn(fact.happenedAt, zone, 0)}${fact.kind === "lesson" ? " (lesson)" : ""} ${fact.text}`;
+	`- ${dayIn(fact.happenedAt, zone, 0)}${fact.kind === "lesson" ? " (lesson)" : ""}${fact.said ? ` (said ${fact.said} times)` : ""} ${fact.text}`;
 
 /** One entry of a part: its lines, and the heading that stands before the first of its group. */
 interface Entry {
@@ -158,37 +159,44 @@ export function toldFacts(
 	facts: Pick<Facts, "list">,
 	project: { id: string; name: string },
 	tag: string,
-	/** Which of the project's facts may be told. */
-	may: (fact: MemoryFact) => boolean = () => true,
+	/** From which computers the project's facts may be told. */
+	may: (device: string | undefined) => boolean = () => true,
 	/** The time zone of the owner's page: a fact's day is named in it. */
 	zone = "UTC",
 ): { text: string; lines: string[] } {
-	const told: MemoryFact[] = [];
-	let cursor: string | undefined;
-	do {
-		const page = facts.list({
-			projects: [project.id],
-			everywhere: false,
-			state: "current",
-			cursor,
-			limit: 200,
-		});
-		told.push(
-			...page.facts.filter(
+	// each section picks its own rows, so that a start opens as many facts as it can tell, however many there are
+	const pick = (filter: Partial<FactFilter>) =>
+		facts
+			.list({
+				projects: [project.id],
+				everywhere: false,
+				state: "current",
+				// what only mattered for a while is found by a search, and not told at a start
+				faded: false,
+				held: false,
+				leading: true,
+				shown: (_project, device) => may(device),
+				limit: PER_SECTION * 3,
+				...filter,
+			})
+			.facts.filter(
 				(fact) =>
-					(fact.level === "owner" || fact.level === "said") &&
 					!heldBack(fact) &&
 					// what nobody confirmed and holds an address or the like is told only when it is asked for
-					(fact.level === "owner" || !onlyWhenAsked(fact.text)) &&
-					may(fact),
-			),
-		);
-		cursor = page.cursor;
-	} while (cursor);
+					(fact.level === "owner" || !onlyWhenAsked(fact.text)),
+			);
+	const told = [
+		...pick({ levels: ["owner"], pinned: true }),
+		...SECTIONS.flatMap(([, kinds]) =>
+			pick({ levels: ["owner"], pinned: false, kinds }),
+		),
+		...pick({ levels: ["said"], pinned: true }),
+		...pick({ levels: ["said"], pinned: false }),
+	];
 
-	// two computers may have said the same: once is enough
+	// what says the same is told once; also the same words that are not joined
 	const once = new Map<string, MemoryFact>();
-	for (const fact of told) {
+	for (const fact of onceEach(told)) {
 		const key = fact.text.toLowerCase();
 		const have = once.get(key);
 		if (

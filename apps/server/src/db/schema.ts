@@ -3104,6 +3104,8 @@ export const memoryProject = sqliteTable(
 		repositoryKey: text("repository_key"),
 		blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
 		createdAt: integer("created_at").notNull(),
+		/** "Keep to itself": nothing of the project reaches another. */
+		apart: integer("apart", { mode: "boolean" }).notNull().default(false),
 	},
 	(table) => [
 		index("memory_project_repository_key_idx").on(table.repositoryKey),
@@ -3326,14 +3328,145 @@ export const memoryFact = sqliteTable(
 		noteId: text("note_id"),
 		createdAt: integer("created_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
+		/**
+		 * The group of facts of a project that say the same, by the id of the one that leads it; null: its own id. The leading
+		 * fact may be gone, and the group stays.
+		 */
+		sameAs: text("same_as"),
+		/** False: only true for a while, so it fades. Null: not judged, so it does not. */
+		lasting: integer("lasting", { mode: "boolean" }),
+		/** Since when the owner keeps it for good. */
+		keptAt: integer("kept_at"),
+		/** The sorting-in run that last judged it. */
+		sortRun: text("sort_run"),
+		/** True: its text or quote reads like a permission. Null: from before this was noted. */
+		held: integer("held", { mode: "boolean" }),
 	},
 	(table) => [
+		index("memory_fact_same_idx").on(table.sameAs),
 		index("memory_fact_project_hash_idx").on(table.projectId, table.hash),
 		index("memory_fact_happened_idx").on(table.happenedAt, table.id),
 		index("memory_fact_session_idx").on(table.sessionId),
 		index("memory_fact_device_idx").on(table.deviceId),
 		index("memory_fact_chat_idx").on(table.chatId),
 		uniqueIndex("memory_fact_note_unique").on(table.noteId),
+	],
+);
+
+/** Two facts the owner said are not the same: never joined again. */
+export const memoryFactApart = sqliteTable(
+	"memory_fact_apart",
+	{
+		a: text("a")
+			.notNull()
+			.references(() => memoryFact.id, { onDelete: "cascade" }),
+		b: text("b")
+			.notNull()
+			.references(() => memoryFact.id, { onDelete: "cascade" }),
+	},
+	(table) => [
+		primaryKey({ columns: [table.a, table.b] }),
+		index("memory_fact_apart_b_idx").on(table.b),
+	],
+);
+
+/** One run that sorts in the facts from before topics: what it may cost, what it cost, what is with Anthropic. */
+export const memorySortRun = sqliteTable("memory_sort_run", {
+	id: text("id").primaryKey(),
+	state: text("state")
+		.$type<"running" | "stopping" | "stopped" | "done" | "failed" | "undoing">()
+		.notNull(),
+	model: text("model").notNull(),
+	capMicros: integer("cap_micros").notNull(),
+	costMicros: integer("cost_micros").notNull().default(0),
+	/** The facts there were to sort when it was started. */
+	total: integer("total").notNull(),
+	/** Of those through: judged, left on this server, and sent without an answer that could be used. */
+	sorted: integer("sorted").notNull().default(0),
+	stayed: integer("stayed").notNull().default(0),
+	unanswered: integer("unanswered").notNull().default(0),
+	/** Counted up with every change; noted outside the database too, so that an older database is told. */
+	seq: integer("seq").notNull().default(0),
+	/** The requests that are with Anthropic, by the ids of their facts alone. */
+	batch: text("batch", { mode: "json" }).$type<SortBatch>(),
+	/** Why it ended without being through, as a code. */
+	reason: text("reason"),
+	createdAt: integer("created_at").notNull(),
+	finishedAt: integer("finished_at"),
+});
+
+export interface SortBatch {
+	/** Null: sent, and no id came back. */
+	id: string | null;
+	/** The most it can cost. */
+	worstMicros: number;
+	/** When it was sent. */
+	at?: number;
+	/** The requests whose answers were taken, and what they cost. */
+	taken?: string[];
+	takenMicros?: number;
+	/** Its answer is not wanted: it is only to be deleted at Anthropic. */
+	drop?: boolean;
+	requests: { id: string; project: string; facts: string[]; known: string[] }[];
+}
+
+/** What a run changed of a fact, to take it back by. */
+export const memorySortChange = sqliteTable(
+	"memory_sort_change",
+	{
+		seq: integer("seq").primaryKey({ autoIncrement: true }),
+		runId: text("run_id")
+			.notNull()
+			.references(() => memorySortRun.id, { onDelete: "cascade" }),
+		factId: text("fact_id").notNull(),
+		field: text("field").notNull(),
+		was: text("was"),
+		now: text("now"),
+	},
+	(table) => [index("memory_sort_change_run_idx").on(table.runId)],
+);
+
+/** A general subject that facts of any project are about. The name is sealed. */
+export const memoryTopic = sqliteTable(
+	"memory_topic",
+	{
+		id: text("id").primaryKey(),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		/** An HMAC of what the name is known again by. */
+		hash: text("hash").notNull(),
+		/** Whose facts first gave the name: a computer that may see it may be told the name. */
+		fromProject: text("from_project"),
+		/** Set: the private topic of a project kept to itself. */
+		ownProject: text("own_project").references(() => memoryProject.id, {
+			onDelete: "cascade",
+		}),
+		ownerNamed: integer("owner_named", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		mergedInto: text("merged_into"),
+		hiddenAt: integer("hidden_at"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [index("memory_topic_hash_idx").on(table.hash)],
+);
+
+export const memoryFactTopic = sqliteTable(
+	"memory_fact_topic",
+	{
+		factId: text("fact_id")
+			.notNull()
+			.references(() => memoryFact.id, { onDelete: "cascade" }),
+		topicId: text("topic_id")
+			.notNull()
+			.references(() => memoryTopic.id, { onDelete: "cascade" }),
+		by: text("by").$type<"neod" | "owner">().notNull(),
+		/** The owner took it away: never added again. */
+		off: integer("off", { mode: "boolean" }).notNull().default(false),
+		sortRun: text("sort_run"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.factId, table.topicId] }),
+		index("memory_fact_topic_topic_idx").on(table.topicId),
 	],
 );
 
