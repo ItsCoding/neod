@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { DropError } from "./errors.js";
-import { normaliseName, normaliseRelPath } from "./names.js";
+import { normaliseName, normaliseRelPath, sanitiseName } from "./names.js";
 
 describe("normaliseName", () => {
 	test.each([
@@ -88,5 +88,15 @@ describe("normaliseRelPath", () => {
 		const ok = Array.from({ length: 32 }, (_, i) => `d${i}`).join("/");
 		expect(normaliseRelPath(ok)).toBe(ok);
 		expect(() => normaliseRelPath(`${ok}/more`)).toThrow(/too deep/);
+	});
+});
+
+describe("characters that turn the reading direction", () => {
+	const [rlo, rlm] = [0x202e, 0x200f].map((c) => String.fromCodePoint(c));
+
+	test("become a mark that is seen, in a name and in a path", () => {
+		expect(normaliseName(`holiday${rlo}gpj.exe`)).toBe("holiday\ufffdgpj.exe");
+		expect(sanitiseName(`a${rlm}.txt`)).toBe("a\ufffd.txt");
+		expect(normaliseRelPath(`x${rlo}/y${rlm}.txt`)).toBe("x\ufffd/y\ufffd.txt");
 	});
 });

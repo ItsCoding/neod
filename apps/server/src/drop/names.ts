@@ -1,3 +1,4 @@
+import { shownName } from "@neo/shared";
 import { DropError } from "./errors.js";
 
 // Names and relative paths of Drop items: what a guest or a device may call a file. Pure functions; every refusal is a
@@ -33,7 +34,7 @@ function prepare(raw: string): string {
 		throw bad("A name must not be empty");
 	if (raw.includes("\\")) throw bad("A name must not contain a backslash");
 	if (raw.startsWith("/")) throw bad("A path must be relative");
-	return raw.normalize("NFC");
+	return shownName(raw.normalize("NFC"));
 }
 
 /** One file or folder name: no slash, none of the refused characters. */
@@ -53,8 +54,7 @@ export function sanitiseName(raw: string): string {
 		String(raw ?? "")
 			.split(/[\\/]/)
 			.pop() ?? "";
-	let name = last
-		.normalize("NFC")
+	let name = shownName(last.normalize("NFC"))
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters have no place in a name
 		.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
 		.replace(/[. ]+$/, "")

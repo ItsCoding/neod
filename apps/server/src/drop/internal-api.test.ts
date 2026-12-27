@@ -4,9 +4,10 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHUNK_MAX_BYTES } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { dropItem } from "../db/schema.js";
+import { dropItem, dropLink } from "../db/schema.js";
 import {
 	createInternalApi,
 	listenDropSocket,
@@ -161,6 +162,36 @@ describe("config and resolve", () => {
 			headers: withGrant(grant),
 		});
 		expect(h.links.get(link.id)?.uses).toBe(before + 1);
+	});
+
+	test("a name stored with a character that turns the reading direction reaches a guest with a mark", async () => {
+		const { item, link, grant } = await downloadLink();
+		const stored = `holiday${String.fromCodePoint(0x202e)}gpj.exe`;
+		h.db
+			.update(dropItem)
+			.set({ name: stored })
+			.where(eq(dropItem.id, item.id))
+			.run();
+		h.db
+			.update(dropLink)
+			.set({ title: stored })
+			.where(eq(dropLink.id, link.id))
+			.run();
+		const res = await app.inject({
+			method: "GET",
+			url: "/link",
+			headers: withGrant(grant),
+		});
+		expect(res.json()).toMatchObject({
+			title: "holiday\ufffdgpj.exe",
+			item: { name: "holiday\ufffdgpj.exe" },
+		});
+		// and on the owner's page
+		expect(h.links.get(link.id)).toMatchObject({
+			title: "holiday\ufffdgpj.exe",
+			itemName: "holiday\ufffdgpj.exe",
+		});
+		expect(h.items.get(item.id)?.name).toBe("holiday\ufffdgpj.exe");
 	});
 
 	test("a link whose file is still uploading says only that, and hands out nothing yet", async () => {

@@ -400,6 +400,19 @@ describe("the room page's direct mode", () => {
 		expect(p.sent.some((m) => m.type === "direct")).toBe(false);
 	});
 
+	it("shows a character that turns the reading direction in an offered name as a mark", () => {
+		const p = page();
+		p.state(MEMBERS);
+		p.signal("m2", {
+			t: "offer",
+			id: "t1",
+			name: `holiday${String.fromCodePoint(0x202e)}gpj.exe`,
+			size: 1,
+			sdp: "v=0 offer",
+		});
+		expect(p.list()).toContain("holiday\ufffdgpj.exe");
+	});
+
 	it("Decline tells the sender; an offer over the limit is declined without asking; a file that arrives short fails", async () => {
 		const p = page();
 		p.state(MEMBERS);

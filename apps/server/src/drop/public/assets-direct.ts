@@ -57,7 +57,10 @@ export const DIRECT_SCRIPT = `"use strict";
     var out = "";
     for (var i = 0; i < name.length; i++) {
       var ch = name.charAt(i);
-      out += (name.charCodeAt(i) < 32 || ch === "/" || ch === BACKSLASH) ? "_" : ch;
+      var code = name.charCodeAt(i);
+      // a character that turns the reading direction is shown as a mark
+      var turns = code === 0x61c || code === 0x200e || code === 0x200f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+      out += turns ? String.fromCharCode(0xfffd) : (code < 32 || ch === "/" || ch === BACKSLASH) ? "_" : ch;
     }
     return out.slice(0, 200) || "file";
   }

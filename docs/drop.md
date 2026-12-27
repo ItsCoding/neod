@@ -64,6 +64,10 @@ asked again. A file taken back while the copy for a link is still being made sto
 - **Direct mode** (per room, off by default). When you turn it on, members may send a file straight from one browser to another,
   without neod in between. See "Direct mode" below.
 
+A character that turns the reading direction in a file name is shown as a mark (a diamond with a question mark), so a name
+cannot read as a different kind of file. A guest who asks for the name a room uses for you (such as "Owner" or "You") is marked
+as a guest.
+
 Your own items stay until you take them back. Guest items go away after 7 days unless you press **Keep**. What guests sent into a
 room stays for 7 days after the room is closed or runs out; removing the ended room from your list takes it at once. A guest item
 that an open link hands out, or that is still waiting for one of your devices, stays until then.

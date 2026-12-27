@@ -12,6 +12,7 @@ import {
 	type RoomEvent,
 	type RoomMember,
 	RoomSignalBody,
+	shownName,
 	TEXT_MAX_BYTES,
 	UploadBeginInput,
 } from "@neo/shared";
@@ -301,10 +302,13 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			expiresAt: link.expiresAt,
 			item: {
 				id: row.id,
-				name: row.name,
+				name: shownName(row.name),
 				kind: row.kind as "file" | "folder" | "image",
 				size: row.size,
-				files: listed?.files ?? [],
+				files: (listed?.files ?? []).map((file) => ({
+					...file,
+					path: shownName(file.path),
+				})),
 				moreFiles: listed ? Math.max(0, listed.total - listed.files.length) : 0,
 			},
 		};

@@ -696,6 +696,16 @@ describe("signalling (direct mode)", () => {
 		);
 	});
 
+	test("a direct transfer's name shows a character that turns the reading direction as a mark", async () => {
+		const r = await directRoom();
+		const direct = h.rooms.announceDirect(r.id, r.anna.id, {
+			to: r.ben.id,
+			name: `holiday${String.fromCodePoint(0x202e)}gpj.exe`,
+			size: 1,
+		});
+		expect(direct.name).toBe("holiday\ufffdgpj.exe");
+	});
+
 	test("a direct transfer is a feed entry with a name and a size and no file", async () => {
 		const r = await directRoom();
 		const before = h.db.select().from(dropItem).all().length;

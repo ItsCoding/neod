@@ -18,6 +18,7 @@ import {
 	RoomLabel,
 	type RoomMember,
 	SIGNAL_MAX_BYTES,
+	shownName,
 } from "@neo/shared";
 import {
 	and,
@@ -942,7 +943,7 @@ export class DropRooms {
 		const direct: RoomDirect = {
 			id: newId(),
 			// Only what a feed line shows: control characters have no place in it.
-			name: input.name.replace(CONTROL, " ").slice(0, 255),
+			name: shownName(input.name.replace(CONTROL, " ").slice(0, 255)),
 			size: input.size,
 			from: fromLabel,
 			to: toLabel,

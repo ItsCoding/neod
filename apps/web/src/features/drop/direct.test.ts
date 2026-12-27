@@ -375,6 +375,7 @@ describe("the owner receives a file directly", () => {
 		engine.handleSignal("m1", offer({ name: "../../etc/pass\u0000wd" }));
 		expect(only(engine).name).toBe(".._.._etc_pass_wd");
 		expect(safeName("a\\b/c")).toBe("a_b_c");
+		expect(safeName(`a${String.fromCodePoint(0x2067)}b`)).toBe("a\ufffdb");
 		engine.decline("t1");
 		expect(signals.at(-1)).toEqual({
 			to: "m1",

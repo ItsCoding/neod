@@ -14,6 +14,13 @@ export const TEXT_MAX_BYTES = 65536;
 /** The most files one folder upload may declare. */
 export const FOLDER_MAX_FILES = 20000;
 
+/**
+ * A name as it is shown: a character that turns the reading direction becomes a mark that is seen, so one kind of file cannot
+ * read as another.
+ */
+export const shownName = (name: string): string =>
+	name.replace(/\p{Bidi_Control}/gu, "\ufffd");
+
 export const DropItemKind = z.enum(["file", "folder", "text", "image"]);
 export type DropItemKind = z.infer<typeof DropItemKind>;
 

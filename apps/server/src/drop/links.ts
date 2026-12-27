@@ -16,6 +16,7 @@ import {
 	LinkExpiryDays,
 	LinkPassword,
 	NeoError,
+	shownName,
 } from "@neo/shared";
 import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { hashPassword, verifyPassword } from "../auth/password.js";
@@ -1092,7 +1093,7 @@ export class DropLinks {
 				),
 			)
 			.all()
-			.map(({ id, title, name }) => ({ id, title: title || name }));
+			.map(({ id, title, name }) => ({ id, title: shownName(title || name) }));
 	}
 
 	/** The open links that hand out this item itself. */
@@ -1109,7 +1110,7 @@ export class DropLinks {
 				),
 			)
 			.all()
-			.map(({ id, title, name }) => ({ id, title: title || name }));
+			.map(({ id, title, name }) => ({ id, title: shownName(title || name) }));
 	}
 
 	/** Whether an open link hands this item out. */
@@ -1183,9 +1184,9 @@ export class DropLinks {
 		return {
 			id: row.id,
 			kind: row.kind as DropLinkView["kind"],
-			title: row.title,
+			title: shownName(row.title),
 			itemId: waited || stopped ? null : row.itemId,
-			itemName: item?.name ?? null,
+			itemName: item ? shownName(item.name) : null,
 			...(uploading ? { uploading } : {}),
 			...(stopped ? { stopped } : {}),
 			...(item
