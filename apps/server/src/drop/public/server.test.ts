@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { RateLimiter } from "../../auth/ratelimit.js";
 import {
 	GRANT_HEADER,
 	IP_HEADER,
@@ -118,6 +119,28 @@ describe("a download link", () => {
 				.filter((c) => c.url === "/item/I1/content")
 				.map((c) => c.headers[PROBE_HEADER]),
 		).toEqual(["1", undefined]);
+	});
+
+	test("one address has a limit of lookups that find something; then every lookup of its is put off", async () => {
+		const small = await startPublic({ served: new RateLimiter(3, 60_000) });
+		try {
+			small.fake.links.push(fileLink());
+			for (let i = 0; i < 3; i++) {
+				expect((await small.get(`/l/${TOKEN}`)).statusCode).toBe(200);
+			}
+			const over = await small.get(`/l/${TOKEN}`);
+			expect(over.statusCode).toBe(429);
+			// the same answer whether the address leads anywhere or not
+			expect((await small.get(`/l/${OTHER}`)).statusCode).toBe(429);
+			expect((await small.get(`/l/${OTHER}`)).body).toBe(over.body);
+			// another address is not put off
+			const other = await small.get(`/l/${TOKEN}`, {
+				headers: { "x-forwarded-for": "203.0.113.8" },
+			});
+			expect(other.statusCode).toBe(200);
+		} finally {
+			await small.close();
+		}
 	});
 
 	test("a folder lists its files and downloads as a zip", async () => {

@@ -50,6 +50,8 @@ export interface PublicDeps {
 	chunkBytes?: number;
 	/** The failed lookups per address: 20 in 15 minutes. */
 	limiter?: RateLimiter;
+	/** The lookups per address that found something: 600 in 15 minutes, far above what a crowd behind one address opens. */
+	served?: RateLimiter;
 	/** The schemes a room page's Origin may have (default https only; a plain-http development setup and the tests add http). */
 	originSchemes?: ("http" | "https")[];
 	/** A room socket that sends nothing for this long is closed (default 120 s; tests shorten it). */
@@ -137,6 +139,7 @@ async function readAll(res: IncomingMessage, limit: number): Promise<Buffer> {
 export function createPublicServer(deps: PublicDeps): FastifyInstance {
 	const clock = deps.clock ?? Date.now;
 	const limiter = deps.limiter ?? new RateLimiter(20, 15 * 60 * 1000);
+	const served = deps.served ?? new RateLimiter(600, 15 * 60 * 1000);
 	const t = deps.timeouts ?? {};
 	const app = fastify({
 		logger: false,
@@ -229,7 +232,9 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		// An IPv6 guest has a whole /64: the limit counts the /64.
 		const who = limitKeyOf(ip);
 		const now = clock();
-		if (limiter.blocked(who, now)) return { page: neutral(reply, 429) };
+		if (limiter.blocked(who, now) || served.blocked(who, now)) {
+			return { page: neutral(reply, 429) };
+		}
 		if (!TOKEN.test(token)) {
 			limiter.fail(who, now);
 			return { page: neutral(reply) };
@@ -246,6 +251,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 			limiter.fail(who, now);
 			return { page: neutral(reply) };
 		}
+		served.fail(who, now);
 		return { token, outcome };
 	}
 
