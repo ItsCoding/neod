@@ -600,6 +600,29 @@ describe("a set up that was cut off", () => {
 		expect((await s.mock.call("datadisk.status", {})).slots).toEqual([]);
 	});
 
+	test("taking it off leaves a unit of another file system where it is", async () => {
+		const s = await cutAt(
+			"datadisk.attach",
+			(b) => keep(b, SPARE, "Archive"),
+			true,
+		);
+		const call = s.helper.call.bind(s.helper);
+		s.helper.call = (async (op: never, args: never, opts: never) => {
+			const answer = await call(op, args, opts);
+			if (op !== "datadisk.status") return answer;
+			return {
+				slots: (answer as DataDiskStatus).slots.map((x) => ({
+					...x,
+					uuid: "0f0f0f0f-0000-4000-8000-000000000000",
+				})),
+			};
+		}) as HelperClient["call"];
+		s.calls.length = 0;
+		await s.disks.clear("disk1");
+		expect(s.calls).not.toContain("datadisk.detach");
+		expect((await s.disks.list()).disks).toEqual([]);
+	});
+
 	test("forgetting it from the shell takes it off too, and nothing is done to it meanwhile", async () => {
 		const s = await cutAt("datadisk.erase", (b) => erase(b, SPARE, "Archive"));
 		for (const call of [
@@ -679,6 +702,53 @@ describe("what a disk is now", () => {
 		await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
 			code: "UNAVAILABLE",
 		});
+	});
+
+	// The unit at the place of a disk can name another file system than neod remembers: it is not this disk's.
+	const other = { uuid: "0f0f0f0f-0000-4000-8000-000000000000" };
+
+	test("another file system set up at its place is told as wrong, mounted or not", async () => {
+		for (const over of [other, { ...other, mounted: false, ours: false }]) {
+			db.$client.exec("DELETE FROM data_disk");
+			const change = withSlot(over);
+			const s = setup({ status: (a) => change.status(a) });
+			await done(s, await keep(s, SPARE, "Archive"));
+			change.on = true;
+			const [disk] = (await s.disks.list()).disks;
+			expect(disk).toMatchObject({ state: "wrong", driveId: null });
+			await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
+				code: "UNAVAILABLE",
+			});
+		}
+	});
+
+	test("nothing acts on a unit of another file system", async () => {
+		const change = withSlot(other);
+		const s = setup({ status: (a) => change.status(a) });
+		await done(s, await keep(s, SPARE, "Archive"));
+		change.on = true;
+		s.calls.length = 0;
+		const refusal = "Something else is set up at the place of the disk Archive";
+		await expect(s.disks.stop("disk1")).rejects.toThrow(refusal);
+		await expect(s.disks.retry("disk1")).rejects.toThrow(refusal);
+		await expect(
+			s.disks.eject({
+				slot: "disk1",
+				driveId: SPARE,
+				expect: driveLayoutDigest(await driveOf(s, SPARE)),
+			}),
+		).rejects.toThrow(refusal);
+		lines.length = 0;
+		await s.disks.check();
+		expect(lines).toEqual([
+			"data disks: what is set up at disk1 is not the disk neod knows there",
+		]);
+		await s.disks.forget("disk1");
+		expect(
+			s.calls.filter((op) => !/^(datadisk\.status|disk\.drives)$/.test(op)),
+		).toEqual([]);
+		// the unit is still there, and neod has no record of it now
+		expect(await s.disks.list()).toEqual({ disks: [], leftovers: ["disk1"] });
 	});
 
 	test("a disk neod remembers with no unit for it is not set up", async () => {
@@ -797,6 +867,40 @@ describe("taking a disk out of use", () => {
 		expect(db.$client.prepare("select ejected from data_disk").get()).toEqual({
 			ejected: 0,
 		});
+	});
+
+	test("a failure after the disk was disconnected keeps it out of use", async () => {
+		const s = setup({
+			call: (op, args) =>
+				op === "datadisk.eject"
+					? s.mock
+							.call("datadisk.stop", {
+								slot: (args as { slot: "disk1" }).slot,
+							})
+							.then(() =>
+								Promise.reject(
+									new NeoError(
+										"UNAVAILABLE",
+										"The drive could not be switched off",
+									),
+								),
+							)
+					: undefined,
+		});
+		await done(s, await erase(s, STICK, "Stick"));
+		await expect(
+			s.disks.eject({
+				slot: "disk1",
+				driveId: STICK,
+				expect: driveLayoutDigest(await driveOf(s, STICK)),
+			}),
+		).rejects.toThrow("The drive could not be switched off");
+		expect(await stateOf(s)).toBe("stopped");
+		s.calls.length = 0;
+		await expect(s.disks.ensureMounted("disk1")).rejects.toThrow(
+			"Stick is not connected",
+		);
+		expect(s.calls).not.toContain("datadisk.start");
 	});
 
 	test("eject only a removable one", async () => {

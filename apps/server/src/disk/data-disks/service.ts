@@ -113,10 +113,17 @@ export class DataDisks {
 		for (const row of rows)
 			if (!row.finished)
 				this.deps.log(`data disks: a set up was not finished (${row.slot})`);
-			else if (!slots.some((s) => s.slot === row.slot))
-				this.deps.log(
-					`data disks: ${row.slot} is not set up in this system (sudo neo disks repair)`,
-				);
+			else {
+				const at = slots.find((s) => s.slot === row.slot);
+				if (!at)
+					this.deps.log(
+						`data disks: ${row.slot} is not set up in this system (sudo neo disks repair)`,
+					);
+				else if (at.uuid !== row.fsUuid)
+					this.deps.log(
+						`data disks: what is set up at ${row.slot} is not the disk neod knows there`,
+					);
+			}
 		this.seen(rows, slots, before);
 	}
 
@@ -138,7 +145,7 @@ export class DataDisks {
 			if (!row.finished || this.stopping.has(row.slot)) continue;
 			if ((this.stoppedAt.get(row.slot) ?? 0) > before) continue;
 			const at = slots.find((s) => s.slot === row.slot);
-			if (!at?.mounted || !at.ours) continue;
+			if (!at?.mounted || !at.ours || at.uuid !== row.fsUuid) continue;
 			this.deps.store.update(row.slot, {
 				ejected: false,
 				lastMountedAt: now,
@@ -174,6 +181,7 @@ export class DataDisks {
 				? "preparing"
 				: "not-finished";
 		if (!at) return "not-set-up";
+		if (at.uuid !== row.fsUuid) return "wrong";
 		if (at.mounted) {
 			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
 			return at.readOnly ? "read-only" : "ready";
@@ -197,7 +205,11 @@ export class DataDisks {
 			state,
 			fsType: fsType.success ? fsType.data : null,
 			removable: row.removable,
-			driveId: row.finished ? (at?.present ? at.driveId : null) : row.driveId,
+			driveId: !row.finished
+				? row.driveId
+				: at?.present && at.uuid === row.fsUuid
+					? at.driveId
+					: null,
 			totalBytes: connected ? (at?.totalBytes ?? null) : null,
 			freeBytes: connected ? (at?.freeBytes ?? null) : null,
 			lastMountedAt: row.lastMountedAt,
@@ -442,8 +454,18 @@ export class DataDisks {
 		this.deps.store.update(slot, { name });
 	}
 
+	/** Refused when the unit at the place of a disk names another file system: nothing of neod acts on that one. */
+	private async requireOwnUnit(row: DataDiskRow): Promise<void> {
+		const at = (await this.status()).slots.find((s) => s.slot === row.slot);
+		if (at && at.uuid !== row.fsUuid)
+			throw new NeoError(
+				"CONFLICT",
+				`Something else is set up at the place of the disk ${row.name}`,
+			);
+	}
+
 	async retry(slot: DataSlot): Promise<void> {
-		this.finishedRow(slot);
+		await this.requireOwnUnit(this.finishedRow(slot));
 		await this.deps.helper.call("datadisk.start", { slot });
 		this.deps.store.update(slot, { ejected: false });
 	}
@@ -461,7 +483,8 @@ export class DataDisks {
 
 	/**
 	 * Marks the disk as taken out of use before the helper is asked, so that nothing connects it again while it is being
-	 * unmounted; when the helper refuses, the mark goes back.
+	 * unmounted; when the helper refuses and the disk is still connected, the mark goes back. A disk that was disconnected
+	 * before something else failed stays out of use.
 	 */
 	private async takingOut<T>(
 		slot: DataSlot,
@@ -471,10 +494,19 @@ export class DataDisks {
 		await this.requireUnused(row);
 		this.stopping.add(slot);
 		this.deps.store.update(slot, { ejected: true });
+		let asked = false;
 		try {
+			await this.requireOwnUnit(row);
+			asked = true;
 			return await work();
 		} catch (error) {
-			this.deps.store.update(slot, { ejected: row.ejected });
+			const gone =
+				asked &&
+				(await this.status().then(
+					(s) => !s.slots.find((x) => x.slot === slot)?.mounted,
+					() => false,
+				));
+			if (!gone) this.deps.store.update(slot, { ejected: row.ejected });
 			throw error;
 		} finally {
 			this.stopping.delete(slot);
@@ -519,8 +551,8 @@ export class DataDisks {
 		};
 		const { slots } = await this.status();
 		unchanged();
-		// without a row and without a unit the helper says so itself
-		if (!row || slots.some((s) => s.slot === slot))
+		// without a row and without a unit the helper says so itself; a unit of another file system than the row's stays
+		if (!row || slots.some((s) => s.slot === slot && s.uuid === row.fsUuid))
 			await this.deps.helper.call("datadisk.detach", { slot });
 		unchanged();
 		this.deps.store.remove(slot);
@@ -532,7 +564,7 @@ export class DataDisks {
 		if (!row.finished) return this.clear(slot);
 		await this.requireUnused(row);
 		const { slots } = await this.status();
-		if (slots.some((s) => s.slot === slot))
+		if (slots.some((s) => s.slot === slot && s.uuid === row.fsUuid))
 			await this.deps.helper.call("datadisk.detach", { slot });
 		this.deps.store.remove(slot);
 	}
