@@ -3,6 +3,7 @@ import {
 	type DriveBus,
 	type DrivePartition,
 	erasePhrase,
+	isBlankDrive,
 } from "@neo/shared";
 import { formatSize } from "../format";
 
@@ -24,14 +25,14 @@ export const deviceName = (path: string): string =>
 /** What the owner types before a drive is changed for good, and what the field says about it (`erasePhrase`). */
 export function confirmPhrase(drive: {
 	path: string;
-	partitions: readonly { fsType: string | null }[];
+	table: string | null;
+	partitions: readonly unknown[];
 }): { phrase: string; help: string } {
-	const holdsFiles = drive.partitions.some((p) => p.fsType !== null);
 	return {
-		phrase: erasePhrase(drive.path, holdsFiles),
-		help: holdsFiles
-			? "This drive holds files, so write erase before its name."
-			: "The name of the drive, as it is listed on the card.",
+		phrase: erasePhrase(drive),
+		help: isBlankDrive(drive)
+			? "The name of the drive, as it is listed on the card."
+			: "This drive is not empty, so write erase before its name.",
 	};
 }
 

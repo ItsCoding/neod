@@ -39,9 +39,15 @@ describe("data disk shapes", () => {
 			);
 	});
 
-	it("asks for the word erase only when there are files", () => {
-		expect(erasePhrase("/dev/sdb", true)).toBe("erase sdb");
-		expect(erasePhrase("/dev/nvme1n1", false)).toBe("nvme1n1");
+	it("asks for the word erase for every drive that is not blank", () => {
+		const table = { path: "/dev/sdb", table: "gpt", partitions: [] };
+		expect(erasePhrase(table)).toBe("erase sdb");
+		expect(
+			erasePhrase({ path: "/dev/sdb", table: null, partitions: [{}] }),
+		).toBe("erase sdb");
+		expect(
+			erasePhrase({ path: "/dev/nvme1n1", table: null, partitions: [] }),
+		).toBe("nvme1n1");
 	});
 });
 

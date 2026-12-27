@@ -207,28 +207,34 @@ export function createMockDataDisks(
 				);
 			progress?.({ step: "erase" });
 			await wait();
-			progress?.({ step: "format" });
-			await wait();
 			made += 1;
 			const uuid = `00000000-0000-4000-8000-${made.toString(16).padStart(12, "0")}`;
 			const path = `${drive.path}${/\d$/.test(drive.path) ? "p" : ""}1`;
+			// the new table first, as on a real drive: a cut here leaves a partition with no file system
+			const part = {
+				path,
+				number: 1,
+				start: MIB,
+				sizeBytes: drive.sizeBytes - 2 * MIB,
+				fsType: null as string | null,
+				label: null as string | null,
+				uuid: null as string | null,
+				mountpoints: [],
+				usedBytes: null,
+				use: [],
+			};
 			drive.table = "gpt";
 			drive.tableId = uuid;
-			drive.partitions = [
-				{
-					path,
-					number: 1,
-					start: MIB,
-					sizeBytes: drive.sizeBytes - 2 * MIB,
-					fsType: "ext4",
-					label: label === "" ? "neod-data" : label,
-					uuid,
-					mountpoints: [],
-					usedBytes: null,
-					use: [],
-				},
-			];
+			drive.partitions = [part];
 			drive.use = [];
+			table.refresh(drive);
+			progress?.({ step: "format" });
+			await wait();
+			Object.assign(part, {
+				fsType: "ext4",
+				label: label === "" ? "neod-data" : label,
+				uuid,
+			});
 			table.refresh(drive);
 			return {
 				partition: path,

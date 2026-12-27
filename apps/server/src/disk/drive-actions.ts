@@ -1,6 +1,7 @@
 import type { HostDrivers } from "@neo/host";
 import {
 	DRIVE_CHANGED_MESSAGE,
+	type Drive,
 	type DriveEjectInput,
 	DriveEjectResult,
 	type DriveFormatInput,
@@ -29,7 +30,7 @@ export const deviceNameOf = (path: string): string =>
 	path.replace(/^\/dev\//, "");
 
 /**
- * Checks the phrase the owner typed (`erasePhrase`: the device name, with `erase ` before it when the drive holds files)
+ * Checks the phrase the owner typed (`erasePhrase`: the device name, with `erase ` before it when the drive is not blank)
  * against the drive of the id in a fresh list. Anything else (a typo, or a drive that took another name since the page
  * looked) is refused before anything is asked of the helper.
  */
@@ -38,6 +39,8 @@ export async function checkTypedName(
 	driveId: string,
 	typed: string,
 	expect: string,
+	/** What has to be typed for this drive. */
+	phraseOf: (drive: Drive) => string = erasePhrase,
 ): Promise<void> {
 	const list = await listDrives(helper);
 	const drive = list.drives.find((d) => d.id === driveId);
@@ -49,10 +52,7 @@ export async function checkTypedName(
 	// A medium that is not the one the owner looked at is refused here, before a confirmation is spent (the helper checks again).
 	if (driveLayoutDigest(drive) !== expect)
 		throw new NeoError("CONFLICT", DRIVE_CHANGED_MESSAGE);
-	const phrase = erasePhrase(
-		deviceNameOf(drive.path),
-		drive.partitions.some((p) => p.fsType !== null),
-	);
+	const phrase = phraseOf(drive);
 	if (typed !== phrase)
 		throw new NeoError("INVALID", `Type ${phrase} to confirm.`);
 }

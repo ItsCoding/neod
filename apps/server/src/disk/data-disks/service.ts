@@ -17,6 +17,7 @@ import {
 	DriveEjectResult,
 	dataDiskPath,
 	driveLayoutDigest,
+	isBlankDrive,
 	NeoError,
 } from "@neo/shared";
 import type { JobService } from "../../jobs/service.js";
@@ -321,7 +322,7 @@ export class DataDisks {
 			);
 		if (driveLayoutDigest(drive) !== input.expect)
 			throw new NeoError("CONFLICT", DRIVE_CHANGED_MESSAGE);
-		const holdsFiles = drive.partitions.some((p) => p.fsType !== null);
+		const holdsFiles = !isBlankDrive(drive);
 		let partition: string | null = null;
 		let uuid: string | null = null;
 		if (input.mode === "keep") {

@@ -66,10 +66,23 @@ export const DataDiskName = z
 /** At most this many names of the top folder are shown before the owner decides. */
 export const DATA_DISK_PEEK_NAMES = 20;
 
-/** The phrase that erases a drive: its name, with `erase ` before it when the drive holds files. */
-export const erasePhrase = (device: string, holdsFiles: boolean): string => {
-	const name = device.replace(/^\/dev\//, "");
-	return holdsFiles ? `erase ${name}` : name;
+/**
+ * A drive with no partition table and no partition: nothing to lose on it. Everything else counts as a drive that holds
+ * files, also a table with no file system yet. (The helper asks more: no signature anywhere on the drive.)
+ */
+export const isBlankDrive = (drive: {
+	table: string | null;
+	partitions: readonly unknown[];
+}): boolean => drive.table === null && drive.partitions.length === 0;
+
+/** The phrase that erases a drive: its name, with `erase ` before it when the drive is not blank. */
+export const erasePhrase = (drive: {
+	path: string;
+	table: string | null;
+	partitions: readonly unknown[];
+}): string => {
+	const name = drive.path.replace(/^\/dev\//, "");
+	return isBlankDrive(drive) ? name : `erase ${name}`;
 };
 
 const Bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);

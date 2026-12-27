@@ -428,6 +428,74 @@ describe("a set up that was cut off", () => {
 		]);
 	});
 
+	test("between the new table and the file system: the drive is not blank any more and is set up again", async () => {
+		const before: Setup = setup({
+			call: (asked, args) => {
+				if (asked !== "datadisk.erase") return undefined;
+				void before.mock
+					.call(
+						asked as never,
+						args as never,
+						{
+							onProgress: (p: { step: string }) => {
+								if (p.step === "format") throw new Error("power cut");
+							},
+						} as never,
+					)
+					.catch(() => {});
+				return never;
+			},
+		});
+		await before.disks.attach(await erase(before, SPARE, "Archive"));
+		await vi.waitFor(async () =>
+			expect((await driveOf(before, SPARE)).partitions).toMatchObject([
+				{ fsType: null },
+			]),
+		);
+		const after = setup({}, () => null, before.mock);
+		await after.jobs.startup();
+		expect((await after.disks.list()).disks).toEqual(notFinished);
+		const { job } = await done(after, await erase(after, SPARE, "Archive"));
+		expect(job?.state).toBe("succeeded");
+		expect((await after.disks.list()).disks).toMatchObject([
+			{ slot: "disk1", state: "ready" },
+		]);
+	});
+
+	test("a drive with a table and no file system is set up, and says it is not blank", async () => {
+		let asked: unknown;
+		const s = setup({
+			call: (op, args) => {
+				if (op === "datadisk.erase") asked = args;
+				return undefined;
+			},
+		});
+		const drive = await driveOf(s, SPARE);
+		await s.mock
+			.call(
+				"datadisk.erase",
+				{
+					driveId: SPARE,
+					expect: driveLayoutDigest(drive),
+					slot: "disk1",
+					holdsFiles: true,
+					label: "",
+				},
+				{
+					onProgress: (p: { step: string }) => {
+						if (p.step === "format") throw new Error("stop here");
+					},
+				} as never,
+			)
+			.catch(() => {});
+		expect((await driveOf(s, SPARE)).partitions).toMatchObject([
+			{ fsType: null },
+		]);
+		const { job } = await done(s, await erase(s, SPARE, "Archive"));
+		expect(job?.state).toBe("succeeded");
+		expect(asked).toMatchObject({ holdsFiles: true });
+	});
+
 	test.each([
 		["without a unit", false],
 		["with its unit", true],

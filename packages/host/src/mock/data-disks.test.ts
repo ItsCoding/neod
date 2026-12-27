@@ -128,6 +128,40 @@ describe("data disks of the mock host", () => {
 		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 
+	it("an erase cut after the new table leaves a partition with no file system, and runs again", async () => {
+		const { helper, drive } = rig();
+		const before = await drive("/dev/sdb");
+		await expect(
+			helper.call(
+				"datadisk.erase",
+				{ ...before.pin, slot: "disk1", holdsFiles: true, label: "" },
+				{
+					onProgress: (p: { step: string }) => {
+						if (p.step === "format") throw new Error("power cut");
+					},
+				},
+			),
+		).rejects.toThrow("power cut");
+		const cut = await drive("/dev/sdb");
+		expect(cut.table).toBe("gpt");
+		expect(cut.partitions.map((p) => p.fsType)).toEqual([null]);
+		await expect(
+			helper.call("datadisk.erase", {
+				...cut.pin,
+				slot: "disk1",
+				holdsFiles: false,
+				label: "",
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		await helper.call("datadisk.erase", {
+			...cut.pin,
+			slot: "disk1",
+			holdsFiles: true,
+			label: "",
+		});
+		expect((await drive("/dev/sdb")).partitions[0]?.fsType).toBe("ext4");
+	});
+
 	it("stops, starts and ejects a removable data disk", async () => {
 		const { helper, drive, attach } = rig();
 		const usb = await drive("/dev/sdc");

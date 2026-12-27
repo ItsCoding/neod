@@ -9,7 +9,7 @@ import {
 	SystemMoveErasePlan,
 	utcDay,
 } from "@neo/shared";
-import { checkTypedName } from "./drive-actions.js";
+import { checkTypedName, deviceNameOf } from "./drive-actions.js";
 import { listDrives } from "./drives.js";
 
 // What neod tells about a move of the system to another disk (install/tools/system-move/) and the erase of the old disk afterwards.
@@ -140,5 +140,12 @@ export async function checkEraseInput(
 	helper: Helper,
 	input: SystemMoveEraseInput,
 ): Promise<void> {
-	await checkTypedName(helper, input.driveId, input.confirm, input.expect);
+	// The old system disk has its own dialog: it asks for the device name, and the sign-in confirmation after it.
+	await checkTypedName(
+		helper,
+		input.driveId,
+		input.confirm,
+		input.expect,
+		(drive) => deviceNameOf(drive.path),
+	);
 }
