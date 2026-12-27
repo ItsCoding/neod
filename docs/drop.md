@@ -10,16 +10,24 @@ Drop is one page: the place to put things in, and one list of what you sent and 
 Drop files or a folder on the page, paste, or add a text, and neod asks who it is for. The upload starts at once and you can
 answer while it runs. Choose nothing and it stays in your list, for your own devices. **Share** on a row asks the same.
 
+The card names what it holds. What you add while your choice has not been carried out goes the same way; once it is being
+carried out, something new gets its own card. A card you leave without answering is gone when you come back: the files are in
+your list.
+
 - **One of my devices.** "All my devices", or one of them: it appears there at once if neod is open there, else the next time
   you open neod on it.
 - **Someone else.** Makes a download link with the defaults (7 days, no password; **Change** sets both) and shows it with a QR
   code. For one file that is still uploading you get the link at once: whoever opens it early is told the file is still being
   uploaded. Several files become one link: neod copies them into one folder first, which needs the room for that copy and goes
-  away with the link. A text cannot go by link.
+  away with the link. A text cannot go by link. A link for a file that is still uploading ends when you stop the upload, or
+  when the upload has not moved for 15 minutes.
 - **Several people.** Makes a room that starts with what you put in. A file a guest sent cannot go into a room.
 
-**Remove and start again** on the card takes away what you just put in. **Let someone send me files**, under the box, makes a
-link that only takes files. An empty room is made with **New room**, under **Rooms** in the list.
+For several things, a link or a room is made only after a second press that says how many.
+
+The X on the card closes it. What is uploaded stays in your list; an upload that is not finished is stopped. **Let someone send
+me files**, under the box, makes a link that only takes files. An empty room is made with **New room**, under **Rooms** in the
+list.
 
 Without a public address the two choices for other people are off; **Set it up** leads to the setting.
 
@@ -31,15 +39,18 @@ opened or downloaded, a room and who is in it, a link to send you files and how 
 no longer works is folded away under **Ended**, where **Remove now** takes it off the list. "Opened, not downloaded" can also be
 a chat app that fetched the link to draw its preview.
 
-What a row offers depends on what it is: **Download** or **Copy**, **Share** (send it to another of your devices), **Keep**,
-**Copy link**, **Open**, **Change**, and **Take back**. Where this network may only look at Drop, only what reads is offered.
+What a row offers depends on what it is: **Download** or **Copy**, **Share** (who is it for), **Keep**, **Copy link**,
+**Open**, **Change**, and **Take back**. Where this network may only look at Drop, only what reads is offered.
+
+**Take back** on a file also ends its own link. A link of several files holds its own copy: the question names it and takes it
+back too, unless you untick that.
 
 ## What Drop does
 
 - **Between your devices.** Files, folders, text and pasted pictures go to neod and stay there until you take them back. Any
   signed-in device can fetch them later. **Share** with a device puts a prompt on that device right away if it has neod open; a
   device that is closed sees the item the next time it opens. Text is at most 64 KiB.
-- **Share links.** A link anyone can open, without a login. It leads to one file or folder. "Share link" in the Files app first
+- **Share links.** A link anyone can open, without a login. It leads to one file or folder, or to a copy of several. "Share link" in the Files app first
   makes a frozen copy in Drop, so a link never points at a live path. It needs what downloading the same file needs (Files at
   "view" or "full" on the network you are on) and Drop at "full". A link ends on its own after 1 to 30 days (7 by default). It
   can have a password. A folder is zipped on the fly.
