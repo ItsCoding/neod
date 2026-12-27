@@ -959,7 +959,11 @@ describe("datadisk.erase", () => {
 		const btrfs = () => rig(system(), photos({}, { fstype: "btrfs" }));
 		const pool = btrfs();
 		pool.world.btrfsDevices = "2";
-		await refused(erase(pool), "CONFLICT", /pool that spans disks/);
+		await refused(
+			erase(pool),
+			"CONFLICT",
+			/btrfs file system over several disks/,
+		);
 		expect(pool.world.wrote).toEqual([]);
 		expect(
 			pool.world.cmds.find((c) => c.file === DATA_DISK_BINS.od)?.args,
@@ -1766,6 +1770,14 @@ describe("refusals of attach", () => {
 		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
 		nothingMade();
+	});
+
+	it("says that the installer cannot help where the folder cannot be protected", async () => {
+		const r = rig();
+		r.world.unprotected.add(join(root, "disk1"));
+		await expect(r.attach()).rejects.toThrow(
+			/Run the neod installer again\. If it stays, the system disk cannot protect it and neod cannot use data disks on this server\./,
+		);
 	});
 
 	it("gives a mount and a stop more time than the unit takes", async () => {

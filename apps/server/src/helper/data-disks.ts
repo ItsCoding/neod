@@ -233,7 +233,7 @@ const REFUSALS: Record<DiskChildRefusal, string> = {
 	link: "Something else is where neod keeps that folder on the disk. Rename it there first.",
 };
 const NO_FOLDER =
-	"The folder for this disk is missing or not protected. Run the neod installer again.";
+	"The folder for this disk is missing or not protected. Run the neod installer again. If it stays, the system disk cannot protect it and neod cannot use data disks on this server.";
 const NO_FLAGS =
 	"The system disk cannot protect the folder for a data disk, so neod does not use data disks on this server.";
 const STILL_TAKEN =
