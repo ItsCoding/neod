@@ -29,6 +29,8 @@ export interface Transfer {
 	 * it stays until the card is closed. Try again starts it anew when nothing of it is left on the server.
 	 */
 	card?: boolean;
+	/** A folder is uploaded. */
+	folder?: boolean;
 	/** The server's id of the upload, once it has one. */
 	uploadId?: string;
 	/** What the upload made. */
@@ -155,6 +157,7 @@ export function useTransfers() {
 					total,
 					state: "uploading",
 					...(card ? { card: true } : {}),
+					...(source.kind === "folder" ? { folder: true } : {}),
 				},
 			];
 			if (card) cardSources.set(id, source);

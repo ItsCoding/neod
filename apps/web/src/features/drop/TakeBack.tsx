@@ -1,6 +1,8 @@
-import { DROP_GUEST_KEEP_DAYS } from "@neo/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { DROP_GUEST_KEEP_DAYS, type DropHandoutsView } from "@neo/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { ConfirmDialog } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
@@ -41,6 +43,72 @@ const WORDS: Record<
 	},
 };
 
+const quoted = (all: { title: string }[]) =>
+	all.map((one) => `"${one.title}"`).join(", ");
+
+/** Where else the file is handed out from, and whether the copies go too. */
+function Handouts({
+	found,
+	failed,
+	withCopies,
+	onWithCopies,
+}: {
+	found: DropHandoutsView | undefined;
+	failed: boolean;
+	withCopies: boolean;
+	onWithCopies: (next: boolean) => void;
+}) {
+	if (failed) {
+		return (
+			<span className="dr-also">
+				neod could not check whether a link still hands out a copy. Look at your
+				links afterwards.
+			</span>
+		);
+	}
+	if (!found) return null;
+	const { copies, links, rooms } = found;
+	const one = copies.length === 1;
+	return (
+		<>
+			{links.length > 0 ? (
+				<span className="dr-also">
+					{links.length === 1 ? "Its link stops" : "Its links stop"} working
+					too.
+				</span>
+			) : null}
+			{rooms.length > 0 ? (
+				<span className="dr-also">
+					It also goes from the {rooms.length === 1 ? "room" : "rooms"}{" "}
+					{quoted(rooms)}.
+				</span>
+			) : null}
+			{copies.length > 0 ? (
+				<span className="dr-also">
+					<span>
+						{one ? "A link also hands" : "Links also hand"} out a copy of this
+						file: {quoted(copies)}.
+					</span>
+					<Checkbox
+						label={
+							one ? "Take back that link too" : "Take back those links too"
+						}
+						checked={withCopies}
+						onChange={(event) => onWithCopies(event.target.checked)}
+					/>
+					{withCopies ? null : (
+						<span role="status">
+							{one
+								? "The link goes on and still hands out a copy of this file."
+								: "The links go on and still hand out a copy of this file."}
+						</span>
+					)}
+				</span>
+			) : null}
+		</>
+	);
+}
+
 /** Asks, and then takes back what a row stands for. */
 export function TakeBack({
 	entry,
@@ -57,9 +125,27 @@ export function TakeBack({
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const { remove } = useItemActions();
 	const words = WORDS[entry.kind];
+	const file = entry.kind === "device" || entry.kind === "received";
+	const [withCopies, setWithCopies] = useState(true);
+	const handouts = useQuery({
+		queryKey: ["drop", "handouts", entry.id],
+		queryFn: () => trpcClient.drop.items.handouts.query({ id: entry.id }),
+		enabled: file,
+		// asked each time: a link may have been made a moment ago
+		gcTime: 0,
+		retry: false,
+	});
 
 	const takeBack = async () => {
-		if (entry.kind === "device" || entry.kind === "received") {
+		if (file) {
+			// the copies first: where that fails, the file is still there to try again
+			const copies = withCopies ? (handouts.data?.copies ?? []) : [];
+			for (const copy of copies) {
+				await retryAfterConfirm(() =>
+					trpcClient.drop.links.revoke.mutate({ id: copy.id }),
+				);
+			}
+			if (copies.length > 0) refreshLinks(queryClient);
 			remove.mutate(entry.id);
 			forgetItem(entry.id);
 			onDone?.();
@@ -87,9 +173,19 @@ export function TakeBack({
 				<>
 					<b className="dr-what">{nameOf(entry)}</b>
 					{words.message}
+					{file ? (
+						<Handouts
+							found={handouts.data}
+							failed={handouts.isError}
+							withCopies={withCopies}
+							onWithCopies={setWithCopies}
+						/>
+					) : null}
 				</>
 			}
 			confirmLabel={words.confirm}
+			// not before it is known what else hands the file out
+			confirmDisabled={file && handouts.isPending}
 			onConfirm={takeBack}
 			onOpenChange={(open) => !open && onClose()}
 		/>

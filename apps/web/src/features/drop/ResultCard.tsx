@@ -1,6 +1,6 @@
 import type { DropItemView } from "@neo/shared";
 import clsx from "clsx";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/fields";
@@ -14,9 +14,9 @@ import { close, type Draft, uploadsOf } from "./draft";
 import type { Entry } from "./entry-model";
 import { QrCode } from "./QrCode";
 import { useDevices, useLinks, useRooms } from "./queries";
+import { percentOf, summaryOf } from "./summary";
 import { TakeBack } from "./TakeBack";
 import { useTransfers } from "./transfers";
-import { percentOf, summaryOf } from "./WhoCard";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -63,6 +63,8 @@ export function ResultCard({
 	const [copied, setCopied] = useState(false);
 	const [changing, setChanging] = useState(false);
 	const [takingBack, setTakingBack] = useState(false);
+	// whether the link or room was in its list: one that is gone from it since was removed
+	const listed = useRef(false);
 
 	const { result } = draft;
 	if (!result) return null;
@@ -95,6 +97,54 @@ export function ResultCard({
 	);
 	const done = () => close({ cancel, dismiss });
 
+	// the card follows its link or room: one that is over is not shown with an address that no longer works
+	if (link || room) listed.current = true;
+	const gone =
+		result.type === "room"
+			? room
+				? room.state !== "open"
+				: listed.current && rooms.data !== undefined
+			: open
+				? link
+					? link.state !== "active"
+					: listed.current && links.data !== undefined
+				: false;
+	if (gone) {
+		const stopped = link?.stopped === true;
+		const title = stopped
+			? "The upload stopped"
+			: result.type === "room"
+				? "Room closed"
+				: "Taken back";
+		return (
+			<section className="card dr-result" aria-label={title} aria-live="polite">
+				<div className="dr-result-h">
+					<span className={clsx("dr-badge", "is-warn")}>
+						<Icon name={stopped ? "alert-triangle" : "undo"} />
+					</span>
+					<div className="min0">
+						<h2>{title}</h2>
+						<span className="dr-meta">{room?.title ?? put.name}</span>
+					</div>
+				</div>
+				<div className="dr-result-b">
+					<div className="dr-result-t">
+						<p>
+							{result.type === "room"
+								? "Nobody can open it any more."
+								: stopped
+									? "The link does not work. Put the file in again to make a new one."
+									: "The link does not work any more."}
+						</p>
+					</div>
+				</div>
+				<div className="dr-result-f">
+					<Button onClick={done}>Send something else</Button>
+				</div>
+			</section>
+		);
+	}
+
 	let tone = "ok";
 	let icon: IconName = "check";
 	let title = "On all your devices";
@@ -111,7 +161,7 @@ export function ResultCard({
 			say = `neod on ${result.name} shows it in a moment.`;
 		} else {
 			tone = "warn";
-			icon = "clock";
+			icon = "hourglass";
 			title = `Waiting for ${result.name}`;
 			say = `neod is not open on ${result.name}. It shows there the next time you open neod on it.`;
 		}

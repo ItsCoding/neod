@@ -1,6 +1,12 @@
 import type { DropItemView, DropSettings } from "@neo/shared";
 import { DEFAULT_DROP_SETTINGS } from "@neo/shared";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderNative } from "@/test/render-native";
@@ -22,6 +28,7 @@ const api = vi.hoisted(() => ({
 			addText: { mutate: vi.fn() },
 			keep: { mutate: vi.fn() },
 			remove: { mutate: vi.fn() },
+			handouts: { query: vi.fn() },
 		},
 		settings: { get: { query: vi.fn() } },
 		rooms: { list: { query: vi.fn() }, create: { mutate: vi.fn() } },
@@ -117,6 +124,12 @@ beforeEach(() => {
 		nextCursor: null,
 	}));
 	api.drop.items.remove.mutate.mockResolvedValue({ ok: true });
+	api.drop.items.handouts.query.mockResolvedValue({
+		copies: [],
+		links: [],
+		rooms: [],
+	});
+	api.drop.links.revoke.mutate.mockResolvedValue({ ok: true });
 	api.drop.settings.get.query.mockImplementation(async () => settings);
 	api.drop.rooms.list.query.mockResolvedValue([]);
 	api.drop.links.list.query.mockResolvedValue([]);
@@ -365,6 +378,11 @@ describe("who is it for", () => {
 		await put(user, win, "a.txt", "b.txt");
 		expect(within(card(win)).getByText("2 files")).toBeTruthy();
 		await user.click(choice(win, "Someone else"));
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a link for 2 files",
+			}),
+		);
 		expect(
 			within(card(win)).getByText(/The link is made when it is done\./),
 		).toBeTruthy();
@@ -417,20 +435,31 @@ describe("who is it for", () => {
 		).toBeTruthy();
 	});
 
-	it("takes away what was put in with Remove and start again", async () => {
+	it("stops what is still uploading with the X, and never deletes a finished file", async () => {
 		const { user, win } = await open();
 		await put(user, win, "a.txt", "b.txt");
 		await finish(1);
 		await user.click(
-			within(card(win)).getByRole("button", {
-				name: "Remove and start again",
-			}),
+			within(card(win)).getByRole("button", { name: "Stop the upload" }),
 		);
 		expect(up.list[1]?.options.signal?.aborted).toBe(true);
-		await waitFor(() =>
-			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({ id: "i1" }),
-		);
 		expect(within(win).getByRole("button", { name: "Add files" })).toBeTruthy();
+		expect(
+			await within(win).findByRole("button", { name: "Share: a.txt" }),
+		).toBeTruthy();
+		expect(api.drop.items.remove.mutate).not.toHaveBeenCalled();
+	});
+
+	it("closes the card with the X when everything is there, and the file stays", async () => {
+		const { user, win } = await open();
+		await put(user, win, "a.txt");
+		await finish(1);
+		await user.click(within(card(win)).getByRole("button", { name: "Close" }));
+		expect(within(win).getByRole("button", { name: "Add files" })).toBeTruthy();
+		expect(
+			await within(win).findByRole("button", { name: "Share: a.txt" }),
+		).toBeTruthy();
+		expect(api.drop.items.remove.mutate).not.toHaveBeenCalled();
 	});
 
 	it("says where an upload stopped, and tries it again", async () => {
@@ -533,5 +562,483 @@ describe("Share on a row", () => {
 			within(dialog).getByRole("button", { name: /^Several people/ })
 				.textContent,
 		).toContain("A guest's file cannot go into a room");
+	});
+});
+
+/** An answer the server gave, unlike a request that never arrived. */
+const refused = (message: string) =>
+	Object.assign(new Error(message), { data: { code: "NOT_FOUND" } });
+
+async function shareDialog(name = "photo.jpg") {
+	const user = userEvent.setup();
+	renderNative("/drop", { device: "desktop", features: ["home"] });
+	const win = await screen.findByRole("region", { name: "Drop" });
+	await user.click(
+		await within(win).findByRole("button", { name: `Share: ${name}` }),
+	);
+	const dialog = await screen.findByRole("dialog", { name: "Who is it for?" });
+	return { user, win, dialog };
+}
+
+const more = (user: User, win: HTMLElement, ...names: string[]) =>
+	user.upload(
+		within(win).getByLabelText("Choose more files"),
+		names.map((name) => new File(["abc"], name)),
+	);
+
+describe("a Share that did not work", () => {
+	it("stays in its dialog with the reason, and tries again", async () => {
+		items = [item()];
+		api.drop.links.create.mutate
+			.mockRejectedValueOnce(refused("No such item"))
+			.mockResolvedValue({ link: linkView(), url: URL_1 });
+		const { user, win, dialog } = await shareDialog();
+		await user.click(
+			within(dialog).getByRole("button", { name: /^Someone else/ }),
+		);
+		expect((await within(dialog).findByRole("alert")).textContent).toContain(
+			"No such item",
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+		expect(
+			await within(win).findByRole("heading", { name: "Link ready" }),
+		).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(api.drop.links.create.mutate).toHaveBeenCalledTimes(2);
+	});
+
+	it("is said even when the dialog was closed meanwhile", async () => {
+		items = [item()];
+		let fail!: (error: Error) => void;
+		api.drop.links.create.mutate.mockReturnValue(
+			new Promise((_, reject) => {
+				fail = reject;
+			}),
+		);
+		const { user, dialog } = await shareDialog();
+		await user.click(
+			within(dialog).getByRole("button", { name: /^Someone else/ }),
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Close" }));
+		await act(async () => fail(refused("No such item")));
+		expect(await screen.findByText("No such item")).toBeTruthy();
+	});
+
+	it("opens on its first choice", async () => {
+		items = [item()];
+		const { dialog } = await shareDialog();
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				within(dialog).getByRole("button", { name: /^One of my devices/ }),
+			),
+		);
+	});
+});
+
+describe("one card, one choice", () => {
+	it("adds more to the choice that has not run yet", async () => {
+		const { user, win } = await open();
+		await put(user, win, "a.jpg");
+		await user.click(choice(win, "One of my devices"));
+		await user.click(
+			within(card(win)).getByRole("button", { name: /^iPhone/ }),
+		);
+		await more(user, win, "b.jpg");
+		expect(within(card(win)).getByText("2 files")).toBeTruthy();
+		await finish(1);
+		expect(api.drop.sendTo.mutate).not.toHaveBeenCalled();
+		await finish(2);
+		await waitFor(() =>
+			expect(api.drop.sendTo.mutate).toHaveBeenCalledTimes(2),
+		);
+	});
+
+	it("starts a new card once the choice is running, says so, and tells the first one's end", async () => {
+		let made!: (value: unknown) => void;
+		api.drop.links.bundle.mutate.mockReturnValue(
+			new Promise((done) => {
+				made = done;
+			}),
+		);
+		const { user, win } = await open();
+		await put(user, win, "a.txt", "b.txt");
+		await finish(1);
+		await finish(2);
+		await user.click(choice(win, "Someone else"));
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a link for 2 files",
+			}),
+		);
+		await waitFor(() =>
+			expect(api.drop.links.bundle.mutate).toHaveBeenCalled(),
+		);
+		fireEvent.drop(card(win), {
+			dataTransfer: {
+				files: [new File(["abc"], "c.txt")],
+				items: [],
+				types: ["Files"],
+			},
+		});
+		expect(
+			await within(card(win)).findByText(
+				"This is a new card. The one before is still being made.",
+			),
+		).toBeTruthy();
+		expect(within(card(win)).getByText("c.txt")).toBeTruthy();
+		expect(within(win).getByText("2 files: Making the link")).toBeTruthy();
+		await act(async () =>
+			made({
+				state: "done",
+				jobId: "j1",
+				created: { link: linkView(), url: URL_1 },
+			}),
+		);
+		expect(
+			await screen.findByText("The link is made. It is in your list."),
+		).toBeTruthy();
+		expect(within(win).queryByText("2 files: Making the link")).toBeNull();
+	});
+
+	it("says what still waits behind a card, and drops it with a word when its upload stops", async () => {
+		items = [item({ id: "old", name: "old.pdf" })];
+		api.drop.links.create.mutate.mockResolvedValue({
+			link: linkView({ itemId: "old" }),
+			url: URL_1,
+		});
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: ["home"] });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		await within(win).findByRole("button", { name: "Share: old.pdf" });
+		await put(user, win, "a.jpg");
+		await user.click(choice(win, "One of my devices"));
+		await user.click(
+			within(card(win)).getByRole("button", { name: /^iPhone/ }),
+		);
+		await user.click(
+			within(win).getByRole("button", { name: "Share: old.pdf" }),
+		);
+		await user.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: /^Someone else/,
+			}),
+		);
+		expect(
+			await within(win).findByText("a.jpg: It goes to iPhone when it is done."),
+		).toBeTruthy();
+		await act(async () => up.list[0]?.reject(new Error("Lost the line")));
+		expect(
+			await screen.findByText(
+				"The upload of a.jpg stopped, so it was not sent to iPhone.",
+			),
+		).toBeTruthy();
+		expect(
+			within(win).queryByText(/It goes to iPhone when it is done/),
+		).toBeNull();
+		// what is left of it is in the list, to be seen and dismissed
+		expect(
+			within(win).getByRole("list", { name: "Uploads" }).textContent,
+		).toContain("Lost the line");
+		expect(api.drop.sendTo.mutate).not.toHaveBeenCalled();
+	});
+
+	it("undoes the earlier choice when another one is pressed", async () => {
+		const { user, win } = await open();
+		await put(user, win, "photo.jpg");
+		await user.click(choice(win, "Several people"));
+		expect(
+			within(card(win)).getByText(/The room is made when it is done\./),
+		).toBeTruthy();
+		await user.click(choice(win, "One of my devices"));
+		expect(within(card(win)).queryByText(/The room is made/)).toBeNull();
+		await finish(1);
+		expect(api.drop.rooms.create.mutate).not.toHaveBeenCalled();
+	});
+});
+
+describe("what a card holds", () => {
+	it("names what it holds: three, and the rest on asking", async () => {
+		const { user, win } = await open();
+		await put(user, win, "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg");
+		const names = () =>
+			within(within(card(win)).getByRole("list", { name: "What is on it" }))
+				.getAllByRole("listitem")
+				.map((li) => li.textContent);
+		expect(names()).toEqual(["a.jpg", "b.jpg", "c.jpg", "and 2 more"]);
+		await user.click(
+			within(card(win)).getByRole("button", { name: "and 2 more" }),
+		);
+		expect(names()).toEqual(["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]);
+	});
+
+	it("asks with the number before several files get a public address", async () => {
+		api.drop.rooms.create.mutate.mockResolvedValue({
+			room: { id: "r1", title: "a.jpg and 1 more" },
+			url: "https://drop.example.test/r/ROOM-TOKEN",
+		});
+		const { user, win } = await open();
+		await put(user, win, "a.jpg", "b.jpg");
+		await finish(1);
+		await finish(2);
+		await user.click(choice(win, "Several people"));
+		expect(api.drop.rooms.create.mutate).not.toHaveBeenCalled();
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a room with 2 files",
+			}),
+		);
+		await waitFor(() =>
+			expect(api.drop.rooms.create.mutate).toHaveBeenCalled(),
+		);
+	});
+
+	it("takes no new files onto a card nobody answered on an earlier visit", async () => {
+		const { user, win } = await open();
+		await put(user, win, "tax.pdf");
+		await user.click(within(win).getByRole("link", { name: "Drop settings" }));
+		await user.click(await screen.findByRole("link", { name: "Drop" }));
+		const again = await screen.findByRole("region", { name: "Drop" });
+		await more(user, again, "holiday.jpg");
+		expect(within(card(again)).getByText("holiday.jpg")).toBeTruthy();
+		expect(within(card(again)).queryByText("2 files")).toBeNull();
+		expect(
+			within(again).getByRole("list", { name: "Uploads" }).textContent,
+		).toContain("tax.pdf");
+	});
+
+	it("calls two texts texts, and gives a room of a dot file its whole name", async () => {
+		api.drop.items.addText.mutate
+			.mockResolvedValueOnce(
+				item({ id: "t1", kind: "text", name: "one", size: 3 }),
+			)
+			.mockResolvedValueOnce(
+				item({ id: "t2", kind: "text", name: "two", size: 3 }),
+			);
+		api.drop.rooms.create.mutate.mockResolvedValue({
+			room: { id: "r1", title: ".env" },
+			url: "https://drop.example.test/r/ROOM-TOKEN",
+		});
+		const { user, win } = await open();
+		for (const text of ["one", "two"]) {
+			fireEvent.paste(win, {
+				clipboardData: { getData: () => text, files: [], items: [] },
+			});
+		}
+		expect(await within(win).findByText("2 texts")).toBeTruthy();
+		await user.click(within(card(win)).getByRole("button", { name: "Close" }));
+		await put(user, win, ".env");
+		await finish(1);
+		await user.click(choice(win, "Several people"));
+		await waitFor(() =>
+			expect(api.drop.rooms.create.mutate).toHaveBeenCalledWith(
+				expect.objectContaining({ title: ".env" }),
+			),
+		);
+	});
+});
+
+describe("after the card", () => {
+	it("says Taken back instead of showing an address that no longer works", async () => {
+		api.drop.links.create.mutate.mockResolvedValue({
+			link: linkView(),
+			url: URL_1,
+		});
+		const { user, win } = await open();
+		await put(user, win, "photo.jpg");
+		await finish(1);
+		api.drop.links.list.query.mockResolvedValue([linkView()]);
+		await user.click(choice(win, "Someone else"));
+		await within(win).findByRole("button", { name: "Change" });
+		api.drop.links.list.query.mockResolvedValue([
+			linkView({ state: "revoked", revokedAt: NOW }),
+		]);
+		const [, fromRow] = within(win).getAllByRole("button", {
+			name: /^Take back/,
+		});
+		await user.click(fromRow as HTMLElement);
+		await user.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Take back",
+			}),
+		);
+		expect(
+			await within(win).findByRole("heading", { name: "Taken back" }),
+		).toBeTruthy();
+		expect(within(win).queryByRole("textbox", { name: "Link" })).toBeNull();
+		expect(
+			within(win).queryByRole("img", { name: "QR code of the link" }),
+		).toBeNull();
+	});
+
+	it("asks again when the question about the copy does not arrive", async () => {
+		api.drop.links.bundle.mutate.mockResolvedValue({
+			state: "running",
+			jobId: "j1",
+			copiedBytes: 0,
+			totalBytes: 6,
+		});
+		api.drop.links.freezeStatus.query
+			.mockRejectedValueOnce(new Error("Failed to fetch"))
+			.mockResolvedValue({
+				state: "done",
+				jobId: "j1",
+				created: { link: linkView(), url: URL_1 },
+			});
+		const { user, win } = await open();
+		await put(user, win, "a.txt", "b.txt");
+		await finish(1);
+		await finish(2);
+		await user.click(choice(win, "Someone else"));
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a link for 2 files",
+			}),
+		);
+		expect(
+			await within(win).findByRole(
+				"heading",
+				{ name: "Link ready" },
+				{ timeout: 5000 },
+			),
+		).toBeTruthy();
+		expect(within(win).queryByText("That did not work")).toBeNull();
+		expect(api.drop.links.bundle.mutate).toHaveBeenCalledTimes(1);
+	}, 15_000);
+
+	it("says did not work when the server says it", async () => {
+		api.drop.links.bundle.mutate.mockResolvedValue({
+			state: "running",
+			jobId: "j1",
+			copiedBytes: 0,
+			totalBytes: 6,
+		});
+		api.drop.links.freezeStatus.query.mockRejectedValue(
+			refused("No such copy"),
+		);
+		const { user, win } = await open();
+		await put(user, win, "a.txt", "b.txt");
+		await finish(1);
+		await finish(2);
+		await user.click(choice(win, "Someone else"));
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a link for 2 files",
+			}),
+		);
+		expect(
+			await within(card(win)).findByText(/No such copy/, undefined, {
+				timeout: 5000,
+			}),
+		).toBeTruthy();
+	}, 15_000);
+});
+
+describe("Take back of a file that a link still copies", () => {
+	const copies = {
+		copies: [{ id: "l9", title: "photo.jpg and 1 more" }],
+		links: [],
+		rooms: [],
+	};
+
+	async function ask() {
+		items = [item()];
+		api.drop.items.handouts.query.mockResolvedValue(copies);
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: ["home"] });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		await user.click(
+			await within(win).findByRole("button", { name: "Take back: photo.jpg" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await within(dialog).findByText(/photo\.jpg and 1 more/);
+		return { user, dialog };
+	}
+
+	it("names the link and takes it back too, unless that is unticked", async () => {
+		const { user, dialog } = await ask();
+		const tick = within(dialog).getByRole("checkbox", {
+			name: "Take back that link too",
+		}) as HTMLInputElement;
+		expect(tick.checked).toBe(true);
+		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
+		await waitFor(() =>
+			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({ id: "i1" }),
+		);
+		expect(api.drop.links.revoke.mutate).toHaveBeenCalledWith({ id: "l9" });
+	});
+
+	it("says that the link goes on when it is left", async () => {
+		const { user, dialog } = await ask();
+		await user.click(
+			within(dialog).getByRole("checkbox", {
+				name: "Take back that link too",
+			}),
+		);
+		expect(
+			within(dialog).getByText(
+				"The link goes on and still hands out a copy of this file.",
+			),
+		).toBeTruthy();
+		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
+		await waitFor(() =>
+			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({ id: "i1" }),
+		);
+		expect(api.drop.links.revoke.mutate).not.toHaveBeenCalled();
+	});
+});
+
+describe("the chips", () => {
+	const ended = linkView({
+		id: "gone",
+		title: "old link",
+		itemName: "old link",
+		itemId: "x",
+		state: "revoked",
+		revokedAt: NOW - DAY,
+	});
+
+	it("show what the owner put into a room under My devices, and keep ended rows to their kind", async () => {
+		items = [
+			item({
+				name: "plan.pdf",
+				origin: { by: "owner", deviceId: "d1", roomId: "r1" },
+			}),
+		];
+		api.drop.rooms.list.query.mockResolvedValue([
+			{
+				id: "r1",
+				title: "Party",
+				state: "open",
+				createdAt: NOW,
+				expiresAt: NOW + DAY,
+				closedAt: null,
+				hasPassword: false,
+				directAllowed: false,
+				present: 0,
+			},
+		]);
+		api.drop.links.list.query.mockResolvedValue([ended]);
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: ["home"] });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		await within(win).findByRole("button", { name: "Ended (1)" });
+		expect(within(win).queryByText("plan.pdf")).toBeNull();
+		await user.click(
+			within(within(win).getByRole("group", { name: "Show" })).getByRole(
+				"button",
+				{ name: "My devices" },
+			),
+		);
+		expect(await within(win).findByText("plan.pdf")).toBeTruthy();
+		expect(within(win).queryByRole("button", { name: "Ended (1)" })).toBeNull();
+		await user.click(
+			within(within(win).getByRole("group", { name: "Show" })).getByRole(
+				"button",
+				{ name: "Links" },
+			),
+		);
+		expect(
+			await within(win).findByRole("button", { name: "Ended (1)" }),
+		).toBeTruthy();
 	});
 });

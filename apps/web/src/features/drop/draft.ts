@@ -1,7 +1,11 @@
 import type { DropItemView } from "@neo/shared";
-import type { QueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
-import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useToast } from "@/components/ui/toast";
+import {
+	ConfirmCancelledError,
+	useRetryAfterConfirm,
+} from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
 import { refreshHistory, refreshLinks } from "./queries";
@@ -44,6 +48,10 @@ export interface Draft {
 	/** What was chosen, carried out when everything is uploaded. */
 	choice?: Choice;
 	busy: boolean;
+	/** The "Share" dialog is open on it: it says itself what did not work. */
+	asking?: boolean;
+	/** The card before this one had already been answered when something new was put in. */
+	after?: boolean;
 	/** How far the copy for one link of several files is. */
 	copied?: { done: number; total: number };
 	result?: Result;
@@ -55,12 +63,15 @@ export interface DraftContext {
 	queryClient: QueryClient;
 	/** Runs a call that may ask to sign in again. */
 	confirmed: <T>(run: () => Promise<T>) => Promise<T>;
+	/** Says how a choice ended whose card is gone. */
+	done: (message: string) => void;
 	/** Says that a choice could not be carried out whose card is gone. */
 	failed: (message: string) => void;
 }
 
-/** How often a copy that goes on in the background is asked about. */
+/** How often a copy that goes on in the background is asked about; a question that does not arrive is asked more slowly. */
 const COPY_ASK_MS = 1000;
+const COPY_ASK_SLOWEST_MS = 5000;
 
 let draft: Draft | undefined;
 /** Drafts that gave way to a newer one before their choice could be carried out. */
@@ -82,6 +93,25 @@ function tell(): void {
 	for (const listener of listeners) listener();
 }
 
+/** How a choice ended, for a card that is not on the page any more. */
+function endOf(result: Result): string {
+	if (result.type === "all") return "It is on all your devices.";
+	if (result.type === "device") return `Sent to ${result.name}.`;
+	if (result.type === "room") return "The room is made. It is in your list.";
+	if (result.type === "receive") {
+		return "The link to receive files is made. It is in your list.";
+	}
+	return "The link is made. It is in your list.";
+}
+
+/** What did not happen because an upload stopped. */
+function missed(choice: Choice): string {
+	if (choice.who === "device") return `it was not sent to ${choice.name}`;
+	if (choice.who === "room") return "no room was made";
+	if (choice.who === "link") return "no link was made";
+	return "it is not on your devices";
+}
+
 /** Puts `next` on the page. What it replaces is let go, or waits on if it still has something to do. */
 function set(next: Draft | undefined): void {
 	const old = draft;
@@ -90,7 +120,11 @@ function set(next: Draft | undefined): void {
 		if (old.choice && !old.result) {
 			waiting = [...waiting, old];
 			for (const id of old.uploads) showInList(id);
-		} else for (const id of old.uploads) letGo(id);
+		} else {
+			// its card goes with it: what it showed is said once more
+			if (old.result && next) context?.done(endOf(old.result));
+			for (const id of old.uploads) letGo(id);
+		}
 	}
 	tell();
 }
@@ -125,9 +159,35 @@ const subscribe = (listener: () => void) => {
 	};
 };
 const snapshot = () => draft;
+const behind = () => waiting;
 
 export function useDraft(): Draft | undefined {
 	return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** The choices that are still to be carried out, of cards that gave way to a newer one. */
+export function useWaiting(): readonly Draft[] {
+	return useSyncExternalStore(subscribe, behind, behind);
+}
+
+/** What carrying out a choice needs of the page that shows this. */
+export function useDraftContext(): DraftContext {
+	const queryClient = useQueryClient();
+	const confirmed = useRetryAfterConfirm();
+	const toast = useToast();
+	const ctx = useMemo(
+		(): DraftContext => ({
+			queryClient,
+			confirmed,
+			done: (message) => toast(message, { kind: "success" }),
+			failed: (message) => toast(message, { kind: "error", duration: 10_000 }),
+		}),
+		[queryClient, confirmed, toast],
+	);
+	useEffect(() => {
+		context = ctx;
+	}, [ctx]);
+	return ctx;
 }
 
 const fresh = (shared: boolean): Draft => ({
@@ -138,11 +198,14 @@ const fresh = (shared: boolean): Draft => ({
 	busy: false,
 });
 
-/** The draft that more is added to: the open one, or a new one when there is none or something was chosen. */
-const open = (): Draft =>
-	draft && !draft.result && !draft.shared && !draft.choice
-		? draft
-		: fresh(false);
+/**
+ * The draft that more is added to: the card on the page while its choice has not run, so that the choice covers what is added
+ * too. Once it runs or has run, a new card is started.
+ */
+function open(): Draft {
+	if (draft && !draft.result && !draft.shared && !draft.busy) return draft;
+	return { ...fresh(false), after: Boolean(draft?.busy || draft?.result) };
+}
 
 export function addUpload(id: number): void {
 	const d = open();
@@ -154,9 +217,18 @@ export function addItem(item: DropItemView): void {
 	set({ ...d, items: [...d.items, item], error: undefined });
 }
 
-/** "Share" on a row: the question about an item that is already there. */
-export function share(item: DropItemView): void {
-	set({ ...fresh(true), items: [item] });
+/** "Share" on a row: the question about an item that is already there. Returns the draft's number. */
+export function share(item: DropItemView): number {
+	const next = { ...fresh(true), items: [item], asking: true };
+	set(next);
+	return next.serial;
+}
+
+/** The "Share" dialog was closed. A choice that is under way shows on the page from now on. */
+export function closedShare(of: number): void {
+	if (draft?.serial !== of) return;
+	if (!draft.choice && !draft.result) set(undefined);
+	else set({ ...draft, asking: false });
 }
 
 /** A link to send files to the owner, just made: nothing was put in. */
@@ -164,9 +236,12 @@ export function received(linkId: string, url: string): void {
 	set({ ...fresh(false), result: { type: "receive", linkId, url } });
 }
 
-/** An item was taken back or deleted: the card does not ask about it any more. */
+/** An item was taken back or deleted: the card does not speak of it any more. */
 export function forgetItem(itemId: string): void {
-	if (!draft || draft.result) return;
+	if (!draft) return;
+	// a link and a room say themselves what became of them
+	const { result } = draft;
+	if (result && result.type !== "all" && result.type !== "device") return;
 	const gone = uploadsOf(draft, transfersNow()).filter(
 		(t) => t.item?.id === itemId,
 	);
@@ -184,18 +259,18 @@ export function forgetItem(itemId: string): void {
 }
 
 /**
- * The page is left. A question nobody answered is over when everything is there: it stays in the list, for the owner's own
- * devices.
+ * The page is left. A question nobody answered is over: its files stay in the list, for the owner's own devices, and nothing
+ * put in later is added to them unseen.
  */
 export function leave(): void {
 	if (!draft || draft.choice || draft.result) return;
-	if (uploadsOf(draft, transfersNow()).every((t) => t.state === "done")) {
-		set(undefined);
-	}
+	set(undefined);
 }
 
+/** Presses one of the choices that ask for more. What was chosen before is undone: one choice at a time. */
 export function pick(who: Who | undefined): void {
-	if (draft) set({ ...draft, picked: who, error: undefined });
+	if (!draft) return;
+	set({ ...draft, picked: who, choice: undefined, error: undefined });
 }
 
 export function choose(choice: Choice, ctx: DraftContext): void {
@@ -231,6 +306,16 @@ async function advanceOne(of: number): Promise<void> {
 		else finished(d);
 		return;
 	}
+	// no card shows this one: a choice that cannot be carried out any more is dropped, with a word
+	const stopped =
+		draft?.serial === of ? undefined : uploads.find((t) => t.state === "error");
+	if (stopped) {
+		ctx.failed(
+			`The upload of ${stopped.name} stopped, so ${missed(d.choice)}.`,
+		);
+		finished(d);
+		return;
+	}
 	const single = d.uploads.length + d.items.length === 1;
 	const done = uploads.every((t) => t.state === "done");
 	// A link for one file that is still uploading is made at once: it says so to whoever opens it.
@@ -249,11 +334,14 @@ async function advanceOne(of: number): Promise<void> {
 		const result = ahead?.uploadId
 			? await linkAhead(ahead.uploadId, ctx)
 			: await carryOut(choice, ids, nameOfDraft(d, uploads), of, ctx);
+		if (draft?.serial !== of) ctx.done(endOf(result));
 		patch(of, { busy: false, copied: undefined, result });
 	} catch (error) {
 		const message =
 			error instanceof ConfirmCancelledError ? undefined : errorText(error);
-		if (message && draft?.serial !== of) ctx.failed(message);
+		// said by the card or the "Share" dialog; where neither shows it, by a toast
+		const seen = draft?.serial === of && (!draft.shared || draft.asking);
+		if (message && !seen) ctx.failed(message);
 		patch(of, {
 			busy: false,
 			copied: undefined,
@@ -271,13 +359,21 @@ function nameOfDraft(d: Draft, uploads: Transfer[]): string {
 		...d.items.map((item) => item.name),
 	];
 	const [first = "Files"] = names;
-	const stem = names.length === 1 ? first.replace(/\.[^.]{1,8}$/, "") : first;
+	// a name that is nothing but its ending keeps it
+	const stem =
+		names.length === 1 ? first.replace(/\.[^.]{1,8}$/, "") || first : first;
 	const more = names.length > 1 ? ` and ${names.length - 1} more` : "";
 	return `${Array.from(stem)
 		.slice(0, 80 - more.length)
 		.join("")
 		.trim()}${more}`;
 }
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** Whether the server answered at all: a request that did not arrive has no data of its own. */
+const answered = (error: unknown): boolean =>
+	Boolean((error as { data?: unknown } | null)?.data);
 
 async function linkAhead(uploadId: string, ctx: DraftContext): Promise<Result> {
 	const made = await ctx.confirmed(() =>
@@ -327,12 +423,25 @@ async function carryOut(
 	let copy = await ctx.confirmed(() =>
 		trpcClient.drop.links.bundle.mutate({ itemIds }),
 	);
+	let pause = COPY_ASK_MS;
 	while (copy.state === "running") {
 		patch(of, { copied: { done: copy.copiedBytes, total: copy.totalBytes } });
-		await new Promise((done) => setTimeout(done, COPY_ASK_MS));
-		copy = await trpcClient.drop.links.freezeStatus.query({
-			jobId: copy.jobId,
-		});
+		await wait(pause);
+		try {
+			copy = await trpcClient.drop.links.freezeStatus.query({
+				jobId: copy.jobId,
+			});
+			pause = COPY_ASK_MS;
+		} catch (error) {
+			// The copy goes on whether the question arrives or not: only an answer of the server ends the asking.
+			if (!answered(error)) {
+				pause = Math.min(pause * 2, COPY_ASK_SLOWEST_MS);
+				continue;
+			}
+			throw new Error(
+				`${errorText(error)}. Look in your list before you choose again.`,
+			);
+		}
 	}
 	if (copy.state === "failed") throw new Error(copy.error);
 	refreshLinks(ctx.queryClient);
@@ -340,28 +449,25 @@ async function carryOut(
 }
 
 /**
- * Closes the card. What is still uploading carries on. With `takeAway` what was put in is undone instead: uploads stop,
- * and what is there goes again (never an item "Share" was asked for).
+ * Closes the card. What is uploaded stays. With `stop`, uploads that are not finished are given up.
  */
 export function close(
 	transfers: {
 		cancel: (id: number) => void;
 		dismiss: (id: number) => void;
 	},
-	takeAway?: (itemId: string) => void,
+	stop = false,
 ): void {
 	const d = draft;
 	if (!d) return;
-	if (takeAway) {
+	if (stop) {
 		for (const t of uploadsOf(d, transfersNow())) {
 			if (t.state === "uploading") transfers.cancel(t.id);
-			else transfers.dismiss(t.id);
-			if (t.item) takeAway(t.item.id);
+			else if (t.state === "error") transfers.dismiss(t.id);
 		}
-		if (!d.shared) for (const item of d.items) takeAway(item.id);
 	}
 	draft = undefined;
-	if (!takeAway) for (const id of d.uploads) letGo(id);
+	for (const id of d.uploads) letGo(id);
 	tell();
 }
 

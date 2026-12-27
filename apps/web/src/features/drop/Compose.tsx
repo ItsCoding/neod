@@ -10,10 +10,20 @@ import {
 	sourcesOf,
 	usePasteToDrop,
 } from "./DropZone";
-import { addItem, addUpload, leave, received, useDraft } from "./draft";
+import {
+	addItem,
+	addUpload,
+	leave,
+	received,
+	uploadsOf,
+	useDraft,
+	useDraftContext,
+	useWaiting,
+} from "./draft";
 import type { Entry } from "./entry-model";
 import { useItemActions } from "./queries";
 import { ResultCard } from "./ResultCard";
+import { doing, summaryOf, working } from "./summary";
 import { useTransfers } from "./transfers";
 import { UploadLinkDialog } from "./UploadLinkDialog";
 import { resumeDropUpload, uploadToDrop } from "./upload-client";
@@ -32,8 +42,11 @@ export function Compose({
 	const toast = useToast();
 	const viewOnly = useViewLevel("drop");
 	const draft = useDraft();
+	const waiting = useWaiting();
+	// what a replaced card's choice comes to is said from here
+	useDraftContext();
 	const { addText } = useItemActions();
-	const { start } = useTransfers();
+	const { start, transfers } = useTransfers();
 	const [receiving, setReceiving] = useState(false);
 	const more = useRef<HTMLInputElement>(null);
 	useEffect(() => leave, []);
@@ -122,6 +135,15 @@ export function Compose({
 						</p>
 					)}
 				</>
+			)}
+			{waiting.map((d) =>
+				d.choice ? (
+					<p key={d.serial} className="dr-under" role="status">
+						{`${summaryOf(d, uploadsOf(d, transfers)).name}: ${
+							d.busy ? working(d) : `${doing(d, d.choice)} when it is done.`
+						}`}
+					</p>
+				) : null,
 			)}
 			<input
 				ref={more}
