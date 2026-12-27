@@ -1042,3 +1042,40 @@ describe("the chips", () => {
 		).toBeTruthy();
 	});
 });
+
+describe("a file that is in a room", () => {
+	it("is not offered a second room, and says why", async () => {
+		items = [item({ origin: { by: "owner", deviceId: "d1", roomId: "r1" } })];
+		api.drop.rooms.list.query.mockResolvedValue([
+			{
+				id: "r1",
+				title: "Party",
+				state: "open",
+				createdAt: NOW,
+				expiresAt: NOW + DAY,
+				closedAt: null,
+				hasPassword: false,
+				directAllowed: false,
+				present: 0,
+			},
+		]);
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: ["home"] });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		await user.click(
+			await within(within(win).getByRole("group", { name: "Show" })).findByRole(
+				"button",
+				{ name: "My devices" },
+			),
+		);
+		await user.click(
+			await within(win).findByRole("button", { name: "Share: photo.jpg" }),
+		);
+		const several = within(await screen.findByRole("dialog")).getByRole(
+			"button",
+			{ name: /^Several people/ },
+		);
+		expect(several.getAttribute("aria-disabled")).toBe("true");
+		expect(several.textContent).toContain("It is in a room already");
+	});
+});

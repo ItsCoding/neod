@@ -13,7 +13,7 @@ import {
 	useDraftContext,
 	type Who,
 } from "./draft";
-import { useDropSettings } from "./queries";
+import { useDropSettings, useRooms } from "./queries";
 import { working } from "./summary";
 
 /**
@@ -29,6 +29,7 @@ export function ShareDialog({
 }) {
 	const ctx = useDraftContext();
 	const settings = useDropSettings();
+	const rooms = useRooms();
 	const draft = useDraft();
 	const [picked, setPicked] = useState<Who>();
 	const [serial, setSerial] = useState<number>();
@@ -83,6 +84,9 @@ export function ShareDialog({
 						),
 						text: item.kind === "text",
 						fromGuest: item.origin.by === "guest",
+						inRoom: (rooms.data ?? []).some(
+							(room) => room.id === item.origin.roomId && room.state === "open",
+						),
 					})}
 					onPick={(who) => {
 						if (who === "device") setPicked("device");

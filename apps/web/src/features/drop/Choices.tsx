@@ -34,6 +34,7 @@ export function offReasons({
 	publicAddress,
 	text,
 	fromGuest,
+	inRoom,
 }: {
 	/** False only when it is known that there is none. */
 	publicAddress: boolean;
@@ -41,9 +42,12 @@ export function offReasons({
 	text: boolean;
 	/** A file a guest sent is among it. */
 	fromGuest: boolean;
+	/** It is in an open room already: an item is in one room only. */
+	inRoom?: boolean;
 }): Off {
 	const off: Off = {};
 	if (text) off.link = "A text cannot go by link";
+	if (inRoom) off.room = "It is in a room already";
 	if (fromGuest) off.room = "A guest's file cannot go into a room";
 	if (!publicAddress) {
 		off.link = "Needs a public address";
