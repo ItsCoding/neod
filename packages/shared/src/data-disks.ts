@@ -41,7 +41,7 @@ export const DataFsUuid = z
 	.string()
 	.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
-/** neod's own random name for a disk, written into the marker: it tells a copy of a disk from the disk. */
+/** neod's own random name for a data disk, written into its marker. A copy of the disk carries the same one. */
 export const DataDiskId = z.string().regex(/^[0-9a-f]{32}$/);
 
 export const DataDiskMarker = z.strictObject({

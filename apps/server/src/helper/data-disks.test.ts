@@ -5,6 +5,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
@@ -1627,6 +1628,51 @@ describe("refusals of attach", () => {
 		r.world.systemctlExit.set("stop", 1);
 		await refused(r.attach(), "CONFLICT", /its place is still taken/);
 		expect(existsSync(unitFile())).toBe(true);
+	});
+});
+
+describe("what is left behind", () => {
+	it.each([
+		["nothing is gone yet", [0, 1], /^The old contents could not be cleared$/],
+		["a part is gone already", [0, 0, 1], /only be cleared in part/],
+	])("says so when clearing fails and %s", async (_, codes, sentence) => {
+		const r = rig();
+		r.world.queued.set(
+			DATA_DISK_BINS.wipefs,
+			codes.map((code) => ({ code })),
+		);
+		await expect(
+			r.drive("datadisk.erase", SDB, {
+				slot: "disk1",
+				holdsFiles: true,
+				label: "",
+			}),
+		).rejects.toThrow(sentence);
+		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.sfdisk);
+	});
+
+	it("keeps the lock of a disk whose unit was changed by hand", async () => {
+		const r = rig();
+		await r.attach();
+		writeFileSync(
+			unitFile(),
+			`[Mount]\nWhat=/dev/disk/by-uuid/${U_PHOTOS}\nWhere=/mnt/mine\n`,
+		);
+		expect([...(await readDataDiskUuids(unitDir))]).toEqual([U_PHOTOS]);
+		rmSync(unitFile());
+		symlinkSync("/dev/null", unitFile());
+		expect([...(await readDataDiskUuids(unitDir))]).toEqual([]);
+	});
+
+	it("writes the unit before its drop-in, so that no drop-in is left alone", async () => {
+		const r = rig();
+		const written: string[] = [];
+		r.world.onSystemctl = (verb) => {
+			if (verb === "daemon-reload")
+				written.push(readdirSync(unitDir).sort().join(" "));
+		};
+		await r.attach();
+		expect(written[0]).toBe("srv-disks-disk1.mount");
 	});
 });
 

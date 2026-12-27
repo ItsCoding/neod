@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
 	DATA_SLOTS,
 	DataDiskFs,
@@ -87,18 +89,22 @@ export function parseDataUnit(text: string): DataUnit | null {
 	};
 }
 
-/** The file system ids the data disks of this host are mounted by. A unit that is not neod's counts for nothing. */
+/**
+ * The file system ids the data disks of this host are mounted by. Read from whatever is at the units' names, also a unit that
+ * was changed by hand: its disk stays locked. A masked unit (a link to /dev/null) reads as empty.
+ */
 export async function readDataDiskUuids(
 	dir: string,
 ): Promise<ReadonlySet<string>> {
-	const store = createDataDiskUnitStore({ dir });
 	const out = new Set<string>();
 	for (const slot of DATA_SLOTS) {
-		const text = await store
-			.readOwnedUnit(dataDiskUnit(slot))
-			.catch(() => null);
-		const unit = text === null ? null : parseDataUnit(text);
-		if (unit) out.add(unit.uuid);
+		const text = await readFile(join(dir, dataDiskUnit(slot)), "utf8").catch(
+			() => "",
+		);
+		const uuid = /^What=(?:\/dev\/disk\/by-uuid\/|UUID=)(\S+)\s*$/m.exec(
+			text,
+		)?.[1];
+		if (DataFsUuid.safeParse(uuid).success) out.add(uuid as string);
 	}
 	return out;
 }

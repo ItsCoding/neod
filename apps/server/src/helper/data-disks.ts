@@ -503,16 +503,17 @@ export function createDataDiskOpsModule(
 		await deps.units.disableNow(dataDiskUnit(slot));
 		if ((await stateAt(slot)).mounted)
 			throw new NeoError("CONFLICT", BUSY_DISK);
-		await deps.units.removeOwnedUnit(dataDiskUnit(slot));
 		await deps.units.removeOwnedUnit(dropInName(unit.uuid));
+		await deps.units.removeOwnedUnit(dataDiskUnit(slot));
 	}
 
 	async function writeUnits(slot: DataSlot, unit: DataUnit): Promise<void> {
-		await deps.units.writeOwnedUnit(dropInName(unit.uuid), DROP_IN_TEXT);
+		// The unit first: one that is left alone by a stop in between is seen and can be taken away, a lone drop-in is not.
 		await deps.units.writeOwnedUnit(
 			dataDiskUnit(slot),
 			renderDataUnit(slot, unit, deps.root),
 		);
+		await deps.units.writeOwnedUnit(dropInName(unit.uuid), DROP_IN_TEXT);
 	}
 
 	async function uuidTakenElsewhere(slot: DataSlot, uuid: string) {
@@ -678,7 +679,7 @@ export function createDataDiskOpsModule(
 			const old = drive.partitions
 				.map((p) => p.path)
 				.filter((p) => p !== drive.path);
-			for (const path of [...old, drive.path]) {
+			for (const [i, path] of [...old, drive.path].entries()) {
 				await sameMedium();
 				const wiped = await program(args.driveId, deps.bins.wipefs, [
 					"--all",
@@ -688,7 +689,9 @@ export function createDataDiskOpsModule(
 				if (wiped.code !== 0)
 					throw new NeoError(
 						"UNAVAILABLE",
-						"The old contents could not be cleared",
+						i === 0
+							? "The old contents could not be cleared"
+							: "The old contents could only be cleared in part. What was cleared is gone.",
 					);
 			}
 			// An id of its own: what is read afterwards must be the disk this table was written to.
