@@ -74,9 +74,9 @@ beforeEach(() => {
 	service.attachNas({
 		gates,
 		depsOf: async (row) => gates.depsOf(await pathsOf(row)),
-		refused: (row, message) => watch.refused(row.id, message),
+		refused: (row, bad) => watch.refused(row.id, bad),
 		stopped: (row) => wanted.clear(row.id),
-		waiting: (row) => watch.isWaiting(row.id),
+		waiting: (row) => watch.waitingFor(row.id),
 	});
 });
 afterEach(async () => {
@@ -192,6 +192,43 @@ describe("a stack with a NAS folder", () => {
 		await watch.tick();
 		await new Promise((r) => setTimeout(r, 30));
 		expect(await stateOf("media")).toBe("stopped");
+	});
+});
+
+describe("a stack with a folder on a data disk", () => {
+	test("is refused while the disk is not connected, and says it waits for a disk", async () => {
+		await deployed();
+		const down = await h.service.action({
+			name: "media" as never,
+			action: "down",
+			opId: opId(),
+		});
+		await over(down.jobId);
+		const gates = new StorageGates();
+		gates.register("block", {
+			depsOf: () => [{ kind: "block", slot: "disk1" }],
+			ready: async () => ({
+				ok: false,
+				message: "The disk Films is not connected",
+			}),
+			onReady: () => () => {},
+		});
+		h.service.attachNas({
+			gates,
+			depsOf: async () => gates.depsOf([]),
+			refused: (row, bad) => watch.refused(row.id, bad),
+			stopped: (row) => wanted.clear(row.id),
+			waiting: (row) => watch.waitingFor(row.id),
+		});
+		const before = jobsOf();
+		await expect(
+			h.service.action({ name: "media" as never, action: "up", opId: opId() }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "The disk Films is not connected",
+		});
+		expect(jobsOf()).toBe(before);
+		expect(await stateOf("media")).toBe("waiting-disk");
 	});
 });
 

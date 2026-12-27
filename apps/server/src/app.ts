@@ -1345,9 +1345,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		stacks.attachNas({
 			gates,
 			depsOf: (row) => mounts.depsOf(row, gates),
-			refused: (row, message) => watch.refused(row.id, message),
+			refused: (row, bad) => watch.refused(row.id, bad),
 			stopped: (row) => wanted.stopped(row.id, stacks.store.maxRev(row.id)),
-			waiting: (row) => watch.isWaiting(row.id),
+			waiting: (row) => watch.waitingFor(row.id),
 		});
 		// a deploy that succeeded is the owner asking for the stack to run
 		stacks.onDeployed(async (row, revision) => {

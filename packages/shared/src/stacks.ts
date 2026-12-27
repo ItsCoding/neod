@@ -236,6 +236,7 @@ export const StackState = z.enum([
 	"stopping",
 	"updating",
 	"waiting-nas",
+	"waiting-disk",
 ]);
 export type StackState = z.infer<typeof StackState>;
 

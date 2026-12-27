@@ -59,7 +59,7 @@ async function world() {
 		depsOf: async () => [],
 		refused: () => {},
 		stopped: () => {},
-		waiting: (row) => row.name === "nas",
+		waiting: (row) => (row.name === "nas" ? "nas" : null),
 	});
 	const docker = {
 		restarts: 0,
@@ -143,6 +143,7 @@ describe("states of stacks in the things feed", () => {
 						stopping: "Stopping",
 						updating: "Deploying",
 						"waiting-nas": "Waiting for NAS",
+						"waiting-disk": "Waiting for a disk",
 					}[s.state];
 		expect(t.words(got)).toEqual(
 			Object.fromEntries(app.map((s) => [s.name, word(s)])),

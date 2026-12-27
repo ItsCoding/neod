@@ -40,7 +40,7 @@ export const STACK_TABS: StackTab[] = [
 		id: "storage",
 		label: "Storage",
 		render: (s) => <StorageTab stack={s} />,
-		attention: (s) => s.state === "waiting-nas",
+		attention: (s) => s.state === "waiting-nas" || s.state === "waiting-disk",
 	},
 	{
 		// shown by the page only for a Jellyfin stack the server supports (`media.supported`)

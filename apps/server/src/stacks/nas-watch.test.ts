@@ -138,10 +138,10 @@ describe("NasWatch", () => {
 	test("a refused start remembers that the owner wants the stack, also after a restart of neod", async () => {
 		running.id1 = { total: 1, running: 0 };
 		nas.set("nas", "unmounted");
-		watch.refused(
-			"id1",
-			"nas-down: nas is not mounted; the stack starts when it is back",
-		);
+		watch.refused("id1", {
+			dep: nasDep("nas"),
+			message: "nas-down: nas is not mounted; the stack starts when it is back",
+		});
 		expect(watch.isWaiting("id1")).toBe(true);
 		expect(new NasWanted(db, () => now).has("id1")).toBe(true);
 		const again = new NasWatch({
@@ -251,5 +251,103 @@ describe("StorageGates", () => {
 		expect(await gates.firstNotReady([{ kind: "block" }])).toMatchObject({
 			dep: { kind: "block" },
 		});
+	});
+});
+
+describe("NasWatch and a data disk", () => {
+	/** A disk that is there, gone, or back and not yet for long enough. */
+	let disk: "ready" | "gone" | "back";
+	let stopped: string[];
+	let watching: NasWatch;
+	const block: StorageGate = {
+		depsOf: () => [],
+		ready: async () =>
+			disk === "ready"
+				? { ok: true, message: null }
+				: { ok: false, message: "The disk Films is not connected" },
+		lost: async () =>
+			disk === "gone" ? "The disk Films is not connected" : null,
+		onReady: () => () => {},
+	};
+
+	beforeEach(() => {
+		disk = "ready";
+		stopped = [];
+		gates.register("block", block);
+		deps.id1 = [{ kind: "block", slot: "disk1" }];
+		watching = new NasWatch({
+			gates,
+			wanted,
+			clock: () => now,
+			host: {
+				stacks: () => [{ id: "id1", name: "s-id1" }],
+				depsOf: async (id) => deps[id] ?? [],
+				containers: async () => running.id1 ?? { total: 0, running: 0 },
+				busy: (name) => busy.has(name),
+				up: async (name) => {
+					started.push(name);
+				},
+				stop: async (name) => {
+					stopped.push(name);
+					// as the stop of anyone else does
+					wanted.stopped("id1", 1);
+					running.id1 = { total: 1, running: 0 };
+				},
+			},
+		});
+	});
+
+	test("a running stack is stopped when its disk goes, waits, and is started when the disk is back", async () => {
+		await watching.tick();
+		expect(stopped).toEqual([]);
+		disk = "gone";
+		await watching.tick();
+		expect(stopped).toEqual(["s-id1"]);
+		expect(wanted.has("id1")).toBe(true);
+		expect(watching.waitingFor("id1")).toBe("block");
+		await watching.tick();
+		expect(stopped).toEqual(["s-id1"]);
+		// back, and not for long enough: still waiting
+		disk = "back";
+		await watching.tick();
+		expect(started).toEqual([]);
+		expect(watching.waitingFor("id1")).toBe("block");
+		disk = "ready";
+		await watching.tick();
+		expect(started).toEqual(["s-id1"]);
+		expect(watching.waitingFor("id1")).toBeNull();
+		expect(watching.attention()).toEqual([]);
+	});
+
+	test("a disk that only just came back stops nothing", async () => {
+		disk = "back";
+		await watching.tick();
+		expect(stopped).toEqual([]);
+		// and says nothing about a NAS
+		expect(watching.attention()).toEqual([]);
+	});
+
+	test("a stop that did not work is tried again", async () => {
+		const failing = new NasWatch({
+			gates,
+			wanted,
+			clock: () => now,
+			onError: () => {},
+			host: {
+				stacks: () => [{ id: "id1", name: "s-id1" }],
+				depsOf: async () => deps.id1 ?? [],
+				containers: async () => ({ total: 1, running: 1 }),
+				busy: () => false,
+				up: async () => {},
+				stop: async (name) => {
+					stopped.push(name);
+					throw new Error("busy");
+				},
+			},
+		});
+		disk = "gone";
+		await failing.tick();
+		await failing.tick();
+		expect(stopped).toEqual(["s-id1", "s-id1"]);
 	});
 });

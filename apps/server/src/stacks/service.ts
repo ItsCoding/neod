@@ -153,7 +153,11 @@ import {
 	StackFileRefused,
 	stackReader,
 } from "./stack-file.js";
-import type { StackStorageDep, StorageGates } from "./storage-gate.js";
+import type {
+	NotReady,
+	StackStorageDep,
+	StorageGates,
+} from "./storage-gate.js";
 import {
 	type RevisionRow,
 	type StackPatch,
@@ -204,11 +208,11 @@ export interface NasHooks {
 	/** What the stack waits for on `gates`. */
 	depsOf(row: StackRow): Promise<StackStorageDep[]>;
 	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
-	refused(row: StackRow, message: string): void;
+	refused(row: StackRow, bad: NotReady): void;
 	/** The owner stopped the stack: forget that it wants it running. */
 	stopped(row: StackRow): void;
-	/** Wanted, not running, and a dependency is not ready. */
-	waiting(row: StackRow): boolean;
+	/** Wanted, not running, and a dependency is not ready: the kind of storage it waits for, or null. */
+	waiting(row: StackRow): StackStorageDep["kind"] | null;
 }
 
 /** What a running job says about a stack. */
@@ -459,7 +463,7 @@ export class StackService {
 		if (!bad) return;
 		// a stack that never ran has nothing to start later; a deployed one starts when the storage is back
 		if (row.deployedRev !== null) {
-			nas.refused(row, bad.message);
+			nas.refused(row, bad);
 			this.touch(row.name);
 		}
 		throw new NeoError("CONFLICT", bad.message);
@@ -551,9 +555,9 @@ export class StackService {
 		busy: StackOp | null,
 	): StackState {
 		const state = deriveState(containers, busy);
-		return !busy && state !== "running" && this.nas?.waiting(row)
-			? "waiting-nas"
-			: state;
+		const waits = !busy && state !== "running" ? this.nas?.waiting(row) : null;
+		if (!waits) return state;
+		return waits === "nas" ? "waiting-nas" : "waiting-disk";
 	}
 
 	// ---- lifecycle ----

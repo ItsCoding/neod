@@ -41,6 +41,7 @@ const STACK: Record<Stack["state"], State> = {
 	stopping: ["stopped", "Stopping"],
 	updating: ["running", "Deploying"],
 	"waiting-nas": ["problem", "Waiting for NAS"],
+	"waiting-disk": ["problem", "Waiting for a disk"],
 };
 
 function containerState(c: {

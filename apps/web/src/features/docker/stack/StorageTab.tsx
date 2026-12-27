@@ -254,6 +254,14 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 					</Banner>
 				</div>
 			) : null}
+			{stack.state === "waiting-disk" ? (
+				<div className="mb12 dkr-ban">
+					<Banner kind="warn" title="Waiting for a disk">
+						A folder of this stack is on a data disk that is not connected. The
+						stack starts when the disk is back.
+					</Banner>
+				</div>
+			) : null}
 			{stack.state === "waiting-nas" ? (
 				<div className="mb12 dkr-ban">
 					<Banner kind="warn" title="Waiting for the NAS">
