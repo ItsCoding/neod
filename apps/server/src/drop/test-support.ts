@@ -69,13 +69,19 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		clock,
 	});
 	const uploads = new DropUploads({ db, storage, events, clock });
-	const items = new DropItems({ db, storage, events, clock });
 	const liveSessions = new Set<string>();
 	const devices = new DropDevices({
 		db,
 		events,
 		isActive: (id) => liveSessions.has(id),
 		clock,
+	});
+	const items = new DropItems({
+		db,
+		storage,
+		events,
+		clock,
+		sendsOf: (ids) => devices.sendsOf(ids),
 	});
 	// as the wiring does: one password limit over links and rooms
 	const limiter = new RateLimiter(5, 15 * 60 * 1000);

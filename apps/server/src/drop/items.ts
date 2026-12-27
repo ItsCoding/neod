@@ -3,11 +3,12 @@ import {
 	type DropListInput,
 	type DropListOutput,
 	type DropOrigin,
+	type DropSendView,
 	TEXT_MAX_BYTES,
 } from "@neo/shared";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { dropItem } from "../db/schema.js";
+import { dropItem, dropSend } from "../db/schema.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import type { DropStorage } from "./storage.js";
@@ -24,6 +25,8 @@ export interface DropItemsDeps {
 	storage: DropStorage;
 	events: DropEvents;
 	clock: () => number;
+	/** To which of the owner's devices items were sent (`DropDevices.sendsOf`). */
+	sendsOf?: (itemIds: string[]) => Map<string, DropSendView[]>;
 }
 
 /** The name of a text item: its first line, cut short. */
@@ -82,7 +85,7 @@ export class DropItems {
 		const page = rows.slice(0, limit);
 		const last = page.at(-1);
 		return {
-			items: page.map(toItemView),
+			items: this.withSends(page.map(toItemView)),
 			nextCursor:
 				rows.length > limit && last ? `${last.createdAt}:${last.id}` : null,
 		};
@@ -90,7 +93,24 @@ export class DropItems {
 
 	get(id: string): DropItemView | undefined {
 		const row = liveItem(this.deps.db, id);
-		return row ? toItemView(row) : undefined;
+		return row ? this.withSends([toItemView(row)])[0] : undefined;
+	}
+
+	/** Tells the panel's pages that what it shows of an item changed (a send, or that it arrived). */
+	announce(id: string): void {
+		const row = liveItem(this.deps.db, id);
+		if (!row || row.hidden) return;
+		const view = this.withSends([toItemView(row)])[0];
+		if (view) this.deps.events.emit("item.changed", view);
+	}
+
+	private withSends(views: DropItemView[]): DropItemView[] {
+		const sends = this.deps.sendsOf?.(views.map((v) => v.id));
+		if (!sends) return views;
+		return views.map((view) => {
+			const of = sends.get(view.id);
+			return of ? { ...view, sends: of } : view;
+		});
 	}
 
 	/** A text item (a note, a link, a snippet): at most 64 KiB, otherwise 413. URLs are text. */
@@ -142,7 +162,9 @@ export class DropItems {
 			.set({ kept: true, expiresAt: null })
 			.where(eq(dropItem.id, id))
 			.run();
-		const view = toItemView({ ...row, kept: true, expiresAt: null });
+		const [view] = this.withSends([
+			toItemView({ ...row, kept: true, expiresAt: null }),
+		]) as [DropItemView];
 		this.deps.events.emit("item.changed", view);
 		return view;
 	}
@@ -157,6 +179,7 @@ export class DropItems {
 			.set({ deletedAt: this.deps.clock(), text: null })
 			.where(eq(dropItem.id, id))
 			.run();
+		this.deps.db.delete(dropSend).where(eq(dropSend.itemId, id)).run();
 		this.deps.events.emit("item.removed", id);
 	}
 

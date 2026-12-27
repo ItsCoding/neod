@@ -94,7 +94,13 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 		});
 	const items =
 		deps.override?.items ??
-		new DropItems({ db: deps.db, storage, events, clock: deps.clock });
+		new DropItems({
+			db: deps.db,
+			storage,
+			events,
+			clock: deps.clock,
+			sendsOf: (ids) => devices.sendsOf(ids),
+		});
 	// One password limit for everything a guest can open: the tries of an address are counted over links and rooms together.
 	const limiter = new RateLimiter(5, 15 * 60 * 1000);
 	const targetLimiter = new RateLimiter(5, 15 * 60 * 1000);

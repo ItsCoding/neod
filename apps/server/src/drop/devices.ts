@@ -1,7 +1,11 @@
-import { DeviceName, type DropDeviceView } from "@neo/shared";
-import { desc, eq } from "drizzle-orm";
+import {
+	DeviceName,
+	type DropDeviceView,
+	type DropSendView,
+} from "@neo/shared";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { dropDevice } from "../db/schema.js";
+import { dropDevice, dropSend } from "../db/schema.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { liveItem, newDropId } from "./view.js";
@@ -26,19 +30,45 @@ export function deviceNameFromUserAgent(userAgent: string): string {
 
 type DeviceRow = typeof dropDevice.$inferSelect;
 
-const view = (row: DeviceRow): DropDeviceView => ({
-	id: row.id,
-	name: row.name,
-	createdAt: row.createdAt,
-	lastSeenAt: row.lastSeenAt,
-});
-
 /**
  * The owner's devices: every signed-in session that opens Drop is one, with a name the owner can change. Several sessions of
- * one kind of device get numbered default names ("iPhone", "iPhone 2"), so "Send to" tells them apart.
+ * one kind of device get numbered default names ("iPhone", "iPhone 2"), so "Send to" tells them apart. What was sent to one
+ * of them is remembered here, until its item goes.
  */
 export class DropDevices {
+	/** How many pages of each session listen right now. In memory: after a restart the pages connect again. */
+	private readonly pages = new Map<string, number>();
+
 	constructor(private readonly deps: DropDevicesDeps) {}
+
+	private view(row: DeviceRow): DropDeviceView {
+		return {
+			id: row.id,
+			name: row.name,
+			createdAt: row.createdAt,
+			lastSeenAt: row.lastSeenAt,
+			open: this.pages.has(row.sessionId),
+		};
+	}
+
+	/** Marks a session as having neod open until the returned function is called. */
+	attach(sessionId: string): () => void {
+		const before = this.pages.get(sessionId) ?? 0;
+		this.pages.set(sessionId, before + 1);
+		if (before === 0) this.deps.events.emit("devices");
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			const left = (this.pages.get(sessionId) ?? 1) - 1;
+			if (left > 0) {
+				this.pages.set(sessionId, left);
+				return;
+			}
+			this.pages.delete(sessionId);
+			this.deps.events.emit("devices");
+		};
+	}
 
 	/** The device of a session, made on first use; its last-seen time moves forward. */
 	touch(sessionId: string, userAgent: string): DropDeviceView {
@@ -50,7 +80,7 @@ export class DropDevices {
 				.set({ lastSeenAt: now })
 				.where(eq(dropDevice.id, existing.id))
 				.run();
-			return view({ ...existing, lastSeenAt: now });
+			return this.view({ ...existing, lastSeenAt: now });
 		}
 		const ua = userAgent.slice(0, 300);
 		const row: DeviceRow = {
@@ -63,7 +93,7 @@ export class DropDevices {
 		};
 		this.deps.db.insert(dropDevice).values(row).run();
 		this.deps.events.emit("devices");
-		return view(row);
+		return this.view(row);
 	}
 
 	rename(id: string, name: string): DropDeviceView {
@@ -79,7 +109,7 @@ export class DropDevices {
 			.where(eq(dropDevice.id, id))
 			.run();
 		this.deps.events.emit("devices");
-		return view({ ...row, name: parsed.data });
+		return this.view({ ...row, name: parsed.data });
 	}
 
 	/** The devices whose session is live, newest first. */
@@ -90,7 +120,7 @@ export class DropDevices {
 			.orderBy(desc(dropDevice.lastSeenAt), desc(dropDevice.createdAt))
 			.all()
 			.filter((row) => this.deps.isActive(row.sessionId))
-			.map(view);
+			.map((row) => this.view(row));
 	}
 
 	get(id: string): DeviceRow | undefined {
@@ -123,11 +153,92 @@ export class DropDevices {
 		if (!liveItem(this.deps.db, itemId)) {
 			throw new DropError("not-found", "No such item");
 		}
+		const sent = {
+			deviceName: target.name,
+			fromId: from.id,
+			fromName: from.name,
+			sentAt: this.deps.clock(),
+			arrivedAt: null,
+		};
+		this.deps.db
+			.insert(dropSend)
+			.values({ itemId, deviceId: target.id, ...sent })
+			.onConflictDoUpdate({
+				target: [dropSend.itemId, dropSend.deviceId],
+				set: sent,
+			})
+			.run();
 		this.deps.events.emit("device.sendTo", {
 			deviceId: target.id,
 			itemId,
 			from: { deviceId: from.id, name: from.name },
 		});
+	}
+
+	/** A session's device says it got an item that was sent to it. True when that was news. */
+	arrived(sessionId: string, itemId: string): boolean {
+		const device = this.bySession(sessionId);
+		if (!device) return false;
+		return (
+			this.deps.db
+				.update(dropSend)
+				.set({ arrivedAt: this.deps.clock() })
+				.where(
+					and(
+						eq(dropSend.itemId, itemId),
+						eq(dropSend.deviceId, device.id),
+						isNull(dropSend.arrivedAt),
+					),
+				)
+				.run().changes > 0
+		);
+	}
+
+	/** What was sent to a session's device and it has not said it got, oldest first. */
+	pendingFor(
+		sessionId: string,
+	): { itemId: string; from: { deviceId: string; name: string } }[] {
+		const device = this.bySession(sessionId);
+		if (!device) return [];
+		return this.deps.db
+			.select()
+			.from(dropSend)
+			.where(and(eq(dropSend.deviceId, device.id), isNull(dropSend.arrivedAt)))
+			.orderBy(asc(dropSend.sentAt))
+			.all()
+			.map((row) => ({
+				itemId: row.itemId,
+				from: { deviceId: row.fromId, name: row.fromName },
+			}));
+	}
+
+	/**
+	 * The sends of each of these items. One that still waits is told only while its device can still come (its session is
+	 * live); one that arrived is told for as long as the item is there.
+	 */
+	sendsOf(itemIds: string[]): Map<string, DropSendView[]> {
+		const of = new Map<string, DropSendView[]>();
+		if (itemIds.length === 0) return of;
+		const rows = this.deps.db
+			.select({ send: dropSend, device: dropDevice })
+			.from(dropSend)
+			.leftJoin(dropDevice, eq(dropDevice.id, dropSend.deviceId))
+			.where(inArray(dropSend.itemId, itemIds))
+			.orderBy(asc(dropSend.sentAt), asc(dropSend.deviceId))
+			.all();
+		for (const { send, device } of rows) {
+			const reachable = device !== null && this.deps.isActive(device.sessionId);
+			if (send.arrivedAt === null && !reachable) continue;
+			const list = of.get(send.itemId) ?? [];
+			list.push({
+				deviceId: send.deviceId,
+				deviceName: device?.name ?? send.deviceName,
+				sentAt: send.sentAt,
+				arrivedAt: send.arrivedAt,
+			});
+			of.set(send.itemId, list);
+		}
+		return of;
 	}
 
 	private freshName(base: string): string {

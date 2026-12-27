@@ -211,6 +211,7 @@ export const dropRouter = router({
 			// The sender is a device too, even if the panel has not said so yet.
 			parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
 			parts.devices.sendTo(ctx.session.id, input.deviceId, input.itemId);
+			parts.items.announce(input.itemId);
 			writeAudit(ctx.deps.db, ctx.deps.clock(), {
 				...auditActor(ctx),
 				action: "drop.send",
@@ -218,6 +219,27 @@ export const dropRouter = router({
 				ip: ctx.ip,
 				detail: { deviceId: input.deviceId },
 			});
+			return { ok: true as const };
+		}),
+
+	/**
+	 * A device's receipt for an item sent to it. It marks only the caller's own waiting send, so a view-only network may
+	 * send it too (`access/map.ts`): a device that received something there would else be said to wait for ever.
+	 */
+	arrived: panelOnly
+		.input(z.strictObject({ itemId: z.string().min(1).max(100) }))
+		.output(Ok)
+		.mutation(({ ctx, input }) => {
+			const parts = dropOf(ctx);
+			if (parts.devices.arrived(ctx.session.id, input.itemId)) {
+				parts.items.announce(input.itemId);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.arrived",
+					target: input.itemId,
+					ip: ctx.ip,
+				});
+			}
 			return { ok: true as const };
 		}),
 
@@ -640,6 +662,8 @@ export const dropRouter = router({
 			if (queue.length > QUEUE_MAX) queue.shift();
 			wake();
 		};
+		// Before the listeners: the other pages are told that this device is open now, this one has nothing to reload.
+		const detach = parts.devices.attach(ctx.session.id);
 		const offs = [
 			parts.events.on("item.added", (item) =>
 				push({ type: "item.added", item }),
@@ -659,6 +683,11 @@ export const dropRouter = router({
 			}),
 		];
 		signal?.addEventListener("abort", () => wake());
+		// What was sent while no page of this device was open, or was never acknowledged.
+		for (const waiting of parts.devices.pendingFor(ctx.session.id)) {
+			const item = parts.items.get(waiting.itemId);
+			if (item) push({ type: "sendTo", item, from: waiting.from });
+		}
 		try {
 			while (!signal?.aborted) {
 				// The context was built when the socket opened: a revoked or expired session must not keep receiving.
@@ -681,6 +710,7 @@ export const dropRouter = router({
 			}
 		} finally {
 			for (const off of offs) off();
+			detach();
 		}
 	}),
 });

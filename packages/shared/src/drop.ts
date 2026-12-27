@@ -35,6 +35,15 @@ export const DropOrigin = z.discriminatedUnion("by", [
 ]);
 export type DropOrigin = z.infer<typeof DropOrigin>;
 
+/** A send of an item to one of the owner's devices: waiting until that device says it got it. */
+export const DropSendView = z.object({
+	deviceId: z.string(),
+	deviceName: z.string(),
+	sentAt: z.number(),
+	arrivedAt: z.number().nullable(),
+});
+export type DropSendView = z.infer<typeof DropSendView>;
+
 export const DropItemView = z.object({
 	id: z.string(),
 	kind: DropItemKind,
@@ -49,6 +58,8 @@ export const DropItemView = z.object({
 	expiresAt: z.number().nullable(),
 	/** The number of files of a folder item. */
 	fileCount: z.number().int().nonnegative().optional(),
+	/** The devices it was sent to; left out when it was sent to none. Only the panel is told. */
+	sends: z.array(DropSendView).optional(),
 });
 export type DropItemView = z.infer<typeof DropItemView>;
 
@@ -127,6 +138,8 @@ export const DropDeviceView = z.object({
 	name: z.string(),
 	createdAt: z.number(),
 	lastSeenAt: z.number(),
+	/** Whether a page of neod is open on it now. */
+	open: z.boolean().optional(),
 });
 export type DropDeviceView = z.infer<typeof DropDeviceView>;
 

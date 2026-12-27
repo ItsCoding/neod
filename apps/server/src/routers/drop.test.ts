@@ -156,6 +156,7 @@ describe("drop router", () => {
 		await refused(() => c.drop.devices.list());
 		await refused(() => c.drop.devices.rename({ id: "x", name: "y" }));
 		await refused(() => c.drop.sendTo({ deviceId: "x", itemId: "y" }));
+		await refused(() => c.drop.arrived({ itemId: "y" }));
 		await refused(() => c.drop.settings.get());
 		await refused(() => c.drop.usage());
 		await refused(() => c.drop.watch());
@@ -432,6 +433,81 @@ describe("drop router", () => {
 			expect(sent(watchers.mac)).toEqual([]);
 			expect(sent(watchers.laptop)).toEqual([]);
 			for (const w of Object.values(watchers)) await w.stop();
+		});
+
+		test("what waits for a device is handed over when it opens neod, until it says it got it", async () => {
+			const mac = await signIn(MAC);
+			const phone = await signIn(IPHONE);
+			const macDevice = await call(mac).drop.me();
+			const phoneDevice = await call(phone).drop.me();
+			const item = await call(mac).drop.items.addText({ text: "later" });
+			await call(mac).drop.sendTo({
+				deviceId: phoneDevice.id,
+				itemId: item.id,
+			});
+			const sent = (w: { seen: DropEvent[] }) =>
+				w.seen.filter((e) => e.type === "sendTo");
+			const first = await open(phone);
+			expect(sent(first)).toEqual([
+				{
+					type: "sendTo",
+					item: expect.objectContaining({ id: item.id }),
+					from: { deviceId: macDevice.id, name: "Mac" },
+				},
+			]);
+			await first.stop();
+
+			const watching = await open(mac);
+			await call(phone).drop.arrived({ itemId: item.id });
+			await tick();
+			// the sender's pages are told
+			expect(
+				watching.seen.filter((e) => e.type === "item.changed").at(-1),
+			).toMatchObject({
+				item: { id: item.id, sends: [{ arrivedAt: T0 }] },
+			});
+			const second = await open(phone);
+			expect(sent(second)).toEqual([]);
+			await watching.stop();
+			await second.stop();
+		});
+
+		test("arrived does nothing for another device, and records one audit row for the real one", async () => {
+			const mac = await signIn(MAC);
+			const phone = await signIn(IPHONE);
+			await call(mac).drop.me();
+			const phoneDevice = await call(phone).drop.me();
+			const item = await call(mac).drop.items.addText({ text: "one" });
+			await call(mac).drop.sendTo({
+				deviceId: phoneDevice.id,
+				itemId: item.id,
+			});
+			const receipts = () =>
+				h.db
+					.select()
+					.from(audit)
+					.all()
+					.filter((r) => r.action === "drop.arrived").length;
+			await call(mac).drop.arrived({ itemId: item.id });
+			expect(receipts()).toBe(0);
+			await call(phone).drop.arrived({ itemId: item.id });
+			await call(phone).drop.arrived({ itemId: item.id });
+			expect(receipts()).toBe(1);
+		});
+
+		test("a device is open while one of its pages watches", async () => {
+			const mac = await signIn(MAC);
+			const phone = await signIn(IPHONE);
+			await call(mac).drop.me();
+			await call(phone).drop.me();
+			const phoneOpen = async () =>
+				(await call(mac).drop.devices.list()).find((d) => d.name === "iPhone")
+					?.open;
+			expect(await phoneOpen()).toBe(false);
+			const page = await open(phone);
+			expect(await phoneOpen()).toBe(true);
+			await page.stop();
+			expect(await phoneOpen()).toBe(false);
 		});
 
 		test("stops with UNAUTHENTICATED after the session is revoked", async () => {
