@@ -30,8 +30,8 @@ from now), its password, the size limit, and for a room direct mode. The address
 one had opened: guests who are in have to open the link again and type the new one.
 
 To show an address again, neod keeps it sealed under its own key (the one that protects the other secrets it stores). Only you see
-it, signed in, on a network where Drop is at "full". API keys and the Assistant cannot read it. A backup of neod holds it together
-with that key, so a restored neod can show it too. neod forgets it when the link is taken back, the room is closed, or either runs
+it, signed in, on a network where Drop is at "full". neod does not give it to API keys or to the Assistant's tools. A backup of
+neod holds it together with that key, so a restored neod can show it too. neod forgets it when the link is taken back, the room is closed, or either runs
 out. A link or room made before neod kept addresses cannot be shown again.
 
 A link or room that has ended leaves your list 30 days later, or at once when you remove it.
