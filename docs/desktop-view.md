@@ -186,7 +186,7 @@ on; the other neod asks them for its own. The Assistant is not given such an add
 ## App icons
 
 Services, machines' web addresses and routed custom apps show **the app's own icon** in the App Drawer, the Dock, the
-launcher, the Browser's list and the window title bar. neod finds it at the app itself (the page's `<link rel="icon">` or
+launcher and the window title bar. neod finds it at the app itself (the page's `<link rel="icon">` or
 `apple-touch-icon`, then `/favicon.ico`, then `/apple-touch-icon.png`), keeps it, and serves it from the panel's own address,
 so your browser never contacts the app or the internet for it. Until an app has one, or when it does not load, the built-in
 globe (monitor for a machine) is shown. A moment after an app starts answering, its icon appears without a reload.
@@ -218,19 +218,11 @@ globe (monitor for a machine) is shown. A moment after an app starts answering, 
 
 Some web apps break inside a frame: they look at `window.top` or `window.parent` and fail (some NAS panels do). Give such
 an app **Open in: Browser tab**: *Customize* on a service, or *Edit* on a routed custom app (in "Route through neod"), has the
-select; the default is **Desktop window**. The App Drawer, the Dock, the launcher, desktop icons, deep links and the Browser
+select; the default is **Desktop window**. The App Drawer, the Dock, the launcher, desktop icons and deep links
 then open the app in a real browser tab at its own address (`https://<name>.lab.<base>`). An app that is "only through the neod
 desktop" gets a one-time ticket first, so the tab is signed in; if neod cannot issue one (the panel is not locked to the
 gateway) it shows the reason and opens nothing. Browsers may hold back a tab that no click opened (a link such as
 `/desktop?open=svc:...`); then use the app's icon.
-
-## The Browser app
-
-The Browser shows neod's own addresses (`https://<name>.lab.<base>`) in tabs. Any other address (the internet, a device that is
-not routed through neod, `http://` addresses) opens in a **real browser tab** and is never put in a frame, whatever is typed;
-`javascript:`, `data:`, `file:`, addresses with a user name, loopback and link-local addresses are refused with a sentence. The
-panel's content security policy allows frames from `https://*.lab.<base>` only, so even a bug in the page could not frame
-anything else.
 
 ## Your own apps
 

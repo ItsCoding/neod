@@ -1,11 +1,12 @@
 import { useMemo } from "react";
 import { hostName } from "@/components/shell/nav";
 import { useConnectivityStatusItem } from "@/features/connectivity/statusItem";
-import { useAttention } from "@/features/home/AttentionCard";
+import { useAttentionState } from "@/features/home/attention";
+import { useHomeLayout } from "@/features/home/layout-queries";
 import { useHostMetrics } from "@/features/home/useHostMetrics";
 import { useHostInfo } from "@/lib/host";
 import type { FeatureId } from "@/lib/trpc";
-import { attentionMenu } from "./attention-model";
+import { attentionStatus } from "./attention-model";
 import type { StatusItem } from "./MenuBar";
 
 /**
@@ -13,29 +14,30 @@ import type { StatusItem } from "./MenuBar";
  * Attention and metrics come from the shared subscriptions, so the menu bar costs no extra stream when a window shows
  * the same data.
  */
-export function useStatusItems(features: readonly FeatureId[]): StatusItem[] {
+export function useStatusItems(
+	features: readonly FeatureId[],
+	/** Opens the list of the open items with their buttons. */
+	onOpenList?: () => void,
+): StatusItem[] {
 	const hostInfo = useHostInfo().data;
-	const attention = useAttention();
+	const { items: attention, failed } = useAttentionState();
 	const { latest } = useHostMetrics("1h", features.includes("home"));
 	const connectivity = useConnectivityStatusItem();
+	// The tile is off one of the saved sizes of the Overview: the menu then offers the list itself, so that nothing which can
+	// only be answered there is out of reach.
+	const layout = useHomeLayout(features.includes("home")).data;
+	const hidden = Object.values(layout?.classes ?? {}).some(
+		(c) => !c.placements.some((p) => p.kind === "attention"),
+	);
+	const openList = hidden ? onOpenList : undefined;
 
 	return useMemo(() => {
 		const items: StatusItem[] = [];
-		const errors = attention.filter((item) => item.level === "error").length;
-		if (attention.length > 0) {
-			items.push({
-				id: "attention",
-				label:
-					attention.length === 1
-						? "1 item needs attention"
-						: `${attention.length} items need attention`,
-				icon: "alert-triangle",
-				count: attention.length,
-				tone: errors > 0 ? "bad" : "warn",
-				// A popover with every item, each a link to the page that shows its cause (P-41).
-				menu: attentionMenu(attention),
-			});
-		}
+		const open = attentionStatus(attention, {
+			failed,
+			...(openList ? { onOpenList: openList } : {}),
+		});
+		if (open) items.push(open);
 		if (connectivity) items.push(connectivity);
 		if (latest) {
 			const memory = Math.round(
@@ -60,5 +62,5 @@ export function useStatusItems(features: readonly FeatureId[]): StatusItem[] {
 			title: hostInfo?.os,
 		});
 		return items;
-	}, [attention, latest, hostInfo, connectivity]);
+	}, [attention, failed, openList, latest, hostInfo, connectivity]);
 }

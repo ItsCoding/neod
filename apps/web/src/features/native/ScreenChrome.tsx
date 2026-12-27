@@ -29,6 +29,8 @@ export type ScreenAction = {
 	onSelect?: () => void;
 	primary?: boolean;
 	disabled?: boolean;
+	/** A number on the icon (what is open, "?" when that is not known), in the phone's navigation bar. The label says it in words. */
+	count?: number | "?";
 };
 
 export type ScreenOptions = {
@@ -81,7 +83,8 @@ function sameOptions(a: ScreenOptions, b: ScreenOptions): boolean {
 				one.icon === other.icon &&
 				one.href === other.href &&
 				one.primary === other.primary &&
-				one.disabled === other.disabled
+				one.disabled === other.disabled &&
+				one.count === other.count
 			);
 		})
 	);

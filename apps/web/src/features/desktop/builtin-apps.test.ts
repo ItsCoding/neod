@@ -160,17 +160,9 @@ describe("built-in apps", () => {
 		expect(DEFAULT_PINS).not.toContain("backups");
 	});
 
-	it("the Browser and the service app come with desktop.services; the service app is hidden and never pinned", () => {
+	it("the service app comes with desktop.services, hidden and never pinned", () => {
 		const apps = appsFor(["desktop.services"]);
-		expect(apps.map((app) => app.id)).toEqual([
-			"browser",
-			"service",
-			"disk",
-			"drop",
-		]);
-		expect(apps.find((app) => app.id === "browser")?.hidden).toBeUndefined();
-		// One Browser window with its tabs in the title bar (native UI B1.1): a second launch focuses it.
-		expect(apps.find((app) => app.id === "browser")?.single).toBe(true);
+		expect(apps.map((app) => app.id)).toEqual(["service", "disk", "drop"]);
 		expect(apps.find((app) => app.id === "service")?.hidden).toBe(true);
 		expect(DEFAULT_PINS).not.toContain("service");
 	});

@@ -194,7 +194,6 @@ describe("buildRegistry", () => {
 			"builtin:store",
 			"builtin:terminal",
 			"builtin:files",
-			"builtin:browser",
 			"builtin:settings",
 			"builtin:disk",
 			"builtin:drop",

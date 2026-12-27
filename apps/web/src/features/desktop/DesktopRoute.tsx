@@ -26,7 +26,7 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { logOut } from "@/features/auth/logout";
 import { useHeartbeat } from "@/features/auth/useHeartbeat";
 import { DropListener } from "@/features/drop/DropListener";
-import { useAttention } from "@/features/home/AttentionCard";
+import { useAttention } from "@/features/home/attention";
 import {
 	servicesKey,
 	useGatewayNames,
@@ -43,6 +43,7 @@ import { useCustomApps, useSources } from "./apps-api";
 import { appsFor, BUILTIN_APPS } from "./builtin-apps";
 import { useController } from "./context";
 import { DesktopShell } from "./DesktopShell";
+import { MenuBarList } from "./MenuBarList";
 import { useDesktopPrefs } from "./prefs-api";
 import type { DesktopController } from "./store";
 import { useStatusItems } from "./useStatusItems";
@@ -177,7 +178,9 @@ function DesktopEntry({
 		() => featureApps.filter((app) => mayOpen(access?.levels, app.id)),
 		[featureApps, access?.levels],
 	);
-	const status = useStatusItems(features);
+	const [listed, setListed] = useState(false);
+	const openList = useCallback(() => setListed(true), []);
+	const status = useStatusItems(features, openList);
 	// What needs the owner, as a badge on the Dock icon of the app it points into (the menu bar item has the whole list).
 	const attention = useAttention();
 	const settingsPages = useMemo(
@@ -376,6 +379,7 @@ function DesktopEntry({
 			<ControllerTap into={desktop} />
 			{takeover}
 			{notice}
+			{listed ? <MenuBarList onClose={() => setListed(false)} /> : null}
 		</DesktopShell>
 	);
 }

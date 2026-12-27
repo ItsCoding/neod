@@ -1,8 +1,9 @@
 import type { AttentionItem } from "@neo/shared";
 import type { MenuItem } from "@/components/ui/menu";
-import { attentionHref } from "@/features/home/AttentionCard";
+import { attentionCounter, attentionHref } from "@/features/home/attention";
 import { approveIdOf } from "@/lib/approve-link";
 import { matchPage } from "@/pages";
+import type { StatusItem } from "./MenuBar";
 
 /**
  * What the shell shows of `attention.list` besides the Overview card (P-41): a count per app for its Dock icon, and the rows of
@@ -44,15 +45,41 @@ export function dockBadges(
 	return badges;
 }
 
+/**
+ * The menu bar's attention item: what is open, or that the list could not be read; null while there is neither. `onOpenList` is
+ * given while the Overview's tile is hidden: the menu then opens the list itself, with its buttons.
+ */
+export function attentionStatus(
+	items: readonly AttentionItem[],
+	{ failed, onOpenList }: { failed: boolean; onOpenList?: () => void },
+): StatusItem | null {
+	const counter = attentionCounter(items.length, failed);
+	if (!counter) return null;
+	return {
+		id: "attention",
+		label: counter.label,
+		icon: "alert-triangle",
+		...(counter.count === "?" ? { text: "?" } : { count: counter.count }),
+		tone: items.some((item) => item.level === "error") ? "bad" : "warn",
+		// A popover with every item, each a link to the page that shows its cause (P-41).
+		menu: attentionMenu(items, { failed, onOpenList }),
+	};
+}
+
 /** The popover of the menu bar's attention item: one row per item that opens the page that shows its cause. */
-export function attentionMenu(items: readonly AttentionItem[]): MenuItem[] {
+export function attentionMenu(
+	items: readonly AttentionItem[],
+	{
+		failed = false,
+		onOpenList,
+	}: {
+		failed?: boolean;
+		onOpenList?: (() => void) | undefined;
+	} = {},
+): MenuItem[] {
+	const counter = attentionCounter(items.length, failed);
 	return [
-		{
-			heading:
-				items.length === 1
-					? "1 item needs attention"
-					: `${items.length} items need attention`,
-		},
+		...(counter ? [{ heading: counter.label }] : []),
 		...items.map(
 			(item): MenuItem => ({
 				label: item.title,
@@ -62,6 +89,15 @@ export function attentionMenu(items: readonly AttentionItem[]): MenuItem[] {
 			}),
 		),
 		{ divider: true },
+		...(onOpenList
+			? [
+					{
+						label: "Open the list",
+						icon: "list" as const,
+						onSelect: onOpenList,
+					},
+				]
+			: []),
 		{ label: "Open Overview", icon: "dashboard", href: "/home" },
 	];
 }

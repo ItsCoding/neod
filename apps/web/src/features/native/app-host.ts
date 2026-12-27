@@ -7,7 +7,7 @@ import { useIsDesktop } from "@/lib/hooks";
 import type { BuiltinAppId } from "@/page-def";
 
 /** Web apps (VS Code included) are `svc:<routeId>` apps. */
-export type AppId = BuiltinAppId | "browser" | `svc:${string}`;
+export type AppId = BuiltinAppId | `svc:${string}`;
 
 export type AppHost = {
 	kind: "window" | "phone";

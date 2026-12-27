@@ -45,6 +45,23 @@ describe("NavBar", () => {
 		expect(props.onBack).toHaveBeenCalledOnce();
 	});
 
+	it("an action with a count shows the number on it and keeps its name", () => {
+		renderBar({
+			actions: [
+				{
+					id: "attention",
+					label: "2 items need attention",
+					icon: "alert-triangle",
+					count: 2,
+				},
+			],
+		});
+		const counter = screen.getByRole("button", {
+			name: "2 items need attention",
+		});
+		expect(counter.querySelector("b")?.textContent).toBe("2");
+	});
+
 	it("a root has no back button", () => {
 		renderBar({ backLabel: null });
 		expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
