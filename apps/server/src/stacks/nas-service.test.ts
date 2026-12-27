@@ -74,6 +74,7 @@ beforeEach(() => {
 	service.attachNas({
 		gates,
 		depsOf: async (row) => gates.depsOf(await pathsOf(row)),
+		nextDepsOf: async (row) => gates.depsOf(await pathsOf(row)),
 		refused: (row, bad) => watch.refused(row.id, bad),
 		stopped: (row) => wanted.clear(row.id),
 		waiting: (row) => watch.waitingFor(row.id),
@@ -257,6 +258,7 @@ describe("a stack with a folder on a data disk", () => {
 		h.service.attachNas({
 			gates,
 			depsOf: async () => gates.depsOf([]),
+			nextDepsOf: async () => gates.depsOf([]),
 			refused: (row, bad) => watch.refused(row.id, bad),
 			stopped: (row) => wanted.clear(row.id),
 			waiting: (row) => watch.waitingFor(row.id),

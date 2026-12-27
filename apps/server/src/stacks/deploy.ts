@@ -40,7 +40,7 @@ export interface DeployHost {
 	/** The box of a stack that is not on this server, as the job is told; throws while it takes no work. */
 	box?(row: StackRow): StackDeployParams["box"];
 	/** Throws when storage the stack needs is not there (3.18): nothing is created and no job starts. */
-	gate?(row: StackRow): Promise<void>;
+	gate?(row: StackRow, next?: { fromRev?: number }): Promise<void>;
 	/**
 	 * The look at every path of the stack in the login user's home folder (the job cannot see /home): null without a home
 	 * folder; "down": the file helper does not answer (the job refuses every home path). The job refuses a home path that is
@@ -137,7 +137,7 @@ export class Deployer {
 		const box = this.host.box?.(row);
 		await this.host.putBackDone(row.name);
 		this.ensureIdle(row.name);
-		await this.host.gate?.(row);
+		await this.host.gate?.(row, { fromRev: input.fromRev });
 		const { store } = this.host;
 		const snapshot = this.host.env.snapshotOf(row);
 		let composeText: string;

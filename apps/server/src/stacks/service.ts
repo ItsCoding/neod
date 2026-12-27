@@ -154,10 +154,11 @@ import {
 	StackFileRefused,
 	stackReader,
 } from "./stack-file.js";
-import type {
-	NotReady,
-	StackStorageDep,
-	StorageGates,
+import {
+	depKey,
+	type NotReady,
+	type StackStorageDep,
+	type StorageGates,
 } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -207,7 +208,13 @@ export interface StackServiceOptions {
 export interface NasHooks {
 	gates: StorageGates;
 	/** What the stack waits for on `gates`. */
+	/** What the running stack depends on. */
 	depsOf(row: StackRow): Promise<StackStorageDep[]>;
+	/** What a deploy of this compose text would depend on. */
+	nextDepsOf(
+		row: StackRow,
+		next: { composeText: string | null; env: Record<string, string> },
+	): Promise<StackStorageDep[]>;
 	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
 	refused(row: StackRow, bad: NotReady): void;
 	/** The owner stopped the stack: forget that it wants it running. */
@@ -407,8 +414,8 @@ export class StackService {
 					(share) => share.name.length <= 100 && share.path.startsWith("/"),
 				),
 			// not `async`: a stack of this server takes the very same steps as before there were boxes
-			gate: (row) => {
-				if (!isElsewhere(row)) return this.nasGate(row);
+			gate: (row, next) => {
+				if (!isElsewhere(row)) return this.nasGate(row, next);
 				this.boxGate(row);
 				return Promise.resolve();
 			},
@@ -454,20 +461,48 @@ export class StackService {
 		this.nas = hooks;
 	}
 
-	/** Refuses a deploy or start while storage the stack needs is not there; nothing is created on the way. */
-	private async nasGate(row: StackRow): Promise<void> {
+	/**
+	 * Refuses a deploy or start while storage it needs is not there; nothing is created on the way. A deploy (`next`) is
+	 * judged by what it would mount, a start by what runs.
+	 */
+	private async nasGate(
+		row: StackRow,
+		next?: { fromRev?: number },
+	): Promise<void> {
 		const nas = this.nas;
 		if (!nas) return;
-		const deps = await nas.depsOf(row);
+		const deps = next
+			? await this.nextDeps(nas, row, next.fromRev)
+			: await nas.depsOf(row);
 		if (deps.length === 0) return;
 		const bad = await nas.gates.firstNotReady(deps);
 		if (!bad) return;
-		// a stack that never ran has nothing to start later; a deployed one starts when the storage is back
-		if (row.deployedRev !== null) {
+		// a stack that never ran has nothing to start later; a deployed one starts when the storage is back, and only what
+		// it runs from is waited for
+		const waits =
+			row.deployedRev !== null &&
+			(!next ||
+				(await nas.depsOf(row)).some((d) => depKey(d) === depKey(bad.dep)));
+		if (waits) {
 			nas.refused(row, bad);
 			this.touch(row.name);
 		}
 		throw new NeoError("CONFLICT", bad.message);
+	}
+
+	private async nextDeps(
+		nas: NasHooks,
+		row: StackRow,
+		fromRev: number | undefined,
+	): Promise<StackStorageDep[]> {
+		const old =
+			fromRev === undefined ? null : this.store.revision(row.id, fromRev);
+		return nas.nextDepsOf(row, {
+			composeText: old
+				? old.composeText
+				: await this.composeTextOrNull(row, true),
+			env: old ? old.envPlain : this.env.snapshotOf(row).plain,
+		});
 	}
 
 	// ---- other boxes ----

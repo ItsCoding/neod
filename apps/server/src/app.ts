@@ -1365,6 +1365,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		stacks.attachNas({
 			gates,
 			depsOf: (row) => mounts.depsOf(row, gates),
+			nextDepsOf: (row, next) => mounts.nextDepsOf(row, gates, next),
 			refused: (row, bad) => watch.refused(row.id, bad),
 			stopped: (row) => wanted.stopped(row.id, stacks.store.maxRev(row.id)),
 			waiting: (row) => watch.waitingFor(row.id),

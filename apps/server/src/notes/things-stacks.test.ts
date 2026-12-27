@@ -57,6 +57,7 @@ async function world() {
 	h.service.attachNas({
 		gates: {} as never,
 		depsOf: async () => [],
+		nextDepsOf: async () => [],
 		refused: () => {},
 		stopped: () => {},
 		waiting: (row) => (row.name === "nas" ? "nas" : null),

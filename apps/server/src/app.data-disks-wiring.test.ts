@@ -318,7 +318,47 @@ describe("data disks in the app", () => {
 		expect(await state()).toBe("waiting-disk");
 		t.time.ahead += 31_000;
 		await reaches("running");
-	}, 60_000);
+
+		// what runs says when the stack stops; what a deploy would mount says whether it may
+		const id = async () =>
+			(await t.query("stacks.list"))
+				.json()
+				.result.data.find((s: { name: string }) => s.name === "films").id;
+		const save = async (text: string) => {
+			const input = encodeURIComponent(JSON.stringify({ name: "films" }));
+			const old = (await t.query(`stacks.compose.get?input=${input}`)).json()
+				.result.data;
+			const saved = await t.mutate("stacks.compose.save", {
+				name: "films",
+				id: await id(),
+				text,
+				baseSha256: old.sha256,
+			});
+			expect([saved.statusCode, messageOf(saved)]).toEqual([200, undefined]);
+		};
+		// a saved text that names a place without a disk: nothing runs from it
+		await save(COMPOSE.replace("disk1", "disk2"));
+		await new Promise((r) => setTimeout(r, 500));
+		expect(await state()).toBe("running");
+		// it may not be deployed, and what runs goes on
+		expect(
+			messageOf(await deploy("0f0f0f0f-0000-4000-8000-000000000004")),
+		).toBe("There is no data disk at /srv/disks/disk2");
+		await new Promise((r) => setTimeout(r, 300));
+		expect(await state()).toBe("running");
+
+		// the disk goes; a deploy that takes the stack off it may start
+		await save(COMPOSE);
+		t.disk.away = true;
+		await reaches("waiting-disk");
+		await save(COMPOSE.replace("/srv/disks/disk1/films", "/srv/films"));
+		expect(
+			(await deploy("0f0f0f0f-0000-4000-8000-000000000005")).statusCode,
+		).toBe(200);
+		await reaches("running");
+		await new Promise((r) => setTimeout(r, 500));
+		expect(await state()).toBe("running");
+	}, 90_000);
 
 	test("while neod is updated no disk is set up", async () => {
 		const t = await setup();
