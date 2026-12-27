@@ -39,6 +39,8 @@ export const KEPT_TABLES: readonly string[] = [
 	"app_public",
 	"drop_device",
 	"drop_link",
+	// a number and a time per link
+	"drop_link_stat",
 	"lan_device",
 	// Memory: a computer signs in with its API token, which ends; these three hold no access of their own
 	"memory_device",
