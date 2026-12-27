@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import type { MemoryDrawSettings } from "@neo/shared";
 import { generateText, jsonSchema, Output } from "ai";
@@ -47,8 +47,13 @@ export type DrawFailed = {
 	key?: string;
 };
 
-/** A key as something to compare, which is not the key. */
-const tagOf = (key: string) => createHash("sha256").update(key).digest("hex");
+/**
+ * A key as something to compare, which is not the key. Its secret is this process's own, so a tag means nothing outside it:
+ * never store one, or compare it with one of an earlier run.
+ */
+const TAG_SECRET = randomBytes(32);
+const tagOf = (key: string) =>
+	createHmac("sha256", TAG_SECRET).update(key).digest("hex");
 
 export interface DrawModel {
 	ready(): "ready" | "no-key" | "limit" | "off";

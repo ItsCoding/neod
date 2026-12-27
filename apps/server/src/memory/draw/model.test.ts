@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { MemoryDrawSettings } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -489,6 +490,12 @@ describe("cost and failures", () => {
 			key: s.real.keyTag?.(),
 		});
 		expect(JSON.stringify(refused)).not.toContain("test-key");
+		// not a hash anyone else could make of the key: the tag means nothing outside this process
+		expect((refused as { key?: string }).key).not.toBe(
+			createHash("sha256")
+				.update(s.state.key ?? "")
+				.digest("hex"),
+		);
 		s.state.key = "another-key";
 		expect(s.real.keyTag?.()).not.toBe((refused as { key?: string }).key);
 		expect(s.rows()).toEqual([]);
