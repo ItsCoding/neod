@@ -3801,6 +3801,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		auth: deps.auth,
 		storage,
 		clock: deps.clock,
+		secrets,
 		root: deps.drop?.dir ?? join(tmpdir(), `neo-drop-${process.pid}`),
 		stateLockConf: deps.drop?.stateLockConf,
 		files: deps.drop?.confined

@@ -5,6 +5,7 @@ import type { DropParts } from "../context.js";
 import type { Db } from "../db/open.js";
 import { readDropSettings } from "../settings/drop.js";
 import type { StorageService } from "../storage/service.js";
+import { type AddressSecrets, DropAddresses } from "./addresses.js";
 import { DropCleanup } from "./cleanup.js";
 import { DropDevices } from "./devices.js";
 import { DropEvents } from "./events.js";
@@ -21,6 +22,8 @@ export interface DropWiringDeps {
 	/** The NAS shares; absent when the storage feature is off (a NAS target is then UNAVAILABLE). */
 	storage?: Pick<StorageService, "ensureMounted" | "pathOf">;
 	clock: () => number;
+	/** neod's secret store, for the addresses of open links and rooms; without it none is kept. */
+	secrets?: AddressSecrets;
 	/** Why no upload is taken right now (neod is about to restart), or null. */
 	held?: () => string | null;
 	/** Where the local Drop folder is (`NEO_DROP_DIR`, default `/var/lib/neo/drop`). */
@@ -104,6 +107,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 	// One password limit for everything a guest can open: the tries of an address are counted over links and rooms together.
 	const limiter = new RateLimiter(5, 15 * 60 * 1000);
 	const targetLimiter = new RateLimiter(5, 15 * 60 * 1000);
+	const addresses = new DropAddresses(deps.secrets);
 	const links =
 		deps.override?.links ??
 		new DropLinks({
@@ -116,6 +120,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			linkLimiter: targetLimiter,
 			log: deps.log,
 			events,
+			addresses,
 		});
 	const rooms =
 		deps.override?.rooms ??
@@ -129,6 +134,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			limiter,
 			roomLimiter: targetLimiter,
 			log: deps.log,
+			addresses,
 		});
 	const cleanup =
 		deps.override?.cleanup ??
@@ -136,6 +142,10 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			hooks: [
 				{ name: "frozen copies", run: () => links.sweepFrozen() },
 				{ name: "rooms", run: (now) => rooms.sweep(now) },
+				{
+					name: "addresses",
+					run: async () => links.sweepAddresses() + rooms.sweepAddresses(),
+				},
 			],
 			db: deps.db,
 			storage,

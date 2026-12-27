@@ -17,6 +17,7 @@ import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
 import { dropItem, dropLink, dropLinkStat, dropUpload } from "../db/schema.js";
 import type { ArchiveDownload, Download } from "../files/service.js";
+import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
@@ -87,6 +88,8 @@ export interface DropLinksDeps {
 	inlineBytes?: number;
 	/** Told after a link was made, changed, ended or used. */
 	events?: DropEvents;
+	/** Where the addresses of open links are kept sealed; without it none can be shown again. */
+	addresses?: DropAddresses;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -107,10 +110,12 @@ export class DropLinks {
 	private readonly limiter: RateLimiter;
 	private readonly linkLimiter: RateLimiter;
 	private readonly jobs = new Map<string, FreezeJob>();
+	private readonly addresses: DropAddresses;
 
 	constructor(private readonly deps: DropLinksDeps) {
 		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
 		this.linkLimiter = deps.linkLimiter ?? new RateLimiter(5, 15 * 60 * 1000);
+		this.addresses = deps.addresses ?? new DropAddresses(undefined);
 	}
 
 	/**
@@ -206,7 +211,10 @@ export class DropLinks {
 			revokedAt: null,
 			createdAt: now,
 		};
-		this.deps.db.insert(dropLink).values(row).run();
+		this.deps.db.transaction(() => {
+			this.deps.db.insert(dropLink).values(row).run();
+			this.addresses.keep("link", row.id, token);
+		});
 		this.changed();
 		return { link: this.view(row), url: this.urlOf(token) };
 	}
@@ -237,10 +245,39 @@ export class DropLinks {
 				.where(eq(dropLink.id, id))
 				.run();
 			row.revokedAt = now;
+			this.addresses.forget("link", id);
 			if (row.itemId) await this.removeFrozenIfUnused(row.itemId);
 			this.changed();
 		}
 		return this.view(row);
+	}
+
+	/** The address of a link that is still open, for the owner who asks for it again. */
+	address(id: string): { url: string } {
+		const row = this.rowOf(id);
+		if (!row || !this.isOpen(row)) {
+			throw new DropError("not-found", "No such link");
+		}
+		const token = this.addresses.token("link", id, row.tokenHash);
+		if (!token) {
+			throw new DropError(
+				"not-found",
+				"neod cannot show the address of this link",
+			);
+		}
+		return { url: this.urlOf(token) };
+	}
+
+	/** Removes the kept addresses of links that are no longer open. */
+	sweepAddresses(): number {
+		return this.addresses.sweep("link", (id) => {
+			const row = this.rowOf(id);
+			return row !== undefined && this.isOpen(row);
+		});
+	}
+
+	private isOpen(row: LinkRow): boolean {
+		return row.revokedAt === null && row.expiresAt > this.deps.clock();
 	}
 
 	/** The whole file (or zip) of a link has left neo. */
@@ -617,6 +654,7 @@ export class DropLinks {
 			downloads: stat?.downloads ?? 0,
 			lastDownloadAt: stat?.lastDownloadAt ?? null,
 			revokedAt: row.revokedAt,
+			canCopy: this.isOpen(row) && this.addresses.has("link", row.id),
 			state:
 				row.revokedAt !== null
 					? "revoked"

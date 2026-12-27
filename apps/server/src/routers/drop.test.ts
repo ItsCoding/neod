@@ -22,11 +22,13 @@ import { issueSetupToken } from "../auth/setup-token.js";
 import type { Context } from "../context.js";
 import { createCsrf } from "../csrf.js";
 import { audit } from "../db/schema.js";
+import { DropAddresses } from "../drop/addresses.js";
 import { DropLinks } from "../drop/links.js";
 import { DropRooms } from "../drop/rooms.js";
 import { type DropHarness, makeDrop } from "../drop/test-support.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { FilesService } from "../files/service.js";
+import { SecretStore } from "../secrets/store.js";
 import { readDropSettings, writeDropSettings } from "../settings/drop.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
@@ -163,6 +165,8 @@ describe("drop router", () => {
 		await refused(() => c.drop.links.list());
 		await refused(() => c.drop.links.create({ kind: "upload", title: "x" }));
 		await refused(() => c.drop.links.revoke({ id: "x" }));
+		await refused(() => c.drop.links.address({ id: "x" }));
+		await refused(() => c.drop.rooms.address({ id: "x" }));
 		await refused(() => c.drop.links.freezeStatus({ jobId: "x" }));
 		await refused(() => c.drop.links.shareFromFiles({ path: "/home/me/a" }));
 		await refused(() => c.drop.publishing.status());
@@ -348,6 +352,44 @@ describe("drop router", () => {
 			encrypted: false,
 			encryptionNote: "not encrypted (state lock off)",
 		});
+	});
+
+	test("the address of an open link or room is given again; the audit says which, never the address", async () => {
+		const ctx = await signIn(MAC);
+		writeDropSettings(
+			h.db,
+			{ ...readDropSettings(h.db), publicHostname: "drop.example.test" },
+			T0,
+		);
+		const addresses = new DropAddresses(
+			new SecretStore(h.db, Buffer.alloc(32, 3)),
+		);
+		const links = new DropLinks({
+			db: h.db,
+			items: h.items,
+			uploads: h.uploads,
+			settings: () => readDropSettings(h.db),
+			clock: () => clock.now,
+			addresses,
+		});
+		const withAddresses = {
+			...ctx,
+			services: { ...ctx.services, drop: { ...ctx.services.drop, links } },
+		} as unknown as Context;
+		const made = await call(withAddresses).drop.links.create({
+			kind: "upload",
+			title: "Trip",
+		});
+		expect(
+			await call(withAddresses).drop.links.address({ id: made.link.id }),
+		).toEqual({ url: made.url });
+		const token = made.url.slice(made.url.lastIndexOf("/") + 1);
+		const rows = h.db.select().from(audit).all();
+		expect(rows.map((r) => r.action)).toContain("drop.link.address");
+		expect(JSON.stringify(rows)).not.toContain(token);
+		expect(
+			JSON.stringify(await call(withAddresses).drop.links.list()),
+		).not.toContain(token);
 	});
 
 	describe("watch", () => {

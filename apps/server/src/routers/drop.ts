@@ -1,5 +1,6 @@
 import {
 	DeviceName,
+	DropAddress,
 	DropDeviceView,
 	type DropEvent,
 	DropFreezeStatus,
@@ -412,6 +413,25 @@ export const dropRouter = router({
 			}),
 
 		/**
+		 * The address of an open link, again. A mutation, though it changes nothing: it needs full access, and the answer is
+		 * held by no query cache.
+		 */
+		address: panelOnly
+			.input(IdInput)
+			.output(DropAddress)
+			.mutation(({ ctx, input }) => {
+				const address = dropOf(ctx).links.address(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.link.address",
+					target: input.id,
+					ip: ctx.ip,
+					detail: { linkId: input.id },
+				});
+				return address;
+			}),
+
+		/**
 		 * "Share link" in the Files app: the path becomes a frozen copy in Drop and a download link for it. The Files gate comes
 		 * first (terminal on, transport rule, a signed-in session). A big copy answers `running`; `freezeStatus` follows it.
 		 */
@@ -494,6 +514,22 @@ export const dropRouter = router({
 					detail: { roomId: room.id },
 				});
 				return room;
+			}),
+
+		/** The address of an open room, again (as for a link). */
+		address: panelOnly
+			.input(IdInput)
+			.output(DropAddress)
+			.mutation(({ ctx, input }) => {
+				const address = dropOf(ctx).rooms.address(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.address",
+					target: input.id,
+					ip: ctx.ip,
+					detail: { roomId: input.id },
+				});
+				return address;
 			}),
 
 		/** A text from the owner into the room: an item of the owner's history, kept, that the room shows too. */

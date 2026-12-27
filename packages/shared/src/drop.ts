@@ -237,8 +237,14 @@ export const DropLinkView = z.object({
 	lastDownloadAt: z.number().nullable().optional(),
 	revokedAt: z.number().nullable(),
 	state: z.enum(["active", "expired", "revoked"]),
+	/** Whether neod can show its address again (`links.address`). */
+	canCopy: z.boolean().optional(),
 });
 export type DropLinkView = z.infer<typeof DropLinkView>;
+
+/** The address of an open link or room, asked for again. */
+export const DropAddress = z.object({ url: z.string() });
+export type DropAddress = z.infer<typeof DropAddress>;
 
 /** A link as made: the view and the address with the token in it. The token is shown here and nowhere else. */
 export const DropLinkCreated = z.object({
@@ -333,6 +339,8 @@ export const DropRoomView = z.object({
 	state: z.enum(["open", "expired", "closed"]),
 	/** Guests who are here now (not counting the owner). */
 	present: z.number().int().nonnegative(),
+	/** Whether neod can show its address again (`rooms.address`). */
+	canCopy: z.boolean().optional(),
 });
 export type DropRoomView = z.infer<typeof DropRoomView>;
 

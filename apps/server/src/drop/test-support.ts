@@ -6,6 +6,8 @@ import { DEFAULT_DROP_SETTINGS, type DropSettings } from "@neo/shared";
 import { RateLimiter } from "../auth/ratelimit.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
+import { SecretStore } from "../secrets/store.js";
+import { DropAddresses } from "./addresses.js";
 import { DropCleanup } from "./cleanup.js";
 import { DropDevices } from "./devices.js";
 import { DropEvents } from "./events.js";
@@ -86,7 +88,11 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 	// as the wiring does: one password limit over links and rooms
 	const limiter = new RateLimiter(5, 15 * 60 * 1000);
 	const targetLimiter = new RateLimiter(5, 15 * 60 * 1000);
+	const addresses = new DropAddresses(
+		new SecretStore(db, Buffer.alloc(32, 3), clock),
+	);
 	const links = new DropLinks({
+		addresses,
 		limiter,
 		linkLimiter: targetLimiter,
 		db,
@@ -97,6 +103,7 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		events,
 	});
 	const rooms = new DropRooms({
+		addresses,
 		limiter,
 		roomLimiter: targetLimiter,
 		db,
@@ -110,6 +117,10 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		hooks: [
 			{ name: "frozen copies", run: () => links.sweepFrozen() },
 			{ name: "rooms", run: (now) => rooms.sweep(now) },
+			{
+				name: "addresses",
+				run: async () => links.sweepAddresses() + rooms.sweepAddresses(),
+			},
 		],
 		db,
 		storage,

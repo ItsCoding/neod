@@ -26,6 +26,7 @@ import {
 	dropRoomMember,
 	dropUpload,
 } from "../db/schema.js";
+import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
@@ -84,6 +85,8 @@ export interface DropRoomsDeps {
 	/** The password tries per address and room: 5 in 15 minutes. */
 	roomLimiter?: RateLimiter;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
+	/** Where the addresses of open rooms are kept sealed; without it none can be shown again. */
+	addresses?: DropAddresses;
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters have no place in a name
@@ -149,10 +152,12 @@ export class DropRooms {
 	private readonly roomStreams = new Map<string, number>();
 	private readonly offs: (() => void)[] = [];
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private readonly addresses: DropAddresses;
 
 	constructor(private readonly deps: DropRoomsDeps) {
 		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
 		this.roomLimiter = deps.roomLimiter ?? new RateLimiter(5, 15 * 60 * 1000);
+		this.addresses = deps.addresses ?? new DropAddresses(undefined);
 		// An item of the history that belongs to a room is an item of that room's feed.
 		const toRoom = (view: DropItemView) => {
 			const roomId = view.origin.roomId;
@@ -235,7 +240,11 @@ export class DropRooms {
 			closedAt: null,
 			createdAt: now,
 		};
-		this.deps.db.insert(dropRoom).values(row).run();
+		this.deps.db.transaction(() => {
+			this.deps.db.insert(dropRoom).values(row).run();
+			this.addresses.keep("room", row.id, token);
+		});
+		this.changed();
 		return { room: this.view(row), url: this.urlOf(token) };
 	}
 
@@ -274,6 +283,8 @@ export class DropRooms {
 				.where(eq(dropRoom.id, id))
 				.run();
 			row.closedAt = now;
+			this.addresses.forget("room", id);
+			this.changed();
 			this.directs.delete(id);
 			this.announced.delete(id);
 			this.deps.events.emit("room.closed", id);
@@ -295,6 +306,34 @@ export class DropRooms {
 			}
 		}
 		return this.view(row);
+	}
+
+	/** The address of a room that is still open, for the owner who asks for it again. */
+	address(id: string): { url: string } {
+		const row = this.rowOf(id);
+		if (!row || !this.isActive(row)) {
+			throw new DropError("not-found", "No such room");
+		}
+		const token = this.addresses.token("room", id, row.tokenHash);
+		if (!token) {
+			throw new DropError(
+				"not-found",
+				"neod cannot show the address of this room",
+			);
+		}
+		return { url: this.urlOf(token) };
+	}
+
+	/** Removes the kept addresses of rooms that are no longer open. */
+	sweepAddresses(): number {
+		return this.addresses.sweep("room", (id) => {
+			const row = this.rowOf(id);
+			return row !== undefined && this.isActive(row);
+		});
+	}
+
+	private changed(): void {
+		this.deps.events.emit("links");
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------
@@ -864,6 +903,7 @@ export class DropRooms {
 						? "expired"
 						: "open",
 			present: this.liveMembers(row.id, now).length,
+			canCopy: this.isActive(row) && this.addresses.has("room", row.id),
 		};
 	}
 }
