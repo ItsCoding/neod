@@ -153,7 +153,6 @@ export const DataDiskAttachArgs = z.strictObject({
 	uuid: DataFsUuid,
 	slot: DataSlot,
 	diskId: DataDiskId,
-	/** This attach follows an erase the helper just did: only then does the top folder get an owner. */
 	/** The disk carries the marker of another data disk and the owner wants this neod to take it. */
 	takeOver: z.boolean(),
 });
@@ -227,3 +226,77 @@ export const DataDiskStatus = z.strictObject({
 	slots: z.array(DataDiskSlotStatus).max(DATA_SLOTS.length),
 });
 export type DataDiskStatus = z.infer<typeof DataDiskStatus>;
+
+// ---- what the panel asks of the server (`disk.data.*`) ----
+
+/**
+ * How a data disk is now. `ready` and `read-only`: connected. `preparing`: being set up. `stopped`: the owner took it out of
+ * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `not-set-up`: neod
+ * remembers it, but this system has no way to connect it (`neo disks repair`).
+ */
+export const DataDiskState = z.enum([
+	"ready",
+	"read-only",
+	"preparing",
+	"stopped",
+	"missing",
+	"failed",
+	"wrong",
+	"not-set-up",
+]);
+export type DataDiskState = z.infer<typeof DataDiskState>;
+
+export const DataDiskOrigin = z.enum(["erased", "kept"]);
+export type DataDiskOrigin = z.infer<typeof DataDiskOrigin>;
+
+export const DataDiskView = z.strictObject({
+	slot: DataSlot,
+	name: DataDiskName,
+	path: z.string(),
+	state: DataDiskState,
+	fsType: DataDiskFs.nullable(),
+	removable: z.boolean(),
+	/** The drive it is on now; null when it is not there. */
+	driveId: DriveId.nullable(),
+	totalBytes: Bytes.nullable(),
+	freeBytes: Bytes.nullable(),
+	/** Epoch milliseconds neod last saw it connected. */
+	lastMountedAt: z.number().int().nonnegative().nullable(),
+});
+export type DataDiskView = z.infer<typeof DataDiskView>;
+
+export const DataDiskList = z.strictObject({
+	disks: z.array(DataDiskView).max(DATA_SLOTS.length),
+	/** Places the system still connects a disk at that neod does not remember: a set up that was cut off. */
+	leftovers: z.array(DataSlot).max(DATA_SLOTS.length),
+});
+export type DataDiskList = z.infer<typeof DataDiskList>;
+
+const attachDrive = {
+	driveId: DriveId,
+	expect: DriveDigest,
+	name: DataDiskName,
+};
+
+/** `disk.data.attach`: erase the drive first, or keep the files of one partition. */
+export const DataDiskAttachInput = z.discriminatedUnion("mode", [
+	z.strictObject({
+		...attachDrive,
+		mode: z.literal("erase"),
+		/** The phrase the owner typed (`erasePhrase`). */
+		confirm: z.string().max(64),
+	}),
+	z.strictObject({
+		...attachDrive,
+		mode: z.literal("keep"),
+		partition: DriveDevicePath,
+		takeOver: z.boolean(),
+	}),
+]);
+export type DataDiskAttachInput = z.infer<typeof DataDiskAttachInput>;
+
+export const DataDiskRenameInput = z.strictObject({
+	slot: DataSlot,
+	name: DataDiskName,
+});
+export type DataDiskRenameInput = z.infer<typeof DataDiskRenameInput>;
