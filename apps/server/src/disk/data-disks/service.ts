@@ -275,6 +275,15 @@ export class DataDisks {
 				unreadable.includes(slot),
 			);
 		};
+		// what the one who asked is told, by how the disk is
+		const why: Partial<Record<DataDiskState, string>> = {
+			"read-only": `The disk ${row.name} can only be read now`,
+			wrong: `Something else is at the place of the disk ${row.name}`,
+			preparing: `The disk ${row.name} is being set up`,
+			"not-finished": `The disk ${row.name} was not set up to the end`,
+			"not-set-up": `The disk ${row.name} is not set up in this system (sudo neo disks repair)`,
+			unreadable: dataDiskByHand(row.slot),
+		};
 		let found = await look();
 		if (found === "failed") {
 			await this.deps.helper.call("datadisk.start", { slot });
@@ -285,9 +294,7 @@ export class DataDisks {
 		if (state !== "ready")
 			throw new NeoError(
 				"UNAVAILABLE",
-				state === "read-only"
-					? `The disk ${row.name} can only be read now`
-					: `The disk ${row.name} is not connected`,
+				why[state] ?? `The disk ${row.name} is not connected`,
 			);
 		return dataDiskPath(slot);
 	}

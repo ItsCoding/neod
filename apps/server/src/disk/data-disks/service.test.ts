@@ -402,6 +402,7 @@ describe("a set up that was cut off", () => {
 		expect(s.disks.pathOf("disk1")).toBeNull();
 		await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
 			code: "UNAVAILABLE",
+			message: "The disk Archive was not set up to the end",
 		});
 		const { job, slot } = await done(s, await erase(s, SPARE, "Archive"));
 		expect(job?.state).toBe("succeeded");
@@ -722,13 +723,33 @@ describe("what a disk is now", () => {
 	});
 
 	test.each([
-		[{ present: false, mounted: false, ours: false, driveId: null }, "missing"],
-		[{ mounted: false, ours: false }, "failed"],
-		[{ ours: false }, "wrong"],
-		[{ markerDiskId: "f".repeat(32) }, "wrong"],
-		[{ markerDiskId: null }, "wrong"],
-		[{ readOnly: true }, "read-only"],
-	])("%o is told as %s", async (over, state) => {
+		[
+			{ present: false, mounted: false, ours: false, driveId: null },
+			"missing",
+			"The disk Archive is not connected",
+		],
+		[
+			{ mounted: false, ours: false },
+			"failed",
+			"The disk Archive is not connected",
+		],
+		[
+			{ ours: false },
+			"wrong",
+			"Something else is at the place of the disk Archive",
+		],
+		[
+			{ markerDiskId: "f".repeat(32) },
+			"wrong",
+			"Something else is at the place of the disk Archive",
+		],
+		[
+			{ markerDiskId: null },
+			"wrong",
+			"Something else is at the place of the disk Archive",
+		],
+		[{ readOnly: true }, "read-only", "The disk Archive can only be read now"],
+	])("%o is told as %s", async (over, state, why) => {
 		const change = withSlot(over);
 		const s = setup({ status: (a) => change.status(a) });
 		await done(s, await keep(s, SPARE, "Archive"));
@@ -736,6 +757,7 @@ describe("what a disk is now", () => {
 		expect(await stateOf(s)).toBe(state);
 		await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
 			code: "UNAVAILABLE",
+			message: why,
 		});
 	});
 
@@ -821,6 +843,7 @@ describe("what a disk is now", () => {
 		await expect(s.disks.retry("disk1")).rejects.toThrow(BY_HAND);
 		await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
 			code: "UNAVAILABLE",
+			message: BY_HAND,
 		});
 		expect(s.calls.filter((op) => op !== "datadisk.status")).toEqual([]);
 		lines.length = 0;
@@ -843,6 +866,9 @@ describe("what a disk is now", () => {
 		await done(s, await keep(s, SPARE, "Archive"));
 		await s.helper.call("datadisk.detach", { slot: "disk1" });
 		expect(await stateOf(s)).toBe("not-set-up");
+		await expect(s.disks.ensureMounted("disk1")).rejects.toThrow(
+			"The disk Archive is not set up in this system (sudo neo disks repair)",
+		);
 	});
 
 	test("a unit neod does not remember is shown, taken away only when asked, and its place is not reused", async () => {
