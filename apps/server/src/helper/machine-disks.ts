@@ -1,5 +1,5 @@
 import { open, readdir, readlink } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 
 // Which devices of the host the virtual machines and storage pools of libvirt name, read from libvirt's own files and not asked
 // of the server: a machine can have a whole disk as its own, and nothing in the list of drives shows that. The helper's /dev is
@@ -12,12 +12,16 @@ const FOLDERS = [
 ] as const;
 const HOST_ROOT = "/proc/1/root";
 const MAX_FILE = 1024 * 1024;
+const MAX_LINKS = 40;
+const FOLLOW_MS = 5000;
 
 export interface MachineDisksDeps {
 	readdir: (dir: string) => Promise<string[]>;
 	/** Null when the file cannot be read whole; throws `ENOENT` when it is not there. */
 	readText: (path: string) => Promise<string | null>;
 	readlink: (path: string) => Promise<string>;
+	/** How long one path may take to be followed. */
+	timeoutMs?: number;
 }
 
 export const defaultMachineDisksDeps = (): MachineDisksDeps => ({
@@ -55,13 +59,13 @@ const ENTITIES: Record<string, string> = {
 };
 
 /**
- * Every `/dev/...` an attribute or an element of the text names, and what a `<source dev=...>` names wherever it is: a link
- * outside `/dev` can lead to a device too.
+ * Every `/dev/...` an attribute or an element of the text names, and what a `<source dev=...>` or `<source file=...>` names
+ * wherever it is: a link outside `/dev` can lead to a device too.
  */
 function named(xml: string): string[] {
 	const found = [
 		...xml.matchAll(/=(["'])(\/dev\/.*?)\1|>\s*(\/dev\/[^<]*?)\s*</g),
-		...xml.matchAll(/<source\b[^>]*?\sdev=(["'])(\/.*?)\1/g),
+		...xml.matchAll(/<source\b[^>]*?\s(?:dev|file)=(["'])(\/.*?)\1/g),
 	].map((m) => m[2] ?? m[3] ?? "");
 	return found.map((path) =>
 		path.replace(/&(amp|apos|quot|lt|gt);/g, (e) => ENTITIES[e] ?? e),
@@ -88,27 +92,75 @@ function scsiAddresses(xml: string): string[] {
 	return found;
 }
 
-/** The device a path ends at; null for text that is no path to one. Throws when it cannot be seen. */
+/**
+ * The device a path ends at, in the host's own view; null for text that is no path to one. Throws when it cannot be seen.
+ * One name at a time: a link to an absolute path, anywhere on the way, starts again at the host's root.
+ */
 async function follow(
 	path: string,
 	deps: MachineDisksDeps,
 ): Promise<string | null> {
-	let at = path;
-	for (let links = 0; links < 8; links += 1) {
+	const names = path.split("/");
+	let at = "/";
+	let links = 0;
+	for (let name = names.shift(); name !== undefined; name = names.shift()) {
+		const next = resolve(at, name);
+		if (next === at) continue;
+		if (name === "..") {
+			at = next;
+			continue;
+		}
 		let target: string;
 		try {
-			target = await deps.readlink(`${HOST_ROOT}${at}`);
+			target = await deps.readlink(`${HOST_ROOT}${next}`);
 		} catch (error) {
-			// Not a link, or not there (a disk that is away).
-			if (code(error) === "EINVAL" || code(error) === "ENOENT") return at;
+			// Not a link.
+			if (code(error) === "EINVAL") {
+				at = next;
+				continue;
+			}
+			// Not there (a disk that is away): what is left stays as it is written.
+			if (code(error) === "ENOENT") return resolve(next, ...names);
 			// Text of the file that only starts like a path (a title, say).
 			if (code(error) === "ENOTDIR" || code(error) === "ENAMETOOLONG")
 				return null;
 			throw error;
 		}
-		at = resolve(dirname(at), target);
+		links += 1;
+		if (links > MAX_LINKS) throw new Error("too many links");
+		if (target.startsWith("/")) at = "/";
+		names.unshift(...target.split("/"));
 	}
-	throw new Error("too many links");
+	return at;
+}
+
+/** Paths still being followed. One on a share that does not answer stays here and is not asked a second time. */
+const following = new Map<string, Promise<string | null>>();
+
+/** `follow`, given up on after a while: whoever waits for the drives is not held by a share that is away. */
+async function followInTime(
+	path: string,
+	deps: MachineDisksDeps,
+): Promise<string | null> {
+	let found = following.get(path);
+	if (found === undefined) {
+		found = follow(path, deps).finally(() => following.delete(path));
+		following.set(path, found);
+	}
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		return await Promise.race([
+			found,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error("no answer")),
+					deps.timeoutMs ?? FOLLOW_MS,
+				);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** The devices the machines name, links followed; null when that cannot be told. */
@@ -145,7 +197,7 @@ export async function readMachineDisks(
 		}
 		const devices = new Set<string>();
 		for (const path of paths) {
-			const device = await follow(path, deps);
+			const device = await followInTime(path, deps);
 			if (device !== null) devices.add(device);
 		}
 		for (const address of addresses)

@@ -79,7 +79,83 @@ describe("the disks of the virtual machines", () => {
 				{ "/proc/1/root/var/lib/links/disk": "/dev/sdf" },
 			),
 		);
-		expect(disks?.sort()).toEqual(["/dev/sdf", "/srv/other"]);
+		// What a path that is no link ends at is itself; no drive is called so.
+		expect(disks?.sort()).toEqual([
+			"/dev/sdf",
+			"/srv/other",
+			"/var/lib/libvirt/images/b.qcow2",
+		]);
+	});
+
+	it("follows a disk that is named as a file, too: the file can be a link to a device", async () => {
+		const disks = await readMachineDisks(
+			host(
+				{
+					"/etc/libvirt/qemu/a.xml": `<domain><devices><disk type='file'><source file='/var/lib/libvirt/images/a.img'/></disk><disk type='file'><source file="/var/lib/libvirt/images/own.qcow2"/></disk></devices></domain>`,
+				},
+				{ "/proc/1/root/var/lib/libvirt/images/a.img": "/dev/sdg" },
+			),
+		);
+		expect(disks).toContain("/dev/sdg");
+		expect(disks?.filter((d) => d.startsWith("/dev/"))).toEqual(["/dev/sdg"]);
+	});
+
+	// A link below the host's root is read one name at a time: an absolute one in the middle of a path would otherwise be
+	// looked up from the helper's own root, whose /dev is not the host's.
+	it.each([
+		["absolute", "/dev/disk/by-id"],
+		["relative", "../../dev/disk/by-id"],
+	])("follows an %s link to a folder on the way", async (_, target) => {
+		const disks = await readMachineDisks(
+			host(
+				{ "/etc/libvirt/qemu/a.xml": block("/var/links/ata-x") },
+				{
+					"/proc/1/root/var/links": target,
+					"/proc/1/root/dev/disk/by-id/ata-x": "../../sdh",
+				},
+			),
+		);
+		expect(disks).toEqual(["/dev/sdh"]);
+	});
+
+	it.each(["EACCES", "ESTALE", "EIO"])(
+		"says it cannot tell when a file's link cannot be read (%s)",
+		async (code) => {
+			const deps = host({
+				"/etc/libvirt/qemu/a.xml": `<domain><disk><source file='/mnt/share/vm.img'/></disk></domain>`,
+			});
+			const read = deps.readlink;
+			deps.readlink = async (path) => {
+				if (path.endsWith("/vm.img")) throw fail(code);
+				return read(path);
+			};
+			expect(await readMachineDisks(deps)).toBeNull();
+		},
+	);
+
+	it("says it cannot tell when a path does not answer, and does not ask it a second time", async () => {
+		const deps = host({
+			"/etc/libvirt/qemu/a.xml": `<domain><disk><source file='/mnt/hung/vm.img'/></disk></domain>`,
+		});
+		let asked = 0;
+		let answer: (error: Error) => void = () => {};
+		const read = deps.readlink;
+		deps.readlink = async (path) => {
+			if (!path.endsWith("/vm.img")) return read(path);
+			asked += 1;
+			return new Promise<string>((_, reject) => {
+				answer = reject;
+			});
+		};
+		deps.timeoutMs = 20;
+		expect(await readMachineDisks(deps)).toBeNull();
+		expect(await readMachineDisks(deps)).toBeNull();
+		expect(asked).toBe(1);
+		// Once it has answered, it is asked again.
+		answer(fail("EINVAL"));
+		await new Promise((resolve) => setImmediate(resolve));
+		deps.readlink = read;
+		expect(await readMachineDisks(deps)).toEqual(["/mnt/hung/vm.img"]);
 	});
 
 	it("follows a link to the device, as the host has it", async () => {
