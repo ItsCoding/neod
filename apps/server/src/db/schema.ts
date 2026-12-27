@@ -4327,8 +4327,9 @@ export const dataDisk = sqliteTable(
 		/** neod's own id of the disk, also in its marker. */
 		diskId: text("disk_id").notNull(),
 		name: text("name").notNull(),
-		fsType: text("fs_type").notNull(),
-		fsUuid: text("fs_uuid").notNull(),
+		/** Null until a set up that erases the drive is through. */
+		fsType: text("fs_type"),
+		fsUuid: text("fs_uuid"),
 		/** The drive it was last seen on. */
 		driveId: text("drive_id").notNull(),
 		removable: integer("removable", { mode: "boolean" }).notNull(),
@@ -4336,6 +4337,8 @@ export const dataDisk = sqliteTable(
 		origin: text("origin").notNull(),
 		/** The owner took it out of use: neod does not connect it by itself and does not miss it. */
 		ejected: integer("ejected", { mode: "boolean" }).notNull().default(false),
+		/** False while it is being set up, and afterwards when that was cut off. */
+		finished: integer("finished", { mode: "boolean" }).notNull().default(false),
 		createdAt: integer("created_at").notNull(),
 		lastMountedAt: integer("last_mounted_at"),
 	},

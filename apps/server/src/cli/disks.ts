@@ -61,7 +61,13 @@ export async function disksCommand(
 	if (command.sub === "list") {
 		const list = await disks.list();
 		for (const d of list.disks)
-			out(`${d.slot}\t${d.path}\t${d.state}\t${escapeUnsafeNameChars(d.name)}`);
+			out(
+				`${d.slot}\t${d.path}\t${d.state}\t${escapeUnsafeNameChars(d.name)}${
+					d.state === "not-finished"
+						? ` (set it up again in the panel, or sudo neo disks forget ${d.slot})`
+						: ""
+				}`,
+			);
 		for (const slot of list.leftovers)
 			out(
 				`${slot}\tleft over from a set up that was cut off (sudo neo disks forget ${slot})`,
@@ -83,8 +89,11 @@ export async function disksCommand(
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
 		await disks.forget(command.slot);
+		const name = `${escapeUnsafeNameChars(row.name)} (${command.slot})`;
 		out(
-			`neod forgot ${escapeUnsafeNameChars(row.name)} (${command.slot}). The files on it are as they were.`,
+			row.finished
+				? `neod forgot ${name}. The files on it are as they were.`
+				: `neod took ${name} off the list. It was not set up to the end.`,
 		);
 	} else {
 		if (!(await disks.list()).leftovers.includes(command.slot))

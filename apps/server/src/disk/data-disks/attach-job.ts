@@ -16,8 +16,8 @@ import { defineJob, type JobImpl } from "../../jobs/service.js";
 import type { DataDiskStore } from "./store.js";
 
 // The job `disk.attach`: erases a drive when that is asked, then has the helper connect its file system at a place under
-// /srv/disks, and only then writes the disk down. It runs inside neo-server: a restart of neod would cut it off, so neod is
-// not restarted while it runs.
+// /srv/disks, and marks the disk's row finished. It runs inside neo-server: a restart of neod would cut it off, so neod is
+// not restarted while it runs. A set up that is cut off all the same (the server is switched off) leaves its row unfinished.
 
 export const DiskAttachParams = z.strictObject({
 	mode: z.enum(["erase", "keep"]),
@@ -58,6 +58,13 @@ const HELPER_STEPS: Readonly<Record<string, string>> = {
 	folder: FOLDER,
 };
 
+/** Whether the helper still answers. It does not when the server is on its way down. */
+const answers = (helper: HelperClient): Promise<boolean> =>
+	helper.call("datadisk.status", {}).then(
+		() => true,
+		() => false,
+	);
+
 export interface DiskAttachJobDeps {
 	helper: HelperClient;
 	store: DataDiskStore;
@@ -85,8 +92,11 @@ export function createDiskAttachJob(
 				ctx.step(at, "running");
 				ctx.progress(null, label);
 			};
+			/** True once the helper says it erases: from then on the disk is not what it was. */
+			let erasing = false;
 			const onProgress = (progress: unknown) => {
 				const step = (progress as { step?: unknown } | null)?.step;
+				if (step === "erase") erasing = true;
 				const label = typeof step === "string" ? HELPER_STEPS[step] : undefined;
 				if (label) move(label);
 			};
@@ -140,20 +150,20 @@ export function createDiskAttachJob(
 					},
 					DataDiskAttachResult,
 				);
-				const now = deps.clock();
-				deps.store.add({
-					slot: p.slot,
-					diskId: p.diskId,
-					name: p.name,
+				deps.store.update(p.slot, {
 					fsType: result.fsType,
 					fsUuid: uuid,
 					driveId: target.driveId,
 					removable: result.removable,
-					origin: p.mode === "erase" ? "erased" : "kept",
-					createdAt: now,
-					lastMountedAt: now,
+					finished: true,
+					lastMountedAt: deps.clock(),
 				});
 			} catch (error) {
+				// A set up that ended by itself and changed nothing leaves no row. One that was cut off, or that had begun to
+				// erase, stays as "not finished". The signal is read last: neod may be told to stop while the helper is asked.
+				const helperThere = await answers(deps.helper);
+				if (!erasing && !erased && helperThere && !ctx.signal.aborted)
+					deps.store.remove(p.slot);
 				ctx.step(at, "failed");
 				if (erased)
 					ctx.log("The disk is erased. It is not set up yet: try again.");

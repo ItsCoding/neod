@@ -6,9 +6,22 @@ import { dataDisk } from "../../db/schema.js";
 // The data disks neod remembers: one row for each place under /srv/disks (table `data_disk`, 0163).
 
 export type DataDiskRow = typeof dataDisk.$inferSelect & { slot: DataSlot };
-export type NewDataDisk = Omit<DataDiskRow, "ejected">;
+export type NewDataDisk = Omit<
+	DataDiskRow,
+	"ejected" | "finished" | "lastMountedAt"
+>;
 export type DataDiskPatch = Partial<
-	Pick<DataDiskRow, "name" | "ejected" | "driveId" | "lastMountedAt">
+	Pick<
+		DataDiskRow,
+		| "name"
+		| "ejected"
+		| "driveId"
+		| "lastMountedAt"
+		| "fsType"
+		| "fsUuid"
+		| "removable"
+		| "finished"
+	>
 >;
 
 const rowOf = (row: typeof dataDisk.$inferSelect): DataDiskRow => ({

@@ -73,6 +73,7 @@ async function fixture() {
 				driveId: SPARE,
 				removable: false,
 				origin: "kept",
+				finished: true,
 				createdAt: 1,
 			})
 			.run();
@@ -133,6 +134,21 @@ describe("neo disks", () => {
 		]);
 		expect(await f.run("disks", "forget", "disk1")).toBe(0);
 		expect(f.out).toEqual(["neod took away what was left at disk1."]);
+	});
+
+	test("a set up that was not finished is listed as that, and forgetting it promises nothing about the files", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		f.db.update(dataDisk).set({ finished: false }).run();
+		await f.run("disks", "list");
+		expect(f.out).toEqual([
+			"disk1\t/srv/disks/disk1\tnot-finished\tArchive (set it up again in the panel, or sudo neo disks forget disk1)",
+		]);
+		expect(await f.run("disks", "forget", "disk1")).toBe(0);
+		expect(f.out).toEqual([
+			"neod took Archive (disk1) off the list. It was not set up to the end.",
+		]);
+		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
 	});
 
 	test("a place with nothing in it, and words that are no command", async () => {

@@ -232,7 +232,8 @@ export type DataDiskStatus = z.infer<typeof DataDiskStatus>;
 /**
  * How a data disk is now. `ready` and `read-only`: connected. `preparing`: being set up. `stopped`: the owner took it out of
  * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `not-set-up`: neod
- * remembers it, but this system has no way to connect it (`neo disks repair`).
+ * remembers it, but this system has no way to connect it (`neo disks repair`). `not-finished`: its set up was cut off; it
+ * can be set up again or taken off.
  */
 export const DataDiskState = z.enum([
 	"ready",
@@ -243,6 +244,7 @@ export const DataDiskState = z.enum([
 	"failed",
 	"wrong",
 	"not-set-up",
+	"not-finished",
 ]);
 export type DataDiskState = z.infer<typeof DataDiskState>;
 

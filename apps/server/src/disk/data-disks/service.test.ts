@@ -49,8 +49,9 @@ interface Change {
 const setup = (
 	change: Change = {},
 	blocked: () => string | null = () => null,
+	/** The host of an earlier neod over the same database: what a restart finds. */
+	mock = createMockHelper({ usbStick: true, dataStepMs: 0 }),
 ) => {
-	const mock = createMockHelper({ usbStick: true, dataStepMs: 0 });
 	const calls: string[] = [];
 	const helper = {
 		...mock,
@@ -293,6 +294,21 @@ describe("setting up a disk", () => {
 		expect(s.jobs.logLines(job?.id ?? "", 0, 50, true).lines).toContain(
 			"The disk is erased. It is not set up yet: try again.",
 		);
+		expect((await s.disks.list()).disks).toMatchObject([
+			{ slot: "disk1", name: "Archive", state: "not-finished" },
+		]);
+	});
+
+	test("an erase the helper refused before it began leaves nothing behind", async () => {
+		const s = setup({
+			call: (op) =>
+				op === "datadisk.erase"
+					? Promise.reject(new NeoError("CONFLICT", "This drive is in use"))
+					: undefined,
+		});
+		const { job } = await done(s, await erase(s, SPARE, "Archive"));
+		expect(job?.state).toBe("failed");
+		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
 	});
 
 	test("every place taken is refused", async () => {
@@ -330,6 +346,152 @@ describe("setting up a disk", () => {
 		await expect(s.disks.attach(await keep(s, SPARE, "A"))).rejects.toThrow(
 			"All places for disks are taken",
 		);
+	});
+});
+
+describe("a set up that was cut off", () => {
+	const never = new Promise<never>(() => {});
+
+	/** neod goes away while the helper is asked `op` (a press of the power button), and a new one starts. */
+	const cutAt = async (
+		op: "datadisk.erase" | "datadisk.attach",
+		input: (s: Setup) => Promise<DataDiskAttachInput>,
+		/** True: the helper did its part before neod went, and only the answer is lost. */
+		helperDone = false,
+	): Promise<Setup> => {
+		const before: Setup = setup({
+			call: (asked, args) => {
+				if (asked !== op) return undefined;
+				if (!helperDone) return never;
+				return before.mock
+					.call(asked as never, args as never)
+					.then(() => never);
+			},
+		});
+		await before.disks.attach(await input(before));
+		await vi.waitFor(() => expect(before.calls).toContain(op));
+		if (helperDone)
+			await vi.waitFor(async () =>
+				expect(
+					(await before.mock.call("datadisk.status", {})).slots,
+				).toHaveLength(1),
+			);
+		const after = setup({}, () => null, before.mock);
+		await after.jobs.startup();
+		return after;
+	};
+
+	const notFinished = [
+		expect.objectContaining({
+			slot: "disk1",
+			name: "Archive",
+			state: "not-finished",
+		}),
+	];
+
+	test("during the erase: shown as not finished, and set up again in the same place under the same name", async () => {
+		const s = await cutAt("datadisk.erase", (b) => erase(b, SPARE, "Archive"));
+		expect((await s.disks.list()).disks).toEqual(notFinished);
+		expect(s.disks.pathOf("disk1")).toBeNull();
+		await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		const { job, slot } = await done(s, await erase(s, SPARE, "Archive"));
+		expect(job?.state).toBe("succeeded");
+		expect(slot).toBe("disk1");
+		expect((await s.disks.list()).disks).toMatchObject([
+			{ slot: "disk1", state: "ready" },
+		]);
+	});
+
+	test("after the helper connected it: set up again takes the old unit away first", async () => {
+		const s = await cutAt(
+			"datadisk.attach",
+			(b) => keep(b, SPARE, "Archive"),
+			true,
+		);
+		expect(await s.disks.list()).toEqual({
+			disks: notFinished,
+			leftovers: [],
+		});
+		const input = await keep(s, SPARE, "Archive");
+		const { job } = await done(s, {
+			...input,
+			takeOver: true,
+		} as DataDiskAttachInput);
+		expect(job?.state).toBe("succeeded");
+		expect(s.calls.indexOf("datadisk.detach")).toBeLessThan(
+			s.calls.indexOf("datadisk.attach"),
+		);
+		expect((await s.disks.list()).disks).toMatchObject([
+			{ slot: "disk1", state: "ready" },
+		]);
+	});
+
+	test.each([
+		["without a unit", false],
+		["with its unit", true],
+	])("it can be taken off, %s", async (_, helperDone) => {
+		const s = await cutAt(
+			"datadisk.attach",
+			(b) => keep(b, SPARE, "Archive"),
+			helperDone,
+		);
+		await s.disks.clear("disk1");
+		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
+		expect((await s.mock.call("datadisk.status", {})).slots).toEqual([]);
+	});
+
+	test("forgetting it from the shell takes it off too, and nothing is done to it meanwhile", async () => {
+		const s = await cutAt("datadisk.erase", (b) => erase(b, SPARE, "Archive"));
+		for (const call of [
+			() => s.disks.stop("disk1"),
+			() => s.disks.retry("disk1"),
+			async () => s.disks.rename({ slot: "disk1", name: "Other" }),
+		])
+			await expect(call()).rejects.toThrow(
+				"neod has not finished setting up this disk",
+			);
+		expect(await s.disks.repair()).toEqual([]);
+		await s.disks.forget("disk1");
+		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
+	});
+
+	test("the helper going first, or neod told to stop, keeps it too", async () => {
+		const gone = setup({
+			call: (op) =>
+				op === "datadisk.attach" || op === "datadisk.status"
+					? // the status is asked for the slot first, so only the later ones fail
+						op === "datadisk.status" && !gone.calls.includes("datadisk.attach")
+						? undefined
+						: Promise.reject(new NeoError("UNAVAILABLE", "no helper"))
+					: undefined,
+		});
+		const first = await gone.disks.attach(await keep(gone, SPARE, "Archive"));
+		await gone.jobs.ended(first.jobId);
+		expect(db.$client.prepare("select finished from data_disk").all()).toEqual([
+			{ finished: 0 },
+		]);
+		db.$client.exec("DELETE FROM data_disk");
+
+		let fail = (_: Error) => {};
+		const held = new Promise<never>((_, reject) => {
+			fail = reject;
+		});
+		const stopped = setup({
+			call: (op) => (op === "datadisk.attach" ? held : undefined),
+		});
+		const second = await stopped.disks.attach(
+			await keep(stopped, SPARE, "Archive"),
+		);
+		await vi.waitFor(() => expect(stopped.calls).toContain("datadisk.attach"));
+		const stopping = stopped.jobs.stop();
+		fail(new NeoError("UNAVAILABLE", "aborted"));
+		await stopping;
+		expect(stopped.jobs.get(second.jobId)?.state).toBe("interrupted");
+		expect((await stopped.disks.list()).disks).toMatchObject([
+			{ state: "not-finished" },
+		]);
 	});
 });
 

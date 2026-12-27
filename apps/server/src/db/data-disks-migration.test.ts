@@ -45,7 +45,21 @@ describe("migration data_disks", () => {
 		for (const statement of sql.split("--> statement-breakpoint"))
 			db.$client.exec(statement);
 		expect(db.select().from(dataDisk).all()).toEqual([
-			{ ...row, ejected: false, lastMountedAt: null },
+			{ ...row, ejected: false, finished: false, lastMountedAt: null },
+		]);
+	});
+
+	test("a set up under way has a row with no file system known yet", () => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const { fsType: _type, fsUuid: _uuid, ...early } = row;
+		db.insert(dataDisk).values(early).run();
+		db.insert(dataDisk)
+			.values({ ...early, slot: "disk2" })
+			.run();
+		expect(db.select().from(dataDisk).all()).toMatchObject([
+			{ fsType: null, fsUuid: null, finished: false },
+			{ fsType: null, fsUuid: null, finished: false },
 		]);
 	});
 

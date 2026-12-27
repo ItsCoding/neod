@@ -38,6 +38,7 @@ export const DISK_WORK_MESSAGE =
 	"A disk is being set up or formatted. Wait until that is done.";
 
 const NO_DISK = "There is no disk there";
+const UNFINISHED = "neod has not finished setting up this disk";
 /** How often the state of the disks is read. */
 const LOOK_MS = 30_000;
 
@@ -97,7 +98,9 @@ export class DataDisks {
 					`data disks: a set up that was cut off is still there (${slot})`,
 				);
 		for (const row of rows)
-			if (!slots.some((s) => s.slot === row.slot))
+			if (!row.finished)
+				this.deps.log(`data disks: a set up was not finished (${row.slot})`);
+			else if (!slots.some((s) => s.slot === row.slot))
 				this.deps.log(
 					`data disks: ${row.slot} is not set up in this system (sudo neo disks repair)`,
 				);
@@ -119,7 +122,7 @@ export class DataDisks {
 	): void {
 		const now = this.deps.clock();
 		for (const row of rows) {
-			if (this.stopping.has(row.slot)) continue;
+			if (!row.finished || this.stopping.has(row.slot)) continue;
 			if ((this.stoppedAt.get(row.slot) ?? 0) > before) continue;
 			const at = slots.find((s) => s.slot === row.slot);
 			if (!at?.mounted || !at.ours) continue;
@@ -153,6 +156,10 @@ export class DataDisks {
 		row: DataDiskRow,
 		at: DataDiskSlotStatus | undefined,
 	): DataDiskState {
+		if (!row.finished)
+			return this.preparing().some((p) => p.slot === row.slot)
+				? "preparing"
+				: "not-finished";
 		if (!at) return "not-set-up";
 		if (at.mounted) {
 			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
@@ -176,7 +183,7 @@ export class DataDisks {
 			state,
 			fsType: fsType.success ? fsType.data : null,
 			removable: row.removable,
-			driveId: at?.present ? at.driveId : null,
+			driveId: row.finished ? (at?.present ? at.driveId : null) : row.driveId,
 			totalBytes: connected ? (at?.totalBytes ?? null) : null,
 			freeBytes: connected ? (at?.freeBytes ?? null) : null,
 			lastMountedAt: row.lastMountedAt,
@@ -185,32 +192,12 @@ export class DataDisks {
 
 	async list(): Promise<DataDiskList> {
 		const { slots } = await this.status();
-		const rows = this.deps.store.list();
-		const preparing = this.preparing().filter(
-			(p) => !rows.some((r) => r.slot === p.slot),
+		const disks = this.deps.store.list().map((row) =>
+			this.viewOf(
+				row,
+				slots.find((s) => s.slot === row.slot),
+			),
 		);
-		const disks: DataDiskView[] = [
-			...rows.map((row) =>
-				this.viewOf(
-					row,
-					slots.find((s) => s.slot === row.slot),
-				),
-			),
-			...preparing.map(
-				(p): DataDiskView => ({
-					slot: p.slot,
-					name: p.name,
-					path: dataDiskPath(p.slot),
-					state: "preparing",
-					fsType: null,
-					removable: false,
-					driveId: p.driveId,
-					totalBytes: null,
-					freeBytes: null,
-					lastMountedAt: null,
-				}),
-			),
-		].sort((a, b) => a.slot.localeCompare(b.slot));
 		const known = new Set(disks.map((d) => d.slot));
 		return {
 			disks,
@@ -220,7 +207,7 @@ export class DataDisks {
 
 	/** Where the disk of a place is mounted, when neod has one there. It says nothing about whether it is connected. */
 	pathOf(slot: DataSlot): string | null {
-		return this.deps.store.get(slot) ? dataDiskPath(slot) : null;
+		return this.deps.store.get(slot)?.finished ? dataDiskPath(slot) : null;
 	}
 
 	/** The path of a disk that is connected, is the one neod knows and takes writes; a disk that can be connected is. */
@@ -284,12 +271,22 @@ export class DataDisks {
 		return row;
 	}
 
-	private freeName(name: string, but?: DataSlot): void {
+	/** The rows of an earlier set up of this drive that was not finished: a new one takes their place. */
+	private unfinishedOn(driveId: string): DataDiskRow[] {
+		const running = new Set(this.preparing().map((p) => p.slot));
+		return this.deps.store
+			.list()
+			.filter(
+				(r) => !r.finished && r.driveId === driveId && !running.has(r.slot),
+			);
+	}
+
+	private freeName(name: string, but: readonly DataDiskRow[] = []): void {
 		const wanted = name.toLocaleLowerCase();
-		const taken = [
-			...this.deps.store.list().filter((r) => r.slot !== but),
-			...this.preparing(),
-		].some((d) => d.name.toLocaleLowerCase() === wanted);
+		const taken = this.deps.store
+			.list()
+			.filter((r) => !but.some((b) => b.slot === r.slot))
+			.some((r) => r.name.toLocaleLowerCase() === wanted);
 		if (taken) throw new NeoError("CONFLICT", "Another disk has that name");
 	}
 
@@ -307,7 +304,7 @@ export class DataDisks {
 	/** What can be refused before the password is asked. */
 	precheck(input: DataDiskAttachInput): void {
 		this.requireIdle();
-		this.freeName(input.name);
+		this.freeName(input.name, this.unfinishedOn(input.driveId));
 	}
 
 	async attach(
@@ -341,7 +338,12 @@ export class DataDisks {
 					"INVALID",
 					"neod cannot tell this disk from others, so it cannot keep it",
 				);
-			const known = this.deps.store.list().find((r) => r.fsUuid === found.uuid);
+			const old = this.unfinishedOn(input.driveId);
+			const known = this.deps.store
+				.list()
+				.find(
+					(r) => r.fsUuid === found.uuid && !old.some((o) => o.slot === r.slot),
+				);
 			if (known)
 				throw new NeoError(
 					"CONFLICT",
@@ -351,15 +353,24 @@ export class DataDisks {
 			uuid = found.uuid;
 		}
 		const { slots } = await this.status();
-		const taken = new Set<DataSlot>([
-			...slots.map((s) => s.slot),
-			...this.deps.store.list().map((r) => r.slot),
-		]);
+		const old = this.unfinishedOn(input.driveId);
+		const freed = new Set(old.map((r) => r.slot));
+		const taken = new Set<DataSlot>(
+			[
+				...slots.map((s) => s.slot),
+				...this.deps.store.list().map((r) => r.slot),
+			].filter((s) => !freed.has(s)),
+		);
 		const slot = DATA_SLOTS.find((s) => !taken.has(s));
 		if (!slot) throw new NeoError("CONFLICT", "All places for disks are taken");
+		// What an earlier set up of this drive left: its unit goes first, or the helper holds the drive for a data disk.
+		for (const row of old)
+			if (slots.some((s) => s.slot === row.slot))
+				await this.deps.helper.call("datadisk.detach", { slot: row.slot });
 		// Nothing is awaited from here to the job's row, so two requests cannot both pass.
 		this.requireIdle();
-		this.freeName(input.name);
+		this.freeName(input.name, old);
+		for (const row of old) this.deps.store.remove(row.slot);
 		const params: DiskAttachParams = {
 			mode: input.mode,
 			driveId: input.driveId,
@@ -372,18 +383,41 @@ export class DataDisks {
 			name: input.name,
 			takeOver: input.mode === "keep" && input.takeOver,
 		};
-		const job = await this.deps.jobs.start("disk.attach", params);
-		return { jobId: job.id, slot };
+		this.deps.store.add({
+			slot,
+			diskId: params.diskId,
+			name: input.name,
+			fsType: null,
+			fsUuid: uuid,
+			driveId: input.driveId,
+			removable: drive.removable,
+			origin: input.mode === "erase" ? "erased" : "kept",
+			createdAt: this.deps.clock(),
+		});
+		try {
+			const job = await this.deps.jobs.start("disk.attach", params);
+			return { jobId: job.id, slot };
+		} catch (error) {
+			this.deps.store.remove(slot);
+			throw error;
+		}
+	}
+
+	/** The row of a disk that was set up to the end. */
+	private finishedRow(slot: DataSlot): DataDiskRow {
+		const row = this.row(slot);
+		if (!row.finished) throw new NeoError("CONFLICT", UNFINISHED);
+		return row;
 	}
 
 	rename({ slot, name }: DataDiskRenameInput): void {
-		this.row(slot);
-		this.freeName(name, slot);
+		const row = this.finishedRow(slot);
+		this.freeName(name, [row]);
 		this.deps.store.update(slot, { name });
 	}
 
 	async retry(slot: DataSlot): Promise<void> {
-		this.row(slot);
+		this.finishedRow(slot);
 		await this.deps.helper.call("datadisk.start", { slot });
 		this.deps.store.update(slot, { ejected: false });
 	}
@@ -407,7 +441,7 @@ export class DataDisks {
 		slot: DataSlot,
 		work: () => Promise<T>,
 	): Promise<T> {
-		const row = this.row(slot);
+		const row = this.finishedRow(slot);
 		await this.requireUnused(row);
 		this.stopping.add(slot);
 		this.deps.store.update(slot, { ejected: true });
@@ -437,18 +471,24 @@ export class DataDisks {
 		);
 	}
 
-	/** Takes away a unit neod does not remember. */
+	/** Takes away a set up that was not finished, or a unit neod does not remember. */
 	async clear(slot: DataSlot): Promise<void> {
-		if (this.deps.store.get(slot))
-			throw new NeoError("CONFLICT", "neod remembers a disk there");
 		if (this.preparing().some((p) => p.slot === slot))
 			throw new NeoError("CONFLICT", "A disk is being set up there");
-		await this.deps.helper.call("datadisk.detach", { slot });
+		const row = this.deps.store.get(slot);
+		if (row?.finished)
+			throw new NeoError("CONFLICT", "neod remembers a disk there");
+		const { slots } = await this.status();
+		// without a row and without a unit the helper says so itself
+		if (!row || slots.some((s) => s.slot === slot))
+			await this.deps.helper.call("datadisk.detach", { slot });
+		this.deps.store.remove(slot);
 	}
 
 	/** Forgets a disk: its unit and its row go. What is on the disk stays. */
 	async forget(slot: DataSlot): Promise<void> {
 		const row = this.row(slot);
+		if (!row.finished) return this.clear(slot);
 		await this.requireUnused(row);
 		const { slots } = await this.status();
 		if (slots.some((s) => s.slot === slot))
@@ -461,6 +501,7 @@ export class DataDisks {
 		const { slots } = await this.status();
 		const answers: { slot: DataSlot; name: string; done: boolean }[] = [];
 		for (const row of this.deps.store.list()) {
+			if (!row.finished || !row.fsUuid) continue;
 			if (slots.some((s) => s.slot === row.slot)) continue;
 			let done = true;
 			try {
