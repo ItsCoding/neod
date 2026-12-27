@@ -1,0 +1,362 @@
+import type {
+	DropDeviceView,
+	DropItemView,
+	DropLinkView,
+	DropRoomView,
+} from "@neo/shared";
+import type { IconName } from "@/components/icons";
+import { calendarDay, formatBytes, formatWeekdayDate } from "@/lib/format";
+import { timeAgo } from "../settings/format";
+
+// The one list of Drop: what was sent to the owner's devices, what guests sent, and the links and rooms, as rows that
+// say who each is for and how far it got. Pure: the page reads the three lists and draws what comes out of here.
+
+const DAY = 86_400_000;
+
+export type Filter = "all" | "mydevices" | "links" | "rooms" | "received";
+
+export const FILTERS: readonly { id: Filter; label: string }[] = [
+	{ id: "all", label: "All" },
+	{ id: "mydevices", label: "My devices" },
+	{ id: "links", label: "Links" },
+	{ id: "rooms", label: "Rooms" },
+	{ id: "received", label: "Received" },
+];
+
+export type Entry =
+	| {
+			kind: "device" | "received";
+			id: string;
+			createdAt: number;
+			item: DropItemView;
+	  }
+	| {
+			kind: "link" | "receive";
+			id: string;
+			createdAt: number;
+			link: DropLinkView;
+	  }
+	| { kind: "room"; id: string; createdAt: number; room: DropRoomView };
+
+export type Ended = {
+	kind: "link" | "receive" | "room";
+	id: string;
+	name: string;
+	icon: IconName;
+	what: "Link" | "Room";
+	/** "Taken back yesterday". */
+	how: string;
+	endedAt: number;
+};
+
+export type State = {
+	dot: "ok" | "warn" | "info" | "neutral";
+	text: string;
+	sub: string;
+	/** It ends today or tomorrow. */
+	soon: boolean;
+};
+
+const ITEM_ICON: Record<DropItemView["kind"], IconName> = {
+	file: "file-text",
+	folder: "folder",
+	text: "clipboard",
+	image: "camera",
+};
+
+const linkName = (link: DropLinkView) =>
+	link.kind === "download" ? (link.itemName ?? link.title) : link.title;
+
+const linkIcon = (link: DropLinkView): IconName =>
+	link.kind === "upload"
+		? "inbox"
+		: link.itemKind
+			? ITEM_ICON[link.itemKind]
+			: "link";
+
+export function nameOf(entry: Entry): string {
+	if (entry.kind === "room") return entry.room.title;
+	if (entry.kind === "link" || entry.kind === "receive")
+		return linkName(entry.link);
+	return entry.item.name;
+}
+
+export function iconOf(entry: Entry): IconName {
+	if (entry.kind === "room") return "users";
+	if (entry.kind === "link" || entry.kind === "receive")
+		return linkIcon(entry.link);
+	return ITEM_ICON[entry.item.kind];
+}
+
+export function hasPassword(entry: Entry): boolean {
+	if (entry.kind === "room") return entry.room.hasPassword;
+	if (entry.kind === "link" || entry.kind === "receive")
+		return entry.link.hasPassword;
+	return false;
+}
+
+/** What one thing that ended says; newest end first in the list. */
+function endedLink(link: DropLinkView, now: number): Ended {
+	const revoked = link.state === "revoked" && link.revokedAt !== null;
+	const endedAt = revoked ? (link.revokedAt as number) : link.expiresAt;
+	return {
+		kind: link.kind === "upload" ? "receive" : "link",
+		id: link.id,
+		name: linkName(link),
+		icon: linkIcon(link),
+		what: "Link",
+		how: `${revoked ? "Taken back" : "Expired"} ${timeAgo(endedAt, now)}`,
+		endedAt,
+	};
+}
+
+function endedRoom(room: DropRoomView, now: number): Ended {
+	const closed = room.state === "closed" && room.closedAt !== null;
+	const endedAt = closed ? (room.closedAt as number) : room.expiresAt;
+	return {
+		kind: "room",
+		id: room.id,
+		name: room.title,
+		icon: "users",
+		what: "Room",
+		how: `${closed ? "Closed" : "Expired"} ${timeAgo(endedAt, now)}`,
+		endedAt,
+	};
+}
+
+/**
+ * The rows, newest first, and what ended. An item that an open download link hands out is that link's row, and what the
+ * owner put into an open room is part of the room's row; both show as items again when the link or room has ended. What
+ * a guest sent always has a row of its own.
+ */
+export function entriesOf(
+	input: {
+		items: readonly DropItemView[];
+		links: readonly DropLinkView[];
+		rooms: readonly DropRoomView[];
+	},
+	now: number,
+): { entries: Entry[]; ended: Ended[] } {
+	const entries: Entry[] = [];
+	const ended: Ended[] = [];
+	const handedOut = new Set<string>();
+	const openRooms = new Set<string>();
+	for (const link of input.links) {
+		if (link.state !== "active") {
+			ended.push(endedLink(link, now));
+			continue;
+		}
+		if (link.kind === "download" && link.itemId) handedOut.add(link.itemId);
+		entries.push({
+			kind: link.kind === "upload" ? "receive" : "link",
+			id: link.id,
+			createdAt: link.createdAt,
+			link,
+		});
+	}
+	for (const room of input.rooms) {
+		if (room.state !== "open") {
+			ended.push(endedRoom(room, now));
+			continue;
+		}
+		openRooms.add(room.id);
+		entries.push({
+			kind: "room",
+			id: room.id,
+			createdAt: room.createdAt,
+			room,
+		});
+	}
+	for (const item of input.items) {
+		const { origin } = item;
+		if (origin.by === "owner") {
+			if (handedOut.has(item.id)) continue;
+			if (origin.roomId !== undefined && openRooms.has(origin.roomId)) continue;
+		}
+		entries.push({
+			kind: origin.by === "guest" ? "received" : "device",
+			id: item.id,
+			createdAt: item.createdAt,
+			item,
+		});
+	}
+	entries.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+	ended.sort((a, b) => b.endedAt - a.endedAt);
+	return { entries, ended };
+}
+
+export function inFilter(entry: Entry, filter: Filter): boolean {
+	switch (filter) {
+		case "all":
+			return true;
+		case "mydevices":
+			return entry.kind === "device";
+		case "links":
+			return entry.kind === "link" || entry.kind === "receive";
+		case "rooms":
+			return entry.kind === "room";
+		case "received":
+			return entry.kind === "received" || entry.kind === "receive";
+	}
+}
+
+/** Whether a row is found: items are searched on the server (names and text), links and rooms here by their name. */
+export function matches(entry: Entry, query: string): boolean {
+	if (entry.kind === "device" || entry.kind === "received") return true;
+	return nameOf(entry).toLowerCase().includes(query.trim().toLowerCase());
+}
+
+/** The send a row speaks of: the newest that still waits, else the newest. */
+export function sendOf(item: DropItemView) {
+	const sends = [...(item.sends ?? [])].sort((a, b) => b.sentAt - a.sentAt);
+	return sends.find((s) => s.arrivedAt === null) ?? sends[0];
+}
+
+function until(expiresAt: number, now: number) {
+	const day = calendarDay(expiresAt);
+	if (day === calendarDay(now)) return { sub: "Expires today", soon: true };
+	if (day === calendarDay(now + DAY))
+		return { sub: "Expires tomorrow", soon: true };
+	return { sub: `Until ${formatWeekdayDate(expiresAt)}`, soon: false };
+}
+
+function goes(item: DropItemView, now: number) {
+	if (item.kept) return { sub: "Kept", soon: false };
+	if (item.expiresAt === null) return { sub: "", soon: false };
+	const day = calendarDay(item.expiresAt);
+	if (item.expiresAt <= now || day === calendarDay(now))
+		return { sub: "Goes away today", soon: true };
+	if (day === calendarDay(now + DAY))
+		return { sub: "Goes away tomorrow", soon: true };
+	const days = Math.ceil((item.expiresAt - now) / DAY);
+	return { sub: `Goes away in ${days} days`, soon: false };
+}
+
+export function stateOf(
+	entry: Entry,
+	devices: readonly DropDeviceView[],
+	now: number,
+): State {
+	if (entry.kind === "device") {
+		const send = sendOf(entry.item);
+		if (!send)
+			return {
+				dot: "neutral",
+				text: "On all my devices",
+				sub: "",
+				soon: false,
+			};
+		if (send.arrivedAt !== null)
+			return {
+				dot: "ok",
+				text: `Arrived on ${send.deviceName}`,
+				sub: "",
+				soon: false,
+			};
+		const open = devices.find((d) => d.id === send.deviceId)?.open;
+		return {
+			dot: "warn",
+			text: `Waiting for ${send.deviceName}`,
+			sub: open === false ? "neod is not open there" : "",
+			soon: false,
+		};
+	}
+	if (entry.kind === "received")
+		return { dot: "neutral", text: "From a guest", ...goes(entry.item, now) };
+	if (entry.kind === "room") {
+		const n = entry.room.present;
+		return {
+			dot: "ok",
+			text:
+				n === 0
+					? "Nobody in it now"
+					: n === 1
+						? "1 person in it"
+						: `${n} people in it`,
+			...until(entry.room.expiresAt, now),
+		};
+	}
+	const { link } = entry;
+	const ends = until(link.expiresAt, now);
+	if (entry.kind === "receive") {
+		const n = link.files ?? 0;
+		return n === 0
+			? { dot: "neutral", text: "Nothing received yet", ...ends }
+			: {
+					dot: "ok",
+					text: `${n} ${n === 1 ? "file" : "files"} received`,
+					...ends,
+				};
+	}
+	const taken = link.downloads ?? 0;
+	if (taken > 0)
+		return {
+			dot: "ok",
+			text: `Downloaded ${taken === 1 ? "once" : `${taken} times`}`,
+			...ends,
+		};
+	return link.uses > 0
+		? { dot: "info", text: "Opened, not downloaded", ...ends }
+		: { dot: "neutral", text: "Not opened yet", ...ends };
+}
+
+const sizeOf = (
+	kind: DropItemView["kind"] | undefined,
+	size: number | undefined,
+	files: number | undefined,
+) => {
+	if (kind === "text") return "Text";
+	if (size === undefined) return "";
+	if (kind === "folder" && files !== undefined)
+		return `${files} ${files === 1 ? "file" : "files"}, ${formatBytes(size)}`;
+	return formatBytes(size);
+};
+
+const usedOf = (used: number, cap: number | null) =>
+	cap !== null
+		? `${formatBytes(used)} of ${formatBytes(cap)}`
+		: used > 0
+			? formatBytes(used)
+			: "";
+
+/** The line under a name: who it is for, how big, when. */
+export function metaOf(
+	entry: Entry,
+	rooms: readonly Pick<DropRoomView, "id" | "title">[],
+	now: number,
+): string {
+	const parts: string[] = [];
+	if (entry.kind === "device") {
+		const send = sendOf(entry.item);
+		const { kind, size, fileCount } = entry.item;
+		parts.push(
+			send ? `For ${send.deviceName}` : "For my devices",
+			sizeOf(kind, size, fileCount),
+		);
+	} else if (entry.kind === "received") {
+		const { origin, kind, size, fileCount } = entry.item;
+		const who =
+			origin.by === "guest" && origin.label ? origin.label : "a guest";
+		const room = rooms.find((r) => r.id === origin.roomId)?.title;
+		parts.push(
+			room ? `From ${who}, room ${room}` : `From ${who}`,
+			sizeOf(kind, size, fileCount),
+		);
+	} else if (entry.kind === "room") {
+		const { files = 0, usedBytes, capBytes } = entry.room;
+		parts.push(
+			"Room",
+			files > 0
+				? `${files} ${files === 1 ? "file" : "files"}, ${usedOf(usedBytes, capBytes)}`
+				: "",
+		);
+	} else if (entry.kind === "receive") {
+		const { usedBytes, capBytes } = entry.link;
+		parts.push("Link to send me files", usedOf(usedBytes, capBytes));
+	} else {
+		const { itemKind, itemSize, itemFiles } = entry.link;
+		parts.push("Link for someone else", sizeOf(itemKind, itemSize, itemFiles));
+	}
+	parts.push(timeAgo(entry.createdAt, now));
+	return parts.filter(Boolean).join(" · ");
+}
