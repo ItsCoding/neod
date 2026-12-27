@@ -213,6 +213,8 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"docker.volumes.files.list",
 	"docker.volumes.list",
 	"docker.volumes.places",
+	// a receipt: it answers nothing but `ok` (`map.ts`)
+	"drop.arrived",
 	"drop.devices.list",
 	"drop.items.list",
 	"drop.links.list",

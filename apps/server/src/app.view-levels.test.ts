@@ -944,6 +944,7 @@ const INPUT: Record<string, () => unknown> = {
 		tableId: "any",
 	}),
 	"drop.items.list": () => ({}),
+	"drop.arrived": () => ({ itemId: "any" }),
 	"docker.containers.list": () => ({ all: true }),
 	"docker.volumes.files.list": () => ({ volume: ids.volume, path: "/" }),
 	"files.machine": machine,
