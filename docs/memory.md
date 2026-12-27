@@ -423,6 +423,56 @@ approved folder, nothing is sent and the answer names the folder. A temporary fo
 in. Tokens, cost and pull requests are counted to the project worked in too; commits are read from the repository the session
 was opened in. The tools are on the list only while the folder the session was opened in is answered Yes or Only facts.
 
+## Connections
+
+### Facts that say the same
+
+Inside one project neod joins facts that say the same. Claude judges which do; nothing else does. Each keeps its own words,
+quote, computer and date; lists and what Claude is told show one of them, with "Said 3 times". Two sentences that name other
+numbers, versions, paths or names in code marks are never joined: the newer one takes the older one's place (the older one
+stays in its history), or asks **Is this right?** where you said, confirmed, pinned or brought back the older one. The check
+knows only those values, not words: if Claude wrongly calls "uses it" and "does not use it" the same, only one of the two is
+shown and told, and nothing asks. The fact's page lists every wording, and **Not the same** splits one off for good. **It is
+true**, **Mark wrong** and **Delete** show all of them first; in a list, "It is wrong" marks only the words you see.
+
+### Topics
+
+Facts are about general subjects (**Topics**, up to three a fact), and topics link projects: the **Map** shows which projects
+share one. neod names them as it draws facts; you can rename, merge, hide, add and take off. A topic is never made from a
+project's, repository's or folder's name. A computer is told a topic's name only where it may see the project the name came
+from, or where you wrote it. Nothing of another project is added to what Claude is told at the start of a session.
+
+### Facts that fade
+
+What was only true for a while (the state of one build, say) fades after 14 days: it is left out of the start of a session, of
+`memory_project` and of the map; search still finds it, after the rest. Decisions, preferences, pinned facts, your own words
+and what was said again in another conversation on another day do not fade. **Faded** in the list's filter shows them;
+**Bring back** keeps one for good.
+
+### Keep to itself
+
+A switch on each project. With it on, nothing of the project is linked, compared or told to another: it has topics of its own,
+only a session that runs in it sees it, and its words leave the pages it shared with other projects (they are written again on
+its own page). Agent files you share from this project still go to the computers you allowed. You see everything, and your
+Assistant does too. A folder that joins the project, or a clone of its repository, is kept to itself as well.
+
+The switch is also noted beside the list of decisions, so that a restored backup does not share again what you kept. If that
+list cannot be read, neod keeps every project to itself, takes nothing and says so on Home until you confirm in Memory. An
+older neod does not know the switch: after going back to one, kept projects are shared while it runs.
+
+### Sort in what is there
+
+Facts from before topics have none. **Sort in** (offered on the Facts page) sends them to Anthropic once, through Message
+Batches, and only when you press the button. The screen shows the price before, worked out from the length of your facts, and
+the most it may cost; the run stops before that. It has its own limit, not the monthly one of drawing. What goes: each fact's
+text, kind and month, sorted facts of the same project that look alike (to compare with), and topic names already in use for
+it. No quote and no conversation. Right before each batch goes, neod looks again: a fact whose computer says No, or whose
+project is blocked, deleted or forgotten, is not sent, and the screen counts what stayed. One new fact takes the place of at
+most three older ones; beyond that it asks. **Stop** ends after what is already with Anthropic; **Go on** takes up the rest
+and shows what that can still cost. After a restore of neod, or an older copy of its database, a run waits for **Go on**, and
+what it had spent stays counted. Without the API key a run ends. **Undo sorting** removes the topics, joins, replacements and
+faded marks a run made; what you changed by hand since stays.
+
 ## Searching
 
 The Memory app searches what your computers sent: messages, answers, commands with what they printed, and file changes; of a
@@ -995,7 +1045,8 @@ with it. Their files stay where they are, sealed, and are not shown. A restore n
 Computers send to your neod only, at its private name over HTTPS. Memory calls outside: the download of the search model
 from `huggingface.co` (below), which sends nothing of yours; only while **Draw facts** is on, the calls to
 `api.anthropic.com` described under [Facts](#facts), which send conversation text, and the
-[answer about last week](#timeline), which sends that week's titles and lines; and, only while you switch it on,
+[answer about last week](#timeline), which sends that week's titles and lines; only when you press **Sort in**, the facts
+[that are sorted in](#sort-in-what-is-there); and, only while you switch it on,
 [GitHub](#pull-requests-from-github).
 
 ## The search model
