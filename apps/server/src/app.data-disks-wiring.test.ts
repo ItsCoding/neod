@@ -41,7 +41,13 @@ async function setup() {
 		auth,
 		host: createHost(
 			{ NEO_HOST: "mock" },
-			{ mockHelper: { usbStick: true, dataStepMs: 400 } },
+			{
+				mockHelper: {
+					usbStick: true,
+					dataStepMs: 400,
+					hwcheck: { durationMs: 20_000 },
+				},
+			},
 		),
 		clock: () => Date.now(),
 		// neod's own updates switched on, over folders of the test: nothing is ever installed
@@ -135,6 +141,42 @@ describe("data disks in the app", () => {
 		expect(
 			messageOf(await t.mutate("host.name.set", { name: "neo-host-2" })),
 		).toMatch(/neod has to restart for this/);
+	}, 30_000);
+
+	const check = {
+		box: "local",
+		parts: ["cpu"],
+		disk: "quick",
+		installPackages: true,
+	};
+
+	test("a hardware check and work on a drive wait for each other", async () => {
+		const t = await setup();
+		expect((await t.erase()).statusCode).toBe(200);
+		expect(messageOf(await t.mutate("hwcheck.start", check))).toBe(BUSY);
+
+		const other = await setup();
+		expect((await other.mutate("hwcheck.start", check)).statusCode).toBe(200);
+		const reason =
+			"A hardware check is running on this server. Try again when it is over, or cancel the check first";
+		expect(messageOf(await other.erase())).toBe(reason);
+		const drives = (await other.query("disk.drives")).json().result
+			.data as ListedDriveList;
+		const stick = drives.drives.find((d) => d.removable);
+		if (!stick) throw new Error("no stick in the mock");
+		const { key: _key, ...facts } = stick;
+		expect(
+			messageOf(
+				await other.mutate("disk.drive.format", {
+					driveId: stick.id,
+					expect: driveLayoutDigest(facts),
+					target: stick.partitions[0]?.path,
+					fs: "ext4",
+					label: "x",
+					confirm: `erase ${stick.path.slice(5)}`,
+				}),
+			),
+		).toBe(reason);
 	}, 30_000);
 
 	test("while neod is updated no disk is set up", async () => {

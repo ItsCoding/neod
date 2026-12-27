@@ -48,7 +48,7 @@ export interface DataDisksDeps {
 	clock: () => number;
 	log: (line: string) => void;
 	onError: (what: string, error: unknown) => void;
-	/** Why no disk may be set up now (neod is being updated), or null. */
+	/** Why no drive may be set up or formatted now (neod is being updated, a hardware check runs), or null. */
 	blocked?: () => string | null;
 }
 

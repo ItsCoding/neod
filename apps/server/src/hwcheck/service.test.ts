@@ -28,6 +28,7 @@ interface RigOptions {
 	local?: MockHwcheckOptions;
 	remote?: MockHwcheckOptions;
 	busy?: (box: BoxId) => Promise<string | null>;
+	busyNow?: (box: BoxId) => string | null;
 	boxLink?: string;
 	measure?: (
 		conn: unknown,
@@ -100,6 +101,7 @@ function rig(o: RigOptions = {}) {
 			diskFreeBytes: 400 * 1024 ** 3,
 		}),
 		busy: o.busy,
+		busyNow: o.busyNow,
 		runningMachines: async (box) => (box === "local" ? 2 : 0),
 		pollMs: 1000,
 		lostMs: o.lostMs,
@@ -339,6 +341,20 @@ describe("start and follow", () => {
 		]);
 		await service.ended("local");
 		expect(service.history()).toHaveLength(1);
+	});
+
+	test("work that began while the box was looked at keeps the check from being written down or started", async () => {
+		const why = "A disk is being set up or formatted. Wait until that is done.";
+		const { service, calls, db } = rig({
+			busy: async () => null,
+			busyNow: () => why,
+		});
+		await expect(service.start(all())).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: why,
+		});
+		expect(JSON.stringify(calls)).not.toContain("start");
+		expect(db.select().from(hwCheck).all()).toEqual([]);
 	});
 
 	test("refuses while a backup, move, update or disk job runs, and starts nothing", async () => {

@@ -100,6 +100,11 @@ export interface HwcheckServiceDeps {
 	}>;
 	/** Why a check cannot start now because of something else that runs (a backup, a move, an update, a disk job), or null. */
 	busy?: (box: BoxId) => Promise<string | null>;
+	/**
+	 * What of `busy` can be told without waiting. Asked again right before a check is written down, so that work which began
+	 * while the box was looked at does not run beside it.
+	 */
+	busyNow?: (box: BoxId) => string | null;
 	/** Machines running on a box; the check slows them down and the owner is told. */
 	runningMachines?: (box: BoxId) => Promise<number>;
 	pollMs?: number;
@@ -368,6 +373,9 @@ export class HwcheckService {
 				"CONFLICT",
 				`A hardware check is already running on ${box.name}`,
 			);
+		// and nothing is awaited from here to the check's row: other work asks for that row, this asks for the other work
+		const since = this.d.busyNow?.(input.box);
+		if (since) throw new NeoError("CONFLICT", since);
 
 		const id = (this.d.newId ?? newRunId)();
 		const startedAt = this.d.clock();

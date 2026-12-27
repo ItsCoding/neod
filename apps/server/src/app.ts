@@ -658,8 +658,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
 	// What a restart of neod would cut off, and the hold on new work while a change that ends in one is under way. The
 	// sources are added below, where the services exist.
-	// A drive being set up, formatted or partitioned and an update of neod wait for each other, and so does a restart of
-	// neod or of the server. The data disks are built later (`dataDisks` is set then).
+	// A drive being set up, formatted or partitioned waits for an update of neod and for a hardware check, and they wait
+	// for it, as does a restart of neod or of the server. The data disks are built later (`dataDisks` is set then).
 	let dataDisks: DataDisks | undefined;
 	const diskWork = (): string | null => dataDisks?.busy() ?? null;
 	const restartGate = deps.services?.restart ?? new RestartGate();
@@ -3682,6 +3682,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					clock: deps.clock,
 					jobs,
 					boxes,
+					diskWork,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined;
@@ -3737,7 +3738,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		blocked: () =>
 			neoUpdate?.underWay()
 				? "neod is being updated. Wait until that is done."
-				: null,
+				: (hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null),
 	});
 	dataDisks = disk.parts.data;
 	attentionSources.push(() => disk.parts.attention.attention());

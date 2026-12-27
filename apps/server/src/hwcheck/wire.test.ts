@@ -32,6 +32,7 @@ describe("busyReason", () => {
 		["takeout.move", /move/i],
 		["disk.scan", /disk job/i],
 		["disk.export", /disk job/i],
+		["disk.attach", /disk job/i],
 		["autoupdate.run", /update/i],
 	])("%s on this box makes the check wait", async (kind, text) => {
 		const busy = busyReason({
@@ -47,6 +48,21 @@ describe("busyReason", () => {
 			ownUpdateRunning: async () => false,
 		});
 		expect(await busy("local")).toBeNull();
+	});
+
+	test("a drive being set up or formatted makes a check on this server wait, not one on another box", async () => {
+		const why = "A disk is being set up or formatted. Wait until that is done.";
+		const busy = busyReason({
+			jobs: jobs("disk.attach"),
+			diskWork: () => why,
+			ownUpdateRunning: async () => false,
+		});
+		expect(await busy("local")).toBe(why);
+		expect(
+			await busyReason({ jobs: jobs(), boxes: boxes(), diskWork: () => why })(
+				"box-0a1b2c3d" as BoxId,
+			),
+		).toBeNull();
 	});
 
 	test("the server's own update makes it wait; a failing look at it does not", async () => {
@@ -118,6 +134,7 @@ describe("heavy work while a check runs", () => {
 		"image.build",
 		"stack.deploy",
 		"disk.scan",
+		"disk.attach",
 		"autoupdate.run",
 		"maintenance.vm.upgrade",
 	] as const)("%s does not start beside a check on this box", (kind) => {
