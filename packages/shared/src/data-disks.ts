@@ -39,9 +39,7 @@ export type DataDiskFs = z.infer<typeof DataDiskFs>;
 /** A file system id as ext4 and xfs write it. It goes into a unit file and a path under /dev, so nothing else passes. */
 export const DataFsUuid = z
 	.string()
-	.regex(
-		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-	);
+	.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
 /** neod's own random name for a disk, written into the marker: it tells a copy of a disk from the disk. */
 export const DataDiskId = z.string().regex(/^[0-9a-f]{32}$/);
@@ -89,7 +87,12 @@ export type DataDiskPeekArgs = z.infer<typeof DataDiskPeekArgs>;
  * Why the files on a disk cannot be kept. `type`: not a file system neod can keep. `errors`: the file system says it has errors.
  * `folder`: something called `neod` is already there and is not neod's. `no-id`: the file system has no id to find it by.
  */
-export const DataDiskKeepProblem = z.enum(["type", "errors", "folder", "no-id"]);
+export const DataDiskKeepProblem = z.enum([
+	"type",
+	"errors",
+	"folder",
+	"no-id",
+]);
 export type DataDiskKeepProblem = z.infer<typeof DataDiskKeepProblem>;
 
 export const DataDiskPeekResult = z.strictObject({
