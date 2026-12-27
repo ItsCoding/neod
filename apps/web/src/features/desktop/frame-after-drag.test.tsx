@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopShell } from "./DesktopShell";
+import { ZONES } from "./layouts";
 import { PLACEHOLDER_APPS } from "./test-apps";
 import { renderDesktop, testController } from "./test-utils";
 
@@ -163,5 +164,80 @@ describe("the frame after a drag", () => {
 		resize("e", 360, 300).giveUp();
 		expect(win().bounds).toEqual(LEFT);
 		expect(shown()).toEqual(LEFT);
+	});
+});
+
+describe("the frames after a drag of the shared border", () => {
+	/** Two windows side by side, and the border between them held and pulled to x = 800. */
+	function pulled() {
+		const controller = testController({ pins: ["counter", "list"] });
+		renderDesktop(
+			<DesktopShell apps={PLACEHOLDER_APPS} controller={controller} />,
+			controller,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Counter" }));
+		fireEvent.click(screen.getByRole("button", { name: "Long list" }));
+		const [first, second] = Object.keys(controller.store.getState().windows);
+		if (!first || !second) throw new Error("two windows expected");
+		act(() => {
+			controller.store.dispatch({ type: "snap", id: first, place: ZONES.left });
+			controller.store.dispatch({
+				type: "snap",
+				id: second,
+				place: ZONES.right,
+			});
+		});
+		const line = screen.getByRole("separator", { name: /^Border between/ });
+		fireEvent.pointerDown(line, { button: 0, pointerId: 1, clientX: 600 });
+		act(() => {
+			fireEvent.pointerMove(line, { pointerId: 1, clientX: 800 });
+		});
+		/** Every frame's box, as its style has it and as the store says it. */
+		const boxes = () =>
+			[first, second].map((id) => {
+				const frame = document.querySelector<HTMLElement>(
+					`[data-wm-id="${id}"]`,
+				);
+				const bounds = controller.store.getState().windows[id]?.bounds;
+				return {
+					shown: [
+						frame?.style.left,
+						frame?.style.top,
+						frame?.style.width,
+						frame?.style.height,
+					],
+					stored: bounds && [
+						`${bounds.x}px`,
+						`${bounds.y}px`,
+						`${bounds.w}px`,
+						`${bounds.h}px`,
+					],
+				};
+			});
+		return { controller, line, boxes, second };
+	}
+
+	it("are where the desktop says when a neighbour was maximized under the pointer", () => {
+		const { controller, boxes, second } = pulled();
+		act(() => {
+			controller.store.dispatch({ type: "toggleMaximize", id: second });
+		});
+		expect(controller.drag.get().dragging).toBe(false);
+		for (const { shown, stored } of boxes()) expect(shown).toEqual(stored);
+	});
+
+	it("are where the desktop says when the desktop changed its size during the drag", () => {
+		const { controller, line, boxes } = pulled();
+		act(() => {
+			controller.store.dispatch({
+				type: "viewport",
+				area: { x: 0, y: 0, w: 1200, h: 500 },
+			});
+		});
+		act(() => {
+			fireEvent.pointerMove(line, { pointerId: 1, clientX: 820 });
+			fireEvent.pointerUp(line, { pointerId: 1 });
+		});
+		for (const { shown, stored } of boxes()) expect(shown).toEqual(stored);
 	});
 });
