@@ -17,6 +17,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { lookupUser } from "../backups/neo-self/system.js";
+import { filesAreSound } from "./data-disk-check.js";
 import {
 	createDataDiskUnitStore,
 	type DataUnit,
@@ -286,20 +287,14 @@ export function createDataDiskOpsModule(
 			);
 	}
 
-	/** What an ext4 superblock says: whether it records errors, and whether there is a journal left to replay. */
-	async function ext4State(scope: string, device: string) {
+	/** Whether an ext4 superblock records errors (or cannot be read). */
+	async function ext4HasErrors(scope: string, device: string) {
 		const out = await program(scope, deps.bins.dumpe2fs, ["-h", "--", device], {
 			kind: "read",
 			capture: true,
 		});
-		const line = (name: string): string =>
-			new RegExp(`^${name}:(.*)$`, "m").exec(out.stdout)?.[1] ?? "";
-		return {
-			errors: out.code !== 0 || line("Filesystem state").includes("error"),
-			unclean: line("Filesystem features")
-				.split(/\s+/)
-				.includes("needs_recovery"),
-		};
+		const state = /^Filesystem state:(.*)$/m.exec(out.stdout)?.[1] ?? "";
+		return out.code !== 0 || state.includes("error");
 	}
 
 	/**
@@ -557,7 +552,7 @@ export function createDataDiskOpsModule(
 				return { ...found, cannotKeep: "no-id" };
 			if (
 				fsType.data === "ext4" &&
-				(await ext4State(args.driveId, partition)).errors
+				(await ext4HasErrors(args.driveId, partition))
 			)
 				return { ...found, cannotKeep: "errors" };
 			const look = await lookAt(args.driveId, partition, fsType.data);
@@ -692,55 +687,38 @@ export function createDataDiskOpsModule(
 		});
 	}
 
-	/**
-	 * The check of a file system that is about to be mounted with its files. It reads only, after one write where there is a
-	 * reason: a disk that was not shut down cleanly has a journal left, which any computer replays when it mounts the disk, and
-	 * which makes a read only check report errors that are none.
-	 */
+	/** `filesAreSound` with its programs in units; CONFLICT when the disk must not be mounted with what is on it. */
 	async function check(
 		scope: string,
 		device: string,
 		fsType: DataDiskFs,
-		unclean: boolean,
 	): Promise<void> {
-		const errors = () => new NeoError("CONFLICT", ERRORS);
+		const bin = fsType === "ext4" ? deps.bins.e2fsck : deps.bins.xfsRepair;
+		await requireTool(bin, fsType === "ext4" ? "e2fsck" : "xfs_repair");
 		const long = { timeoutMs: 30 * MINUTE };
-		if (fsType === "ext4") {
-			await requireTool(deps.bins.e2fsck, "e2fsck");
-			if (unclean) {
-				const replayed = await program(
-					scope,
-					deps.bins.e2fsck,
-					["-p", "-E", "journal_only", "--", device],
-					long,
-				);
-				if (replayed.code !== 0) throw errors();
-			}
-			const out = await program(
-				scope,
-				deps.bins.e2fsck,
-				["-n", "--", device],
-				long,
-			);
-			if (out.code !== 0) throw errors();
-			return;
-		}
-		await requireTool(deps.bins.xfsRepair, "xfs_repair");
-		const repair = () =>
-			program(scope, deps.bins.xfsRepair, ["-n", "--", device], {
-				...long,
-				capture: true,
-				maxOutputBytes: 4 * 1024 * 1024,
-				// Its warnings go to stderr, and one of them says that there is a log to replay.
-				properties: ["StandardError=inherit"],
-			});
-		const first = await repair();
-		if (first.code === 0) return;
-		if (!first.stdout.includes("ignored because the -n option")) throw errors();
-		const replayed = await child(scope, { action: "replay", device }, Done, {
-			mounts: true,
+		const sound = await filesAreSound(fsType, device, {
+			// What it prints names files of the disk: it goes nowhere, not to the journal either.
+			e2fsck: (args) =>
+				program(scope, deps.bins.e2fsck, args, {
+					...long,
+					properties: ["StandardOutput=null", "StandardError=null"],
+				}),
+			// Its warnings go to stderr, and one of them says that there is a log to replay.
+			xfsRepair: (args) =>
+				program(scope, deps.bins.xfsRepair, args, {
+					...long,
+					capture: true,
+					maxOutputBytes: 4 * 1024 * 1024,
+					properties: ["StandardError=inherit"],
+				}),
+			replayXfs: async () =>
+				(
+					await child(scope, { action: "replay", device }, Done, {
+						mounts: true,
+					})
+				)?.ok === true,
 		});
-		if (replayed?.ok !== true || (await repair()).code !== 0) throw errors();
+		if (!sound) throw new NeoError("CONFLICT", ERRORS);
 	}
 
 	async function attach(
@@ -792,11 +770,11 @@ export function createDataDiskOpsModule(
 				};
 				if (!args.erased) {
 					ctx?.progress?.({ step: "check-files" });
-					const seen =
-						fsType.data === "ext4"
-							? await ext4State(args.driveId, partition)
-							: null;
-					if (seen?.errors) throw new NeoError("CONFLICT", ERRORS);
+					if (
+						fsType.data === "ext4" &&
+						(await ext4HasErrors(args.driveId, partition))
+					)
+						throw new NeoError("CONFLICT", ERRORS);
 					// Everything a disk can be refused for is looked at before anything is written to it.
 					const look = await lookAt(args.driveId, partition, fsType.data);
 					if (look === null) throw new NeoError("CONFLICT", ERRORS);
@@ -808,12 +786,7 @@ export function createDataDiskOpsModule(
 					)
 						throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
 					await stillFree();
-					await check(
-						args.driveId,
-						partition,
-						fsType.data,
-						seen?.unclean === true,
-					);
+					await check(args.driveId, partition, fsType.data);
 				}
 				const ownerGid = args.erased ? await loginGid() : null;
 

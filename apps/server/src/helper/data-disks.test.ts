@@ -151,8 +151,6 @@ class World {
 	busy = false;
 	powerOff = true;
 	ext4State = "clean";
-	/** The ext4 disk was not shut down cleanly: there is a journal to replay. */
-	unclean = false;
 	/** Answers of a program, one per run, before `exit` counts. */
 	queued = new Map<string, { code: number; stdout?: string }[]>();
 	/** Holders by the kernel name of a drive or partition, as `/sys/block` lists them. */
@@ -255,7 +253,7 @@ class World {
 			case DATA_DISK_BINS.dumpe2fs:
 				return answer(
 					[
-						`Filesystem features:      has_journal extent${this.unclean ? " needs_recovery" : ""}`,
+						"Filesystem features:      has_journal extent",
 						`Filesystem state:         ${this.ext4State}`,
 						"",
 					].join("\n"),
@@ -798,6 +796,7 @@ describe("datadisk.attach", () => {
 		expect(r.world.order.filter((s) => s !== "child status")).toEqual([
 			"child peek",
 			"e2fsck /dev/sdb1",
+			"e2fsck /dev/sdb1",
 			"chattr +i",
 			"systemctl daemon-reload",
 			"systemctl daemon-reload",
@@ -1007,7 +1006,6 @@ describe("datadisk.attach", () => {
 
 	it("refuses when another device sits on the drive, and writes nothing", async () => {
 		const r = rig();
-		r.world.unclean = true;
 		r.world.kernelOnly = ["sdb2"];
 		r.world.holders.set("sdb2", ["md0"]);
 		await refused(r.attach(), "CONFLICT", /Another device uses this drive/);
@@ -1033,7 +1031,7 @@ describe("datadisk.attach", () => {
 	});
 });
 
-describe("a disk that was not shut down cleanly", () => {
+describe("the check of a disk whose files are kept", () => {
 	const e2fsck = (r: ReturnType<typeof rig>) =>
 		r.world.cmds
 			.filter((c) => c.file === DATA_DISK_BINS.e2fsck)
@@ -1042,28 +1040,31 @@ describe("a disk that was not shut down cleanly", () => {
 		"ALERT: The filesystem has valuable metadata changes in a log which is being\nignored because the -n option was used.";
 	const xfs = () => rig(system(), photos({}, { fstype: "xfs" }));
 
-	it("replays the journal first and then checks it, after everything else was looked at", async () => {
+	it("replays the journal first and then checks everything, after all else was looked at", async () => {
 		const r = rig();
-		r.world.unclean = true;
 		await r.attach();
 		expect(e2fsck(r)).toEqual([
 			["-p", "-E", "journal_only", "--", "/dev/sdb1"],
-			["-n", "--", "/dev/sdb1"],
+			["-fn", "--", "/dev/sdb1"],
 		]);
 		expect(r.world.order.indexOf("child peek")).toBeLessThan(
 			r.world.order.indexOf("e2fsck /dev/sdb1"),
 		);
 	});
 
-	it("does not replay a disk that was shut down cleanly", async () => {
+	it("keeps the names the check prints out of the journal", async () => {
 		const r = rig();
 		await r.attach();
-		expect(e2fsck(r)).toEqual([["-n", "--", "/dev/sdb1"]]);
+		const units = r.world.cmds.filter((c) => c.file === DATA_DISK_BINS.e2fsck);
+		expect(units).toHaveLength(2);
+		for (const unit of units) {
+			expect(unit.props).toContain("StandardOutput=null");
+			expect(unit.props).toContain("StandardError=null");
+		}
 	});
 
 	it("writes nothing to a disk it will refuse", async () => {
 		const r = rig();
-		r.world.unclean = true;
 		r.world.ext4State = "clean with errors";
 		await refused(r.attach(), "CONFLICT", /errors/);
 		r.world.ext4State = "clean";
@@ -1087,7 +1088,6 @@ describe("a disk that was not shut down cleanly", () => {
 		["errors are left after the replay", [{ code: 0 }, { code: 4 }]],
 	])("refuses when %s", async (_, answers) => {
 		const r = rig();
-		r.world.unclean = true;
 		r.world.queued.set(DATA_DISK_BINS.e2fsck, [...answers]);
 		await refused(r.attach(), "CONFLICT", /errors/);
 		nothingMade();
