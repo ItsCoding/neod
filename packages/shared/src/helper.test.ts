@@ -24,7 +24,7 @@ describe("operation timers", () => {
 		expect(helperClientTimeoutMs("slow.op" as HelperOp, ops)).toBe(125_000);
 	});
 
-	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24)", () => {
+	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24; datadisk.attach: the checks of a big disk, so at most 2)", () => {
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[]) {
 			const ms = helperOpTimeoutMs(op);
 			if (ms === undefined) continue;
@@ -33,7 +33,9 @@ describe("operation timers", () => {
 					? 24 * 3_600_000
 					: op === "disk.scan"
 						? 3 * 3_600_000
-						: 3_600_000;
+						: op === "datadisk.attach"
+							? 2 * 3_600_000
+							: 3_600_000;
 			expect(Number.isInteger(ms) && ms > 0 && ms <= cap, op).toBe(true);
 		}
 	});

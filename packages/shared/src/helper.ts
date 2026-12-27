@@ -740,11 +740,11 @@ export const HELPER_OPS = {
 		timeoutMs: 20 * 60_000,
 		progress: DataDiskEraseProgress,
 	},
-	// The read-only check of a big xfs disk takes long.
+	// Longer than its steps together: a big xfs disk with a log left is checked twice, with a mount in between.
 	"datadisk.attach": {
 		args: DataDiskAttachArgs,
 		result: DataDiskAttachResult,
-		timeoutMs: 45 * 60_000,
+		timeoutMs: 90 * 60_000,
 		progress: DataDiskAttachProgress,
 	},
 	"datadisk.start": {

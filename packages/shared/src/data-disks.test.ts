@@ -7,6 +7,7 @@ import {
 	dataDiskUnit,
 	erasePhrase,
 } from "./data-disks.js";
+import { HELPER_OPS } from "./helper.js";
 
 describe("data disk shapes", () => {
 	it("has eight slots and nothing else", () => {
@@ -41,5 +42,16 @@ describe("data disk shapes", () => {
 	it("asks for the word erase only when there are files", () => {
 		expect(erasePhrase("/dev/sdb", true)).toBe("erase sdb");
 		expect(erasePhrase("/dev/nvme1n1", false)).toBe("nvme1n1");
+	});
+});
+
+describe("the time an attach may take", () => {
+	it("is longer than its steps together", () => {
+		const minute = 60_000;
+		// An xfs disk with a log left: the check, the mount that replays and the check again, and the mount of the slot.
+		const longest = (30 + 10 + 30 + 3) * minute;
+		expect(HELPER_OPS["datadisk.attach"].timeoutMs).toBeGreaterThanOrEqual(
+			longest + 15 * minute,
+		);
 	});
 });
