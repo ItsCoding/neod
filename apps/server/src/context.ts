@@ -50,6 +50,7 @@ import type { ServiceGrants } from "./desktop/grants.js";
 import type { DesktopServices } from "./desktop/service.js";
 import type { WallpaperStore } from "./desktop/wallpaper.js";
 import type { DiskAttention } from "./disk/attention.js";
+import type { DataDisks } from "./disk/data-disks/service.js";
 import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
@@ -357,6 +358,8 @@ export interface DropParts {
 
 /** What the Disk app's router needs: the service, the scan store, the owner lookup and Home's items. */
 export interface DiskParts {
+	/** The data disks (`disk.data.*`). */
+	data: DataDisks;
 	service: DiskService;
 	store: DiskStore;
 	owners: Pick<DiskOwners, "of">;

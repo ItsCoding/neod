@@ -1,0 +1,360 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	createMockHelper,
+	type HelperClient,
+	type HostDrivers,
+} from "@neo/host";
+import {
+	CONFIRM_MESSAGE,
+	DRIVE_PAGE_OLD_MESSAGE,
+	driveLayoutDigest,
+	NeoError,
+} from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { appOfProcedure, kindOfProcedure } from "../access/map.js";
+import type { Context } from "../context.js";
+import { runMigrations } from "../db/migrate.js";
+import { type Db, openDb } from "../db/open.js";
+import { audit } from "../db/schema.js";
+import { createDataDisks } from "../disk/data-disks/wiring.js";
+import { listDrives } from "../disk/drives.js";
+import { JobService } from "../jobs/service.js";
+import { appRouter } from "./index.js";
+
+// disk.data.*: the panel only. Erasing takes the typed phrase and then the password; keeping the files takes neither. Every
+// call is audited with the slot, the drive and the mode, never a name from the disk.
+
+const SPARE = "ST4000VN006-3CW104-ZW60A1B2-4000787030016";
+const STICK = "SanDisk_Ultra_Fit-4C530001231221108292-31914983424";
+
+let db: Db;
+let root: string;
+let confirmations = 0;
+let now = 1;
+let blocked: string | null = null;
+beforeEach(() => {
+	db = openDb(":memory:");
+	runMigrations(db);
+	root = mkdtempSync(join(tmpdir(), "neo-disk-data-"));
+	confirmations = 0;
+	blocked = null;
+});
+afterEach(() => {
+	vi.unstubAllEnvs();
+	db.$client.close();
+	rmSync(root, { recursive: true, force: true });
+});
+
+const setup = () => {
+	const helper = createMockHelper({
+		usbStick: true,
+		dataStepMs: 0,
+	}) as HelperClient;
+	const jobs = new JobService({
+		db,
+		root,
+		clock: () => now++,
+		mode: "in-process",
+		host: { helper } as HostDrivers,
+		pollMs: 10_000,
+	});
+	const data = createDataDisks({
+		db,
+		helper,
+		jobs,
+		clock: () => now++,
+		log: () => {},
+		onError: () => {},
+		blocked: () => blocked,
+	});
+	const context = (over: Record<string, unknown> = {}) =>
+		({
+			session: { id: "s1", ownerId: "owner-1" },
+			peer: "127.0.0.1",
+			ip: "127.0.0.1",
+			network: "lan",
+			services: { disk: { data }, jobs },
+			deps: {
+				db,
+				host: { helper },
+				clock: () => 1,
+				auth: {
+					isActive: () => true,
+					consumeCritical: () => {
+						if (confirmations <= 0)
+							throw new NeoError("FORBIDDEN", CONFIRM_MESSAGE);
+						confirmations -= 1;
+					},
+				},
+				config: { features: [] },
+			},
+			csrf: { valid: () => true },
+			csrfHeader: "csrf",
+			...over,
+		}) as unknown as Context;
+	const caller = (over: Record<string, unknown> = {}) =>
+		appRouter.createCaller(context(over)).disk;
+	const drive = async (id: string) => {
+		const found = (await listDrives(helper)).drives.find((d) => d.id === id);
+		if (!found) throw new Error("no such drive");
+		return { ...found, expect: driveLayoutDigest(found) };
+	};
+	return { helper, jobs, data, caller, drive };
+};
+
+type Setup = ReturnType<typeof setup>;
+
+const audits = () =>
+	(
+		db.select().from(audit).all() as {
+			action: string;
+			target: string | null;
+			detail: unknown;
+		}[]
+	).map((a) => [a.action, a.target, a.detail]);
+
+const keepInput = async (s: Setup, name = "Archive") => {
+	const drive = await s.drive(SPARE);
+	return {
+		mode: "keep" as const,
+		driveId: SPARE,
+		expect: drive.expect,
+		name,
+		partition: drive.partitions[0]?.path ?? "",
+		takeOver: false,
+	};
+};
+
+const eraseInput = async (s: Setup, confirm: string, name = "Archive") => ({
+	mode: "erase" as const,
+	driveId: SPARE,
+	expect: (await s.drive(SPARE)).expect,
+	name,
+	confirm,
+});
+
+const finished = async (s: Setup, jobId: string) => {
+	await s.jobs.ended(jobId);
+	expect(s.jobs.get(jobId)?.state).toBe("succeeded");
+};
+
+describe("who may", () => {
+	test("every call needs the panel: no visitor, no API token, no Assistant", async () => {
+		const s = setup();
+		const calls = (c: ReturnType<Setup["caller"]>) => [
+			() => c.data.list(),
+			() =>
+				c.data.peek({
+					driveId: SPARE,
+					expect: "0".repeat(32),
+					partition: null,
+				}),
+			async () => c.data.attach(await keepInput(s)),
+			() => c.data.rename({ slot: "disk1", name: "x" }),
+			() => c.data.retry({ slot: "disk1" }),
+			() => c.data.stop({ slot: "disk1" }),
+			() =>
+				c.data.eject({
+					slot: "disk1",
+					driveId: SPARE,
+					expect: "0".repeat(32),
+				}),
+			() => c.data.clear({ slot: "disk1" }),
+		];
+		for (const call of calls(s.caller({ session: null })))
+			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+		for (const over of [
+			{ apiToken: { id: "t1" } },
+			{ assistant: { chatId: "c1" } },
+		])
+			for (const call of calls(s.caller(over)))
+				await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(s.jobs.list()).toEqual([]);
+	});
+
+	test("judged by Settings, the list as a read", () => {
+		for (const path of ["list", "peek", "attach", "stop", "clear"])
+			expect(appOfProcedure(`disk.data.${path}`)).toBe("settings");
+		expect(kindOfProcedure("disk.data.list", "query")).toBe("view");
+		expect(kindOfProcedure("disk.data.attach", "mutation")).toBe("change");
+	});
+});
+
+describe("erase", () => {
+	test("the typed phrase comes first, then the password; neither is used up by the other", async () => {
+		const s = setup();
+		const device = (await s.drive(SPARE)).path.slice(5);
+		confirmations = 1;
+		await expect(
+			s.caller().data.attach(await eraseInput(s, device)),
+		).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+			message: `Type erase ${device} to confirm.`,
+		});
+		expect(confirmations).toBe(1);
+		confirmations = 0;
+		await expect(
+			s.caller().data.attach(await eraseInput(s, `erase ${device}`)),
+		).rejects.toMatchObject({ code: "FORBIDDEN", message: CONFIRM_MESSAGE });
+		expect(s.jobs.list()).toEqual([]);
+		confirmations = 1;
+		const { jobId, slot } = await s
+			.caller()
+			.data.attach(await eraseInput(s, `erase ${device}`));
+		expect(slot).toBe("disk1");
+		await finished(s, jobId);
+		expect(confirmations).toBe(0);
+		expect(audits()).toEqual([
+			["disk.data.attach", SPARE, { mode: "erase", slot: "disk1" }],
+		]);
+	});
+
+	test("an empty drive is confirmed with its name alone", async () => {
+		vi.stubEnv("NEO_MOCK_DRIVES", "data");
+		const s = setup();
+		const blank = (await listDrives(s.helper)).drives.find(
+			(d) => d.partitions.length === 0 && d.table === null,
+		);
+		if (!blank) throw new Error("the mock has no empty drive");
+		confirmations = 1;
+		const { jobId } = await s.caller().data.attach({
+			mode: "erase",
+			driveId: blank.id,
+			expect: driveLayoutDigest(blank),
+			name: "New",
+			confirm: blank.path.slice(5),
+		});
+		await finished(s, jobId);
+	});
+
+	test("nothing is asked while neod is being updated", async () => {
+		const s = setup();
+		blocked = "neod is being updated. Wait until that is done.";
+		confirmations = 1;
+		await expect(
+			s.caller().data.attach(await eraseInput(s, "erase sdb")),
+		).rejects.toMatchObject({ code: "CONFLICT", message: blocked });
+		expect(confirmations).toBe(1);
+	});
+});
+
+describe("keep, look and the rest", () => {
+	test("keeping the files asks for no password; every step is audited", async () => {
+		const s = setup();
+		const c = s.caller();
+		const { jobId } = await c.data.attach(await keepInput(s));
+		await finished(s, jobId);
+		await c.data.rename({ slot: "disk1", name: "Old" });
+		await c.data.stop({ slot: "disk1" });
+		await c.data.retry({ slot: "disk1" });
+		await expect(
+			c.data.eject({
+				slot: "disk1",
+				driveId: SPARE,
+				expect: (await s.drive(SPARE)).expect,
+			}),
+		).rejects.toThrow("Only a removable drive can be ejected");
+		await expect(c.data.clear({ slot: "disk1" })).rejects.toThrow(
+			"neod remembers a disk there",
+		);
+		expect((await c.data.list()).disks).toMatchObject([
+			{ slot: "disk1", name: "Old", state: "ready" },
+		]);
+		expect(audits()).toEqual([
+			["disk.data.attach", SPARE, { mode: "keep", slot: "disk1" }],
+			["disk.data.rename", "disk1", null],
+			["disk.data.stop", "disk1", null],
+			["disk.data.retry", "disk1", null],
+			[
+				"disk.data.eject.refused",
+				"disk1",
+				{ drive: SPARE, reason: "Only a removable drive can be ejected" },
+			],
+			[
+				"disk.data.clear.refused",
+				"disk1",
+				{ reason: "neod remembers a disk there" },
+			],
+		]);
+	});
+
+	test("a refused set up is audited with the drive and the mode", async () => {
+		const s = setup();
+		const input = { ...(await keepInput(s)), partition: "/dev/sdz1" };
+		await expect(s.caller().data.attach(input)).rejects.toThrow(
+			"That partition is not on that drive",
+		);
+		expect(audits()).toEqual([
+			[
+				"disk.data.attach.refused",
+				SPARE,
+				{ mode: "keep", reason: "That partition is not on that drive" },
+			],
+		]);
+	});
+
+	test("a look shows the names on the disk and keeps none of them", async () => {
+		const s = setup();
+		const drive = await s.drive(SPARE);
+		const seen = await s
+			.caller()
+			.data.peek({ driveId: SPARE, expect: drive.expect, partition: null });
+		expect(seen.entries).toContain("vm-2025");
+		expect(audits()).toEqual([["disk.data.peek", SPARE, null]]);
+		const stored = JSON.stringify([
+			db.$client.prepare("SELECT * FROM audit").all(),
+			db.$client.prepare("SELECT * FROM job").all(),
+			db.$client.prepare("SELECT * FROM data_disk").all(),
+		]);
+		expect(stored).not.toContain("vm-2025");
+	});
+});
+
+describe("format and partition", () => {
+	const format = async (s: Setup, confirm: string) => {
+		const drive = await s.drive(STICK);
+		return {
+			driveId: STICK,
+			expect: drive.expect,
+			target: drive.partitions[0]?.path ?? "",
+			fs: "ext4" as const,
+			label: "stick",
+			confirm,
+		};
+	};
+
+	test("take the same phrase as erasing, and wait while neod is updated", async () => {
+		const s = setup();
+		const device = (await s.drive(STICK)).path.slice(5);
+		confirmations = 1;
+		await expect(
+			s.caller().drive.format(await format(s, device)),
+		).rejects.toThrow(`Type erase ${device} to confirm.`);
+		blocked = "neod is being updated. Wait until that is done.";
+		await expect(
+			s.caller().drive.format(await format(s, `erase ${device}`)),
+		).rejects.toMatchObject({ code: "CONFLICT", message: blocked });
+		await expect(
+			s.caller().drive.partition({
+				driveId: STICK,
+				expect: (await s.drive(STICK)).expect,
+				table: "gpt",
+				parts: [{ sizeBytes: "rest", fs: "ext4", label: "a" }],
+				confirm: `erase ${device}`,
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT", message: blocked });
+		expect(confirmations).toBe(1);
+		blocked = null;
+		await s.caller().drive.format(await format(s, `erase ${device}`));
+		expect(s.data.busy()).toBeNull();
+	});
+
+	test("a page from before the update is still told to reload", async () => {
+		const s = setup();
+		await expect(
+			s.caller().drive.format({ driveId: STICK } as never),
+		).rejects.toThrow(DRIVE_PAGE_OLD_MESSAGE);
+	});
+});

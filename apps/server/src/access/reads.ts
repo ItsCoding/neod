@@ -193,6 +193,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"desktop.sources.list",
 	"devices.list",
 	"disk.compare",
+	"disk.data.list",
 	"disk.drives",
 	"disk.filesystems",
 	"disk.health.list",

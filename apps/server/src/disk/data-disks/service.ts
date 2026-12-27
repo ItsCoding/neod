@@ -246,6 +246,9 @@ export class DataDisks {
 
 	/** Runs a drive operation that neod must not be updated or restarted under (format, partition). */
 	async hold<T>(work: () => Promise<T>): Promise<T> {
+		// Asked and counted with nothing in between, so an update cannot start in the gap.
+		const blocked = this.refusal();
+		if (blocked) throw new NeoError("CONFLICT", blocked);
 		this.held += 1;
 		try {
 			return await work();
