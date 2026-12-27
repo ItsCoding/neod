@@ -90,6 +90,8 @@ export interface DropRoomsDeps {
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 	/** Where the addresses of open rooms are kept sealed; without it none can be shown again. */
 	addresses?: DropAddresses;
+	/** Whether something still needs a guest item (an open link, a waiting send): it stays when its room is removed. */
+	keeps?: (itemId: string) => boolean;
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters have no place in a name
@@ -293,6 +295,7 @@ export class DropRooms {
 			this.directs.delete(id);
 			this.announced.delete(id);
 			this.deps.events.emit("room.closed", id);
+			this.holdEnded(now, id);
 			await this.deps.uploads.abortAll(roomUploadOwner(id));
 		}
 		return this.view(row);
@@ -423,7 +426,9 @@ export class DropRooms {
 				),
 			)
 			.all();
-		for (const item of guests) await this.deps.items.remove(item.id);
+		for (const item of guests) {
+			if (!this.deps.keeps?.(item.id)) await this.deps.items.remove(item.id);
+		}
 		this.addresses.forget("room", id);
 		this.directs.delete(id);
 		this.announced.delete(id);
@@ -919,38 +924,43 @@ export class DropRooms {
 	// Clean-up
 
 	/**
-	 * Removes what rooms leave behind: guest items of rooms that are closed or have expired (unless the owner kept them; the
-	 * owner's own items stay), and the rows of members nobody has heard from for a day. Returns how many things went.
+	 * What guests sent into a room stays for 7 days after the room ended (closed or run out), then goes like any guest item.
+	 * Gives the items that were still there when their room ended that date; of one room, or of all.
 	 */
-	async sweep(now: number): Promise<number> {
-		let removed = 0;
-		const dead = this.deps.db
-			.select({ id: dropItem.id })
+	holdEnded(now: number, roomId?: string): void {
+		const end = sql<number>`min(coalesce(${dropRoom.closedAt}, ${dropRoom.expiresAt}), ${dropRoom.expiresAt})`;
+		const short = this.deps.db
+			.select({ id: dropItem.id, end })
 			.from(dropItem)
+			.innerJoin(dropRoom, eq(dropRoom.id, dropItem.originRoomId))
 			.where(
 				and(
 					isNull(dropItem.deletedAt),
 					eq(dropItem.originBy, "guest"),
 					eq(dropItem.kept, false),
-					sql`${dropItem.originRoomId} in (select ${dropRoom.id} from ${dropRoom} where ${dropRoom.closedAt} is not null or ${dropRoom.expiresAt} <= ${now})`,
+					roomId === undefined ? undefined : eq(dropRoom.id, roomId),
+					sql`(${dropRoom.closedAt} is not null or ${dropRoom.expiresAt} <= ${now})`,
+					sql`${dropItem.expiresAt} > ${end}`,
+					sql`${dropItem.expiresAt} < ${end} + ${GUEST_ITEM_DAYS * DAY_MS}`,
 				),
 			)
 			.all();
-		for (const { id } of dead) {
-			try {
-				await this.deps.items.remove(id);
-				removed++;
-			} catch (error) {
-				this.deps.log?.("drop: an item of a closed room could not be removed", {
-					name: error instanceof Error ? error.name : "unknown",
-				});
-			}
+		for (const item of short) {
+			this.deps.db
+				.update(dropItem)
+				.set({ expiresAt: item.end + GUEST_ITEM_DAYS * DAY_MS })
+				.where(eq(dropItem.id, item.id))
+				.run();
+			this.deps.items.announce(item.id);
 		}
-		removed += this.deps.db
+	}
+
+	/** Forgets the rows of members nobody has heard from for a day. Returns how many went. */
+	async sweep(now: number): Promise<number> {
+		return this.deps.db
 			.delete(dropRoomMember)
 			.where(lt(dropRoomMember.lastSeenAt, now - MEMBER_FORGET_MS))
 			.run().changes;
-		return removed;
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------

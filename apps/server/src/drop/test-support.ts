@@ -102,7 +102,10 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		clock,
 		events,
 	});
+	const keeps = (itemId: string): boolean =>
+		links.handsOut(itemId) || devices.waitsFor(itemId);
 	const rooms = new DropRooms({
+		keeps,
 		addresses,
 		limiter,
 		roomLimiter: targetLimiter,
@@ -114,6 +117,8 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		clock,
 	});
 	const dropCleanup = new DropCleanup({
+		before: (now) => rooms.holdEnded(now),
+		keeps,
 		hooks: [
 			{
 				name: "guest uploads",

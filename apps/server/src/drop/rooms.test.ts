@@ -778,14 +778,16 @@ describe("clean-up", () => {
 			.map((r) => r.text)
 			.sort();
 
-	test("guest items of closed or expired rooms go unless kept; the owner's and an open room's stay", async () => {
+	test("guest items of closed or expired rooms go a week after unless kept; the owner's stay", async () => {
 		const s = await seeded();
 		await h.rooms.close(s.shut.id);
 		h.now.value += 2 * DAY;
-		// the open room is still open (7 days), the old one has expired, the shut one is closed
-		const counts = await h.dropCleanup.run(h.now.value);
-		expect(counts.hooks.rooms).toBeGreaterThanOrEqual(2);
-		expect(alive()).toEqual(["open guest", "shut kept", "shut owner"]);
+		// the old room has expired, the shut one is closed
+		await h.dropCleanup.run(h.now.value);
+		expect(alive()).toHaveLength(5);
+		h.now.value += 7 * DAY;
+		await h.dropCleanup.run(h.now.value);
+		expect(alive()).toEqual(["shut kept", "shut owner"]);
 	});
 
 	test("nothing goes while the rooms are open", async () => {

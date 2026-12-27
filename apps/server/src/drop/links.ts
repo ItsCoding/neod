@@ -740,6 +740,11 @@ export class DropLinks {
 		});
 	}
 
+	/** Whether an open link hands this item out. */
+	handsOut(itemId: string): boolean {
+		return this.neededByLink(itemId, this.deps.clock());
+	}
+
 	private neededByLink(itemId: string, now: number): boolean {
 		return (
 			this.deps.db

@@ -241,6 +241,15 @@ export class DropDevices {
 		return of;
 	}
 
+	/** Whether a send of this item still waits for a device that can come. */
+	waitsFor(itemId: string): boolean {
+		return (
+			this.sendsOf([itemId])
+				.get(itemId)
+				?.some((send) => send.arrivedAt === null) === true
+		);
+	}
+
 	private freshName(base: string): string {
 		const taken = new Set(
 			this.deps.db

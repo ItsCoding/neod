@@ -108,6 +108,9 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 	const limiter = new RateLimiter(5, 15 * 60 * 1000);
 	const targetLimiter = new RateLimiter(5, 15 * 60 * 1000);
 	const addresses = new DropAddresses(deps.secrets);
+	/** An expired guest item stays while an open link hands it out or a send to a device waits for it. */
+	const keeps = (itemId: string): boolean =>
+		links.handsOut(itemId) || devices.waitsFor(itemId);
 	const links =
 		deps.override?.links ??
 		new DropLinks({
@@ -135,10 +138,13 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			roomLimiter: targetLimiter,
 			log: deps.log,
 			addresses,
+			keeps,
 		});
 	const cleanup =
 		deps.override?.cleanup ??
 		new DropCleanup({
+			before: (now) => rooms.holdEnded(now),
+			keeps,
 			hooks: [
 				{
 					name: "guest uploads",
