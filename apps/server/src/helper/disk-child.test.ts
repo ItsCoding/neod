@@ -155,21 +155,27 @@ describe("looking at a disk", () => {
 		);
 	});
 
-	it("replays an xfs log with a mount nobody else sees, and reads and changes no file itself", async () => {
-		expect(await run({ action: "replay", device: "/dev/sdb1" })).toEqual({
-			ok: true,
-		});
-		expect(mounts[0]?.slice(0, -1)).toEqual([
-			"-t",
-			"xfs",
-			"-o",
-			"nosuid,nodev,noexec,nouuid",
-			"--",
-			"/dev/sdb1",
-		]);
-		expect(mounts[1]?.[0]).toBe("umount");
-		expect(owners).toEqual([]);
-	});
+	it.each([
+		["ext4", "nosuid,nodev,noexec,errors=remount-ro"],
+		["xfs", "nosuid,nodev,noexec,nouuid"],
+	] as const)(
+		"mounts a %s disk once where nobody sees it, and reads and changes no file itself",
+		async (fsType, options) => {
+			expect(
+				await run({ action: "replay", device: "/dev/sdb1", fsType }),
+			).toEqual({ ok: true });
+			expect(mounts[0]?.slice(0, -1)).toEqual([
+				"-t",
+				fsType,
+				"-o",
+				options,
+				"--",
+				"/dev/sdb1",
+			]);
+			expect(mounts[1]?.[0]).toBe("umount");
+			expect(owners).toEqual([]);
+		},
+	);
 
 	it("shows at most twenty names, cleaned, and counts the rest", async () => {
 		for (let i = 0; i < 25; i += 1)

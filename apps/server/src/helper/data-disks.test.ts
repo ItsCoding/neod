@@ -151,6 +151,8 @@ class World {
 	busy = false;
 	powerOff = true;
 	ext4State = "clean";
+	/** A journal is left: a mount clears it. */
+	ext4Open = false;
 	/** Answers of a program, one per run, before `exit` counts. */
 	queued = new Map<string, { code: number; stdout?: string }[]>();
 	/** Holders by the kernel name of a drive or partition, as `/sys/block` lists them. */
@@ -253,7 +255,7 @@ class World {
 			case DATA_DISK_BINS.dumpe2fs:
 				return answer(
 					[
-						"Filesystem features:      has_journal extent",
+						`Filesystem features:      has_journal extent${this.ext4Open ? " needs_recovery" : ""}`,
 						`Filesystem state:         ${this.ext4State}`,
 						"",
 					].join("\n"),
@@ -263,6 +265,8 @@ class World {
 				this.childCalls.push(request);
 				this.order.push(`child ${request.action}`);
 				if (code !== 0) return answer();
+				if (request.action === "replay" && !this.child.has("replay"))
+					this.ext4Open = false;
 				return { code, stdout: JSON.stringify(this.childAnswer(request)) };
 			}
 			default:
@@ -801,7 +805,6 @@ describe("datadisk.attach", () => {
 		expect(r.world.order.filter((s) => s !== "child status")).toEqual([
 			"child peek",
 			"e2fsck /dev/sdb1",
-			"e2fsck /dev/sdb1",
 			"chattr +i",
 			"systemctl daemon-reload",
 			"systemctl daemon-reload",
@@ -1068,23 +1071,53 @@ describe("the check of a disk whose files are kept", () => {
 		"ALERT: The filesystem has valuable metadata changes in a log which is being\nignored because the -n option was used.";
 	const xfs = () => rig(system(), photos({}, { fstype: "xfs" }));
 
-	it("replays the journal first and then checks everything, after all else was looked at", async () => {
+	it("only reads a disk that was shut down cleanly", async () => {
 		const r = rig();
 		await r.attach();
-		expect(e2fsck(r)).toEqual([
-			["-p", "-E", "journal_only", "--", "/dev/sdb1"],
-			["-fn", "--", "/dev/sdb1"],
-		]);
-		expect(r.world.order.indexOf("child peek")).toBeLessThan(
-			r.world.order.indexOf("e2fsck /dev/sdb1"),
+		expect(e2fsck(r)).toEqual([["-fn", "--", "/dev/sdb1"]]);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
+	});
+
+	it("has a disk that was pulled out mounted once first, after all else was looked at", async () => {
+		const r = rig();
+		r.world.ext4Open = true;
+		await r.attach();
+		expect(r.world.childCalls).toContainEqual({
+			action: "replay",
+			device: "/dev/sdb1",
+			fsType: "ext4",
+		});
+		const order = r.world.order;
+		expect(order.indexOf("child peek")).toBeLessThan(
+			order.indexOf("child replay"),
 		);
+		expect(order.indexOf("child replay")).toBeLessThan(
+			order.indexOf("e2fsck /dev/sdb1"),
+		);
+		const unit = r.world.cmds.find((c) => c.args.at(-1)?.includes("replay"));
+		expect(unit?.props).toContain("PrivateMounts=yes");
+		// A long journal on a slow disk takes minutes.
+		expect(unit?.props).toContain("RuntimeMaxSec=600");
+	});
+
+	it("says that it could not finish what was left open, not that the disk is damaged", async () => {
+		const r = rig();
+		r.world.ext4Open = true;
+		r.world.child.set("replay", { ok: false, refusal: "not-mounted" });
+		await refused(
+			r.attach(),
+			"UNAVAILABLE",
+			/could not finish what was left open on this disk\. Nothing else was changed/,
+		);
+		expect(e2fsck(r)).toEqual([]);
+		nothingMade();
 	});
 
 	it("keeps the names the check prints out of the journal", async () => {
 		const r = rig();
 		await r.attach();
 		const units = r.world.cmds.filter((c) => c.file === DATA_DISK_BINS.e2fsck);
-		expect(units).toHaveLength(2);
+		expect(units).toHaveLength(1);
 		for (const unit of units) {
 			expect(unit.props).toContain("StandardOutput=null");
 			expect(unit.props).toContain("StandardError=null");
@@ -1093,6 +1126,7 @@ describe("the check of a disk whose files are kept", () => {
 
 	it("writes nothing to a disk it will refuse", async () => {
 		const r = rig();
+		r.world.ext4Open = true;
 		r.world.ext4State = "clean with errors";
 		await refused(r.attach(), "CONFLICT", /errors/);
 		r.world.ext4State = "clean";
@@ -1108,15 +1142,13 @@ describe("the check of a disk whose files are kept", () => {
 		});
 		await refused(r.attach(), "CONFLICT", /neod is already on this disk/);
 		expect(e2fsck(r)).toEqual([]);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
 		nothingMade();
 	});
 
-	it.each([
-		["the journal cannot be replayed", [{ code: 8 }]],
-		["errors are left after the replay", [{ code: 0 }, { code: 4 }]],
-	])("refuses when %s", async (_, answers) => {
+	it("refuses when the check finds errors", async () => {
 		const r = rig();
-		r.world.queued.set(DATA_DISK_BINS.e2fsck, [...answers]);
+		r.world.queued.set(DATA_DISK_BINS.e2fsck, [{ code: 4 }]);
 		await refused(r.attach(), "CONFLICT", /errors/);
 		nothingMade();
 	});
@@ -1131,9 +1163,8 @@ describe("the check of a disk whose files are kept", () => {
 		expect(r.world.childCalls).toContainEqual({
 			action: "replay",
 			device: "/dev/sdb1",
+			fsType: "xfs",
 		});
-		const unit = r.world.cmds.find((c) => c.args.at(-1)?.includes("replay"));
-		expect(unit?.props).toContain("PrivateMounts=yes");
 		expect(
 			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.xfsRepair)?.props,
 		).toContain("StandardError=inherit");

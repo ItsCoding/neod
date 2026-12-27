@@ -58,10 +58,11 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 		device: Device,
 		fsType: DataDiskFs,
 	}),
-	/** The log of an xfs disk that was not shut down cleanly: a mount is what replays it. Writes to that disk. */
+	/** What a disk that was pulled out has left open: a mount is what finishes it. Writes to that disk. */
 	z.strictObject({
 		action: z.literal("replay"),
 		device: Device,
+		fsType: DataDiskFs,
 	}),
 	z.strictObject({
 		action: z.literal("prepare"),
@@ -261,14 +262,16 @@ async function peek(
 /** Mounted where only this unit sees it, and let go again at once. */
 async function replay(
 	device: string,
+	fsType: DataDiskFs,
 	deps: DiskChildDeps,
 ): Promise<DiskChildAnswer> {
 	const at = await mkdtemp(join(deps.tmp, "replay-"));
 	await deps.mount([
 		"-t",
-		"xfs",
+		fsType,
 		"-o",
-		"nosuid,nodev,noexec,nouuid",
+		// An ext4 disk that turns out to be damaged is not written further.
+		`nosuid,nodev,noexec,${fsType === "ext4" ? "errors=remount-ro" : "nouuid"}`,
 		"--",
 		device,
 		at,
@@ -442,7 +445,7 @@ export async function runDiskChild(
 		case "peek":
 			return peek(request.device, request.fsType, deps);
 		case "replay":
-			return replay(request.device, deps);
+			return replay(request.device, request.fsType, deps);
 		case "prepare":
 			return prepare(request, deps);
 		case "folder":
@@ -456,7 +459,8 @@ export async function runDiskChild(
 
 const program = (file: string, args: string[]): Promise<void> =>
 	new Promise((resolve, reject) => {
-		execFile(file, args, { timeout: 60_000 }, (error) =>
+		// The unit has the shorter limit; a replay gets ten minutes there.
+		execFile(file, args, { timeout: 10 * 60_000 }, (error) =>
 			error ? reject(error) : resolve(),
 		);
 	});

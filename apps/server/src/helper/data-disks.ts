@@ -17,7 +17,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { lookupUser } from "../backups/neo-self/system.js";
-import { filesAreSound } from "./data-disk-check.js";
+import { checkFiles, ext4Superblock } from "./data-disk-check.js";
 import {
 	createDataDiskUnitStore,
 	type DataUnit,
@@ -175,6 +175,8 @@ const SlotLooks = z.strictObject({
 	),
 });
 
+const UNFINISHED =
+	"neod could not finish what was left open on this disk. Nothing else was changed.";
 const ERRORS =
 	"The file system has errors. neod does not repair disks: check it on the server, or copy your files off it and erase it.";
 const NEOD_TAKEN =
@@ -237,7 +239,7 @@ export function createDataDiskOpsModule(
 		scope: string,
 		request: DiskChildRequest,
 		schema: z.ZodType<T>,
-		over: { writable?: string; mounts?: boolean } = {},
+		over: { writable?: string; mounts?: boolean; timeoutMs?: number } = {},
 	): Promise<T | null> {
 		const out = await kit.unit(scope, {
 			kind: over.writable ? "write" : "read",
@@ -250,7 +252,7 @@ export function createDataDiskOpsModule(
 				// What it mounts to look at a disk is seen by nobody else and goes with the unit.
 				...(over.mounts ? ["PrivateMounts=yes"] : []),
 			],
-			timeoutMs: MINUTE,
+			timeoutMs: over.timeoutMs ?? MINUTE,
 			maxOutputBytes: 64 * 1024,
 			label: "disk",
 		});
@@ -289,13 +291,11 @@ export function createDataDiskOpsModule(
 
 	/** Whether an ext4 superblock records errors (or cannot be read). */
 	async function ext4HasErrors(scope: string, device: string) {
-		const out = await program(scope, deps.bins.dumpe2fs, ["-h", "--", device], {
-			kind: "read",
-			capture: true,
-		});
-		const state = /^Filesystem state:(.*)$/m.exec(out.stdout)?.[1] ?? "";
-		return out.code !== 0 || state.includes("error");
+		return ext4Superblock(await superblock(scope, ["-h", "--", device])).errors;
 	}
+
+	const superblock = (scope: string, args: string[]) =>
+		program(scope, deps.bins.dumpe2fs, args, { kind: "read", capture: true });
 
 	/**
 	 * Refuses when anything sits on the drive (a mapping, an array, a cache), asked of the kernel itself: `/sys/block` lists
@@ -712,7 +712,7 @@ export function createDataDiskOpsModule(
 		});
 	}
 
-	/** `filesAreSound` with its programs in units; CONFLICT when the disk must not be mounted with what is on it. */
+	/** `checkFiles` with its programs in units; refused when the disk must not be mounted with what is on it. */
 	async function check(
 		scope: string,
 		device: string,
@@ -721,7 +721,8 @@ export function createDataDiskOpsModule(
 		const bin = fsType === "ext4" ? deps.bins.e2fsck : deps.bins.xfsRepair;
 		await requireTool(bin, fsType === "ext4" ? "e2fsck" : "xfs_repair");
 		const long = { timeoutMs: 30 * MINUTE };
-		const sound = await filesAreSound(fsType, device, {
+		const verdict = await checkFiles(fsType, device, {
+			dumpe2fs: (args) => superblock(scope, args),
 			// What it prints names files of the disk: it goes nowhere, not to the journal either.
 			e2fsck: (args) =>
 				program(scope, deps.bins.e2fsck, args, {
@@ -736,14 +737,16 @@ export function createDataDiskOpsModule(
 					maxOutputBytes: 4 * 1024 * 1024,
 					properties: ["StandardError=inherit"],
 				}),
-			replayXfs: async () =>
+			replay: async () =>
 				(
-					await child(scope, { action: "replay", device }, Done, {
+					await child(scope, { action: "replay", device, fsType }, Done, {
 						mounts: true,
+						timeoutMs: 10 * MINUTE,
 					})
 				)?.ok === true,
 		});
-		if (!sound) throw new NeoError("CONFLICT", ERRORS);
+		if (verdict === "unfinished") throw new NeoError("UNAVAILABLE", UNFINISHED);
+		if (verdict === "errors") throw new NeoError("CONFLICT", ERRORS);
 	}
 
 	async function attach(

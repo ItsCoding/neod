@@ -13,14 +13,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type CheckDeps, filesAreSound } from "./data-disk-check.js";
+import { type CheckDeps, checkFiles } from "./data-disk-check.js";
 
-// The check of a disk whose files are to be kept. The ext4 part runs the real programs on image files (no device, no root);
-// xfs has no way to make a log to replay without a mount, so there it is the calls that are tested.
+// The check of a disk whose files are to be kept. The ext4 part runs the real programs on image files (no device, no root).
+// What a mount of the kernel does cannot be run without root: there `e2fsck -E journal_only` stands in for it, on an image whose
+// journal is sound. xfs has no way to make a log to replay without a mount, so there it is the calls that are tested.
 
 const E2FSCK = "/usr/sbin/e2fsck";
 const DEBUGFS = "/usr/sbin/debugfs";
 const MKFS = "/usr/sbin/mkfs.ext4";
+const DUMPE2FS = "/usr/sbin/dumpe2fs";
 const BLOCK = 4096;
 
 let dir = "";
@@ -42,71 +44,91 @@ const image = (name: string): string => {
 	return join(dir, name);
 };
 
-const real = (calls: string[][] = []): CheckDeps => ({
-	e2fsck: async (args) => {
-		calls.push(args);
-		return { code: sh(E2FSCK, args).status };
-	},
-	xfsRepair: async () => {
-		throw new Error("not an xfs disk");
-	},
-	replayXfs: async () => {
-		throw new Error("not an xfs disk");
-	},
-});
+/** The programs for real; `replay` is what the mount of the kernel would be, on the image the check was given. */
+const real = (
+	calls: string[] = [],
+	replay: (disk: string) => boolean = (disk) =>
+		sh(E2FSCK, ["-p", "-E", "journal_only", "--", disk]).status === 0,
+): CheckDeps => {
+	let disk = "";
+	return {
+		dumpe2fs: async (args) => {
+			disk = args.at(-1) ?? "";
+			const out = sh(DUMPE2FS, args);
+			return { code: out.status, stdout: out.stdout };
+		},
+		e2fsck: async (args) => {
+			calls.push(`e2fsck ${args.slice(0, -2).join(" ")}`);
+			return { code: sh(E2FSCK, args).status };
+		},
+		xfsRepair: async () => {
+			throw new Error("not an xfs disk");
+		},
+		replay: async () => {
+			calls.push("replay");
+			return replay(disk);
+		},
+	};
+};
+
+/** A disk pulled while its journal held a change of which only half had reached its place. */
+const pulled = (): string => {
+	const before = image("before.img");
+	const after = join(dir, "after.img");
+	copyFileSync(before, after);
+	debugfs("after.img", ["mkdir d1", "mkdir d2", "mkdir d1/d3"]);
+	const a = readFileSync(before);
+	const b = readFileSync(after);
+	const block = (buffer: Buffer, i: number) =>
+		buffer.subarray(i * BLOCK, (i + 1) * BLOCK);
+	const changed: number[] = [];
+	for (let i = 1; i < a.length / BLOCK; i += 1)
+		if (!block(a, i).equals(block(b, i))) changed.push(i);
+	const disk = join(dir, "pulled.img");
+	copyFileSync(before, disk);
+	writeFileSync(
+		join(dir, "data"),
+		Buffer.concat(changed.map((i) => block(b, i))),
+	);
+	debugfs("pulled.img", [
+		"journal_open",
+		`journal_write -b ${changed.join(",")} data`,
+		"journal_close",
+	]);
+	const fd = openSync(disk, "r+");
+	for (const i of changed.filter((_, n) => n % 2 === 0))
+		writeSync(fd, block(b, i), 0, BLOCK, i * BLOCK);
+	closeSync(fd);
+	return disk;
+};
 
 describe.skipIf(!existsSync(DEBUGFS))("the check of an ext4 disk", () => {
-	it("passes a clean disk", async () => {
+	it("passes a clean disk and only reads it", async () => {
 		const disk = image("clean.img");
-		const calls: string[][] = [];
-		expect(await filesAreSound("ext4", disk, real(calls))).toBe(true);
-		expect(calls).toEqual([
-			["-p", "-E", "journal_only", "--", disk],
-			["-fn", "--", disk],
-		]);
+		const before = readFileSync(disk);
+		const calls: string[] = [];
+		expect(await checkFiles("ext4", disk, real(calls))).toBe("sound");
+		expect(calls).toEqual(["e2fsck -fn"]);
+		expect(readFileSync(disk).equals(before)).toBe(true);
 	});
 
 	it("finds a wrecked file system whose superblock still says clean", async () => {
 		const disk = image("wrecked.img");
 		debugfs("wrecked.img", ["clri <2>"]);
-		expect(await filesAreSound("ext4", disk, real())).toBe(false);
+		expect(await checkFiles("ext4", disk, real())).toBe("errors");
 	});
 
-	it("passes a disk pulled while its journal was half way to its place", async () => {
-		const before = image("before.img");
-		const after = join(dir, "after.img");
-		copyFileSync(before, after);
-		debugfs("after.img", ["mkdir d1", "mkdir d2", "mkdir d1/d3"]);
-		const a = readFileSync(before);
-		const b = readFileSync(after);
-		const block = (buffer: Buffer, i: number) =>
-			buffer.subarray(i * BLOCK, (i + 1) * BLOCK);
-		const changed: number[] = [];
-		for (let i = 1; i < a.length / BLOCK; i += 1)
-			if (!block(a, i).equals(block(b, i))) changed.push(i);
-		// All of the change is in the journal, half of it has reached its place.
-		const disk = join(dir, "pulled.img");
-		copyFileSync(before, disk);
-		writeFileSync(
-			join(dir, "data"),
-			Buffer.concat(changed.map((i) => block(b, i))),
-		);
-		debugfs("pulled.img", [
-			"journal_open",
-			`journal_write -b ${changed.join(",")} data`,
-			"journal_close",
-		]);
-		const fd = openSync(disk, "r+");
-		for (const i of changed.filter((_, n) => n % 2 === 0))
-			writeSync(fd, block(b, i), 0, BLOCK, i * BLOCK);
-		closeSync(fd);
+	it("has a disk mounted once that was pulled with its journal half way to its place", async () => {
+		const disk = pulled();
 		copyFileSync(disk, join(dir, "unreplayed.img"));
 		expect(sh(E2FSCK, ["-fn", "--", "unreplayed.img"]).status).not.toBe(0);
+		const calls: string[] = [];
 
-		expect(await filesAreSound("ext4", disk, real())).toBe(true);
+		expect(await checkFiles("ext4", disk, real(calls))).toBe("sound");
+		expect(calls).toEqual(["replay", "e2fsck -fn"]);
 	});
 
-	it("passes a disk pulled while a deleted file was still open, with a clean journal", async () => {
+	it("has a disk mounted once on which a deleted file was still open, with a clean journal", async () => {
 		const disk = image("orphan.img");
 		writeFileSync(join(dir, "file"), "x".repeat(9000));
 		debugfs("orphan.img", ["write file gone"]);
@@ -121,21 +143,70 @@ describe.skipIf(!existsSync(DEBUGFS))("the check of an ext4 disk", () => {
 		]);
 		copyFileSync(disk, join(dir, "untouched.img"));
 		expect(sh(E2FSCK, ["-fn", "--", "untouched.img"]).status).not.toBe(0);
+		const calls: string[] = [];
 
-		expect(await filesAreSound("ext4", disk, real())).toBe(true);
+		expect(await checkFiles("ext4", disk, real(calls))).toBe("sound");
+		expect(calls).toEqual(["replay", "e2fsck -fn"]);
 	});
 
-	it("stops when the journal cannot be replayed", async () => {
-		const calls: string[][] = [];
-		const deps: CheckDeps = {
-			...real(),
-			e2fsck: async (args) => {
-				calls.push(args);
-				return { code: 8 };
+	it("leaves a disk with a damaged journal as it is", async () => {
+		const disk = pulled();
+		const at = /\(0(?:-\d+)?\):(\d+)/.exec(
+			sh(DEBUGFS, ["-R", "stat <8>", "pulled.img"]).stdout,
+		)?.[1];
+		// The journal's own superblock: another size than the journal has.
+		const fd = openSync(disk, "r+");
+		const size = Buffer.alloc(4);
+		size.writeUInt32BE(123);
+		writeSync(fd, size, 0, 4, Number(at) * BLOCK + 16);
+		closeSync(fd);
+		const before = readFileSync(disk);
+		const calls: string[] = [];
+
+		// The kernel does not mount such a disk.
+		expect(
+			await checkFiles(
+				"ext4",
+				disk,
+				real(calls, () => false),
+			),
+		).toBe("unfinished");
+		expect(calls).toEqual(["replay"]);
+		expect(readFileSync(disk).equals(before)).toBe(true);
+	});
+
+	it("does not check a disk that still has something open after the mount", async () => {
+		const disk = pulled();
+		const calls: string[] = [];
+		expect(
+			await checkFiles(
+				"ext4",
+				disk,
+				real(calls, () => true),
+			),
+		).toBe("unfinished");
+		expect(calls).toEqual(["replay"]);
+	});
+
+	it.each([
+		[
+			"says clean with errors",
+			() => debugfs("bad.img", ["set_super_value state 3"]),
+		],
+		[
+			"cannot be read",
+			() => {
+				const fd = openSync(join(dir, "bad.img"), "r+");
+				writeSync(fd, Buffer.alloc(1024), 0, 1024, 1024);
+				closeSync(fd);
 			},
-		};
-		expect(await filesAreSound("ext4", "/dev/sdb1", deps)).toBe(false);
-		expect(calls).toHaveLength(1);
+		],
+	])("mounts and checks nothing when the superblock %s", async (_, spoil) => {
+		const disk = image("bad.img");
+		spoil();
+		const calls: string[] = [];
+		expect(await checkFiles("ext4", disk, real(calls))).toBe("errors");
+		expect(calls).toEqual([]);
 	});
 });
 
@@ -147,7 +218,10 @@ describe("the check of an xfs disk", () => {
 		replayed = true,
 	) => {
 		const calls: string[] = [];
-		const sound = await filesAreSound("xfs", "/dev/sdb1", {
+		const verdict = await checkFiles("xfs", "/dev/sdb1", {
+			dumpe2fs: async () => {
+				throw new Error("not an ext4 disk");
+			},
 			e2fsck: async () => {
 				throw new Error("not an ext4 disk");
 			},
@@ -156,24 +230,24 @@ describe("the check of an xfs disk", () => {
 				const next = answers.shift();
 				return { code: next?.code ?? 0, stdout: next?.stdout ?? "" };
 			},
-			replayXfs: async () => {
+			replay: async () => {
 				calls.push("replay");
 				return replayed;
 			},
 		});
-		return { sound, calls };
+		return { verdict, calls };
 	};
 
 	it("reads only when nothing is wrong", async () => {
 		expect(await run([{ code: 0 }])).toEqual({
-			sound: true,
+			verdict: "sound",
 			calls: ["repair -n -- /dev/sdb1"],
 		});
 	});
 
 	it("replays a log that was not replayed, and checks again", async () => {
 		const out = await run([{ code: 1, stdout: ALERT }, { code: 0 }]);
-		expect(out.sound).toBe(true);
+		expect(out.verdict).toBe("sound");
 		expect(out.calls).toEqual([
 			"repair -n -- /dev/sdb1",
 			"replay",
@@ -182,14 +256,14 @@ describe("the check of an xfs disk", () => {
 	});
 
 	it.each([
-		["errors are left after the replay", [ALERT, "bad"], true, 3],
-		["the replay fails", [ALERT], false, 2],
-	])("refuses when %s", async (_, outputs, replayed, calls) => {
+		["errors are left after the replay", [ALERT, "bad"], true, 3, "errors"],
+		["the replay fails", [ALERT], false, 2, "unfinished"],
+	])("refuses when %s", async (_, outputs, replayed, calls, verdict) => {
 		const out = await run(
 			outputs.map((stdout) => ({ code: 1, stdout })),
 			replayed,
 		);
-		expect(out.sound).toBe(false);
+		expect(out.verdict).toBe(verdict);
 		expect(out.calls).toHaveLength(calls);
 	});
 
@@ -199,7 +273,7 @@ describe("the check of an xfs disk", () => {
 			{ code: 2, stdout: ALERT },
 		]) {
 			const out = await run([answer]);
-			expect(out.sound).toBe(false);
+			expect(out.verdict).toBe("errors");
 			expect(out.calls).toHaveLength(1);
 		}
 	});
