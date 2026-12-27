@@ -292,6 +292,62 @@ describe("how far it got", () => {
 	});
 });
 
+describe("a guest's item that is still needed", () => {
+	const past = { origin: { by: "guest" as const }, expiresAt: NOW - DAY };
+
+	test("says it stays while it is shared, not that it goes today", () => {
+		const hands = link({ itemId: "i1" });
+		const entries = entriesOf(
+			{ ...none, items: [item(past)], links: [hands] },
+			NOW,
+		).entries.filter((e) => e.kind === "received");
+		expect(entries.map((e) => stateOf(e, devices, NOW))).toEqual([
+			{
+				dot: "neutral",
+				text: "From a guest",
+				sub: "Stays while it is shared",
+				soon: false,
+			},
+		]);
+	});
+
+	test("says what a send of it waits for", () => {
+		const sends = [
+			{
+				deviceId: "phone",
+				deviceName: "iPhone",
+				sentAt: NOW,
+				arrivedAt: null,
+			},
+		];
+		expect(say({ items: [item({ ...past, sends })] })).toMatchObject({
+			dot: "warn",
+			text: "Waiting for iPhone",
+			sub: "neod is not open there",
+		});
+	});
+});
+
+describe("searching", () => {
+	const inRoom = item({
+		kind: "text",
+		name: "gate code",
+		origin: { by: "owner", deviceId: "mac", roomId: "r1" },
+	});
+
+	test("finds what the owner put into an open room, and the row says which", () => {
+		const { entries } = entriesOf(
+			{ ...none, items: [inRoom], rooms: [room()] },
+			NOW,
+			{ searching: true },
+		);
+		const found = entries.find((e) => e.kind === "device");
+		expect(found && metaOf(found, [room()], NOW)).toBe(
+			"In room Birthday pictures · Text · 1 hour ago",
+		);
+	});
+});
+
 describe("who it is for, how big and when", () => {
 	const meta = (input: Partial<typeof none>, rooms: DropRoomView[] = []) =>
 		metaOf(only({ ...none, ...input }), rooms, NOW);

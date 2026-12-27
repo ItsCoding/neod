@@ -29,7 +29,8 @@ type Placed = { id: string; createdAt: number };
 export type Entry = Placed &
 	(
 		| { kind: "device"; item: DropItemView }
-		| { kind: "received"; item: DropItemView }
+		// `held`: an open link hands it out, so its date does not count while the link is open
+		| { kind: "received"; item: DropItemView; held: boolean }
 		| { kind: "link"; link: DropLinkView }
 		| { kind: "receive"; link: DropLinkView }
 		| { kind: "room"; room: DropRoomView }
@@ -134,7 +135,8 @@ function endedRoom(room: DropRoomView, now: number): Ended {
 /**
  * The rows, newest first, and what ended. An item that an open download link hands out is that link's row, and what the
  * owner put into an open room is part of the room's row; both show as items again when the link or room has ended. What
- * a guest sent always has a row of its own.
+ * a guest sent always has a row of its own. While `searching`, what the owner put into a room has a row too: the search
+ * found it by its text, which the room's row does not have.
  */
 export function entriesOf(
 	input: {
@@ -143,6 +145,7 @@ export function entriesOf(
 		rooms: readonly DropRoomView[];
 	},
 	now: number,
+	{ searching = false } = {},
 ): { entries: Entry[]; ended: Ended[] } {
 	const entries: Entry[] = [];
 	const ended: Ended[] = [];
@@ -176,16 +179,19 @@ export function entriesOf(
 	}
 	for (const item of input.items) {
 		const { origin } = item;
-		if (origin.by === "owner") {
-			if (handedOut.has(item.id)) continue;
-			if (origin.roomId !== undefined && openRooms.has(origin.roomId)) continue;
+		const placed = { id: item.id, createdAt: item.createdAt, item };
+		if (origin.by === "guest") {
+			entries.push({
+				...placed,
+				kind: "received",
+				held: handedOut.has(item.id),
+			});
+			continue;
 		}
-		entries.push({
-			kind: origin.by === "guest" ? "received" : "device",
-			id: item.id,
-			createdAt: item.createdAt,
-			item,
-		});
+		if (handedOut.has(item.id)) continue;
+		const inRoom = origin.roomId !== undefined && openRooms.has(origin.roomId);
+		if (inRoom && !searching) continue;
+		entries.push({ ...placed, kind: "device" });
 	}
 	entries.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
 	ended.sort((a, b) => b.endedAt - a.endedAt);
@@ -227,8 +233,9 @@ function until(expiresAt: number, now: number) {
 	return { sub: `Until ${formatWeekdayDate(expiresAt)}`, soon: false };
 }
 
-function goes(item: DropItemView, now: number) {
+function goes(item: DropItemView, held: boolean, now: number) {
 	if (item.kept) return { sub: "Kept", soon: false };
+	if (held) return { sub: "Stays while it is shared", soon: false };
 	if (item.expiresAt === null) return { sub: "", soon: false };
 	const day = calendarDay(item.expiresAt);
 	if (item.expiresAt <= now || day === calendarDay(now))
@@ -237,6 +244,20 @@ function goes(item: DropItemView, now: number) {
 		return { sub: "Goes away tomorrow", soon: true };
 	const days = Math.ceil((item.expiresAt - now) / DAY);
 	return { sub: `Goes away in ${days} days`, soon: false };
+}
+
+/** A send its device has not said it got. */
+function waiting(
+	send: { deviceId: string; deviceName: string },
+	devices: readonly DropDeviceView[],
+): State {
+	const open = devices.find((d) => d.id === send.deviceId)?.open;
+	return {
+		dot: "warn",
+		text: `Waiting for ${send.deviceName}`,
+		sub: open === false ? "neod is not open there" : "",
+		soon: false,
+	};
 }
 
 export function stateOf(
@@ -260,16 +281,17 @@ export function stateOf(
 				sub: "",
 				soon: false,
 			};
-		const open = devices.find((d) => d.id === send.deviceId)?.open;
+		return waiting(send, devices);
+	}
+	if (entry.kind === "received") {
+		const waits = sendOf(entry.item);
+		if (waits && waits.arrivedAt === null) return waiting(waits, devices);
 		return {
-			dot: "warn",
-			text: `Waiting for ${send.deviceName}`,
-			sub: open === false ? "neod is not open there" : "",
-			soon: false,
+			dot: "neutral",
+			text: "From a guest",
+			...goes(entry.item, entry.held, now),
 		};
 	}
-	if (entry.kind === "received")
-		return { dot: "neutral", text: "From a guest", ...goes(entry.item, now) };
 	if (entry.kind === "room") {
 		const n = entry.room.present;
 		return {
@@ -329,7 +351,7 @@ const usedOf = (used: number, cap: number | null) =>
 /** The line under a name: who it is for, how big, when. */
 export function metaOf(
 	entry: Entry,
-	rooms: readonly Pick<DropRoomView, "id" | "title">[],
+	rooms: readonly Pick<DropRoomView, "id" | "title" | "state">[],
 	now: number,
 ): string {
 	const parts: string[] = [];
@@ -338,12 +360,17 @@ export function metaOf(
 		const { kind, size, fileCount, origin } = entry.item;
 		// What came in with an upload key (the iPhone Shortcut) says which, so it can be told from the rest.
 		const from = origin.by === "owner" ? origin.label : undefined;
+		const room = rooms.find(
+			(r) => r.id === origin.roomId && r.state === "open",
+		)?.title;
 		parts.push(
 			send
 				? `For ${send.deviceName}`
 				: from
 					? `From ${from}`
-					: "For my devices",
+					: room
+						? `In room ${room}`
+						: "For my devices",
 			sizeOf(kind, size, fileCount),
 		);
 	} else if (entry.kind === "received") {

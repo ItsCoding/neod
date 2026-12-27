@@ -39,8 +39,10 @@ async function copyAsked(ask: () => Promise<{ url: string }>) {
 export function useCopyLink() {
 	const toast = useToast();
 	const [byHand, setByHand] = useState<{ name: string; url: string }>();
+	const [asking, setAsking] = useState<ReadonlySet<string>>(new Set());
 
 	const copy = async (kind: "link" | "room", id: string, name: string) => {
+		setAsking((ids) => new Set(ids).add(id));
 		try {
 			const { url, copied } = await copyAsked(() =>
 				kind === "link"
@@ -51,6 +53,8 @@ export function useCopyLink() {
 			else setByHand({ name, url });
 		} catch (error) {
 			toast.error("Could not copy the link", error);
+		} finally {
+			setAsking((ids) => new Set([...ids].filter((other) => other !== id)));
 		}
 	};
 
@@ -77,5 +81,5 @@ export function useCopyLink() {
 		</Dialog>
 	) : null;
 
-	return { copy, dialog };
+	return { copy, dialog, asking: (id: string) => asking.has(id) };
 }

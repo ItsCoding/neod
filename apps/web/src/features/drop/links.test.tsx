@@ -259,6 +259,97 @@ describe("links in the list", () => {
 		);
 	});
 
+	it("shows the full name and line on hover, where the row cuts them", async () => {
+		api.drop.links.list.query.mockResolvedValue([link()]);
+		const { win } = await open();
+		const row = await rowOf(win, "report.pdf");
+		expect(within(row).getByTitle("report.pdf").textContent).toBe("report.pdf");
+		expect(within(row).getByTitle(/^Link for someone else · /)).toBeTruthy();
+	});
+
+	it("offers no taking back of a file while it is not known whether a link hands it out", async () => {
+		api.drop.links.list.query.mockRejectedValue(new Error("busy"));
+		api.drop.items.list.query.mockResolvedValue({
+			items: [
+				{
+					id: "i1",
+					kind: "file",
+					name: "report.pdf",
+					size: 10,
+					origin: { by: "owner", deviceId: "d1" },
+					createdAt: NOW,
+					kept: true,
+					expiresAt: null,
+				},
+			],
+			nextCursor: null,
+		});
+		const { win } = await open("/drop");
+		await within(win).findByText("Could not load the links", undefined, {
+			timeout: 5000,
+		});
+		await rowOf(win, "report.pdf");
+		expect(
+			within(win).queryByRole("button", { name: "Take back: report.pdf" }),
+		).toBeNull();
+	});
+
+	it("searches the ended ones too, and says there is nothing only when there is nothing", async () => {
+		api.drop.links.list.query.mockResolvedValue([
+			link({ state: "revoked", revokedAt: NOW - 1000 }),
+		]);
+		const { user, win } = await open("/drop");
+		expect(
+			await within(win).findByRole("button", { name: "Ended (1)" }),
+		).toBeTruthy();
+		expect(within(win).queryByText("Nothing sent yet")).toBeNull();
+		await user.type(within(win).getByLabelText("Search names and text"), "zzz");
+		await waitFor(() =>
+			expect(
+				within(win).queryByRole("button", { name: "Ended (1)" }),
+			).toBeNull(),
+		);
+		expect(within(win).getByText("Nothing found.")).toBeTruthy();
+		await user.clear(within(win).getByLabelText("Search names and text"));
+		await user.type(
+			within(win).getByLabelText("Search names and text"),
+			"repo",
+		);
+		expect(
+			await within(win).findByRole("button", { name: "Ended (1)" }),
+		).toBeTruthy();
+		expect(within(win).queryByText("Nothing found.")).toBeNull();
+	});
+
+	it("asks once for an address however often Copy link is tapped", async () => {
+		api.drop.links.list.query.mockResolvedValue([link({ canCopy: true })]);
+		api.drop.links.address.mutate.mockReturnValue(new Promise(() => {}));
+		const { user, win } = await open();
+		const copy = await within(win).findByRole("button", {
+			name: "Copy link: report.pdf",
+		});
+		await user.click(copy);
+		await user.click(copy);
+		expect(api.drop.links.address.mutate).toHaveBeenCalledTimes(1);
+	});
+
+	it("removes an ended link once however often Remove now is tapped", async () => {
+		api.drop.links.list.query.mockResolvedValue([
+			link({ state: "revoked", revokedAt: NOW - 1000 }),
+		]);
+		api.drop.links.forget.mutate.mockReturnValue(new Promise(() => {}));
+		const { user, win } = await open();
+		await user.click(
+			await within(win).findByRole("button", { name: "Ended (1)" }),
+		);
+		const remove = within(win).getByRole("button", {
+			name: "Remove now: report.pdf",
+		});
+		await user.click(remove);
+		await user.click(remove);
+		expect(api.drop.links.forget.mutate).toHaveBeenCalledTimes(1);
+	});
+
 	it("copies the address again, asking for it only then", async () => {
 		api.drop.links.list.query.mockResolvedValue([link({ canCopy: true })]);
 		api.drop.links.address.mutate.mockResolvedValue({

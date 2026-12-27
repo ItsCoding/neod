@@ -106,6 +106,8 @@ function Footer() {
 function RowActions({
 	entry,
 	viewOnly,
+	unsure,
+	copying,
 	onCopyLink,
 	onOpenRoom,
 	onChange,
@@ -113,6 +115,10 @@ function RowActions({
 }: {
 	entry: Entry;
 	viewOnly: boolean;
+	/** The links or rooms could not be read: a file in the history may be handed out by one. */
+	unsure: boolean;
+	/** The address is being asked for. */
+	copying: boolean;
 	onCopyLink: () => void;
 	onOpenRoom: () => void;
 	onChange: () => void;
@@ -160,7 +166,9 @@ function RowActions({
 				{viewOnly ? null : entry.kind === "device" ? (
 					<>
 						<SendToMenu item={item} label="Share" />
-						{button("Take back", "undo", onTakeBack, { ghost: true })}
+						{unsure
+							? null
+							: button("Take back", "undo", onTakeBack, { ghost: true })}
 					</>
 				) : (
 					<>
@@ -189,6 +197,7 @@ function RowActions({
 							? undefined
 							: "neod cannot show this link again. Make a new one."
 					}
+					loading={copying}
 					onClick={onCopyLink}
 				>
 					Copy link
@@ -222,7 +231,7 @@ function Row({
 				<Icon name={iconOf(entry)} />
 			</span>
 			<div className="dr-main">
-				<b>
+				<b title={nameOf(entry)}>
 					{nameOf(entry)}
 					{hasPassword(entry) ? (
 						<span className="dr-lock" title="With a password">
@@ -232,7 +241,9 @@ function Row({
 						</span>
 					) : null}
 				</b>
-				<span className="dr-meta">{meta}</span>
+				<span className="dr-meta" title={meta}>
+					{meta}
+				</span>
 			</div>
 			<div className="dr-state">
 				<span className="dr-word">
@@ -266,6 +277,7 @@ function EndedList({
 }) {
 	const [open, setOpen] = useState(false);
 	const [asking, setAsking] = useState<Ended>();
+	const [removing, setRemoving] = useState<string>();
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -283,9 +295,10 @@ function EndedList({
 	const removeNow = (one: Ended) => {
 		// Removing a room also removes what guests sent into it and nobody kept: that is asked first.
 		if ((files.get(one.id) ?? 0) > 0) return setAsking(one);
-		void forget(one).catch((error) =>
-			toast.error("Could not remove it", error),
-		);
+		setRemoving(one.id);
+		void forget(one)
+			.catch((error) => toast.error("Could not remove it", error))
+			.finally(() => setRemoving(undefined));
 	};
 
 	return (
@@ -327,6 +340,7 @@ function EndedList({
 											size="sm"
 											variant="ghost"
 											icon="trash"
+											loading={removing === one.id}
 											aria-label={`Remove now: ${one.name}`}
 											onClick={() => removeNow(one)}
 										>
@@ -404,9 +418,13 @@ function List({
 	const { entries, ended } = entriesOf(
 		{ items, links: links.data ?? [], rooms: rooms.data ?? [] },
 		now,
+		{ searching: searched !== "" },
 	);
 	const shown = entries.filter(
 		(entry) => inFilter(entry, filter) && matches(entry, searched),
+	);
+	const endedShown = ended.filter((one) =>
+		one.name.toLowerCase().includes(searched.toLowerCase()),
 	);
 	const noHostname =
 		settings.data !== undefined && !settings.data.publicHostname;
@@ -432,6 +450,8 @@ function List({
 						<RowActions
 							entry={entry}
 							viewOnly={viewOnly}
+							unsure={links.data === undefined || rooms.data === undefined}
+							copying={copyLink.asking(entry.id)}
 							onCopyLink={() =>
 								void copyLink.copy(
 									entry.kind === "room" ? "room" : "link",
@@ -448,7 +468,7 @@ function List({
 			</ul>
 		);
 	else if (failed.length > 0) body = null;
-	else if (entries.length === 0 && !searched)
+	else if (entries.length === 0 && ended.length === 0 && !searched)
 		body = (
 			<Empty
 				icon="inbox"
@@ -456,6 +476,8 @@ function List({
 				text="What you send or share shows here, with who it is for and how far it got."
 			/>
 		);
+	// only ended ones to show: they are below
+	else if (searched ? endedShown.length > 0 : entries.length === 0) body = null;
 	else body = <p className="empty-line">Nothing found.</p>;
 
 	return (
@@ -546,7 +568,7 @@ function List({
 					</Button>
 				) : null}
 				<EndedList
-					ended={ended}
+					ended={endedShown}
 					viewOnly={viewOnly}
 					files={new Map((rooms.data ?? []).map((r) => [r.id, r.files ?? 0]))}
 				/>
