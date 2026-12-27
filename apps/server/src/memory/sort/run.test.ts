@@ -422,6 +422,65 @@ describe("money", () => {
 		expect(run()).toBeNull();
 	});
 
+	test.each(["waits for the look", "is stopped at once"] as const)(
+		"going on with a key that is still refused never hangs: it %s",
+		async (how) => {
+			old();
+			fake.batches.behave("stays");
+			await start();
+			key = "refused-key";
+			await sorting.tick();
+			expect(run()).toMatchObject({ state: "failed", reason: "no-key" });
+			await sorting.goOn(PLENTY);
+			if (how === "is stopped at once") await sorting.stop();
+			await sorting.tick();
+			await sorting.tick();
+			if (how === "is stopped at once") expect(run()?.state).toBe("stopped");
+			else expect(run()).toMatchObject({ state: "failed", reason: "no-key" });
+			await sorting.undo();
+			expect(run()).toBeNull();
+		},
+	);
+
+	test.each(["taken back", "started anew"] as const)(
+		"a batch still to be deleted is deleted also after the run is %s",
+		async (how) => {
+			old();
+			fake.batches.behave("stays");
+			await start();
+			key = "refused-key";
+			await sorting.tick();
+			if (how === "taken back") await sorting.undo();
+			// the key works again
+			key = "test-key";
+			if (how === "started anew") {
+				fake.script([judged()]);
+				await sorting.start("claude-sonnet-5-6", PLENTY);
+			}
+			for (let i = 0; i < 3; i++) await sorting.tick();
+			fake.batches.finish();
+			for (let i = 0; i < 4; i++) await sorting.tick();
+			expect(fake.batches.list().every((b) => b.deleted)).toBe(true);
+			expect(fake.batches.list()).toHaveLength(how === "taken back" ? 1 : 2);
+			if (how === "taken back") {
+				expect(run()).toBeNull();
+				expect(h.db.select().from(memorySortRun).all()).toEqual([]);
+			} else expect(run()?.state).toBe("done");
+		},
+	);
+
+	test("a key removed before a batch goes ends the run with that reason", async () => {
+		old();
+		meanwhile = () => {
+			key = undefined;
+		};
+		await start();
+		expect(run()).toMatchObject({ state: "failed", reason: "no-key" });
+		expect(fake.batches.list()).toEqual([]);
+		await sorting.undo();
+		expect(run()).toBeNull();
+	});
+
 	test("a batch whose id never came back is found at Anthropic, and counted once", async () => {
 		old();
 		fake.script([judged()]);

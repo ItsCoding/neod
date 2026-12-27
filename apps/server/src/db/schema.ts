@@ -3374,7 +3374,16 @@ export const memoryFactApart = sqliteTable(
 export const memorySortRun = sqliteTable("memory_sort_run", {
 	id: text("id").primaryKey(),
 	state: text("state")
-		.$type<"running" | "stopping" | "stopped" | "done" | "failed" | "undoing">()
+		.$type<
+			| "running"
+			| "stopping"
+			| "stopped"
+			| "done"
+			| "failed"
+			| "undoing"
+			// taken back, and kept only until its batch is deleted at Anthropic
+			| "undone"
+		>()
 		.notNull(),
 	model: text("model").notNull(),
 	capMicros: integer("cap_micros").notNull(),

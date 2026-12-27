@@ -4,10 +4,11 @@ import {
 	type MemorySortEstimate,
 	MemorySortModel,
 	type MemorySortRun,
+	type MemorySortState,
 	type MemorySortView,
 	NeoError,
 } from "@neo/shared";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import { type Usage, usageFromMessage } from "../../assistant/usage.js";
 import type { Db } from "../../db/open.js";
@@ -151,18 +152,20 @@ export function createSorting(deps: SortingDeps): Sorting {
 
 	const get = (id: string) =>
 		db.select().from(memorySortRun).where(eq(memorySortRun.id, id)).get();
+	/** The run the screen is about: one taken back is none. */
 	const last = () =>
 		db
 			.select()
 			.from(memorySortRun)
+			.where(ne(memorySortRun.state, "undone"))
 			.orderBy(desc(memorySortRun.createdAt), desc(sql`rowid`))
 			.limit(1)
 			.get();
 
-	/** Notes outside the database how far a run is. */
+	/** Notes outside the database how far the run is; nothing of an older one. */
 	const mark = (id: string) => {
-		const run = get(id);
-		if (run)
+		const run = last();
+		if (run?.id === id)
 			deps.record.write({
 				run: run.id,
 				seq: run.seq,
@@ -300,7 +303,8 @@ export function createSorting(deps: SortingDeps): Sorting {
 			unsorted: facts.total(unsorted()),
 			run: run
 				? {
-						state: run.state,
+						// `last` leaves out one that is taken back
+						state: run.state as MemorySortState,
 						model: run.model,
 						total: run.total,
 						through: Math.max(0, run.total - facts.total(unsorted(run.id))),
@@ -486,7 +490,9 @@ export function createSorting(deps: SortingDeps): Sorting {
 			// what may have gone is looked for at the next look
 			if (error.mayHaveRun) return;
 			save(run.id, { batch: null });
-			if (error.code === "no-key") end(run.id, "failed", "no-key");
+			// refused, or removed while the requests were put together
+			if (error.code === "no-key" || (error.code === "held" && !deps.keyed()))
+				end(run.id, "failed", "no-key");
 			else if (error.code === "api" && error.status !== 429)
 				end(run.id, "failed", "refused");
 		}
@@ -675,12 +681,43 @@ export function createSorting(deps: SortingDeps): Sorting {
 		}
 	}
 
+	const remove = (id: string) =>
+		void db.delete(memorySortRun).where(eq(memorySortRun.id, id)).run();
+
+	/** Deletes at Anthropic what is still to be deleted, of whichever run, also of one taken back. */
+	async function clearDropped(): Promise<void> {
+		const waiting = db
+			.select()
+			.from(memorySortRun)
+			.all()
+			.filter((run) => run.batch?.drop);
+		for (const run of waiting) {
+			try {
+				await discard(run, run.batch as SortBatch);
+			} catch (error) {
+				if (!(error instanceof BatchError)) throw error;
+				// without a key it waits; a run that is going for it ends and says why
+				const going = last();
+				if (
+					error.code === "no-key" &&
+					going?.id === run.id &&
+					(going.state === "running" || going.state === "stopping")
+				)
+					end(run.id, "failed", "no-key");
+			}
+			const now = get(run.id);
+			if (now?.state === "undone" && !now.batch) remove(run.id);
+		}
+	}
+
 	/** Takes back a run in steps, between which others are served. Goes on after a restart. */
 	function takeBack(run: Run): Promise<void> {
 		takingBack ??= (async () => {
 			while (facts.sortUndo(run.id, UNDO_STEP)) await pause();
 			topics.unsort(run.id);
-			db.delete(memorySortRun).where(eq(memorySortRun.id, run.id)).run();
+			// a batch still to be deleted at Anthropic is remembered until it is
+			if (get(run.id)?.batch?.drop) update(run.id, { state: "undone" });
+			else remove(run.id);
 		})().finally(() => {
 			takingBack = undefined;
 		});
@@ -690,18 +727,13 @@ export function createSorting(deps: SortingDeps): Sorting {
 	async function look(): Promise<void> {
 		if (!deps.open()) return;
 		reconcile();
+		await clearDropped();
 		let run = last();
 		if (!run) return;
 		if (run.state === "undoing") return takeBack(run);
-		if (run.batch?.drop) {
-			// without a key it waits
-			await discard(run, run.batch).catch((error) => {
-				if (!(error instanceof BatchError)) throw error;
-			});
-			run = last();
-			if (run?.batch?.drop) return;
-		}
-		if (run?.state !== "running" && run?.state !== "stopping") return;
+		// one batch at a time: the one to be deleted goes first
+		if (run.batch?.drop) return;
+		if (run.state !== "running" && run.state !== "stopping") return;
 		if (run.batch && !(await collect(run, run.batch))) return;
 		run = last();
 		if (run?.state === "stopping") return end(run.id, "stopped");
@@ -772,7 +804,8 @@ export function createSorting(deps: SortingDeps): Sorting {
 			inTurn(async () => {
 				const run = last();
 				if (run?.state !== "running") return;
-				if (!run.batch) return end(run.id, "stopped");
+				// nothing to wait for: none is out, or the one that is out is only to be deleted
+				if (!run.batch || run.batch.drop) return end(run.id, "stopped");
 				save(run.id, { state: "stopping" });
 				// what has not been worked on yet is not billed
 				if (run.batch.id) await batches.cancel(run.batch.id).catch(() => {});
@@ -806,7 +839,6 @@ export function createSorting(deps: SortingDeps): Sorting {
 				if (!run || run.id !== meant) return;
 				if (run.state === "running" || run.state === "stopping")
 					throw new NeoError("CONFLICT", "Stop sorting in first.");
-				if (run.batch?.drop) await discard(run, run.batch).catch(() => {});
 				save(run.id, { state: "undoing" });
 				await takeBack(run);
 			});
