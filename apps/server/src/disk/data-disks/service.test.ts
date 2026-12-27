@@ -992,6 +992,101 @@ describe("a disk neod has no record of", () => {
 	});
 });
 
+describe("a disk that goes and comes back", () => {
+	/** The status of the mock with something else said of disk1 while `as` is set. */
+	const flaky = () => {
+		const f = {
+			as: null as Partial<DataDiskStatus["slots"][number]> | null,
+			status: (answer: DataDiskStatus): DataDiskStatus =>
+				f.as
+					? { ...answer, slots: answer.slots.map((x) => ({ ...x, ...f.as })) }
+					: answer,
+		};
+		return f;
+	};
+	const there = async (f = flaky()) => {
+		const s = setup({ status: (a) => f.status(a) });
+		await done(s, await keep(s, SPARE, "Archive"));
+		s.calls.length = 0;
+		return { s, f };
+	};
+	const starts = (s: Setup) =>
+		s.calls.filter((op) => op === "datadisk.start").length;
+
+	test("a disk that is there and not connected is connected once, and again after it was away", async () => {
+		const { s, f } = await there();
+		f.as = { mounted: false, ours: false };
+		await s.disks.refresh();
+		await s.disks.refresh();
+		expect(starts(s)).toBe(1);
+		f.as = { mounted: false, ours: false, present: false, driveId: null };
+		await s.disks.refresh();
+		f.as = { mounted: false, ours: false };
+		await s.disks.refresh();
+		expect(starts(s)).toBe(2);
+	});
+
+	test("a disk that is gone while still connected is missing, and its mount is cleared away", async () => {
+		const { s, f } = await there();
+		f.as = { present: false, driveId: null, ours: false };
+		expect(await stateOf(s)).toBe("missing");
+		await s.disks.refresh();
+		await s.disks.refresh();
+		expect(starts(s)).toBe(2);
+		f.as = { present: false, driveId: null, ours: false, mounted: false };
+		await s.disks.refresh();
+		expect(starts(s)).toBe(2);
+	});
+
+	test("a disk the owner stopped is not connected when it comes back", async () => {
+		const { s, f } = await there();
+		await s.disks.stop("disk1");
+		f.as = { mounted: false, ours: false };
+		await s.disks.refresh();
+		expect(starts(s)).toBe(0);
+	});
+
+	test("since when a disk has been ready is told, and begins again after it was away", async () => {
+		const { s, f } = await there();
+		const first = await s.disks.lookAt("disk1");
+		expect(first).toMatchObject({ state: "ready", name: "Archive" });
+		const since = first?.readyAt as number;
+		expect((await s.disks.lookAt("disk1"))?.readyAt).toBe(since);
+		f.as = { mounted: false, ours: false, present: false, driveId: null };
+		expect(await s.disks.lookAt("disk1")).toMatchObject({
+			state: "missing",
+			readyAt: null,
+		});
+		f.as = null;
+		expect((await s.disks.lookAt("disk1"))?.readyAt).toBeGreaterThan(since);
+		expect(await s.disks.lookAt("disk5")).toBeNull();
+	});
+
+	test("what the last look found is kept for what is shown without asking", async () => {
+		const { s, f } = await there();
+		await s.disks.refresh();
+		expect(s.disks.seenNow()).toMatchObject([
+			{ slot: "disk1", state: "ready", removable: false },
+		]);
+		f.as = { readOnly: true };
+		await s.disks.refresh();
+		expect(s.disks.seenNow()).toMatchObject([{ state: "read-only" }]);
+		f.as = null;
+		await s.disks.forget("disk1");
+		expect(s.disks.seenNow()).toEqual([]);
+	});
+
+	test("starting neod does not wait for a disk", async () => {
+		const s = setup({
+			call: (op) =>
+				op === "datadisk.status" ? new Promise(() => {}) : undefined,
+		});
+		s.disks.start();
+		s.disks.stopLooking();
+		expect(s.disks.seenNow()).toEqual([]);
+	});
+});
+
 describe("taking a disk out of use", () => {
 	test("stop and use again; a stopped disk is not connected by itself", async () => {
 		const s = setup();

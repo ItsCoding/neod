@@ -64,6 +64,33 @@ export interface RepairAnswer {
 const mayTakeBack = (at: DataDiskSlotStatus): boolean =>
 	!at.mounted || (at.ours && at.markerFits && at.markerDiskId !== null);
 
+/** A disk as the last look found it. */
+export interface DiskNow {
+	slot: DataSlot;
+	name: string;
+	state: DataDiskState;
+	removable: boolean;
+	/** Since when it has been ready without a break, as far as neod looked; null while it is not. */
+	readyAt: number | null;
+}
+
+/** What somebody is told who wants to use a disk that is not ready. */
+export function unusable(
+	name: string,
+	slot: DataSlot,
+	state: DataDiskState,
+): string {
+	if (state === "unreadable") return dataDiskByHand(slot);
+	const why: Partial<Record<DataDiskState, string>> = {
+		"read-only": `The disk ${name} can only be read now`,
+		wrong: `Something else is at the place of the disk ${name}`,
+		preparing: `The disk ${name} is being set up`,
+		"not-finished": `The disk ${name} was not set up to the end`,
+		"not-set-up": `The disk ${name} is not set up in this system (sudo neo disks repair)`,
+	};
+	return why[state] ?? `The disk ${name} is not connected`;
+}
+
 export const DISK_WORK_MESSAGE =
 	"A disk is being set up or formatted. Wait until that is done.";
 
@@ -91,6 +118,10 @@ export class DataDisks {
 	private readonly stoppedAt = new Map<DataSlot, number>();
 	private stops = 0;
 	private timer: ReturnType<typeof setInterval> | null = null;
+	/** Each disk as the last look found it. */
+	private readonly found = new Map<DataSlot, DiskNow>();
+	/** A look of the loop is under way: one that connects a disk can take long. */
+	private looking = false;
 
 	constructor(private readonly deps: DataDisksDeps) {}
 
@@ -143,13 +174,89 @@ export class DataDisks {
 					);
 			}
 		this.seen(rows, slots, before);
+		await this.refresh();
 	}
 
+	/** One pass of the loop: what is there, and a disk that is there and not connected is connected. */
 	async refresh(): Promise<void> {
 		const rows = this.deps.store.list();
-		if (rows.length === 0) return;
-		const before = this.stops;
-		this.seen(rows, (await this.status()).slots, before);
+		if (rows.length === 0 || this.looking) return;
+		this.looking = true;
+		try {
+			const before = this.stops;
+			let status = await this.status();
+			if (await this.reconnect(rows, status, before))
+				status = await this.status();
+			this.seen(rows, status.slots, before);
+			for (const row of rows) this.note(row, status);
+		} finally {
+			this.looking = false;
+		}
+	}
+
+	/**
+	 * Asks the helper to connect the disks that came back, and to clear away the mount of one that left while it was
+	 * connected. A disk that does not connect is asked for again only after it was away. True when something was asked.
+	 */
+	private async reconnect(
+		rows: DataDiskRow[],
+		status: DataDiskStatus,
+		before: number,
+	): Promise<boolean> {
+		let asked = false;
+		for (const row of rows) {
+			const { slot } = row;
+			if (!row.finished || row.ejected || this.stopping.has(slot)) continue;
+			if ((this.stoppedAt.get(slot) ?? 0) > before) continue;
+			const at = status.slots.find((s) => s.slot === slot);
+			if (!at || at.uuid !== row.fsUuid) continue;
+			const state = this.stateOf(row, at, false);
+			const came =
+				state === "failed" && this.found.get(slot)?.state !== "failed";
+			if (!came && !(state === "missing" && at.mounted)) continue;
+			asked = true;
+			await this.deps.helper.call("datadisk.start", { slot }).catch(() => {
+				if (came) this.deps.log(`data disks: ${slot} did not connect`);
+			});
+		}
+		return asked;
+	}
+
+	/** Keeps how a disk is now, for what does not ask: items, messages, what waits for it. */
+	private note(row: DataDiskRow, status: DataDiskStatus): DiskNow {
+		const state = this.stopping.has(row.slot)
+			? "stopped"
+			: this.stateOf(
+					row,
+					status.slots.find((s) => s.slot === row.slot),
+					status.unreadable.includes(row.slot),
+				);
+		const now: DiskNow = {
+			slot: row.slot,
+			name: row.name,
+			state,
+			removable: row.removable,
+			readyAt:
+				state === "ready"
+					? (this.found.get(row.slot)?.readyAt ?? this.deps.clock())
+					: null,
+		};
+		this.found.set(row.slot, now);
+		return now;
+	}
+
+	/** The disks as the last look found them. */
+	seenNow(): DiskNow[] {
+		return [...this.found.values()]
+			.filter((d) => this.deps.store.get(d.slot))
+			.sort((a, b) => a.slot.localeCompare(b.slot));
+	}
+
+	/** How the disk of a place is now; null when neod has none there. */
+	async lookAt(slot: DataSlot): Promise<DiskNow | null> {
+		const row = this.deps.store.get(slot);
+		if (!row) return null;
+		return this.note(row, await this.status());
 	}
 
 	/** Notes what a look found. A look says nothing about a disk that was stopped or ejected since it was asked for. */
@@ -203,7 +310,7 @@ export class DataDisks {
 				: "not-finished";
 		if (!at) return "not-set-up";
 		if (at.uuid !== row.fsUuid) return "wrong";
-		if (at.mounted) {
+		if (at.mounted && at.present) {
 			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
 			return at.readOnly ? "read-only" : "ready";
 		}
@@ -275,15 +382,6 @@ export class DataDisks {
 				unreadable.includes(slot),
 			);
 		};
-		// what the one who asked is told, by how the disk is
-		const why: Partial<Record<DataDiskState, string>> = {
-			"read-only": `The disk ${row.name} can only be read now`,
-			wrong: `Something else is at the place of the disk ${row.name}`,
-			preparing: `The disk ${row.name} is being set up`,
-			"not-finished": `The disk ${row.name} was not set up to the end`,
-			"not-set-up": `The disk ${row.name} is not set up in this system (sudo neo disks repair)`,
-			unreadable: dataDiskByHand(row.slot),
-		};
 		let found = await look();
 		if (found === "failed") {
 			await this.deps.helper.call("datadisk.start", { slot });
@@ -292,10 +390,7 @@ export class DataDisks {
 		// a disk on its way out takes nothing new, even while it is still mounted
 		const state = this.stopping.has(slot) ? "stopped" : found;
 		if (state !== "ready")
-			throw new NeoError(
-				"UNAVAILABLE",
-				why[state] ?? `The disk ${row.name} is not connected`,
-			);
+			throw new NeoError("UNAVAILABLE", unusable(row.name, slot, state));
 		return dataDiskPath(slot);
 	}
 
