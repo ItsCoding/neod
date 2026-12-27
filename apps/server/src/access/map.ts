@@ -307,7 +307,7 @@ const READS_SENT_AS_CHANGES = new Set([
 // network that may view Drop is handed what was sent to it, so it may say that it got it.
 const RECEIPTS = new Set(["drop.arrived"]);
 
-/** The kind of a tRPC call: a mutation changes, but for the reads and receipts above;a subscription or query views, except what only full access reads (`reads.ts`, kind "full") and what runs VS Code. */
+/** The kind of a tRPC call: a mutation changes, but for the reads and receipts above; a subscription or query views, except what only full access reads (`reads.ts`, kind "full") and what runs VS Code. */
 export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",

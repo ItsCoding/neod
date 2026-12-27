@@ -21,7 +21,9 @@ Drop has four tabs: **History**, **Links**, **Rooms** and **Settings**.
 - **Direct mode** (per room, off by default). When you turn it on, members may send a file straight from one browser to another,
   without neod in between. See "Direct mode" below.
 
-Your own items stay until you delete them. Guest items go away after 7 days unless you press **Keep**.
+Your own items stay until you delete them. Guest items go away after 7 days unless you press **Keep**. What guests sent into a
+room stays for 7 days after the room is closed or runs out; removing the ended room from your list takes it at once. A guest item
+that an open link hands out, or that is still waiting for one of your devices, stays until then.
 
 ## An open link or room, later
 
@@ -36,7 +38,7 @@ out. A link or room made before neod kept addresses cannot be shown again.
 
 A link or room that has ended leaves your list 30 days later, or at once when you remove it.
 
-neod counts how often the file of a link was downloaded completely, and when last. It keeps nothing about who did.
+neod counts how often it sent the whole file of a link, and when last. It keeps nothing about who took it.
 
 ## The public hostname
 
@@ -78,12 +80,13 @@ phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.
 | Space Drop may use (quota) | 50 GiB by default, you set it. Guests are refused when less than 10 % of the quota would stay free for you |
 | Size cap of a room or an upload link | 2 GB by default, you set it for each |
 | Life of a link or a room | 1 to 30 days, 7 by default |
-| Guest items | 7 days, unless kept |
-| An unfinished upload | removed after 24 hours |
+| Guest items | 7 days, unless kept (in a room: 7 days after the room ends) |
+| An unfinished upload | yours: removed after 24 hours. A guest's: after 15 minutes without progress, and one guest sends one file at a time |
 | One upload chunk | up to 50 MiB, each with a SHA-256 (under Cloudflare's 100 MB request limit). Folders keep their relative paths |
 | Password of a link or room | 12 to 512 characters |
 | Wrong passwords | 5 per address in 15 minutes over all links and rooms, and 5 per address for one link or room. After a right one the guest has a 12-hour cookie for that link |
 | Unknown or failed links | 20 per address in 15 minutes at the public service, then the address gets a 429 until the 15 minutes are over |
+| Links and rooms opened | 600 per address in 15 minutes, then the same 429. The count of a link's openings is written at most once a minute |
 | People in a room | 50 at once |
 | Live streams | 3 per person (a page, and one that is still dying after a network change), 100 per room |
 | Joins | 60 per address and room in 15 minutes |
