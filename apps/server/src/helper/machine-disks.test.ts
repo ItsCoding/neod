@@ -69,6 +69,19 @@ describe("the disks of the virtual machines", () => {
 		]);
 	});
 
+	it("follows a block device's path also where it does not start in /dev", async () => {
+		const disks = await readMachineDisks(
+			host(
+				{
+					"/etc/libvirt/qemu/a.xml": block("/var/lib/links/disk"),
+					"/etc/libvirt/qemu/b.xml": `<domain><devices><disk type="block"><source startupPolicy="optional" dev="/srv/other"/></disk><disk type='file'><source file='/var/lib/libvirt/images/b.qcow2'/></disk><interface type='direct'><source dev='enp1s0'/></interface></devices></domain>`,
+				},
+				{ "/proc/1/root/var/lib/links/disk": "/dev/sdf" },
+			),
+		);
+		expect(disks?.sort()).toEqual(["/dev/sdf", "/srv/other"]);
+	});
+
 	it("follows a link to the device, as the host has it", async () => {
 		const disks = await readMachineDisks(
 			host(

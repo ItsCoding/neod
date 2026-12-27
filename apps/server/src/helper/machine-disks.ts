@@ -54,15 +54,17 @@ const ENTITIES: Record<string, string> = {
 	"&gt;": ">",
 };
 
-/** Every `/dev/...` an attribute or an element of the text names. */
+/**
+ * Every `/dev/...` an attribute or an element of the text names, and what a `<source dev=...>` names wherever it is: a link
+ * outside `/dev` can lead to a device too.
+ */
 function named(xml: string): string[] {
-	return [
+	const found = [
 		...xml.matchAll(/=(["'])(\/dev\/.*?)\1|>\s*(\/dev\/[^<]*?)\s*</g),
-	].map((m) =>
-		(m[2] ?? m[3] ?? "").replace(
-			/&(amp|apos|quot|lt|gt);/g,
-			(e) => ENTITIES[e] ?? e,
-		),
+		...xml.matchAll(/<source\b[^>]*?\sdev=(["'])(\/.*?)\1/g),
+	].map((m) => m[2] ?? m[3] ?? "");
+	return found.map((path) =>
+		path.replace(/&(amp|apos|quot|lt|gt);/g, (e) => ENTITIES[e] ?? e),
 	);
 }
 
