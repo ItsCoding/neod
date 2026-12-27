@@ -17,6 +17,8 @@ const SCRIPT = `"use strict";
   // the chunk the page asks for: the page may say a smaller one (tests); the server allows up to 50 MiB
   var CHUNK = Number(root.getAttribute("data-chunk")) || 8 * 1024 * 1024;
   var RETRIES = 5;
+  var BUSY_WAIT = 5000;
+  var BUSY_ASKS = 18;
   var input = document.getElementById("drop-input");
   var zone = document.getElementById("drop-zone");
   var list = document.getElementById("drop-list");
@@ -79,10 +81,23 @@ const SCRIPT = `"use strict";
     return go();
   }
 
-  function send(file, ui) {
+  // The server takes one file at a time from a guest (409). It gives up an upload that sends nothing after a minute (a tab that was
+  // closed, an abort that did not get through), so a file asks again for longer than that before it says so.
+  function begin(file, ui, asked) {
     return again(function () {
       return call("POST", "/upload/begin", JSON.stringify({ name: file.name, size: file.size, kind: "file" }), { "content-type": "application/json" });
     }).then(function (begun) {
+      if (begun.status !== 409 || asked >= BUSY_ASKS) {
+        ui.note.textContent = "Sending";
+        return begun;
+      }
+      ui.note.textContent = "Waiting";
+      return sleep(BUSY_WAIT).then(function () { return begin(file, ui, asked + 1); });
+    });
+  }
+
+  function send(file, ui) {
+    return begin(file, ui, 0).then(function (begun) {
       if (begun.status === 413) throw new Stop("This " + noun + " has no room left for that file.");
       if (begun.status === 404) throw new Stop("This " + noun + " is not available any more.");
       if (begun.status === 409) throw new Stop("Another file is still being sent. Try again when it is done.");
