@@ -27,11 +27,10 @@ import { z } from "zod";
 import { cleanText } from "./drives.js";
 
 // The only code of the helper that reads or writes inside a data disk. The helper starts it in a transient unit of its own
-// (helper/data-disks.ts) with the one request on stdin; what it may write is what that unit may write. What is on a disk is
-// somebody else's: no link is followed, a folder or file that is not what neod expects is refused, and everything is checked
-// before the first write.
+// (helper/data-disks.ts) with the one request as its argument (ids, device names and slot folders only, nothing secret); what
+// it may write is what that unit may write. What is on a disk is somebody else's: no link is followed, a folder or file that
+// is not what neod expects is refused, and everything is checked before the first write.
 
-const MAX_INPUT_BYTES = 16 * 1024;
 const MAX_MARKER_BYTES = 4096;
 /** Names of a top folder that are counted; a disk with more has "this many or more". */
 const MAX_NAMES = 10_000;
@@ -450,16 +449,7 @@ const realDeps = (): DiskChildDeps => ({
 });
 
 async function main(): Promise<void> {
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of process.stdin as AsyncIterable<Buffer>) {
-		size += chunk.length;
-		if (size > MAX_INPUT_BYTES) throw new Error("request too large");
-		chunks.push(chunk);
-	}
-	const request = DiskChildRequest.parse(
-		JSON.parse(Buffer.concat(chunks).toString("utf8")),
-	);
+	const request = DiskChildRequest.parse(JSON.parse(process.argv[2] ?? ""));
 	process.stdout.write(
 		JSON.stringify(await runDiskChild(request, realDeps())),
 	);

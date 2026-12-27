@@ -1,0 +1,321 @@
+import { createHash } from "node:crypto";
+import {
+	DRIVE_CHANGED_MESSAGE,
+	type Drive,
+	type DriveList,
+	type DrivePartition,
+	type DriveUse,
+	driveLayoutDigest,
+	NeoError,
+} from "@neo/shared";
+import type { MountInfoEntry } from "../mountinfo.js";
+import { type DriveFacts, eligibility } from "./drive-eligibility.js";
+import {
+	analyse,
+	cleanText,
+	DRIVES_FIXED,
+	type DrivesDeps,
+	type RawHost,
+	readHost,
+} from "./drives.js";
+import type { RunChild } from "./limits.js";
+
+// What every destructive operation on a drive does before it writes, in one place: the drive operations (drive-ops.ts) and the
+// data disks (data-disks.ts) read the host, find the drive, probe it and judge it the same way, and share the one lock per drive.
+
+/** Signatures that put a partition into a bigger thing, whatever the (possibly stale) cache says. */
+const LVM_TYPES = new Set(["LVM2_member"]);
+const RAID_TYPES = new Set([
+	"linux_raid_member",
+	"ddf_raid_member",
+	"isw_raid_member",
+]);
+
+export interface DriveKitDeps {
+	/** The reading of the host; its `run` is not used: reads go through `run` below, outside the sandbox. */
+	drives: DrivesDeps;
+	/** Starts systemd-run. */
+	run: RunChild;
+	bins: { systemdRun: string; blkid: string; test: string };
+}
+
+export type Signature = ReturnType<typeof parseBlkid>;
+export type Signatures = Map<string, Signature>;
+
+/** `KEY=VALUE` lines of `blkid -o export`: the keys of interest, each value without control characters and cut short. */
+export function parseBlkid(text: string): {
+	type: string | null;
+	label: string | null;
+	uuid: string | null;
+	pttype: string | null;
+} {
+	const out: Record<string, string> = {};
+	for (const line of text.split("\n").slice(0, 64)) {
+		const eq = line.indexOf("=");
+		if (eq < 1) continue;
+		const key = line.slice(0, eq);
+		if (!/^[A-Z_]{1,24}$/.test(key)) continue;
+		const value = cleanText(line.slice(eq + 1), 128);
+		if (value !== null) out[key] = value;
+	}
+	return {
+		type: out.TYPE ?? null,
+		label: out.LABEL ?? null,
+		uuid: out.UUID ?? null,
+		pttype: out.PTTYPE ?? null,
+	};
+}
+
+/** The drive with the uses its signatures show (an LVM or RAID member the cache did not know about). */
+export function withSignatures(
+	drive: Drive,
+	types: ReadonlyMap<string, string | null>,
+): Drive {
+	const added = new Set<DriveUse>();
+	const partitions = drive.partitions.map((p): DrivePartition => {
+		const type = types.get(p.path) ?? null;
+		const uses = new Set<DriveUse>(p.use);
+		if (type !== null && LVM_TYPES.has(type)) uses.add("lvm");
+		if (type !== null && RAID_TYPES.has(type)) uses.add("raid");
+		for (const u of uses) added.add(u);
+		return { ...p, use: [...uses] };
+	});
+	const whole = types.get(drive.path) ?? null;
+	if (whole !== null && LVM_TYPES.has(whole)) added.add("lvm");
+	if (whole !== null && RAID_TYPES.has(whole)) added.add("raid");
+	return {
+		...drive,
+		partitions,
+		use: [...new Set<DriveUse>([...drive.use, ...added])],
+	};
+}
+
+export const typesOf = (sigs: Signatures): Map<string, string | null> =>
+	new Map([...sigs].map(([p, s]) => [p, s.type]));
+
+export const lockMessage = (reason: string | null): string =>
+	reason ?? "This drive cannot be changed";
+
+export interface Fresh {
+	raw: RawHost;
+	drive: Drive;
+	facts: DriveFacts;
+	mounts: readonly MountInfoEntry[];
+}
+
+export interface UnitCall {
+	/** A mount must happen in the host's own mount namespace, so a unit that mounts has no sandbox that would make a namespace. */
+	kind: "read" | "write" | "mount";
+	file: string;
+	args: string[];
+	stdin?: string;
+	timeoutMs: number;
+	maxOutputBytes?: number;
+	label: string;
+	/** The program's standard output comes back (a read); else it goes to the journal. */
+	capture?: boolean;
+	/** Further properties of the unit. */
+	properties?: string[];
+}
+
+export function createDriveKit(
+	deps: DriveKitDeps,
+	/** Shared by the modules that change drives, so one drive is never changed by two of them at once. */
+	busy: Set<string> = new Set(),
+) {
+	let seq = 0;
+	const epoch = Date.now().toString(36);
+
+	/** Runs a program in a transient unit outside this helper's sandbox and waits for it. */
+	async function unit(
+		scope: string,
+		call: UnitCall,
+	): Promise<{ code: number | null; stdout: string }> {
+		seq += 1;
+		const hash = createHash("sha256").update(scope).digest("hex").slice(0, 10);
+		const name = `neo-drive-${hash}-${epoch}-${seq}`;
+		const sandbox =
+			call.kind === "mount"
+				? ["NoNewPrivileges=yes"]
+				: [
+						"NoNewPrivileges=yes",
+						"PrivateNetwork=yes",
+						"ProtectHome=yes",
+						"PrivateTmp=yes",
+					];
+		const props = [
+			...sandbox,
+			...(call.properties ?? []),
+			`RuntimeMaxSec=${Math.ceil(call.timeoutMs / 1000)}`,
+			...(call.stdin === undefined
+				? []
+				: [
+						"StandardInput=data",
+						`StandardInputData=${Buffer.from(call.stdin, "utf8").toString("base64")}`,
+					]),
+		];
+		const out = await deps.run({
+			file: deps.bins.systemdRun,
+			args: [
+				"--no-ask-password",
+				"--quiet",
+				call.capture ? "--pipe" : "--wait",
+				"--collect",
+				`--unit=${name}`,
+				"--description=neod drive operation",
+				...props.map((p) => `--property=${p}`),
+				"--",
+				call.file,
+				...call.args,
+			],
+			timeoutMs: call.timeoutMs + 10_000,
+			maxOutputBytes: call.maxOutputBytes ?? 4096,
+			label: call.label,
+		});
+		return out;
+	}
+
+	/** The fresh read of the host: lsblk and pvs run outside the sandbox, everything else is read as before. */
+	async function readFresh(
+		scope: string,
+	): Promise<{ raw: RawHost; list: DriveList; facts: DriveFacts }> {
+		const outside: RunChild = async (call) => {
+			if (call.file !== DRIVES_FIXED.lsblk && call.file !== DRIVES_FIXED.pvs)
+				throw new NeoError("INTERNAL", "That program may not run here");
+			return unit(scope, {
+				kind: "read",
+				file: call.file,
+				args: call.args,
+				timeoutMs: call.timeoutMs,
+				maxOutputBytes: call.maxOutputBytes,
+				label: call.label,
+				capture: true,
+			});
+		};
+		const raw = await readHost({ ...deps.drives, run: outside });
+		const { list, facts } = analyse(raw);
+		return { raw, list, facts };
+	}
+
+	/** `blkid -p` of one device, outside the sandbox: its signature, whatever the cache says. */
+	async function probe(scope: string, path: string): Promise<Signature> {
+		const out = await unit(scope, {
+			kind: "read",
+			file: deps.bins.blkid,
+			args: ["-p", "-o", "export", "--", path],
+			timeoutMs: 20_000,
+			maxOutputBytes: 8192,
+			label: "blkid",
+			capture: true,
+		});
+		// 2: nothing found (a blank drive); anything else but 0 is a failure to look.
+		if (out.code === 2)
+			return { type: null, label: null, uuid: null, pttype: null };
+		if (out.code !== 0)
+			throw new NeoError("UNAVAILABLE", "neod could not read that drive");
+		return parseBlkid(out.stdout);
+	}
+
+	/** The drive of a fingerprint in a fresh read. */
+	async function find(driveId: string): Promise<Fresh> {
+		const { raw, list, facts } = await readFresh(driveId);
+		const drive = list.drives.find((d) => d.id === driveId);
+		if (!drive)
+			throw new NeoError(
+				"NOT_FOUND",
+				"That drive is not there any more. Look at the list again.",
+			);
+		return { raw, drive, facts, mounts: raw.mounts };
+	}
+
+	/**
+	 * The drive the owner looked at: the one of the id whose layout digest is `expect`. The id alone does not tell media apart (a
+	 * card reader keeps its serial and its `/dev` name when the card is swapped, so card B of the same size would be handled in
+	 * place of card A). A call without a digest is never "the same".
+	 */
+	async function findPinned(
+		driveId: string,
+		expect: string | undefined,
+	): Promise<Fresh> {
+		const found = await find(driveId);
+		if (driveLayoutDigest(found.drive) !== expect)
+			throw new NeoError("CONFLICT", DRIVE_CHANGED_MESSAGE);
+		return found;
+	}
+
+	const partitionOf = (drive: Drive, path: string): DrivePartition => {
+		const found = drive.partitions.find((p) => p.path === path);
+		if (!found)
+			throw new NeoError("INVALID", "That partition is not on that drive");
+		return found;
+	};
+
+	/** Probes the signatures of the drive and every partition. */
+	async function signatures(scope: string, drive: Drive): Promise<Signatures> {
+		const paths = [drive.path, ...drive.partitions.map((p) => p.path)];
+		const all: Signatures = new Map();
+		for (const path of [...new Set(paths)])
+			all.set(path, await probe(scope, path));
+		return all;
+	}
+
+	/** A drive neo may change (format, partition): the rule of the page, applied to what was just read and probed. */
+	function requireChangeable(
+		drive: Drive,
+		facts: DriveFacts,
+		sigs: Signatures,
+	): void {
+		const verdict = eligibility(withSignatures(drive, typesOf(sigs)), facts);
+		if (!verdict.changeable)
+			throw new NeoError("CONFLICT", lockMessage(verdict.lockedReason));
+	}
+
+	/**
+	 * Right before the write: the drive is read once more and must be the same one (same name, same partitions, same sizes) and
+	 * still changeable, so a drive swapped or changed since the first look is not written to.
+	 */
+	async function recheck(
+		driveId: string,
+		before: Drive,
+		sigs: Signatures,
+	): Promise<void> {
+		const again = await find(driveId);
+		// The same digest the owner's page pinned: also the table id and the partition UUIDs, so a swap in this window shows.
+		if (driveLayoutDigest(again.drive) !== driveLayoutDigest(before))
+			throw new NeoError(
+				"CONFLICT",
+				"The drive changed while neod was getting ready. Look at it again.",
+			);
+		requireChangeable(again.drive, again.facts, sigs);
+	}
+
+	/** One operation per drive (or per other key, a data disk's slot) at a time. */
+	async function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
+		if (busy.has(key))
+			throw new NeoError(
+				"CONFLICT",
+				"Another change to this drive is running. Wait until it is done.",
+			);
+		busy.add(key);
+		try {
+			return await run();
+		} finally {
+			busy.delete(key);
+		}
+	}
+
+	return {
+		unit,
+		readFresh,
+		probe,
+		find,
+		findPinned,
+		partitionOf,
+		signatures,
+		requireChangeable,
+		recheck,
+		exclusive,
+	};
+}
+
+export type DriveKit = ReturnType<typeof createDriveKit>;

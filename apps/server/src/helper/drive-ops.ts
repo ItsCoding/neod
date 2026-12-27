@@ -1,34 +1,28 @@
-import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, rmdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	DRIVE_ALIGN_BYTES,
-	DRIVE_CHANGED_MESSAGE,
 	DRIVES_MEDIA_ROOT,
 	type Drive,
 	type DriveFs,
-	type DriveList,
 	type DrivePartition,
 	type DriveUse,
 	driveLabelProblem,
-	driveLayoutDigest,
 	NeoError,
 	partitionFit,
 } from "@neo/shared";
 import { lookupUser } from "../backups/neo-self/system.js";
-import { type MountInfoEntry, parseMountinfo } from "../mountinfo.js";
 import { type DriveFacts, eligibility } from "./drive-eligibility.js";
 import {
-	analyse,
-	cleanText,
-	DRIVE_MKFS,
-	DRIVES_FIXED,
-	type DrivesDeps,
-	defaultDrivesDeps,
-	type RawHost,
-	readHost,
-} from "./drives.js";
+	createDriveKit,
+	type DriveKit,
+	lockMessage,
+	type Signatures,
+	typesOf,
+	withSignatures,
+} from "./drive-kit.js";
+import { DRIVE_MKFS, type DrivesDeps, defaultDrivesDeps } from "./drives.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
 
@@ -79,14 +73,6 @@ const MOUNTABLE: Readonly<Record<string, { owner: boolean }>> = {
 /** GPT type of a Linux file system and of a "basic data" partition (what Windows, macOS and cameras read). */
 const GPT_LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4";
 const GPT_BASIC_DATA = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
-
-/** Signatures that put a partition into a bigger thing, whatever the (possibly stale) cache says. */
-const LVM_TYPES = new Set(["LVM2_member"]);
-const RAID_TYPES = new Set([
-	"linux_raid_member",
-	"ddf_raid_member",
-	"isw_raid_member",
-]);
 
 export interface DriveBins {
 	systemdRun: string;
@@ -179,29 +165,7 @@ export const defaultDriveOpsDeps = (): DriveOpsDeps => ({
 
 // ---- pure pieces ----------------------------------------------------------------------------------------------------------
 
-/** `KEY=VALUE` lines of `blkid -o export`: the keys of interest, each value without control characters and cut short. */
-export function parseBlkid(text: string): {
-	type: string | null;
-	label: string | null;
-	uuid: string | null;
-	pttype: string | null;
-} {
-	const out: Record<string, string> = {};
-	for (const line of text.split("\n").slice(0, 64)) {
-		const eq = line.indexOf("=");
-		if (eq < 1) continue;
-		const key = line.slice(0, eq);
-		if (!/^[A-Z_]{1,24}$/.test(key)) continue;
-		const value = cleanText(line.slice(eq + 1), 128);
-		if (value !== null) out[key] = value;
-	}
-	return {
-		type: out.TYPE ?? null,
-		label: out.LABEL ?? null,
-		uuid: out.UUID ?? null,
-		pttype: out.PTTYPE ?? null,
-	};
-}
+export { parseBlkid } from "./drive-kit.js";
 
 /** The `sfdisk` input for a new GPT: one line per partition with its size in MiB (aligned) and the type of its file system. */
 export function buildSfdiskScript(
@@ -301,227 +265,34 @@ export function withoutNeoMounts(drive: Drive, mediaRoot: string): Drive {
 	return { ...drive, partitions, use, readOnly: false };
 }
 
-/** The drive with the uses its signatures show (an LVM or RAID member the cache did not know about). */
-function withSignatures(
-	drive: Drive,
-	types: ReadonlyMap<string, string | null>,
-): Drive {
-	const added = new Set<DriveUse>();
-	const partitions = drive.partitions.map((p): DrivePartition => {
-		const type = types.get(p.path) ?? null;
-		const uses = new Set<DriveUse>(p.use);
-		if (type !== null && LVM_TYPES.has(type)) uses.add("lvm");
-		if (type !== null && RAID_TYPES.has(type)) uses.add("raid");
-		for (const u of uses) added.add(u);
-		return { ...p, use: [...uses] };
-	});
-	const whole = types.get(drive.path) ?? null;
-	if (whole !== null && LVM_TYPES.has(whole)) added.add("lvm");
-	if (whole !== null && RAID_TYPES.has(whole)) added.add("raid");
-	return {
-		...drive,
-		partitions,
-		use: [...new Set<DriveUse>([...drive.use, ...added])],
-	};
-}
-
 /** A label the file system can take (length, and no dot on FAT32): refused before anything is written. */
 function requireLabel(fs: DriveFs, label: string): void {
 	const problem = driveLabelProblem(fs, label);
 	if (problem !== null) throw new NeoError("INVALID", problem);
 }
 
-const lockMessage = (reason: string | null): string =>
-	reason ?? "This drive cannot be changed";
-
 // ---- the module -----------------------------------------------------------------------------------------------------------
 
-interface Fresh {
-	raw: RawHost;
-	drive: Drive;
-	facts: DriveFacts;
-	mounts: readonly MountInfoEntry[];
-}
-
-type Kind = "read" | "write" | "mount";
-
-interface UnitCall {
-	kind: Kind;
-	file: string;
-	args: string[];
-	stdin?: string;
-	timeoutMs: number;
-	maxOutputBytes?: number;
-	label: string;
-	/** The program's standard output comes back (a read); else it goes to the journal. */
-	capture?: boolean;
-}
-
-export function createDriveOpsModule(deps: DriveOpsDeps): OpsModule {
-	const busy = new Set<string>();
-	let seq = 0;
-	const epoch = Date.now().toString(36);
-
-	/** Runs a program in a transient unit outside this helper's sandbox and waits for it. */
-	async function unit(
-		scope: string,
-		call: UnitCall,
-	): Promise<{ code: number | null; stdout: string }> {
-		seq += 1;
-		const hash = createHash("sha256").update(scope).digest("hex").slice(0, 10);
-		const name = `neo-drive-${hash}-${epoch}-${seq}`;
-		// A mount must happen in the host's own mount namespace, so a unit that mounts has no sandbox that would make a namespace.
-		const sandbox =
-			call.kind === "mount"
-				? ["NoNewPrivileges=yes"]
-				: [
-						"NoNewPrivileges=yes",
-						"PrivateNetwork=yes",
-						"ProtectHome=yes",
-						"PrivateTmp=yes",
-					];
-		const props = [
-			...sandbox,
-			`RuntimeMaxSec=${Math.ceil(call.timeoutMs / 1000)}`,
-			...(call.stdin === undefined
-				? []
-				: [
-						"StandardInput=data",
-						`StandardInputData=${Buffer.from(call.stdin, "utf8").toString("base64")}`,
-					]),
-		];
-		const out = await deps.run({
-			file: deps.bins.systemdRun,
-			args: [
-				"--no-ask-password",
-				"--quiet",
-				call.capture ? "--pipe" : "--wait",
-				"--collect",
-				`--unit=${name}`,
-				"--description=neod drive operation",
-				...props.map((p) => `--property=${p}`),
-				"--",
-				call.file,
-				...call.args,
-			],
-			timeoutMs: call.timeoutMs + 10_000,
-			maxOutputBytes: call.maxOutputBytes ?? 4096,
-			label: call.label,
-		});
-		return out;
-	}
-
-	/** The fresh read of the host: lsblk and pvs run outside the sandbox, everything else is read as before. */
-	async function readFresh(
-		scope: string,
-	): Promise<{ raw: RawHost; list: DriveList; facts: DriveFacts }> {
-		const outside: RunChild = async (call) => {
-			if (call.file !== DRIVES_FIXED.lsblk && call.file !== DRIVES_FIXED.pvs)
-				throw new NeoError("INTERNAL", "That program may not run here");
-			return unit(scope, {
-				kind: "read",
-				file: call.file,
-				args: call.args,
-				timeoutMs: call.timeoutMs,
-				maxOutputBytes: call.maxOutputBytes,
-				label: call.label,
-				capture: true,
-			});
-		};
-		const raw = await readHost({ ...deps.drives, run: outside });
-		const { list, facts } = analyse(raw);
-		return { raw, list, facts };
-	}
-
-	/** `blkid -p` of one device, outside the sandbox: its signature, whatever the cache says. */
-	async function probe(
-		scope: string,
-		path: string,
-	): Promise<ReturnType<typeof parseBlkid>> {
-		const out = await unit(scope, {
-			kind: "read",
-			file: deps.bins.blkid,
-			args: ["-p", "-o", "export", "--", path],
-			timeoutMs: 20_000,
-			maxOutputBytes: 8192,
-			label: "blkid",
-			capture: true,
-		});
-		// 2: nothing found (a blank drive); anything else but 0 is a failure to look.
-		if (out.code === 2)
-			return { type: null, label: null, uuid: null, pttype: null };
-		if (out.code !== 0)
-			throw new NeoError("UNAVAILABLE", "neod could not read that drive");
-		return parseBlkid(out.stdout);
-	}
-
-	/** The drive of a fingerprint in a fresh read. */
-	async function find(driveId: string): Promise<Fresh> {
-		const { raw, list, facts } = await readFresh(driveId);
-		const drive = list.drives.find((d) => d.id === driveId);
-		if (!drive)
-			throw new NeoError(
-				"NOT_FOUND",
-				"That drive is not there any more. Look at the list again.",
-			);
-		return { raw, drive, facts, mounts: raw.mounts };
-	}
-
-	/**
-	 * The drive the owner looked at: the one of the id whose layout digest is `expect`. The id alone does not tell media apart (a
-	 * card reader keeps its serial and its `/dev` name when the card is swapped, so card B of the same size would be handled in
-	 * place of card A). A call without a digest is never "the same".
-	 */
-	async function findPinned(
-		driveId: string,
-		expect: string | undefined,
-	): Promise<Fresh> {
-		const found = await find(driveId);
-		if (driveLayoutDigest(found.drive) !== expect)
-			throw new NeoError("CONFLICT", DRIVE_CHANGED_MESSAGE);
-		return found;
-	}
-
-	const partitionOf = (drive: Drive, path: string): DrivePartition => {
-		const found = drive.partitions.find((p) => p.path === path);
-		if (!found)
-			throw new NeoError("INVALID", "That partition is not on that drive");
-		return found;
-	};
-
-	/** Probes the signatures of the drive and every partition. */
-	async function signatures(
-		scope: string,
-		drive: Drive,
-	): Promise<Map<string, ReturnType<typeof parseBlkid>>> {
-		const paths = [drive.path, ...drive.partitions.map((p) => p.path)];
-		const all = new Map<string, ReturnType<typeof parseBlkid>>();
-		for (const path of [...new Set(paths)])
-			all.set(path, await probe(scope, path));
-		return all;
-	}
-
-	const typesOf = (
-		sigs: Map<string, ReturnType<typeof parseBlkid>>,
-	): Map<string, string | null> =>
-		new Map([...sigs].map(([p, s]) => [p, s.type]));
-
-	/** A drive neo may change (format, partition): the rule of the page, applied to what was just read and probed. */
-	function requireChangeable(
-		drive: Drive,
-		facts: DriveFacts,
-		sigs: Map<string, ReturnType<typeof parseBlkid>>,
-	): void {
-		const verdict = eligibility(withSignatures(drive, typesOf(sigs)), facts);
-		if (!verdict.changeable)
-			throw new NeoError("CONFLICT", lockMessage(verdict.lockedReason));
-	}
+export function createDriveOpsModule(
+	deps: DriveOpsDeps,
+	kit: DriveKit = createDriveKit(deps),
+): OpsModule {
+	const {
+		unit,
+		readFresh,
+		findPinned,
+		partitionOf,
+		signatures,
+		requireChangeable,
+		recheck,
+		exclusive,
+	} = kit;
 
 	/** A removable drive neo may mount, unmount or eject: its own mounts and a write protection do not lock it. */
 	function requireHandleable(
 		drive: Drive,
 		facts: DriveFacts,
-		sigs: Map<string, ReturnType<typeof parseBlkid>>,
+		sigs: Signatures,
 	): Drive {
 		if (!drive.removable)
 			throw new NeoError(
@@ -536,43 +307,6 @@ export function createDriveOpsModule(deps: DriveOpsDeps): OpsModule {
 		if (!verdict.changeable)
 			throw new NeoError("CONFLICT", lockMessage(verdict.lockedReason));
 		return adjusted;
-	}
-
-	/**
-	 * Right before the write: the drive is read once more and must be the same one (same name, same partitions, same sizes) and
-	 * still changeable, so a drive swapped or changed since the first look is not written to.
-	 */
-	async function recheck(
-		driveId: string,
-		before: Drive,
-		sigs: Map<string, ReturnType<typeof parseBlkid>>,
-	): Promise<void> {
-		const again = await find(driveId);
-		// The same digest the owner's page pinned: also the table id and the partition UUIDs, so a swap in this window shows.
-		if (driveLayoutDigest(again.drive) !== driveLayoutDigest(before))
-			throw new NeoError(
-				"CONFLICT",
-				"The drive changed while neod was getting ready. Look at it again.",
-			);
-		requireChangeable(again.drive, again.facts, sigs);
-	}
-
-	/** One operation per drive at a time. */
-	async function exclusive<T>(
-		driveId: string,
-		run: () => Promise<T>,
-	): Promise<T> {
-		if (busy.has(driveId))
-			throw new NeoError(
-				"CONFLICT",
-				"Another change to this drive is running. Wait until it is done.",
-			);
-		busy.add(driveId);
-		try {
-			return await run();
-		} finally {
-			busy.delete(driveId);
-		}
 	}
 
 	async function neoOwner(): Promise<{ uid: number; gid: number } | null> {
