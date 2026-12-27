@@ -23,6 +23,21 @@ Drop has four tabs: **History**, **Links**, **Rooms** and **Settings**.
 
 Your own items stay until you delete them. Guest items go away after 7 days unless you press **Keep**.
 
+## An open link or room, later
+
+While a link or room is open, neod can show you its address again, and you can change it: its name, its end date (1 to 30 days
+from now), its password, the size limit, and for a room direct mode. The address stays the same. A new password ends what the old
+one had opened: guests who are in have to open the link again and type the new one.
+
+To show an address again, neod keeps it sealed under its own key (the one that protects the other secrets it stores). Only you see
+it, signed in, on a network where Drop is at "full". API keys and the Assistant cannot read it. A backup of neod holds it together
+with that key, so a restored neod can show it too. neod forgets it when the link is taken back, the room is closed, or either runs
+out. A link or room made before neod kept addresses cannot be shown again.
+
+A link or room that has ended leaves your list 30 days later, or at once when you remove it.
+
+neod counts how often the file of a link was downloaded completely, and when last. It keeps nothing about who did.
+
 ## The public hostname
 
 **Nothing is public until you publish a hostname.** Until then the public service answers nothing, Caddy sends no request to it,
