@@ -1,6 +1,6 @@
 import { type RoomEvent, RoomMember } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createInternalApi } from "./internal-api.js";
 import { GRANT_HEADER, IP_HEADER, ResolveReply } from "./internal-protocol.js";
 import { type DropHarness, makeDrop, pieces } from "./test-support.js";
@@ -280,6 +280,28 @@ describe("a room", () => {
 		expect(h.rooms.hasRoom(made.room.id, 1)).toBe(false);
 		await h.rooms.update({ id: made.room.id, password: SECOND });
 		expect(h.rooms.hasRoom(made.room.id, 1000)).toBe(true);
+	});
+
+	test("a join that crosses a change of password is tied to the old one", async () => {
+		const made = await room(FIRST);
+		const first = await grantFor(made.url, FIRST, "room");
+		const join = h.rooms.join.bind(h.rooms);
+		vi.spyOn(h.rooms, "join").mockImplementation((id, label) => {
+			const member = join(id, label);
+			// the owner's change lands while this join is under way
+			h.db.$client
+				.prepare("update drop_room set password_hash = 'changed' where id = ?")
+				.run(id);
+			return member;
+		});
+		const res = await app.inject({
+			method: "POST",
+			url: "/room/join",
+			headers: withGrant(first),
+			payload: {},
+		});
+		const { grant } = res.json() as { grant: string };
+		expect((await post(grant)).statusCode).toBe(404);
 	});
 
 	test("changed without touching the password keeps its members", async () => {

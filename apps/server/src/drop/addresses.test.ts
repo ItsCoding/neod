@@ -90,7 +90,16 @@ describe("the address of a link", () => {
 		expect(() => h.links.address(second.link.id)).toThrow(/cannot show/);
 	});
 
-	test("a link from before has none, and says so", async () => {
+	test("is given only when it is the one the link answers to", async () => {
+		const { link } = await uploadLink();
+		new SecretStore(h.db, Buffer.alloc(32, 3)).put(
+			`drop/link/${link.id}`,
+			"AAAAAAAAAAAAAAAAAAAAAA",
+		);
+		expect(() => h.links.address(link.id)).toThrow(/cannot show/);
+	});
+
+	test("a link without one says so", async () => {
 		const { link } = await uploadLink();
 		h.db.delete(sealedSecret).run();
 		expect(h.links.get(link.id)?.canCopy).toBe(false);

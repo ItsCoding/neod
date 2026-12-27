@@ -458,6 +458,30 @@ describe("downloads", () => {
 		expect(count()?.lastDownloadAt).toBe(h.now.value);
 	});
 
+	test("a folder taken as a zip is counted", async () => {
+		const folder = await h.uploads.ingestFiles("owner", "owner", origin, {
+			name: "docs",
+			kind: "folder",
+			files: [
+				{ path: "a.txt", size: 2, open: () => pieces(Buffer.from("aa")) },
+			],
+		});
+		const made = await h.links.create({ kind: "download", itemId: folder.id });
+		const reply = ResolveReply.parse(
+			(await resolve(tokenOf(made.url))).json(),
+		);
+		if (reply.state !== "ok") throw new Error("no grant");
+		const zip = await app.inject({
+			method: "GET",
+			url: `/item/${folder.id}/zip`,
+			headers: withGrant(reply.grant),
+		});
+		expect(zip.statusCode).toBe(200);
+		await vi.waitFor(() =>
+			expect(h.links.get(made.link.id)?.downloads).toBe(1),
+		);
+	});
+
 	test("a download the guest breaks off is not counted", async () => {
 		const { item, link, grant } = await downloadLink(
 			"big.bin",
