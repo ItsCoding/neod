@@ -46,7 +46,9 @@ app, per computer.
 
 - **Before an answer** neod learns the folder's (or repository's) name, a random number for it and the random id of the
   installation, nothing else: no path, no address, no count. Once neod has your No, the computer names that folder no more
-  (a computer you connect again says the random number once more, with the No).
+  (a computer you connect again says the random number once more, with the No). One exception: projects you tick with
+  the `neod` command on a computer are shown in neod to be confirmed, so their names, places and counts go there first
+  ([The neod command](memory-computers.md#the-neod-command)).
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
 - A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
   was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was
@@ -646,7 +648,8 @@ reads it**: claude-mem and its data stay as they are, and neod never switches it
 2. **Leave claude-mem running.** The plugin finds it by the port in its `worker.pid` (`~/.claude-mem`, or
    `CLAUDE_MEM_DATA_DIR`) and asks its service at `127.0.0.1`. Before you do anything, neod hears only that it is there and
    about how many notes it holds.
-3. **Press Import** for the computer in neod (it asks for your password). You can leave out a project.
+3. **Press Import** for the computer in neod (it asks for your password). You can leave out a project. A list ticked with
+   the [neod command](memory-computers.md#the-neod-command) starts it for the listed projects only.
 4. **Notes without a folder.** Claude Code keeps a conversation for a while only, and folders get renamed or removed. Then
    nothing says which folder a note came from, only the name claude-mem has for its project. neod hears how many such names there
    are. **Show names** (password) makes the computer tell them, never one that is the name of a folder you did not answer Yes.
