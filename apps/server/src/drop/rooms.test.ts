@@ -806,10 +806,10 @@ describe("clean-up", () => {
 		expect(h.db.select().from(dropRoomMember).all()).toHaveLength(0);
 	});
 
-	test("the room row itself stays (the owner's list shows closed rooms)", async () => {
+	test("the room row stays for a while (the owner's list shows closed rooms)", async () => {
 		const { id } = await makeRoom();
 		await h.rooms.close(id);
-		h.now.value += 40 * DAY;
+		h.now.value += 29 * DAY;
 		await h.dropCleanup.run(h.now.value);
 		expect(
 			h.db.select().from(dropRoom).where(eq(dropRoom.id, id)).get(),

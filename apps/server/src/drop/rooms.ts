@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	DROP_ENDED_KEEP_DAYS,
 	type DropItemView,
 	type DropRoomCreated,
 	DropRoomCreateInput,
@@ -375,6 +376,59 @@ export class DropRooms {
 
 	private changed(): void {
 		this.deps.events.emit("links");
+	}
+
+	/**
+	 * Takes an ended room out of the list, with its members. What guests sent and nobody kept goes first: without the room
+	 * nothing would tell the clean-up that it was a room's.
+	 */
+	async forget(id: string): Promise<void> {
+		const row = this.rowOf(id);
+		if (!row) throw new DropError("not-found", "No such room");
+		if (this.isActive(row)) {
+			throw new DropError("bad-input", "That room is still open");
+		}
+		await this.remove(id);
+		this.changed();
+	}
+
+	/** Forgets the rooms that ended 30 days ago or longer. Returns how many went. */
+	async forgetEnded(now: number): Promise<number> {
+		const before = now - DROP_ENDED_KEEP_DAYS * DAY_MS;
+		const old = this.deps.db
+			.select({ id: dropRoom.id })
+			.from(dropRoom)
+			.where(
+				sql`min(coalesce(${dropRoom.closedAt}, ${dropRoom.expiresAt}), ${dropRoom.expiresAt}) <= ${before}`,
+			)
+			.all();
+		for (const { id } of old) await this.remove(id);
+		if (old.length > 0) this.changed();
+		return old.length;
+	}
+
+	private async remove(id: string): Promise<void> {
+		const guests = this.deps.db
+			.select({ id: dropItem.id })
+			.from(dropItem)
+			.where(
+				and(
+					eq(dropItem.originRoomId, id),
+					eq(dropItem.originBy, "guest"),
+					eq(dropItem.kept, false),
+					isNull(dropItem.deletedAt),
+				),
+			)
+			.all();
+		for (const item of guests) await this.deps.items.remove(item.id);
+		this.addresses.forget("room", id);
+		this.directs.delete(id);
+		this.announced.delete(id);
+		this.deps.db
+			.delete(dropRoomMember)
+			.where(eq(dropRoomMember.roomId, id))
+			.run();
+		this.deps.db.delete(dropRoom).where(eq(dropRoom.id, id)).run();
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { posix } from "node:path";
 import {
+	DROP_ENDED_KEEP_DAYS,
 	type DropFreezeStatus,
 	type DropLinkCreated,
 	type DropLinkCreateInput,
@@ -305,6 +306,38 @@ export class DropLinks {
 			);
 		}
 		return { url: this.urlOf(token) };
+	}
+
+	/** Takes an ended link out of the list, with its count. What was sent through it stays the owner's. */
+	forget(id: string): void {
+		const row = this.rowOf(id);
+		if (!row) throw new DropError("not-found", "No such link");
+		if (this.isOpen(row)) {
+			throw new DropError("bad-input", "That link is still open");
+		}
+		this.remove(id);
+		this.changed();
+	}
+
+	/** Forgets the links that ended 30 days ago or longer. Returns how many went. */
+	forgetEnded(now: number): number {
+		const before = now - DROP_ENDED_KEEP_DAYS * DAY_MS;
+		const old = this.deps.db
+			.select({ id: dropLink.id })
+			.from(dropLink)
+			.where(
+				sql`min(coalesce(${dropLink.revokedAt}, ${dropLink.expiresAt}), ${dropLink.expiresAt}) <= ${before}`,
+			)
+			.all();
+		for (const { id } of old) this.remove(id);
+		if (old.length > 0) this.changed();
+		return old.length;
+	}
+
+	private remove(id: string): void {
+		this.addresses.forget("link", id);
+		this.deps.db.delete(dropLinkStat).where(eq(dropLinkStat.linkId, id)).run();
+		this.deps.db.delete(dropLink).where(eq(dropLink.id, id)).run();
 	}
 
 	/** Removes the kept addresses of links that are no longer open. */

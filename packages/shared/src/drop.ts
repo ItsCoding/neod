@@ -193,6 +193,8 @@ export type DropEvent = z.infer<typeof DropEvent>;
 export const LinkPassword = z.string().min(12).max(512);
 /** A link lasts 1 to 30 days. */
 export const LinkExpiryDays = z.number().int().min(1).max(30);
+/** How long an ended link or room stays in the owner's list. */
+export const DROP_ENDED_KEEP_DAYS = 30;
 
 /** What a link may be given besides what it shows. */
 export const DropLinkOptions = z.strictObject({

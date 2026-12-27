@@ -444,6 +444,24 @@ export const dropRouter = router({
 				return link;
 			}),
 
+		/** Takes an ended link out of the list. */
+		forget: panelOnly
+			.input(IdInput)
+			.output(Ok)
+			.mutation(({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const link = parts.links.get(input.id);
+				parts.links.forget(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.link.forget",
+					target: link ? `${link.kind} ${link.title}` : input.id,
+					ip: ctx.ip,
+					detail: { linkId: input.id },
+				});
+				return { ok: true as const };
+			}),
+
 		/**
 		 * The address of an open link, again. A mutation, though it changes nothing: it needs full access, and the answer is
 		 * held by no query cache.
@@ -561,6 +579,24 @@ export const dropRouter = router({
 					detail: { roomId: room.id, ...changeDetail(input) },
 				});
 				return room;
+			}),
+
+		/** Takes an ended room out of the list. */
+		forget: panelOnly
+			.input(IdInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const room = parts.rooms.get(input.id);
+				await parts.rooms.forget(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.forget",
+					target: room?.title ?? input.id,
+					ip: ctx.ip,
+					detail: { roomId: input.id },
+				});
+				return { ok: true as const };
 			}),
 
 		/** The address of an open room, again (as for a link). */

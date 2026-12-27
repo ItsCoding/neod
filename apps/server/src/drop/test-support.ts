@@ -118,6 +118,11 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 			{ name: "frozen copies", run: () => links.sweepFrozen() },
 			{ name: "rooms", run: (now) => rooms.sweep(now) },
 			{
+				name: "ended",
+				run: async (now) =>
+					links.forgetEnded(now) + (await rooms.forgetEnded(now)),
+			},
+			{
 				name: "addresses",
 				run: async () => links.sweepAddresses() + rooms.sweepAddresses(),
 			},
