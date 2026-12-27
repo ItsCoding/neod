@@ -1921,26 +1921,23 @@ describe("drive.partition", () => {
 			DRIVE_BINS.wipefs,
 			["sfdisk", "udevadm", "wipefs"],
 		],
-	])(
-		"refuses a drive that changed, %s",
-		async (_, at, ran) => {
-			const w = new World(nvme(), stick());
-			afterSfdisk(w, [{ size: 10 * GIB }]);
-			let seen = 0;
-			w.onRun = (file) => {
-				// The second reading of the drives is the look right before the write.
-				if (file === at && (at !== DRIVES_FIXED.lsblk || ++seen === 2))
-					w.diskseq = "8";
-			};
-			const { ops } = rig(w);
-			await refused(
-				op(ops, "drive.partition")(args(one)),
-				"CONFLICT",
-				/drive changed/,
-			);
-			expect(w.acts.map((c) => c.file.split("/").at(-1))).toEqual(ran);
-		},
-	);
+	])("refuses a drive that changed, %s", async (_, at, ran) => {
+		const w = new World(nvme(), stick());
+		afterSfdisk(w, [{ size: 10 * GIB }]);
+		let seen = 0;
+		w.onRun = (file) => {
+			// The second reading of the drives is the look right before the write.
+			if (file === at && (at !== DRIVES_FIXED.lsblk || ++seen === 2))
+				w.diskseq = "8";
+		};
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.partition")(args(one)),
+			"CONFLICT",
+			/drive changed/,
+		);
+		expect(w.acts.map((c) => c.file.split("/").at(-1))).toEqual(ran);
+	});
 
 	it("says so when sfdisk fails and formats nothing", async () => {
 		const w = new World(nvme(), stick());
