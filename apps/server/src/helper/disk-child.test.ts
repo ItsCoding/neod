@@ -138,6 +138,22 @@ describe("looking at a disk", () => {
 		expect(mounts[0]?.[3]).toBe("ro,nosuid,nodev,noexec,norecovery,nouuid");
 	});
 
+	it("replays an xfs log with a mount nobody else sees, and reads and changes no file itself", async () => {
+		expect(await run({ action: "replay", device: "/dev/sdb1" })).toEqual({
+			ok: true,
+		});
+		expect(mounts[0]?.slice(0, -1)).toEqual([
+			"-t",
+			"xfs",
+			"-o",
+			"nosuid,nodev,noexec,nouuid",
+			"--",
+			"/dev/sdb1",
+		]);
+		expect(mounts[1]?.[0]).toBe("umount");
+		expect(owners).toEqual([]);
+	});
+
 	it("shows at most twenty names, cleaned, and counts the rest", async () => {
 		for (let i = 0; i < 25; i += 1)
 			writeFileSync(join(disk, `f${String(i).padStart(2, "0")}`), "");

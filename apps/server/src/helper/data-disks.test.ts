@@ -151,6 +151,16 @@ class World {
 	busy = false;
 	powerOff = true;
 	ext4State = "clean";
+	/** The ext4 disk was not shut down cleanly: there is a journal to replay. */
+	unclean = false;
+	/** Answers of a program, one per run, before `exit` counts. */
+	queued = new Map<string, { code: number; stdout?: string }[]>();
+	/** Holders by the kernel name of a drive or partition, as `/sys/block` lists them. */
+	holders = new Map<string, string[]>();
+	/** Partitions the kernel knows and lsblk does not list. */
+	kernelOnly: string[] = [];
+	/** `/sys/block` cannot be listed. */
+	noSysfs = false;
 	/** Answers of the child by action. */
 	child = new Map<string, unknown>();
 	childCalls: ChildRequest[] = [];
@@ -176,6 +186,21 @@ class World {
 		return this.lsblk.flatMap((d) => [d, ...((d.children as N[]) ?? [])]);
 	}
 
+	listDir = async (path: string): Promise<string[] | null> => {
+		if (this.noSysfs) return null;
+		const parts = path.split("/");
+		if (parts.at(-1) === "holders")
+			return this.holders.get(parts.at(-2) ?? "") ?? [];
+		const drive = this.lsblk.find((d) => d.kname === parts.at(-1));
+		if (!drive) return null;
+		return [
+			"holders",
+			"queue",
+			...((drive.children as N[]) ?? []).map((c) => c.kname as string),
+			...this.kernelOnly,
+		];
+	};
+
 	private byPath(path: string): N | undefined {
 		return this.all().find((d) => d.path === path);
 	}
@@ -190,6 +215,11 @@ class World {
 		const code = this.exit.get(file) ?? 0;
 		const name = file.slice(file.lastIndexOf("/") + 1);
 		const answer = (stdout = "") => ({ code, stdout });
+		const next = this.queued.get(file)?.shift();
+		if (next !== undefined) {
+			this.order.push(`${name} ${args.at(-1)}`);
+			return { code: next.code, stdout: next.stdout ?? "" };
+		}
 		switch (file) {
 			case DRIVES_FIXED.lsblk:
 				this.lsblkRuns += 1;
@@ -223,7 +253,13 @@ class World {
 			case DATA_DISK_BINS.test:
 				return { code: this.byPath(args.at(-1) ?? "") ? 0 : 1, stdout: "" };
 			case DATA_DISK_BINS.dumpe2fs:
-				return answer(`Filesystem state:         ${this.ext4State}\n`);
+				return answer(
+					[
+						`Filesystem features:      has_journal extent${this.unclean ? " needs_recovery" : ""}`,
+						`Filesystem state:         ${this.ext4State}`,
+						"",
+					].join("\n"),
+				);
 			case DATA_DISK_BINS.node: {
 				const request = JSON.parse(args.at(-1) ?? "{}") as ChildRequest;
 				this.childCalls.push(request);
@@ -405,7 +441,7 @@ function rig(...devices: N[]) {
 			throw new Error("the sandbox must not run programs itself");
 		},
 		readText: async (path) => world.text(path),
-		listDir: async () => null,
+		listDir: world.listDir,
 		now: () => 1_800_000_000_000,
 		exists: async () => true,
 		dataUuids: () => readDataDiskUuids(units),
@@ -713,6 +749,40 @@ describe("datadisk.erase", () => {
 		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
 	});
 
+	it("refuses when a device appears on the drive between the two looks", async () => {
+		const r = rig();
+		r.world.onLsblk = (runs) => {
+			if (runs === 2) r.world.holders.set("sdb1", ["dm-0"]);
+		};
+		await refused(erase(r), "CONFLICT", /Another device uses this drive/);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("asks the kernel for holders, also of a partition lsblk does not list", async () => {
+		const r = rig();
+		r.world.kernelOnly = ["sdb2"];
+		r.world.holders.set("sdb2", ["md0"]);
+		await refused(erase(r), "CONFLICT", /Another device uses this drive/);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("does not erase when the kernel cannot be asked", async () => {
+		const r = rig();
+		r.world.noSysfs = true;
+		await refused(erase(r), "UNAVAILABLE");
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("does not make the file system when a device appears after the table was written", async () => {
+		const r = rig();
+		r.world.onLsblk = () => {
+			if ((r.world.lsblk[1] as N).ptuuid === "2222-bbbb")
+				r.world.holders.set("sdb1", ["dm-1"]);
+		};
+		await refused(erase(r), "CONFLICT");
+		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
 	it("refuses while an update runs on the host", async () => {
 		const r = rig();
 		r.world.busy = true;
@@ -726,8 +796,8 @@ describe("datadisk.attach", () => {
 		const r = rig();
 		expect(await r.attach()).toEqual({ fsType: "ext4", removable: false });
 		expect(r.world.order.filter((s) => s !== "child status")).toEqual([
-			"e2fsck /dev/sdb1",
 			"child peek",
+			"e2fsck /dev/sdb1",
 			"chattr +i",
 			"systemctl daemon-reload",
 			"systemctl daemon-reload",
@@ -812,7 +882,7 @@ describe("datadisk.attach", () => {
 		r.world.exit.set(bin, code);
 		await refused(r.attach(), "CONFLICT", /errors/);
 		nothingMade();
-		expect(r.world.childCalls).toEqual([]);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
 	});
 
 	it("checks an xfs disk with xfs_repair and refuses its errors", async () => {
@@ -926,6 +996,25 @@ describe("datadisk.attach", () => {
 		nothingMade();
 	});
 
+	it("reads the drive once more after the check as well", async () => {
+		const r = rig();
+		r.world.onLsblk = (runs) => {
+			if (runs === 3) (r.world.lsblk[1] as N).ptuuid = "9999-cccc";
+		};
+		await refused(r.attach(), "CONFLICT", /changed/);
+		nothingMade();
+	});
+
+	it("refuses when another device sits on the drive, and writes nothing", async () => {
+		const r = rig();
+		r.world.unclean = true;
+		r.world.kernelOnly = ["sdb2"];
+		r.world.holders.set("sdb2", ["md0"]);
+		await refused(r.attach(), "CONFLICT", /Another device uses this drive/);
+		nothingMade();
+		expect(r.world.order.some((s) => s.startsWith("e2fsck"))).toBe(false);
+	});
+
 	it("takes everything back when the disk does not mount", async () => {
 		const r = rig();
 		r.world.systemctlExit.set("enable", 1);
@@ -941,6 +1030,103 @@ describe("datadisk.attach", () => {
 		await refused(r.attach(), "CONFLICT", /neod is already on this disk/);
 		nothingMade();
 		expect(r.world.systemctl.map((a) => a[0])).toContain("stop");
+	});
+});
+
+describe("a disk that was not shut down cleanly", () => {
+	const e2fsck = (r: ReturnType<typeof rig>) =>
+		r.world.cmds
+			.filter((c) => c.file === DATA_DISK_BINS.e2fsck)
+			.map((c) => c.args);
+	const ALERT =
+		"ALERT: The filesystem has valuable metadata changes in a log which is being\nignored because the -n option was used.";
+	const xfs = () => rig(system(), photos({}, { fstype: "xfs" }));
+
+	it("replays the journal first and then checks it, after everything else was looked at", async () => {
+		const r = rig();
+		r.world.unclean = true;
+		await r.attach();
+		expect(e2fsck(r)).toEqual([
+			["-p", "-E", "journal_only", "--", "/dev/sdb1"],
+			["-n", "--", "/dev/sdb1"],
+		]);
+		expect(r.world.order.indexOf("child peek")).toBeLessThan(
+			r.world.order.indexOf("e2fsck /dev/sdb1"),
+		);
+	});
+
+	it("does not replay a disk that was shut down cleanly", async () => {
+		const r = rig();
+		await r.attach();
+		expect(e2fsck(r)).toEqual([["-n", "--", "/dev/sdb1"]]);
+	});
+
+	it("writes nothing to a disk it will refuse", async () => {
+		const r = rig();
+		r.world.unclean = true;
+		r.world.ext4State = "clean with errors";
+		await refused(r.attach(), "CONFLICT", /errors/);
+		r.world.ext4State = "clean";
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker: null,
+			neodTaken: true,
+			totalBytes: 1,
+			freeBytes: 1,
+		});
+		await refused(r.attach(), "CONFLICT", /neod is already on this disk/);
+		expect(e2fsck(r)).toEqual([]);
+		nothingMade();
+	});
+
+	it.each([
+		["the journal cannot be replayed", [{ code: 8 }]],
+		["errors are left after the replay", [{ code: 0 }, { code: 4 }]],
+	])("refuses when %s", async (_, answers) => {
+		const r = rig();
+		r.world.unclean = true;
+		r.world.queued.set(DATA_DISK_BINS.e2fsck, [...answers]);
+		await refused(r.attach(), "CONFLICT", /errors/);
+		nothingMade();
+	});
+
+	it("mounts an xfs disk once where nobody sees it to replay its log, and checks again", async () => {
+		const r = xfs();
+		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [
+			{ code: 1, stdout: ALERT },
+			{ code: 0 },
+		]);
+		await r.attach();
+		expect(r.world.childCalls).toContainEqual({
+			action: "replay",
+			device: "/dev/sdb1",
+		});
+		const unit = r.world.cmds.find((c) => c.args.at(-1)?.includes("replay"));
+		expect(unit?.props).toContain("PrivateMounts=yes");
+		expect(
+			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.xfsRepair)?.props,
+		).toContain("StandardError=inherit");
+	});
+
+	it("refuses an xfs disk with errors left after the replay", async () => {
+		const r = xfs();
+		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [
+			{ code: 1, stdout: ALERT },
+			{ code: 1, stdout: "bad" },
+		]);
+		await refused(r.attach(), "CONFLICT", /errors/);
+		nothingMade();
+	});
+
+	it("does not mount an xfs disk with errors that are not a log to replay", async () => {
+		const r = xfs();
+		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [{ code: 1, stdout: "bad" }]);
+		await refused(r.attach(), "CONFLICT", /errors/);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
+		nothingMade();
 	});
 });
 

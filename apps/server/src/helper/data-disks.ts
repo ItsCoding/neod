@@ -27,7 +27,12 @@ import {
 } from "./data-disk-units.js";
 import type { DiskChildRefusal, DiskChildRequest } from "./disk-child.js";
 import { createDriveKit, type DriveKit } from "./drive-kit.js";
-import { DRIVE_MKFS, type DrivesDeps, defaultDrivesDeps } from "./drives.js";
+import {
+	DRIVE_MKFS,
+	DRIVES_FIXED,
+	type DrivesDeps,
+	defaultDrivesDeps,
+} from "./drives.js";
 import { refuseWhileHostBusy } from "./host-settings.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpContext, OpsModule } from "./ops.js";
@@ -209,6 +214,8 @@ export function createDataDiskOpsModule(
 			capture?: boolean;
 			timeoutMs?: number;
 			kind?: "read" | "write" | "mount";
+			maxOutputBytes?: number;
+			properties?: string[];
 		} = {},
 	) {
 		return kit.unit(scope, {
@@ -218,7 +225,8 @@ export function createDataDiskOpsModule(
 			stdin: over.stdin,
 			capture: over.capture,
 			timeoutMs: over.timeoutMs ?? MINUTE,
-			maxOutputBytes: 64 * 1024,
+			maxOutputBytes: over.maxOutputBytes ?? 64 * 1024,
+			properties: over.properties,
 			label: file.slice(file.lastIndexOf("/") + 1),
 		});
 	}
@@ -278,13 +286,42 @@ export function createDataDiskOpsModule(
 			);
 	}
 
-	async function ext4HasErrors(scope: string, device: string) {
+	/** What an ext4 superblock says: whether it records errors, and whether there is a journal left to replay. */
+	async function ext4State(scope: string, device: string) {
 		const out = await program(scope, deps.bins.dumpe2fs, ["-h", "--", device], {
 			kind: "read",
 			capture: true,
 		});
-		const state = /^Filesystem state:(.*)$/m.exec(out.stdout)?.[1] ?? "";
-		return out.code !== 0 || state.includes("error");
+		const line = (name: string): string =>
+			new RegExp(`^${name}:(.*)$`, "m").exec(out.stdout)?.[1] ?? "";
+		return {
+			errors: out.code !== 0 || line("Filesystem state").includes("error"),
+			unclean: line("Filesystem features")
+				.split(/\s+/)
+				.includes("needs_recovery"),
+		};
+	}
+
+	/**
+	 * Refuses when anything sits on the drive (a mapping, an array, a cache), asked of the kernel itself: `/sys/block` lists
+	 * every partition it knows, also one the list of drives does not. What cannot be asked counts as taken.
+	 */
+	async function requireNothingOnTop(drive: Drive): Promise<void> {
+		const kname = drive.path.slice("/dev/".length);
+		const base = `${DRIVES_FIXED.sysBlock}/${kname}`;
+		const unknown = () =>
+			new NeoError("UNAVAILABLE", "neod could not look at that drive");
+		const inside = await deps.drives.listDir(base);
+		if (inside === null) throw unknown();
+		for (const dir of [
+			base,
+			...inside.filter((n) => n.startsWith(kname)).map((n) => `${base}/${n}`),
+		]) {
+			const holders = await deps.drives.listDir(`${dir}/holders`);
+			if (holders === null) throw unknown();
+			if (holders.length > 0)
+				throw new NeoError("CONFLICT", "Another device uses this drive");
+		}
 	}
 
 	/** Every device of the host with that file system id, asked from the devices themselves and not from a cache. */
@@ -520,7 +557,7 @@ export function createDataDiskOpsModule(
 				return { ...found, cannotKeep: "no-id" };
 			if (
 				fsType.data === "ext4" &&
-				(await ext4HasErrors(args.driveId, partition))
+				(await ext4State(args.driveId, partition)).errors
 			)
 				return { ...found, cannotKeep: "errors" };
 			const look = await lookAt(args.driveId, partition, fsType.data);
@@ -559,6 +596,7 @@ export function createDataDiskOpsModule(
 					"There are files on this drive. Look at it again.",
 				);
 			await kit.recheck(args.driveId, drive, sigs);
+			await requireNothingOnTop(drive);
 
 			ctx?.progress?.({ step: "erase" });
 			const old = drive.partitions
@@ -618,6 +656,7 @@ export function createDataDiskOpsModule(
 			if (driveLayoutDigest(now.drive) !== driveLayoutDigest(after.drive))
 				throw new NeoError("CONFLICT", CHANGED);
 			kit.requireChangeable(now.drive, now.facts, new Map());
+			await requireNothingOnTop(now.drive);
 			const formatted = await program(
 				args.driveId,
 				deps.bins.mkfs,
@@ -653,18 +692,55 @@ export function createDataDiskOpsModule(
 		});
 	}
 
-	/** The read only check of a file system that is about to be mounted with its files. */
+	/**
+	 * The check of a file system that is about to be mounted with its files. It reads only, after one write where there is a
+	 * reason: a disk that was not shut down cleanly has a journal left, which any computer replays when it mounts the disk, and
+	 * which makes a read only check report errors that are none.
+	 */
 	async function check(
 		scope: string,
 		device: string,
 		fsType: DataDiskFs,
+		unclean: boolean,
 	): Promise<void> {
-		const bin = fsType === "ext4" ? deps.bins.e2fsck : deps.bins.xfsRepair;
-		await requireTool(bin, fsType === "ext4" ? "e2fsck" : "xfs_repair");
-		const out = await program(scope, bin, ["-n", "--", device], {
-			timeoutMs: 30 * MINUTE,
+		const errors = () => new NeoError("CONFLICT", ERRORS);
+		const long = { timeoutMs: 30 * MINUTE };
+		if (fsType === "ext4") {
+			await requireTool(deps.bins.e2fsck, "e2fsck");
+			if (unclean) {
+				const replayed = await program(
+					scope,
+					deps.bins.e2fsck,
+					["-p", "-E", "journal_only", "--", device],
+					long,
+				);
+				if (replayed.code !== 0) throw errors();
+			}
+			const out = await program(
+				scope,
+				deps.bins.e2fsck,
+				["-n", "--", device],
+				long,
+			);
+			if (out.code !== 0) throw errors();
+			return;
+		}
+		await requireTool(deps.bins.xfsRepair, "xfs_repair");
+		const repair = () =>
+			program(scope, deps.bins.xfsRepair, ["-n", "--", device], {
+				...long,
+				capture: true,
+				maxOutputBytes: 4 * 1024 * 1024,
+				// Its warnings go to stderr, and one of them says that there is a log to replay.
+				properties: ["StandardError=inherit"],
+			});
+		const first = await repair();
+		if (first.code === 0) return;
+		if (!first.stdout.includes("ignored because the -n option")) throw errors();
+		const replayed = await child(scope, { action: "replay", device }, Done, {
+			mounts: true,
 		});
-		if (out.code !== 0) throw new NeoError("CONFLICT", ERRORS);
+		if (replayed?.ok !== true || (await repair()).code !== 0) throw errors();
 	}
 
 	async function attach(
@@ -709,9 +785,19 @@ export function createDataDiskOpsModule(
 						"CONFLICT",
 						"neod has not erased this disk. Look at it again.",
 					);
+				/** Right before a write: the same drive, still free, and nothing on top of it. */
+				const stillFree = async () => {
+					await kit.recheck(args.driveId, drive, sigs);
+					await requireNothingOnTop(drive);
+				};
 				if (!args.erased) {
 					ctx?.progress?.({ step: "check-files" });
-					await check(args.driveId, partition, fsType.data);
+					const seen =
+						fsType.data === "ext4"
+							? await ext4State(args.driveId, partition)
+							: null;
+					if (seen?.errors) throw new NeoError("CONFLICT", ERRORS);
+					// Everything a disk can be refused for is looked at before anything is written to it.
 					const look = await lookAt(args.driveId, partition, fsType.data);
 					if (look === null) throw new NeoError("CONFLICT", ERRORS);
 					if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
@@ -721,11 +807,18 @@ export function createDataDiskOpsModule(
 						!args.takeOver
 					)
 						throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
+					await stillFree();
+					await check(
+						args.driveId,
+						partition,
+						fsType.data,
+						seen?.unclean === true,
+					);
 				}
 				const ownerGid = args.erased ? await loginGid() : null;
 
-				// The checks can take long on a large disk: the drive once more before anything is written.
-				await kit.recheck(args.driveId, drive, sigs);
+				// The checks can take long on a large disk: the drive once more.
+				await stillFree();
 				ctx?.progress?.({ step: "protect" });
 				await requireBare(slot);
 				const path = await emptyFolder(slot);

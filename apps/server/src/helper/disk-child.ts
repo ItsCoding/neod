@@ -44,13 +44,19 @@ const NOT_THE_OWNERS = new Set([
 ]);
 
 const Root = z.string().min(1).max(512);
+const Device = z.string().regex(/^\/dev\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const Id = z.number().int().nonnegative();
 
 export const DiskChildRequest = z.discriminatedUnion("action", [
 	z.strictObject({
 		action: z.literal("peek"),
-		device: z.string().regex(/^\/dev\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/),
+		device: Device,
 		fsType: DataDiskFs,
+	}),
+	/** The log of an xfs disk that was not shut down cleanly: a mount is what replays it. Writes to that disk. */
+	z.strictObject({
+		action: z.literal("replay"),
+		device: Device,
 	}),
 	z.strictObject({
 		action: z.literal("prepare"),
@@ -237,6 +243,26 @@ async function peek(
 	}
 }
 
+/** Mounted where only this unit sees it, and let go again at once. */
+async function replay(
+	device: string,
+	deps: DiskChildDeps,
+): Promise<DiskChildAnswer> {
+	const at = await mkdtemp(join(deps.tmp, "replay-"));
+	await deps.mount([
+		"-t",
+		"xfs",
+		"-o",
+		"nosuid,nodev,noexec,nouuid",
+		"--",
+		device,
+		at,
+	]);
+	await deps.umount(at);
+	await rmdir(at).catch(() => {});
+	return { ok: true };
+}
+
 /** A folder opened so that no link is followed; the caller owns the handle. */
 const openFolder = (path: string): Promise<FileHandle> =>
 	open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -385,6 +411,8 @@ export async function runDiskChild(
 	switch (request.action) {
 		case "peek":
 			return peek(request.device, request.fsType, deps);
+		case "replay":
+			return replay(request.device, deps);
 		case "prepare":
 			return prepare(request, deps);
 		case "folder":
