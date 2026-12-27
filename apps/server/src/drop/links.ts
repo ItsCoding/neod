@@ -132,7 +132,23 @@ interface FreezeJob {
 	totalBytes: number;
 	created?: DropLinkCreated;
 	error?: string;
+	/** The items that were taken back while the copy was made. */
+	gone?: string[];
 	at: number;
+}
+
+/** A copy whose items were taken back while it was made: it is not to be handed out. */
+class TakenBack extends NeoError {
+	constructor(
+		names: string[],
+		readonly gone: string[],
+	) {
+		const quoted = names.map((name) => `"${name}"`).join(", ");
+		super(
+			"CONFLICT",
+			`${quoted} ${names.length === 1 ? "was" : "were"} taken back while the copy was made. No link was made.`,
+		);
+	}
 }
 
 const neutral = { ok: false } as const;
@@ -862,6 +878,12 @@ export class DropLinks {
 				},
 			);
 			try {
+				// An item taken back while the copy was made must not go out with it. From here to the link's row there is
+				// no `await`, so nothing can be taken back in between.
+				const gone = (copy.sources ?? []).filter(
+					(id) => !this.deps.items.there(id),
+				);
+				if (gone.length > 0) throw new TakenBack(this.namesOf(gone), gone);
 				const created = this.insert(
 					{ kind: "download", itemId: item.id },
 					options,
@@ -897,13 +919,27 @@ export class DropLinks {
 				error instanceof NeoError
 					? error.message
 					: "The copy could not be made";
+			if (error instanceof TakenBack) job.gone = error.gone;
 			job.at = this.deps.clock();
 			throw error;
 		});
 		if (size <= (this.deps.inlineBytes ?? FREEZE_INLINE_BYTES)) {
-			const created = await settled;
-			this.jobs.delete(job.id);
-			return { state: "done", jobId: job.id, created, skipped };
+			try {
+				const created = await settled;
+				this.jobs.delete(job.id);
+				return { state: "done", jobId: job.id, created, skipped };
+			} catch (error) {
+				// which items went is part of the answer: the rest can still be shared
+				if (!(error instanceof TakenBack)) throw error;
+				this.jobs.delete(job.id);
+				return {
+					state: "failed",
+					jobId: job.id,
+					error: error.message,
+					gone: error.gone,
+					skipped,
+				};
+			}
 		}
 		// A copy in the background: its failure is in the job, nothing rejects unhandled.
 		settled.catch((error: unknown) => {
@@ -933,7 +969,12 @@ export class DropLinks {
 			};
 		}
 		if (job.state === "failed") {
-			return { state: "failed", jobId, error: job.error ?? "The copy failed" };
+			return {
+				state: "failed",
+				jobId,
+				error: job.error ?? "The copy failed",
+				...(job.gone ? { gone: job.gone } : {}),
+			};
 		}
 		const created = job.created as DropLinkCreated;
 		// The answer holds the address: it is given only while the link is open.
@@ -1000,6 +1041,18 @@ export class DropLinks {
 				name: error instanceof Error ? error.name : "unknown",
 			});
 		});
+	}
+
+	/** What items are called, also after they were removed. */
+	private namesOf(ids: string[]): string[] {
+		return ids.map(
+			(id) =>
+				this.deps.db
+					.select({ name: dropItem.name })
+					.from(dropItem)
+					.where(eq(dropItem.id, id))
+					.get()?.name ?? "A file",
+		);
 	}
 
 	private async removeCopy(copyId: string): Promise<void> {
@@ -1268,6 +1321,6 @@ function checkedOptions(input: {
 }
 
 /** What `shareFromFiles` answers: the link when the copy was quick, the running copy when it was not; and what the zip left out. */
-export type FreezeStarted = Exclude<DropFreezeStatus, { state: "failed" }> & {
+export type FreezeStarted = DropFreezeStatus & {
 	skipped: number;
 };

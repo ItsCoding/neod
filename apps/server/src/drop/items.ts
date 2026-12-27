@@ -204,17 +204,30 @@ export class DropItems {
 		return view;
 	}
 
+	/** The items whose removal has begun: their files go before their row says so. */
+	private readonly removing = new Set<string>();
+
+	/** Whether an item is there and nobody is taking it away. */
+	there(id: string): boolean {
+		return !this.removing.has(id) && liveItem(this.deps.db, id) !== undefined;
+	}
+
 	/** Deletes the files, then marks the row deleted (a file that is already gone does not matter). */
 	async remove(id: string): Promise<void> {
 		const row = liveItem(this.deps.db, id);
 		if (!row) throw new DropError("not-found", "No such item");
-		await this.removeFiles(row);
-		this.deps.db
-			.update(dropItem)
-			.set({ deletedAt: this.deps.clock(), text: null })
-			.where(eq(dropItem.id, id))
-			.run();
-		this.deps.db.delete(dropSend).where(eq(dropSend.itemId, id)).run();
+		this.removing.add(id);
+		try {
+			await this.removeFiles(row);
+			this.deps.db
+				.update(dropItem)
+				.set({ deletedAt: this.deps.clock(), text: null })
+				.where(eq(dropItem.id, id))
+				.run();
+			this.deps.db.delete(dropSend).where(eq(dropSend.itemId, id)).run();
+		} finally {
+			this.removing.delete(id);
+		}
 		this.deps.events.emit("item.removed", id);
 	}
 

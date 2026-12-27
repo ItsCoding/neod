@@ -238,6 +238,117 @@ describe("where an item is handed out from", () => {
 	});
 });
 
+describe("an item taken back while the copy is made", () => {
+	// a harness of its own: every copy goes on in the background
+	let slow: DropHarness;
+	beforeEach(() => {
+		slow = makeDrop(
+			{ publicHostname: "drop.example.test" },
+			{ inlineBytes: 0 },
+		);
+	});
+	afterEach(() => slow.cleanup());
+
+	const file = (name: string, data: string) =>
+		slow.uploads.ingest("owner", "owner", owner, {
+			name,
+			body: pieces(Buffer.from(data)),
+			maxBytes: 1024,
+		});
+
+	/** Runs `between` when the copy of the second item is about to be read: the first one is copied by then. */
+	function between(run: () => Promise<unknown> | undefined) {
+		const filesOf = slow.items.filesOf.bind(slow.items);
+		let call = 0;
+		slow.items.filesOf = async (row, limit) => {
+			const files = await filesOf(row, limit);
+			if (++call < 2) return files;
+			return files.map((f) => ({
+				...f,
+				open: async function* () {
+					await run();
+					yield* f.open();
+				},
+			}));
+		};
+	}
+
+	const ended = async (jobId: string) => {
+		for (;;) {
+			const status = slow.links.freezeStatus(jobId);
+			if (status.state !== "running") return status;
+			await new Promise((done) => setTimeout(done, 5));
+		}
+	};
+
+	async function copyWhile(run: (id: string) => Promise<unknown> | undefined) {
+		const a = await file("tax.pdf", "private");
+		const b = await file("video.mp4", "public");
+		between(() => run(a.id));
+		const started = await slow.links.bundle({ itemIds: [a.id, b.id] }, owner);
+		expect(started.state).toBe("running");
+		return { a, status: await ended(started.jobId) };
+	}
+
+	const nothingIsOut = () => {
+		expect(slow.db.select().from(dropLink).all()).toEqual([]);
+		expect(
+			slow.db
+				.select()
+				.from(dropItem)
+				.all()
+				.filter((r) => r.hidden && r.deletedAt === null),
+		).toEqual([]);
+	};
+
+	test("makes no link, and says which file it was", async () => {
+		const { a, status } = await copyWhile((id) => slow.items.remove(id));
+		expect(status).toEqual({
+			state: "failed",
+			jobId: expect.any(String),
+			error:
+				'"tax.pdf" was taken back while the copy was made. No link was made.',
+			gone: [a.id],
+		});
+		nothingIsOut();
+	});
+
+	test("makes no link either while its files are still being deleted", async () => {
+		const { status } = await copyWhile(async (id) => {
+			// the removal has begun and does not come to its end
+			const removeFiles = slow.items.removeFiles.bind(slow.items);
+			slow.items.removeFiles = (row) =>
+				row.id === id ? new Promise<void>(() => {}) : removeFiles(row);
+			void slow.items.remove(id);
+		});
+		expect(status.state).toBe("failed");
+		expect(slow.db.select().from(dropLink).all()).toEqual([]);
+	});
+
+	test("answers the same way for a copy made at once", async () => {
+		const a = await ownerFile("tax.pdf", "private");
+		const b = await ownerFile("video.mp4", "public");
+		const filesOf = h.items.filesOf.bind(h.items);
+		let call = 0;
+		h.items.filesOf = async (row, limit) => {
+			const files = await filesOf(row, limit);
+			if (++call < 2) return files;
+			return files.map((f) => ({
+				...f,
+				open: async function* () {
+					await h.items.remove(a.id);
+					yield* f.open();
+				},
+			}));
+		};
+		expect(await bundle([a.id, b.id])).toMatchObject({
+			state: "failed",
+			gone: [a.id],
+		});
+		expect(links()).toEqual([]);
+	});
+});
+
 describe("names and limits of the copy", () => {
 	test("numbers a doubled name that is all ending without passing what a name may be", async () => {
 		const long = `a.${"y".repeat(250)}`;

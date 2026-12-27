@@ -307,6 +307,24 @@ export const DropHandoutsView = z.object({
 });
 export type DropHandoutsView = z.infer<typeof DropHandoutsView>;
 
+const HandoutIds = z.array(z.string().min(1).max(100)).max(1000);
+
+export const DropItemRemoveInput = z.strictObject({
+	id: z.string().min(1).max(100),
+	/** What the page showed to hand the item out: when there is more by now, nothing is removed. */
+	seen: HandoutIds.optional(),
+	/** Of the copies shown, the links to end with the item. */
+	takeBack: HandoutIds.optional(),
+});
+export type DropItemRemoveInput = z.infer<typeof DropItemRemoveInput>;
+
+export const DropItemRemoved = z.object({
+	ok: z.boolean(),
+	/** Why nothing was removed: what hands the item out now. */
+	handouts: DropHandoutsView.optional(),
+});
+export type DropItemRemoved = z.infer<typeof DropItemRemoved>;
+
 /** The address of an open link or room, asked for again. */
 export const DropAddress = z.object({ url: z.string() });
 export type DropAddress = z.infer<typeof DropAddress>;
@@ -345,6 +363,8 @@ export const DropFreezeStatus = z.discriminatedUnion("state", [
 		state: z.literal("failed"),
 		jobId: z.string(),
 		error: z.string(),
+		/** The items that were taken back while their copy was made. */
+		gone: z.array(z.string()).optional(),
 	}),
 ]);
 export type DropFreezeStatus = z.infer<typeof DropFreezeStatus>;
