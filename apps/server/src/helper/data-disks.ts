@@ -88,6 +88,10 @@ function childSandbox(request: DiskChildRequest): string[] {
 				`${request.device} r`,
 				"/dev/loop-control rw",
 				"block-loop rw",
+			).concat(
+				// `block-loop` adds no rule while the loop driver is not loaded, as after a fresh start of the host.
+				"Wants=modprobe@loop.service",
+				"After=modprobe@loop.service",
 			);
 		case "replay":
 			return closed("CAP_SYS_ADMIN", `${request.device} rw`);
@@ -549,7 +553,11 @@ export function createDataDiskOpsModule(
 			{
 				...drive,
 				use: counts(drive.use),
-				partitions: drive.partitions.map((p) => ({ ...p, use: counts(p.use) })),
+				partitions: drive.partitions.map((p) => ({
+					...p,
+					use: counts(p.use),
+					mountpoints: p.mountpoints.filter((m) => m !== path),
+				})),
 			},
 			facts,
 			sigs,

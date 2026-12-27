@@ -1557,6 +1557,12 @@ describe("the units that read what is on a disk", () => {
 			"DeviceAllow=/dev/loop-control rw",
 			"DeviceAllow=block-loop rw",
 		]);
+		// The rule for loop devices holds only where their driver is loaded when the unit starts.
+		for (const prop of [
+			"Wants=modprobe@loop.service",
+			"After=modprobe@loop.service",
+		])
+			expect(childProps(r, "peek")).toContain(prop);
 		expect(of("replay")).toEqual([
 			"CapabilityBoundingSet=CAP_SYS_ADMIN",
 			"DevicePolicy=closed",
@@ -1947,6 +1953,20 @@ describe("datadisk.restore", () => {
 			removable: false,
 			...over,
 		});
+
+	it("writes the unit of a disk that is mounted at its own slot", async () => {
+		const r = rig();
+		await r.attach();
+		expect(await restore(r)).toEqual({ ok: true });
+		expect(await restore(r)).toEqual({ ok: true });
+	});
+
+	it("needs the slot folder protected while nothing is mounted there", async () => {
+		const r = rig();
+		r.world.unprotected.add(join(root, "disk1"));
+		await refused(restore(r), "UNAVAILABLE", /not protected/);
+		nothingMade();
+	});
 
 	it("writes nothing while two disks carry the id", async () => {
 		const r = rig();
